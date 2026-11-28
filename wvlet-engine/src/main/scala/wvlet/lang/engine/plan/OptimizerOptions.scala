@@ -1310,6 +1310,35 @@ enum Optimization(val name: String):
     */
   case BreakerBuildsFirst extends Optimization("breaker_builds_first")
 
+  /**
+    * A hash join build with more than [[wvlet.lang.engine.exec.RowKeyFilter.MaxKeys]] rows still
+    * gives its probe scans a per-row bitmap filter when its key range spans at most
+    * [[wvlet.lang.engine.exec.RowKeyFilter.MaxLargeBitmapBits]] values (16 MB), instead of the
+    * range alone. TPC-H q9 at SF100: the 4.3M-row build of green parts' partsupp rows spans 20M
+    * part keys, so its range kept every lineitem row, all 600M of which the orders join then
+    * spilled past. Changes no plan
+    */
+  case LargeBuildRowFilter extends Optimization("large_build_row_filter")
+
+  /**
+    * A spilled hash join build (`spill_join`) keeps a Bloom filter of the keys of every row it
+    * routes; a probe row whose partition was written out but whose key the filter rules out goes to
+    * the in-memory table, which can't match it (inner and semi joins drop it, left and anti joins
+    * emit it unmatched), instead of to the partition's probe file. TPC-DS q78 at SF100 with -Xmx8g
+    * wrote ~34M probe rows per spilled join, nearly all unmatched; now 0.2M. Changes no plan, and
+    * nothing when the build fits
+    */
+  case SpillJoinProbeBloom extends Optimization("spill_join_probe_bloom")
+
+  /**
+    * A spill tail split into one task per spilled partition builds each partition's join on its
+    * task's thread, instead of in tasks of the same runner (`parallel_join_build`): every worker
+    * holds a tail task then, so the build's tasks queued behind them would never run. TPC-H q9 at
+    * SF10 with a 1536m heap hung so until its timeout. Changes no plan, and nothing when no build
+    * spills
+    */
+  case SpillTailLocalBuilds extends Optimization("spill_tail_local_builds")
+
 end Optimization
 
 object Optimization:

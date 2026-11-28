@@ -27,7 +27,9 @@ import java.util.concurrent.atomic.AtomicLong
   *   - `Bitmap`: one bit per value of [lo, hi], exact. Used when the range is dense enough.
   *   - `Bloom`: a register-blocked Bloom filter (one 64-bit word per key, 4 bits set) within [lo,
   *     hi], with about 1% false positives at 16 bits per key.
-  *   - `Range`: only [lo, hi], for builds with more keys than [[RowKeyFilter.MaxKeys]].
+  *   - `Range`: only [lo, hi], for builds with more keys than [[RowKeyFilter.MaxKeys]] (unless,
+  *     with `large_build_row_filter`, their range fits a bitmap of
+  *     [[RowKeyFilter.MaxLargeBitmapBits]]).
   *
   * A Bloom filter over at most [[RowKeyFilter.MaxSortedKeys]] build rows also keeps their keys
   * sorted (`sorted`), so that [[mayIntersect]] can tell exactly whether a Parquet row group's [min,
@@ -333,10 +335,26 @@ object RowKeyFilter:
     (1L << h) | (1L << (h >>> 6)) | (1L << (h >>> 12)) | (1L << (h >>> 18))
 
   /**
-    * The filter for the build keys at rows `rows(0 until n)` (all non-NULL) of `keys`, whose range
-    * is [lo, hi], or None for keys that are not integer vectors
+    * The most bits (16 MB) of a bitmap over a build with more than [[MaxKeys]] rows
+    * (`large_build_row_filter`)
     */
-  def of(keys: Vec, rows: Array[Int], n: Int, lo: Long, hi: Long): Option[RowKeyFilter] =
+  val MaxLargeBitmapBits: Long = 1L << 27
+
+  /**
+    * The filter for the build keys at rows `rows(0 until n)` (all non-NULL) of `keys`, whose range
+    * is [lo, hi], or None for keys that are not integer vectors. With `largeBitmaps`, a build with
+    * more than [[MaxKeys]] rows whose range spans at most [[MaxLargeBitmapBits]] values gets a
+    * bitmap instead of the range alone: e.g. TPC-H q9's green parts at SF100, 4.3M partsupp rows
+    * over 20M part keys, which a range keeps all of
+    */
+  def of(
+      keys: Vec,
+      rows: Array[Int],
+      n: Int,
+      lo: Long,
+      hi: Long,
+      largeBitmaps: Boolean = false
+  ): Option[RowKeyFilter] =
     val ints: Array[Int] =
       keys match
         case v: IntVec =>
@@ -357,10 +375,11 @@ object RowKeyFilter:
       else
         longs(rows(j))
     // hi - lo + 1 overflows only for ranges far beyond any bitmap
-    val span = hi - lo + 1
-    if n > MaxKeys then
+    val span  = hi - lo + 1
+    val large = n > MaxKeys
+    if large && !(largeBitmaps && span > 0 && span <= MaxLargeBitmapBits) then
       Some(RowKeyFilter(Kind.Range, lo, hi, null, 0, n))
-    else if span > 0 && (span <= SmallBitmap || span <= BitmapBits.toLong * n) then
+    else if large || (span > 0 && (span <= SmallBitmap || span <= BitmapBits.toLong * n)) then
       val bits = new Array[Long](((span + 63) >>> 6).toInt)
       var j    = 0
       while j < n do

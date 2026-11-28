@@ -114,6 +114,12 @@ trait PhysicalSteps:
       j.withCodeProbe(false)
     if enabled(Optimization.SpillJoin) then
       j.withSpill(true)
+    if !enabled(Optimization.LargeBuildRowFilter) then
+      j.withLargeRowFilters(false)
+    if !enabled(Optimization.SpillJoinProbeBloom) then
+      j.withSpillProbeBloom(false)
+    if !enabled(Optimization.SpillTailLocalBuilds) then
+      j.withLocalSpillBuilds(false)
 
   /** The physical passes over a lowered plan: column pruning (with scan filters), parallelism */
   private[plan] def optimizePhysical(op: Operator): Operator =

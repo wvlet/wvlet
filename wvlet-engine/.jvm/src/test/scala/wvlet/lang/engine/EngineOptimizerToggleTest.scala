@@ -364,7 +364,16 @@ class EngineOptimizerToggleTest extends UniTest:
     // ScanDecodeBudgetTest checks that the flag lets every part run at once
     Optimization.BoundScanDecode -> "Changes how many scan parts decode at once, not the plan",
     // EngineConcurrentJoinBuildsTest checks the order of the builds
-    Optimization.BreakerBuildsFirst -> "Changes the order in which join builds run, not the plan"
+    Optimization.BreakerBuildsFirst -> "Changes the order in which join builds run, not the plan",
+    // RowKeyFilterTest checks the bitmap past MaxKeys
+    Optimization.LargeBuildRowFilter ->
+      "Changes which per-row filter a large join build sets, not the plan",
+    // JoinSpillTest checks spilled joins with and without the Bloom filter
+    Optimization.SpillJoinProbeBloom ->
+      "Changes which probe rows of a spilled join go to files, not the plan",
+    // JoinSpillTest checks that split spill tails build their partitions without hanging
+    Optimization.SpillTailLocalBuilds ->
+      "Changes which threads build spilled partitions' joins, not the plan"
   )
 
   override def afterAll: Unit =

@@ -202,7 +202,10 @@ class OptimizerOptionsTest extends UniTest:
         "spill_sort",
         "spill_window",
         "bound_scan_decode",
-        "breaker_builds_first"
+        "breaker_builds_first",
+        "large_build_row_filter",
+        "spill_join_probe_bloom",
+        "spill_tail_local_builds"
       )
   }
 
