@@ -73,17 +73,18 @@ object RuntimeFilter:
   /**
     * Set the filters of one build key `keys` (at rows `rows(0 until n)`, all non-NULL), computing
     * its range and its per-row filter once for all of them (a probe-side UNION ALL gives each input
-    * scan its own filter)
+    * scan its own filter). `largeBitmaps`: see [[RowKeyFilter.of]]
     */
   def setAll(
       filters: Seq[RuntimeFilter],
       keys: Vec,
       rows: Array[Int],
       n: Int,
-      runner: TaskRunner
+      runner: TaskRunner,
+      largeBitmaps: Boolean = false
   ): Unit = JoinBuildSteps
     .keyRange(keys, rows, n, runner)
     .foreach { bounds =>
-      lazy val perRow = RowKeyFilter.of(keys, rows, n, bounds._1, bounds._2)
+      lazy val perRow = RowKeyFilter.of(keys, rows, n, bounds._1, bounds._2, largeBitmaps)
       filters.foreach(_.set(bounds, perRow))
     }

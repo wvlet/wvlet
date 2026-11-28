@@ -193,6 +193,86 @@ class JoinSpillTest extends UniTest:
     spillFolders shouldBe Nil
   }
 
+  test("should build spilled partitions in split tail tasks without waiting on queued tasks") {
+    // Every partition build is large enough to build in tasks: a split tail's tasks hold every
+    // worker, so builds in tasks of the same runner would wait forever (TPC-H q9, SF10, 1536m)
+    val fact = writeParquet(
+      "fact2",
+      "range::bigint as id, (range % 60000)::bigint as k",
+      200000,
+      10000
+    )
+    val dim    = writeParquet("dim2", "range::bigint as k, 'name#' || range as name", 50000, 50000)
+    def engine =
+      val e = engineOf()
+      e.catalog.registerParquet("fact", fact)
+      e.catalog.registerParquet("dim", dim)
+      e
+    val q        = "select f.id, d.name from fact f join dim d on f.k = d.k"
+    val expected = sortedRows(run(engine, q))
+    val spilling = engine.withSpillThreshold(512L * 1024)
+    val key      = "wvlet.engine.partitionedJoinMinRows"
+    val split    = JoinSpill.splitTails.get()
+    val pool     = java.util.concurrent.Executors.newSingleThreadExecutor()
+    System.setProperty(key, "1")
+    try
+      val f = pool.submit(() => sortedRows(run(spilling, q)))
+      f.get(120, java.util.concurrent.TimeUnit.SECONDS) shouldBe expected
+    finally
+      System.clearProperty(key)
+      pool.shutdownNow()
+    JoinSpill.splitTails.get() > split shouldBe true
+  }
+
+  test("should join probe rows the Bloom filter rules out in memory, for every join kind") {
+    // 39 of 40 probe keys have no build row: a spilled build's Bloom filter keeps those out of the
+    // probe files, and the in-memory table drops them or emits them unmatched
+    val fact = writeParquet(
+      "fact3",
+      "range::bigint as id, range::bigint as k, (range % 13)::bigint as k2",
+      200000,
+      10000
+    )
+    val dim = writeParquet(
+      "dim3",
+      "(range * 40)::bigint as k, ((range * 40) % 13)::bigint as k2, 'name#' || range as name",
+      5000,
+      5000
+    )
+    def engine(opts: OptimizerOptions) =
+      val e = engineOf(opts)
+      e.catalog.registerParquet("fact", fact)
+      e.catalog.registerParquet("dim", dim)
+      e
+    val base     = OptimizerOptions().withDisabled(Optimization.SpillAggregation)
+    val inMemory = engine(base)
+    val bloom    = engine(base).withSpillThreshold(256L * 1024)
+    val noBloom  = engine(base.withDisabled(Optimization.SpillJoinProbeBloom)).withSpillThreshold(
+      256L * 1024
+    )
+    Seq(
+      "select f.id, d.name from fact f join dim d on f.k = d.k",
+      "select f.id, d.name from fact f left join dim d on f.k = d.k",
+      "select id from fact f where not exists (select 1 from dim d where d.k = f.k)",
+      "select id from fact where k in (select k from dim)",
+      "select f.id, d.name from fact f full join dim d on f.k = d.k",
+      // Keys of two columns hash by column for the filter
+      "select f.id, d.name from fact f left join dim d on f.k = d.k and f.k2 = d.k2"
+    ).foreach { q =>
+      val expected                  = sortedRows(run(inMemory, q))
+      val skipped                   = JoinSpill.bloomSkippedRows.get()
+      val (actual, evicted, joined) = spills(sortedRows(run(bloom, q)))
+      debug(s"${q}: ${evicted} partitions evicted, ${joined} joined")
+      evicted > 0 shouldBe true
+      actual shouldBe expected
+      JoinSpill.bloomSkippedRows.get() > skipped shouldBe true
+      val before = JoinSpill.bloomSkippedRows.get()
+      sortedRows(run(noBloom, q)) shouldBe expected
+      JoinSpill.bloomSkippedRows.get() shouldBe before
+    }
+    spillFolders shouldBe Nil
+  }
+
   test("should split a spilled partition again when it does not fit") {
     val inMemory = engineOf()
     // No headroom: every partition is written, and every partition's build splits once more

@@ -95,6 +95,28 @@ class RowKeyFilterTest extends UniTest:
     f.acceptedIn(7L, 100L) shouldBe 3.0
   }
 
+  test("should keep a bitmap for builds above the key limit whose range fits one") {
+    // Every 5th key of [0, 5 * n): 4.3M partsupp rows of green parts at SF100 are alike
+    val n    = RowKeyFilter.MaxKeys + 1
+    val keys = Array.tabulate(n)(i => 5L * i)
+    val v    = LongVec(PType.Int64, keys, null)
+    val f    = RowKeyFilter.of(v, keys.indices.toArray, n, 0L, keys.last, largeBitmaps = true).get
+    f.kind shouldBe RowKeyFilter.Kind.Bitmap
+    (0L to 40L).filter(f.mayContain) shouldBe Seq(0L, 5L, 10L, 15L, 20L, 25L, 30L, 35L, 40L)
+    f.mayContain(keys.last) shouldBe true
+    f.mayContain(keys.last - 1) shouldBe false
+    // A range past the bitmap cap keeps the range alone
+    val wide = RowKeyFilter.of(
+      LongVec(PType.Int64, Array(0L, RowKeyFilter.MaxLargeBitmapBits), null),
+      Array(0, 1),
+      n,
+      0L,
+      RowKeyFilter.MaxLargeBitmapBits,
+      largeBitmaps = true
+    )
+    wide.get.kind shouldBe RowKeyFilter.Kind.Range
+  }
+
   test("should drop NULL probe keys and read int keys") {
     val f     = filterOf(Array(1L, 3L))
     val probe = IntVec(PType.Int32, Array(1, 2, 3, 3, 1), Array(false, false, false, true, false))

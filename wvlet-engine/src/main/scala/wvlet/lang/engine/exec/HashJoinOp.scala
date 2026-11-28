@@ -53,6 +53,18 @@ final class JoinBuild(
     */
   private[exec] var spillDepth: Int = 0
 
+  /**
+    * Whether a spilled build keeps a Bloom filter of its keys, by which probe rows of evicted
+    * partitions that match nothing skip the probe files (`spill_join_probe_bloom`)
+    */
+  var spillProbeBloom: Boolean = true
+
+  /**
+    * Whether a join copy joining only some of the spilled partitions (one task of a split spill
+    * tail) builds them on its own thread (`spill_tail_local_builds`)
+    */
+  var localSpillBuilds: Boolean = true
+
   /** The spilled partitions, or null when the build fits in memory */
   @volatile
   private var spilled: JoinSpill = null
@@ -169,6 +181,12 @@ final class JoinBuild(
   /** Whether a large flat table keeps a Bloom filter of its keys (`probe_miss_filter`) */
   var missFilter: Boolean = false
 
+  /**
+    * Whether a build with more than [[RowKeyFilter.MaxKeys]] rows still sets per-row bitmap filters
+    * when its key range fits one (`large_build_row_filter`)
+    */
+  var largeRowFilters: Boolean = true
+
   /** Whether narrow flat entries fit the row number in fewer bits (`narrow_join_entries`) */
   var narrowEntries: Boolean = true
 
@@ -215,7 +233,7 @@ final class JoinBuild(
       val c = x.compact()
       if spilled == null && !input.tryReserve(JoinBuild.inputBytes(c)) then
         // The buffered rows move to the partitions, which count them again
-        val s = JoinSpill(right.schema, rightKeys, memory, spillDepth)
+        val s = JoinSpill(right.schema, rightKeys, memory, spillDepth, spillProbeBloom)
         input.release()
         filterKeys = FilterKeys.of(filters, rightKeys)
         b.foreach { y =>
@@ -286,7 +304,7 @@ final class JoinBuild(
     if spilled == null then
       filters
         .groupBy(_.key)
-        .foreach((k, fs) => RuntimeFilter.setAll(fs, rawKeys(k), valid, nv, steps))
+        .foreach((k, fs) => RuntimeFilter.setAll(fs, rawKeys(k), valid, nv, steps, largeRowFilters))
     else if filterKeys != null then
       // From every build key, not only the kept partitions'
       filterKeys.set(steps)
@@ -856,6 +874,7 @@ class HashJoinOp(
       partJoin = null
     // The last probe of a spilled build: its files are no longer read (also after an early close)
     if finishesSpill && joinBuild.isSpilled then
+      joinBuild.spillState.releaseBloom()
       (spillRange._1 until spillRange._2).foreach(joinBuild.spillState.delete)
     // A shared build's right input belongs to the join that made the build
     if shared == null then
@@ -882,6 +901,21 @@ class HashJoinOp(
 
   def withUnmatchedOnly(enabled: Boolean): this.type =
     unmatchedOnly = enabled && kind == JoinKind.Left && residual.isEmpty
+    this
+
+  /** Whether a spilled build keeps a Bloom filter for its probe rows (`spill_join_probe_bloom`) */
+  def withSpillProbeBloom(enabled: Boolean): this.type =
+    joinBuild.spillProbeBloom = enabled
+    this
+
+  /** Whether split spill tails build partitions on their own thread (`spill_tail_local_builds`) */
+  def withLocalSpillBuilds(enabled: Boolean): this.type =
+    joinBuild.localSpillBuilds = enabled
+    this
+
+  /** Whether builds past `RowKeyFilter.MaxKeys` rows may set bitmaps (`large_build_row_filter`) */
+  def withLargeRowFilters(enabled: Boolean): this.type =
+    joinBuild.largeRowFilters = enabled
     this
 
   def withMissFilter(enabled: Boolean): this.type =
@@ -1096,7 +1130,7 @@ class HashJoinOp(
         kind,
         residual,
         schema,
-        buildRunner = joinBuild.buildRunner,
+        buildRunner = partitionBuildRunner,
         nullsEqual = nullsEqual,
         exclude = exclude
       ).withFlagsOf(this)
@@ -1110,6 +1144,16 @@ class HashJoinOp(
     }
 
   end partitionJoin
+
+  // The runner of the spilled partitions' builds. A copy joining only some partitions runs as one
+  // task of a split spill tail, beside up to `parallelism` others: building in tasks of the same
+  // runner there would wait for tasks queued behind the tail tasks, which hold every worker (TPC-H
+  // q9 at SF10 with a 1536m heap hung so), so it builds on its own thread
+  private def partitionBuildRunner: TaskRunner =
+    if !joinBuild.localSpillBuilds || spillRange == (0, JoinSpill.Partitions) then
+      joinBuild.buildRunner
+    else
+      TaskRunner.Sequential
 
   /** A join probing its build alone frees it once its probe input and unmatched rows are done */
   private def freeOwnBuild(): Unit =

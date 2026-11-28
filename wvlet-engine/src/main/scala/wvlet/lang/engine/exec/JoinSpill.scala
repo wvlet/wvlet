@@ -33,6 +33,14 @@ import scala.collection.mutable
   * so NULL-equal keys (INTERSECT / EXCEPT) still meet. Built by one thread; probe files take blocks
   * from several
   *
+  * With `probeBloom` (`spill_join_probe_bloom`), every routed row's key hash (kept partitions' too,
+  * so that a partition evicted late is covered) goes into one Bloom filter of a fixed size
+  * ([[JoinSpill.BloomFraction]] of the spill threshold). A probe row of an evicted partition whose
+  * key the filter rules out then joins the in-memory table instead of going to the partition's
+  * probe file: no kept build row has a key of its partition, so it matches nothing there, and the
+  * join drops it (inner, semi) or emits it unmatched (left, anti), as the partition's join would
+  * have. The filter is dropped when the build fills it too much to rule out many keys
+  *
   * @param depth
   *   0 for a join's own build, 1 for the build of an evicted partition split again
   */
@@ -40,7 +48,8 @@ final class JoinSpill(
     schema: Schema,
     keys: IndexedSeq[VExpr],
     memory: MemoryContext,
-    val depth: Int
+    val depth: Int,
+    probeBloom: Boolean = false
 ):
   import JoinSpill.*
 
@@ -70,14 +79,47 @@ final class JoinSpill(
   private val pendingBytes = new Array[Long](Partitions)
   private var pendingTotal = 0L
 
+  // The Bloom filter of every routed row's key hash, null without `probeBloom` or once dropped,
+  // and its reservation
+  private val bloomMemory = memory.child()
+  @volatile
+  private var bloom: Array[Long] = null
+
+  private var bloomShift = 0
+  // Rows added, and past how many the filter would be too full (a fill of MaxBloomFill at 4 bits
+  // per row): a build of more rows drops it at once instead of filling it in vain
+  private var bloomRows    = 0L
+  private var bloomMaxRows = 0L
+  // A split partition's probe rows already passed the filter of the build it came from
+  if probeBloom && depth == 0 then
+    val words = Integer.highestOneBit(
+      math.max(
+        MinBloomWords,
+        math.min(MaxBloomWords, memory.spillThresholdBytes / BloomFraction / 8).toInt
+      )
+    )
+    bloomMemory.reserve(8L * words)
+    bloom = new Array[Long](words)
+    bloomShift = 64 - Integer.numberOfTrailingZeros(words)
+    bloomMaxRows = (-math.log(1 - MaxBloomFill) * words * 64 / 4).toLong
+
   /** Route the rows of a compacted batch to their partitions */
   def add(c: Batch): Unit =
     val n = c.size
     if n == 0 then
       return
-    val parts = partitionsOf(hasher, keys.map(_.eval(c)).toArray, n, seed)
-    val rows  = rowsByPartition(parts, n)
-    var p     = 0
+    val raw   = keys.map(_.eval(c)).toArray
+    val h     = seededHashes(hasher, raw, n, seed)
+    val parts = partitionsOf(h, raw, n)
+    if bloom != null then
+      bloomRows += n
+      if bloomRows > bloomMaxRows then
+        dropBloom()
+        bloomsDropped.incrementAndGet()
+      else
+        addToBloom(bloomHashes(colHashers, raw, n, h), raw, n)
+    val rows = rowsByPartition(parts, n)
+    var p    = 0
     while p < Partitions do
       val r = rows(p)
       if r != null then
@@ -150,6 +192,51 @@ final class JoinSpill(
       pendingTotal -= pendingBytes(p)
       pendingBytes(p) = 0
 
+  // One hasher per key column for the Bloom filter's hashes of keys of several columns
+  private val colHashers = bloomHashers(types)
+
+  // Rows with a NULL key stay out: they never match (or, NULL-equal, go to partition 0 regardless)
+  private def addToBloom(h: Array[Long], raw: Array[Vec], n: Int): Unit =
+    val b = bloom
+    var i = 0
+    while i < n do
+      if !anyNull(raw, i) then
+        val x = h(i)
+        b((x >>> bloomShift).toInt) |= RowKeyFilter.maskOf(x)
+      i += 1
+
+  /**
+    * Whether the build may have a row whose Bloom hash ([[JoinSpill.bloomHashes]]) is `x` (true
+    * without a filter). Only for probe rows with no NULL key
+    */
+  private[exec] def mayContain(x: Long): Boolean =
+    val b = bloom
+    b == null || {
+      val m = RowKeyFilter.maskOf(x)
+      (b((x >>> bloomShift).toInt) & m) == m
+    }
+
+  /** Whether probes test the Bloom filter */
+  def hasBloom: Boolean = bloom != null
+
+  // Drop a filter whose set bits would let most absent keys through (4 bits per key: a key passes
+  // about as often as 4 bits of a word are all set)
+  private def checkBloom(): Unit =
+    val b = bloom
+    if b != null then
+      var set = 0L
+      var i   = 0
+      while i < b.length do
+        set += java.lang.Long.bitCount(b(i))
+        i += 1
+      if set > (b.length.toLong * 64 * MaxBloomFill).toLong then
+        dropBloom()
+        bloomsDropped.incrementAndGet()
+
+  private def dropBloom(): Unit =
+    bloom = null
+    bloomMemory.release()
+
   /** The rows written to build files */
   def spilledRows: Long = buildFiles.iterator.filter(_ != null).map(_.rows).sum
 
@@ -168,6 +255,10 @@ final class JoinSpill(
         if buildFiles(p) != null then
           buildFiles(p).finish()
       p += 1
+    if anyEvicted then
+      checkBloom()
+    else
+      dropBloom()
     kept.toSeq.flatMap(_.toSeq)
 
   /** Return the kept partitions' reservations, once the build counts its table instead */
@@ -186,13 +277,19 @@ final class JoinSpill(
       probeFiles(p).appendBlock(block, c.size, bytes)
     }
 
-  /** Close the probe files: every probe of the build has routed its rows */
+  /**
+    * Close the probe files and drop the Bloom filter: every probe of the build has routed its rows
+    */
   def finishProbes(): Unit = synchronized {
+    dropBloom()
     probeFiles.foreach { f =>
       if f != null then
         f.finish()
     }
   }
+
+  /** Drop the Bloom filter and return its reservation (after an early close) */
+  def releaseBloom(): Unit = synchronized(dropBloom())
 
   /** Delete the files of partition `p`, once joined (or after an early close) */
   def delete(p: Int): Unit =
@@ -242,10 +339,84 @@ object JoinSpill:
   /** How many times a spilled partition's build may spill again, by another hash */
   inline val MaxDepth = 1
 
-  /** The partition of each row: by a seeded hash of its keys, 0 when a key is NULL */
-  def partitionsOf(hasher: GroupTable, keys: Array[Vec], n: Int, seed: Int): Array[Int] =
+  /** The share of the spill threshold a spilled build's Bloom filter takes (one 64th) */
+  inline val BloomFraction = 64L
+
+  /** The Bloom filter's size in 64-bit words, at least and at most (8 KB to 256 MB) */
+  inline val MinBloomWords = 1 << 10
+  inline val MaxBloomWords = 1 << 25
+
+  /** Above this share of set bits, a spilled build drops its Bloom filter */
+  inline val MaxBloomFill = 0.7
+
+  /** Probe rows of evicted partitions a router tests before deciding to keep testing */
+  inline val BloomSampleRows = 1 << 16
+
+  /** Above this share of tested rows passing, a router stops testing the Bloom filter */
+  inline val MaxBloomPassRate = 0.9
+
+  /** Bloom filters dropped as too full, and probe rows they ruled out (for tests) */
+  val bloomsDropped: AtomicLong    = AtomicLong(0)
+  val bloomSkippedRows: AtomicLong = AtomicLong(0)
+
+  /** The per-column hashers of [[bloomHashes]], none for a key of one column */
+  def bloomHashers(types: IndexedSeq[PType]): IndexedSeq[GroupTable] =
+    if types.size == 1 then
+      IndexedSeq.empty
+    else
+      types.map(t => GroupTable(IndexedSeq(t)))
+
+  /**
+    * The Bloom filter's 64-bit hash of each row's keys: a remix of the seeded key hash `h` for one
+    * key column, so that its bits are not those picking the partition; for several columns, each
+    * column's own hash mixed in turn. [[GroupTable]] combines columns as `31 * h + x` into 32 bits,
+    * which keeps few distinct values for small integer keys (TPC-DS q78's (year, item, customer):
+    * ~8M sums for ~10^11 pairs), so a filter over it would rule out almost nothing
+    */
+  def bloomHashes(
+      hashers: IndexedSeq[GroupTable],
+      raw: Array[Vec],
+      n: Int,
+      h: Array[Int]
+  ): Array[Long] =
+    val out = new Array[Long](n)
+    if hashers.isEmpty then
+      var i = 0
+      while i < n do
+        out(i) = RowKeyFilter.mix(h(i).toLong ^ 0x2545f4914f6cdd1dL)
+        i += 1
+    else
+      var k = 0
+      while k < hashers.size do
+        val hk = hashers(k).keyHashes(Array(raw(k)), n)
+        var i  = 0
+        while i < n do
+          out(i) = RowKeyFilter.mix(out(i) * 0x9e3779b97f4a7c15L + (hk(i) & 0xffffffffL))
+          i += 1
+        k += 1
+    out
+
+  private inline def anyNull(raw: Array[Vec], i: Int): Boolean =
+    var k = 0
+    var r = false
+    while k < raw.length && !r do
+      val nl = raw(k).nulls
+      r = nl != null && nl(i)
+      k += 1
+    r
+
+  /** The seeded hash of each row's keys */
+  def seededHashes(hasher: GroupTable, keys: Array[Vec], n: Int, seed: Int): Array[Int] =
     val h = hasher.keyHashes(keys, n)
     AggSpillRouter.reseed(h, n, seed)
+    h
+
+  /** The partition of each row: by a seeded hash of its keys, 0 when a key is NULL */
+  def partitionsOf(hasher: GroupTable, keys: Array[Vec], n: Int, seed: Int): Array[Int] =
+    partitionsOf(seededHashes(hasher, keys, n, seed), keys, n)
+
+  /** The partition of each row by its seeded hash `h`, 0 when a key is NULL */
+  def partitionsOf(h: Array[Int], keys: Array[Vec], n: Int): Array[Int] =
     val out = new Array[Int](n)
     var i   = 0
     while i < n do
@@ -261,12 +432,16 @@ object JoinSpill:
     }
     out
 
-  /** The rows of each partition in row order, null for a partition without rows */
+  /**
+    * The rows of each partition in row order, null for a partition without rows; rows of partition
+    * -1 belong to none
+    */
   def rowsByPartition(parts: Array[Int], n: Int): Array[Array[Int]] =
     val counts = new Array[Int](Partitions)
     var i      = 0
     while i < n do
-      counts(parts(i)) += 1
+      if parts(i) >= 0 then
+        counts(parts(i)) += 1
       i += 1
     val out = new Array[Array[Int]](Partitions)
     var p   = 0
@@ -278,8 +453,9 @@ object JoinSpill:
     i = 0
     while i < n do
       val q = parts(i)
-      out(q)(pos(q)) = i
-      pos(q) += 1
+      if q >= 0 then
+        out(q)(pos(q)) = i
+        pos(q) += 1
       i += 1
     out
 
@@ -294,22 +470,50 @@ object JoinSpill:
       keys: IndexedSeq[VExpr],
       buildTypes: IndexedSeq[PType]
   ):
-    private val hasher   = GroupTable(buildTypes)
-    private val buffered = Array.fill(Partitions)(mutable.ArrayBuffer.empty[Batch])
-    private var bytes    = 0L
+    private val hasher     = GroupTable(buildTypes)
+    private val colHashers = bloomHashers(buildTypes)
+    private val buffered   = Array.fill(Partitions)(mutable.ArrayBuffer.empty[Batch])
+    private var bytes      = 0L
+    // Whether this copy tests the build's Bloom filter, and the evicted rows it tested and passed
+    private var testing = spill.hasBloom
+    private var tested  = 0L
+    private var passed  = 0L
 
-    /** The rows of `b` in kept partitions (null for none); buffers the others */
+    /**
+      * The rows of `b` to probe the in-memory table with (null for none): those of kept partitions,
+      * and those of evicted partitions the Bloom filter rules out; buffers the others
+      */
     def route(b: Batch): Batch =
       val n     = b.size
-      val parts = partitionsOf(hasher, keys.map(_.eval(b)).toArray, n, spill.seed)
-      val keep  = new Array[Int](n)
-      var nk    = 0
-      var i     = 0
+      val raw   = keys.map(_.eval(b)).toArray
+      val h     = seededHashes(hasher, raw, n, spill.seed)
+      val parts = partitionsOf(h, raw, n)
+      // The Bloom hashes, once a row of an evicted partition needs them
+      var bh: Array[Long] = null
+      val keep            = new Array[Int](n)
+      var nk              = 0
+      var i               = 0
+      var t               = 0L
+      var ps              = 0L
       while i < n do
-        if !spill.evicted(parts(i)) then
+        val p = parts(i)
+        if !spill.evicted(p) then
           keep(nk) = i
           nk += 1
+        else if testing && !anyNull(raw, i) then
+          t += 1
+          if bh == null then
+            bh = bloomHashes(colHashers, raw, n, h)
+          if spill.mayContain(bh(i)) then
+            ps += 1
+          else
+            // Its partition's build rows don't have its key: it matches nothing
+            keep(nk) = i
+            nk += 1
+            parts(i) = -1
         i += 1
+      if t > 0 then
+        countTested(t, ps)
       if nk == n then
         return b
       val rows = rowsByPartition(parts, n)
@@ -327,6 +531,19 @@ object JoinSpill:
         null
       else
         b.take(java.util.Arrays.copyOf(keep, nk), nk)
+
+    end route
+
+    private def countTested(t: Long, ps: Long): Unit =
+      tested += t
+      passed += ps
+      bloomSkippedRows.addAndGet(t - ps)
+      if tested >= BloomSampleRows then
+        // A filter passing most rows costs a lookup per row for little
+        if passed > tested * MaxBloomPassRate then
+          testing = false
+        tested = 0L
+        passed = 0L
 
     /** Append every buffered row to its probe file */
     def flush(): Unit =
