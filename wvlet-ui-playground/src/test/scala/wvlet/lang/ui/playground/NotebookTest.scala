@@ -14,7 +14,6 @@
 package wvlet.lang.ui.playground
 
 import wvlet.lang.api.LinePosition
-import wvlet.lang.compiler.lsp.StdLibReference
 import wvlet.uni.test.UniTest
 
 /** The notebook's text form, its markdown, and running a cell with the cells above it */
@@ -58,15 +57,6 @@ class NotebookTest extends UniTest:
     PlaygroundEngine.dropNotebookComments(
       Seq("-- %% [markdown]", "-- ## Title", "-- %%", "-- my note", "select 1")
     ) shouldBe Seq("-- my note", "select 1")
-  }
-
-  test("should open a function as its docs and one cell per example") {
-    val lower = StdLibReference.entries.find(_.name == "lower").get
-    val cells = NotebookText.ofFunction(lower)
-    cells.head.kind shouldBe Markdown
-    cells.head.text shouldContain "## `lower`"
-    cells.head.text shouldContain "(#example="
-    cells.tail.map(_.text) shouldBe Seq("select 'Wvlet'.lower")
   }
 
   test("should put top-level clauses of a one-line example on their own lines") {

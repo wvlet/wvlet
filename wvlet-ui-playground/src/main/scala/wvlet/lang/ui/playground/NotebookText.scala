@@ -13,8 +13,6 @@
  */
 package wvlet.lang.ui.playground
 
-import wvlet.lang.compiler.lsp.StdLibEntry
-
 /** The kind of a notebook cell: a query, or text in markdown */
 enum CellKind:
   case Code
@@ -202,39 +200,5 @@ object NotebookText:
     sb.result()
 
   end formatQuery
-
-  /**
-    * The notebook of a stdlib function: its signature and description, with links to the bundled
-    * examples that call it, then one cell per example
-    */
-  def ofFunction(e: StdLibEntry): Seq[CellSource] =
-    val md = Seq.newBuilder[String]
-    md += s"## `${e.label}`"
-    md += ""
-    md += s"**${e.category.title}** · `${e.signature}`"
-    e.typeParam.foreach(t => md += s"T is one of: ${t}")
-    md += ""
-    if e.description.nonEmpty then
-      md += e.description
-      md += ""
-    if e.engines.nonEmpty then
-      md += s"Specialized for these engines only: ${e.engines}"
-      md += ""
-    val used = Reference.examplesUsing(e)
-    if used.nonEmpty then
-      md += "Used in: " +
-        used
-          .map(x => s"[${Examples.categoryLabel(x.category)} › ${x.title}](#example=${x.path})")
-          .mkString(", ")
-      md += ""
-    val text     = CellSource(CellKind.Markdown, trimLines(md.result()))
-    val examples =
-      if e.examples.isEmpty then
-        Seq(CellSource(CellKind.Code, s"-- No example yet: try ${e.name} on a column here\n"))
-      else
-        e.examples.map(x => CellSource(CellKind.Code, formatQuery(Reference.queryOf(x).trim)))
-    text +: examples
-
-  end ofFunction
 
 end NotebookText

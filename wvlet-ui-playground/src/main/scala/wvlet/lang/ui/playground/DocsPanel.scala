@@ -20,8 +20,8 @@ import wvlet.uni.rx.Rx
 import wvlet.uni.ui.Input
 
 /**
-  * The Docs panel of the output panel: every stdlib function by category. A function opens as a
-  * notebook of its docs and examples.
+  * The Docs panel of the output panel: every stdlib function by category. A function opens the
+  * notebook page of its category at its docs and examples.
   */
 class DocsPanel(state: PlaygroundState) extends RxElement:
 
@@ -35,7 +35,7 @@ class DocsPanel(state: PlaygroundState) extends RxElement:
         code("n_name.upper"),
         ", ",
         code("price.round(2)"),
-        "). Pick a function to open its docs and examples as a notebook, with results computed in your browser. The ",
+        "). Pick a function to open the page of its category at its docs and examples, with results computed in your browser. The ",
         a(
           href   -> "https://wvlet.org/wvlet/docs/syntax/stdlib-reference",
           target -> "_blank",
@@ -71,7 +71,7 @@ class DocsPanel(state: PlaygroundState) extends RxElement:
                         data("current") -> selected.contains(e.key).toString,
                         titleAttr       -> e.description,
                         onclick         -> { () =>
-                          state.openFunction(e)
+                          state.functionPages.openFunction(e)
                         },
                         span(cls -> "pg-fn-name", e.name),
                         span(cls -> "pg-fn-args", e.label.drop(e.name.length))

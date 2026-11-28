@@ -1611,7 +1611,8 @@ summary.pg-engine-section__title {
 }
 
 .pg-result__table .uni-table__sort {
-    max-width: none;
+    max-width: 100%;
+    min-width: 0;
     margin: 0;
     overflow: visible;
     justify-content: center;
@@ -1619,7 +1620,10 @@ summary.pg-engine-section__title {
 
 .pg-result__table .uni-table__sort > span:first-child {
     display: block;
-    overflow: visible;
+    /* A name longer than its column reads from its start */
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
     white-space: pre;
     line-height: 1.2;
     font-family: var(--uni-font-mono);
@@ -1847,4 +1851,57 @@ summary.pg-engine-section__title {
 .pg-hscroll__thumb:hover,
 .pg-hscroll[data-dragging="true"] .pg-hscroll__thumb {
     background: rgb(128 128 128 / 0.45);
+}
+
+/* Function category pages: an entry per function, its examples with their results */
+/* An entry starts with the function's name, set off from the result above it */
+.pg-fn-entry {
+    margin-top: 14px;
+    padding-top: 12px;
+    border-top: 1px solid var(--uni-line);
+    scroll-margin-top: 12px;
+}
+
+.pg-fn-heading {
+    margin: 0 0 4px;
+    font-family: var(--uni-font-mono);
+    font-weight: 400;
+    font-size: 13px;
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+}
+
+.pg-fn-heading__name {
+    font-size: 15px;
+    font-weight: 700;
+    color: var(--uni-fg);
+}
+
+.pg-fn-heading__rest {
+    color: var(--uni-muted);
+}
+
+.pg-fn-entry .pg-md p {
+    margin-bottom: 4px;
+}
+
+.pg-fn-entry__detail {
+    color: var(--uni-muted);
+    font-size: var(--uni-font-size-sm);
+}
+
+.pg-fn-entry--flash {
+    animation: pg-flash 1.2s ease-out;
+}
+
+/* An example's query until its editor is built, as tall as the editor */
+.pg-fn-code {
+    margin: 0;
+    font-family: var(--uni-font-mono);
+    font-size: 13px;
+    line-height: 19px;
+    min-height: 22px;
+    padding-left: 10px;
+    background: var(--uni-panel);
+    overflow: hidden;
 }

@@ -308,6 +308,8 @@ export class MonacoEditor {
                 // scroll lets the page or the panel around it scroll
                 alwaysConsumeMouseWheel: false,
             },
+            // The cursor line is outlined only in the editor being typed in, not in every cell
+            renderLineHighlightOnlyWhenFocus: true,
             // No overview ruler strip on the right edge
             overviewRulerLanes: 0,
             overviewRulerBorder: false,

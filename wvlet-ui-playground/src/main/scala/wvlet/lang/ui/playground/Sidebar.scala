@@ -13,6 +13,7 @@
  */
 package wvlet.lang.ui.playground
 
+import org.scalajs.dom
 import wvlet.lang.compiler.lsp.StdLibEntry
 import wvlet.lang.compiler.lsp.StdLibReference
 import wvlet.lang.compiler.lsp.StdLibReferenceSection
@@ -25,6 +26,8 @@ import wvlet.uni.ui.Tab
 import wvlet.uni.ui.TabList
 import wvlet.uni.ui.TabPanel
 import wvlet.uni.ui.Tree
+
+import scala.scalajs.js
 
 /** A row of the example tree: a category or an example in it */
 enum ExampleNode:
@@ -46,9 +49,13 @@ enum FunctionNode:
   def key: String =
     this match
       case Category(s) =>
-        s"category:${s.category.id}"
+        FunctionNode.categoryKey(s.category.id)
       case Leaf(e) =>
         e.key
+
+object FunctionNode:
+  /** The key of a category's row */
+  def categoryKey(id: String): String = s"category:${id}"
 
 /** A row of the table browser: a table or one of its columns */
 enum TableNode:
@@ -108,7 +115,7 @@ class Sidebar(state: PlaygroundState) extends RxElement:
   ).withLabel("Examples")
     .withExpanded(expanded)
     .withSelected(state.selectedExample)
-    .withRowHeight(26)
+    .withRowHeight(Sidebar.rowHeight)
     .withTypeahead {
       case ExampleNode.Category(c, _) =>
         c.label
@@ -131,8 +138,7 @@ class Sidebar(state: PlaygroundState) extends RxElement:
   // Categories start folded; a search unfolds the ones it matches
   private val functionExpanded = Rx.variable(Set.empty[String])
 
-  // The highlighted row. Separate from state.selectedFunction, which names the open function and
-  // must not change when a category row is clicked
+  // The highlighted row: the function jumped to, or the open category
   private val functionRow = Rx.variable(Option.empty[String])
 
   private val functionRoots: Rx[Seq[FunctionNode]] = state
@@ -146,7 +152,23 @@ class Sidebar(state: PlaygroundState) extends RxElement:
 
   override def onMount(node: Any): Unit =
     subscriptions = Seq(
-      state.selectedFunction.run(k => functionRow := k),
+      Rx.join(state.openCategory, state.selectedFunction)
+        .run((c, f) => functionRow := f.orElse(c.map(FunctionNode.categoryKey))),
+      // Unfold what opened, also when a search that is on now ends, and scroll to it
+      state
+        .functionOpens
+        .run { _ =>
+          state
+            .openCategory
+            .get
+            .map(FunctionNode.categoryKey)
+            .foreach { k =>
+              functionExpanded.update(_ + k)
+              unfoldedBeforeSearch += k
+            }
+          // After the tab renders
+          js.timers.setTimeout(50)(revealFunctionRow())
+        },
       // Only a new query changes what is unfolded, not a return to the tab
       state
         .functionFilter
@@ -168,6 +190,25 @@ class Sidebar(state: PlaygroundState) extends RxElement:
   override def beforeUnmount: Unit =
     subscriptions.foreach(_.cancel)
     subscriptions = Nil
+
+  // Scroll the function list to the highlighted row, when a link or the page itself opened it
+  private def revealFunctionRow(): Unit =
+    val rows = StdLibReference
+      .filter(state.functionFilter.get)
+      .flatMap { s =>
+        val category = FunctionNode.Category(s)
+        if functionExpanded.get.contains(category.key) then
+          category +: s.entries.map(FunctionNode.Leaf(_))
+        else
+          Seq(category)
+      }
+    val i = rows.indexWhere(r => functionRow.get.contains(r.key))
+    Option(dom.document.querySelector(".pg-fn-tree [role=tree]")).foreach { e =>
+      val top     = i * Sidebar.rowHeight
+      val visible = top >= e.scrollTop && top + Sidebar.rowHeight <= e.scrollTop + e.clientHeight
+      if i >= 0 && !visible then
+        e.scrollTop = math.max(0, top - e.clientHeight / 3)
+    }
 
   private def functionTree = Tree[FunctionNode, String](
     functionRoots,
@@ -197,7 +238,7 @@ class Sidebar(state: PlaygroundState) extends RxElement:
   ).withLabel("Functions")
     .withExpanded(functionExpanded)
     .withSelected(functionRow)
-    .withRowHeight(26)
+    .withRowHeight(Sidebar.rowHeight)
     .withTypeahead {
       case FunctionNode.Category(s) =>
         s.category.title
@@ -206,15 +247,13 @@ class Sidebar(state: PlaygroundState) extends RxElement:
     }
     .onSelect {
       case FunctionNode.Leaf(e) =>
-        state.openFunction(e)
+        state.functionPages.openFunction(e)
         state.closeSidebarOnNarrow()
       case c: FunctionNode.Category =>
-        functionExpanded.update(s =>
-          if s.contains(c.key) then
-            s - c.key
-          else
-            s + c.key
-        )
+        // Only the arrow folds
+        functionExpanded.update(_ + c.key)
+        FunctionPage.find(c.s.category.id).foreach(state.functionPages.openCategory)
+        state.closeSidebarOnNarrow()
     }
 
   private val tableExpanded = Rx.variable(Set.empty[String])
@@ -285,7 +324,7 @@ class Sidebar(state: PlaygroundState) extends RxElement:
               ),
               div(
                 cls -> "pg-sidebar__note",
-                "The standard library by category. Pick a function to open its docs and examples. ",
+                "The standard library by category. Click a category to see all of its functions on one page, or a function to jump to it. ",
                 button(
                   tpe     -> "button",
                   cls     -> "pg-cell__link",
@@ -296,7 +335,20 @@ class Sidebar(state: PlaygroundState) extends RxElement:
                   "Show all in the Docs panel"
                 )
               ),
-              div(cls -> "pg-sidebar__tree", functionTree)
+              div(
+                cls -> "pg-sidebar__tree pg-fn-tree",
+                // The tree folds a row on a double click too, but here only the arrow folds
+                ondblclick -> { (e: dom.MouseEvent) =>
+                  val onArrow =
+                    e.target.asInstanceOf[dom.Element].closest(".uni-tree__chevron") != null
+                  if !onArrow then
+                    state
+                      .openCategory
+                      .get
+                      .foreach(c => functionExpanded.update(_ + FunctionNode.categoryKey(c)))
+                },
+                functionTree
+              )
             )
           case SidebarTab.Tables =>
             div(
@@ -318,3 +370,7 @@ class Sidebar(state: PlaygroundState) extends RxElement:
   end render
 
 end Sidebar
+
+object Sidebar:
+  /** The height of a row of the example and function lists, in pixels */
+  val rowHeight: Int = 26

@@ -16,7 +16,6 @@ package wvlet.lang.ui.playground
 import org.scalajs.dom
 import wvlet.lang.api.LinePosition
 import wvlet.lang.api.v1.query.QuerySelection
-import wvlet.lang.compiler.lsp.StdLibEntry
 import wvlet.lang.compiler.lsp.StdLibReference
 import wvlet.lang.engine.plan.Optimization
 import wvlet.uni.dom.SizeRange
@@ -113,6 +112,11 @@ class PlaygroundState extends LogSupport:
   // The Docs panel: its search text and the selected function's StdLibEntry.key
   val referenceFilter: RxVar[String]          = Rx.variable("")
   val selectedFunction: RxVar[Option[String]] = Rx.variable(None)
+  // The category of the open function page, by its StdLibCategory.id
+  val openCategory: RxVar[Option[String]] = Rx.variable(None)
+  // Counts opens of a function page, also of the one that is open
+  val functionOpens: RxVar[Int]    = Rx.variable(0)
+  val functionPages: FunctionPages = FunctionPages(this)
   // The search text of the sidebar's function list
   val functionFilter: RxVar[String] = Rx.variable("")
 
@@ -138,9 +142,13 @@ class PlaygroundState extends LogSupport:
     if PlaygroundState.isNarrow then
       sidebarOpen := false
 
-  private def newCell(src: CellSource, bundled: Boolean = false): Cell =
+  private def newCell(
+      src: CellSource,
+      bundled: Boolean = false,
+      doc: Option[FunctionDoc] = None
+  ): Cell =
     nextCellId += 1
-    Cell(nextCellId, src.kind, src.text, fixedText = bundled && src.kind == CellKind.Markdown)
+    Cell(nextCellId, src.kind, src.text, bundled && src.kind == CellKind.Markdown, doc)
 
   /**
     * Replace the notebook with these cells and run them
@@ -154,13 +162,34 @@ class PlaygroundState extends LogSupport:
         sources
       else
         sources :+ CellSource(CellKind.Code, "")
-    cells := cs.map(newCell(_, bundled))
+    openCategory := None
+    showCells(cs.map(newCell(_, bundled)))
     scrollToTop()
+
+  /** Replace the notebook with a function page */
+  def showDocPage(docs: Seq[FunctionDoc]): Unit =
+    example         := None
+    selectedExample := None
+    mode            := InputMode.Wvlet
+    showCells(
+      docs.map {
+        case d @ FunctionDoc.Example(x) =>
+          val c = newCell(CellSource(CellKind.Code, x.query), doc = Some(d))
+          // Not an edit: the cell's editor must not run it
+          c.lastRunText = x.query
+          c
+        case d =>
+          newCell(CellSource(CellKind.Markdown, ""), doc = Some(d))
+      }
+    )
+
+  private def showCells(cs: Seq[Cell]): Unit =
+    cells := cs
     runAll(opened = true)
 
   // A newly opened notebook starts at its top, not at the previous notebook's scroll position.
   // The notebook pane scrolls; on narrow screens the page itself does
-  private def scrollToTop(): Unit =
+  def scrollToTop(): Unit =
     def reset(): Unit = Try {
       Option(dom.document.querySelector(".pg-notebook-pane")).foreach(_.scrollTop = 0)
       if isNarrow then
@@ -179,18 +208,11 @@ class PlaygroundState extends LogSupport:
     setHash(s"example=${e.path}")
     openNotebook(NotebookText.ofExample(e), bundled = true)
 
-  /** Show a stdlib function as a notebook: its docs, then a cell per example */
-  def openFunction(e: StdLibEntry): Unit =
-    example          := None
-    selectedFunction := Some(e.key)
-    mode             := InputMode.Wvlet
-    setHash(s"function=${e.key}")
-    openNotebook(NotebookText.ofFunction(e), bundled = true)
-
   /** Show a query text (with or without cell markers) as a notebook */
   def openText(t: String, m: InputMode): Unit =
-    example := None
-    mode    := m
+    example          := None
+    selectedFunction := None
+    mode             := m
     openNotebook(NotebookText.parse(t))
 
   /** The notebook as text: what a share link and a saved file hold */
@@ -247,8 +269,11 @@ class PlaygroundState extends LogSupport:
   /** Run every code cell in order, then show the first one's output */
   def runAll(opened: Boolean = false): Unit =
     clearStale()
-    val code = cells.get.filter(_.isCode)
+    // The unchanged examples of a function page run by themselves, one at a time
+    val code = cells.get.filter(c => c.isCode && !c.isExampleAsIs)
     val outs = code.flatMap(c => execute(c, None, QuerySelection.Single, opened).map(c -> _))
+    if outs.isEmpty then
+      status := ""
     // Publish one output only: each one renders every open panel
     outs.lastOption.foreach(showStatus(_, _))
     outs.headOption.foreach(showOutput(_, _))
@@ -271,7 +296,17 @@ class PlaygroundState extends LogSupport:
   def focus(c: Cell): Unit =
     if !focused.get.contains(c.id) then
       focused := Some(c.id)
-      c.output.get.foreach(o => output := o)
+      if c.isWaiting then
+        runExample(c)
+      else if c.example.exists(_.isStarter) && c.output.get.isEmpty then
+        output := RunOutput()
+        status := ""
+      c.output
+        .get
+        .foreach { o =>
+          output := o
+          showStatus(c, o)
+        }
       // The cell ran before the dialect or the optimizations changed, or before the cells above
       // gained or lost lines, which its plan lines refer to
       if c.output.get.nonEmpty && (!c.lastSettings.contains(settings) || isShifted(c)) then
@@ -281,9 +316,16 @@ class PlaygroundState extends LogSupport:
         else
           repeat(c)
 
+  /** Run an unchanged example. The focus stays */
+  def runExample(c: Cell): Unit = execute(c, None, QuerySelection.Single).foreach { out =>
+    if focused.get.contains(c.id) then
+      output := out
+      showStatus(c, out)
+  }
+
   // A run would show the error of a broken cell above, or run an edit before typing stops
   private def isBlocked(c: Cell): Boolean =
-    mode.get == InputMode.Wvlet && {
+    mode.get == InputMode.Wvlet && !c.isExampleAsIs && {
       val (above, rest) = cells.get.span(_.id != c.id)
       above.exists(a => a.hasCode && !a.compiled) || (above ++ rest.take(1)).exists(_.isEdited)
     }
@@ -368,7 +410,7 @@ class PlaygroundState extends LogSupport:
           case InputMode.SQL =>
             (c.text.get, 0)
           case InputMode.Wvlet =>
-            NotebookText.upToCell(cs.map(_.source), i)
+            NotebookText.upToCell(FunctionPage.compiledWith(cs, i), i)
       c.lineOffset = offset
       c.lastPosition = position
       c.lastSelection = selection
@@ -437,7 +479,14 @@ class PlaygroundState extends LogSupport:
       wasCompiled: Boolean
   ): Unit =
     if mode.get == InputMode.Wvlet then
-      stale = stale ++ StaleCells.below(statusOf(cells.get.drop(from)), before, after, wasCompiled)
+      stale =
+        stale ++
+          StaleCells.below(
+            statusOf(cells.get.drop(from).filterNot(_.isExampleAsIs)),
+            before,
+            after,
+            wasCompiled
+          )
       runStaleAfter(0)
 
   // Run the stale cells from the top, each in its own task, so typing stays responsive
@@ -531,9 +580,17 @@ class PlaygroundState extends LogSupport:
   def deleteCell(c: Cell): Unit =
     val i = cells.get.indexWhere(_.id == c.id)
     cells.update(_.filterNot(_.id == c.id))
-    if focused.get.contains(c.id) then
+    val hadFocus = focused.get.contains(c.id)
+    if hadFocus then
       focused := None
     dropDefinitions(c, i)
+    // The right panel moves on to a neighbor, not staying on the deleted query
+    if hadFocus then
+      val (above, below) = cells.get.splitAt(i)
+      val neighbor       = (above.reverse ++ below).find(_.isCode)
+      if !neighbor.exists(_.output.get.nonEmpty) then
+        output := RunOutput()
+      neighbor.foreach(focus)
 
   /** Switch the language; each code cell is converted between Wvlet and SQL when it can be */
   def switchMode(m: InputMode): Unit =
@@ -542,34 +599,50 @@ class PlaygroundState extends LogSupport:
         .get
         .filter(_.isCode)
         .foreach { c =>
-          val current   = c.text.get
+          val current = c.text.get
+          // An unchanged example comes back as it was
+          val asIs      = c.example.filter(_ => c.isExampleAsIs)
           val converted =
             m match
+              case InputMode.Wvlet if asIs.isDefined =>
+                asIs.map(_.query)
               case InputMode.Wvlet =>
                 Try(engine.toWvlet(current)).toOption
               case InputMode.SQL =>
                 val out = engine.run(current, InputMode.Wvlet, SqlDialect.DuckDB)
                 Option.when(!out.hasError && out.sql.nonEmpty)(out.sql)
+          if asIs.isDefined then
+            c.convertedExample = converted
+            // Not an edit: it waits for its run in the new language
+            converted.foreach(t => c.lastRunText = t)
+            c.lastSettings = None
           converted.foreach(t => c.text := t)
         }
       mode    := m
       example := None
+      val current = focusedCell
       runAll()
+      // runAll shows the first cell it ran; a focused example keeps the focus
+      current
+        .filter(_.isExampleAsIs)
+        .foreach { c =>
+          focused := None
+          focus(c)
+        }
+      functionPages.runWaiting()
 
   /** A link to the current notebook, to share */
   def shareUrl: String =
     val base                        = dom.window.location.href.takeWhile(_ != '#')
     val text                        = notebookText
     def same(srcs: Seq[CellSource]) = NotebookText.render(srcs).text == text
-    val fn                          = selectedFunction.get.flatMap(StdLibReference.find)
     example.get match
       case Some(e) if same(NotebookText.ofExample(e)) =>
         s"${base}#example=${js.URIUtils.encodeURIComponent(e.path)}"
-      case _ if fn.exists(f => same(NotebookText.ofFunction(f))) =>
-        s"${base}#function=${js.URIUtils.encodeURIComponent(fn.get.key)}"
       case _ =>
-        val m = mode.get.label.toLowerCase
-        s"${base}#${m}=${js.URIUtils.encodeURIComponent(text)}"
+        val m               = mode.get.label.toLowerCase
+        def link(t: String) = s"${m}=${js.URIUtils.encodeURIComponent(t)}"
+        s"${base}#${functionPages.shareHash(link).getOrElse(link(text))}"
 
   /**
     * Show the Docs panel of the right panel, its search set to `query`: what a `#docs` (or
@@ -618,9 +691,14 @@ class PlaygroundState extends LogSupport:
       case Some(e) =>
         open(e)
       case None =>
-        param("function").flatMap(StdLibReference.find) match
-          case Some(f) =>
-            openFunction(f)
+        (
+          param("function").flatMap(StdLibReference.find).map(Right(_)) orElse
+            param("functions").flatMap(FunctionPage.find).map(Left(_))
+        ) match
+          case Some(Right(f)) =>
+            functionPages.openFunction(f)
+          case Some(Left(s)) =>
+            functionPages.openCategory(s)
           case None =>
             (
               param("wvlet").map(_ -> InputMode.Wvlet) orElse param("sql").map(_ -> InputMode.SQL)
@@ -630,7 +708,7 @@ class PlaygroundState extends LogSupport:
               case None =>
                 open(Examples.default)
 
-  private def setHash(h: String): Unit =
+  def setHash(h: String): Unit =
     notebookHash = h
     Try(dom.window.history.replaceState(null, "", s"#${h}"))
 
