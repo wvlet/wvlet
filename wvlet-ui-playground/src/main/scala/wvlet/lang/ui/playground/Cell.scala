@@ -76,6 +76,12 @@ class Cell(val id: Int, val kind: CellKind, initial: String, val fixedText: Bool
 
   def isCode: Boolean = kind == CellKind.Code
 
+  /** A query cell with some text */
+  def hasCode: Boolean = isCode && text.get.trim.nonEmpty
+
+  /** A query cell whose text changed since its last run */
+  def isEdited: Boolean = hasCode && text.get != lastRunText
+
   /** The 1-origin line of the cell's last non-blank line, where a run selects its statement */
   def lastLine: Int =
     val lines = text.get.split("\n", -1)

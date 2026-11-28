@@ -250,7 +250,8 @@ class PlaygroundState extends LogSupport:
     val code = cells.get.filter(_.isCode)
     val outs = code.flatMap(c => execute(c, None, QuerySelection.Single, opened).map(c -> _))
     // Publish one output only: each one renders every open panel
-    outs.lastOption.foreach(show(_, _))
+    outs.lastOption.foreach(showStatus(_, _))
+    outs.headOption.foreach(showOutput(_, _))
     // Every cell just ran in order
     clearStale()
     if opened then
@@ -260,11 +261,6 @@ class PlaygroundState extends LogSupport:
         outputOpen := true
         // Below the panels the user opened
         scrollToPanel(OutputTab.Debug)
-    code
-      .headOption
-      .foreach { c =>
-        focus(c)
-      }
 
   /** Run the focused cell again, e.g., after the dialect changed */
   def rerun(): Unit = focusedCell.filter(_.output.get.nonEmpty).foreach(repeat)
@@ -279,7 +275,18 @@ class PlaygroundState extends LogSupport:
       // The cell ran before the dialect or the optimizations changed, or before the cells above
       // gained or lost lines, which its plan lines refer to
       if c.output.get.nonEmpty && (!c.lastSettings.contains(settings) || isShifted(c)) then
-        repeat(c)
+        if isBlocked(c) then
+          stale += c.id
+          runStaleAfter(0)
+        else
+          repeat(c)
+
+  // A run would show the error of a broken cell above, or run an edit before typing stops
+  private def isBlocked(c: Cell): Boolean =
+    mode.get == InputMode.Wvlet && {
+      val (above, rest) = cells.get.span(_.id != c.id)
+      above.exists(a => a.hasCode && !a.compiled) || (above ++ rest.take(1)).exists(_.isEdited)
+    }
 
   private def isShifted(c: Cell): Boolean =
     val cs = cells.get
@@ -316,8 +323,14 @@ class PlaygroundState extends LogSupport:
 
   // Show a cell's run in the right panel and the status bar
   private def show(c: Cell, out: RunOutput): Unit =
+    showOutput(c, out)
+    showStatus(c, out)
+
+  private def showOutput(c: Cell, out: RunOutput): Unit =
     focused := Some(c.id)
     output  := out
+
+  private def showStatus(c: Cell, out: RunOutput): Unit =
     val failed =
       c.checksOf(out).count(_.isFailure) match
         case 0 =>
@@ -413,7 +426,7 @@ class PlaygroundState extends LogSupport:
     stale = Set.empty
 
   private def statusOf(cs: Seq[Cell]): Seq[StaleCells.Status] = cs
-    .filter(c => c.isCode && c.text.get.trim.nonEmpty)
+    .filter(_.hasCode)
     .map(c => StaleCells.Status(c.id, c.compiled))
 
   // Queue the cells from index `from` that the change of the cell above them affects
@@ -439,9 +452,7 @@ class PlaygroundState extends LogSupport:
             val cs = cells.get
             stale = stale.intersect(statusOf(cs).map(_.id).toSet)
             // An edit that hasn't run yet goes first: the cells below compile with its text
-            val editing = cs.exists(c =>
-              c.isCode && c.text.get.trim.nonEmpty && c.text.get != c.lastRunText
-            )
+            val editing = cs.exists(_.isEdited)
             StaleCells
               .next(statusOf(cs), stale)
               .filterNot(_ => editing)
@@ -469,24 +480,26 @@ class PlaygroundState extends LogSupport:
     markStale(from, before, Nil, wasCompiled)
 
   /**
-    * Show the `debug` block at a 1-origin line of the notebook text: the right panel opens the
-    * Debug panel of the block's cell, scrolled to the block, which flashes
+    * Show the `debug` block at a 1-origin line of a cell: the right panel opens the Debug panel of
+    * the block's cell, scrolled to the block, which flashes
     */
   def showDebugBlock(c: Cell, line: Int): Unit =
+    // This may run the cell again, at another offset in the notebook
     focus(c)
+    val notebookLine = line + c.lineOffset
     outputOpen := true
     updatePanels(_.open(OutputTab.Debug))
     // After the panel renders
     js.timers
       .setTimeout(0) {
-        Option(dom.document.querySelector(s""".pg-run-checks [data-line="${line}"]""")).foreach {
-          e =>
+        Option(dom.document.querySelector(s""".pg-run-checks [data-line="${notebookLine}"]"""))
+          .foreach { e =>
             e.asInstanceOf[js.Dynamic].scrollIntoView(js.Dynamic.literal(block = "nearest"))
             e.classList.remove("pg-run-check--flash")
             // Restart the animation on a repeated click
             e.asInstanceOf[js.Dynamic].offsetWidth
             e.classList.add("pg-run-check--flash")
-        }
+          }
       }
 
   /** Select a 1-origin line of the notebook text in its cell's editor */
