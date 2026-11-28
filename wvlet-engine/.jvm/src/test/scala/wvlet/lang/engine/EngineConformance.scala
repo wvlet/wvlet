@@ -41,6 +41,8 @@ class EngineConformance(
     accelerator: Option[runtime.PlanAccelerator] = None
 ) extends LogSupport
     with AutoCloseable:
+  import EngineConformance.*
+
   Class.forName("org.duckdb.DuckDBDriver")
   private val conn: Connection = DriverManager.getConnection("jdbc:duckdb:")
   // The engine's session time zone is UTC; DuckDB's defaults to the machine's
@@ -294,18 +296,61 @@ class EngineConformance(
       val cols = (1 to n).map(md.getColumnLabel)
       val rows = Seq.newBuilder[Seq[Any]]
       while rs.next() do
-        rows +=
-          (1 to n).map { i =>
-            // java.sql.Timestamp renders in the JVM's zone, which shifts wall-clock times inside
-            // its DST gaps: read plain timestamps as LocalDateTime
-            if md.getColumnType(i) == java.sql.Types.TIMESTAMP then
-              normalizeJdbc(rs.getObject(i, classOf[java.time.LocalDateTime]))
-            else
-              normalizeJdbc(rs.getObject(i))
-          }
+        rows += (1 to n).map(i => readJdbc(rs, i))
       (cols, rows.result())
     finally
       st.close()
+
+  private def numeric(v: Any): Option[Double] =
+    v match
+      case l: Long =>
+        Some(l.toDouble)
+      case d: Double =>
+        Some(d)
+      case b: JBigDecimal =>
+        Some(b.doubleValue())
+      case _ =>
+        None
+
+  private def rowKey(r: Seq[Any]): String = r
+    .map { v =>
+      numeric(v) match
+        case Some(d) =>
+          f"${d}%.6e"
+        case None =>
+          String.valueOf(v)
+    }
+    .mkString("\u0001")
+
+  private def valueEquals(x: Any, y: Any): Boolean =
+    (x, y) match
+      case (null, null) =>
+        true
+      case (null, _) | (_, null) =>
+        false
+      case _ =>
+        (numeric(x), numeric(y)) match
+          case (Some(a), Some(b)) =>
+            a == b ||
+            (a.isNaN && b.isNaN) || math.abs(a - b) <= 1e-9 * math.max(math.abs(a), math.abs(b)) ||
+            math.abs(a - b) < 1e-12
+          case _ =>
+            x.toString == y.toString
+
+  private def rowEquals(x: Seq[Any], y: Seq[Any]): Boolean =
+    x.size == y.size && x.zip(y).forall(valueEquals)
+
+end EngineConformance
+
+object EngineConformance:
+  /** One JDBC value, normalized to compare with [[normalizeEngine]]'s */
+  private[engine] def readJdbc(rs: java.sql.ResultSet, i: Int): Any =
+    // java.sql.Timestamp renders in the JVM's zone, which shifts wall-clock times inside
+    // its DST gaps: read plain timestamps as LocalDateTime
+    if rs.getMetaData.getColumnType(i) == java.sql.Types.TIMESTAMP then
+      normalizeJdbc(rs.getObject(i, classOf[java.time.LocalDateTime]))
+    else
+      normalizeJdbc(rs.getObject(i))
 
   private def normalizeJdbc(v: Any): Any =
     v match
@@ -382,7 +427,7 @@ class EngineConformance(
       case other =>
         other.toString
 
-  private def normalizeEngine(v: Any, t: PType): Any =
+  private[engine] def normalizeEngine(v: Any, t: PType): Any =
     if v == null then
       null
     else
@@ -417,48 +462,6 @@ class EngineConformance(
         case _ =>
           v
 
-  private def numeric(v: Any): Option[Double] =
-    v match
-      case l: Long =>
-        Some(l.toDouble)
-      case d: Double =>
-        Some(d)
-      case b: JBigDecimal =>
-        Some(b.doubleValue())
-      case _ =>
-        None
-
-  private def rowKey(r: Seq[Any]): String = r
-    .map { v =>
-      numeric(v) match
-        case Some(d) =>
-          f"${d}%.6e"
-        case None =>
-          String.valueOf(v)
-    }
-    .mkString("\u0001")
-
-  private def valueEquals(x: Any, y: Any): Boolean =
-    (x, y) match
-      case (null, null) =>
-        true
-      case (null, _) | (_, null) =>
-        false
-      case _ =>
-        (numeric(x), numeric(y)) match
-          case (Some(a), Some(b)) =>
-            a == b ||
-            (a.isNaN && b.isNaN) || math.abs(a - b) <= 1e-9 * math.max(math.abs(a), math.abs(b)) ||
-            math.abs(a - b) < 1e-12
-          case _ =>
-            x.toString == y.toString
-
-  private def rowEquals(x: Seq[Any], y: Seq[Any]): Boolean =
-    x.size == y.size && x.zip(y).forall(valueEquals)
-
-end EngineConformance
-
-object EngineConformance:
   /**
     * A conformance over the TPC-H sample tables (spec/tpch/data), on DuckDB and the engine. With
     * `declaredKeys`, the engine's tables declare TPC-H's primary keys
@@ -483,3 +486,5 @@ object EngineConformance:
         ),
       optimizer
     )
+
+end EngineConformance

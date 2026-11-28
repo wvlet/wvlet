@@ -86,6 +86,16 @@ import java.util.concurrent.TimeoutException
   *     Both suites at SF1 take about a minute; trust the suite totals first, since single short
   *     queries still move by 10-20% between runs. For example
   *     `WVLET_ENGINE_BENCH_SF=1 WVLET_ENGINE_BENCH_RUNS=5 WVLET_ENGINE_BENCH_AB=join_direct_index`
+  *   - `WVLET_ENGINE_BENCH_CONTENTS`: set 1 to compare the rows of every engine run (warm-up
+  *     included, both sides of an A/B) with DuckDB's, see [[BenchContents]]. Without it, only row
+  *     counts are compared, which says nothing about the values. Rows go to
+  *     `target/engine-bench/contents/` between the timed regions, and DuckDB's rows are read and
+  *     compared after the last query, so no measurement covers them. A mismatch, a failed
+  *     comparison, or a query that did not complete fails the benchmark, after the reports are
+  *     written
+  *
+  * TPC-H q11's HAVING fraction is scaled to 0.0001 / SF ([[benchUnit]]): the spec's constant is
+  * SF1's, which leaves no rows from SF10 on.
   *
   * [[EngineTPCDSBench]] runs spec/tpcds the same way.
   */
@@ -132,8 +142,13 @@ object EngineTPCHBench extends LogSupport:
       duckdbDefaults: Boolean = false,
       keys: BenchKeys = BenchKeys.Declared,
       cold: Boolean = false,
-      engineOnly: Boolean = false
-  )
+      engineOnly: Boolean = false,
+      contents: Boolean = false
+  ):
+    require(
+      !(engineOnly && contents),
+      "WVLET_ENGINE_BENCH_CONTENTS needs DuckDB, which WVLET_ENGINE_BENCH_ENGINE_ONLY skips"
+    )
 
   /** Which unique keys the engine is told about (`WVLET_ENGINE_BENCH_KEYS`) */
   enum BenchKeys:
@@ -183,6 +198,7 @@ object EngineTPCHBench extends LogSupport:
             .getOrElse(BenchKeys.Declared),
           cold = flag("WVLET_ENGINE_BENCH_COLD"),
           engineOnly = flag("WVLET_ENGINE_BENCH_ENGINE_ONLY"),
+          contents = flag("WVLET_ENGINE_BENCH_CONTENTS"),
           abOff = sys
             .env
             .get("WVLET_ENGINE_BENCH_AB")
@@ -196,6 +212,29 @@ object EngineTPCHBench extends LogSupport:
       }
 
   end BenchOptions
+
+  private val q11Fraction = "0.0001000000"
+
+  /**
+    * The unit to benchmark at this scale factor. TPC-H q11 keeps the groups above 0.0001 / SF of
+    * the total, so its constant is scaled here; spec/tpch, which other tests read, keeps SF1's.
+    * Every other unit is returned as it is
+    */
+  def benchUnit(unit: CompilationUnit, specPath: String, sf: Double): CompilationUnit =
+    if specPath != "spec/tpch" || unit.sourceFile.fileName != "q11.wv" || sf == 1.0 then
+      unit
+    else
+      val text     = unit.sourceFile.getContentAsString
+      val fraction = BigDecimal("0.0001") / BigDecimal(sf)
+      val scaled   = fraction.setScale(
+        math.max(10, math.min(fraction.scale, 18)),
+        BigDecimal.RoundingMode.HALF_UP
+      )
+      require(
+        text.split(q11Fraction, -1).length == 2,
+        s"q11 must have the fraction ${q11Fraction} exactly once"
+      )
+      CompilationUnit.fromWvletString(text.replace(q11Fraction, scaled.bigDecimal.toPlainString))
 
   /** The number of a query file name, e.g. 24 for q24.wv */
   def queryNumber(fileName: String): Int = fileName.filter(_.isDigit).toInt
@@ -285,12 +324,19 @@ object EngineTPCHBench extends LogSupport:
           opts.queries.forall(qs => qs.contains(u.sourceFile.fileName.stripSuffix(".wv")))
         )
         .sortBy(u => queryNumber(u.sourceFile.fileName))
+        .map(u => (u.sourceFile.fileName.stripSuffix(".wv"), benchUnit(u, specPath, opts.sf)))
 
       val outDir = File("target/engine-bench")
       outDir.mkdirs()
+      val contents =
+        Option.when(opts.contents)(
+          BenchContents(File(outDir, s"contents/${label}-sf${sfLabel(opts.sf)}"))
+        )
+      // Comparing contents waits until every query is timed
+      val checks   = Seq.newBuilder[(String, () => ContentsCheck)]
       var timedOut = false
-      val results  = units.map { unit =>
-        val name          = unit.sourceFile.fileName.stripSuffix(".wv")
+      val results  = units.map { (name, unit) =>
+        contents.foreach(_.start(name))
         val compileResult = compiler.compileSingleUnit(unit)
         given Context     = compileResult.context
         queryOf(unit) match
@@ -300,13 +346,16 @@ object EngineTPCHBench extends LogSupport:
             // A timed-out engine run may still occupy the worker thread
             QueryTiming(name, Nil, Nil, -1, -1, Some("skipped after a timeout"))
           case Some(q) if offEngine.isDefined =>
+            contents.foreach(c => checks += name -> (() => checkContents(c, name, q, conn)))
             if opts.explain then
               Files.writeString(File(outDir, s"${label}-${name}.plan").toPath, engine.explain(q))
               Files.writeString(
                 File(outDir, s"${label}-${name}.off.plan").toPath,
                 offEngine.get.explain(q)
               )
-            val task = worker.submit(() => abTiming(name, q, engine, offEngine.get, opts.runs))
+            val task = worker.submit(() =>
+              abTiming(name, q, engine, offEngine.get, opts.runs, contents)
+            )
             try
               val r = task.get(opts.timeoutSeconds.toLong, TimeUnit.SECONDS)
               info(r.logLine)
@@ -322,8 +371,9 @@ object EngineTPCHBench extends LogSupport:
                 abFailed += name
             QueryTiming(name, Nil, Nil, -1, -1, Some("A/B run"))
           case Some(q) =>
+            contents.foreach(c => checks += name -> (() => checkContents(c, name, q, conn)))
             val sql = GenSQL.generateSQLFromRelation(q, addHeader = false).sql
-            // Without DuckDB runs, 0 ms and -1 rows (taken as matching the engine's)
+            // Without DuckDB runs, 0 ms and -1 rows (not compared)
             def duckdbOnce(): (Double, Long) =
               if opts.engineOnly then
                 (0.0, -1L)
@@ -339,10 +389,21 @@ object EngineTPCHBench extends LogSupport:
                 val (ms, _) = duckdbOnce()
                 val cpuMs   = (processCpuNanos() - cpu0) / 1000000.0
                 (ms, cpuMs / math.max(ms, 0.001))
-            def engineOnce(e: WvletEngine): PlannedRun = plannedRun(e, q)
+            def engineOnce(e: WvletEngine): PlannedRun = plannedRun(
+              e,
+              q,
+              keepResult = contents.isDefined
+            )
+            // After the run's measurements, on this thread: not part of the engine's time budget
+            def record(result: Option[EngineResult]): Unit =
+              for
+                c <- contents
+                r <- result
+              do
+                c.record(name, "engine", r.schema, r.batches)
             // Wall time, busy cores (process CPU time / wall time), GC time, allocated MB,
             // planning time, live heap, and peak tracked memory of one engine run
-            def engineTimed(): EngineRun =
+            def engineTimed(): (EngineRun, Option[EngineResult]) =
               // A cold run's fresh engine is set up before the measurements start
               val e      = engineForRun()
               val cpu0   = processCpuNanos()
@@ -352,8 +413,8 @@ object EngineTPCHBench extends LogSupport:
               val run    =
                 try engineOnce(e)
                 finally heap.stop()
-              val cpuMs = (processCpuNanos() - cpu0) / 1000000.0
-              EngineRun(
+              val cpuMs  = (processCpuNanos() - cpu0) / 1000000.0
+              val timing = EngineRun(
                 run.ms,
                 cpuMs / math.max(run.ms, 0.001),
                 (gcMillis() - gc0).toDouble,
@@ -363,6 +424,8 @@ object EngineTPCHBench extends LogSupport:
                 run.peakMb,
                 run.spilledMb
               )
+              (timing, run.result)
+            end engineTimed
             try
               if opts.explain then
                 Files.writeString(File(outDir, s"${label}-${name}.plan").toPath, engine.explain(q))
@@ -384,24 +447,24 @@ object EngineTPCHBench extends LogSupport:
                   budgetNanos -= System.nanoTime() - start
               // Warm-ups: the engine's first run also computes the file statistics that later
               // runs (and queries) reuse, so its time is reported as engine_first_ms
-              val (duckFirst, duckRows0)    = duckdbOnce()
+              val (duckFirst, duckRows)     = duckdbOnce()
               val first                     = onWorker(engineOnce(engineForRun()))
               val (engineFirst, engineRows) = (first.ms, first.rows)
-              val duckRows                  =
-                if opts.engineOnly then
-                  engineRows
-                else
-                  duckRows0
+              record(first.result)
               // DuckDB and engine runs alternate, each going first every other run, so that a
               // load change on a shared machine hits both alike
-              val duckRuns = Seq.newBuilder[(Double, Double)]
-              val engRuns  = Seq.newBuilder[EngineRun]
+              val duckRuns          = Seq.newBuilder[(Double, Double)]
+              val engRuns           = Seq.newBuilder[EngineRun]
+              def runEngine(): Unit =
+                val (timing, result) = onWorker(engineTimed())
+                engRuns += timing
+                record(result)
               (1 to opts.runs).foreach { r =>
                 if r % 2 == 1 then
                   duckRuns += duckdbTimed()
-                  engRuns += onWorker(engineTimed())
+                  runEngine()
                 else
-                  engRuns += onWorker(engineTimed())
+                  runEngine()
                   duckRuns += duckdbTimed()
               }
               val duck = duckRuns.result()
@@ -442,11 +505,35 @@ object EngineTPCHBench extends LogSupport:
             end try
         end match
       }
+      val abTimings = abResults.result()
+      val completed =
+        if offEngine.isDefined then
+          abTimings.map(_.name).toSet
+        else
+          results.filter(_.error.isEmpty).map(_.name).toSet
+      val checked =
+        checks
+          .result()
+          .filter((name, _) => completed(name))
+          .map((name, check) => name -> check())
+          .toMap
+      def contentsOf(name: String): ContentsCheck = checked.getOrElse(
+        name,
+        ContentsCheck(ContentsStatus.NotCompared)
+      )
+      val withContents = results.map(r => r.copy(contents = contentsOf(r.name)))
       if offEngine.isDefined then
-        reportAB(label, opts, abResults.result(), abFailed.result())
+        reportAB(
+          label,
+          opts,
+          abTimings.map(r => r.copy(contents = contentsOf(r.name))),
+          abFailed.result()
+        )
       else
-        report(label, opts, results)
-      results
+        report(label, opts, withContents)
+      if opts.contents then
+        failOnContents(results.map(r => r.name -> checked.getOrElse(r.name, notCompleted)))
+      withContents
     finally
       worker.shutdownNow()
       conn.close()
@@ -454,18 +541,80 @@ object EngineTPCHBench extends LogSupport:
 
   end runBench
 
+  private val notCompleted = ContentsCheck(ContentsStatus.Error, "the query did not complete")
+
+  /** Compare the rows recorded for a query with DuckDB's */
+  private def checkContents(contents: BenchContents, name: String, q: Relation, conn: Connection)(
+      using Context
+  ): ContentsCheck = contents.check(
+    name,
+    q,
+    conn,
+    GenSQL.generateSQLFromRelation(q, addHeader = false).sql
+  )
+
+  /** Log how many queries have each contents status, and fail if any does not match */
+  private[engine] def failOnContents(checks: Seq[(String, ContentsCheck)]): Unit =
+    val lines = ContentsStatus
+      .values
+      .toSeq
+      .flatMap { s =>
+        checks.filter(_._2.status == s) match
+          case Nil =>
+            None
+          case xs =>
+            Some(
+              s"  ${s.label}: ${xs.size} of ${checks.size}${
+                  if s == ContentsStatus.Match then
+                    ""
+                  else
+                    xs.map((n, c) => s"\n    ${n}: ${c.detail}").mkString
+                }"
+            )
+      }
+    val maxDiff = checks.map(_._2.maxRelDiff).maxOption.getOrElse(0.0)
+    val summary =
+      s"Result contents vs DuckDB (empty and order_unverified are not evidence of a match; largest accepted float difference ${maxDiff}):\n${lines
+          .mkString("\n")}"
+    info(summary)
+    if checks.isEmpty || checks.exists(_._2.status.failed) then
+      throw AssertionError(summary)
+
   /**
     * Times one query on `on` and `off` after a warm-up of each, alternating which runs first, and
-    * checks that both return the same number of rows
+    * compares their row counts. Writing rows for `contents` counts against the query's timeout, but
+    * is not timed
     */
-  private def abTiming(name: String, q: Relation, on: WvletEngine, off: WvletEngine, runs: Int)(
-      using Context
-  ): ABTiming =
+  private def abTiming(
+      name: String,
+      q: Relation,
+      on: WvletEngine,
+      off: WvletEngine,
+      runs: Int,
+      contents: Option[BenchContents]
+  )(using Context): ABTiming =
     // Wall and process CPU milliseconds, and rows, of one run
     def once(e: WvletEngine): (Double, Double, Long) =
       val cpu0       = processCpuNanos()
-      val (ms, rows) = timed(e.execute(q).numRows.toLong)
-      (ms, (processCpuNanos() - cpu0) / 1000000.0, rows)
+      var result     = Option.empty[EngineResult]
+      val (ms, rows) = timed {
+        val r = e.execute(q)
+        if contents.isDefined then
+          result = Some(r)
+        r.numRows.toLong
+      }
+      val cpuMs = (processCpuNanos() - cpu0) / 1000000.0
+      val tag   =
+        if e eq on then
+          "on"
+        else
+          "off"
+      for
+        c <- contents
+        r <- result
+      do
+        c.record(name, tag, r.schema, r.batches)
+      (ms, cpuMs, rows)
     val onRows  = once(on)._3
     val offRows = once(off)._3
     val onRuns  = Seq.newBuilder[(Double, Double)]
@@ -525,16 +674,16 @@ object EngineTPCHBench extends LogSupport:
           .mkString(", ")}"
     if failed.nonEmpty then
       lines += s"  FAILED or timed out (not in the totals): ${failed.mkString(", ")}"
-    val mismatched = results.filterNot(_.rowsMatch).map(_.name)
+    val mismatched = results.filterNot(_.rowCountEqual).map(_.name)
     if mismatched.nonEmpty then
       lines += s"  ROW COUNT MISMATCH: ${mismatched.mkString(", ")}"
     info(lines.result().mkString("\n"))
     val tsv  = File("target/engine-bench", s"${label}-sf${sfLabel(opts.sf)}-ab.tsv")
     val rows =
-      "query\ton_min_ms\toff_min_ms\tratio\ton_cpu_ms\toff_cpu_ms\tcpu_ratio\trows_match" +:
+      "query\ton_min_ms\toff_min_ms\tratio\ton_cpu_ms\toff_cpu_ms\tcpu_ratio\trow_count_equal\tcontents" +:
         results.map { r =>
           f"${r.name}\t${r.onMs}%.1f\t${r.offMs}%.1f\t${r.ratio}%.3f\t${r.onCpuMs}%.1f\t${r
-              .offCpuMs}%.1f\t${r.cpuRatio}%.3f\t${r.rowsMatch}"
+              .offCpuMs}%.1f\t${r.cpuRatio}%.3f\t${r.rowCountEqual}\t${r.contents.status.label}"
         }
     Files.writeString(tsv.toPath, rows.mkString("", "\n", "\n"))
     info(s"Wrote ${tsv.getPath}")
@@ -551,7 +700,9 @@ object EngineTPCHBench extends LogSupport:
       offMsPerRun: Seq[Double],
       onCpuMsPerRun: Seq[Double],
       offCpuMsPerRun: Seq[Double],
-      rowsMatch: Boolean
+      // Row counts of the warm-up runs only: not a contents match
+      rowCountEqual: Boolean,
+      contents: ContentsCheck = ContentsCheck(ContentsStatus.NotCompared)
   ):
     // The fastest run of each: load spikes on a shared machine only ever slow a run down
     def onMs: Double     = onMsPerRun.min
@@ -562,7 +713,7 @@ object EngineTPCHBench extends LogSupport:
     def cpuRatio: Double = onCpuMs / math.max(offCpuMs, 0.001)
     def logLine: String  =
       f"${name}%-4s on ${onMs}%7.1f ms  off ${offMs}%7.1f ms  (${ratio}%.2f)  CPU on ${onCpuMs}%7.1f ms  off ${offCpuMs}%7.1f ms  (${cpuRatio}%.2f)${
-          if rowsMatch then
+          if rowCountEqual then
             ""
           else
             "  ROW COUNT MISMATCH"
@@ -579,23 +730,26 @@ object EngineTPCHBench extends LogSupport:
           .getOrElse("default")}"
     val table = Seq.newBuilder[String]
     table +=
-      "| query | DuckDB median (ms) | engine median (ms) | engine / DuckDB | DuckDB busy cores | engine busy cores | engine / DuckDB CPU | engine GC (ms) | engine alloc (MB) | engine plan (ms) | engine peak (MB) | engine spilled (MB) | rows |"
-    table += "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|"
+      "| query | DuckDB median (ms) | engine median (ms) | engine / DuckDB | DuckDB busy cores | engine busy cores | engine / DuckDB CPU | engine GC (ms) | engine alloc (MB) | engine plan (ms) | engine peak (MB) | engine spilled (MB) | engine rows (count only) | contents |"
+    table += "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---|"
     results.foreach { r =>
       r.error match
         case Some(e) =>
-          table += s"| ${r.name} | | | | | | | | | | | | error: ${e.take(80)} |"
+          table += s"| ${r.name} | | | | | | | | | | | | error: ${e.take(80)} | |"
         case None =>
           val rows =
-            if r.rowsMatch then
+            if r.rowCountEqual then
               s"${r.engineRows}"
             else
-              s"MISMATCH duckdb=${r.duckdbRows} engine=${r.engineRows}"
+              s"COUNT MISMATCH duckdb=${r.duckdbRows} engine=${r.engineRows}"
           table +=
             f"| ${r.name} | ${r.duckdbMedian}%.1f | ${r.engineMedian}%.1f | ${r.ratio}%.1fx | ${r
                 .duckdbCores}%.1f | ${r.engineCores}%.1f | ${r.cpuRatio}%.1fx | ${r
                 .engineGcMs}%.0f | ${r.engineAllocMb}%.0f | ${r.enginePlanMs}%.1f | ${r
-                .enginePeakMb}%.0f | ${r.engineSpilledMb}%.0f | ${rows} |"
+                .enginePeakMb}%.0f | ${r.engineSpilledMb}%.0f | ${rows} | ${r
+                .contents
+                .status
+                .label} |"
     }
     val duckCpu = ok.map(r => r.duckdbMedian * r.duckdbCores).sum
     val engCpu  = ok.map(r => r.engineMedian * r.engineCores).sum
@@ -606,18 +760,21 @@ object EngineTPCHBench extends LogSupport:
           .sum}%.0f | ${ok.map(_.engineAllocMb).sum}%.0f | ${ok.map(_.enginePlanMs).sum}%.1f | ${ok
           .map(_.enginePeakMb)
           .maxOption
-          .getOrElse(0.0)}%.0f | ${ok.map(_.engineSpilledMb).sum}%.0f | |"
+          .getOrElse(0.0)}%.0f | ${ok.map(_.engineSpilledMb).sum}%.0f | | |"
     info(s"${header}\n${table.result().mkString("\n")}")
 
     val tsv   = File("target/engine-bench", s"${label}-sf${sfLabel(opts.sf)}.tsv")
     val lines =
-      "query\tduckdb_median_ms\tengine_median_ms\tratio\tduckdb_rows\tengine_rows\terror\tengine_cores\tduckdb_cores\tcpu_ratio\tengine_gc_ms\tengine_alloc_mb\tengine_plan_ms\tduckdb_first_ms\tengine_first_ms\tengine_live_heap_mb\tengine_peak_mb\tengine_spilled_mb" +:
+      "query\tduckdb_median_ms\tengine_median_ms\tratio\tduckdb_rows\tengine_rows\terror\tengine_cores\tduckdb_cores\tcpu_ratio\tengine_gc_ms\tengine_alloc_mb\tengine_plan_ms\tduckdb_first_ms\tengine_first_ms\tengine_live_heap_mb\tengine_peak_mb\tengine_spilled_mb\tcontents" +:
         results.map { r =>
           f"${r.name}\t${r.duckdbMedian}%.1f\t${r.engineMedian}%.1f\t${r.ratio}%.2f\t${r
               .duckdbRows}\t${r.engineRows}\t${r.error.getOrElse("")}\t${r.engineCores}%.2f\t${r
               .duckdbCores}%.2f\t${r.cpuRatio}%.2f\t${r.engineGcMs}%.1f\t${r.engineAllocMb}%.1f\t${r
               .enginePlanMs}%.1f\t${r.duckdbFirstMs}%.1f\t${r.engineFirstMs}%.1f\t${r
-              .engineLiveHeapMb}%.1f\t${r.enginePeakMb}%.1f\t${r.engineSpilledMb}%.1f"
+              .engineLiveHeapMb}%.1f\t${r.enginePeakMb}%.1f\t${r.engineSpilledMb}%.1f\t${r
+              .contents
+              .status
+              .label}"
         }
     Files.writeString(tsv.toPath, lines.mkString("", "\n", "\n"))
     info(s"Wrote ${tsv.getPath}")
@@ -640,7 +797,8 @@ object EngineTPCHBench extends LogSupport:
       engineFirstMs: Double = -1,
       engineLiveHeapMbPerRun: Seq[Double] = Nil,
       enginePeakMbPerRun: Seq[Double] = Nil,
-      engineSpilledMbPerRun: Seq[Double] = Nil
+      engineSpilledMbPerRun: Seq[Double] = Nil,
+      contents: ContentsCheck = ContentsCheck(ContentsStatus.NotCompared)
   ):
     /** The median peak memory the engine runs reserved (MemoryContext.peakBytes) */
     def enginePeakMb: Double = median(enginePeakMbPerRun)
@@ -682,12 +840,14 @@ object EngineTPCHBench extends LogSupport:
     def duckdbMedian: Double = median(duckdbMs)
     def engineMedian: Double = median(engineMs)
     def ratio: Double        = engineMedian / math.max(duckdbMedian, 0.001)
-    def rowsMatch: Boolean   = duckdbRows == engineRows
-    def logLine: String      =
+
+    /** Whether the row counts are equal or DuckDB did not run (-1): not a contents match */
+    def rowCountEqual: Boolean = duckdbRows < 0 || duckdbRows == engineRows
+    def logLine: String        =
       f"${name}%-4s DuckDB median ${duckdbMedian}%9.1f ms  engine median ${engineMedian}%9.1f ms  (${ratio}%6.1fx)  engine min ${engineMs
           .headOption
           .getOrElse(0.0)}%9.1f ms  plan ${enginePlanMs}%7.1f ms${
-          if rowsMatch then
+          if rowCountEqual then
             ""
           else
             s"  ROW COUNT MISMATCH duckdb=${duckdbRows} engine=${engineRows}"
@@ -729,19 +889,23 @@ object EngineTPCHBench extends LogSupport:
     * Plans and runs a query on an engine through [[WvletEngine.runQuery]], as
     * [[WvletEngine.execute]] does (so an OutOfMemoryError fails it with RESOURCE_EXHAUSTED and
     * stops its tasks), returning the wall time, the result rows, and the milliseconds spent
-    * planning (before any operator ran)
+    * planning (before any operator ran). `keepResult` also returns the result itself
     */
-  def plannedRun(engine: WvletEngine, q: Relation)(using ctx: Context): PlannedRun =
+  def plannedRun(engine: WvletEngine, q: Relation, keepResult: Boolean = false)(using
+      ctx: Context
+  ): PlannedRun =
     val start = System.nanoTime()
     engine.runQuery(q) { (op, memory) =>
       val planned = System.nanoTime()
-      val rows    = readAll(memory.drain(op))
+      val batches = memory.drain(op)
+      val rows    = readAll(batches)
       PlannedRun(
         (System.nanoTime() - start) / 1000000.0,
         rows,
         (planned - start) / 1000000.0,
         memory.peakBytes / 1048576.0,
-        memory.spilledBytes / 1048576.0
+        memory.spilledBytes / 1048576.0,
+        Option.when(keepResult)(EngineResult(op.schema, batches))
       )
     }
 
@@ -749,7 +913,14 @@ object EngineTPCHBench extends LogSupport:
     * Wall time, result rows, planning time, peak tracked memory, and MB written to spill files of
     * one engine run
     */
-  case class PlannedRun(ms: Double, rows: Long, planMs: Double, peakMb: Double, spilledMb: Double)
+  case class PlannedRun(
+      ms: Double,
+      rows: Long,
+      planMs: Double,
+      peakMb: Double,
+      spilledMb: Double,
+      result: Option[EngineResult] = None
+  )
 
   /**
     * Read every value of every row as a boxed value, as [[countRows]] makes DuckDB's JDBC driver
