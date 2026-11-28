@@ -18,6 +18,7 @@ import wvlet.uni.cli.launcher.command
 import wvlet.uni.cli.launcher.option
 import wvlet.uni.control.Control
 import wvlet.lang.api.StatusCode
+import wvlet.lang.api.v1.flow.StageState
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.CompileResult
@@ -47,6 +48,7 @@ import wvlet.lang.runner.FlowExecutionResult
 import wvlet.lang.runner.activity.ItemStore
 import wvlet.lang.runner.activity.ItemStores
 import wvlet.lang.runner.ScheduledFlow
+import wvlet.lang.runner.StageRunRecord
 import wvlet.lang.runner.ConnectorActivationSink
 import wvlet.lang.runner.connector.ConnectorProvider
 import wvlet.uni.log.LogSupport
@@ -390,6 +392,40 @@ class WvletFlowCommand(opts: WvletCliGlobalOption) extends LogSupport:
         s"${seconds / 60}m${seconds % 60}s"
       else
         s"${seconds / 3600}h${(seconds % 3600) / 60}m"
+    // A stage's run time, down to milliseconds since many stages take less than a second
+    def fmtStageTime(millis: Long): String =
+      val ms = millis.max(0L)
+      if ms < 1000 then
+        s"${ms}ms"
+      else if ms < 60000 then
+        // Truncated to one decimal, so 59.99s doesn't print as 60.0s
+        s"${ms / 1000}.${ms % 1000 / 100}s"
+      else if ms < 3600000 then
+        f"${ms / 60000}m${ms % 60000 / 1000}%02ds"
+      else
+        f"${ms / 3600000}h${ms % 3600000 / 60000}%02dm"
+    def fmtState(r: FlowRunRecord, now: Long): String =
+      if r.isStaleAt(now) then
+        s"${r.state} (stale)"
+      else
+        r.state
+    // The recorded time and rows of a stage. A missing value prints nothing, as it is unknown
+    def fmtStageMetrics(r: FlowRunRecord, s: StageRunRecord, now: Long): String =
+      val time = s
+        .startedAtMillis
+        .flatMap { start =>
+          s.finishedAtMillis match
+            case Some(finish) =>
+              Some(s"  duration: ${fmtStageTime(finish - start)}")
+            case None =>
+              // An unfinished stage of a finished or crashed run has no known end
+              val isActive =
+                r.effectiveStateAt(now) == FlowRunRecord.STATE_RUNNING &&
+                  StageState.fromString(s.state).exists(!_.isTerminal)
+              Option.when(isActive)(s"  elapsed: ${fmtStageTime(now - start)}")
+        }
+      val rows = s.rows.map(n => s"  rows: ${String.format(java.util.Locale.US, "%,d", n)}")
+      time.getOrElse("") + rows.getOrElse("")
 
     def requireRunId(usage: String): String = runId.getOrElse(
       throw StatusCode.INVALID_ARGUMENT.newException(s"Usage: wvlet flow session ${usage}")
@@ -406,11 +442,7 @@ class WvletFlowCommand(opts: WvletCliGlobalOption) extends LogSupport:
           registry
             .list()
             .foreach { r =>
-              val state =
-                if r.isStaleAt(now) then
-                  s"${r.state} (stale)"
-                else
-                  r.state
+              val state = fmtState(r, now)
               println(
                 f"${r.runId}%-28s ${r.flowName}%-24s ${state}%-10s started: ${fmtTime(
                     r.startedAtMillis
@@ -418,14 +450,14 @@ class WvletFlowCommand(opts: WvletCliGlobalOption) extends LogSupport:
               )
             }
         case "show" =>
-          val r = recordOf(requireRunId("show <run_id>"))
+          val r   = recordOf(requireRunId("show <run_id>"))
+          val now = System.currentTimeMillis()
           println(s"run:      ${r.runId}")
           println(s"flow:     ${r.flowCallForm}")
-          println(s"state:    ${r.state}")
+          println(s"state:    ${fmtState(r, now)}")
           r.runTimeMillis.foreach(t => println(s"run_time: ${fmtTime(t)}"))
           println(s"started:  ${fmtTime(r.startedAtMillis)}")
           r.finishedAtMillis.foreach(f => println(s"finished: ${fmtTime(f)}"))
-          val now = System.currentTimeMillis()
           r.stages
             .foreach { s =>
               val err = s.error.map(e => s" - ${e}").getOrElse("")
@@ -441,7 +473,11 @@ class WvletFlowCommand(opts: WvletCliGlobalOption) extends LogSupport:
                 }
                 .getOrElse("")
               println(
-                f"  stage ${s.name}%-24s ${s.state}%-14s attempts: ${s.attempts}${waiting}${err}"
+                f"  stage ${s.name}%-24s ${s.state}%-14s attempts: ${s.attempts}${fmtStageMetrics(
+                    r,
+                    s,
+                    now
+                  )}${waiting}${err}"
               )
             }
         case "cancel" =>

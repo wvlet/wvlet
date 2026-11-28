@@ -153,6 +153,7 @@ select status, count(*) as n
   - `wvlet compile -f query.wv` prints the generated SQL; add `--target trino` (or another engine) to choose the SQL dialect.
   - `wvlet to_wvlet "<sql>"` converts SQL to Wvlet.
   - `wvlet build` builds materialized models in dependency order (the npm and Native CLIs build one model at a time, don't enforce `timeout`, and record no runs); `wvlet build -s m+` builds `m` and its downstream models, and `--dry-run` prints the SQL. A dependency cycle among materialized models (including a model reading itself) is an error. See [Model Pipelines](./syntax/model-pipelines.md).
+  - `wvlet flow session list` lists recorded flow runs (JVM CLI), and `wvlet flow session show <run_id>` prints each stage's state, attempts, duration, and row count. A missing value was not recorded: it is unknown, not 0. See [flows](./syntax/flow.md).
 
 Engines:
 
