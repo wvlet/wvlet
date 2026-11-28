@@ -243,7 +243,51 @@ class FlowRunStoreTest extends UniTest:
     }
   }
 
-  test("migrate a SQLite stages table created before the sensor-liveness columns") {
+  test("round-trip stage timings and row counts") {
+    withStores { (kind, store) =>
+      store.save(
+        record("run1", "FlowA", FlowRunRecord.STATE_SUCCESS, 100L).copy(stages =
+          List(
+            StageRunRecord(
+              "src",
+              "success",
+              1,
+              table = Some("t"),
+              startedAtMillis = Some(110L),
+              finishedAtMillis = Some(180L),
+              rows = Some(12345L)
+            ),
+            StageRunRecord("out", "running", 1, startedAtMillis = Some(185L))
+          )
+        )
+      )
+      val r = store.get("run1").getOrElse(fail(s"run1 not found in ${kind} store"))
+      val src = r.stages.head
+      src.startedAtMillis shouldBe Some(110L)
+      src.finishedAtMillis shouldBe Some(180L)
+      src.rows shouldBe Some(12345L)
+      val out = r.stages.last
+      out.startedAtMillis shouldBe Some(185L)
+      out.finishedAtMillis shouldBe None
+      out.rows shouldBe None
+    }
+  }
+
+  test("read file records written before stage timings were recorded") {
+    val dir = Files.createTempDirectory("wv-flow-store-old-json")
+    Files.writeString(
+      dir.resolve("old1.json"),
+      """{"runId":"old1","flowName":"FlowA","state":"success","startedAtMillis":100,"finishedAtMillis":200,"stages":[{"name":"src","state":"success","attempts":1,"table":"t"}]}"""
+    )
+    val store = FlowRunRegistry(dir)
+    val old   = store.get("old1").getOrElse(fail("old1 not found"))
+    old.stages.map(_.name) shouldBe List("src")
+    old.stages.head.startedAtMillis shouldBe None
+    old.stages.head.finishedAtMillis shouldBe None
+    old.stages.head.rows shouldBe None
+  }
+
+  test("migrate a SQLite stages table created before the sensor-liveness and timing columns") {
     val dir    = Files.createTempDirectory("wv-flow-store-migrate-stages")
     val dbPath = dir.resolve("registry.db")
     // Create a database whose stages table predates the waiting_since / last_poll_at columns
@@ -286,13 +330,27 @@ class FlowRunStoreTest extends UniTest:
     try
       val old = store.get("old1").getOrElse(fail("old1 not found after migration"))
       old.stages.head.waitingSinceMillis shouldBe None
+      old.stages.head.startedAtMillis shouldBe None
+      old.stages.head.rows shouldBe None
       // New records persist the added stage columns
       store.save(
         record("new1", "FlowA", FlowRunRecord.STATE_RUNNING, 200L).copy(stages =
-          List(StageRunRecord("gate", "running", 1, waitingSinceMillis = Some(250L)))
+          List(
+            StageRunRecord(
+              "gate",
+              "running",
+              1,
+              waitingSinceMillis = Some(250L),
+              startedAtMillis = Some(240L),
+              rows = Some(7L)
+            )
+          )
         )
       )
-      store.get("new1").get.stages.head.waitingSinceMillis shouldBe Some(250L)
+      val gate = store.get("new1").get.stages.head
+      gate.waitingSinceMillis shouldBe Some(250L)
+      gate.startedAtMillis shouldBe Some(240L)
+      gate.rows shouldBe Some(7L)
     finally
       store.close()
   }

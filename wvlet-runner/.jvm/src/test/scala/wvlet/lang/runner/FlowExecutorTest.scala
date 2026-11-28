@@ -793,6 +793,44 @@ class FlowExecutorTest extends UniTest:
     registry.latestRunOf("RecordedFlow").get.runId shouldBe result.runId
   }
 
+  test("record stage timings and row counts") {
+    val registry = FlowRunRegistry(java.nio.file.Files.createTempDirectory("wv-flow-reg"))
+    val result   = runFlow(
+      """flow TimedFlow = {
+        |  stage src = from [[1], [2], [3]] as t(id)
+        |  stage out = from src | where id > 1
+        |}""".stripMargin,
+      registry = Some(registry)
+    )
+    val record = registry.get(result.runId).get
+    record.stages.map(_.rows) shouldBe List(Some(3L), Some(2L))
+    record
+      .stages
+      .foreach { s =>
+        val started  = s.startedAtMillis.getOrElse(fail(s"${s.name} has no start time"))
+        val finished = s.finishedAtMillis.getOrElse(fail(s"${s.name} has no finish time"))
+        (started >= record.startedAtMillis) shouldBe true
+        (finished >= started) shouldBe true
+      }
+    // A stage starts after the stage it reads has finished
+    (record.stages(1).startedAtMillis.get >= record.stages(0).finishedAtMillis.get) shouldBe true
+  }
+
+  test("record the time of a failed stage without rows") {
+    val registry = FlowRunRegistry(java.nio.file.Files.createTempDirectory("wv-flow-reg"))
+    val result   = runFlow(
+      """flow BrokenTimedFlow = {
+        |  stage broken = from nonexistent_table_xyz
+        |}""".stripMargin,
+      registry = Some(registry)
+    )
+    val stage = registry.get(result.runId).get.stages.head
+    stage.state shouldBe "failed"
+    stage.startedAtMillis.isDefined shouldBe true
+    stage.finishedAtMillis.isDefined shouldBe true
+    stage.rows shouldBe None
+  }
+
   test("record failed flow runs with stage errors") {
     val registry = FlowRunRegistry(java.nio.file.Files.createTempDirectory("wv-flow-reg"))
     val result   = runFlow(

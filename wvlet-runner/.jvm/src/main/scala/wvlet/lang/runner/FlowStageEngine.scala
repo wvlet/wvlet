@@ -91,6 +91,12 @@ private[runner] trait FlowStageEngine:
   def tableExists(table: String): Boolean
 
   /**
+    * The rows of the table when the engine can tell them without scanning it (table metadata), or
+    * None. Flow runs record it as the stage's row count
+    */
+  def rowCount(table: String): Option[Long]
+
+  /**
     * Copy the table `qualifiedName` of another connector into `stagingTable` on this engine, with
     * the compile-time columns `schemaFields`. Returns the number of staged rows
     */
@@ -224,6 +230,23 @@ private[runner] class SqlStageEngine(db: DBConnector) extends FlowStageEngine wi
     db.execute(createOrReplaceDDL(table, select))
 
   end replaceTableWithRows
+
+  override def rowCount(table: String): Option[Long] =
+    db.dbType match
+      // These engines answer count(*) of a table from its metadata
+      case DBType.DuckDB | DBType.Snowflake =>
+        db.queryJsonRows(s"""select count(*) as "n" from ${quoted(table)}""")
+          .headOption
+          .flatMap { row =>
+            JSON.parse(row) match
+              case o: JSONObject =>
+                o.get("n").flatMap(_.toJSON.toLongOption)
+              case _ =>
+                None
+          }
+      case _ =>
+        // A count could scan the whole table on other engines (e.g. Trino, Hive)
+        None
 
   override def hasRows(query: Relation)(using Context): Boolean =
     val sql  = GenSQL.generateSQLFromRelation(query, addHeader = false).sql
@@ -366,6 +389,8 @@ private[runner] class WvletStageEngine(engineConnector: WvletEngineConnector)
     )
 
   override def tableExists(table: String): Boolean = locked(session.hasTable(table))
+
+  override def rowCount(table: String): Option[Long] = locked(session.rowCount(table))
 
   override def stageForeignTable(
       source: Connector,

@@ -87,6 +87,20 @@ class EngineFlowExecutorTest extends UniTest:
     stageRows(result, "all").size shouldBe 3
   }
 
+  test("record stage row counts and timings on the engine") {
+    val registry    = FlowRunRegistry(Files.createTempDirectory("wv-engine-flow-rows"))
+    val (flow, ctx) = compileFlow("""flow EngineRowsFlow = {
+        |  stage src = from [[1], [2], [3], [4]] as t(id)
+        |  stage out = from src | where id > 3
+        |}""".stripMargin)
+    given Context = ctx
+    val result    = FlowExecutor(engine, workEnv, registry = Some(registry)).execute(flow)
+    result.isSuccess shouldBe true
+    val stages = registry.get(result.runId).get.stages
+    stages.map(_.rows) shouldBe List(Some(4L), Some(1L))
+    stages.forall(s => s.startedAtMillis.isDefined && s.finishedAtMillis.isDefined) shouldBe true
+  }
+
   test("pass a sensor whose condition holds on the engine") {
     val (flow, ctx) = compileFlow("""flow EngineSensorFlow = {
         |  stage src = from [[10], [0]] as t(x)

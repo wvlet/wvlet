@@ -22,6 +22,7 @@ import wvlet.lang.runner.FlowRunLauncher
 import wvlet.lang.runner.activity.TaskQueue
 import wvlet.lang.runner.FlowRunRecord
 import wvlet.lang.runner.FlowRunStore
+import wvlet.lang.runner.StageRunRecord
 import wvlet.lang.runner.ThreadManager
 import wvlet.uni.control.Control
 import wvlet.uni.http.ServiceStatus
@@ -49,12 +50,21 @@ class FlowApiImpl(
 
   override def listRuns(request: FlowRunListRequest): List[FlowRunSummary] =
     val now = System.currentTimeMillis()
+    // Runs are listed most recent first, so the first N runs seen per flow are its latest
+    val seen = scala.collection.mutable.Map.empty[String, Int].withDefaultValue(0)
     store
       .list()
       .iterator
       .filter(r => request.flowName.forall(_ == r.flowName))
       .take(request.limit.max(0))
-      .map(toSummary(_, now))
+      .map { r =>
+        val summary = toSummary(r, now)
+        seen(r.flowName) += 1
+        if seen(r.flowName) <= request.stageRunsPerFlow then
+          summary.copy(stages = r.stages.map(stageInfo))
+        else
+          summary
+      }
       .toList
 
   override def getRun(request: FlowRunRequest): FlowRunDetail =
@@ -62,21 +72,22 @@ class FlowApiImpl(
       case Some(r) =>
         FlowRunDetail(
           run = toSummary(r, System.currentTimeMillis()),
-          stages = r
-            .stages
-            .map(s =>
-              StageRunInfo(
-                s.name,
-                s.state,
-                s.attempts,
-                s.error,
-                waitingSinceMillis = s.waitingSinceMillis,
-                lastPollAtMillis = s.lastPollAtMillis
-              )
-            )
+          stages = r.stages.map(stageInfo)
         )
       case None =>
         throw ServiceStatus.NOT_FOUND_U5.newException(s"Flow run '${request.runId}' is not found")
+
+  private def stageInfo(s: StageRunRecord): StageRunInfo = StageRunInfo(
+    s.name,
+    s.state,
+    s.attempts,
+    s.error,
+    waitingSinceMillis = s.waitingSinceMillis,
+    lastPollAtMillis = s.lastPollAtMillis,
+    startedAtMillis = s.startedAtMillis,
+    finishedAtMillis = s.finishedAtMillis,
+    rows = s.rows
+  )
 
   override def cancelRun(request: FlowRunRequest): FlowRunActionResult =
     val r = recordOf(request.runId)
