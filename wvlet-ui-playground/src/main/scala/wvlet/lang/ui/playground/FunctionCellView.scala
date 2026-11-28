@@ -29,7 +29,7 @@ class FunctionCellView(state: PlaygroundState, c: Cell, doc: FunctionDoc) extend
   private def header(s: StdLibReferenceSection): RxElement = div(
     cls -> "pg-cell__md pg-md",
     h2(s"${s.category.title} functions"),
-    p(s.category.intro),
+    Markdown.render(s.category.intro),
     div(
       cls -> "pg-docs__chips",
       s.entries
