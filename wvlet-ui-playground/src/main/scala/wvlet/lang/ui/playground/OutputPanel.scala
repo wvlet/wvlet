@@ -192,7 +192,8 @@ class OutputPanel(state: PlaygroundState) extends RxElement:
   )
 
   override def render: RxElement = div(
-    cls -> "pg-output",
+    cls           -> "pg-output",
+    data("blank") -> state.hasNoQuery.map(_.toString),
     div(
       cls           -> "pg-panel-header pg-panel-toggles",
       role          -> "group",
@@ -201,6 +202,10 @@ class OutputPanel(state: PlaygroundState) extends RxElement:
     ),
     div(
       cls -> "pg-output__body",
+      div(
+        cls -> "pg-output__blank pg-plan__caption",
+        "No query on this page yet. Click Try beside an example to see its SQL and plans here."
+      ),
       OutputTab.values.toSeq.map(section),
       state
         .hasOpenPanel

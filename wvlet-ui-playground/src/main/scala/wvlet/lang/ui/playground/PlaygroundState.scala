@@ -16,7 +16,6 @@ package wvlet.lang.ui.playground
 import org.scalajs.dom
 import wvlet.lang.api.LinePosition
 import wvlet.lang.api.v1.query.QuerySelection
-import wvlet.lang.compiler.lsp.StdLibEntry
 import wvlet.lang.compiler.lsp.StdLibReference
 import wvlet.lang.engine.plan.Optimization
 import wvlet.uni.dom.SizeRange
@@ -113,6 +112,9 @@ class PlaygroundState extends LogSupport:
   // The Docs panel: its search text and the selected function's StdLibEntry.key
   val referenceFilter: RxVar[String]          = Rx.variable("")
   val selectedFunction: RxVar[Option[String]] = Rx.variable(None)
+  // The category of the open function page, by its StdLibCategory.id
+  val openCategory: RxVar[Option[String]] = Rx.variable(None)
+  val functionPages: FunctionPages        = FunctionPages(this)
   // The search text of the sidebar's function list
   val functionFilter: RxVar[String] = Rx.variable("")
 
@@ -138,9 +140,13 @@ class PlaygroundState extends LogSupport:
     if PlaygroundState.isNarrow then
       sidebarOpen := false
 
-  private def newCell(src: CellSource, bundled: Boolean = false): Cell =
+  private def newCell(
+      src: CellSource,
+      bundled: Boolean = false,
+      doc: Option[FunctionDoc] = None
+  ): Cell =
     nextCellId += 1
-    Cell(nextCellId, src.kind, src.text, fixedText = bundled && src.kind == CellKind.Markdown)
+    Cell(nextCellId, src.kind, src.text, bundled && src.kind == CellKind.Markdown, doc)
 
   /**
     * Replace the notebook with these cells and run them
@@ -154,13 +160,36 @@ class PlaygroundState extends LogSupport:
         sources
       else
         sources :+ CellSource(CellKind.Code, "")
-    cells := cs.map(newCell(_, bundled))
+    openCategory := None
+    showCells(cs.map(newCell(_, bundled)))
     scrollToTop()
+
+  /** Replace the notebook with a page of docs, which has no query cell yet */
+  def showDocPage(docs: Seq[FunctionDoc]): Unit =
+    example         := None
+    selectedExample := None
+    mode            := InputMode.Wvlet
+    showCells(docs.map(d => newCell(CellSource(CellKind.Markdown, ""), doc = Some(d))))
+
+  private def showCells(cs: Seq[Cell]): Unit =
+    cells := cs
     runAll(opened = true)
+
+  // Without a query cell, the right panel and the status have nothing to show
+  private def clearOutput(): Unit =
+    if !cells.get.exists(_.isCode) then
+      focused := None
+      output  := RunOutput()
+      status  := ""
+
+  /** True on a page of docs without a query cell */
+  def hasNoQuery: Rx[Boolean] = Rx
+    .join(openCategory, cells)
+    .map((c, cs) => c.nonEmpty && !cs.exists(_.isCode))
 
   // A newly opened notebook starts at its top, not at the previous notebook's scroll position.
   // The notebook pane scrolls; on narrow screens the page itself does
-  private def scrollToTop(): Unit =
+  def scrollToTop(): Unit =
     def reset(): Unit = Try {
       Option(dom.document.querySelector(".pg-notebook-pane")).foreach(_.scrollTop = 0)
       if isNarrow then
@@ -179,18 +208,11 @@ class PlaygroundState extends LogSupport:
     setHash(s"example=${e.path}")
     openNotebook(NotebookText.ofExample(e), bundled = true)
 
-  /** Show a stdlib function as a notebook: its docs, then a cell per example */
-  def openFunction(e: StdLibEntry): Unit =
-    example          := None
-    selectedFunction := Some(e.key)
-    mode             := InputMode.Wvlet
-    setHash(s"function=${e.key}")
-    openNotebook(NotebookText.ofFunction(e), bundled = true)
-
   /** Show a query text (with or without cell markers) as a notebook */
   def openText(t: String, m: InputMode): Unit =
-    example := None
-    mode    := m
+    example          := None
+    selectedFunction := None
+    mode             := m
     openNotebook(NotebookText.parse(t))
 
   /** The notebook as text: what a share link and a saved file hold */
@@ -247,6 +269,7 @@ class PlaygroundState extends LogSupport:
   /** Run every code cell in order, then show the first one's output */
   def runAll(opened: Boolean = false): Unit =
     clearStale()
+    clearOutput()
     val code = cells.get.filter(_.isCode)
     val outs = code.flatMap(c => execute(c, None, QuerySelection.Single, opened).map(c -> _))
     // Publish one output only: each one renders every open panel
@@ -534,6 +557,7 @@ class PlaygroundState extends LogSupport:
     if focused.get.contains(c.id) then
       focused := None
     dropDefinitions(c, i)
+    clearOutput()
 
   /** Switch the language; each code cell is converted between Wvlet and SQL when it can be */
   def switchMode(m: InputMode): Unit =
@@ -561,15 +585,13 @@ class PlaygroundState extends LogSupport:
     val base                        = dom.window.location.href.takeWhile(_ != '#')
     val text                        = notebookText
     def same(srcs: Seq[CellSource]) = NotebookText.render(srcs).text == text
-    val fn                          = selectedFunction.get.flatMap(StdLibReference.find)
     example.get match
       case Some(e) if same(NotebookText.ofExample(e)) =>
         s"${base}#example=${js.URIUtils.encodeURIComponent(e.path)}"
-      case _ if fn.exists(f => same(NotebookText.ofFunction(f))) =>
-        s"${base}#function=${js.URIUtils.encodeURIComponent(fn.get.key)}"
       case _ =>
-        val m = mode.get.label.toLowerCase
-        s"${base}#${m}=${js.URIUtils.encodeURIComponent(text)}"
+        val m               = mode.get.label.toLowerCase
+        def link(t: String) = s"${m}=${js.URIUtils.encodeURIComponent(t)}"
+        s"${base}#${functionPages.shareHash(link).getOrElse(link(text))}"
 
   /**
     * Show the Docs panel of the right panel, its search set to `query`: what a `#docs` (or
@@ -618,9 +640,14 @@ class PlaygroundState extends LogSupport:
       case Some(e) =>
         open(e)
       case None =>
-        param("function").flatMap(StdLibReference.find) match
-          case Some(f) =>
-            openFunction(f)
+        (
+          param("function").flatMap(StdLibReference.find).map(Right(_)) orElse
+            param("functions").flatMap(FunctionPage.find).map(Left(_))
+        ) match
+          case Some(Right(f)) =>
+            functionPages.openFunction(f)
+          case Some(Left(s)) =>
+            functionPages.openCategory(s)
           case None =>
             (
               param("wvlet").map(_ -> InputMode.Wvlet) orElse param("sql").map(_ -> InputMode.SQL)
@@ -630,7 +657,7 @@ class PlaygroundState extends LogSupport:
               case None =>
                 open(Examples.default)
 
-  private def setHash(h: String): Unit =
+  def setHash(h: String): Unit =
     notebookHash = h
     Try(dom.window.history.replaceState(null, "", s"#${h}"))
 

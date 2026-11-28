@@ -46,9 +46,13 @@ enum FunctionNode:
   def key: String =
     this match
       case Category(s) =>
-        s"category:${s.category.id}"
+        FunctionNode.categoryKey(s.category.id)
       case Leaf(e) =>
         e.key
+
+object FunctionNode:
+  /** The key of a category's row */
+  def categoryKey(id: String): String = s"category:${id}"
 
 /** A row of the table browser: a table or one of its columns */
 enum TableNode:
@@ -131,13 +135,14 @@ class Sidebar(state: PlaygroundState) extends RxElement:
   // Categories start folded; a search unfolds the ones it matches
   private val functionExpanded = Rx.variable(Set.empty[String])
 
-  // The highlighted row. Separate from state.selectedFunction, which names the open function and
-  // must not change when a category row is clicked
+  // The highlighted row: the function jumped to, or the open category
   private val functionRow = Rx.variable(Option.empty[String])
 
   private val functionRoots: Rx[Seq[FunctionNode]] = state
     .functionFilter
     .map(q => StdLibReference.filter(q).map(FunctionNode.Category(_)))
+
+  private var lastCategory = Option.empty[String]
 
   // What was unfolded before a search, restored when it is cleared
   private var unfoldedBeforeSearch           = Set.empty[String]
@@ -146,7 +151,18 @@ class Sidebar(state: PlaygroundState) extends RxElement:
 
   override def onMount(node: Any): Unit =
     subscriptions = Seq(
-      state.selectedFunction.run(k => functionRow := k),
+      Rx.join(state.openCategory, state.selectedFunction)
+        .run { (c, f) =>
+          functionRow := f.orElse(c.map(FunctionNode.categoryKey))
+          // Unfold a newly opened category, also when a search that is on now ends
+          if c != lastCategory then
+            lastCategory = c
+            c.map(FunctionNode.categoryKey)
+              .foreach { k =>
+                functionExpanded.update(_ + k)
+                unfoldedBeforeSearch += k
+              }
+        },
       // Only a new query changes what is unfolded, not a return to the tab
       state
         .functionFilter
@@ -206,15 +222,13 @@ class Sidebar(state: PlaygroundState) extends RxElement:
     }
     .onSelect {
       case FunctionNode.Leaf(e) =>
-        state.openFunction(e)
+        state.functionPages.openFunction(e)
         state.closeSidebarOnNarrow()
       case c: FunctionNode.Category =>
-        functionExpanded.update(s =>
-          if s.contains(c.key) then
-            s - c.key
-          else
-            s + c.key
-        )
+        // Only the arrow folds
+        functionExpanded.update(_ + c.key)
+        FunctionPage.find(c.s.category.id).foreach(state.functionPages.openCategory)
+        state.closeSidebarOnNarrow()
     }
 
   private val tableExpanded = Rx.variable(Set.empty[String])
@@ -285,7 +299,7 @@ class Sidebar(state: PlaygroundState) extends RxElement:
               ),
               div(
                 cls -> "pg-sidebar__note",
-                "The standard library by category. Pick a function to open its docs and examples. ",
+                "The standard library by category. Click a category to see all of its functions on one page, or a function to jump to it. ",
                 button(
                   tpe     -> "button",
                   cls     -> "pg-cell__link",

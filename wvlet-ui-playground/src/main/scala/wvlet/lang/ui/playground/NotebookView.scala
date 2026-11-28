@@ -32,10 +32,12 @@ class NotebookView(state: PlaygroundState) extends RxElement:
 
   private def viewOf(c: Cell): RxElement = views.getOrElseUpdate(
     c.id,
-    c.kind match
-      case CellKind.Code =>
+    (c.kind, c.doc) match
+      case (CellKind.Code, _) =>
         CodeCellView(state, c)
-      case CellKind.Markdown =>
+      case (_, Some(d)) =>
+        FunctionCellView(state, c, d)
+      case _ =>
         TextCellView(state, c)
   )
 

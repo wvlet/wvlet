@@ -30,9 +30,23 @@ case class RunSettings(dialect: SqlDialect, disabled: Set[Optimization])
   * @param fixedText
   *   a text cell of a bundled page (an example or a function's docs): it reads as documentation and
   *   doesn't open its editor on double-click. Cells the user adds stay editable
+  * @param doc
+  *   the part of a function category page that this cell shows instead of its text
   */
-class Cell(val id: Int, val kind: CellKind, initial: String, val fixedText: Boolean = false):
+class Cell(
+    val id: Int,
+    val kind: CellKind,
+    initial: String,
+    val fixedText: Boolean = false,
+    val doc: Option[FunctionDoc] = None
+):
   val text: RxVar[String] = Rx.variable(initial)
+
+  /** The example of a function page that this query cell tries */
+  var tries: Option[FunctionExample] = None
+
+  /** Whether the text differs from what the cell started with */
+  def isChanged: Boolean = text.get != tries.map(_.query).getOrElse(initial)
 
   /** The output of the cell's last run */
   val output: RxVar[Option[RunOutput]] = Rx.variable(None)

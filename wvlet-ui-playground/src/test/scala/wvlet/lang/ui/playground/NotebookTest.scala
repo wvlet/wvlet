@@ -60,15 +60,6 @@ class NotebookTest extends UniTest:
     ) shouldBe Seq("-- my note", "select 1")
   }
 
-  test("should open a function as its docs and one cell per example") {
-    val lower = StdLibReference.entries.find(_.name == "lower").get
-    val cells = NotebookText.ofFunction(lower)
-    cells.head.kind shouldBe Markdown
-    cells.head.text shouldContain "## `lower`"
-    cells.head.text shouldContain "(#example="
-    cells.tail.map(_.text) shouldBe Seq("select 'Wvlet'.lower")
-  }
-
   test("should put top-level clauses of a one-line example on their own lines") {
     NotebookText.formatQuery("from [[1], [2]] as t(x) agg x.sum") shouldBe
       "from [[1], [2]] as t(x)\nagg x.sum"
