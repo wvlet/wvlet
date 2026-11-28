@@ -50,6 +50,12 @@ class ExamplesTest extends UniTest:
       Some("01_tutorial/10_nested_data.wv")
     Examples.find("10_tpch/q01.wv").map(_.path) shouldBe Some("01_tutorial/12_sales_analysis.wv")
     Examples.find("99_none/01_x.wv") shouldBe None
+    Examples
+      .movedTo
+      .foreach { (from, to) =>
+        if !Examples.all.exists(_.path == to) then
+          fail(s"${from} moves to a missing page ${to}")
+      }
   }
 
   test("should link each page to pages that exist") {

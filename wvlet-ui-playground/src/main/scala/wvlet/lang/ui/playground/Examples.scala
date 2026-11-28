@@ -51,7 +51,7 @@ object Examples:
     * Pages that replaced the one-query examples, so links to those (`#example=04_joins/01_join.wv`)
     * still open where their query went. A file path takes precedence over its folder.
     */
-  private val movedTo = Map(
+  private[playground] val movedTo = Map(
     "01_basics"                          -> "01_tutorial/01_getting_started.wv",
     "01_basics/08_inline_values.wv"      -> "01_tutorial/02_inline_data.wv",
     "01_basics/09_val_table.wv"          -> "01_tutorial/02_inline_data.wv",

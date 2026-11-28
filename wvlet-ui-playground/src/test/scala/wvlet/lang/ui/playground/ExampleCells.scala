@@ -31,11 +31,16 @@ case class ExampleCell(
     offset: Int,
     position: LinePosition
 ):
+  // The playground's cell, for its own rules of where a run selects and which checks it shows
+  private val cell =
+    val c = Cell(0, CellKind.Code, cellText)
+    c.lineOffset = offset
+    c
+
   def run(engine: PlaygroundEngine): RunOutput = engine.run(text, example.mode, position = position)
 
-  /** Whether a 1-origin line of `text` is in this cell */
-  def contains(line: Int): Boolean =
-    line > offset && line <= offset + cellText.split("\n", -1).length
+  /** The checks of a run that the playground shows for this cell */
+  def checksOf(out: RunOutput): Seq[Check] = cell.checksOf(out)
 
 object ExampleCell:
   /** The code cells of an example, run as PlaygroundState.runCell runs them */
@@ -52,7 +57,7 @@ object ExampleCell:
               (c.text, 0)
             case InputMode.Wvlet =>
               NotebookText.upToCell(cells, i)
-        val last = c.text.split("\n", -1).lastIndexWhere(_.trim.nonEmpty) + 1 max 1
+        val last = Cell(0, CellKind.Code, c.text).lastLine
         ExampleCell(e, n + 1, c.text, text, offset, LinePosition(last + offset, 1))
       }
 

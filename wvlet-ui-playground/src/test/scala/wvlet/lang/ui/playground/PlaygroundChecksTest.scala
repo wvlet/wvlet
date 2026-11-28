@@ -107,8 +107,12 @@ class PlaygroundChecksTest extends UniTest:
       .all
       .filter(_.example.mode == InputMode.Wvlet)
       .foreach { c =>
-        val failed = c.run(engine).checks.filter(ch => ch.isFailure && c.contains(ch.line))
-        if c.cellText.contains("should be 24") then
+        val failed = c.checksOf(c.run(engine)).filter(_.isFailure)
+        // The last cell of the testing page fails on purpose
+        val onPurpose =
+          ExampleCell.of(c.example).lastOption.contains(c) &&
+            c.example.path == "02_pipelines/02_testing.wv"
+        if onPurpose then
           failed.size shouldBe 1
         else if failed.nonEmpty then
           fail(s"${c.example.path} cell ${c.number}: ${failed.mkString("\n")}")
