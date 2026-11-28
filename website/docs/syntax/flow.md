@@ -391,7 +391,7 @@ policy.
 While a sensor is polling, `wvlet flow session show` and the web UI runs view report the
 stage as **waiting** — with how long it has been waiting and when it last checked the
 condition — so a stage blocked on upstream data is never mistaken for an expensive query
-that is still executing.
+that is still executing. The wait counts toward the stage's elapsed time and duration.
 
 ### Delivering Results with activate
 
@@ -734,6 +734,18 @@ wvlet flow session list -w ./pipelines
 wvlet flow session show <run_id> -w ./pipelines
 ```
 
+`wvlet flow session show` prints one line per stage with its state, attempts, duration, and row count:
+
+```
+  stage src                      success        attempts: 1  duration: 850ms  rows: 1,500,000
+  stage joined                   running        attempts: 2  elapsed: 1m12s
+```
+
+- `duration` runs from the stage's first attempt to its end, so it includes retries and `wait until` polling. A stage that has not ended shows `elapsed` while the run is alive.
+- `rows` is counted for successful stages on DuckDB, Snowflake, and the Wvlet engine, except for stages that save to their own target (such as `wvlet build` models). An activity stage counts its items on every engine.
+- A value that was not recorded is left out: it is unknown, not 0. An empty stage on the Wvlet engine may have no recorded count, and runs recorded by older versions have no stage times or rows.
+- A run whose process died is shown as `running (stale)`, with no elapsed times.
+
 Every flow run is recorded in a run store, updated live as stages change state. Three
 store backends are available and can be selected with `--run-store <type>` (or the
 `WVLET_FLOW_STORE` environment variable):
@@ -758,7 +770,7 @@ executing any stage.
 
 Runs are managed with `wvlet flow session` subcommands:
 
-- `wvlet flow session list` / `show <run_id>`: inspect recorded runs and per-stage states.
+- `wvlet flow session list` / `show <run_id>`: inspect recorded runs and per-stage states, durations, and row counts.
   `show` displays how the run was invoked — its flow call form with the resolved arguments
   (e.g. `customer_pipeline(segment = 'premium')`) and its logical `run_time` — so backfilled
   and parameterized runs stay auditable
@@ -797,7 +809,7 @@ is observed:
 - it no longer occupies a `concurrency:` slot, so scheduled runs are not blocked forever
 - cross-flow dependencies see it as failed (`if X.failed` recovery flows fire; `depends on X`
   stays unsatisfied)
-- `wvlet flow session list` marks it as `running (stale)`, `session resume <run_id>` accepts
+- `wvlet flow session list` and `show` mark it as `running (stale)`, `session resume <run_id>` accepts
   it like a failed run, and `session clean --stale` removes it
 
 ## Stage Execution Model

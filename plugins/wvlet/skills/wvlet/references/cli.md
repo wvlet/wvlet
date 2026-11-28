@@ -26,6 +26,7 @@
 | `wvlet build [-s sel] [--dry-run]` | Build materialized models in dependency order |
 | `wvlet catalog import` | Generate `table` declarations from a live database |
 | `wvlet flow run <flow>` | Run a `flow` pipeline |
+| `wvlet flow session list`, `wvlet flow session show <run_id>` | List recorded flow runs; show each stage's state, attempts, duration, and row count. A missing value was not recorded: it is unknown, not 0 |
 | `wvlet skill [file]`, `wvlet skill files` | Print this skill (or a reference) as shipped with the installed version |
 | `wvlet skill install [--agent claude,codex,pi] [--global]` | Install or update this skill for coding agents; `list` and `remove --yes` manage it |
 | `wvlet repl`, `wvlet repl -c "<query>"` | REPL, or run one query and exit; `wv` is an alias on the JVM CLI |

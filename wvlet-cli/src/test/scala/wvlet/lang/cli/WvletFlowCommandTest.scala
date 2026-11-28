@@ -2,6 +2,10 @@ package wvlet.lang.cli
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
+import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.runner.FlowRunRecord
+import wvlet.lang.runner.FlowRunRegistry
+import wvlet.lang.runner.StageRunRecord
 import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
@@ -247,6 +251,98 @@ class WvletFlowCommandTest extends UniTest:
     runs.nonEmpty shouldBe true
     runs.head.flowName shouldBe "SamplePipeline"
     WvletMain.main(s"flow session show ${runs.head.runId} -w ${flowDir}")
+  }
+
+  /** The output of `flow session show` for a run with the given stages */
+  private def showSession(
+      stages: List[StageRunRecord],
+      state: String = FlowRunRecord.STATE_RUNNING,
+      leaseMillis: Long = 600000L
+  ): String =
+    val registry = FlowRunRegistry.forWorkEnv(WorkEnv(flowDir))
+    val now      = System.currentTimeMillis()
+    registry.save(
+      FlowRunRecord(
+        "metricsrun",
+        "SamplePipeline",
+        state,
+        now - 600000,
+        stages = stages,
+        leaseExpiresAtMillis = Some(now + leaseMillis)
+      )
+    )
+    try
+      val out = java.io.ByteArrayOutputStream()
+      Console.withOut(out) {
+        WvletMain.main(s"flow session show metricsrun -w ${flowDir}")
+      }
+      out.toString
+    finally
+      registry.delete("metricsrun")
+
+  private def stageLine(output: String, stage: String): String = output
+    .linesIterator
+    .find(_.trim.startsWith(s"stage ${stage} "))
+    .getOrElse(fail(s"No line of stage ${stage} in:\n${output}"))
+
+  test("show recorded stage durations and row counts") {
+    def finished(name: String, millis: Long, rows: Option[Long]) = StageRunRecord(
+      name,
+      "success",
+      1,
+      startedAtMillis = Some(1000L),
+      finishedAtMillis = Some(1000L + millis),
+      rows = rows
+    )
+    val out = showSession(
+      List(
+        finished("quick", 850L, Some(1500000L)),
+        finished("empty", 59999L, Some(0L)),
+        finished("uncounted", 245000L, None),
+        finished("hours", 3725000L, Some(7L)),
+        finished("broken", 1000L, None).copy(state = "failed", error = Some("boom"))
+      ),
+      state = FlowRunRecord.STATE_FAILED
+    )
+    def tail(stage: String) = stageLine(out, stage).replaceFirst(".*attempts: ", "")
+    tail("quick") shouldBe "1  duration: 850ms  rows: 1,500,000"
+    tail("empty") shouldBe "1  duration: 59.9s  rows: 0"
+    // A missing count is unknown, not 0
+    tail("uncounted") shouldBe "1  duration: 4m05s"
+    tail("hours") shouldBe "1  duration: 1h02m  rows: 7"
+    tail("broken") shouldBe "1  duration: 1.0s - boom"
+  }
+
+  test("show runs recorded without stage times and row counts") {
+    val out = showSession(
+      List(StageRunRecord("src", "success", 1), StageRunRecord("out", "failed", 2, Some("boom"))),
+      state = FlowRunRecord.STATE_FAILED
+    )
+    stageLine(out, "src") shouldBe f"  stage ${"src"}%-24s ${"success"}%-14s attempts: 1"
+    stageLine(out, "out") shouldBe f"  stage ${"out"}%-24s ${"failed"}%-14s attempts: 2 - boom"
+  }
+
+  test("show the elapsed time of unfinished stages only while the run is alive") {
+    val start  = System.currentTimeMillis() - 72000
+    val stages = List(
+      StageRunRecord("active", "running", 1, startedAtMillis = Some(start)),
+      StageRunRecord("again", "retrying", 2, startedAtMillis = Some(start)),
+      StageRunRecord("sensor", "running", 1, None, None, Some(start), None, Some(start)),
+      StageRunRecord("later", "pending", 0)
+    )
+    val alive = showSession(stages)
+    stageLine(alive, "active") shouldContain "elapsed: 1m1"
+    stageLine(alive, "again") shouldContain "elapsed: 1m1"
+    stageLine(alive, "sensor").matches(".*elapsed: 1m1\\ds \\[waiting for 1m1\\ds\\]") shouldBe true
+    stageLine(alive, "later").endsWith("attempts: 0") shouldBe true
+    alive.contains("duration:") shouldBe false
+    alive.contains("(stale)") shouldBe false
+
+    // Nobody knows when the stages of a crashed or finished run stopped
+    val stale = showSession(stages, leaseMillis = -30000L)
+    stale shouldContain "running (stale)"
+    stale.contains("elapsed:") shouldBe false
+    showSession(stages, state = FlowRunRecord.STATE_CANCELLED).contains("elapsed:") shouldBe false
   }
 
   test("report an error for an unknown session sub command") {
