@@ -13,12 +13,16 @@
  */
 package wvlet.lang.ui.playground
 
+import org.scalajs.dom
 import wvlet.lang.compiler.lsp.StdLibEntry
 import wvlet.lang.compiler.lsp.StdLibReferenceSection
 import wvlet.uni.dom.RxElement
 import wvlet.uni.dom.all.{*, given}
+import wvlet.uni.rx.Rx
 
-/** A cell of a function category page: its header, or a function with its examples and results */
+import scala.scalajs.js
+
+/** A cell of a function category page: its header, or or a function */
 class FunctionCellView(state: PlaygroundState, c: Cell, doc: FunctionDoc) extends RxElement:
   private val pages = state.functionPages
 
@@ -48,48 +52,7 @@ class FunctionCellView(state: PlaygroundState, c: Cell, doc: FunctionDoc) extend
     cls              -> "pg-cell__md pg-fn-entry",
     data("function") -> e.key,
     Markdown.render(FunctionPage.entryText(e)),
-    div(cls -> "pg-fn-entry__detail", Markdown.render(FunctionPage.detailText(e))),
-    if e.examples.isEmpty then
-      Seq(example(FunctionExample(e, 0), span(cls -> "pg-cell__hint", "No example yet")))
-    else
-      e.examples
-        .zipWithIndex
-        .map((x, i) =>
-          example(
-            FunctionExample(e, i),
-            div(
-              cls -> "pg-fn-example__text pg-md",
-              div(cls -> "pg-fn-example__query", Markdown.render(s"`${x}`")),
-              div(
-                cls -> "pg-fn-example__result",
-                pages
-                  .result(x)
-                  .map {
-                    case None =>
-                      span(cls -> "pg-fn-example__arrow", "→ …")
-                    case Some(Right(v)) =>
-                      span(span(cls -> "pg-fn-example__arrow", "→ "), v.replace("\n", "\\n"))
-                    case Some(Left(err)) =>
-                      span(cls -> "pg-fn-example__error", titleAttr -> err, "→ error")
-                  }
-              )
-            )
-          )
-        )
-  )
-
-  private def example(x: FunctionExample, content: RxElement): RxElement = div(
-    cls -> "pg-fn-example",
-    button(
-      tpe       -> "button",
-      cls       -> "pg-cell-btn pg-fn-example__try",
-      titleAttr -> "Open as a query cell here",
-      onclick   -> { () =>
-        pages.tryExample(x)
-      },
-      "Try"
-    ),
-    content
+    div(cls -> "pg-fn-entry__detail", Markdown.render(FunctionPage.detailText(e)))
   )
 
   override def render: RxElement = div(
@@ -102,9 +65,73 @@ class FunctionCellView(state: PlaygroundState, c: Cell, doc: FunctionDoc) extend
           header(s)
         case FunctionDoc.Entry(e) =>
           entry(e)
+        case _: FunctionDoc.Example =>
+          span()
     ),
     // The page's own cells have no delete button, so a jump always has its target
     div(cls -> "pg-cell__toolbar", NotebookView.addButtons(state, Some(c)))
   )
 
 end FunctionCellView
+
+/** The result of an example in one line, until the reader runs the example's cell */
+class ExampleResult(state: PlaygroundState, x: FunctionExample) extends RxElement:
+  override def render: RxElement =
+    if x.isStarter then
+      span()
+    else
+      div(
+        cls -> "pg-fn-result",
+        state
+          .functionPages
+          .result(x.entry.examples(x.index))
+          .map {
+            case None =>
+              span(cls -> "pg-fn-result__arrow", "→ …")
+            case Some(Right(v)) =>
+              span(span(cls -> "pg-fn-result__arrow", "→ "), v.replace("\n", "\\n"))
+            case Some(Left(err)) =>
+              span(cls -> "pg-fn-result__error", titleAttr -> err, "→ error")
+          }
+      )
+
+/**
+  * An element built when it comes near the visible part of the page, so a page of many editors
+  * opens fast. Until then, `placeholder` holds its place.
+  */
+class WhenNear(placeholder: RxElement, content: RxElement) extends RxElement:
+  private val isNear                 = Rx.variable(false)
+  private var disconnect: () => Unit = () => ()
+
+  override def onMount(node: Any): Unit =
+    if !isNear.get then
+      node match
+        case e: dom.Element =>
+          val callback: js.Function1[js.Array[js.Dynamic], Unit] =
+            entries =>
+              if entries.exists(_.isIntersecting.asInstanceOf[Boolean]) then
+                disconnect()
+                isNear := true
+          val observer =
+            js.Dynamic
+              .newInstance(js.Dynamic.global.IntersectionObserver)(
+                callback,
+                js.Dynamic.literal(rootMargin = "300px")
+              )
+          disconnect = () => observer.disconnect()
+          observer.observe(e)
+        case _ =>
+          isNear := true
+
+  override def beforeUnmount: Unit = disconnect()
+
+  override def render: RxElement = div(
+    isNear.map { near =>
+      if near then
+        content
+      else
+        placeholder
+    }
+  )
+
+end WhenNear

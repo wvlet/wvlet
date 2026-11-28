@@ -18,6 +18,7 @@ import wvlet.lang.api.v1.query.QuerySelection
 import wvlet.uni.dom.RxElement
 import wvlet.uni.dom.all.{*, given}
 import wvlet.uni.rx.Cancelable
+import wvlet.uni.rx.Rx
 import wvlet.uni.ui.Textarea
 
 import scala.collection.mutable
@@ -81,13 +82,17 @@ object NotebookView:
   def toolbar(state: PlaygroundState, c: Cell): RxElement = div(
     cls -> "pg-cell__toolbar",
     addButtons(state, Some(c)),
-    button(
-      cls       -> "pg-cell-btn pg-cell-btn--danger",
-      titleAttr -> "Delete this cell",
-      onclick   -> { () =>
-        state.deleteCell(c)
-      },
-      "✕"
+    // The examples of a function page stay, like the page's text
+    when(
+      c.example.isEmpty,
+      button(
+        cls       -> "pg-cell-btn pg-cell-btn--danger",
+        titleAttr -> "Delete this cell",
+        onclick   -> { () =>
+          state.deleteCell(c)
+        },
+        "✕"
+      )
     )
   )
 
@@ -126,6 +131,9 @@ class CodeCellView(state: PlaygroundState, c: Cell) extends RxElement:
     onMarkerClick = m => state.showDebugBlock(c, m.line),
     autoHeight = Some((22, 520))
   )
+
+  // An editor is costly, so one far off the visible part of the page is plain text
+  private val nearEditor = WhenNear(div(c.text.map(t => pre(cls -> "pg-fn-code", t))), editor)
 
   private var subscription: Cancelable                       = Cancelable.empty
   private var pendingRun: Option[js.timers.SetTimeoutHandle] = None
@@ -307,14 +315,20 @@ class CodeCellView(state: PlaygroundState, c: Cell) extends RxElement:
       onclick -> { (_: dom.MouseEvent) =>
         state.focus(c)
       },
-      editor
+      c.example match
+        case Some(_) =>
+          nearEditor
+        case None =>
+          editor
     ),
     // The fold button sits in the gutter, beside the result it folds
     div(
       cls -> "pg-cell__out-gutter",
-      c.output
-        .map(
-          _.map(_ =>
+      Rx.join(c.output, c.showsRun)
+        .map((out, showsRun) =>
+          out
+            .filter(_ => showsRun)
+            .map(_ =>
               button(
                 cls       -> "pg-cell__fold",
                 titleAttr -> "Show or hide the result",
@@ -339,7 +353,14 @@ class CodeCellView(state: PlaygroundState, c: Cell) extends RxElement:
       onclick -> { (_: dom.MouseEvent) =>
         state.focus(c)
       },
-      c.output.map(_.map(output).getOrElse(span()))
+      Rx.join(c.output, c.showsRun)
+        .map { (out, showsRun) =>
+          c.example match
+            case Some(x) if !showsRun =>
+              ExampleResult(state, x)
+            case _ =>
+              out.map(output).getOrElse(span())
+        }
     ),
     NotebookView.toolbar(state, c)
   )

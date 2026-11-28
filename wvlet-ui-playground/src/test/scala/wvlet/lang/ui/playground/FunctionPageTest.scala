@@ -24,16 +24,21 @@ class FunctionPageTest extends UniTest:
 
   private val text = FunctionPage.find("text").get
 
-  private def page: Seq[Cell] = FunctionPage
-    .docs(text)
-    .zipWithIndex
-    .map((d, i) => Cell(i, CellKind.Markdown, "", doc = Some(d)))
+  private def page: IndexedSeq[Cell] =
+    FunctionPage
+      .docs(text)
+      .zipWithIndex
+      .map { (d, i) =>
+        d match
+          case FunctionDoc.Example(x) =>
+            Cell(i, CellKind.Code, x.query, doc = Some(d))
+          case _ =>
+            Cell(i, CellKind.Markdown, "", doc = Some(d))
+      }
+      .toIndexedSeq
 
-  private def tried(x: FunctionExample): Cell =
-    val c = Cell(100, CellKind.Code, "")
-    c.tries = Some(x)
-    c.text := x.query
-    c
+  private def example(cells: Seq[Cell], name: String): Cell =
+    cells.find(_.example.exists(_.entry.name == name)).get
 
   test("should list every function once, below the header of its category") {
     val docs = StdLibReference.sections.flatMap(FunctionPage.docs)
@@ -63,16 +68,42 @@ class FunctionPageTest extends UniTest:
     x.query shouldContain none.name
   }
 
-  test("should share only the added cells, once one of them is edited") {
-    val c     = tried(FunctionExample(entry("upper"), 0))
-    val cells = page :+ c
-    FunctionPage.sharedCells(text, page) shouldBe None
+  test("should have a query cell for every example") {
+    val examples = StdLibReference
+      .sections
+      .flatMap(FunctionPage.docs)
+      .collect { case FunctionDoc.Example(x) =>
+        x
+      }
+    examples.filterNot(_.isStarter).map(x => x.entry.examples(x.index)) shouldBe
+      StdLibReference.entries.flatMap(_.examples)
+    examples.filter(_.isStarter).map(_.entry) shouldBe
+      StdLibReference.entries.filter(_.examples.isEmpty)
+  }
+
+  test("should share only the added and the changed cells") {
+    val cells = page
     FunctionPage.sharedCells(text, cells) shouldBe None
-    c.text := "select 'a'.upper"
+    example(cells, "upper").text := "select 'a'.upper"
     val shared = FunctionPage.sharedCells(text, cells).get
     shared.size shouldBe 2
     shared.head.text shouldContain "(#functions=text)"
     shared.last.text shouldBe "select 'a'.upper"
+  }
+
+  test("should compile an unchanged example alone, and other cells without it") {
+    val cells = page
+    val i     = cells.indexOf(example(cells, "upper"))
+    val last  = cells.indexOf(example(cells, "lower"))
+    cells(i).text := "val k = 1\nselect k"
+    // The unchanged `lower` doesn't see the changed `upper` above it
+    FunctionPage.compiledWith(cells, last).take(last).exists(_.kind == CellKind.Code) shouldBe false
+    // Once changed, it sees that cell only, at the same line
+    cells(last).text := "select k + 1"
+    val srcs = FunctionPage.compiledWith(cells, last)
+    srcs.take(last).filter(_.kind == CellKind.Code).map(_.text) shouldBe Seq("val k = 1\nselect k")
+    NotebookText.upToCell(srcs, last)._2 shouldBe
+      NotebookText.upToCell(cells.map(_.source), last)._2
   }
 
 end FunctionPageTest

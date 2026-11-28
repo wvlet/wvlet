@@ -164,28 +164,26 @@ class PlaygroundState extends LogSupport:
     showCells(cs.map(newCell(_, bundled)))
     scrollToTop()
 
-  /** Replace the notebook with a page of docs, which has no query cell yet */
+  /** Replace the notebook with a function page */
   def showDocPage(docs: Seq[FunctionDoc]): Unit =
     example         := None
     selectedExample := None
     mode            := InputMode.Wvlet
-    showCells(docs.map(d => newCell(CellSource(CellKind.Markdown, ""), doc = Some(d))))
+    showCells(
+      docs.map {
+        case d @ FunctionDoc.Example(x) =>
+          val c = newCell(CellSource(CellKind.Code, x.query), doc = Some(d))
+          // Not an edit: the cell's editor must not run it
+          c.lastRunText = x.query
+          c
+        case d =>
+          newCell(CellSource(CellKind.Markdown, ""), doc = Some(d))
+      }
+    )
 
   private def showCells(cs: Seq[Cell]): Unit =
     cells := cs
     runAll(opened = true)
-
-  // Without a query cell, the right panel and the status have nothing to show
-  private def clearOutput(): Unit =
-    if !cells.get.exists(_.isCode) then
-      focused := None
-      output  := RunOutput()
-      status  := ""
-
-  /** True on a page of docs without a query cell */
-  def hasNoQuery: Rx[Boolean] = Rx
-    .join(openCategory, cells)
-    .map((c, cs) => c.nonEmpty && !cs.exists(_.isCode))
 
   // A newly opened notebook starts at its top, not at the previous notebook's scroll position.
   // The notebook pane scrolls; on narrow screens the page itself does
@@ -269,8 +267,8 @@ class PlaygroundState extends LogSupport:
   /** Run every code cell in order, then show the first one's output */
   def runAll(opened: Boolean = false): Unit =
     clearStale()
-    clearOutput()
-    val code = cells.get.filter(_.isCode)
+    // The examples of a function page run when they get the focus
+    val code = cells.get.filter(c => c.isCode && (!c.isExampleAsIs || c.output.get.nonEmpty))
     val outs = code.flatMap(c => execute(c, None, QuerySelection.Single, opened).map(c -> _))
     // Publish one output only: each one renders every open panel
     outs.lastOption.foreach(showStatus(_, _))
@@ -294,6 +292,8 @@ class PlaygroundState extends LogSupport:
   def focus(c: Cell): Unit =
     if !focused.get.contains(c.id) then
       focused := Some(c.id)
+      if c.isExampleAsIs && c.output.get.isEmpty then
+        runExample(c)
       c.output.get.foreach(o => output := o)
       // The cell ran before the dialect or the optimizations changed, or before the cells above
       // gained or lost lines, which its plan lines refer to
@@ -304,9 +304,17 @@ class PlaygroundState extends LogSupport:
         else
           repeat(c)
 
+  // An example runs for the right panel only; the cell keeps its one-line result
+  private def runExample(c: Cell): Unit =
+    if c.example.exists(_.isStarter) then
+      output := RunOutput()
+      status := ""
+    else
+      execute(c, None, QuerySelection.Single).foreach(showStatus(c, _))
+
   // A run would show the error of a broken cell above, or run an edit before typing stops
   private def isBlocked(c: Cell): Boolean =
-    mode.get == InputMode.Wvlet && {
+    mode.get == InputMode.Wvlet && !c.isExampleAsIs && {
       val (above, rest) = cells.get.span(_.id != c.id)
       above.exists(a => a.hasCode && !a.compiled) || (above ++ rest.take(1)).exists(_.isEdited)
     }
@@ -335,6 +343,7 @@ class PlaygroundState extends LogSupport:
       selection: QuerySelection = QuerySelection.Single
   ): Unit =
     val hadDebug = c.hadDebugBlocks
+    c.showsRun := true
     execute(c, position, selection).foreach { out =>
       show(c, out)
       // An edit that adds a cell's first debug block opens the Debug panel
@@ -391,7 +400,7 @@ class PlaygroundState extends LogSupport:
           case InputMode.SQL =>
             (c.text.get, 0)
           case InputMode.Wvlet =>
-            NotebookText.upToCell(cs.map(_.source), i)
+            NotebookText.upToCell(FunctionPage.compiledWith(cs, i), i)
       c.lineOffset = offset
       c.lastPosition = position
       c.lastSelection = selection
@@ -460,7 +469,14 @@ class PlaygroundState extends LogSupport:
       wasCompiled: Boolean
   ): Unit =
     if mode.get == InputMode.Wvlet then
-      stale = stale ++ StaleCells.below(statusOf(cells.get.drop(from)), before, after, wasCompiled)
+      stale =
+        stale ++
+          StaleCells.below(
+            statusOf(cells.get.drop(from).filterNot(_.isExampleAsIs)),
+            before,
+            after,
+            wasCompiled
+          )
       runStaleAfter(0)
 
   // Run the stale cells from the top, each in its own task, so typing stays responsive
@@ -562,7 +578,6 @@ class PlaygroundState extends LogSupport:
     if hadFocus then
       val (above, below) = cells.get.splitAt(i)
       (above.reverse ++ below).find(_.isCode).foreach(focus)
-    clearOutput()
 
   /** Switch the language; each code cell is converted between Wvlet and SQL when it can be */
   def switchMode(m: InputMode): Unit =
@@ -572,8 +587,8 @@ class PlaygroundState extends LogSupport:
         .filter(_.isCode)
         .foreach { c =>
           val current = c.text.get
-          // An example tried as is comes back as it was
-          val asIs      = c.tries.filterNot(_ => c.isChanged)
+          // An unchanged example comes back as it was
+          val asIs      = c.example.filter(_ => c.isExampleAsIs)
           val converted =
             m match
               case InputMode.Wvlet if asIs.isDefined =>
@@ -585,11 +600,21 @@ class PlaygroundState extends LogSupport:
                 Option.when(!out.hasError && out.sql.nonEmpty)(out.sql)
           if asIs.isDefined then
             c.convertedExample = converted
+            // Not an edit: runs only when it gets the focus, as the converted query
+            converted.foreach(t => c.lastRunText = t)
+            c.output := None
           converted.foreach(t => c.text := t)
         }
       mode    := m
       example := None
       runAll()
+      // An unchanged example runs again in the new language when it has the focus
+      focusedCell
+        .filter(_.isExampleAsIs)
+        .foreach { c =>
+          focused := None
+          focus(c)
+        }
 
   /** A link to the current notebook, to share */
   def shareUrl: String =

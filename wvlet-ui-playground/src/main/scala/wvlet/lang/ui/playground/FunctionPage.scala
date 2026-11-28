@@ -24,19 +24,20 @@ import wvlet.uni.rx.RxVar
 import scala.collection.mutable
 import scala.scalajs.js
 
-/** A part of a function category page, shown by one cell: its header or a function's entry */
+/** A part of a function category page, shown by one cell: its header, a function, or an example */
 enum FunctionDoc:
   case Header(section: StdLibReferenceSection)
   case Entry(entry: StdLibEntry)
+  case Example(example: FunctionExample)
 
 /** The example of a function at an index; a function without examples has one starter query */
 case class FunctionExample(entry: StdLibEntry, index: Int):
   def isStarter: Boolean = entry.examples.isEmpty
 
-  /** The query that Try opens */
+  /** The query of the example's cell */
   def query: String =
     if isStarter then
-      s"-- No example yet: try ${entry.name} on a column here\n"
+      s"-- No example yet: try ${entry.name} on a column here"
     else
       NotebookText.formatQuery(Reference.queryOf(entry.examples(index)).trim)
 
@@ -46,8 +47,30 @@ object FunctionPage:
     .sections
     .find(_.category.id == categoryId)
 
+  /** The examples of a function, or one starter query when it has none */
+  def examplesOf(e: StdLibEntry): Seq[FunctionExample] = (0 until e.examples.size.max(1)).map(
+    FunctionExample(e, _)
+  )
+
   def docs(s: StdLibReferenceSection): Seq[FunctionDoc] =
-    FunctionDoc.Header(s) +: s.entries.map(FunctionDoc.Entry(_))
+    FunctionDoc.Header(s) +:
+      s.entries.flatMap(e => FunctionDoc.Entry(e) +: examplesOf(e).map(FunctionDoc.Example(_)))
+
+  /**
+    * The cells that a run of cell `i` compiles with. An unchanged example defines nothing, so other
+    * cells skip it, and it runs without the cells above it: a page of many examples stays fast, and
+    * a broken cell doesn't break the examples below it. Skipped cells keep their lines.
+    */
+  def compiledWith(cells: Seq[Cell], i: Int): Seq[CellSource] =
+    val alone = cells(i).isExampleAsIs
+    cells
+      .zipWithIndex
+      .map { (c, k) =>
+        if k < i && c.isCode && (alone || c.isExampleAsIs) then
+          CellSource(CellKind.Markdown, "\n" * c.text.get.count(_ == '\n'))
+        else
+          c.source
+      }
 
   /** The markdown of a function's entry: its signature and description */
   def entryText(e: StdLibEntry): String =
@@ -71,14 +94,14 @@ object FunctionPage:
     ).flatten.mkString(" · ")
 
   /**
-    * What a share link of an edited page holds: the cells the reader added, below a link to the
-    * page. None when nothing was edited (a tried example as is doesn't count).
+    * What a share link of an edited page holds: the cells the reader added or changed, below a link
+    * to the page. None when nothing was edited.
     */
   def sharedCells(s: StdLibReferenceSection, cells: Seq[Cell]): Option[Seq[CellSource]] =
-    val added = cells.filter(_.doc.isEmpty)
-    Option.when(added.exists(_.isChanged)) {
+    val edited = cells.filter(c => c.doc.isEmpty || c.isChanged)
+    Option.when(edited.exists(_.isChanged)) {
       val link = s"From the functions of [${s.category.title}](#functions=${s.category.id})"
-      CellSource(CellKind.Markdown, link) +: added.map(_.source)
+      CellSource(CellKind.Markdown, link) +: edited.map(_.source)
     }
 
 end FunctionPage
@@ -109,6 +132,8 @@ class FunctionPages(state: PlaygroundState):
     state.selectedFunction := None
     state.setHash(s"functions=${s.category.id}")
     state.scrollToTop()
+    if !isOpen then
+      s.entries.find(_.examples.nonEmpty).foreach(e => focusExample(_ == e))
 
   /** Show a function: the page of its category, scrolled to its entry */
   def openFunction(e: StdLibEntry): Unit =
@@ -116,6 +141,7 @@ class FunctionPages(state: PlaygroundState):
       FunctionPage.find(e.category.id).foreach(show)
     state.selectedFunction := Some(e.key)
     state.setHash(s"function=${e.key}")
+    focusExample(_ == e)
     // After a new page renders
     js.timers
       .setTimeout(0) {
@@ -126,6 +152,13 @@ class FunctionPages(state: PlaygroundState):
           n.asInstanceOf[js.Dynamic].offsetWidth
           n.classList.add("pg-fn-entry--flash")
         }
+      }
+
+  // The right panel shows the first example of a function, run after the page paints
+  private def focusExample(of: StdLibEntry => Boolean): Unit =
+    js.timers
+      .setTimeout(50) {
+        state.cells.get.find(_.example.exists(x => of(x.entry))).foreach(state.focus)
       }
 
   private def show(s: StdLibReferenceSection): Unit =
@@ -153,44 +186,6 @@ class FunctionPages(state: PlaygroundState):
               runNext(0)
             }
         }
-
-  /** Open an example as a query cell below its function's entry, or go to its open cell */
-  def tryExample(x: FunctionExample): Unit =
-    if state.mode.get == InputMode.SQL then
-      state.switchMode(InputMode.Wvlet)
-    val cell = state
-      .cells
-      .get
-      .find(_.tries.contains(x))
-      .getOrElse {
-        val (above, below) = state.cells.get.span(c => !c.doc.contains(FunctionDoc.Entry(x.entry)))
-        // Below the cells already added to the entry
-        val after = (below.take(1) ++ below.drop(1).takeWhile(_.doc.isEmpty)).lastOption
-        val c     = state.insertCell(CellKind.Code, after)
-        c.tries = Some(x)
-        // Not an edit: the cell's editor must not run it again
-        c.lastRunText = x.query
-        c.text := x.query
-        if x.isStarter then
-          // A comment only: nothing to run until it is edited
-          state.focus(c)
-          state.output := RunOutput()
-          state.status := ""
-        else
-          state.runCell(c)
-        c
-      }
-    js.timers
-      .setTimeout(50) {
-        Option(dom.document.querySelector(s"""[data-cell="${cell.id}"]""")).foreach(
-          _.asInstanceOf[js.Dynamic].scrollIntoView(js.Dynamic.literal(block = "nearest"))
-        )
-        // On a phone, focusing would raise the keyboard over the result
-        if !PlaygroundState.isNarrow then
-          cell.focusEditor()
-      }
-
-  end tryExample
 
   /** The URL hash of the open function page; None when the open notebook is another one */
   def shareHash(linkOf: String => String): Option[String] = state

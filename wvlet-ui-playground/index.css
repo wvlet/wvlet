@@ -1868,83 +1868,36 @@ summary.pg-engine-section__title {
     font-size: var(--uni-font-size-sm);
 }
 
-.pg-fn-example__query {
-    overflow-wrap: anywhere;
-}
-
-/* Spaces matter in an example (`'  Wvlet  '.trim`) */
-.pg-fn-example__query code {
-    white-space: pre-wrap;
-}
-
 .pg-fn-entry--flash {
     animation: pg-flash 1.2s ease-out;
 }
 
-.pg-fn-example {
-    display: flex;
-    align-items: baseline;
-    gap: 8px;
-    margin: 2px 0;
-}
-
-.pg-fn-example__try {
-    flex: none;
-    border-color: var(--uni-line);
-    color: var(--uni-accent);
-}
-
-.pg-fn-example__text {
-    display: flex;
-    align-items: baseline;
-    gap: 0 12px;
-    min-width: 0;
-    flex: 1;
-}
-
-.pg-fn-example__text .pg-md p {
+/* An example's query until its editor is built, as tall as the editor */
+.pg-fn-code {
     margin: 0;
+    font-family: var(--uni-font-mono);
+    font-size: 13px;
+    line-height: 19px;
+    min-height: 22px;
+    padding-left: 10px;
+    background: var(--uni-panel);
+    overflow: hidden;
 }
 
-/* A result keeps its one line, so entries don't move when it arrives */
-.pg-fn-example__result {
-    flex: 1 1 0;
-    min-width: 170px;
+/* One line, so cells don't move when the result arrives */
+.pg-fn-result {
     overflow-x: auto;
     white-space: pre;
+    padding: 0 10px;
     font-family: var(--uni-font-mono);
     font-size: 12px;
+    line-height: 20px;
 }
 
-.pg-fn-example__arrow {
+.pg-fn-result__arrow {
     color: var(--uni-faint);
 }
 
-.pg-fn-example__error {
+.pg-fn-result__error {
     color: var(--uni-danger);
-}
-
-/* A page without a query cell has nothing to translate or plan */
-.pg-output__blank {
-    display: none;
-}
-
-.pg-output[data-blank="true"]:has(.pg-out[data-open="true"]:not([data-panel="Docs"])) .pg-output__blank {
-    display: block;
-    padding: 12px;
-}
-
-.pg-output[data-blank="true"] .pg-out:not([data-panel="Docs"]) {
-    display: none;
-}
-
-@media (max-width: 760px) {
-    .pg-fn-example__text {
-        flex-direction: column;
-        align-items: stretch;
-    }
-
-    .pg-fn-example__result {
-        flex: none;
-    }
 }
