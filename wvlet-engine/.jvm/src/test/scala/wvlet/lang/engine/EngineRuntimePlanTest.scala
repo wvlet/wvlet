@@ -189,14 +189,16 @@ class EngineRuntimePlanTest extends UniTest:
     debug(p.explain)
     p shouldMatch {
       case RuntimePlan.Project(
-            RuntimePlan.Filter(RuntimePlan.Sample(_, SampleSize.Percentage(10.0)), _, _),
+            RuntimePlan.Filter(RuntimePlan.Sample(_, SampleSize.Percentage(10.0, _)), _, _),
             _,
             _
           ) =>
     }
     PlanValidator.violations(p) shouldBe Nil
-    // DuckDB draws other rows: pin the engine's draw (a seeded generator over the scan order)
-    rowsOf(engine, query).size shouldBe 4886
+    // DuckDB draws other rows: about a tenth of those that the filter keeps (within 6 sigma)
+    val kept = rowsOf(engine, query.replace("sample 10%", "")).size
+    val off  = rowsOf(engine, query).size - kept * 0.1
+    (math.abs(off) < 6 * math.sqrt(kept * 0.09)) shouldBe true
     matchesDuckDB(query)
   }
 

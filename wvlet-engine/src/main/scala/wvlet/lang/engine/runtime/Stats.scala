@@ -120,7 +120,7 @@ object Stats:
       case Sample(child, size) =>
         // As CardinalityEstimator does for the operator a sample lowers to
         size match
-          case SampleSize.Percentage(_) =>
+          case SampleSize.Percentage(_, _) =>
             rows(child)
           case SampleSize.Rows(n, _) =>
             math.min(n.toDouble, rows(child))

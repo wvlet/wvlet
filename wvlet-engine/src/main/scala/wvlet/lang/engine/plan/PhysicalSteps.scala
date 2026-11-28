@@ -253,6 +253,8 @@ trait PhysicalWalkers:
     op match
       case f: FilterOp =>
         f.lateGather = false
+      case s: PercentageSampleOp =>
+        s.lateGather = false
       case j: HashJoinOp =>
         j.lateGather = false
       case s: ScanOp =>

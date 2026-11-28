@@ -1893,7 +1893,7 @@ You can specify the sampling method - `reservoir` (default), `system`, or `berno
 from large_table
 sample reservoir (1000)
 
--- System sampling - faster but approximate, samples blocks of data
+-- System sampling - approximate; DuckDB and Trino sample blocks of data
 from large_table  
 sample system (10%)
 
@@ -1903,7 +1903,7 @@ sample bernoulli (10%)
 ```
 
 :::tip
-Reservoir sampling guarantees the exact number of rows in the output (if available), while system and bernoulli sampling may return approximately the requested percentage of rows.
+Reservoir sampling of a number of rows returns exactly that many rows (if available). A percentage returns approximately that share of the rows with `system` and `bernoulli`, and on the wvlet engine with every method.
 :::
 
 In the wvlet engine, a sample of a number of rows:
@@ -1912,6 +1912,14 @@ In the wvlet engine, a sample of a number of rows:
 - keeps them in input order.
 - uses a fixed seed: a rerun returns the same rows as long as the input's rows come in the same order. The order of a parallel aggregation's groups can change between runs, and other file layouts, platforms, or wvlet versions may give other rows.
 - reads its whole input, except that over an unfiltered Parquet table it reads only the row groups holding sampled rows.
+
+In the wvlet engine, a sample of a percentage:
+
+- keeps each row independently with that probability, for every sampling method, so the count is approximate. A percentage outside 0 to 100 is an error.
+- keeps the rows in input order, and draws separately for each `sample` in a query, except that samples at the same text position of two model files draw alike.
+- uses a fixed seed, as a sample of a number of rows does: a rerun returns the same rows as long as each part of the input has the same rows in the same order.
+- gives every reader of a model in a query the same rows under the same condition. It may not hold over an aggregation, a union, or a join that spills to disk; use a `with` definition there, which is computed once when it is read several times.
+- reads its whole input.
 
 #### Rendezvous sampling
 

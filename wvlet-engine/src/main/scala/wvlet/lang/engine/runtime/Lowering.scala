@@ -475,8 +475,8 @@ object Lowering:
           SetOpOp(lower(left), lower(right), intersect, all, p.schema)
         case Distinct(child) =>
           DistinctOp(lower(child))
-        case Sample(child, SampleSize.Percentage(p)) =>
-          Planner.sampleFilter(lower(child), p)
+        case Sample(child, SampleSize.Percentage(p, seed)) =>
+          PercentageSampleOp(lower(child), p, seed)
         case Sample(child, SampleSize.Rows(n, seed)) =>
           SampleOp(lower(child), n, seed)
         case Window(child, calls, _) =>

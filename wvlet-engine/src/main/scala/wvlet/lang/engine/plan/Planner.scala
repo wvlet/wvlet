@@ -1377,6 +1377,8 @@ class Planner(
 
   // The samples of rows of the query, by their place in its text
   private val sampleOrdinals = mutable.Map.empty[Long, Int]
+  // Those of a percentage, numbered apart
+  private val percentageOrdinals = mutable.Map.empty[Long, Int]
 
   /**
     * The number of the row sample at `span` in this query, by first binding. Samples at the same
@@ -1385,6 +1387,11 @@ class Planner(
     */
   private[engine] def sampleOrdinal(span: Span): Int = sampleOrdinals.synchronized {
     sampleOrdinals.getOrElseUpdate(span.coordinate, sampleOrdinals.size)
+  }
+
+  /** The number of the percentage sample at `span` in this query, as [[sampleOrdinal]] */
+  private[engine] def percentageOrdinal(span: Span): Int = percentageOrdinals.synchronized {
+    percentageOrdinals.getOrElseUpdate(span.coordinate, percentageOrdinals.size)
   }
 
 end Planner
@@ -1474,17 +1481,6 @@ object Planner extends PhysicalWalkers:
       outer: Boolean,
       conds: List[Expression]
   )
-
-  /**
-    * About `percentage` percent of the rows of `op`: a filter keeping each row with that
-    * probability, drawn from a generator seeded with 0, so the same input gives the same sample
-    */
-  def sampleFilter(op: Operator, percentage: Double): Operator =
-    val rnd = scala.util.Random(0)
-    FilterOp(
-      op,
-      RowFn("sample", Nil, PType.Bool, _ => rnd.nextDouble() * 100 < percentage, nullSafe = true)
-    )
 
   /** A planner for a subquery: shares the catalog, sources, and CTE definitions */
   def nested(p: Planner): Planner = p
