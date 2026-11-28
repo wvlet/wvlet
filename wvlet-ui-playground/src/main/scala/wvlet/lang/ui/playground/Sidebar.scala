@@ -13,6 +13,7 @@
  */
 package wvlet.lang.ui.playground
 
+import org.scalajs.dom
 import wvlet.lang.compiler.lsp.StdLibEntry
 import wvlet.lang.compiler.lsp.StdLibReference
 import wvlet.lang.compiler.lsp.StdLibReferenceSection
@@ -310,7 +311,20 @@ class Sidebar(state: PlaygroundState) extends RxElement:
                   "Show all in the Docs panel"
                 )
               ),
-              div(cls -> "pg-sidebar__tree", functionTree)
+              div(
+                cls -> "pg-sidebar__tree",
+                // The tree folds a row on a double click too, but here only the arrow folds
+                ondblclick -> { (e: dom.MouseEvent) =>
+                  val onArrow =
+                    e.target.asInstanceOf[dom.Element].closest(".uni-tree__chevron") != null
+                  if !onArrow then
+                    state
+                      .openCategory
+                      .get
+                      .foreach(c => functionExpanded.update(_ + FunctionNode.categoryKey(c)))
+                },
+                functionTree
+              )
             )
           case SidebarTab.Tables =>
             div(

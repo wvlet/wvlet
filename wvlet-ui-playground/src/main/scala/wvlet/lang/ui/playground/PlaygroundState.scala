@@ -554,9 +554,14 @@ class PlaygroundState extends LogSupport:
   def deleteCell(c: Cell): Unit =
     val i = cells.get.indexWhere(_.id == c.id)
     cells.update(_.filterNot(_.id == c.id))
-    if focused.get.contains(c.id) then
+    val hadFocus = focused.get.contains(c.id)
+    if hadFocus then
       focused := None
     dropDefinitions(c, i)
+    // The right panel moves on to a neighbor, not staying on the deleted query
+    if hadFocus then
+      val (above, below) = cells.get.splitAt(i)
+      (above.reverse ++ below).find(_.isCode).foreach(focus)
     clearOutput()
 
   /** Switch the language; each code cell is converted between Wvlet and SQL when it can be */
@@ -566,14 +571,20 @@ class PlaygroundState extends LogSupport:
         .get
         .filter(_.isCode)
         .foreach { c =>
-          val current   = c.text.get
+          val current = c.text.get
+          // An example tried as is comes back as it was
+          val asIs      = c.tries.filterNot(_ => c.isChanged)
           val converted =
             m match
+              case InputMode.Wvlet if asIs.isDefined =>
+                asIs.map(_.query)
               case InputMode.Wvlet =>
                 Try(engine.toWvlet(current)).toOption
               case InputMode.SQL =>
                 val out = engine.run(current, InputMode.Wvlet, SqlDialect.DuckDB)
                 Option.when(!out.hasError && out.sql.nonEmpty)(out.sql)
+          if asIs.isDefined then
+            c.convertedExample = converted
           converted.foreach(t => c.text := t)
         }
       mode    := m

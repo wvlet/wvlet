@@ -1872,6 +1872,11 @@ summary.pg-engine-section__title {
     overflow-wrap: anywhere;
 }
 
+/* Spaces matter in an example (`'  Wvlet  '.trim`) */
+.pg-fn-example__query code {
+    white-space: pre-wrap;
+}
+
 .pg-fn-entry--flash {
     animation: pg-flash 1.2s ease-out;
 }
@@ -1906,7 +1911,7 @@ summary.pg-engine-section__title {
     flex: 1 1 0;
     min-width: 170px;
     overflow-x: auto;
-    white-space: nowrap;
+    white-space: pre;
     font-family: var(--uni-font-mono);
     font-size: 12px;
 }

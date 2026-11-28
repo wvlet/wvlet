@@ -68,7 +68,7 @@ class FunctionCellView(state: PlaygroundState, c: Cell, doc: FunctionDoc) extend
                     case None =>
                       span(cls -> "pg-fn-example__arrow", "→ …")
                     case Some(Right(v)) =>
-                      span(span(cls -> "pg-fn-example__arrow", "→ "), v)
+                      span(span(cls -> "pg-fn-example__arrow", "→ "), v.replace("\n", "\\n"))
                     case Some(Left(err)) =>
                       span(cls -> "pg-fn-example__error", titleAttr -> err, "→ error")
                   }

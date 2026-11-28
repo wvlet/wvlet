@@ -45,8 +45,12 @@ class Cell(
   /** The example of a function page that this query cell tries */
   var tries: Option[FunctionExample] = None
 
-  /** Whether the text differs from what the cell started with */
-  def isChanged: Boolean = text.get != tries.map(_.query).getOrElse(initial)
+  /** The text of a tried example that a language switch converted */
+  var convertedExample: Option[String] = None
+
+  /** Whether the reader changed the text the cell started with */
+  def isChanged: Boolean =
+    text.get != tries.map(_.query).getOrElse(initial) && !convertedExample.contains(text.get)
 
   /** The output of the cell's last run */
   val output: RxVar[Option[RunOutput]] = Rx.variable(None)

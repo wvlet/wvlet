@@ -174,6 +174,8 @@ class FunctionPages(state: PlaygroundState):
         if x.isStarter then
           // A comment only: nothing to run until it is edited
           state.focus(c)
+          state.output := RunOutput()
+          state.status := ""
         else
           state.runCell(c)
         c
