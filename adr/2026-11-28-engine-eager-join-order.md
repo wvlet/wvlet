@@ -1,6 +1,6 @@
 # ADR: Revisit the join order under an aggregation that could be computed early
 
-Date: 2026-11-28 · PR #PRNUM
+Date: 2026-11-28 · PR #2624
 
 ## Context
 

@@ -73,7 +73,9 @@ object EagerJoinOrder:
       None
     else
       for
-        (joins, above) <- joinsUnder(prepare(bound))
+        (unordered, above) <- joinsUnder(prepare(bound))
+        // The joins inside the inputs, as the first search found them
+        joins: InnerJoins = unordered.copy(inputs = unordered.inputs.map(ReorderJoins.run(_, ctx)))
         // A LEFT join input may move above the tree (`commute_left_joins`)
         if !joins.inputs.exists(isLeftJoin)
         together     <- inputsBelow(a, joins, above(joins))
