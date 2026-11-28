@@ -420,7 +420,7 @@ class WvletFlowCommand(opts: WvletCliGlobalOption) extends LogSupport:
             case None =>
               // An unfinished stage of a finished or crashed run has no known end
               val isActive =
-                !r.isTerminal && !r.isStaleAt(now) &&
+                r.effectiveStateAt(now) == FlowRunRecord.STATE_RUNNING &&
                   StageState.fromString(s.state).exists(!_.isTerminal)
               Option.when(isActive)(s"  elapsed: ${fmtStageTime(now - start)}")
         }

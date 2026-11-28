@@ -72,8 +72,6 @@ class WvletFlowCommandTest extends UniTest:
   }
 
   test("run a flow on the wvlet engine by default") {
-    import wvlet.lang.compiler.WorkEnv
-    import wvlet.lang.runner.FlowRunRegistry
     val dir = Files.createTempDirectory("wvlet-flow-engine")
     Files.writeString(
       dir.resolve("pipeline.wv"),
@@ -115,8 +113,6 @@ class WvletFlowCommandTest extends UniTest:
   }
 
   test("backfill a scheduled flow with one run per schedule window") {
-    import wvlet.lang.compiler.WorkEnv
-    import wvlet.lang.runner.FlowRunRegistry
     // A separate folder: a flow with a schedule: config would keep the plain `flow scheduler`
     // daemon test from exiting immediately
     val dir = Files.createTempDirectory("wvlet-flow-backfill")
@@ -149,8 +145,6 @@ class WvletFlowCommandTest extends UniTest:
   }
 
   test("exclude fire times before an intra-minute --from boundary") {
-    import wvlet.lang.compiler.WorkEnv
-    import wvlet.lang.runner.FlowRunRegistry
     val dir = Files.createTempDirectory("wvlet-flow-backfill-boundary")
     Files.writeString(
       dir.resolve("daily.wv"),
@@ -177,10 +171,6 @@ class WvletFlowCommandTest extends UniTest:
   }
 
   test("sweep runs beyond keep_runs at scheduler startup") {
-    import wvlet.lang.compiler.WorkEnv
-    import wvlet.lang.runner.FlowRunRecord
-    import wvlet.lang.runner.FlowRunRegistry
-    import wvlet.lang.runner.StageRunRecord
     val dir = Files.createTempDirectory("wvlet-flow-retention")
     Files.writeString(
       dir.resolve("scheduled.wv"),
@@ -245,8 +235,6 @@ class WvletFlowCommandTest extends UniTest:
     WvletMain.main(s"flow run SamplePipeline -w ${flowDir}")
     WvletMain.main(s"flow session list -w ${flowDir}")
 
-    import wvlet.lang.compiler.WorkEnv
-    import wvlet.lang.runner.FlowRunRegistry
     val runs = FlowRunRegistry.forWorkEnv(WorkEnv(flowDir)).list()
     runs.nonEmpty shouldBe true
     runs.head.flowName shouldBe "SamplePipeline"
@@ -360,8 +348,6 @@ class WvletFlowCommandTest extends UniTest:
   }
 
   test("report the terminal state when cancelling a finished run") {
-    import wvlet.lang.compiler.WorkEnv
-    import wvlet.lang.runner.FlowRunRegistry
     WvletMain.main(s"flow run SamplePipeline -w ${flowDir}")
     val runs = FlowRunRegistry.forWorkEnv(WorkEnv(flowDir)).list()
     // Cancelling an already-finished run reports its state without failing
@@ -369,8 +355,6 @@ class WvletFlowCommandTest extends UniTest:
   }
 
   test("resume a failed flow run from the CLI") {
-    import wvlet.lang.compiler.WorkEnv
-    import wvlet.lang.runner.FlowRunRegistry
     WvletMain.main(s"flow run FallbackPipeline -w ${flowDir}")
     val registry = FlowRunRegistry.forWorkEnv(WorkEnv(flowDir))
     val failed   =
@@ -382,8 +366,6 @@ class WvletFlowCommandTest extends UniTest:
   }
 
   test("resume a parameterized flow run re-binding its recorded arguments") {
-    import wvlet.lang.compiler.WorkEnv
-    import wvlet.lang.runner.FlowRunRegistry
     WvletMain.main(Array("flow", "run", "ParamFailPipeline(target_name = 'a')", "-w", flowDir))
     val registry = FlowRunRegistry.forWorkEnv(WorkEnv(flowDir))
     val failed   =
@@ -399,8 +381,6 @@ class WvletFlowCommandTest extends UniTest:
   }
 
   test("reject resuming a run that never failed") {
-    import wvlet.lang.compiler.WorkEnv
-    import wvlet.lang.runner.FlowRunRegistry
     WvletMain.main(s"flow run SamplePipeline -w ${flowDir}")
     val succeeded =
       FlowRunRegistry
@@ -413,8 +393,6 @@ class WvletFlowCommandTest extends UniTest:
   }
 
   test("clean terminal flow run records") {
-    import wvlet.lang.compiler.WorkEnv
-    import wvlet.lang.runner.FlowRunRegistry
     WvletMain.main(s"flow run SamplePipeline -w ${flowDir}")
     val warehouse                   = java.nio.file.Path.of(WorkEnv(flowDir).warehouseFolder)
     def stageTables(): List[String] =
@@ -435,9 +413,6 @@ class WvletFlowCommandTest extends UniTest:
   }
 
   test("clean stale running records with --stale") {
-    import wvlet.lang.compiler.WorkEnv
-    import wvlet.lang.runner.FlowRunRecord
-    import wvlet.lang.runner.FlowRunRegistry
     val registry = FlowRunRegistry.forWorkEnv(WorkEnv(flowDir))
     val now      = System.currentTimeMillis()
     // A crashed process left this record running with an expired lease; another run is live
@@ -472,10 +447,6 @@ class WvletFlowCommandTest extends UniTest:
   }
 
   test("resume a stale running record as a crashed run") {
-    import wvlet.lang.compiler.WorkEnv
-    import wvlet.lang.runner.FlowRunRecord
-    import wvlet.lang.runner.FlowRunRegistry
-    import wvlet.lang.runner.StageRunRecord
     val registry = FlowRunRegistry.forWorkEnv(WorkEnv(flowDir))
     val now      = System.currentTimeMillis()
     registry.save(
@@ -497,9 +468,6 @@ class WvletFlowCommandTest extends UniTest:
   }
 
   test("reject resuming a run that is still running with a live lease") {
-    import wvlet.lang.compiler.WorkEnv
-    import wvlet.lang.runner.FlowRunRecord
-    import wvlet.lang.runner.FlowRunRegistry
     val registry = FlowRunRegistry.forWorkEnv(WorkEnv(flowDir))
     val now      = System.currentTimeMillis()
     registry.save(
@@ -521,7 +489,6 @@ class WvletFlowCommandTest extends UniTest:
   }
 
   test("run a flow and inspect sessions with the SQLite run store") {
-    import wvlet.lang.compiler.WorkEnv
     import wvlet.lang.runner.FlowRunStore
     WvletMain.main(s"flow run SamplePipeline -w ${flowDir} --run-store sqlite")
     WvletMain.main(s"flow session list -w ${flowDir} --run-store sqlite")
@@ -541,8 +508,6 @@ class WvletFlowCommandTest extends UniTest:
   }
 
   test("evaluate schedules once and exit with scheduler --once") {
-    import wvlet.lang.compiler.WorkEnv
-    import wvlet.lang.runner.FlowRunRegistry
     val dir = Files.createTempDirectory("wvlet-flow-sched-once")
     Files.writeString(
       dir.resolve("scheduled.wv"),
@@ -561,8 +526,6 @@ class WvletFlowCommandTest extends UniTest:
   }
 
   test("trigger a missed schedule with scheduler --catchup") {
-    import wvlet.lang.compiler.WorkEnv
-    import wvlet.lang.runner.FlowRunRegistry
     val dir = Files.createTempDirectory("wvlet-flow-sched-catchup")
     Files.writeString(
       dir.resolve("scheduled.wv"),
