@@ -462,6 +462,9 @@ class FlowExecutor(
       Option(heartbeatChecks.remove(key)).foreach(_.cancel(false))
       lastBeats.remove(key)
 
+    // Items of the activity stages that ran, whose tables hold one row per item. Written by workers
+    val activityItems = ConcurrentHashMap[String, Long]()
+
     // The rows of a stage's materialized table, when its engine can tell them cheaply. Stages
     // saving to their own target (`save to`) and test stage runners have no stage table to count
     def rowsOf(ls: FlowLowering.LoweredStage): Option[Long] =
@@ -473,7 +476,9 @@ class FlowExecutor(
           case _ =>
             false
         }
-      if stageRunner.isDefined || savesElsewhere then
+      if activityItems.containsKey(ls.name) then
+        Some(activityItems.get(ls.name))
+      else if stageRunner.isDefined || savesElsewhere then
         None
       else
         try
@@ -556,7 +561,7 @@ class FlowExecutor(
             )
             ls.activity match
               case Some(spec) =>
-                runActivityStage(
+                val items = runActivityStage(
                   ls,
                   spec,
                   runId,
@@ -568,6 +573,7 @@ class FlowExecutor(
                   // the resume itself and later attempts are stage retries within this run
                   resumeStart = resumeFrom.isDefined && attemptKey._2 == 1
                 )
+                activityItems.put(ls.name, items)
               case None =>
                 materialize(ls)
             // Deliver the materialized output to activation sinks. A missing sink logs the
@@ -1293,7 +1299,7 @@ class FlowExecutor(
       materialize: FlowLowering.LoweredStage => Unit,
       attemptKey: (String, Int),
       resumeStart: Boolean
-  )(using ctx: Context): Unit =
+  )(using ctx: Context): Long =
     val itemColumn             = "__wv_item"
     val itemKeys: List[String] =
       spec.forEachKey match
@@ -1359,6 +1365,7 @@ class FlowExecutor(
       throw StatusCode
         .ACTIVATION_FAILED
         .newException(s"Activity '${spec.activityType}' of stage ${ls.name}: ${summary}")
+    result.items.size.toLong
 
   end runActivityStage
 

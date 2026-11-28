@@ -15,6 +15,7 @@ package wvlet.lang.ui.server
 
 import wvlet.uni.dom.RxElement
 import wvlet.uni.dom.all.{*, given}
+import wvlet.uni.rx.Rx
 import wvlet.uni.ui.Tooltip
 
 /**
@@ -32,29 +33,48 @@ object SloBar:
       running: Boolean = false,
       failed: Boolean = false
   ): RxElement =
-    val deviation = baseline.map(_.deviation(millis.toDouble)).getOrElse(Deviation.Unknown)
-    val max = baseline.map(b => b.median * Span).filter(_ > 0).getOrElse(millis.toDouble.max(1.0))
-    def pct(v: Double): String = f"${(v / max * 100).max(0.0).min(100.0)}%.1f%%"
-    val tone                   =
+    val tone =
       if failed then
         "bad"
       else if running then
         "run"
       else
-        deviation.cssName
-    val text =
-      baseline match
-        case Some(b) =>
-          s"${Fmt.duration(millis)} · usual ${Fmt.duration(b.median.toLong)} ± ${Fmt.duration(
-              b.mad.toLong
-            )} over ${b.count} runs · ${deviation.label}" + (
-            if b.isUnstable then
-              " · run times vary too much to judge"
-            else
-              ""
-          )
-        case None =>
-          s"${Fmt.duration(millis)} · no earlier runs to compare"
+        baseline.map(_.deviation(millis.toDouble)).getOrElse(Deviation.Unknown).cssName
+    bar(Rx.const(millis), baseline, tone)
+
+  /**
+    * The bar of something still running. Only its width and text follow `millis`: the elements stay
+    * mounted, so an open tooltip survives
+    */
+  def live(millis: Rx[Long], baseline: Option[Baseline]): RxElement = bar(millis, baseline, "run")
+
+  /** What the bar says, for its tooltip and screen readers */
+  def describe(millis: Long, baseline: Option[Baseline]): String =
+    baseline match
+      case Some(b) if b.isUsable =>
+        s"${Fmt.duration(millis)} · usual ${Fmt.duration(b.median.toLong)} ± ${Fmt.duration(
+            b.mad.toLong
+          )} over ${b.count} runs · ${b.deviation(millis.toDouble).label}" + (
+          if b.isUnstable then
+            " · run times vary too much to judge"
+          else
+            ""
+        )
+      case Some(b) =>
+        s"${Fmt.duration(millis)} · too few earlier runs to compare (${b.count})"
+      case None =>
+        s"${Fmt.duration(millis)} · no earlier runs to compare"
+
+  private def bar(millis: Rx[Long], baseline: Option[Baseline], tone: String): RxElement =
+    // Without an earlier run the track is the run itself
+    val max                    = baseline.map(_.median * Span).filter(_ > 0)
+    def pct(v: Double): String =
+      f"${(v / max.getOrElse(v.max(1.0)) * 100).max(0.0).min(100.0)}%.1f%%"
+    val text = millis.map(describe(_, baseline))
+    val fill = span(
+      cls       -> "wv-slo__fill",
+      styleAttr -> millis.map(ms => s"width: ${pct(ms.toDouble)}")
+    )
     Tooltip(
       text,
       span(
@@ -62,23 +82,21 @@ object SloBar:
         role      -> "img",
         ariaLabel -> text,
         baseline
-          .filter(_.count >= Baseline.MinCount)
+          .filter(_.isUsable)
           .map { b =>
             Seq(
               span(
                 cls       -> "wv-slo__band",
                 styleAttr -> s"left: ${pct(b.median - b.mad)}; width: ${pct(2 * b.mad)}"
               ),
-              span(cls -> "wv-slo__fill", styleAttr   -> s"width: ${pct(millis.toDouble)}"),
+              fill,
               span(cls -> "wv-slo__median", styleAttr -> s"left: ${pct(b.median)}")
             )
           }
-          .getOrElse(
-            Seq(span(cls -> "wv-slo__fill", styleAttr -> s"width: ${pct(millis.toDouble)}"))
-          )
+          .getOrElse(Seq(fill))
       )
     )
 
-  end apply
+  end bar
 
 end SloBar

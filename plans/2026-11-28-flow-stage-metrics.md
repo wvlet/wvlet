@@ -40,7 +40,7 @@ Decisions:
 - **Stage SLO bar:** `Baseline.of` over the durations of the same stage in earlier runs where that stage succeeded and has both timestamps (a failed run can still hold successful stages), drawn with the shared `SloBar` inside the node, below the state line. A running stage shows the striped bar; fewer than 3 earlier runs show the plain fill.
 - **Drawer:** facts gain started, duration, and rows; a "Recent runs of this stage" list reuses the lane drawer's history rows. The placeholder note goes away.
 - **UI rules:** new edge, label, and node styles use `--uni-*` tokens and uni-ui components (`Tooltip`, `Badge`); UI text writes the product name as "Wvlet". Visual changes are shown at the prototype gate with screenshots of seeded run history: edge widths, a rows/s label on a running stage, node SLO bars in the three tones, and the stage drawer.
-- **Docs:** `website/docs/usage/ui.md` (Flows section), `design/server.md` (Monitoring: the stage fields and `includeStages`), and the Delivery section of the jobs-to-be-done plan.
+- **Docs:** `website/docs/usage/ui.md` (Flows section), `design/server.md` (Monitoring: the stage fields and `stageRunsPerFlow`), and the Delivery section of the jobs-to-be-done plan.
 - **Tests:** stage-field round trips in all three stores, including reading a record without the fields; executor tests that a stage records times and rows; `FlowLayout`/edge-width and stage-baseline tests in the UI module.
 
 ## Alternatives and Why Not?

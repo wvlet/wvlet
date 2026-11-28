@@ -194,6 +194,24 @@ class WorkloadTest extends UniTest:
       None
   }
 
+  test("should keep the rate labels into a stage apart, also from the next row's") {
+    for n <- 1 to FlowLayout.MaxRateLabels do
+      val ys = FlowLayout.rateLabelOffsets(n)
+      ys.size shouldBe n
+      // The widest edge passes between the labels
+      ys.forall(y =>
+        math.abs(y) - FlowLayout.RateLabelH / 2 >= StageStats.MaxEdgeWidth / 2
+      ) shouldBe true
+      ys.zip(ys.drop(1)).forall((a, b) => b - a >= FlowLayout.RateLabelH) shouldBe true
+      (ys.last - ys.head + FlowLayout.RateLabelH <= FlowsView.RowH) shouldBe true
+  }
+
+  test("should not claim a usual time from too few runs") {
+    SloBar.describe(5000L, Some(Baseline(4000.0, 200.0, 2))) shouldBe
+      "5.0 s · too few earlier runs to compare (2)"
+    SloBar.describe(5000L, Some(Baseline(4000.0, 200.0, 3))) shouldContain "usual 4.0 s"
+  }
+
   test("should describe a stage in one line") {
     val ok = Some(timed(0, 21600, Some(1500000)))
     StageStats.describe(ok, 0L, full = true) shouldBe "success · 21.6 s · 1.5M rows"
@@ -203,7 +221,7 @@ class WorkloadTest extends UniTest:
       Some(StageRunInfo("a", "running", 2, startedAtMillis = Some(0L))),
       3000L,
       full = false
-    ) shouldBe "running · 2 attempts · 3.0 s"
+    ) shouldBe "running · 3.0 s · ×2"
     StageStats.describe(None, 0L, full = false) shouldBe "no run yet"
   }
 

@@ -31,6 +31,17 @@ case class FlowLayout(nodes: Seq[LaneNode], edges: Seq[LaneEdge]):
   def rows: Int    = nodes.map(_.row + 1).maxOption.getOrElse(0)
 
 object FlowLayout:
+  /** The height of one rate label (a number over its unit) */
+  val RateLabelH: Int = 26
+
+  /** One label above the line into a stage and one below; more inputs share one label */
+  val MaxRateLabels: Int = 2
+
+  /**
+    * Vertical centers, relative to the middle of a running stage, of the labels of `n` edges into
+    * it, in the gap left of the stage. They leave the middle free, where the edges arrive
+    */
+  def rateLabelOffsets(n: Int): Seq[Int] = Seq(-17, 17).take(n)
 
   def of(flow: FlowGraphFlow): FlowLayout =
     val stageNames = flow.stages.map(_.name).toSet

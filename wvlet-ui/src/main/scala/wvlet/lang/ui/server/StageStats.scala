@@ -96,11 +96,17 @@ object StageStats:
       case None =>
         "no run yet"
       case Some(s) =>
+        // The time comes before the rest: the short form is cut at its end
         val facts =
           Seq(
-            Option.when(s.attempts > 1)(s"${s.attempts} attempts"),
             s.elapsedMillis(nowMillis).map(Fmt.duration),
-            s.rows.map(r => s"${Fmt.compact(r)} rows")
+            s.rows.map(n => s"${Fmt.compact(n)} rows"),
+            Option.when(s.attempts > 1)(
+              if full then
+                s"${s.attempts} attempts"
+              else
+                s"×${s.attempts}"
+            )
           ).flatten
         val parts =
           if !full && s.state == "success" && facts.nonEmpty then
