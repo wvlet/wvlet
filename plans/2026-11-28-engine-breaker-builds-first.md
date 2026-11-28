@@ -16,7 +16,7 @@
 - Lane: Express. An engine scheduling change behind a toggle, no plan change, no always-gate area; merge authorized by the launch prompt.
 - New toggle `breaker_builds_first` (on, listed in `OptimizerOptionsTest`, no plan change): when a pipeline has several builds, those whose input holds a grouped aggregation, a sort, or a window run first, together. The other builds run together after them.
 - Breaker builds end with their transient memory (input, partitions, groups) released, so the plain builds' tables never overlap it. Pipelines whose builds are all plain, or all over breakers, keep today's single concurrent step.
-- Static, no memory estimate: builds have no byte estimate before they run. If the default-heap SF10 A/B shows a cost, gate on the spill threshold.
+- Gate: a breaker counts only when its scans read at least a quarter of the query's spill threshold in values (`estimatedRows` × columns read × 8 bytes); builds have no byte estimate before they run. Ungated, H q20 lost 1.2x at SF10, where its small aggregation build no longer overlapped the others. Without a spill threshold, nothing changes.
 
 ## Alternatives and Why Not?
 - Turn `concurrent_join_builds` off: also serializes plain builds (q21, q83 lost their 0.65–0.86x wins).

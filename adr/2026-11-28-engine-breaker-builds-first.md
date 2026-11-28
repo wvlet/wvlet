@@ -1,6 +1,6 @@
 # ADR: Join builds over large breakers run before a pipeline's other builds
 
-Date: 2026-11-28 · PR #TBD
+Date: 2026-11-28 · PR #2608
 
 ## Context
 

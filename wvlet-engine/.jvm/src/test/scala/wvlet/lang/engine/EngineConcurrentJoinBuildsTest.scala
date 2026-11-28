@@ -142,7 +142,8 @@ class EngineConcurrentJoinBuildsTest extends UniTest:
   test("should return the same rows with the builds over breakers first") {
     val r = rows(engine.withSpillThreshold(small), breakerQuery)
     r.nonEmpty shouldBe true
-    r shouldBe rows(together, breakerQuery)
+    // The same spills with the builds run together: only their order differs
+    r shouldBe rows(together.withSpillThreshold(small), breakerQuery)
     r shouldBe rows(disabled, breakerQuery)
   }
 
