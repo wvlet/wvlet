@@ -99,9 +99,9 @@ class ModelLineageTest extends UniTest:
 
     // A select without from gets one too; queries reading a seed or a table don't
     val all     = lineageOf(inlineData, "'42'::int as i")
-    val inlines = all.nodes.filter(_.kind == LineageKind.Inline).map(_.id)
-    inlines.size shouldBe 2
-    inlines.flatMap(id => readers(all, id)).distinct.size shouldBe 2
+    val inlines = all.nodes.filter(_.kind == LineageKind.Inline)
+    inlines.map(_.label) shouldBe Seq("inline values", "constants")
+    inlines.flatMap(n => readers(all, n.id)).distinct.size shouldBe 2
     readers(all, "seed:fruit").size shouldBe 2
     readers(all, "table:customer").size shouldBe 1
   }
