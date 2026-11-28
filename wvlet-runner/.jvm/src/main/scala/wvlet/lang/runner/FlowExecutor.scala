@@ -476,9 +476,7 @@ class FlowExecutor(
           case _ =>
             false
         }
-      if activityItems.containsKey(ls.name) then
-        Some(activityItems.get(ls.name))
-      else if stageRunner.isDefined || savesElsewhere then
+      if stageRunner.isDefined || savesElsewhere then
         None
       else
         try
@@ -682,15 +680,19 @@ class FlowExecutor(
     var pendingCounts = 0
     def countRows(ls: FlowLowering.LoweredStage): Unit =
       if registry.isDefined then
-        pendingCounts += 1
-        countPool.submit(
-          new Runnable:
-            override def run(): Unit = eventQueue.put(RowsCounted(ls.name, rowsOf(ls)))
-        )
+        if activityItems.containsKey(ls.name) then
+          stageRows(ls.name) = activityItems.get(ls.name)
+        else
+          pendingCounts += 1
+          countPool.submit(
+            new Runnable:
+              override def run(): Unit = eventQueue.put(RowsCounted(runId, ls.name, rowsOf(ls)))
+          )
 
-    def rowsCounted(stage: String, rows: Option[Long]): Unit =
-      pendingCounts -= 1
-      rows.foreach(stageRows(stage) = _)
+    def rowsCounted(countedRun: String, stage: String, rows: Option[Long]): Unit =
+      if countedRun == runId then
+        pendingCounts -= 1
+        rows.foreach(stageRows(stage) = _)
 
     // Wait briefly for the counts of the last stages, so the final record has them
     def awaitCounts(): Unit =
@@ -698,8 +700,8 @@ class FlowExecutor(
       var remaining = FlowExecutor.RowCountGraceMillis
       while pendingCounts > 0 && remaining > 0 && !cancelled do
         eventQueue.poll(remaining, TimeUnit.MILLISECONDS) match
-          case RowsCounted(stage, rows) =>
-            rowsCounted(stage, rows)
+          case RowsCounted(countedRun, stage, rows) =>
+            rowsCounted(countedRun, stage, rows)
           case _ =>
         // Other events (late attempts, deadlines) no longer matter: every stage has ended
         remaining = deadline - System.currentTimeMillis()
@@ -746,9 +748,12 @@ class FlowExecutor(
       )
     }
 
-    // The current run state as a persistable record
     // When the last stage ended, so waiting for row counts doesn't add to the run time
-    var runFinishedAt: Option[Long]                     = None
+    var runFinishedAt: Option[Long] = None
+    // Set when the caller was interrupted while waiting for row counts
+    var interrupted = false
+
+    // The current run state as a persistable record
     def currentRecord(finished: Boolean): FlowRunRecord =
       val stageRecords = flowStages.map { ls =>
         val name  = ls.name
@@ -1093,8 +1098,8 @@ class FlowExecutor(
               scheduledRetries -= 1
               if states(s.name) == StageState.Retrying then
                 submitAttempt(s, attempt)
-            case RowsCounted(stage, rows) =>
-              rowsCounted(stage, rows)
+            case RowsCounted(countedRun, stage, rows) =>
+              rowsCounted(countedRun, stage, rows)
             case AttemptResult(s, attempt, error, timedOut, finishedAtMillis) =>
               val name = s.name
               if !handledAttempts.contains((name, attempt)) then
@@ -1150,7 +1155,12 @@ class FlowExecutor(
         persistSnapshot()
       end while
       runFinishedAt = Some(System.currentTimeMillis())
-      awaitCounts()
+      // Every stage has ended: an interrupt now only ends the wait, so the run is still recorded
+      try
+        awaitCounts()
+      catch
+        case _: InterruptedException =>
+          interrupted = true
     finally
       workerPool.shutdownNow()
       timer.shutdownNow()
@@ -1160,6 +1170,8 @@ class FlowExecutor(
     persistSnapshot(finished = true)
     // The run reached a terminal state; a pending cancellation request is no longer relevant
     registry.foreach(_.clearCancelRequest(runId))
+    if interrupted then
+      Thread.currentThread().interrupt()
 
     // Report results in stage definition order for deterministic summaries
     val stageResults = flowStages.map { ls =>
@@ -1734,8 +1746,9 @@ object FlowExecutor:
         finishedAtMillis: Long = 0L
     )
 
-    // The row count of a succeeded stage arrived (None when it is unknown)
-    case RowsCounted(stage: String, rows: Option[Long])
+    // The row count of a succeeded stage arrived (None when it is unknown). A jumped flow shares the
+    // queue, so a late count names its run
+    case RowsCounted(runId: String, stage: String, rows: Option[Long])
 
     case RetryDue(stage: FlowLowering.LoweredStage, attempt: Int)
     case CancelRequested

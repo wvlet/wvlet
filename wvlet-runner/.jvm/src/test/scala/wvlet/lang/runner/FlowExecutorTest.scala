@@ -845,6 +845,37 @@ class FlowExecutorTest extends UniTest:
       slow.close()
   }
 
+  test("record a completed run when its caller is interrupted while rows are counted") {
+    val (flow, ctx) = compileFlow("""flow InterruptedCountFlow = {
+        |  stage src = from [[1], [2]] as t(id)
+        |}""".stripMargin)
+    val counting = java.util.concurrent.CountDownLatch(1)
+    val hung     =
+      new DuckDBConnector(workEnv):
+        override private[lang] def streamJsonRows[U](sql: String)(body: Iterator[String] => U): U =
+          counting.countDown()
+          Thread.sleep(10000)
+          super.streamJsonRows(sql)(body)
+    try
+      val registry = FlowRunRegistry(java.nio.file.Files.createTempDirectory("wv-flow-reg"))
+      val caller   = Thread.currentThread()
+      val killer   = Thread(() =>
+        counting.await()
+        // Let the caller reach its wait for the count
+        Thread.sleep(300)
+        caller.interrupt()
+      )
+      killer.start()
+      val result = FlowExecutor(hung, workEnv, registry = Some(registry)).execute(flow)(using ctx)
+      // The interrupt is kept for the caller
+      Thread.interrupted() shouldBe true
+      killer.join()
+      result.isSuccess shouldBe true
+      registry.get(result.runId).get.state shouldBe FlowRunRecord.STATE_SUCCESS
+    finally
+      hung.close()
+  }
+
   test("record the time of a failed stage without rows") {
     val registry = FlowRunRegistry(java.nio.file.Files.createTempDirectory("wv-flow-reg"))
     val result   = runFlow(
