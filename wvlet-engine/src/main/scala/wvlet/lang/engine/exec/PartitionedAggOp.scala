@@ -415,8 +415,8 @@ class PartitionedAggOp(
       val bytes = PartitionedAggOp.routedBytes(input, routedColumns, packing.isDefined)
       if !top || !canSpillInput then
         // A spill wave's partition (admitted by its wave), or nowhere to spill to: the copy counts
-        // toward the query's limit. Grouping a wave's partition on one thread instead was slower
-        // (TPC-DS q75 1.3x at a 256 MB threshold) and no smaller in practice
+        // toward the query's limit. Grouping a wave's partition on one thread instead made no
+        // difference to TPC-DS at SF10 under a 256 MB threshold
         routing.reserve(bytes)
       else if !routing.tryReserve(bytes) then
         try

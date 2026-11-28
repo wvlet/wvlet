@@ -31,8 +31,8 @@ import scala.collection.mutable
   * With `countCopies` (`count_agg_routing`), a chunk in flight is reserved for what its task holds
   * at once: its rows, their gathered copy, and the encoded blocks, at the largest ratio of encoded
   * to estimated bytes seen so far (shared strings encode in full). Holders that can spill see that
-  * memory and spill sooner; the number of chunks in flight stays `runner.parallelism`, since fewer
-  * left the routing tasks idle (TPC-DS q67 1.2x at a 256 MB threshold)
+  * memory and spill sooner; the number of chunks in flight stays `runner.parallelism`, since
+  * `parallelism / footprint` made TPC-DS q67 1.11-1.15x slower (SF10, 256 MB threshold)
   */
 final class AggSpillRouter(
     schema: Schema,
