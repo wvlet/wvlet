@@ -16,84 +16,212 @@ package wvlet.lang.ui.server
 import org.scalajs.dom
 import wvlet.uni.dom.RxElement
 import wvlet.uni.dom.all.{*, given}
+import wvlet.uni.rx.Cancelable
 import wvlet.uni.rx.Rx
+import wvlet.uni.rx.RxVar
+import wvlet.uni.ui.Badge
+import wvlet.uni.ui.BadgeTone
 import wvlet.uni.ui.Button
 import wvlet.uni.ui.ButtonVariant
+import wvlet.uni.ui.ColorScheme
 import wvlet.uni.ui.Input
+import wvlet.uni.ui.Tooltip
+
+import scala.util.Try
 
 /**
-  * The web UI of `wvlet server`: a header with the screens (workload console, flow runs) and the
-  * current screen below it, chosen by the URL hash. Asks for the bearer token when the server
-  * rejects a call for one
+  * The web UI of `wvlet server`. A rail on the left names four jobs, each a question a person
+  * brings to the server, then the raw lists they drill down to. A live strip on top shows the
+  * server's load. The shell polls the server once a second for every view
   */
-class ServerUI(conn: ServerConnection) extends RxElement:
+class ServerUI(conn: ServerConnection) extends Polling:
 
   private val tokenInput = Rx.variable("")
 
-  private val state  = ConsoleState(conn)
-  private val editor = EditorState(state)
+  private val live                      = LiveData(conn)
+  private val state                     = ConsoleState(conn)
+  private val editor                    = EditorState(state)
+  private val notebook                  = Notebook(conn)
+  private val actions                   = UiActions(live, state, notebook)
+  private val theme: RxVar[ColorScheme] = Rx.variable(ServerUI.savedTheme)
+  private var themeBinding              = Cancelable.empty
 
-  private def navItem(name: String, target: Page, current: Page): RxElement =
-    val selected =
-      (target, current) match
-        case (Page.Console(_), Page.Console(_)) =>
-          true
-        case _ =>
-          target == current
+  override protected def refresh(): Unit = live.refresh()
+
+  override def onMount(node: Any): Unit =
+    themeBinding = ColorScheme.bind(theme)
+    super.onMount(node)
+
+  override def beforeUnmount: Unit =
+    themeBinding.cancel
+    super.beforeUnmount
+
+  private def selected(target: Page, current: Page): Boolean =
+    (target, current) match
+      case (Page.Console(_), Page.Console(_)) | (Page.Agents(_), Page.Agents(_)) =>
+        true
+      case _ =>
+        target == current
+
+  private def navItem(
+      target: Page,
+      current: Page,
+      title: String,
+      question: String,
+      icon: String,
+      badge: Option[RxElement] = None
+  ): RxElement =
+    val on = selected(target, current)
     a(
       cls -> (
-        if selected then
-          "wv-nav__item wv-nav__item--selected"
+        if on then
+          "wv-rail__item wv-rail__item--selected"
         else
-          "wv-nav__item"
+          "wv-rail__item"
       ),
-      href    -> target.hash,
+      href            -> target.hash,
+      aria("current") -> (
+        if on then
+          "page"
+        else
+          "false"
+      ),
       onclick -> { (e: dom.MouseEvent) =>
         e.preventDefault()
-        // Coming back to the console keeps the query it had open
+        // Coming back to a view keeps what it had open
         Page.go(
           target match
             case Page.Console(_) =>
               Page.Console(state.selected.get)
+            case Page.Agents(_) =>
+              Page.Agents(live.client.get)
             case other =>
               other
         )
       },
-      name
+      span(cls -> s"wv-rail__icon wv-icon-${icon}", ariaHidden -> "true"),
+      span(
+        cls -> "wv-rail__text",
+        span(cls -> "wv-rail__title", title),
+        span(cls -> "wv-rail__question", question)
+      ),
+      badge.getOrElse(span())
     )
 
-  private def headerBar: RxElement =
-    wvlet
-      .uni
-      .dom
-      .HtmlTags
-      .tag("header")(
-        cls -> "wv-header",
-        a(
-          cls  -> "wv-brand",
-          href -> "#/",
-          img(cls -> "wv-brand__logo", src -> "./img/wvlet-icon.svg", alt -> ""),
-          span("Wvlet"),
-          span(cls -> "wv-brand__sub", "server")
-        ),
-        Page
-          .current
-          .map { r =>
-            nav(
-              cls       -> "wv-nav",
-              ariaLabel -> "Pages",
-              navItem("Workload", Page.Console(), r),
-              navItem("Flow runs", Page.Flows, r)
-            )
-          },
-        div(cls -> "wv-grow"),
-        a(
-          cls    -> "wv-header__link",
-          href   -> "https://wvlet.org/wvlet/docs/usage/ui",
-          target -> "_blank",
-          "Docs"
+  end navItem
+
+  private def attentionBadge: RxElement = live
+    .openCards
+    .map { cs =>
+      if cs.isEmpty then
+        span()
+      else
+        val tone =
+          if cs.exists(_.severity == Severity.Critical) then
+            BadgeTone.Danger
+          else
+            BadgeTone.Accent
+        span(
+          cls       -> "wv-rail__badge",
+          ariaLabel -> s"${cs.size} need attention",
+          Badge(cs.size.toString).withTone(tone)
         )
+    }
+
+  private def rail: RxElement = nav(
+    cls       -> "wv-rail",
+    ariaLabel -> "Views",
+    a(
+      cls  -> "wv-brand",
+      href -> Page.Pulse.hash,
+      img(cls -> "wv-brand__logo", src -> "./img/wvlet-icon.svg", alt -> ""),
+      span(
+        cls -> "wv-brand__text",
+        span(cls -> "wv-brand__name", "wvlet"),
+        live
+          .cluster
+          .map {
+            case Some(c) =>
+              span(cls -> "wv-brand__sub", s"${c.serverId} · v${c.version}")
+            case None =>
+              span(cls -> "wv-brand__sub", "server")
+          }
       )
+    ),
+    Page
+      .current
+      .map { r =>
+        div(
+          cls -> "wv-rail__group",
+          navItem(Page.Pulse, r, "Pulse", "What needs me now?", "pulse", Some(attentionBadge)),
+          navItem(Page.Flows, r, "Flows", "Is my data fresh and on time?", "flows"),
+          navItem(Page.Agents(), r, "Agents", "Who is querying, and what?", "agents"),
+          navItem(Page.Explore, r, "Explore", "Answer a question, keep it", "explore"),
+          div(cls -> "wv-rail__label", "Drill down"),
+          navItem(Page.Console(), r, "Queries", "Every kept query", "queries"),
+          navItem(Page.Runs, r, "Flow runs", "Every recorded run", "runs")
+        )
+      },
+    div(cls -> "wv-grow"),
+    div(
+      cls -> "wv-rail__foot",
+      themeSwitch,
+      a(
+        cls    -> "wv-rail__docs",
+        href   -> "https://wvlet.org/wvlet/docs/usage/ui",
+        target -> "_blank",
+        "Docs"
+      )
+    )
+  )
+
+  private def themeSwitch: RxElement = div(
+    cls       -> "wv-theme",
+    role      -> "group",
+    ariaLabel -> "Color theme",
+    ColorScheme
+      .values
+      .toSeq
+      .map { s =>
+        Tooltip(
+          s"${s.label} theme",
+          button(
+            tpe             -> "button",
+            cls             -> "wv-theme__button",
+            ariaLabel       -> s"${s.label} theme",
+            aria("pressed") -> theme.map(t => (t == s).toString),
+            onclick         -> { (_: dom.MouseEvent) =>
+              theme := s
+              ServerUI.saveTheme(s)
+            },
+            s match
+              case ColorScheme.Light =>
+                "☀︎"
+              case ColorScheme.Dark =>
+                "☾︎"
+              case ColorScheme.System =>
+                "◐︎"
+          )
+        )
+      }
+  )
+
+  private def page(p: Page): RxElement =
+    p match
+      case Page.Pulse =>
+        PulseView(live, actions)
+      case Page.Flows =>
+        FlowsView(live)
+      case Page.Agents(sel) =>
+        if sel.nonEmpty then
+          live.client := sel
+        AgentsView(live, actions)
+      case Page.Explore =>
+        ExploreView(notebook)
+      case Page.Runs =>
+        FlowRunsPage(conn)
+      case Page.Console(_) =>
+        WorkloadConsole(state, editor)
 
   private def tokenPrompt: RxElement = conn
     .needsToken
@@ -123,18 +251,29 @@ class ServerUI(conn: ServerConnection) extends RxElement:
         )
     }
 
-  private def page(p: Page): RxElement =
-    p match
-      case Page.Flows =>
-        FlowRunsPage(conn)
-      case Page.Console(_) =>
-        WorkloadConsole(state, editor)
-
   override def render: RxElement = div(
-    cls -> "wv-app",
-    headerBar,
-    wvlet.uni.dom.HtmlTags.tag("main")(cls -> "wv-main", Page.current.map(page)),
+    cls -> "wv-shell",
+    rail,
+    div(
+      cls -> "wv-shell__main",
+      LiveStrip(live),
+      wvlet.uni.dom.HtmlTags.tag("main")(cls -> "wv-main", Page.current.map(page))
+    ),
     tokenPrompt
   )
+
+end ServerUI
+
+object ServerUI:
+  private val themeKey = "wvlet.server.theme"
+
+  /** The theme chosen in this browser, or System */
+  def savedTheme: ColorScheme = Try(Option(dom.window.localStorage.getItem(themeKey)))
+    .toOption
+    .flatten
+    .flatMap(n => ColorScheme.values.find(_.toString == n))
+    .getOrElse(ColorScheme.System)
+
+  def saveTheme(s: ColorScheme): Unit = Try(dom.window.localStorage.setItem(themeKey, s.toString))
 
 end ServerUI

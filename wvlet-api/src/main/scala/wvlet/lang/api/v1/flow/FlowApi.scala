@@ -45,6 +45,15 @@ trait FlowApi:
     */
   def resumeRun(request: FlowRunRequest): FlowRunActionResult
 
+  /**
+    * The stage graph of every flow defined in the server's work folder, compiled from source: each
+    * stage's inputs (other stages, or tables and models it reads) and control dependencies. Flows
+    * that fail to compile are left out and reported in `errors`
+    */
+  def getFlowGraph: FlowGraph
+
+end FlowApi
+
 object FlowApi extends RxRouterProvider:
   override def router = RxRouter.of[FlowApi]
 
@@ -116,5 +125,34 @@ object FlowApi extends RxRouterProvider:
     *   Human-readable description of what happened
     */
   case class FlowRunActionResult(runId: String, accepted: Boolean, message: String)
+
+  /**
+    * A stage of a flow definition
+    *
+    * @param name
+    *   The stage name
+    * @param inputs
+    *   Tables the stage's query reads and the stages it merges: other stages of the flow, or tables
+    *   and models
+    * @param dependsOn
+    *   Stages named in `depends on` or the stage's trigger (control-only dependencies)
+    */
+  case class FlowGraphStage(name: String, inputs: List[String] = Nil, dependsOn: List[String] = Nil)
+
+  /**
+    * A flow definition with its stages in definition order
+    *
+    * @param config
+    *   The flow's `with { ... }` items (e.g. `schedule`) as source text
+    */
+  case class FlowGraphFlow(
+      name: String,
+      file: String,
+      stages: List[FlowGraphStage],
+      config: Map[String, String] = Map.empty
+  )
+
+  /** All flows of the work folder, plus compile errors that hid some of them */
+  case class FlowGraph(flows: List[FlowGraphFlow], errors: List[String] = Nil)
 
 end FlowApi

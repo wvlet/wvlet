@@ -20,38 +20,75 @@ import wvlet.uni.rx.RxVar
 import scala.scalajs.js.URIUtils
 
 /**
-  * A screen of the server UI, addressed by the URL hash so a selected query can be bookmarked and
-  * shared
+  * A screen of the server UI, addressed by the URL hash so a view or a selected query can be
+  * bookmarked and shared. The four jobs (Pulse, Flows, Agents, Explore) come first; Queries and
+  * Runs are the raw lists they drill down to
   */
 enum Page:
+  /** What needs a person now: attention cards, the last hour in one sentence */
+  case Pulse
+
+  /** Flows of the work folder as lanes from sources to outputs, with run-time bands */
+  case Flows
+
+  /** Query clients (sessions) and the plan signatures of their queries */
+  case Agents(selected: Option[String] = None)
+
+  /** A notebook of Wvlet cells run on the server */
+  case Explore
+
   /** The workload console, with the query `selected` open in its inspector */
   case Console(selected: Option[String] = None)
-  case Flows
+
+  /** Recorded flow runs */
+  case Runs
 
   /** The hash of this screen, e.g. `#/q/<id>` */
   def hash: String =
     this match
-      case Console(None) =>
+      case Pulse =>
         "#/"
-      case Console(Some(id)) =>
-        s"#/q/${URIUtils.encodeURIComponent(id)}"
       case Flows =>
         "#/flows"
+      case Agents(None) =>
+        "#/agents"
+      case Agents(Some(s)) =>
+        s"#/agents/${URIUtils.encodeURIComponent(s)}"
+      case Explore =>
+        "#/explore"
+      case Console(None) =>
+        "#/queries"
+      case Console(Some(id)) =>
+        s"#/q/${URIUtils.encodeURIComponent(id)}"
+      case Runs =>
+        "#/runs"
+
+end Page
 
 object Page:
 
   /**
     * The screen of a URL hash. `#/queries/<id>` links from the first UI still open the query;
-    * unknown hashes show the console
+    * unknown hashes show Pulse
     */
   def parse(hash: String): Page =
     hash.stripPrefix("#").stripPrefix("/").split("/").toList.filter(_.nonEmpty) match
       case ("q" | "queries") :: id :: _ =>
         Console(Some(URIUtils.decodeURIComponent(id)))
+      case "queries" :: Nil =>
+        Console(None)
       case "flows" :: _ =>
         Flows
+      case "agents" :: s :: _ =>
+        Agents(Some(URIUtils.decodeURIComponent(s)))
+      case "agents" :: Nil =>
+        Agents(None)
+      case "explore" :: _ =>
+        Explore
+      case "runs" :: _ =>
+        Runs
       case _ =>
-        Console(None)
+        Pulse
 
   /**
     * The current screen, following the browser's hash changes. Selecting another query in the
@@ -71,12 +108,12 @@ object Page:
     v
 
   /**
-    * Show another screen. Selecting a query replaces the history entry, so Back leaves the console
-    * instead of stepping through every row the user looked at
+    * Show another screen. Selecting a query or a client replaces the history entry, so Back leaves
+    * the screen instead of stepping through every row the user looked at
     */
   def go(r: Page): Unit =
     (current.get, r) match
-      case (Console(_), Console(_)) =>
+      case (Console(_), Console(_)) | (Agents(_), Agents(_)) =>
         if dom.window.location.hash != r.hash then
           dom.window.history.replaceState(null, "", r.hash)
       case _ =>

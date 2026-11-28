@@ -1,0 +1,195 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.ui.server
+
+import wvlet.lang.api.v1.flow.FlowApi.FlowGraphFlow
+import wvlet.lang.api.v1.flow.FlowApi.FlowGraphStage
+import wvlet.lang.api.v1.flow.FlowApi.FlowRunSummary
+import wvlet.lang.api.v1.query.QueryStatus
+import wvlet.lang.api.v1.query.QuerySummary
+import wvlet.uni.test.UniTest
+
+import java.time.Instant
+
+class WorkloadTest extends UniTest:
+  private val now = Instant.ofEpochMilli(10_000_000L)
+
+  private def q(
+      id: String,
+      text: String,
+      runMillis: Option[Long],
+      status: QueryStatus = QueryStatus.FINISHED,
+      session: Option[String] = Some("agent-a"),
+      agoMillis: Long = 1000L,
+      error: Option[String] = None
+  ): QuerySummary =
+    val created = now.minusMillis(agoMillis)
+    QuerySummary(
+      queryId = id,
+      status = status,
+      sessionId = session,
+      queryHead = text,
+      createdAt = created,
+      startedAt = Some(created),
+      runMillis = runMillis,
+      errorMessage = error
+    )
+
+  test("should compute the median and MAD of a baseline") {
+    Baseline.median(Seq(3.0, 1.0, 2.0)) shouldBe 2.0
+    Baseline.median(Seq(1.0, 2.0, 3.0, 10.0)) shouldBe 2.5
+    val b = Baseline.of(Seq(100.0, 110.0, 90.0, 105.0, 95.0, 1000.0)).get
+    // One outlier moves neither the median nor the MAD much
+    b.median shouldBe 102.5
+    b.mad shouldBe 7.5
+    b.count shouldBe 6
+    Baseline.of(Nil) shouldBe None
+  }
+
+  test("should grade a value by its distance from the median in MADs") {
+    val b = Baseline(100.0, 10.0, 10)
+    b.deviation(95.0) shouldBe Deviation.Usual
+    b.deviation(50.0) shouldBe Deviation.Usual
+    b.deviation(120.0) shouldBe Deviation.Slow
+    b.deviation(131.0) shouldBe Deviation.Anomalous
+    Baseline(100.0, 10.0, 2).deviation(500.0) shouldBe Deviation.Unknown
+    Baseline(100.0, 150.0, 10).isUnstable shouldBe true
+  }
+
+  test("should keep a band for a perfectly steady history") {
+    val b = Baseline.of(Seq(200.0, 200.0, 200.0)).get
+    b.mad shouldBe 10.0
+  }
+
+  test("should mask literals and comments in signatures") {
+    Signature.of("from orders where id = 42 and name = 'it''s'") shouldBe
+      "from orders where id = ? and name = ?"
+    Signature.of("-- report\nfrom   t1\n  where x > 3.5") shouldBe "from t1 where x > ?"
+    Signature.of("from t where day = '2026-11-27'") shouldBe
+      Signature.of("from t where day = '2026-11-28'")
+  }
+
+  test("should group queries by client and signature") {
+    val qs = Seq(
+      q("1", "from t where id = 1", Some(10)),
+      q("2", "from t where id = 2", Some(12)),
+      q("3", "from u", Some(100), session = Some("agent-b")),
+      q("4", "from t where id = 3", None, status = QueryStatus.RUNNING, agoMillis = 10)
+    )
+    val clients = Workload.clients(qs)
+    clients.map(_.client) shouldBe Seq("agent-a", "agent-b")
+    val sigs = clients.head.signatures
+    sigs.map(_.signature) shouldBe Seq("from t where id = ?")
+    sigs.head.queries.map(_.queryId) shouldBe Seq("4", "1", "2")
+    sigs.head.running shouldBe 1
+    // Only finished runs form the baseline
+    sigs.head.baseline.get.count shouldBe 2
+    Workload.clientOf(q("5", "x", None, session = None)) shouldBe Workload.NoSession
+  }
+
+  test("should count events per minute, oldest first") {
+    val times = Seq(now.minusSeconds(10), now.minusSeconds(20), now.minusSeconds(70))
+    Workload.perMinute(times, now, 3) shouldBe Seq(0.0, 1.0, 2.0)
+  }
+
+  test("should compare a flow's latest run with earlier successful runs only") {
+    def run(id: String, start: Long, ms: Long, state: String = "success") = FlowRunSummary(
+      id,
+      "f",
+      "f()",
+      state,
+      startedAtMillis = start,
+      finishedAtMillis = Some(start + ms)
+    )
+    val h =
+      Workload.flowHistories(
+        Seq(
+          run("4", 400, 9000),
+          run("3", 300, 100),
+          run("2", 200, 110),
+          run("1", 100, 90),
+          run("0", 0, 5, "failed")
+        ),
+        now.toEpochMilli
+      )("f")
+    h.latest.map(_.runId) shouldBe Some("4")
+    h.baseline.get.median shouldBe 100.0
+    h.baseline.get.count shouldBe 3
+  }
+
+  test("should lay out a flow from its sources to its outputs") {
+    val flow = FlowGraphFlow(
+      "revenue",
+      "revenue.wv",
+      List(
+        FlowGraphStage("enriched", inputs = List("orders", "customers")),
+        FlowGraphStage("daily", inputs = List("enriched")),
+        FlowGraphStage("by_region", inputs = List("enriched")),
+        FlowGraphStage("report", inputs = List("daily"), dependsOn = List("by_region"))
+      )
+    )
+    val layout = FlowLayout.of(flow)
+    val nodes  = layout.nodes.map(n => n.id -> n).toMap
+    nodes("orders").isSource shouldBe true
+    nodes("orders").column shouldBe 0
+    nodes("customers").row shouldBe 1
+    nodes("enriched").column shouldBe 1
+    nodes("daily").column shouldBe 2
+    nodes("by_region").row shouldBe 1
+    nodes("report").column shouldBe 3
+    layout.nodes.filter(_.isOutput).map(_.id) shouldBe Seq("report")
+    layout.edges shouldContain LaneEdge("by_region", "report", isControl = true)
+    layout.edges shouldContain LaneEdge("orders", "enriched", isControl = false)
+    layout.columns shouldBe 4
+  }
+
+  test("should start a flow without external inputs in the first column") {
+    val layout = FlowLayout.of(
+      FlowGraphFlow(
+        "f",
+        "f.wv",
+        List(FlowGraphStage("a"), FlowGraphStage("b", dependsOn = List("a")))
+      )
+    )
+    layout.nodes.map(n => n.id -> n.column) shouldBe Seq("a" -> 0, "b" -> 1)
+  }
+
+  test("should raise attention cards for failures and slow runs") {
+    val history = (1 to 6).map(i => q(s"h${i}", "from t where id = 1", Some(100L + i)))
+    val slow    = q(
+      "slow",
+      "from t where id = 9",
+      None,
+      status = QueryStatus.RUNNING,
+      agoMillis = 5000
+    )
+    val failed = q(
+      "bad",
+      "from u",
+      None,
+      status = QueryStatus.FAILED,
+      error = Some("Column not found: x")
+    )
+    val cards = Attention.of(history :+ slow :+ failed, None, Map.empty, Map.empty, now)
+    cards.map(_.id) shouldBe Seq("query-failed-bad", "query-slow-slow")
+    cards.head.detail shouldContain "Column not found: x"
+    cards(1).actions shouldContain AttentionAction.CancelQuery("slow")
+  }
+
+  test("should stay quiet when everything runs as usual") {
+    val qs = (1 to 6).map(i => q(s"h${i}", "from t", Some(100L)))
+    Attention.of(qs, None, Map.empty, Map.empty, now) shouldBe Nil
+  }
+
+end WorkloadTest

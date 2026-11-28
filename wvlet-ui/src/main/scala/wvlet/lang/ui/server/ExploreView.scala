@@ -1,0 +1,425 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.ui.server
+
+import org.scalajs.dom
+import wvlet.lang.api.v1.frontend.FrontendApi.QueryInfoRequest
+import wvlet.lang.api.v1.query.QueryDetailRequest
+import wvlet.lang.api.v1.query.QueryRequest
+import wvlet.lang.api.v1.query.QuerySelection
+import wvlet.lang.ui.component.monaco.MonacoEditor
+import wvlet.uni.dom.RxElement
+import wvlet.uni.dom.all.{*, given}
+import wvlet.uni.rx.Cancelable
+import wvlet.uni.rx.Rx
+import wvlet.uni.rx.RxVar
+import wvlet.uni.ui.Button
+import wvlet.uni.ui.ButtonSize
+import wvlet.uni.ui.ButtonVariant
+import wvlet.uni.ui.IconButton
+import wvlet.uni.ui.Kbd
+import wvlet.uni.ui.Textarea
+
+import scala.scalajs.js
+import scala.util.Try
+
+/** A notebook cell: a Wvlet query run on the server, or a text note */
+enum CellKind:
+  case Query,
+    Text
+
+/**
+  * A cell of the Explore notebook
+  *
+  * @param origin
+  *   Where the cell came from, e.g. "from query 20261128_…" when it was opened from another view
+  */
+class NotebookCell(val id: Int, val kind: CellKind, initial: String, val origin: String):
+  val text: RxVar[String]                                       = Rx.variable(initial)
+  val run: RxVar[Option[EditorRun]]                             = Rx.variable(None)
+  private[server] var poll: Option[js.timers.SetIntervalHandle] = None
+
+/**
+  * The Explore notebook, kept for the life of the page and saved in the browser so a reload keeps
+  * its cells. Queries run with this tab's session id, so they show up in Agents and Queries like
+  * any client's
+  */
+class Notebook(conn: ServerConnection):
+  import Notebook.*
+
+  val cells: RxVar[Seq[NotebookCell]] = Rx.variable(load())
+  val sessionId: String               = EditorState.tabSessionId()
+  private var nextId: Int             = cells.get.map(_.id + 1).maxOption.getOrElse(0)
+
+  private def newCell(kind: CellKind, text: String, origin: String): NotebookCell =
+    val c = NotebookCell(nextId, kind, text, origin)
+    nextId += 1
+    c
+
+  def add(kind: CellKind, text: String = "", origin: String = ""): Unit =
+    cells := cells.get :+ newCell(kind, text, origin)
+    save()
+
+  def remove(c: NotebookCell): Unit =
+    c.poll.foreach(js.timers.clearInterval)
+    cells := cells.get.filterNot(_.id == c.id)
+    save()
+
+  def move(c: NotebookCell, step: Int): Unit =
+    val cs = cells.get
+    val i  = cs.indexWhere(_.id == c.id)
+    val j  = i + step
+    if i >= 0 && j >= 0 && j < cs.size then
+      cells := cs.updated(i, cs(j)).updated(j, c)
+      save()
+
+  /** Add a cell with the text of a kept query, e.g. from a Pulse card or a signature */
+  def addFromQuery(queryId: String): Unit = conn
+    .rpc
+    .FrontendApi
+    .getQueryDetail(QueryDetailRequest(queryId))
+    .map { d =>
+      val from = d.summary.sessionId.map(s => s" by ${s}").getOrElse("")
+      add(CellKind.Query, d.query, s"from query ${queryId}${from}")
+    }
+    .recover { case e: Throwable =>
+      add(CellKind.Text, s"Could not open ${queryId}: ${conn.errorMessage(e)}")
+    }
+    .run()
+
+  /** Run a query cell; its result shows below it */
+  def run(c: NotebookCell, query: String, selection: QuerySelection = QuerySelection.All): Unit =
+    if query.trim.nonEmpty then
+      save()
+      c.poll.foreach(js.timers.clearInterval)
+      c.poll = None
+      c.run := Some(EditorRun("cell"))
+      conn
+        .rpc
+        .FrontendApi
+        .submitQuery(
+          QueryRequest(
+            query = query,
+            querySelection = selection,
+            isDebugRun = false,
+            sessionId = Some(sessionId)
+          )
+        )
+        .map { r =>
+          c.run := Some(EditorRun("cell", queryId = Some(r.queryId)))
+          def check(): Unit = conn
+            .rpc
+            .FrontendApi
+            .getQueryInfo(QueryInfoRequest(r.queryId, "0"))
+            .map { info =>
+              c.run := Some(EditorRun("cell", Some(r.queryId), Some(info)))
+              if info.status.isFinished then
+                c.poll.foreach(js.timers.clearInterval)
+                c.poll = None
+            }
+            .recover { case e: Throwable =>
+              c.poll.foreach(js.timers.clearInterval)
+              c.poll = None
+              c.run := Some(EditorRun("cell", Some(r.queryId), error = Some(conn.errorMessage(e))))
+            }
+            .run()
+          check()
+          c.poll = Some(js.timers.setInterval(EditorState.PollMillis.toDouble)(check()))
+        }
+        .recover { case e: Throwable =>
+          c.run := Some(EditorRun("cell", error = Some(conn.errorMessage(e))))
+        }
+        .run()
+
+  /** Save the cells' text in this browser */
+  def save(): Unit =
+    val arr = js.Array(
+      cells
+        .get
+        .map(c => js.Dynamic.literal(kind = c.kind.toString, text = c.text.get, origin = c.origin))*
+    )
+    Try(dom.window.localStorage.setItem(StorageKey, js.JSON.stringify(arr)))
+
+end Notebook
+
+object Notebook:
+  val StorageKey: String = "wvlet.server.notebook"
+
+  private val starter = Seq(
+    (
+      CellKind.Text,
+      "Explore: write Wvlet, run a cell with ⌘↵, keep notes between cells. Open a query from Pulse, Agents, or Queries to start from it."
+    ),
+    (CellKind.Query, "show tables\n")
+  )
+
+  private def load(): Seq[NotebookCell] =
+    val saved: Seq[(CellKind, String, String)] = Try {
+      Option(dom.window.localStorage.getItem(StorageKey))
+        .toSeq
+        .flatMap { s =>
+          js.JSON
+            .parse(s)
+            .asInstanceOf[js.Array[js.Dynamic]]
+            .toSeq
+            .map { d =>
+              val kind = Try(CellKind.valueOf(d.kind.asInstanceOf[String])).getOrElse(CellKind.Text)
+              (
+                kind,
+                d.text.asInstanceOf[js.UndefOr[String]].getOrElse(""),
+                d.origin.asInstanceOf[js.UndefOr[String]].getOrElse("")
+              )
+            }
+        }
+    }.getOrElse(Nil)
+    val source =
+      if saved.isEmpty then
+        starter.map((k, t) => (k, t, ""))
+      else
+        saved
+    source
+      .zipWithIndex
+      .map { case ((k, t, o), i) =>
+        NotebookCell(i, k, t, o)
+      }
+
+end Notebook
+
+/** A query cell: a Monaco editor that grows with its text, its run state, and its result */
+class QueryCellView(nb: Notebook, c: NotebookCell) extends RxElement:
+  private val editorId                       = s"wv-cell-${c.id}"
+  private var monaco: Option[MonacoEditor]   = None
+  private var subscriptions: Seq[Cancelable] = Nil
+
+  private def runCell(): Unit = monaco.foreach { m =>
+    val sel = m.getSelectedText()
+    if sel.trim.nonEmpty then
+      nb.run(c, sel)
+    else
+      nb.run(c, m.getText())
+  }
+
+  override def onMount(node: Any): Unit =
+    val m =
+      new MonacoEditor(
+        editorId,
+        "wvlet",
+        c.text.get,
+        action =
+          cmd =>
+            cmd match
+              case "run-query" | "run-production-query" | "run-subquery" =>
+                runCell()
+              case _ =>
+      )
+    monaco = Some(m)
+    m.render()
+    m.enableAutoHeight(60, 480)
+    m.setDarkMode(ExploreView.isDark)
+    subscriptions = Seq(
+      Rx.intervalMillis(300)
+        .map { _ =>
+          val t = m.getText()
+          if t != c.text.get then
+            c.text := t
+            nb.save()
+        }
+        .subscribe()
+    )
+
+  override def beforeUnmount: Unit =
+    subscriptions.foreach(_.cancel)
+    subscriptions = Nil
+    monaco.foreach(_.dispose())
+    monaco = None
+
+  private def status: RxElement = c
+    .run
+    .map {
+      case None =>
+        span(cls -> "wv-muted", "not run")
+      case Some(r) =>
+        val st = r
+          .info
+          .map(_.status.toString.toLowerCase)
+          .getOrElse(
+            if r.error.nonEmpty then
+              "failed"
+            else
+              "queued"
+          )
+        val elapsed = r
+          .info
+          .flatMap(i =>
+            i.startedAt
+              .map(s =>
+                i.completedAt.getOrElse(java.time.Instant.now()).toEpochMilli - s.toEpochMilli
+              )
+          )
+        span(
+          cls -> "wv-cell__status",
+          span(cls -> s"wv-dot wv-dot--${st}"),
+          span(st),
+          elapsed.map(ms => span(cls -> "wv-tag", Fmt.duration(ms))).getOrElse(span()),
+          r.info
+            .flatMap(_.result)
+            .map(res => span(cls -> "wv-tag", s"${Fmt.count(res.totalRows)} rows"))
+            .getOrElse(span()),
+          r.queryId
+            .map(id => a(cls -> "wv-tag wv-tag--link", href -> Page.Console(Some(id)).hash, id))
+            .getOrElse(span())
+        )
+    }
+
+  private def result: RxElement = c
+    .run
+    .map {
+      case None =>
+        span()
+      case Some(r) =>
+        r.error match
+          case Some(e) =>
+            div(
+              cls -> "wv-cell__result",
+              div(cls -> "wv-error", role -> "alert", pre(cls -> "wv-pre", e))
+            )
+          case None =>
+            r.info match
+              case Some(info) if info.errors.nonEmpty =>
+                div(
+                  cls -> "wv-cell__result",
+                  info
+                    .errors
+                    .map(e =>
+                      div(
+                        cls  -> "wv-error-box",
+                        role -> "alert",
+                        div(cls -> "wv-error-box__code", e.statusCode.toString),
+                        pre(cls -> "wv-pre", e.message)
+                      )
+                    )
+                )
+              case Some(info) if info.status.isFinished =>
+                info.result match
+                  case Some(res) =>
+                    div(cls -> "wv-cell__result", EditorPanel.resultTable(res))
+                  case None =>
+                    span()
+              case _ =>
+                div(cls -> "wv-cell__result wv-muted", "Running…")
+    }
+
+  override def render: RxElement = div(
+    cls -> "wv-cell wv-cell--query",
+    div(
+      cls -> "wv-cell__bar",
+      span(cls -> "wv-cell__kind", "wvlet"),
+      if c.origin.nonEmpty then
+        span(cls -> "wv-tag wv-tag--origin", c.origin)
+      else
+        span()
+      ,
+      status,
+      div(cls -> "wv-grow"),
+      ExploreView.cellTools(nb, c),
+      Button("Run")
+        .withSize(ButtonSize.Small)
+        .withVariant(ButtonVariant.Primary)
+        .onClick(() => runCell()),
+      Kbd("⌘↵")
+    ),
+    div(cls -> "wv-cell__editor", id -> editorId),
+    result
+  )
+
+end QueryCellView
+
+/** A text cell */
+class TextCellView(nb: Notebook, c: NotebookCell) extends RxElement:
+  override def render: RxElement = div(
+    cls -> "wv-cell wv-cell--text",
+    div(
+      cls -> "wv-cell__bar",
+      span(cls -> "wv-cell__kind", "text"),
+      div(cls  -> "wv-grow"),
+      ExploreView.cellTools(nb, c)
+    ),
+    div(
+      cls      -> "wv-cell__text",
+      onchange -> { (_: dom.Event) =>
+        nb.save()
+      },
+      Textarea(c.text).withLabel("Note").withRows(2)
+    )
+  )
+
+/**
+  * Explore: a notebook of Wvlet queries and notes run on the server. Cells keep where they came
+  * from, so a query opened from a Pulse card or an agent's signature keeps that context
+  */
+class ExploreView(nb: Notebook) extends RxElement:
+  private val views = scala.collection.mutable.Map.empty[Int, RxElement]
+
+  private def viewOf(c: NotebookCell): RxElement = views.getOrElseUpdate(
+    c.id,
+    c.kind match
+      case CellKind.Query =>
+        QueryCellView(nb, c)
+      case CellKind.Text =>
+        TextCellView(nb, c)
+  )
+
+  override def render: RxElement = div(
+    cls -> "wv-view wv-explore",
+    div(
+      cls -> "wv-view__head",
+      div(
+        div(cls -> "wv-eyebrow", "Explore · notebook"),
+        h1("Explore"),
+        p(
+          cls -> "wv-lede",
+          "Write Wvlet and run it on this server, cell by cell. Open a query from Pulse, Agents, or Queries to start from it; each cell keeps where it came from. Cells are saved in this browser."
+        )
+      ),
+      div(cls -> "wv-view__tools", span(cls -> "wv-tag", s"session ${nb.sessionId}"))
+    ),
+    nb.cells
+      .map { cs =>
+        val ids = cs.map(_.id).toSet
+        views.filterInPlace((id, _) => ids.contains(id))
+        div(cls -> "wv-notebook", cs.map(viewOf))
+      },
+    div(
+      cls -> "wv-notebook__add",
+      Button("+ Wvlet").withSize(ButtonSize.Small).onClick(() => nb.add(CellKind.Query)),
+      Button("+ Text").withSize(ButtonSize.Small).onClick(() => nb.add(CellKind.Text))
+    )
+  )
+
+end ExploreView
+
+object ExploreView:
+  def isDark: Boolean =
+    val attr = dom.document.documentElement.getAttribute("data-theme")
+    attr == "dark" ||
+    (attr != "light" && dom.window.matchMedia("(prefers-color-scheme: dark)").matches)
+
+  def cellTools(nb: Notebook, c: NotebookCell): RxElement = span(
+    cls -> "wv-cell__tools",
+    IconButton("Move up", span("↑")).onClick(() => nb.move(c, -1)),
+    IconButton("Move down", span("↓")).onClick(() => nb.move(c, 1)),
+    IconButton("Delete cell", span("✕")).onClick(() => nb.remove(c))
+  )
+
+end ExploreView

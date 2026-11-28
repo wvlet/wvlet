@@ -19,6 +19,17 @@ class FlowApiImplTest extends WvletDITest:
     val dir = Files.createTempDirectory("wvlet-flow-api-test")
     // A .wv file makes the folder a wvlet workspace, so targetFolder stays under this temp dir
     Files.writeString(dir.resolve("dummy.wv"), "")
+    Files.writeString(
+      dir.resolve("orders.wv"),
+      """val orders(id, amount) = [[1, 10], [2, 20]]
+        |
+        |flow orders_flow with { schedule: '0 2 * * *' } = {
+        |  stage raw = from orders
+        |  stage daily = from raw | select id, amount
+        |  stage notify = depends on daily
+        |}
+        |""".stripMargin
+    )
     val registry = FlowRunRegistry.forWorkEnv(WorkEnv(dir.toString))
     registry.save(
       FlowRunRecord(
@@ -83,6 +94,19 @@ class FlowApiImplTest extends WvletDITest:
       .bindInstance[WorkEnv](WorkEnv(workDir))
       .bindInstance[Profile](Profile.defaultDuckDBProfile)
       .bindInstance[TaskQueue](TaskQueue(InMemoryItemStore()))
+
+  test("return the stage graph of the work folder's flows") {
+    val graph = dep[FlowApi].getFlowGraph
+    graph.errors shouldBe Nil
+    val flow = graph.flows.find(_.name == "orders_flow").get
+    flow.file shouldContain "orders.wv"
+    flow.config shouldBe Map("schedule" -> "0 2 * * *")
+    flow.stages.map(_.name) shouldBe List("raw", "daily", "notify")
+    val Seq(raw, daily, notify) = flow.stages
+    raw.inputs shouldBe List("orders")
+    daily.inputs shouldBe List("raw")
+    notify.dependsOn shouldBe List("daily")
+  }
 
   test("list recorded runs most recent first") {
     val api  = dep[FlowApi]
