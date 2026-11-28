@@ -86,6 +86,26 @@ class ModelLineageTest extends UniTest:
     ids.exists(id => id.contains("min_balance") || id.contains("segment")) shouldBe false
   }
 
+  test("should draw a placeholder source for inline rows and select without from") {
+    val inlineData = "01_tutorial/02_inline_data.wv"
+    // from [[...]] as fruit(...) reads no table: the query reads an "inline values" node
+    val l = lineageOf(inlineData, "] as fruit(id, name, price)")
+    l.nodes.map(_.id) shouldBe Seq("inline:1", "query:1")
+    val node = l.nodes.head
+    node.kind shouldBe LineageKind.Inline
+    node.label shouldBe "inline values"
+    l.edges shouldBe Seq(LineageEdge("inline:1", "query:1"))
+    l.depth("query:1") shouldBe 1
+
+    // A select without from gets one too; queries reading a seed or a table don't
+    val all     = lineageOf(inlineData, "'42'::int as i")
+    val inlines = all.nodes.filter(_.kind == LineageKind.Inline)
+    inlines.map(_.label) shouldBe Seq("inline values", "constants")
+    inlines.flatMap(n => readers(all, n.id)).distinct.size shouldBe 2
+    readers(all, "seed:fruit").size shouldBe 2
+    readers(all, "table:customer").size shouldBe 1
+  }
+
   test("should mark the statement that ran") {
     val out   = ExampleCell.find(models, "model dim_customers").run(engine)
     val query = readers(out.lineage, "model:dim_customers").head

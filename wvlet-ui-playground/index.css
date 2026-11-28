@@ -950,6 +950,16 @@ summary.pg-engine-section__title {
     --pg-node: var(--uni-success);
 }
 
+.pg-lineage__node--inline,
+.pg-lineage__key--inline {
+    --pg-node: var(--uni-success);
+}
+
+/* A placeholder for rows written in the query: dashed, as it is no stored relation */
+.pg-lineage__node--inline .pg-lineage__box {
+    stroke-dasharray: 4 3;
+}
+
 .pg-lineage__node--model,
 .pg-lineage__key--model {
     --pg-node: var(--uni-accent);

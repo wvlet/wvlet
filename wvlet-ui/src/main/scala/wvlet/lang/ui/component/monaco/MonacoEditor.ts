@@ -81,7 +81,13 @@ export class MonacoEditor {
     }
 
     // Light and dark color themes per language: vs-wvlet / vs-wvlet-light, vs-sql / vs-sql-light
+    private static themesDefined: boolean = false;
+
     private static defineThemes(): void {
+        if (MonacoEditor.themesDefined) {
+            return;
+        }
+        MonacoEditor.themesDefined = true;
         const rules = [
             {token: 'keyword', foreground: '58ccf0'},
             {token: 'identifier', foreground: 'f8f8f2'},
@@ -139,18 +145,40 @@ export class MonacoEditor {
 
     /** Switch every editor between the dark and light themes */
     setDarkMode(dark: boolean): void {
+        if (dark == MonacoEditor.darkMode && this.editor) {
+            return;
+        }
         MonacoEditor.darkMode = dark;
         monaco.editor.setTheme(this.themeName());
     }
 
     /** Change the language used for syntax highlighting */
     setLanguage(lang: string): void {
+        if (this.editor && lang == this.editor.getModel().getLanguageId()) {
+            return;
+        }
         this.lang = lang;
         if (this.editor) {
             monaco.editor.setModelLanguage(this.editor.getModel(), lang);
             monaco.editor.setTheme(this.themeName());
+            this.tokenizeNow();
         }
     }
+
+    /**
+     * Color the whole text now. Monaco tokenizes the visible lines 50 ms after they appear and
+     * the rest when the page is idle, so a new editor first shows plain text; while queries keep
+     * the page busy (a notebook running its cells), that lasts hundreds of milliseconds.
+     * Editors here are small, so tokenizing everything up front is cheap.
+     */
+    private tokenizeNow(): void {
+        const model = this.editor?.getModel() as any;
+        if (model && model.getLineCount() <= MonacoEditor.eagerTokenizeMaxLines) {
+            model.tokenization?.forceTokenization?.(model.getLineCount());
+        }
+    }
+
+    private static readonly eagerTokenizeMaxLines = 2000;
 
     /** Scroll to a 1-origin line, select it, and focus the editor */
     revealLine(line: number): void {
@@ -266,6 +294,7 @@ export class MonacoEditor {
         })
 
         this.markers = null;
+        this.tokenizeNow();
         // Tell the page which editor has the focus, e.g. to select its notebook cell
         this.editor.onDidFocusEditorText(() => this.action('focus'));
 
@@ -337,6 +366,7 @@ export class MonacoEditor {
 
     setText(newText: string): void {
         this.editor.setValue(newText)
+        this.tokenizeNow();
     }
 
     adjustHeight(newHeight: number): void {

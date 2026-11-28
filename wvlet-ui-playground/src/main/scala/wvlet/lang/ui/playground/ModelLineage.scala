@@ -31,6 +31,9 @@ enum LineageKind(val label: String):
   /** Inline rows defined with `val t(a, b) = [...]`, like a dbt seed */
   case Seed extends LineageKind("seed")
 
+  /** Rows written in the query itself (`from [[...]] as t(a, b)`, or `select` without `from`) */
+  case Inline extends LineageKind("inline")
+
   /** A `model` definition */
   case Model extends LineageKind("model")
 
@@ -213,8 +216,12 @@ object ModelLineage:
     }
     val seedNames = seeds.map(_.name.name).toSet
 
-    // The relations a statement reads: models, seeds, and catalog tables
-    def readsOf(p: LogicalPlan): List[String] =
+    // What a statement reads: the relations (models, seeds, and catalog tables), whether it reads
+    // any input (a table known to the file or not, a file, raw SQL), and whether it has inline rows
+    case class Reads(relations: List[String], hasInput: Boolean, hasRows: Boolean)
+    def readsOf(p: LogicalPlan): Reads =
+      var hasInput                = false
+      var hasRows                 = false
       val refs                    = List.newBuilder[String]
       def add(name: String): Unit =
         val leaf = name.split('.').last
@@ -226,11 +233,17 @@ object ModelLineage:
           refs += tableId(leaf)
       p.traverse {
         case r: TableRef =>
+          hasInput = true
           add(r.name.fullName)
         case f: TableFunctionCall =>
+          hasInput = true
           add(f.name.fullName)
+        case _: TableInput =>
+          hasInput = true
+        case _: Values =>
+          hasRows = true
       }
-      refs.result().distinct
+      Reads(refs.result().distinct, hasInput, hasRows)
 
     val nodes = List.newBuilder[LineageNode]
     val edges = List.newBuilder[LineageEdge]
@@ -240,6 +253,25 @@ object ModelLineage:
       used += r
       edges += LineageEdge(r, to)
     }
+
+    // A statement that reads no input reads rows written in it: `from [[...]] as t(a, b)`, or a
+    // `select` without `from` (one row of constants). Draw a placeholder source for it, so its
+    // graph isn't empty
+    var inlineCount                                 = 0
+    def readsOrInline(p: LogicalPlan): List[String] =
+      val r = readsOf(p)
+      if r.hasInput then
+        r.relations
+      else
+        inlineCount += 1
+        val id              = s"inline:${inlineCount}"
+        val (label, detail) =
+          if r.hasRows then
+            ("inline values", "inline data")
+          else
+            ("constants", "select without from")
+        nodes += LineageNode(id, label, LineageKind.Inline, detail, lineOf(p))
+        List(id)
 
     models.foreach { m =>
       val id   = modelId(m.name.name)
@@ -271,21 +303,21 @@ object ModelLineage:
           lineOf(m),
           target = spec.filter(_.isMaterialized).map(_.targetName(m.name.name))
         )
-      connect(id, readsOf(m.child))
+      connect(id, readsOrInline(m.child))
     }
 
     // Top-level queries: label each with its first line, e.g. `from dim_customers`
     var queryCount = 0
     statements.foreach {
       case q: (Query | TestRelation) =>
-        val reads = readsOf(q)
-        if reads.nonEmpty then
-          queryCount += 1
-          val id   = s"query:${queryCount}"
-          val line = lineOf(q)
-          val text = line.map(l => src.sourceLine(l).trim).getOrElse("query")
-          nodes += LineageNode(id, text, LineageKind.Query, "query", line)
-          connect(id, reads)
+        // Every query reads something, if only its inline rows
+        val reads = readsOrInline(q)
+        queryCount += 1
+        val id   = s"query:${queryCount}"
+        val line = lineOf(q)
+        val text = line.map(l => src.sourceLine(l).trim).getOrElse("query")
+        nodes += LineageNode(id, text, LineageKind.Query, "query", line)
+        connect(id, reads)
       case _ =>
     }
 

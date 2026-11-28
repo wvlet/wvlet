@@ -47,6 +47,13 @@ class PlaygroundEngineTest extends UniTest:
     engine.run(c.text, position = LinePosition(c.offset + 2, 1)).error shouldBe None
   }
 
+  test("should start a new query in each cell") {
+    // The cell above ends with `order by c_acctbal desc`; this one must not continue it
+    val out = ExampleCell.find("01_tutorial/02_inline_data.wv", "'42'::int as i").run(engine)
+    out.error shouldBe None
+    out.result.get.rows.size shouldBe 1
+  }
+
   test("should run a query its SQL dialect can't express") {
     val c   = asofJoin
     val out = engine.run(c.text, position = c.position, dialect = SqlDialect.Trino)

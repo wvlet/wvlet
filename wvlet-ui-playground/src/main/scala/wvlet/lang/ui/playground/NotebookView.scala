@@ -341,7 +341,7 @@ class CodeCellView(state: PlaygroundState, c: Cell) extends RxElement:
 
 end CodeCellView
 
-/** A text cell: markdown, rendered; double-click (or Edit) to change it */
+/** A text cell: rendered markdown; double-click to edit it, unless a bundled page owns it */
 class TextCellView(state: PlaygroundState, c: Cell) extends RxElement:
 
   private def editorView: RxElement = div(
@@ -379,6 +379,9 @@ class TextCellView(state: PlaygroundState, c: Cell) extends RxElement:
         .map { editing =>
           if editing then
             editorView
+          else if c.fixedText then
+            // A bundled page's text reads as documentation: double-click selects words
+            div(cls -> "pg-cell__md", Markdown.render(c.text.get))
           else
             div(
               cls        -> "pg-cell__md",
