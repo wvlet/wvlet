@@ -120,7 +120,7 @@ class CodeCellView(state: PlaygroundState, c: Cell) extends RxElement:
           )
           .getOrElse(Nil)
       ),
-    // A debug block's marker shows its rows in the Debug tab
+    // A debug block's marker shows its rows in the Debug panel
     onMarkerClick = m => state.showDebugBlock(c, m.line + c.lineOffset),
     autoHeight = Some((22, 520))
   )
@@ -136,16 +136,17 @@ class CodeCellView(state: PlaygroundState, c: Cell) extends RxElement:
     subscription = c
       .text
       .run { t =>
+        state.onTyping()
         if t.trim.isEmpty && c.output.get.nonEmpty then
           // An emptied cell has no result
           pendingRun.foreach(js.timers.clearTimeout)
           c.lastRunText = t
-          c.output := None
+          state.clearCell(c)
         else if t != c.lastRunText && t.trim.nonEmpty then
           pendingRun.foreach(js.timers.clearTimeout)
           pendingRun = Some(
             js.timers
-              .setTimeout(400) {
+              .setTimeout(PlaygroundState.typingPause) {
                 pendingRun = None
                 if c.text.get == t then
                   state.runCell(c, Some(editor.cursor))

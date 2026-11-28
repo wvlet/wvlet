@@ -39,7 +39,7 @@ class MonacoEditor(
   def revealLine(line: Int): Unit      = js.native
 
   /** Size the editor to its text, between `min` and `max` pixels (for notebook cells) */
-  def enableAutoHeight(min: Int, max: Int): Unit = js.native
+  def enableAutoHeight(min: Int, max: Int, lineNumbers: Boolean = false): Unit = js.native
 
   /**
     * Show a marker in the glyph margin of lines: each element has `line` (1-origin), `kind` (CSS

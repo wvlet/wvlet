@@ -1,7 +1,7 @@
 -- %% [markdown]
 -- # dbt-style models
 --
--- Like a dbt project, a Wvlet pipeline is layers of models, each reading the layer below by name. Wvlet works out the dependency graph from these references, so there's no `ref()` or DAG file. Open the **Lineage** tab on the right to see the graph grow as you move down the page.
+-- Like a dbt project, a Wvlet pipeline is layers of models, each reading the layer below by name. Wvlet works out the dependency graph from these references, so there's no `ref()` or DAG file. Open the **Lineage** panel on the right to see the graph grow as you move down the page.
 -- %% [markdown]
 -- ## Staging: one model per source
 --

@@ -14,8 +14,13 @@
 package wvlet.lang.ui.playground
 
 import wvlet.lang.api.LinePosition
+import wvlet.lang.api.v1.query.QuerySelection
+import wvlet.lang.engine.plan.Optimization
 import wvlet.uni.rx.Rx
 import wvlet.uni.rx.RxVar
+
+/** The settings of the right panel that a run's output depends on */
+case class RunSettings(dialect: SqlDialect, disabled: Set[Optimization])
 
 /**
   * A cell of the notebook: a query with its last result, or a text in markdown.
@@ -47,6 +52,17 @@ class Cell(val id: Int, val kind: CellKind, initial: String, val fixedText: Bool
 
   /** Whether the cell's last compiled run had debug blocks */
   var hadDebugBlocks: Boolean = false
+
+  /** The definitions (`val`, `model`, ...) of the cell at its last run that compiled */
+  var definitions: Seq[String] = Nil
+
+  /** False when the cell's last run didn't compile */
+  var compiled: Boolean = true
+
+  /** What the last run selected and the settings it used, to repeat it */
+  var lastPosition: Option[LinePosition] = None
+  var lastSelection: QuerySelection      = QuerySelection.Single
+  var lastSettings: Option[RunSettings]  = None
 
   /** The text of the last run, so an edit runs the cell again only when the text changed */
   var lastRunText: String = ""

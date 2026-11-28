@@ -94,11 +94,6 @@ end PlaygroundUI
 class PlaygroundUI(state: PlaygroundState) extends RxElement:
   private val toasts = Toaster()
 
-  private def describeFocused(): Unit = state
-    .focusedCell
-    .orElse(state.cells.get.find(_.isCode))
-    .foreach(c => state.runCell(c, Some(c.cursor()), QuerySelection.Describe))
-
   private var subscriptions: Seq[Cancelable] = Nil
 
   override def onMount(node: Any): Unit =
@@ -157,16 +152,7 @@ class PlaygroundUI(state: PlaygroundState) extends RxElement:
         span("Wvlet"),
         span(cls -> "pg-brand__sub", "Playground")
       ),
-      div(cls -> "pg-header__mode", modeTabs),
-      Button("Describe")
-        .withSize(ButtonSize.Small)
-        .withLabel("Show the columns of the focused cell's query at the cursor (Shift+Enter)")
-        .onClick(() => describeFocused()),
-      Button("Run all")
-        .withSize(ButtonSize.Small)
-        .withVariant(ButtonVariant.Ghost)
-        .withLabel("Run every query cell from the top")
-        .onClick(() => state.runAll()),
+      div(cls  -> "pg-header__mode", modeTabs),
       span(cls -> "pg-grow"),
       label(
         cls -> "pg-field",
@@ -182,7 +168,7 @@ class PlaygroundUI(state: PlaygroundState) extends RxElement:
           }
       ),
       ThemeSwitch(state.theme),
-      IconButton("Toggle the SQL, plan, and docs panel", span(cls -> "pg-icon", "◨"))
+      IconButton("Toggle the right panel", span(cls -> "pg-icon", "◨"))
         .withVariant(ButtonVariant.Ghost)
         .onClick(() => state.outputOpen.update(!_)),
       Button("Share")

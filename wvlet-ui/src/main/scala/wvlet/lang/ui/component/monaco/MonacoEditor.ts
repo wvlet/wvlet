@@ -251,14 +251,14 @@ export class MonacoEditor {
      * scrolls (a notebook cell). The mouse wheel scrolls the page unless the editor itself has
      * more to scroll.
      */
-    enableAutoHeight(min: number, max: number): void {
+    enableAutoHeight(min: number, max: number, lineNumbers: boolean = false): void {
         if (!this.editor) {
             return;
         }
         // A notebook cell shows no line numbers, like Jupyter's
         this.editor.updateOptions({
             scrollBeyondLastLine: false,
-            lineNumbers: 'off',
+            lineNumbers: lineNumbers ? 'on' : 'off',
             folding: false,
             lineDecorationsWidth: 10,
             scrollbar: {alwaysConsumeMouseWheel: false, vertical: 'auto', horizontal: 'auto'},

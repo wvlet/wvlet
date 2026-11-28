@@ -47,6 +47,8 @@ case class LineMarker(line: Int, kind: String, message: String, clickable: Boole
   * @param autoHeight
   *   the min and max height in pixels, for an editor sized to its text (a notebook cell); without
   *   it, the editor fills its container
+  * @param lineNumbers
+  *   whether an auto-height editor shows line numbers
   */
 class CodeEditor(
     editorId: String,
@@ -57,7 +59,8 @@ class CodeEditor(
     onAction: String => Unit = _ => (),
     markers: Rx[Seq[LineMarker]] = Rx.const(Nil),
     onMarkerClick: LineMarker => Unit = _ => (),
-    autoHeight: Option[(Int, Int)] = None
+    autoHeight: Option[(Int, Int)] = None,
+    lineNumbers: Boolean = false
 ) extends RxElement:
   private val editor = new MonacoEditor(editorId, "wvlet", text.get, action = cmd => onAction(cmd))
 
@@ -77,7 +80,7 @@ class CodeEditor(
 
   override def onMount(node: Any): Unit =
     editor.render()
-    autoHeight.foreach((min, max) => editor.enableAutoHeight(min, max))
+    autoHeight.foreach((min, max) => editor.enableAutoHeight(min, max, lineNumbers))
     if readOnly then
       editor.setReadOnly()
       editor.enableWordWrap()
