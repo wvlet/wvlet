@@ -25,6 +25,7 @@ Lane: UI. The direction comes from the request, which asks to show the sidebar d
 - **Functions sidebar tab:** a third tab "Functions" next to Examples and Tables, with a search box and a tree of stdlib categories (string, double, date, …) holding their functions, collapsed until searched. Clicking a function opens its notebook (`openFunction`); a link at the top opens the full Docs tab.
 - **Theme:** the default becomes System, so a first visit follows the OS; light and dark picks persist as before. Monaco also follows a live OS switch while System is selected.
 - **Sampling (asked during the work):** Getting started gains a "Sample rows" section with `sample 10%` and `sample rendezvous (10%) by key`. `sample n` is left out: the engine runs it as a limit, so it would show the first rows.
+- **Dates page (asked with the merge approval):** it teaches one rule, record in UTC and convert to local time only for display: `_utc` column names, `from_time_zone` at ingestion, local days and formats at the last step, and filters and durations in UTC.
 - Tests: every new cell runs in `playground/test`; the theme and marker click are checked in headless Chromium with emulated light/dark schemes.
 
 ## Alternatives and Why Not?
