@@ -1,0 +1,102 @@
+-- %% [markdown]
+-- # Analyze sales step by step
+--
+-- Put the pieces together: answer a few business questions about the TPC-H wholesale data, building each answer on a model defined in an earlier cell.
+-- %% [markdown]
+-- ## 1. Get to know the data
+--
+-- How many orders are there, and over what period?
+-- %%
+from orders
+agg
+  _.count as orders,
+  o_custkey.count_distinct as customers,
+  o_orderdate.min as first_order,
+  o_orderdate.max as last_order
+-- %% [markdown]
+-- ## 2. Define what revenue means, once
+--
+-- An order has several line items, and revenue is the price after discount. A model keeps that definition in one place, so every question below reads `sales` instead of repeating the joins.
+-- %%
+model sales = {
+  from lineitem
+  join orders on l_orderkey = o_orderkey
+  join customer on o_custkey = c_custkey
+  join nation on c_nationkey = n_nationkey
+  join region on n_regionkey = r_regionkey
+  select
+    o_orderkey as order_id,
+    o_orderdate as order_date,
+    c_name as customer,
+    c_mktsegment as segment,
+    n_name as nation,
+    r_name as region,
+    l_shipmode as ship_mode,
+    (l_returnflag = 'R') as returned,
+    (l_receiptdate > l_commitdate) as late,
+    l_extendedprice * (1 - l_discount) as revenue
+}
+
+from sales
+limit 5
+-- %% [markdown]
+-- ## 3. How does revenue change by year?
+-- %%
+from sales
+group by year = order_date.year
+agg revenue.sum as revenue, order_id.count_distinct as orders
+add revenue / orders as revenue_per_order
+order by year
+-- %% [markdown]
+-- ## 4. Which regions sell the most?
+--
+-- The share of each region in the total, with a window over all groups.
+-- %%
+from sales
+group by region
+agg revenue.sum as revenue
+add revenue / sum(revenue) over () as share
+order by revenue desc
+-- %% [markdown]
+-- ## 5. Who are the top customers of each region?
+--
+-- Rank customers within their region, then keep the top 3.
+-- %%
+from sales
+group by region, customer
+agg revenue.sum as revenue
+add row_number() over (partition by region order by revenue desc) as rank
+where rank <= 3
+order by region, rank
+-- %% [markdown]
+-- ## 6. Which ship modes deliver late?
+--
+-- A line is late when it arrived after the committed date. `late` is a boolean column of the model, so a conditional sum counts it.
+-- %%
+from sales
+group by ship_mode
+agg
+  _.count as lines,
+  sum(if late then 1 else 0) as late_lines
+add late_lines / lines as late_rate
+order by late_rate desc
+-- %% [markdown]
+-- ## 7. How much revenue comes back as returns?
+-- %%
+from sales
+group by segment
+agg
+  revenue.sum as revenue,
+  sum(if returned then revenue else 0) as returned_revenue
+add returned_revenue / revenue as returned_share
+order by returned_share desc
+-- %% [markdown]
+-- ## 8. Check the model with tests
+--
+-- `test` lines check the query above them; the result shows each one pass or fail. Here: no line has a negative revenue.
+-- %%
+from sales
+where revenue < 0
+test _.size should be 0
+-- %% [markdown]
+-- Next, see how models build up a pipeline in [dbt-style models](#example=02_pipelines/01_models.wv), and how to [test and debug](#example=02_pipelines/02_testing.wv) them.

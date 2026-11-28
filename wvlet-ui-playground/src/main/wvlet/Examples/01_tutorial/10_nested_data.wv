@@ -1,0 +1,54 @@
+-- %% [markdown]
+-- # Nested data
+--
+-- Values can be structs and arrays. Functions on arrays take lambdas, and `unnest` turns an array back into rows.
+-- %% [markdown]
+-- ## Structs
+--
+-- `{key: value, ...}` builds a struct; read a field with a dot.
+-- %%
+select {id: 123, name: 'wvlet'} as obj
+select
+  obj.id,
+  obj.name
+-- %% [markdown]
+-- ## Arrays
+-- %%
+select
+  [1, 2, 3] as xs,
+  [1, 2, 3].size as n,
+  [1, 2, 3].contains(2) as has_two,
+  [3, 1, 2, 1].distinct as uniq,
+  ['a', 'b', 'c'].get(2) as second
+-- %% [markdown]
+-- ## Lambdas on arrays
+--
+-- `transform`, `filter`, `reduce`, `exists`, and `forall` take a lambda, `x -> expr`.
+-- %%
+select
+  [1, 2, 3, 4].transform(x -> x * 10) as times10,
+  [1, 2, 3, 4].filter(x -> x % 2 = 0) as evens,
+  [1, 2, 3, 4].reduce((a, b) -> a + b) as total,
+  [1, 2, 3, 4].exists(x -> x > 3) as any_big,
+  [1, 2, 3, 4].forall(x -> x > 0) as all_positive
+-- %% [markdown]
+-- ## Expand arrays into rows with unnest
+-- %%
+from [
+  ['John', [7, 10, 9]],
+  ['Mary', [4, 8, 9]]
+] as tests(student, scores)
+cross join unnest(scores) as t(score)
+select student, score
+-- %% [markdown]
+-- ## Arrays from groups
+--
+-- The other way around: `to_array` collects the values of a group into an array.
+-- %%
+from nation
+group by n_regionkey
+agg n_name.to_array as nations
+add nations.size as nation_count
+order by n_regionkey
+-- %% [markdown]
+-- [Next: Functions →](#example=01_tutorial/11_functions.wv)

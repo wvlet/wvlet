@@ -1,0 +1,65 @@
+-- %% [markdown]
+-- # Expressions
+--
+-- Operators, conditions, strings, and nulls. Functions are called with a dot after a value, `name.lower`, and SQL-style calls such as `lower(name)` work too.
+-- %% [markdown]
+-- ## Arithmetic
+--
+-- `%` is the remainder. Remember that `--` starts a comment, not `//`.
+-- %%
+select
+  7 + 3 as add,
+  7 - 3 as sub,
+  7 * 3 as mul,
+  7 / 2 as div,
+  7 % 3 as mod,
+  -7.5.abs as abs_value
+-- %% [markdown]
+-- ## Comparisons
+--
+-- `=`, `!=`, `<`, `<=`, `>`, `>=`, `between`, `in`, `like`, and `is null`.
+-- %%
+from part
+where p_size between 10 and 20
+where p_container in ('SM BOX', 'LG BOX')
+where p_type like 'PROMO%'
+where p_brand != 'Brand#11'
+select p_partkey, p_size, p_container, p_type, p_brand
+limit 10
+-- %% [markdown]
+-- ## Conditions: if and case
+--
+-- `if ... then ... else` for one condition, and `case` (without SQL's `end`) for several.
+-- %%
+from orders
+add if o_totalprice > 200000 then 'large' else 'small' as size
+add
+  case o_orderstatus
+    when 'F' then 'finished'
+    when 'O' then 'open'
+    else 'partial'
+  as status
+group by size, status
+agg _.count as cnt
+order by size, status
+-- %% [markdown]
+-- ## Build strings
+--
+-- `s"...${expr}..."` interpolates values into a string; `+` concatenates when either side is a string.
+-- %%
+from nation
+select
+  s"${n_name} (region ${n_regionkey})" as label,
+  'nation-' + n_nationkey as id
+limit 5
+-- %% [markdown]
+-- ## Handle nulls
+--
+-- `is_null` tests for null; `or_else` and `coalesce` replace it with a default.
+-- %%
+from [[1, null], [2, 'b'], [3, null]] as t(id, name)
+add name.is_null as missing
+add name.or_else('(none)') as name_or_default
+add coalesce(name, '?') as coalesced
+-- %% [markdown]
+-- [Next: Aggregation →](#example=01_tutorial/05_aggregation.wv)

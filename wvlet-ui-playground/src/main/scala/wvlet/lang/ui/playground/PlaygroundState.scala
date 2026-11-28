@@ -140,7 +140,20 @@ class PlaygroundState extends LogSupport:
       else
         sources :+ CellSource(CellKind.Code, "")
     cells := cs.map(newCell)
+    scrollToTop()
     runAll(opened = true)
+
+  // A newly opened notebook starts at its top, not at the previous notebook's scroll position.
+  // The notebook pane scrolls; on narrow screens the page itself does
+  private def scrollToTop(): Unit =
+    def reset(): Unit = Try {
+      Option(dom.document.querySelector(".pg-notebook-pane")).foreach(_.scrollTop = 0)
+      if isNarrow then
+        dom.window.scrollTo(0, 0)
+    }
+    reset()
+    // Again after the new cells render and their results change the height
+    Try(dom.window.requestAnimationFrame(_ => reset()))
 
   /** Show an example as a notebook and run it */
   def open(e: Example): Unit =
@@ -212,10 +225,7 @@ class PlaygroundState extends LogSupport:
           case InputMode.SQL =>
             (c.text.get, 0)
           case InputMode.Wvlet =>
-            val layout = NotebookText.render(cs.map(_.source))
-            val start  = layout.startLines(i)
-            val upTo   = start - 1 + c.text.get.split("\n", -1).length
-            (layout.text.split("\n", -1).take(upTo).mkString("\n"), start - 1)
+            NotebookText.upToCell(cs.map(_.source), i)
       c.lineOffset = offset
       val local = position.filter(_.line > 0).getOrElse(LinePosition(c.lastLine, 1))
       val ran   = engine.run(

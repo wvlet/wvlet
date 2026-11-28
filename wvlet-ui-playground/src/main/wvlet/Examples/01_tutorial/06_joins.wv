@@ -1,0 +1,107 @@
+-- %% [markdown]
+-- # Joins
+--
+-- `join ... on` combines rows of two inputs. Chain joins one per line, then keep working on the joined rows.
+-- %% [markdown]
+-- ## Inner join
+-- %%
+from nation
+join region on n_regionkey = r_regionkey
+select n_name, r_name
+order by r_name, n_name
+-- %% [markdown]
+-- ## Join several tables
+--
+-- Revenue by customer nation in 1995: four tables, one join per line.
+-- %%
+from lineitem
+join orders on l_orderkey = o_orderkey
+join customer on o_custkey = c_custkey
+join nation on c_nationkey = n_nationkey
+where o_orderdate.year = 1995
+group by n_name
+agg (l_extendedprice * (1 - l_discount)).sum as revenue
+order by revenue desc
+limit 5
+-- %% [markdown]
+-- ## Left join
+--
+-- A left join keeps every row of the left input; unmatched right columns are null. This counts customers by how many orders they placed, including those with none.
+-- %%
+from customer
+left join orders on c_custkey = o_custkey
+group by c_custkey
+agg o_orderkey.count as orders
+group by orders
+agg _.count as customers
+order by orders
+limit 10
+-- %% [markdown]
+-- ## Self join with aliases
+--
+-- Name each side with `as` to join a table with itself: pairs of nations in the same region.
+-- %%
+from nation as a
+join nation as b on a.n_regionkey = b.n_regionkey and a.n_nationkey < b.n_nationkey
+where a.n_regionkey = 1
+select a.n_name as nation1, b.n_name as nation2
+order by nation1, nation2
+-- %% [markdown]
+-- ## Cross join
+--
+-- Every combination of the two inputs.
+-- %%
+from region
+cross join [['small'], ['large']] as size(label)
+select r_name, label
+order by r_name, label
+-- %% [markdown]
+-- ## Keep rows that have a match: exists and in
+--
+-- `exists { ... }` keeps the rows for which the subquery returns a row: customers with an urgent order.
+-- %%
+from customer
+where exists {
+  from orders
+  where o_custkey = c_custkey and o_orderpriority = '1-URGENT'
+}
+count
+-- %% [markdown]
+-- `in (...)` with a subquery keeps the rows whose value it returns: suppliers in Europe.
+-- %%
+from supplier
+where s_nationkey in (
+  from nation
+  join region on n_regionkey = r_regionkey
+  where r_name = 'EUROPE'
+  select n_nationkey
+)
+select s_name, s_nationkey
+order by s_name
+limit 10
+-- %% [markdown]
+-- ## AsOf join
+--
+-- `asof join` matches each row with the latest row of the other side at or before its time, e.g., the stock price in effect on each day.
+-- %%
+val holding(symbol, date, shares) = [
+  ['AAPL', '2024-11-07', 1.0],
+  ['AAPL', '2024-11-08', 2.0],
+  ['AAPL', '2024-11-09', 3.0],
+  ['AAPL', '2024-11-10', 4.0]
+]
+val stock(symbol, date, price) = [
+  ['AAPL', '2024-11-07', 10],
+  ['AAPL', '2024-11-08', 50],
+  ['AAPL', '2024-11-09', 100]
+]
+
+from holding
+asof join stock
+  on stock.symbol = holding.symbol
+  and stock.date <= holding.date
+add stock.price * holding.shares as holding_value
+select holding.symbol, holding.date, shares, price, holding_value
+order by holding.date
+-- %% [markdown]
+-- [Next: Combine results →](#example=01_tutorial/07_set_operations.wv)

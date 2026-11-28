@@ -1,0 +1,56 @@
+-- %% [markdown]
+-- # Window functions
+--
+-- A window function computes a value for each row from the rows around it: its rank in a group, a running total, or the previous row's value. Add the result as a column with `add`.
+-- %% [markdown]
+-- ## Number rows within groups
+--
+-- The top 3 orders of each priority by total price.
+-- %%
+from orders
+add row_number() over (partition by o_orderpriority order by o_totalprice desc) as rn
+where rn <= 3
+select o_orderpriority, rn, o_orderkey, o_totalprice
+order by o_orderpriority, rn
+-- %% [markdown]
+-- ## rank and dense_rank
+--
+-- Ties get the same rank; `dense_rank` leaves no gaps after them.
+-- %%
+from [[1, 10], [2, 20], [3, 20], [4, 30]] as t(id, score)
+add rank() over (order by score desc) as rnk
+add dense_rank() over (order by score desc) as dense
+order by id
+-- %% [markdown]
+-- ## Running totals
+-- %%
+from orders
+where o_custkey = 1000
+select
+  o_orderdate,
+  o_totalprice,
+  sum(o_totalprice) over (partition by o_custkey order by o_orderdate) as running_total
+order by o_orderdate
+-- %% [markdown]
+-- ## Previous and next rows with lag and lead
+-- %%
+from [
+  ['2024-01', 100],
+  ['2024-02', 130],
+  ['2024-03', 90],
+  ['2024-04', 160]
+] as sales(month, amount)
+add amount.lag over (order by month) as prev
+add amount.lead over (order by month) as next
+add amount - prev as change
+-- %% [markdown]
+-- ## Moving averages with a window frame
+--
+-- `rows [-2, 0]` is SQL's `rows between 2 preceding and current row`.
+-- %%
+from [
+  [1, 10.0], [2, 20.0], [3, 30.0], [4, 20.0], [5, 50.0]
+] as t(day, value)
+add avg(value) over (order by day rows [-2, 0]) as moving_avg
+-- %% [markdown]
+-- [Next: Compose queries →](#example=01_tutorial/09_composing_queries.wv)

@@ -1,0 +1,116 @@
+-- %% [markdown]
+-- # Aggregation
+--
+-- `group by` picks the keys, and `agg` adds aggregations next to them. Since every line works on the result of the line above, filtering groups (SQL's `HAVING`) is just another `where`.
+-- %% [markdown]
+-- ## Group rows and aggregate
+--
+-- `_` stands for the group, so `_.count` counts its rows. The group keys come first in the output.
+-- %%
+from lineitem
+group by l_returnflag, l_linestatus
+agg
+  _.count as cnt,
+  l_quantity.sum as sum_qty,
+  l_extendedprice.avg as avg_price
+order by l_returnflag, l_linestatus
+-- %% [markdown]
+-- ## Aggregation functions
+--
+-- Call an aggregation on a column with the dot syntax. SQL calls such as `sum(x)` work too.
+-- %%
+from part
+group by p_mfgr
+agg
+  _.count as parts,
+  p_retailprice.min as min_price,
+  p_retailprice.max as max_price,
+  p_retailprice.avg as avg_price,
+  p_size.count_distinct as sizes,
+  sum(p_size) as total_size
+order by p_mfgr
+-- %% [markdown]
+-- ## Filter groups
+--
+-- A `where` after `agg` filters the groups, like SQL's `HAVING`.
+-- %%
+from orders
+group by o_custkey
+agg _.count as orders, o_totalprice.sum as total
+where orders >= 25
+order by total desc
+limit 10
+-- %% [markdown]
+-- ## Aggregate the whole table
+--
+-- `agg` without `group by` returns one row.
+-- %%
+from lineitem
+agg
+  _.count as rows,
+  l_orderkey.count_distinct as orders,
+  l_shipdate.min as first_ship,
+  l_shipdate.max as last_ship
+-- %% [markdown]
+-- ## Group by expressions
+--
+-- Name a computed key with `name = expr`, here the year and quarter of each order.
+-- %%
+from orders
+group by year = o_orderdate.year, quarter = o_orderdate.quarter
+agg _.count as orders, o_totalprice.sum as revenue
+order by year, quarter
+limit 12
+-- %% [markdown]
+-- ## Conditional aggregation
+--
+-- Count or sum only the rows that match a condition.
+-- %%
+from lineitem
+group by l_shipmode
+agg
+  _.count as total,
+  sum(if l_returnflag = 'R' then 1 else 0) as returned,
+  sum(if l_returnflag = 'R' then l_extendedprice else 0) as returned_value
+order by l_shipmode
+-- %% [markdown]
+-- ## Collect values into arrays and strings
+-- %%
+from nation
+join region on n_regionkey = r_regionkey
+group by r_name
+agg
+  n_name.to_array as nations,
+  n_name.string_agg(', ') as nation_list
+order by r_name
+-- %% [markdown]
+-- ## Value at the max of another column
+--
+-- `a.max_by(b)` returns `a` of the row with the largest `b`: the richest customer of each segment.
+-- %%
+from customer
+group by c_mktsegment
+agg
+  c_name.max_by(c_acctbal) as richest,
+  c_acctbal.max as balance
+order by c_mktsegment
+-- %% [markdown]
+-- ## Turn values into columns with pivot
+-- %%
+from lineitem
+pivot on l_linestatus
+group by l_returnflag
+agg _.count
+order by l_returnflag
+-- %% [markdown]
+-- ## Statistics
+-- %%
+from lineitem
+group by l_shipmode
+agg
+  l_quantity.median as median_qty,
+  l_quantity.stddev as stddev_qty,
+  l_extendedprice.approx_quantile(0.9) as p90_price
+order by l_shipmode
+-- %% [markdown]
+-- [Next: Joins →](#example=01_tutorial/06_joins.wv)

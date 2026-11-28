@@ -1,0 +1,72 @@
+-- %% [markdown]
+-- # Getting started
+--
+-- Wvlet queries read top to bottom: start from a table, then add one operator per line, each one working on the rows of the line above. This page walks through the basics on the TPC-H tables listed in the left panel.
+--
+-- Every query cell on the page has already run, and its result is right below it. Edit a query and it runs again; the right panel shows the SQL that Wvlet generates for the focused cell.
+-- %% [markdown]
+-- ## Read a table
+--
+-- A query starts with `from`. Without `select`, every column is returned.
+-- %%
+from nation
+-- %% [markdown]
+-- ## Choose columns with select
+--
+-- In Wvlet, `select` comes last, or not at all. Name a column with `as` or `name = expr`.
+-- %%
+from nation
+select n_nationkey, n_name, region_key = n_regionkey
+-- %% [markdown]
+-- ## Filter rows with where
+--
+-- Each operator takes the output of the line above, so two `where` lines act as AND.
+-- %%
+from customer
+where c_mktsegment = 'BUILDING'
+where c_acctbal > 9000
+select c_name, c_mktsegment, c_acctbal
+-- %% [markdown]
+-- ## Sort with order by, keep the top rows with limit
+--
+-- Sort by several keys; `desc` sorts in descending order. Operators can come in any order that makes sense: here `select` and `limit` come after the sort.
+-- %%
+from supplier
+order by s_nationkey, s_acctbal desc
+select s_name, s_nationkey, s_acctbal
+limit 10
+-- %% [markdown]
+-- ## Count rows
+--
+-- `count` returns the number of input rows, like SQL's `SELECT count(*)`.
+-- %%
+from lineitem
+where l_shipmode = 'AIR'
+count
+-- %% [markdown]
+-- ## Unique values with select distinct
+-- %%
+from lineitem
+select distinct l_returnflag, l_linestatus
+order by l_returnflag, l_linestatus
+-- %% [markdown]
+-- ## Look at the columns with describe
+--
+-- `describe` lists the column names and types of the query above it. In the editor, Shift + Enter describes the query at the cursor.
+-- %%
+from orders
+describe
+-- %% [markdown]
+-- ## Comments
+--
+-- `--` starts a line comment. A block between `---` lines is a Markdown doc comment for the query below it.
+-- %%
+---
+Orders placed in 1995
+---
+from orders
+-- Dates compare with string literals cast to date
+where o_orderdate between '1995-01-01'::date and '1995-12-31'::date
+count
+-- %% [markdown]
+-- [Next: Inline data and vals →](#example=01_tutorial/02_inline_data.wv)
