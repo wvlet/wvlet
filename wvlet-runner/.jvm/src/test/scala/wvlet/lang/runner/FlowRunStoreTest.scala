@@ -261,7 +261,7 @@ class FlowRunStoreTest extends UniTest:
           )
         )
       )
-      val r = store.get("run1").getOrElse(fail(s"run1 not found in ${kind} store"))
+      val r   = store.get("run1").getOrElse(fail(s"run1 not found in ${kind} store"))
       val src = r.stages.head
       src.startedAtMillis shouldBe Some(110L)
       src.finishedAtMillis shouldBe Some(180L)

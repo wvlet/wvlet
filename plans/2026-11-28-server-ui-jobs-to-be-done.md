@@ -75,7 +75,7 @@ Lane: **Standard**: new screens and navigation for the server UI. The user appro
 ## Delivery
 
 - **PR 1 (#2610, shipped):** the four views and the shared SLO bar on today's API, plus the read-only `FlowApi.getFlowGraph` for the lanes. Pulse and Agents group by session and the masked query head as a stand-in signature. Explore is a light server notebook (Monaco cells, result tables, cell provenance). The workload console moved under "Queries" as the drill-down.
-- **Next (chosen at the PR 1 prototype gate):** stage start/finish times and row counts in the flow run store, then edge width = volume, rows/s on running edges, and a run-time bar per stage. Explore charts and "+ From a flow step" starters come later.
+- **Stage metrics (chosen at the PR 1 prototype gate, [note](2026-11-28-flow-stage-metrics.md)):** stage start/finish times and row counts in the flow run store, edge width = rows, average rows/s on edges into running stages, and a run-time bar per stage. Bytes wait until engines report table sizes. Explore charts and "+ From a flow step" starters come later.
 - **PR 2:** signatures and history (gap 1), with real SLO bars.
 - **PR 3:** client provenance and the Agents view on real data (gap 2).
 - **PR 4+:** freshness, approval gates, budgets, and explain.

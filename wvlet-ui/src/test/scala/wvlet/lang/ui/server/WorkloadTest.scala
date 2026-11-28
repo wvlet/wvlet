@@ -16,6 +16,7 @@ package wvlet.lang.ui.server
 import wvlet.lang.api.v1.flow.FlowApi.FlowGraphFlow
 import wvlet.lang.api.v1.flow.FlowApi.FlowGraphStage
 import wvlet.lang.api.v1.flow.FlowApi.FlowRunSummary
+import wvlet.lang.api.v1.flow.FlowApi.StageRunInfo
 import wvlet.lang.api.v1.query.QueryStatus
 import wvlet.lang.api.v1.query.QuerySummary
 import wvlet.uni.test.UniTest
@@ -127,6 +128,88 @@ class WorkloadTest extends UniTest:
     h.latest.map(_.runId) shouldBe Some("4")
     h.baseline.get.median shouldBe 100.0
     h.baseline.get.count shouldBe 3
+  }
+
+  private def stageRun(
+      start: Long,
+      stage: StageRunInfo,
+      state: String = "success"
+  ): FlowRunSummary = FlowRunSummary(
+    s"r${start}",
+    "f",
+    "f",
+    state,
+    startedAtMillis = start,
+    stages = List(stage)
+  )
+
+  private def timed(start: Long, ms: Long, rows: Option[Long], state: String = "success") =
+    StageRunInfo(
+      "a",
+      state,
+      1,
+      startedAtMillis = Some(start),
+      finishedAtMillis = Some(start + ms),
+      rows = rows
+    )
+
+  test("should compare a stage with its earlier successes, also those in failed flow runs") {
+    val h =
+      StageStats.histories(
+        Seq(
+          stageRun(600, timed(600, 9000, None, "failed"), "failed"),
+          stageRun(500, timed(500, 100, Some(7)), "failed"),
+          stageRun(400, timed(400, 5000, None, "failed"), "failed"),
+          stageRun(300, timed(300, 110, Some(5))),
+          stageRun(200, timed(200, 90, Some(3))),
+          // Recorded before stages had timings
+          stageRun(100, StageRunInfo("a", "success", 1))
+        )
+      )("a")
+    h.latest.map(_.run.runId) shouldBe Some("r600")
+    h.baseline.map(_.median) shouldBe Some(100.0)
+    h.baseline.map(_.count) shouldBe Some(3)
+    // The latest run has no row count yet
+    h.lastRows shouldBe Some(7L)
+    StageStats.histories(Seq(stageRun(1, timed(1, 1, None)).copy(stages = Nil))) shouldBe Map.empty
+  }
+
+  test("should scale edge widths by the logarithm of rows") {
+    StageStats.edgeWidth(None) shouldBe StageStats.DefaultEdgeWidth
+    StageStats.edgeWidth(Some(0L)) shouldBe StageStats.MinEdgeWidth
+    StageStats.edgeWidth(Some(Long.MaxValue)) shouldBe StageStats.MaxEdgeWidth
+    val ws = Seq(1L, 1000L, 1000000L, 1000000000L).map(n => StageStats.edgeWidth(Some(n)))
+    ws shouldBe ws.sorted.distinct
+  }
+
+  test("should show an input rate only for a working stage with a counted input") {
+    val in      = Some(timed(0, 100, Some(5000)))
+    val running = StageRunInfo("b", "running", 1, startedAtMillis = Some(100L))
+    StageStats.inputRate(in, Some(running), 2100L) shouldBe Some(2500.0)
+    StageStats.inputRate(in, Some(running), 100L) shouldBe None
+    StageStats.inputRate(None, Some(running), 2100L) shouldBe None
+    StageStats.inputRate(in.map(_.copy(rows = None)), Some(running), 2100L) shouldBe None
+    StageStats.inputRate(in, Some(running.copy(state = "success")), 2100L) shouldBe None
+    StageStats.inputRate(in, Some(running.copy(waitingSinceMillis = Some(100L))), 2100L) shouldBe
+      None
+  }
+
+  test("should describe a stage in one line") {
+    val ok = Some(timed(0, 21600, Some(1500000)))
+    StageStats.describe(ok, 0L, full = true) shouldBe "success · 21.6 s · 1.5M rows"
+    StageStats.describe(ok, 0L, full = false) shouldBe "21.6 s · 1.5M rows"
+    StageStats.describe(Some(StageRunInfo("a", "success", 1)), 0L, full = false) shouldBe "success"
+    StageStats.describe(
+      Some(StageRunInfo("a", "running", 2, startedAtMillis = Some(0L))),
+      3000L,
+      full = false
+    ) shouldBe "running · 2 attempts · 3.0 s"
+    StageStats.describe(None, 0L, full = false) shouldBe "no run yet"
+  }
+
+  test("should format counts compactly") {
+    Seq(0L, 850L, 12345L, 999960L, 4500000L).map(Fmt.compact) shouldBe
+      Seq("0", "850", "12.3K", "1.0M", "4.5M")
   }
 
   test("should lay out a flow from its sources to its outputs") {

@@ -390,7 +390,9 @@ private[runner] class WvletStageEngine(engineConnector: WvletEngineConnector)
 
   override def tableExists(table: String): Boolean = locked(session.hasTable(table))
 
-  override def rowCount(table: String): Option[Long] = locked(session.rowCount(table))
+  // Without the session lock: the catalog guards its own lookups, and waiting for another stage's
+  // statement here would delay a finished stage, possibly past its timeout
+  override def rowCount(table: String): Option[Long] = session.rowCount(table)
 
   override def stageForeignTable(
       source: Connector,

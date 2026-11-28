@@ -124,33 +124,15 @@ class LiveData(val conn: ServerConnection):
     }
     .run()
 
-  /** Reload recorded runs, and the stages of each flow's latest run when it changed */
+  /** Reload recorded runs, with the stages of each flow's recent ones */
   def reloadRuns(): Unit = conn
     .rpc
     .FlowApi
-    .listRuns(FlowRunListRequest(limit = LiveData.RunLimit))
+    .listRuns(FlowRunListRequest(limit = LiveData.RunLimit, stageRunsPerFlow = LiveData.StageRuns))
     .map { rs =>
-      runs := rs
+      runs       := rs
+      runDetails := LiveData.latestRuns(rs).map(r => r.runId -> FlowRunDetail(r, r.stages)).toMap
       recompute()
-      LiveData
-        .latestRuns(rs)
-        .foreach { r =>
-          val known = runDetails.get.get(r.runId)
-          // Finished runs never change; running ones are reloaded on every poll
-          if known.forall(d => d.run.state == "running" || d.run.finishedAtMillis.isEmpty) then
-            conn
-              .rpc
-              .FlowApi
-              .getRun(FlowRunRequest(r.runId))
-              .map { d =>
-                runDetails := runDetails.get.updated(r.runId, d)
-                recompute()
-              }
-              .recover { case _: Throwable =>
-                ()
-              }
-              .run()
-        }
     }
     .recover { case e: Throwable =>
       error := Some(conn.errorMessage(e))
@@ -210,6 +192,9 @@ object LiveData:
 
   /** Flow runs read for run-time bands */
   val RunLimit: Int = 500
+
+  /** Runs per flow read with their stages, for per-stage bands and the stage drawer */
+  val StageRuns: Int = 12
 
   val RunEveryTicks: Long   = 5
   val GraphEveryTicks: Long = 60

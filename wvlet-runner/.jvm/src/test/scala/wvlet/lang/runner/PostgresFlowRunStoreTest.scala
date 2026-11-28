@@ -314,7 +314,9 @@ class PostgresFlowRunStoreTest extends UniTest:
           old.stages.head.rows shouldBe None
           store.save(
             record("new1", "FlowA", FlowRunRecord.STATE_SUCCESS, 200L).copy(stages =
-              List(StageRunRecord("src", "success", 1, finishedAtMillis = Some(260L), rows = Some(3L)))
+              List(
+                StageRunRecord("src", "success", 1, finishedAtMillis = Some(260L), rows = Some(3L))
+              )
             )
           )
           store.get("new1").get.stages.head.finishedAtMillis shouldBe Some(260L)
