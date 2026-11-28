@@ -129,6 +129,9 @@ class BenchContentsTest extends UniTest:
     // Near zero
     status(altered(2, 2, 1e-10 + 5e-13)) shouldBe Match
     status(altered(2, 2, 5e-10)) shouldBe Mismatch
+    // Pairs that were tried and rejected don't count as accepted differences
+    val tiny = Seq(Seq[Any](1e-13, 1.0), Seq[Any](5e-13, 2.0))
+    compare(rowsOf(tiny*), rowsOf(tiny.reverse*), unordered) shouldBe ContentsCheck(Match)
     // An exact column next to a float one
     val big = Seq(Seq[Any](JBigDecimal("1000000000000.01"), 1.0))
     val off = Seq(Seq[Any](JBigDecimal("1000000000000.02"), 1.0))

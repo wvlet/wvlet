@@ -278,13 +278,20 @@ object BenchContents:
       else
         x == y || canonical(x) == canonical(y)
 
-    private def rowEq(cols: Seq[Int])(x: IndexedSeq[String], y: IndexedSeq[String]): Boolean = cols
-      .forall(c => cellEq(c, x(c), y(c)))
+    // Differences accepted on the way to a rejection don't count
+    private def accepted(body: => Boolean): Boolean =
+      val before = maxRelDiff
+      val ok     = body
+      if !ok then
+        maxRelDiff = before
+      ok
 
-    private def sameSequence(cols: Seq[Int]): Boolean = expected
-      .rows
-      .lazyZip(actual.rows)
-      .forall(rowEq(cols))
+    private def rowEq(cols: Seq[Int])(x: IndexedSeq[String], y: IndexedSeq[String]): Boolean =
+      accepted(cols.forall(c => cellEq(c, x(c), y(c))))
+
+    private def sameSequence(cols: Seq[Int]): Boolean = accepted(
+      expected.rows.lazyZip(actual.rows).forall(rowEq(cols))
+    )
 
     // Sorts the rows of one group by their floats; non-numbers come first
     private def sortValue(row: IndexedSeq[String], c: Int): Double =
