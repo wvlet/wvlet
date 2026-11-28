@@ -195,6 +195,7 @@ trait PhysicalSteps:
           anyValuePartials = enabled(Optimization.DependentGroupKeys),
           parallelOuterTail = enabled(Optimization.ParallelOuterTail),
           sliceSingleBatches = enabled(Optimization.SliceSingleBatchProbes),
+          sampleScanParts = enabled(Optimization.SampleScanParts),
           configureJoin = configureJoin
         )
       else

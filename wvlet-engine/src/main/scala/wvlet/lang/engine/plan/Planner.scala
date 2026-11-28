@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.plan
 
+import wvlet.lang.api.Span
 import wvlet.lang.api.Span.NoSpan
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
@@ -1373,6 +1374,18 @@ class Planner(
         c.ref(binder, e)
       case None =>
         throw StatusCode.NOT_IMPLEMENTED.newException("Window functions are not supported here")
+
+  // The samples of rows of the query, by their place in its text
+  private val sampleOrdinals = mutable.Map.empty[Long, Int]
+
+  /**
+    * The number of the row sample at `span` in this query, by first binding. Samples at the same
+    * offsets of two files (in models of each) share a number. A relation bound several times (a
+    * CTE, a model, a discarded plan) keeps its number, so that its readers see the same rows
+    */
+  private[engine] def sampleOrdinal(span: Span): Int = sampleOrdinals.synchronized {
+    sampleOrdinals.getOrElseUpdate(span.coordinate, sampleOrdinals.size)
+  }
 
 end Planner
 

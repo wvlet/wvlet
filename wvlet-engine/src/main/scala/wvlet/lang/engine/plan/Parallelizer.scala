@@ -13,6 +13,8 @@
  */
 package wvlet.lang.engine.plan
 
+import wvlet.lang.engine.catalog.GeneratedSource
+import wvlet.lang.engine.catalog.ParquetSource
 import wvlet.lang.engine.exec.*
 import wvlet.lang.engine.expr.*
 import wvlet.lang.engine.vector.*
@@ -57,6 +59,7 @@ object Parallelizer:
       anyValuePartials: Boolean = true,
       parallelOuterTail: Boolean = true,
       sliceSingleBatches: Boolean = true,
+      sampleScanParts: Boolean = true,
       configureJoin: HashJoinOp => Unit = _ => ()
   ): Operator =
     if runner.parallelism <= 1 then
@@ -83,6 +86,7 @@ object Parallelizer:
         anyValuePartials,
         parallelOuterTail,
         sliceSingleBatches,
+        sampleScanParts,
         configureJoin
       )
       rewrite(op, runner)
@@ -115,6 +119,7 @@ object Parallelizer:
       parallelOuterTail: Boolean,
       // A pipeline over one in-memory batch runs over its row ranges when it probes large builds
       sliceSingleBatches: Boolean,
+      sampleScanParts: Boolean,
       // The planner's join toggles for the joins made here (the INTERSECT / EXCEPT joins)
       configureJoin: HashJoinOp => Unit
   )
@@ -765,6 +770,36 @@ object Parallelizer:
       case _ =>
         rewriteOp(op, runner)
 
+  /**
+    * The input of sample `s`, an unfiltered scan of a table under projections, over only the rows
+    * `s` samples (`sample_scan_parts`); None for other inputs. Scans of shared results stay as they
+    * are, as their readers are counted
+    */
+  private def sampledParts(s: SampleOp, runner: TaskRunner)(using
+      breakers: AboveBreakers
+  ): Option[SampleOp.Parts] =
+    def over(op: Operator): Option[(SampledSource, Operator)] =
+      op match
+        case p: ProjectOp =>
+          over(p.child).map((source, c) =>
+            source -> ProjectOp(c, p.exprs, p.schema).withDenseSelected(p.denseSelected)
+          )
+        case scan: ScanOp
+            if scan.filter.isEmpty && scan.rowFilter.isEmpty && scan.runtimeFilters.isEmpty &&
+              scan.source.canSplit =>
+          scan.source match
+            case _: ParquetSource | _: GeneratedSource =>
+              val source = SampledSource(scan, s.limit, s.seed)
+              Some(source -> scan.withSource(source))
+            case _ =>
+              None
+        case _ =>
+          None
+    if breakers.sampleScanParts then
+      over(s.child).map((source, op) => SampleOp.Parts(source, rewrite(op, runner)))
+    else
+      None
+
   private def rewriteOp(op: Operator, runner: TaskRunner)(using AboveBreakers): Operator =
     def r(x: Operator): Operator = rewrite(x, runner)
     // A union with nothing above it worth running as one pipeline keeps its inputs' own ones
@@ -790,6 +825,8 @@ object Parallelizer:
             LimitOp(DistinctOp(r(l.child.asInstanceOf[DistinctOp].child)), l.limit, l.offset)
           case l: LimitOp =>
             LimitOp(r(l.child), l.limit, l.offset)
+          case s: SampleOp =>
+            SampleOp(r(s.child), s.limit, s.seed, sampledParts(s, runner))
           case s: SortOp =>
             SortOp(r(s.child), s.keys, s.limit, runner)
           case d: DistinctOp if onceDistinctUnion(d, runner).isDefined =>

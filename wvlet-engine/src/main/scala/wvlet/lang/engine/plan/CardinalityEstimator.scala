@@ -36,6 +36,8 @@ object CardinalityEstimator:
         s.source.estimatedRows.map(_.toDouble).getOrElse(1e6)
       case b: BatchesOp =>
         1e3
+      case s: SampleOp =>
+        math.min(s.limit.toDouble, rows(s.child))
       case j: HashJoinOp =>
         // About the rows of the side every output row comes from
         j.kind match

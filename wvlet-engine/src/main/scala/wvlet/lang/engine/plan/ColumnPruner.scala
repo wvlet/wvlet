@@ -140,6 +140,10 @@ object ColumnPruner:
         val (child, kept) = prune(l.child, required)
         (LimitOp(child, l.limit, l.offset), kept)
 
+      case s: SampleOp =>
+        val (child, kept) = prune(s.child, required)
+        (SampleOp(child, s.limit, s.seed), kept)
+
       case s: SortOp =>
         val need = mutable.BitSet(required*)
         s.keys.foreach(k => VExprs.collectRefs(k.expr, need))

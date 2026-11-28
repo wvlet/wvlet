@@ -755,6 +755,13 @@ enum Optimization(val name: String):
     */
   case ParallelStringDecode extends Optimization("parallel_string_decode")
 
+  /**
+    * A row-count sample of an unfiltered scan of a Parquet file or generated table draws its
+    * positions from the row counts of the scan's parts, and reads only the parts (row groups)
+    * holding one of them, instead of the whole table. Returns the same rows either way
+    */
+  case SampleScanParts extends Optimization("sample_scan_parts")
+
   // --- Physical: joins -------------------------------------------------------------------------
 
   /**

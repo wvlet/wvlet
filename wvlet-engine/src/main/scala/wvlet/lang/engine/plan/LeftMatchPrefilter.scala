@@ -74,6 +74,12 @@ object LeftMatchPrefilter:
           l
         else
           LimitOp(c, l.limit, l.offset)
+      case s: SampleOp =>
+        val c = rewrite(s.child)
+        if c eq s.child then
+          s
+        else
+          SampleOp(c, s.limit, s.seed)
       case a: HashAggOp =>
         val c = rewrite(a.child)
         if c eq a.child then

@@ -475,8 +475,10 @@ object Lowering:
           SetOpOp(lower(left), lower(right), intersect, all, p.schema)
         case Distinct(child) =>
           DistinctOp(lower(child))
-        case Sample(child, percentage) =>
-          Planner.sampleFilter(lower(child), percentage)
+        case Sample(child, SampleSize.Percentage(p)) =>
+          Planner.sampleFilter(lower(child), p)
+        case Sample(child, SampleSize.Rows(n, seed)) =>
+          SampleOp(lower(child), n, seed)
         case Window(child, calls, _) =>
           val pos = positions(child)
           val ws  = calls.map { c =>

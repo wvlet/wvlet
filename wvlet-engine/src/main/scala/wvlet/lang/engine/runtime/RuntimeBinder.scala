@@ -23,6 +23,7 @@ import wvlet.lang.engine.exec.HashAggOp
 import wvlet.lang.engine.exec.ProjectOp
 import wvlet.lang.engine.exec.JoinKind
 import wvlet.lang.engine.exec.Operator
+import wvlet.lang.engine.exec.SampleOp
 import wvlet.lang.engine.exec.UnionAllOp
 import wvlet.lang.engine.exec.WindowCall
 import wvlet.lang.engine.exec.WindowOp
@@ -217,10 +218,10 @@ class RuntimeBinder(planner: Planner):
   end bind
 
   /**
-    * A sample as the planner plans it: a row count as a limit, a percentage as a
-    * [[RuntimePlan.Sample]], and a percentage given by an expression keeps every row. A rendezvous
-    * sample is a filter on the hash of its keys: it depends on the key values only, so the
-    * optimizer moves it like any other filter, e.g., to both sides of a join on the keys
+    * A row count or a percentage as a [[RuntimePlan.Sample]]; a row count means rows for every
+    * sampling method, and a percentage given by an expression keeps every row. A rendezvous sample
+    * is a filter on the hash of its keys: it depends on the key values only, so the optimizer moves
+    * it like any other filter, e.g., to both sides of a join on the keys
     */
   private def sample(s: Sample): RuntimePlan =
     val in = bind(s.child)
@@ -236,9 +237,9 @@ class RuntimeBinder(planner: Planner):
           .NOT_IMPLEMENTED
           .newException(s"rendezvous sampling takes a percentage or a row count: ${s.size}")
       case SamplingSize.Rows(n) =>
-        RuntimePlan.Limit(in, n, 0)
+        RuntimePlan.Sample(in, SampleSize.Rows(n, SampleOp.seedOf(planner.sampleOrdinal(s.span))))
       case SamplingSize.Percentage(p) =>
-        RuntimePlan.Sample(in, p)
+        RuntimePlan.Sample(in, SampleSize.Percentage(p))
       case SamplingSize.PercentageExpr(_) =>
         in
 

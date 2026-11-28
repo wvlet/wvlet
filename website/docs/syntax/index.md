@@ -1906,6 +1906,13 @@ sample bernoulli (10%)
 Reservoir sampling guarantees the exact number of rows in the output (if available), while system and bernoulli sampling may return approximately the requested percentage of rows.
 :::
 
+In the wvlet engine, a sample of a number of rows:
+
+- draws the rows uniformly from the whole input, for every sampling method. Use `limit` for the first rows.
+- keeps them in input order.
+- uses a fixed seed: a rerun returns the same rows as long as the input's rows come in the same order. The order of a parallel aggregation's groups can change between runs, and other file layouts, platforms, or wvlet versions may give other rows.
+- reads its whole input, except that over an unfiltered Parquet table it reads only the row groups holding sampled rows.
+
 #### Rendezvous sampling
 
 `sample rendezvous (p%) by key, ...` keeps a row when the hash of its keys falls under the rate `p%`. The sample depends only on the key values, so every relation sampled by the same keys, rate, and seed keeps the same key values, and all rows of a key are kept or dropped together. Use it to sample by a privacy unit (e.g., a user id) for differentially private queries, or to sample both sides of a join consistently:
