@@ -164,10 +164,21 @@ class MorselOp(
 
   /** The tail pipeline over an empty input, for the unmatched build rows in [from, until) */
   private def runTail(t: Tail, from: Int, until: Int): Seq[Batch] =
-    val sc = t.scan.getOrElse(scan)
-    val op = t.run(from, until)(IteratorOp(sc.schema, () => Iterator.empty, sc.name))
+    val op = tailOp(t, from, until)
     try drainPart(op)
     finally op.close()
+
+  /** The copy of tail t's operators for the build rows (or spilled partitions) in [from, until) */
+  private def tailOp(t: Tail, from: Int, until: Int): Operator =
+    val sc  = t.scan.getOrElse(scan)
+    val all =
+      if spilling then
+        spillTails
+      else
+        tails
+    PipelineStream.withCurrent(PipelineStream.tail(all.indexWhere(_ eq t), from, spilling)) {
+      t.run(from, until)(IteratorOp(sc.schema, () => Iterator.empty, sc.name))
+    }
 
   /**
     * Run the tails after every part: as tasks over ranges of the build rows when a tail splits and
@@ -188,12 +199,7 @@ class MorselOp(
         case _ =>
       // Streamed: the joins of spilled partitions emit about as many rows as the parts
       spillTails.foreach { t =>
-        val sc = t.scan.getOrElse(scan)
-        inFlight.enqueue(
-          Item.Stream(() =>
-            t.run(0, Int.MaxValue)(IteratorOp(sc.schema, () => Iterator.empty, sc.name))
-          )
-        )
+        inFlight.enqueue(Item.Stream(() => tailOp(t, 0, Int.MaxValue)))
       }
       return
     val runs = tails.flatMap(t => MorselOp.tailRanges(t, runner.parallelism).map((t, _)))
@@ -208,6 +214,8 @@ class MorselOp(
 
   end startTails
 
+  private def segmentIndex(seg: Segment): Int = segments.indexWhere(_ eq seg)
+
   private def runPart(seg: Segment, s: ScanSplits, k: Int): Seq[Batch] =
     queryMemory.checkKilled()
     val rows =
@@ -221,7 +229,10 @@ class MorselOp(
     // A part's partial tables count while the part runs (20 parts hold one each), and return once
     // it is drained, also on the calling thread. Its output batches, queued until read, don't count
     val memory = queryMemory.child()
-    val op     = MemoryContext.withCurrent(memory)(seg.pipeline(part))
+    val op     =
+      PipelineStream.withCurrent(PipelineStream.part(segmentIndex(seg), k)) {
+        MemoryContext.withCurrent(memory)(seg.pipeline(part))
+      }
     try
       drainPart(op)
     finally
@@ -375,7 +386,10 @@ class MorselOp(
               last.close()
               opened -= last
           case Item.OnCaller(seg) =>
-            streaming = seg.pipeline(seg.scan)
+            streaming =
+              PipelineStream.withCurrent(PipelineStream.part(segmentIndex(seg), 0)) {
+                seg.pipeline(seg.scan)
+              }
           case Item.Stream(run) =>
             streaming = run()
     end while

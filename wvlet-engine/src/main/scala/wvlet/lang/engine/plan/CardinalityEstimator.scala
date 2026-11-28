@@ -76,6 +76,8 @@ object CardinalityEstimator:
           else
             f.keep(i)
         columnDistinct(f.child, j)
+      case s: PercentageSampleOp =>
+        columnDistinct(s.child, i)
       case p: ProjectOp =>
         p.exprs(i) match
           case c: ColRef =>

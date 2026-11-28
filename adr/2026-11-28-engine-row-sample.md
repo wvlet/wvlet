@@ -18,5 +18,5 @@ The wvlet engine planned `sample n` as a limit, so it returned the first n rows 
 - A sample over a filter, join, aggregation, or Iceberg table reads its whole input, where the limit stopped early.
 - Rows can change between runs when the input's order does (a parallel aggregation's groups), and across platforms, file layouts, and versions. Shared tests check counts and subsets only.
 - The sampled rows are held in memory without spilling, and count toward the query's memory limit.
-- Percentage samples are unchanged: their generator is shared by parallel scan parts, and they ignore the method.
+- Percentage samples are a separate decision: see [their ADR](2026-11-28-engine-percentage-sample.md).
 - Alternatives: new rows per run (no stable reruns or toggle comparisons), and a top-n sort by a random key (buffers the whole input).

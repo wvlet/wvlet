@@ -25,14 +25,18 @@ import wvlet.lang.engine.vector.*
   * With `outer` (LEFT JOIN unnest(...)), a row without elements is kept once with NULL elements
   */
 class UnnestOp(
-    child: Operator,
+    val child: Operator,
     lists: IndexedSeq[VExpr],
     keepInput: Boolean,
     val schema: Schema,
     outer: Boolean = false
 ) extends Operator:
   override def children: Seq[Operator] = Seq(child)
-  override protected def details       = s"(${lists.map(_.sig).mkString(", ")})"
+
+  /** The same operator over another input */
+  def withChild(c: Operator): UnnestOp = UnnestOp(c, lists, keepInput, schema, outer)
+
+  override protected def details = s"(${lists.map(_.sig).mkString(", ")})"
 
   private val elementTypes = schema.types.takeRight(lists.size)
 

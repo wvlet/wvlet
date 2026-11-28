@@ -80,6 +80,12 @@ object LeftMatchPrefilter:
           s
         else
           SampleOp(c, s.limit, s.seed)
+      case s: PercentageSampleOp =>
+        val c = rewrite(s.child)
+        if c eq s.child then
+          s
+        else
+          s.withChild(c)
       case a: HashAggOp =>
         val c = rewrite(a.child)
         if c eq a.child then

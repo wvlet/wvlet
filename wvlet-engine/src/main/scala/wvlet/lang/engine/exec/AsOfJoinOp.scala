@@ -32,8 +32,8 @@ enum AsOfOp:
   * right columns. `kind` is Inner or Left (unmatched left rows padded with NULLs)
   */
 class AsOfJoinOp(
-    left: Operator,
-    right: Operator,
+    val left: Operator,
+    val right: Operator,
     leftKeys: IndexedSeq[VExpr],
     rightKeys: IndexedSeq[VExpr],
     leftValue: VExpr,
@@ -43,8 +43,22 @@ class AsOfJoinOp(
     val schema: Schema
 ) extends Operator:
   override def children: Seq[Operator] = Seq(left, right)
-  override def name: String            = s"AsOfJoin[${kind}]"
-  override protected def details       =
+
+  /** The same join over other inputs */
+  def withInputs(l: Operator, r: Operator): AsOfJoinOp = AsOfJoinOp(
+    l,
+    r,
+    leftKeys,
+    rightKeys,
+    leftValue,
+    rightValue,
+    op,
+    kind,
+    schema
+  )
+
+  override def name: String      = s"AsOfJoin[${kind}]"
+  override protected def details =
     s"(${leftKeys.map(_.sig).mkString(",")} = ${rightKeys.map(_.sig).mkString(",")}, ${leftValue
         .sig} ${op} ${rightValue.sig})"
 

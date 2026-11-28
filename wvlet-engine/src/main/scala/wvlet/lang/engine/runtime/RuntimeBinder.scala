@@ -28,6 +28,8 @@ import wvlet.lang.engine.exec.UnionAllOp
 import wvlet.lang.engine.exec.WindowCall
 import wvlet.lang.engine.exec.WindowOp
 import wvlet.lang.engine.expr.AndExpr
+import wvlet.lang.engine.expr.CastExpr
+import wvlet.lang.engine.expr.Kernels
 import wvlet.lang.engine.expr.Const
 import wvlet.lang.engine.expr.IsNullExpr
 import wvlet.lang.engine.expr.CmpOp
@@ -239,9 +241,32 @@ class RuntimeBinder(planner: Planner):
       case SamplingSize.Rows(n) =>
         RuntimePlan.Sample(in, SampleSize.Rows(n, SampleOp.seedOf(planner.sampleOrdinal(s.span))))
       case SamplingSize.Percentage(p) =>
-        RuntimePlan.Sample(in, SampleSize.Percentage(p))
-      case SamplingSize.PercentageExpr(_) =>
-        in
+        percentageSample(in, p, s)
+      case SamplingSize.PercentageExpr(e) =>
+        percentageSample(in, constantPercentage(e, s), s)
+
+  private def percentageSample(in: RuntimePlan, p: Double, s: Sample): RuntimePlan =
+    // Also for NaN
+    if !(p >= 0 && p <= 100) then
+      throw StatusCode.INVALID_ARGUMENT.newException(s"A sample takes 0% to 100%, not ${p}%")
+    val seed = SampleOp.seedOf(planner.percentageOrdinal(s.span))
+    RuntimePlan.Sample(in, SampleSize.Percentage(p, seed))
+
+  private def constantPercentage(e: Expression, s: Sample): Double =
+    def notConstant = StatusCode
+      .INVALID_ARGUMENT
+      .newException("The percentage of a sample must be a constant number")
+    val bound =
+      try
+        Binder(planner, BindScope(Schema.empty)).bind(e)
+      catch
+        case _: ColumnNotFound =>
+          throw notConstant
+    Kernels.scalarOf(CastExpr(bound, PType.Float64)) match
+      case Some(p: Double) =>
+        p
+      case _ =>
+        throw notConstant
 
   /**
     * At most `k` rows per key of a rendezvous sample: rows with non-null keys numbered within their

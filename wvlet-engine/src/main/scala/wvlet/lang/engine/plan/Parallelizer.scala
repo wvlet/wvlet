@@ -203,7 +203,9 @@ object Parallelizer:
       // spilled partitions and every right / full join emitting all its unmatched rows
       spillTails: Seq[MorselOp.Tail] = Seq(MorselOp.Tail((_, _) => x => x, splittable = true)),
       // Whether each spillable build of the pipeline spilled, known once built
-      spilled: List[() => Boolean] = Nil
+      spilled: List[() => Boolean] = Nil,
+      // Whether it has a percentage sample, whose rows depend on the parts
+      sampled: Boolean = false
   ):
     /** The scan of the first segment */
     def scan: ScanOp = segments.head.scan
@@ -244,7 +246,7 @@ object Parallelizer:
       */
     def sliceRows(using o: AboveBreakers): Option[() => Long] =
       val rows = buildRows
-      Option.when(o.sliceSingleBatches && rows.nonEmpty)(() => rows.map(_()).sum)
+      Option.when(o.sliceSingleBatches && rows.nonEmpty && !sampled)(() => rows.map(_()).sum)
 
   end Pipeline
 
@@ -276,6 +278,8 @@ object Parallelizer:
         unionPipeline(u, runner)
       case f: FilterOp =>
         pipeline(f.child, runner).map(_.map(x => FilterOp(x, f.cond, f.keep).withSettingsOf(f)))
+      case s: PercentageSampleOp =>
+        pipeline(s.child, runner).map(_.map(s.withChild).copy(sampled = true))
       case pr: ProjectOp =>
         pipeline(pr.child, runner).map(
           _.map(
@@ -337,16 +341,7 @@ object Parallelizer:
                 MorselOp
                   .Tail
                   .whole(_ =>
-                    finishing(
-                      UnionAllOp(
-                        inner.map(t =>
-                          t.run(0, Int.MaxValue)(emptyInput(t.scan.getOrElse(p.scan)))
-                        ),
-                        j.left.schema
-                      ),
-                      0,
-                      Int.MaxValue
-                    )
+                    finishing(UnionAllOp(unionTails(inner, p), j.left.schema), 0, Int.MaxValue)
                   )
           val spilled =
             if template.spills then
@@ -370,12 +365,7 @@ object Parallelizer:
                     .Tail
                     .whole(_ =>
                       template.withLeft(
-                        UnionAllOp(
-                          inner.map(t =>
-                            t.run(0, Int.MaxValue)(emptyInput(t.scan.getOrElse(p.scan)))
-                          ),
-                          j.left.schema
-                        ),
+                        UnionAllOp(unionTails(inner, p), j.left.schema),
                         OuterMode.Tail
                       )
                     )
@@ -484,10 +474,20 @@ object Parallelizer:
                   t.copy(scan = t.scan.orElse(Some(p.scan))).map(asUnionColumns(_, u.schema))
                 )
             ),
-            ps.flatMap(_.spilled).toList
+            ps.flatMap(_.spilled).toList,
+            ps.exists(_.sampled)
           )
         )
       end if
+
+  /** The runs of the tails of p's union inputs, each drawing its own rows in a sample */
+  private def unionTails(tails: Seq[MorselOp.Tail], p: Pipeline): Seq[Operator] = tails
+    .zipWithIndex
+    .map((t, i) =>
+      PipelineStream.nested(i) {
+        t.run(0, Int.MaxValue)(emptyInput(t.scan.getOrElse(p.scan)))
+      }
+    )
 
   /** An input of no rows with the columns of scan */
   private def emptyInput(scan: ScanOp): Operator = IteratorOp(
@@ -541,6 +541,8 @@ object Parallelizer:
         breakers.enabled && a.keys.nonEmpty
       case f: FilterOp =>
         startsPipeline(f.child)
+      case s: PercentageSampleOp =>
+        startsPipeline(s.child)
       case p: ProjectOp =>
         startsPipeline(p.child)
       case j: HashJoinOp =>
@@ -561,6 +563,8 @@ object Parallelizer:
     op match
       case f: FilterOp =>
         hasTail(f.child)
+      case s: PercentageSampleOp =>
+        hasTail(s.child)
       case p: ProjectOp =>
         hasTail(p.child)
       case j: HashJoinOp =>
@@ -827,6 +831,8 @@ object Parallelizer:
             LimitOp(r(l.child), l.limit, l.offset)
           case s: SampleOp =>
             SampleOp(r(s.child), s.limit, s.seed, sampledParts(s, runner))
+          case s: PercentageSampleOp =>
+            s.withChild(r(s.child))
           case s: SortOp =>
             SortOp(r(s.child), s.keys, s.limit, runner)
           case d: DistinctOp if onceDistinctUnion(d, runner).isDefined =>
@@ -905,11 +911,20 @@ object Parallelizer:
               sharePartitions = w.sharePartitions,
               streamTopN = w.streamTopN
             )
+          // Read sequentially otherwise, where a sample would not draw per part as it does for the
+          // other readers of its relation
+          case u: UnnestOp if holdsSample(u) =>
+            u.withChild(r(u.child))
+          case j: AsOfJoinOp if holdsSample(j) =>
+            j.withInputs(r(j.left), r(j.right))
           case other =>
             other
     end match
 
   end rewriteOp
+
+  private def holdsSample(op: Operator): Boolean =
+    op.isInstanceOf[PercentageSampleOp] || op.children.exists(holdsSample)
 
 end Parallelizer
 

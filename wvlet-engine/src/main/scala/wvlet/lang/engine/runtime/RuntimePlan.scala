@@ -239,8 +239,8 @@ object WindowFunction:
 
 /** How many rows a [[RuntimePlan.Sample]] keeps */
 enum SampleSize:
-  /** Each row with this probability, drawn from a seeded generator */
-  case Percentage(percentage: Double)
+  /** Each row with a probability of `percentage` percent (0 to 100), drawn with `seed` */
+  case Percentage(percentage: Double, seed: Long)
 
   /** Exactly `rows` rows (all of a smaller input), drawn uniformly with `seed` */
   case Rows(rows: Long, seed: Long)
@@ -595,7 +595,7 @@ enum RuntimePlan:
         s"${op}${a}"
       case Distinct(_) =>
         "Distinct"
-      case Sample(_, SampleSize.Percentage(p)) =>
+      case Sample(_, SampleSize.Percentage(p, _)) =>
         s"Sample(${p}%)"
       case Sample(_, SampleSize.Rows(n, _)) =>
         s"Sample(${n} rows)"
