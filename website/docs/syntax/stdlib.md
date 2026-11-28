@@ -64,7 +64,7 @@ Available on all values:
 | `s.regexp_extract(pattern)` | First substring matching the regex, or NULL when nothing matches |
 | `s.regexp_extract(pattern, group)` | Regex capture group |
 | `s.regexp_replace(pattern, replacement)` | Replace every regex match |
-| `fmt.format(a, ...)` | printf-style: `'%s:%s'.format(a, b)` fills each `%s` with the next argument (up to 5) and `%%` is `%`; a NULL argument gives NULL. Not on Snowflake |
+| `fmt.format(a, ...)` | printf-style, up to 5 arguments: `%s` takes text, `%d` an int or long, `%f` a double or decimal, and `%%` is `%`, e.g. `'%05d %.2f'.format(42, 3.14159)` is `00042 3.14`. A width and `-` work with all three, `0` and `+` with numbers, and a precision with `%f`. Other specifiers are engine-specific; a `%f` tie can round differently per engine. A NULL argument gives NULL. Not on Snowflake |
 | `s.split(separator)` | Split into an `array[string]` |
 | `s.levenshtein(other)` | Edit distance |
 | `s.hamming_distance(other)` | Number of positions with different characters (same length required) |

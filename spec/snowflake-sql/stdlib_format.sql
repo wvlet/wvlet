@@ -5,3 +5,18 @@
 select format('%s:%s',kind,id) as k, format('%s 100%%',kind) as p
 from (values ('user', '42', 1), ('item', null, 2)) as "keys"(kind, id, n)
 order by n
+;
+-- %d formats integers and %f doubles and decimals, with the flags - 0 + and a width, and a
+-- precision for %f
+select
+  format('%d',n) as d,
+  format('%05d',n) as zero,
+  format('%-5d|',n) as left_aligned,
+  format('%+d',n) as plus,
+  format('%s=%d',s,n) as pair,
+  format('%4s|',s) as padded,
+  format('%.2f',cast(n as double) / 4) as f,
+  format('%.2f',3.14159) as pi
+from (values (1, 42, 'a'), (2, -7, 'bc'), (3, null, null)) as numbers(id, n, s)
+order by id
+;
