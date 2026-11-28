@@ -15,6 +15,7 @@ The language-wide design principles (left-to-right flow, modularity, composabili
 
 ## Index
 
+- [2026-11-28 — Join builds over large breakers run before a pipeline's other builds](2026-11-28-engine-breaker-builds-first.md) — why `breaker_builds_first` orders a pipeline's builds when an aggregation, sort, or window build is large for the spill threshold, instead of holding a plain build's table through the breaker's transient memory
 - [2026-11-28 — Shared CTE results past the spill threshold go to one spill file read by block](2026-11-28-engine-cte-result-spill.md) — why a shared CTE result spills whole to one file whose blocks are its readers' parts, and is freed with its last reader
 - [2026-11-28 — Sorts spill sorted runs and merge them; windows spill by their shared PARTITION BY keys](2026-11-28-engine-sort-and-window-spill.md) — why `spill_sort` writes sorted runs and merges them with ties to the earlier run while a top-N cuts its buffer in memory, and why `spill_window` hash-splits by the PARTITION BY keys every call shares and evaluates one file at a time instead of sorting externally
 - [2026-11-27 — Aggregations spill their input rows by key hash](2026-11-27-engine-aggregation-spill.md) — why `PartitionedAggOp` spills input rows into 64 hash partitions read back in waves, with one re-partition, instead of spilling partial aggregation state

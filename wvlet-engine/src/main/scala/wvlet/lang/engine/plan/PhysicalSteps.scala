@@ -172,6 +172,7 @@ trait PhysicalSteps:
           aboveBreakers = enabled(Optimization.ParallelAboveBreakers),
           parallelPartitioning = enabled(Optimization.ParallelAggPartitioning),
           concurrentBuilds = enabled(Optimization.ConcurrentJoinBuilds),
+          breakerBuildsFirst = enabled(Optimization.BreakerBuildsFirst),
           sharedPartials = enabled(Optimization.SharedAggPartials),
           adaptivePartials = enabled(Optimization.AdaptivePartialAggs),
           setOpJoins = enabled(Optimization.SetOpJoins),

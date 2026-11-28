@@ -40,6 +40,7 @@ object Parallelizer:
       aboveBreakers: Boolean = true,
       parallelPartitioning: Boolean = true,
       concurrentBuilds: Boolean = true,
+      breakerBuildsFirst: Boolean = true,
       sharedPartials: Boolean = true,
       adaptivePartials: Boolean = true,
       setOpJoins: Boolean = true,
@@ -65,6 +66,7 @@ object Parallelizer:
         aboveBreakers,
         parallelPartitioning,
         concurrentBuilds,
+        breakerBuildsFirst,
         sharedPartials,
         adaptivePartials,
         setOpJoins,
@@ -94,6 +96,7 @@ object Parallelizer:
       enabled: Boolean,
       parallelPartitioning: Boolean,
       concurrentBuilds: Boolean,
+      breakerBuildsFirst: Boolean,
       sharedPartials: Boolean,
       adaptivePartials: Boolean,
       setOpJoins: Boolean,
@@ -117,6 +120,39 @@ object Parallelizer:
   )
 
   /**
+    * A build step whose input holds a grouped aggregation, a sort, or a window over at least a
+    * quarter of the query's spill threshold of scanned values: transient memory (inputs,
+    * partitions, groups, runs) beyond its result (`breaker_builds_first`)
+    */
+  private final class BreakerBuild(run: () => Unit) extends (() => Unit):
+    def apply(): Unit = run()
+
+  /** The step that builds `input`, marked when its input holds a large breaker */
+  private def buildStep(input: Operator, run: () => Unit)(using o: AboveBreakers): () => Unit =
+    val threshold = MemoryContext.current.spillThresholdBytes
+    if o.breakerBuildsFirst && threshold < Long.MaxValue && holdsBreaker(input, threshold / 4) then
+      BreakerBuild(run)
+    else
+      run
+
+  private def holdsBreaker(op: Operator, minBytes: Long): Boolean =
+    op match
+      case a: HashAggOp if a.keys.nonEmpty && scannedBytes(a) >= minBytes =>
+        true
+      case _: PartitionedAggOp | _: SortOp | _: WindowOp if scannedBytes(op) >= minBytes =>
+        true
+      case _ =>
+        op.children.exists(holdsBreaker(_, minBytes))
+
+  /** 8 bytes per value of the table rows (from footers or generators) the scans under `op` read */
+  private def scannedBytes(op: Operator): Long =
+    op match
+      case s: ScanOp =>
+        s.source.estimatedRows.getOrElse(0L) * s.columns.fold(s.schema.size)(_.size) * 8L
+      case _ =>
+        op.children.map(scannedBytes).sum
+
+  /**
     * The steps a pipeline runs before its parts start: with `concurrent_join_builds`, several
     * builds run as one step that runs them at the same time ([[TaskRunner.runTogether]])
     */
@@ -124,7 +160,16 @@ object Parallelizer:
       o: AboveBreakers
   ): List[() => Unit] =
     if o.concurrentBuilds && p.prepare.size > 1 then
-      List(() => TaskRunner.runTogether(runner, p.prepare))
+      val (first, rest) = p.prepare.partition(_.isInstanceOf[BreakerBuild])
+      if first.nonEmpty && rest.nonEmpty then
+        // The other builds start once the builds over breakers are built and their breakers'
+        // memory has returned
+        List(
+          () => TaskRunner.runTogether(runner, first),
+          () => TaskRunner.runTogether(runner, rest)
+        )
+      else
+        List(() => TaskRunner.runTogether(runner, p.prepare))
     else
       p.prepare
 
@@ -260,7 +305,7 @@ object Parallelizer:
           ).withFlagsOf(j)
           BuildKeyMatch.bind(template, j.prefilters)
           val shared = p.copy(
-            prepare = p.prepare :+ (() => template.joinBuild.ensureBuilt()),
+            prepare = p.prepare :+ buildStep(j.right, () => template.joinBuild.ensureBuilt()),
             close = p.close :+ (() => template.right.close()),
             // The build is read by this pipeline's parts and tail only
             done = p.done :+ (() => template.joinBuild.free()),
@@ -370,7 +415,7 @@ object Parallelizer:
               )
               override def sharedInputs: Seq[Operator] = Seq(right)
           p.copy(
-              prepare = p.prepare :+ (() => rows = memory.materialize(right)),
+              prepare = p.prepare :+ buildStep(j.right, () => rows = memory.materialize(right)),
               close = p.close :+ (() => right.close()),
               done =
                 p.done :+ { () =>

@@ -15,6 +15,7 @@ package wvlet.lang.engine
 
 import wvlet.lang.compiler.*
 import wvlet.lang.compiler.codegen.GenSQL
+import wvlet.lang.engine.exec.MemoryContext
 import wvlet.lang.engine.exec.MorselOp
 import wvlet.lang.engine.exec.Operator
 import wvlet.lang.engine.exec.TaskRunner
@@ -30,6 +31,8 @@ class EngineConcurrentJoinBuildsTest extends UniTest:
   private val disabled = engine.withOptimizer(
     options.withDisabled(Optimization.ConcurrentJoinBuilds)
   )
+
+  private val together = engine.withOptimizer(options.withDisabled(Optimization.BreakerBuildsFirst))
 
   EngineTPCHBench
     .tables
@@ -91,6 +94,57 @@ class EngineConcurrentJoinBuildsTest extends UniTest:
         on.close()
         off.close()
     }
+  }
+
+  // TPC-H q18: the orders probe waits for a build over the lineitem aggregation and a plain
+  // customer build
+  private val breakerQuery =
+    """select c_name, c_custkey, o_orderkey, o_orderdate, o_totalprice, sum(l_quantity) as q
+      |from customer, orders, lineitem
+      |where o_orderkey in (
+      |    select l_orderkey from lineitem group by l_orderkey having sum(l_quantity) > 300
+      |  )
+      |  and c_custkey = o_custkey
+      |  and o_orderkey = l_orderkey
+      |group by c_name, c_custkey, o_orderkey, o_orderdate, o_totalprice
+      |order by o_totalprice desc, o_orderdate
+      |limit 100""".stripMargin
+
+  // The tiny lineitem's two aggregated columns are about 960 KB of values, over a quarter of 1 MB
+  private val small = 1024L * 1024
+
+  /** The most prepare steps of `query`'s plan on `e`, planned under a spill threshold */
+  private def steps(e: WvletEngine, threshold: Long, query: String): Int =
+    withQuery(query) { q =>
+      val memory = e.withSpillThreshold(threshold).newQueryMemory()
+      try
+        MemoryContext.withCurrent(memory) {
+          val op = e.physicalPlan(q)
+          try maxPrepareSteps(op)
+          finally op.close()
+        }
+      finally memory.close()
+    }
+
+  test("should run the builds over large breakers before the other builds") {
+    if TaskRunner.default.parallelism <= 1 then
+      ignore("Plans are not parallelized on one processor")
+    steps(engine, small, breakerQuery) shouldBe 2
+    steps(together, small, breakerQuery) shouldBe 1
+  }
+
+  test("should run the builds together when the breakers are small for the threshold") {
+    if TaskRunner.default.parallelism <= 1 then
+      ignore("Plans are not parallelized on one processor")
+    steps(engine, 4096L * small, breakerQuery) shouldBe 1
+  }
+
+  test("should return the same rows with the builds over breakers first") {
+    val r = rows(engine.withSpillThreshold(small), breakerQuery)
+    r.nonEmpty shouldBe true
+    // The same spills with the builds run together: only their order differs
+    r shouldBe rows(together.withSpillThreshold(small), breakerQuery)
+    r shouldBe rows(disabled, breakerQuery)
   }
 
 end EngineConcurrentJoinBuildsTest
