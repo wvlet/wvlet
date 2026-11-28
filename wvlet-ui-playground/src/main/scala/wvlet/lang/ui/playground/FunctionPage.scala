@@ -133,8 +133,15 @@ class FunctionPages(state: PlaygroundState):
   private var pending: Seq[Cell] = Nil
   private var running            = false
 
+  // Show the function list, without a search that hides what opens
+  private def showInSidebar(isShown: StdLibReferenceSection => Boolean): Unit =
+    state.sidebarTab := SidebarTab.Functions
+    if !StdLibReference.filter(state.functionFilter.get).exists(isShown) then
+      state.functionFilter := ""
+
   /** Show the page of a category at its top, keeping the page when it is open */
   def openCategory(s: StdLibReferenceSection): Unit =
+    showInSidebar(_.category.id == s.category.id)
     val isOpen = state.openCategory.get.contains(s.category.id)
     if !isOpen then
       show(s, s.entries.find(_.examples.nonEmpty))
@@ -144,6 +151,7 @@ class FunctionPages(state: PlaygroundState):
 
   /** Show a function: the page of its category, scrolled to its entry */
   def openFunction(e: StdLibEntry): Unit =
+    showInSidebar(_.entries.contains(e))
     if !state.openCategory.get.contains(e.category.id) then
       FunctionPage.find(e.category.id).foreach(show(_, Some(e)))
     else

@@ -39,13 +39,14 @@ Page:
 - An editor is built when its cell comes near the visible part of the page; until then the query is plain text of the same height.
 - An unchanged example compiles alone, and other cells compile without it, so the cost doesn't grow with the page and a broken cell doesn't break the examples below it. A changed example and added cells see the changed and added cells above, as in any notebook.
 - The page's text and examples have no ✕, so a jump always has its target.
-- An entry starts with the function's name in large type, then its arguments and result type. The types it is called on move to the small line below, and a thin line sets entries apart.
+- An entry starts with the function's name in bold, then its arguments and result type. The types it is called on move to the small line below, and a thin line sets entries apart.
 - An entry keeps what a function's page has now: types, engines, and "Used in" links. A function without an example has a starter cell, as today.
 - An unchanged example converts on a language switch and comes back as it was.
 
 Left panel:
 
 - A category row opens its page and unfolds its functions; clicking the open category again returns to its top and to the category link. Only the arrow folds. Function rows stay, as jumps within the page (the list is also what search filters).
+- Opening a category or function from anywhere (a link, a Docs chip, the page's list) shows the Functions tab with its row highlighted and in view. A folded panel, or the drawer on a phone, stays closed.
 - A search lists matching functions under their categories as today; picking one opens its category page at that entry. The page itself is never filtered.
 - On a phone a category click opens the page and closes the drawer, like an example does.
 
