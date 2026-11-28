@@ -97,6 +97,7 @@ class EngineMixedWorkloadBench extends UniTest with LogSupport:
           compiler
             .localCompilationUnits
             .find(_.sourceFile.fileName == s"${name}.wv")
+            .map(benchUnit(_, "spec/tpch", sf.get.toDouble))
             .getOrElse(throw IllegalArgumentException(s"No spec/tpch/${name}.wv"))
       val ctx = compiler.compileSingleUnit(unit).context
       (queryOf(unit).get, ctx)

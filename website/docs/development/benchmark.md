@@ -57,7 +57,9 @@ planning and execution of an already compiled query and reading every value of t
 DuckDB time covers running the generated SQL over JDBC and reading every value of every row.
 DuckDB and engine runs alternate, and the `*_first_ms` columns hold each engine's warm-up run.
 `engine_peak_mb` is the median peak memory a run reserved in its per-query memory context (join builds, aggregation tables, sort, window, and CTE buffers, and result batches); scan and decode buffers are not counted.
-Row counts are compared too, and a mismatch is flagged in the table.
+Row counts are compared too, and a different count is flagged in the table; equal counts don't mean equal values.
+`WVLET_ENGINE_BENCH_CONTENTS=1` compares the rows themselves with DuckDB's: as a multiset, with a relative tolerance of 1e-9 (1e-12 absolute near zero) for floating-point columns, and in order when the query has an outer `ORDER BY`. Rows are written outside the timed regions and compared after the last query. The `contents` column reports the outcome, with ties, unverifiable orders, and empty results kept apart from `match`, and a mismatch fails the benchmark.
+At scale factors other than 1, q11's `HAVING` fraction is scaled to 0.0001 / SF as TPC-H defines it, so q11 returns rows at SF10 and above.
 
 DuckDB caches Parquet footers (`parquet_metadata_cache`) and doesn't keep insertion order, as
 the engine doesn't; `WVLET_ENGINE_BENCH_DUCKDB_DEFAULTS=1` keeps DuckDB's defaults instead.
