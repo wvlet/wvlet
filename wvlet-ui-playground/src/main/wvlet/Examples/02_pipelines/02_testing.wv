@@ -1,0 +1,118 @@
+-- %% [markdown]
+-- # Test and debug
+--
+-- `test` checks the result of the query before it, the way `wvlet test` runs it. The results below each cell, and the ✓ or ✗ next to each test line, show whether it passed. `debug { ... }` shows the rows at any point of a pipeline.
+-- %% [markdown]
+-- ## Test the schema and size
+--
+-- `_` is the result of the query: `_.columns` lists its column names and `_.size` counts its rows.
+-- %%
+from nation
+select n_nationkey, n_name, n_regionkey
+test _.size should be 25
+test _.columns should be ['n_nationkey', 'n_name', 'n_regionkey']
+test _.columns should contain 'n_name'
+test _.columns should not contain 'n_comment'
+-- %% [markdown]
+-- ## Test rows
+--
+-- `_.rows` is the result as an array of rows, each an array of column values. Compare it as a whole with `should be`, or check single rows with `should contain`.
+-- %%
+from region
+select r_regionkey, r_name
+order by r_regionkey
+test _.rows should contain [2, 'ASIA']
+test _.rows should not contain [5, 'ANTARCTICA']
+test _.rows should be [
+  [0, 'AFRICA'],
+  [1, 'AMERICA'],
+  [2, 'ASIA'],
+  [3, 'EUROPE'],
+  [4, 'MIDDLE EAST'],
+]
+-- %% [markdown]
+-- ## Test the printed output and JSON
+--
+-- `_.output` is the result as the CLI prints it, and `_.json` is one JSON object per row. Triple-quoted strings keep their line breaks; leading and trailing spaces are trimmed before comparing.
+-- %%
+from region
+where r_regionkey < 2
+select r_regionkey, r_name
+order by r_regionkey
+test _.output should be """
+┌─────────────┬─────────┐
+│ r_regionkey │ r_name  │
+│    long     │ string  │
+├─────────────┼─────────┤
+│           0 │ AFRICA  │
+│           1 │ AMERICA │
+├─────────────┴─────────┤
+│ 2 rows                │
+└───────────────────────┘
+"""
+test _.json should contain """{"r_regionkey":1,"r_name":"AMERICA"}"""
+-- %% [markdown]
+-- ## Comparisons
+--
+-- Besides `should be`, a test can use `should not be`, `<`, `<=`, `>`, and `>=`.
+-- %%
+from orders
+where o_orderstatus = 'F'
+test _.size > 0
+test _.size < 1000000
+test _.size should not be 0
+-- %% [markdown]
+-- ## Data tests on a model
+--
+-- dbt's `unique` and `not_null` tests become queries that should return no rows. End a query with `;` to start the next one in the same cell.
+-- %%
+model dim_suppliers = {
+  from supplier
+  join nation on s_nationkey = n_nationkey
+  select s_suppkey as supplier_id, s_name as supplier_name, n_name as nation
+}
+
+-- not_null: no supplier lacks a nation
+from dim_suppliers
+where nation is null
+test _.size should be 0
+;
+
+-- unique: one row per supplier_id
+from dim_suppliers
+group by supplier_id
+agg _.count as cnt
+where cnt > 1
+test _.size should be 0
+;
+
+-- The model's columns, as a schema contract
+from dim_suppliers
+test _.columns should be ['supplier_id', 'supplier_name', 'nation']
+limit 5
+-- %% [markdown]
+-- ## Debug a pipeline
+--
+-- `debug { ... }` runs the operators inside the braces on the rows at that point, then the pipeline goes on as if the block were not there. The **Debug** tab on the right shows each block's rows, and a test inside a block checks those rows.
+-- %%
+from orders
+debug {
+  -- How many orders the pipeline starts from
+  agg _.count as all_orders
+}
+where o_orderdate >= '1998-01-01'.to_date
+debug {
+  -- How many are left after the filter
+  agg _.count as orders_1998
+  test _.size should be 1
+}
+group by o_orderpriority
+agg _.count as orders
+order by o_orderpriority
+-- %% [markdown]
+-- ## A failing test
+--
+-- This test fails on purpose: the message shows the actual value and the expected one. Fix the expected value (TPC-H has 25 nations), and the ✗ turns into a ✓.
+-- %%
+from nation
+test _.size should be 24

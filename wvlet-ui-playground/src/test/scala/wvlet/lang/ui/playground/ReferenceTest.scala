@@ -51,7 +51,7 @@ class ReferenceTest extends UniTest:
 
   test("should find the examples that call a function") {
     val used = Reference.examplesUsing(entry("lower"))
-    used.map(_.path) shouldContain "09_functions/01_string.wv"
+    used.map(_.path) shouldContain "01_tutorial/11_functions.wv"
   }
 
   test("should match top-level functions only as calls") {

@@ -1,0 +1,53 @@
+-- %% [markdown]
+-- # Functions
+--
+-- A tour of everyday functions for text, numbers, and dates. **Docs** in the right panel lists every function of the standard library, each with examples you can run.
+-- %% [markdown]
+-- ## Text
+-- %%
+from nation
+select
+  n_name,
+  n_name.length as len,
+  n_name.lower as lower,
+  n_name.substring(1, 3) as prefix,
+  n_name.replace('A', '_') as replaced,
+  n_name.starts_with('I') as starts_with_i,
+  n_name.strpos('AN') as pos
+limit 10
+-- %% [markdown]
+-- ## Patterns and padding
+-- %%
+from part
+select
+  p_name,
+  p_name.like('%green%') as has_green,
+  p_name.regexp_extract('[a-z]+') as first_word,
+  p_name.split(' ').size as words,
+  p_partkey.to_string.lpad(6, '0') as padded_key
+limit 10
+-- %% [markdown]
+-- ## Numbers
+-- %%
+select
+  2.567.round(1) as rounded,
+  -3.2.ceil as ceil,
+  -3.2.floor as floor,
+  16.0.sqrt as sqrt,
+  2.0.power(10) as pow,
+  100.0.ln.round(3) as ln,
+  17.mod(5) as mod
+-- %% [markdown]
+-- ## Dates
+-- %%
+from orders
+select
+  o_orderdate,
+  o_orderdate.year as year,
+  o_orderdate.month as month,
+  o_orderdate.quarter as quarter,
+  o_orderdate.truncate_to('month') as month_start,
+  o_orderdate.diff_days('1998-12-31'::date) as days_to_end
+limit 10
+-- %% [markdown]
+-- [Next: Analyze sales step by step →](#example=01_tutorial/12_sales_analysis.wv)

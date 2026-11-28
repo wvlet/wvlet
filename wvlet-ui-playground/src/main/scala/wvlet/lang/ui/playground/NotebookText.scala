@@ -142,6 +142,16 @@ object NotebookText:
         }
         Layout(out.result().mkString("\n"), starts.result())
 
+  /**
+    * The text a Wvlet code cell compiles: the notebook up to the cell's last line, so the vals and
+    * models of the cells above are in scope, and the line before the cell's first line in it
+    */
+  def upToCell(cells: Seq[CellSource], i: Int): (String, Int) =
+    val layout = render(cells)
+    val start  = layout.startLines(i)
+    val upTo   = start - 1 + cells(i).text.split("\n", -1).length
+    (layout.text.split("\n", -1).take(upTo).mkString("\n"), start - 1)
+
   /** The notebook of a bundled example */
   def ofExample(e: Example): Seq[CellSource] = parse(e.text)
 

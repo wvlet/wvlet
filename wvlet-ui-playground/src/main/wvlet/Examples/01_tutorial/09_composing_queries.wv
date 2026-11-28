@@ -1,0 +1,69 @@
+-- %% [markdown]
+-- # Compose queries
+--
+-- Big queries are easier to read in named pieces. Name a subquery with `with`, reuse a query anywhere with `model`, and reuse a few operators with `def`.
+-- %% [markdown]
+-- ## Name a subquery with with
+-- %%
+with big_orders as {
+  from orders
+  where o_totalprice > 300000
+}
+from big_orders
+group by o_orderpriority
+agg _.count as cnt
+order by o_orderpriority
+-- %% [markdown]
+-- ## Compare with a scalar subquery
+--
+-- A query in braces that returns one value can be used as a value: parts priced above the average.
+-- %%
+from part
+where p_retailprice > {
+  from part
+  agg p_retailprice.avg
+}
+count
+-- %% [markdown]
+-- ## Reusable queries with model
+--
+-- A model is a named query that other queries read like a table. The cells below this one can read it too.
+-- %%
+model revenue_by_nation = {
+  from lineitem
+  join supplier on l_suppkey = s_suppkey
+  join nation on s_nationkey = n_nationkey
+  group by n_name
+  agg (l_extendedprice * (1 - l_discount)).sum as revenue
+}
+
+from revenue_by_nation
+order by revenue desc
+limit 5
+-- %% [markdown]
+-- The model from the cell above, read again: its total revenue.
+-- %%
+from revenue_by_nation
+agg revenue.sum as total_revenue
+-- %% [markdown]
+-- ## Models with parameters
+-- %%
+model orders_in(year: int, priority: string) = {
+  from orders
+  where o_orderdate.year = year
+  where o_orderpriority = priority
+}
+
+from orders_in(1996, '1-URGENT')
+count
+-- %% [markdown]
+-- ## Reuse operators with def
+--
+-- `def` names a few operators, applied with `|`; it can take parameters like a function.
+-- %%
+def top(n: int) = order by revenue desc | limit n
+
+from revenue_by_nation
+| top(3)
+-- %% [markdown]
+-- [Next: Nested data →](#example=01_tutorial/10_nested_data.wv)

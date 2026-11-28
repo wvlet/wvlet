@@ -1,0 +1,135 @@
+-- %% [markdown]
+-- # dbt-style models
+--
+-- Like a dbt project, a Wvlet pipeline is layers of models, each reading the layer below by name. Wvlet works out the dependency graph from these references, so there's no `ref()` or DAG file. Open the **Lineage** tab on the right to see the graph grow as you move down the page.
+-- %% [markdown]
+-- ## Staging: one model per source
+--
+-- Clean and rename the raw tables.
+-- %%
+model stg_customers = {
+  from customer
+  select
+    c_custkey as customer_id,
+    c_name as customer_name,
+    c_mktsegment as segment,
+    c_nationkey as nation_id
+}
+
+model stg_orders = {
+  from orders
+  where o_orderstatus = 'F'
+  select
+    o_orderkey as order_id,
+    o_custkey as customer_id,
+    o_orderdate as order_date,
+    o_totalprice as amount
+}
+
+from stg_orders
+limit 5
+-- %% [markdown]
+-- ## Intermediate: join and enrich
+-- %%
+model int_customer_orders = {
+  from stg_orders
+  join stg_customers on stg_orders.customer_id = stg_customers.customer_id
+  join nation on stg_customers.nation_id = n_nationkey
+  select order_id, stg_orders.customer_id, customer_name, segment, n_name as nation, order_date, amount
+}
+
+from int_customer_orders
+limit 5
+-- %% [markdown]
+-- ## Mart: a business-facing table
+--
+-- One row per customer, queried like a table.
+-- %%
+model dim_customers = {
+  from int_customer_orders
+  group by customer_id, customer_name, segment, nation
+  agg
+    _.count as orders,
+    amount.sum as lifetime_value,
+    order_date.min as first_order,
+    order_date.max as last_order
+}
+
+from dim_customers
+order by lifetime_value desc
+limit 10
+-- %% [markdown]
+-- ## Materializations: view, table, or ephemeral
+--
+-- A `with { materialized: ... }` config tells `wvlet build` how to persist a model; ephemeral, the default, inlines the model where it is read. `wvlet build` creates views and tables in dependency order, and `wvlet build -s +fct_monthly_revenue` builds a model with its upstream models. In the playground, every model is inlined, so the query runs without building anything first.
+-- %%
+model stg_lineitem with { materialized: 'view' } = {
+  from lineitem
+  select
+    l_orderkey as order_id,
+    l_shipdate as ship_date,
+    l_returnflag as return_flag,
+    l_extendedprice * (1 - l_discount) as net_revenue
+}
+
+model fct_monthly_revenue with { materialized: 'table', schema: 'marts' } = {
+  from stg_lineitem
+  where ship_date <= '1998-09-02'::date
+  group by ship_month = date_trunc('month', ship_date)
+  agg
+    net_revenue.sum as revenue,
+    (if return_flag = 'R' then net_revenue else 0).sum as returned_revenue
+}
+
+from fct_monthly_revenue
+order by ship_month
+limit 12
+-- %% [markdown]
+-- ## Reusable logic without Jinja
+--
+-- dbt macros become type-checked building blocks: query fragments with `def`, applied with `|`, scalar functions, and models with parameters.
+-- %%
+def is_open_order = where o_orderstatus = 'O'
+
+def net_price(price: double, discount: double): double = price * (1 - discount)
+
+model revenue_by(year: int) = {
+  from lineitem
+  join orders on l_orderkey = o_orderkey
+  where o_orderdate.year = year
+  | is_open_order
+  join customer on o_custkey = c_custkey
+  group by c_mktsegment
+  agg net_price(l_extendedprice, l_discount).sum as revenue
+}
+
+from revenue_by(1997)
+order by revenue desc
+-- %% [markdown]
+-- ## Seeds: small reference tables
+--
+-- A dbt seed is a CSV checked into the project. In Wvlet, a small table can be inline values, or a file read with `from 'regions.csv'`.
+-- %%
+val region_owner(region, owner, office) = [
+  ['AFRICA', 'Alice', 'Nairobi'],
+  ['AMERICA', 'Bob', 'Toronto'],
+  ['ASIA', 'Carol', 'Tokyo'],
+  ['EUROPE', 'Dave', 'Berlin'],
+  ['MIDDLE EAST', 'Erin', 'Dubai'],
+]
+
+model revenue_by_region = {
+  from orders
+  join customer on o_custkey = c_custkey
+  join nation on c_nationkey = n_nationkey
+  join region on n_regionkey = r_regionkey
+  group by r_name
+  agg o_totalprice.sum as revenue
+}
+
+from revenue_by_region
+join region_owner on r_name = region
+select region, owner, office, revenue
+order by revenue desc
+-- %% [markdown]
+-- [Next: Test and debug →](#example=02_pipelines/02_testing.wv)

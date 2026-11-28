@@ -1,0 +1,63 @@
+-- %% [markdown]
+-- # Inline data and vals
+--
+-- You don't need a table to try a query: write rows inline, and name tables and constants with `val`. A query cell sees the vals of the cells above it, so a notebook can define data once and use it below.
+-- %% [markdown]
+-- ## Inline table values
+--
+-- Rows written as arrays work like SQL `VALUES`. Name the columns with `as t(...)`.
+-- %%
+from [
+  [1, 'apple', 100],
+  [2, 'banana', 50],
+  [3, 'cherry', 300]
+] as fruit(id, name, price)
+where price >= 100
+-- %% [markdown]
+-- ## Name a table with val
+--
+-- `val` defines a table you can read with `from`, here and in the cells below.
+-- %%
+val fruit(id, name, price) = [
+  [1, 'apple', 100],
+  [2, 'banana', 50],
+  [3, 'cherry', 300],
+  [4, 'durian', 900]
+]
+
+from fruit
+order by price desc
+-- %% [markdown]
+-- ## Constants with val
+--
+-- A `val` can also hold a single value. This cell reads `fruit` from the cell above.
+-- %%
+val max_price = 500
+
+from fruit
+where price <= max_price
+select name, price
+-- %% [markdown]
+-- ## Use vals with a real table
+-- %%
+val min_balance = 9500
+val segment     = 'MACHINERY'
+
+from customer
+where c_acctbal > min_balance
+where c_mktsegment = segment
+select c_name, c_acctbal
+order by c_acctbal desc
+-- %% [markdown]
+-- ## Query without a table
+--
+-- A `select` on its own evaluates expressions, handy to try a function. `expr::type` casts a value, like SQL `cast(expr as type)`.
+-- %%
+select
+  '42'::int as i,
+  3.99::int as truncated,
+  '2024-11-25'::date as d,
+  12::string as s,
+  1.5::double * 2 as x
+-- %% [markdown]
+-- [Next: Shape columns →](#example=01_tutorial/03_columns.wv)

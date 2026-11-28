@@ -17,43 +17,39 @@ import wvlet.lang.api.LinePosition
 import wvlet.lang.api.v1.query.QuerySelection
 import wvlet.uni.test.UniTest
 
-/** Every bundled example compiles, translates to SQL, and runs on the engine */
+/** Every cell of the bundled examples compiles, translates to SQL, and runs on the engine */
 class PlaygroundEngineTest extends UniTest:
   private val engine = PlaygroundEngine(0.001)
 
-  SampleQuery
-    .allFiles
-    .foreach { (path, text) =>
-      test(s"should run example ${path}") {
-        val mode =
-          if path.endsWith(".sql") then
-            InputMode.SQL
-          else
-            InputMode.Wvlet
-        val out = engine.run(text, mode)
+  ExampleCell
+    .all
+    .foreach { c =>
+      test(s"should run ${c.example.path} cell ${c.number}") {
+        val out = c.run(engine)
         out.error shouldBe None
         out.sql.nonEmpty shouldBe true
         out.logicalPlan.nonEmpty shouldBe true
         out.result.isDefined shouldBe true
-        if mode == InputMode.SQL then
+        if c.example.mode == InputMode.SQL then
           out.wvlet shouldContain "from"
       }
     }
 
+  private def asofJoin = ExampleCell.find("01_tutorial/06_joins.wv", "asof join")
+
   test("should run an example with vals again on the same engine") {
     // Runs share long-lived compilers; a previous run's vals must not hide the next run's
-    val text = Examples.find("04_joins/06_asof_join.wv").get.text
+    val c = asofJoin
     (1 to 3).foreach { _ =>
-      engine.run(text).error shouldBe None
+      c.run(engine).error shouldBe None
     }
-    engine.run(text, position = LinePosition(16, 1)).error shouldBe None
+    // The holding val's first row
+    engine.run(c.text, position = LinePosition(c.offset + 2, 1)).error shouldBe None
   }
 
   test("should run a query its SQL dialect can't express") {
-    val out = engine.run(
-      Examples.find("04_joins/06_asof_join.wv").get.text,
-      dialect = SqlDialect.Trino
-    )
+    val c   = asofJoin
+    val out = engine.run(c.text, position = c.position, dialect = SqlDialect.Trino)
     out.error shouldBe None
     out.sql shouldContain "Cannot generate Trino SQL"
     out.result.get.rows.size shouldBe 4

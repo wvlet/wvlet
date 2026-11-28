@@ -1,0 +1,40 @@
+-- %% [markdown]
+-- # Combine results
+--
+-- Set operations take the rows of the query above and a query in braces.
+-- %% [markdown]
+-- ## Append rows with concat
+--
+-- `concat` is SQL's `UNION ALL`.
+-- %%
+from [[1, 'apple'], [2, 'banana']] as fruit(id, name)
+concat {
+  from [[3, 'cherry']] as fruit(id, name)
+}
+-- %% [markdown]
+-- ## Rows in both inputs with intersect
+-- %%
+from nation
+select n_regionkey
+intersect {
+  from region
+  where r_name in ('ASIA', 'EUROPE')
+  select r_regionkey
+}
+-- %% [markdown]
+-- ## Rows only in the first input with except
+-- %%
+from region
+select r_regionkey
+except {
+  from nation
+  where n_name like 'A%'
+  select n_regionkey
+}
+-- %% [markdown]
+-- ## Remove duplicate rows with dedup
+-- %%
+from [[1, 'a'], [1, 'a'], [2, 'b']] as t(id, name)
+dedup
+-- %% [markdown]
+-- [Next: Window functions →](#example=01_tutorial/08_window_functions.wv)

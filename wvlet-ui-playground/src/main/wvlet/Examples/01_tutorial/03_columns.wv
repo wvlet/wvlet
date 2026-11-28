@@ -1,0 +1,42 @@
+-- %% [markdown]
+-- # Shape columns
+--
+-- SQL makes you list every column you keep. Wvlet has operators that change only the columns you name and keep the rest: `add`, `exclude`, `rename`, and `shift`.
+-- %% [markdown]
+-- ## Add computed columns
+--
+-- `add` appends columns on the right and keeps the existing ones. A later line can use a column an earlier `add` made.
+-- %%
+from lineitem
+add l_extendedprice * (1 - l_discount) as disc_price
+add disc_price * (1 + l_tax) as charge
+select l_orderkey, l_linenumber, l_extendedprice, disc_price, charge
+limit 10
+-- %% [markdown]
+-- ## Add a column on the left
+-- %%
+from part
+add to left p_brand + ' / ' + p_type as label
+limit 10
+-- %% [markdown]
+-- ## Drop columns with exclude
+-- %%
+from customer
+exclude c_address, c_phone, c_comment
+limit 10
+-- %% [markdown]
+-- ## Rename columns
+-- %%
+from nation
+rename n_name as nation, n_regionkey as region
+-- %% [markdown]
+-- ## Move columns with shift
+--
+-- `shift` moves columns to the left; `shift to right` moves them to the end.
+-- %%
+from lineitem
+shift l_returnflag, l_linestatus
+shift to right l_orderkey
+limit 5
+-- %% [markdown]
+-- [Next: Expressions →](#example=01_tutorial/04_expressions.wv)

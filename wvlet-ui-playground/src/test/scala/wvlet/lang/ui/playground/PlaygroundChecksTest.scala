@@ -103,15 +103,19 @@ class PlaygroundChecksTest extends UniTest:
   }
 
   test("should pass the tests of every bundled example except the one that fails on purpose") {
-    SampleQuery
-      .allFiles
-      .filter((path, _) => path.endsWith(".wv"))
-      .foreach { (path, text) =>
-        val failed = engine.run(text).checks.filter(_.isFailure)
-        if path.endsWith("06_failing_test.wv") then
+    ExampleCell
+      .all
+      .filter(_.example.mode == InputMode.Wvlet)
+      .foreach { c =>
+        val failed = c.checksOf(c.run(engine)).filter(_.isFailure)
+        // The last cell of the testing page fails on purpose
+        val onPurpose =
+          ExampleCell.of(c.example).lastOption.contains(c) &&
+            c.example.path == "02_pipelines/02_testing.wv"
+        if onPurpose then
           failed.size shouldBe 1
         else if failed.nonEmpty then
-          fail(s"${path}: ${failed.mkString("\n")}")
+          fail(s"${c.example.path} cell ${c.number}: ${failed.mkString("\n")}")
       }
   }
 
