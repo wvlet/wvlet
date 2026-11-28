@@ -15,6 +15,7 @@ package wvlet.lang.api.v1.frontend.client
 
 import wvlet.lang.api.v1.flow.FlowApi
 import wvlet.lang.api.v1.flow.FlowApi.{
+  FlowGraph,
   FlowRunActionResult,
   FlowRunDetail,
   FlowRunListRequest,
@@ -58,6 +59,8 @@ object FlowApiClient:
       Seq(request)
     )
 
+    def getFlowGraph: FlowGraph = rpc.callSync(client, "getFlowGraph", Seq.empty)
+
   class AsyncClient(client: HttpAsyncClient):
     def listRuns(request: FlowRunListRequest): Rx[List[FlowRunSummary]] = rpc.callAsync(
       client,
@@ -82,5 +85,7 @@ object FlowApiClient:
       "resumeRun",
       Seq(request)
     )
+
+    def getFlowGraph: Rx[FlowGraph] = rpc.callAsync(client, "getFlowGraph", Seq.empty)
 
 end FlowApiClient

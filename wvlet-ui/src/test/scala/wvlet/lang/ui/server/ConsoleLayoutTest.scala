@@ -129,15 +129,22 @@ class ConsoleLayoutTest extends UniTest:
     layout.spanMillis shouldBe 400L
   }
 
-  test("should parse console and flow hashes") {
-    Page.parse("#/") shouldBe Page.Console(None)
-    Page.parse("") shouldBe Page.Console(None)
+  test("should parse the hashes of every view") {
+    Page.parse("#/") shouldBe Page.Pulse
+    Page.parse("") shouldBe Page.Pulse
+    Page.parse("#/unknown") shouldBe Page.Pulse
+    Page.parse("#/flows") shouldBe Page.Flows
+    Page.parse("#/agents") shouldBe Page.Agents(None)
+    Page.parse("#/agents/growth%20bot") shouldBe Page.Agents(Some("growth bot"))
+    Page.parse("#/explore") shouldBe Page.Explore
+    Page.parse("#/runs") shouldBe Page.Runs
+    Page.parse("#/queries") shouldBe Page.Console(None)
     Page.parse("#/q/20261127_1") shouldBe Page.Console(Some("20261127_1"))
     // Links from the first UI
     Page.parse("#/queries/20261127_1") shouldBe Page.Console(Some("20261127_1"))
-    Page.parse("#/flows") shouldBe Page.Flows
-    Page.parse("#/unknown") shouldBe Page.Console(None)
     Page.Console(Some("a b")).hash shouldBe "#/q/a%20b"
+    Seq(Page.Pulse, Page.Flows, Page.Agents(Some("c")), Page.Explore, Page.Runs, Page.Console())
+      .foreach(p => Page.parse(p.hash) shouldBe p)
   }
 
 end ConsoleLayoutTest

@@ -14,15 +14,25 @@ $ wvlet server --tpch --open
 
 ![Web UI](./wvlet-ui-screenshot.png)
 
-## Workload console
+## Views
 
-The UI is one screen that refreshes every second:
+A rail on the left names four jobs, each a question you bring to the server, then the raw lists they drill down to. A live strip on top shows query slots, engine memory, busy engine threads, the queue, and heap. Every view refreshes once a second.
 
-- **Health strip**: running queries against the slots, the queue, failed queries, engine memory against the pool, busy engine threads, heap, and low-memory kills, each with a line of its last two minutes. Click Running, Queued, or Failed to show only those queries.
+- **Pulse** (the landing page): the last hour in one sentence, trends of queries per minute, running queries, engine memory, and failures, and the cards that need a person, most urgent first. A card says what happened with numbers and carries its actions (open, cancel, resume, open in Explore, dismiss). Cards come from rules over the server's state: failed queries (one card per signature) and flow runs, queries and flow runs far slower than usual, queries waiting long for a slot, a full memory pool, and low-memory kills. **Workload by client** groups the last hour's queries by client session.
+- **Flows**: every [flow](../syntax/flow.md) of the work folder as a horizontal lane, from the tables it reads to its output stages. Stages take the color of the latest run; dashed edges are `depends on`. Each lane shows the latest run time against the flow's usual band and a strip of recent runs. Click a lane for its recent runs (resume or cancel the latest), or a stage for its state, attempts, and error. Flow files that do not compile are listed at the top.
+- **Agents**: one row per client session (an agent, the CLI, an SDK, or an Explore tab) with its share of run time. For the selected client: a timeline of its last hour, one row per plan signature, and a table of its signatures with their usual run times. Signatures mask literals, so a thousand lookups that differ only in an id read as one row.
+- **Explore**: a notebook of Wvlet and text cells run on the server. ⌘-enter runs a cell. **Open in Explore** on a Pulse card or a signature adds that query as a cell that keeps where it came from. Cells are saved in the browser.
+- **Queries** and **Flow runs**: the full query list (with the inspector, timeline, and editor described below) and the recorded flow runs.
+
+### Usual run times
+
+Run-time bars compare a run with earlier runs of the same plan signature (queries) or flow: the shaded band is the median ± MAD (median absolute deviation) and the tick is the median. Green is within 1 MAD, amber 1 to 3 MADs slower, red more than 3 MADs slower or failed, and a striped bar is still running. Median and MAD ignore a single outlier run, unlike mean and standard deviation. A band needs at least 3 earlier runs, and query history covers the kept queries only (the last hour, up to 1000 finished queries).
+
+## Queries
+
 - **Query list**: newest first, with filter chips counted per status, session, and profile, and a search over the query text. Each row shows its status, query, id, session, age, a time bar (amber: queued, then running), and a memory bar relative to the largest query in view. Hover a row to cancel it, open it in the editor, or copy its id; check rows to cancel several at once. **Timeline** shows the same queries as bars, one lane per session.
 - **Inspector**: click a row to see its timing, memory, errors, query text, engine plan, and generated SQL beside the list. The URL (`#/q/<query id>`) links to it.
 - **Editor**: **New query** (or `e`) opens a Wvlet editor below the list. Runs show up in the list, and their results appear next to the editor. The editor's runs share a session id per browser tab, so a `use` statement affects only that tab.
-- **Flow runs**: the second tab lists [flow](../syntax/flow.md) runs.
 
 With `--auth-token`, the UI asks for the token once and keeps it until the browser tab closes.
 
@@ -59,7 +69,7 @@ usage: server
 
 ## Shortcut Keys
 
-In the console:
+In Queries:
 
 - `j` / `k` (or arrow keys): select the next or previous query
 - `Enter`: open the selected query in the editor

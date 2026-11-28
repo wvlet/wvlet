@@ -245,51 +245,6 @@ class EditorPanel(editor: EditorState) extends RxElement:
     monaco.foreach(_.dispose())
     monaco = None
 
-  private given Ordering[Option[BigDecimal]] = Ordering.Option(using Ordering.BigDecimal)
-
-  private def resultTable(r: QueryResult): RxElement =
-    if r.schema.isEmpty then
-      div(cls -> "wv-empty wv-empty--small", "The statement returned no relation.")
-    else
-      val rows = r
-        .rows
-        .zipWithIndex
-        .map((vs, i) => EditorResultRow(i, vs.map(v => Option(v).map(_.toString)).toIndexedSeq))
-      val cols =
-        Column[EditorResultRow](
-          "row",
-          "#",
-          cell = r => span(cls -> "wv-muted", (r.index + 1).toString)
-        ).sortBy(_.index).alignEnd.withWidth("48px") +:
-          r.schema
-            .zipWithIndex
-            .map { (c, i) =>
-              val col = Column[EditorResultRow](
-                s"c${i}",
-                c.name,
-                cell =
-                  row =>
-                    row.values.lift(i).flatten match
-                      case None =>
-                        span(cls -> "wv-null", "null")
-                      case Some(v) =>
-                        span(titleAttr -> v, v)
-              )
-              val sorted =
-                if EditorPanel.isNumeric(c.typeName) then
-                  col
-                    .sortBy(row =>
-                      row.values.lift(i).flatten.flatMap(s => Try(BigDecimal(s)).toOption)
-                    )
-                    .alignEnd
-                else
-                  col.sortBy(row => row.values.lift(i).flatten.getOrElse(""))
-              sorted.withWidth(EditorPanel.columnWidth(c.name, rows.map(_.values.lift(i).flatten)))
-            }
-      DataTable[EditorResultRow, Int](Rx.const(rows), key = _.index, columns = cols)
-        .withLabel("Query result")
-        .withRowLabel(r => r.values.map(_.getOrElse("null")).mkString(", "))
-
   private def result: RxElement = editor
     .run
     .map {
@@ -352,7 +307,7 @@ class EditorPanel(editor: EditorState) extends RxElement:
                 case Some(info) if info.status.isFinished =>
                   info.result match
                     case Some(r) =>
-                      div(cls -> "wv-result__table", resultTable(r))
+                      div(cls -> "wv-result__table", EditorPanel.resultTable(r))
                     case None =>
                       info
                         .preview
@@ -462,6 +417,52 @@ class EditorPanel(editor: EditorState) extends RxElement:
 end EditorPanel
 
 object EditorPanel:
+  private given Ordering[Option[BigDecimal]] = Ordering.Option(using Ordering.BigDecimal)
+
+  /** A sortable table of a query result, shared by the editor and Explore */
+  def resultTable(r: QueryResult): RxElement =
+    if r.schema.isEmpty then
+      div(cls -> "wv-empty wv-empty--small", "The statement returned no relation.")
+    else
+      val rows = r
+        .rows
+        .zipWithIndex
+        .map((vs, i) => EditorResultRow(i, vs.map(v => Option(v).map(_.toString)).toIndexedSeq))
+      val cols =
+        Column[EditorResultRow](
+          "row",
+          "#",
+          cell = r => span(cls -> "wv-muted", (r.index + 1).toString)
+        ).sortBy(_.index).alignEnd.withWidth("48px") +:
+          r.schema
+            .zipWithIndex
+            .map { (c, i) =>
+              val col = Column[EditorResultRow](
+                s"c${i}",
+                c.name,
+                cell =
+                  row =>
+                    row.values.lift(i).flatten match
+                      case None =>
+                        span(cls -> "wv-null", "null")
+                      case Some(v) =>
+                        span(titleAttr -> v, v)
+              )
+              val sorted =
+                if EditorPanel.isNumeric(c.typeName) then
+                  col
+                    .sortBy(row =>
+                      row.values.lift(i).flatten.flatMap(s => Try(BigDecimal(s)).toOption)
+                    )
+                    .alignEnd
+                else
+                  col.sortBy(row => row.values.lift(i).flatten.getOrElse(""))
+              sorted.withWidth(EditorPanel.columnWidth(c.name, rows.map(_.values.lift(i).flatten)))
+            }
+      DataTable[EditorResultRow, Int](Rx.const(rows), key = _.index, columns = cols)
+        .withLabel("Query result")
+        .withRowLabel(r => r.values.map(_.getOrElse("null")).mkString(", "))
+
   private val numericTypes = Set(
     "int",
     "integer",

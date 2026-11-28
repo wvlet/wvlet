@@ -156,6 +156,25 @@ class FlowApiImpl(
 
   end resumeRun
 
+  override def getFlowGraph: FlowGraph =
+    try
+      val loaded = FlowRunLauncher.loadFlows(workEnv.path, workEnv)
+      val errors =
+        loaded
+          .compileResult
+          .failureReport
+          .map((unit, e) => s"${unit.sourceFile.fileName}: ${e.getMessage}")
+          .toList
+      FlowGraph(
+        flows = loaded
+          .flows
+          .map((unit, f) => FlowApiImpl.toGraph(unit.sourceFile.relativeFilePath, f)),
+        errors = errors
+      )
+    catch
+      case e: WvletLangException =>
+        FlowGraph(Nil, List(e.getMessage))
+
   private def recordOf(runId: String): FlowRunRecord = store
     .get(runId)
     .getOrElse(throw ServiceStatus.NOT_FOUND_U5.newException(s"Flow run '${runId}' is not found"))
@@ -171,5 +190,54 @@ class FlowApiImpl(
     // A stale run is reported as failed, so its leftover cancel marker is no longer pending
     cancelRequested = !r.isTerminal && !r.isStaleAt(nowMillis) && store.cancelRequested(r.runId)
   )
+
+end FlowApiImpl
+
+object FlowApiImpl:
+  import wvlet.lang.model.plan.*
+
+  /** The stage graph of a compiled flow, in stage definition order */
+  def toGraph(file: String, f: FlowDef): FlowGraphFlow =
+    val stages = f
+      .stages
+      .map { s =>
+        val inputs = List.newBuilder[String]
+        s.inputRefs.foreach(r => inputs += r.fullName)
+        s.body
+          .foreach {
+            _.traverse { case m: FlowMerge =>
+              m.sources.foreach(src => inputs += src.fullName)
+            }
+          }
+        FlowGraphStage(
+          name = s.name.name,
+          inputs = inputs.result().distinct,
+          dependsOn = (s.dependsOn.map(_.fullName) ++ s.trigger.toList.flatMap(triggerRefs))
+            .distinct
+        )
+      }
+    FlowGraphFlow(
+      name = f.name.name,
+      file = file,
+      stages = stages,
+      config = f.config.map(c => c.key.unquotedValue -> configValue(c.value)).toMap
+    )
+
+  /** A config value for display: literals (strings, numbers, durations) unquoted */
+  private def configValue(e: wvlet.lang.model.expr.Expression): String =
+    e match
+      case l: wvlet.lang.model.expr.Literal =>
+        l.unquotedValue
+      case other =>
+        other.toString
+
+  private def triggerRefs(t: StageTrigger): List[String] =
+    t match
+      case StatePredicate(stageName, _, _) =>
+        List(stageName.fullName)
+      case TriggerAnd(left, right, _) =>
+        triggerRefs(left) ::: triggerRefs(right)
+      case TriggerOr(left, right, _) =>
+        triggerRefs(left) ::: triggerRefs(right)
 
 end FlowApiImpl
