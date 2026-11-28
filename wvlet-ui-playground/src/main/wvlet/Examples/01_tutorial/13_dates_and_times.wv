@@ -1,0 +1,151 @@
+-- %% [markdown]
+-- # Dates and times
+--
+-- Event data, such as clicks, logs, and sensor readings, is a stream of timestamped rows. This page parses timestamps, buckets them by hour and day, formats them, selects time ranges, and converts time zones, on a small event log written inline.
+--
+-- The page follows one rule: **record times in UTC, and convert to local time only to show them.** UTC has no daylight saving shifts, so stored times sort, filter, join, and subtract correctly wherever the events happened. A local time is a view of the UTC time for a reader in one place.
+-- %% [markdown]
+-- ## An event log
+--
+-- `to_timestamp` parses text into a timestamp. With a format, it reads other layouts too: `'03/14/2024 21:05'.to_timestamp('%m/%d/%Y %H:%M')`. The log records every time in UTC, and the column name `ts_utc` says so: a timestamp value carries no zone of its own. `to_unixtime` gives the seconds since 1970-01-01 UTC (Unix time), a common way to store event times and to compute durations.
+-- %%
+val raw_events(user_id, event, ts_utc) = [
+  [1, 'login',    '2024-03-14 08:02:11'],
+  [1, 'view',     '2024-03-14 08:05:40'],
+  [2, 'login',    '2024-03-14 09:59:58'],
+  [1, 'purchase', '2024-03-14 10:15:03'],
+  [3, 'login',    '2024-03-14 23:45:00'],
+  [3, 'view',     '2024-03-15 00:10:30'],
+  [2, 'purchase', '2024-03-15 01:30:00'],
+  [3, 'purchase', '2024-03-16 14:20:00']
+]
+
+model events = {
+  from raw_events
+  select user_id, event, ts_utc.to_timestamp as ts_utc
+  add ts_utc.to_unixtime as epoch
+}
+
+from events
+-- %% [markdown]
+-- ## Convert local input to UTC when recording it
+--
+-- When a source sends local times, convert them as they come in with `from_time_zone(zone)`, so local times never reach the stored table. Use a zone name such as `America/Los_Angeles`, not a fixed offset: it knows that Los Angeles moved from UTC-8 to UTC-7 on 2024-03-10.
+-- %%
+val store_sales(store, zone, sold_at_local) = [
+  ['Tokyo',       'Asia/Tokyo',          '2024-03-10 09:00:00'],
+  ['Los Angeles', 'America/Los_Angeles', '2024-03-09 09:00:00'],
+  ['Los Angeles', 'America/Los_Angeles', '2024-03-11 09:00:00']
+]
+
+from store_sales
+add sold_at_local.to_timestamp.from_time_zone(zone) as sold_at_utc
+order by sold_at_utc
+-- %% [markdown]
+-- ## Parts of a timestamp
+--
+-- These are the parts of the UTC time. To show them to a reader in one place, convert first, as in the sections below.
+-- %%
+from events
+select
+  ts_utc,
+  ts_utc.year as year,
+  ts_utc.month as month,
+  ts_utc.day as day,
+  ts_utc.hour as hour,
+  ts_utc.day_name as weekday,
+  ts_utc.to_date as date_utc
+-- %% [markdown]
+-- ## Show local times
+--
+-- `to_time_zone(zone)` turns a UTC time into the local time of a zone. Make it the last step, in the query that feeds a table or a chart. Name the result after its zone, because the local date can differ from the UTC date.
+-- %%
+from events
+select
+  ts_utc,
+  ts_utc.to_time_zone('Asia/Tokyo') as tokyo_time,
+  ts_utc.to_time_zone('America/Los_Angeles') as la_time,
+  ts_utc.to_time_zone('America/Los_Angeles').to_date as la_date
+-- %% [markdown]
+-- ## Truncate to buckets
+--
+-- `truncate_to('hour')` (or `'minute'`, `'day'`, `'week'`, `'month'`) rounds a timestamp down to the start of its bucket. Group by the bucket to count events per hour, the shape of most dashboards over streams. Hourly buckets can stay in UTC for zones a whole number of hours from it; for others, such as India at UTC+5:30, convert first.
+-- %%
+from events
+group by ts_utc.truncate_to('hour') as hour_utc
+agg _.count as events, user_id.count_distinct as users
+order by hour_utc
+-- %% [markdown]
+-- A day is different: it starts at local midnight. For a daily chart, convert to the reader's zone first, then take the date. The counts by Los Angeles day differ from those by UTC day.
+-- %%
+from events
+group by ts_utc.to_time_zone('America/Los_Angeles').to_date as la_day
+agg
+  _.count as events,
+  sum(if event = 'purchase' then 1 else 0) as purchases
+order by la_day
+-- %%
+from events
+group by ts_utc.to_date as utc_day
+agg
+  _.count as events,
+  sum(if event = 'purchase' then 1 else 0) as purchases
+order by utc_day
+-- %% [markdown]
+-- ## Format
+--
+-- `format` writes a timestamp as text with strftime codes: `%Y` year, `%m` month, `%d` day, `%H` hour, `%M` minute, `%S` second, `%j` day of the year. Formatting is for display too, so convert to local time first, and put the zone in the text or the column name.
+-- %%
+from events
+select
+  ts_utc.format('%Y-%m-%d %H:%M UTC') as utc_label,
+  ts_utc.to_time_zone('Asia/Tokyo').format('%Y-%m-%d') as tokyo_date,
+  ts_utc.to_time_zone('Asia/Tokyo').format('%m/%d %H:%M') as tokyo_short,
+  ts_utc.to_time_zone('Asia/Tokyo').format('day %j of %Y') as tokyo_day_of_year
+-- %% [markdown]
+-- ## Time ranges
+--
+-- Filter the UTC column, with `>=` and `<` for a half-open range that doesn't count an event on the boundary twice.
+-- %%
+from events
+where ts_utc >= '2024-03-14 08:00:00'.to_timestamp
+  and ts_utc < '2024-03-14 12:00:00'.to_timestamp
+-- %% [markdown]
+-- To select a local day, convert its two ends to UTC with `from_time_zone` and leave the column as it is: engines can then still skip data by the stored time. This is March 14 in Los Angeles.
+-- %%
+from events
+where ts_utc >= '2024-03-14 00:00:00'.to_timestamp.from_time_zone('America/Los_Angeles')
+  and ts_utc < '2024-03-15 00:00:00'.to_timestamp.from_time_zone('America/Los_Angeles')
+select event, ts_utc, ts_utc.to_time_zone('America/Los_Angeles') as la_time
+-- %% [markdown]
+-- ## Durations
+--
+-- Subtract two Unix times for the seconds between two events. Here, how long after logging in each user made a purchase.
+-- %%
+from events as login
+join events as purchase on login.user_id = purchase.user_id
+where login.event = 'login' and purchase.event = 'purchase'
+select
+  login.user_id,
+  login.ts_utc as login_at_utc,
+  purchase.ts_utc as purchase_at_utc,
+  ((purchase.epoch - login.epoch) / 60).round(1) as minutes_to_purchase,
+  login.ts_utc.to_date.diff_days(purchase.ts_utc.to_date) as utc_days_to_purchase
+order by user_id
+-- %% [markdown]
+-- Always measure in UTC. Subtracting local times goes wrong when the clocks change: these two moments in Los Angeles are 23 hours apart, though their local clocks read 24 hours apart.
+-- %%
+val moments(start_local, end_local) = [['2024-03-09 12:00:00', '2024-03-10 12:00:00']]
+
+from moments
+select
+  start_local.to_timestamp as start_la,
+  end_local.to_timestamp as end_la
+add
+  start_la.from_time_zone('America/Los_Angeles') as start_utc,
+  end_la.from_time_zone('America/Los_Angeles') as end_utc
+add
+  (end_la.to_unixtime - start_la.to_unixtime) / 3600 as wrong_hours,
+  (end_utc.to_unixtime - start_utc.to_unixtime) / 3600 as hours
+-- %% [markdown]
+-- [Next: Analyze sales step by step →](#example=01_tutorial/14_sales_analysis.wv)

@@ -4,6 +4,8 @@
 -- A tour of everyday functions for text, numbers, and dates. Call a function on a value with a dot: `n_name.lower`, `price.round(2)`. The last section shows where to find the rest.
 -- %% [markdown]
 -- ## Text
+--
+-- The [Strings](#example=01_tutorial/12_strings.wv) page covers trimming, splitting, patterns, padding, and interpolation.
 -- %%
 from nation
 select
@@ -11,20 +13,7 @@ select
   n_name.length as len,
   n_name.lower as lower,
   n_name.substring(1, 3) as prefix,
-  n_name.replace('A', '_') as replaced,
-  n_name.starts_with('I') as starts_with_i,
-  n_name.strpos('AN') as pos
-limit 10
--- %% [markdown]
--- ## Patterns and padding
--- %%
-from part
-select
-  p_name,
-  p_name.like('%green%') as has_green,
-  p_name.regexp_extract('[a-z]+') as first_word,
-  p_name.split(' ').size as words,
-  p_partkey.to_string.lpad(6, '0') as padded_key
+  n_name.starts_with('I') as starts_with_i
 limit 10
 -- %% [markdown]
 -- ## Numbers
@@ -39,6 +28,8 @@ select
   17.mod(5) as mod
 -- %% [markdown]
 -- ## Dates
+--
+-- The [Dates and times](#example=01_tutorial/13_dates_and_times.wv) page covers timestamps, buckets, formats, and time zones.
 -- %%
 from orders
 select
@@ -56,4 +47,4 @@ limit 10
 --
 -- Pick a function there to open its docs as a notebook, with examples that run in your browser. Typing `.` after a value in a query cell also suggests the functions you can call on it.
 -- %% [markdown]
--- [Next: Dates and times →](#example=01_tutorial/12_dates_and_times.wv)
+-- [Next: Strings →](#example=01_tutorial/12_strings.wv)

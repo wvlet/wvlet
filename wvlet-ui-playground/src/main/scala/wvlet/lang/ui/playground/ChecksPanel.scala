@@ -122,14 +122,19 @@ object ChecksPanel:
         case d: Check.Debug =>
           d.result match
             case Right(r) =>
-              LineMarker(d.line, "debug", s"debug: ${rowCount(r.totalRows)}")
+              LineMarker(d.line, "debug", s"debug: ${rowCount(r.totalRows)} (click to show)", true)
             case Left(err) =>
-              LineMarker(d.line, "failed", s"debug failed: ${err}")
+              LineMarker(d.line, "failed", s"debug failed: ${err}", true)
       }
       .groupBy(_.line)
       .values
-      .map(ms => ms.maxBy(m => rank(m.kind)).copy(message = ms.map(_.message).mkString("\n\n")))
+      .map(ms =>
+        ms.maxBy(m => rank(m.kind))
+          .copy(message = ms.map(_.message).mkString("\n\n"), clickable = ms.exists(_.clickable))
+      )
       .toSeq
       .sortBy(_.line)
+
+  end lineMarkers
 
 end ChecksPanel

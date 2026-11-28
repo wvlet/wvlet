@@ -13,8 +13,12 @@
  */
 package wvlet.lang.ui.playground
 
+import wvlet.lang.compiler.lsp.StdLibEntry
+import wvlet.lang.compiler.lsp.StdLibReference
+import wvlet.lang.compiler.lsp.StdLibReferenceSection
 import wvlet.uni.dom.RxElement
 import wvlet.uni.dom.all.{*, given}
+import wvlet.uni.rx.Cancelable
 import wvlet.uni.rx.Rx
 import wvlet.uni.ui.Input
 import wvlet.uni.ui.Tab
@@ -34,6 +38,18 @@ enum ExampleNode:
       case Leaf(e) =>
         e.path
 
+/** A row of the function list: a stdlib category or a function in it */
+enum FunctionNode:
+  case Category(s: StdLibReferenceSection)
+  case Leaf(e: StdLibEntry)
+
+  def key: String =
+    this match
+      case Category(s) =>
+        s"category:${s.category.id}"
+      case Leaf(e) =>
+        e.key
+
 /** A row of the table browser: a table or one of its columns */
 enum TableNode:
   case Table(name: String, rows: Long, columns: Seq[ResultColumn])
@@ -47,8 +63,8 @@ enum TableNode:
         s"${t}.${c.name}"
 
 /**
-  * The left side panel: the example library by category (filtered by a search box), and the TPC-H
-  * tables with their columns.
+  * The left side panel: the example library by category (filtered by a search box), the standard
+  * library functions by category, and the TPC-H tables with their columns.
   */
 class Sidebar(state: PlaygroundState) extends RxElement:
 
@@ -112,6 +128,95 @@ class Sidebar(state: PlaygroundState) extends RxElement:
         )
     }
 
+  // Categories start folded; a search unfolds the ones it matches
+  private val functionExpanded = Rx.variable(Set.empty[String])
+
+  // The highlighted row. Separate from state.selectedFunction, which names the open function and
+  // must not change when a category row is clicked
+  private val functionRow = Rx.variable(Option.empty[String])
+
+  private val functionRoots: Rx[Seq[FunctionNode]] = state
+    .functionFilter
+    .map(q => StdLibReference.filter(q).map(FunctionNode.Category(_)))
+
+  // What was unfolded before a search, restored when it is cleared
+  private var unfoldedBeforeSearch           = Set.empty[String]
+  private var lastFunctionQuery              = ""
+  private var subscriptions: Seq[Cancelable] = Nil
+
+  override def onMount(node: Any): Unit =
+    subscriptions = Seq(
+      state.selectedFunction.run(k => functionRow := k),
+      // Only a new query changes what is unfolded, not a return to the tab
+      state
+        .functionFilter
+        .run { q =>
+          val query = q.trim
+          if query != lastFunctionQuery then
+            if lastFunctionQuery.isEmpty then
+              unfoldedBeforeSearch = functionExpanded.get
+            lastFunctionQuery = query
+            functionExpanded := (
+              if query.isEmpty then
+                unfoldedBeforeSearch
+              else
+                StdLibReference.filter(query).map(FunctionNode.Category(_).key).toSet
+            )
+        }
+    )
+
+  override def beforeUnmount: Unit =
+    subscriptions.foreach(_.cancel)
+    subscriptions = Nil
+
+  private def functionTree = Tree[FunctionNode, String](
+    functionRoots,
+    children = {
+      case FunctionNode.Category(s) =>
+        s.entries.map(FunctionNode.Leaf(_))
+      case _ =>
+        Nil
+    },
+    key = _.key,
+    render = {
+      case FunctionNode.Category(s) =>
+        span(
+          cls       -> "pg-tree-category",
+          titleAttr -> s.category.intro,
+          s.category.title,
+          span(cls -> "pg-tree-count", s.entries.size.toString)
+        )
+      case FunctionNode.Leaf(e) =>
+        span(
+          cls       -> "pg-tree-leaf pg-fn-leaf",
+          titleAttr -> e.description,
+          span(cls -> "pg-fn-name", e.name),
+          span(cls -> "pg-fn-args", e.label.drop(e.name.length))
+        )
+    }
+  ).withLabel("Functions")
+    .withExpanded(functionExpanded)
+    .withSelected(functionRow)
+    .withRowHeight(26)
+    .withTypeahead {
+      case FunctionNode.Category(s) =>
+        s.category.title
+      case FunctionNode.Leaf(e) =>
+        e.name
+    }
+    .onSelect {
+      case FunctionNode.Leaf(e) =>
+        state.openFunction(e)
+        state.closeSidebarOnNarrow()
+      case c: FunctionNode.Category =>
+        functionExpanded.update(s =>
+          if s.contains(c.key) then
+            s - c.key
+          else
+            s + c.key
+        )
+    }
+
   private val tableExpanded = Rx.variable(Set.empty[String])
 
   private def tableTree = Tree[TableNode, String](
@@ -167,6 +272,31 @@ class Sidebar(state: PlaygroundState) extends RxElement:
                   .withLabel("Search examples")
               ),
               div(cls -> "pg-sidebar__tree", exampleTree)
+            )
+          case SidebarTab.Functions =>
+            div(
+              cls -> "pg-sidebar__panel",
+              div(
+                cls -> "pg-sidebar__search",
+                Input(state.functionFilter)
+                  .withType("search")
+                  .withPlaceholder("Search functions")
+                  .withLabel("Search functions")
+              ),
+              div(
+                cls -> "pg-sidebar__note",
+                "The standard library by category. Pick a function to open its docs and examples. ",
+                button(
+                  tpe     -> "button",
+                  cls     -> "pg-cell__link",
+                  onclick -> { () =>
+                    state.showDocs()
+                    state.closeSidebarOnNarrow()
+                  },
+                  "Show all in the Docs tab"
+                )
+              ),
+              div(cls -> "pg-sidebar__tree", functionTree)
             )
           case SidebarTab.Tables =>
             div(

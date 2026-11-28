@@ -413,6 +413,30 @@ body {
     color: var(--uni-accent);
 }
 
+/* A marker that opens something on click (a debug block's rows) */
+.wv-line-marker--clickable {
+    cursor: pointer;
+}
+
+.wv-line-marker--clickable:hover {
+    background: var(--uni-hover);
+    border-radius: 3px;
+}
+
+/* The Debug tab's block that a gutter click jumped to */
+.pg-run-check--flash {
+    animation: pg-flash 1.2s ease-out;
+}
+
+@keyframes pg-flash {
+    from {
+        box-shadow: 0 0 0 2px var(--uni-accent);
+    }
+    to {
+        box-shadow: 0 0 0 2px transparent;
+    }
+}
+
 /* Sidebar */
 .pg-sidebar {
     display: flex;
@@ -459,6 +483,12 @@ body {
     font-size: var(--uni-font-size-sm);
     padding: 8px 12px;
     flex: none;
+}
+
+/* A function row: its name and arguments in the code font */
+.pg-fn-leaf {
+    font-family: var(--uni-font-mono, monospace);
+    font-size: 12px;
 }
 
 .pg-sidebar__tree {

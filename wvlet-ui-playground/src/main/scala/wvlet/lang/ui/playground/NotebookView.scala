@@ -120,6 +120,8 @@ class CodeCellView(state: PlaygroundState, c: Cell) extends RxElement:
           )
           .getOrElse(Nil)
       ),
+    // A debug block's marker shows its rows in the Debug tab
+    onMarkerClick = m => state.showDebugBlock(c, m.line + c.lineOffset),
     autoHeight = Some((22, 520))
   )
 

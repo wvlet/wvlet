@@ -197,7 +197,7 @@ export class MonacoEditor {
      * clears the markers; the margin appears with the first marker and then stays, so the text
      * doesn't shift on every edit.
      */
-    setLineMarkers(markers: {line: number, kind: string, message: string}[]): void {
+    setLineMarkers(markers: {line: number, kind: string, message: string, clickable?: boolean}[]): void {
         if (!this.editor) {
             return;
         }
@@ -208,7 +208,7 @@ export class MonacoEditor {
         const decorations = markers.map(m => ({
             range: new monaco.Range(m.line, 1, m.line, 1),
             options: {
-                glyphMarginClassName: `wv-line-marker wv-line-marker--${m.kind}`,
+                glyphMarginClassName: `wv-line-marker wv-line-marker--${m.kind}${m.clickable ? ' wv-line-marker--clickable' : ''}`,
                 glyphMarginHoverMessage: {value: `${fence}\n${m.message.replaceAll(fence, "'''")}\n${fence}`},
             }
         }));
@@ -217,6 +217,27 @@ export class MonacoEditor {
         } else {
             this.markers = this.editor.createDecorationsCollection(decorations);
         }
+    }
+
+    /**
+     * Call `handler` with the index (in the last `setLineMarkers`) of each line marker clicked in
+     * the glyph margin. Markers move with the text while it is edited, so the index, not the line,
+     * identifies one. Register after `render()`.
+     */
+    onMarkerClick(handler: (index: number) => void): void {
+        if (!this.editor) {
+            return;
+        }
+        this.editor.onMouseDown(e => {
+            const t = e.target;
+            if (t.type == monaco.editor.MouseTargetType.GUTTER_GLYPH_MARGIN && t.position) {
+                const line = t.position.lineNumber;
+                const index = (this.markers?.getRanges() ?? []).findIndex(r => r.startLineNumber == line);
+                if (index >= 0) {
+                    handler(index);
+                }
+            }
+        });
     }
 
     focus(): void {

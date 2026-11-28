@@ -44,6 +44,27 @@ from lineitem
 where l_shipmode = 'AIR'
 count
 -- %% [markdown]
+-- ## Sample rows
+--
+-- `sample 10%` keeps about one row in ten: a quick look at a large table, or a cheaper estimate of an aggregate. The playground draws with a fixed seed, so running the cell again keeps the same rows. Compare the sample's average quantity with the whole table's below.
+-- %%
+from lineitem
+sample 10%
+agg _.count as rows, l_quantity.avg as avg_quantity
+-- %%
+from lineitem
+agg _.count as rows, l_quantity.avg as avg_quantity
+-- %% [markdown]
+-- `sample rendezvous (10%) by key` keeps the rows of about one key value in ten, chosen by a hash of the key, so all rows of a key stay together. Two tables sampled by the same key keep the same key values, so a join of the samples still finds its matches: below, every sampled order has a customer, so the two counts are equal.
+-- %%
+from orders
+sample rendezvous (10%) by o_custkey
+left join {
+  from customer
+  sample rendezvous (10%) by c_custkey
+} as c on o_custkey = c.c_custkey
+agg _.count as sampled_orders, c.c_custkey.count as with_customer
+-- %% [markdown]
 -- ## Unique values with select distinct
 -- %%
 from lineitem

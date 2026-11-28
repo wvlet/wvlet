@@ -1,0 +1,133 @@
+-- %% [markdown]
+-- # Strings
+--
+-- Text columns rarely arrive clean: names carry stray spaces, emails mix cases, and codes hide numbers inside letters. This page cleans, searches, splits, and assembles text, on a small sign-up list written inline and on the TPC-H tables.
+-- %% [markdown]
+-- ## A sign-up list
+-- %%
+val signups(id, name, email, phone) = [
+  [1, '  Alice Smith ', 'alice@example.com',     '(555) 010-2030'],
+  [2, 'bob jones',      'Bob.Jones@Example.org', '555.010.4455'],
+  [3, 'Carol  Lee',     'carol@test.io',         '555 010 9988'],
+  [4, 'dave',           'not-an-email',          '']
+]
+
+from signups
+-- %% [markdown]
+-- ## Case and trimming
+--
+-- `trim` removes spaces at both ends (`ltrim` and `rtrim` one end only); `upper` and `lower` change case. `length` counts characters, so it shows the spaces `trim` removed. The brackets mark where each text starts and ends, since a table may not show spaces.
+-- %%
+from signups
+select
+  '[' + name + ']' as bracketed,
+  name.length as len,
+  '[' + name.trim + ']' as trimmed,
+  name.trim.length as trimmed_len,
+  name.upper as upper,
+  email.lower as email
+-- %% [markdown]
+-- ## Substrings and splitting
+--
+-- `substring(start, length)` counts from 1; a negative start counts from the end. `split` cuts text into an array at a separator, and `[1]` picks its first element. A text without the separator stays in one piece, as `not-an-email` does.
+-- %%
+from signups
+select
+  email,
+  email.substring(1, 3) as first3,
+  email.substring(-3) as last3,
+  email.split('@') as parts,
+  email.split('@')[1] as user_name,
+  email.split('@').size as n_parts
+-- %% [markdown]
+-- ## Search and replace
+--
+-- `contains`, `starts_with`, and `ends_with` test for a fragment; `strpos` gives its 1-based position, or 0 when it's missing. `replace` swaps every occurrence of a text, and `translate` maps characters one to one. Check for a missing separator: `strpos` is 0 for `not-an-email`, so without the `if`, `substring` would return the whole text as the domain.
+-- %%
+from signups
+select
+  email,
+  email.contains('example') as has_example,
+  email.ends_with('.io') as is_io,
+  email.strpos('@') as at,
+  (if email.contains('@') then email.substring(email.strpos('@') + 1) else null) as domain,
+  email.replace('example', 'sample') as replaced,
+  phone.translate('. ', '--') as phone_dashed
+-- %% [markdown]
+-- ## Patterns
+--
+-- `like` matches a SQL pattern, where `%` is any text and `_` one character. The `regexp_` functions take regular expressions: `regexp_like` tests, `regexp_extract` returns the first match (or the given group, null without a match), `regexp_replace` replaces every match, and `regexp_extract_all` returns all matches as an array.
+-- %%
+from signups
+select
+  email,
+  email.like('%@example.%') as like_example,
+  email.lower.regexp_like('^[a-z.]+@[a-z.]+[.][a-z]+$') as valid,
+  email.regexp_extract('@(.+)$', 1) as domain,
+  phone.regexp_replace('[^0-9]', '') as digits,
+  phone.regexp_extract_all('[0-9]+') as groups
+-- %% [markdown]
+-- Patterns also filter rows: nations whose names start with A, B, or C.
+-- %%
+from nation
+where n_name.regexp_like('^[A-C]')
+select n_name
+-- %% [markdown]
+-- ## Padding and formatting
+--
+-- `lpad` and `rpad` pad text to a width, which also cuts longer text to that width. `format` fills each `%s` of a template with a text value.
+-- %%
+from part
+select
+  p_partkey,
+  p_partkey.to_string.lpad(6, '0') as padded_key,
+  p_name.split(' ')[1].rpad(12, '.') as first_word,
+  'part %s: %s'.format(p_partkey.to_string, p_brand) as label
+limit 5
+-- %% [markdown]
+-- ## Concatenation and interpolation
+--
+-- `+` or `concat` joins texts. A string interpolation `s"..."` puts the value of each `${...}` expression into the text, which reads better than a chain of `+`.
+-- %%
+from signups
+select
+  name.trim + ' <' + email.lower + '>' as with_plus,
+  s"${id}: ${name.trim.upper} <${email.lower}>" as interpolated
+-- %% [markdown]
+-- A val works in an interpolation too.
+-- %%
+val greeting = 'Welcome'
+from signups
+select s"${greeting}, ${name.trim.split(' ')[1]}!" as message
+-- %% [markdown]
+-- ## Strings across rows
+--
+-- `string_agg` joins a group's values into one text with a separator, the text counterpart of `sum`.
+-- %%
+from nation
+join region on n_regionkey = r_regionkey
+group by r_name
+agg
+  _.count as nations,
+  n_name.string_agg(', ') as names
+order by r_name
+-- %% [markdown]
+-- ## Fuzzy matching and hashing
+--
+-- `levenshtein` counts the single-character edits between two texts, useful to catch typos. `md5` and `sha256` give a stable hash of a text, for example to check whether two long texts are equal.
+-- %%
+val typed(input) = [['Germny'], ['FRANCE'], ['Japn'], ['Brasil']]
+
+from typed
+join nation on input.upper.levenshtein(n_name) <= 2
+select input, n_name as nation, input.upper.levenshtein(n_name) as edits
+-- %%
+select
+  'alice@example.com'.md5 as md5,
+  'alice@example.com'.sha256.substring(1, 16) as sha256_prefix
+-- %% [markdown]
+-- ## Find more string functions
+--
+-- [Open the string functions](#docs=string) in the right panel for the full list, such as `url_encode`, `to_base64`, and `hamming_distance`.
+-- %% [markdown]
+-- [Next: Dates and times →](#example=01_tutorial/13_dates_and_times.wv)
