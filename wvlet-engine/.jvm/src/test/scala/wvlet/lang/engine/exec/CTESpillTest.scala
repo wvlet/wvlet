@@ -178,6 +178,105 @@ class CTESpillTest extends UniTest:
     spillFolders shouldBe Nil
   }
 
+  test("should give the same rows encoding spilled results in tasks or on the draining thread") {
+    val schema = Schema(IndexedSeq(Field("k", PType.Int64), Field("s", PType.Str)))
+    val runner = ThreadPoolRunner(4)
+    def input  = IteratorOp(
+      schema,
+      () =>
+        Iterator.tabulate(40) { i =>
+          val n = 20000
+          Batch(
+            Array[Vec](
+              LongVec(PType.Int64, Array.tabulate(n)(j => (i * n + j).toLong), null),
+              StrVec(Array.tabulate(n)(j => s"v${(i * n + j) % 500}"), null)
+            ),
+            n
+          )
+        },
+      "input"
+    )
+    def rows(r: TaskRunner): (Seq[String], Long) =
+      val memory = MemoryPool().newQuery().withSpill(1, spillRoot.getPath)
+      try
+        val out = SharedRows.drain(memory.child(), input, spill = true, r)
+        out.isSpilled shouldBe true
+        out.rows shouldBe 800000L
+        val xs =
+          out
+            .iterator
+            .flatMap(b => (0 until b.size).map(i => s"${b.column(0).get(i)}:${b.column(1).get(i)}"))
+            .toSeq
+        (xs, memory.spilledBytes)
+      finally
+        memory.close()
+    val expected = rows(TaskRunner.Sequential)._1
+    try rows(runner)._1 shouldBe expected
+    finally runner.shutdown()
+    spillFolders shouldBe Nil
+  }
+
+  test("should cancel the queued task of every block the draining thread encodes itself") {
+    // Workers busy elsewhere: no submitted task ever starts
+    val submitted = java.util.concurrent.atomic.AtomicInteger(0)
+    val cancelled = java.util.concurrent.atomic.AtomicInteger(0)
+    val busy      =
+      new TaskRunner:
+        def parallelism: Int                               = 4
+        def submit[A](task: () => A): TaskRunner.Handle[A] =
+          submitted.incrementAndGet()
+          new TaskRunner.Handle[A]:
+            private var done   = false
+            def get(): A       = throw java.util.concurrent.CancellationException("not started")
+            def cancel(): Unit =
+              if !done then
+                done = true
+                cancelled.incrementAndGet()
+    val schema = Schema(IndexedSeq(Field("k", PType.Int64)))
+    val memory = MemoryPool().newQuery().withSpill(1, spillRoot.getPath)
+    try
+      val in = IteratorOp(
+        schema,
+        () =>
+          Iterator.tabulate(30)(i =>
+            Batch(Array[Vec](LongVec(PType.Int64, Array.fill(600000)(i.toLong), null)), 600000)
+          ),
+        "input"
+      )
+      SharedRows.drain(memory.child(), in, spill = true, busy).rows shouldBe 30L * 600000
+      submitted.get() > 4 shouldBe true
+      cancelled.get() shouldBe submitted.get()
+    finally
+      memory.close()
+    spillFolders shouldBe Nil
+  }
+
+  test("should encode spilled results in a drain that runs inside a task of the same runner") {
+    // Every worker drains: each waits for encodes no other worker can start
+    val runner          = ThreadPoolRunner(2)
+    val schema          = Schema(IndexedSeq(Field("k", PType.Int64)))
+    def drained(): Long =
+      val memory = MemoryPool().newQuery().withSpill(1, spillRoot.getPath)
+      try
+        val in = IteratorOp(
+          schema,
+          () =>
+            Iterator.tabulate(50)(i =>
+              Batch(Array[Vec](LongVec(PType.Int64, Array.fill(50000)(i.toLong), null)), 50000)
+            ),
+          "input"
+        )
+        SharedRows.drain(memory.child(), in, spill = true, runner).rows
+      finally
+        memory.close()
+    try
+      val handles = (0 until 4).map(_ => runner.submit(() => drained()))
+      handles.map(_.get()) shouldBe Seq.fill(4)(2500000L)
+    finally
+      runner.shutdown()
+    spillFolders shouldBe Nil
+  }
+
   test("should read ranges of spill blocks from several threads at once") {
     val schema = Schema(IndexedSeq(Field("k", PType.Int64), Field("s", PType.Str)))
     val blocks = (0 until 8).map { b =>

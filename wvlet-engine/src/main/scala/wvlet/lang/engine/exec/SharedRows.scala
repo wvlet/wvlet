@@ -83,24 +83,28 @@ object SharedRows:
     * with `spill`). Once a batch would take the query past its spill threshold, the batches held so
     * far and every later one go to one spill file, and `ctx` is released. A result of unspillable
     * columns (`AnyT`), or a query that can't spill, reserves as [[MemoryContext.drain]]
+    *
+    * The batches are encoded by tasks of `runner`, appended in order ([[SpillBlockWriter]]); with
+    * [[TaskRunner.Sequential]], by this thread
     */
-  def drain(ctx: MemoryContext, op: Operator, spill: Boolean): SharedRows =
+  def drain(
+      ctx: MemoryContext,
+      op: Operator,
+      spill: Boolean,
+      runner: TaskRunner = TaskRunner.Sequential
+  ): SharedRows =
     if !spill || !ctx.canSpill || !SpillBlocks.spillable(op.schema) then
       InMemory(ctx.drain(op))
     else
-      val held            = mutable.ArrayBuffer.empty[Batch]
-      var file: SpillFile = null
+      val held                     = mutable.ArrayBuffer.empty[Batch]
+      var file: SpillFile          = null
+      var writer: SpillBlockWriter = null
       // Batches not appended yet, cut into or appended together as blocks of about BlockBytes
       val pending       = mutable.ArrayBuffer.empty[Batch]
       var pendingBytes  = 0L
       def flush(): Unit =
         if pending.nonEmpty then
-          file.append(
-            if pending.size == 1 then
-              pending.head
-            else
-              Batch.concat(op.schema, pending.toSeq)
-          )
+          writer.add(pending.toSeq)
           pending.clear()
           pendingBytes = 0L
       def write(b: Batch, bytes: Long): Unit =
@@ -111,7 +115,7 @@ object SharedRows:
           (0 until n).foreach { i =>
             val from = (b.size.toLong * i / n).toInt
             val size = (b.size.toLong * (i + 1) / n).toInt - from
-            file.append(b.take(Array.tabulate(size)(from + _), size))
+            writer.add(Seq(b.take(Array.tabulate(size)(from + _), size)))
           }
         else if b.size > 0 then
           pending += b
@@ -129,9 +133,19 @@ object SharedRows:
             held += c
           else
             file = ctx.spillSpace.newFile(op.schema)
+            writer = SpillBlockWriter(file, op.schema, runner)
             resultsSpilled.incrementAndGet()
-            held.foreach(b => write(b, MemoryContext.estimatedBytes(b)))
+            // Each held batch is dropped once handed to its block; their reservation returns when
+            // the blocks are written, so the rows still held are counted until then
+            var i = 0
+            while i < held.size do
+              val b = held(i)
+              held(i) = null
+              write(b, MemoryContext.estimatedBytes(b))
+              i += 1
             held.clear()
+            flush()
+            writer.flush()
             ctx.release()
             write(c, bytes)
           x = op.next()
@@ -139,10 +153,14 @@ object SharedRows:
           InMemory(held.toSeq)
         else
           flush()
+          writer.flush()
           file.finish()
           Spilled(file)
       catch
         case e: Throwable =>
+          // No task may encode after the file is deleted
+          if writer != null then
+            writer.abort()
           if file != null then
             file.delete()
           throw e
