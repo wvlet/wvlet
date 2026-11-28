@@ -743,7 +743,7 @@ wvlet flow session show <run_id> -w ./pipelines
 
 - `duration` runs from the stage's first attempt to its end, so it includes retries, `wait(...)` delays, and `wait until` polling. A running or retrying stage shows `elapsed` while the run is alive.
 - `rows` is counted for successful stages on DuckDB, Snowflake, and the Wvlet engine, except for stages that save to their own target (such as `wvlet build` models). An activity stage counts its items on every engine.
-- A value that was not recorded is left out: it is unknown, not 0. An empty stage on the Wvlet engine may have no recorded count, and runs recorded by older versions have no stage times or rows.
+- A value that was not recorded is left out: it is unknown, not 0. Runs recorded by older versions have no stage times or rows, and an empty stage on the Wvlet engine may have no row count there.
 - A run whose process died is shown as `running (stale)`, with no elapsed times.
 
 Every flow run is recorded in a run store, updated live as stages change state. Three

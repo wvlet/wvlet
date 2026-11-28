@@ -396,7 +396,17 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
   def rowCount(name: String): Option[Long] = engine
     .catalog
     .find(tableKey(name))
-    .flatMap(_.estimatedRows)
+    .flatMap { t =>
+      t.estimatedRows
+        .orElse {
+          t match
+            // An empty table has no files to count
+            case m: ManagedTable if m.hasNoFiles =>
+              Some(0L)
+            case _ =>
+              None
+        }
+    }
 
   /** Create or replace the table with the rows of the query (`create or replace table t as q`) */
   def createTableAs(name: String, query: Relation)(using Context): Unit = guarded {

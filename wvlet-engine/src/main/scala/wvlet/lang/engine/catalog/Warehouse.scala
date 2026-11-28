@@ -43,6 +43,15 @@ class ManagedTable(name: String, path: String)
     try ds.tableProperties
     finally ds.close()
 
+  /**
+    * Whether the table's current snapshot has no data files, from metadata only. Such a table has
+    * no [[estimatedRows]], as there are no files to take them from
+    */
+  def hasNoFiles: Boolean =
+    val ds = ParquetSource.openDataset(path)
+    try ds.files.isEmpty
+    finally ds.close()
+
   /** The unique keys `create table` declared, kept in the table's spec property */
   override lazy val uniqueKeys: Seq[Seq[String]] =
     try
