@@ -388,6 +388,15 @@ enum Optimization(val name: String):
   case PrefixLikeSelectivity extends Optimization("prefix_like_selectivity")
 
   /**
+    * With [[EagerAggregationInJoinTrees]], when the cheapest join tree under an aggregation looks
+    * up the group keys before the rows are aggregated, and one that costs about the same doesn't,
+    * take the latter ([[wvlet.lang.engine.runtime.EagerJoinOrder]]): the two orders of TPC-H q10
+    * cost the same, and the rounding of the cost decided whether it built 5.7M customers with their
+    * strings or summed the lines per customer key first
+    */
+  case EagerJoinOrder extends Optimization("eager_join_order")
+
+  /**
     * Estimate `x = c` and `x in (c1, ...)` by the distinct values of x when the compared values are
     * constant expressions (`1999 + 1`), not only literals, so a dimension filtered by such a list
     * reads as small as it is and an aggregated star join over it builds the final join (TPC-DS q68,

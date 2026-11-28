@@ -843,6 +843,20 @@ class RuntimeBinder(planner: Planner):
   /** Forget the inputs recorded for [[boundInput]], once the root plan is done */
   private[engine] def clearBoundInputs(): Unit = boundInputs.clear()
 
+  /**
+    * An aggregation with its input's joins, ordered without it, in the order that keeps its eager
+    * aggregation, if one costs about the same (`eager_join_order`)
+    */
+  private def eagerOrder(a: RuntimePlan.Aggregate): RuntimePlan.Aggregate =
+    boundInput(a.child) match
+      case Some(bound) =>
+        val ordered = planner.runtimeOptimizer.eagerJoinOrder(a, bound)
+        if ordered.child ne a.child then
+          boundInputs.putIfAbsent(ordered.child, bound)
+        ordered
+      case None =>
+        a
+
   /** Builds runtime-plan joins, aggregations, filters, and projections for the shared helpers */
   private object plans extends JoinPlanBuilder[Lowered] with AggPlanBuilder[Lowered]:
     override def op(p: Lowered): Operator = p.op
@@ -915,15 +929,14 @@ class RuntimeBinder(planner: Planner):
         keys: IndexedSeq[VExpr],
         calls: IndexedSeq[AggCall],
         schema: Schema
-    ): Lowered = Lowered(
-      RuntimePlan.Aggregate(
+    ): Lowered =
+      val a: RuntimePlan.Aggregate = RuntimePlan.Aggregate(
         in.plan,
         keys.map(BExpr.of(_, in.plan.output)),
         calls.map(AggregateCall.of(_, in.plan.output)),
         columnsOf(schema)
-      ),
-      HashAggOp(in.op, keys, calls, schema)
-    )
+      )
+      Lowered(eagerOrder(a), HashAggOp(in.op, keys, calls, schema))
 
     override def project(p: Lowered, exprs: IndexedSeq[VExpr], schema: Schema): Lowered = Lowered(
       RuntimePlan.Project(p.plan, exprs.map(BExpr.of(_, p.plan.output)), columnsOf(schema)),

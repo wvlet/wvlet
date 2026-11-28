@@ -529,7 +529,7 @@ class Planner(
   private[plan] lazy val runtimeBinder = RuntimeBinder(this)
 
   /** The logical passes over runtime plans */
-  private[plan] lazy val runtimeOptimizer = Optimizer.default(
+  private[engine] lazy val runtimeOptimizer = Optimizer.default(
     options,
     newColumnId = Some(() => runtimeBinder.newColumnId())
   )

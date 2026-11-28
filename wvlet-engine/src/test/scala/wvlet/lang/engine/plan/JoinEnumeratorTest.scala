@@ -84,6 +84,34 @@ class JoinEnumeratorTest extends UniTest:
           fail(s"No plan for ${g}")
   }
 
+  test("should join the inputs of `together` with each other first, for no less cost") {
+    val rnd                           = Random(7)
+    def sets(t: Tree): List[Set[Int]] =
+      t match
+        case Leaf(i) =>
+          List(Set(i))
+        case j: Join =>
+          leaves(j).toSet :: sets(j.left) ::: sets(j.right)
+        case Filtered(c, _) =>
+          sets(c)
+    for _ <- 0 until 100 do
+      val n = 3 + rnd.nextInt(5)
+      // A chain, so that any run of neighbors can be joined first
+      val g = JoinGraph(
+        (0 until n).map(i => Leaf(i): Tree),
+        (0 until n).map(_ => math.pow(10, 1 + rnd.nextInt(6)).toDouble),
+        (1 until n).map(i => edge(i, Set(i - 1), Set(i))).toList
+      )
+      val from     = rnd.nextInt(n - 2)
+      val together = Set(from, from + 1)
+      val e        = JoinEnumerator(options)
+      val best     = e.planWithCost(g, TreeSearch).get
+      val kept     = e.planWithCost(g, TreeSearch, together.foldLeft(0)((m, i) => m | (1 << i))).get
+      sets(kept.tree).contains(together) shouldBe true
+      (kept.cost >= best.cost) shouldBe true
+      leaves(kept.tree).sorted shouldBe (0 until n).toList
+  }
+
   test("should build a bushy tree for a snowflake under a large fact table") {
     // sales(0) - customer(1) - address(2): address is keyed by customer, so joining them first
     // probes the sales rows once

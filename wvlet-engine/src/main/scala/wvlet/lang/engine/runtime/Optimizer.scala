@@ -172,6 +172,23 @@ class Optimizer(
     ReorderJoins.outerBuilds(p, ctx)
   )
 
+  /**
+    * `a` with the joins of its child, optimized from `bound`, in the order that keeps its eager
+    * aggregation, when that costs about the same ([[EagerJoinOrder]])
+    */
+  def eagerJoinOrder(a: RuntimePlan.Aggregate, bound: RuntimePlan): RuntimePlan.Aggregate =
+    val before = passes.takeWhile(_ ne ReorderJoins)
+    // The passes ran over the same plan already: their rules are counted once
+    val uncounted = OptimizerContext(options, replanSemiJoinBuilds, newColumnId)
+    EagerJoinOrder
+      .better(a, bound, p => before.foldLeft(p)((q, pass) => pass.run(q, uncounted)), uncounted)
+      .map { r =>
+        ctx.fired(Optimization.EagerJoinOrder.name)
+        validated(a, r)
+        r
+      }
+      .getOrElse(a)
+
   /** The plan with the row-group filters of its scans recomputed ([[PushScanFilters]]) */
   def pushScanFilters(p: RuntimePlan): RuntimePlan = validated(p, PushScanFilters.run(p, ctx))
 

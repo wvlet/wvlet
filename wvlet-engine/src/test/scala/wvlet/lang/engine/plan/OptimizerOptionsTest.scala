@@ -87,6 +87,7 @@ class OptimizerOptionsTest extends UniTest:
         "eager_distinct",
         "implied_join_equalities",
         "prefix_like_selectivity",
+        "eager_join_order",
         "constant_list_selectivity",
         "exact_join_order",
         "swap_build_side",
