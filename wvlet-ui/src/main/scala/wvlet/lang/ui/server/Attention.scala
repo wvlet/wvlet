@@ -101,18 +101,29 @@ object Attention:
                     Seq(AttentionAction.OpenFlow(h.flowName), AttentionAction.ResumeRun(r.runId)),
                     Some(Instant.ofEpochMilli(r.startedAtMillis))
                   )
-              case "running" =>
-                val ms = Workload.runMillis(r, nowMs).toDouble
+              case state @ ("running" | "success") =>
+                val ms      = Workload.runMillis(r, nowMs).toDouble
+                val running = state == "running"
                 h.baseline
                   .filter(_.deviation(ms) == Deviation.Anomalous)
                   .foreach { b =>
+                    val verb =
+                      if running then
+                        "is running"
+                      else
+                        "took"
                     cards +=
                       Attention(
                         s"flow-slow-${r.runId}",
                         Severity.Warning,
                         "SLO",
-                        s"Flow ${h.flowName} is running far longer than usual",
-                        s"Running ${Fmt.duration(ms.toLong)} against a usual ${Fmt.duration(
+                        s"Flow ${h.flowName} ${verb} far longer than usual",
+                        s"${
+                            if running then
+                              "Running"
+                            else
+                              "Ran"
+                          } ${Fmt.duration(ms.toLong)} against a usual ${Fmt.duration(
                             b.median.toLong
                           )} ± ${Fmt.duration(b.mad.toLong)} (${f"${b.distance(
                               ms
@@ -172,7 +183,7 @@ object Attention:
               s"query-failed-${q.queryId}",
               Severity.Critical,
               "failed",
-              s"${runs} of ${short(g.signature)} failed",
+              s"${runs} failed: ${short(g.signature)}",
               s"${q
                   .errorMessage
                   .map(firstLine)

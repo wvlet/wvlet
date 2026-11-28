@@ -154,6 +154,21 @@ class WorkloadTest extends UniTest:
     layout.columns shouldBe 4
   }
 
+  test("should place a table next to the first stage that reads it") {
+    val layout = FlowLayout.of(
+      FlowGraphFlow(
+        "web",
+        "web.wv",
+        List(
+          FlowGraphStage("sessions", inputs = List("web_events")),
+          FlowGraphStage("segments", inputs = List("sessions", "customers"))
+        )
+      )
+    )
+    layout.nodes.map(n => n.id -> n.column).toMap shouldBe
+      Map("web_events" -> 0, "sessions" -> 1, "customers" -> 1, "segments" -> 2)
+  }
+
   test("should start a flow without external inputs in the first column") {
     val layout = FlowLayout.of(
       FlowGraphFlow(
@@ -185,6 +200,27 @@ class WorkloadTest extends UniTest:
     cards.map(_.id) shouldBe Seq("query-failed-bad", "query-slow-slow")
     cards.head.detail shouldContain "Column not found: x"
     cards(1).actions shouldContain AttentionAction.CancelQuery("slow")
+  }
+
+  test("should raise a card for a flow run far slower than earlier runs") {
+    def run(id: String, start: Long, ms: Long) = FlowRunSummary(
+      id,
+      "daily",
+      "daily()",
+      "success",
+      startedAtMillis = start,
+      finishedAtMillis = Some(start + ms)
+    )
+    val runs  = Seq(run("4", 400, 500), run("3", 300, 100), run("2", 200, 110), run("1", 100, 90))
+    val cards = Attention.of(
+      Nil,
+      None,
+      Workload.flowHistories(runs, now.toEpochMilli),
+      Map.empty,
+      now
+    )
+    cards.map(_.id) shouldBe Seq("flow-slow-4")
+    cards.head.title shouldBe "Flow daily took far longer than usual"
   }
 
   test("should stay quiet when everything runs as usual") {

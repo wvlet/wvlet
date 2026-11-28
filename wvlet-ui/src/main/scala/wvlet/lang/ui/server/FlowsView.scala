@@ -173,7 +173,8 @@ class FlowsView(live: LiveData) extends RxElement:
           SloBar(
             Workload.runMillis(r, nowMs),
             lane.history.flatMap(_.baseline),
-            r.state == "running"
+            running = r.state == "running",
+            failed = r.state == "failed"
           )
         )
         .getOrElse(span()),
@@ -290,7 +291,8 @@ class FlowsView(live: LiveData) extends RxElement:
       svg(
         cls       -> "wv-lane__svg",
         viewBox   -> s"0 0 ${w} ${h}",
-        styleAttr -> s"width: ${w}px; height: ${h}px",
+        styleAttr ->
+          s"width: 100%; max-width: ${w}px; min-width: ${(w * 0.6).toInt}px; height: auto",
         role      -> "img",
         ariaLabel -> s"Stages of ${lane.name}",
         g(layout.edges.map(edge)),
@@ -324,9 +326,9 @@ class FlowsView(live: LiveData) extends RxElement:
           div(
             cls -> "wv-lane__canvas wv-lane__canvas--empty",
             if live.graph.get.exists(_.errors.nonEmpty) then
-              "No stage graph: its definition is missing, or its file did not compile (see the error above)."
+              "No stage graph: this flow's definition is missing, or its file did not compile (see the error above)."
             else
-              "No stage graph: its definition is not in this work folder (`wvlet build` runs are recorded as the flow `build`)."
+              "No stage graph: this flow's definition is not in the server's work folder."
           )
     )
 
@@ -397,7 +399,7 @@ class FlowsView(live: LiveData) extends RxElement:
                 cls -> "wv-hist__when",
                 Fmt.ago(java.time.Instant.ofEpochMilli(r.startedAtMillis), live.now.get)
               ),
-              SloBar(ms, b, r.state == "running"),
+              SloBar(ms, b, running = r.state == "running", failed = r.state == "failed"),
               span(cls -> s"wv-hist__dur wv-tone-text--${stateTone(r.state)}", Fmt.duration(ms))
             )
           }

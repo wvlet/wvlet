@@ -22,9 +22,9 @@ case class LaneNode(id: String, isSource: Boolean, column: Int, row: Int, isOutp
 case class LaneEdge(from: String, to: String, isControl: Boolean)
 
 /**
-  * The left-to-right layout of one flow: the tables and models it reads in the first column, then
-  * each stage one column right of the furthest stage it waits for. Stages nothing else reads are
-  * the flow's outputs
+  * The left-to-right layout of one flow: each table or model it reads one column left of the first
+  * stage reading it, and each stage one column right of the furthest stage it waits for. Stages
+  * nothing else reads are the flow's outputs
   */
 case class FlowLayout(nodes: Seq[LaneNode], edges: Seq[LaneEdge]):
   def columns: Int = nodes.map(_.column + 1).maxOption.getOrElse(0)
@@ -77,13 +77,24 @@ object FlowLayout:
       rowOf(col) = r + 1
       r
 
-    val sourceNodes = sources.map(s => LaneNode(s, isSource = true, 0, nextRow(0), false))
-    val stageNodes  = flow
+    val stageNodes = flow
       .stages
       .map { s =>
         val c = depth(s.name)
         LaneNode(s.name, isSource = false, c, nextRow(c), isOutput = !hasDownstream(s.name))
       }
+    // A table sits one column left of the first stage that reads it, so its edge never passes
+    // behind another stage
+    val sourceNodes = sources.map { src =>
+      val c = flow
+        .stages
+        .filter(_.inputs.contains(src))
+        .map(s => depth(s.name) - 1)
+        .minOption
+        .getOrElse(0)
+        .max(0)
+      LaneNode(src, isSource = true, c, nextRow(c), false)
+    }
     FlowLayout(sourceNodes ++ stageNodes, edges)
 
   end of

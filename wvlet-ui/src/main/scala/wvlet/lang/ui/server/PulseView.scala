@@ -128,16 +128,40 @@ class PulseView(live: LiveData, actions: UiActions) extends RxElement:
   )
 
   private def kpis: RxElement = live
-    .history
+    .runs
     .join(live.queries)
-    .map { (hist, qs) =>
+    .map { (_, qs) =>
       val now        = live.now.get
+      val nowMs      = now.toEpochMilli
       val perMin     = Workload.perMinute(qs.map(_.createdAt), now, 30)
       val failed     = qs.filter(_.status == QueryStatus.FAILED)
       val failedMin  = Workload.perMinute(failed.map(_.createdAt), now, 30)
       val recentFail = lastHour(failed, now).size
-      val mem        = hist.map(_.memoryPool.reservedBytes.toDouble)
-      val running    = hist.map(_.queries.running.toDouble)
+      val recent     = lastHour(qs, now)
+      val sigs       = recent.map(q => Signature.of(q.queryHead)).distinct.size
+      // Distinct signatures first seen in each minute: new kinds of work, not repeats
+      val firstSeen =
+        recent
+          .groupBy(q => Signature.of(q.queryHead))
+          .values
+          .map(_.minBy(_.createdAt.toEpochMilli).createdAt)
+          .toSeq
+      val histories = live.histories.values.toSeq
+      val onTime    = histories.count { h =>
+        h.latest
+          .exists(r =>
+            r.state == "success" &&
+              h.baseline
+                .forall(b =>
+                  b.deviation(Workload.runMillis(r, nowMs).toDouble) != Deviation.Anomalous
+                )
+          )
+      }
+      val runStarts = Workload.perMinute(
+        live.runs.get.map(r => java.time.Instant.ofEpochMilli(r.startedAtMillis)),
+        now,
+        30
+      )
       div(
         cls -> "wv-kpis",
         kpi(
@@ -148,21 +172,28 @@ class PulseView(live: LiveData, actions: UiActions) extends RxElement:
           "accent"
         ),
         kpi(
-          "Running now",
-          hist.lastOption.map(_.queries.running.toString).getOrElse("–"),
-          hist.lastOption.map(c => s"of ${c.queries.maxRunning} slots").getOrElse(""),
-          running,
+          "Signatures",
+          sigs.toString,
+          "last hour",
+          Workload.perMinute(firstSeen, now, 30),
           "accent"
         ),
         kpi(
-          "Engine memory",
-          hist.lastOption.map(c => Fmt.bytes(c.memoryPool.reservedBytes)).getOrElse("–"),
-          "last 2 min",
-          mem,
-          "accent"
+          "Flows on time",
+          if histories.isEmpty then
+            "–"
+          else
+            s"${onTime}/${histories.size}"
+          ,
+          "latest runs",
+          runStarts,
+          if onTime < histories.size then
+            "bad"
+          else
+            "accent"
         ),
         kpi(
-          "Failed",
+          "Failed queries",
           recentFail.toString,
           "last hour",
           failedMin,
@@ -300,7 +331,7 @@ class PulseView(live: LiveData, actions: UiActions) extends RxElement:
         div(
           cls -> "wv-section-head",
           h2("Workload by client"),
-          span(cls -> "wv-muted", "queries per minute")
+          span(cls -> "wv-muted", "queries in the last hour")
         ),
         clients,
         p(

@@ -26,12 +26,19 @@ object SloBar:
   /** The track spans this many medians */
   val Span: Double = 2.2
 
-  def apply(millis: Long, baseline: Option[Baseline], running: Boolean = false): RxElement =
+  def apply(
+      millis: Long,
+      baseline: Option[Baseline],
+      running: Boolean = false,
+      failed: Boolean = false
+  ): RxElement =
     val deviation = baseline.map(_.deviation(millis.toDouble)).getOrElse(Deviation.Unknown)
     val max = baseline.map(b => b.median * Span).filter(_ > 0).getOrElse(millis.toDouble.max(1.0))
     def pct(v: Double): String = f"${(v / max * 100).max(0.0).min(100.0)}%.1f%%"
     val tone                   =
-      if running then
+      if failed then
+        "bad"
+      else if running then
         "run"
       else
         deviation.cssName
@@ -55,6 +62,7 @@ object SloBar:
         role      -> "img",
         ariaLabel -> text,
         baseline
+          .filter(_.count >= Baseline.MinCount)
           .map { b =>
             Seq(
               span(
