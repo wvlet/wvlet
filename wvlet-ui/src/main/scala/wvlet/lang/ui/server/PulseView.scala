@@ -64,7 +64,7 @@ class PulseView(live: LiveData, actions: UiActions) extends RxElement:
 
   private def narrative: RxElement = live
     .queries
-    .join(live.cards)
+    .join(live.openCards)
     .map { (qs, cards) =>
       val now         = live.now.get
       val recent      = lastHour(qs, now)
@@ -74,7 +74,7 @@ class PulseView(live: LiveData, actions: UiActions) extends RxElement:
       val queued      = qs.count(_.status == QueryStatus.QUEUED)
       val flows       = live.histories.values.toSeq
       val failedFlows = flows.count(_.latest.exists(_.state == "failed"))
-      val open        = cards.count(c => !live.dismissed.get.contains(c.id))
+      val open        = cards.size
       p(
         cls -> "wv-narrative",
         span(

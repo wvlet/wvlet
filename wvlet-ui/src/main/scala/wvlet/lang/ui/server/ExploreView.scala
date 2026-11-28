@@ -49,6 +49,8 @@ class NotebookCell(val id: Int, val kind: CellKind, initial: String, val origin:
   val text: RxVar[String]                                       = Rx.variable(initial)
   val run: RxVar[Option[EditorRun]]                             = Rx.variable(None)
   private[server] var poll: Option[js.timers.SetIntervalHandle] = None
+  // The latest run; responses of earlier runs are ignored
+  private[server] var runSeq: Long = 0L
 
 /**
   * The Explore notebook, kept for the life of the page and saved in the browser so a reload keeps
@@ -72,7 +74,7 @@ class Notebook(conn: ServerConnection):
     save()
 
   def remove(c: NotebookCell): Unit =
-    c.poll.foreach(js.timers.clearInterval)
+    stopPolling(c)
     cells := cells.get.filterNot(_.id == c.id)
     save()
 
@@ -98,12 +100,14 @@ class Notebook(conn: ServerConnection):
     }
     .run()
 
-  /** Run a query cell; its result shows below it */
+  /** Run a query cell; its result shows below it. A newer run of the cell supersedes this one */
   def run(c: NotebookCell, query: String, selection: QuerySelection = QuerySelection.All): Unit =
     if query.trim.nonEmpty then
       save()
-      c.poll.foreach(js.timers.clearInterval)
-      c.poll = None
+      stopPolling(c)
+      c.runSeq += 1
+      val seq              = c.runSeq
+      def current: Boolean = c.runSeq == seq
       c.run := Some(EditorRun("cell"))
       conn
         .rpc
@@ -117,30 +121,37 @@ class Notebook(conn: ServerConnection):
           )
         )
         .map { r =>
-          c.run := Some(EditorRun("cell", queryId = Some(r.queryId)))
-          def check(): Unit = conn
-            .rpc
-            .FrontendApi
-            .getQueryInfo(QueryInfoRequest(r.queryId, "0"))
-            .map { info =>
-              c.run := Some(EditorRun("cell", Some(r.queryId), Some(info)))
-              if info.status.isFinished then
-                c.poll.foreach(js.timers.clearInterval)
-                c.poll = None
-            }
-            .recover { case e: Throwable =>
-              c.poll.foreach(js.timers.clearInterval)
-              c.poll = None
-              c.run := Some(EditorRun("cell", Some(r.queryId), error = Some(conn.errorMessage(e))))
-            }
-            .run()
-          check()
-          c.poll = Some(js.timers.setInterval(EditorState.PollMillis.toDouble)(check()))
+          if current then
+            c.run := Some(EditorRun("cell", queryId = Some(r.queryId)))
+            def check(): Unit = conn
+              .rpc
+              .FrontendApi
+              .getQueryInfo(QueryInfoRequest(r.queryId, "0"))
+              .map { info =>
+                if current then
+                  c.run := Some(EditorRun("cell", Some(r.queryId), Some(info)))
+                  if info.status.isFinished then
+                    stopPolling(c)
+              }
+              .recover { case e: Throwable =>
+                if current then
+                  stopPolling(c)
+                  c.run :=
+                    Some(EditorRun("cell", Some(r.queryId), error = Some(conn.errorMessage(e))))
+              }
+              .run()
+            check()
+            c.poll = Some(js.timers.setInterval(EditorState.PollMillis.toDouble)(check()))
         }
         .recover { case e: Throwable =>
-          c.run := Some(EditorRun("cell", error = Some(conn.errorMessage(e))))
+          if current then
+            c.run := Some(EditorRun("cell", error = Some(conn.errorMessage(e))))
         }
         .run()
+
+  private def stopPolling(c: NotebookCell): Unit =
+    c.poll.foreach(js.timers.clearInterval)
+    c.poll = None
 
   /** Save the cells' text in this browser */
   def save(): Unit =
@@ -241,6 +252,12 @@ class QueryCellView(nb: Notebook, c: NotebookCell) extends RxElement:
   override def beforeUnmount: Unit =
     subscriptions.foreach(_.cancel)
     subscriptions = Nil
+    // Keep edits typed since the last sync; the editor is rebuilt from the cell's text
+    monaco.foreach { m =>
+      if m.getText() != c.text.get then
+        c.text := m.getText()
+        nb.save()
+    }
     monaco.foreach(_.dispose())
     monaco = None
 

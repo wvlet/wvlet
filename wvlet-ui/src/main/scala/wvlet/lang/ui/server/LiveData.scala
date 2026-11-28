@@ -71,8 +71,11 @@ class LiveData(val conn: ServerConnection):
 
   private var ticks: Long = 0L
 
-  /** Poll the server; called once a second */
-  def refresh(): Unit =
+  /**
+    * Poll the server; called once a second. With `full = false` (on the Queries and Flow runs
+    * pages, which poll their own lists) only the health shown in the live strip is read
+    */
+  def refresh(full: Boolean = true): Unit =
     now := Instant.now()
     conn
       .rpc
@@ -88,23 +91,24 @@ class LiveData(val conn: ServerConnection):
         error := Some(conn.errorMessage(e))
       }
       .run()
-    conn
-      .rpc
-      .FrontendApi
-      .listQueries(QueryListRequest(limit = LiveData.QueryLimit))
-      .map { l =>
-        queries := l.queries
-        loaded  := true
-        recompute()
-      }
-      .recover { case e: Throwable =>
-        error := Some(conn.errorMessage(e))
-      }
-      .run()
-    if ticks % LiveData.RunEveryTicks == 0 then
-      reloadRuns()
-    if ticks % LiveData.GraphEveryTicks == 0 then
-      reloadGraph()
+    if full then
+      conn
+        .rpc
+        .FrontendApi
+        .listQueries(QueryListRequest(limit = LiveData.QueryLimit))
+        .map { l =>
+          queries := l.queries
+          loaded  := true
+          recompute()
+        }
+        .recover { case e: Throwable =>
+          error := Some(conn.errorMessage(e))
+        }
+        .run()
+      if ticks % LiveData.RunEveryTicks == 0 then
+        reloadRuns()
+      if ticks % LiveData.GraphEveryTicks == 0 then
+        reloadGraph()
     ticks += 1
 
   end refresh

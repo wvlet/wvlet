@@ -74,7 +74,8 @@ Lane: **Standard**: new screens and navigation for the server UI. The user appro
 
 ## Delivery
 
-- **PR 1 (UI only, current API):** a new shell with four views and the shared SLO bar. Pulse and Agents run on today's `listQueries` and `getClusterInfo`, grouping by session and normalized text as a stand-in signature. Flows uses `FlowApi` runs and the model lineage. Explore embeds the playground notebook against the server. The workload console's list moves under "Queries" as the drill-down.
+- **PR 1 (#2610, shipped):** the four views and the shared SLO bar on today's API, plus the read-only `FlowApi.getFlowGraph` for the lanes. Pulse and Agents group by session and the masked query head as a stand-in signature. Explore is a light server notebook (Monaco cells, result tables, cell provenance). The workload console moved under "Queries" as the drill-down.
+- **Next (chosen at the PR 1 prototype gate):** stage start/finish times and row counts in the flow run store, then edge width = volume, rows/s on running edges, and a run-time bar per stage. Explore charts and "+ From a flow step" starters come later.
 - **PR 2:** signatures and history (gap 1), with real SLO bars.
 - **PR 3:** client provenance and the Agents view on real data (gap 2).
 - **PR 4+:** freshness, approval gates, budgets, and explain.
@@ -94,3 +95,5 @@ Lane: **Standard**: new screens and navigation for the server UI. The user appro
 ## Preferences learned
 
 - Context: AI features in the server UI. Chose: an Explore notebook with an "ask in words" composer, plus "Explain with AI" buttons. User chose: no chat-like interface, because Treasure Work already provides chat and chat UIs are getting common and boring. Principle: the wvlet UI shows state and takes actions. AI appears as agents being monitored and as provenance, not as a chat box.
+- Context: Explore in PR 1. Chose: a light server notebook instead of embedding the playground notebook. User chose: keep it, charts later. Principle: ship the job's core loop first; richer output can follow.
+- Context: the brand in the rail. Chose: lowercase "wvlet" wordmark. User chose: "Wvlet" (capitalized). Principle: write the product name as Wvlet in UI text.

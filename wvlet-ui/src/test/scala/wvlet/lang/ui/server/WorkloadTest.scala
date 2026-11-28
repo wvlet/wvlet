@@ -76,6 +76,7 @@ class WorkloadTest extends UniTest:
     Signature.of("from orders where id = 42 and name = 'it''s'") shouldBe
       "from orders where id = ? and name = ?"
     Signature.of("-- report\nfrom   t1\n  where x > 3.5") shouldBe "from t1 where x > ?"
+    Signature.of("from t where x = 'a--b' and y = 1") shouldBe "from t where x = ? and y = ?"
     Signature.of("from t where day = '2026-11-27'") shouldBe
       Signature.of("from t where day = '2026-11-28'")
   }

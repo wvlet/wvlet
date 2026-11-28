@@ -103,9 +103,10 @@ object Signature:
 
   /** The signature of a query text: comments dropped, literals as `?`, whitespace collapsed */
   def of(query: String): String =
-    val noComments = comment.replaceAllIn(query, "")
-    val noStrings  = stringLiteral.replaceAllIn(noComments, "?")
-    val noNumbers  = number.replaceAllIn(noStrings, "?")
+    // Mask strings first, so `--` inside a string literal is not read as a comment
+    val noStrings  = stringLiteral.replaceAllIn(query, "?")
+    val noComments = comment.replaceAllIn(noStrings, "")
+    val noNumbers  = number.replaceAllIn(noComments, "?")
     space.replaceAllIn(noNumbers, " ").trim
 
 end Signature

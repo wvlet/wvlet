@@ -138,10 +138,7 @@ class FlowsView(live: LiveData) extends RxElement:
     )
 
   private def gutter(lane: Lane, nowMs: Long): RxElement =
-    val schedule = lane
-      .graph
-      .flatMap(_.config.get("schedule"))
-      .map(_.stripPrefix("'").stripSuffix("'"))
+    val schedule = lane.graph.flatMap(_.config.get("schedule"))
     button(
       tpe     -> "button",
       cls     -> "wv-lane__gutter",
@@ -436,7 +433,7 @@ class FlowsView(live: LiveData) extends RxElement:
           )
         )
 
-  private def drawer(sel: Option[FlowSelection], nowMs: Long): RxElement =
+  private def drawer(all: Seq[Lane], sel: Option[FlowSelection], nowMs: Long): RxElement =
     sel match
       case None =>
         span()
@@ -447,7 +444,7 @@ class FlowsView(live: LiveData) extends RxElement:
               (f, f, "flow")
             case FlowSelection.Node(f, n) =>
               (f, n, s"stage of ${f}")
-        lanes.find(_.name == flow) match
+        all.find(_.name == flow) match
           case None =>
             span()
           case Some(l) =>
@@ -533,7 +530,7 @@ class FlowsView(live: LiveData) extends RxElement:
               else
                 shown.map(l => lane(l, sel, nowMs))
             ),
-            drawer(sel, nowMs)
+            drawer(all, sel, nowMs)
           )
         }
     )

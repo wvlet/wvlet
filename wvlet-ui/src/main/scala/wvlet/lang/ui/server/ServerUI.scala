@@ -46,7 +46,13 @@ class ServerUI(conn: ServerConnection) extends Polling:
   private val theme: RxVar[ColorScheme] = Rx.variable(ServerUI.savedTheme)
   private var themeBinding              = Cancelable.empty
 
-  override protected def refresh(): Unit = live.refresh()
+  override protected def refresh(): Unit = live.refresh(full =
+    Page.current.get match
+      case Page.Console(_) | Page.Runs =>
+        false
+      case _ =>
+        true
+  )
 
   override def onMount(node: Any): Unit =
     themeBinding = ColorScheme.bind(theme)
@@ -137,7 +143,7 @@ class ServerUI(conn: ServerConnection) extends Polling:
       img(cls -> "wv-brand__logo", src -> "./img/wvlet-icon.svg", alt -> ""),
       span(
         cls -> "wv-brand__text",
-        span(cls -> "wv-brand__name", "wvlet"),
+        span(cls -> "wv-brand__name", "Wvlet"),
         live
           .cluster
           .map {
