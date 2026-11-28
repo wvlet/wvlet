@@ -188,4 +188,53 @@ class PartitionedAggOpTest extends UniTest:
     }
   }
 
+  test("should spill an input that fits when its routed copy does not") {
+    val expected = rows(HashAggOp(BatchesOp(schema, batches), keys, aggs, outSchema))
+    val input    = batches.map(MemoryContext.estimatedBytes).sum
+    val dir      = java.nio.file.Files.createTempDirectory("wvlet-agg-routing-test").toFile
+    // The input fits under the threshold; the input and its routed copy don't
+    def run(count: Boolean): (Seq[String], Long) =
+      val memory = MemoryPool().newQuery().withSpill(input * 3 / 2, dir.getPath)
+      val files  = AggSpill.filesWritten.get()
+      val op     =
+        MemoryContext.withCurrent(memory) {
+          PartitionedAggOp(
+            BatchesOp(schema, batches),
+            keys,
+            aggs,
+            outSchema,
+            runner,
+            minParallelRows = 0
+          ).withCountRouting(count)
+        }
+      try
+        (rows(op), AggSpill.filesWritten.get() - files)
+      finally
+        memory.reservedBytes shouldBe 0L
+        memory.close()
+    val (counted, spilled) = run(count = true)
+    spilled > 0 shouldBe true
+    counted shouldBe expected
+    val (uncounted, none) = run(count = false)
+    none shouldBe 0L
+    uncounted shouldBe expected
+    Option(dir.list()).map(_.toSeq).getOrElse(Nil) shouldBe Nil
+    dir.delete()
+  }
+
+  test("should count a spilled partition's group keys' Strings as its own") {
+    val strs   = StrVec(Array.tabulate(100)(i => s"a string of some length ${i}"), null)
+    val shared = strs.gather(Array.tabulate(100)(i => 99 - i), 100)
+    shared.asInstanceOf[StrVec].sharesStrings shouldBe true
+    val b      = Batch(Array(shared, LongVec(PType.Int64, Array.fill(100)(1L), null)), 100)
+    val memory = MemoryPool().newQuery()
+    val owned  = PartitionedAggOp.ownStrings(b, memory)
+    owned.column(0).asInstanceOf[StrVec].sharesStrings shouldBe false
+    owned.column(0).get(0) shouldBe "a string of some length 99"
+    val extra = MemoryContext.estimatedBytes(owned) - MemoryContext.estimatedBytes(b)
+    extra > 0 shouldBe true
+    memory.reservedBytes shouldBe extra
+    memory.close()
+  }
+
 end PartitionedAggOpTest

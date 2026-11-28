@@ -26,7 +26,13 @@ import scala.collection.mutable
   * partitions' files in chunk order, so a partition's rows keep the input order. At most
   * `runner.parallelism` chunks are in flight, their rows reserved until their blocks are written.
   * Used by one thread; [[finish]] and [[abort]] wait for every task, so no task runs after the
-  * query's spill files close
+  * query's spill files close.
+  *
+  * With `countCopies` (`count_agg_routing`), a chunk in flight is reserved for what its task holds
+  * at once: its rows, their gathered copy, and the encoded blocks, at the largest ratio of encoded
+  * to estimated bytes seen so far (shared strings encode in full). Holders that can spill see that
+  * memory and spill sooner; the number of chunks in flight stays `runner.parallelism`, since fewer
+  * left the routing tasks idle (TPC-DS q67 1.2x at a 256 MB threshold)
   */
 final class AggSpillRouter(
     schema: Schema,
@@ -34,19 +40,25 @@ final class AggSpillRouter(
     longDecimalKeys: Boolean,
     memory: MemoryContext,
     runner: TaskRunner,
-    seed: Int = 0
+    seed: Int = 0,
+    countCopies: Boolean = false
 ):
   import AggSpillRouter.Block
 
   private val space      = memory.spillSpace
   private val files      = new Array[SpillFile](AggSpill.Partitions)
+  private val threads    = math.max(1, runner.parallelism)
   private val chunkBytes = math.min(
     64L << 20,
-    math.max(4L << 20, memory.spillThresholdBytes / (4L * math.max(1, runner.parallelism)))
+    math.max(4L << 20, memory.spillThresholdBytes / (4L * threads))
   )
 
-  private val inFlight    = mutable.Queue.empty[(TaskRunner.Handle[Array[Block]], MemoryContext)]
-  private var chunk       = mutable.ArrayBuffer.empty[Batch]
+  // Bytes a chunk's task holds per estimated input byte: the rows, their gathered copy, and the
+  // encoded blocks (at first as large as the rows, then the largest ratio seen)
+  private var footprint = 3.0
+
+  private val inFlight = mutable.Queue.empty[(TaskRunner.Handle[Array[Block]], MemoryContext, Long)]
+  private var chunk    = mutable.ArrayBuffer.empty[Batch]
   private var chunkMemory = memory.child()
   private var chunkSize   = 0L
 
@@ -61,21 +73,31 @@ final class AggSpillRouter(
 
   private def submit(): Unit =
     if chunk.nonEmpty then
-      while inFlight.size >= math.max(1, runner.parallelism) do
+      while inFlight.size >= threads do
         write()
+      if countCopies then
+        // The copy and the blocks the task makes, on top of the rows reserved as they came
+        chunkMemory.reserve(((footprint - 1) * chunkSize).toLong)
       val bs = chunk.toIndexedSeq
       val h  = runner.submit(() => AggSpillRouter.route(schema, keys, longDecimalKeys, bs, seed))
-      inFlight.enqueue((h, chunkMemory))
+      inFlight.enqueue((h, chunkMemory, chunkSize))
       chunk = mutable.ArrayBuffer.empty[Batch]
       chunkMemory = memory.child()
       chunkSize = 0L
 
   // Append the oldest chunk's blocks, then return its reservation
   private def write(): Unit =
-    val (h, mem) = inFlight.dequeue()
+    val (h, mem, estimated) = inFlight.dequeue()
     try
       val blocks = h.get()
-      var p      = 0
+      if countCopies && estimated > 0 then
+        var encoded = 0L
+        blocks.foreach { b =>
+          if b != null then
+            encoded += b.bytes.length
+        }
+        footprint = math.max(footprint, 2.0 + encoded.toDouble / estimated)
+      var p = 0
       while p < blocks.length do
         val b = blocks(p)
         if b != null then
@@ -106,7 +128,7 @@ final class AggSpillRouter(
   /** Wait for every routing task without writing more (after a failure) */
   def abort(): Unit =
     while inFlight.nonEmpty do
-      val (h, mem) = inFlight.dequeue()
+      val (h, mem, _) = inFlight.dequeue()
       try
         h.get()
       catch

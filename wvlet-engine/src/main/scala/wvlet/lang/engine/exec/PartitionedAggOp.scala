@@ -47,6 +47,10 @@ import scala.collection.mutable
   * With `spill` (`spill_aggregation`), an input that would take the query past its spill threshold
   * ([[MemoryContext.tryReserve]]) is split by key hash into [[AggSpill.Partitions]] spill files
   * instead, buffered rows first, and the files are aggregated in waves that fit ([[AggSpill]]).
+  *
+  * With `countRouting` (`count_agg_routing`), routing rows to the partitions in memory first
+  * reserves the copy it makes. When the copy would take the query past its spill threshold, the
+  * buffered input spills instead, and each input batch is dropped once routed.
   */
 class PartitionedAggOp(
     val child: Operator,
@@ -160,6 +164,17 @@ class PartitionedAggOp(
     spill = enabled
     this
 
+  /**
+    * Whether routing rows to partitions in memory reserves its copy, spilling the input when the
+    * copy doesn't fit (`count_agg_routing`)
+    */
+  var countRouting: Boolean = true
+
+  /** Set [[countRouting]] */
+  def withCountRouting(enabled: Boolean): this.type =
+    countRouting = enabled
+    this
+
   // Routes the input to spill files past the threshold, or null while it fits in memory
   private var spilled: AggSpillRouter = null
 
@@ -192,7 +207,31 @@ class PartitionedAggOp(
     if spilled != null then
       aggregateSpilled()
     else
-      aggregateInput(input, memory, expectedGroups, parallel = true)
+      aggregateInput(input, memory, expectedGroups, parallel = true, top = true)
+
+  // Whether this aggregation's input can go to spill files
+  private def canSpillInput: Boolean =
+    spill && memory.canSpill && SpillBlocks.spillable(child.schema)
+
+  /**
+    * Hand the buffered batches to a new spill router, dropping each once handed over; the router
+    * reserves them again until they are routed
+    */
+  private def spillBuffered(buffered: mutable.IndexedSeq[Batch], count: Int): Unit =
+    spilled = AggSpillRouter(
+      child.schema,
+      keys,
+      longDecimalKeys,
+      memory,
+      runner,
+      countCopies = countRouting
+    )
+    inputMemory.release()
+    var i = 0
+    while i < count do
+      spilled.add(buffered(i))
+      buffered(i) = null
+      i += 1
 
   /** The groups of the spilled input, partition by partition ([[AggSpill]]) */
   private def aggregateSpilled(): Iterator[Batch] =
@@ -200,7 +239,15 @@ class PartitionedAggOp(
     spilled = null
     // A file that does not fit alone is split again with another seed
     def split(f: SpillFile): IndexedSeq[SpillFile] =
-      val sub = AggSpillRouter(child.schema, keys, longDecimalKeys, memory, runner, seed = 1)
+      val sub = AggSpillRouter(
+        child.schema,
+        keys,
+        longDecimalKeys,
+        memory,
+        runner,
+        seed = 1,
+        countCopies = countRouting
+      )
       try
         f.read().foreach(sub.add)
       catch
@@ -217,18 +264,28 @@ class PartitionedAggOp(
       runner,
       0,
       split,
-      (bs, ctx, parallel) => aggregateInput(bs.toIndexedSeq, ctx, groups, parallel).toSeq
+      (bs, ctx, parallel) =>
+        val out = aggregateInput(bs.toArray, ctx, groups, parallel, top = false).toSeq
+        if countRouting then
+          out.map(PartitionedAggOp.ownStrings(_, ctx))
+        else
+          out
     )
+
+  end aggregateSpilled
 
   /**
     * The groups of `input` (in memory), reserving the partitions' groups in `ctx`. Without
-    * `parallel`, on the calling thread (a task of `runner` must not wait for its tasks)
+    * `parallel`, on the calling thread (a task of `runner` must not wait for its tasks). With
+    * [[countRouting]], the routed copy is reserved first, and `top` (the aggregation's own input)
+    * spills the input instead when the copy doesn't fit
     */
   private def aggregateInput(
-      input: IndexedSeq[Batch],
+      input: Array[Batch],
       ctx: MemoryContext,
       expectedGroups: Int,
-      parallel: Boolean
+      parallel: Boolean,
+      top: Boolean
   ): Iterator[Batch] =
     val total = input.map(_.size).sum
     // The packed key column appended to the input columns
@@ -294,7 +351,7 @@ class PartitionedAggOp(
           run(child.schema, batches, keys, schema)
     end aggregateAll
     if total < minParallelRows || runner.parallelism <= 1 || !parallel then
-      return aggregateAll(input.map(_.compact()), expectedGroups).iterator
+      return aggregateAll(input.map(_.compact()).toIndexedSeq, expectedGroups).iterator
     val parts  = GroupTable.partitionCount(runner.parallelism)
     val splits =
       if sortedSplits then
@@ -313,15 +370,15 @@ class PartitionedAggOp(
         return handles.iterator.flatMap(_.get())
       case None =>
     val parallelRuns = parallelPartitioning && input.size > 1
-    // Contiguous runs of input batches, about two per thread, routed as tasks
-    val runs: IndexedSeq[IndexedSeq[Batch]] =
+    // Contiguous runs of input batch positions, about two per thread, routed as tasks
+    val runs: IndexedSeq[Range] =
       if parallelRuns then
         val n    = math.min(input.size, runner.parallelism * 2)
         val step = (input.size + n - 1) / n
-        input.grouped(step).toIndexedSeq
+        (0 until input.size by step).map(i => i until math.min(input.size, i + step))
       else
-        IndexedSeq(input)
-    def eachRun[A](f: IndexedSeq[Batch] => A): IndexedSeq[A] =
+        IndexedSeq(0 until input.size)
+    def eachRun[A](f: Range => A): IndexedSeq[A] =
       if parallelRuns then
         TaskRunner.runAll(runner, runs.size)(i => f(runs(i)))
       else
@@ -336,7 +393,10 @@ class PartitionedAggOp(
         val ranges = eachRun { run =>
           AggKeyPacking.ranges(
             types,
-            run.map(b => (keys.map(_.eval(b.compact())).toArray, b.size)),
+            run.map { i =>
+              val b = input(i)
+              (keys.map(_.eval(b.compact())).toArray, b.size)
+            },
             longDecimalKeys
           )
         }
@@ -349,19 +409,41 @@ class PartitionedAggOp(
     usedPackedRouting = packing.isDefined
     // The columns a partition reads when grouping by the packed key: the aggregates' and the key
     val routedColumns = (PartitionedAggOp.columnRefs(aggs) + packedAt.index).toArray.sorted
+    // The routed copy, reserved until the partitions are aggregated
+    val routing = ctx.child()
+    if countRouting then
+      val bytes = PartitionedAggOp.routedBytes(input, routedColumns, packing.isDefined)
+      if !top || !canSpillInput then
+        // A spill wave's partition (admitted by its wave), or nowhere to spill to: the copy counts
+        // toward the query's limit. Grouping a wave's partition on one thread instead was slower
+        // (TPC-DS q75 1.3x at a 256 MB threshold) and no smaller in practice
+        routing.reserve(bytes)
+      else if !routing.tryReserve(bytes) then
+        try
+          spillBuffered(mutable.ArraySeq.make(input), input.length)
+        catch
+          case e: Throwable =>
+            // No routing task may write after the query's spill files close
+            if spilled != null then
+              spilled.abort()
+            throw e
+        return aggregateSpilled()
     // The rows of each input batch in each partition
-    def route(batches: IndexedSeq[Batch]): Array[mutable.ArrayBuffer[Batch]] =
+    def route(run: Range): Array[mutable.ArrayBuffer[Batch]] =
       val hasher =
         if packing.isDefined then
           GroupTable(IndexedSeq(PType.Int64), 0, false)
         else
           GroupTable(types, 0, longDecimalKeys)
       val out = Array.fill(parts)(mutable.ArrayBuffer.empty[Batch])
-      batches.foreach { deferred =>
+      run.foreach { i =>
         // Copying each partition's rows from compact columns is cheaper than composing every
         // partition's positions over the deferred columns' sources, and than reading them in place
         // at the positions
-        val b = deferred.compact()
+        val b = input(i).compact()
+        // Routed: the input no longer holds the rows the partitions don't reference
+        if countRouting then
+          input(i) = null
         packing match
           case Some(pk) =>
             val key  = pk.pack(keys.map(_.eval(b)).toArray, b.size)
@@ -392,7 +474,15 @@ class PartitionedAggOp(
       val ps = routed.flatMap(_(p))
       runner.submit(() => aggregateAll(ps, expectedGroups / parts, packing))
     }
-    handles.iterator.flatMap(_.get())
+    val groups = handles.iterator.flatMap(_.get())
+    // Every partition finished once its groups are taken: the routed rows are dropped
+    new Iterator[Batch]:
+      def hasNext: Boolean =
+        val more = groups.hasNext
+        if !more then
+          routing.release()
+        more
+      def next(): Batch = groups.next()
 
   end aggregateInput
 
@@ -400,8 +490,8 @@ class PartitionedAggOp(
     * Every input batch, in order, with deferred columns left deferred (see [[Batch.take]]). Past
     * the spill threshold, the rows go to [[spilled]] instead, and the result is empty
     */
-  private def readInput(): IndexedSeq[Batch] =
-    val canSpill = spill && memory.canSpill && SpillBlocks.spillable(child.schema)
+  private def readInput(): Array[Batch] =
+    val canSpill = canSpillInput
     val b        = mutable.ArrayBuffer.empty[Batch]
     try
       var x = child.next()
@@ -415,15 +505,7 @@ class PartitionedAggOp(
         else if inputMemory.tryReserve(MemoryContext.estimatedBytes(x)) then
           b += x
         else
-          spilled = AggSpillRouter(child.schema, keys, longDecimalKeys, memory, runner)
-          // The router reserves the buffered rows again until they are routed
-          inputMemory.release()
-          // Drop each buffered batch once it is handed to the router
-          var i = 0
-          while i < b.size do
-            spilled.add(b(i))
-            b(i) = null
-            i += 1
+          spillBuffered(b, b.size)
           b.clear()
           spilled.add(x)
         x = child.next()
@@ -434,13 +516,83 @@ class PartitionedAggOp(
           spilled.abort()
         throw e
     end try
-    b.toIndexedSeq
+    b.toArray
 
   end readInput
 
 end PartitionedAggOp
 
 object PartitionedAggOp:
+  /** Whether most of the first non-null rows of `s` hold distinct String instances */
+  private[exec] def ownsStrings(s: StrVec): Boolean =
+    val n     = math.min(s.size, 4096)
+    val seen  = java.util.IdentityHashMap[String, java.lang.Boolean](2 * n)
+    val v     = s.values
+    var count = 0
+    var i     = 0
+    while i < n do
+      val x = v(i)
+      if x != null then
+        seen.put(x, java.lang.Boolean.TRUE)
+        count += 1
+      i += 1
+    count > 0 && 2 * seen.size >= count
+
+  /**
+    * `b` with its group keys' Strings counted as its own, reserving the difference in `ctx`: the
+    * keys of a spilled partition's groups reference Strings decoded from its file, which nothing
+    * else holds once the file's rows are dropped, but are marked as shared (counted as references).
+    * Only columns whose sampled rows mostly hold distinct String instances: few-valued keys share
+    * their Strings across groups (one per block they were decoded from)
+    */
+  private[exec] def ownStrings(b: Batch, ctx: MemoryContext): Batch =
+    val cols  = b.columns
+    var owned = cols
+    var i     = 0
+    while i < cols.length do
+      cols(i) match
+        case s: StrVec
+            if s.sharesStrings && !s.hasCodes && s.dict == null &&
+              PartitionedAggOp.ownsStrings(s) =>
+          if owned eq cols then
+            owned = cols.clone()
+          val o = StrVec(s.values, s.nulls)
+          ctx.reserve(MemoryContext.estimatedBytes(o) - MemoryContext.estimatedBytes(s))
+          owned(i) = o
+        case _ =>
+      i += 1
+    if owned eq cols then
+      b
+    else
+      Batch(owned, b.size)
+
+  /**
+    * The estimated bytes of routing `input` to partitions in memory: every column gathered, or,
+    * with `packed`, the packed key, the `routed` columns (the packed key's position last, not in
+    * the input), and the positions the other columns stay deferred at
+    */
+  private[exec] def routedBytes(input: Array[Batch], routed: Array[Int], packed: Boolean): Long =
+    var total = 0L
+    var i     = 0
+    while i < input.length do
+      val b = input(i)
+      if !packed then
+        total += MemoryContext.estimatedBytes(b)
+      else
+        total += 12L * b.size
+        routed.foreach { c =>
+          if c < b.numColumns then
+            val src = b.deferredSource(c)
+            total += (
+              if src != null then
+                b.size.toLong * (4 + MemoryContext.valueBytes(src.ptype))
+              else
+                MemoryContext.estimatedBytes(b.column(c))
+            )
+        }
+      i += 1
+    total
+
   /** The input columns that the arguments and FILTERs of `aggs` reference */
   private[exec] def columnRefs(aggs: IndexedSeq[AggCall]): Set[Int] =
     val refs                  = Set.newBuilder[Int]
@@ -463,3 +615,5 @@ object PartitionedAggOp:
     .get("wvlet.engine.partitionedAggMinRows")
     .flatMap(_.toIntOption)
     .getOrElse(65536)
+
+end PartitionedAggOp
