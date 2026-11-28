@@ -93,7 +93,7 @@ limit 5
 -- %% [markdown]
 -- ## Debug a pipeline
 --
--- `debug { ... }` runs the operators inside the braces on the rows at that point, then the pipeline goes on as if the block were not there. The **Debug** tab on the right shows each block's rows, and a test inside a block checks those rows.
+-- `debug { ... }` runs the operators inside the braces on the rows at that point, then the pipeline goes on as if the block were not there. The **Debug** panel on the right shows each block's rows, and a test inside a block checks those rows.
 -- %%
 from orders
 debug {

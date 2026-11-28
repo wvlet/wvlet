@@ -293,7 +293,7 @@ class Sidebar(state: PlaygroundState) extends RxElement:
                     state.showDocs()
                     state.closeSidebarOnNarrow()
                   },
-                  "Show all in the Docs tab"
+                  "Show all in the Docs panel"
                 )
               ),
               div(cls -> "pg-sidebar__tree", functionTree)

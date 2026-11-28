@@ -14,8 +14,13 @@
 package wvlet.lang.ui.playground
 
 import wvlet.lang.api.LinePosition
+import wvlet.lang.api.v1.query.QuerySelection
+import wvlet.lang.engine.plan.Optimization
 import wvlet.uni.rx.Rx
 import wvlet.uni.rx.RxVar
+
+/** The settings of the right panel that a run's output depends on */
+case class RunSettings(dialect: SqlDialect, disabled: Set[Optimization])
 
 /**
   * A cell of the notebook: a query with its last result, or a text in markdown.
@@ -48,6 +53,17 @@ class Cell(val id: Int, val kind: CellKind, initial: String, val fixedText: Bool
   /** Whether the cell's last compiled run had debug blocks */
   var hadDebugBlocks: Boolean = false
 
+  /** The definitions (`val`, `model`, ...) of the cell at its last run that compiled */
+  var definitions: Seq[String] = Nil
+
+  /** False when the cell's last run didn't compile */
+  var compiled: Boolean = true
+
+  /** What the last run selected and the settings it used, to repeat it */
+  var lastPosition: Option[LinePosition] = None
+  var lastSelection: QuerySelection      = QuerySelection.Single
+  var lastSettings: Option[RunSettings]  = None
+
   /** The text of the last run, so an edit runs the cell again only when the text changed */
   var lastRunText: String = ""
 
@@ -60,10 +76,24 @@ class Cell(val id: Int, val kind: CellKind, initial: String, val fixedText: Bool
 
   def isCode: Boolean = kind == CellKind.Code
 
+  /** A query cell with some text */
+  def hasCode: Boolean = isCode && text.get.trim.nonEmpty
+
+  /** A query cell whose text changed since its last run */
+  def isEdited: Boolean = hasCode && text.get != lastRunText
+
   /** The 1-origin line of the cell's last non-blank line, where a run selects its statement */
   def lastLine: Int =
     val lines = text.get.split("\n", -1)
     lines.lastIndexWhere(_.trim.nonEmpty) + 1 max 1
+
+  /** Whether a position is in the cell's text, not in the blanks after its last statement */
+  def isInText(p: LinePosition): Boolean =
+    val n = lastLine
+    p.line > 0 && (
+      p.line < n ||
+        (p.line == n && p.column <= text.get.split("\n", -1)(n - 1).stripTrailing.length + 1)
+    )
 
   /** The checks of a run that belong to this cell's lines */
   def checksOf(out: RunOutput): Seq[Check] =

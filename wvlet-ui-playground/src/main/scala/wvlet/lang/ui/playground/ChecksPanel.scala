@@ -54,18 +54,24 @@ class DebugPanel(state: PlaygroundState) extends RxElement:
   )
 
   override def render: RxElement = div(
-    cls -> "pg-output__view pg-run-checks",
+    cls -> "pg-run-checks",
     state
       .output
       .map { out =>
         val blocks = out.debugBlocks
         if blocks.isEmpty then
-          div(
-            cls -> "pg-result__empty",
-            "No ",
-            code("debug { ... }"),
-            " blocks in this file. A debug block shows the rows at that point of a pipeline; try the Testing & Debugging examples."
-          )
+          if state.cells.get.exists(_.hadDebugBlocks) then
+            div(
+              cls -> "pg-result__empty",
+              "No debug blocks up to this cell. Click a ◆ beside a debug block in the notebook to see its rows."
+            )
+          else
+            div(
+              cls -> "pg-result__empty",
+              "No ",
+              code("debug { ... }"),
+              " blocks in this file. A debug block shows the rows at that point of a pipeline; try the Testing & Debugging examples."
+            )
         else
           div(cls -> "pg-run-checks__list", blocks.map(entry))
       }

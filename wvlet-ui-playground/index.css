@@ -163,19 +163,83 @@ body {
     height: 100%;
 }
 
+/* The open panels stack in one scrolling column */
 .pg-output__body {
     position: relative;
     flex: 1 1 auto;
     min-height: 0;
+    overflow-y: auto;
 }
 
-.pg-output__view {
-    position: absolute;
-    inset: 0;
+.pg-out {
+    border-bottom: 1px solid var(--uni-line);
+}
+
+.pg-out[data-open="false"] {
+    display: none;
+}
+
+/* A panel's title and controls stay in view while the panel scrolls */
+.pg-out__header {
+    position: sticky;
+    top: 0;
+    z-index: 5;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 34px;
+    padding: 0 8px 0 12px;
+    background: var(--uni-surface);
+    border-bottom: 1px solid var(--uni-line);
+}
+
+/* On a touch screen, a swipe over the SQL scrolls the panels; Copy copies the text */
+@media (hover: none) {
+    .pg-out .pg-editor {
+        pointer-events: none;
+    }
+}
+
+/* The pane is narrower than its saved width on a small window */
+.pg-top > .uni-pane[data-state="open"] > .uni-pane__content {
+    max-width: 100%;
+}
+
+.pg-panel-toggles {
+    gap: 4px;
+}
+
+.pg-panel-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 4px 10px;
+    border: 1px solid transparent;
+    border-radius: 999px;
+    background: transparent;
+    color: var(--uni-muted);
+    font: inherit;
+    cursor: pointer;
+}
+
+.pg-panel-toggle:hover {
+    color: var(--uni-fg);
+    background: var(--uni-hover);
+}
+
+.pg-panel-toggle[aria-pressed="true"] {
+    color: var(--uni-accent);
+    background: var(--uni-accent-soft);
+    border-color: var(--uni-line);
+}
+
+.pg-panel-toggle:focus-visible {
+    outline: 2px solid var(--uni-accent);
+    outline-offset: 1px;
 }
 
 .pg-plan {
-    overflow: auto;
+    overflow-x: auto;
     padding: 8px 12px;
 }
 
@@ -269,10 +333,9 @@ body {
     color: var(--uni-danger);
 }
 
-.pg-run-checks {
-    flex: 1 1 auto;
-    min-height: 0;
-    overflow: auto;
+/* A block scrolled into view stops below the panel's sticky header */
+.pg-run-checks [data-line] {
+    scroll-margin-top: 40px;
 }
 
 .pg-run-check {
@@ -1094,10 +1157,6 @@ summary.pg-engine-section__title {
 }
 
 /* Docs tab: the function reference */
-.pg-docs-view {
-    overflow-y: auto;
-}
-
 .pg-docs {
     max-width: 860px;
     padding: 16px 20px 32px;

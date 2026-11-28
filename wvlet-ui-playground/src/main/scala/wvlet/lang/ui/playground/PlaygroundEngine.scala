@@ -102,6 +102,9 @@ case class RunOutput(
 ):
   def hasError: Boolean = error.nonEmpty
 
+  /** Whether the query compiled, even if it failed to run */
+  def compiled: Boolean = logicalPlan.nonEmpty
+
   /** The `test` results of the run */
   def tests: Seq[Check.Test] = checks.collect { case t: Check.Test =>
     t
@@ -303,6 +306,32 @@ class PlaygroundEngine(val scaleFactor: Double = PlaygroundEngine.defaultScaleFa
     end try
 
   end run
+
+  /**
+    * The definitions of a Wvlet text that the cells below it can use (`val`, `model`, `def`,
+    * `type`, ...), each with the text up to the next statement. None when the text doesn't parse
+    */
+  def definitions(text: String): Option[Seq[String]] =
+    try
+      val unit = CompilationUnit.fromWvletString(text)
+      val r = Compiler.parseOnly(compilerFor(DBType.Wvlet).compilerOptions).compileSingleUnit(unit)
+      Option.when(!r.hasFailures) {
+        val statements =
+          unit.unresolvedPlan match
+            case p: PackageDef =>
+              p.statements
+            case p =>
+              List(p)
+        val ends = statements.drop(1).map(_.span.start) :+ text.length
+        statements
+          .zip(ends)
+          .collect { case (s: LanguageStatement, end) =>
+            text.slice(s.span.start, end).trim
+          }
+      }
+    catch
+      case NonFatal(e) =>
+        None
 
   /** Convert a SQL query to Wvlet */
   def toWvlet(sql: String): String =

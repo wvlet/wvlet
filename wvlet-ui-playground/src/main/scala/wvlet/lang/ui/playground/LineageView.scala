@@ -100,14 +100,14 @@ object LineageLayout:
     (textX + math.max(label, detail).toInt + 12).max(minNodeW).min(maxNodeW)
 
 /**
-  * The Lineage tab: the file's tables and seeds, the models built from them, and the queries that
+  * The Lineage panel: the file's tables and seeds, the models built from them, and the queries that
   * read the models, as a top-down graph. Hovering a node highlights what it reads and what reads
   * it; clicking it selects its definition in the editor.
   */
 class LineageView(state: PlaygroundState) extends RxElement:
   import LineageLayout.*
 
-  // Keep the last graph while the query has compile errors, as the SQL tab does
+  // Keep the last graph while the query has compile errors, as the SQL panel does
   private val lineage = Rx.variable(ModelLineage())
   private val hovered = Rx.variable(Option.empty[String])
 
@@ -132,7 +132,7 @@ class LineageView(state: PlaygroundState) extends RxElement:
     private def nonEmpty: Boolean = !l.isEmpty
 
   override def render: RxElement = div(
-    cls -> "pg-output__view pg-plan pg-lineage",
+    cls -> "pg-plan pg-lineage",
     div(
       cls -> "pg-plan__caption",
       "How tables and seeds flow into models and queries, the dependency graph wvlet build derives from model references. Hover a node to trace it; click it to select its definition."

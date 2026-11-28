@@ -20,13 +20,12 @@ import wvlet.uni.rx.Rx
 import wvlet.uni.ui.Input
 
 /**
-  * The Docs tab of the output panel: every stdlib function by category. A function opens as a
+  * The Docs panel of the output panel: every stdlib function by category. A function opens as a
   * notebook of its docs and examples.
   */
 class DocsPanel(state: PlaygroundState) extends RxElement:
 
   override def render: RxElement = div(
-    cls -> "pg-output__view pg-docs-view",
     div(
       cls -> "pg-docs",
       h2(cls -> "pg-docs__title", "Standard library"),

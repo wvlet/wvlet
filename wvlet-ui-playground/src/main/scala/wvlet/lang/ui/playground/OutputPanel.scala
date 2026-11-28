@@ -29,9 +29,9 @@ import wvlet.lang.engine.plan.Optimization
 import scala.scalajs.js
 
 /**
-  * The panel beside the editor: the translation of the query (Wvlet to SQL in a chosen dialect, or
-  * SQL to Wvlet), its logical plan, the engine's physical plan, and the lineage of the file's
-  * models.
+  * The panels beside the editor, any number of them open and stacked: the translation of the query
+  * (Wvlet to SQL in a chosen dialect, or SQL to Wvlet), its logical plan, the engine's physical
+  * plan, the lineage of the file's models, the rows of its debug blocks, and the function docs.
   */
 class OutputPanel(state: PlaygroundState) extends RxElement:
 
@@ -49,7 +49,9 @@ class OutputPanel(state: PlaygroundState) extends RxElement:
           "wvlet"
       },
     theme = state.theme,
-    readOnly = true
+    readOnly = true,
+    autoHeight = Some((22, 100000)),
+    lineNumbers = true
   )
 
   private def translated(out: RunOutput): String =
@@ -74,125 +76,142 @@ class OutputPanel(state: PlaygroundState) extends RxElement:
           translationText := translated(out)
       }
 
-  override def render: RxElement =
-    val tabs = TabList(
-      state.outputTab,
-      label = "Output",
-      tabs = OutputTab
-        .values
-        .toSeq
-        .map {
-          case OutputTab.Translation =>
-            Tab(
-              OutputTab.Translation,
-              state
-                .mode
-                .map {
-                  case InputMode.Wvlet =>
-                    "SQL"
-                  case InputMode.SQL =>
-                    "Wvlet"
-                }
-            )
-          case OutputTab.Debug =>
-            Tab(
-              OutputTab.Debug,
-              OutputTab.Debug.label,
-              state
-                .output
-                .map { out =>
-                  val n = out.debugBlocks.size
-                  if n == 0 then
-                    span()
-                  else
-                    span(cls -> "pg-badge pg-badge--muted", n.toString)
-                }
-            )
-          case t =>
-            Tab(t, t.label)
+  private def titleOf(t: OutputTab): Rx[String] = state
+    .mode
+    .map { m =>
+      if t == OutputTab.Translation && m == InputMode.SQL then
+        InputMode.Wvlet.label
+      else
+        t.label
+    }
+
+  private def debugCount: Rx[RxElement] = state
+    .output
+    .map { out =>
+      val n = out.debugBlocks.size
+      if n == 0 then
+        span()
+      else
+        span(cls -> "pg-badge pg-badge--muted", n.toString)
+    }
+
+  // A button per panel: several can be on
+  private def toggle(t: OutputTab): RxElement = button(
+    tpe             -> "button",
+    cls             -> "pg-panel-toggle",
+    aria("pressed") -> state.isPanelOpen(t).map(_.toString),
+    onclick         -> { () =>
+      state.togglePanel(t)
+    },
+    titleOf(t),
+    when(t == OutputTab.Debug, debugCount)
+  )
+
+  // The controls in a panel's header
+  private def controls(t: OutputTab): RxElement =
+    t match
+      case OutputTab.Translation =>
+        span(
+          cls -> "pg-toolbar",
+          state
+            .mode
+            .map {
+              case InputMode.Wvlet =>
+                Select(state.dialect, options = SqlDialect.values.toSeq, optionLabel = _.label)
+                  .withLabel("SQL dialect")
+              case InputMode.SQL =>
+                span()
+            },
+          copyButton(translationText.get)
+        )
+      case OutputTab.LogicalPlan =>
+        span(cls -> "pg-toolbar", copyButton(state.output.get.logicalPlan))
+      case OutputTab.PhysicalPlan =>
+        span(cls -> "pg-toolbar", columnsToggle, copyButton(enginePlanText))
+      case OutputTab.Lineage | OutputTab.Debug | OutputTab.Docs =>
+        span()
+
+  private def content(t: OutputTab): RxElement =
+    t match
+      case OutputTab.Translation =>
+        translation
+      case OutputTab.LogicalPlan =>
+        div(
+          cls -> "pg-plan",
+          div(
+            cls -> "pg-plan__caption",
+            "The compiler's logical plan, read top-down in data-flow order. Click a line number to select its source."
+          ),
+          PlanView(
+            state.output.map(_.logicalPlan),
+            "No plan: fix the query errors first.",
+            onSourceLine = n => state.revealLine(n)
+          )
+        )
+      case OutputTab.PhysicalPlan =>
+        enginePanel
+      case OutputTab.Lineage =>
+        LineageView(state)
+      case OutputTab.Debug =>
+        DebugPanel(state)
+      case OutputTab.Docs =>
+        DocsPanel(state)
+
+  private def section(t: OutputTab): RxElement = div(
+    cls           -> "pg-out",
+    data("panel") -> t.toString,
+    data("open")  -> state.isPanelOpen(t).map(_.toString),
+    div(
+      cls -> "pg-out__header",
+      span(cls -> "pg-panel-title", titleOf(t)),
+      span(cls -> "pg-grow"),
+      controls(t),
+      button(
+        tpe           -> "button",
+        cls           -> "pg-cell-btn",
+        aria("label") -> titleOf(t).map(n => s"Close ${n}"),
+        titleAttr     -> "Close this panel",
+        onclick       -> { () =>
+          state.closePanel(t)
+        },
+        "✕"
+      )
+    ),
+    if t == OutputTab.Translation then
+      // The editor stays mounted (hidden) so Monaco keeps its state while the panel is closed
+      content(t)
+    else
+      state
+        .isPanelOpen(t)
+        .map { open =>
+          if open then
+            content(t)
+          else
+            span()
+        }
+  )
+
+  override def render: RxElement = div(
+    cls -> "pg-output",
+    div(
+      cls           -> "pg-panel-header pg-panel-toggles",
+      role          -> "group",
+      aria("label") -> "Panels to show",
+      OutputTab.values.toSeq.map(toggle)
+    ),
+    div(
+      cls -> "pg-output__body",
+      OutputTab.values.toSeq.map(section),
+      state
+        .hasOpenPanel
+        .map { open =>
+          if open then
+            span()
+          else
+            div(cls -> "pg-result__empty", "No panel is open. Pick one or more above.")
         }
     )
-    div(
-      cls -> "pg-output",
-      div(
-        cls -> "pg-panel-header",
-        tabs,
-        span(cls -> "pg-grow"),
-        state
-          .outputTab
-          .map {
-            case OutputTab.Translation =>
-              span(
-                cls -> "pg-toolbar",
-                state
-                  .mode
-                  .map {
-                    case InputMode.Wvlet =>
-                      Select(
-                        state.dialect,
-                        options = SqlDialect.values.toSeq,
-                        optionLabel = _.label
-                      ).withLabel("SQL dialect")
-                    case InputMode.SQL =>
-                      span()
-                  },
-                copyButton(translationText.get)
-              )
-            case OutputTab.LogicalPlan =>
-              span(cls -> "pg-toolbar", columnsToggle, copyButton(state.output.get.logicalPlan))
-            case OutputTab.PhysicalPlan =>
-              span(cls -> "pg-toolbar", columnsToggle, copyButton(enginePlanText))
-            case OutputTab.Lineage | OutputTab.Debug | OutputTab.Docs =>
-              span()
-          }
-      ),
-      div(
-        cls -> "pg-output__body",
-        // The editor stays mounted (hidden) so Monaco keeps its state across tabs
-        div(
-          cls       -> "pg-output__view",
-          styleAttr ->
-            state
-              .outputTab
-              .map(t =>
-                if t == OutputTab.Translation then
-                  ""
-                else
-                  "display: none"
-              ),
-          translation
-        ),
-        state
-          .outputTab
-          .map {
-            case OutputTab.Translation =>
-              span()
-            case OutputTab.LogicalPlan =>
-              div(
-                cls -> "pg-output__view pg-plan",
-                div(
-                  cls -> "pg-plan__caption",
-                  "The compiler's logical plan, read top-down in data-flow order. Click a line number to select its source."
-                ),
-                PlanView(
-                  state.output.map(_.logicalPlan),
-                  "No plan: fix the query errors first.",
-                  onSourceLine = n => state.revealLine(n)
-                )
-              )
-            case OutputTab.PhysicalPlan =>
-              enginePanel
-            case OutputTab.Lineage =>
-              LineageView(state)
-            case OutputTab.Debug =>
-              DebugPanel(state)
-            case OutputTab.Docs =>
-              DocsPanel(state)
-          }
-      )
-    )
-
-  end render
+  )
 
   private def columnsToggle: RxElement = label(
     cls       -> "pg-check",
@@ -225,7 +244,7 @@ class OutputPanel(state: PlaygroundState) extends RxElement:
       tabs = EngineStage.values.toSeq.map(s => Tab(s, s.label))
     )
     div(
-      cls -> "pg-output__view pg-plan",
+      cls -> "pg-plan",
       div(cls -> "pg-engine-stages", stages),
       div(cls -> "pg-plan__caption", state.engineStage.map(_.description)),
       PlanView(

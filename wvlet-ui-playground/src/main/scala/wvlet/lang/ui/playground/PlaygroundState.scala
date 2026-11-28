@@ -30,16 +30,7 @@ import wvlet.uni.ui.ColorScheme
 import scala.scalajs.js
 import scala.util.Try
 
-/** The tabs of the output panel beside the editor */
-enum OutputTab(val label: String) derives StorageCodec:
-  case Translation  extends OutputTab("SQL")
-  case LogicalPlan  extends OutputTab("Plan")
-  case PhysicalPlan extends OutputTab("Engine")
-  case Lineage      extends OutputTab("Lineage")
-  case Debug        extends OutputTab("Debug")
-  case Docs         extends OutputTab("Docs")
-
-/** The stage of the engine's plan shown in the Engine tab */
+/** The stage of the engine's plan shown in the Engine panel */
 enum EngineStage(val label: String, val description: String) derives StorageCodec:
   case Optimized
       extends EngineStage(
@@ -74,21 +65,37 @@ class PlaygroundState extends LogSupport:
   import PlaygroundState.*
 
   // Layout, kept across visits. Until a light or dark pick, the theme follows the OS
-  val theme: RxVar[ColorScheme]     = Storage.local(s"${prefix}theme", ColorScheme.System)
-  val sidebarOpen: RxVar[Boolean]   = Storage.local(s"${prefix}sidebarOpen", true)
-  val sidebarWidth: RxVar[Int]      = Storage.local(s"${prefix}sidebarWidth", sidebarRange.default)
-  val outputOpen: RxVar[Boolean]    = Storage.local(s"${prefix}outputOpen", true)
-  val outputWidth: RxVar[Int]       = Storage.local(s"${prefix}outputWidth", outputRange.default)
-  val outputTab: RxVar[OutputTab]   = Storage.local(s"${prefix}outputTab", OutputTab.Translation)
-  val sidebarTab: RxVar[SidebarTab] = Rx.variable(SidebarTab.Examples)
-  val dialect: RxVar[SqlDialect]    = Rx.variable(SqlDialect.DuckDB)
+  val theme: RxVar[ColorScheme]   = Storage.local(s"${prefix}theme", ColorScheme.System)
+  val sidebarOpen: RxVar[Boolean] = Storage.local(s"${prefix}sidebarOpen", true)
+  val sidebarWidth: RxVar[Int]    = Storage.local(s"${prefix}sidebarWidth", sidebarRange.default)
+  val outputOpen: RxVar[Boolean]  = Storage.local(s"${prefix}outputOpen", true)
+  val outputWidth: RxVar[Int]     = Storage.local(s"${prefix}outputWidth", outputRange.default)
+  private val pickedPanels: RxVar[Set[OutputTab]] =
+    Storage.local(
+      s"${prefix}outputPanels",
+      OutputPanels.fromSavedTab(
+        Try(Option(dom.window.localStorage.getItem(s"${prefix}outputTab"))).toOption.flatten
+      )
+    )(using OutputPanels.codec)
+
+  private val autoDebug: RxVar[Boolean] = Rx.variable(false)
+
+  // One variable per panel, so opening a panel doesn't render the others again
+  private val panelOpen: Map[OutputTab, RxVar[Boolean]] =
+    OutputTab.values.map(t => t -> Rx.variable(panels.isOpen(t))).toMap
+
+  // Also follows a change of the saved layout in another browser tab
+  pickedPanels.run(_ => syncPanels())
+
+  val sidebarTab: RxVar[SidebarTab]   = Rx.variable(SidebarTab.Examples)
+  val dialect: RxVar[SqlDialect]      = Rx.variable(SqlDialect.DuckDB)
   val engineStage: RxVar[EngineStage] = Storage.local(
     s"${prefix}engineStage",
     EngineStage.Optimized
   )
 
   val showPlanColumns: RxVar[Boolean] = Storage.local(s"${prefix}showPlanColumns", false)
-  // Engine optimizations turned off in the Engine tab
+  // Engine optimizations turned off in the Engine panel
   val disabledOptimizations: RxVar[Set[Optimization]] = Rx.variable(Set.empty)
 
   val scaleFactor: RxVar[Double] = Rx.variable(PlaygroundEngine.defaultScaleFactor)
@@ -103,7 +110,7 @@ class PlaygroundState extends LogSupport:
   val status: RxVar[String]                  = Rx.variable("Generating TPC-H tables...")
   val filter: RxVar[String]                  = Rx.variable("")
   val selectedExample: RxVar[Option[String]] = Rx.variable(None)
-  // The Docs tab: its search text and the selected function's StdLibEntry.key
+  // The Docs panel: its search text and the selected function's StdLibEntry.key
   val referenceFilter: RxVar[String]          = Rx.variable("")
   val selectedFunction: RxVar[Option[String]] = Rx.variable(None)
   // The search text of the sidebar's function list
@@ -189,18 +196,74 @@ class PlaygroundState extends LogSupport:
   /** The notebook as text: what a share link and a saved file hold */
   def notebookText: String = NotebookText.render(cells.get.map(_.source)).text
 
-  /** Run every code cell in order, then show the first one's output */
-  def runAll(opened: Boolean = false): Unit =
-    val code = cells.get.filter(_.isCode)
-    code.foreach(c => runCell(c, opened = opened))
-    code
-      .headOption
-      .foreach { c =>
-        focus(c)
+  private def panels: OutputPanels = OutputPanels(pickedPanels.get, autoDebug.get)
+
+  private def syncPanels(): Unit = panelOpen.foreach { (t, v) =>
+    val open = panels.isOpen(t)
+    if v.get != open then
+      v := open
+  }
+
+  private def updatePanels(f: OutputPanels => OutputPanels): Unit =
+    val p = f(panels)
+    autoDebug := p.autoDebug
+    if p.picked != pickedPanels.get then
+      pickedPanels := p.picked
+    syncPanels()
+
+  /** Whether a panel of the right panel is open */
+  def isPanelOpen(t: OutputTab): Rx[Boolean] = panelOpen(t)
+
+  /** Whether any panel is open */
+  def hasOpenPanel: Rx[Boolean] = pickedPanels.join(autoDebug).map((p, d) => p.nonEmpty || d)
+
+  /** Close a panel, also the Debug panel that opened by itself */
+  def closePanel(t: OutputTab): Unit = updatePanels(_.close(t))
+
+  /** Open a panel beside the others and scroll the right panel to it */
+  def showPanel(t: OutputTab): Unit =
+    outputOpen := true
+    updatePanels(_.open(t))
+    scrollToPanel(t)
+
+  // Scrolls only the right panel, not the page
+  private def scrollToPanel(t: OutputTab): Unit =
+    js.timers
+      .setTimeout(0) {
+        Option(dom.document.querySelector(s".pg-out[data-panel='${t}']"))
+          .map(_.asInstanceOf[dom.html.Element])
+          .foreach { e =>
+            e.parentElement.scrollTop = e.offsetTop
+          }
       }
 
+  /** Close an open panel, or open a closed one and scroll to it */
+  def togglePanel(t: OutputTab): Unit =
+    if panels.isOpen(t) then
+      closePanel(t)
+    else
+      showPanel(t)
+
+  /** Run every code cell in order, then show the first one's output */
+  def runAll(opened: Boolean = false): Unit =
+    clearStale()
+    val code = cells.get.filter(_.isCode)
+    val outs = code.flatMap(c => execute(c, None, QuerySelection.Single, opened).map(c -> _))
+    // Publish one output only: each one renders every open panel
+    outs.lastOption.foreach(showStatus(_, _))
+    outs.headOption.foreach(showOutput(_, _))
+    // Every cell just ran in order
+    clearStale()
+    if opened then
+      val hasDebug = code.exists(_.hadDebugBlocks)
+      updatePanels(_.withDebugBlocks(hasDebug))
+      if hasDebug then
+        outputOpen := true
+        // Below the panels the user opened
+        scrollToPanel(OutputTab.Debug)
+
   /** Run the focused cell again, e.g., after the dialect changed */
-  def rerun(): Unit = focusedCell.foreach(c => runCell(c))
+  def rerun(): Unit = focusedCell.filter(_.output.get.nonEmpty).foreach(repeat)
 
   def focusedCell: Option[Cell] = focused.get.flatMap(id => cells.get.find(_.id == id))
 
@@ -209,23 +272,95 @@ class PlaygroundState extends LogSupport:
     if !focused.get.contains(c.id) then
       focused := Some(c.id)
       c.output.get.foreach(o => output := o)
+      // The cell ran before the dialect or the optimizations changed, or before the cells above
+      // gained or lost lines, which its plan lines refer to
+      if c.output.get.nonEmpty && (!c.lastSettings.contains(settings) || isShifted(c)) then
+        if isBlocked(c) then
+          stale += c.id
+          runStaleAfter(0)
+        else
+          repeat(c)
+
+  // A run would show the error of a broken cell above, or run an edit before typing stops
+  private def isBlocked(c: Cell): Boolean =
+    mode.get == InputMode.Wvlet && {
+      val (above, rest) = cells.get.span(_.id != c.id)
+      above.exists(a => a.hasCode && !a.compiled) || (above ++ rest.take(1)).exists(_.isEdited)
+    }
+
+  private def isShifted(c: Cell): Boolean =
+    val cs = cells.get
+    mode.get == InputMode.Wvlet &&
+    NotebookText.render(cs.map(_.source)).startLines(cs.indexOf(c)) != c.lineOffset + 1
+
+  private def settings: RunSettings = RunSettings(dialect.get, disabledOptimizations.get)
+
+  // Run a cell as its last run did. The focus and the status stay
+  private def repeat(c: Cell): Unit = execute(c, c.lastPosition, c.lastSelection).foreach { out =>
+    if focused.get.contains(c.id) then
+      output := out
+  }
 
   /**
     * Run a code cell. It compiles with the cells above it, so their vals and models are in scope,
     * and runs the statement at `position` (a line of the cell), by default the cell's last one.
-    *
-    * @param opened
-    *   true when the notebook was just opened (an example or a shared link), not edited
+    * When its definitions changed, the cells below run again, too.
     */
   def runCell(
       c: Cell,
       position: Option[LinePosition] = None,
-      selection: QuerySelection = QuerySelection.Single,
-      opened: Boolean = false
+      selection: QuerySelection = QuerySelection.Single
   ): Unit =
+    val hadDebug = c.hadDebugBlocks
+    execute(c, position, selection).foreach { out =>
+      show(c, out)
+      // An edit that adds a cell's first debug block opens the Debug panel
+      if c.hadDebugBlocks && !hadDebug then
+        outputOpen := true
+        updatePanels(_.withDebugBlocks(true))
+        scrollToPanel(OutputTab.Debug)
+    }
+
+  // Show a cell's run in the right panel and the status bar
+  private def show(c: Cell, out: RunOutput): Unit =
+    showOutput(c, out)
+    showStatus(c, out)
+
+  private def showOutput(c: Cell, out: RunOutput): Unit =
+    focused := Some(c.id)
+    output  := out
+
+  private def showStatus(c: Cell, out: RunOutput): Unit =
+    val failed =
+      c.checksOf(out).count(_.isFailure) match
+        case 0 =>
+          ""
+        case 1 =>
+          " · 1 check failed"
+        case n =>
+          s" · ${n} checks failed"
+    status := (
+      if out.hasError then
+        "Error"
+      else
+        out.result.map(r => f"${r.totalRows}%,d rows").getOrElse("Done") + failed
+    )
+
+  /**
+    * Run a code cell and keep its output, without showing it
+    *
+    * @param opened
+    *   true when the notebook was just opened (an example or a shared link), not edited
+    */
+  private def execute(
+      c: Cell,
+      position: Option[LinePosition],
+      selection: QuerySelection,
+      opened: Boolean = false
+  ): Option[RunOutput] =
     val cs = cells.get
     val i  = cs.indexWhere(_.id == c.id)
-    if i >= 0 && c.isCode then
+    Option.when(i >= 0 && c.isCode) {
       // SQL cells run on their own; Wvlet cells compile with the cells above them. Line numbers
       // follow the whole notebook's layout, the one revealLine maps lines back with
       val (text, offset) =
@@ -235,7 +370,10 @@ class PlaygroundState extends LogSupport:
           case InputMode.Wvlet =>
             NotebookText.upToCell(cs.map(_.source), i)
       c.lineOffset = offset
-      val local = position.filter(_.line > 0).getOrElse(LinePosition(c.lastLine, 1))
+      c.lastPosition = position
+      c.lastSelection = selection
+      c.lastSettings = Some(settings)
+      val local = position.filter(c.isInText).getOrElse(LinePosition(c.lastLine, 1))
       val ran   = engine.run(
         text,
         mode.get,
@@ -255,58 +393,113 @@ class PlaygroundState extends LogSupport:
       c.lastRunText = c.text.get
       c.output := Some(out)
       c.runCount.update(_ + 1)
-      focused := Some(c.id)
-      output  := out
-      showDebugTab(c, out, opened)
-      val failed =
-        c.checksOf(out).count(_.isFailure) match
-          case 0 =>
-            ""
-          case 1 =>
-            " · 1 check failed"
-          case n =>
-            s" · ${n} checks failed"
-      status := (
-        if out.hasError then
-          "Error"
+      if opened || !out.hasError then
+        c.hadDebugBlocks = c.checksOf(out).exists(_.isInstanceOf[Check.Debug])
+      stale -= c.id
+      val defs =
+        if ran.compiled && mode.get == InputMode.Wvlet then
+          engine.definitions(c.text.get)
         else
-          out.result.map(r => f"${r.totalRows}%,d rows").getOrElse("Done") + failed
+          None
+      val before      = c.definitions
+      val wasCompiled = c.compiled
+      c.compiled = ran.compiled
+      defs.foreach { d =>
+        c.definitions = d
+        if !opened then
+          markStale(i + 1, before, d, wasCompiled)
+      }
+      // This run may be the edit that the stale cells waited for
+      runStaleAfter(0)
+      out
+    }
+
+  end execute
+
+  // Cells to run again because a cell above them changed
+  private var stale: Set[Int]                                = Set.empty
+  private var staleTimer: Option[js.timers.SetTimeoutHandle] = None
+
+  private def clearStale(): Unit =
+    staleTimer.foreach(js.timers.clearTimeout)
+    staleTimer = None
+    stale = Set.empty
+
+  private def statusOf(cs: Seq[Cell]): Seq[StaleCells.Status] = cs
+    .filter(_.hasCode)
+    .map(c => StaleCells.Status(c.id, c.compiled))
+
+  // Queue the cells from index `from` that the change of the cell above them affects
+  private def markStale(
+      from: Int,
+      before: Seq[String],
+      after: Seq[String],
+      wasCompiled: Boolean
+  ): Unit =
+    if mode.get == InputMode.Wvlet then
+      stale = stale ++ StaleCells.below(statusOf(cells.get.drop(from)), before, after, wasCompiled)
+      runStaleAfter(0)
+
+  // Run the stale cells from the top, each in its own task, so typing stays responsive
+  private def runStaleAfter(millis: Double): Unit =
+    staleTimer.foreach(js.timers.clearTimeout)
+    staleTimer = None
+    if stale.nonEmpty then
+      staleTimer = Some(
+        js.timers
+          .setTimeout(millis) {
+            staleTimer = None
+            val cs = cells.get
+            stale = stale.intersect(statusOf(cs).map(_.id).toSet)
+            // An edit that hasn't run yet goes first: the cells below compile with its text
+            val editing = cs.exists(_.isEdited)
+            StaleCells
+              .next(statusOf(cs), stale)
+              .filterNot(_ => editing)
+              .flatMap(id => cs.find(_.id == id))
+              .foreach { c =>
+                repeat(c)
+                runStaleAfter(0)
+              }
+          }
       )
-    end if
 
-  end runCell
+  /** The text of a cell is being edited: the stale cells wait until typing stops */
+  def onTyping(): Unit = runStaleAfter(PlaygroundState.typingPause)
 
-  // The right panel shows the Debug tab when a newly opened cell has `debug` blocks, or when an
-  // edit adds a cell's first one
-  private def showDebugTab(c: Cell, out: RunOutput, opened: Boolean): Unit =
-    if opened || !out.hasError then
-      val hasDebug = c.checksOf(out).exists(_.isInstanceOf[Check.Debug])
-      if hasDebug && (opened || !c.hadDebugBlocks) then
-        outputOpen := true
-        outputTab  := OutputTab.Debug
-      else if opened && !hasDebug && outputTab.get == OutputTab.Debug then
-        outputTab := OutputTab.Translation
-      c.hadDebugBlocks = hasDebug
+  /** A cell lost its text: the cells below may have read its definitions */
+  def clearCell(c: Cell): Unit =
+    c.output := None
+    c.hadDebugBlocks = false
+    dropDefinitions(c, cells.get.indexWhere(_.id == c.id) + 1)
+
+  private def dropDefinitions(c: Cell, from: Int): Unit =
+    val (before, wasCompiled) = (c.definitions, c.compiled)
+    c.definitions = Nil
+    c.compiled = true
+    markStale(from, before, Nil, wasCompiled)
 
   /**
-    * Show the `debug` block at a 1-origin line of the notebook text: the right panel opens on the
-    * Debug tab of the block's cell, scrolled to the block, which flashes
+    * Show the `debug` block at a 1-origin line of a cell: the right panel opens the Debug panel of
+    * the block's cell, scrolled to the block, which flashes
     */
   def showDebugBlock(c: Cell, line: Int): Unit =
+    // This may run the cell again, at another offset in the notebook
     focus(c)
+    val notebookLine = line + c.lineOffset
     outputOpen := true
-    outputTab  := OutputTab.Debug
-    // After the tab renders
+    updatePanels(_.open(OutputTab.Debug))
+    // After the panel renders
     js.timers
       .setTimeout(0) {
-        Option(dom.document.querySelector(s""".pg-run-checks [data-line="${line}"]""")).foreach {
-          e =>
+        Option(dom.document.querySelector(s""".pg-run-checks [data-line="${notebookLine}"]"""))
+          .foreach { e =>
             e.asInstanceOf[js.Dynamic].scrollIntoView(js.Dynamic.literal(block = "nearest"))
             e.classList.remove("pg-run-check--flash")
             // Restart the animation on a repeated click
             e.asInstanceOf[js.Dynamic].offsetWidth
             e.classList.add("pg-run-check--flash")
-        }
+          }
       }
 
   /** Select a 1-origin line of the notebook text in its cell's editor */
@@ -336,9 +529,11 @@ class PlaygroundState extends LogSupport:
     c
 
   def deleteCell(c: Cell): Unit =
+    val i = cells.get.indexWhere(_.id == c.id)
     cells.update(_.filterNot(_.id == c.id))
     if focused.get.contains(c.id) then
       focused := None
+    dropDefinitions(c, i)
 
   /** Switch the language; each code cell is converted between Wvlet and SQL when it can be */
   def switchMode(m: InputMode): Unit =
@@ -377,18 +572,17 @@ class PlaygroundState extends LogSupport:
         s"${base}#${m}=${js.URIUtils.encodeURIComponent(text)}"
 
   /**
-    * Show the Docs tab of the right panel, its search set to `query`: what a `#docs` (or
+    * Show the Docs panel of the right panel, its search set to `query`: what a `#docs` (or
     * `#docs=date`) link in a text cell opens
     */
   def showDocs(query: String = ""): Unit =
     referenceFilter := query
-    outputOpen      := true
-    outputTab       := OutputTab.Docs
+    showPanel(OutputTab.Docs)
     // On a phone the panel is below the notebook; bring it into view after it renders
     if isNarrow then
       js.timers
         .setTimeout(0) {
-          Option(dom.document.querySelector(".pg-docs-view")).foreach { e =>
+          Option(dom.document.querySelector(".pg-out[data-panel='Docs']")).foreach { e =>
             e.asInstanceOf[js.Dynamic].scrollIntoView(js.Dynamic.literal(block = "start"))
           }
         }
@@ -443,6 +637,9 @@ class PlaygroundState extends LogSupport:
 end PlaygroundState
 
 object PlaygroundState:
+  /** A cell runs this long after typing stops */
+  val typingPause: Double = 400
+
   private val prefix = "wvlet-playground."
 
   /** The widest screen that gets the stacked phone layout; matches `index.css` */
