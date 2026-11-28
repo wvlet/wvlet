@@ -87,6 +87,20 @@ class EngineFlowExecutorTest extends UniTest:
     stageRows(result, "all").size shouldBe 3
   }
 
+  test("record stage row counts and timings on the engine") {
+    val registry    = FlowRunRegistry(Files.createTempDirectory("wv-engine-flow-rows"))
+    val (flow, ctx) = compileFlow("""flow EngineRowsFlow = {
+        |  stage src = from [[1], [2], [3], [4]] as t(id)
+        |  stage out = from src | where id > 3
+        |}""".stripMargin)
+    given Context = ctx
+    val result    = FlowExecutor(engine, workEnv, registry = Some(registry)).execute(flow)
+    result.isSuccess shouldBe true
+    val stages = registry.get(result.runId).get.stages
+    stages.map(_.rows) shouldBe List(Some(4L), Some(1L))
+    stages.forall(s => s.startedAtMillis.isDefined && s.finishedAtMillis.isDefined) shouldBe true
+  }
+
   test("pass a sensor whose condition holds on the engine") {
     val (flow, ctx) = compileFlow("""flow EngineSensorFlow = {
         |  stage src = from [[10], [0]] as t(x)
@@ -129,6 +143,42 @@ class EngineFlowExecutorTest extends UniTest:
     stageRows(resumed, "out").size shouldBe 2
   }
 
+  test("keep the timings and rows of stages reused by a resumed run") {
+    val registry    = FlowRunRegistry(Files.createTempDirectory("wv-engine-flow-resume-times"))
+    val (flow, ctx) = compileFlow("""flow EngineResumeTimesFlow = {
+        |  stage src = from [[1], [2]] as t(id)
+        |  stage out = from src | where id > 1
+        |}""".stripMargin)
+    given Context = ctx
+    val first     = FlowExecutor(engine, workEnv, registry = Some(registry)).execute(flow)
+    val record    = registry.get(first.runId).get
+    // As if `out` had failed long ago
+    val past = record.copy(
+      state = FlowRunRecord.STATE_FAILED,
+      stages = List(
+        record.stages(0).copy(startedAtMillis = Some(100L), finishedAtMillis = Some(150L)),
+        StageRunRecord(
+          "out",
+          "failed",
+          1,
+          startedAtMillis = Some(160L),
+          finishedAtMillis = Some(170L)
+        )
+      )
+    )
+    val resumed = FlowExecutor(engine, workEnv, registry = Some(registry)).execute(
+      flow,
+      resumeFrom = Some(past)
+    )
+    val List(src, out) = registry.get(resumed.runId).get.stages: @unchecked
+    src.startedAtMillis shouldBe Some(100L)
+    src.finishedAtMillis shouldBe Some(150L)
+    src.rows shouldBe Some(2L)
+    // A re-executed stage is timed afresh
+    (out.startedAtMillis.get > 170L) shouldBe true
+    out.rows shouldBe Some(1L)
+  }
+
   test("record one row per item of an activity stage on the engine") {
     val echo =
       new ActivityExecutor:
@@ -141,8 +191,16 @@ class EngineFlowExecutorTest extends UniTest:
         |  stage calls = from src | for each _.name activity 'test.echo'
         |}""".stripMargin)
     given Context = ctx
-    val result    = FlowExecutor(engine, workEnv, activityExecutors = List(echo)).execute(flow)
+    val registry  = FlowRunRegistry(Files.createTempDirectory("wv-engine-flow-activity"))
+    val result    = FlowExecutor(
+      engine,
+      workEnv,
+      activityExecutors = List(echo),
+      registry = Some(registry)
+    ).execute(flow)
     result.isSuccess shouldBe true
+    // The row count of an activity stage is its item count
+    registry.get(result.runId).get.stages.map(_.rows) shouldBe List(Some(3L), Some(2L))
     val rows = stageRows(result, "calls")
     rows.map(_("item_key")).toSet shouldBe Set("a", "b")
     rows.map(_("state")).toSet shouldBe Set("succeeded")

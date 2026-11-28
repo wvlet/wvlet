@@ -19,6 +19,7 @@ import wvlet.lang.model.expr.LongLiteral
 import wvlet.lang.model.expr.SingleQuoteString
 import wvlet.lang.model.plan.FlowDef
 import wvlet.lang.model.plan.StageDef
+import wvlet.lang.connector.duckdb.DuckDBConnector
 import wvlet.lang.runner.connector.ConnectorProvider
 import wvlet.uni.test.UniTest
 
@@ -791,6 +792,103 @@ class FlowExecutorTest extends UniTest:
     record.stages.map(_.name) shouldBe List("src", "out")
     record.stages.map(_.state).distinct shouldBe List("success")
     registry.latestRunOf("RecordedFlow").get.runId shouldBe result.runId
+  }
+
+  test("record stage timings and row counts") {
+    val registry = FlowRunRegistry(java.nio.file.Files.createTempDirectory("wv-flow-reg"))
+    val result   = runFlow(
+      """flow TimedFlow = {
+        |  stage src = from [[1], [2], [3]] as t(id)
+        |  stage out = from src | where id > 1
+        |}""".stripMargin,
+      registry = Some(registry)
+    )
+    val record = registry.get(result.runId).get
+    record.stages.map(_.rows) shouldBe List(Some(3L), Some(2L))
+    record
+      .stages
+      .foreach { s =>
+        val started  = s.startedAtMillis.getOrElse(fail(s"${s.name} has no start time"))
+        val finished = s.finishedAtMillis.getOrElse(fail(s"${s.name} has no finish time"))
+        (started >= record.startedAtMillis) shouldBe true
+        (finished >= started) shouldBe true
+      }
+    // A stage starts after the stage it reads has finished
+    (record.stages(1).startedAtMillis.get >= record.stages(0).finishedAtMillis.get) shouldBe true
+  }
+
+  test("keep a stage successful and on time when counting its rows is slow or fails") {
+    val (flow, ctx) = compileFlow("""flow SlowCountFlow = {
+        |  stage src with { timeout: 300ms } = from [[1], [2]] as t(id)
+        |  stage out = from src
+        |}""".stripMargin)
+    val slow =
+      new DuckDBConnector(workEnv):
+        override private[lang] def streamJsonRows[U](sql: String)(body: Iterator[String] => U): U =
+          if sql.contains("count(*)") then
+            Thread.sleep(600)
+            if sql.contains("_out") then
+              throw IllegalStateException("count failed")
+          super.streamJsonRows(sql)(body)
+    try
+      val registry = FlowRunRegistry(java.nio.file.Files.createTempDirectory("wv-flow-reg"))
+      val result   = FlowExecutor(slow, workEnv, registry = Some(registry)).execute(flow)(using ctx)
+      result.isSuccess shouldBe true
+      val record = registry.get(result.runId).get
+      record.stages.map(_.attempts) shouldBe List(1, 1)
+      record.stages.map(_.rows) shouldBe List(Some(2L), None)
+      // Neither the stages nor the run wait for the counts
+      (record.stages(1).startedAtMillis.get - record.stages(0).finishedAtMillis.get < 500) shouldBe
+        true
+      (record.finishedAtMillis.get - record.stages(1).finishedAtMillis.get < 500) shouldBe true
+    finally
+      slow.close()
+  }
+
+  test("record a completed run when its caller is interrupted while rows are counted") {
+    val (flow, ctx) = compileFlow("""flow InterruptedCountFlow = {
+        |  stage src = from [[1], [2]] as t(id)
+        |}""".stripMargin)
+    val counting = java.util.concurrent.CountDownLatch(1)
+    val hung     =
+      new DuckDBConnector(workEnv):
+        override private[lang] def streamJsonRows[U](sql: String)(body: Iterator[String] => U): U =
+          counting.countDown()
+          Thread.sleep(10000)
+          super.streamJsonRows(sql)(body)
+    try
+      val registry = FlowRunRegistry(java.nio.file.Files.createTempDirectory("wv-flow-reg"))
+      val caller   = Thread.currentThread()
+      val killer   = Thread(() =>
+        counting.await()
+        // Let the caller reach its wait for the count
+        Thread.sleep(300)
+        caller.interrupt()
+      )
+      killer.start()
+      val result = FlowExecutor(hung, workEnv, registry = Some(registry)).execute(flow)(using ctx)
+      // The interrupt is kept for the caller
+      Thread.interrupted() shouldBe true
+      killer.join()
+      result.isSuccess shouldBe true
+      registry.get(result.runId).get.state shouldBe FlowRunRecord.STATE_SUCCESS
+    finally
+      hung.close()
+  }
+
+  test("record the time of a failed stage without rows") {
+    val registry = FlowRunRegistry(java.nio.file.Files.createTempDirectory("wv-flow-reg"))
+    val result   = runFlow(
+      """flow BrokenTimedFlow = {
+        |  stage broken = from nonexistent_table_xyz
+        |}""".stripMargin,
+      registry = Some(registry)
+    )
+    val stage = registry.get(result.runId).get.stages.head
+    stage.state shouldBe "failed"
+    stage.startedAtMillis.isDefined shouldBe true
+    stage.finishedAtMillis.isDefined shouldBe true
+    stage.rows shouldBe None
   }
 
   test("record failed flow runs with stage errors") {

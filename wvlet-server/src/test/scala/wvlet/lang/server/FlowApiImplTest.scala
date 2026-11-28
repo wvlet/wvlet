@@ -39,7 +39,16 @@ class FlowApiImplTest extends WvletDITest:
         startedAtMillis = 100L,
         finishedAtMillis = Some(150L),
         stages = List(
-          StageRunRecord("src", "success", 1, None, Some("__wv_flow_run1_src")),
+          StageRunRecord(
+            "src",
+            "success",
+            1,
+            None,
+            Some("__wv_flow_run1_src"),
+            startedAtMillis = Some(105L),
+            finishedAtMillis = Some(130L),
+            rows = Some(42L)
+          ),
           StageRunRecord("out", "success", 1, None, Some("__wv_flow_run1_out"))
         ),
         args = Map("segment" -> "'a'"),
@@ -140,6 +149,30 @@ class FlowApiImplTest extends WvletDITest:
     stage.state shouldBe "failed"
     stage.attempts shouldBe 3
     stage.error shouldBe Some("boom")
+  }
+
+  test("expose stage timings and row counts, absent in older records") {
+    val stages = dep[FlowApi].getRun(FlowApi.FlowRunRequest("run1")).stages
+    stages.head.startedAtMillis shouldBe Some(105L)
+    stages.head.finishedAtMillis shouldBe Some(130L)
+    stages.head.rows shouldBe Some(42L)
+    stages.head.elapsedMillis(1000L) shouldBe Some(25L)
+    stages.last.elapsedMillis(1000L) shouldBe None
+  }
+
+  test("list stages only for the requested number of runs per flow") {
+    val api = dep[FlowApi]
+    api.listRuns(FlowApi.FlowRunListRequest()).flatMap(_.stages) shouldBe Nil
+    // Older runs of FlowA
+    val store = FlowRunRegistry.forWorkEnv(dep[WorkEnv])
+    val old   = store.get("run1").get.copy(runId = "run0", startedAtMillis = 50L)
+    store.save(old)
+    try
+      api
+        .listRuns(FlowApi.FlowRunListRequest(flowName = Some("FlowA"), stageRunsPerFlow = 1))
+        .map(r => r.runId -> r.stages.map(_.name)) shouldBe
+        List("run1" -> List("src", "out"), "run0" -> Nil)
+    finally store.delete("run0")
   }
 
   test("surface sensor liveness of a waiting stage") {

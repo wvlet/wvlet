@@ -72,8 +72,27 @@ class PostgresFlowRunStore(jdbcUrl: String, user: String, password: String)
         |  table_name    text,
         |  waiting_since bigint,
         |  last_poll_at  bigint,
+        |  started_at    bigint,
+        |  finished_at   bigint,
+        |  row_count     bigint,
         |  primary key(run_id, ordinal)
         |)""".stripMargin)
+    // Migrate stage tables created before the stage-timing columns were introduced. Looked up
+    // first: even a no-op `alter table` needs the table's owner and locks out other processes
+    val existingStageColumns =
+      Using.resource(
+        stmt.executeQuery(
+          "select column_name from information_schema.columns where table_schema = current_schema() and table_name = 'stages'"
+        )
+      ) { rs =>
+        Iterator.continually(rs).takeWhile(_.next()).map(_.getString(1).toLowerCase).toSet
+      }
+    SQLiteFlowRunStore
+      .optionalStageColumns
+      .filterNot(existingStageColumns.contains)
+      .foreach { column =>
+        stmt.execute(s"alter table stages add column if not exists ${column} bigint")
+      }
   }
 
   override def save(record: FlowRunRecord): Unit = synchronized {
@@ -144,7 +163,7 @@ class PostgresFlowRunStore(jdbcUrl: String, user: String, password: String)
     }
     Using.resource(
       conn.prepareStatement(
-        "insert into stages(run_id, ordinal, name, state, attempts, error, table_name, waiting_since, last_poll_at) values(?, ?, ?, ?, ?, ?, ?, ?, ?)"
+        "insert into stages(run_id, ordinal, name, state, attempts, error, table_name, waiting_since, last_poll_at, started_at, finished_at, row_count) values(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
       )
     ) { ps =>
       def setLongOpt(index: Int, value: Option[Long]): Unit =
@@ -166,6 +185,9 @@ class PostgresFlowRunStore(jdbcUrl: String, user: String, password: String)
           ps.setString(7, s.table.orNull)
           setLongOpt(8, s.waitingSinceMillis)
           setLongOpt(9, s.lastPollAtMillis)
+          setLongOpt(10, s.startedAtMillis)
+          setLongOpt(11, s.finishedAtMillis)
+          setLongOpt(12, s.rows)
           ps.addBatch()
         }
       ps.executeBatch()
@@ -316,7 +338,7 @@ class PostgresFlowRunStore(jdbcUrl: String, user: String, password: String)
   private def stagesOf(runId: String): List[StageRunRecord] =
     Using.resource(
       conn.prepareStatement(
-        "select name, state, attempts, error, table_name, waiting_since, last_poll_at from stages where run_id = ? order by ordinal"
+        "select name, state, attempts, error, table_name, waiting_since, last_poll_at, started_at, finished_at, row_count from stages where run_id = ? order by ordinal"
       )
     ) { ps =>
       ps.setString(1, runId.toLowerCase)
@@ -337,7 +359,10 @@ class PostgresFlowRunStore(jdbcUrl: String, user: String, password: String)
               error = Option(rs.getString(4)),
               table = Option(rs.getString(5)),
               waitingSinceMillis = getLongOpt(6),
-              lastPollAtMillis = getLongOpt(7)
+              lastPollAtMillis = getLongOpt(7),
+              startedAtMillis = getLongOpt(8),
+              finishedAtMillis = getLongOpt(9),
+              rows = getLongOpt(10)
             )
         b.result()
       }

@@ -392,6 +392,12 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
   /** Whether a table of this name is registered (in memory, in the warehouse, or from files) */
   def hasTable(name: String): Boolean = engine.catalog.find(tableKey(name)).isDefined
 
+  /** The rows of the table from its metadata, or None when the table doesn't know them */
+  def rowCount(name: String): Option[Long] = engine
+    .catalog
+    .find(tableKey(name))
+    .flatMap(_.estimatedRows)
+
   /** Create or replace the table with the rows of the query (`create or replace table t as q`) */
   def createTableAs(name: String, query: Relation)(using Context): Unit = guarded {
     registerSchema(writer.saveTo(tableKey(name), query))

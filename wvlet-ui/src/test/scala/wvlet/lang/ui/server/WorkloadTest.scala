@@ -16,6 +16,7 @@ package wvlet.lang.ui.server
 import wvlet.lang.api.v1.flow.FlowApi.FlowGraphFlow
 import wvlet.lang.api.v1.flow.FlowApi.FlowGraphStage
 import wvlet.lang.api.v1.flow.FlowApi.FlowRunSummary
+import wvlet.lang.api.v1.flow.FlowApi.StageRunInfo
 import wvlet.lang.api.v1.query.QueryStatus
 import wvlet.lang.api.v1.query.QuerySummary
 import wvlet.uni.test.UniTest
@@ -129,6 +130,124 @@ class WorkloadTest extends UniTest:
     h.baseline.get.count shouldBe 3
   }
 
+  private def stageRun(
+      start: Long,
+      stage: StageRunInfo,
+      state: String = "success"
+  ): FlowRunSummary = FlowRunSummary(
+    s"r${start}",
+    "f",
+    "f",
+    state,
+    startedAtMillis = start,
+    stages = List(stage)
+  )
+
+  private def timed(start: Long, ms: Long, rows: Option[Long], state: String = "success") =
+    StageRunInfo(
+      "a",
+      state,
+      1,
+      startedAtMillis = Some(start),
+      finishedAtMillis = Some(start + ms),
+      rows = rows
+    )
+
+  test("should compare a stage with its earlier successes, also those in failed flow runs") {
+    val h =
+      StageStats.histories(
+        Seq(
+          stageRun(600, timed(600, 9000, None, "failed"), "failed"),
+          stageRun(500, timed(500, 100, Some(7)), "failed"),
+          stageRun(400, timed(400, 5000, None, "failed"), "failed"),
+          stageRun(300, timed(300, 110, Some(5))),
+          stageRun(200, timed(200, 90, Some(3))),
+          // Recorded before stages had timings
+          stageRun(100, StageRunInfo("a", "success", 1))
+        )
+      )("a")
+    h.latest.map(_.run.runId) shouldBe Some("r600")
+    h.baseline.map(_.median) shouldBe Some(100.0)
+    h.baseline.map(_.count) shouldBe Some(3)
+    // The latest run has no row count yet
+    h.lastRows shouldBe Some(7L)
+    StageStats.histories(Seq(stageRun(1, timed(1, 1, None)).copy(stages = Nil))) shouldBe Map.empty
+    // Absent from the latest flow run: every success is an earlier one
+    val absent =
+      StageStats.histories(
+        Seq(
+          stageRun(400, timed(400, 1, None)).copy(stages = Nil),
+          stageRun(300, timed(300, 9, None))
+        )
+      )("a")
+    absent.baseline.map(_.count) shouldBe Some(1)
+  }
+
+  test("should scale edge widths by the logarithm of rows") {
+    StageStats.edgeWidth(None) shouldBe StageStats.DefaultEdgeWidth
+    StageStats.edgeWidth(Some(0L)) shouldBe StageStats.MinEdgeWidth
+    StageStats.edgeWidth(Some(Long.MaxValue)) shouldBe StageStats.MaxEdgeWidth
+    val ws = Seq(1L, 1000L, 1000000L, 1000000000L).map(n => StageStats.edgeWidth(Some(n)))
+    ws shouldBe ws.sorted.distinct
+  }
+
+  test("should show an input rate only for a working stage with a counted input") {
+    val in      = Some(timed(0, 100, Some(5000)))
+    val running = StageRunInfo("b", "running", 1, startedAtMillis = Some(100L))
+    StageStats.inputRate(in, Some(running), 2100L) shouldBe Some(2500.0)
+    StageStats.inputRate(in, Some(running), 100L) shouldBe None
+    StageStats.inputRate(None, Some(running), 2100L) shouldBe None
+    StageStats.inputRate(in.map(_.copy(rows = None)), Some(running), 2100L) shouldBe None
+    StageStats.inputRate(in, Some(running.copy(state = "success")), 2100L) shouldBe None
+    StageStats.inputRate(in, Some(running.copy(waitingSinceMillis = Some(100L))), 2100L) shouldBe
+      None
+  }
+
+  test("should keep the rate labels into a stage apart, also from the next row's") {
+    for n <- 1 to FlowLayout.MaxRateLabels do
+      val ys = FlowLayout.rateLabelOffsets(n)
+      ys.size shouldBe n
+      // The widest edge passes between the labels
+      ys.forall(y =>
+        math.abs(y) - FlowLayout.RateLabelH / 2 >= StageStats.MaxEdgeWidth / 2
+      ) shouldBe true
+      ys.zip(ys.drop(1)).forall((a, b) => b - a >= FlowLayout.RateLabelH) shouldBe true
+      (ys.last - ys.head + FlowLayout.RateLabelH <= FlowsView.RowH) shouldBe true
+  }
+
+  test("should not claim a usual time from too few runs") {
+    SloBar.describe(5000L, Some(Baseline(4000.0, 200.0, 2))) shouldBe
+      "5.0 s · too few earlier runs to compare (2)"
+    SloBar.describe(5000L, Some(Baseline(4000.0, 200.0, 3))) shouldContain "usual 4.0 s"
+  }
+
+  test("should tint a running bar only past a usable band") {
+    val b = Some(Baseline(100.0, 10.0, 5))
+    SloBar.lateTone(105L, b) shouldBe ""
+    SloBar.lateTone(120L, b) shouldBe " wv-slo--late-warn"
+    SloBar.lateTone(140L, b) shouldBe " wv-slo--late-bad"
+    SloBar.lateTone(140L, Some(Baseline(100.0, 10.0, 2))) shouldBe ""
+    SloBar.lateTone(140L, None) shouldBe ""
+  }
+
+  test("should describe a stage in one line") {
+    val ok = Some(timed(0, 21600, Some(1500000)))
+    StageStats.describe(ok, 0L, full = true) shouldBe "success · 21.6 s · 1.5M rows"
+    StageStats.describe(ok, 0L, full = false) shouldBe "21.6 s · 1.5M rows"
+    StageStats.describe(Some(StageRunInfo("a", "success", 1)), 0L, full = false) shouldBe "success"
+    StageStats.describe(
+      Some(StageRunInfo("a", "running", 2, startedAtMillis = Some(0L))),
+      3000L,
+      full = false
+    ) shouldBe "running · 3.0 s · ×2"
+    StageStats.describe(None, 0L, full = false) shouldBe "no run yet"
+  }
+
+  test("should format counts compactly") {
+    Seq(0L, 850L, 12345L, 999960L, 4500000L).map(Fmt.compact) shouldBe
+      Seq("0", "850", "12.3K", "1.0M", "4.5M")
+  }
+
   test("should lay out a flow from its sources to its outputs") {
     val flow = FlowGraphFlow(
       "revenue",
@@ -197,7 +316,7 @@ class WorkloadTest extends UniTest:
       status = QueryStatus.FAILED,
       error = Some("Column not found: x")
     )
-    val cards = Attention.of(history :+ slow :+ failed, None, Map.empty, Map.empty, now)
+    val cards = Attention.of(history :+ slow :+ failed, None, Map.empty, now)
     cards.map(_.id) shouldBe Seq("query-failed-bad", "query-slow-slow")
     cards.head.detail shouldContain "Column not found: x"
     cards(1).actions shouldContain AttentionAction.CancelQuery("slow")
@@ -213,20 +332,14 @@ class WorkloadTest extends UniTest:
       finishedAtMillis = Some(start + ms)
     )
     val runs  = Seq(run("4", 400, 500), run("3", 300, 100), run("2", 200, 110), run("1", 100, 90))
-    val cards = Attention.of(
-      Nil,
-      None,
-      Workload.flowHistories(runs, now.toEpochMilli),
-      Map.empty,
-      now
-    )
+    val cards = Attention.of(Nil, None, Workload.flowHistories(runs, now.toEpochMilli), now)
     cards.map(_.id) shouldBe Seq("flow-slow-4")
     cards.head.title shouldBe "Flow daily took far longer than usual"
   }
 
   test("should stay quiet when everything runs as usual") {
     val qs = (1 to 6).map(i => q(s"h${i}", "from t", Some(100L)))
-    Attention.of(qs, None, Map.empty, Map.empty, now) shouldBe Nil
+    Attention.of(qs, None, Map.empty, now) shouldBe Nil
   }
 
 end WorkloadTest

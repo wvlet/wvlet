@@ -47,6 +47,27 @@ object Fmt:
   /** A count with thousands separators */
   def count(n: Long): String = "%,d".format(n)
 
+  /** A count in at most four digits, such as 850, 12.3K, or 4.5M */
+  def compact(n: Long): String =
+    val units = Seq("", "K", "M", "B", "T")
+    var v     = n.toDouble
+    var i     = 0
+    // 999.95 and up would print as 1000.0
+    while i < units.size - 1 &&
+      v >= (
+        if i == 0 then
+          1000.0
+        else
+          999.95
+      )
+    do
+      v /= 1000
+      i += 1
+    if i == 0 then
+      n.toString
+    else
+      f"${v}%.1f${units(i)}"
+
   /** A percentage of `part` in `whole`, 0 when the whole is 0 */
   def percent(part: Long, whole: Long): Int =
     if whole <= 0 then

@@ -462,6 +462,30 @@ class FlowExecutor(
       Option(heartbeatChecks.remove(key)).foreach(_.cancel(false))
       lastBeats.remove(key)
 
+    // Items of the activity stages that ran, whose tables hold one row per item. Written by workers
+    val activityItems = ConcurrentHashMap[String, Long]()
+
+    // The rows of a stage's materialized table, when its engine can tell them cheaply. Stages
+    // saving to their own target (`save to`) and test stage runners have no stage table to count
+    def rowsOf(ls: FlowLowering.LoweredStage): Option[Long] =
+      val savesElsewhere = ls
+        .body
+        .exists {
+          case _: Save =>
+            true
+          case _ =>
+            false
+        }
+      if stageRunner.isDefined || savesElsewhere then
+        None
+      else
+        try
+          engineFor(ls).rowCount(tableFor(ls.name))
+        catch
+          case NonFatal(e) =>
+            debug(s"Failed to count the rows of stage ${ls.name}: ${e.getMessage}")
+            None
+
     val runBody: (FlowLowering.LoweredStage, String, (String, Int)) => Unit =
       stageRunner match
         case Some(r) =>
@@ -535,7 +559,7 @@ class FlowExecutor(
             )
             ls.activity match
               case Some(spec) =>
-                runActivityStage(
+                val items = runActivityStage(
                   ls,
                   spec,
                   runId,
@@ -547,6 +571,7 @@ class FlowExecutor(
                   // the resume itself and later attempts are stage retries within this run
                   resumeStart = resumeFrom.isDefined && attemptKey._2 == 1
                 )
+                activityItems.put(ls.name, items)
               case None =>
                 materialize(ls)
             // Deliver the materialized output to activation sinks. A missing sink logs the
@@ -615,6 +640,17 @@ class FlowExecutor(
     val attempts = mutable.Map.empty[String, Int].withDefaultValue(0)
     resumedStages.foreach((name, s) => attempts(name) = s.attempts)
     val errors = mutable.Map.empty[String, Throwable]
+    // Stage timings and row counts. A stage's time runs from its first attempt to its terminal
+    // state, so retries and sensor polling count toward it. Reused stages keep their recorded
+    // numbers
+    val stageStartedAt  = mutable.Map.empty[String, Long]
+    val stageFinishedAt = mutable.Map.empty[String, Long]
+    val stageRows       = mutable.Map.empty[String, Long]
+    resumedStages.foreach { (name, s) =>
+      s.startedAtMillis.foreach(stageStartedAt(name) = _)
+      s.finishedAtMillis.foreach(stageFinishedAt(name) = _)
+      s.rows.foreach(stageRows(name) = _)
+    }
     // Sensor liveness of polling `wait until` stages, updated via SensorWaiting/SensorCleared
     // events. Snapshots surface these so operators can tell a waiting sensor from a running query
     val waitingSince = mutable.Map.empty[String, Long]
@@ -637,6 +673,38 @@ class FlowExecutor(
 
     val workerPool = Executors.newFixedThreadPool(config.maxParallelism.max(1), threadFactory)
     val timer      = Executors.newSingleThreadScheduledExecutor(threadFactory)
+
+    // Rows are counted after a stage has been reported as successful, on a thread of their own: a
+    // slow or hung count neither fails nor delays a stage, nor takes a worker from another one
+    val countPool     = Executors.newSingleThreadExecutor(threadFactory)
+    var pendingCounts = 0
+    def countRows(ls: FlowLowering.LoweredStage): Unit =
+      if registry.isDefined then
+        if activityItems.containsKey(ls.name) then
+          stageRows(ls.name) = activityItems.get(ls.name)
+        else
+          pendingCounts += 1
+          countPool.submit(
+            new Runnable:
+              override def run(): Unit = eventQueue.put(RowsCounted(runId, ls.name, rowsOf(ls)))
+          )
+
+    def rowsCounted(countedRun: String, stage: String, rows: Option[Long]): Unit =
+      if countedRun == runId then
+        pendingCounts -= 1
+        rows.foreach(stageRows(stage) = _)
+
+    // Wait briefly for the counts of the last stages, so the final record has them
+    def awaitCounts(): Unit =
+      val deadline  = System.currentTimeMillis() + FlowExecutor.RowCountGraceMillis
+      var remaining = FlowExecutor.RowCountGraceMillis
+      while pendingCounts > 0 && remaining > 0 && !cancelled do
+        eventQueue.poll(remaining, TimeUnit.MILLISECONDS) match
+          case RowsCounted(countedRun, stage, rows) =>
+            rowsCounted(countedRun, stage, rows)
+          case _ =>
+        // Other events (late attempts, deadlines) no longer matter: every stage has ended
+        remaining = deadline - System.currentTimeMillis()
 
     // Poll the registry for a cross-process cancellation request (wvlet flow session cancel)
     registry.foreach { reg =>
@@ -680,6 +748,11 @@ class FlowExecutor(
       )
     }
 
+    // When the last stage ended, so waiting for row counts doesn't add to the run time
+    var runFinishedAt: Option[Long] = None
+    // Set when the caller was interrupted while waiting for row counts
+    var interrupted = false
+
     // The current run state as a persistable record
     def currentRecord(finished: Boolean): FlowRunRecord =
       val stageRecords = flowStages.map { ls =>
@@ -707,6 +780,10 @@ class FlowExecutor(
               lastPollAt.get(name)
             else
               None
+          ,
+          startedAtMillis = stageStartedAt.get(name),
+          finishedAtMillis = stageFinishedAt.get(name),
+          rows = stageRows.get(name)
         )
       }
       val flowState =
@@ -720,7 +797,7 @@ class FlowExecutor(
         flowState,
         startedAt,
         if finished then
-          Some(System.currentTimeMillis())
+          runFinishedAt.orElse(Some(System.currentTimeMillis()))
         else
           None
         ,
@@ -737,9 +814,19 @@ class FlowExecutor(
     end currentRecord
 
     // Persist a snapshot of the run so that other processes (wvlet flow session) can observe it
-    def persistSnapshot(finished: Boolean = false): Unit = registry.foreach { reg =>
-      reg.save(currentRecord(finished))
-    }
+    def persistSnapshot(finished: Boolean = false): Unit =
+      // A started stage that reached a terminal state without a recorded finish (failed,
+      // cancelled, or timed out) finishes now
+      val now = System.currentTimeMillis()
+      stageStartedAt
+        .keys
+        .foreach { name =>
+          if states(name).isTerminal && !stageFinishedAt.contains(name) then
+            stageFinishedAt(name) = now
+        }
+      registry.foreach { reg =>
+        reg.save(currentRecord(finished))
+      }
 
     def evalTrigger(t: StageTrigger): Boolean =
       t match
@@ -807,19 +894,20 @@ class FlowExecutor(
         else
           stageConfigs(name).noTimeout().noHeartbeat()
       states(name) = StageState.Running
+      stageStartedAt.getOrElseUpdate(name, System.currentTimeMillis())
       runningCount += 1
       workEnv.info(s"Running stage ${name} (attempt ${attempt}/${stageConfig.retries + 1})")
       val future = workerPool.submit(
         new Runnable:
           override def run(): Unit =
-            val error =
+            val result =
               try
                 runBody(ls, tableFor(name), (name, attempt))
-                None
+                AttemptResult(ls, attempt, None, finishedAtMillis = System.currentTimeMillis())
               catch
                 case NonFatal(e) =>
-                  Some(e)
-            eventQueue.put(AttemptResult(ls, attempt, error))
+                  AttemptResult(ls, attempt, Some(e))
+            eventQueue.put(result)
       )
       activeFutures.put((name, attempt), future)
       beat((name, attempt))
@@ -949,6 +1037,7 @@ class FlowExecutor(
       workEnv.info(s"Flow ${flow.name.name} reached its concurrency limit; skipping run ${runId}")
       workerPool.shutdownNow()
       timer.shutdownNow()
+      countPool.shutdownNow()
       flowStages.foreach(ls => states(ls.name) = StageState.Skipped)
       registry.foreach { reg =>
         reg.save(currentRecord(finished = true).copy(state = FlowRunRecord.STATE_SKIPPED))
@@ -1009,7 +1098,9 @@ class FlowExecutor(
               scheduledRetries -= 1
               if states(s.name) == StageState.Retrying then
                 submitAttempt(s, attempt)
-            case AttemptResult(s, attempt, error, timedOut) =>
+            case RowsCounted(countedRun, stage, rows) =>
+              rowsCounted(countedRun, stage, rows)
+            case AttemptResult(s, attempt, error, timedOut, finishedAtMillis) =>
               val name = s.name
               if !handledAttempts.contains((name, attempt)) then
                 handledAttempts += name -> attempt
@@ -1028,6 +1119,8 @@ class FlowExecutor(
                   error match
                     case None =>
                       states(name) = StageState.Success
+                      stageFinishedAt(name) = finishedAtMillis
+                      countRows(s)
                       pendingJumps ++= s.jumpTargets
                     case Some(e) =>
                       errors(name) = e
@@ -1061,14 +1154,24 @@ class FlowExecutor(
         end if
         persistSnapshot()
       end while
+      runFinishedAt = Some(System.currentTimeMillis())
+      // Every stage has ended: an interrupt now only ends the wait, so the run is still recorded
+      try
+        awaitCounts()
+      catch
+        case _: InterruptedException =>
+          interrupted = true
     finally
       workerPool.shutdownNow()
       timer.shutdownNow()
+      countPool.shutdownNow()
     end try
 
     persistSnapshot(finished = true)
     // The run reached a terminal state; a pending cancellation request is no longer relevant
     registry.foreach(_.clearCancelRequest(runId))
+    if interrupted then
+      Thread.currentThread().interrupt()
 
     // Report results in stage definition order for deterministic summaries
     val stageResults = flowStages.map { ls =>
@@ -1242,7 +1345,7 @@ class FlowExecutor(
       materialize: FlowLowering.LoweredStage => Unit,
       attemptKey: (String, Int),
       resumeStart: Boolean
-  )(using ctx: Context): Unit =
+  )(using ctx: Context): Long =
     val itemColumn             = "__wv_item"
     val itemKeys: List[String] =
       spec.forEachKey match
@@ -1308,6 +1411,7 @@ class FlowExecutor(
       throw StatusCode
         .ACTIVATION_FAILED
         .newException(s"Activity '${spec.activityType}' of stage ${ls.name}: ${summary}")
+    result.items.size.toLong
 
   end runActivityStage
 
@@ -1629,13 +1733,22 @@ object FlowExecutor:
       // best-effort cleanup
     }
 
+  /** How long a finished run waits for the row counts of its last stages */
+  private val RowCountGraceMillis: Long = 5000L
+
   private enum FlowEvent:
     case AttemptResult(
         stage: FlowLowering.LoweredStage,
         attempt: Int,
         error: Option[Throwable],
-        timedOut: Boolean = false
+        timedOut: Boolean = false,
+        // When a successful attempt finished its work
+        finishedAtMillis: Long = 0L
     )
+
+    // The row count of a succeeded stage arrived (None when it is unknown). A jumped flow shares the
+    // queue, so a late count names its run
+    case RowsCounted(runId: String, stage: String, rows: Option[Long])
 
     case RetryDue(stage: FlowLowering.LoweredStage, attempt: Int)
     case CancelRequested

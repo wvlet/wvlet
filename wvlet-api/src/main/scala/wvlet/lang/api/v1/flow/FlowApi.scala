@@ -57,7 +57,16 @@ end FlowApi
 object FlowApi extends RxRouterProvider:
   override def router = RxRouter.of[FlowApi]
 
-  case class FlowRunListRequest(flowName: Option[String] = None, limit: Int = 100)
+  /**
+    * @param stageRunsPerFlow
+    *   Include the stages of the latest N runs of each flow in the listed summaries (0: none), e.g.
+    *   for per-stage run-time baselines
+    */
+  case class FlowRunListRequest(
+      flowName: Option[String] = None,
+      limit: Int = 100,
+      stageRunsPerFlow: Int = 0
+  )
 
   case class FlowRunRequest(runId: String)
 
@@ -81,6 +90,8 @@ object FlowApi extends RxRouterProvider:
     *   The logical run time of the run (schedule fire time for scheduled/backfill runs)
     * @param cancelRequested
     *   Set while a cancellation of a running run is still winding down its in-flight work
+    * @param stages
+    *   The run's stages, filled only for runs within `FlowRunListRequest.stageRunsPerFlow`
     */
   case class FlowRunSummary(
       runId: String,
@@ -90,7 +101,8 @@ object FlowApi extends RxRouterProvider:
       startedAtMillis: Long,
       finishedAtMillis: Option[Long] = None,
       runTimeMillis: Option[Long] = None,
-      cancelRequested: Boolean = false
+      cancelRequested: Boolean = false,
+      stages: List[StageRunInfo] = Nil
   )
 
   /**
@@ -100,6 +112,12 @@ object FlowApi extends RxRouterProvider:
     *   Set while a running `wait until` sensor stage is polling: when the wait began
     * @param lastPollAtMillis
     *   Set while a running sensor stage is polling: the time of its latest condition check
+    * @param startedAtMillis
+    *   When the stage's first attempt in the run started; absent in runs recorded by older versions
+    * @param finishedAtMillis
+    *   When the stage reached a terminal state; retries and sensor polling count toward its time
+    * @param rows
+    *   The rows of the stage's table, when its engine can count them from metadata
     */
   case class StageRunInfo(
       name: String,
@@ -107,8 +125,15 @@ object FlowApi extends RxRouterProvider:
       attempts: Int,
       error: Option[String] = None,
       waitingSinceMillis: Option[Long] = None,
-      lastPollAtMillis: Option[Long] = None
-  )
+      lastPollAtMillis: Option[Long] = None,
+      startedAtMillis: Option[Long] = None,
+      finishedAtMillis: Option[Long] = None,
+      rows: Option[Long] = None
+  ):
+    /** The stage's run time, once it has started: up to its finish, or to `nowMillis` */
+    def elapsedMillis(nowMillis: Long): Option[Long] = startedAtMillis.map(s =>
+      (finishedAtMillis.getOrElse(nowMillis) - s).max(0L)
+    )
 
   /** A recorded run with its per-stage states, attempts, and errors */
   case class FlowRunDetail(run: FlowRunSummary, stages: List[StageRunInfo])

@@ -15,7 +15,6 @@ package wvlet.lang.ui.server
 
 import org.scalajs.dom
 import wvlet.lang.api.v1.flow.FlowApi.FlowGraphFlow
-import wvlet.lang.api.v1.flow.FlowApi.FlowRunDetail
 import wvlet.lang.api.v1.flow.FlowApi.FlowRunSummary
 import wvlet.lang.api.v1.flow.FlowApi.StageRunInfo
 import wvlet.uni.dom.RxElement
@@ -77,7 +76,11 @@ class FlowsView(live: LiveData) extends RxElement:
 
   /** A flow defined in the folder, or one known only from recorded runs (e.g. `build`) */
   private case class Lane(name: String, graph: Option[FlowGraphFlow], history: Option[FlowHistory]):
-    def latest: Option[FlowRunSummary]       = history.flatMap(_.latest)
+    def latest: Option[FlowRunSummary]         = history.flatMap(_.latest)
+    lazy val stages: Map[String, StageHistory] = StageStats.histories(
+      history.map(_.runs).getOrElse(Nil)
+    )
+
     def needsAttention(nowMs: Long): Boolean = latest.exists { r =>
       r.state == "failed" ||
       history
@@ -93,7 +96,6 @@ class FlowsView(live: LiveData) extends RxElement:
 
   private def stageState(lane: Lane, stage: String): Option[StageRunInfo] = lane
     .latest
-    .flatMap(r => live.runDetails.get.get(r.runId))
     .flatMap(_.stages.find(_.name == stage))
 
   private def stateTone(state: String): String =
@@ -148,33 +150,18 @@ class FlowsView(live: LiveData) extends RxElement:
       div(cls -> "wv-lane__name", lane.name),
       div(
         cls -> "wv-lane__meta",
-        Seq(
-          schedule.map(s => s"schedule ${s}"),
-          lane
-            .graph
-            .map(g => s"${g.stages.size} ${Attention.plural(g.stages.size, "stage", "stages")}"),
-          lane
-            .latest
-            .map(r =>
-              s"${r.state} ${Fmt.ago(
-                  java.time.Instant.ofEpochMilli(r.startedAtMillis),
-                  live.now.get
-                )}"
-            ),
-          Option.when(lane.latest.isEmpty)("never run")
-        ).flatten.mkString(" · ")
+        clock(lane.latest.exists(_.state == "running")).map { now =>
+          Seq(
+            schedule.map(s => s"schedule ${s}"),
+            lane
+              .graph
+              .map(g => s"${g.stages.size} ${Attention.plural(g.stages.size, "stage", "stages")}"),
+            lane.latest.map(r => s"${r.state} ${ago(r.startedAtMillis, now)}"),
+            Option.when(lane.latest.isEmpty)("never run")
+          ).flatten.mkString(" · ")
+        }
       ),
-      lane
-        .latest
-        .map(r =>
-          SloBar(
-            Workload.runMillis(r, nowMs),
-            lane.history.flatMap(_.baseline),
-            running = r.state == "running",
-            failed = r.state == "failed"
-          )
-        )
-        .getOrElse(span()),
+      lane.latest.map(r => runSlo(r, lane.history.flatMap(_.baseline), nowMs)).getOrElse(span()),
       runStrip(lane, nowMs)
     )
 
@@ -183,6 +170,7 @@ class FlowsView(live: LiveData) extends RxElement:
   // ---- lane graph ----
 
   private def graphOf(lane: Lane, flow: FlowGraphFlow, sel: Option[FlowSelection]): RxElement =
+    val nowMs  = live.now.get.toEpochMilli
     val layout = FlowLayout.of(flow)
     val w      = PadX * 2 + layout.columns * ColW - (ColW - NodeW)
     val h      = PadY * 2 + layout.rows * RowH - (RowH - NodeH)
@@ -211,7 +199,58 @@ class FlowsView(live: LiveData) extends RxElement:
         else
           ""
       ).filter(_.nonEmpty).mkString(" ")
-      path(cls -> classes, d -> s"M ${sx} ${sy} C ${mx} ${sy}, ${mx} ${ty}, ${x2} ${ty}")
+      // Width is data volume; a control-only edge carries none
+      val rows =
+        if e.isControl then
+          None
+        else
+          lane.stages.get(e.from).flatMap(_.lastRows)
+      path(
+        cls       -> classes,
+        styleAttr -> f"stroke-width: ${StageStats.edgeWidth(rows)}%.2f",
+        d         -> s"M ${sx} ${sy} C ${mx} ${sy}, ${mx} ${ty}, ${x2} ${ty}",
+        svgTitle(s"${e.from} → ${e.to}" + rows.map(n => s" · ${Fmt.count(n)} rows").getOrElse(""))
+      )
+    end edge
+
+    // The input rates of a running stage, in the gap left of it. With many inputs, their total
+    def rateLabels(n: LaneNode): Seq[RxElement] =
+      val to     = states.get(n.id).flatten
+      val inputs = layout
+        .edges
+        .filter(e => e.to == n.id && !e.isControl)
+        .sortBy(e => pos(e.from)._2)
+        .flatMap(e => states.get(e.from).flatten)
+        .filter(_.rows.isDefined)
+      val groups =
+        if inputs.size > FlowLayout.MaxRateLabels then
+          Seq(inputs)
+        else
+          inputs.map(Seq(_))
+      if !to.exists(_.state == "running") then
+        Nil
+      else
+        val (x0, y0) = pos(n.id)
+        val lx       = x0 - (ColW - NodeW) / 2
+        groups
+          .zip(FlowLayout.rateLabelOffsets(groups.size))
+          .map { (ins, offset) =>
+            val ly                                    = y0 + NodeH / 2 + offset
+            def text(f: Double => String): Rx[String] = clock(active = true).map { now =>
+              val rates = ins.flatMap(in => StageStats.inputRate(Some(in), to, now))
+              if rates.isEmpty then
+                ""
+              else
+                f(rates.sum)
+            }
+            g(
+              cls -> "wv-edge__rate",
+              svgText(x -> lx, y -> (ly - 3), text(v => Fmt.compact(v.toLong))),
+              svgText(x -> lx, y -> (ly + 9), text(_ => "rows/s in"))
+            )
+          }
+
+    end rateLabels
 
     def node(n: LaneNode): RxElement =
       val (x0, y0) = pos(n.id)
@@ -221,19 +260,12 @@ class FlowsView(live: LiveData) extends RxElement:
           "source"
         else
           st.map(s => stateTone(s.state)).getOrElse("idle")
-      val kind =
+      def describe(now: Long, full: Boolean): String =
         if n.isSource then
           "table"
         else
-          st.map { s =>
-              s.state + (
-                if s.attempts > 1 then
-                  s" · ${s.attempts} attempts"
-                else
-                  ""
-              )
-            }
-            .getOrElse("no run yet")
+          StageStats.describe(st, now, full)
+      val time     = clock(st.exists(isActive))
       val selected = sel.contains(FlowSelection.Node(lane.name, n.id))
       g(
         cls ->
@@ -246,7 +278,7 @@ class FlowsView(live: LiveData) extends RxElement:
         svgTransform -> s"translate(${x0}, ${y0})",
         tabindex     -> 0,
         role         -> "button",
-        ariaLabel    -> s"${n.id}: ${kind}",
+        ariaLabel    -> time.map(now => s"${n.id}: ${describe(now, full = true)}"),
         onclick      -> { (_: dom.MouseEvent) =>
           selection := Some(FlowSelection.Node(lane.name, n.id))
         },
@@ -265,7 +297,13 @@ class FlowsView(live: LiveData) extends RxElement:
           rx     -> 1.5
         ),
         svgText(cls -> "wv-node__name", x -> 14, y -> 23, truncate(n.id, 22)),
-        svgText(cls -> "wv-node__kind", x -> 14, y -> 41, truncate(kind, 26)),
+        svgText(
+          cls -> "wv-node__kind",
+          x   -> 14,
+          y   -> 41,
+          time.map(now => truncate(describe(now, full = false), 28))
+        ),
+        stageBar(lane, n, st, nowMs),
         if n.isOutput && !n.isSource then
           g(
             rect(
@@ -293,11 +331,74 @@ class FlowsView(live: LiveData) extends RxElement:
         role      -> "img",
         ariaLabel -> s"Stages of ${lane.name}",
         g(layout.edges.map(edge)),
-        g(layout.nodes.map(node))
+        g(layout.nodes.map(node)),
+        g(layout.nodes.flatMap(rateLabels))
       )
     )
 
   end graphOf
+
+  private def isActive(s: StageRunInfo): Boolean = s.state == "running" || s.state == "retrying"
+
+  /**
+    * The time to draw with, following the clock while what is drawn is `active`. Polls that bring
+    * nothing new don't redraw the view, and binding only texts and widths to the clock keeps the
+    * focus, selection, and tooltips of the elements around them
+    */
+  private def clock(active: Boolean): Rx[Long] =
+    if active then
+      live.now.map(_.toEpochMilli)
+    else
+      Rx.const(live.now.get.toEpochMilli)
+
+  private def ago(millis: Long, now: Long): String = Fmt.ago(
+    java.time.Instant.ofEpochMilli(millis),
+    java.time.Instant.ofEpochMilli(now)
+  )
+
+  /** The run time of a flow run against the flow's usual band */
+  private def runSlo(r: FlowRunSummary, b: Option[Baseline], nowMs: Long): RxElement =
+    if r.state == "running" then
+      SloBar.live(clock(active = true).map(Workload.runMillis(r, _)), b)
+    else
+      SloBar(Workload.runMillis(r, nowMs), b, failed = r.state == "failed")
+
+  private def usual(b: Option[Baseline]): Option[(String, String)] = b
+    .filter(_.isUsable)
+    .map(x => "usual" -> s"${Fmt.duration(x.median.toLong)} ± ${Fmt.duration(x.mad.toLong)}")
+
+  private def bandNote(b: Option[Baseline]): RxElement = span(
+    cls -> "wv-muted",
+    if b.exists(_.isUsable) then
+      "band = median ± MAD"
+    else
+      "too few runs for a band"
+  )
+
+  /** The stage's run time against its usual band, inside its node */
+  private def stageBar(lane: Lane, n: LaneNode, st: Option[StageRunInfo], nowMs: Long): RxElement =
+    st.filterNot(_ => n.isSource)
+      .flatMap(s => s.elapsedMillis(nowMs).map(ms => (s, ms)))
+      .map { (s, ms) =>
+        foreignObject(
+          x      -> 14,
+          y      -> 50,
+          width  -> (NodeW - 28),
+          height -> 10,
+          stageSlo(s, ms, lane.stages.get(n.id).flatMap(_.baseline))
+        )
+      }
+      .getOrElse(g())
+
+  private def stageSlo(s: StageRunInfo, ms: Long, b: Option[Baseline]): RxElement =
+    if isActive(s) then
+      SloBar.live(
+        clock(active = true).map(now => s.elapsedMillis(now).getOrElse(0L)),
+        b,
+        tint = true
+      )
+    else
+      SloBar(ms, b, failed = s.state == "failed")
 
   private def lane(l: Lane, sel: Option[FlowSelection], nowMs: Long): RxElement =
     val selected = sel.exists {
@@ -353,7 +454,7 @@ class FlowsView(live: LiveData) extends RxElement:
           l.graph.map(g => "file" -> g.file),
           l.graph.flatMap(_.config.get("schedule")).map("schedule" -> _),
           Some("runs" -> l.history.map(_.runs.size.toString).getOrElse("0")),
-          b.map(x => "usual" -> s"${Fmt.duration(x.median.toLong)} ± ${Fmt.duration(x.mad.toLong)}")
+          usual(b)
         ).flatten*
       ),
       div(
@@ -378,26 +479,24 @@ class FlowsView(live: LiveData) extends RxElement:
           .getOrElse(span()),
         Button("All runs").withSize(ButtonSize.Small).onClick(() => Page.go(Page.Runs))
       ),
-      div(
-        cls -> "wv-section-head",
-        h2("Recent runs"),
-        span(cls -> "wv-muted", "band = median ± MAD")
-      ),
+      div(cls -> "wv-section-head", h2("Recent runs"), bandNote(b)),
       div(
         cls -> "wv-hist",
         l.history
           .map(_.runs.take(12))
           .getOrElse(Nil)
           .map { r =>
-            val ms = Workload.runMillis(r, nowMs)
             div(
               cls -> "wv-hist__row",
               span(
                 cls -> "wv-hist__when",
                 Fmt.ago(java.time.Instant.ofEpochMilli(r.startedAtMillis), live.now.get)
               ),
-              SloBar(ms, b, running = r.state == "running", failed = r.state == "failed"),
-              span(cls -> s"wv-hist__dur wv-tone-text--${stateTone(r.state)}", Fmt.duration(ms))
+              runSlo(r, b, nowMs),
+              span(
+                cls -> s"wv-hist__dur wv-tone-text--${stateTone(r.state)}",
+                clock(r.state == "running").map(now => Fmt.duration(Workload.runMillis(r, now)))
+              )
             )
           }
       )
@@ -405,7 +504,7 @@ class FlowsView(live: LiveData) extends RxElement:
 
   end laneDrawer
 
-  private def nodeDrawer(l: Lane, node: String): RxElement =
+  private def nodeDrawer(l: Lane, node: String, nowMs: Long): RxElement =
     val stage = l.graph.flatMap(_.stages.find(_.name == node))
     val st    = stageState(l, node)
     stage match
@@ -413,25 +512,71 @@ class FlowsView(live: LiveData) extends RxElement:
         val readers = l.graph.toSeq.flatMap(_.stages.filter(_.inputs.contains(node)).map(_.name))
         facts("kind" -> "table or model", "read by" -> readers.mkString(", "))
       case Some(s) =>
+        val history = l.stages.get(node)
+        val time    = clock(st.exists(isActive))
+        val timed   = history.toSeq.flatMap(_.runs).filter(_.stage.startedAtMillis.isDefined)
         div(
           facts(
             Seq(
               Some("state" -> st.map(_.state).getOrElse("no run yet")),
               st.map(x => "attempts" -> x.attempts.toString),
+              st.flatMap(_.startedAtMillis).map(t => "started" -> span(time.map(ago(t, _)))),
+              st.filter(_.startedAtMillis.isDefined)
+                .map(x =>
+                  "duration" ->
+                    span(time.map(now => x.elapsedMillis(now).map(Fmt.duration).getOrElse("")))
+                ),
+              st.flatMap(_.rows).map("rows" -> Fmt.count(_)),
+              usual(history.flatMap(_.baseline)),
               Option.when(s.inputs.nonEmpty)("reads"        -> s.inputs.mkString(", ")),
               Option.when(s.dependsOn.nonEmpty)("waits for" -> s.dependsOn.mkString(", ")),
               st.flatMap(_.waitingSinceMillis)
-                .map(w =>
-                  "waiting since" -> Fmt.ago(java.time.Instant.ofEpochMilli(w), live.now.get)
-                )
+                .map(w => "waiting since" -> span(time.map(ago(w, _))))
             ).flatten*
           ),
           st.flatMap(_.error).map(e => pre(cls -> "wv-error-block", e)).getOrElse(span()),
-          p(
-            cls -> "wv-note",
-            "Per-stage run times and row counts come with stage timings in the run store."
-          )
+          if st.exists(_.startedAtMillis.isEmpty) && st.exists(_.attempts > 0) then
+            p(cls -> "wv-note", "No timings recorded for this run.")
+          else
+            span()
+          ,
+          if timed.isEmpty then
+            span()
+          else
+            div(
+              div(
+                cls -> "wv-section-head",
+                h2("Recent runs of this stage"),
+                bandNote(history.flatMap(_.baseline))
+              ),
+              div(cls -> "wv-hist", timed.map(r => stageRunRow(r, history, nowMs)))
+            )
         )
+    end match
+
+  end nodeDrawer
+
+  private def stageRunRow(r: StageRun, history: Option[StageHistory], nowMs: Long): RxElement =
+    val s    = r.stage
+    val ms   = s.elapsedMillis(nowMs).getOrElse(0L)
+    val time = clock(isActive(s))
+    div(
+      cls -> "wv-hist__row wv-hist__row--stage",
+      span(
+        cls -> "wv-hist__when",
+        time.map(ago(s.startedAtMillis.getOrElse(r.run.startedAtMillis), _))
+      ),
+      stageSlo(s, ms, history.flatMap(_.baseline)),
+      span(
+        cls -> s"wv-hist__dur wv-tone-text--${stateTone(s.state)}",
+        time.map(now => Fmt.duration(s.elapsedMillis(now).getOrElse(0L)))
+      ),
+      span(
+        cls       -> "wv-hist__rows",
+        titleAttr -> s.rows.map(n => s"${Fmt.count(n)} rows").getOrElse("no row count"),
+        s.rows.map(Fmt.compact).getOrElse("–")
+      )
+    )
 
   private def drawer(all: Seq[Lane], sel: Option[FlowSelection], nowMs: Long): RxElement =
     sel match
@@ -460,7 +605,7 @@ class FlowsView(live: LiveData) extends RxElement:
                 case FlowSelection.Lane(_) =>
                   laneDrawer(l, nowMs)
                 case FlowSelection.Node(_, n) =>
-                  nodeDrawer(l, n)
+                  nodeDrawer(l, n, nowMs)
             )
 
   override def render: RxElement =
@@ -478,7 +623,7 @@ class FlowsView(live: LiveData) extends RxElement:
           h1("Data flows"),
           p(
             cls -> "wv-lede",
-            "One lane per flow, read left to right. Stages take the color of the latest run. The bar in each lane is the latest run time against the flow's usual band (median ± MAD of earlier successful runs)."
+            "One lane per flow, read left to right. Stages take the color of the latest run. Bars compare the latest run time of a flow or a stage with its usual band (median ± MAD of earlier successful runs). Thicker edges carry more rows."
           )
         ),
         div(
@@ -491,10 +636,9 @@ class FlowsView(live: LiveData) extends RxElement:
       live
         .graph
         .join(live.runs)
-        .join(live.runDetails)
         .join(selection)
         .join(filter)
-        .map { case ((((graph, _), _), sel), f) =>
+        .map { case (((graph, _), sel), f) =>
           val nowMs = live.now.get.toEpochMilli
           val all   = lanes
           val shown =
@@ -543,7 +687,7 @@ class FlowsView(live: LiveData) extends RxElement:
     span(span(cls -> "wv-flow-legend__swatch wv-tone--warn"), "1–3 MAD slower"),
     span(span(cls -> "wv-flow-legend__swatch wv-tone--bad"), "failed / over 3 MAD"),
     span(span(cls -> "wv-flow-legend__swatch wv-tone--run"), "running"),
-    span(span(cls -> "wv-flow-legend__line"), "reads"),
+    span(span(cls -> "wv-flow-legend__line"), "reads (thicker: more rows)"),
     span(span(cls -> "wv-flow-legend__line wv-flow-legend__line--control"), "waits for")
   )
 
@@ -551,9 +695,9 @@ end FlowsView
 
 object FlowsView:
   val NodeW: Int     = 196
-  val NodeH: Int     = 52
-  val ColW: Int      = 236
-  val RowH: Int      = 66
+  val NodeH: Int     = 66
+  val ColW: Int      = 256
+  val RowH: Int      = 80
   val PadX: Int      = 12
   val PadY: Int      = 12
   val StripRuns: Int = 24

@@ -32,6 +32,13 @@ import scala.util.control.NonFatal
   *   Set while a running `wait until` sensor stage is polling: when the wait began
   * @param lastPollAtMillis
   *   Set while a running sensor stage is polling: the time of its latest condition check
+  * @param startedAtMillis
+  *   When the stage's first attempt in the run started. Absent in records written by older versions
+  * @param finishedAtMillis
+  *   When the stage reached a terminal state (success, failed, or cancelled); retries and sensor
+  *   polling count toward the stage's time
+  * @param rows
+  *   The rows of the materialized stage table, when the stage engine can count them cheaply
   */
 case class StageRunRecord(
     name: String,
@@ -40,7 +47,10 @@ case class StageRunRecord(
     error: Option[String] = None,
     table: Option[String] = None,
     waitingSinceMillis: Option[Long] = None,
-    lastPollAtMillis: Option[Long] = None
+    lastPollAtMillis: Option[Long] = None,
+    startedAtMillis: Option[Long] = None,
+    finishedAtMillis: Option[Long] = None,
+    rows: Option[Long] = None
 )
 
 /**

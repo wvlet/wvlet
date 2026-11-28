@@ -47,7 +47,7 @@ case class Baseline(median: Double, mad: Double, count: Int):
 
   /** The deviation of `value`; values faster than usual count as usual */
   def deviation(value: Double): Deviation =
-    if count < Baseline.MinCount then
+    if !isUsable then
       Deviation.Unknown
     else
       val d = distance(value)
@@ -57,6 +57,9 @@ case class Baseline(median: Double, mad: Double, count: Int):
         Deviation.Slow
       else
         Deviation.Usual
+
+  /** Whether there are enough earlier values to compare against */
+  def isUsable: Boolean = count >= Baseline.MinCount
 
   /** MAD over median: above 1 the history is too spread out to call a value unusual */
   def isUnstable: Boolean = median > 0 && mad / median > 1

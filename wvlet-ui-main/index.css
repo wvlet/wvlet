@@ -1576,8 +1576,12 @@ button.wv-live {
 .wv-slo--bad .wv-slo__fill { background: var(--wv-bad); }
 .wv-slo--unknown .wv-slo__fill { background: var(--uni-faint); }
 
+.wv-slo--run { --wv-run: var(--uni-accent); }
+.wv-slo--late-warn { --wv-run: var(--wv-warn); }
+.wv-slo--late-bad { --wv-run: var(--wv-bad); }
+
 .wv-slo--run .wv-slo__fill {
-    background: repeating-linear-gradient(-45deg, var(--uni-accent) 0 5px, color-mix(in srgb, var(--uni-accent) 55%, transparent) 5px 10px);
+    background: repeating-linear-gradient(-45deg, var(--wv-run) 0 5px, color-mix(in srgb, var(--wv-run) 55%, transparent) 5px 10px);
     background-size: 14px 14px;
     animation: wv-stripes 1s linear infinite;
 }
@@ -1915,6 +1919,17 @@ button.wv-live {
     opacity: 0.8;
 }
 
+.wv-edge__rate {
+    fill: var(--uni-accent);
+    font: 500 10px var(--uni-font-mono);
+    text-anchor: middle;
+    /* A halo keeps the label readable over edges */
+    paint-order: stroke;
+    stroke: var(--uni-surface);
+    stroke-width: 3;
+    pointer-events: none;
+}
+
 @keyframes wv-flow {
     to { stroke-dashoffset: -12; }
 }
@@ -2031,6 +2046,20 @@ button.wv-live {
     align-items: center;
     gap: 8px;
     font: 11.5px var(--uni-font-mono);
+}
+
+.wv-hist__row--stage {
+    grid-template-columns: auto minmax(0, 1fr) 62px 48px;
+}
+
+.wv-hist__row--stage .wv-hist__when {
+    min-width: 84px;
+    white-space: nowrap;
+}
+
+.wv-hist__rows {
+    text-align: right;
+    color: var(--uni-muted);
 }
 
 .wv-hist__when {

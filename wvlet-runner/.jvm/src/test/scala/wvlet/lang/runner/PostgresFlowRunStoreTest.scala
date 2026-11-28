@@ -248,6 +248,110 @@ class PostgresFlowRunStoreTest extends UniTest:
     }
   }
 
+  test("persist stage timings and row counts") {
+    withStore { store =>
+      store.save(
+        record("run1", "FlowA", FlowRunRecord.STATE_SUCCESS, 100L).copy(stages =
+          List(
+            StageRunRecord(
+              "src",
+              "success",
+              1,
+              startedAtMillis = Some(110L),
+              finishedAtMillis = Some(180L),
+              rows = Some(12345L)
+            ),
+            StageRunRecord("out", "pending", 0)
+          )
+        )
+      )
+      val r = store.get("run1").get
+      r.stages.head.startedAtMillis shouldBe Some(110L)
+      r.stages.head.finishedAtMillis shouldBe Some(180L)
+      r.stages.head.rows shouldBe Some(12345L)
+      r.stages.last.rows shouldBe None
+    }
+  }
+
+  test("migrate a stages table created before the stage timing columns") {
+    embedded match
+      case None =>
+        ignore("Embedded PostgreSQL is not available in this environment")
+      case Some(pg) =>
+        val url = pg.getJdbcUrl("postgres", "postgres")
+        // Recreate the tables with the schema of older versions
+        val conn = java.sql.DriverManager.getConnection(url, "postgres", "")
+        try
+          val stmt = conn.createStatement()
+          stmt.execute("drop table if exists stages")
+          stmt.execute("""create table stages(
+              |  run_id        text not null,
+              |  ordinal       integer not null,
+              |  name          text not null,
+              |  state         text not null,
+              |  attempts      integer not null,
+              |  error         text,
+              |  table_name    text,
+              |  waiting_since bigint,
+              |  last_poll_at  bigint,
+              |  primary key(run_id, ordinal)
+              |)""".stripMargin)
+          stmt.execute("delete from runs")
+          stmt.execute(
+            "insert into runs(run_id, flow_name, state, started_at) values('old1', 'FlowA', 'success', 100)"
+          )
+          stmt.execute(
+            "insert into stages(run_id, ordinal, name, state, attempts) values('old1', 0, 'src', 'success', 1)"
+          )
+          stmt.close()
+        finally
+          conn.close()
+        end try
+        val store = PostgresFlowRunStore(url, "postgres", "")
+        try
+          val old = store.get("old1").getOrElse(fail("old1 not found after migration"))
+          old.stages.head.startedAtMillis shouldBe None
+          old.stages.head.rows shouldBe None
+          store.save(
+            record("new1", "FlowA", FlowRunRecord.STATE_SUCCESS, 200L).copy(stages =
+              List(
+                StageRunRecord("src", "success", 1, finishedAtMillis = Some(260L), rows = Some(3L))
+              )
+            )
+          )
+          store.get("new1").get.stages.head.finishedAtMillis shouldBe Some(260L)
+          store.get("new1").get.stages.head.rows shouldBe Some(3L)
+          store.list().foreach(r => store.delete(r.runId))
+        finally
+          store.close()
+        end try
+  }
+
+  test("open a migrated database with a role that does not own the tables") {
+    withStore { store =>
+      embedded match
+        case None =>
+          ignore("Embedded PostgreSQL is not available in this environment")
+        case Some(pg) =>
+          val url  = pg.getJdbcUrl("postgres", "postgres")
+          val conn = java.sql.DriverManager.getConnection(url, "postgres", "")
+          try
+            val stmt = conn.createStatement()
+            stmt.execute("create role wv_writer login")
+            stmt.execute("grant usage, create on schema public to wv_writer")
+            stmt.execute("grant select, insert, update, delete on runs, stages to wv_writer")
+            stmt.close()
+          finally
+            conn.close()
+          val writer = PostgresFlowRunStore(url, "wv_writer", "")
+          try
+            writer.save(record("run1", "FlowA", FlowRunRecord.STATE_SUCCESS, 100L))
+            store.get("run1").isDefined shouldBe true
+          finally
+            writer.close()
+    }
+  }
+
   test("share state between store instances on the same database") {
     withStore { store =>
       newStore() match
