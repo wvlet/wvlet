@@ -234,7 +234,8 @@ object Markdown:
 
   end tokens
 
-  private def highlight(s: String): Seq[RxElement] = tokens(s).map { t =>
+  /** Inline code with its tokens colored */
+  def highlight(s: String): Seq[RxElement] = tokens(s).map { t =>
     if t.kind.isEmpty then
       span(t.text)
     else

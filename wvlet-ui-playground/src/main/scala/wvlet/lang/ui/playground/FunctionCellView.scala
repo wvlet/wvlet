@@ -51,7 +51,12 @@ class FunctionCellView(state: PlaygroundState, c: Cell, doc: FunctionDoc) extend
   private def entry(e: StdLibEntry): RxElement = div(
     cls              -> "pg-cell__md pg-fn-entry",
     data("function") -> e.key,
-    Markdown.render(FunctionPage.entryText(e)),
+    h3(
+      cls -> "pg-fn-heading",
+      span(cls -> "pg-fn-heading__name", e.name),
+      span(cls -> "pg-fn-heading__rest", Markdown.highlight(FunctionPage.headingRest(e)))
+    ),
+    when(e.description.nonEmpty, Markdown.render(e.description)),
     div(cls -> "pg-fn-entry__detail", Markdown.render(FunctionPage.detailText(e)))
   )
 

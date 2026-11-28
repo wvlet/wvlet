@@ -50,8 +50,24 @@ class FunctionPageTest extends UniTest:
   }
 
   test("should describe a function with its signature and the examples that call it") {
-    FunctionPage.entryText(entry("lower")) shouldContain "string.lower: string"
+    FunctionPage.headingRest(entry("lower")) shouldBe ": string"
+    FunctionPage.detailText(entry("lower")) shouldContain "On string"
+    FunctionPage.headingRest(entry("concat")) shouldBe "(other: string): string"
+    FunctionPage.headingRest(entry("row_number")) shouldBe ": long"
+    // T stands for the types listed in the details
+    FunctionPage.headingRest(entry("abs")) shouldBe ": T"
+    FunctionPage.detailText(entry("abs")) shouldContain "On T: "
     FunctionPage.detailText(entry("lower")) shouldContain "(#example=01_tutorial/11_functions.wv)"
+  }
+
+  test("should start every heading with the function's name") {
+    val wrong = StdLibReference
+      .entries
+      .filterNot { e =>
+        val receiver = e.signature.stripSuffix(s"${e.name}${FunctionPage.headingRest(e)}")
+        receiver.isEmpty || (receiver != e.signature && receiver.endsWith("."))
+      }
+    wrong.map(_.signature) shouldBe Nil
   }
 
   test("should compute a result for every example") {

@@ -299,7 +299,14 @@ class PlaygroundState extends LogSupport:
       else if c.example.exists(_.isStarter) && c.output.get.isEmpty then
         output := RunOutput()
         status := ""
-      c.output.get.foreach(o => output := o)
+      c.output
+        .get
+        .foreach { o =>
+          output := o
+          // It ran by itself, so the status is another cell's
+          if c.isExampleAsIs then
+            showStatus(c, o)
+        }
       // The cell ran before the dialect or the optimizations changed, or before the cells above
       // gained or lost lines, which its plan lines refer to
       if c.output.get.nonEmpty && (!c.lastSettings.contains(settings) || isShifted(c)) then
@@ -579,9 +586,11 @@ class PlaygroundState extends LogSupport:
     dropDefinitions(c, i)
     // The right panel moves on to a neighbor, not staying on the deleted query
     if hadFocus then
-      output := RunOutput()
       val (above, below) = cells.get.splitAt(i)
-      (above.reverse ++ below).find(_.isCode).foreach(focus)
+      val neighbor       = (above.reverse ++ below).find(_.isCode)
+      if !neighbor.exists(_.output.get.nonEmpty) then
+        output := RunOutput()
+      neighbor.foreach(focus)
 
   /** Switch the language; each code cell is converted between Wvlet and SQL when it can be */
   def switchMode(m: InputMode): Unit =

@@ -1854,13 +1854,31 @@ summary.pg-engine-section__title {
 }
 
 /* Function category pages: an entry per function, its examples with their results */
+/* An entry starts with the function's name, set off from the result above it */
 .pg-fn-entry {
+    margin-top: 14px;
+    padding-top: 12px;
+    border-top: 1px solid var(--uni-line);
     scroll-margin-top: 12px;
-    border-radius: 6px;
 }
 
-.pg-fn-entry .pg-md h3 {
-    margin-top: 2px;
+.pg-fn-heading {
+    margin: 0 0 4px;
+    font-family: var(--uni-font-mono);
+    font-weight: 400;
+    font-size: 13px;
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+}
+
+.pg-fn-heading__name {
+    font-size: 17px;
+    font-weight: 700;
+    color: var(--uni-fg);
+}
+
+.pg-fn-heading__rest {
+    color: var(--uni-muted);
 }
 
 .pg-fn-entry .pg-md p {

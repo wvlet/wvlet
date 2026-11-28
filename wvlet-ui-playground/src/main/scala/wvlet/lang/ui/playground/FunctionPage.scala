@@ -79,18 +79,31 @@ object FunctionPage:
           c.source
       }
 
-  /** The markdown of a function's entry: its signature and description */
-  def entryText(e: StdLibEntry): String =
-    (s"### `${e.signature}`" +: Seq(e.description).filter(_.nonEmpty)).mkString("\n\n")
+  /** What follows the name in a function's heading: `(pattern: string): string` */
+  def headingRest(e: StdLibEntry): String =
+    val call =
+      if e.isTopLevel then
+        e.signature
+      else
+        // Without the receiver type
+        e.signature.drop(e.signature.indexOf('.') + 1)
+    call.drop(e.name.length)
 
   /**
-    * The markdown of a function's details in one line: its receiver types, the engines it is
+    * The markdown of a function's details in one line: the types it is called on, the engines it is
     * specialized for, and links to the bundled examples that call it
     */
   def detailText(e: StdLibEntry): String =
     val used = Reference.examplesUsing(e)
     Seq(
-      e.typeParam.map(t => s"T: ${t}"),
+      Option.when(!e.isTopLevel) {
+        // `T` in a heading stands for the type the function is called on
+        val types = e.receivers.mkString(", ")
+        if "\\bT\\b".r.findFirstIn(headingRest(e)).isDefined then
+          s"On T: ${types}"
+        else
+          s"On ${types}"
+      },
       Option.when(e.engines.nonEmpty)(s"Only on ${e.engines}"),
       Option.when(used.nonEmpty)(
         "Used in " +

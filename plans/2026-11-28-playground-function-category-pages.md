@@ -39,6 +39,7 @@ Page:
 - An editor is built when its cell comes near the visible part of the page; until then the query is plain text of the same height.
 - An unchanged example compiles alone, and other cells compile without it, so the cost doesn't grow with the page and a broken cell doesn't break the examples below it. A changed example and added cells see the changed and added cells above, as in any notebook.
 - The page's text and examples have no ✕, so a jump always has its target.
+- An entry starts with the function's name in large type, then its arguments and result type. The types it is called on move to the small line below, and a thin line sets entries apart.
 - An entry keeps what a function's page has now: types, engines, and "Used in" links. A function without an example has a starter cell, as today.
 - An unchanged example converts on a language switch and comes back as it was.
 
@@ -74,3 +75,4 @@ Tests cover that every function and example appears once, links of both kinds, S
 - Context: examples on a function page. Chose: text with a Try button, for speed and compactness. User chose: all query cells shown in advance, no click. Principle: show the thing itself up front, and solve its cost underneath rather than behind a click.
 - Context: the result of an example. Chose: one compact line until it is run. User chose: the result table ("oneline result sacrifices the readability compared to showing a result table"). Principle: readability before compactness.
 - Context: cursor line outline in every cell. User: it reads as selected and hurts readability. Principle: mark a state only where it applies.
+- Context: an entry's heading. Chose: the signature as in the docs (`T.format(pattern: string): string`). User: "each function entry doesn't start with function, it's a bit unreadable". Principle: lead with what the reader looks for.

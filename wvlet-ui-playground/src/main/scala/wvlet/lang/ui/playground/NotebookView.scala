@@ -173,7 +173,8 @@ class CodeCellView(state: PlaygroundState, c: Cell) extends RxElement:
             js.timers
               .setTimeout(PlaygroundState.typingPause) {
                 pendingRun = None
-                if c.text.get == t then
+                // Unless it ran meanwhile, e.g., when the language was switched
+                if c.text.get == t && c.lastRunText != t then
                   state.runCell(c, Some(editor.cursor))
               }
           )
