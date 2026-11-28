@@ -391,6 +391,27 @@ final class StrVec(
   /** The batch's dictionary entries of a vector that [[holdsEntries]] (null otherwise) */
   private[engine] def entryStrings: Array[String] = entries
 
+  /**
+    * The rows as Strings of their own, when they are held as bytes or dictionary entries: a vector
+    * that keeps a few rows of a row group for long would otherwise keep all its bytes or entries.
+    * Decodes only these rows, not the whole source of a view
+    */
+  def detached: StrVec =
+    val hb = heldBytes
+    if hb != null && built == null then
+      val out = new Array[String](size)
+      var i   = 0
+      while i < size do
+        val r = hb.rowOf(i)
+        if r >= 0 && !isNull(i) then
+          out(i) = StrVec.decodeRow(hb.data, hb.offsets, r)
+        i += 1
+      StrVec(out, nulls)
+    else if holdsEntries then
+      StrVec(values, nulls)
+    else
+      this
+
   /** The string of each row (null for NULL rows), built from the entries on first use */
   def values: Array[String] =
     if initValues != null then

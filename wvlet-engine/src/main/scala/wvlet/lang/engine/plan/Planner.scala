@@ -1379,8 +1379,9 @@ class Planner(
   private val sampleOrdinals = mutable.Map.empty[Long, Int]
 
   /**
-    * The number of the row sample at `span` in this query. A relation bound several times (a CTE, a
-    * model, a discarded plan) keeps its number, so that its readers see the same rows
+    * The number of the row sample at `span` in this query, by first binding. Samples at the same
+    * offsets of two files (in models of each) share a number. A relation bound several times (a
+    * CTE, a model, a discarded plan) keeps its number, so that its readers see the same rows
     */
   private[engine] def sampleOrdinal(span: Span): Int = sampleOrdinals.synchronized {
     sampleOrdinals.getOrElseUpdate(span.coordinate, sampleOrdinals.size)

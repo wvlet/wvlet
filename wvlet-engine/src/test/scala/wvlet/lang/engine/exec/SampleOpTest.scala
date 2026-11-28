@@ -79,14 +79,61 @@ class SampleOpTest extends UniTest:
     (half > 19500 && half < 20500) shouldBe true
   }
 
+  test("should not keep the source of the sampled strings") {
+    val text  = (0 until 1000).map(i => s"name-${i}")
+    val bytes = text.mkString.getBytes("UTF-8")
+    val offs  = text.map(_.length).scanLeft(0)(_ + _).toArray
+    val codes = (0 until 1000).toArray
+    val nulls = Array.tabulate(1000)(_ == 7)
+    Seq(
+      StrVec.ofBytes(bytes, offs, nulls, 1000),
+      StrVec.ofEntries(
+        text.toArray,
+        codes.map(i =>
+          if i == 7 then
+            -1
+          else
+            i
+        ),
+        nulls,
+        1000
+      )
+    ).foreach { v =>
+      val b = SampleOp.pick(Batch(Array[Vec](v), 1000), Array(3, 7, 999))
+      b.column(0) match
+        case s: StrVec =>
+          s.holdsBytes shouldBe false
+          s.holdsEntries shouldBe false
+          Seq(0, 1, 2).map(s.get(_)) shouldBe Seq("name-3", null, "name-999")
+        case other =>
+          fail(s"Unexpected vector: ${other}")
+      // Only the picked rows are decoded
+      v.holdsBytes || v.holdsEntries shouldBe true
+    }
+  }
+
+  test("should join the sampled rows into larger batches") {
+    val op = SampleOp(input(10000, 10), 500, 1)
+    op.drain().size shouldBe 1
+  }
+
+  test("should count the positions of the sampled rows") {
+    val memory = MemoryPool().newQuery(limitBytes = 1000000L)
+    try
+      val op = MemoryContext.withCurrent(memory)(SampleOp(input(200000, 1000), 190000, 1))
+      intercept[wvlet.lang.api.WvletLangException](op.drain()).getMessage shouldContain "memory"
+    finally
+      memory.close()
+  }
+
   test("should drop the replaced rows and return its memory") {
     val memory = MemoryPool().newQuery()
     try
       val op = MemoryContext.withCurrent(memory)(SampleOp(input(200000, 1000), 3000, 1))
       val b  = op.next()
       (memory.reservedBytes > 0L) shouldBe true
-      // 3000 rows of 8 bytes are held of the 200000, under any estimate of a value's width
-      (memory.reservedBytes < 3000L * 64) shouldBe true
+      // 3000 rows of 8 bytes, with their positions, are held of the 200000
+      (memory.reservedBytes < 200000L * 8) shouldBe true
       var rows = b.size
       var x    = op.next()
       while x != null do
