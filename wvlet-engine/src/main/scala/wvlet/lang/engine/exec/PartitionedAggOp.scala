@@ -50,8 +50,7 @@ import scala.collection.mutable
   *
   * With `countRouting` (`count_agg_routing`), routing rows to the partitions in memory first
   * reserves the copy it makes. When the copy would take the query past its spill threshold, the
-  * buffered input spills instead (or, inside a spill wave, its partition is aggregated on one
-  * thread without routing), and each input batch is dropped once routed.
+  * buffered input spills instead, and each input batch is dropped once routed.
   */
 class PartitionedAggOp(
     val child: Operator,
@@ -166,8 +165,8 @@ class PartitionedAggOp(
     this
 
   /**
-    * Whether routing rows to partitions in memory reserves its copy, spilling the input (or
-    * aggregating without routing) when the copy doesn't fit (`count_agg_routing`)
+    * Whether routing rows to partitions in memory reserves its copy, spilling the input when the
+    * copy doesn't fit (`count_agg_routing`)
     */
   var countRouting: Boolean = true
 
@@ -278,8 +277,8 @@ class PartitionedAggOp(
   /**
     * The groups of `input` (in memory), reserving the partitions' groups in `ctx`. Without
     * `parallel`, on the calling thread (a task of `runner` must not wait for its tasks). With
-    * [[countRouting]], `top` (the aggregation's own input) spills the input when its routed copy
-    * doesn't fit; otherwise (a spill wave's partition) it is aggregated without routing
+    * [[countRouting]], the routed copy is reserved first, and `top` (the aggregation's own input)
+    * spills the input instead when the copy doesn't fit
     */
   private def aggregateInput(
       input: Array[Batch],
@@ -414,23 +413,21 @@ class PartitionedAggOp(
     val routing = ctx.child()
     if countRouting then
       val bytes = PartitionedAggOp.routedBytes(input, routedColumns, packing.isDefined)
-      if top && !canSpillInput then
-        // Nowhere to spill to: the copy counts toward the query's limit
+      if !top || !canSpillInput then
+        // A spill wave's partition (admitted by its wave), or nowhere to spill to: the copy counts
+        // toward the query's limit. Grouping a wave's partition on one thread instead was slower
+        // (TPC-DS q75 1.3x at a 256 MB threshold) and no smaller in practice
         routing.reserve(bytes)
       else if !routing.tryReserve(bytes) then
-        if top then
-          try
-            spillBuffered(mutable.ArraySeq.make(input), input.length)
-          catch
-            case e: Throwable =>
-              // No routing task may write after the query's spill files close
-              if spilled != null then
-                spilled.abort()
-              throw e
-          return aggregateSpilled()
-        else
-          // A spill wave's partition: grouped as one table, without the copy
-          return aggregateAll(input.map(_.compact()).toIndexedSeq, expectedGroups).iterator
+        try
+          spillBuffered(mutable.ArraySeq.make(input), input.length)
+        catch
+          case e: Throwable =>
+            // No routing task may write after the query's spill files close
+            if spilled != null then
+              spilled.abort()
+            throw e
+        return aggregateSpilled()
     // The rows of each input batch in each partition
     def route(run: Range): Array[mutable.ArrayBuffer[Batch]] =
       val hasher =

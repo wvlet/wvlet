@@ -30,8 +30,9 @@ import scala.collection.mutable
   *
   * With `countCopies` (`count_agg_routing`), a chunk in flight is reserved for what its task holds
   * at once: its rows, their gathered copy, and the encoded blocks, at the largest ratio of encoded
-  * to estimated bytes seen so far (shared strings encode in full), and fewer chunks are in flight,
-  * so that they hold about what `runner.parallelism` chunks of rows were counted at before
+  * to estimated bytes seen so far (shared strings encode in full). Holders that can spill see that
+  * memory and spill sooner; the number of chunks in flight stays `runner.parallelism`, since fewer
+  * left the routing tasks idle (TPC-DS q67 1.2x at a 256 MB threshold)
   */
 final class AggSpillRouter(
     schema: Schema,
@@ -56,13 +57,6 @@ final class AggSpillRouter(
   // encoded blocks (at first as large as the rows, then the largest ratio seen)
   private var footprint = 3.0
 
-  // The chunks routed at once
-  private def maxInFlight: Int =
-    if countCopies then
-      math.max(1, (threads / footprint).toInt)
-    else
-      threads
-
   private val inFlight = mutable.Queue.empty[(TaskRunner.Handle[Array[Block]], MemoryContext, Long)]
   private var chunk    = mutable.ArrayBuffer.empty[Batch]
   private var chunkMemory = memory.child()
@@ -79,7 +73,7 @@ final class AggSpillRouter(
 
   private def submit(): Unit =
     if chunk.nonEmpty then
-      while inFlight.size >= maxInFlight do
+      while inFlight.size >= threads do
         write()
       if countCopies then
         // The copy and the blocks the task makes, on top of the rows reserved as they came

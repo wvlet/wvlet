@@ -20,10 +20,10 @@ Lane: Express. An engine memory fix behind a new toggle; no user-facing surface 
 
 - New toggle `count_agg_routing`, on by default and listed in `OptimizerOptionsTest`.
 - Before routing in memory, reserve the routed copy's estimated bytes (packed key plus the aggregates' columns when packed, every column otherwise) with `tryReserve`. Release the reservation when the partitions finish.
-- If the copy doesn't fit, the top-level aggregation hands its buffered input to the existing spill router, as if the threshold had been crossed while reading. Inside a spill wave, the partition is aggregated on one thread without routing.
+- If the copy doesn't fit, the top-level aggregation hands its buffered input to the existing spill router, as if the threshold had been crossed while reading. Inside a spill wave, the copy is reserved outright (a one-thread fallback measured 1.3x slower on q75 at 256 MB).
 - Drop each input batch's reference once it is routed, so the garbage collector can reclaim the rows the pieces don't keep.
 - No change when the copy fits: same plan, same routing; only one `tryReserve` call per aggregation.
-- Found while measuring q67 (same toggle): the spill router reserves each chunk in flight for its copy and encoded blocks (the encoded/estimated ratio it has seen) and keeps fewer chunks in flight, and a spilled partition's groups count their mostly-distinct key Strings as their own; before, they were counted as shared references, so the grouping-set result stayed in memory at SF100 until the heap ran out.
+- Found while measuring q67 (same toggle): the spill router reserves each chunk in flight for its copy and encoded blocks (the encoded/estimated ratio it has seen), and a spilled partition's groups count their mostly-distinct key Strings as their own; before, they were counted as shared references, so the grouping-set result stayed in memory at SF100 until the heap ran out.
 - Measure: SF10 default-heap A/B on the toggle; q23/q67 at SF10 1536m/2g and SF100 8g; forced-spill (256 MB) totals.
 
 ## Alternatives and Why Not?
