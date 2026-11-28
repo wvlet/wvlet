@@ -485,13 +485,10 @@ body {
     flex: none;
 }
 
-/* A function row: its name and arguments in the code font, cut with an ellipsis */
+/* A function row: its name and arguments in the code font */
 .pg-fn-leaf {
     font-family: var(--uni-font-mono, monospace);
     font-size: 12px;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
 }
 
 .pg-sidebar__tree {

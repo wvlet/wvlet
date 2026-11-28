@@ -18,6 +18,7 @@ import wvlet.lang.compiler.lsp.StdLibReference
 import wvlet.lang.compiler.lsp.StdLibReferenceSection
 import wvlet.uni.dom.RxElement
 import wvlet.uni.dom.all.{*, given}
+import wvlet.uni.rx.Cancelable
 import wvlet.uni.rx.Rx
 import wvlet.uni.ui.Input
 import wvlet.uni.ui.Tab
@@ -130,18 +131,39 @@ class Sidebar(state: PlaygroundState) extends RxElement:
   // Categories start folded; a search unfolds the ones it matches
   private val functionExpanded = Rx.variable(Set.empty[String])
 
+  // The highlighted row. Separate from state.selectedFunction, which names the open function and
+  // must not change when a category row is clicked
+  private val functionRow = Rx.variable(Option.empty[String])
+
   private val functionRoots: Rx[Seq[FunctionNode]] = state
     .functionFilter
-    .map { q =>
-      val nodes = StdLibReference.filter(q).map(FunctionNode.Category(_))
-      functionExpanded := (
-        if q.trim.isEmpty then
-          Set.empty
-        else
-          nodes.map(_.key).toSet
-      )
-      nodes
-    }
+    .map(q => StdLibReference.filter(q).map(FunctionNode.Category(_)))
+
+  private var lastFunctionQuery              = ""
+  private var subscriptions: Seq[Cancelable] = Nil
+
+  override def onMount(node: Any): Unit =
+    subscriptions = Seq(
+      state.selectedFunction.run(k => functionRow := k),
+      // Only a new query changes what is unfolded, not a return to the tab
+      state
+        .functionFilter
+        .run { q =>
+          val query = q.trim
+          if query != lastFunctionQuery then
+            lastFunctionQuery = query
+            functionExpanded := (
+              if query.isEmpty then
+                Set.empty
+              else
+                StdLibReference.filter(query).map(FunctionNode.Category(_).key).toSet
+            )
+        }
+    )
+
+  override def beforeUnmount: Unit =
+    subscriptions.foreach(_.cancel)
+    subscriptions = Nil
 
   private def functionTree = Tree[FunctionNode, String](
     functionRoots,
@@ -170,7 +192,7 @@ class Sidebar(state: PlaygroundState) extends RxElement:
     }
   ).withLabel("Functions")
     .withExpanded(functionExpanded)
-    .withSelected(state.selectedFunction)
+    .withSelected(functionRow)
     .withRowHeight(26)
     .withTypeahead {
       case FunctionNode.Category(s) =>
@@ -264,7 +286,7 @@ class Sidebar(state: PlaygroundState) extends RxElement:
                   tpe     -> "button",
                   cls     -> "pg-cell__link",
                   onclick -> { () =>
-                    state.showDocs(state.functionFilter.get)
+                    state.showDocs()
                     state.closeSidebarOnNarrow()
                   },
                   "Show all in the Docs tab"
