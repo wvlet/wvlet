@@ -128,18 +128,23 @@ class PlaygroundState extends LogSupport:
     if PlaygroundState.isNarrow then
       sidebarOpen := false
 
-  private def newCell(src: CellSource): Cell =
+  private def newCell(src: CellSource, bundled: Boolean = false): Cell =
     nextCellId += 1
-    Cell(nextCellId, src.kind, src.text)
+    Cell(nextCellId, src.kind, src.text, fixedText = bundled && src.kind == CellKind.Markdown)
 
-  /** Replace the notebook with these cells and run them */
-  def openNotebook(sources: Seq[CellSource]): Unit =
+  /**
+    * Replace the notebook with these cells and run them
+    *
+    * @param bundled
+    *   the cells of a bundled page, whose text cells are read-only
+    */
+  def openNotebook(sources: Seq[CellSource], bundled: Boolean = false): Unit =
     val cs =
       if sources.exists(_.kind == CellKind.Code) then
         sources
       else
         sources :+ CellSource(CellKind.Code, "")
-    cells := cs.map(newCell)
+    cells := cs.map(newCell(_, bundled))
     scrollToTop()
     runAll(opened = true)
 
@@ -162,7 +167,7 @@ class PlaygroundState extends LogSupport:
     selectedFunction := None
     mode             := e.mode
     setHash(s"example=${e.path}")
-    openNotebook(NotebookText.ofExample(e))
+    openNotebook(NotebookText.ofExample(e), bundled = true)
 
   /** Show a stdlib function as a notebook: its docs, then a cell per example */
   def openFunction(e: StdLibEntry): Unit =
@@ -170,7 +175,7 @@ class PlaygroundState extends LogSupport:
     selectedFunction := Some(e.key)
     mode             := InputMode.Wvlet
     setHash(s"function=${e.key}")
-    openNotebook(NotebookText.ofFunction(e))
+    openNotebook(NotebookText.ofFunction(e), bundled = true)
 
   /** Show a query text (with or without cell markers) as a notebook */
   def openText(t: String, m: InputMode): Unit =
@@ -347,6 +352,18 @@ class PlaygroundState extends LogSupport:
         val m = mode.get.label.toLowerCase
         s"${base}#${m}=${js.URIUtils.encodeURIComponent(text)}"
 
+  /**
+    * Show the Docs tab of the right panel, its search set to `query`: what a `#docs` (or
+    * `#docs=date`) link in a text cell opens
+    */
+  def showDocs(query: String = ""): Unit =
+    referenceFilter := query
+    outputOpen      := true
+    outputTab       := OutputTab.Docs
+
+  // The hash of the open notebook, restored after a `#docs` link
+  private var notebookHash: String = ""
+
   /** Open what the URL hash names: an example, a function, or a notebook text */
   def openFromHash(): Unit =
     val hash                                = dom.window.location.hash.stripPrefix("#")
@@ -355,7 +372,22 @@ class PlaygroundState extends LogSupport:
       .collectFirst {
         case kv if kv.startsWith(s"${name}=") =>
           js.URIUtils.decodeURIComponent(kv.drop(name.length + 1))
+        case kv if kv == name =>
+          ""
       }
+    param("docs") match
+      case Some(q) =>
+        showDocs(q)
+        // A link in a text cell: keep the notebook, and its link
+        if cells.get.nonEmpty then
+          Try(dom.window.history.replaceState(null, "", s"#${notebookHash}"))
+        else
+          open(Examples.default)
+      case None =>
+        notebookHash = hash
+        openHash(param)
+
+  private def openHash(param: String => Option[String]): Unit =
     param("example").flatMap(Examples.find) match
       case Some(e) =>
         open(e)
@@ -372,7 +404,9 @@ class PlaygroundState extends LogSupport:
               case None =>
                 open(Examples.default)
 
-  private def setHash(h: String): Unit = Try(dom.window.history.replaceState(null, "", s"#${h}"))
+  private def setHash(h: String): Unit =
+    notebookHash = h
+    Try(dom.window.history.replaceState(null, "", s"#${h}"))
 
 end PlaygroundState
 

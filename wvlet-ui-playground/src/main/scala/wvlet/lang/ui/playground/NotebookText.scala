@@ -144,13 +144,25 @@ object NotebookText:
 
   /**
     * The text a Wvlet code cell compiles: the notebook up to the cell's last line, so the vals and
-    * models of the cells above are in scope, and the line before the cell's first line in it
+    * models of the cells above are in scope, and the line before the cell's first line in it.
+    *
+    * Each code cell after the first starts a new statement: its marker line becomes `; -- %%`, so a
+    * cell that begins with `select` or `where` doesn't continue the query of the cell above. Line
+    * numbers stay those of the notebook's layout.
     */
   def upToCell(cells: Seq[CellSource], i: Int): (String, Int) =
     val layout = render(cells)
     val start  = layout.startLines(i)
     val upTo   = start - 1 + cells(i).text.split("\n", -1).length
-    (layout.text.split("\n", -1).take(upTo).mkString("\n"), start - 1)
+    val lines  = layout.text.split("\n", -1).take(upTo)
+    (1 to i)
+      .filter(j => cells(j).kind == CellKind.Code)
+      .foreach { j =>
+        // The marker line is the one before the cell's 1-origin start line
+        val m = layout.startLines(j) - 2
+        lines(m) = s"; ${lines(m)}"
+      }
+    (lines.mkString("\n"), start - 1)
 
   /** The notebook of a bundled example */
   def ofExample(e: Example): Seq[CellSource] = parse(e.text)

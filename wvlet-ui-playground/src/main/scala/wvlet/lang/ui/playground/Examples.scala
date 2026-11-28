@@ -72,11 +72,13 @@ object Examples:
     "09_functions/05_date_grouping.wv"   -> "01_tutorial/05_aggregation.wv",
     "09_functions/06_statistics.wv"      -> "01_tutorial/05_aggregation.wv",
     "09_functions/07_conditional_agg.wv" -> "01_tutorial/05_aggregation.wv",
-    "10_tpch"                            -> "01_tutorial/12_sales_analysis.wv",
+    "10_tpch"                            -> "01_tutorial/13_sales_analysis.wv",
     "11_sql"                             -> "03_sql/01_sql_to_wvlet.sql",
     "12_dbt_models"                      -> "02_pipelines/01_models.wv",
     "12_dbt_models/05_data_tests.wv"     -> "02_pipelines/02_testing.wv",
-    "13_testing"                         -> "02_pipelines/02_testing.wv"
+    "13_testing"                         -> "02_pipelines/02_testing.wv",
+    // Renumbered when the dates and times page went before it
+    "01_tutorial/12_sales_analysis.wv" -> "01_tutorial/13_sales_analysis.wv"
   )
 
   lazy val all: Seq[Example] = SampleQuery.allFiles.toSeq.map((path, text) => parse(path, text))

@@ -31,6 +31,9 @@ enum LineageKind(val label: String):
   /** Inline rows defined with `val t(a, b) = [...]`, like a dbt seed */
   case Seed extends LineageKind("seed")
 
+  /** Rows written in the query itself (`from [[...]] as t(a, b)`, or `select` without `from`) */
+  case Inline extends LineageKind("inline")
+
   /** A `model` definition */
   case Model extends LineageKind("model")
 
@@ -179,6 +182,14 @@ object ModelLineage:
     else
       None
 
+  /** True when the plan reads a table or table function by name, known to the file or not */
+  private def namesRelation(p: LogicalPlan): Boolean =
+    var found = false
+    p.traverse { case _: (TableRef | TableFunctionCall) =>
+      found = true
+    }
+    found
+
   private def modelId(name: String): String = s"model:${name}"
   private def seedId(name: String): String  = s"seed:${name}"
   private def tableId(name: String): String = s"table:${name}"
@@ -241,6 +252,19 @@ object ModelLineage:
       edges += LineageEdge(r, to)
     }
 
+    // A statement that names no relation reads rows written in it: `from [[...]] as t(a, b)`, or
+    // `select` without `from`. Draw a placeholder source for it, so its graph isn't empty
+    var inlineCount                                 = 0
+    def readsOrInline(p: LogicalPlan): List[String] =
+      val reads = readsOf(p)
+      if reads.nonEmpty || namesRelation(p) then
+        reads
+      else
+        inlineCount += 1
+        val id = s"inline:${inlineCount}"
+        nodes += LineageNode(id, "inline values", LineageKind.Inline, "inline data", lineOf(p))
+        List(id)
+
     models.foreach { m =>
       val id   = modelId(m.name.name)
       val spec =
@@ -271,14 +295,14 @@ object ModelLineage:
           lineOf(m),
           target = spec.filter(_.isMaterialized).map(_.targetName(m.name.name))
         )
-      connect(id, readsOf(m.child))
+      connect(id, readsOrInline(m.child))
     }
 
     // Top-level queries: label each with its first line, e.g. `from dim_customers`
     var queryCount = 0
     statements.foreach {
       case q: (Query | TestRelation) =>
-        val reads = readsOf(q)
+        val reads = readsOrInline(q)
         if reads.nonEmpty then
           queryCount += 1
           val id   = s"query:${queryCount}"

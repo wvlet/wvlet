@@ -22,8 +22,11 @@ import wvlet.uni.rx.RxVar
   *
   * @param id
   *   unique in the page, so a cell keeps its editor when other cells are added or removed
+  * @param fixedText
+  *   a text cell of a bundled page (an example or a function's docs): it reads as documentation and
+  *   doesn't open its editor on double-click. Cells the user adds stay editable
   */
-class Cell(val id: Int, val kind: CellKind, initial: String):
+class Cell(val id: Int, val kind: CellKind, initial: String, val fixedText: Boolean = false):
   val text: RxVar[String] = Rx.variable(initial)
 
   /** The output of the cell's last run */

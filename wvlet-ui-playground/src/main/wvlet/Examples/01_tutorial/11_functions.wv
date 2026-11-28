@@ -1,7 +1,7 @@
 -- %% [markdown]
 -- # Functions
 --
--- A tour of everyday functions for text, numbers, and dates. **Docs** in the right panel lists every function of the standard library, each with examples you can run.
+-- A tour of everyday functions for text, numbers, and dates. Call a function on a value with a dot: `n_name.lower`, `price.round(2)`. The last section shows where to find the rest.
 -- %% [markdown]
 -- ## Text
 -- %%
@@ -50,4 +50,10 @@ select
   o_orderdate.diff_days('1998-12-31'::date) as days_to_end
 limit 10
 -- %% [markdown]
--- [Next: Analyze sales step by step →](#example=01_tutorial/12_sales_analysis.wv)
+-- ## Find more in the standard library
+--
+-- These are a few of the standard library's functions. [Open the function docs](#docs) in the right panel to browse them all by category, or jump to the functions of one type: [string](#docs=string), [double](#docs=double), [date](#docs=date), [timestamp](#docs=timestamp), [array](#docs=array).
+--
+-- Pick a function there to open its docs as a notebook, with examples that run in your browser. Typing `.` after a value in a query cell also suggests the functions you can call on it.
+-- %% [markdown]
+-- [Next: Dates and times →](#example=01_tutorial/12_dates_and_times.wv)

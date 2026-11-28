@@ -48,7 +48,9 @@ class ExamplesTest extends UniTest:
     Examples.find("04_joins/06_asof_join.wv").map(_.path) shouldBe Some("01_tutorial/06_joins.wv")
     Examples.find("08_expressions/09_lambda.wv").map(_.path) shouldBe
       Some("01_tutorial/10_nested_data.wv")
-    Examples.find("10_tpch/q01.wv").map(_.path) shouldBe Some("01_tutorial/12_sales_analysis.wv")
+    Examples.find("10_tpch/q01.wv").map(_.path) shouldBe Some("01_tutorial/13_sales_analysis.wv")
+    Examples.find("01_tutorial/12_sales_analysis.wv").map(_.path) shouldBe
+      Some("01_tutorial/13_sales_analysis.wv")
     Examples.find("99_none/01_x.wv") shouldBe None
     Examples
       .movedTo
