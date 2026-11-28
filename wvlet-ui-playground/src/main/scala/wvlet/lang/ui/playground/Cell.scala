@@ -53,14 +53,11 @@ class Cell(
   /** Whether the reader changed the text the cell started with */
   def isChanged: Boolean = text.get != initial && !convertedExample.contains(text.get)
 
-  /** An example of a function page that the reader didn't change. It runs when it gets the focus */
+  /** An example of a function page that the reader didn't change */
   def isExampleAsIs: Boolean = example.isDefined && !isChanged
 
-  /**
-    * Whether the cell shows the result of its run. An example shows its result in one line until
-    * the reader runs it
-    */
-  val showsRun: RxVar[Boolean] = Rx.variable(example.isEmpty)
+  /** An example of a function page that waits for its run after the page opened */
+  def isWaiting: Boolean = isExampleAsIs && !example.exists(_.isStarter) && lastSettings.isEmpty
 
   /** The output of the cell's last run */
   val output: RxVar[Option[RunOutput]] = Rx.variable(None)

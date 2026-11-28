@@ -81,6 +81,20 @@ class FunctionPageTest extends UniTest:
       StdLibReference.entries.filter(_.examples.isEmpty)
   }
 
+  test("should know how many rows an example returns before it runs") {
+    val engine = PlaygroundEngine(0.001)
+    val wrong  = StdLibReference
+      .entries
+      .flatMap(FunctionPage.examplesOf)
+      // How many groups there are isn't known
+      .filterNot(x => x.isStarter || x.query.contains("group by"))
+      .filter { x =>
+        val out = engine.run(x.query, InputMode.Wvlet, SqlDialect.DuckDB)
+        out.hasError || !out.result.exists(_.rows.size == x.expectedRows)
+      }
+    wrong.map(x => x.query) shouldBe Nil
+  }
+
   test("should share only the added and the changed cells") {
     val cells = page
     FunctionPage.sharedCells(text, cells) shouldBe None

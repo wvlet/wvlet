@@ -1611,7 +1611,8 @@ summary.pg-engine-section__title {
 }
 
 .pg-result__table .uni-table__sort {
-    max-width: none;
+    max-width: 100%;
+    min-width: 0;
     margin: 0;
     overflow: visible;
     justify-content: center;
@@ -1619,7 +1620,10 @@ summary.pg-engine-section__title {
 
 .pg-result__table .uni-table__sort > span:first-child {
     display: block;
-    overflow: visible;
+    /* A name longer than its column reads from its start */
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
     white-space: pre;
     line-height: 1.2;
     font-family: var(--uni-font-mono);
@@ -1882,22 +1886,4 @@ summary.pg-engine-section__title {
     padding-left: 10px;
     background: var(--uni-panel);
     overflow: hidden;
-}
-
-/* One line, so cells don't move when the result arrives */
-.pg-fn-result {
-    overflow-x: auto;
-    white-space: pre;
-    padding: 0 10px;
-    font-family: var(--uni-font-mono);
-    font-size: 12px;
-    line-height: 20px;
-}
-
-.pg-fn-result__arrow {
-    color: var(--uni-faint);
-}
-
-.pg-fn-result__error {
-    color: var(--uni-danger);
 }

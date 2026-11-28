@@ -17,11 +17,7 @@ import org.scalajs.dom
 import wvlet.lang.compiler.lsp.StdLibEntry
 import wvlet.lang.compiler.lsp.StdLibReference
 import wvlet.lang.compiler.lsp.StdLibReferenceSection
-import wvlet.lang.engine.StdLibExamples
-import wvlet.uni.rx.Rx
-import wvlet.uni.rx.RxVar
 
-import scala.collection.mutable
 import scala.scalajs.js
 
 /** A part of a function category page, shown by one cell: its header, a function, or an example */
@@ -33,6 +29,17 @@ enum FunctionDoc:
 /** The example of a function at an index; a function without examples has one starter query */
 case class FunctionExample(entry: StdLibEntry, index: Int):
   def isStarter: Boolean = entry.examples.isEmpty
+
+  /**
+    * How many result rows to keep the place of until the example has run: the rows of its inline
+    * table, or one for an aggregation and an expression
+    */
+  def expectedRows: Int = entry
+    .examples
+    .lift(index)
+    .filter(x => x.startsWith("from [[") && !x.contains(" agg "))
+    .map(x => x.takeWhile(_ != '(').split("\\], \\[").length)
+    .getOrElse(1)
 
   /** The query of the example's cell */
   def query: String =
@@ -107,41 +114,29 @@ object FunctionPage:
 end FunctionPage
 
 /**
-  * Opens function category pages, moves within them, and computes the results of their examples.
+  * Opens function category pages, moves within them, and runs their examples.
   */
 class FunctionPages(state: PlaygroundState):
-  private lazy val runner = StdLibExamples()
-
-  // Results by example, kept for the visit
-  private val results = mutable.Map.empty[String, RxVar[Option[Either[String, String]]]]
-
-  private var pending: Seq[String] = Nil
-  private var running              = false
-
-  /** The result of an example, None until it is computed */
-  def result(example: String): RxVar[Option[Either[String, String]]] = results.getOrElseUpdate(
-    example,
-    Rx.variable(None)
-  )
+  private var pending: Seq[Cell] = Nil
+  private var running            = false
 
   /** Show the page of a category at its top, keeping the page when it is open */
   def openCategory(s: StdLibReferenceSection): Unit =
     val isOpen = state.openCategory.get.contains(s.category.id)
     if !isOpen then
-      show(s)
+      show(s, s.entries.find(_.examples.nonEmpty))
     state.selectedFunction := None
     state.setHash(s"functions=${s.category.id}")
     state.scrollToTop()
-    if !isOpen then
-      s.entries.find(_.examples.nonEmpty).foreach(e => focusExample(_ == e))
 
   /** Show a function: the page of its category, scrolled to its entry */
   def openFunction(e: StdLibEntry): Unit =
     if !state.openCategory.get.contains(e.category.id) then
-      FunctionPage.find(e.category.id).foreach(show)
+      FunctionPage.find(e.category.id).foreach(show(_, Some(e)))
+    else
+      focusExample(e)
     state.selectedFunction := Some(e.key)
     state.setHash(s"function=${e.key}")
-    focusExample(_ == e)
     // After a new page renders
     js.timers
       .setTimeout(0) {
@@ -154,38 +149,51 @@ class FunctionPages(state: PlaygroundState):
         }
       }
 
-  // The right panel shows the first example of a function, run after the page paints
-  private def focusExample(of: StdLibEntry => Boolean): Unit =
-    js.timers
-      .setTimeout(50) {
-        state.cells.get.find(_.example.exists(x => of(x.entry))).foreach(state.focus)
-      }
+  // The right panel shows the first example of a function
+  private def focusExample(e: StdLibEntry): Unit = state
+    .cells
+    .get
+    .find(_.example.exists(_.entry == e))
+    .foreach(state.focus)
 
-  private def show(s: StdLibReferenceSection): Unit =
+  // Open a page, and run its examples after it paints, from those of `first`
+  private def show(s: StdLibReferenceSection, first: Option[StdLibEntry]): Unit =
     state.selectedFunction := None
     state.openCategory     := Some(s.category.id)
     state.showDocPage(FunctionPage.docs(s))
-    pending = s.entries.flatMap(_.examples).distinct.filter(result(_).get.isEmpty)
-    // After the page paints
+    val page            = state.cells.get
+    val (before, after) = page.span(c => !c.example.exists(x => first.contains(x.entry)))
+    pending = after ++ before
+    js.timers
+      .setTimeout(50) {
+        if state.cells.get eq page then
+          first.foreach(focusExample)
+      }
     runNext(50)
 
-  // Compute the results one by one between browser tasks, while a function page is open
+  /** Run the examples that wait for their run, e.g. after a language switch */
+  def runWaiting(): Unit =
+    pending = state.cells.get
+    runNext(0)
+
+  // Run the waiting examples one by one between browser tasks, while their page is open
   private def runNext(delayMillis: Double): Unit =
-    if !running && pending.nonEmpty then
-      running = true
-      js.timers
-        .setTimeout(delayMillis) {
-          running = false
-          if state.openCategory.get.isEmpty then
-            pending = Nil
-          pending
-            .headOption
-            .foreach { x =>
-              pending = pending.tail
-              result(x) := Some(runner.run(x))
-              runNext(0)
-            }
-        }
+    if !running then
+      pending = pending.filter(_.isWaiting)
+      if pending.nonEmpty then
+        running = true
+        js.timers
+          .setTimeout(delayMillis) {
+            running = false
+            pending
+              .headOption
+              .foreach { c =>
+                pending = pending.tail
+                if c.isWaiting && state.cells.get.exists(_.id == c.id) then
+                  state.runExample(c)
+                runNext(0)
+              }
+          }
 
   /** The URL hash of the open function page; None when the open notebook is another one */
   def shareHash(linkOf: String => String): Option[String] = state

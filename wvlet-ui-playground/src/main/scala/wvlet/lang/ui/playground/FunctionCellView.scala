@@ -22,7 +22,7 @@ import wvlet.uni.rx.Rx
 
 import scala.scalajs.js
 
-/** A cell of a function category page: its header, or or a function */
+/** A cell of a function category page: its header, or a function */
 class FunctionCellView(state: PlaygroundState, c: Cell, doc: FunctionDoc) extends RxElement:
   private val pages = state.functionPages
 
@@ -74,27 +74,6 @@ class FunctionCellView(state: PlaygroundState, c: Cell, doc: FunctionDoc) extend
 
 end FunctionCellView
 
-/** The result of an example in one line, until the reader runs the example's cell */
-class ExampleResult(state: PlaygroundState, x: FunctionExample) extends RxElement:
-  override def render: RxElement =
-    if x.isStarter then
-      span()
-    else
-      div(
-        cls -> "pg-fn-result",
-        state
-          .functionPages
-          .result(x.entry.examples(x.index))
-          .map {
-            case None =>
-              span(cls -> "pg-fn-result__arrow", "→ …")
-            case Some(Right(v)) =>
-              span(span(cls -> "pg-fn-result__arrow", "→ "), v.replace("\n", "\\n"))
-            case Some(Left(err)) =>
-              span(cls -> "pg-fn-result__error", titleAttr -> err, "→ error")
-          }
-      )
-
 /**
   * An element built when it comes near the visible part of the page, so a page of many editors
   * opens fast. Until then, `placeholder` holds its place.
@@ -116,7 +95,17 @@ class WhenNear(placeholder: RxElement, content: RxElement) extends RxElement:
             js.Dynamic
               .newInstance(js.Dynamic.global.IntersectionObserver)(
                 callback,
-                js.Dynamic.literal(rootMargin = "300px")
+                // The margin widens the pane that scrolls; on a phone, the page itself does
+                js.Dynamic
+                  .literal(
+                    root =
+                      if PlaygroundState.isNarrow then
+                        null
+                      else
+                        e.closest(".pg-notebook-pane")
+                    ,
+                    rootMargin = "300px"
+                  )
               )
           disconnect = () => observer.disconnect()
           observer.observe(e)
@@ -124,6 +113,12 @@ class WhenNear(placeholder: RxElement, content: RxElement) extends RxElement:
           isNear := true
 
   override def beforeUnmount: Unit = disconnect()
+
+  /** Build the content now */
+  def show(): Unit =
+    disconnect()
+    if !isNear.get then
+      isNear := true
 
   override def render: RxElement = div(
     isNear.map { near =>

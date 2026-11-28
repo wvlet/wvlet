@@ -100,7 +100,15 @@ end NotebookView
 
 /** A query cell: the editor, its run count, and the result of its last run */
 class CodeCellView(state: PlaygroundState, c: Cell) extends RxElement:
-  private val results = ResultPanel(state)
+  private val results = ResultPanel(
+    state,
+    // The value of an example stays in view on a phone, under its long generated column name
+    maxColumnWidth =
+      if c.example.isDefined then
+        280
+      else
+        360
+  )
 
   private val editor: CodeEditor = CodeEditor(
     s"pg-cell-${c.id}",
@@ -140,7 +148,14 @@ class CodeCellView(state: PlaygroundState, c: Cell) extends RxElement:
 
   override def onMount(node: Any): Unit =
     c.cursor = () => editor.cursor
-    c.reveal = line => editor.revealLine(line)
+    c.reveal =
+      line =>
+        if c.example.isEmpty then
+          editor.revealLine(line)
+        else
+          nearEditor.show()
+          // After the editor is built
+          js.timers.setTimeout(50)(editor.revealLine(line))
     c.focusEditor = () => editor.focus()
     // Run the cell shortly after typing stops
     subscription = c
@@ -163,6 +178,8 @@ class CodeCellView(state: PlaygroundState, c: Cell) extends RxElement:
               }
           )
       }
+
+  end onMount
 
   override def beforeUnmount: Unit =
     subscription.cancel
@@ -324,11 +341,9 @@ class CodeCellView(state: PlaygroundState, c: Cell) extends RxElement:
     // The fold button sits in the gutter, beside the result it folds
     div(
       cls -> "pg-cell__out-gutter",
-      Rx.join(c.output, c.showsRun)
-        .map((out, showsRun) =>
-          out
-            .filter(_ => showsRun)
-            .map(_ =>
+      c.output
+        .map(
+          _.map(_ =>
               button(
                 cls       -> "pg-cell__fold",
                 titleAttr -> "Show or hide the result",
@@ -353,13 +368,19 @@ class CodeCellView(state: PlaygroundState, c: Cell) extends RxElement:
       onclick -> { (_: dom.MouseEvent) =>
         state.focus(c)
       },
-      Rx.join(c.output, c.showsRun)
-        .map { (out, showsRun) =>
-          c.example match
-            case Some(x) if !showsRun =>
-              ExampleResult(state, x)
-            case _ =>
-              out.map(output).getOrElse(span())
+      c.output
+        .map {
+          case Some(out) =>
+            output(out)
+          case None if c.isWaiting =>
+            // Keeps the place of the result, so the cells below don't move when it arrives
+            val rows = c.example.map(_.expectedRows).getOrElse(1)
+            div(
+              cls       -> "pg-cell__result",
+              styleAttr -> s"min-height: ${Cell.tableHeight(rows) + 28}px"
+            )
+          case None =>
+            span()
         }
     ),
     NotebookView.toolbar(state, c)

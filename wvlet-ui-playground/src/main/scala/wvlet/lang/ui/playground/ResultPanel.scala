@@ -23,7 +23,7 @@ import wvlet.uni.ui.DataTable
 case class ResultRow(index: Int, values: IndexedSeq[Option[String]])
 
 /** The query result as a sortable table, or the error of the last run */
-class ResultPanel(state: PlaygroundState) extends RxElement:
+class ResultPanel(state: PlaygroundState, maxColumnWidth: Int = 360) extends RxElement:
 
   // Numbers sort numerically, NULLs first
   private given Ordering[Option[BigDecimal]] = Ordering.Option(Ordering.BigDecimal)
@@ -47,7 +47,7 @@ class ResultPanel(state: PlaygroundState) extends RxElement:
         .map(_.values(i).map(_.length).getOrElse(4))
         // The type line is in a smaller font
         .foldLeft(math.max(c.name.length + 2, c.typeName.length + 1))(math.max)
-    math.min(360, math.max(48, chars * 7 + 20))
+    math.min(maxColumnWidth, math.max(48, chars * 7 + 20))
 
   private def column(i: Int, c: ResultColumn, rows: IndexedSeq[ResultRow]): Column[ResultRow] =
     // Name over type: CSS shows the first line bold and the type below it, small and muted

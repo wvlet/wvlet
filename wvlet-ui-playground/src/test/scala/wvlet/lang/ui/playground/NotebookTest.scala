@@ -14,7 +14,6 @@
 package wvlet.lang.ui.playground
 
 import wvlet.lang.api.LinePosition
-import wvlet.lang.compiler.lsp.StdLibReference
 import wvlet.uni.test.UniTest
 
 /** The notebook's text form, its markdown, and running a cell with the cells above it */

@@ -267,9 +267,11 @@ class PlaygroundState extends LogSupport:
   /** Run every code cell in order, then show the first one's output */
   def runAll(opened: Boolean = false): Unit =
     clearStale()
-    // The examples of a function page run when they get the focus
-    val code = cells.get.filter(c => c.isCode && (!c.isExampleAsIs || c.output.get.nonEmpty))
+    // The unchanged examples of a function page run by themselves, one at a time
+    val code = cells.get.filter(c => c.isCode && !c.isExampleAsIs)
     val outs = code.flatMap(c => execute(c, None, QuerySelection.Single, opened).map(c -> _))
+    if outs.isEmpty then
+      status := ""
     // Publish one output only: each one renders every open panel
     outs.lastOption.foreach(showStatus(_, _))
     outs.headOption.foreach(showOutput(_, _))
@@ -292,8 +294,11 @@ class PlaygroundState extends LogSupport:
   def focus(c: Cell): Unit =
     if !focused.get.contains(c.id) then
       focused := Some(c.id)
-      if c.isExampleAsIs && c.output.get.isEmpty then
+      if c.isWaiting then
         runExample(c)
+      else if c.example.exists(_.isStarter) && c.output.get.isEmpty then
+        output := RunOutput()
+        status := ""
       c.output.get.foreach(o => output := o)
       // The cell ran before the dialect or the optimizations changed, or before the cells above
       // gained or lost lines, which its plan lines refer to
@@ -304,13 +309,12 @@ class PlaygroundState extends LogSupport:
         else
           repeat(c)
 
-  // An example runs for the right panel only; the cell keeps its one-line result
-  private def runExample(c: Cell): Unit =
-    if c.example.exists(_.isStarter) then
-      output := RunOutput()
-      status := ""
-    else
-      execute(c, None, QuerySelection.Single).foreach(showStatus(c, _))
+  /** Run an unchanged example. The focus stays */
+  def runExample(c: Cell): Unit = execute(c, None, QuerySelection.Single).foreach { out =>
+    if focused.get.contains(c.id) then
+      output := out
+      showStatus(c, out)
+  }
 
   // A run would show the error of a broken cell above, or run an edit before typing stops
   private def isBlocked(c: Cell): Boolean =
@@ -343,7 +347,6 @@ class PlaygroundState extends LogSupport:
       selection: QuerySelection = QuerySelection.Single
   ): Unit =
     val hadDebug = c.hadDebugBlocks
-    c.showsRun := true
     execute(c, position, selection).foreach { out =>
       show(c, out)
       // An edit that adds a cell's first debug block opens the Debug panel
@@ -576,6 +579,7 @@ class PlaygroundState extends LogSupport:
     dropDefinitions(c, i)
     // The right panel moves on to a neighbor, not staying on the deleted query
     if hadFocus then
+      output := RunOutput()
       val (above, below) = cells.get.splitAt(i)
       (above.reverse ++ below).find(_.isCode).foreach(focus)
 
@@ -600,21 +604,23 @@ class PlaygroundState extends LogSupport:
                 Option.when(!out.hasError && out.sql.nonEmpty)(out.sql)
           if asIs.isDefined then
             c.convertedExample = converted
-            // Not an edit: runs only when it gets the focus, as the converted query
+            // Not an edit: it waits for its run in the new language
             converted.foreach(t => c.lastRunText = t)
-            c.output := None
+            c.lastSettings = None
           converted.foreach(t => c.text := t)
         }
       mode    := m
       example := None
+      val current = focusedCell
       runAll()
-      // An unchanged example runs again in the new language when it has the focus
-      focusedCell
+      // runAll shows the first cell it ran; a focused example keeps the focus
+      current
         .filter(_.isExampleAsIs)
         .foreach { c =>
           focused := None
           focus(c)
         }
+      functionPages.runWaiting()
 
   /** A link to the current notebook, to share */
   def shareUrl: String =
