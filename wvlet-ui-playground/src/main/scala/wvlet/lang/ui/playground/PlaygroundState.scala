@@ -114,7 +114,9 @@ class PlaygroundState extends LogSupport:
   val selectedFunction: RxVar[Option[String]] = Rx.variable(None)
   // The category of the open function page, by its StdLibCategory.id
   val openCategory: RxVar[Option[String]] = Rx.variable(None)
-  val functionPages: FunctionPages        = FunctionPages(this)
+  // Counts opens of a function page, also of the one that is open
+  val functionOpens: RxVar[Int]    = Rx.variable(0)
+  val functionPages: FunctionPages = FunctionPages(this)
   // The search text of the sidebar's function list
   val functionFilter: RxVar[String] = Rx.variable("")
 
@@ -303,9 +305,7 @@ class PlaygroundState extends LogSupport:
         .get
         .foreach { o =>
           output := o
-          // It ran by itself, so the status is another cell's
-          if c.isExampleAsIs then
-            showStatus(c, o)
+          showStatus(c, o)
         }
       // The cell ran before the dialect or the optimizations changed, or before the cells above
       // gained or lost lines, which its plan lines refer to

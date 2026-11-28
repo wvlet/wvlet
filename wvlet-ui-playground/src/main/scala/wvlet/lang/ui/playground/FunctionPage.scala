@@ -147,6 +147,7 @@ class FunctionPages(state: PlaygroundState):
       show(s, s.entries.find(_.examples.nonEmpty))
     state.selectedFunction := None
     state.setHash(s"functions=${s.category.id}")
+    state.functionOpens.update(_ + 1)
     state.scrollToTop()
 
   /** Show a function: the page of its category, scrolled to its entry */
@@ -158,6 +159,7 @@ class FunctionPages(state: PlaygroundState):
       focusExample(e)
     state.selectedFunction := Some(e.key)
     state.setHash(s"function=${e.key}")
+    state.functionOpens.update(_ + 1)
     // After a new page renders
     js.timers
       .setTimeout(0) {

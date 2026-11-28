@@ -145,8 +145,6 @@ class Sidebar(state: PlaygroundState) extends RxElement:
     .functionFilter
     .map(q => StdLibReference.filter(q).map(FunctionNode.Category(_)))
 
-  private var lastCategory = Option.empty[String]
-
   // What was unfolded before a search, restored when it is cleared
   private var unfoldedBeforeSearch           = Set.empty[String]
   private var lastFunctionQuery              = ""
@@ -155,18 +153,21 @@ class Sidebar(state: PlaygroundState) extends RxElement:
   override def onMount(node: Any): Unit =
     subscriptions = Seq(
       Rx.join(state.openCategory, state.selectedFunction)
-        .run { (c, f) =>
-          functionRow := f.orElse(c.map(FunctionNode.categoryKey))
+        .run((c, f) => functionRow := f.orElse(c.map(FunctionNode.categoryKey))),
+      // Unfold what opened, also when a search that is on now ends, and scroll to it
+      state
+        .functionOpens
+        .run { _ =>
+          state
+            .openCategory
+            .get
+            .map(FunctionNode.categoryKey)
+            .foreach { k =>
+              functionExpanded.update(_ + k)
+              unfoldedBeforeSearch += k
+            }
+          // After the tab renders
           js.timers.setTimeout(50)(revealFunctionRow())
-          // Unfold a newly opened category, also when a search that is on now ends, and the category
-          // of a function
-          if c != lastCategory || f.nonEmpty then
-            lastCategory = c
-            c.map(FunctionNode.categoryKey)
-              .foreach { k =>
-                functionExpanded.update(_ + k)
-                unfoldedBeforeSearch += k
-              }
         },
       // Only a new query changes what is unfolded, not a return to the tab
       state

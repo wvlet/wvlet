@@ -1872,6 +1872,7 @@ summary.pg-engine-section__title {
 }
 
 .pg-fn-heading__name {
+    font-size: 15px;
     font-weight: 700;
     color: var(--uni-fg);
 }
