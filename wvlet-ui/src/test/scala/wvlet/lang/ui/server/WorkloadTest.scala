@@ -172,6 +172,15 @@ class WorkloadTest extends UniTest:
     // The latest run has no row count yet
     h.lastRows shouldBe Some(7L)
     StageStats.histories(Seq(stageRun(1, timed(1, 1, None)).copy(stages = Nil))) shouldBe Map.empty
+    // Absent from the latest flow run: every success is an earlier one
+    val absent =
+      StageStats.histories(
+        Seq(
+          stageRun(400, timed(400, 1, None)).copy(stages = Nil),
+          stageRun(300, timed(300, 9, None))
+        )
+      )("a")
+    absent.baseline.map(_.count) shouldBe Some(1)
   }
 
   test("should scale edge widths by the logarithm of rows") {
@@ -210,6 +219,15 @@ class WorkloadTest extends UniTest:
     SloBar.describe(5000L, Some(Baseline(4000.0, 200.0, 2))) shouldBe
       "5.0 s · too few earlier runs to compare (2)"
     SloBar.describe(5000L, Some(Baseline(4000.0, 200.0, 3))) shouldContain "usual 4.0 s"
+  }
+
+  test("should tint a running bar only past a usable band") {
+    val b = Some(Baseline(100.0, 10.0, 5))
+    SloBar.lateTone(105L, b) shouldBe ""
+    SloBar.lateTone(120L, b) shouldBe " wv-slo--late-warn"
+    SloBar.lateTone(140L, b) shouldBe " wv-slo--late-bad"
+    SloBar.lateTone(140L, Some(Baseline(100.0, 10.0, 2))) shouldBe ""
+    SloBar.lateTone(140L, None) shouldBe ""
   }
 
   test("should describe a stage in one line") {
@@ -298,7 +316,7 @@ class WorkloadTest extends UniTest:
       status = QueryStatus.FAILED,
       error = Some("Column not found: x")
     )
-    val cards = Attention.of(history :+ slow :+ failed, None, Map.empty, Map.empty, now)
+    val cards = Attention.of(history :+ slow :+ failed, None, Map.empty, now)
     cards.map(_.id) shouldBe Seq("query-failed-bad", "query-slow-slow")
     cards.head.detail shouldContain "Column not found: x"
     cards(1).actions shouldContain AttentionAction.CancelQuery("slow")
@@ -314,20 +332,14 @@ class WorkloadTest extends UniTest:
       finishedAtMillis = Some(start + ms)
     )
     val runs  = Seq(run("4", 400, 500), run("3", 300, 100), run("2", 200, 110), run("1", 100, 90))
-    val cards = Attention.of(
-      Nil,
-      None,
-      Workload.flowHistories(runs, now.toEpochMilli),
-      Map.empty,
-      now
-    )
+    val cards = Attention.of(Nil, None, Workload.flowHistories(runs, now.toEpochMilli), now)
     cards.map(_.id) shouldBe Seq("flow-slow-4")
     cards.head.title shouldBe "Flow daily took far longer than usual"
   }
 
   test("should stay quiet when everything runs as usual") {
     val qs = (1 to 6).map(i => q(s"h${i}", "from t", Some(100L)))
-    Attention.of(qs, None, Map.empty, Map.empty, now) shouldBe Nil
+    Attention.of(qs, None, Map.empty, now) shouldBe Nil
   }
 
 end WorkloadTest

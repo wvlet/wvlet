@@ -19,8 +19,13 @@ import wvlet.lang.api.v1.flow.FlowApi.StageRunInfo
 /** One run of a stage, within a flow run */
 case class StageRun(run: FlowRunSummary, stage: StageRunInfo)
 
-/** The recorded runs of one stage, most recent first */
-case class StageHistory(runs: Seq[StageRun]):
+/**
+  * The recorded runs of one stage, most recent first
+  *
+  * @param currentRun
+  *   The flow's latest run, which is compared with the ones before it
+  */
+case class StageHistory(runs: Seq[StageRun], currentRun: Option[String]):
   def latest: Option[StageRun] = runs.headOption
 
   /**
@@ -29,7 +34,7 @@ case class StageHistory(runs: Seq[StageRun]):
     */
   lazy val baseline: Option[Baseline] = Baseline.of(
     runs
-      .drop(1)
+      .filterNot(r => currentRun.contains(r.run.runId))
       .map(_.stage)
       .filter(s => s.state == "success" && s.finishedAtMillis.isDefined)
       .flatMap(s => s.elapsedMillis(0L))
@@ -54,7 +59,7 @@ object StageStats:
   def histories(runs: Seq[FlowRunSummary]): Map[String, StageHistory] = runs
     .flatMap(r => r.stages.map(s => StageRun(r, s)))
     .groupBy(_.stage.name)
-    .map((name, rs) => name -> StageHistory(rs))
+    .map((name, rs) => name -> StageHistory(rs, runs.headOption.map(_.runId)))
 
   /**
     * The width of an edge carrying `rows`, log-scaled so one large stage doesn't flatten the rest

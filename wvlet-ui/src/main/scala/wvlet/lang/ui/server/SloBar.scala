@@ -40,13 +40,29 @@ object SloBar:
         "run"
       else
         baseline.map(_.deviation(millis.toDouble)).getOrElse(Deviation.Unknown).cssName
-    bar(Rx.const(millis), baseline, tone)
+    bar(Rx.const(millis), baseline, Rx.const(tone))
 
   /**
     * The bar of something still running. Only its width and text follow `millis`: the elements stay
-    * mounted, so an open tooltip survives
+    * mounted, so an open tooltip survives. With `tint`, the bar turns amber or red once it is past
+    * its usual band
     */
-  def live(millis: Rx[Long], baseline: Option[Baseline]): RxElement = bar(millis, baseline, "run")
+  def live(millis: Rx[Long], baseline: Option[Baseline], tint: Boolean = false): RxElement = bar(
+    millis,
+    baseline,
+    if tint then
+      millis.map(ms => s"run${lateTone(ms, baseline)}")
+    else
+      Rx.const("run")
+  )
+
+  /** The extra style of a running bar that is already past its usual band */
+  def lateTone(millis: Long, baseline: Option[Baseline]): String =
+    baseline.map(_.deviation(millis.toDouble)) match
+      case Some(d @ (Deviation.Slow | Deviation.Anomalous)) =>
+        s" wv-slo--late-${d.cssName}"
+      case _ =>
+        ""
 
   /** What the bar says, for its tooltip and screen readers */
   def describe(millis: Long, baseline: Option[Baseline]): String =
@@ -65,7 +81,7 @@ object SloBar:
       case None =>
         s"${Fmt.duration(millis)} · no earlier runs to compare"
 
-  private def bar(millis: Rx[Long], baseline: Option[Baseline], tone: String): RxElement =
+  private def bar(millis: Rx[Long], baseline: Option[Baseline], tone: Rx[String]): RxElement =
     // Without an earlier run the track is the run itself
     val max                    = baseline.map(_.median * Span).filter(_ > 0)
     def pct(v: Double): String =
@@ -78,7 +94,7 @@ object SloBar:
     Tooltip(
       text,
       span(
-        cls       -> s"wv-slo wv-slo--${tone}",
+        cls       -> tone.map(t => s"wv-slo wv-slo--${t}"),
         role      -> "img",
         ariaLabel -> text,
         baseline

@@ -26,7 +26,7 @@ A rail on the left names four jobs, each a question you bring to the server, the
 
 ### Usual run times
 
-Run-time bars compare a run with earlier runs of the same plan signature (queries), flow, or stage (its successes among the flow's last 12 runs): the shaded band is the median ± MAD (median absolute deviation) and the tick is the median. Green is within 1 MAD, amber 1 to 3 MADs slower, red more than 3 MADs slower or failed, and a striped bar is still running. Median and MAD ignore a single outlier run, unlike mean and standard deviation. A band needs at least 3 earlier runs, and query history covers the kept queries only (the last hour, up to 1000 finished queries).
+Run-time bars compare a run with earlier runs of the same plan signature (queries), flow, or stage (its successes among the flow's last 12 runs): the shaded band is the median ± MAD (median absolute deviation) and the tick is the median. Green is within 1 MAD, amber 1 to 3 MADs slower, red more than 3 MADs slower or failed, and a striped bar is still running (a running stage's bar in Flows turns amber or red as soon as it is past its band). Median and MAD ignore a single outlier run, unlike mean and standard deviation. A band needs at least 3 earlier runs, and query history covers the kept queries only (the last hour, up to 1000 finished queries).
 
 ## Queries
 

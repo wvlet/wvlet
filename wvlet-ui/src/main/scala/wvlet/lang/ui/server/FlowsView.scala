@@ -15,7 +15,6 @@ package wvlet.lang.ui.server
 
 import org.scalajs.dom
 import wvlet.lang.api.v1.flow.FlowApi.FlowGraphFlow
-import wvlet.lang.api.v1.flow.FlowApi.FlowRunDetail
 import wvlet.lang.api.v1.flow.FlowApi.FlowRunSummary
 import wvlet.lang.api.v1.flow.FlowApi.StageRunInfo
 import wvlet.uni.dom.RxElement
@@ -97,7 +96,6 @@ class FlowsView(live: LiveData) extends RxElement:
 
   private def stageState(lane: Lane, stage: String): Option[StageRunInfo] = lane
     .latest
-    .flatMap(r => live.runDetails.get.get(r.runId))
     .flatMap(_.stages.find(_.name == stage))
 
   private def stateTone(state: String): String =
@@ -394,7 +392,11 @@ class FlowsView(live: LiveData) extends RxElement:
 
   private def stageSlo(s: StageRunInfo, ms: Long, b: Option[Baseline]): RxElement =
     if isActive(s) then
-      SloBar.live(clock(active = true).map(now => s.elapsedMillis(now).getOrElse(0L)), b)
+      SloBar.live(
+        clock(active = true).map(now => s.elapsedMillis(now).getOrElse(0L)),
+        b,
+        tint = true
+      )
     else
       SloBar(ms, b, failed = s.state == "failed")
 
@@ -634,10 +636,9 @@ class FlowsView(live: LiveData) extends RxElement:
       live
         .graph
         .join(live.runs)
-        .join(live.runDetails)
         .join(selection)
         .join(filter)
-        .map { case ((((graph, _), _), sel), f) =>
+        .map { case (((graph, _), sel), f) =>
           val nowMs = live.now.get.toEpochMilli
           val all   = lanes
           val shown =

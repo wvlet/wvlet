@@ -13,7 +13,6 @@
  */
 package wvlet.lang.ui.server
 
-import wvlet.lang.api.v1.flow.FlowApi.FlowRunDetail
 import wvlet.lang.api.v1.frontend.ClusterInfo
 import wvlet.lang.api.v1.query.QueryStatus
 import wvlet.lang.api.v1.query.QuerySummary
@@ -70,7 +69,6 @@ object Attention:
       queries: Seq[QuerySummary],
       cluster: Option[ClusterInfo],
       flows: Map[String, FlowHistory],
-      runDetails: Map[String, FlowRunDetail],
       now: Instant
   ): Seq[Attention] =
     val cards = Seq.newBuilder[Attention]
@@ -82,7 +80,7 @@ object Attention:
       .foreach { h =>
         h.latest
           .foreach { r =>
-            val stages      = runDetails.get(r.runId).map(_.stages).getOrElse(Nil)
+            val stages      = r.stages
             val failedStage = stages.find(_.state == "failed")
             r.state match
               case "failed" =>

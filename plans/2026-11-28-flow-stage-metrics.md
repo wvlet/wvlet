@@ -37,7 +37,7 @@ Decisions:
 - **CLI:** `wvlet flow session show` is unchanged in this PR; printing durations and rows there is a follow-up (it would also update `for-ai-agents.md` and the bundled skill).
 - **Edge width:** proportional to log10 of the source stage's most recent row count from any run (so edges keep their width while a new run starts), from 1.5 px to 6 px. A table read from outside the flow (a source node) has no row count, so its edges keep the default width.
 - **Rows/s:** on an edge into a running stage, the upstream stage's rows divided by the running stage's elapsed time. This is the stage's average input rate, not a live counter; the label says "rows/s in".
-- **Stage SLO bar:** `Baseline.of` over the durations of the same stage in earlier runs where that stage succeeded and has both timestamps (a failed run can still hold successful stages), drawn with the shared `SloBar` inside the node, below the state line. A running stage shows the striped bar; fewer than 3 earlier runs show the plain fill.
+- **Stage SLO bar:** `Baseline.of` over the durations of the same stage in earlier runs where that stage succeeded and has both timestamps (a failed run can still hold successful stages), drawn with the shared `SloBar` inside the node, below the state line. A running stage shows the striped bar, which turns amber or red once past its band (Flows stage bars only); fewer than 3 earlier runs show the plain fill.
 - **Drawer:** facts gain started, duration, and rows; a "Recent runs of this stage" list reuses the lane drawer's history rows. The placeholder note goes away.
 - **UI rules:** new edge, label, and node styles use `--uni-*` tokens and uni-ui components (`Tooltip`, `Badge`); UI text writes the product name as "Wvlet". Visual changes are shown at the prototype gate with screenshots of seeded run history: edge widths, a rows/s label on a running stage, node SLO bars in the three tones, and the stage drawer.
 - **Docs:** `website/docs/usage/ui.md` (Flows section), `design/server.md` (Monitoring: the stage fields and `stageRunsPerFlow`), and the Delivery section of the jobs-to-be-done plan.
@@ -49,3 +49,7 @@ Decisions:
 - **A new `getStageHistory(flow)` endpoint.** It duplicates `listRuns`, and the UI already polls `listRuns`; one flag keeps a single source of runs.
 - **Compute stage baselines on the server.** `Baseline` lives in the UI and the flow lane baseline is computed there; moving both belongs with PR 2's server-side signature history.
 - **Edge width proportional to rows (linear).** One large stage flattens every other edge to the minimum; log scale keeps differences visible.
+
+## Preferences learned
+
+- Context: a running stage past its usual band. Chose: keep it blue until it finishes. User chose: tint stage bars amber or red while they run, in Flows only. Principle: a problem should be visible while it can still be acted on.

@@ -77,9 +77,19 @@ class PostgresFlowRunStore(jdbcUrl: String, user: String, password: String)
         |  row_count     bigint,
         |  primary key(run_id, ordinal)
         |)""".stripMargin)
-    // Migrate stage tables created before the stage-timing columns were introduced
+    // Migrate stage tables created before the stage-timing columns were introduced. Looked up
+    // first: even a no-op `alter table` needs the table's owner and locks out other processes
+    val existingStageColumns =
+      Using.resource(
+        stmt.executeQuery(
+          "select column_name from information_schema.columns where table_schema = current_schema() and table_name = 'stages'"
+        )
+      ) { rs =>
+        Iterator.continually(rs).takeWhile(_.next()).map(_.getString(1).toLowerCase).toSet
+      }
     SQLiteFlowRunStore
       .optionalStageColumns
+      .filterNot(existingStageColumns.contains)
       .foreach { column =>
         stmt.execute(s"alter table stages add column if not exists ${column} bigint")
       }

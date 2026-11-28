@@ -327,6 +327,31 @@ class PostgresFlowRunStoreTest extends UniTest:
         end try
   }
 
+  test("open a migrated database with a role that does not own the tables") {
+    withStore { store =>
+      embedded match
+        case None =>
+          ignore("Embedded PostgreSQL is not available in this environment")
+        case Some(pg) =>
+          val url  = pg.getJdbcUrl("postgres", "postgres")
+          val conn = java.sql.DriverManager.getConnection(url, "postgres", "")
+          try
+            val stmt = conn.createStatement()
+            stmt.execute("create role wv_writer login")
+            stmt.execute("grant usage, create on schema public to wv_writer")
+            stmt.execute("grant select, insert, update, delete on runs, stages to wv_writer")
+            stmt.close()
+          finally
+            conn.close()
+          val writer = PostgresFlowRunStore(url, "wv_writer", "")
+          try
+            writer.save(record("run1", "FlowA", FlowRunRecord.STATE_SUCCESS, 100L))
+            store.get("run1").isDefined shouldBe true
+          finally
+            writer.close()
+    }
+  }
+
   test("share state between store instances on the same database") {
     withStore { store =>
       newStore() match

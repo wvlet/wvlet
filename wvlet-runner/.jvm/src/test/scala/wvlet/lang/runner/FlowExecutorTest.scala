@@ -19,6 +19,7 @@ import wvlet.lang.model.expr.LongLiteral
 import wvlet.lang.model.expr.SingleQuoteString
 import wvlet.lang.model.plan.FlowDef
 import wvlet.lang.model.plan.StageDef
+import wvlet.lang.connector.duckdb.DuckDBConnector
 import wvlet.lang.runner.connector.ConnectorProvider
 import wvlet.uni.test.UniTest
 
@@ -814,6 +815,34 @@ class FlowExecutorTest extends UniTest:
       }
     // A stage starts after the stage it reads has finished
     (record.stages(1).startedAtMillis.get >= record.stages(0).finishedAtMillis.get) shouldBe true
+  }
+
+  test("keep a stage successful and on time when counting its rows is slow or fails") {
+    val (flow, ctx) = compileFlow("""flow SlowCountFlow = {
+        |  stage src with { timeout: 300ms } = from [[1], [2]] as t(id)
+        |  stage out = from src
+        |}""".stripMargin)
+    val slow =
+      new DuckDBConnector(workEnv):
+        override private[lang] def streamJsonRows[U](sql: String)(body: Iterator[String] => U): U =
+          if sql.contains("count(*)") then
+            Thread.sleep(600)
+            if sql.contains("_out") then
+              throw IllegalStateException("count failed")
+          super.streamJsonRows(sql)(body)
+    try
+      val registry = FlowRunRegistry(java.nio.file.Files.createTempDirectory("wv-flow-reg"))
+      val result   = FlowExecutor(slow, workEnv, registry = Some(registry)).execute(flow)(using ctx)
+      result.isSuccess shouldBe true
+      val record = registry.get(result.runId).get
+      record.stages.map(_.attempts) shouldBe List(1, 1)
+      record.stages.map(_.rows) shouldBe List(Some(2L), None)
+      // Neither the stages nor the run wait for the counts
+      (record.stages(1).startedAtMillis.get - record.stages(0).finishedAtMillis.get < 500) shouldBe
+        true
+      (record.finishedAtMillis.get - record.stages(1).finishedAtMillis.get < 500) shouldBe true
+    finally
+      slow.close()
   }
 
   test("record the time of a failed stage without rows") {

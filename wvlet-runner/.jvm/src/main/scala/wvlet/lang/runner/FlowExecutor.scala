@@ -676,6 +676,34 @@ class FlowExecutor(
     val workerPool = Executors.newFixedThreadPool(config.maxParallelism.max(1), threadFactory)
     val timer      = Executors.newSingleThreadScheduledExecutor(threadFactory)
 
+    // Rows are counted after a stage has been reported as successful, on a thread of their own: a
+    // slow or hung count neither fails nor delays a stage, nor takes a worker from another one
+    val countPool     = Executors.newSingleThreadExecutor(threadFactory)
+    var pendingCounts = 0
+    def countRows(ls: FlowLowering.LoweredStage): Unit =
+      if registry.isDefined then
+        pendingCounts += 1
+        countPool.submit(
+          new Runnable:
+            override def run(): Unit = eventQueue.put(RowsCounted(ls.name, rowsOf(ls)))
+        )
+
+    def rowsCounted(stage: String, rows: Option[Long]): Unit =
+      pendingCounts -= 1
+      rows.foreach(stageRows(stage) = _)
+
+    // Wait briefly for the counts of the last stages, so the final record has them
+    def awaitCounts(): Unit =
+      val deadline  = System.currentTimeMillis() + FlowExecutor.RowCountGraceMillis
+      var remaining = FlowExecutor.RowCountGraceMillis
+      while pendingCounts > 0 && remaining > 0 && !cancelled do
+        eventQueue.poll(remaining, TimeUnit.MILLISECONDS) match
+          case RowsCounted(stage, rows) =>
+            rowsCounted(stage, rows)
+          case _ =>
+        // Other events (late attempts, deadlines) no longer matter: every stage has ended
+        remaining = deadline - System.currentTimeMillis()
+
     // Poll the registry for a cross-process cancellation request (wvlet flow session cancel)
     registry.foreach { reg =>
       val interval = config.cancelPollIntervalMillis.max(1L)
@@ -719,6 +747,8 @@ class FlowExecutor(
     }
 
     // The current run state as a persistable record
+    // When the last stage ended, so waiting for row counts doesn't add to the run time
+    var runFinishedAt: Option[Long]                     = None
     def currentRecord(finished: Boolean): FlowRunRecord =
       val stageRecords = flowStages.map { ls =>
         val name  = ls.name
@@ -762,7 +792,7 @@ class FlowExecutor(
         flowState,
         startedAt,
         if finished then
-          Some(System.currentTimeMillis())
+          runFinishedAt.orElse(Some(System.currentTimeMillis()))
         else
           None
         ,
@@ -868,9 +898,7 @@ class FlowExecutor(
             val result =
               try
                 runBody(ls, tableFor(name), (name, attempt))
-                // Take the finish time first, so counting rows never adds to the stage time
-                val finishedAt = System.currentTimeMillis()
-                AttemptResult(ls, attempt, None, finishedAtMillis = finishedAt, rows = rowsOf(ls))
+                AttemptResult(ls, attempt, None, finishedAtMillis = System.currentTimeMillis())
               catch
                 case NonFatal(e) =>
                   AttemptResult(ls, attempt, Some(e))
@@ -1004,6 +1032,7 @@ class FlowExecutor(
       workEnv.info(s"Flow ${flow.name.name} reached its concurrency limit; skipping run ${runId}")
       workerPool.shutdownNow()
       timer.shutdownNow()
+      countPool.shutdownNow()
       flowStages.foreach(ls => states(ls.name) = StageState.Skipped)
       registry.foreach { reg =>
         reg.save(currentRecord(finished = true).copy(state = FlowRunRecord.STATE_SKIPPED))
@@ -1064,7 +1093,9 @@ class FlowExecutor(
               scheduledRetries -= 1
               if states(s.name) == StageState.Retrying then
                 submitAttempt(s, attempt)
-            case AttemptResult(s, attempt, error, timedOut, finishedAtMillis, rows) =>
+            case RowsCounted(stage, rows) =>
+              rowsCounted(stage, rows)
+            case AttemptResult(s, attempt, error, timedOut, finishedAtMillis) =>
               val name = s.name
               if !handledAttempts.contains((name, attempt)) then
                 handledAttempts += name -> attempt
@@ -1084,7 +1115,7 @@ class FlowExecutor(
                     case None =>
                       states(name) = StageState.Success
                       stageFinishedAt(name) = finishedAtMillis
-                      rows.foreach(stageRows(name) = _)
+                      countRows(s)
                       pendingJumps ++= s.jumpTargets
                     case Some(e) =>
                       errors(name) = e
@@ -1118,9 +1149,12 @@ class FlowExecutor(
         end if
         persistSnapshot()
       end while
+      runFinishedAt = Some(System.currentTimeMillis())
+      awaitCounts()
     finally
       workerPool.shutdownNow()
       timer.shutdownNow()
+      countPool.shutdownNow()
     end try
 
     persistSnapshot(finished = true)
@@ -1687,16 +1721,21 @@ object FlowExecutor:
       // best-effort cleanup
     }
 
+  /** How long a finished run waits for the row counts of its last stages */
+  private val RowCountGraceMillis: Long = 5000L
+
   private enum FlowEvent:
     case AttemptResult(
         stage: FlowLowering.LoweredStage,
         attempt: Int,
         error: Option[Throwable],
         timedOut: Boolean = false,
-        // When a successful attempt finished its work, taken before counting its rows
-        finishedAtMillis: Long = 0L,
-        rows: Option[Long] = None
+        // When a successful attempt finished its work
+        finishedAtMillis: Long = 0L
     )
+
+    // The row count of a succeeded stage arrived (None when it is unknown)
+    case RowsCounted(stage: String, rows: Option[Long])
 
     case RetryDue(stage: FlowLowering.LoweredStage, attempt: Int)
     case CancelRequested

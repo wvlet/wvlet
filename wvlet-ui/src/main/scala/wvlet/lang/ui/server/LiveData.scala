@@ -14,7 +14,6 @@
 package wvlet.lang.ui.server
 
 import wvlet.lang.api.v1.flow.FlowApi.FlowGraph
-import wvlet.lang.api.v1.flow.FlowApi.FlowRunDetail
 import wvlet.lang.api.v1.flow.FlowApi.FlowRunListRequest
 import wvlet.lang.api.v1.flow.FlowApi.FlowRunRequest
 import wvlet.lang.api.v1.flow.FlowApi.FlowRunSummary
@@ -39,12 +38,11 @@ class LiveData(val conn: ServerConnection):
   val loaded: RxVar[Boolean]              = Rx.variable(false)
 
   /** The outcome of the last flow action, e.g. "Run … already succeeded; nothing to resume" */
-  val notice: RxVar[Option[String]]                 = Rx.variable(None)
-  val error: RxVar[Option[String]]                  = Rx.variable(None)
-  val graph: RxVar[Option[FlowGraph]]               = Rx.variable(None)
-  val runs: RxVar[List[FlowRunSummary]]             = Rx.variable(Nil)
-  val runDetails: RxVar[Map[String, FlowRunDetail]] = Rx.variable(Map.empty)
-  val now: RxVar[Instant]                           = Rx.variable(Instant.now())
+  val notice: RxVar[Option[String]]     = Rx.variable(None)
+  val error: RxVar[Option[String]]      = Rx.variable(None)
+  val graph: RxVar[Option[FlowGraph]]   = Rx.variable(None)
+  val runs: RxVar[List[FlowRunSummary]] = Rx.variable(Nil)
+  val now: RxVar[Instant]               = Rx.variable(Instant.now())
 
   /** A flow to scroll to and open when the Flows view mounts */
   val flowFocus: RxVar[Option[String]] = Rx.variable(None)
@@ -67,7 +65,7 @@ class LiveData(val conn: ServerConnection):
   def histories: Map[String, FlowHistory] = Workload.flowHistories(runs.get, now.get.toEpochMilli)
 
   private def recompute(): Unit =
-    cards := Attention.of(queries.get, cluster.get, histories, runDetails.get, now.get)
+    cards := Attention.of(queries.get, cluster.get, histories, now.get)
 
   private var ticks: Long = 0L
 
@@ -130,8 +128,7 @@ class LiveData(val conn: ServerConnection):
     .FlowApi
     .listRuns(FlowRunListRequest(limit = LiveData.RunLimit, stageRunsPerFlow = LiveData.StageRuns))
     .map { rs =>
-      runs       := rs
-      runDetails := LiveData.latestRuns(rs).map(r => r.runId -> FlowRunDetail(r, r.stages)).toMap
+      runs := rs
       recompute()
     }
     .recover { case e: Throwable =>
@@ -198,9 +195,5 @@ object LiveData:
 
   val RunEveryTicks: Long   = 5
   val GraphEveryTicks: Long = 60
-
-  /** The newest run of each flow */
-  def latestRuns(runs: Seq[FlowRunSummary]): Seq[FlowRunSummary] =
-    runs.groupBy(_.flowName).values.map(_.maxBy(_.startedAtMillis)).toSeq
 
 end LiveData
