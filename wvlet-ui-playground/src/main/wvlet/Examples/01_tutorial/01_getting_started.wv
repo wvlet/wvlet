@@ -55,18 +55,15 @@ agg _.count as rows, l_quantity.avg as avg_quantity
 from lineitem
 agg _.count as rows, l_quantity.avg as avg_quantity
 -- %% [markdown]
--- `sample rendezvous (10%) by key` keeps the rows of about one key value in ten, chosen by a hash of the key, so all rows of a key stay together. Two tables sampled by the same key keep the same key values, so a join of the samples still finds its matches: every sampled order below has its customer.
+-- `sample rendezvous (10%) by key` keeps the rows of about one key value in ten, chosen by a hash of the key, so all rows of a key stay together. Two tables sampled by the same key keep the same key values, so a join of the samples still finds its matches: below, every sampled order has a customer, so the two counts are equal.
 -- %%
 from orders
 sample rendezvous (10%) by o_custkey
-join {
+left join {
   from customer
   sample rendezvous (10%) by c_custkey
 } as c on o_custkey = c.c_custkey
-group by c.c_name as customer
-agg _.count as orders
-order by orders desc
-limit 5
+agg _.count as sampled_orders, c.c_custkey.count as with_customer
 -- %% [markdown]
 -- ## Unique values with select distinct
 -- %%

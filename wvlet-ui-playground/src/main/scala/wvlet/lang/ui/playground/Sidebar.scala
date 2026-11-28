@@ -139,6 +139,8 @@ class Sidebar(state: PlaygroundState) extends RxElement:
     .functionFilter
     .map(q => StdLibReference.filter(q).map(FunctionNode.Category(_)))
 
+  // What was unfolded before a search, restored when it is cleared
+  private var unfoldedBeforeSearch           = Set.empty[String]
   private var lastFunctionQuery              = ""
   private var subscriptions: Seq[Cancelable] = Nil
 
@@ -151,10 +153,12 @@ class Sidebar(state: PlaygroundState) extends RxElement:
         .run { q =>
           val query = q.trim
           if query != lastFunctionQuery then
+            if lastFunctionQuery.isEmpty then
+              unfoldedBeforeSearch = functionExpanded.get
             lastFunctionQuery = query
             functionExpanded := (
               if query.isEmpty then
-                Set.empty
+                unfoldedBeforeSearch
               else
                 StdLibReference.filter(query).map(FunctionNode.Category(_).key).toSet
             )

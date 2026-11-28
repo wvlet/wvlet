@@ -384,6 +384,14 @@ class PlaygroundState extends LogSupport:
     referenceFilter := query
     outputOpen      := true
     outputTab       := OutputTab.Docs
+    // On a phone the panel is below the notebook; bring it into view after it renders
+    if isNarrow then
+      js.timers
+        .setTimeout(0) {
+          Option(dom.document.querySelector(".pg-docs-view")).foreach { e =>
+            e.asInstanceOf[js.Dynamic].scrollIntoView(js.Dynamic.literal(block = "start"))
+          }
+        }
 
   // The hash of the open notebook, restored after a `#docs` link
   private var notebookHash: String = ""

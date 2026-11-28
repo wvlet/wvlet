@@ -16,20 +16,20 @@ from signups
 -- %% [markdown]
 -- ## Case and trimming
 --
--- `trim` removes spaces at both ends (`ltrim` and `rtrim` one end only); `upper` and `lower` change case. `length` counts characters, so it shows the spaces `trim` removed.
+-- `trim` removes spaces at both ends (`ltrim` and `rtrim` one end only); `upper` and `lower` change case. `length` counts characters, so it shows the spaces `trim` removed. The brackets mark where each text starts and ends, since a table may not show spaces.
 -- %%
 from signups
 select
-  name,
+  '[' + name + ']' as bracketed,
   name.length as len,
-  name.trim as trimmed,
+  '[' + name.trim + ']' as trimmed,
   name.trim.length as trimmed_len,
   name.upper as upper,
   email.lower as email
 -- %% [markdown]
 -- ## Substrings and splitting
 --
--- `substring(start, length)` counts from 1; a negative start counts from the end. `split` cuts text into an array at a separator, and `[1]` picks its first element.
+-- `substring(start, length)` counts from 1; a negative start counts from the end. `split` cuts text into an array at a separator, and `[1]` picks its first element. A text without the separator stays in one piece, as `not-an-email` does.
 -- %%
 from signups
 select
@@ -42,7 +42,7 @@ select
 -- %% [markdown]
 -- ## Search and replace
 --
--- `contains`, `starts_with`, and `ends_with` test for a fragment; `strpos` gives its 1-based position, or 0 when it's missing. `replace` swaps every occurrence of a text, and `translate` maps characters one to one.
+-- `contains`, `starts_with`, and `ends_with` test for a fragment; `strpos` gives its 1-based position, or 0 when it's missing. `replace` swaps every occurrence of a text, and `translate` maps characters one to one. Check for a missing separator: `strpos` is 0 for `not-an-email`, so without the `if`, `substring` would return the whole text as the domain.
 -- %%
 from signups
 select
@@ -50,7 +50,7 @@ select
   email.contains('example') as has_example,
   email.ends_with('.io') as is_io,
   email.strpos('@') as at,
-  email.substring(email.strpos('@') + 1) as domain,
+  (if email.contains('@') then email.substring(email.strpos('@') + 1) else null) as domain,
   email.replace('example', 'sample') as replaced,
   phone.translate('. ', '--') as phone_dashed
 -- %% [markdown]

@@ -220,17 +220,22 @@ export class MonacoEditor {
     }
 
     /**
-     * Call `handler` with the 1-origin line of each click in the glyph margin, where the line
-     * markers are. Register after `render()`.
+     * Call `handler` with the index (in the last `setLineMarkers`) of each line marker clicked in
+     * the glyph margin. Markers move with the text while it is edited, so the index, not the line,
+     * identifies one. Register after `render()`.
      */
-    onGlyphClick(handler: (line: number) => void): void {
+    onMarkerClick(handler: (index: number) => void): void {
         if (!this.editor) {
             return;
         }
         this.editor.onMouseDown(e => {
             const t = e.target;
             if (t.type == monaco.editor.MouseTargetType.GUTTER_GLYPH_MARGIN && t.position) {
-                handler(t.position.lineNumber);
+                const line = t.position.lineNumber;
+                const index = (this.markers?.getRanges() ?? []).findIndex(r => r.startLineNumber == line);
+                if (index >= 0) {
+                    handler(index);
+                }
             }
         });
     }

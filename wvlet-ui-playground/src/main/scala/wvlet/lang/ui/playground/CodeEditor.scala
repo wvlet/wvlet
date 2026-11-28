@@ -81,8 +81,8 @@ class CodeEditor(
     if readOnly then
       editor.setReadOnly()
       editor.enableWordWrap()
-    editor.onGlyphClick { line =>
-      shownMarkers.find(m => m.line == line && m.clickable).foreach(onMarkerClick)
+    editor.onMarkerClick { i =>
+      shownMarkers.lift(i).filter(_.clickable).foreach(onMarkerClick)
     }
     subscriptions = Seq(
       language.run(l => editor.setLanguage(l)),
