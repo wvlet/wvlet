@@ -616,20 +616,31 @@ object ScalarFunctions:
           a.iterator.drop(1).filter(_ != null).map(_.toString).mkString(a(0).toString)
       }
     }
-    // A NULL format or argument gives NULL, as in DuckDB, which also rejects %s for numbers
+    // A NULL format or argument gives NULL, as in DuckDB. Numbers keep their type for %d and %f
     reg("printf") { args =>
       if args.isEmpty then
         throw StatusCode.INVALID_ARGUMENT.newException("printf expects at least 1 argument")
-      args
-        .find(a => a.ptype.isIntegral || a.ptype.isDecimal || a.ptype == PType.Float64)
-        .foreach { a =>
-          throw StatusCode
-            .INVALID_ARGUMENT
-            .newException(s"printf: %s takes text, not ${a.ptype}; cast the argument to a string")
+      val values = args
+        .tail
+        .map { a =>
+          if a.ptype.isNumeric then
+            a
+          else
+            str(a)
         }
-      fn("printf", args.map(str), PType.Str)(a =>
-        TextFunctions.printf(a(0).asInstanceOf[String], a.toSeq.drop(1).map(_.asInstanceOf[String]))
-      )
+      val types = args.tail.map(_.ptype)
+      // A constant template is checked once here, even when there are no rows
+      val constant =
+        args.head match
+          case Const(f: String, _) =>
+            Some(PrintfFormat.parse(f, types))
+          case _ =>
+            None
+      fn("printf", str(args.head) +: values, PType.Str) { a =>
+        constant
+          .getOrElse(PrintfFormat.parse(a(0).asInstanceOf[String], types))
+          .format(i => a(i + 1))
+      }
     }
     reg("replace") { args =>
       fn("replace", args.map(str), PType.Str)(a =>

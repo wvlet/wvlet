@@ -72,7 +72,11 @@ Apply these rules in order:
   - Numeric `to_boolean` means non-zero is true.
 
 - **Formatting** (user-approved addition, 2026-11-24, from the TD dbt gap report):
-  - `fmt.format(a, ...)`, Scala/Java-style `'%s:%s'.format(a, b)`, with up to 5 arguments: each `%s` takes the next argument's text and `%%` is a literal `%`. Other specifiers are engine-specific, and arguments should be strings: DuckDB's `printf` and the engine reject `%s` for numbers, so call `to_string` first.
+  - `fmt.format(a, ...)`, Scala/Java-style `'%s:%s'.format(a, b)`, with up to 5 arguments: each specifier takes the next argument and `%%` is a literal `%`. Number specifiers were added on 2026-11-28 (user-approved); before that the contract was `%s` and `%%` only.
+  - The shared specifiers are `%d` (int and long; flags `-` `0` `+` and a width), `%f` (double and decimal; the same flags, a width, and a precision), and `%s` (text; `-` and a width). Everything else is engine-specific, and the wvlet engine rejects it by name. `%,d` is not shared: BigQuery spells it `%'d`.
+  - `%s` of a number is an error on the wvlet engine, as on DuckDB and BigQuery; call `to_string` first. Trino prints it, with a text of doubles that differs from the others' (`1.0E20`).
+  - `%f` rounding is not unified, because a template may be a column and SQL variants cannot rewrite its specifiers. The wvlet engine rounds a double by its exact binary value, ties to even, as DuckDB does (2.675 → 2.67; Trino gives 2.68). It rounds a decimal exactly, half up, as Trino does (1.005 → 1.01): DuckDB converts it to a double (1.00), which loses digits of large values, and Wvlet's fractional literals are decimals. NaN and infinity print as `nan` and `inf`, as on DuckDB and BigQuery; Trino prints `NaN` and `Infinity`.
+  - The engine formats in shared Scala code (`PrintfFormat`) rather than `java.util.Formatter`, which rounds doubles differently from DuckDB. It chooses by the argument's planned type, since Scala.js cannot tell an int from a double at run time, so `%d` and `%f` need a cast for an element of unknown type.
   - A NULL argument gives NULL. DuckDB (`printf`) and BigQuery (`format`) already do; Trino's `format` and Hive's `printf` print `null`, so their variants check the arguments first. PostgreSQL prints `''`. Snowflake has no printf-style function, so `format` is absent there.
   - Fixed arities instead of varargs, so the NULL check can name each argument.
 

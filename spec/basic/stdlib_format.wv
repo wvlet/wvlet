@@ -13,3 +13,27 @@ test _.rows should be [
   ['user:42', 'user 100%'],
   [null, 'item 100%'],
 ]
+
+-- %d formats integers and %f doubles and decimals, with the flags - 0 + and a width, and a
+-- precision for %f
+from [
+  [1, 42, 'a'],
+  [2, -7, 'bc'],
+  [3, null, null],
+] as numbers(id, n, s)
+select
+  '%d'.format(n) as d,
+  '%05d'.format(n) as zero,
+  '%-5d|'.format(n) as left_aligned,
+  '%+d'.format(n) as plus,
+  '%s=%d'.format(s, n) as pair,
+  '%4s|'.format(s) as padded,
+  '%.2f'.format(n.to_double / 4) as f,
+  '%.2f'.format(3.14159) as pi,
+order by id
+
+test _.rows should be [
+  ['42', '00042', '42   |', '+42', 'a=42', '   a|', '10.50', '3.14'],
+  ['-7', '-0007', '-7   |', '-7', 'bc=-7', '  bc|', '-1.75', '3.14'],
+  [null, null, null, null, null, null, null, '3.14'],
+]

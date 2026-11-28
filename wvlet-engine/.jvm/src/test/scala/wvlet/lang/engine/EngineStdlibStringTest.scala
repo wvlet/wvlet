@@ -67,6 +67,46 @@ class EngineStdlibStringTest extends UniTest:
     )
   }
 
+  test("format formats integers with %d as DuckDB") {
+    check(
+      "from [[42], [-42], [0], [7], [null]] as p(i)\n" +
+        "select i, '%d'.format(i) as d, '%5d|'.format(i) as w, '%05d'.format(i) as z, " +
+        "'%-5d|'.format(i) as l, '%+d'.format(i) as p, '%+06d'.format(i) as pz, " +
+        "'%d'.format(i.to_long * 1000000000000) as g, '%s=%d'.format('x', i) as m"
+    )
+  }
+
+  test("format formats doubles with %f as DuckDB") {
+    check(
+      "from [['0.125'], ['2.675'], ['-0.001'], ['-0.0'], ['0'], ['1e20'], ['2.5'], ['1e-7'], [null]] as p(s)\n" +
+        "select s, s.to_double as d\n" +
+        "select s, '%f'.format(d) as f, '%.2f'.format(d) as two, '%.0f'.format(d) as zero, " +
+        "'%10.2f|'.format(d) as w, '%-10.1f|'.format(d) as l, '%+.3f'.format(d) as p, '%.20f'.format(d) as long"
+    )
+    check(
+      "from [['0.125'], ['-2.675'], ['0'], ['12345.6']] as p(s)\nselect '%08.2f'.format(s.to_double) as z"
+    )
+  }
+
+  test("format pads %s as DuckDB") {
+    check(
+      "from [['a'], ['日本'], ['longer than it'], [''], [null]] as p(s)\n" +
+        "select '%10s|'.format(s) as r, '%-10s|'.format(s) as l, '%6s'.format(true) as b"
+    )
+  }
+
+  test("format reads the template from a column as DuckDB") {
+    check(
+      "from [['%d', 1], ['<%04d>', 2], [null, 3], ['%%', 4]] as p(f, i)\nselect f.format(i) as v"
+    )
+  }
+
+  test("format of decimals agrees with DuckDB when no digit is rounded away") {
+    check(
+      "select '%.2f'.format(3.14) as a, '%.5f'.format(3.14159) as b, '%.2f'.format(3.14159) as c"
+    )
+  }
+
   test("regexp_split keeps empty strings as DuckDB") {
     check(
       "from [['a,b,,c,'], [''], ['abc'], [',a'], [null]] as t(s)\n" +
