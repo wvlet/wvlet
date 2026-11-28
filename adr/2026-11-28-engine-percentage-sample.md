@@ -1,6 +1,6 @@
 # ADR: Percentage samples draw per scan part, with a fixed seed
 
-Date: 2026-11-28 · PR #PRNUM
+Date: 2026-11-28 · PR #2621
 
 ## Context
 

@@ -1916,7 +1916,7 @@ In the wvlet engine, a sample of a number of rows:
 In the wvlet engine, a sample of a percentage:
 
 - keeps each row independently with that probability, for every sampling method, so the count is approximate. A percentage outside 0 to 100 is an error.
-- keeps the rows in input order, and draws separately for each `sample` in a query.
+- keeps the rows in input order, and draws separately for each `sample` in a query, except that samples at the same text position of two model files draw alike.
 - uses a fixed seed, as a sample of a number of rows does: a rerun returns the same rows as long as each part of the input has the same rows in the same order.
 - gives every reader of a model in a query the same rows under the same condition. It may not hold over an aggregation, a union, or a join that spills to disk; use a `with` definition there, which is computed once when it is read several times.
 - reads its whole input.

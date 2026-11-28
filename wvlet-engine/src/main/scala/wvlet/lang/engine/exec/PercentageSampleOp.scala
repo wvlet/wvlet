@@ -89,10 +89,16 @@ class PercentageSampleOp(val child: Operator, val percentage: Double, val seed: 
     extends Operator:
   def schema: Schema                   = child.schema
   override def children: Seq[Operator] = Seq(child)
-  override protected def details       = s"(${percentage}%)"
+  override protected def details       = s"(${percentage}%)${Operator.eagerTag(lateGather)}"
+
+  /** Whether the output columns are deferred instead of gathered (`late_gather`) */
+  var lateGather: Boolean = true
 
   /** The same sample over another input */
-  def withChild(c: Operator): PercentageSampleOp = PercentageSampleOp(c, percentage, seed)
+  def withChild(c: Operator): PercentageSampleOp =
+    val s = PercentageSampleOp(c, percentage, seed)
+    s.lateGather = lateGather
+    s
 
   private val draws = DrawStream(seed, PipelineStream.current)
   // A row is kept when its draw of [0, 2^53) is below this
@@ -115,7 +121,12 @@ class PercentageSampleOp(val child: Operator, val percentage: Double, val seed: 
       if kept == n then
         out = b
       else if kept > 0 then
-        out = b.take(java.util.Arrays.copyOf(idx, kept), kept)
+        val at = java.util.Arrays.copyOf(idx, kept)
+        out =
+          if lateGather then
+            b.take(at, kept)
+          else
+            b.gather(at, kept)
       if out == null then
         b = child.next()
     out

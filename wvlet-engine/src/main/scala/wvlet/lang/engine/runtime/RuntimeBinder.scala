@@ -220,10 +220,9 @@ class RuntimeBinder(planner: Planner):
   end bind
 
   /**
-    * A row count or a percentage as a [[RuntimePlan.Sample]]; a row count means rows for every
-    * sampling method, and a percentage given by an expression keeps every row. A rendezvous sample
-    * is a filter on the hash of its keys: it depends on the key values only, so the optimizer moves
-    * it like any other filter, e.g., to both sides of a join on the keys
+    * A row count or a percentage as a [[RuntimePlan.Sample]]; a row count means rows, and a
+    * percentage keeps each row on its own, for every method but rendezvous. A percentage given by
+    * an expression must be constant
     */
   private def sample(s: Sample): RuntimePlan =
     val in = bind(s.child)
@@ -243,7 +242,7 @@ class RuntimeBinder(planner: Planner):
       case SamplingSize.Percentage(p) =>
         percentageSample(in, p, s)
       case SamplingSize.PercentageExpr(e) =>
-        percentageSample(in, constantPercentage(e, s), s)
+        percentageSample(in, constantPercentage(e), s)
 
   private def percentageSample(in: RuntimePlan, p: Double, s: Sample): RuntimePlan =
     // Also for NaN
@@ -252,7 +251,7 @@ class RuntimeBinder(planner: Planner):
     val seed = SampleOp.seedOf(planner.percentageOrdinal(s.span))
     RuntimePlan.Sample(in, SampleSize.Percentage(p, seed))
 
-  private def constantPercentage(e: Expression, s: Sample): Double =
+  private def constantPercentage(e: Expression): Double =
     def notConstant = StatusCode
       .INVALID_ARGUMENT
       .newException("The percentage of a sample must be a constant number")
