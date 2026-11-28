@@ -343,6 +343,25 @@ class EngineFlowExecutorTest extends UniTest:
         |}
         |""".stripMargin)
 
+  test("record the row counts of stages in a warehouse, 0 for an empty stage") {
+    val warehouse   = Files.createTempDirectory("wv-engine-flow-warehouse").toString
+    val registry    = FlowRunRegistry(Files.createTempDirectory("wv-engine-flow-rows"))
+    val (flow, ctx) = compileFlow("""flow EngineWarehouseRowsFlow = {
+        |  stage src = from [[1], [2], [3], [4]] as t(id)
+        |  stage none = from src | where id > 4
+        |  stage after = from none | select id
+        |}""".stripMargin)
+    val connectors = ConnectorProvider(workEnv)
+    try
+      given Context = ctx
+      val connector = connectors.getConnector(warehouseProfile(warehouse).defaultEngine)
+      val result    = FlowExecutor(connector, workEnv, registry = Some(registry)).execute(flow)
+      result.isSuccess shouldBe true
+      registry.get(result.runId).get.stages.map(_.rows) shouldBe List(Some(4L), Some(0L), Some(0L))
+    finally
+      connectors.close()
+  }
+
   test("build table models on the engine and persist them in the warehouse") {
     val dir            = project(shop*)
     val warehouse      = Files.createTempDirectory("wv-engine-warehouse").toString
