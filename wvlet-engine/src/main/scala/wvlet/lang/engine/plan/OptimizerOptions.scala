@@ -1299,6 +1299,17 @@ enum Optimization(val name: String):
     */
   case BoundScanDecode extends Optimization("bound_scan_decode")
 
+  /**
+    * With `concurrent_join_builds`, a pipeline's join builds whose inputs hold a grouped
+    * aggregation, a sort, or a window over at least a quarter of the query's spill threshold of
+    * scanned values (estimated table rows × columns read × 8 bytes) run first, and its other builds
+    * run together once they are built, so that a plain build's table isn't held while the breaker's
+    * input, partitions, and groups are. At SF100 with -Xmx8g, TPC-H q18's 1.2 GB customer build was
+    * held during its lineitem aggregation, and GC took 45% of the query. Smaller breakers keep
+    * building with the others (TPC-H q20 at SF10 lost 1.2x when serialized). Changes no plan
+    */
+  case BreakerBuildsFirst extends Optimization("breaker_builds_first")
+
 end Optimization
 
 object Optimization:

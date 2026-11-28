@@ -362,7 +362,9 @@ class EngineOptimizerToggleTest extends UniTest:
     Optimization.SpillCTEResults ->
       "Changes whether shared CTE results past the spill threshold go to a file, not the plan",
     // ScanDecodeBudgetTest checks that the flag lets every part run at once
-    Optimization.BoundScanDecode -> "Changes how many scan parts decode at once, not the plan"
+    Optimization.BoundScanDecode -> "Changes how many scan parts decode at once, not the plan",
+    // EngineConcurrentJoinBuildsTest checks the order of the builds
+    Optimization.BreakerBuildsFirst -> "Changes the order in which join builds run, not the plan"
   )
 
   override def afterAll: Unit =
