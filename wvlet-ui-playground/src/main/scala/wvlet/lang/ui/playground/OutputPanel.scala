@@ -137,7 +137,7 @@ class OutputPanel(state: PlaygroundState) extends RxElement:
         translation
       case OutputTab.LogicalPlan =>
         div(
-          cls -> "pg-output__view pg-plan",
+          cls -> "pg-plan",
           div(
             cls -> "pg-plan__caption",
             "The compiler's logical plan, read top-down in data-flow order. Click a line number to select its source."
@@ -169,7 +169,7 @@ class OutputPanel(state: PlaygroundState) extends RxElement:
       button(
         tpe           -> "button",
         cls           -> "pg-cell-btn",
-        aria("label") -> s"Close ${t.label}",
+        aria("label") -> titleOf(t).map(n => s"Close ${n}"),
         titleAttr     -> "Close this panel",
         onclick       -> { () =>
           state.closePanel(t)
@@ -244,7 +244,7 @@ class OutputPanel(state: PlaygroundState) extends RxElement:
       tabs = EngineStage.values.toSeq.map(s => Tab(s, s.label))
     )
     div(
-      cls -> "pg-output__view pg-plan",
+      cls -> "pg-plan",
       div(cls -> "pg-engine-stages", stages),
       div(cls -> "pg-plan__caption", state.engineStage.map(_.description)),
       PlanView(

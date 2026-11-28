@@ -193,6 +193,18 @@ body {
     border-bottom: 1px solid var(--uni-line);
 }
 
+/* On a touch screen, a swipe over the SQL scrolls the panels; Copy copies the text */
+@media (hover: none) {
+    .pg-out .pg-editor {
+        pointer-events: none;
+    }
+}
+
+/* The pane is narrower than its saved width on a small window */
+.pg-top > .uni-pane[data-state="open"] > .uni-pane__content {
+    max-width: 100%;
+}
+
 .pg-panel-toggles {
     gap: 4px;
 }

@@ -81,6 +81,14 @@ class Cell(val id: Int, val kind: CellKind, initial: String, val fixedText: Bool
     val lines = text.get.split("\n", -1)
     lines.lastIndexWhere(_.trim.nonEmpty) + 1 max 1
 
+  /** Whether a position is in the cell's text, not in the blanks after its last statement */
+  def isInText(p: LinePosition): Boolean =
+    val n = lastLine
+    p.line > 0 && (
+      p.line < n ||
+        (p.line == n && p.column <= text.get.split("\n", -1)(n - 1).stripTrailing.length + 1)
+    )
+
   /** The checks of a run that belong to this cell's lines */
   def checksOf(out: RunOutput): Seq[Check] =
     val n = text.get.split("\n", -1).length

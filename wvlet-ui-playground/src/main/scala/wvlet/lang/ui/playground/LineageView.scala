@@ -132,7 +132,7 @@ class LineageView(state: PlaygroundState) extends RxElement:
     private def nonEmpty: Boolean = !l.isEmpty
 
   override def render: RxElement = div(
-    cls -> "pg-output__view pg-plan pg-lineage",
+    cls -> "pg-plan pg-lineage",
     div(
       cls -> "pg-plan__caption",
       "How tables and seeds flow into models and queries, the dependency graph wvlet build derives from model references. Hover a node to trace it; click it to select its definition."

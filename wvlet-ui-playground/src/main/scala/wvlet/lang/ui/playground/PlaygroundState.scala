@@ -217,6 +217,7 @@ class PlaygroundState extends LogSupport:
   /** Whether any panel is open */
   def hasOpenPanel: Rx[Boolean] = pickedPanels.join(autoDebug).map((p, d) => p.nonEmpty || d)
 
+  /** Close a panel, also the Debug panel that opened by itself */
   def closePanel(t: OutputTab): Unit = updatePanels(_.close(t))
 
   /** Open a panel beside the others and scroll the right panel to it */
@@ -236,6 +237,7 @@ class PlaygroundState extends LogSupport:
           }
       }
 
+  /** Close an open panel, or open a closed one and scroll to it */
   def togglePanel(t: OutputTab): Unit =
     if panels.isOpen(t) then
       closePanel(t)
@@ -246,10 +248,9 @@ class PlaygroundState extends LogSupport:
   def runAll(opened: Boolean = false): Unit =
     clearStale()
     val code = cells.get.filter(_.isCode)
-    code.foreach { c =>
-      val out = execute(c, None, QuerySelection.Single, opened)
-      out.foreach(show(c, _))
-    }
+    val outs = code.flatMap(c => execute(c, None, QuerySelection.Single, opened).map(c -> _))
+    // Publish one output only: each one renders every open panel
+    outs.lastOption.foreach(show(_, _))
     // Every cell just ran in order
     clearStale()
     if opened then
@@ -275,9 +276,15 @@ class PlaygroundState extends LogSupport:
     if !focused.get.contains(c.id) then
       focused := Some(c.id)
       c.output.get.foreach(o => output := o)
-      // The cell ran before the dialect or the optimizations changed
-      if c.output.get.nonEmpty && !c.lastSettings.contains(settings) then
+      // The cell ran before the dialect or the optimizations changed, or before the cells above
+      // gained or lost lines, which its plan lines refer to
+      if c.output.get.nonEmpty && (!c.lastSettings.contains(settings) || isShifted(c)) then
         repeat(c)
+
+  private def isShifted(c: Cell): Boolean =
+    val cs = cells.get
+    mode.get == InputMode.Wvlet &&
+    NotebookText.render(cs.map(_.source)).startLines(cs.indexOf(c)) != c.lineOffset + 1
 
   private def settings: RunSettings = RunSettings(dialect.get, disabledOptimizations.get)
 
@@ -353,7 +360,7 @@ class PlaygroundState extends LogSupport:
       c.lastPosition = position
       c.lastSelection = selection
       c.lastSettings = Some(settings)
-      val local = position.filter(_.line > 0).getOrElse(LinePosition(c.lastLine, 1))
+      val local = position.filter(c.isInText).getOrElse(LinePosition(c.lastLine, 1))
       val ran   = engine.run(
         text,
         mode.get,
@@ -389,6 +396,8 @@ class PlaygroundState extends LogSupport:
         if !opened then
           markStale(i + 1, before, d, wasCompiled)
       }
+      // This run may be the edit that the stale cells waited for
+      runStaleAfter(0)
       out
     }
 
@@ -429,8 +438,13 @@ class PlaygroundState extends LogSupport:
             staleTimer = None
             val cs = cells.get
             stale = stale.intersect(statusOf(cs).map(_.id).toSet)
+            // An edit that hasn't run yet goes first: the cells below compile with its text
+            val editing = cs.exists(c =>
+              c.isCode && c.text.get.trim.nonEmpty && c.text.get != c.lastRunText
+            )
             StaleCells
               .next(statusOf(cs), stale)
+              .filterNot(_ => editing)
               .flatMap(id => cs.find(_.id == id))
               .foreach { c =>
                 repeat(c)
@@ -445,6 +459,7 @@ class PlaygroundState extends LogSupport:
   /** A cell lost its text: the cells below may have read its definitions */
   def clearCell(c: Cell): Unit =
     c.output := None
+    c.hadDebugBlocks = false
     dropDefinitions(c, cells.get.indexWhere(_.id == c.id) + 1)
 
   private def dropDefinitions(c: Cell, from: Int): Unit =

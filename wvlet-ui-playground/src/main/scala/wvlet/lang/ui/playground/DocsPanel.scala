@@ -26,7 +26,6 @@ import wvlet.uni.ui.Input
 class DocsPanel(state: PlaygroundState) extends RxElement:
 
   override def render: RxElement = div(
-    cls -> "pg-output__view pg-docs-view",
     div(
       cls -> "pg-docs",
       h2(cls -> "pg-docs__title", "Standard library"),

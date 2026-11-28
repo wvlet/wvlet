@@ -34,14 +34,17 @@ enum OutputTab(val label: String) derives StorageCodec:
   *   away with the notebook
   */
 case class OutputPanels(picked: Set[OutputTab], autoDebug: Boolean = false):
+  /** Whether the panel is open, by the user or by itself */
   def isOpen(t: OutputTab): Boolean = picked(t) || (t == OutputTab.Debug && autoDebug)
 
+  /** Open a panel for the user. A Debug panel already open by itself stays unsaved */
   def open(t: OutputTab): OutputPanels =
     if isOpen(t) then
       this
     else
       copy(picked = picked + t)
 
+  /** Close a panel, however it opened */
   def close(t: OutputTab): OutputPanels = OutputPanels(
     picked - t,
     autoDebug && t != OutputTab.Debug
