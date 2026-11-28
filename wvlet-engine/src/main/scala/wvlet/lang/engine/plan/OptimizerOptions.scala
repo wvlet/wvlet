@@ -1240,6 +1240,16 @@ enum Optimization(val name: String):
   case SpillAggregation extends Optimization("spill_aggregation")
 
   /**
+    * A partitioned aggregation routing its input to partitions in memory reserves the routed copy
+    * first; when the copy would take the query past its spill threshold, the input spills instead
+    * (inside a spill wave, the partition is aggregated without routing). Each input batch is
+    * dropped once routed. A spilling aggregation also reserves its routing chunks for their copies
+    * and encoded blocks, and counts the key Strings of its spilled partitions' groups as their own.
+    * Changes no plan, and nothing when the input and its copy fit
+    */
+  case CountAggRouting extends Optimization("count_agg_routing")
+
+  /**
     * A hash join build whose input would take the query past its spill threshold splits its rows by
     * key hash into partitions, keeps those that fit, and writes the rest to spill files; probe rows
     * of the written partitions go to files too, and each written partition is joined on its own

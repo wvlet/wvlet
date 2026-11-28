@@ -225,6 +225,8 @@ trait PhysicalSteps:
       Planner.disableSizePartitionsByRows(physical)
     if !enabled(Optimization.SpillAggregation) then
       Planner.disableSpillAggregation(physical)
+    if !enabled(Optimization.CountAggRouting) then
+      Planner.disableCountAggRouting(physical)
     if !enabled(Optimization.SpillSort) || !enabled(Optimization.SpillWindow) then
       Planner.disableSpillSortWindow(
         physical,
@@ -544,6 +546,15 @@ trait PhysicalWalkers:
       case _ =>
     op.children.foreach(disableSpillAggregation)
     op.sharedInputs.foreach(disableSpillAggregation)
+
+  /** Make partitioned aggregations route their input without reserving the routed copy */
+  private[engine] def disableCountAggRouting(op: Operator): Unit =
+    op match
+      case a: PartitionedAggOp =>
+        a.withCountRouting(false)
+      case _ =>
+    op.children.foreach(disableCountAggRouting)
+    op.sharedInputs.foreach(disableCountAggRouting)
 
   /** Make sorts (`sort`) and windows (`window`) hold their whole input past the spill threshold */
   private[engine] def disableSpillSortWindow(op: Operator, sort: Boolean, window: Boolean): Unit =
