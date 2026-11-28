@@ -89,6 +89,8 @@ object PlanValidator:
           inputs.foreach(i => checkWidth(b, "Union", i, columns))
         case SetOp(left, right, _, _, columns) =>
           Seq(left, right).foreach(i => checkWidth(b, "SetOp", i, columns))
+        case Sample(_, SampleSize.Rows(n, _)) if n < 0 =>
+          b += s"Sample(${n} rows) is negative"
         case Distinct(_) | Sample(_, _)    =>
         case Window(child, calls, columns) =>
           if columns.size != calls.size then

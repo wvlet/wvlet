@@ -246,6 +246,17 @@ class ScanOp(
     rowFilter
   ).withFlagsOf(this)
 
+  /** Read `s`, which has the same columns, instead */
+  def withSource(s: TableSource): ScanOp = ScanOp(
+    s,
+    schema,
+    columns,
+    filter,
+    runtimeFilters,
+    footerCache,
+    rowFilter
+  ).withFlagsOf(this)
+
   /** Read only the given output positions */
   def project(idx: IndexedSeq[Int]): ScanOp =
     val base = columns.getOrElse(source.schema.fields.indices)

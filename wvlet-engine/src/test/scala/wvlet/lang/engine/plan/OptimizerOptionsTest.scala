@@ -133,6 +133,7 @@ class OptimizerOptionsTest extends UniTest:
         "deferred_null_checks",
         "column_implied_row_filters",
         "parallel_string_decode",
+        "sample_scan_parts",
         "runtime_join_filters",
         "row_join_filters",
         "build_side_join_filters",

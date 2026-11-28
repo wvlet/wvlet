@@ -117,9 +117,13 @@ object Stats:
         rows(left)
       case Distinct(child) =>
         rows(child)
-      case Sample(child, _) =>
-        // As CardinalityEstimator does for the filter a sample lowers to
-        rows(child)
+      case Sample(child, size) =>
+        // As CardinalityEstimator does for the operator a sample lowers to
+        size match
+          case SampleSize.Percentage(_) =>
+            rows(child)
+          case SampleSize.Rows(n, _) =>
+            math.min(n.toDouble, rows(child))
       case Window(child, _, _) =>
         rows(child)
       case Unnest(child, _, _, _, _) =>
@@ -506,6 +510,8 @@ object Stats:
         limit.map(l => math.min(l.toDouble, r)).getOrElse(r)
       case Limit(child, limit, _) =>
         math.min(limit.toDouble, treeRows(child, options, build))
+      case Sample(child, SampleSize.Rows(n, _)) =>
+        math.min(n.toDouble, treeRows(child, options, build))
       case Aggregate(child, keys, _, _) =>
         if keys.isEmpty then
           1.0

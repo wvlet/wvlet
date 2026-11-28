@@ -172,14 +172,12 @@ class EngineRuntimePlanTest extends UniTest:
       r.batches.flatMap(b => (0 until b.size).map(i => b.columns.map(_.get(i)).toSeq))
     }
 
-  test("bind a sample of rows as a limit and a percentage sample as a sample node") {
+  test("bind a sample of rows and a percentage sample as sample nodes") {
     runtimePlan("from nation sample 5") shouldMatch {
-      case RuntimePlan.Limit(_: RuntimePlan.Scan, 5L, 0L) =>
+      case RuntimePlan.Sample(_: RuntimePlan.Scan, SampleSize.Rows(5L, _)) =>
     }
-    // DuckDB samples other rows, so compare the row count there and pin the engine's rows: the
-    // first rows of the scan
+    // DuckDB samples other rows, so only the row count is compared (see EngineSampleRowsTest)
     matchesDuckDB("from nation sample 5")
-    rowsOf(engine, "from nation sample 5 select n_nationkey") shouldBe (0L until 5L).map(Seq(_))
 
     // A filter over the sample stays above it: moving it changes which rows the generator sees
     val query =
@@ -190,7 +188,11 @@ class EngineRuntimePlanTest extends UniTest:
     val p = runtimePlan(query)
     debug(p.explain)
     p shouldMatch {
-      case RuntimePlan.Project(RuntimePlan.Filter(RuntimePlan.Sample(_, 10.0), _, _), _, _) =>
+      case RuntimePlan.Project(
+            RuntimePlan.Filter(RuntimePlan.Sample(_, SampleSize.Percentage(10.0)), _, _),
+            _,
+            _
+          ) =>
     }
     PlanValidator.violations(p) shouldBe Nil
     // DuckDB draws other rows: pin the engine's draw (a seeded generator over the scan order)

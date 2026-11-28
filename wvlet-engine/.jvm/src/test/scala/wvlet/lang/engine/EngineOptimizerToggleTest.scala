@@ -119,6 +119,8 @@ class EngineOptimizerToggleTest extends UniTest:
     // EnginePlanningMemoTest checks that a subquery's correlation is checked once
     Optimization.PlanningMemo ->
       "Changes how often planning checks a subquery's correlation, not the plan",
+    // EngineSampleRowsTest checks the parts read and that the rows stay the same
+    Optimization.SampleScanParts -> "Changes row-count samples, which the benchmark queries lack",
     // CommonSubexpressionsTest checks that both ways share the same subexpressions
     Optimization.CseHashedKeys ->
       "Changes how common subexpressions are counted, not which ones are shared",

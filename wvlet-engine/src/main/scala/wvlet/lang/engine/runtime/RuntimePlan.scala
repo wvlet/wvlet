@@ -237,6 +237,14 @@ object WindowFunction:
     c.ptype
   )
 
+/** How many rows a [[RuntimePlan.Sample]] keeps */
+enum SampleSize:
+  /** Each row with this probability, drawn from a seeded generator */
+  case Percentage(percentage: Double)
+
+  /** Exactly `rows` rows (all of a smaller input), drawn uniformly with `seed` */
+  case Rows(rows: Long, seed: Long)
+
 /**
   * The engine's runtime plan: relations over identified columns ([[ColumnId]]) and bound
   * expressions ([[BExpr]]), between the compiler's relations and the physical operators.
@@ -351,11 +359,10 @@ enum RuntimePlan:
   case Distinct(child: RuntimePlan)
 
   /**
-    * About `percentage` percent of the rows of `child`, each kept with that probability by a random
-    * number generator seeded per lowering. Filters don't move through it, since doing so changes
-    * which rows the generator sees
+    * A random sample of the rows of `child`: about a percentage of them, or an exact count. A
+    * filter above a sample can't move below it, as that changes which rows it draws from
     */
-  case Sample(child: RuntimePlan, percentage: Double)
+  case Sample(child: RuntimePlan, size: SampleSize)
 
   /**
     * Window functions over `child`: its columns, then one column per call (`columns`), computed
@@ -588,8 +595,10 @@ enum RuntimePlan:
         s"${op}${a}"
       case Distinct(_) =>
         "Distinct"
-      case Sample(_, percentage) =>
-        s"Sample(${percentage}%)"
+      case Sample(_, SampleSize.Percentage(p)) =>
+        s"Sample(${p}%)"
+      case Sample(_, SampleSize.Rows(n, _)) =>
+        s"Sample(${n} rows)"
       case Window(_, calls, _) =>
         s"Window(${calls.mkString(", ")})"
       case Unnest(_, lists, _, outer, _) =>

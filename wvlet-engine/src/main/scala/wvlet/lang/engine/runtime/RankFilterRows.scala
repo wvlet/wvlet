@@ -46,6 +46,8 @@ object RankFilterRows:
         rows(child).map(r => limit.map(l => math.min(l.toDouble, r)).getOrElse(r))
       case Limit(child, limit, _) =>
         rows(child).map(math.min(limit.toDouble, _))
+      case Sample(child, SampleSize.Rows(n, _)) =>
+        rows(child).map(math.min(n.toDouble, _))
       case _ =>
         None
 
