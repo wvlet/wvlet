@@ -23,7 +23,7 @@ User flow:
 
   ```text
     stage src          success    attempts: 1  duration: 850ms  rows: 1,500,000
-    stage joined       running    attempts: 2  elapsed: 1m12s
+    stage joined       running    attempts: 0  elapsed: 1m12s
     stage old          success    attempts: 1
   ```
 
