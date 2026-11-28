@@ -1,6 +1,6 @@
 # ADR: Row-count samples draw with a fixed seed
 
-Date: 2026-11-28
+Date: 2026-11-28 · PR #2615
 
 ## Context
 
