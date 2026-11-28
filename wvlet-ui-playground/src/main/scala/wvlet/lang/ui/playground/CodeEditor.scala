@@ -27,8 +27,9 @@ import scala.scalajs.js
 
 /**
   * A marker in the editor's gutter at a 1-origin line: `kind` picks its look, `message` its hover
+  * text, and `clickable` whether a click on it calls the editor's `onMarkerClick`
   */
-case class LineMarker(line: Int, kind: String, message: String)
+case class LineMarker(line: Int, kind: String, message: String, clickable: Boolean = false)
 
 /**
   * A Monaco editor that fills its container (Monaco's automatic layout follows the pane sizes).
@@ -41,6 +42,8 @@ case class LineMarker(line: Int, kind: String, message: String)
   *   called with the id of a Monaco action bound to a key, e.g. `run-query` for Cmd/Ctrl+Enter
   * @param markers
   *   gutter markers to show, e.g. the outcome of each `test` line
+  * @param onMarkerClick
+  *   called with a clickable marker that was clicked
   * @param autoHeight
   *   the min and max height in pixels, for an editor sized to its text (a notebook cell); without
   *   it, the editor fills its container
@@ -53,11 +56,13 @@ class CodeEditor(
     readOnly: Boolean = false,
     onAction: String => Unit = _ => (),
     markers: Rx[Seq[LineMarker]] = Rx.const(Nil),
+    onMarkerClick: LineMarker => Unit = _ => (),
     autoHeight: Option[(Int, Int)] = None
 ) extends RxElement:
   private val editor = new MonacoEditor(editorId, "wvlet", text.get, action = cmd => onAction(cmd))
 
   private var subscriptions: Seq[Cancelable] = Nil
+  private var shownMarkers: Seq[LineMarker]  = Nil
 
   /** The 1-origin line and column of the cursor */
   def cursor: LinePosition = LinePosition(
@@ -76,13 +81,21 @@ class CodeEditor(
     if readOnly then
       editor.setReadOnly()
       editor.enableWordWrap()
+    editor.onGlyphClick { line =>
+      shownMarkers.find(m => m.line == line && m.clickable).foreach(onMarkerClick)
+    }
     subscriptions = Seq(
       language.run(l => editor.setLanguage(l)),
-      theme.run(t => editor.setDarkMode(CodeEditor.isDark(t))),
+      // Under the System theme, also follow an OS switch while the page is open
+      Rx.join(theme, CodeEditor.systemDark).run((t, _) => editor.setDarkMode(CodeEditor.isDark(t))),
       markers.run { ms =>
+        shownMarkers = ms
         editor.setLineMarkers(
           js.Array(
-            ms.map(m => js.Dynamic.literal(line = m.line, kind = m.kind, message = m.message))*
+            ms.map(m =>
+              js.Dynamic
+                .literal(line = m.line, kind = m.kind, message = m.message, clickable = m.clickable)
+            )*
           )
         )
       },
@@ -99,6 +112,8 @@ class CodeEditor(
         }
         .subscribe()
     )
+
+  end onMount
 
   override def beforeUnmount: Unit =
     subscriptions.foreach(_.cancel)
@@ -118,6 +133,14 @@ class CodeEditor(
 end CodeEditor
 
 object CodeEditor:
+  private val darkQuery = dom.window.matchMedia("(prefers-color-scheme: dark)")
+
+  /** Whether the OS asks for dark colors, updated when the user switches it */
+  val systemDark: Rx[Boolean] =
+    val v = Rx.variable(darkQuery.matches)
+    darkQuery.addEventListener("change", (_: dom.Event) => v := darkQuery.matches)
+    v
+
   /** Whether the page shows dark colors: a forced scheme, or the OS preference for System */
   def isDark(scheme: ColorScheme): Boolean =
     scheme match
@@ -126,4 +149,4 @@ object CodeEditor:
       case ColorScheme.Light =>
         false
       case ColorScheme.System =>
-        dom.window.matchMedia("(prefers-color-scheme: dark)").matches
+        darkQuery.matches

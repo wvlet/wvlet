@@ -61,8 +61,9 @@ enum EngineStage(val label: String, val description: String) derives StorageCode
 
 /** The tabs of the sidebar */
 enum SidebarTab(val label: String) derives StorageCodec:
-  case Examples extends SidebarTab("Examples")
-  case Tables   extends SidebarTab("Tables")
+  case Examples  extends SidebarTab("Examples")
+  case Functions extends SidebarTab("Functions")
+  case Tables    extends SidebarTab("Tables")
 
 /**
   * The state of the playground: layout (saved in localStorage), the notebook's cells, and the
@@ -72,8 +73,8 @@ enum SidebarTab(val label: String) derives StorageCodec:
 class PlaygroundState extends LogSupport:
   import PlaygroundState.*
 
-  // Layout, kept across visits
-  val theme: RxVar[ColorScheme]     = Storage.local(s"${prefix}theme", ColorScheme.Dark)
+  // Layout, kept across visits. Until a light or dark pick, the theme follows the OS
+  val theme: RxVar[ColorScheme]     = Storage.local(s"${prefix}theme", ColorScheme.System)
   val sidebarOpen: RxVar[Boolean]   = Storage.local(s"${prefix}sidebarOpen", true)
   val sidebarWidth: RxVar[Int]      = Storage.local(s"${prefix}sidebarWidth", sidebarRange.default)
   val outputOpen: RxVar[Boolean]    = Storage.local(s"${prefix}outputOpen", true)
@@ -105,6 +106,8 @@ class PlaygroundState extends LogSupport:
   // The Docs tab: its search text and the selected function's StdLibEntry.key
   val referenceFilter: RxVar[String]          = Rx.variable("")
   val selectedFunction: RxVar[Option[String]] = Rx.variable(None)
+  // The search text of the sidebar's function list
+  val functionFilter: RxVar[String] = Rx.variable("")
 
   private var nextCellId = 0
 
@@ -284,6 +287,27 @@ class PlaygroundState extends LogSupport:
       else if opened && !hasDebug && outputTab.get == OutputTab.Debug then
         outputTab := OutputTab.Translation
       c.hadDebugBlocks = hasDebug
+
+  /**
+    * Show the `debug` block at a 1-origin line of the notebook text: the right panel opens on the
+    * Debug tab of the block's cell, scrolled to the block, which flashes
+    */
+  def showDebugBlock(c: Cell, line: Int): Unit =
+    focus(c)
+    outputOpen := true
+    outputTab  := OutputTab.Debug
+    // After the tab renders
+    js.timers
+      .setTimeout(0) {
+        Option(dom.document.querySelector(s""".pg-run-checks [data-line="${line}"]""")).foreach {
+          e =>
+            e.asInstanceOf[js.Dynamic].scrollIntoView(js.Dynamic.literal(block = "nearest"))
+            e.classList.remove("pg-run-check--flash")
+            // Restart the animation on a repeated click
+            e.asInstanceOf[js.Dynamic].offsetWidth
+            e.classList.add("pg-run-check--flash")
+        }
+      }
 
   /** Select a 1-origin line of the notebook text in its cell's editor */
   def revealLine(line: Int): Unit =

@@ -43,9 +43,13 @@ class MonacoEditor(
 
   /**
     * Show a marker in the glyph margin of lines: each element has `line` (1-origin), `kind` (CSS
-    * class `wv-line-marker--<kind>`), and `message` (shown on hover). An empty array clears them.
+    * class `wv-line-marker--<kind>`), `message` (shown on hover), and optionally `clickable` (a
+    * pointer cursor, for markers handled by [[onGlyphClick]]). An empty array clears them.
     */
   def setLineMarkers(markers: js.Array[js.Dynamic]): Unit = js.native
+
+  /** Call `handler` with the 1-origin line of each click in the gutter's marker margin */
+  def onGlyphClick(handler: js.Function1[Int, Unit]): Unit = js.native
 
 end MonacoEditor
 

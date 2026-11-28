@@ -108,4 +108,4 @@ select
   '2024-03-14 09:00:00'.to_timestamp.from_time_zone('Asia/Tokyo') as tokyo_9am_in_utc,
   '2024-07-01 09:00:00'.to_timestamp.from_time_zone('Europe/London') as london_9am_in_utc
 -- %% [markdown]
--- [Next: Analyze sales step by step →](#example=01_tutorial/13_sales_analysis.wv)
+-- [Next: Analyze sales step by step →](#example=01_tutorial/14_sales_analysis.wv)

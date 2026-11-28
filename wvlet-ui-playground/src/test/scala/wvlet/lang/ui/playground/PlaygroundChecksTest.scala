@@ -119,4 +119,17 @@ class PlaygroundChecksTest extends UniTest:
       }
   }
 
+  test("should make debug markers clickable, not test markers") {
+    val out = engine.run("""from nation
+        |test _.size should be 25
+        |debug {
+        |  where n_regionkey = 0
+        |}
+        |""".stripMargin)
+    out.error shouldBe None
+    val markers = ChecksPanel.lineMarkers(out.checks)
+    markers.map(m => (m.line, m.kind, m.clickable)) shouldBe
+      Seq((2, "passed", false), (3, "debug", true))
+  }
+
 end PlaygroundChecksTest
