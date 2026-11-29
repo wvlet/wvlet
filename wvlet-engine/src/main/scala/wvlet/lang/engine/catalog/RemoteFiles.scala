@@ -15,8 +15,10 @@ package wvlet.lang.engine.catalog
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.UrlRedaction
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.compiler.remote.RemoteLocation
+import wvlet.lang.engine.exec.QueryToken
 import wvlet.lang.engine.exec.RemoteCall
 import wvlet.uni.cloud.parquet.ByteSource
 import wvlet.uni.cloud.parquet.Parquet
@@ -27,6 +29,7 @@ import wvlet.uni.cloud.storage.ObjectInfo
 import wvlet.uni.cloud.storage.ObjectOutputStream
 import wvlet.uni.cloud.storage.ObjectStore
 import wvlet.uni.cloud.storage.ObjectUri
+import wvlet.uni.cloud.storage.StorageException
 import wvlet.uni.http.HttpMethod
 import wvlet.uni.rx.Rx
 
@@ -157,6 +160,15 @@ object RemoteFiles:
     if f.version.strongETag.isDefined then
       footers.synchronized(footers.put(f.cacheKey, (f.version, e)))
 
+  /**
+    * Whether the remote `path` names one Parquet file rather than a glob or a table. The one rule
+    * for checking a path and for opening it
+    */
+  def isSingleFile(path: String): Boolean =
+    val rest  = path.substring(path.indexOf("://") + 3)
+    val slash = rest.indexOf('/')
+    slash >= 0 && rest.endsWith(".parquet") && rest.length > slash + 1 && !isGlob(rest)
+
   private def isGlob(path: String): Boolean = path.exists(c => c == '*' || c == '{' || c == '[')
 
   /**
@@ -170,7 +182,7 @@ object RemoteFiles:
         .NOT_IMPLEMENTED
         .newException(s"The wvlet engine can't read ${loc}: ${what} not supported yet")
     val lower    = loc.path.toLowerCase
-    val isSingle = loc.path.endsWith(".parquet") && !isGlob(loc.path)
+    val isSingle = isSingleFile(path)
     loc.scheme match
       case "http" | "https" =>
         if isGlob(loc.path) then
@@ -218,6 +230,8 @@ object RemoteFiles:
     if loc.isHttp then
       val (version, at) = RemoteHttp.probe(loc)
       RemoteFile(loc, version, key, httpReader(loc, version, at))
+    else if loc.scheme != "s3" then
+      throw IllegalStateException(s"${loc.scheme}:// files are not read from S3")
     else
       val version = RemoteS3.probe(loc, s3)
       RemoteFile(loc, version, key, RemoteS3.reader(loc, s3, version))
@@ -266,34 +280,53 @@ object RemoteFiles:
           ObjectStore.azure()
     Parquet.dataset(GuardedStore(store), path, options)
 
+  /** The error of a query for a dataset that can't be opened, with nothing a store said */
+  private[catalog] def datasetError(path: String, e: Exception): Throwable =
+    e match
+      case w: WvletLangException =>
+        w
+      case _ =>
+        RemoteHttp.error(RemoteLocation.parse(path), e)
+
   /** A read-only store that checks each object it is asked for against the policy */
   private[catalog] class GuardedStore(store: ObjectStore) extends ObjectStore:
+    // uni fetches footers and manifests on threads of its own, which belong to no query
+    private val query = QueryToken.current
+
     private def checked(uri: ObjectUri): ObjectUri =
       RemoteAccess.check(uri.toString)
       uri
+
+    /** Read `uri`: a cancelled query doesn't wait, and an error is built from its code only */
+    private def read[A](uri: ObjectUri)(body: => A): A =
+      val loc   = RemoteAccess.check(uri.toString)
+      val token = Option(QueryToken.current).getOrElse(query)
+      try
+        QueryToken.withCurrent(token)(RemoteCall.run(body))
+      catch
+        // uni takes a missing object as one that isn't there
+        case e: StorageException if e.isNotFound =>
+          throw StorageException(e.code, s"${loc} is not found", e.statusCode)
+        case e: Throwable =>
+          throw RemoteHttp.error(loc, e)
 
     private def readOnly: Nothing =
       throw UnsupportedOperationException(
         s"Writing to remote paths is not supported by the wvlet engine yet"
       )
 
-    override def head(uri: ObjectUri): Option[ObjectInfo]          = store.head(checked(uri))
-    override def get(uri: ObjectUri): Array[Byte]                  = store.get(checked(uri))
+    override def head(uri: ObjectUri): Option[ObjectInfo] = read(uri)(store.head(uri))
+    override def get(uri: ObjectUri): Array[Byte]         = read(uri)(store.get(uri))
+    override def getRange(uri: ObjectUri, offset: Long, length: Long): Array[Byte] =
+      read(uri)(store.getRange(uri, offset, length))
+
+    override def list(uri: ObjectUri, recursive: Boolean): Seq[ObjectInfo] =
+      read(uri)(store.list(uri, recursive))
+
     override def headAsync(uri: ObjectUri): Rx[Option[ObjectInfo]] = store.headAsync(checked(uri))
     override def getAsync(uri: ObjectUri): Rx[Array[Byte]]         = store.getAsync(checked(uri))
-    override def getRange(uri: ObjectUri, offset: Long, length: Long): Array[Byte] = store.getRange(
-      checked(uri),
-      offset,
-      length
-    )
-
     override def getRangeAsync(uri: ObjectUri, offset: Long, length: Long): Rx[Array[Byte]] = store
       .getRangeAsync(checked(uri), offset, length)
-
-    override def list(uri: ObjectUri, recursive: Boolean): Seq[ObjectInfo] = store.list(
-      checked(uri),
-      recursive
-    )
 
     override def listAsync(uri: ObjectUri, recursive: Boolean): Rx[Seq[ObjectInfo]] = store
       .listAsync(checked(uri), recursive)

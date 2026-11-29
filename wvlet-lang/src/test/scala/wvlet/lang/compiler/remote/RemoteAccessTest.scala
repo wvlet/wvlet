@@ -195,6 +195,49 @@ class RemoteAccessTest extends UniTest:
     }
   }
 
+  test("should keep the path of a redirect that changes the query string only") {
+    base.redirectTo("?t=1").url shouldBe "https://a.com/d/x.parquet?t=1"
+  }
+
+  test("should print no secret of a location it rejects") {
+    Seq(
+      "https://cdn.com/x?d=attachment; filename=\"a\"&sig=secret",
+      "https://a.com/x.parquet?a=b c&sig=secret",
+      "https://a.com/x.parquet#a 'secret",
+      "https://user:pa/secret@host/x.parquet",
+      "https://user:pa'secret@host/x.parquet",
+      "https://user:secret@host:x/a b",
+      "s3://b c/x.parquet?s3_secret_access_key=secret"
+    ).foreach { t =>
+      fails(StatusCode.INVALID_ARGUMENT)(RemoteLocation.parse(t))
+        .getMessage
+        .contains("secret") shouldBe false
+      // A redirect's fragment is dropped, so that one is followed
+      scala.util.Try(base.redirectTo(t)) match
+        case scala.util.Failure(e) =>
+          e.getMessage.contains("secret") shouldBe false
+        case scala.util.Success(l) =>
+          l.url.contains("secret") shouldBe false
+    }
+  }
+
+  test("should hide every part of a URL's query string") {
+    Seq(
+      "from 'https://a.com/x?a=b c&sig=secret' limit 1",
+      "from 'https://a.com/x?d=\"a\"&sig=secret' limit 1",
+      "from \"https://a.com/x?d='a'&sig=secret\" limit 1",
+      "from 'https://a.com/x?d=''a''&sig=secret' limit 1",
+      "from 'az://c/x.parquet?sv=1&sig=secret' limit 1",
+      "from 's3://a,https://h/x?sig=secret' limit 1",
+      "from 'https://user:pa/secret@host/x.parquet' limit 1"
+    ).foreach { t =>
+      val s = UrlRedaction.redact(t)
+      s.contains("secret") shouldBe false
+      s.endsWith("limit 1") shouldBe true
+      UrlRedaction.redact(s) shouldBe s
+    }
+  }
+
   test("should hide query strings and user info in text") {
     UrlRedaction.redact("from 'https://a.com/x.parquet?sig=secret' where a > 1 ? 2") shouldBe
       "from 'https://a.com/x.parquet?***' where a > 1 ? 2"

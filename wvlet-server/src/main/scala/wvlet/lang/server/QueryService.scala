@@ -431,7 +431,11 @@ class QueryService(
       runQuery(s)
     catch
       case NonFatal(e) =>
-        warn(s"Query ${s.queryId} failed unexpectedly: ${e.getMessage}", e)
+        val msg = s"Query ${s.queryId} failed unexpectedly: ${UrlRedaction.redact(e.getMessage)}"
+        if UrlRedaction.quotesSecret(e) then
+          warn(msg)
+        else
+          warn(msg, e)
         failQuery(s.queryId, Seq(e))
     finally
       val now = Instant.now()
@@ -510,14 +514,14 @@ class QueryService(
               e.statusCode,
               UrlRedaction.redact(e.getMessage),
               e.sourceLocation.copy(codeLineAt = UrlRedaction.redact(e.sourceLocation.codeLineAt)),
-              Some(e).filter(e => UrlRedaction.redact(e.getMessage) == e.getMessage)
+              Some(e).filterNot(UrlRedaction.quotesSecret)
             )
           case other: Throwable =>
             QueryError(
               StatusCode.NON_RETRYABLE_INTERNAL_ERROR,
               UrlRedaction.redact(other.getMessage),
               SourceLocation.NoSourceLocation,
-              Some(other).filter(e => UrlRedaction.redact(e.getMessage) == e.getMessage)
+              Some(other).filterNot(UrlRedaction.quotesSecret)
             )
         }
         .toList

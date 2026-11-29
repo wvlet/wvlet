@@ -13,6 +13,7 @@
  */
 package wvlet.lang.compiler.codegen
 
+import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.BuildInfo
 import wvlet.lang.api.SourceLocation
 import wvlet.lang.api.StatusCode
@@ -451,8 +452,9 @@ object GenSQL extends Phase("generate-sql"):
       case s: SaveTo if s.isForFile && context.dbType.supportSaveAsFile =>
         val baseSQL    = GenSQL.generateSQLFromRelation(save.inputRelation, addHeader = false)
         val targetPath = context.dataFilePath(s.targetName)
-        val copySQL    = s"copy (${baseSQL.sql}) to '${targetPath}'"
-        val sql        =
+        RemoteAccess.checkWrite(targetPath)
+        val copySQL = s"copy (${baseSQL.sql}) to '${targetPath}'"
+        val sql     =
           if s.saveOptions.isEmpty then
             copySQL
           else
@@ -551,6 +553,7 @@ object GenSQL extends Phase("generate-sql"):
       case a: AppendTo if a.isForFile && context.dbType == DBType.DuckDB =>
         val baseSQL    = GenSQL.generateSQLFromRelation(save.inputRelation, addHeader = false)
         val targetPath = context.dataFilePath(a.targetName)
+        RemoteAccess.checkWrite(targetPath)
         if SourceIO.existsFile(targetPath) then
           val sql =
             s"""copy (

@@ -227,11 +227,39 @@ class ServerRemoteAccessTest extends UniTest:
     requests.get shouldBe 0
   }
 
+  test("should not let DuckDB write to a remote path") {
+    RemoteAccess.setProcessPolicy(RemoteAccessPolicy.allowPrefixes(Seq(s"${url}/open/")))
+    requests.set(0)
+    Seq("s3://open/x.parquet", s"${url}/open/x.csv").foreach { p =>
+      run(duckdb, s"from [[1]] as t(a) save to '${p}'")._2.errors.head.statusCode shouldBe
+        StatusCode.PERMISSION_DENIED
+      run(duckdb, s"from [[1]] as t(a) append to '${p}'")._2.status shouldBe QueryStatus.FAILED
+    }
+    requests.get shouldBe 0
+  }
+
+  test("should print no secret of a bad s3Endpoint") {
+    RemoteAccess.setProcessPolicy(RemoteAccessPolicy.Open)
+    Seq("http://key:secret@localhost/", "http://localhost/?k=secret", "key:secret").foreach { e =>
+      intercept[WvletLangException] {
+        wvlet
+          .lang
+          .runner
+          .engine
+          .WvletEngineSession(
+            ConnectorConfig(name = "w", `type` = "wvlet", properties = Map("s3Endpoint" -> e)),
+            "."
+          )
+      }.getMessage.contains("secret") shouldBe false
+    }
+  }
+
   test("should show no query string or user info of a URL") {
     RemoteAccess.setProcessPolicy(RemoteAccessPolicy.allowPrefixes(Seq(s"${url}/")))
     val urls = Seq(
       s"${url}/x.parquet?X-Amz-Signature=secret",
-      s"http://user:secret@localhost/x.parquet"
+      s"http://user:secret@localhost/x.parquet",
+      s"${url}/x.parquet?a=b c&sig=secret"
     )
     for
       u <- urls
@@ -250,10 +278,23 @@ class ServerRemoteAccessTest extends UniTest:
       val shown  =
         Seq(info.toString, detail.toString, events.toString) ++
           service.list(QueryListRequest()).queries.map(_.toString) ++ info.errors.map(_.message)
+      // What the error carries along
+      info
+        .errors
+        .flatMap(_.stackTrace)
+        .flatMap(e => Iterator.iterate(e)(_.getCause).takeWhile(_ != null))
+        .foreach { e =>
+          e.toString.contains("secret") shouldBe false
+          e match
+            case w: WvletLangException =>
+              w.sourceLocation.codeLineAt.contains("secret") shouldBe false
+            case _ =>
+        }
       shown.foreach { s =>
         if s.contains("secret") then
           fail(s"The secret of ${q} is shown in ${s}")
       }
+    end for
     events.isEmpty shouldBe false
   }
 

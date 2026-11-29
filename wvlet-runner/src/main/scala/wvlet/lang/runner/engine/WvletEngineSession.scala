@@ -13,6 +13,7 @@
  */
 package wvlet.lang.runner.engine
 
+import wvlet.lang.api.UrlRedaction
 import wvlet.lang.api.Span
 import wvlet.lang.api.StatusCode
 import wvlet.lang.catalog.Catalog
@@ -162,7 +163,13 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
   registerBenchmarkTables()
   registerWarehouseTables()
 
+  // A rejected s3Endpoint may hold keys, so it is not printed
   private def property[A](key: String, expected: String)(parse: String => Option[A]): Option[A] =
+    def shown(v: Any): String =
+      if key == "s3Endpoint" then
+        ""
+      else
+        s": ${UrlRedaction.redact(v.toString)}"
     config
       .properties
       .get(key)
@@ -170,7 +177,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
         parse(v.toString).getOrElse(
           throw StatusCode
             .INVALID_ARGUMENT
-            .newException(s"${key} of connector '${config.name}' must be ${expected}: ${v}")
+            .newException(s"${key} of connector '${config.name}' must be ${expected}${shown(v)}")
         )
       }
 

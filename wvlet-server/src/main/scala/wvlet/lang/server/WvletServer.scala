@@ -1,5 +1,6 @@
 package wvlet.lang.server
 
+import wvlet.lang.api.UrlRedaction
 import wvlet.lang.compiler.remote.{RemoteAccess, RemoteAccessPolicy}
 import wvlet.lang.api.v1.flow.FlowApi
 import wvlet.lang.api.v1.frontend.{FileApi, FrontendApi, FrontendRPC}
@@ -173,7 +174,11 @@ object WvletServer extends LogSupport:
             Rx.single(successResponse(value, route))
       catch
         case NonFatal(e) =>
-          warn(s"RPC error on ${request.path}: ${e.getMessage}", e)
+          val msg = s"RPC error on ${request.path}: ${UrlRedaction.redact(e.getMessage)}"
+          if UrlRedaction.quotesSecret(e) then
+            warn(msg)
+          else
+            warn(msg, e)
           Rx.single(errorResponse(e))
 
     private def successResponse(value: Any, route: RPCRoute): Response = Response

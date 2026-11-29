@@ -69,6 +69,14 @@ class RangeServer extends AutoCloseable:
   @volatile
   var lastModified = Option.empty[String]
 
+  // Send half of each body, then wait
+  @volatile
+  var stallBody = false
+
+  // The Content-Range of every 206, instead of the right one
+  @volatile
+  var rangeHeader = Option.empty[String]
+
   // Called before each GET is answered
   @volatile
   var beforeGet: Int => Unit = _ => ()
@@ -112,6 +120,8 @@ class RangeServer extends AutoCloseable:
     failureStatus = 503
     delayMillis = 0
     stalled = false
+    stallBody = false
+    rangeHeader = None
     ignoreRanges = false
     ignoreIfMatch = false
     acceptRanges = Some("bytes")
@@ -140,7 +150,14 @@ class RangeServer extends AutoCloseable:
         x.sendResponseHeaders(status, -1)
       else
         x.sendResponseHeaders(status, body.length)
-        x.getResponseBody.write(body)
+        if stallBody then
+          x.getResponseBody.write(body, 0, body.length / 2)
+          x.getResponseBody.flush()
+          stalled = true
+          while stalled do
+            Thread.sleep(10)
+        else
+          x.getResponseBody.write(body)
     val out   = x.getResponseHeaders
     val query = Option(x.getRequestURI.getRawQuery).getOrElse("")
     if failures.getAndUpdate(n => math.max(0, n - 1)) > 0 then
@@ -174,7 +191,10 @@ class RangeServer extends AutoCloseable:
             headers.get("range").filter(_ => !ignoreRanges) match
               case Some(s"bytes=${from}-${to}") if from.toLong < bytes.length =>
                 val end = math.min(to.toLong, bytes.length - 1L).toInt
-                out.set("Content-Range", s"bytes ${from}-${end}/${bytes.length}")
+                out.set(
+                  "Content-Range",
+                  rangeHeader.getOrElse(s"bytes ${from}-${end}/${bytes.length}")
+                )
                 send(206, java.util.Arrays.copyOfRange(bytes, from.toInt, end + 1))
               case Some(_) =>
                 send(416)

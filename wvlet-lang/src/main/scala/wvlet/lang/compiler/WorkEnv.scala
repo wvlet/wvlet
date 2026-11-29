@@ -1,5 +1,6 @@
 package wvlet.lang.compiler
 
+import wvlet.lang.api.UrlRedaction
 import wvlet.uni.io.IO
 import wvlet.uni.log.LogLevel
 import wvlet.uni.log.Logger
@@ -82,7 +83,7 @@ case class WorkEnv(path: String = ".", logLevel: LogLevel = Logger.getDefaultLog
       errorLogger.warn(msg)
 
   inline def logWarn(e: Throwable): Unit =
-    val msg = e.getMessage
+    val msg = UrlRedaction.redact(e.getMessage)
     compilerLogger.warn(msg)
     if !isScalaJS then
       outLogger.warn(msg)
@@ -93,7 +94,11 @@ case class WorkEnv(path: String = ".", logLevel: LogLevel = Logger.getDefaultLog
     compilerLogger.error(msg)
     if !isScalaJS then
       outLogger.error(msg)
-      errorLogger.error(msg, e)
+      // The stack trace prints the messages as they are
+      if UrlRedaction.quotesSecret(e) then
+        errorLogger.error(msg)
+      else
+        errorLogger.error(msg, e)
 
   inline def error(msg: => Any): Unit =
     compilerLogger.error(msg)

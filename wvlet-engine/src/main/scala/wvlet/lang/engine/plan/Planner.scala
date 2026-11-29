@@ -698,7 +698,10 @@ class Planner(
     s match
       case p: ParquetSource if p.isRemote && p.isSingleFile =>
         remoteSources.synchronized {
-          val first = remoteSources.getOrElseUpdate((p.path, p.s3), p.forQuery)
+          val first = remoteSources.getOrElseUpdate(
+            (p.path, p.s3),
+            p.forQuery(enabled(Optimization.ParquetFooterCache))
+          )
           if first.name == p.name then
             first
           else

@@ -23,6 +23,7 @@ import wvlet.lang.engine.catalog.ParquetSource
 import wvlet.lang.engine.catalog.RemoteFiles
 import wvlet.lang.engine.catalog.RemoteS3TestConfig
 import wvlet.lang.engine.catalog.S3Settings
+import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
@@ -108,6 +109,33 @@ class EngineRemoteFilesTest extends UniTest:
   private def thread(body: => Any): Thread =
     new Thread:
       override def run(): Unit = body
+
+  // Run q on a thread, interrupt it once the server holds an answer back, and expect a cancel
+  private def cancelled(q: String): Unit =
+    var error = Option.empty[Throwable]
+    val t     = thread {
+      try
+        run(q)
+      catch
+        case e: Throwable =>
+          error = Some(e)
+    }
+    t.setDaemon(true)
+    t.start()
+    while !server.stalled && t.isAlive do
+      Thread.sleep(5)
+    Thread.sleep(100)
+    t.interrupt()
+    t.join(5000)
+    val alive = t.isAlive
+    server.stalled = false
+    server.stallBody = false
+    alive shouldBe false
+    error match
+      case Some(e: WvletLangException) =>
+        e.statusCode shouldBe StatusCode.QUERY_CANCELLED
+      case other =>
+        fail(s"Expected QUERY_CANCELLED, but got ${other}")
 
   private def withPolicy[A](prefixes: String*)(body: => A): A =
     val prev = RemoteAccess.policy
@@ -404,6 +432,94 @@ class EngineRemoteFilesTest extends UniTest:
       }
     }
     server.requests.size shouldBe 0
+  }
+
+  // What is allowed as one store must not be read from another
+  for p <- Seq(
+      "gs://bucket/x[1].parquet",
+      "az://bucket/x[1].parquet",
+      "gs://x.parquet",
+      "s3://bucket/d/a[1]?.parquet"
+    )
+  do
+    test(s"should not read ${p} as an S3 object") {
+      fresh()
+      server.put("/bucket/x[1].parquet", aBytes, Some("\"a1\""))
+      withPolicy("gs://bucket/", "az://bucket/", "gs://x.parquet", "s3://bucket/") {
+        intercept[Throwable](ParquetSource("t", p, s3 = s3).scan(ScanSpec()).size)
+        val q = intercept[Throwable](run(s"from '${p}'"))
+        q.isInstanceOf[WvletLangException] shouldBe true
+      }
+      server.requests.asScala.exists(_.headers.contains("range")) shouldBe false
+      server.requests.asScala.exists(_.method == "HEAD") shouldBe false
+    }
+
+  test("should report failures of a glob with status codes and no text of the server") {
+    fresh()
+    server.failureStatus = 403
+    server.failures.set(1000)
+    fails(StatusCode.PERMISSION_DENIED)(run("from 's3://bucket/d/*.parquet'"))
+  }
+
+  test("should stop a glob that waits for an answer") {
+    fresh()
+    server.put("/bucket/d/b.parquet", bBytes, Some("\"b\""))
+    server.beforeGet = _ => server.stalled = true
+    cancelled("from 's3://bucket/d/*.parquet' agg _.count as c")
+  }
+
+  for p <- Seq(aUrl, "s3://bucket/d/a.parquet") do
+    test(s"should stop a query that waits for the rest of a body: ${p}") {
+      fresh()
+      server.stallBody = true
+      cancelled(s"from '${p}' agg id.sum as t")
+    }
+
+  for p <- Seq(aUrl, "s3://bucket/d/a.parquet") do
+    test(s"should fail when answers stop carrying the ETag: ${p}") {
+      fresh()
+      server.ignoreIfMatch = true
+      server.beforeGet =
+        i =>
+          if i == 4 then
+            Seq("/d/a.parquet", "/bucket/d/a.parquet").foreach(server.put(_, aBytes, None))
+      fails(StatusCode.QUERY_EXECUTION_FAILURE)(run(s"from '${p}' select s, x")) shouldContain
+        "changed while"
+    }
+
+    test(s"should fail when an answer is of another range: ${p}") {
+      fresh()
+      server.rangeHeader = Some("bytes 0-99/*")
+      fails(StatusCode.QUERY_EXECUTION_FAILURE)(run(s"from '${p}' select s, x"))
+      server.rangeHeader = Some(s"bytes 0-99/${aBytes.length}")
+      RemoteFiles.clear()
+      fails(StatusCode.QUERY_EXECUTION_FAILURE)(run(s"from '${p}' select s, x"))
+    }
+
+  test("should detect a change by Last-Modified when the ETag is weak") {
+    fresh()
+    server.put("/d/a.parquet", aBytes, Some("W/\"a\""))
+    server.lastModified = Some("Sat, 28 Nov 2026 00:00:00 GMT")
+    server.beforeGet =
+      i =>
+        if i == 4 then
+          server.lastModified = Some("Sun, 29 Nov 2026 00:00:00 GMT")
+    fails(StatusCode.QUERY_EXECUTION_FAILURE)(run(s"from '${aUrl}' select s, x")) shouldContain
+      "changed while"
+  }
+
+  test("should cache no footer with parquet_footer_cache off") {
+    fresh()
+    import wvlet.lang.engine.plan.Optimization
+    import wvlet.lang.engine.plan.OptimizerOptions
+    val engine = newEngine.withOptimizer(
+      OptimizerOptions().withDisabled(Optimization.ParquetFooterCache)
+    )
+    val q = s"from '${aUrl}' where id < 100 agg id.sum as t"
+    run(q, engine)
+    val first = server.count("GET")
+    run(q, engine)
+    server.count("GET") shouldBe first * 2
   }
 
   test("should read what the policy allows") {

@@ -136,6 +136,11 @@ private[catalog] object RemoteS3:
       version.foreach { v =>
         if r.isSuccessful && v.differsFrom(r) then
           throw RemoteHttp.changed(loc)
+        // Checked here, as uni's store returns only the bytes
+        if r.statusCode == 206 then
+          val first = RemoteHttp.contentRange(r).map(x => s"bytes=${x._1}-")
+          if !first.exists(f => request.header("Range").exists(_.startsWith(f))) then
+            throw RemoteHttp.failed(loc, "the answer is of another range")
       }
       r
 

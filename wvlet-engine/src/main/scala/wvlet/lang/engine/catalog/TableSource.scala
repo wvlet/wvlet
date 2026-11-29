@@ -256,7 +256,7 @@ class ParquetSource(
 
   /** This source, reading the version that `other` (of the same path) does */
   private[engine] def sharing(other: ParquetSource): ParquetSource =
-    val s = ParquetSource(name, path, footerCache = true, declaredKeys, s3 = s3)
+    val s = ParquetSource(name, path, other.footerCache, declaredKeys, s3 = s3)
     s.pinnedBy = other
     s
 
@@ -276,9 +276,9 @@ class ParquetSource(
     * A source in a catalog outlives a query, and one of a remote file reads one version: a query
     * reads the file through a source of its own
     */
-  def forQuery: ParquetSource =
+  def forQuery(cacheFooters: Boolean): ParquetSource =
     if isRemote && isSingleFile then
-      ParquetSource(name, path, footerCache = true, declaredKeys, s3 = s3)
+      ParquetSource(name, path, cacheFooters, declaredKeys, s3 = s3)
     else
       this
 
@@ -295,7 +295,11 @@ class ParquetSource(
   override def foreignKeys: Seq[ForeignKey] = sidecarKeys.foreignKeys
 
   /** Whether `path` names one Parquet file, rather than a folder or a glob */
-  val isSingleFile: Boolean = path.endsWith(".parquet") && !path.exists(c => c == '*' || c == '{')
+  val isSingleFile: Boolean =
+    if isRemote then
+      RemoteFiles.isSingleFile(path)
+    else
+      path.endsWith(".parquet") && !path.exists(c => c == '*' || c == '{')
 
   // When the folder was last listed (System.nanoTime), how long until it is listed again, its
   // listing, and its files
@@ -1390,8 +1394,8 @@ object ParquetSource:
     try
       RemoteFiles.openDataset(path, s3, ParquetDatasetOptions.default)
     catch
-      case e: ParquetException if isIcebergPath(path) =>
-        throw unreadableTable(path, e)
+      case e: Exception =>
+        throw RemoteFiles.datasetError(path, e)
 
   private def unreadableTable(path: String, e: ParquetException) = StatusCode
     .NOT_IMPLEMENTED
@@ -1747,7 +1751,7 @@ class EngineCatalog:
     .map {
       // Whoever reads the table (a query, or a statement that rewrites it) reads its version of now
       case p: ParquetSource =>
-        p.forQuery
+        p.forQuery(cacheFooters = true)
       case t =>
         t
     }

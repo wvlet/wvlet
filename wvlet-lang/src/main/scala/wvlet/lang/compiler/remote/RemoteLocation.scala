@@ -70,7 +70,9 @@ final class RemoteLocation private (
         s"${scheme}:${location}"
       else
         val origin = display.dropRight(path.length)
-        if location.startsWith("/") then
+        if location.startsWith("?") then
+          s"${origin}${path}${location}"
+        else if location.startsWith("/") then
           s"${origin}${location}"
         else
           s"${origin}${path.substring(0, path.lastIndexOf('/') + 1)}${location}"
@@ -115,7 +117,7 @@ object RemoteLocation:
     def invalid(why: String): Nothing =
       throw StatusCode
         .INVALID_ARGUMENT
-        .newException(s"Invalid remote path ${UrlRedaction.redact(text)}: ${why}")
+        .newException(s"Invalid remote path ${UrlRedaction.redactUrl(text)}: ${why}")
     val i = text.indexOf("://")
     if i <= 0 then
       invalid("expected <scheme>://<host>/<path>")

@@ -30,6 +30,9 @@ import scala.util.control.NonFatal
 trait RemoteCallCompatImpl extends RemoteCallCompat:
   private val PollMillis = 20L
 
+  /** A request's own timeout ends with its headers: this limits a body that stalls too */
+  private val MaxWaitMillis = 10 * 60 * 1000L
+
   private lazy val threads = Executors.newCachedThreadPool(
     new ThreadFactory:
       def newThread(r: Runnable): Thread =
@@ -45,13 +48,16 @@ trait RemoteCallCompatImpl extends RemoteCallCompat:
         def call(): A = body
     )
     try
-      var result = Option.empty[A]
+      val deadline = System.nanoTime() + MaxWaitMillis * 1000000L
+      var result   = Option.empty[A]
       while result.isEmpty do
         try
           result = Some(QueryToken.awaiting(() => f.get(PollMillis, TimeUnit.MILLISECONDS)))
         catch
           case _: TimeoutException =>
             QueryToken.check()
+            if System.nanoTime() > deadline then
+              throw java.io.IOException(s"No answer within ${MaxWaitMillis / 60000} minutes")
       result.get
     catch
       case e: ExecutionException if e.getCause != null =>

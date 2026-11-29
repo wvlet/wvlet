@@ -33,7 +33,7 @@
 
 ## Remote access
 
-- A server's queries come from others, so they read nothing remote unless `--allow-remote <prefix>` (repeatable) allows it. `WvletServer.design` sets the process-wide `RemoteAccess` policy before any service is built, and nothing undoes it; a bad prefix fails the start. See [remote files](engine.md#remote-files) for what must check it.
+- A server's queries come from others, so they read nothing remote unless `--allow-remote <prefix>` (repeatable) allows it. `WvletServer.design` sets the process-wide `RemoteAccess` policy before any service is built, and nothing undoes it; a bad prefix fails the start. Remote writes are refused, also those that DuckDB would do (`RemoteAccess.checkWrite`). See [remote files](engine.md#remote-files) for what must check it.
 - Query text, errors, SQL, and plans are shown and logged without the query strings and user info of the URLs in them (`UrlRedaction`).
 
 ## Tests

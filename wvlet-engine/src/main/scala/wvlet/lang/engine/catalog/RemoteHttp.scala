@@ -45,9 +45,12 @@ private[catalog] case class ObjectVersion(
   /** Whether the answer `r` to a read comes from another version, as far as its headers tell */
   def differsFrom(r: Response): Boolean =
     def weak(e: String) = e.stripPrefix("W/")
-    val otherETag       = etag.zip(r.header("ETag")).exists((a, b) => weak(a) != weak(b))
-    val otherTime       =
-      etag.isEmpty && lastModified.zip(r.header("Last-Modified")).exists((a, b) => a != b)
+    val other           = r.header("ETag")
+    val otherETag       =
+      // An answer without the ETag can't be told to be of the version
+      strongETag.isDefined && other.isEmpty || etag.zip(other).exists((a, b) => weak(a) != weak(b))
+    val otherTime =
+      strongETag.isEmpty && lastModified.zip(r.header("Last-Modified")).exists((a, b) => a != b)
     val otherSize = RemoteHttp.contentRange(r).exists((_, total) => total != size)
     otherETag || otherTime || otherSize
 
@@ -186,7 +189,7 @@ private[catalog] object RemoteHttp:
       throw changed(loc)
     val bytes = r.contentAsBytes.getOrElse(Array.emptyByteArray)
     if r.statusCode == 206 then
-      if !contentRange(r).forall(_._1 == offset) || bytes.length != length then
+      if !contentRange(r).exists(_._1 == offset) || bytes.length != length then
         throw failed(loc, s"asked for ${length} bytes at ${offset}, but got another range")
       bytes
     else if bytes.length.toLong == version.size && offset + length <= bytes.length then

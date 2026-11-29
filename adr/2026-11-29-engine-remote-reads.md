@@ -1,6 +1,6 @@
 # ADR: Remote reads obey one process-wide policy and read one version of a file
 
-Date: 2026-11-29 · PR #TBD
+Date: 2026-11-29 · PR #2659
 
 ## Context
 
@@ -20,7 +20,10 @@ Date: 2026-11-29 · PR #TBD
 
 ## Consequences
 
-- What is guaranteed about versions: with a strong ETag (S3, most https), every byte of a file in a query comes from one version, or the query fails. With a weak ETag or none, a change that keeps the size and what the server sends (ETag, Last-Modified) goes unnoticed, and footers are not cached across queries.
+- What is guaranteed about versions: with a strong ETag (S3, most https), every byte of a single file in a query comes from one version, or the query fails, also when an answer carries no ETag. With a weak ETag or none, a change that keeps the size and what the server sends (ETag, Last-Modified) goes unnoticed, and footers are not cached across queries.
 - A server that denies HEAD is asked for its first byte instead. A server that doesn't announce range support is asked for ranges only for files up to 64 MiB, since it may send the whole file.
 - The policy covers paths the engine opens and file references in Wvlet. A DuckDB or Trino connector still opens what its own functions and raw SQL name, and follows redirects itself.
+- Files read through a dataset (globs, Iceberg) are not pinned yet: an object overwritten during the query can mix versions, as before. They come next.
+- A server writes no remote path, also not through DuckDB's `save to`.
+- A server that denies HEAD and also ignores ranges has its whole answer read into memory before it is rejected, as uni's channel buffers it.
 - Plans and results of local files don't change, so there is no `Optimization` toggle.

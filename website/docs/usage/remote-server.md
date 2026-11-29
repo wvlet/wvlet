@@ -85,6 +85,7 @@ wvlet server --allow-remote s3://bucket/sales/ --allow-remote https://data.examp
 - A prefix ends with `/`, and the scheme, host, port, and path must all match. `http://` is accepted only for localhost.
 - A redirect is followed only to a location that is allowed too, so a host that redirects to a CDN needs both prefixes.
 - Anything else fails with `PERMISSION_DENIED`, including a connector's `tables` that name a path outside the prefixes.
+- Remote paths are never written.
 - Query strings and user info of URLs are hidden in the query list, errors, and event logs.
 - This covers file paths in Wvlet queries and what the wvlet engine reads. A DuckDB or Trino connector opens what its own table functions and raw SQL name: restrict it in that engine.
 

@@ -57,7 +57,7 @@ object RemoteAccessPolicy:
       def invalid(why: String): Nothing =
         throw StatusCode
           .INVALID_ARGUMENT
-          .newException(s"Invalid --allow-remote prefix ${UrlRedaction.redact(p)}: ${why}")
+          .newException(s"Invalid --allow-remote prefix ${UrlRedaction.redactUrl(p)}: ${why}")
       val l = RemoteLocation.parse(p)
       if !Open.allows(l) then
         invalid(Open.whyDenied)
@@ -108,5 +108,12 @@ object RemoteAccess:
   def checkReference(path: String): Unit =
     if isRemote(path) && (processPolicy ne RemoteAccessPolicy.Open) then
       check(path)
+
+  /** Check a file that a statement writes: the policy of a server is about reading */
+  def checkWrite(path: String): Unit =
+    if isRemote(path) && (processPolicy ne RemoteAccessPolicy.Open) then
+      throw StatusCode
+        .PERMISSION_DENIED
+        .newException("This server writes no remote path: " + UrlRedaction.redactUrl(path))
 
 end RemoteAccess
