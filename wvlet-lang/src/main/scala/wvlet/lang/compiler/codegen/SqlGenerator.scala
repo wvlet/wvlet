@@ -220,6 +220,49 @@ object SqlGenerator:
     }
     names.result()
 
+  /** True if `x` can be the left input of `s` without parentheses */
+  @scala.annotation.tailrec
+  private def bindsFirst(x: Relation, s: SetOperation): Boolean =
+    x match
+      case q: Query =>
+        bindsFirst(q.body, s)
+      case i: Intersect =>
+        true
+      case u: SetOperation =>
+        !s.isInstanceOf[Intersect]
+      case _ =>
+        !endsWithTail(x)
+
+  /** True if `x` can be the right input of `s` without parentheses */
+  @scala.annotation.tailrec
+  private def bindsAfter(x: Relation, s: SetOperation): Boolean =
+    def isUnionAll(x: SetOperation): Boolean =
+      x match
+        case u: Union =>
+          !u.isDistinct
+        case _: Concat =>
+          true
+        case _ =>
+          false
+    x match
+      case q: Query =>
+        bindsAfter(q.body, s)
+      case i: Intersect =>
+        !s.isInstanceOf[Intersect]
+      case u: SetOperation =>
+        // UNION ALL is associative
+        isUnionAll(u) && isUnionAll(s)
+      case _ =>
+        !endsWithTail(x)
+
+  /** ORDER BY, LIMIT, ... after the last input of a set operation would apply to the whole of it */
+  private def endsWithTail(x: Relation): Boolean =
+    x match
+      case _: Sort | _: Limit | _: Offset | _: PartitioningHint =>
+        true
+      case _ =>
+        false
+
 end SqlGenerator
 
 /**
@@ -888,13 +931,19 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         val sql = selectAll(joinSQL, block)
         sql
       case s: SetOperation =>
+        def setOperand(x: Relation, needsParens: Boolean): Doc =
+          val d = query(x, SQLBlock())(using sc)
+          if needsParens then
+            paren(d)
+          else
+            d
         val rels: List[Doc] =
           s.children.toList match
             case Nil =>
               Nil
             case head :: tail =>
-              val hd = query(head, SQLBlock())(using sc)
-              val tl = tail.map(x => query(x, SQLBlock())(using sc))
+              val hd = setOperand(head, needsParens = !SqlGenerator.bindsFirst(head, s))
+              val tl = tail.map(x => setOperand(x, needsParens = !SqlGenerator.bindsAfter(x, s)))
               hd :: tl
         val op  = text(s.toSQLOp)
         val sql = verticalAppend(rels, op)
