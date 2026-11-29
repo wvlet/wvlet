@@ -39,7 +39,8 @@ import scala.collection.mutable
   * key the filter rules out then joins the in-memory table instead of going to the partition's
   * probe file: no kept build row has a key of its partition, so it matches nothing there, and the
   * join drops it (inner, semi) or emits it unmatched (left, anti), as the partition's join would
-  * have. The filter is dropped when the build fills it too much to rule out many keys
+  * have. The filter is dropped when the build fills it too much to rule out many keys. With a
+  * runner of several tasks (`fillRunner`), they fill it ([[BloomFill]])
   *
   * @param depth
   *   0 for a join's own build, 1 for the build of an evicted partition split again
@@ -49,7 +50,8 @@ final class JoinSpill(
     keys: IndexedSeq[VExpr],
     memory: MemoryContext,
     val depth: Int,
-    probeBloom: Boolean = false
+    probeBloom: Boolean = false,
+    fillRunner: TaskRunner = TaskRunner.Sequential
 ):
   import JoinSpill.*
 
@@ -90,6 +92,8 @@ final class JoinSpill(
   // per row): a build of more rows drops it at once instead of filling it in vain
   private var bloomRows    = 0L
   private var bloomMaxRows = 0L
+  // The tasks that fill it, null when this thread does (or once the build is read)
+  private var fill: BloomFill = null
   // A split partition's probe rows already passed the filter of the build it came from
   if probeBloom && depth == 0 then
     val words = Integer.highestOneBit(
@@ -102,6 +106,7 @@ final class JoinSpill(
     bloom = new Array[Long](words)
     bloomShift = 64 - Integer.numberOfTrailingZeros(words)
     bloomMaxRows = (-math.log(1 - MaxBloomFill) * words * 64 / 4).toLong
+    fill = BloomFill.of(bloom, bloomShift, types, fillRunner, memory)
 
   /** Route the rows of a compacted batch to their partitions */
   def add(c: Batch): Unit =
@@ -114,9 +119,10 @@ final class JoinSpill(
     if bloom != null then
       bloomRows += n
       if bloomRows > bloomMaxRows then
+        endFill()
         dropBloom()
         bloomsDropped.incrementAndGet()
-      else
+      else if fill == null || !fill.add(raw, n, h) then
         addToBloom(bloomHashes(colHashers, raw, n, h), raw, n)
     val rows = rowsByPartition(parts, n)
     var p    = 0
@@ -133,6 +139,8 @@ final class JoinSpill(
         else
           keep(p, piece)
       p += 1
+
+  end add
 
   private def keep(p: Int, piece: Batch): Unit =
     val bytes = JoinBuild.inputBytes(piece)
@@ -233,6 +241,14 @@ final class JoinSpill(
         dropBloom()
         bloomsDropped.incrementAndGet()
 
+  // Wait for the tasks filling the filter, before it is read or dropped
+  private def endFill(): Unit =
+    if fill != null then
+      fill.drain()
+      fill = null
+
+  private[exec] def bloomWords: Array[Long] = bloom
+
   private def dropBloom(): Unit =
     bloom = null
     bloomMemory.release()
@@ -248,6 +264,7 @@ final class JoinSpill(
     * batches, whose reservations stay until [[releaseKept]]
     */
   def finish(): Seq[Batch] =
+    endFill()
     var p = 0
     while p < Partitions do
       if evicted(p) then
@@ -268,6 +285,9 @@ final class JoinSpill(
 
   /** Give up a build that failed while reading: its reservations and files */
   def discard(): Unit =
+    if fill != null then
+      fill.abort()
+      fill = null
     releaseKept()
     releaseBloom()
     (0 until Partitions).foreach(delete)
@@ -408,7 +428,7 @@ object JoinSpill:
         k += 1
     out
 
-  private inline def anyNull(raw: Array[Vec], i: Int): Boolean =
+  private[exec] inline def anyNull(raw: Array[Vec], i: Int): Boolean =
     var k = 0
     var r = false
     while k < raw.length && !r do

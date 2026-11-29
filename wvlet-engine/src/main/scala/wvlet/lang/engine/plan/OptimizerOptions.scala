@@ -1413,6 +1413,15 @@ enum Optimization(val name: String):
   case SpillJoinProbeBloom extends Optimization("spill_join_probe_bloom")
 
   /**
+    * The Bloom filter of `spill_join_probe_bloom` is filled by tasks, one per routed batch, instead
+    * of by the thread that reads the build ([[wvlet.lang.engine.exec.BloomFill]]). TPC-H q9 at
+    * SF100 with a 12 GB heap spent 2.7 of 7.9 s filling it from 150M order keys. Changes no plan,
+    * and nothing when the build fits, on one thread, or where bits can't be set atomically
+    * (Scala.js and Native)
+    */
+  case SpillBloomParallelFill extends Optimization("spill_bloom_parallel_fill")
+
+  /**
     * A spill tail split into one task per spilled partition builds each partition's join on its
     * task's thread, instead of in tasks of the same runner (`parallel_join_build`): every worker
     * holds a tail task then, so the build's tasks queued behind them would never run. TPC-H q9 at

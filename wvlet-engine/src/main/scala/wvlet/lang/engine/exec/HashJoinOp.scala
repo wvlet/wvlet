@@ -71,6 +71,12 @@ final class JoinBuild(
     */
   var stagedSpillTails: Boolean = true
 
+  /**
+    * Whether the tasks of the runner fill a spilled build's Bloom filter
+    * (`spill_bloom_parallel_fill`)
+    */
+  var parallelBloomFill: Boolean = true
+
   /** The spilled partitions, or null when the build fits in memory */
   @volatile
   private var spilled: JoinSpill = null
@@ -277,7 +283,17 @@ final class JoinBuild(
         val c = x.compact()
         if s == null && !input.tryReserve(JoinBuild.inputBytes(c)) then
           // The buffered rows move to the partitions, which count them again
-          s = JoinSpill(right.schema, rightKeys, memory, spillDepth, spillProbeBloom)
+          s = JoinSpill(
+            right.schema,
+            rightKeys,
+            memory,
+            spillDepth,
+            spillProbeBloom,
+            if parallelBloomFill then
+              runner
+            else
+              TaskRunner.Sequential
+          )
           input.release()
           k = FilterKeys.of(filters, rightKeys, spilledRowFilters && largeRowFilters, memory)
           b.foreach { y =>
@@ -293,6 +309,7 @@ final class JoinBuild(
         else
           b += c
         x = right.next()
+      end while
       if s == null then
         b.toSeq
       else
@@ -1016,6 +1033,11 @@ class HashJoinOp(
   /** Whether this join may be a stage of its pipeline's spill tail (`parallel_spill_stages`) */
   def withStagedSpillTails(enabled: Boolean): this.type =
     joinBuild.stagedSpillTails = enabled
+    this
+
+  /** Whether tasks fill a spilled build's Bloom filter (`spill_bloom_parallel_fill`) */
+  def withParallelBloomFill(enabled: Boolean): this.type =
+    joinBuild.parallelBloomFill = enabled
     this
 
   /** Whether builds past `RowKeyFilter.MaxKeys` rows may set bitmaps (`large_build_row_filter`) */
