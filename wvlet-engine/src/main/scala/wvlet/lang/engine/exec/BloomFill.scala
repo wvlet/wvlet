@@ -190,6 +190,17 @@ object BloomFill:
         0L
     16L * n + hashers + raw.iterator.map(MemoryContext.estimatedBytes(_)).sum
 
+  /**
+    * The smallest cap that uses tasks (a spill threshold of 2 GB). Below it the cap holds one batch
+    * or a few, so the reading thread waits for each task instead of overlapping it: TPC-DS q97 at
+    * SF10 with a 256 MB threshold (a 4 MB cap, one batch) took 1.15 times as long
+    */
+  inline val MinCapBytes = 32L << 20
+
+  /** [[MinCapBytes]], lower in tests that use small thresholds */
+  @volatile
+  private[exec] var minCapBytes: Long = MinCapBytes
+
   /** A fill in tasks of `runner`, null where one thread fills */
   def of(
       words: Array[Long],
@@ -198,9 +209,10 @@ object BloomFill:
       runner: TaskRunner,
       memory: MemoryContext
   ): BloomFill =
-    if !AtomicWords.isSupported || runner.parallelism <= 1 then
+    val cap = capBytes(memory.spillThresholdBytes)
+    if !AtomicWords.isSupported || runner.parallelism <= 1 || cap < minCapBytes then
       null
     else
-      BloomFill(words, shift, types, runner, memory, capBytes(memory.spillThresholdBytes))
+      BloomFill(words, shift, types, runner, memory, cap)
 
 end BloomFill

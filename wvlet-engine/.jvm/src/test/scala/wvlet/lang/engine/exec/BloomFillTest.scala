@@ -49,7 +49,11 @@ class BloomFillTest extends UniTest:
   private val spillRoot = Files.createTempDirectory("wvlet-bloom-fill-test").toFile
   private val spillData = Files.createTempDirectory("wvlet-bloom-fill-data").toFile
 
+  // The thresholds here are small
+  override def beforeAll: Unit = BloomFill.minCapBytes = 0L
+
   override def afterAll: Unit =
+    BloomFill.minCapBytes = BloomFill.MinCapBytes
     runner.shutdown()
     def rm(f: File): Unit =
       Option(f.listFiles()).foreach(_.foreach(rm))
@@ -251,6 +255,23 @@ class BloomFillTest extends UniTest:
     BloomFill.batchesFilled.get() shouldBe filled + 1
     f.abort()
     m.close()
+  }
+
+  test("should fill on the reading thread under the smallest cap") {
+    def fillFor(threshold: Long) =
+      val m = memoryOf(threshold)
+      try BloomFill.of(new Array[Long](words), shift, longs, Held(), m)
+      finally m.close()
+    try
+      BloomFill.minCapBytes = BloomFill.MinCapBytes
+      fillFor(256L << 20) shouldBe null
+      fillFor((2L << 30) - 64) shouldBe null
+      (fillFor(2L << 30) != null) shouldBe true
+      // The benched heaps: 3776 MB of threshold at 8 GB, and the 64 MB cap from 4 GB up
+      fillFor(3776L << 20).capBytes shouldBe (59L << 20)
+      fillFor(5824L << 20).capBytes shouldBe (64L << 20)
+    finally
+      BloomFill.minCapBytes = 0L
   }
 
   test("should keep at most twice the parallelism of batches in flight") {
