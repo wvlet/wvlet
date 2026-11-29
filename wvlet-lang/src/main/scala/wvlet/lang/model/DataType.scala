@@ -150,13 +150,10 @@ object RelationType:
       case DataType.AliasedType(alias, base) =>
         // An alias hides the names inside
         Option.when(alias.name.equalsIgnoreCase(name))(base)
-      case DataType.ConcatType(_, inputs) =>
+      case DataType.ConcatType(_, inputs, _) =>
         firstOf(inputs, name)
       case RelationTypeList(_, inputs) =>
         // The inputs of a join condition
-        firstOf(inputs, name)
-      case DataType.ProjectedType(_, _, DataType.ConcatType(_, inputs)) =>
-        // A join on the same columns
         firstOf(inputs, name)
       case a: DataType.AggregationType =>
         findRelation(a.valueType, name).map { r =>
@@ -164,7 +161,8 @@ object RelationType:
             .fields
             .map { f =>
               a.keyColumns
-                .find(_.name == f.name)
+                .find(_.isColumnOf(name, f.name))
+                .map(_.column)
                 .getOrElse(DataType.NamedType(f.name, DataType.ArrayType(f.dataType)))
             }
           DataType.SchemaType(None, r.typeName, columns)
@@ -390,7 +388,7 @@ object DataType extends LogSupport:
       override val typeName: TypeName,
       groupingKeyTypes: List[NamedType],
       valueType: RelationType,
-      keyColumns: List[NamedType] = Nil
+      keyColumns: List[KeyColumn] = Nil
   ) extends RelationType(typeName, Nil):
 
     private lazy val aggregatedFields: List[NamedType] = valueType
@@ -403,7 +401,7 @@ object DataType extends LogSupport:
       // Resolve aggregated fields as well
       super
         .find(f)
-        .orElse(keyColumns.find(x => f(x.name)))
+        .orElse(keyColumns.map(_.column).find(x => f(x.name)))
         .orElse(aggregatedFields.find(x => f(x.name)))
 
     override def fields: List[NamedType] =
@@ -411,10 +409,25 @@ object DataType extends LogSupport:
 
     override def isResolved: Boolean = groupingKeyTypes.forall(_.isResolved) && valueType.isResolved
 
-  case class ConcatType(override val typeName: TypeName, inputTypes: List[RelationType])
-      extends RelationType(typeName, Nil):
+  /**
+    * An input column read as is by a grouping key, with the relation name it was qualified with
+    */
+  case class KeyColumn(relation: Option[String], column: NamedType):
+    def isColumnOf(relationName: String, columnName: Name): Boolean =
+      column.name == columnName && relation.forall(_.equalsIgnoreCase(relationName))
 
-    override def fields: List[NamedType] = inputTypes.flatMap(_.fields)
+  /**
+    * The columns of joined relations
+    * @param mergedColumns
+    *   the columns of a join on the same columns, which appear once
+    */
+  case class ConcatType(
+      override val typeName: TypeName,
+      inputTypes: List[RelationType],
+      mergedColumns: Option[List[NamedType]] = None
+  ) extends RelationType(typeName, Nil):
+
+    override def fields: List[NamedType] = mergedColumns.getOrElse(inputTypes.flatMap(_.fields))
     override def isResolved: Boolean     = inputTypes.forall(_.isResolved)
 
 //  /**

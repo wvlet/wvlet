@@ -77,6 +77,35 @@ class MethodReceiverTest extends UniTest:
     sql("from {from [[4]] as i(x)} as q\nselect i.x.sqrt as a") shouldContain "i.x.sqrt as a"
   }
 
+  test("read a same-named column of another relation than the grouping key's as an array") {
+    val q = "from [['a', 1]] as t(k, v)\njoin [['a', 1]] as u(k, w) on t.v = u.w\n"
+    sql(s"${q}group by t.k\nagg u.k.max.upper as a, t.k.upper as b") shouldContain
+      "upper(max(u.k)) as a, upper(t.k) as b"
+  }
+
+  test("resolve an outer alias of a join, and hide the aliases inside") {
+    val q = "from {from [['a']] as t(s) join [['b']] as u(r) on t.s != u.r} as q(x, y)\nselect "
+    sql(s"${q}q.x.upper as a") shouldContain "upper(q.x) as a"
+    sql(s"${q}t.s.upper as a") shouldContain "t.s.upper as a"
+  }
+
+  test("prefer a relation alias to a function of the same name") {
+    sql("def src(a: int): int = a\nfrom [['a']] as src(s)\nselect src.s.upper as x") shouldContain
+      "upper(src.s) as x"
+  }
+
+  test("let a default argument read the parameters before it and this") {
+    sql("""def my_add(a: int, b: int = a): int = sql"${a} + ${b}"
+          |from [[1]] as t(x)
+          |select my_add(x) as y, my_add(x, 3) as z""".stripMargin) shouldContain
+      "x + x as y, x + 3 as z"
+    sql("""trait numeric = {
+          |  def my_self(b: int = this): double = sql"f(${this}, ${b})"
+          |}
+          |from [[1]] as t(x)
+          |select x.my_self as y""".stripMargin) shouldContain "f(x, x) as y"
+  }
+
   test("fill in default arguments") {
     Seq("x.round", "x.round()", "t.x.round").foreach { e =>
       val column = e.takeWhile(_ != '(').stripSuffix(".round")

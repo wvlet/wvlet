@@ -633,11 +633,27 @@ case class GroupBy(child: Relation, groupingKeys: List[GroupingKey], span: Span)
         NamedType(Name.NoName, k.dataType)
     },
     child.relationType,
-    groupingKeys.collect {
-      case UnresolvedGroupingKey(_, column: QualifiedName, _) if column.leafName != "" =>
-        NamedType(Name.termName(column.leafName), column.dataType)
-    }
+    groupingKeys.flatMap(k => keyColumn(k.child))
   )
+
+  private def keyColumn(key: Expression): Option[DataType.KeyColumn] =
+    val input = child.relationType
+
+    def column(relation: Option[String], r: RelationType, name: NameExpr) = r
+      .fields
+      .find(_.name.name == name.leafName)
+      .map(DataType.KeyColumn(relation, _))
+
+    key match
+      case id: Identifier =>
+        column(None, input, id)
+      case DotRef(relation: Identifier, name, _, _) =>
+        RelationType
+          .findRelation(input, relation.unquotedValue)
+          .flatMap(column(Some(relation.unquotedValue), _, name))
+      case _ =>
+        // A computed key, or a field of a struct
+        None
 
 end GroupBy
 
@@ -895,13 +911,10 @@ case class Join(
             if !joinColumns.contains(f.name) then
               mergedColumns += f
           }
-        ProjectedType(
+        ConcatType(
           Name.typeName(RelationType.newRelationTypeName),
-          mergedColumns.result(),
-          ConcatType(
-            Name.typeName(RelationType.newRelationTypeName),
-            List(left.relationType, right.relationType)
-          )
+          List(left.relationType, right.relationType),
+          Some(mergedColumns.result())
         )
       case _ =>
         ConcatType(

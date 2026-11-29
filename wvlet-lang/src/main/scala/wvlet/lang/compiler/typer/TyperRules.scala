@@ -424,8 +424,8 @@ object TyperRules:
     case dotRef: DotRef =>
       val qualifierType =
         (dotRef.qualifier, dotRef.qualifier.tpe) match
-          case (id: Identifier, _: ErrorType) =>
-            // Not a column or a definition: the qualifier may name a relation in the input
+          case (id: Identifier, _: (ErrorType | Type.FunctionType)) =>
+            // Not a column: the qualifier may name a relation in the input, which hides a function
             RelationType.findRelation(ctx.inputType, id.unquotedValue).getOrElse(id.tpe)
           case (_, t) =>
             t
