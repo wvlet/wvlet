@@ -123,6 +123,8 @@ trait PhysicalSteps:
       j.withSpillProbeBloom(false)
     if !enabled(Optimization.SpillTailLocalBuilds) then
       j.withLocalSpillBuilds(false)
+    if !enabled(Optimization.ParallelSpillStages) then
+      j.withStagedSpillTails(false)
     if !enabled(Optimization.SpilledBuildRowFilter) then
       j.withSpilledRowFilters(false)
     if !enabled(Optimization.UnspillUnevictedBuild) then

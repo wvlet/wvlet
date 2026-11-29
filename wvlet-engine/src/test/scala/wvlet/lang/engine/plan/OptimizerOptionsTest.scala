@@ -220,7 +220,8 @@ class OptimizerOptionsTest extends UniTest:
         "large_flat_tables",
         "bound_nested_loops",
         "spilled_build_row_filter",
-        "unspill_unevicted_build"
+        "unspill_unevicted_build",
+        "parallel_spill_stages"
       )
   }
 

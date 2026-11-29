@@ -65,6 +65,12 @@ final class JoinBuild(
     */
   var localSpillBuilds: Boolean = true
 
+  /**
+    * Whether the spill tail of a pipeline over several spilled builds joins this one's partitions
+    * in tasks, as one of its stages (`parallel_spill_stages`)
+    */
+  var stagedSpillTails: Boolean = true
+
   /** The spilled partitions, or null when the build fits in memory */
   @volatile
   private var spilled: JoinSpill = null
@@ -1005,6 +1011,11 @@ class HashJoinOp(
   /** Whether split spill tails build partitions on their own thread (`spill_tail_local_builds`) */
   def withLocalSpillBuilds(enabled: Boolean): this.type =
     joinBuild.localSpillBuilds = enabled
+    this
+
+  /** Whether this join may be a stage of its pipeline's spill tail (`parallel_spill_stages`) */
+  def withStagedSpillTails(enabled: Boolean): this.type =
+    joinBuild.stagedSpillTails = enabled
     this
 
   /** Whether builds past `RowKeyFilter.MaxKeys` rows may set bitmaps (`large_build_row_filter`) */

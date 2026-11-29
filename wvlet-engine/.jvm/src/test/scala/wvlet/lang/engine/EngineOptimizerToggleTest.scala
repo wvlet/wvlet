@@ -399,6 +399,9 @@ class EngineOptimizerToggleTest extends UniTest:
     // SpilledBuildTest checks which builds return to memory
     Optimization.UnspillUnevictedBuild ->
       "Changes which join builds count as spilled, not the plan",
+    // JoinSpillTest checks the stages' rows, tasks and order
+    Optimization.ParallelSpillStages ->
+      "Changes which threads join spilled partitions, not the plan",
     // JoinSpillTest checks that split spill tails build their partitions without hanging
     Optimization.SpillTailLocalBuilds ->
       "Changes which threads build spilled partitions' joins, not the plan",

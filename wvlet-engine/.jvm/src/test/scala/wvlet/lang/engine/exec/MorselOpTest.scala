@@ -218,4 +218,199 @@ class MorselOpTest extends UniTest:
     events.toArray.toSeq shouldBe Seq("part ended", "released")
   }
 
+  private val discarded = java.util.concurrent.ConcurrentLinkedQueue[Int]()
+
+  /**
+    * A morsel over 5 parts whose builds spilled, with a spill tail whose stage i joins the
+    * partitions `stages(i)`: each task emits 10000 * (i + 1) + its partition. Returns the rows, and
+    * for each task its stage and the tasks of every stage that had finished when it started
+    */
+  private def overStages(
+      stages: Seq[Seq[Int]],
+      failAt: Option[(Int, Int)] = None
+  ): (Seq[Long], Seq[(Int, Seq[Int])], MorselOp) =
+    import scala.jdk.CollectionConverters.*
+    val finished = stages.map(_ => java.util.concurrent.atomic.AtomicInteger(0))
+    val seen     = java.util.concurrent.ConcurrentLinkedQueue[(Int, Seq[Int])]()
+    val tail     = MorselOp.Tail(
+      (_, _) => x => x,
+      splittable = true,
+      stages =
+        stages
+          .zipWithIndex
+          .map { (parts, i) =>
+            MorselOp.Stage(
+              i,
+              () => parts,
+              p =>
+                seen.add((i, finished.map(_.get())))
+                if failAt.contains((i, p)) then
+                  throw IllegalStateException(s"failed at ${p}")
+                // The first task of a stage ends last, so a stage started early would see it missing
+                Thread.sleep(
+                  if p == parts.head then
+                    100
+                  else
+                    1
+                )
+                val b = Batch(Array(LongVec(PType.Int64, Array(10000L * (i + 1) + p), null)), 1)
+                IteratorOp(
+                  schema,
+                  () =>
+                    finished(i).incrementAndGet()
+                    Iterator.single(b)
+                  ,
+                  "stage"
+                )
+              ,
+              () => discarded.add(i)
+            )
+          }
+          .toVector
+    )
+    val op = MorselOp(
+      Seq(MorselOp.Segment(ScanOp(Splittable(5), schema, None, None), identity)),
+      schema,
+      runner,
+      Nil,
+      Nil,
+      Nil,
+      None,
+      Nil,
+      Seq(tail),
+      stages.map(_ => () => true).toList
+    )
+    discarded.clear()
+    (values(op), seen.asScala.toSeq, op)
+
+  end overStages
+
+  test("should run the stages of a spill tail one after the other, a task per evicted partition") {
+    // The second build evicted nothing and the third one partition only
+    val stages            = Seq((0 until 64).toSeq, Nil, Seq(17), Seq(3, 60))
+    val (out, starts, op) = overStages(stages)
+    out shouldBe
+      (0L until 500L) ++ stages.zipWithIndex.flatMap((ps, i) => ps.map(p => 10000L * (i + 1) + p))
+    op.tailTasks shouldBe 67
+    discarded.toArray.toSeq shouldBe Seq(0, 1, 2, 3)
+    starts.size shouldBe 67
+    // Each task starts after every task of the stages before its own
+    starts.foreach { (i, done) =>
+      (0 until i).foreach(k => done(k) shouldBe stages(k).size)
+    }
+  }
+
+  test("should end when no stage has a partition to join, and rethrow a failing stage") {
+    overStages(Seq(Nil, Nil))._1 shouldBe (0L until 500L)
+    intercept[IllegalStateException] {
+      overStages(Seq((0 until 64).toSeq, Seq(1, 2)), failAt = Some((0, 40)))
+    }
+    // The stage that never ran drops its files too
+    discarded.toArray.toSeq shouldBe Seq(0, 1)
+  }
+
+  test("should run the whole tail on the calling thread when a spilled build has no stage") {
+    // Of three builds, the second has no stage: it spilled or not
+    Seq(true, false).foreach { secondSpilled =>
+      val ran           = java.util.concurrent.ConcurrentLinkedQueue[String]()
+      def stage(i: Int) = MorselOp.Stage(
+        i,
+        () => Seq(0, 1),
+        p =>
+          ran.add(s"stage ${i}")
+          IteratorOp(schema, () => Iterator.empty, "stage")
+        ,
+        () => ()
+      )
+      val tail = MorselOp.Tail(
+        (from, until) =>
+          x =>
+            ran.add(s"tail ${from} ${until == Int.MaxValue} ${Thread.currentThread().getName}")
+            x
+        ,
+        splittable = true,
+        stages = Vector(stage(0), stage(2))
+      )
+      val op = MorselOp(
+        Seq(MorselOp.Segment(ScanOp(Splittable(5), schema, None, None), identity)),
+        schema,
+        runner,
+        Nil,
+        Nil,
+        Nil,
+        None,
+        Nil,
+        Seq(tail),
+        List(() => true, () => secondSpilled, () => true)
+      )
+      values(op) shouldBe (0L until 500L)
+      if secondSpilled then
+        ran.toArray.toSeq shouldBe Seq(s"tail 0 true ${Thread.currentThread().getName}")
+      else
+        ran.toArray.toSeq shouldBe Seq("stage 0", "stage 0", "stage 2", "stage 2")
+    }
+  }
+
+  test("should wait for the task whose result it waited for when that wait was interrupted") {
+    // Closing drops what the stage reads only once its task ended, also the one being awaited
+    val events  = java.util.concurrent.ConcurrentLinkedQueue[String]()
+    val started = java.util.concurrent.CountDownLatch(1)
+    val tail    = MorselOp.Tail(
+      (_, _) => x => x,
+      splittable = true,
+      stages = Vector(
+        MorselOp.Stage(
+          0,
+          () => Seq(0),
+          _ =>
+            started.countDown()
+            Thread.sleep(700)
+            events.add("task ended")
+            IteratorOp(schema, () => Iterator.empty, "stage")
+          ,
+          () =>
+            events.add("discarded")
+            ()
+        ),
+        MorselOp.Stage(1, () => Nil, _ => null, () => ())
+      )
+    )
+    val op = MorselOp(
+      Seq(MorselOp.Segment(ScanOp(Splittable(5), schema, None, None), identity)),
+      schema,
+      runner,
+      Nil,
+      Nil,
+      Nil,
+      None,
+      List(() =>
+        events.add("freed")
+        ()
+      ),
+      Seq(tail),
+      List(() => true, () => true)
+    )
+    val error = StringBuilder()
+    val t     =
+      new Thread:
+        override def run(): Unit =
+          try
+            QueryToken.asQuery { token =>
+              try op.drain()
+              finally QueryToken.closing(token)(op.close())
+            }
+          catch
+            case e: wvlet.lang.api.WvletLangException =>
+              error.append(e.statusCode.toString)
+    t.start()
+    started.await(10, java.util.concurrent.TimeUnit.SECONDS)
+    // Let the consumer reach its wait for the task
+    Thread.sleep(200)
+    t.interrupt()
+    t.join(10000)
+    error.toString shouldBe "QUERY_CANCELLED"
+    Thread.sleep(800)
+    events.toArray.toSeq shouldBe Seq("task ended", "discarded", "freed")
+  }
+
 end MorselOpTest

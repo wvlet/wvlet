@@ -50,7 +50,10 @@ import scala.collection.mutable
   * checked after `prepare`), those runs replace `tails`: one streamed run per tail on the calling
   * thread, whose joins join their spilled partitions once their input ends, and whose right / full
   * joins emit every unmatched build row. A single `splittable` spill tail over one spilled build
-  * runs instead as one task per spilled partition, at most the runner's parallelism at once.
+  * runs instead as one task per spilled partition, at most the runner's parallelism at once. Over
+  * several spilled builds, a splittable one with `stages` (`parallel_spill_stages`) runs one stage
+  * per spilled build, from the lowest join up, each as one task per evicted partition. A stage
+  * starts once every task of the one before has finished: those write the probe rows that it joins.
   */
 class MorselOp(
     val segments: Seq[MorselOp.Segment],
@@ -118,6 +121,10 @@ class MorselOp(
   private var spilling = false
   // The runs of a spill tail split by spilled partition, not submitted yet
   private var pendingTails: Iterator[() => Seq[Batch]] = Iterator.empty
+  // The stages of a spill tail over several spilled builds, not started yet
+  private var pendingStages: Iterator[MorselOp.Stage] = Iterator.empty
+  // Whether the spill tail runs in stages
+  private var staged = false
 
   // The process's scan decode budget (`bound_scan_decode`); null to submit parts up to the window
   private var decodeBudget: ScanDecodeBudget = ScanDecodeBudget.process
@@ -196,6 +203,12 @@ class MorselOp(
             .iterator
             .map(p => () => runTail(t, p, p + 1))
           return
+        case Seq(t) if runner.parallelism > 1 && spilled.count(_()) > 1 && hasStages(t) =>
+          JoinSpill.stagedTails.incrementAndGet()
+          staged = true
+          pendingStages = t.stages.iterator
+          startStages()
+          return
         case _ =>
       // Streamed: the joins of spilled partitions emit about as many rows as the parts
       spillTails.foreach { t =>
@@ -213,6 +226,36 @@ class MorselOp(
       }
 
   end startTails
+
+  /**
+    * Whether every spilled build of the pipeline has a stage: nothing else would join the
+    * partitions of one without, so the whole tail then runs on the calling thread
+    */
+  private def hasStages(t: Tail): Boolean = spilled
+    .zipWithIndex
+    .forall((isSpilled, i) => !isSpilled() || t.stages.exists(_.index == i))
+
+  /**
+    * Queue the tasks of the next stage that has any: one per evicted partition of its build, at
+    * most `parallelism` in flight (see fill). Called with nothing in flight
+    */
+  private def startStages(): Unit =
+    while !pendingTails.hasNext && pendingStages.hasNext do
+      val stage = pendingStages.next()
+      val parts = stage.partitions()
+      // Every stage numbers its partitions apart (the streams of percentage samples)
+      val first = JoinSpill.Partitions * stage.index
+      tailTaskCount += parts.size
+      pendingTails = parts
+        .iterator
+        .map { p => () =>
+          val op =
+            PipelineStream.withCurrent(PipelineStream.tail(0, first + p, spilling)) {
+              stage.run(p)
+            }
+          try drainPart(op)
+          finally op.close()
+        }
 
   private def segmentIndex(seg: Segment): Int = segments.indexWhere(_ eq seg)
 
@@ -368,11 +411,15 @@ class MorselOp(
         streaming = null
       fill()
       if inFlight.isEmpty then
-        if (tails.isEmpty && !spilling) || tailDone then
+        if tailDone && pendingStages.hasNext then
+          // The tasks of the stage before have finished: the probe files of this one are complete
+          startStages()
+        else if (tails.isEmpty && !spilling) || tailDone then
           finish()
           return null
-        tailDone = true
-        startTails()
+        else
+          tailDone = true
+          startTails()
       else
         inFlight.head match
           case Item.Task(h, last, grant) =>
@@ -437,7 +484,15 @@ class MorselOp(
     opened.foreach(_.close())
     opened.clear()
     splits = null
+    pendingTails = Iterator.empty
+    pendingStages = Iterator.empty
+    // Every task has ended: what the stages not run would have joined isn't read any more
+    if staged then
+      spillTails.foreach(_.stages.foreach(_.discard()))
+      finish()
     release.foreach(_())
+
+  end close
 
 end MorselOp
 
@@ -458,18 +513,41 @@ object MorselOp:
     * With `splittable` (one right / full join, `parallel_outer_tail`), several runs over disjoint
     * ranges together emit every unmatched row once; `buildRows` is the build's size once the parts
     * have run. `scan`: the scan whose empty input the tail reads, when not the first segment's (an
-    * input of a UNION ALL)
+    * input of a UNION ALL). `stages`: the stages of a spill tail over several spilled builds, from
+    * the lowest join up; empty when it can't run so
     */
   case class Tail(
       run: (Int, Int) => Operator => Operator,
       buildRows: () => Int = () => 0,
       splittable: Boolean = false,
-      scan: Option[ScanOp] = None
+      scan: Option[ScanOp] = None,
+      stages: Vector[Stage] = Vector.empty
   ):
     /** The same tail with f over its output */
-    def map(f: Operator => Operator): Tail = copy(run =
-      (from, until) => x => f(run(from, until)(x))
+    def map(f: Operator => Operator): Tail = copy(
+      run = (from, until) => x => f(run(from, until)(x)),
+      stages = stages.map(_.map(f))
     )
+
+  /**
+    * The part of a spill tail that joins one spilled build's partitions: `run(p)` makes the copy of
+    * the operators from that join up, joining partition `p`, whose rows probe the joins above (and
+    * go to those joins' probe files where their partitions are evicted)
+    *
+    * @param index
+    *   its join's place among the pipeline's spillable joins
+    * @param partitions
+    *   the partitions to join, known once the build is (none when it fits)
+    * @param discard
+    *   drops the build's spill files and Bloom filter, after the tail or an early close
+    */
+  case class Stage(
+      index: Int,
+      partitions: () => Seq[Int],
+      run: Int => Operator,
+      discard: () => Unit
+  ):
+    def map(f: Operator => Operator): Stage = copy(run = p => f(run(p)))
 
   object Tail:
     /** A tail that runs once, over every build row */
