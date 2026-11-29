@@ -93,4 +93,22 @@ class StdlibAggregateDialectTest extends UniTest:
       "concat(cast(sum(n) as varchar), 'u') as a"
   }
 
+  test("type a fractional aggregation of integers as double") {
+    generateSQL(s"${numbers}agg n.avg.from_unixtime as a", DBType.DuckDB) shouldContain
+      "make_timestamp(cast(avg(n) * 1000000 as bigint)) as a"
+    generateSQL(s"${numbers}agg n.avg.truncate as a", DBType.DuckDB) shouldContain
+      "trunc(avg(n)) as a"
+  }
+
+  test("report no type mismatch for a difference of aggregated timestamps or dates") {
+    Seq("to_timestamp", "to_date").foreach { f =>
+      val compiler = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = DBType.DuckDB))
+      val unit     = CompilationUnit.fromWvletString(
+        s"from [['2024-01-01']] as t(s)\nselect s.${f} as x\nagg x.max - x.min as d"
+      )
+      compiler.compileSingleUnit(unit)
+      unit.typerErrors shouldBe Nil
+    }
+  }
+
 end StdlibAggregateDialectTest
