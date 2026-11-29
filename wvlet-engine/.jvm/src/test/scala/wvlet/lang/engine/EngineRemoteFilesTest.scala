@@ -768,15 +768,24 @@ class EngineRemoteFilesTest extends UniTest:
   // A URL is also a relative path: `s3:/bucket/d/k.parquet`
   private def withShadow[A](body: => A): A =
     val shadow = Path.of("s3:/bucket/d/k.parquet").toAbsolutePath
-    Files.createDirectories(shadow.getParent)
+    val before = Files.exists(shadow.getParent.getParent.getParent)
     try
-      duckdb(
-        s"copy (select i as k, 1 as g, 1.0::double as v from range(10) t(i)) to '${shadow}' (format parquet)"
-      )
+      Files.createDirectories(shadow.getParent)
+      duckdb(s"""copy (select i as k, 1 as g, 1.0::double as v from range(10) t(i))
+           |to '${shadow}' (format parquet)""".stripMargin)
       body
     finally
       Files.deleteIfExists(shadow)
-      Iterator.iterate(shadow.getParent)(_.getParent).take(3).foreach(d => Files.deleteIfExists(d))
+      if !before then
+        Iterator
+          .iterate(shadow.getParent)(_.getParent)
+          .take(3)
+          .foreach { d =>
+            try
+              Files.deleteIfExists(d)
+            catch
+              case _: java.nio.file.DirectoryNotEmptyException =>
+          }
 
   // Ten rows without a key
   private lazy val nullableKeys: Path =
@@ -819,33 +828,64 @@ class EngineRemoteFilesTest extends UniTest:
 
   test("should read the null counts of the version that a source reads") {
     putNullableKeys()
-    val src = ParquetSource("k", kUrls.head, true, s3 = s3)
+    def source = ParquetSource("k", kUrls.head, true, s3 = s3)
+    val src    = source
     src.schema
-    // The new version has no NULL in x, and this source doesn't read it
-    server.put("/d/k.parquet", aBytes, Some("\"k2\""))
+    // The nulls are in g instead of k
+    val p = dir.resolve("k2.parquet")
+    duckdb(s"""copy (select i as k, case when i >= 10 then i end as g, 1.0::double as v
+         |  from range(100) t(i)) to '${p}' (format parquet)""".stripMargin)
+    server.put("/d/k.parquet", Files.readAllBytes(p), Some("\"k2\""))
+    Thread.sleep(1100)
+    Seq("k", "g").map(source.noNulls) shouldBe Seq(true, false)
+    Seq("k", "g").map(src.noNulls) shouldBe Seq(false, true)
+  }
+
+  test("should read the null counts of a remote file once") {
+    putNullableKeys()
+    val src = ParquetSource("k", kUrls.head, false, s3 = s3)
+    src.schema
     src.noNulls("k") shouldBe false
+    val n = server.requests.size
+    Seq("g", "v", "k", "missing").map(src.noNulls) shouldBe Seq(true, true, false, false)
+    server.requests.size shouldBe n
+  }
+
+  test("should report a failure to read null counts, and read them again") {
+    putNullableKeys()
+    val src = ParquetSource("k", kUrls.head, false, s3 = s3)
+    src.schema
+    server.failureStatus = 403
+    server.failures.set(1000)
+    intercept[WvletLangException](src.noNulls("g")).statusCode shouldBe StatusCode.PERMISSION_DENIED
+    server.failures.set(0)
     src.noNulls("g") shouldBe true
   }
 
   test("should stop reading null counts on an interrupt") {
     putNullableKeys()
-    // No strong ETag: the footer isn't kept, so the null counts are read again
-    server.put("/d/k.parquet", Files.readAllBytes(nullableKeys), None)
-    val src = ParquetSource("k", kUrls.head, false)
+    val src = ParquetSource("k", kUrls.head, false, s3 = s3)
     src.schema
+    server.stallBody = true
+    var result = Option.empty[Any]
+    val t      = thread {
+      result = Some(
+        try
+          src.noNulls("g")
+        catch
+          case e: WvletLangException =>
+            e.statusCode
+      )
+    }
+    t.setDaemon(true)
+    t.start()
+    while !server.stalled && t.isAlive do
+      Thread.sleep(5)
+    t.interrupt()
+    t.join(5000)
     server.stalled = false
-    server.delayMillis = 0
-    Thread.currentThread().interrupt()
-    val result =
-      try
-        Right(src.noNulls("g"))
-      catch
-        case e: WvletLangException =>
-          Left(e.statusCode)
-      finally
-        Thread.interrupted()
-    // Either the footer was at hand, or the interrupt is reported as a cancel
-    Seq(Right(true), Left(StatusCode.QUERY_CANCELLED)).contains(result) shouldBe true
+    server.stallBody = false
+    result shouldBe Some(StatusCode.QUERY_CANCELLED)
   }
 
 end EngineRemoteFilesTest

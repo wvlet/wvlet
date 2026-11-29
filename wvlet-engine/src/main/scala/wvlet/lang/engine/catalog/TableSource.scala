@@ -738,29 +738,24 @@ class ParquetSource(
       folder.exists(_.noNulls(column))
 
   // From the footer of a local file as it is now, not as this source first read it: the file may
-  // have been rewritten since. A remote file's is that of the version this source reads, whose
-  // failures and cancels are the query's
+  // have been rewritten since
   private def fileHasNoNulls(column: String): Boolean =
     if isRemote then
-      hasNoNulls(openFile(footerCache).file, column)
+      remoteNoNulls(column)
     else
       try
-        hasNoNulls(ParquetFooterCache.open(path).file, column)
+        val f = ParquetFooterCache.open(path).file
+        try ParquetSource.hasNoNulls(f, column)
+        finally f.close()
       catch
         case _: Exception =>
           false
 
-  private def hasNoNulls(f: ParquetFile, column: String): Boolean =
-    try
-      f.schema.field(column) match
-        case Some(p: ParquetField.Primitive) if !p.isRepeated =>
-          f.rowGroups.nonEmpty &&
-          f.rowGroups
-            .forall(
-              _.columns.lift(p.columnIndex).flatMap(_.statistics).exists(_.nullCount.contains(0L))
-            )
-        case _ =>
-          false
+  // From the footer of the one version this source reads, opened once. A failure or a cancel is the
+  // query's, and the next call reads again
+  private lazy val remoteNoNulls: Set[String] =
+    val f = openFile(footerCache).file
+    try schema.names.filter(ParquetSource.hasNoNulls(f, _)).toSet
     finally f.close()
 
   override def estimatedRows: Option[Long] =
@@ -1206,6 +1201,17 @@ class ParquetSource(
 end ParquetSource
 
 object ParquetSource:
+  /** Whether the null counts of every row group say that `column` holds no NULL */
+  private def hasNoNulls(f: ParquetFile, column: String): Boolean =
+    f.schema.field(column) match
+      case Some(p: ParquetField.Primitive) if !p.isRepeated =>
+        f.rowGroups.nonEmpty &&
+        f.rowGroups
+          .forall(
+            _.columns.lift(p.columnIndex).flatMap(_.statistics).exists(_.nullCount.contains(0L))
+          )
+      case _ =>
+        false
 
   /**
     * At least how many uncompressed bytes of column chunks a task decoding part of a single row
