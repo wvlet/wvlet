@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.plan
 
+import wvlet.lang.api.Span
 import wvlet.lang.api.Span.NoSpan
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
@@ -223,6 +224,29 @@ object Binder:
     */
   def expandTemplatesIn(p: LogicalPlan): LogicalPlan = p.transformUpExpressions(expandRule)
 
+  /**
+    * Whether `e` calls a function that returns a new value on every call (`random()`), or a native
+    * function, anywhere: in lambda bodies, subqueries, and `sql"..."` templates too. It reads the
+    * unbound expression, as a lambda body may be bound only when its list is evaluated
+    */
+  def callsVolatile(e: Expression): Boolean =
+    def calls(x: Any): Boolean =
+      x match
+        case f: FunctionApply
+            if ScalarFunctions.volatileFunctions.contains(functionName(f).toLowerCase) =>
+          true
+        case n: NativeExpression =>
+          NativeFunction.isImplemented(n.name)
+        case _: Span =>
+          false
+        case xs: Iterable[?] =>
+          xs.exists(calls)
+        case p: Product =>
+          p.productIterator.exists(calls)
+        case _ =>
+          false
+    calls(expandTemplates(e))
+
   private lazy val expandRule: PartialFunction[Expression, Expression] = {
     case s: InterpolatedString if isSqlTemplate(s) =>
       val (parsed, args) = parseTemplate(s.parts)
@@ -291,14 +315,18 @@ object Binder:
 
   /** The element type of lists produced by a constant expression, or Any */
   def listElementType(e: VExpr): PType =
-    if !e.isConstant && !e.isInstanceOf[Const] then
-      PType.AnyT
-    else
-      e.eval(Batch.ofRows(1)).get(0) match
-        case s: Seq[?] =>
-          elementTypeOf(s)
-        case _ =>
-          PType.AnyT
+    e match
+      // A list that a volatile lambda makes isn't evaluated: one draw may be all NULL
+      case RowFn(_, _, _, k: KeyedFn, _) if !e.isConstant =>
+        k.elementType
+      case _ if !e.isConstant && !e.isInstanceOf[Const] =>
+        PType.AnyT
+      case _ =>
+        e.eval(Batch.ofRows(1)).get(0) match
+          case s: Seq[?] =>
+            elementTypeOf(s)
+          case _ =>
+            PType.AnyT
 
   /** The common type of list element values: Int32 for an empty list, Any for mixed kinds */
   def elementTypeOf(s: Seq[?]): PType =
@@ -1461,14 +1489,15 @@ class Binder(
       val schema = Schema(lambda.args.zip(types).map((p, t) => Field(p.leafName, t)).toIndexedSeq)
       Binder(planner, BindScope(schema)).bind(lambda.body)
 
-    // The result type and the evaluator over one list and the initial value (null without one),
+    // The result type, the type of the result's elements, and the evaluator over one list and the initial value (null without one),
     // for lists of the given element type
-    def compile(elemType: PType): (PType, (Seq[Any], Any) => Any) =
+    def compile(elemType: PType): (PType, PType, (Seq[Any], Any) => Any) =
       name match
         case "list_filter" | "array_filter" | "filter" =>
           val body = bodyOver(Seq(elemType))
           (
             PType.AnyT,
+            elemType,
             (elems, _) =>
               val mask = Kernels.trueMask(
                 body.eval(Batch(Array(Vec.fromValues(elemType, elems)), elems.size))
@@ -1491,6 +1520,7 @@ class Binder(
             }
           (
             accType,
+            PType.AnyT,
             (elems, initValue) =>
               if init.isDefined then
                 fold(ValueOps.cast(initValue, seedType, accType), elems)
@@ -1503,6 +1533,7 @@ class Binder(
           val body = bodyOver(Seq(elemType))
           (
             PType.AnyT,
+            body.ptype,
             (elems, _) =>
               val out = body.eval(Batch(Array(Vec.fromValues(elemType, elems)), elems.size))
               (0 until elems.size).map(out.get).toList
@@ -1511,6 +1542,7 @@ class Binder(
     def asList(v: Any): Seq[Any]   = v.asInstanceOf[Seq[Any]]
     val inputs                     = list +: init.toSeq
     val lambdaText                 = KeyedFn.textOf(lambda)
+    val isVolatile                 = Binder.callsVolatile(lambda.body)
     def initOf(a: Array[Any]): Any =
       if init.isDefined then
         a(1)
@@ -1523,14 +1555,19 @@ class Binder(
           name,
           inputs,
           PType.AnyT,
-          KeyedFn(lambdaText) { a =>
+          KeyedFn.ofLambda(lambdaText, isVolatile) { a =>
             val elems = asList(a(0))
-            compiled.computeIfAbsent(elementTypeOf(elems), t => compile(t)._2)(elems, initOf(a))
+            compiled.computeIfAbsent(elementTypeOf(elems), t => compile(t)._3)(elems, initOf(a))
           }
         )
       case elemType =>
-        val (ptype, eval) = compile(elemType)
-        RowFn(name, inputs, ptype, KeyedFn(lambdaText)(a => eval(asList(a(0)), initOf(a))))
+        val (ptype, elements, eval) = compile(elemType)
+        RowFn(
+          name,
+          inputs,
+          ptype,
+          KeyedFn.ofLambda(lambdaText, isVolatile, elements)(a => eval(asList(a(0)), initOf(a)))
+        )
     end match
 
   end bindLambdaCall
@@ -1549,14 +1586,14 @@ class Binder(
           error("zip_with expects two lists and a lambda", f)
     if lambda.args.size != 2 then
       error("zip_with expects a lambda with 2 parameter(s)", f)
-    val xs                                                               = bind(xsArg)
-    val ys                                                               = bind(ysArg)
-    def compile(xType: PType, yType: PType): (Seq[Any], Seq[Any]) => Any =
+    val xs                                                                        = bind(xsArg)
+    val ys                                                                        = bind(ysArg)
+    def compile(xType: PType, yType: PType): (PType, (Seq[Any], Seq[Any]) => Any) =
       val schema = Schema(
         IndexedSeq(Field(lambda.args(0).leafName, xType), Field(lambda.args(1).leafName, yType))
       )
-      val body = Binder(planner, BindScope(schema)).bind(lambda.body)
-      (a, b) =>
+      val body                                = Binder(planner, BindScope(schema)).bind(lambda.body)
+      def eval(a: Seq[Any], b: Seq[Any]): Any =
         val n   = a.size max b.size
         val out = body.eval(
           Batch(
@@ -1565,9 +1602,11 @@ class Binder(
           )
         )
         (0 until n).map(out.get).toList
+      (body.ptype, eval)
 
     def asList(v: Any): Seq[Any]               = v.asInstanceOf[Seq[Any]]
     val lambdaText                             = KeyedFn.textOf(lambda)
+    val isVolatile                             = Binder.callsVolatile(lambda.body)
     val xStatic                                = listElementType(xs)
     val yStatic                                = listElementType(ys)
     def isDynamic(e: VExpr, t: PType): Boolean =
@@ -1583,7 +1622,7 @@ class Binder(
         "zip_with",
         Seq(xs, ys),
         PType.AnyT,
-        KeyedFn(lambdaText) { a =>
+        KeyedFn.ofLambda(lambdaText, isVolatile) { a =>
           val l1    = asList(a(0))
           val l2    = asList(a(1))
           val types = (
@@ -1597,16 +1636,16 @@ class Binder(
             else
               yStatic
           )
-          compiled.computeIfAbsent(types, t => compile(t._1, t._2))(l1, l2)
+          compiled.computeIfAbsent(types, t => compile(t._1, t._2)._2)(l1, l2)
         }
       )
     else
-      val eval = compile(xStatic, yStatic)
+      val (elements, eval) = compile(xStatic, yStatic)
       RowFn(
         "zip_with",
         Seq(xs, ys),
         PType.AnyT,
-        KeyedFn(lambdaText)(a => eval(asList(a(0)), asList(a(1))))
+        KeyedFn.ofLambda(lambdaText, isVolatile, elements)(a => eval(asList(a(0)), asList(a(1))))
       )
     end if
 
