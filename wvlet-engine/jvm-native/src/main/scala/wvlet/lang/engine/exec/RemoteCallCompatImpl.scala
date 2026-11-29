@@ -78,6 +78,7 @@ trait RemoteCallCompatImpl extends RemoteCallCompat:
 
   def pause(millis: Long): Unit = Thread.sleep(millis)
 
-  def maxResponseBytes: Int = Int.MaxValue
+  // A large range is read in parts, so that the limit on waiting stays one on a stalled server
+  def maxResponseBytes: Int = 64 * 1024 * 1024
 
 end RemoteCallCompatImpl

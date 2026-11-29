@@ -77,6 +77,10 @@ class RangeServer extends AutoCloseable:
   @volatile
   var rangeHeader = Option.empty[String]
 
+  // Give no total size in Content-Range
+  @volatile
+  var unknownTotal = false
+
   // Called before each GET is answered
   @volatile
   var beforeGet: Int => Unit = _ => ()
@@ -122,6 +126,7 @@ class RangeServer extends AutoCloseable:
     stalled = false
     stallBody = false
     rangeHeader = None
+    unknownTotal = false
     ignoreRanges = false
     ignoreIfMatch = false
     acceptRanges = Some("bytes")
@@ -193,7 +198,14 @@ class RangeServer extends AutoCloseable:
                 val end = math.min(to.toLong, bytes.length - 1L).toInt
                 out.set(
                   "Content-Range",
-                  rangeHeader.getOrElse(s"bytes ${from}-${end}/${bytes.length}")
+                  rangeHeader.getOrElse(
+                    s"bytes ${from}-${end}/${
+                        if unknownTotal then
+                          "*"
+                        else
+                          bytes.length.toString
+                      }"
+                  )
                 )
                 send(206, java.util.Arrays.copyOfRange(bytes, from.toInt, end + 1))
               case Some(_) =>

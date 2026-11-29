@@ -15,15 +15,14 @@ package wvlet.lang.engine.catalog
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.UrlRedaction
-import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.compiler.remote.RemoteLocation
-import wvlet.lang.engine.exec.QueryToken
 import wvlet.lang.engine.exec.RemoteCall
 import wvlet.uni.cloud.parquet.ByteSource
 import wvlet.uni.cloud.parquet.Parquet
 import wvlet.uni.cloud.parquet.ParquetDataset
 import wvlet.uni.cloud.parquet.ParquetDatasetOptions
+import wvlet.uni.cloud.parquet.ParquetException
 import wvlet.uni.cloud.parquet.ParquetFile
 import wvlet.uni.cloud.storage.ObjectInfo
 import wvlet.uni.cloud.storage.ObjectOutputStream
@@ -167,7 +166,8 @@ object RemoteFiles:
   def isSingleFile(path: String): Boolean =
     val rest  = path.substring(path.indexOf("://") + 3)
     val slash = rest.indexOf('/')
-    slash >= 0 && rest.endsWith(".parquet") && rest.length > slash + 1 && !isGlob(rest)
+    slash >= 0 && rest.endsWith(".parquet") && rest.length > slash + 1 &&
+    !isGlob(rest.substring(slash))
 
   private def isGlob(path: String): Boolean = path.exists(c => c == '*' || c == '{' || c == '[')
 
@@ -280,29 +280,51 @@ object RemoteFiles:
           ObjectStore.azure()
     Parquet.dataset(GuardedStore(store), path, options)
 
-  /** The error of a query for a dataset that can't be opened, with nothing a store said */
-  private[catalog] def datasetError(path: String, e: Exception): Throwable =
+  /**
+    * The error of a query for a dataset that can't be read, with nothing a store said. uni wraps
+    * the errors of the store
+    */
+  private[catalog] def datasetError(path: String, e: Throwable): Throwable =
+    val loc = RemoteLocation.parse(path)
     e match
-      case w: WvletLangException =>
-        w
+      case p: ParquetException if loc.path.endsWith(".metadata.json") && p.getCause == null =>
+        StatusCode
+          .NOT_IMPLEMENTED
+          .newException(
+            s"The wvlet engine can't read the Iceberg table ${loc}: ${UrlRedaction.redact(
+                p.getMessage
+              )}"
+          )
+      case _: Exception =>
+        RemoteHttp.error(loc, e)
       case _ =>
-        RemoteHttp.error(RemoteLocation.parse(path), e)
+        e
+
+  /** `it`, read from the dataset at `path`, with the errors of [[datasetError]] */
+  private[catalog] def guarded[A](path: String, it: Iterator[A]): Iterator[A] =
+    def errors[B](body: => B): B =
+      try
+        body
+      catch
+        case e: Exception =>
+          throw datasetError(path, e)
+    new Iterator[A]:
+      def hasNext: Boolean = errors(it.hasNext)
+      def next(): A        = errors(it.next())
 
   /** A read-only store that checks each object it is asked for against the policy */
   private[catalog] class GuardedStore(store: ObjectStore) extends ObjectStore:
-    // uni fetches footers and manifests on threads of its own, which belong to no query
-    private val query = QueryToken.current
-
     private def checked(uri: ObjectUri): ObjectUri =
       RemoteAccess.check(uri.toString)
       uri
 
     /** Read `uri`: a cancelled query doesn't wait, and an error is built from its code only */
     private def read[A](uri: ObjectUri)(body: => A): A =
-      val loc   = RemoteAccess.check(uri.toString)
-      val token = Option(QueryToken.current).getOrElse(query)
+      val loc = RemoteAccess.check(uri.toString)
       try
-        QueryToken.withCurrent(token)(RemoteCall.run(body))
+        // uni's prefetch threads belong to no query: it interrupts them when one fails, which must
+        // not count as a cancel of the query
+        RemoteCall.run(body)
       catch
         // uni takes a missing object as one that isn't there
         case e: StorageException if e.isNotFound =>

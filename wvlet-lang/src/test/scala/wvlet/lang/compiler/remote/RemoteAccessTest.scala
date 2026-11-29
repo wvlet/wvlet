@@ -238,6 +238,54 @@ class RemoteAccessTest extends UniTest:
     }
   }
 
+  test("should hide secrets wherever a URL stands in a text") {
+    val q3 = "\"\"\""
+    Seq(
+      "'s3://a/b, https://user:secret@h/x' z",
+      "\\\"s3://a/b\\\", \\\"https://u:secret@h/x\\\" z",
+      "https://user:secret?ret@host/x z",
+      "https://user:secret#@host/x z",
+      "from ' https://a.com/x?a=b c&sig=secret' z",
+      "'x,https://a.com/x?a=b c&sig=secret' z",
+      s"from ${q3}https://a.com/x?d=\"a\"&sig=secret${q3} z",
+      "FileScan(https://a.com/x?a=b c&sig=secret) z",
+      "'https://a.com/x?a=b\n&sig=secret' z",
+      "'https://a.com/x?u=https://b.com/y&sig=secret' z"
+    ).foreach { t =>
+      val s = UrlRedaction.redact(t)
+      if s.contains("secret") || !s.endsWith(" z") && !t.contains("FileScan") then
+        fail(s"${t} -> ${s}")
+      UrlRedaction.redact(s) shouldBe s
+    }
+    // What is not a secret stays
+    Seq(
+      "from 'http://localhost:8080/d/a@b.parquet' where b = 'c'",
+      "from 's3://b/part?/year=2024/*.parquet' where a = 1",
+      "from 'https://a.com/x' where c = 'a@b' and d = '?'"
+    ).foreach(t => UrlRedaction.redact(t) shouldBe t)
+    UrlRedaction.redact("'https://a/x?y\\' where b = 'c'") shouldBe
+      "'https://a/x?***' where b = 'c'"
+    UrlRedaction.redact("'https://a/x?s=1' join 'https://b/y?s=2&t=3' z") shouldBe
+      "'https://a/x?***' join 'https://b/y?***' z"
+  }
+
+  test("should show no part of a URL that can't be read as one") {
+    Seq(
+      "key:secret@host/",
+      "https:user:secret@host/x",
+      "https:cdn/x?sig=secret&next=https://a",
+      "x?sig=secret&u=https://a",
+      "https://user:secret?x@host/y"
+    ).foreach(t => UrlRedaction.redactUrl(t).contains("secret") shouldBe false)
+  }
+
+  test("should find secrets in suppressed exceptions") {
+    val e = Exception("failed")
+    e.addSuppressed(Exception("GET https://a.com/x?sig=secret"))
+    UrlRedaction.quotesSecret(e) shouldBe true
+    UrlRedaction.quotesSecret(Exception("x", Exception("y"))) shouldBe false
+  }
+
   test("should hide query strings and user info in text") {
     UrlRedaction.redact("from 'https://a.com/x.parquet?sig=secret' where a > 1 ? 2") shouldBe
       "from 'https://a.com/x.parquet?***' where a > 1 ? 2"

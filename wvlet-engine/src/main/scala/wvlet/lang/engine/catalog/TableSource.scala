@@ -527,8 +527,13 @@ class ParquetSource(
       finally f.close()
     else
       val ds = ParquetSource.openDataset(path, s3)
-      try ds.schema
-      finally ds.close()
+      try
+        ds.schema
+      catch
+        case e: Exception if isRemote =>
+          throw RemoteFiles.datasetError(path, e)
+      finally
+        ds.close()
 
   lazy val schema: Schema = Schema(
     parquetSchema.fields.map(f => Field(f.name, ParquetSource.ptypeOf(f), List(name)))
@@ -1070,8 +1075,16 @@ class ParquetSource(
         case Some(it) =>
           it
         case None =>
-          val ds = ParquetSource.openDataset(path, s3)
-          ParquetSource.closing(ds.readBatches(options).map(batch), () => ds.close())
+          val ds      = ParquetSource.openDataset(path, s3)
+          val batches = ds.readBatches(options).map(batch)
+          ParquetSource.closing(
+            if isRemote then
+              RemoteFiles.guarded(path, batches)
+            else
+              batches
+            ,
+            () => ds.close()
+          )
     end if
 
   end scan

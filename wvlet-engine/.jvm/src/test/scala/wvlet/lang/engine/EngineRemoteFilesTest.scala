@@ -496,6 +496,48 @@ class EngineRemoteFilesTest extends UniTest:
       fails(StatusCode.QUERY_EXECUTION_FAILURE)(run(s"from '${p}' select s, x"))
     }
 
+  for p <- Seq(aUrl, "s3://bucket/d/a.parquet") do
+    test(s"should read from a server that gives no total size in its ranges: ${p}") {
+      fresh()
+      server.unknownTotal = true
+      run(s"from '${p}' agg id.sum as t") shouldBe Seq(Seq(4999950000L))
+    }
+
+  test("should not take a weak ETag for the strong one") {
+    fresh()
+    server.ignoreIfMatch = true
+    server.beforeGet =
+      i =>
+        if i == 4 then
+          server.put("/d/a.parquet", aBytes, Some("W/\"a1\""))
+    fails(StatusCode.QUERY_EXECUTION_FAILURE)(run(s"from '${aUrl}' select s, x")) shouldContain
+      "changed while"
+  }
+
+  test("should accept an IPv6 loopback address") {
+    RemoteFiles.validate("http://[::1]:8080/d/x.parquet").display shouldBe
+      "http://[::1]:8080/d/x.parquet"
+  }
+
+  test("should report a failing member of a glob with its status code, and no cancel") {
+    for round <- 1 to 10 do
+      fresh()
+      (1 to 8).foreach(i => server.put(s"/bucket/d/m${i}.parquet", aBytes, Some("\"m\"")))
+      // The listing succeeds
+      server.beforeGet =
+        i =>
+          if i == 4 then
+            server.failureStatus = 403
+            server.failures.set(1000)
+          else if i > 1 then
+            Thread.sleep(5)
+      fails(StatusCode.PERMISSION_DENIED)(
+        run("from 's3://bucket/d/*.parquet' agg s.max as m, id.sum as t")
+      )
+      Thread.interrupted() shouldBe false
+    (1 to 8).foreach(i => server.objects.remove(s"/bucket/d/m${i}.parquet"))
+  }
+
   test("should detect a change by Last-Modified when the ETag is weak") {
     fresh()
     server.put("/d/a.parquet", aBytes, Some("W/\"a\""))

@@ -48,10 +48,11 @@ private[catalog] case class ObjectVersion(
     val other           = r.header("ETag")
     val otherETag       =
       // An answer without the ETag can't be told to be of the version
-      strongETag.isDefined && other.isEmpty || etag.zip(other).exists((a, b) => weak(a) != weak(b))
+      strongETag.isDefined && other.isEmpty ||
+        etag.zip(other).exists((a, b) => a != b && (strongETag.isDefined || weak(a) != weak(b)))
     val otherTime =
       strongETag.isEmpty && lastModified.zip(r.header("Last-Modified")).exists((a, b) => a != b)
-    val otherSize = RemoteHttp.contentRange(r).exists((_, total) => total != size)
+    val otherSize = RemoteHttp.contentRange(r).flatMap(_._2).exists(_ != size)
     otherETag || otherTime || otherSize
 
 /**
@@ -128,13 +129,13 @@ private[catalog] object RemoteHttp:
 
   def rangeHeader(offset: Long, length: Int): String = s"bytes=${offset}-${offset + length - 1}"
 
-  /** The first byte and the total size in `Content-Range: bytes 0-9/100` */
-  def contentRange(r: Response): Option[(Long, Long)] = r
+  /** The first byte and the total size, if given, in `Content-Range: bytes 0-9/100` */
+  def contentRange(r: Response): Option[(Long, Option[Long])] = r
     .header("Content-Range")
     .flatMap { v =>
       v.trim.toLowerCase.stripPrefix("bytes").trim.split("[-/]") match
         case Array(first, _, total) =>
-          first.trim.toLongOption.zip(total.trim.toLongOption)
+          first.trim.toLongOption.map(f => (f, total.trim.toLongOption))
         case _ =>
           None
     }
@@ -164,7 +165,7 @@ private[catalog] object RemoteHttp:
         if !r.isSuccessful then
           throw status(loc, r.statusCode)
         contentRange(r) match
-          case Some((0, total)) if r.statusCode == 206 =>
+          case Some((0, Some(total))) if r.statusCode == 206 =>
             (version(r, total), at)
           case _ =>
             throw noRanges(loc)
