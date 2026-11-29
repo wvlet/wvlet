@@ -789,12 +789,25 @@ object FunctionInliner extends ContextLogSupport:
   ): Relation =
     // Create a mapping from parameter names to argument values
     val paramNames = params.map(_.name)
-    val positional = paramNames.iterator
+    val boundArgs  = args.map {
+      case f: FunctionArg =>
+        f.bindTo(paramNames)
+      case arg =>
+        arg
+    }
+    // Positional arguments fill the parameters that no argument names
+    val named =
+      boundArgs
+        .collect { case f: FunctionArg =>
+          f.name
+        }
+        .flatten
+        .toSet
+    val positional = paramNames.filterNot(named.contains).iterator
     val paramMap   =
-      args
+      boundArgs
         .map {
-          case f: FunctionArg =>
-            val arg = f.bindTo(paramNames)
+          case arg: FunctionArg =>
             arg.name.getOrElse(positional.next()) -> arg.withoutName
           case arg =>
             positional.next() -> arg

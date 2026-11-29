@@ -4002,13 +4002,8 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
         consume(WvletToken.DISTINCT)
         functionArg(isNamed, isDistinct = true)
       case id if id.isIdentifier =>
-        // `x is null` and `x == 1` are also parsed as Eq, but don't name an argument
-        val hasName =
-          scanner.peekAhead(3).map(_.token) match
-            case Array(_, WvletToken.EQ, next) =>
-              next != WvletToken.EQ
-            case _ =>
-              false
+        // `x is null` is also parsed as Eq, but doesn't name an argument
+        val hasName = scanner.peekAhead(2).lift(1).exists(_.token == WvletToken.EQ)
         expression() match
           case Eq(i: Identifier, v, _) if hasName && isNamed =>
             FunctionArg(Some(Name.termName(i.leafName)), v, isDistinct, Nil, spanFrom(t))

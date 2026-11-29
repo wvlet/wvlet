@@ -85,7 +85,7 @@ agg _.count as customers
 - Fragments chain with other operators: `def high_balance = where c_acctbal >= 5000 | select c_name` is one fragment of two operators.
 - To give a function a different implementation per SQL engine, write a variant with `in <engine>`, as the [standard library](stdlib.md) does.
 
-In a function call, `x = v` names an argument only when the called `def` declares a parameter `x`. Otherwise it is a comparison, as in SQL: `count_if(status = 'F')` counts the rows whose `status` is `'F'`. Functions of the target database have no argument names, except for table functions such as `from read_csv('a.csv', header = true)`. Write `x == v` to always compare.
+In a function call, `x = v` names an argument only when the called `def` declares a parameter `x`. Otherwise it is a comparison, as in SQL: `count_if(status = 'F')` counts the rows whose `status` is `'F'`. Functions of the target database have no argument names, except for table functions such as `from read_csv('a.csv', header = true)`. Parenthesize a comparison to keep it one whatever the parameters are: `f((x = v))`.
 
 ### Sharing Models Across Files
 

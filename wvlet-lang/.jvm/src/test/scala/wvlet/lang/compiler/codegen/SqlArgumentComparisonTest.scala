@@ -219,10 +219,11 @@ class SqlArgumentComparisonTest extends UniTest:
         "both(b = 2, a = 1)"    -> "21",
         "pick(a = true, b = 5)" -> "5",
         // k is not a parameter
-        "pick(k = 1, 5)"     -> "5",
-        "pick(k = 2, 5)"     -> "0",
-        "pick(k == 1, 5)"    -> "5",
-        "pick(k = 2, b = 5)" -> "0"
+        "pick(k = 1, 5)"           -> "5",
+        "pick(b = 5, a = (v > 1))" -> "5",
+        "pick(k = 2, 5)"           -> "0",
+        "pick((k = 1), 5)"         -> "5",
+        "pick(k = 2, b = 5)"       -> "0"
       )
     do
       val sql = fromWv(s"${defs}\nfrom [[1, 2]] as t(k, v)\nselect ${call} as r")
@@ -235,13 +236,20 @@ class SqlArgumentComparisonTest extends UniTest:
         |
         |from [[1], [2], [3], [4]] as t(k)
         |""".stripMargin
-    for call <- List("q(2, 3)", "q(lo = 2, hi = 3)", "q(hi = 3, lo = 2)") do
+    for call <- List(
+        "q(2, 3)",
+        "q(lo = 2, hi = 3)",
+        "q(hi = 3, lo = 2)",
+        "q(lo = 2, 3)",
+        "q(hi = 3, 2)"
+      )
+    do
       val sql = fromWv(s"${q}| ${call}\norder by k")
       (sql, rows(sql)) shouldBe (sql, List(List("2"), List("3")))
   }
 
-  test("compare a column named like a parameter with ==") {
-    val sql = fromWv(s"${defs}\nfrom [[1, 2]] as t(a, b)\nselect pick(a == 2, 5) as r")
+  test("compare a column named like a parameter in parentheses") {
+    val sql = fromWv(s"${defs}\nfrom [[1, 2]] as t(a, b)\nselect pick((a = 2), 5) as r")
     (sql, rows(sql)) shouldBe (sql, List(List("0")))
   }
 
