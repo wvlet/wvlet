@@ -194,3 +194,9 @@ trait TaskRunnerCompat:
     * single thread, so there is never another thread to wait for
     */
   def awaitNotify(lock: AnyRef): Unit
+
+  /** Whether the current thread was interrupted, clearing its interrupt flag. Never on Scala.js */
+  def takeInterrupt(): Boolean
+
+  /** Set the current thread's interrupt flag again */
+  def restoreInterrupt(): Unit

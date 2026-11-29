@@ -398,6 +398,8 @@ object SortOp:
       val top = heap(0)
       out(o) = runs(top)(pos(top))
       o += 1
+      if (o & 16383) == 0 then
+        QueryToken.check()
       pos(top) += 1
       if pos(top) == to(top) then
         size -= 1

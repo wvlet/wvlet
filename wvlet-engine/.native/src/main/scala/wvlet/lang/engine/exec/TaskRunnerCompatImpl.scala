@@ -36,7 +36,16 @@ trait TaskRunnerCompatImpl extends TaskRunnerCompat:
     else
       ThreadPoolRunner(n)
 
-  def awaitNotify(lock: AnyRef): Unit = lock.wait()
+  def awaitNotify(lock: AnyRef): Unit =
+    try
+      lock.wait()
+    catch
+      case e: InterruptedException =>
+        throw QueryToken.interruptedWait(e)
+
+  def takeInterrupt(): Boolean = Thread.interrupted()
+
+  def restoreInterrupt(): Unit = Thread.currentThread().interrupt()
 
 /**
   * Runs tasks on a fixed thread pool. Coordinator tasks ([[TaskRunner.coordinate]]) run on a
@@ -113,21 +122,23 @@ class ThreadPoolRunner(val parallelism: Int) extends TaskRunner:
     checkRunning()
     val g = TaskGroup.current
     val s = StartGate()
+    val t = QueryToken.inherit(task)
     if g == null then
-      handle(pool.submit(() => s.run(task)), s)
+      handle(pool.submit(() => s.run(t)), s)
     else
-      handle(fair.submit(g, () => s.run(task)), s)
+      handle(fair.submit(g, () => s.run(t)), s)
 
   override def coordinate[A](task: () => A): TaskRunner.Handle[A] =
     val g = TaskGroup.current
     val s = StartGate()
+    val t = QueryToken.inherit(task)
     if g != null && g.fairCoordinators then
       checkRunning()
       // The fair pool runs the task in its group
-      handle(fairCoordinators.submit(g, () => s.run(task)), s)
+      handle(fairCoordinators.submit(g, () => s.run(t)), s)
     else
       // The coordinator's own tasks stay in the submitter's group
-      handle(coordinators.submit(() => TaskGroup.withGroup(g)(s.run(task))), s)
+      handle(coordinators.submit(() => TaskGroup.withGroup(g)(s.run(t))), s)
 
   /**
     * A handle whose cancel drops the task only if it hasn't started: Future.cancel would also mark
@@ -142,6 +153,8 @@ class ThreadPoolRunner(val parallelism: Int) extends TaskRunner:
         catch
           case e: ExecutionException if e.getCause != null =>
             throw e.getCause
+          case e: InterruptedException =>
+            throw QueryToken.interruptedWait(e)
       def cancel(): Unit =
         if s.cancel() then
           // Drops the queued task's closure now instead of when a thread dequeues it
