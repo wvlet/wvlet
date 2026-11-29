@@ -47,6 +47,13 @@ object Fmt:
   /** A count with thousands separators */
   def count(n: Long): String = "%,d".format(n)
 
+  /** A result's row count: `10,000+` when the query stopped early */
+  def rowCount(n: Long, hasMore: Boolean): String =
+    if hasMore then
+      s"${count(n)}+"
+    else
+      count(n)
+
   /** A count in at most four digits, such as 850, 12.3K, or 4.5M */
   def compact(n: Long): String =
     val units = Seq("", "K", "M", "B", "T")

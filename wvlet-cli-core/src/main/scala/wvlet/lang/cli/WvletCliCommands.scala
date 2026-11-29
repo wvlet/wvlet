@@ -37,9 +37,14 @@ trait WvletCliCommands extends LogSupport:
 
   /**
     * Run a query on this machine with the resolved `profile`, which already has the connection
-    * flags applied. Remote wvlet servers are handled by [[run]] before this is called.
+    * flags applied. Remote wvlet servers are handled by [[run]] before this is called. With
+    * `allRows`, the result has every row, not only the displayed ones.
     */
-  protected def runLocally(opt: WvletCliCompileOption, profile: Profile): QueryResult
+  protected def runLocally(
+      opt: WvletCliCompileOption,
+      profile: Profile,
+      allRows: Boolean
+  ): QueryResult
 
   /** Start the interactive REPL, or run its `-c`/`-f` commands */
   protected def startREPL(opt: WvletREPLOption): Unit
@@ -129,7 +134,16 @@ trait WvletCliCommands extends LogSupport:
       runOpt.format.toLowerCase match
         case "csv" =>
           // CSV covers the final tabular result; test/command outcomes have no tabular shape
-          WvletCliCommands.lastTableRows(result).map(WvletCliCommands.toCsv).getOrElse("")
+          val table = WvletCliCommands.lastTableRows(result)
+          // A remote server returns at most its client's row limit
+          table
+            .filter(_.isTruncated)
+            .foreach { t =>
+              Console
+                .err
+                .println(f"Warning: wrote the first ${t.rows.size}%,d of ${t.rowCountText}")
+            }
+          table.map(WvletCliCommands.toCsv).getOrElse("")
         case "box" | "" =>
           result.toPrettyBox()
         case other =>
@@ -162,7 +176,7 @@ trait WvletCliCommands extends LogSupport:
       // credentials: no local engine or compilation involved
       WvletCliCommands.runOnRemoteServer(opt, engine)
     else
-      runLocally(opt, profile)
+      runLocally(opt, profile, allRows = runOpt.format.equalsIgnoreCase("csv"))
 
 end WvletCliCommands
 

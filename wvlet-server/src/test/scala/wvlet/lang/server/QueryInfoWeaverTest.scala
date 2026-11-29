@@ -25,6 +25,14 @@ class QueryInfoWeaverTest extends UniTest:
     back.rows(1)(1) shouldBe null
   }
 
+  test("read a result of a server without hasMoreRows") {
+    val codec = Weaver.of[ApiQueryResult]
+    val old   = codec.fromJson("""{"schema":[],"rows":[],"actualTotalRows":3}""")
+    (old.totalRows, old.hasMoreRows, old.isTruncated) shouldBe (3, false, true)
+    val r = ApiQueryResult(Nil, Nil, Some(10000), hasMoreRows = true)
+    codec.fromJson(codec.toJson(r)).hasMoreRows shouldBe true
+  }
+
   test("weave QueryInfo with a structured result") {
     val q = QueryInfo(
       queryId = QueryIdGenerator().next(),

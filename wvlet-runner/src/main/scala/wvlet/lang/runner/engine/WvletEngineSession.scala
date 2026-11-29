@@ -321,11 +321,20 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
   /** Names of the registered tables */
   def tableNames: Seq[String] = engine.catalog.tableNames
 
-  /** Execute a query relation, returning at most `rowLimit` rows */
-  def execute(r: Relation, rowLimit: Int)(using ctx: Context): TableRows = EngineTableRows.of(
-    run(r),
-    rowLimit
-  )
+  /**
+    * Execute a query relation, returning at most `rowLimit` rows and holding no others. Without
+    * `exactTotal`, a query of many rows stops early ([[WvletEngineSession.MaxCountedRows]])
+    */
+  def execute(r: Relation, rowLimit: Int, exactTotal: Boolean = true)(using
+      ctx: Context
+  ): TableRows =
+    val result =
+      if rowLimit == Int.MaxValue then
+        run(r)
+      else
+        val cap = Option.when(!exactTotal)(WvletEngineSession.MaxCountedRows)
+        guarded(engine.executeHead(r, rowLimit, cap))
+    EngineTableRows.of(result, rowLimit)
 
   /**
     * Run a write statement: `save to <table>`, `append to <table>` (plain and keyed), and `delete`
@@ -719,6 +728,9 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
 end WvletEngineSession
 
 object WvletEngineSession:
+  /** The rows a displayed result is counted up to; past them, its total is a lower bound */
+  val MaxCountedRows: Long = 10000L
+
   val connectorType: String = "wvlet"
 
   /**

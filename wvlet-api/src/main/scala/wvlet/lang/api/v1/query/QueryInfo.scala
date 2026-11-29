@@ -34,10 +34,12 @@ case class QueryInfo(
 case class QueryResult(
     schema: Seq[Column],
     rows: Seq[Seq[Any]],
-    actualTotalRows: Option[Int] = None
+    actualTotalRows: Option[Int] = None,
+    /** The query stopped early: it has more than `actualTotalRows` rows */
+    hasMoreRows: Boolean = false
 ):
   def totalRows: Int       = actualTotalRows.getOrElse(rows.size)
-  def isTruncated: Boolean = actualTotalRows.exists(_ >= rows.size)
+  def isTruncated: Boolean = hasMoreRows || totalRows > rows.size
 
 case class Column(name: String, typeName: String)
 

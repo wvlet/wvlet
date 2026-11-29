@@ -82,6 +82,27 @@ class PlanExecutorWvletEngineTest extends UniTest:
     t.rows.map(_("name")) shouldBe List("b", "c")
   }
 
+  // 15000 rows
+  test("stop counting the rows of a displayed result") {
+    val t = tables(run("from tpch.tiny.orders")).last
+    (t.rows.size, t.totalRows, t.hasMoreRows, t.isTruncated) shouldBe (40, 10000, true, true)
+    t.rowCountText shouldBe "10,000+ rows"
+    val small = tables(run("from tpch.tiny.nation")).last
+    (small.rows.size, small.totalRows, small.hasMoreRows, small.isTruncated) shouldBe
+      (25, 25, false, false)
+  }
+
+  test("count every row for a test, also inside debug and before a save") {
+    for q <- Seq(
+        "from tpch.tiny.orders test _.size should be 15000",
+        "from tpch.tiny.orders debug { select o_orderkey test _.size should be 15000 }",
+        "from tpch.tiny.orders test _.size should be 15000 save to counted_orders"
+      )
+    do
+      val r = run(q)
+      r.getAllErrors shouldBe Nil
+  }
+
   test("evaluate test statements on engine results") {
     val result = run("""from [[1], [2], [3]] as t(a)
                        |agg _.count as n

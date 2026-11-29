@@ -82,10 +82,11 @@ object ExecutionPlanner extends Phase("execution-plan"):
               plans += queryExecutePlan(q)
               plans ++= tests.map(ExecuteTest(_))
             case _ =>
+              // Evaluate inner query, debug, and test expressions first, so that the statement's
+              // own result comes last: CSV output and the server return the last table
+              plans += plan(q.child, false)
               if evalQuery then
                 plans += queryExecutePlan(q)
-              // Evaluate inner query, debug, and test expressions
-              plans += plan(q.child, false)
           ExecutionPlan(plans.result())
         case r: Relation =>
           val plans = List.newBuilder[ExecutionPlan]

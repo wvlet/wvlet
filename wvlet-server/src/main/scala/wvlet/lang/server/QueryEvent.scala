@@ -33,6 +33,8 @@ enum QueryEventType:
   *   Time from start to completion
   * @param resultRows
   *   Rows of the final tabular result, on a FINISHED query that returns one
+  * @param hasMoreRows
+  *   The query stopped early: its result has more than `resultRows` rows
   */
 case class QueryEvent(
     eventType: QueryEventType,
@@ -48,6 +50,7 @@ case class QueryEvent(
     queuedMillis: Option[Long] = None,
     runMillis: Option[Long] = None,
     resultRows: Option[Int] = None,
+    hasMoreRows: Boolean = false,
     errorMessage: Option[String] = None,
     query: Option[String] = None
 )

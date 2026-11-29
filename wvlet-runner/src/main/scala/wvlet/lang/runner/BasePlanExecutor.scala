@@ -98,7 +98,65 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
 
   end executeSelectedStatement
 
+  private var executing = false
+
+  // Whether the statement being executed reads its results' row counts (`test _.size`)
+  private var countsRows = false
+
+  /** Whether query results must count all their rows, instead of stopping early */
+  protected def needsExactTotal: Boolean = countsRows
+
+  // The query whose result is printed in full (`run --format csv`), in the statement being executed
+  private var finalQuery: Option[ExecuteQuery] = None
+
+  /** Whether the last query of a statement returns every row, instead of the displayed ones */
+  protected def finalQueryAllRows: Boolean = false
+
+  /** The last query of `e`, which is not one of its debug blocks */
+  private def lastQuery(e: ExecutionPlan): Option[ExecuteQuery] =
+    e match
+      case q: ExecuteQuery =>
+        Some(q)
+      case ExecuteSave(_, q) =>
+        lastQuery(q)
+      case ExecuteFor(_, body) =>
+        lastQuery(body)
+      case ExecuteTasks(tasks) =>
+        tasks.reverseIterator.flatMap(lastQuery).nextOption()
+      case _ =>
+        None
+
+  private def readsRowCount(e: ExecutionPlan): Boolean =
+    e match
+      case _: ExecuteTest =>
+        true
+      case ExecuteDebug(_, d) =>
+        readsRowCount(d)
+      case ExecuteSave(_, q) =>
+        readsRowCount(q)
+      case ExecuteFor(_, body) =>
+        readsRowCount(body)
+      case ExecuteTasks(tasks) =>
+        tasks.exists(readsRowCount)
+      case _ =>
+        false
+
   def execute(executionPlan: ExecutionPlan, context: Context): QueryResult =
+    val (outerCounts, outerFinal) = (countsRows, finalQuery)
+    // A debug block inside a statement runs here too, and keeps the statement's final query
+    val nested = executing
+    executing = true
+    countsRows = outerCounts || readsRowCount(executionPlan)
+    if finalQueryAllRows && !nested then
+      finalQuery = lastQuery(executionPlan)
+    try
+      executePlan(executionPlan, context)
+    finally
+      countsRows = outerCounts
+      finalQuery = outerFinal
+      executing = nested
+
+  private def executePlan(executionPlan: ExecutionPlan, context: Context): QueryResult =
     var lastResult: QueryResult = QueryResult.empty
     val results                 = List.newBuilder[QueryResult]
 
@@ -134,8 +192,11 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
 
     def process(e: ExecutionPlan)(using ctx: Context): QueryResult =
       e match
-        case ExecuteQuery(plan) =>
-          report(executeQuery(plan))
+        case q @ ExecuteQuery(plan) =>
+          if finalQuery.exists(_ eq q) then
+            report(executeQueryAllRows(plan))
+          else
+            report(executeQuery(plan))
         case ExecuteSave(save, queryPlan) =>
           // Evaluate test/debug if exists
           report(process(queryPlan))
@@ -190,7 +251,7 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
     else
       aggregated
 
-  end execute
+  end executePlan
 
   private def executeDebug(debugPlan: ExecuteDebug)(using context: Context): QueryResult =
     val result = execute(debugPlan.debugExecutionPlan, context)

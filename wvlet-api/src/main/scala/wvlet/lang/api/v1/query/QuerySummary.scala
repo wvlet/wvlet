@@ -39,6 +39,8 @@ case class QueryMemory(tracked: Boolean = false, reservedBytes: Long = 0L, peakB
   *   Time since start: up to now for a running query
   * @param resultRows
   *   Rows of the final tabular result of a finished query
+  * @param hasMoreRows
+  *   The query stopped early: its result has more than `resultRows` rows
   * @param errorMessage
   *   The first error of a failed query
   */
@@ -54,6 +56,7 @@ case class QuerySummary(
     queuedMillis: Long = 0L,
     runMillis: Option[Long] = None,
     resultRows: Option[Int] = None,
+    hasMoreRows: Boolean = false,
     errorMessage: Option[String] = None,
     memory: QueryMemory = QueryMemory()
 )

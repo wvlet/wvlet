@@ -81,10 +81,22 @@ case class TableRows(
     schema: RelationType,
     rows: Seq[ListMap[String, Any]],
     totalRows: Int,
-    positionalRows: Option[Seq[IndexedSeq[Any]]] = None
+    positionalRows: Option[Seq[IndexedSeq[Any]]] = None,
+    /** The query stopped early: it has more than `totalRows` rows */
+    hasMoreRows: Boolean = false
 ) extends QueryResult:
-  def isTruncated: Boolean = rows.size < totalRows
-  def toJsonLines: String  =
+  def isTruncated: Boolean = hasMoreRows || rows.size < totalRows
+
+  /** The total as text: `12 rows`, or `10,000+ rows` when the query stopped early */
+  def rowCountText: String =
+    f"${totalRows}%,d${
+        if hasMoreRows then
+          "+"
+        else
+          ""
+      } rows"
+
+  def toJsonLines: String =
     val codec     = summon[Weaver[ListMap[String, Any]]]
     val jsonLines = rows
       .map { row =>

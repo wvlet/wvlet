@@ -283,7 +283,9 @@ class EditorPanel(editor: EditorState) extends RxElement:
             run
               .info
               .flatMap(_.result)
-              .map(r => span(cls -> "wv-muted", s"${Fmt.count(r.totalRows)} rows"))
+              .map(r =>
+                span(cls -> "wv-muted", s"${Fmt.rowCount(r.totalRows, r.hasMoreRows)} rows")
+              )
               .getOrElse(span())
           ),
           run.error match

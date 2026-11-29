@@ -370,6 +370,7 @@ class QueryService(
       queuedMillis = millis(s.createdAt, leftQueueAt.getOrElse(now)),
       runMillis = info.startedAt.map(st => millis(st, info.completedAt.getOrElse(now))),
       resultRows = info.result.map(_.totalRows),
+      hasMoreRows = info.result.exists(_.hasMoreRows),
       errorMessage = info.errors.headOption.map(_.message),
       memory = s.recorder.memory
     )
@@ -551,6 +552,7 @@ class QueryService(
           c  <- info.completedAt
         yield millis(st, c),
       resultRows = info.result.map(_.totalRows),
+      hasMoreRows = info.result.exists(_.hasMoreRows),
       errorMessage = info.errors.headOption.map(_.message),
       query = query
     )
@@ -580,7 +582,8 @@ class QueryService(
     ApiQueryResult(
       schema = fields.map(f => Column(f.name.name, f.dataType.typeDescription)).toSeq,
       rows = t.rows.map(row => fields.map(f => row.getOrElse(f.name.name, null)).toSeq).toSeq,
-      actualTotalRows = Some(t.totalRows)
+      actualTotalRows = Some(t.totalRows),
+      hasMoreRows = t.hasMoreRows
     )
 
 end QueryService

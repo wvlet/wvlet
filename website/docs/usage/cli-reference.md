@@ -132,7 +132,7 @@ wvlet run [options] [query]
 | `-t, --target <type>` | Engine to run on: `wvlet` (the in-process [wvlet engine](../engines/wvlet-engine.md), default without `--profile`), duckdb, trino |
 | `-p, --profile <name>` | Run with a connection profile |
 | `--catalog <name>`, `--schema <name>` | Override the default engine's catalog and schema |
-| `--format <type>` | Output format: `box` (default) or `csv` (the last result) |
+| `--format <type>` | Output format: `box` (default, the first 40 rows; on the wvlet engine, results of more than 10,000 rows are not counted to the end) or `csv` (every row of the last result) |
 | `--host`, `--port`, `--user`, `--https` | Connect to a Trino coordinator, or with `-t wvlet` to a remote [wvlet server](remote-server.md). Passwords and tokens come from the profile only |
 
 A failed `test` assertion or statement makes `wvlet run` exit with status 1 after printing all results.

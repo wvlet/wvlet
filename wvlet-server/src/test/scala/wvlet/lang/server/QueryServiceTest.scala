@@ -107,6 +107,19 @@ class QueryServiceTest extends UniTest:
     result.actualTotalRows shouldBe Some(5)
   }
 
+  test("return the statement's result, not a tested intermediate") {
+    val response = service.enqueue(
+      QueryRequest(
+        query =
+          "from [[1], [2], [3]] as t(x) test _.size should be 3 where x > 1 select x * 10 as y",
+        isDebugRun = true
+      )
+    )
+    val info = awaitCompletion(response.queryId)
+    info.status shouldBe QueryStatus.FINISHED
+    info.result.map(_.schema.map(_.name)) shouldBe Some(List("y"))
+  }
+
   test("report failures with error details and no result") {
     val response = service.enqueue(QueryRequest(query = "from table_that_does_not_exist_xyz"))
     val info     = awaitCompletion(response.queryId)

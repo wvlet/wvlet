@@ -318,10 +318,13 @@ class PrettyBoxFormat(maxWidth: Option[Int], maxColWidth: Int)
         .mkString("├─", "─┴─", "─┤")
     if tableRows.isTruncated then
       rows +=
-        alignLeft(f"${tableRows.totalRows}%,d rows (${tableRows.rows.size}%,d shown)", width)
-          .mkString("│ ", "", " │")
+        alignLeft(f"${tableRows.rowCountText} (${tableRows.rows.size}%,d shown)", width).mkString(
+          "│ ",
+          "",
+          " │"
+        )
     else
-      rows += alignLeft(f"${tableRows.totalRows}%,d rows", width).mkString("│ ", "", " │")
+      rows += alignLeft(tableRows.rowCountText, width).mkString("│ ", "", " │")
 
     rows +=
       maxColSize

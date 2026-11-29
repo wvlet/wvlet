@@ -42,8 +42,13 @@ object EngineTableRows:
       // Duplicate column names collapse in a row map: keep the positional rows too
       val rows = result.toExternalRows(rowLimit)
       val maps = rows.map(r => ListMap.from(names.indices.map(i => names(i) -> r(i))))
-      TableRows(schema, maps, result.numRows, Some(rows))
+      TableRows(schema, maps, result.numRows, Some(rows), result.hasMoreRows)
     else
-      TableRows(schema, result.toRowMaps(rowLimit), result.numRows)
+      TableRows(
+        schema,
+        result.toRowMaps(rowLimit),
+        result.numRows,
+        hasMoreRows = result.hasMoreRows
+      )
 
 end EngineTableRows
