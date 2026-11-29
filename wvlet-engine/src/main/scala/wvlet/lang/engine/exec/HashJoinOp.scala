@@ -190,6 +190,12 @@ final class JoinBuild(
   /** Whether narrow flat entries fit the row number in fewer bits (`narrow_join_entries`) */
   var narrowEntries: Boolean = true
 
+  /**
+    * Whether a flat table of one-Long entries may take twice [[LongJoinTable.MaxSlots]] slots
+    * (`large_flat_tables`)
+    */
+  var largeFlatTables: Boolean = true
+
   /** Whether the key steps of a large build run on the runner too (`parallel_join_keys`) */
   var parallelKeys: Boolean = true
 
@@ -323,10 +329,19 @@ final class JoinBuild(
       else
         (Array[Vec](packer.pack(rawKeys, build.size, keySteps)), IndexedSeq(PType.Int64))
     chain = JoinBuildSteps.filledInts(build.size, -1, steps)
+    // What a flat table past LongJoinTable.MaxSlots takes beyond the bytes reserved ahead for it
+    val largeTable = memory.child()
     if directIndex && types.size == 1 && !nullKeys then
       buildDirect(keyVecs(0), types(0), valid, nv, steps)
     if directHeads == null && flatTable && types.size == 1 && !nullKeys then
-      buildFlat(keyVecs(0), types(0), valid, nv, keySteps)
+      buildFlat(
+        keyVecs(0),
+        types(0),
+        valid,
+        nv,
+        keySteps,
+        JoinBuild.reserveLargeTable(largeTable, rows, spillable)
+      )
     if directHeads == null && flat == null then
       buildHashed(keyVecs, types, valid, nv)
     if trackMatches then
@@ -342,6 +357,7 @@ final class JoinBuild(
         else
           MemoryContext.estimatedBytes(keyVecs(0))
       )
+    largeTable.release()
     if spillable then
       // The table and its rows, counted at their sizes, replace the input's ahead reservation
       val held = MemoryContext.estimatedBytes(build) + structure
@@ -490,7 +506,14 @@ final class JoinBuild(
   end buildDirect
 
   /** The [[LongJoinTable]] of a single Int32 / Date / Int64 key; leaves `flat` null otherwise */
-  private def buildFlat(key: Vec, t: PType, valid: Array[Int], nv: Int, steps: TaskRunner): Unit =
+  private def buildFlat(
+      key: Vec,
+      t: PType,
+      valid: Array[Int],
+      nv: Int,
+      steps: TaskRunner,
+      reserveLarge: Long => Unit
+  ): Unit =
     if !(t == PType.Int32 || t == PType.Date || t == PType.Int64) then
       return
     val store = GroupTable.KeyStore(t)
@@ -538,9 +561,11 @@ final class JoinBuild(
       runner,
       missFilter,
       fitRowBits = narrowEntries,
-      parallelSteps = !(steps eq TaskRunner.Sequential)
+      parallelSteps = !(steps eq TaskRunner.Sequential),
+      largeTables = largeFlatTables,
+      reserveLarge = reserveLarge
     )
-    // A null table: a skewed build, which GroupTables take
+    // A null table: a skewed build, or one past the size limit, which GroupTables take
     if table != null then
       directStore = store
       uniqueKeys = unique
@@ -740,6 +765,25 @@ object JoinBuild:
     */
   private[exec] def inputBytes(b: Batch): Long =
     2 * MemoryContext.estimatedBytes(b) + b.size.toLong * (8L + 4L + 4L + HashedBytesPerRow)
+
+  /**
+    * Reserves in `memory`, before it is allocated, what a large flat table's bytes take beyond the
+    * bytes already reserved ahead per row: [[HashedBytesPerRow]] when spillable, otherwise
+    * [[IndexBytesPerRow]] without the chain's 4. Not refused past the spill threshold: the input is
+    * already in memory, and GroupTables would take more
+    */
+  private[exec] def reserveLargeTable(
+      memory: MemoryContext,
+      rows: Long,
+      spillable: Boolean
+  ): Long => Unit =
+    bytes =>
+      val ahead =
+        if spillable then
+          rows * HashedBytesPerRow
+        else
+          rows * (IndexBytesPerRow - 4L)
+      memory.reserve(math.max(0L, bytes - ahead))
 
   /** Builds with fewer rows use one hash table, built on the calling thread */
   def MinParallelRows: Int = sys

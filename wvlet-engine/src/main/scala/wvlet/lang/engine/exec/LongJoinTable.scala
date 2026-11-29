@@ -233,8 +233,23 @@ object LongJoinTable:
     */
   inline val MaxSlotsPerRow = 8
 
-  /** The most slots of a table, so that the indexes of two-Long entries fit in an Int */
+  /**
+    * The most slots of a table, so that the indexes of two-Long entries fit in an Int. With
+    * `largeTables` (`large_flat_tables`), one-Long entries take twice as many: the same 4 GB
+    */
   inline val MaxSlots = 1L << 28
+
+  /**
+    * The most slots per build row of a table past [[MaxSlots]]: balanced partitions take at most 4
+    * and a little for uneven ones, so it takes at most 40 bytes per row, less than GroupTables do
+    */
+  inline val MaxSlotsPerRowLarge = 5
+
+  /**
+    * How full the largest region of a table past [[MaxSlots]] may be to take half the slots, with
+    * `largeTables`: TPC-H q9's 150M-row build at SF100 fills 56% and probes as fast as half full
+    */
+  inline val LargeRegionLoad = 0.6
 
   /**
     * The smallest table, in bytes of entries, that keeps a Bloom filter with `missFilter`: smaller
@@ -267,7 +282,12 @@ object LongJoinTable:
     * [[MaxSlotsPerRow]] slots per row (partitions skewed by a frequent key) or [[MaxSlots]] slots.
     * With `missFilter`, a table of at least `minFilterBytes` of entries also keeps a Bloom filter
     * of its keys. With `fitRowBits` (`narrow_join_entries`), narrow entries give the row only the
-    * bits the build rows need
+    * bits the build rows need.
+    *
+    * With `largeTables`, a table of one-Long entries may take up to 2 * `maxSlots` slots, at most
+    * [[MaxSlotsPerRowLarge]] per row past `maxSlots`, and its regions may be fuller than half
+    * ([[LargeRegionLoad]]) when that halves the table. `reserveLarge` gets the bytes of a table
+    * that is, or at half full would be, past `maxSlots` before it is allocated
     */
   def build(
       key: Array[Long],
@@ -278,7 +298,10 @@ object LongJoinTable:
       missFilter: Boolean = false,
       minFilterBytes: Long = MinMissFilterBytes,
       fitRowBits: Boolean = true,
-      parallelSteps: Boolean = false
+      parallelSteps: Boolean = false,
+      largeTables: Boolean = false,
+      maxSlots: Long = MaxSlots,
+      reserveLarge: Long => Unit = _ => ()
   ): (LongJoinTable, Boolean) =
     val parts = rowsOf.length
     // With `parallelSteps` (`parallel_join_keys`), each partition's task takes its key range and
@@ -320,22 +343,33 @@ object LongJoinTable:
       else
         hi - lo
     // Regions at most half full
-    val regionBits = math.max(
+    val halfFullBits = math.max(
       3,
       64 - java.lang.Long.numberOfLeadingZeros(math.max(1L, maxRows * 2L - 1))
     )
-    val slots = parts.toLong << regionBits
-    if slots > MaxSlots || slots > math.max(1024L, rows * MaxSlotsPerRow) then
-      return (null, false)
     val rowBits = rowBitsOf(math.max(1, key.length), fitRowBits)
     val width   =
       if fitsNarrow(range, rowBits) then
         1
       else
         2
-    val entries = new Array[Long](width * slots.toInt)
-    if !inParts then
-      java.util.Arrays.fill(entries, Empty)
+    def maxRowsAt(bits: Int): Double = LargeRegionLoad * (1L << bits)
+    val large      = largeTables && width == 1 && (parts.toLong << halfFullBits) > maxSlots
+    val regionBits =
+      if large && maxRows <= maxRowsAt(halfFullBits - 1) then
+        halfFullBits - 1
+      else
+        halfFullBits
+    val slots     = parts.toLong << regionBits
+    val slotLimit =
+      if largeTables && width == 1 then
+        2 * maxSlots
+      else
+        maxSlots
+    if slots > slotLimit || slots > math.max(1024L, rows * MaxSlotsPerRow) then
+      return (null, false)
+    if large && slots > rows * MaxSlotsPerRowLarge then
+      return (null, false)
     // About 8 bits (an eighth of a word) per key of the largest partition, rounded up: 1.75x faster
     // probes of 2.9M keys that miss 90% of the time than 16 or 4 bits
     val bloomBits =
@@ -343,6 +377,16 @@ object LongJoinTable:
         64 - java.lang.Long.numberOfLeadingZeros(math.max(1L, (maxRows + 7L) / 8 - 1))
       else
         0
+    if large then
+      val bloomBytes =
+        if bloomBits > 0 then
+          (parts.toLong << bloomBits) * 8L
+        else
+          0L
+      reserveLarge(width * slots * 8L + bloomBytes)
+    val entries = new Array[Long](width * slots.toInt)
+    if !inParts then
+      java.util.Arrays.fill(entries, Empty)
     val bloom =
       if bloomBits > 0 then
         new Array[Long](parts << bloomBits)

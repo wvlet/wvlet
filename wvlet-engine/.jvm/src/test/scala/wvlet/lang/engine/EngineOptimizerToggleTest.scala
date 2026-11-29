@@ -178,6 +178,9 @@ class EngineOptimizerToggleTest extends UniTest:
     // LongJoinTableTest checks that both entry layouts find the same rows
     Optimization.NarrowJoinEntries ->
       "Changes how a flat join table lays out its entries, not the plan",
+    // LongJoinTableTest checks the size limit with and without the flag
+    Optimization.LargeFlatTables ->
+      "Changes how many slots a flat join table may take, not the plan",
     // EngineScanRowFiltersTest checks that the flag skips the row groups holding no build key
     Optimization.KeySetRowGroups ->
       "Changes which row groups a probe scan reads by its join filters' keys, not the plan",

@@ -1363,6 +1363,15 @@ enum Optimization(val name: String):
     */
   case SpillTailLocalBuilds extends Optimization("spill_tail_local_builds")
 
+  /**
+    * A flat join table whose entries take one Long may hold 2^29 slots (4 GB) instead of 2^28, or
+    * fill its regions up to 60% instead of half when that halves the table, so builds of 134M to
+    * about 320M rows keep it instead of falling back to per-partition hash tables. Its size is
+    * reserved before it is allocated. TPC-H q9 at SF100 builds on 150M orders. Changes no plan, and
+    * nothing for balanced builds below 107M rows
+    */
+  case LargeFlatTables extends Optimization("large_flat_tables")
+
 end Optimization
 
 object Optimization:
