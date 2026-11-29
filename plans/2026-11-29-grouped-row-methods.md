@@ -46,6 +46,6 @@ Lane: Standard. Query results change for users. No always-gate area.
 
 ## Known limits
 
-- Qualified columns (`g.n.abs.sum`) stay empty, with or without `group by`: a separate name resolution bug, noted in the Parquet session's plan.
+- Qualified columns (`g.n.abs.sum`) were a separate name resolution bug, fixed in #2685. They resolve with both changes.
 - `order by n.abs.sum` after `agg` stays unresolved. The engine rejects any aggregation there, but on DuckDB and Trino the query would be valid.
 - A SQL aggregate outside the list (an engine's own function) keeps today's behavior.

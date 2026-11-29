@@ -134,6 +134,13 @@ class GroupedRowMethodTest extends UniTest:
     grouped("[s, s].get(1).trim.max") shouldContain "max(trim([s, s][1])) as a"
   }
 
+  test("resolve row methods of a qualified column") {
+    grouped("ev.n.abs.sum") shouldContain "sum(abs(ev.n)) as a"
+    grouped("ev.s.length.max", DBType.Trino) shouldContain "max(length(ev.s)) as a"
+    grouped("s.max_by(ev.n.abs)") shouldContain "max_by(s, abs(ev.n))"
+    grouped("ev.n.round.sum") shouldContain "sum(round(ev.n,0)) as a"
+  }
+
   test("keep the type of a bare grouped column") {
     grouped("n.avg.from_unixtime") shouldContain "make_timestamp(cast(avg(n) as bigint) * 1000000)"
   }
