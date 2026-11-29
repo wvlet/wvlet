@@ -156,6 +156,8 @@ object BenchContents:
         s"n${l}"
       case d: JBigDecimal =>
         s"n${d.toPlainString}"
+      case i: java.math.BigInteger =>
+        s"n${i}"
       case d: Double =>
         s"f${d}"
       case f: Float =>

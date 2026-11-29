@@ -18,9 +18,9 @@ import java.math.BigDecimal as JBigDecimal
 /**
   * Compares two engine results by raw engine values: types, value classes (`1` is not `1L`, also
   * inside lists and maps), decimal scales, and the sign of zero must match, unlike in
-  * [[EngineConformance]], whose normalization prints nested values as text. Rows are compared as
-  * multisets. Only doubles may differ, by a relative 1e-9: the order of additions depends on how
-  * the rows are split
+  * [[EngineConformance]], which ignores decimal scales and the width of top-level integers. Rows
+  * are compared as multisets. Only doubles may differ, by a relative 1e-9: the order of additions
+  * depends on how the rows are split
   */
 object RawRows:
 
