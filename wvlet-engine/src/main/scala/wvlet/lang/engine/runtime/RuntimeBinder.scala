@@ -327,16 +327,30 @@ class RuntimeBinder(planner: Planner):
     val schema = alias.map(a => src.schema.withQualifier(a)).getOrElse(src.schema)
     RuntimePlan.Scan(src, columnsOf(schema))
 
+  // The CTEs whose bodies are being bound, to find one that reads itself
+  private var openCTEs: List[AliasedRelation] = Nil
+
   private def table(name: String, fullName: String): RuntimePlan =
     planner.cteDef(name) match
+      case Some(d) if openCTEs.exists(_ eq d) =>
+        throw StatusCode
+          .NOT_IMPLEMENTED
+          .newException(
+            s"The CTE ${name} reads itself, and recursive CTEs are not supported by the wvlet " +
+              "engine. To read a table or an outer CTE of the same name, rename this CTE. To run " +
+              "a recursive CTE, use a SQL engine (e.g. -t duckdb)"
+          )
       case Some(d) =>
-        planner.sharedCTE(name) match
-          case Some(cte) =>
-            RuntimePlan.CTERef(cte, columnsOf(cte.readerSchema))
-          case None =>
-            // A CTE read once (or every CTE, with share_ctes off) is inlined: its body binds in
-            // place, so that the passes see through it
-            aliased(d)
+        openCTEs = d :: openCTEs
+        try
+          planner.sharedCTE(name) match
+            case Some(cte) =>
+              RuntimePlan.CTERef(cte, columnsOf(cte.readerSchema))
+            case None =>
+              // A CTE read once (or every CTE, with share_ctes off) is inlined: its body binds in
+              // place, so that the passes see through it
+              aliased(d)
+        finally openCTEs = openCTEs.tail
       case None =>
         scan(planner.tableSource(name, fullName), Some(name))
 

@@ -575,6 +575,12 @@ class Planner(
                 c.bound = runtimeBinder.bind(d)
                 c.body = optimizeRuntime(c.bound)
                 c.visibleColumns = c.body.output.size
+              catch
+                case e: Throwable =>
+                  // A caller can catch the error and bind another read, which must not find this
+                  cteRefs -= key
+                  deferredCTEs -= c
+                  throw e
               finally
                 bindingCTEs = bindingCTEs.tail
               c
@@ -582,6 +588,8 @@ class Planner(
         Some(cte)
       case _ =>
         None
+
+  end sharedCTE
 
   /**
     * The bound root plan with its equalities between readers of a shared CTE on a string key
