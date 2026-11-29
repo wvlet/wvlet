@@ -85,6 +85,7 @@ class OptimizerOptionsTest extends UniTest:
         "dimension_group_ids",
         "late_columns",
         "eager_distinct",
+        "outer_count_pushdown",
         "implied_join_equalities",
         "prefix_like_selectivity",
         "constant_list_selectivity",

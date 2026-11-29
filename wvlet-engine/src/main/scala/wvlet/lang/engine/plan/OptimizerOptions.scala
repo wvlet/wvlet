@@ -369,6 +369,14 @@ enum Optimization(val name: String):
   case EagerDistinct extends Optimization("eager_distinct")
 
   /**
+    * With [[EagerAggregation]], an aggregation of counts over an outer join, grouped by columns of
+    * the preserved side, counts the other side's rows per join key before the join
+    * ([[wvlet.lang.engine.runtime.OuterCounts]]): TPC-H q13 counts its orders per customer key and
+    * joins the counts to the customers
+    */
+  case OuterCountPushdown extends Optimization("outer_count_pushdown")
+
+  /**
     * The join search also joins inputs by the equalities that follow from the written ones: column
     * equalities of inner joins form equivalence classes, and every two columns of a class on
     * different inputs may be a join key ([[wvlet.lang.engine.plan.JoinEdge.eqClass]]). A join keys
