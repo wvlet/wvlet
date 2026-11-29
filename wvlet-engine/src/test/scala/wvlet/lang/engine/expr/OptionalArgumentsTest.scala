@@ -106,6 +106,33 @@ object OptionalCases:
     OptionalCase("array_length", Seq(Seq(1L, 2L, 3L, 4L, 5L), null), null)
   )
 
+  /** The trims without characters remove space separators only */
+  val spaces: Seq[OptionalCase] =
+    val removed = (Seq(0x20, 0xa0, 0x1680, 0x202f, 0x205f, 0x3000) ++ (0x2000 to 0x200a)).map(
+      _.toChar
+    )
+    val kept = ((0x01 to 0x1f) ++ Seq(0x7f, 0x85, 0x180e, 0x200b, 0x2028, 0x2029, 0x2060, 0xfeff))
+      .map(_.toChar)
+    val padding = removed.mkString
+    (removed.map(c => (c.toString, "")) ++ kept.map(c => (c.toString, c.toString))).flatMap {
+      (c, left) =>
+        Seq(
+          OptionalCase("trim", Seq(s"${c}a${c}b${c}"), s"${left}a${c}b${left}"),
+          OptionalCase("ltrim", Seq(s"${c}a${c}"), s"${left}a${c}"),
+          OptionalCase("rtrim", Seq(s"${c}a${c}"), s"${c}a${left}")
+        )
+    } ++
+      Seq(
+        OptionalCase("trim", Seq(s"${padding}a${padding}"), "a"),
+        OptionalCase("trim", Seq(" \t a \n "), "\t a \n"),
+        OptionalCase("trim", Seq(" 😀 "), "😀"),
+        OptionalCase("ltrim", Seq(padding), ""),
+        OptionalCase("rtrim", Seq(padding), ""),
+        OptionalCase("trim", Seq(""), ""),
+        OptionalCase("trim", Seq(null), null),
+        OptionalCase("ltrim", Seq(null), null)
+      )
+
   val failing: Seq[(String, Seq[Any])] = Seq(
     ("ltrim", Seq("a", 1L)),
     ("rtrim", Seq(1L, "1")),
@@ -150,7 +177,7 @@ class OptionalArgumentsTest extends UniTest:
     .get(0)
 
   test("give DuckDB's results") {
-    val wrong = valid.flatMap { c =>
+    val wrong = (valid ++ spaces).flatMap { c =>
       val v =
         try
           value(c.name, c.args)

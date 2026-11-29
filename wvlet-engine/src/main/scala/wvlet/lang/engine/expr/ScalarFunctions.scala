@@ -543,7 +543,7 @@ object ScalarFunctions:
     }
     reg("trim")(exactly(1, 2)) { args =>
       if args.size == 1 then
-        fn("trim", Seq(str(args.head)), PType.Str)(a => a(0).asInstanceOf[String].trim)
+        fn("trim", Seq(str(args.head)), PType.Str)(a => TrimSpaces.trim(a(0).asInstanceOf[String]))
       else
         fn("trim", Seq(str(args(0)), str(args(1))), PType.Str) { a =>
           OptionalArguments.trim(a(0).asInstanceOf[String], a(1).asInstanceOf[String], true, true)
@@ -563,8 +563,8 @@ object ScalarFunctions:
             )
           )
       }
-    trimFn("ltrim", left = true)(_.dropWhile(_.isWhitespace))
-    trimFn("rtrim", left = false)(_.reverse.dropWhile(_.isWhitespace).reverse)
+    trimFn("ltrim", left = true)(TrimSpaces.ltrim)
+    trimFn("rtrim", left = false)(TrimSpaces.rtrim)
     reg("reverse")(exactly(1)) { args =>
       fn("reverse", Seq(str(args.head)), PType.Str)(a => a(0).asInstanceOf[String].reverse)
     }

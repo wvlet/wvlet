@@ -35,7 +35,7 @@ class RegexOptionsTest extends UniTest:
   private def value(e: VExpr): Any = e.eval(Batch.ofRows(1)).get(0)
 
   test("give DuckDB's results") {
-    val wrong = valid.flatMap { c =>
+    val wrong = (valid ++ folding).flatMap { c =>
       val v =
         try
           value(lookup(c.name, c.args.map(const)))

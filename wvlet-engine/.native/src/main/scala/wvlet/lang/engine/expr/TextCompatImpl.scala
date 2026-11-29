@@ -42,3 +42,5 @@ trait TextCompatImpl extends TextCompat:
     Pattern.compile(p, Pattern.UNIX_LINES | dot | fold)
 
   def regexLookaround: Boolean = false
+
+  def regexCaseFolding: CaseFolding = CaseFolding.Library

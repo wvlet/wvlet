@@ -32,6 +32,9 @@ trait TextCompat:
   /** Whether the platform's regex library has lookahead and lookbehind */
   def regexLookaround: Boolean
 
+  /** How case-insensitive patterns become RE2's */
+  def regexCaseFolding: CaseFolding
+
 /**
   * String functions with DuckDB's semantics, in pure Scala so that they run on every platform.
   * Results against DuckDB are checked in EngineStdlibStringTest

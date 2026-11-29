@@ -31,10 +31,13 @@ private[expr] object OptionalArguments:
 
   /** Remove the characters (code points) in `chars` from the ends of `s` */
   def trim(s: String, chars: String, left: Boolean, right: Boolean): String =
+    // indexOf of a code point: it doesn't match half of a surrogate pair
+    trim(s, left, right)(chars.indexOf(_) >= 0)
+
+  /** Remove the code points `removed` accepts from the ends of `s` */
+  def trim(s: String, left: Boolean, right: Boolean)(removed: Int => Boolean): String =
     var begin = 0
     var end   = s.length
-    // indexOf of a code point: it doesn't match half of a surrogate pair
-    def removed(c: Int) = chars.indexOf(c) >= 0
     if left then
       while begin < end && removed(s.codePointAt(begin)) do
         begin += Character.charCount(s.codePointAt(begin))

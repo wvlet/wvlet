@@ -43,16 +43,19 @@ case class RegexOptions(
   /** The pattern as these options read it */
   def pattern(p: String): Pattern = compiled.synchronized {
     compiled.getOrElseUpdate(
-      p,
-      TextFunctions.compileRegex(
-        if literal then
-          RegexOptions.quote(p)
-        else
-          RegexSyntax.toJava(p, caseInsensitive, TextFunctions.regexLookaround)
-        ,
-        caseInsensitive,
-        dotAll
-      )
+      p, {
+        val re =
+          if literal then
+            RegexOptions.quote(p)
+          else
+            p
+        val folding = TextFunctions.regexCaseFolding
+        TextFunctions.compileRegex(
+          RegexSyntax.toJava(re, caseInsensitive, TextFunctions.regexLookaround, folding),
+          caseInsensitive && folding != CaseFolding.Expanded,
+          dotAll
+        )
+      }
     )
   }
 
@@ -63,7 +66,7 @@ object RegexOptions:
   val Default: RegexOptions = RegexOptions()
 
   // Pattern.quote fails on Scala Native for a text with \E
-  private def quote(text: String): String = text.flatMap { c =>
+  private[expr] def quote(text: String): String = text.flatMap { c =>
     if "\\.+*?()|[]{}^$".indexOf(c) >= 0 then
       s"\\${c}"
     else
