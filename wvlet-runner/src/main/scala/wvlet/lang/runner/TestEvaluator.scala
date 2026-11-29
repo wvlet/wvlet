@@ -29,9 +29,32 @@ import wvlet.lang.model.plan.TestRelation
   */
 object TestEvaluator:
 
-  def evaluate(test: TestRelation, lastResult: QueryResult, workEnv: WorkEnv)(using
-      context: Context
-  ): QueryResult =
+  /** Whether a test reads the rows of the result, not only its size, columns, or display */
+  def readsRows(test: TestRelation): Boolean =
+    var found = false
+    test
+      .testExpr
+      .traverseExpressions {
+        case DotRef(i: Identifier, name, _, _)
+            if i.fullName == "_" && (name.leafName == "rows" || name.leafName == "json") =>
+          found = true
+      }
+    found
+
+  // How much of a value a message shows: elements of a list, and characters of a text
+  private val MaxShownElements = 40
+  private val MaxShownChars    = 4000
+
+  /**
+    * @param displayRowLimit
+    *   the rows that `_.output` displays, when `lastResult` has more
+    */
+  def evaluate(
+      test: TestRelation,
+      lastResult: QueryResult,
+      workEnv: WorkEnv,
+      displayRowLimit: Int = Int.MaxValue
+  )(using context: Context): QueryResult =
 
     given unit: CompilationUnit = context.compilationUnit
 
@@ -51,11 +74,21 @@ object TestEvaluator:
     def pp(x: Any): String =
       x match
         case s: Seq[?] =>
-          s"[${s.map(pp).mkString(", ")}]"
+          val more = s.size - MaxShownElements
+          val tail =
+            if more > 0 then
+              f", ... (${more}%,d more)"
+            else
+              ""
+          s"[${s.iterator.take(MaxShownElements).map(pp).mkString(", ")}${tail}]"
         case null =>
           "null"
         case _ =>
-          x.toString
+          val s = x.toString
+          if s.length <= MaxShownChars then
+            s
+          else
+            f"${s.take(MaxShownChars)}... (${s.length - MaxShownChars}%,d more characters)"
 
     def cmpMsg(op: String, l: Any, r: Any): String =
       (l, r) match
@@ -160,7 +193,7 @@ object TestEvaluator:
                 TestFailure(cmpMsg("did not contain", leftValue, rightValue), e.sourceLocation)
             case _ =>
               WarningResult(
-                s"`contain` operator is not supported for: ${leftValue} and ${rightValue}",
+                s"`contain` operator is not supported for: ${pp(leftValue)} and ${pp(rightValue)}",
                 e.sourceLocation
               )
         case ShouldExpr(TestType.ShouldNotContain, left, right, _) =>
@@ -179,7 +212,7 @@ object TestEvaluator:
                 TestSuccess(cmpMsg("did not contain", leftValue, rightValue), e.sourceLocation)
             case _ =>
               WarningResult(
-                s"`contain` operator is not supported for: ${leftValue} and ${rightValue}",
+                s"`contain` operator is not supported for: ${pp(leftValue)} and ${pp(rightValue)}",
                 e.sourceLocation
               )
         case LessThanOrEq(left, right, _) =>
@@ -199,7 +232,10 @@ object TestEvaluator:
                 )
             }
             .getOrElse {
-              WarningResult(s"Can't compare ${leftValue} and ${rightValue}", e.sourceLocation)
+              WarningResult(
+                s"Can't compare ${pp(leftValue)} and ${pp(rightValue)}",
+                e.sourceLocation
+              )
             }
         case LessThan(left, right, _) =>
           val leftValue  = trim(evalOp(left))
@@ -212,7 +248,10 @@ object TestEvaluator:
                 TestFailure(cmpMsg("was not less than", leftValue, rightValue), e.sourceLocation)
             }
             .getOrElse {
-              WarningResult(s"Can't compare ${leftValue} and ${rightValue}", e.sourceLocation)
+              WarningResult(
+                s"Can't compare ${pp(leftValue)} and ${pp(rightValue)}",
+                e.sourceLocation
+              )
             }
         case GreaterThanOrEq(left, right, _) =>
           val leftValue  = trim(evalOp(left))
@@ -231,7 +270,10 @@ object TestEvaluator:
                 )
             }
             .getOrElse {
-              WarningResult(s"Can't compare ${leftValue} and ${rightValue}", e.sourceLocation)
+              WarningResult(
+                s"Can't compare ${pp(leftValue)} and ${pp(rightValue)}",
+                e.sourceLocation
+              )
             }
         case GreaterThan(left, right, _) =>
           val leftValue  = trim(evalOp(left))
@@ -244,7 +286,10 @@ object TestEvaluator:
                 TestFailure(cmpMsg("was not greater than", leftValue, rightValue), e.sourceLocation)
             }
             .getOrElse {
-              WarningResult(s"Can't compare ${leftValue} and ${rightValue}", e.sourceLocation)
+              WarningResult(
+                s"Can't compare ${pp(leftValue)} and ${pp(rightValue)}",
+                e.sourceLocation
+              )
             }
         case _ =>
           WarningResult(s"Unsupported test expression: ${e}", e.sourceLocation)
@@ -277,7 +322,11 @@ object TestEvaluator:
         case DotRef(i: Identifier, name, _, _) if i.fullName == "_" =>
           name.leafName match
             case "output" =>
-              lastResult.toPrettyBox()
+              lastResult match
+                case t: TableRows =>
+                  t.take(displayRowLimit).toPrettyBox()
+                case other =>
+                  other.toPrettyBox()
             case "columns" =>
               lastResult match
                 case t: TableRows =>
@@ -299,7 +348,12 @@ object TestEvaluator:
             case "rows" =>
               lastResult match
                 case t: TableRows =>
-                  t.rows.map(_.values.toList).toList
+                  // Row maps keep one value of a repeated column name
+                  t.positionalRows match
+                    case Some(rows) =>
+                      rows.map(_.toList).toList
+                    case None =>
+                      t.rows.map(_.values.toList).toList
                 case _ =>
                   List.empty
             case other =>

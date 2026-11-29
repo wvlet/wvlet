@@ -87,6 +87,13 @@ case class TableRows(
 ) extends QueryResult:
   def isTruncated: Boolean = hasMoreRows || rows.size < totalRows
 
+  /** The same result with only its first n rows */
+  def take(n: Int): TableRows =
+    if rows.size <= n then
+      this
+    else
+      copy(rows = rows.take(n), positionalRows = positionalRows.map(_.take(n)))
+
   /** The total as text: `12 rows`, or `10,000+ rows` when the query stopped early */
   def rowCountText: String =
     f"${totalRows}%,d${
@@ -104,6 +111,8 @@ case class TableRows(
       }
       .mkString("\n")
     jsonLines
+
+end TableRows
 
 object TableRows:
   /**
