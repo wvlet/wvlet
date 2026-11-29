@@ -47,6 +47,7 @@ test _.json should contain """{"id":2,"name":"bob"}"""
 
 - Use inline tables (`val t(a, b) = [[...]]`) so a test does not depend on a database.
 - Several `test` lines can follow one query; another query after them starts a new result.
+- A test inside a `debug { ... }` block checks that block's result, and a failure fails the run.
 - `_.output` compares the full box-drawn table; prefer `_.rows` or `_.json`, which do not
   depend on column widths.
 - In the Wvlet repository, `.wv` files under `spec/` are test cases:

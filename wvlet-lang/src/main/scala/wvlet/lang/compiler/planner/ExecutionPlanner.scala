@@ -52,7 +52,12 @@ object ExecutionPlanner extends Phase("execution-plan"):
           ExecutionPlan(plans)
         case d: Debug =>
           val debugPlan = plan(d.debugExpr, evalQuery = true)
-          ExecuteDebug(d, debugPlan)
+          val plans     = List.newBuilder[ExecutionPlan]
+          plans += ExecuteDebug(d, debugPlan)
+          // A test after the block reads the block's input, which passes through
+          if evalQuery then
+            plans += queryExecutePlan(d)
+          ExecutionPlan(plans.result())
         case t: TestRelation =>
           val (tests, nonTestChild) = collectTestChain(t)
           val plans                 = List.newBuilder[ExecutionPlan]

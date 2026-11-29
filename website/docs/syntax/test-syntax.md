@@ -55,6 +55,17 @@ test _.rows should be [
 These tests will be ignored in the default query execution. 
 Only in the test-run mode, these test expressions will be evaluated.  
 
+A test inside a `debug { ... }` block checks the result of that block. Like any other test, it fails the run when it fails. The tables that the block shows do not change the result of the query.
+
+```wvlet
+from 'person.json'
+debug {
+  where age > 20
+  test _.size should be 2
+}
+select name
+```
+
 ## Result Inspection Functions
 
 | Syntax    | Output                                 |
