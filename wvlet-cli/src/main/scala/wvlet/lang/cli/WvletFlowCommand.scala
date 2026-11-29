@@ -136,8 +136,8 @@ class WvletFlowCommand(opts: WvletCliGlobalOption) extends LogSupport:
       args: List[FunctionArg] = Nil
   ): Unit =
     val workEnv = WorkEnv(flowOption.workFolder, opts.logLevel)
-    val loaded  = FlowRunLauncher.loadFlows(flowOption.workFolder, workEnv)
     val profile = flowOption.resolveProfile
+    val loaded  = FlowRunLauncher.loadFlows(flowOption.workFolder, workEnv, Some(profile))
     // System.exit is deferred until the resource block releases the run store
     var failed = false
     withRunStores(flowOption, workEnv) { (store, itemStore) =>
@@ -156,6 +156,8 @@ class WvletFlowCommand(opts: WvletCliGlobalOption) extends LogSupport:
     }
     if failed && !WvletMain.isInSbt then
       System.exit(1)
+
+  end executeFlow
 
   /**
     * `wvlet build` on the JVM: run the planned models as a flow named `build` on the flow executor,
@@ -561,7 +563,7 @@ class WvletFlowCommand(opts: WvletCliGlobalOption) extends LogSupport:
   ): Unit =
     // Validate the retention argument up front, before any flow is loaded or triggered
     val ttlMillis                       = retention.map(parseRetentionMillis)
-    val (flows, compileResult, workEnv) = loadFlows(flowOption)
+    val (flows, compileResult, workEnv) = loadFlows(flowOption, toRun = true)
     val scheduled                       = scheduledFlowsOf(flows)
     if scheduled.isEmpty then
       println("No flows with a schedule: config were found")
@@ -754,7 +756,7 @@ class WvletFlowCommand(opts: WvletCliGlobalOption) extends LogSupport:
           if latest != snapshot then
             snapshot = latest
             try
-              val (newFlows, newResult, _) = loadFlows(flowOption)
+              val (newFlows, newResult, _) = loadFlows(flowOption, toRun = true)
               val newScheduled             = scheduledFlowsOf(newFlows)
               compiled.set((newResult, newScheduled.map((unit, sf) => sf.name -> unit).toMap))
               flowScheduler.reload(newScheduled.map(_._2))
@@ -793,10 +795,16 @@ class WvletFlowCommand(opts: WvletCliGlobalOption) extends LogSupport:
 
   /** Compile all .wv files in the working folder and collect flow definitions */
   private def loadFlows(
-      flowOption: WvletFlowOption
+      flowOption: WvletFlowOption,
+      toRun: Boolean = false
   ): (List[(CompilationUnit, FlowDef)], CompileResult, WorkEnv) =
     val workEnv = WorkEnv(flowOption.workFolder, opts.logLevel)
-    val loaded  = FlowRunLauncher.loadFlows(flowOption.workFolder, workEnv)
+    val loaded  = FlowRunLauncher.loadFlows(
+      flowOption.workFolder,
+      workEnv,
+      // Listing and showing flows needs no valid profile
+      Option.when(toRun)(flowOption.resolveProfile)
+    )
     (loaded.flows, loaded.compileResult, workEnv)
 
   /** Extract the flows that have a cron schedule, paired with their defining units */

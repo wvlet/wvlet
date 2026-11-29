@@ -29,6 +29,7 @@ import wvlet.lang.compiler.pipeline.ModelBuildPlanner
 import wvlet.lang.compiler.pipeline.ModelGraph
 import wvlet.lang.model.plan.FlowDef
 import wvlet.lang.model.plan.ModelDef
+import wvlet.lang.runner.engine.WvletEngineSession
 import wvlet.uni.io.IO
 
 /**
@@ -88,17 +89,23 @@ end ModelBuildPlan
 
 object ModelBuildPlan:
 
-  /** Compile the work folder and plan a build of the selected models */
+  /**
+    * Compile the work folder and plan a build of the selected models. The wvlet engine types the
+    * data files they read when it runs `inProcess`, rather than on a remote server
+    */
   def plan(
       workFolder: String,
       workEnv: WorkEnv,
       selectors: List[String],
-      dbType: DBType
+      dbType: DBType,
+      inProcess: Boolean = true
   ): ModelBuildPlan =
     // Compile for the profile's engine, so the generated DDL (e.g. create or replace) fits it
     val compiler = Compiler(
       CompilerOptions(sourceFolders = List(workFolder), workEnv = workEnv, dbType = dbType)
     )
+    if inProcess && dbType == DBType.Wvlet then
+      WvletEngineSession.typeFilesWithEngine(compiler, workEnv.path)
     val compileResult = compiler.compile()
     // Surface compile errors (e.g. an invalid model config) with their own status code
     compileResult.failureReport.toList match

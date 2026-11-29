@@ -132,7 +132,7 @@ class FlowApiImpl(
         // the run itself executes in the background (an RPC must not block for a whole flow)
         val loaded =
           try
-            val l = FlowRunLauncher.loadFlows(workEnv.path, workEnv)
+            val l = FlowRunLauncher.loadFlows(workEnv.path, workEnv, Some(profile))
             l.find(r.flowName)
             l
           catch

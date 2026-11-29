@@ -1,0 +1,209 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.runner
+
+import wvlet.lang.api.WvletLangException
+import wvlet.lang.api.v1.query.QueryRequest
+import wvlet.lang.catalog.ConnectorConfig
+import wvlet.lang.catalog.Profile
+import wvlet.lang.compiler.CompilationUnit
+import wvlet.lang.compiler.Compiler
+import wvlet.lang.compiler.CompilerOptions
+import wvlet.lang.compiler.DBType
+import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.compiler.query.QueryProgressMonitor
+import wvlet.lang.engine.WvletEngine
+import wvlet.lang.model.DataType
+import wvlet.lang.model.plan.FileRef
+import wvlet.lang.model.plan.FileScan
+import wvlet.lang.runner.engine.WvletEngineSession
+import wvlet.uni.io.IO
+import wvlet.uni.log.LogLevel
+import wvlet.uni.test.UniTest
+
+/**
+  * The in-process engine types the Parquet files that a query reads, so that methods on their
+  * columns resolve. On Node.js and Native without libduckdb, and for folders, globs, and Iceberg
+  * tables everywhere, nothing else does. Checks values: a column typed `any` may give NULL without
+  * an error.
+  */
+class EngineFileSchemaTest extends UniTest:
+  private given QueryProgressMonitor = QueryProgressMonitor.noOp
+
+  private def newFolder(): String =
+    val dir =
+      s"target/engine-file-schema/${System.nanoTime()}-${scala.util.Random.nextInt(1000000)}"
+    IO.createDirectoryIfNotExists(IO.path(dir))
+    IO.currentDirectory.resolve(dir).posixPath
+
+  /** Run `statements` in one session that works in `dir` */
+  private def run(dir: String, statements: String*): Unit =
+    val profile = Profile(
+      "test",
+      List(
+        ConnectorConfig(
+          name = "wvlet",
+          `type` = "wvlet",
+          default = true,
+          properties = Map("warehouse" -> "wh")
+        )
+      )
+    )
+    val runner = PlanScriptRunner(
+      WorkEnv(dir, logLevel = LogLevel.WARN),
+      profile,
+      interactive = false
+    )
+    try statements.foreach { q =>
+        runner.runStatement(QueryRequest(q)).getAllErrors.headOption.foreach(e => throw e)
+      }
+    finally runner.close()
+
+  private val save = "from [[16, 'ab']] as t(n, s)\nsave to"
+
+  private def methodsOf(path: String): String =
+    s"from '${path}'\nselect n.sqrt as a, s.upper as b\ntest _.rows should be [[4.0, 'AB']]"
+
+  test("resolve methods on a Parquet file's columns") {
+    val dir = newFolder()
+    run(dir, s"${save} 'x.parquet'", methodsOf("x.parquet"), methodsOf(s"${dir}/x.parquet"))
+  }
+
+  test("resolve methods on the columns of a folder and a glob") {
+    val dir = newFolder()
+    IO.createDirectoryIfNotExists(IO.path(s"${dir}/d"))
+    run(dir, s"${save} 'd/x.parquet'", methodsOf("d"), methodsOf(s"${dir}/d/*.parquet"))
+  }
+
+  test("resolve methods on the columns of an Iceberg table") {
+    val dir = newFolder()
+    run(
+      dir,
+      s"${save} items",
+      methodsOf("wh/main/items"),
+      methodsOf("wh/main/items/metadata/v1.metadata.json")
+    )
+  }
+
+  test("see the columns of a rewritten folder") {
+    val dir = newFolder()
+    IO.createDirectoryIfNotExists(IO.path(s"${dir}/d"))
+    run(
+      dir,
+      s"${save} 'd/x.parquet'",
+      methodsOf("d"),
+      "from [['cd']] as t(n)\nsave to 'd/x.parquet'",
+      "from 'd'\nselect n.upper as a\ntest _.rows should be [['CD']]"
+    )
+  }
+
+  test("report a missing file when the query runs") {
+    intercept[Exception] {
+      run(newFolder(), "from 'missing.parquet'\nselect n.sqrt as a")
+    }
+  }
+
+  private def compiler(dir: String): Compiler = Compiler(
+    CompilerOptions(sourceFolders = List(dir), workEnv = WorkEnv(dir), dbType = DBType.Wvlet)
+  )
+
+  // The plan's reference to its file: a FileScan when typed
+  private def fileInput(c: Compiler, path: String) =
+    val unit = CompilationUnit.fromWvletString(s"from '${path}'")
+    c.compileSingleUnit(unit).reportAllErrors
+    var typed   = false
+    var untyped = false
+    unit
+      .resolvedPlan
+      .traverse {
+        case f: FileScan =>
+          typed = f.relationType.isResolved && f.relationType.fields.nonEmpty
+        case f: FileRef =>
+          untyped = true
+      }
+    (typed, untyped)
+
+  test("type files for a compiler without a session, and not without the engine") {
+    val dir = newFolder()
+    IO.createDirectoryIfNotExists(IO.path(s"${dir}/d"))
+    run(dir, s"${save} 'd/x.parquet'")
+    val c = compiler(dir)
+    fileInput(c, "d") shouldBe (false, true)
+    WvletEngineSession.typeFilesWithEngine(c, dir)
+    fileInput(c, "d") shouldBe (true, false)
+    // A switch to another catalog takes the engine's answer away
+    c.setDefaultCatalog(compiler(dir).getDefaultCatalog)
+    fileInput(c, "d") shouldBe (false, true)
+  }
+
+  test("leave a metadata.json of no Iceberg table to the JSON analyzer") {
+    val dir = newFolder()
+    IO.writeString(IO.path(s"${dir}/x.metadata.json"), """[{"n": 16}]""")
+    val c = compiler(dir)
+    fileInput(c, "x.metadata.json") shouldBe (true, false)
+    WvletEngineSession.typeFilesWithEngine(c, dir)
+    fileInput(c, "x.metadata.json") shouldBe (true, false)
+  }
+
+  test("build a model that calls methods on a Parquet file's columns") {
+    val dir = newFolder()
+    run(dir, s"${save} 'd.parquet'")
+    IO.writeString(
+      IO.path(s"${dir}/m.wv"),
+      """model m with { materialized: 'table' } = {
+        |  from 'd.parquet'
+        |  select n.sqrt as a, s.upper as b
+        |}
+        |""".stripMargin
+    )
+    val workEnv = WorkEnv(dir, logLevel = LogLevel.WARN)
+    val profile = Profile(
+      "test",
+      List(
+        ConnectorConfig(
+          name = "wvlet",
+          `type` = "wvlet",
+          default = true,
+          properties = Map("warehouse" -> "wh")
+        )
+      )
+    )
+    val plan    = ModelBuildPlan.plan(dir, workEnv, Nil, DBType.Wvlet)
+    val builder = ModelBuilder(profile, workEnv)
+    val result  =
+      try builder.build(plan)
+      finally builder.close()
+    result.isSuccess shouldBe true
+    IO.delete(IO.path(s"${dir}/m.wv"))
+    run(dir, "from m\ntest _.rows should be [[4.0, 'AB']]")
+  }
+
+  test("know no schema of remote paths, other formats, and unreadable files") {
+    val dir = newFolder()
+    IO.writeString(IO.path(s"${dir}/bad.parquet"), "not a Parquet file")
+    IO.writeString(IO.path(s"${dir}/c.csv"), "a,b\n1,2\n")
+    val engine = WvletEngine(baseDir = dir)
+    for p <- Seq(
+        "https://localhost:1/x.parquet",
+        "s3://bucket/x.parquet",
+        "s3://bucket/*.parquet",
+        "bad.parquet",
+        "missing.parquet",
+        "c.csv"
+      )
+    do
+      engine.fileSchema(p) shouldBe None
+  }
+
+end EngineFileSchemaTest

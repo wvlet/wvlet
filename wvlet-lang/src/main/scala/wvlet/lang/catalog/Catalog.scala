@@ -59,6 +59,13 @@ trait Catalog extends LogSupport:
     tableName.name
   )
 
+  /**
+    * The schema of the data file, folder, or glob that `from '<path>'` names, when the engine of
+    * this catalog reads it itself and can tell its columns without reading its rows. The default
+    * knows none
+    */
+  def findFileSchema(path: String): Option[SchemaType] = None
+
   def getTable(tableName: TableName): Option[Catalog.TableDef] =
     tableName.catalog match
       case c if c.isEmpty || c.exists(_ == catalogName) =>

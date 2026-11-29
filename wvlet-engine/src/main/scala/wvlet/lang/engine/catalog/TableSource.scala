@@ -18,6 +18,7 @@ import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.engine.exec.ScanDecodeBudget
 import wvlet.lang.engine.exec.TaskRunner
 import wvlet.lang.engine.vector.*
+import wvlet.lang.model.DataType
 import wvlet.uni.cloud.parquet.*
 import wvlet.uni.cloud.parquet.format.LogicalType
 import wvlet.uni.cloud.parquet.format.PhysicalType
@@ -563,6 +564,10 @@ class ParquetSource(
   lazy val schema: Schema = Schema(
     parquetSchema.fields.map(f => Field(f.name, ParquetSource.ptypeOf(f), List(name)))
   )
+
+  /** The top-level columns' names and types, those of nested columns included */
+  def columnDataTypes: IndexedSeq[(String, DataType)] =
+    parquetSchema.fields.map(f => (f.name, ParquetTypes.dataTypeOf(f))).toIndexedSeq
 
   override def supportsFilter: Boolean = true
 
@@ -1911,14 +1916,18 @@ object EngineCatalog:
 
   /**
     * An empty compile-time catalog named `catalogName` that also resolves the built-in benchmark
-    * tables (`tpch.sf1.lineitem`, see [[BenchmarkCatalogs]]), so the typer knows their columns
+    * tables (`tpch.sf1.lineitem`, see [[BenchmarkCatalogs]]), so the typer knows their columns, and
+    * those of data files through `fileSchema` (see [[WvletEngine.fileSchema]])
     */
   def compileCatalog(
       catalogName: String,
-      dbType: wvlet.lang.compiler.DBType = wvlet.lang.compiler.DBType.Wvlet
+      dbType: wvlet.lang.compiler.DBType = wvlet.lang.compiler.DBType.Wvlet,
+      fileSchema: String => Option[DataType.SchemaType] = _ => None
   ): wvlet.lang.catalog.InMemoryCatalog =
     import wvlet.lang.catalog.Catalog
     new wvlet.lang.catalog.InMemoryCatalog(catalogName, Nil, dbType):
+      override def findFileSchema(path: String): Option[DataType.SchemaType] = fileSchema(path)
+
       override def findTable(
           tableName: Catalog.TableName,
           defaultSchema: String
