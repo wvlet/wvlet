@@ -41,6 +41,8 @@ typing `.` after a schema name suggests the tables of that schema (from an impor
 catalog) — for example `orders.` lists the order columns, and `sales.` lists the tables of
 the `sales` schema.
 
+Typing `.` after any other value suggests the functions of its type: `1.` lists numeric functions such as `round`, `name.upper.` lists string functions, and a column in `agg` also lists the aggregates that apply to it. The rest of the query may still be incomplete.
+
 Column suggestions rely on type resolution, so they appear once the surrounding query
 is complete enough to be analyzed. Outside member-access contexts, keyword and definition
 suggestions are always available, including while a query is still being written.

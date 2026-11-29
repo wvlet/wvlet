@@ -132,6 +132,32 @@ class PlaygroundEngineTest extends UniTest:
     out.hasError shouldBe true
   }
 
+  test("should complete the functions of the value before a dot") {
+    def labels(text: String): Set[String] = engine.complete(text, text.length).map(_.label).toSet
+    val number                            = labels("select 1.")
+    number shouldContain "round"
+    number shouldNotContain "upper"
+    number shouldNotContain "select"
+    val text = labels("from nation\nselect n_name.upper.")
+    text shouldContain "trim"
+    text shouldNotContain "round"
+    labels("from lineitem\nagg l_quantity.") shouldContain "sum"
+    labels("from lineitem\nagg l_comment.") shouldNotContain "sum"
+    labels("from nation\nselect round(n_nationkey.") shouldContain "abs"
+    labels("from nation\nwh") shouldContain "where"
+  }
+
+  test("should complete with the definitions of the cells above") {
+    val above                = Seq("model mm = {\n  from nation\n  select n_name\n}", "val v = 123")
+    def labels(text: String) = engine.complete(text, text.length, above).map(_.label).toSet
+    labels("from mm\nselect n_name.") shouldContain "upper"
+    labels("from m") shouldContain "mm"
+    labels("val a = v.to_") shouldContain "to_string"
+    // Not the columns of the model above
+    labels("") shouldContain "mm"
+    labels("") shouldNotContain "n_name"
+  }
+
   test("should convert SQL to Wvlet") {
     engine.toWvlet("select n_name from nation where n_regionkey = 1") shouldContain "from nation"
   }

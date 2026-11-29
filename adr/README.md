@@ -15,6 +15,7 @@ The language-wide design principles (left-to-right flow, modularity, composabili
 
 ## Index
 
+- [2026-11-29 — Complete functions after a dot by compiling a probe query](2026-11-29-completion-probe-query.md) — why completion finds the value before a dot from tokens and types it with a query of its own, instead of recovering the parse
 - [2026-11-29 — A declared unique key identifies rows only where it holds no NULL](2026-11-29-engine-nullable-unique-keys.md) — why the rewrites on declared keys ask for `TableSource.noNulls`, and why join lookups don't
 - [2026-11-29 — Count below an outer join instead of adding a groupjoin](2026-11-29-engine-outer-count-pushdown.md) — why TPC-H q13 gets a plan rewrite rather than a groupjoin operator, and why its projection needs a unique key without NULLs
 - [2026-11-29 — Remote reads obey one process-wide policy and read one version of a file](2026-11-29-engine-remote-reads.md) — why the access policy is process-wide in `wvlet-lang`, why the engine has its own HTTP source, and what is guaranteed when an object changes during a query

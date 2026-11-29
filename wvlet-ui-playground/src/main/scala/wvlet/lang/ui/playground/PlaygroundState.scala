@@ -304,6 +304,11 @@ class PlaygroundState extends LogSupport:
   /** Run the focused cell again, e.g., after the dialect changed */
   def rerun(): Unit = focusedCell.filter(_.output.get.nonEmpty).foreach(repeat)
 
+  /** The definitions of the cells above the focused one, as of their last run that compiled */
+  def definitionsAbove: Seq[String] = focusedCell
+    .toSeq
+    .flatMap(c => cells.get.takeWhile(_.id != c.id).filter(_.isCode).flatMap(_.definitions))
+
   def focusedCell: Option[Cell] = focused.get.flatMap(id => cells.get.find(_.id == id))
 
   /** Make a cell the one the right panel follows */
