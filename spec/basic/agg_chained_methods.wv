@@ -1,0 +1,15 @@
+-- A method chained after an aggregation resolves without group by, too
+from [[9], [16]] as t(n)
+agg
+  n.sum.sqrt as root,
+  n.max.power(2) as squared,
+  n.avg.round(1) as mean
+
+test _.rows should be [[5.0, 256.0, 12.5]]
+
+-- The next stage sees the type of the aggregated column
+from [[9], [16]] as t(n)
+agg n.sum as s
+select s.sqrt as root
+
+test _.rows should be [[5.0]]

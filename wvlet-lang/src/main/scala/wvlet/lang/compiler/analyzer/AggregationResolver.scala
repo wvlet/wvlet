@@ -21,6 +21,7 @@ import wvlet.lang.compiler.Name
 import wvlet.lang.compiler.Symbol
 import wvlet.lang.compiler.TypeSymbolInfo
 import wvlet.lang.compiler.ContextUtil.*
+import wvlet.lang.model.DataType
 import wvlet.lang.model.DataType.VarArgType
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
@@ -64,6 +65,54 @@ object AggregationResolver extends ContextLogSupport:
       .find(_.name == nme)
       .filterNot(_ => hasOwnMember)
       .flatMap(sym => FunctionInliner.selectMethodVariant(List(sym.symbolInfo), knownArgs, ctx))
+      .map(bindElementType(_, d.qualifier))
+
+  /**
+    * Aggregations declared to return A whose value is fractional even when the input is an integer
+    */
+  private val fractionalAggregations = Set(
+    "avg",
+    "median",
+    "variance",
+    "stddev",
+    "stddev_pop",
+    "stddev_samp",
+    "var_pop",
+    "var_samp",
+    "approx_quantile"
+  )
+
+  /**
+    * Bind the array's element type (A in array[A]) to the type of the aggregated expression.
+    * Without a group by, the receiver is the row value itself rather than an array of it, and an
+    * unbound return type would leave the next method of a chain (e.g. {{{x.sum.sqrt}}}) unresolved
+    */
+  private def bindElementType(m: MethodSymbolInfo, qualifier: Expression)(using
+      ctx: Context
+  ): MethodSymbolInfo =
+    val elemType: Option[DataType] =
+      qualifier.dataType match
+        case t if !t.isResolved =>
+          None
+        case DataType.IntType | DataType.LongType if fractionalAggregations.contains(m.name.name) =>
+          Some(DataType.DoubleType)
+        case DataType.BooleanType | DataType.DateType | _: DataType.TimestampType =>
+          // The operator rules have no date or timestamp difference, so typing the operands of
+          // ts.max - ts.min would report a type mismatch
+          None
+        case t =>
+          Some(t)
+    (elemType, ctx.findSymbolByName(Name.typeName("array")).map(_.symbolInfo)) match
+      case (Some(elem), Some(t: TypeSymbolInfo)) =>
+        m.bind(
+          t.typeParams
+            .collect { case p: DataType.TypeParameter =>
+              p.typeName -> elem
+            }
+            .toMap
+        )
+      case _ =>
+        m
 
   /**
     * Resolve aggregation shorthands in a single-visit recursion. A FunctionApply and its base
