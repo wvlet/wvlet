@@ -18,7 +18,7 @@ Scan[lineitem](columns=l_orderkey,l_suppkey,l_extendedprice,l_discount,l_shipdat
 ↙ HashJoin[Inner](#1 = #0) -> [l_orderkey:long, l_suppkey:long, l_extendedprice:decimal(15,2), l_discount:decimal(15,2), l_shipdate:date, o_orderkey:long, o_custkey:long, c_custkey:long, c_nationkey:int, n_nationkey:int, n_name:string, s_suppkey:long, s_nationkey:int, n_nationkey:int, n_name:string]
 ↓ Project(#14, #2, #3, #4, #10) -> [n_name:string, l_extendedprice:decimal(15,2), l_discount:decimal(15,2), l_shipdate:date, n_name:string]
 ↓ Filter((((#0=lit(FRANCE:string)) and (#4=lit(GERMANY:string))) or ((#0=lit(GERMANY:string)) and (#4=lit(FRANCE:string))))) -> [n_name:string, l_extendedprice:decimal(15,2), l_discount:decimal(15,2), l_shipdate:date, n_name:string]
-↓ Project(#0, #4, date_part(#3), (#1*(lit(1.00:decimal(16,2))-#2))) -> [supp_nation:string, cust_nation:string, l_year:long, volume:decimal(31,4)]
+↓ Project(#0, #4, date_part[year](#3), (#1*(lit(1.00:decimal(16,2))-#2))) -> [supp_nation:string, cust_nation:string, l_year:long, volume:decimal(31,4)]
 ↓ Project(#0, #1, #2, #3) -> [supp_nation:string, cust_nation:string, l_year:long, volume:decimal(31,4)]
 ↓ HashAgg(keys=[#0, #1, #2], aggs=[agg:sum(#3)]) -> [supp_nation:string, cust_nation:string, l_year:long, __partial_0:decimal(38,4)]
 ↓ Morsel[parallelism=N] -> [supp_nation:string, cust_nation:string, l_year:long, __partial_0:decimal(38,4)]

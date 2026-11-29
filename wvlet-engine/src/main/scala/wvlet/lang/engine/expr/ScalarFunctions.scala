@@ -30,7 +30,7 @@ object ScalarFunctions:
 
   def lookup(name: String, args: Seq[VExpr]): Option[VExpr] = registry
     .get(name.toLowerCase)
-    .map(_(args))
+    .map(f => KeyedFn.withConstants(f(args), args))
 
   def isDefined(name: String): Boolean = registry.contains(name.toLowerCase)
 

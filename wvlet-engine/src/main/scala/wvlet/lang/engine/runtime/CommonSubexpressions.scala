@@ -36,7 +36,7 @@ import scala.util.control.NonFatal
   *     only in a later CASE branch or COALESCE argument), so that sharing never evaluates what the
   *     expressions would have skipped.
   *   - Volatile functions (`random()`) are never shared. Expressions are matched with `==`, not by
-  *     [[VExpr.sig]], which leaves out RowFn closures.
+  *     [[VExpr.sig]]: a closure equals itself only.
   */
 object CommonSubexpressions:
   /** The most subexpressions shared over one operator */

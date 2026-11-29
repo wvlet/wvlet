@@ -560,7 +560,7 @@ class Binder(
       "grouping",
       Seq(a.keyRef(gid)),
       PType.Int64,
-      { v =>
+      KeyedFn(bits*) { v =>
         val mask = v(0).asInstanceOf[Long]
         bits.foldLeft(0L)((acc, k) => (acc << 1) | ((mask >> k) & 1L))
       }
@@ -897,7 +897,7 @@ class Binder(
           "struct",
           vs,
           PType.AnyT,
-          x => scala.collection.immutable.ListMap.from(names.zip(x)),
+          KeyedFn(names*)(x => scala.collection.immutable.ListMap.from(names.zip(x))),
           nullSafe = true
         )
       case m: MapValue =>
@@ -971,7 +971,7 @@ class Binder(
 
   end bindPlain
 
-  private def currentMicros(): Long = System.currentTimeMillis() * 1000L
+  private def currentMicros(): Long = planner.queryMicros
 
   /** Micros of a date, timestamp, or timestamp string value */
   private def timestampMicros(t: PType, v: Any): Long =
@@ -1144,14 +1144,14 @@ class Binder(
               "date_add_days",
               Seq(l, r),
               PType.Date,
-              a => a(0).asInstanceOf[Int] + sign * ValueOps.toInt(a(1))
+              KeyedFn(sign)(a => a(0).asInstanceOf[Int] + sign * ValueOps.toInt(a(1)))
             )
           case (t, PType.Date) if t.isIntegral && aop == ArithOp.Add =>
             RowFn(
               "date_add_days",
               Seq(r, l),
               PType.Date,
-              a => a(0).asInstanceOf[Int] + ValueOps.toInt(a(1))
+              KeyedFn(1)(a => a(0).asInstanceOf[Int] + ValueOps.toInt(a(1)))
             )
           case (PType.Date, PType.Date) if aop == ArithOp.Sub =>
             RowFn(
@@ -1205,7 +1205,7 @@ class Binder(
       "add_interval",
       Seq(b),
       outType,
-      a =>
+      KeyedFn(iv.months, iv.micros) { a =>
         t match
           case PType.Date =>
             val d = ValueOps.addMonths(a(0).asInstanceOf[Int], iv.months)
@@ -1215,6 +1215,7 @@ class Binder(
               d.toLong * ValueOps.MicrosPerDay + iv.micros
           case _ =>
             ValueOps.addMonthsToTimestamp(a(0).asInstanceOf[Long], iv.months) + iv.micros
+      }
     )
 
   /** base +- an interval computed per row */
@@ -1230,7 +1231,7 @@ class Binder(
       "add_interval",
       Seq(b, interval),
       t,
-      a =>
+      KeyedFn(negate) { a =>
         val iv0 = a(1).asInstanceOf[Interval]
         val iv  =
           if negate then
@@ -1238,6 +1239,7 @@ class Binder(
           else
             iv0
         ValueOps.addMonthsToTimestamp(a(0).asInstanceOf[Long], iv.months) + iv.micros
+      }
     )
 
   private def decimalOf(t: PType): PType.Decimal =
@@ -1465,6 +1467,7 @@ class Binder(
 
     def asList(v: Any): Seq[Any]   = v.asInstanceOf[Seq[Any]]
     val inputs                     = list +: init.toSeq
+    val lambdaText                 = KeyedFn.textOf(lambda)
     def initOf(a: Array[Any]): Any =
       if init.isDefined then
         a(1)
@@ -1477,13 +1480,14 @@ class Binder(
           name,
           inputs,
           PType.AnyT,
-          a =>
+          KeyedFn(lambdaText) { a =>
             val elems = asList(a(0))
             compiled.computeIfAbsent(elementTypeOf(elems), t => compile(t)._2)(elems, initOf(a))
+          }
         )
       case elemType =>
         val (ptype, eval) = compile(elemType)
-        RowFn(name, inputs, ptype, a => eval(asList(a(0)), initOf(a)))
+        RowFn(name, inputs, ptype, KeyedFn(lambdaText)(a => eval(asList(a(0)), initOf(a))))
     end match
 
   end bindLambdaCall
@@ -1519,6 +1523,7 @@ class Binder(
         (0 until n).map(out.get).toList
 
     def asList(v: Any): Seq[Any]               = v.asInstanceOf[Seq[Any]]
+    val lambdaText                             = KeyedFn.textOf(lambda)
     val xStatic                                = listElementType(xs)
     val yStatic                                = listElementType(ys)
     def isDynamic(e: VExpr, t: PType): Boolean =
@@ -1534,7 +1539,7 @@ class Binder(
         "zip_with",
         Seq(xs, ys),
         PType.AnyT,
-        a =>
+        KeyedFn(lambdaText) { a =>
           val l1    = asList(a(0))
           val l2    = asList(a(1))
           val types = (
@@ -1549,10 +1554,16 @@ class Binder(
               yStatic
           )
           compiled.computeIfAbsent(types, t => compile(t._1, t._2))(l1, l2)
+        }
       )
     else
       val eval = compile(xStatic, yStatic)
-      RowFn("zip_with", Seq(xs, ys), PType.AnyT, a => eval(asList(a(0)), asList(a(1))))
+      RowFn(
+        "zip_with",
+        Seq(xs, ys),
+        PType.AnyT,
+        KeyedFn(lambdaText)(a => eval(asList(a(0)), asList(a(1))))
+      )
     end if
 
   end bindZipWith
@@ -1580,8 +1591,9 @@ class Binder(
           "like",
           Seq(l, r),
           PType.Bool,
-          a =>
+          KeyedFn(negate) { a =>
             LikeMatcher.compile(ValueOps.toStr(a(1)), false, None)(ValueOps.toStr(a(0))) != negate
+          }
         )
 
   private def bindCase(c: CaseExpr): VExpr =
@@ -1641,7 +1653,9 @@ class Binder(
           "date_sub",
           Seq(args(1), args(2)),
           PType.Int64,
-          a => DateTimeFunctions.dateSub(part, timestampMicros(t1, a(0)), timestampMicros(t2, a(1)))
+          KeyedFn(part) { a =>
+            DateTimeFunctions.dateSub(part, timestampMicros(t1, a(0)), timestampMicros(t2, a(1)))
+          }
         )
       case "date_add" if args.size == 3 =>
         // Trino-style date_add(unit, n, date)
@@ -1656,7 +1670,7 @@ class Binder(
           "date_add",
           Seq(args(1), args(2)),
           t,
-          a => ScalarFunctions.addInterval(t, a(1), unit, ValueOps.toLong(a(0)))
+          KeyedFn(unit)(a => ScalarFunctions.addInterval(t, a(1), unit, ValueOps.toLong(a(0))))
         )
       case IntervalFunction =>
         val unit =
@@ -1680,12 +1694,14 @@ class Binder(
               "interval",
               Seq(castTo(n, PType.Float64)),
               PType.AnyT,
-              a => intervalOf(unit, a(0).asInstanceOf[Double])
+              KeyedFn(unit)(a => intervalOf(unit, a(0).asInstanceOf[Double]))
             )
       case "zip_with" if f.args.exists(_.value.isInstanceOf[LambdaExpr]) =>
         bindZipWith(f, receiverArgs)
       case _ if LambdaFunctions.contains(name) && f.args.exists(_.value.isInstanceOf[LambdaExpr]) =>
         bindLambdaCall(name, f, receiverArgs)
+      case "now" if args.isEmpty =>
+        Const(currentMicros(), PType.TimestampTz)
       case "date_add" if args.size == 2 =>
         args(1) match
           case Const(iv: Interval, _) =>

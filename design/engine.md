@@ -30,6 +30,7 @@ This page owns how `wvlet-engine` plans and executes Wvlet relations, and the ga
 
 ### Binding
 
+- The binder matches aggregate calls, group keys, and window calls by `sig`, and other passes match conditions by it, so expressions with equal signatures must have equal values. A `RowFn` whose function holds anything besides its arguments (a unit, an interval, a lambda, a subquery's rows) takes a `KeyedFn`, whose key is part of the signature; `ScalarFunctions.lookup` adds one for the constant arguments a registered function reads. `ExpressionIdentityTest` binds every registered function with different constants, and `EngineExpressionIdentityTest` compares each matching site with DuckDB. `==` still compares functions by reference.
 - The binder simplifies each expression as it binds it (`plan/BoundExprSimplifier.scala`), before the logical passes: `fold_bound_constants` turns nodes over literals into literals (so `x <= 1200 + 11` reaches scan filters) and simplifies `and`/`or` with a literal operand; `unwrap_casts` compares `x` instead of `cast(x as T)` with literals when the cast is lossless (integer widening, integer or decimal to a wide enough decimal) and every literal converts exactly; `round_unwrapped_literals` also unwraps a cast that only adds fraction digits (`cast(x as decimal(38,12)) > 81029137.652468`, TPC-H q11's HAVING), comparing x with the literal rounded to x's scale (down for `>`/`<=`, up for `>=`/`<`; equality only when exact). A failing evaluation (`1 / 0`) stays unfolded, so it still fails only when rows exist.
 
 ### Logical passes
