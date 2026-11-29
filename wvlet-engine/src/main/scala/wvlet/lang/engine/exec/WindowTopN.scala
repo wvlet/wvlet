@@ -24,6 +24,18 @@ object WindowTopN:
   /** Input rows per chunk of a streamed top-N */
   val ChunkRows: Int = 64 * 1024
 
+  /**
+    * A partition is pruned only when it has over this many times the rows a bound keeps, as the
+    * heap and the copy of the kept rows cost more than they save otherwise (the paper's delta)
+    */
+  val PruneFactor: Int = 5
+
+  /**
+    * Whether a partition of n rows is left whole under the bound t. Only for the windows
+    * `window_top_n_prefix` bounds: streamed rankings already dropped the rows chunk by chunk
+    */
+  def keepsWhole(t: WindowOp.TopN, n: Int): Boolean = !t.streamable && t.limit >= n / PruneFactor
+
   /** The largest dense_rank() bound that keeps a sorted array of the distinct keys */
   val MaxDenseLimit: Long = 1024
 

@@ -240,15 +240,18 @@ class WindowOp(
           if kept(i) then
             count += 1
           i += 1
-        val rows = new Array[Int](count)
-        var j    = 0
-        i = 0
-        while i < n do
-          if kept(i) then
-            rows(j) = i
-            j += 1
-          i += 1
-        full.gather(rows, count)
+        if count == n then
+          full
+        else
+          val rows = new Array[Int](count)
+          var j    = 0
+          i = 0
+          while i < n do
+            if kept(i) then
+              rows(j) = i
+              j += 1
+            i += 1
+          full.gather(rows, count)
     val size = out.size
     Iterator
       .range(0, size, Batch.DefaultSize)
@@ -354,9 +357,9 @@ class WindowOp(
       .map { all =>
         val part =
           topN match
-            case Some(t) =>
+            case Some(t) if !WindowTopN.keepsWhole(t, all.length) =>
               WindowOp.topRows(all, t, cmp)
-            case None =>
+            case _ =>
               all
         if c.orderBy.nonEmpty && !(
             sortKernels && keyVecs.length == 1 &&

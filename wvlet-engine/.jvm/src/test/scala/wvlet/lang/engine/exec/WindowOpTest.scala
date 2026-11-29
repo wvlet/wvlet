@@ -208,7 +208,7 @@ class WindowOpTest extends UniTest:
     val all = sharedRows(cs, parallel = false, share = true)
     for
       (bound, i) <- Seq("row_number", "rank", "dense_rank").zipWithIndex
-      k          <- Seq(0, 1, 2, 3, 7, 50, 1000)
+      k          <- Seq(0, 1, 2, 3, 7, 30, 39, 40, 41, 50, 1000)
     do
       val column = ColRef(3 + i, PType.Int64, "w")
       val cond   = Compare(CmpOp.Le, column, Const(k.toLong, PType.Int64))
