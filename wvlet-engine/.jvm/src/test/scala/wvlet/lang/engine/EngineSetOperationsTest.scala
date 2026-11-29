@@ -61,8 +61,37 @@ class EngineSetOperationsTest extends UniTest:
     "select 5 as x union all (select x from (values (1), (2)) t(x) order by x desc limit 1)",
     "select * from ((select 1 as x) union all select 2 order by x desc limit 1) t",
     "with a as (select 1 as x union all select 2) select x from a except select 1",
-    "select count(*) as x from (select 1 as y union select 1) s union all select 7"
+    "select count(*) as x from (select 1 as y union select 1) s union all select 7",
+    "select 1 as x union all (select 2 except select 1 union all select 3)",
+    "select 1 as x union all (select 1 union select 2 union all select 3)",
+    "select 1 as x union all (select 2 intersect select 2 union all select 3)",
+    "(with a as (select 1 as x) select x from a union all select 2) intersect select 2",
+    "(with a as (select 1 as x) select x from a limit 1) union all select 5",
+    "select 2 as x union all (with a as (select 1 as x) select x from a)"
   )
+
+  // Wvlet operands whose ORDER BY / LIMIT is below the node the operand ends with
+  private val wvletQueries = Seq(
+    "from [[2], [1]] as t(x) order by x limit 1 select x concat { from [[5]] as u(x) }" ->
+      Seq(1, 5),
+    "from [[5]] as u(x) concat { from [[2], [1]] as t(x) order by x limit 1 select x }" ->
+      Seq(1, 5),
+    "from [[2], [1]] as t(x) order by x limit 1 test _.size should be 1 concat { from [[5]] as u(x) }" ->
+      Seq(1, 5),
+    "from [[1]] as t(x) concat { from [[2]] as t(x) } select as y intersect { from [[2]] as u(x) }" ->
+      Seq(2)
+  )
+
+  for (q, expected) <- wvletQueries do
+    test(q) {
+      val unit           = CompilationUnit.fromWvletString(q)
+      val r              = compiler.compileSingleUnit(unit)
+      given ctx: Context = r.context
+      val rel            = EngineTPCHBench.queryOf(unit).getOrElse(fail("No query"))
+      val printed        = SqlGenerator(CodeFormatterConfig(sqlDBType = DBType.DuckDB)).print(rel)
+      debug(printed)
+      duckdb(printed).flatten.sorted shouldBe expected.map(_.toString)
+    }
 
   for q <- queries do
     test(q) {

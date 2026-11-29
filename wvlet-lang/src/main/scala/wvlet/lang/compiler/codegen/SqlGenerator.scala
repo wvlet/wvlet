@@ -220,45 +220,53 @@ object SqlGenerator:
     }
     names.result()
 
-  /** True if `x` can be the left input of `s` without parentheses */
+  /**
+    * The set operation, WITH, or ORDER BY / LIMIT that the text of `x` may end with or expose to a
+    * set operation around it. Looks below the operators that fold into the same SELECT, or print
+    * only their input
+    */
   @scala.annotation.tailrec
-  private def bindsFirst(x: Relation, s: SetOperation): Boolean =
+  private def exposed(x: Relation): Option[Relation] =
     x match
-      case q: Query =>
-        bindsFirst(q.body, s)
-      case i: Intersect =>
+      case _: SetOperation | _: WithQuery | _: Sort | _: Limit | _: Offset | _: PartitioningHint =>
+        Some(x)
+      case _: BracedRelation | _: AliasedRelation =>
+        None
+      case u: UnaryRelation =>
+        exposed(u.child)
+      case _ =>
+        None
+
+  /** True if `x` can be the left input of `s` without parentheses */
+  private def bindsFirst(x: Relation, s: SetOperation): Boolean =
+    exposed(x) match
+      case None =>
         true
-      case u: SetOperation =>
+      case Some(_: Intersect) =>
+        true
+      case Some(_: SetOperation) =>
         !s.isInstanceOf[Intersect]
       case _ =>
-        !endsWithTail(x)
+        false
 
   /** True if `x` can be the right input of `s` without parentheses */
-  @scala.annotation.tailrec
   private def bindsAfter(x: Relation, s: SetOperation): Boolean =
-    def isUnionAll(x: SetOperation): Boolean =
-      x match
-        case u: Union =>
-          !u.isDistinct
-        case _: Concat =>
-          true
-        case _ =>
-          false
-    x match
-      case q: Query =>
-        bindsAfter(q.body, s)
-      case i: Intersect =>
+    exposed(x) match
+      case None =>
+        true
+      case Some(_: Intersect) =>
         !s.isInstanceOf[Intersect]
-      case u: SetOperation =>
-        // UNION ALL is associative
-        isUnionAll(u) && isUnionAll(s)
+      // UNION ALL is associative, as long as the set operations it starts with are too
+      case Some(u: SetOperation) =>
+        isUnionAll(u) && isUnionAll(s) && bindsAfter(u.children.head, s)
       case _ =>
-        !endsWithTail(x)
+        false
 
-  /** ORDER BY, LIMIT, ... after the last input of a set operation would apply to the whole of it */
-  private def endsWithTail(x: Relation): Boolean =
+  private def isUnionAll(x: SetOperation): Boolean =
     x match
-      case _: Sort | _: Limit | _: Offset | _: PartitioningHint =>
+      case u: Union =>
+        !u.isDistinct
+      case _: Concat =>
         true
       case _ =>
         false
