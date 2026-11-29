@@ -114,7 +114,8 @@ Lane: Standard — a new gate in CI, several PRs, and rules for what counts as a
 ## Results of PR 1
 
 - 1,500 seeds, about 30 s on a Mac with other work running, JIT warm-up included. Each route and storage returns rows in at least 900 of them; about 25-30% of the results are empty, 3-4% hold only NULLs, and 4% fail on both sides.
-- 20,000 fresh cases (seed 932729288940333) gave no unexplained difference after the rules of `KnownDifferences`. That says little about shapes PR 1 doesn't generate.
+- After the review made the suite stricter (below), 20,000 fresh cases (seed 933959558021708) gave no unexplained difference after the rules of `KnownDifferences`. That says little about shapes PR 1 doesn't generate.
 - 8 runs in fresh JVMs gave identical reports, apart from times (the flake check plans 20).
 - 18 differences on main, with 27 fixed queries and one item each, are in `KnownDifferences`. Wrong rows among them: HAVING without GROUP BY in SQL, -0.0 against 0.0, MIN and MAX with NaN, NaN in lists, COUNT DISTINCT of NaN, AVG of timestamps, and casts to narrow decimals.
 - One bug of DuckDB 2.0.1: `right join ... limit 4` returns 5 rows with its optimizer on. The engine was right. Such queries are counted as "DuckDB disagrees with itself", and the fixed seeds must have none.
+- A review found ways the suite could have claimed evidence it didn't have: a second, different Wvlet run counted as DuckDB's disagreement, any rejected query counted as "both fail" when DuckDB failed, untyped columns matched every type, and the feature floor was derived from what was generated. All are closed, with floors per feature in `FeatureFloors`.
