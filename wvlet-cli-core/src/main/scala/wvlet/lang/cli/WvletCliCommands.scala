@@ -1,5 +1,6 @@
 package wvlet.lang.cli
 
+import wvlet.uni.weaver.Weaver
 import wvlet.lang.api.StatusCode
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
@@ -260,15 +261,26 @@ object WvletCliCommands:
       case _ =>
         None
 
-  /** Render a table as CSV with a header line */
+  /** Render a table as CSV with a header line. Lists, maps, and structs are JSON */
   def toCsv(t: TableRows): String =
     val columns = t.schema.fields.toList
-    val rows    =
-      t.rows
-        .map { row =>
-          QueryResultRow(columns.map(c => Option(row.getOrElse(c.name.name, null)).map(_.toString)))
-        }
+    // A connector may key rows by name only, where a repeated name keeps one value
+    val rows =
+      t.positionalRows
+        .getOrElse(t.rows.map(r => columns.map(c => r.getOrElse(c.name.name, null)).toIndexedSeq))
+        .map(row => QueryResultRow(row.map(v => Option(v).map(csvCell)).toList))
         .toList
     CsvPrinter.toCsv(XPQueryResult(columns, rows))
+
+  private val jsonCodec = summon[Weaver[Any]]
+
+  private def csvCell(v: Any): String =
+    v match
+      case b: Array[Byte] =>
+        java.util.Base64.getEncoder.encodeToString(b)
+      case _: Map[?, ?] | _: Seq[?] | _: Array[?] =>
+        jsonCodec.toJson(v)
+      case other =>
+        other.toString
 
 end WvletCliCommands
