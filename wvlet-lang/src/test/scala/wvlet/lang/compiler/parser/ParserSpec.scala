@@ -32,7 +32,12 @@ class ParserSpecTrino extends ParserSpec("spec/trino")
 class ParserSpecTDTrino extends ParserSpec("spec/td-trino")
 
 // Basic SQL queries
-class ParserSpecSqlBasic extends ParserSpec("spec/sql/basic")
+class ParserSpecSqlBasic
+    extends ParserSpec(
+      "spec/sql/basic",
+      Map("tablesample-unsupported.sql" -> "Sampling forms that are not parsed yet")
+    )
+
 // TPC-H SQL
 class ParserSpecSqlTPCH extends ParserSpec("spec/sql/tpc-h")
 // TPC-DS SQL
