@@ -62,8 +62,9 @@ class NestedLoopJoinTest extends UniTest:
   }
 
   test("should emit all pairs of a probe batch at once without bound_nested_loops") {
-    drain(join(3000, 2000, None, JoinKind.Cross).withBoundedOutput(false)) shouldBe
-      (6000000L, 6000000)
+    // Just past the bound: one batch of millions of pairs is too much for the Native test heap
+    drain(join(1000, 600, None, JoinKind.Cross).withBoundedOutput(false)) shouldBe (600000L, 600000)
+    (600000 > NestedLoopProbe.OutputRows + NestedLoopProbe.ChunkPairs) shouldBe true
   }
 
   test("should split one probe row's pairs with a large build") {

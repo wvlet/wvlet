@@ -966,9 +966,12 @@ class HashJoinOp(
     mode,
     nullsEqual = nullsEqual,
     exclude = exclude
-  ).withLateGather(lateGather).withUnmatchedOnly(unmatchedOnly)
+  ).withLateGather(lateGather)
+    .withUnmatchedOnly(unmatchedOnly)
+    .withBoundedOutput(boundedOutput, outputRows)
 
   override def close(): Unit =
+    probing = null
     if partJoin != null then
       partJoin.close()
       partJoin = null
@@ -1002,6 +1005,20 @@ class HashJoinOp(
   def withUnmatchedOnly(enabled: Boolean): this.type =
     unmatchedOnly = enabled && kind == JoinKind.Left && residual.isEmpty
     this
+
+  /** Whether a probe batch's pairs are emitted in bounded batches (`bound_hash_joins`) */
+  var boundedOutput: Boolean = true
+
+  def withBoundedOutput(enabled: Boolean, rows: Int = outputRows): this.type =
+    boundedOutput = enabled
+    outputRows = rows
+    this
+
+  // The pairs after which a batch is emitted, unless the probe batch has more rows (set by tests)
+  private[exec] var outputRows: Int = HashJoinProbe.OutputRows
+
+  // The probe batch whose pairs are being emitted, when they take several batches
+  private var probing: HashJoinProbe = null
 
   /** Whether a spilled build keeps a Bloom filter for its probe rows (`spill_join_probe_bloom`) */
   def withSpillProbeBloom(enabled: Boolean): this.type =
@@ -1146,13 +1163,17 @@ class HashJoinOp(
     while out == null do
       phase match
         case 0 =>
-          val probe = left.next()
-          if probe == null then
-            if router != null then
-              router.flush()
-            phase = 1
+          if probing != null then
+            QueryToken.check()
+            out = joinPairs(probing)
           else
-            out = probeOrRoute(probe)
+            val probe = left.next()
+            if probe == null then
+              if router != null then
+                router.flush()
+              phase = 1
+            else
+              out = probeOrRoute(probe)
         case 1 =>
           out = emitUnmatchedBuild()
           if out == null then
@@ -1303,12 +1324,29 @@ class HashJoinOp(
       return ProbeRows.exists(probe, first, kind == JoinKind.Semi, lateGather)
     if unmatchedOnly then
       return ProbeRows.unmatched(probe, build, first, lateGather)
-    val n = probe.size
+    val maxPairs =
+      if boundedOutput then
+        math.max(probe.size, outputRows)
+      else
+        Int.MaxValue
+    joinPairs(HashJoinProbe(probe, first, maxPairs))
+
+  end probeBatch
+
+  /**
+    * The next batch of the probe batch's pairs, null when they make no row. Stops after `maxPairs`
+    * pairs, with `probing` set to continue from there
+    */
+  private def joinPairs(p: HashJoinProbe): Batch =
+    val probe = p.probe
+    val first = p.first
+    val n     = probe.size
     // Matching pairs, sized for one match per probe row and doubled on overflow
     var lIdx = new Array[Int](n)
     var rIdx = new Array[Int](n)
     var np   = 0
-    var i    = 0
+    var i    = p.row
+    var more = false
     if joinBuild.uniqueKeys then
       // At most one match per probe row: the pairs fit, and no chain is read
       while i < n do
@@ -1321,15 +1359,27 @@ class HashJoinOp(
     while i < n do
       var r = first(i)
       while r >= 0 do
-        if np == lIdx.length then
-          val cap = math.max(16, np * 2)
-          lIdx = java.util.Arrays.copyOf(lIdx, cap)
-          rIdx = java.util.Arrays.copyOf(rIdx, cap)
-        lIdx(np) = i
-        rIdx(np) = r
-        np += 1
-        r = joinBuild.nextMatch(r)
+        // The limit is at least the first size, so it is only checked once the arrays are full
+        if np == lIdx.length && np >= p.maxPairs then
+          more = true
+          p.stopAt(i, r)
+          r = -1
+          i = n
+        else
+          if np == lIdx.length then
+            val cap = p.grownSize(np)
+            lIdx = java.util.Arrays.copyOf(lIdx, cap)
+            rIdx = java.util.Arrays.copyOf(rIdx, cap)
+          lIdx(np) = i
+          rIdx(np) = r
+          np += 1
+          r = joinBuild.nextMatch(r)
       i += 1
+    probing =
+      if more then
+        p
+      else
+        null
     if np < lIdx.length then
       lIdx = java.util.Arrays.copyOf(lIdx, np)
       rIdx = java.util.Arrays.copyOf(rIdx, np)
@@ -1376,20 +1426,21 @@ class HashJoinOp(
           else
             matchedPairs
         else
-          val matched = new Array[Boolean](probe.size)
-          var j       = 0
-          while j < lIdx.length do
-            matched(lIdx(j)) = true
-            j += 1
+          val matched = p.markMatched(lIdx)
           // Matched pairs, then each unmatched probe row against NULLs
           var total = lIdx.length
           i = 0
-          while i < probe.size do
+          while !more && i < probe.size do
             if !matched(i) then
               total += 1
             i += 1
           if total == 0 then
             null
+          else if total > p.maxPairs && lIdx.nonEmpty then
+            // The unmatched rows follow in a batch of their own
+            p.stopAtEnd()
+            probing = p
+            joined(probe, lIdx, rIdx)
           else if total == lIdx.length then
             joined(probe, lIdx, rIdx)
           else
@@ -1406,8 +1457,9 @@ class HashJoinOp(
             joined(probe, allL, allR)
         end if
       case JoinKind.Semi =>
-        val matched = new Array[Boolean](probe.size)
-        lIdx.foreach(l => matched(l) = true)
+        val matched = p.markMatched(lIdx)
+        if more then
+          return null
         val r =
           if lateGather then
             probe.takeWhere(matched)
@@ -1418,10 +1470,11 @@ class HashJoinOp(
         else
           r
       case JoinKind.Anti =>
-        val keep = new Array[Boolean](probe.size)
-        java.util.Arrays.fill(keep, true)
-        lIdx.foreach(l => keep(l) = false)
-        val r =
+        val matched = p.markMatched(lIdx)
+        if more then
+          return null
+        val keep = matched.map(!_)
+        val r    =
           if lateGather then
             probe.takeWhere(keep)
           else
@@ -1436,7 +1489,7 @@ class HashJoinOp(
         null
     end match
 
-  end probeBatch
+  end joinPairs
 
 end HashJoinOp
 

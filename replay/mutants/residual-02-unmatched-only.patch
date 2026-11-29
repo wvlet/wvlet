@@ -1,6 +1,6 @@
 --- a/wvlet-engine/src/main/scala/wvlet/lang/engine/exec/HashJoinOp.scala
 +++ b/wvlet-engine/src/main/scala/wvlet/lang/engine/exec/HashJoinOp.scala
-@@ -944,7 +944,7 @@
+@@ -1003,7 +1003,7 @@
    var unmatchedOnly: Boolean = false
  
    def withUnmatchedOnly(enabled: Boolean): this.type =
@@ -8,4 +8,4 @@
 +    unmatchedOnly = enabled && kind == JoinKind.Left
      this
  
-   /** Whether a spilled build keeps a Bloom filter for its probe rows (`spill_join_probe_bloom`) */
+   /** Whether a probe batch's pairs are emitted in bounded batches (`bound_hash_joins`) */

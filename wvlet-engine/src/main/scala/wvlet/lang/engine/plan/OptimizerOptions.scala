@@ -1476,6 +1476,15 @@ enum Optimization(val name: String):
     */
   case SpilledRoutingRemix extends Optimization("spilled_routing_remix")
 
+  /**
+    * Emit a hash join's pairs once a probe batch has made
+    * [[wvlet.lang.engine.exec.HashJoinProbe.OutputRows]] of them (or as many as it has rows, if
+    * more), instead of holding all its pairs: with the filters above it not pushed down, TPC-DS q72
+    * joins every sale with every inventory row of its item and ran out of a 12 GB heap. Changes
+    * nothing for probe batches that make fewer pairs
+    */
+  case BoundHashJoins extends Optimization("bound_hash_joins")
+
 end Optimization
 
 object Optimization:
