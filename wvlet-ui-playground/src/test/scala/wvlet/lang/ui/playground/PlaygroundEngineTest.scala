@@ -147,6 +147,14 @@ class PlaygroundEngineTest extends UniTest:
     labels("from nation\nwh") shouldContain "where"
   }
 
+  test("should complete with the definitions of the cells above") {
+    val above                = Seq("model mm = {\n  from nation\n  select n_name\n}", "val v = 123")
+    def labels(text: String) = engine.complete(text, text.length, above).map(_.label).toSet
+    labels("from mm\nselect n_name.") shouldContain "upper"
+    labels("from m") shouldContain "mm"
+    labels("val a = v.to_") shouldContain "to_string"
+  }
+
   test("should convert SQL to Wvlet") {
     engine.toWvlet("select n_name from nation where n_regionkey = 1") shouldContain "from nation"
   }

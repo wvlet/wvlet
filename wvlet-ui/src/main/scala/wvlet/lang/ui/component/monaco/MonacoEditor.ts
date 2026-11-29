@@ -62,13 +62,21 @@ export class MonacoEditor {
                 const range = new monaco.Range(
                     position.lineNumber, word.startColumn, position.lineNumber, word.endColumn
                 );
+                // A function with arguments is inserted as a call with the cursor in its
+                // parentheses, unless it already has them
+                const line = model.getLineContent(position.lineNumber);
+                const isCalled = line.charAt(position.column - 1) === '(';
+                const R = monaco.languages.CompletionItemInsertTextRule;
+                const asCall = (i: {kind: number, detail: string}) =>
+                    i.kind === 3 && i.detail.startsWith('(') && !isCalled;
                 const items = complete(model.getValue(), model.getOffsetAt(position));
                 return {
                     suggestions: items.map(i => ({
                         label: i.label,
                         kind: kinds[i.kind] ?? K.Text,
                         detail: i.detail,
-                        insertText: i.label,
+                        insertText: asCall(i) ? `${i.label}($0)` : i.label,
+                        insertTextRules: asCall(i) ? R.InsertAsSnippet : R.None,
                         range: range,
                     }))
                 };

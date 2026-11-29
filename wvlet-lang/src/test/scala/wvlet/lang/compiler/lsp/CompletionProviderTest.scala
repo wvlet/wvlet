@@ -202,7 +202,12 @@ class CompletionProviderTest extends UniTest:
     ("d.year", "sqrt", "add_days"),
     ("arr[1]", "sqrt", "upper"),
     ("arr.size", "sqrt", "upper"),
-    ("price.sum", "sqrt", "upper")
+    ("price.sum", "sqrt", "upper"),
+    ("name.lag(1)", "upper", "sqrt"),
+    ("[1, 2].distinct", "size", "upper"),
+    ("['a'].distinct.max", "upper", "sqrt"),
+    ("['a'].sort", "size", "sqrt"),
+    ("name.concat('x')", "upper", "sqrt")
   ).foreach { (expr, member, other) =>
     test(s"should complete members of the type of ${expr}"):
       val labels = labelsAt(s"${typedInput}select ${expr}.|")
@@ -239,9 +244,52 @@ class CompletionProviderTest extends UniTest:
     )
     labels shouldContain "upper"
 
+  // (text, a member of the value's type, a member of another type)
+  List(
+    ("val a = 123.to_|", "to_string", "upper"),
+    ("val a = 123.|", "round", "upper"),
+    ("val a: string = 'x'.|", "upper", "sqrt"),
+    ("val a = 'x'.upper.|", "trim", "sqrt"),
+    ("val a = 'x'\nval b = a.|", "upper", "sqrt"),
+    ("val a = 123.|\nfrom [[1]] as t(x)\nselect x", "round", "upper"),
+    ("from [['s']] as t(s)\nwhere s = 'a'\n\nval a = 123.|", "round", "upper"),
+    ("val a = round(1.5.|", "ceil", "upper"),
+    ("def f = 123.|", "round", "upper"),
+    ("def f(x: int, s: string): string = s.|", "upper", "sqrt"),
+    ("def f(x: decimal(10,2), s: string): string = x.|", "round", "upper"),
+    ("from [[1.|", "to_string", "upper"),
+    ("model m = {\n  from [[1]] as t(x)\n}\nval a = 'x'.|", "upper", "sqrt")
+  ).foreach { (text, member, other) =>
+    test(s"should complete members outside a query operator: ${text.replace("\n", " ")}"):
+      val labels = labelsAt(text)
+      labels shouldContain member
+      labels shouldNotContain other
+      labels shouldNotContain "select"
+      // A val is a single value, with no rows to aggregate
+      labels shouldNotContain "sum"
+  }
+
+  test("should not complete columns of an earlier query in a val"):
+    labelsAt("from [['s']] as t(col)\nselect col\n\nval a = col.|") shouldBe Set.empty
+
   test("should complete members inside a subquery"):
     val labels = labelsAt("from (from [['a']] as t(s) where s.upper.|")
     labels shouldContain "trim"
+
+  test("should not offer aggregates of what is not a column"):
+    labelsAt(s"${typedInput}select current_date.|") shouldNotContain "count"
+    labelsAt(s"val v = 'abc'\n${typedInput}select v.|") shouldNotContain "count"
+    val window = labelsAt(s"${typedInput}select id.sum over (partition by name.|")
+    window shouldContain "upper"
+    window shouldNotContain "count"
+    labelsAt(s"${typedInput}agg name.|") shouldNotContain "bool_and"
+    labelsAt(s"${typedInput}agg price.|") shouldNotContain "bit_and"
+    labelsAt(s"${typedInput}agg id.|") shouldContain "bit_and"
+    labelsAt(s"${typedInput}agg (price * 2).|") shouldContain "sum"
+
+  test("should not offer keywords after a dot without a value"):
+    labelsAt("select 1..|") shouldBe Set.empty
+    labelsAt("from [[1]] as t(x)\nlimit 1.|") shouldNotContain "select"
 
   test("should offer aggregates of a column without group by"):
     val labels = labelsAt(s"${typedInput}agg price.|")

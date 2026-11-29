@@ -286,15 +286,14 @@ object CompletionProvider:
               else
                 valueItems
             dedup(
-              if values.nonEmpty then
+              if values.nonEmpty || (receiver.exists(!_.inQuery) && !isRelationOrSchema) then
                 values
               else
                 named
             )
-          case None if receiver.isDefined =>
-            dedup(valueItems)
           case None =>
-            dedup(generalItems(content, offset, compiler))
+            // Never the keyword list, which can't follow a dot
+            dedup(valueItems)
       case None =>
         dedup(generalItems(content, offset, compiler))
 
@@ -448,13 +447,23 @@ object CompletionProvider:
   private def stdlibMemberItemsOf(typeNames: List[String], context: Context): List[CompletionItem] =
     stdlibItems(stdlibMembersOf(typeNames, context.dbType))
 
+  /** Whether an array function or aggregate applies to elements of the type */
+  private def acceptsElement(d: StdLibFunctionDoc, elem: DataType): Boolean =
+    val typeName = elem.typeName.name
+    d.name match
+      case "bool_and" | "bool_or" =>
+        typeName == "boolean"
+      case "bit_and" | "bit_or" | "bit_xor" =>
+        typeName == "int" || typeName == "long"
+      case _ =>
+        !d.numericElement || elem.isNumeric
+
   /** Functions that aggregate the values of a column of the given type */
   private def aggregateItems(elementType: DataType, context: Context): List[CompletionItem] =
     stdlibItems(
       stdlibMembersOf(List("array"), context.dbType).filter { d =>
         val category = StdLibCategories.categoryOf(d)
-        d.ownerType == "array" &&
-        (!d.numericElement || elementType.isNumeric) &&
+        d.ownerType == "array" && acceptsElement(d, elementType) &&
         (category == StdLibCategories.Aggregate || category == StdLibCategories.Statistical)
       }
     )
@@ -463,13 +472,11 @@ object CompletionProvider:
   private def valueMemberItems(dataType: DataType, context: Context): List[CompletionItem] =
     val typeName = dataType.typeName.name
     val stdlib   = stdlibMembersOf(List(typeName), context.dbType).filter { d =>
-      !d.numericElement || (
-        dataType match
-          case DataType.ArrayType(elem) =>
-            !elem.isResolved || elem.isNumeric
-          case _ =>
-            true
-      )
+      dataType match
+        case DataType.ArrayType(elem) =>
+          d.ownerType != "array" || !elem.isResolved || acceptsElement(d, elem)
+        case _ =>
+          true
     }
     userMethodItems(Some(typeName), context) ++ stdlibItems(stdlib)
 
@@ -477,8 +484,8 @@ object CompletionProvider:
 
   /**
     * Compile the receiver and read its data type with `body`, called with the context it was typed
-    * in. A function returning its type parameter (`def sum: A`) has no concrete type, so use the
-    * element type of the value it is called on
+    * in. The type of a function returning its type parameter (`def sum: A`) comes from the value it
+    * is called on
     */
   private def withReceiverType(receiver: MemberReceiver, compiler: Compiler)(
       body: (DataType, Context) => List[CompletionItem]
@@ -495,23 +502,34 @@ object CompletionProvider:
         .flatMap(_.relationType.fields)
         .find(_.name.name == probeColumn)
         .map(_.dataType)
-      dataType match
-        case Some(t) if StdLibIndex.typeParameterNames.contains(t.typeName.name) =>
-          receiver
-            .parent
-            .toList
-            .flatMap { p =>
-              withReceiverType(p, compiler) {
-                case (DataType.ArrayType(elem), c) =>
-                  body(elem, c)
-                case (other, c) =>
-                  body(other, c)
-              }
-            }
-        case Some(t) if t.isResolved =>
-          body(t, result.context)
-        case _ =>
-          Nil
+      def probed: List[CompletionItem] = dataType
+        // decimal and array[A] can stay unresolved, but their names tell the members
+        .filter(t => t.isResolved || StdLibIndex.membersByType.contains(t.typeName.name))
+        .toList
+        .flatMap(body(_, result.context))
+      genericReturn(receiver) match
+        case Some((parent, returnsArray)) =>
+          withReceiverType(parent, compiler) { (parentType, context) =>
+            val elem =
+              parentType match
+                case DataType.ArrayType(e) =>
+                  e
+                case other =>
+                  other
+            // A function of the value's own type (string's concat) hides the array one
+            val ownTypes = List(parentType.typeName.name).filter(_ != "array")
+            val isOwn    = stdlibMembersOf(ownTypes, context.dbType).exists(d =>
+              receiver.lastMember.exists(_._1 == d.name)
+            )
+            if isOwn then
+              probed
+            else if returnsArray then
+              body(DataType.ArrayType(elem), context)
+            else
+              body(elem, context)
+          }
+        case None =>
+          probed
     catch
       case _: Throwable =>
         Nil
@@ -522,14 +540,58 @@ object CompletionProvider:
 
   end withReceiverType
 
+  /**
+    * For a receiver that ends with a function returning its element type `A` or `array[A]`, the
+    * value the function is called on, and whether it returns an array. The compiler leaves the
+    * parameter unbound, or takes the type of an argument (`x.lag(1)`)
+    */
+  private def genericReturn(receiver: MemberReceiver): Option[(MemberReceiver, Boolean)] = receiver
+    .lastMember
+    .flatMap { (name, parent) =>
+      StdLibIndex
+        .membersByType
+        .getOrElse("array", Nil)
+        .find(_.name == name)
+        .map(_.returnType)
+        .collect {
+          case "A" =>
+            parent -> false
+          case "array[A]" =>
+            parent -> true
+        }
+    }
+
+  /** True when the query before the receiver has a column of its name, unlike a val */
+  private def isInputColumn(receiver: MemberReceiver, compiler: Compiler): Boolean =
+    val unit = CompilationUnit.fromWvletString(receiver.probeQuery(probeColumn))
+    try
+      compiler.compileSingleUnit(unit)
+      unit
+        .resolvedPlan
+        .collectAllNodes
+        .collect {
+          case r: Relation if r.relationType.fields.exists(_.name.name == probeColumn) =>
+            r.inputRelationType.fields
+        }
+        .flatten
+        .exists(_.name.name.equalsIgnoreCase(receiver.expr.trim))
+    catch
+      case _: Throwable =>
+        false
+    finally
+      compiler.releaseUnit(unit)
+
   private def receiverMemberItems(
       receiver: MemberReceiver,
       compiler: Compiler
   ): List[CompletionItem] =
     withReceiverType(receiver, compiler) { (dataType, context) =>
       // Any column can be aggregated, not only the grouped ones typed as arrays
-      val aggregates =
-        if receiver.canAggregate && receiver.isName && dataType.typeName.name != "array" then
+      val isExpression = receiver.operator == WvletToken.AGG && receiver.expr.startsWith("(")
+      val aggregates   =
+        if receiver.canAggregate && dataType.typeName.name != "array" &&
+          (isExpression || (receiver.isName && isInputColumn(receiver, compiler)))
+        then
           aggregateItems(dataType, context)
         else
           Nil

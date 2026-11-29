@@ -171,10 +171,21 @@ class PlaygroundEngine(val scaleFactor: Double = PlaygroundEngine.defaultScaleFa
       case NonFatal(e) =>
         None
 
-  /** Completion candidates at a 0-origin `offset`: keywords, definitions, columns, or members */
-  def complete(text: String, offset: Int): List[CompletionItem] =
+  /**
+    * Completion candidates at a 0-origin `offset`: keywords, definitions, columns, or members
+    *
+    * @param definitions
+    *   the definitions of the cells above, which the text can use
+    */
+  def complete(text: String, offset: Int, definitions: Seq[String] = Nil): List[CompletionItem] =
     try
-      CompletionProvider.complete(text, offset, editorCompiler)
+      // The separator keeps a query in the last definition from continuing into the text
+      val above =
+        if definitions.isEmpty then
+          ""
+        else
+          definitions.mkString("", "\n", "\n;\n")
+      CompletionProvider.complete(above + text, above.length + offset, editorCompiler)
     catch
       case NonFatal(e) =>
         Nil

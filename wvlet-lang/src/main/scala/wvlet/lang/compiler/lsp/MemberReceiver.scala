@@ -30,11 +30,22 @@ import wvlet.lang.compiler.parser.WvletToken
   *   there is no input, as in `select 1.`
   * @param operator
   *   the query operator the receiver is in (e.g. `select`, `agg`, `where`)
+  * @param inWindow
+  *   true inside `over (...)`, which orders or partitions rows
   */
-private[lsp] case class MemberReceiver(expr: String, input: String, operator: WvletToken):
+private[lsp] case class MemberReceiver(
+    expr: String,
+    input: String,
+    operator: WvletToken,
+    inWindow: Boolean = false
+):
   /** True in a `select`, `add`, or `agg`, whose expressions can aggregate a column */
   def canAggregate: Boolean =
-    operator == WvletToken.SELECT || operator == WvletToken.ADD || operator == WvletToken.AGG
+    !inWindow &&
+      (operator == WvletToken.SELECT || operator == WvletToken.ADD || operator == WvletToken.AGG)
+
+  /** False for a value outside query operators, such as the body of a val, which has no columns */
+  def inQuery: Boolean = operator != WvletToken.VAL
 
   /** True for a single name such as `price`, rather than a literal or a computed value */
   def isName: Boolean =
@@ -56,8 +67,10 @@ private[lsp] case class MemberReceiver(expr: String, input: String, operator: Wv
         "select"
     s"${input}\n${op} ${item}"
 
-  /** The receiver of the last member access of this receiver: `x.sum` gives `x` */
-  def parent: Option[MemberReceiver] = MemberReceiver.splitLastMember(expr).map(p => copy(expr = p))
+  /** The member accessed last and its receiver: `x.sum` gives `sum` and `x` */
+  def lastMember: Option[(String, MemberReceiver)] = MemberReceiver
+    .splitLastMember(expr)
+    .map((name, parent) => name -> copy(expr = parent))
 
 end MemberReceiver
 
@@ -153,7 +166,7 @@ private[lsp] object MemberReceiver:
 
   /**
     * The receiver of the member access whose dot is at `dotOffset`, or None when what precedes the
-    * dot is not an expression inside a query operator
+    * dot is not an expression
     */
   def at(content: String, dotOffset: Int): Option[MemberReceiver] =
     val text   = content.substring(0, dotOffset)
@@ -168,7 +181,10 @@ private[lsp] object MemberReceiver:
       var i                       = start - 1
       // Start of the query when it is inside brackets
       var bodyStart = -1
-      while i >= 0 && bodyStart < 0 do
+      // The val or def being written, when the expression is its body
+      var definition = -1
+      var inWindow   = false
+      while i >= 0 && bodyStart < 0 && definition < 0 do
         val t = tokens(i)
         if isCloser(t.token) then
           i = openerOf(tokens, i)
@@ -181,26 +197,99 @@ private[lsp] object MemberReceiver:
           else
             // Call arguments or a window: the operator is further out
             operator = None
+            inWindow ||= i > 0 && tokens(i - 1).token == OVER
         else if operator.isEmpty then
           if expressionOperators.contains(t.token) then
             operator = Some(t)
+          else if t.token == VAL || t.token == DEF then
+            definition = i
           else if t.token == FROM || t.token == ON then
-            return None
-        if i < 0 then
-          return None
+            // No columns to read yet, as in `from [[1.`
+            definition = i
         i -= 1
-      operator.map { op =>
-        val input =
-          if bodyStart < 0 then
-            text.substring(0, op.offset)
+      if definition >= 0 || operator.isEmpty then
+        val head   = math.max(definition, 0)
+        val before =
+          if definition < 0 then
+            ""
+          else if tokens(head).token == VAL || tokens(head).token == DEF then
+            asStatements(text.substring(0, tokens(head).offset))
           else
-            // Keep the statements before the one with the brackets, such as models it reads
-            definitionsBefore(text, tokens, i) + text.substring(bodyStart, op.offset)
-        MemberReceiver(expr, input, op.token)
-      }
+            asStatements(definitionsBefore(text, tokens, head - 1))
+        val arguments =
+          if tokens(head).token == DEF then
+            argumentColumns(text, tokens, head)
+          else
+            Nil
+        val input =
+          if arguments.isEmpty then
+            before
+          else
+            s"${before}select ${arguments.mkString(", ")}"
+        Some(MemberReceiver(expr, input, VAL))
+      else
+        operator.map { op =>
+          val input =
+            if bodyStart < 0 then
+              text.substring(0, op.offset)
+            else
+              // Keep the statements before the one with the brackets, such as models it reads
+              definitionsBefore(text, tokens, i) + text.substring(bodyStart, op.offset)
+          MemberReceiver(expr, input, op.token, inWindow)
+        }
+      end if
     end if
 
   end at
+
+  /** End the text with a separator, so that a query in it does not continue into the next one */
+  private def asStatements(text: String): String =
+    if scan(text).isEmpty then
+      ""
+    else
+      s"${text}\n;\n"
+
+  /** The typed arguments of the def at `head`, as select items of their names and types */
+  private def argumentColumns(text: String, tokens: IndexedSeq[Token], head: Int): List[String] =
+    val open = head + 2
+    if tokens.isDefinedAt(open) && tokens(open).token == L_PAREN then
+      var depth = 0
+      val close = tokens.indexWhere(
+        t =>
+          if isOpener(t.token) then
+            depth += 1
+          else if isCloser(t.token) then
+            depth -= 1
+          depth == 0
+        ,
+        open
+      )
+      // Split the arguments at the commas outside brackets, such as the one of decimal(10,2)
+      val items = List.newBuilder[(Int, Int)]
+      var from  = open + 1
+      for k <- open + 1 to close do
+        if isCloser(tokens(k).token) then
+          depth -= 1
+        if (tokens(k).token == COMMA && depth == 0) || k == close then
+          items += (from -> k)
+          from = k + 1
+        if isOpener(tokens(k).token) then
+          depth += 1
+      items
+        .result()
+        .collect {
+          case (from, until) if until - from >= 3 && tokens(from + 1).token == COLON =>
+            val dataType = text.substring(tokens(from + 2).offset, tokens(until).offset).trim
+            // A cast takes no type arguments, as in decimal(10,2). Leave out a default value, too
+            s"null::${dataType.takeWhile(c => c != '=' && c != '(' && c != '[').trim} as ${tokens(
+                from
+              ).str}"
+        }
+    else
+      Nil
+    end if
+
+  end argumentColumns
 
   /** The text before the top-level statement that contains the token at `end` */
   private def definitionsBefore(text: String, tokens: IndexedSeq[Token], end: Int): String =
@@ -229,7 +318,7 @@ private[lsp] object MemberReceiver:
       i -= 1
     ""
 
-  private def splitLastMember(expr: String): Option[String] =
+  private def splitLastMember(expr: String): Option[(String, String)] =
     val tokens = scan(expr)
     val last   = tokens.size - 1
     val name   =
@@ -238,7 +327,7 @@ private[lsp] object MemberReceiver:
       else
         last
     if name >= 2 && isWord(tokens(name)) && tokens(name - 1).token == DOT then
-      Some(expr.substring(0, tokens(name - 1).offset))
+      Some(tokens(name).str -> expr.substring(0, tokens(name - 1).offset))
     else
       None
 

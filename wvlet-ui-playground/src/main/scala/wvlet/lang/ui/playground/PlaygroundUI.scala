@@ -77,7 +77,7 @@ object PlaygroundUI extends LogSupport:
         js.Array(
           state
             .engine
-            .complete(text, offset)
+            .complete(text, offset, state.definitionsAbove)
             .map(i => js.Dynamic.literal(label = i.label, kind = i.kind, detail = i.detail))*
         ),
       // Member functions of the standard library, colored as calls after a dot

@@ -239,9 +239,6 @@ object StdLibIndex:
     .filter(_.ownerType.nonEmpty)
     .groupBy(_.ownerType)
 
-  /** Names of the type parameters of stdlib types (`A` of `array[A]`, `K` and `V` of `map[K,V]`) */
-  val typeParameterNames: Set[String] = Set("A", "K", "V")
-
   /** All definitions (member and top-level) for the given function name, or Nil */
   def functionsNamed(name: String): List[StdLibFunctionDoc] =
     val key = name.toLowerCase
