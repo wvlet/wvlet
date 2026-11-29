@@ -29,7 +29,7 @@ test _.json should contain """{"id":2,"name":"bob"}"""
 |------------|-------|
 | `_.size` | Number of rows |
 | `_.columns` | Column names |
-| `_.rows` | Rows as an array of arrays |
+| `_.rows` | Every row (not only the 40 displayed), as an array of arrays |
 | `_.json` | Rows as JSON lines |
 | `_.output` | The pretty-printed result table |
 

@@ -171,7 +171,13 @@ class PlaygroundChecks(
         result(TestStatus.Failed, s"The tested query failed: ${err}")
       case Some(Right(rows)) =>
         try
-          TestEvaluator.evaluate(t, EngineTableRows.of(rows, Int.MaxValue), workEnv, rowLimit) match
+          // Tests of the size or the columns don't need the rows as values
+          val limit =
+            if TestEvaluator.readsRows(t) then
+              Int.MaxValue
+            else
+              rowLimit
+          TestEvaluator.evaluate(t, EngineTableRows.of(rows, limit), workEnv, rowLimit) match
             case s: TestSuccess =>
               result(TestStatus.Passed, s.msg)
             case f: TestFailure =>
@@ -181,6 +187,8 @@ class PlaygroundChecks(
         catch
           case NonFatal(e) =>
             result(TestStatus.Failed, PlaygroundChecks.errorMessage(e))
+
+  end test
 
   private def lineOf(span: Span): Int =
     if span.nonEmpty && span.start >= 0 then

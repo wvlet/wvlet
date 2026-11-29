@@ -61,9 +61,9 @@ Only in the test-run mode, these test expressions will be evaluated.
 |-----------|----------------------------------------|
 | _.size    | The number of rows in the query result |
 | _.columns | The column names in the query result   | 
-| _.output  | Pretty print query result              |  
-| _.json    | JSON line format of result rows        |
-| _.rows    | rows in array of array representation  |
+| _.output  | Pretty print query result, with the displayed rows (40 by default) |  
+| _.json    | JSON line format of every result row   |
+| _.rows    | every row, in array of array representation |
 
 
 ## Test Expressions

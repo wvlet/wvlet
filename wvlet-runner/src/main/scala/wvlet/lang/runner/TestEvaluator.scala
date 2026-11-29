@@ -193,7 +193,7 @@ object TestEvaluator:
                 TestFailure(cmpMsg("did not contain", leftValue, rightValue), e.sourceLocation)
             case _ =>
               WarningResult(
-                s"`contain` operator is not supported for: ${leftValue} and ${rightValue}",
+                s"`contain` operator is not supported for: ${pp(leftValue)} and ${pp(rightValue)}",
                 e.sourceLocation
               )
         case ShouldExpr(TestType.ShouldNotContain, left, right, _) =>
@@ -212,7 +212,7 @@ object TestEvaluator:
                 TestSuccess(cmpMsg("did not contain", leftValue, rightValue), e.sourceLocation)
             case _ =>
               WarningResult(
-                s"`contain` operator is not supported for: ${leftValue} and ${rightValue}",
+                s"`contain` operator is not supported for: ${pp(leftValue)} and ${pp(rightValue)}",
                 e.sourceLocation
               )
         case LessThanOrEq(left, right, _) =>
@@ -232,7 +232,10 @@ object TestEvaluator:
                 )
             }
             .getOrElse {
-              WarningResult(s"Can't compare ${leftValue} and ${rightValue}", e.sourceLocation)
+              WarningResult(
+                s"Can't compare ${pp(leftValue)} and ${pp(rightValue)}",
+                e.sourceLocation
+              )
             }
         case LessThan(left, right, _) =>
           val leftValue  = trim(evalOp(left))
@@ -245,7 +248,10 @@ object TestEvaluator:
                 TestFailure(cmpMsg("was not less than", leftValue, rightValue), e.sourceLocation)
             }
             .getOrElse {
-              WarningResult(s"Can't compare ${leftValue} and ${rightValue}", e.sourceLocation)
+              WarningResult(
+                s"Can't compare ${pp(leftValue)} and ${pp(rightValue)}",
+                e.sourceLocation
+              )
             }
         case GreaterThanOrEq(left, right, _) =>
           val leftValue  = trim(evalOp(left))
@@ -264,7 +270,10 @@ object TestEvaluator:
                 )
             }
             .getOrElse {
-              WarningResult(s"Can't compare ${leftValue} and ${rightValue}", e.sourceLocation)
+              WarningResult(
+                s"Can't compare ${pp(leftValue)} and ${pp(rightValue)}",
+                e.sourceLocation
+              )
             }
         case GreaterThan(left, right, _) =>
           val leftValue  = trim(evalOp(left))
@@ -277,7 +286,10 @@ object TestEvaluator:
                 TestFailure(cmpMsg("was not greater than", leftValue, rightValue), e.sourceLocation)
             }
             .getOrElse {
-              WarningResult(s"Can't compare ${leftValue} and ${rightValue}", e.sourceLocation)
+              WarningResult(
+                s"Can't compare ${pp(leftValue)} and ${pp(rightValue)}",
+                e.sourceLocation
+              )
             }
         case _ =>
           WarningResult(s"Unsupported test expression: ${e}", e.sourceLocation)

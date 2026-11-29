@@ -141,6 +141,12 @@ class PlanExecutorWvletEngineTest extends UniTest:
     msg shouldContain "more"
   }
 
+  test("keep the warning about a large result short") {
+    for t <- Seq("_.json should contain 59976", "_.json should not contain 59976", "_.rows > 1") do
+      val w = run(s"${orders} test ${t}").getWarning.getOrElse(fail(s"No warning: ${t}"))
+      (w.length < 5000) shouldBe true
+  }
+
   test("see each column of a repeated name in a test") {
     val q = "from [[1, 2]] as t(a, b) select a, b as a"
     failures(run(s"${q} test _.rows should be [[1, 2]]")) shouldBe Nil
