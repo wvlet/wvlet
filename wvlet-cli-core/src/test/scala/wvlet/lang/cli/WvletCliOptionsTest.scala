@@ -1,5 +1,12 @@
 package wvlet.lang.cli
 
+import wvlet.lang.compiler.Name
+import wvlet.lang.model.DataType
+import wvlet.lang.model.DataType.NamedType
+import wvlet.lang.runner.TableRows
+
+import scala.collection.immutable.ListMap
+
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.Profile
@@ -72,6 +79,17 @@ class WvletCliOptionsTest extends UniTest:
   test("print both columns of a repeated name in CSV") {
     runCli("run", "--format", "csv", "from [[1, 2]] as t(a, b) select a, b as a") shouldContain
       "1,2"
+  }
+
+  test("keep CSV cells under their header without positional rows") {
+    // Connectors may key rows by name only, where a repeated name keeps one value
+    val schema = DataType.SchemaType(
+      None,
+      Name.NoTypeName,
+      List("a", "a", "b").map(n => NamedType(Name.termName(n), DataType.LongType))
+    )
+    val t = TableRows(schema, Seq(ListMap("a" -> 2L, "b" -> 3L)), 1)
+    WvletCliCommands.toCsv(t) shouldBe "a,a,b\n2,2,3\n"
   }
 
   test("reject an unknown --format") {

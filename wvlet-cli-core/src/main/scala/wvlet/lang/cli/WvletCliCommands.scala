@@ -264,10 +264,10 @@ object WvletCliCommands:
   /** Render a table as CSV with a header line. Lists, maps, and structs are JSON */
   def toCsv(t: TableRows): String =
     val columns = t.schema.fields.toList
-    // Without repeated column names, each row map holds every column in order
+    // A connector may key rows by name only, where a repeated name keeps one value
     val rows =
       t.positionalRows
-        .getOrElse(t.rows.map(_.values.toIndexedSeq))
+        .getOrElse(t.rows.map(r => columns.map(c => r.getOrElse(c.name.name, null)).toIndexedSeq))
         .map(row => QueryResultRow(row.map(v => Option(v).map(csvCell)).toList))
         .toList
     CsvPrinter.toCsv(XPQueryResult(columns, rows))
