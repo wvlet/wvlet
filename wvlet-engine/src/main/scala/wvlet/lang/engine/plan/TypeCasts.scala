@@ -1,0 +1,105 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.engine.plan
+
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
+import wvlet.lang.engine.vector.PType
+import wvlet.lang.engine.vector.ValueOps
+import wvlet.lang.model.DataType
+import wvlet.lang.model.DataType.TimestampField
+
+import java.math.BigDecimal as JBigDecimal
+
+/** Casts to the SQL types that the engine holds in a wider physical type */
+private[plan] object TypeCasts:
+  /** An integer type with fewer values than the physical type holding them */
+  final case class IntegerRange(name: String, min: JBigDecimal, max: JBigDecimal, ptype: PType):
+    /** The non-NULL value `v` of type `from`; a value out of the range is NULL for a try_cast */
+    def cast(v: Any, from: PType, tryCast: Boolean): Any =
+      try
+        val d =
+          ptype match
+            case _: PType.Decimal
+                if !from.isIntegral && from != PType.Bool && from != PType.Float64 =>
+              // Numbers past 64 bits
+              ValueOps.cast(v, from, wide).asInstanceOf[JBigDecimal]
+            case _: PType.Decimal if from == PType.Float64 =>
+              wholeNumber(v.asInstanceOf[Double])
+            case _ =>
+              // Rounds and reads text as the casts to integer and long do
+              JBigDecimal.valueOf(ValueOps.cast(v, from, PType.Int64).asInstanceOf[Long])
+        if d.compareTo(min) < 0 || d.compareTo(max) > 0 then
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(s"${d.toPlainString} is out of the range of ${name}: ${min} to ${max}")
+        ptype match
+          case PType.Int32 =>
+            d.intValueExact()
+          case PType.Int64 =>
+            d.longValueExact()
+          case _ =>
+            d
+      catch
+        case _: WvletLangException | _: ArithmeticException | _: NumberFormatException if tryCast =>
+          null
+
+  private def wholeNumber(d: Double): JBigDecimal =
+    if d.isNaN || d.isInfinite then
+      throw StatusCode.INVALID_ARGUMENT.newException(s"${d} is not a whole number")
+    else
+      JBigDecimal(d).setScale(0, java.math.RoundingMode.HALF_EVEN)
+
+  private val wide = PType.decimal(38, 0)
+
+  private def range(name: String, min: String, max: String, t: PType) =
+    name -> IntegerRange(name, JBigDecimal(min), JBigDecimal(max), t)
+
+  private val ranges: Map[String, IntegerRange] = Map(
+    range("tinyint", "-128", "127", PType.Int32),
+    range("smallint", "-32768", "32767", PType.Int32),
+    range("utinyint", "0", "255", PType.Int32),
+    range("usmallint", "0", "65535", PType.Int32),
+    range("uinteger", "0", "4294967295", PType.Int64),
+    // The type of hash(x)
+    range("ubigint", "0", "18446744073709551615", PType.decimal(20, 0))
+  )
+
+  def integerRange(t: DataType): Option[IntegerRange] =
+    t match
+      case DataType.ByteType =>
+        ranges.get("tinyint")
+      case DataType.ShortType =>
+        ranges.get("smallint")
+      case other =>
+        ranges.get(other.typeName.name.toLowerCase)
+
+  /** Report the types whose casts would keep a value of another type */
+  def checkSupported(t: DataType): Unit =
+    t match
+      case ts: DataType.TimestampType if ts.field == TimestampField.TIME =>
+        notSupported("TIME")
+      case other if other.typeName.name.equalsIgnoreCase("time") =>
+        notSupported("TIME")
+      case _ =>
+
+  private def notSupported(name: String): Nothing =
+    throw StatusCode
+      .NOT_IMPLEMENTED
+      .newException(
+        s"The wvlet engine does not support ${name} values yet. Run the query on a SQL engine " +
+          "(e.g. -t duckdb)"
+      )
+
+end TypeCasts

@@ -3102,7 +3102,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
       case SqlToken.FALSE =>
         FalseLiteral(spanFrom(t))
       case SqlToken.INTEGER_LITERAL =>
-        LongLiteral(removeUnderscore(t.str).toLong, t.str, spanFrom(t))
+        Literal.ofInteger(removeUnderscore(t.str), t.str, spanFrom(t))
       case SqlToken.DOUBLE_LITERAL =>
         DoubleLiteral(t.str.toDouble, t.str, spanFrom(t))
       case SqlToken.FLOAT_LITERAL =>

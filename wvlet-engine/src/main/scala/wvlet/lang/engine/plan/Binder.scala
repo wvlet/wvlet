@@ -702,12 +702,17 @@ class Binder(
         Const(d.value, PType.Float64)
       case d: DecimalLiteral =>
         val v = JBigDecimal(d.value)
+        if v.precision() > 38 && d.value.forall(_.isDigit) then
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(s"The number ${d.value} has more than 38 digits")
         Const(v, PType.decimal(math.max(v.precision(), v.scale()), v.scale()))
       case s: StringLiteral =>
         Const(s.unquotedValue, PType.Str)
       case s: StringPart =>
         Const(s.value, PType.Str)
       case g: GenericLiteral =>
+        TypeCasts.checkSupported(g.literalType)
         val t = PType.fromDataType(g.literalType)
         Const(ValueOps.cast(g.value.unquotedValue, PType.Str, t), t)
       case t: TimestampLiteral =>
@@ -718,8 +723,36 @@ class Binder(
         Const(j.value, PType.Str)
       case c: Cast =>
         val child = bind(c.expr)
-        val t     = PType.fromDataType(c.castType)
+        val range = TypeCasts.integerRange(c.castType)
+        TypeCasts.checkSupported(c.castType)
+        val t = range.map(_.ptype).getOrElse(PType.fromDataType(c.castType))
         child match
+          case _ if range.nonEmpty =>
+            val r = range.get
+            // The whole cast is one call, so that nothing unwraps it without its range check
+            val f = RowFn(
+              s"${
+                  if c.tryCast then
+                    "try_"
+                  else
+                    ""
+                }cast_${r.name}",
+              Seq(child),
+              t,
+              args => r.cast(args(0), child.ptype, c.tryCast)
+            )
+            child match
+              case Const(null, _) =>
+                Const(null, t)
+              case Const(v, from) =>
+                // A value out of the range fails only when a row evaluates the cast
+                try
+                  Const(r.cast(v, from, c.tryCast), t)
+                catch
+                  case _: WvletLangException | _: ArithmeticException =>
+                    f
+              case _ =>
+                f
           case Const(v, from) if !c.tryCast =>
             Const(ValueOps.cast(v, from, t), t)
           case _ =>
@@ -727,6 +760,7 @@ class Binder(
               child
             else
               CastExpr(child, t, c.tryCast)
+        end match
       case a: ArithmeticBinaryExpr =>
         bindArith(a.exprType, bind(a.left), bind(a.right))
       case u: ArithmeticUnaryExpr =>
