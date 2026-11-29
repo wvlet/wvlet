@@ -237,6 +237,15 @@ object SqlGenerator:
       case _ =>
         None
 
+  /** `x` without the braces or parentheses around it */
+  @scala.annotation.tailrec
+  private def unbraced(x: Relation): Relation =
+    x match
+      case b: BracedRelation =>
+        unbraced(b.child)
+      case _ =>
+        x
+
   /** True if the text of `x` starts with a WITH clause */
   @scala.annotation.tailrec
   private def startsWithCTE(x: Relation): Boolean =
@@ -953,7 +962,8 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         sql
       case s: SetOperation =>
         def setOperand(x: Relation, needsParens: Boolean): Doc =
-          val d = query(x, SQLBlock())(using sc)
+          // Only the rule below puts an operand in parentheses, not the context of the operation
+          val d = query(x, SQLBlock())(using InStatement)
           if !needsParens then
             d
           else if dbType == DBType.Hive || SqlGenerator.startsWithCTE(x) then
@@ -963,7 +973,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           else
             paren(d)
         val rels: List[Doc] =
-          s.children.toList match
+          s.children.map(SqlGenerator.unbraced) match
             case Nil =>
               Nil
             case head :: tail =>

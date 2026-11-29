@@ -40,6 +40,22 @@ class HiveSqlGeneratorTest extends UniTest:
       ) shouldContain "select * from (with a as"
   }
 
+  test("should print nested set operations for Hive without operands in parentheses") {
+    printSQL("select * from (select a from t union all select b from u) x") shouldContain
+      "( select a from t union all select b from u )"
+    printSQL(
+      "select * from (select a from t except (select b from u union all select c from v)) x"
+    ) shouldContain
+      "select a from t except select * from (select b from u union all select c from v) as t )"
+  }
+
+  test("should print the operands of concat for Hive without parentheses") {
+    generateSQL("from a concat { from b limit 1 }").replaceAll("\\s+", " ") shouldContain
+      "union all select * from (select * from b limit 1) as t"
+    generateSQL("from a concat { from b }").replaceAll("\\s+", " ") shouldContain
+      "union all select * from b"
+  }
+
   test("should print a chain of set operations without derived tables") {
     printSQL("select a from t union all select b from u union all select c from v") shouldBe
       "select a from t union all select b from u union all select c from v"
