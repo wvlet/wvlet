@@ -36,7 +36,7 @@ Lane: Standard — query results change for users.
 ### To decide
 
 - **Remote Parquet (https, s3)?** Typing it reads footers at compile time, which is outside the query's cancel token and its pinned version, and also for files in the work folder that the query doesn't use. Recommended: local files here, remote as a follow-up with its own design.
-- **Should an unresolved method be an error?** The engine can reject a field of a value whose type has no fields (`n.no_such` on a long), and keep NULL for `any`, where it may be JSON. It would catch the cases that stay silent, including remote files, CSV, and `t.n.sqrt`, but a query that runs today with an empty column would fail. Recommended, as a separate PR.
+- (Done meanwhile in #2685, with `t.n.sqrt`.) **Should an unresolved method be an error?** The engine can reject a field of a value whose type has no fields (`n.no_such` on a long), and keep NULL for `any`, where it may be JSON. It would catch the cases that stay silent, including remote files, CSV, and `t.n.sqrt`, but a query that runs today with an empty column would fail. Recommended, as a separate PR.
 - **CSV on lite?** The engine has to parse the whole file to type it. Recommended: a follow-up.
 
 ## Alternatives and Why Not?

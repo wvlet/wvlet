@@ -5,7 +5,7 @@ Date: 2026-11-29 · PR #2686
 ## Context
 
 - Schemas of `from '<file>'` come from DuckDB for Parquet and CSV ([ADR 2026-08-28](2026-08-28-data-file-schema-inference-routing.md)). The default (lite) CLI has no DuckDB, and DuckDB's `schemaOf` describes no folder, glob, or Iceberg table, so those columns had no compile-time type.
-- A method on an untyped column isn't inlined. The engine then binds `n.sqrt` as the field `sqrt` of `n`, which is NULL for a number: an empty column, exit code 0.
+- A method on an untyped column isn't inlined. The engine then binds `n.sqrt` as the field `sqrt` of `n`, which was NULL for a number: an empty column, exit code 0. Since #2685 it is an error, "Unknown field or function".
 
 ## Decision
 
@@ -18,5 +18,5 @@ Date: 2026-11-29 · PR #2686
 ## Consequences
 
 - Nested columns are typed as arrays, maps, and records (`ParquetTypes`), though the engine holds them as `any`.
-- Still untyped: remote Parquet, and CSV without DuckDB (the engine would have to parse the whole file). Their methods still give NULL, as does any method that doesn't exist.
+- Still untyped: remote Parquet, and CSV without DuckDB (the engine would have to parse the whole file). Their methods still fail, except those of `any`.
 - `FileRef` to a typed path becomes `FileScan` of the same path, so plans don't change.

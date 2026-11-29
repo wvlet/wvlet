@@ -35,7 +35,7 @@ import wvlet.uni.test.UniTest
 /**
   * The in-process engine types the Parquet files that a query reads, so that methods on their
   * columns resolve. On Node.js and Native without libduckdb, and for folders, globs, and Iceberg
-  * tables everywhere, nothing else does. Checks values: an unresolved method is NULL, not an error.
+  * tables everywhere, nothing else does. Checks values: a column typed `any` may give NULL without an error.
   */
 class EngineFileSchemaTest extends UniTest:
   private given QueryProgressMonitor = QueryProgressMonitor.noOp
