@@ -62,6 +62,18 @@ class WvletCliOptionsTest extends UniTest:
     csv shouldContain "a"
   }
 
+  test("print lists, maps, and structs as JSON in CSV") {
+    val q =
+      "from [[1]] as t(id) select [1, 2] as l, map {id: 1} as m, [[1], [2]] as n, ['x', null] as s"
+    val csv = runCli("run", "--format", "csv", q).replace('"', '`')
+    csv shouldContain "`[1,2]`,`{``1``:1}`,`[[1],[2]]`,`[``x``,null]`"
+  }
+
+  test("print both columns of a repeated name in CSV") {
+    runCli("run", "--format", "csv", "from [[1, 2]] as t(a, b) select a, b as a") shouldContain
+      "1,2"
+  }
+
   test("reject an unknown --format") {
     val e = intercept[WvletLangException] {
       runCli("run", "--format", "json", "from [[1]] as t(id)")
