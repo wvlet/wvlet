@@ -22,9 +22,6 @@ object IndexSort:
   /** Runs up to this length are sorted by insertion before merging */
   private final val InsertionMax = 32
 
-  // Rows sorted or merged between checks for a cancelled query (a power of two)
-  private val CheckRows = 1 << 14
-
   /** Sorts `a(from until until)` in place */
   def sort(a: Array[Int], from: Int, until: Int, cmp: SortOp.RowComparator): Unit =
     val n = until - from
@@ -64,8 +61,6 @@ object IndexSort:
     val n = until - from
     var s = from
     while s < until do
-      if ((s - from) & (CheckRows - 1)) < InsertionMax then
-        QueryToken.check()
       insertionSort(a, s, math.min(s + InsertionMax, until), cmp)
       s += InsertionMax
     var src    = a
@@ -78,11 +73,9 @@ object IndexSort:
       while lo < n do
         val mid = math.min(lo + width, n)
         val hi  = math.min(lo + 2 * width, n)
-        if width >= CheckRows || (lo & (CheckRows - 1)) == 0 then
-          QueryToken.check()
-        var i = lo
-        var j = mid
-        var k = lo
+        var i   = lo
+        var j   = mid
+        var k   = lo
         // Skip the merge when the two runs are already in order
         if mid < hi && cmp.compareRows(src(srcOff + mid - 1), src(srcOff + mid)) <= 0 then
           System.arraycopy(src, srcOff + lo, dst, dstOff + lo, hi - lo)
@@ -96,8 +89,6 @@ object IndexSort:
               dst(dstOff + k) = src(srcOff + i)
               i += 1
             k += 1
-            if (k & (CheckRows - 1)) == 0 then
-              QueryToken.check()
           if i < mid then
             System.arraycopy(src, srcOff + i, dst, dstOff + k, mid - i)
           else if j < hi then

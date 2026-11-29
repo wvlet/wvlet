@@ -50,7 +50,15 @@ final class QueryToken private (parent: QueryToken):
 
   private def isStopped: Boolean = stopped || (parent != null && parent.isStopped)
 
+  // The owner is closing the query's operators: it waits for their tasks whatever happens
+  @volatile
+  private var closing = false
+
+  private def isClosing: Boolean = closing && (Thread.currentThread() eq owner)
+
   private def check(): Unit =
+    if isClosing then
+      return
     if (Thread.currentThread() eq owner) && TaskRunner.takeInterrupt() then
       cancel()
     if isStopped then
@@ -86,11 +94,7 @@ object QueryToken:
     if t == null then
       task
     else
-      () =>
-        withCurrent(t) {
-          t.check()
-          task()
-        }
+      () => withCurrent(t)(task())
 
   /**
     * Stop here if the current thread's query was cancelled or failed. Called per batch, and every
@@ -102,23 +106,37 @@ object QueryToken:
     if t != null then
       t.check()
 
-  /** Turn an interrupt caught while waiting into the query's cancellation */
-  private[exec] def interruptedWait(e: InterruptedException): Throwable =
-    val t = ambient.get()
-    if t == null then
-      e
-    else
-      t.cancel()
-      t.error()
+  /**
+    * Run `wait`, turning an interrupt into the query's cancellation. While the query closes its
+    * operators, the cancellation is recorded and the wait goes on, so that nothing closes under
+    * tasks that still run
+    */
+  private[exec] def awaiting[A](wait: () => A): A =
+    var result: Option[A] = None
+    while result.isEmpty do
+      try
+        result = Some(wait())
+      catch
+        case e: InterruptedException =>
+          val t = ambient.get()
+          if t == null then
+            throw e
+          t.cancel()
+          if !t.isClosing then
+            throw t.error()
+    result.get
 
   /**
     * Run `body` as a query. When it was interrupted, it fails with QUERY_CANCELLED, with the
-    * interrupt flag set again for the caller
+    * interrupt flag set again for the caller, even when `body` caught the cancellation and returned
     */
   def asQuery[A](body: QueryToken => A): A =
     val t = QueryToken(current)
     try
-      withCurrent(t)(body(t))
+      val r = withCurrent(t)(body(t))
+      if t.interrupted then
+        throw t.error()
+      r
     catch
       case e: Throwable =>
         t.abandon()
@@ -131,5 +149,14 @@ object QueryToken:
           throw t.error()
         else
           throw e
+
+  /** Close a query's operators on its own thread, waiting for their tasks ([[awaiting]]) */
+  def closing[A](t: QueryToken)(body: => A): A =
+    // A flag left set (e.g. by an interrupted file read) would abort the first wait
+    if TaskRunner.takeInterrupt() then
+      t.cancel()
+    t.closing = true
+    try body
+    finally t.closing = false
 
 end QueryToken

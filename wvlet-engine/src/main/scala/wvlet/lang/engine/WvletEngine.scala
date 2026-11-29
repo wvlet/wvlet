@@ -325,7 +325,7 @@ class WvletEngine(
                   throw e
               finally
                 // Closing waits for the query's tasks, and runs after the token stopped them
-                QueryToken.withCurrent(null)(op.close())
+                QueryToken.closing(token)(op.close())
             }
           finally memory.close()
         catch

@@ -13,7 +13,7 @@
 
 Lane: Standard (the user asked for it on 2026-11-28; the errors users see change).
 
-- A per-query token is current on the calling thread and on every task submitted from it. A failed, cancelled, or interrupted query sets it, and the loops above check it per batch or every few thousand rows.
+- A per-query token is current on the calling thread and on every task submitted from it. A failed, cancelled, or interrupted query sets it, and the loops above check it per batch or block. Sorts check only between their tasks: any check in or around the merge loops slowed sorting by 10% or more (measured in one JVM against an unchanged control), so a large sort can run on for up to about 2 s.
 - An interrupt sets the token first, so no catch-all can swallow it, and the query ends with QUERY_CANCELLED. The thread's interrupt flag is set again for the caller.
 - The token of a nested query (a statement's inner read) follows its outer query's.
 - No optimization toggle: plans and results don't change; the check cost is measured in the PR.

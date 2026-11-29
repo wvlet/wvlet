@@ -36,12 +36,7 @@ trait TaskRunnerCompatImpl extends TaskRunnerCompat:
     else
       ThreadPoolRunner(n)
 
-  def awaitNotify(lock: AnyRef): Unit =
-    try
-      lock.wait()
-    catch
-      case e: InterruptedException =>
-        throw QueryToken.interruptedWait(e)
+  def awaitNotify(lock: AnyRef): Unit = QueryToken.awaiting(() => lock.wait())
 
   def takeInterrupt(): Boolean = Thread.interrupted()
 
@@ -149,12 +144,10 @@ class ThreadPoolRunner(val parallelism: Int) extends TaskRunner:
     new TaskRunner.Handle[A]:
       def get(): A =
         try
-          f.get()
+          QueryToken.awaiting(() => f.get())
         catch
           case e: ExecutionException if e.getCause != null =>
             throw e.getCause
-          case e: InterruptedException =>
-            throw QueryToken.interruptedWait(e)
       def cancel(): Unit =
         if s.cancel() then
           // Drops the queued task's closure now instead of when a thread dequeues it

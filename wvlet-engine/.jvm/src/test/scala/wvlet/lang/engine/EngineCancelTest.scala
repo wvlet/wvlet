@@ -69,7 +69,7 @@ class EngineCancelTest extends UniTest:
 
   for
     (name, q) <- queries
-    delay     <- Seq(300L, 1000L)
+    delay     <- Seq(200L, 600L)
   do
     test(s"should stop an interrupted ${name} after ${delay} ms") {
       val (error, flag, waited) = interrupted(q, delay)
@@ -89,38 +89,63 @@ class EngineCancelTest extends UniTest:
       15000L
   }
 
-  test("should stop a sort within the query's thread") {
-    val started = CountDownLatch(1)
-    val done    = AtomicBoolean(false)
-    val t       =
+  private def onThread(body: => Unit): Thread =
+    val t =
       new Thread:
-        override def run(): Unit =
-          try
-            QueryToken.asQuery { _ =>
-              started.countDown()
-              val rows = Array.tabulate(1 << 20)(i => (i * 7919) & 0xfffff)
-              val cmp  =
-                new wvlet.lang.engine.exec.SortOp.RowComparator:
-                  def compareRows(i: Int, j: Int): Int =
-                    // Slow enough that the sort lasts for many seconds without a check
-                    Thread.onSpinWait()
-                    var k = 0
-                    while k < 200 do
-                      Thread.onSpinWait()
-                      k += 1
-                    Integer.compare(i, j)
-              wvlet.lang.engine.exec.IndexSort.sort(rows, cmp)
-            }
-          catch
-            case e: WvletLangException if e.statusCode == StatusCode.QUERY_CANCELLED =>
-              done.set(true)
+        override def run(): Unit = body
     t.setDaemon(true)
     t.start()
-    started.await(10, TimeUnit.SECONDS)
+    t
+
+  test("should report a cancel that the query's code caught") {
+    var result = ""
+    val t      = onThread {
+      try
+        QueryToken.asQuery { _ =>
+          try
+            while true do
+              QueryToken.check()
+          catch
+            case scala.util.control.NonFatal(_) =>
+        }
+        result = "finished"
+      catch
+        case e: WvletLangException =>
+          result = s"${e.statusCode} ${Thread.currentThread().isInterrupted}"
+    }
     Thread.sleep(50)
     t.interrupt()
     t.join(5000)
-    done.get() shouldBe true
+    result shouldBe "QUERY_CANCELLED true"
+  }
+
+  test("should wait for running tasks while closing, and report the interrupt after") {
+    var result   = ""
+    val finished = AtomicBoolean(false)
+    val closing  = CountDownLatch(1)
+    val t        = onThread {
+      try
+        QueryToken.asQuery { token =>
+          val h = TaskRunner
+            .default
+            .submit { () =>
+              Thread.sleep(400)
+              finished.set(true)
+            }
+          QueryToken.closing(token) {
+            closing.countDown()
+            h.get()
+          }
+        }
+      catch
+        case e: WvletLangException =>
+          result = s"${e.statusCode} ${finished.get()}"
+    }
+    closing.await(10, TimeUnit.SECONDS)
+    Thread.sleep(50)
+    t.interrupt()
+    t.join(10000)
+    result shouldBe "QUERY_CANCELLED true"
   }
 
   test("should stop the tasks of a failed query") {

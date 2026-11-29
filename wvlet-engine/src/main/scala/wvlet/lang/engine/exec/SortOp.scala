@@ -349,6 +349,8 @@ object SortOp:
       to: Array[Int],
       limit: Int = Int.MaxValue
   ): Array[Int] =
+    // Not in the loops here or in IndexSort, where a check slows sorts by 10% or more
+    QueryToken.check()
     var total = 0L
     var r     = 0
     while r < runs.length do
@@ -398,8 +400,6 @@ object SortOp:
       val top = heap(0)
       out(o) = runs(top)(pos(top))
       o += 1
-      if (o & 16383) == 0 then
-        QueryToken.check()
       pos(top) += 1
       if pos(top) == to(top) then
         size -= 1

@@ -353,8 +353,7 @@ final class MemoryContext private[exec] (
 
   /**
     * Fail the query with RESOURCE_EXHAUSTED if the low-memory killer chose it: called where the
-    * engine regains control (reservations, morsel parts, result batches), since operators don't
-    * check interrupts
+    * engine regains control (reservations, morsel parts, result batches)
     */
   def checkKilled(): Unit =
     val m = root.killedMessage
