@@ -776,10 +776,10 @@ object Literal:
   /** An integer literal: a long, or a decimal when its digits don't fit in 64 bits */
   def ofInteger(digits: String, stringValue: String, span: Span): Literal =
     digits.toLongOption match
-      case Some(v) =>
-        LongLiteral(v, stringValue, span)
-      case None =>
-        DecimalLiteral(digits, stringValue, span)
+      case None if digits.forall(_.isDigit) =>
+        DecimalLiteral(digits, digits, span)
+      case _ =>
+        LongLiteral(digits.toLong, stringValue, span)
 
 case class DecimalLiteral(value: String, override val stringValue: String, span: Span)
     extends Literal

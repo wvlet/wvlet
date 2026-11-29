@@ -813,6 +813,13 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
                       caseT.sourceLocation
                     )
                 FlowRouteCase(None, Some(value.toInt), target, spanFrom(caseT))
+              case d: DecimalLiteral if byExpr.isDefined && d.value.forall(_.isDigit) =>
+                throw StatusCode
+                  .SYNTAX_ERROR
+                  .newException(
+                    s"Expected an integer percentage in [0, 100], but got: ${d.value}",
+                    caseT.sourceLocation
+                  )
               case _ =>
                 // Conditional routing: route { case expr -> target }
                 FlowRouteCase(Some(caseExpr), None, target, spanFrom(caseT))

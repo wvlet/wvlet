@@ -16,6 +16,9 @@ package wvlet.lang.engine
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.*
+import wvlet.lang.compiler.codegen.CodeFormatterConfig
+import wvlet.lang.compiler.codegen.SqlGenerator
+import wvlet.lang.compiler.parser.SqlParser
 import wvlet.uni.test.UniTest
 
 class EngineNumericCastTest extends UniTest:
@@ -107,5 +110,88 @@ class EngineNumericCastTest extends UniTest:
     test(s"should report TIME as unsupported: ${q}") {
       statusOf(q) shouldBe StatusCode.NOT_IMPLEMENTED
     }
+
+  for v <-
+      Seq("0.5", "1.5", "2.5", "-0.5", "-2.5").map(x => s"cast(${x} as double)") ++
+        Seq(
+          "2.5",
+          "-1.5",
+          "true",
+          "false",
+          "'7'",
+          "' 8 '",
+          "'2.5'",
+          "'1e2'",
+          "''",
+          "'x'",
+          "cast('NaN' as double)"
+        )
+  do
+    test(s"should convert ${v} as the cast to integer does") {
+      def result(q: String): String =
+        try
+          sql(q).map(String.valueOf).mkString
+        catch
+          case e: WvletLangException =>
+            e.statusCode.toString
+      val types = Seq("tinyint", "smallint") ++ Option.when(!v.contains("-"))("ubigint")
+      for t <- types do
+        result(s"select cast(${v} as ${t}) x") shouldBe result(s"select cast(${v} as integer) x")
+        result(s"select cast(x as ${t}) y from (values (${v})) t(x)") shouldBe
+          result(s"select cast(x as integer) y from (values (${v})) t(x)")
+        result(s"select try_cast(x as ${t}) y from (values (${v})) t(x)") shouldBe
+          result(s"select try_cast(x as integer) y from (values (${v})) t(x)")
+    }
+
+  end for
+
+  test("should return NULL for a try_cast of a number past 64 bits") {
+    for v <- Seq(
+        "'99999999999999999999'",
+        "12345678901234567890",
+        "cast(12345678901234567890 as decimal(38,0))"
+      )
+    do
+      sql(s"select try_cast(${v} as tinyint) x") shouldBe Seq(null)
+      sql(s"select try_cast(x as tinyint) y from (values (${v})) t(x)") shouldBe Seq(null)
+  }
+
+  test("should hold the whole range of ubigint") {
+    val max = "18446744073709551615"
+    sql(s"select cast(${max} as ubigint) x").map(_.toString) shouldBe Seq(max)
+    sql(s"select cast('${max}' as ubigint) x").map(_.toString) shouldBe Seq(max)
+    sql("select cast(x as ubigint) y from (values (0), (5)) t(x)").map(_.toString) shouldBe
+      Seq("0", "5")
+    sql(
+      "select cast(hash(x) as ubigint) = hash(x) y from (values (1), (2), (3), (4), (5)) t(x)"
+    ) shouldBe Seq.fill(5)(true)
+    statusOf("select cast(-1 as ubigint) x") shouldBe StatusCode.INVALID_ARGUMENT
+    statusOf("select cast(18446744073709551616 as ubigint) x") shouldBe StatusCode.INVALID_ARGUMENT
+    sql("select try_cast(-1 as ubigint) x") shouldBe Seq(null)
+  }
+
+  test("should fail only when an out-of-range constant is evaluated") {
+    sql(
+      "select case when x < 128 then cast(x as tinyint) else cast(300 as tinyint) end y from (values (1)) t(x)"
+    ).map(_.toString) shouldBe Seq("1")
+    sql("select cast(300 as tinyint) y from (values (1)) t(x) where x > 1") shouldBe Nil
+  }
+
+  test("should keep long fractional literals") {
+    sql("select 3.14159265358979323846264338327950288419716 > 3 x") shouldBe Seq(true)
+  }
+
+  test("should reject a hexadecimal literal in the parser") {
+    intercept[Exception](SqlParser(CompilationUnit.fromSqlString("select 0xFF x")).parse())
+  }
+
+  test("should print wide literals without underscores") {
+    val unit      = CompilationUnit.fromWvletString("select 12_345_678_901_234_567_890 as x")
+    val r         = compiler.compileSingleUnit(unit)
+    given Context = r.context
+    val rel       = EngineTPCHBench.queryOf(unit).getOrElse(fail("No query"))
+    SqlGenerator(CodeFormatterConfig(sqlDBType = DBType.Hive)).print(rel) shouldContain
+      "12345678901234567890"
+  }
 
 end EngineNumericCastTest

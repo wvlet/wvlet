@@ -20,37 +20,61 @@ import wvlet.lang.engine.vector.ValueOps
 import wvlet.lang.model.DataType
 import wvlet.lang.model.DataType.TimestampField
 
+import java.math.BigDecimal as JBigDecimal
+
 /** Casts to the SQL types that the engine holds in a wider physical type */
 private[plan] object TypeCasts:
-  /** An integer type narrower than the physical type holding its values */
-  final case class IntegerRange(name: String, min: Long, max: Long, ptype: PType):
+  /** An integer type with fewer values than the physical type holding them */
+  final case class IntegerRange(name: String, min: JBigDecimal, max: JBigDecimal, ptype: PType):
     /** The non-NULL value `v` of type `from`; a value out of the range is NULL for a try_cast */
     def cast(v: Any, from: PType, tryCast: Boolean): Any =
       try
-        val l = ValueOps.cast(v, from, PType.Int64).asInstanceOf[Long]
-        if l < min || l > max then
+        val d =
+          ptype match
+            case _: PType.Decimal
+                if !from.isIntegral && from != PType.Bool && from != PType.Float64 =>
+              // Numbers past 64 bits
+              ValueOps.cast(v, from, wide).asInstanceOf[JBigDecimal]
+            case _: PType.Decimal if from == PType.Float64 =>
+              wholeNumber(v.asInstanceOf[Double])
+            case _ =>
+              // Rounds and reads text as the casts to integer and long do
+              JBigDecimal.valueOf(ValueOps.cast(v, from, PType.Int64).asInstanceOf[Long])
+        if d.compareTo(min) < 0 || d.compareTo(max) > 0 then
           throw StatusCode
             .INVALID_ARGUMENT
-            .newException(s"${l} is out of the range of ${name}: ${min} to ${max}")
+            .newException(s"${d.toPlainString} is out of the range of ${name}: ${min} to ${max}")
         ptype match
           case PType.Int32 =>
-            l.toInt
+            d.intValueExact()
+          case PType.Int64 =>
+            d.longValueExact()
           case _ =>
-            l
+            d
       catch
-        case _: WvletLangException if tryCast =>
+        case _: WvletLangException | _: ArithmeticException | _: NumberFormatException if tryCast =>
           null
 
-  private val ranges: Map[String, IntegerRange] =
-    Seq(
-      IntegerRange("tinyint", Byte.MinValue, Byte.MaxValue, PType.Int32),
-      IntegerRange("smallint", Short.MinValue, Short.MaxValue, PType.Int32),
-      IntegerRange("utinyint", 0, 255, PType.Int32),
-      IntegerRange("usmallint", 0, 65535, PType.Int32),
-      IntegerRange("uinteger", 0, 4294967295L, PType.Int64),
-      // Values of the upper half of UBIGINT don't fit in the engine's long
-      IntegerRange("ubigint", 0, Long.MaxValue, PType.Int64)
-    ).map(r => r.name -> r).toMap
+  private def wholeNumber(d: Double): JBigDecimal =
+    if d.isNaN || d.isInfinite then
+      throw StatusCode.INVALID_ARGUMENT.newException(s"${d} is not a whole number")
+    else
+      JBigDecimal(d).setScale(0, java.math.RoundingMode.HALF_EVEN)
+
+  private val wide = PType.decimal(38, 0)
+
+  private def range(name: String, min: String, max: String, t: PType) =
+    name -> IntegerRange(name, JBigDecimal(min), JBigDecimal(max), t)
+
+  private val ranges: Map[String, IntegerRange] = Map(
+    range("tinyint", "-128", "127", PType.Int32),
+    range("smallint", "-32768", "32767", PType.Int32),
+    range("utinyint", "0", "255", PType.Int32),
+    range("usmallint", "0", "65535", PType.Int32),
+    range("uinteger", "0", "4294967295", PType.Int64),
+    // The type of hash(x)
+    range("ubigint", "0", "18446744073709551615", PType.decimal(20, 0))
+  )
 
   def integerRange(t: DataType): Option[IntegerRange] =
     t match

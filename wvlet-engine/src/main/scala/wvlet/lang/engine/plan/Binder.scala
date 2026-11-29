@@ -702,7 +702,7 @@ class Binder(
         Const(d.value, PType.Float64)
       case d: DecimalLiteral =>
         val v = JBigDecimal(d.value)
-        if v.precision() > 38 then
+        if v.precision() > 38 && d.value.forall(_.isDigit) then
           throw StatusCode
             .INVALID_ARGUMENT
             .newException(s"The number ${d.value} has more than 38 digits")
@@ -742,8 +742,15 @@ class Binder(
               args => r.cast(args(0), child.ptype, c.tryCast)
             )
             child match
-              case Const(v, _) =>
-                Const(Option(v).map(x => r.cast(x, child.ptype, c.tryCast)).orNull, t)
+              case Const(null, _) =>
+                Const(null, t)
+              case Const(v, from) =>
+                // A value out of the range fails only when a row evaluates the cast
+                try
+                  Const(r.cast(v, from, c.tryCast), t)
+                catch
+                  case _: WvletLangException | _: ArithmeticException =>
+                    f
               case _ =>
                 f
           case Const(v, from) if !c.tryCast =>
@@ -753,6 +760,7 @@ class Binder(
               child
             else
               CastExpr(child, t, c.tryCast)
+        end match
       case a: ArithmeticBinaryExpr =>
         bindArith(a.exprType, bind(a.left), bind(a.right))
       case u: ArithmeticUnaryExpr =>
