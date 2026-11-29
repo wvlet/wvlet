@@ -54,12 +54,10 @@ class EngineFunctionArgumentsTest extends UniTest:
       st.close()
 
   test("the recorded results are DuckDB's") {
-    val wrong = RegexCases
-      .valid
-      .flatMap { c =>
-        val v = duck(s"select ${c.name}(${c.args.map(literal).mkString(", ")})")
-        Option.when(v != c.expected)(s"${c.name}${c.args} is ${v} in DuckDB")
-      }
+    val wrong = (RegexCases.valid ++ RegexCases.folding).flatMap { c =>
+      val v = duck(s"select ${c.name}(${c.args.map(literal).mkString(", ")})")
+      Option.when(v != c.expected)(s"${c.name}${c.args} is ${v} in DuckDB")
+    }
     wrong shouldBe Nil
     for (name, args) <- RegexCases.failing do
       intercept[SQLException] {
@@ -123,6 +121,15 @@ class EngineFunctionArgumentsTest extends UniTest:
            |regexp_split_to_array(o_clerk, 'K', '${options}') as s
            |from orders where o_orderkey < 100""".stripMargin)
     }
+
+  test("return DuckDB's rows for trims and inline flags over columns") {
+    check("""select o_orderkey, concat('[', trim(s), ']') as t, concat('[', ltrim(s), ']') as l,
+        |concat('[', rtrim(s), ']') as r, regexp_matches(s, '(?i)é') as e,
+        |regexp_matches(s, '(?i)[^à-é]') as n
+        |from (select o_orderkey, case o_orderkey % 4 when 0 then concat(chr(9), ' a ', chr(10))
+        |when 1 then concat(chr(160), 'É', chr(8195)) when 2 then 'É' else ' i ' end as s
+        |from orders where o_orderkey < 100) t""".stripMargin)
+  }
 
   test("tell calls that differ in their options apart") {
     check(
@@ -339,18 +346,16 @@ class EngineFunctionArgumentsTest extends UniTest:
         other
 
   test("the recorded results of optional arguments are DuckDB's") {
-    val wrong = OptionalCases
-      .valid
-      .flatMap { c =>
-        val q = s"select ${c.name}(${c.args.map(typed).mkString(", ")})"
-        val v =
-          try
-            numbers(duck(q))
-          catch
-            case e: SQLException =>
-              e.getMessage
-        Option.when(v != c.expected)(s"${q} is ${v} in DuckDB, not ${c.expected}")
-      }
+    val wrong = (OptionalCases.valid ++ OptionalCases.spaces).flatMap { c =>
+      val q = s"select ${c.name}(${c.args.map(typed).mkString(", ")})"
+      val v =
+        try
+          numbers(duck(q))
+        catch
+          case e: SQLException =>
+            e.getMessage
+      Option.when(v != c.expected)(s"${q} is ${v} in DuckDB, not ${c.expected}")
+    }
     wrong shouldBe Nil
     val accepted = OptionalCases
       .failing

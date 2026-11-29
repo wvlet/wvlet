@@ -21,6 +21,7 @@ trait TextCompatImpl extends TextCompat:
     .Normalizer
     .normalize(s, java.text.Normalizer.Form.NFC)
 
+  // UNICODE_CASE always, as the pattern may turn case folding on by its flags
   def compileRegex(p: String, caseInsensitive: Boolean, dotAll: Boolean): Pattern =
     val dot =
       if dotAll then
@@ -29,9 +30,11 @@ trait TextCompatImpl extends TextCompat:
         0
     val fold =
       if caseInsensitive then
-        Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE
+        Pattern.CASE_INSENSITIVE
       else
         0
-    Pattern.compile(p, Pattern.UNIX_LINES | dot | fold)
+    Pattern.compile(p, Pattern.UNIX_LINES | Pattern.UNICODE_CASE | dot | fold)
 
   def regexLookaround: Boolean = true
+
+  def regexCaseFolding: CaseFolding = CaseFolding.Corrected

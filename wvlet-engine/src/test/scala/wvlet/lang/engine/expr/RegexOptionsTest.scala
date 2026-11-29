@@ -35,7 +35,7 @@ class RegexOptionsTest extends UniTest:
   private def value(e: VExpr): Any = e.eval(Batch.ofRows(1)).get(0)
 
   test("give DuckDB's results") {
-    val wrong = valid.flatMap { c =>
+    val wrong = (valid ++ folding).flatMap { c =>
       val v =
         try
           value(lookup(c.name, c.args.map(const)))
@@ -45,6 +45,26 @@ class RegexOptionsTest extends UniTest:
       Option.when(v != c.expected)(s"${c.name}${c.args.mkString("(", ", ", ")")} gave ${v}")
     }
     wrong shouldBe Nil
+  }
+
+  test("match long texts and long classes case-insensitively") {
+    val text    = "a😀".repeat(20000)
+    val letters = (0x4e00 until 0x4e00 + 10000).map(_.toChar).mkString
+    val failed  = Seq(
+      text                -> "(?i)[^,]+",
+      "ıI".repeat(20000)  -> "(?i)[iı]+",
+      "iI".repeat(20000)  -> "(?i)i+",
+      "日😀".repeat(20000) -> "(?i)\\W+",
+      "ss".repeat(20000)  -> "(?i)\\w+",
+      letters             -> s"(?i)[${letters}]+"
+    ).filter { (s, p) =>
+      try
+        value(lookup("regexp_extract", Seq(s, p).map(const))) != s
+      catch
+        case _: Throwable =>
+          true
+    }
+    failed.map(_._2.take(20)) shouldBe Nil
   }
 
   test("fail where DuckDB does") {

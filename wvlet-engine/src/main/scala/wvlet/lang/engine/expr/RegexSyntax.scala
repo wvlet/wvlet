@@ -45,7 +45,7 @@ object RegexSyntax:
   private val LongS      = (0x17f, 0x17f)
 
   /** The ranges with the other case of their letters, sorted and without overlaps */
-  private def foldCase(ranges: Seq[(Int, Int)]): Seq[(Int, Int)] =
+  private[expr] def foldCase(ranges: Seq[(Int, Int)]): Seq[(Int, Int)] =
     def letters(from: Int, shift: Int) = ranges.flatMap { (s, e) =>
       val (lo, hi) = (math.max(s, from), math.min(e, from + 25))
       Option.when(lo <= hi)((lo + shift, hi + shift))
@@ -54,7 +54,11 @@ object RegexSyntax:
     def has(c: Char) = folded.exists((s, e) => s <= c && c <= e)
     val kelvin       = Option.when(has('k'))(KelvinSign)
     val longS        = Option.when(has('s'))(LongS)
-    (folded ++ kelvin ++ longS)
+    merge(folded ++ kelvin ++ longS)
+
+  /** The ranges, sorted and without overlaps */
+  private[expr] def merge(ranges: Seq[(Int, Int)]): Seq[(Int, Int)] =
+    ranges
       .sorted
       .foldLeft(List.empty[(Int, Int)]) {
         case ((s, e) :: rest, (s2, e2)) if s2 <= e + 1 =>
@@ -64,41 +68,54 @@ object RegexSyntax:
       }
       .reverse
 
+  /** The ranges as members of a class */
+  private[expr] def members(ranges: Seq[(Int, Int)]): String =
+    ranges.map((s, e) => s"\\x{${Integer.toHexString(s)}}-\\x{${Integer.toHexString(e)}}").mkString
+
+  /** The ranges of a POSIX class */
+  private[expr] def posixClass(name: String): Option[Seq[(Int, Int)]] = posixClasses
+    .get(name)
+    .map(bounds => bounds.grouped(2).map(r => (r(0).toInt, r(1).toInt)).toSeq)
+
   /**
-    * The members of a POSIX class, or the other characters, as ranges in a class. As RE2, the class
-    * is folded before it is negated
+    * The members of a POSIX class, or the other characters, as ranges. As RE2, the class is folded
+    * before it is negated
     */
-  private def posixRanges(name: String, ignoreCase: Boolean): Option[String] = posixClasses
-    .get(name.stripPrefix("^"))
-    .map { bounds =>
-      val plain  = bounds.grouped(2).map(r => (r(0).toInt, r(1).toInt)).toSeq
+  private[expr] def posixRanges(name: String, ignoreCase: Boolean): Option[Seq[(Int, Int)]] =
+    posixClass(name.stripPrefix("^")).map { plain =>
       val ranges =
         if ignoreCase then
           foldCase(plain)
         else
           plain
-      val read =
-        if name.startsWith("^") then
-          val starts = 0 +: ranges.map(_._2 + 1)
-          val ends   = ranges.map(_._1 - 1) :+ Character.MAX_CODE_POINT
-          starts.zip(ends).filter((s, e) => s <= e)
-        else
-          ranges
-      read.map((s, e) => s"\\x{${Integer.toHexString(s)}}-\\x{${Integer.toHexString(e)}}").mkString
+      if name.startsWith("^") then
+        val starts = 0 +: ranges.map(_._2 + 1)
+        val ends   = ranges.map(_._1 - 1) :+ Character.MAX_CODE_POINT
+        starts.zip(ends).filter((s, e) => s <= e)
+      else
+        ranges
     }
 
   /**
     * The RE2 pattern in the syntax of java.util.regex: `$` is the end of the text, or of a line
     * under the flag `m`, and a class ends and has the members that RE2 reads. `lookaround` is false
-    * for Scala Native: the anchors under `m` stay there. `caseInsensitive` is the option `i`
+    * for Scala Native: the anchors under `m` stay there. `caseInsensitive` is the option `i`.
+    * [[RegexFolding]] writes what it matches, unless the library folds letters as RE2 does
     */
-  def toJava(p: String, caseInsensitive: Boolean, lookaround: Boolean): String =
+  def toJava(
+      p: String,
+      caseInsensitive: Boolean,
+      lookaround: Boolean,
+      folding: CaseFolding
+  ): String =
     val out        = StringBuilder()
     var multiline  = false
     var ignoreCase = caseInsensitive
     // `m` and `i` outside of each open group
     var outer = List.empty[(Boolean, Boolean)]
     var i     = 0
+    // Whether the letters here need RegexFolding
+    def folds = ignoreCase && folding != CaseFolding.Library
     while i < p.length do
       p.charAt(i) match
         case '\\' if p.startsWith("\\Q", i) =>
@@ -108,14 +125,49 @@ object RegexSyntax:
               p.length
             else
               end + 2
-          out ++= p.substring(i, next)
+          if folds then
+            var j = i + 2
+            while j < next && !p.startsWith("\\E", j) do
+              val c = p.codePointAt(j)
+              val n = j + Character.charCount(c)
+              out ++= RegexFolding.letter(c, RegexOptions.quote(p.substring(j, n)), folding)
+              j = n
+          else
+            out ++= p.substring(i, next)
+          i = next
+        case '\\' if folds && (p.startsWith("\\w", i) || p.startsWith("\\W", i)) =>
+          out ++= RegexFolding.word(p.charAt(i + 1) == 'W', folding)
+          i += 2
+        case '\\' if folds && (p.startsWith("\\p{", i) || p.startsWith("\\P{", i)) =>
+          if folding == CaseFolding.Expanded then
+            unsupportedClass(p)
+          // The name isn't letters of the pattern
+          val next = p.indexOf('}', i) + 1
+          val end  =
+            if next == 0 then
+              p.length
+            else
+              next
+          out ++= p.substring(i, end)
+          i = end
+        case '\\' if folds && RegexFolding.hex(p, i).isDefined =>
+          val (c, next) = RegexFolding.hex(p, i).get
+          out ++= RegexFolding.letter(c, p.substring(i, next), folding)
           i = next
         case '\\' =>
           val next = math.min(i + 2, p.length)
           out ++= p.substring(i, next)
           i = next
         case '[' =>
-          i = charClass(p, i, out, ignoreCase)
+          i =
+            Option.when(folds)(i).flatMap(RegexFolding.charClass(p, _, folding)) match
+              case Some((text, next)) =>
+                out ++= text
+                next
+              case None if folds && folding == CaseFolding.Expanded =>
+                unsupportedClass(p)
+              case None =>
+                charClass(p, i, out, ignoreCase)
         case '$' =>
           out ++= (
             if !multiline then
@@ -133,8 +185,16 @@ object RegexSyntax:
           val end = flagsEnd(p, i)
           if end < 0 then
             outer = (multiline, ignoreCase) :: outer
-            out += '('
-            i += 1
+            // The name of a group isn't letters of the pattern
+            val next =
+              if p.startsWith("(?<", i) && i + 3 < p.length && p.charAt(i + 3).isLetter ||
+                p.startsWith("(?P<", i)
+              then
+                math.max(i, p.indexOf('>', i)) + 1
+              else
+                i + 1
+            out ++= p.substring(i, next)
+            i = next
           else
             val flags = p.substring(i + 2, end)
             if flags.exists(f => "ims-".indexOf(f) < 0) then
@@ -154,7 +214,9 @@ object RegexSyntax:
             // The rewritten anchors don't read m, which Scala.js rejects
             val kept =
               if lookaround then
-                flags.filter(_ != 'm').stripSuffix("-")
+                flags
+                  .filter(f => f != 'm' && (f != 'i' || folding != CaseFolding.Expanded))
+                  .stripSuffix("-")
               else
                 flags
             if opensGroup then
@@ -175,6 +237,11 @@ object RegexSyntax:
             case Nil =>
           out += ')'
           i += 1
+        case c if folds =>
+          val cp   = p.codePointAt(i)
+          val next = i + Character.charCount(cp)
+          out ++= RegexFolding.letter(cp, p.substring(i, next), folding)
+          i = next
         case c =>
           out += c
           i += 1
@@ -182,6 +249,14 @@ object RegexSyntax:
     out.result()
 
   end toJava
+
+  private def unsupportedClass(p: String): Nothing =
+    throw StatusCode
+      .NOT_IMPLEMENTED
+      .newException(
+        s"A character class in a case-insensitive regular expression is invalid or not supported " +
+          s"on this platform: ${p}"
+      )
 
   /** The `)` or `:` after the flags of `(?flags)` or `(?flags:` at i, or -1 for another group */
   private def flagsEnd(p: String, i: Int): Int =
@@ -220,11 +295,13 @@ object RegexSyntax:
         val end  = p.indexOf(":]", i + 2)
         val name = p.substring(i + 2, end)
         out ++=
-          posixRanges(name, ignoreCase).getOrElse(
-            throw StatusCode
-              .INVALID_ARGUMENT
-              .newException(s"Invalid character class range in a regular expression: [:${name}:]")
-          )
+          posixRanges(name, ignoreCase)
+            .map(members)
+            .getOrElse(
+              throw StatusCode
+                .INVALID_ARGUMENT
+                .newException(s"Invalid character class range in a regular expression: [:${name}:]")
+            )
         i = end + 2
       else
         if "[]&".indexOf(c) >= 0 then

@@ -237,6 +237,155 @@ object RegexCases:
     Case("regexp_replace", Seq("😀a", "", "-", "g"), "-😀-a-")
   )
 
+  // Letters that fold with others of the list, or don't, as the dotted and the dotless i
+  private val letters =
+    "aAiI\u0130\u0131kK\u212asS\u017fw1_ !éÉàÀåÅ\u212bßẞσςΣµμΜǅǆǄΩ\u2126\u0345ι日"
+
+  private def all(p: String, options: Option[String], expected: String): Case = Case(
+    "regexp_extract_all",
+    Seq(letters, p, 0L) ++ options,
+    expected
+      .indices
+      .filterNot(i => Character.isLowSurrogate(expected.charAt(i)))
+      .map(i => expected.substring(i, i + Character.charCount(expected.codePointAt(i))))
+  )
+
+  /** The letters that case-insensitive patterns match */
+  private val foldedLetters: Seq[(String, String)] = Seq(
+    "é"                 -> "éÉ",
+    "É"                 -> "éÉ",
+    "[é]"               -> "éÉ",
+    "[^é]"              -> "aAiIİıkK\u212asSſw1_ !àÀåÅ\u212bßẞσςΣµμΜǅǆǄΩ\u2126\u0345ι日",
+    "[à-é]"             -> "éÉàÀåÅ\u212b",
+    "[^à-é]"            -> "aAiIİıkK\u212asSſw1_ !ßẞσςΣµμΜǅǆǄΩ\u2126\u0345ι日",
+    "[à-éx]"            -> "éÉàÀåÅ\u212b",
+    "i"                 -> "iI",
+    "I"                 -> "iI",
+    "ı"                 -> "ı",
+    "İ"                 -> "İ",
+    "[i]"               -> "iI",
+    "[^i]"              -> "aAİıkK\u212asSſw1_ !éÉàÀåÅ\u212bßẞσςΣµμΜǅǆǄΩ\u2126\u0345ι日",
+    "[ı]"               -> "ı",
+    "[^ı]"              -> "aAiIİkK\u212asSſw1_ !éÉàÀåÅ\u212bßẞσςΣµμΜǅǆǄΩ\u2126\u0345ι日",
+    "[İx]"              -> "İ",
+    "[h-j]"             -> "iI",
+    "[^h-j]"            -> "aAİıkK\u212asSſw1_ !éÉàÀåÅ\u212bßẞσςΣµμΜǅǆǄΩ\u2126\u0345ι日",
+    "[H-J]"             -> "iI",
+    "\\x69"             -> "iI",
+    "\\x{131}"          -> "ı",
+    "\\x{e9}"           -> "éÉ",
+    "\\xe9"             -> "éÉ",
+    "[\\x{e9}]"         -> "éÉ",
+    "[\\x{69}-\\x{6a}]" -> "iI",
+    "\\Qi\\E"           -> "iI",
+    "\\Qé\\E"           -> "éÉ",
+    "\\Qki\\E"          -> "",
+    "k"                 -> "kK\u212a",
+    "\\x{212a}"         -> "kK\u212a",
+    "[k]"               -> "kK\u212a",
+    "[A-Z]"             -> "aAiIkK\u212asSſw",
+    "[a-z]"             -> "aAiIkK\u212asSſw",
+    "[^a-z]"            -> "İı1_ !éÉàÀåÅ\u212bßẞσςΣµμΜǅǆǄΩ\u2126\u0345ι日",
+    "[^A-Z]"            -> "İı1_ !éÉàÀåÅ\u212bßẞσςΣµμΜǅǆǄΩ\u2126\u0345ι日",
+    "[J-L]"             -> "kK\u212a",
+    "[R-T]"             -> "sSſ",
+    "\\w"               -> "aAiIkK\u212asSſw1_",
+    "\\W"               -> "İı !éÉàÀåÅ\u212bßẞσςΣµμΜǅǆǄΩ\u2126\u0345ι日",
+    "[\\w]"             -> "aAiIkK\u212asSſw1_",
+    "[^\\w]"            -> "İı !éÉàÀåÅ\u212bßẞσςΣµμΜǅǆǄΩ\u2126\u0345ι日",
+    "[\\W]"             -> "İı !éÉàÀåÅ\u212bßẞσςΣµμΜǅǆǄΩ\u2126\u0345ι日",
+    "[^\\W]"            -> "aAiIkK\u212asSſw1_",
+    "[\\wé]"            -> "aAiIkK\u212asSſw1_éÉ",
+    "[\\d_]"            -> "1_",
+    "[^\\d]"            -> "aAiIİıkK\u212asSſw_ !éÉàÀåÅ\u212bßẞσςΣµμΜǅǆǄΩ\u2126\u0345ι日",
+    "[[:alpha:]]"       -> "aAiIkK\u212asSſw",
+    "[[:^alpha:]]"      -> "İı1_ !éÉàÀåÅ\u212bßẞσςΣµμΜǅǆǄΩ\u2126\u0345ι日",
+    "[^[:alpha:]]"      -> "İı1_ !éÉàÀåÅ\u212bßẞσςΣµμΜǅǆǄΩ\u2126\u0345ι日",
+    "[[:lower:]é]"      -> "aAiIkK\u212asSſwéÉ",
+    "[[:word:]]"        -> "aAiIkK\u212asSſw1_",
+    "[a\\-é]"           -> "aAéÉ",
+    "[]é]"              -> "éÉ",
+    "[^]é]"             -> "aAiIİıkK\u212asSſw1_ !àÀåÅ\u212bßẞσςΣµμΜǅǆǄΩ\u2126\u0345ι日",
+    "[é-]"              -> "éÉ",
+    "[a&&é]"            -> "aAéÉ",
+    "[[é]"              -> "éÉ",
+    "σ"                 -> "σςΣ",
+    "ς"                 -> "σςΣ",
+    "[ς]"               -> "σςΣ",
+    "[ρ-τ]"             -> "σςΣ",
+    "ß"                 -> "ßẞ",
+    "å"                 -> "åÅ\u212b",
+    "[å]"               -> "åÅ\u212b",
+    "µ"                 -> "µμΜ",
+    "ǅ"                 -> "ǅǆǄ",
+    "[ǅ]"               -> "ǅǆǄ",
+    "Ω"                 -> "Ω\u2126",
+    "[Ω]"               -> "Ω\u2126",
+    "ι"                 -> "\u0345ι",
+    "日"                 -> "日",
+    "(?:é)"             -> "éÉ",
+    "(?:i|é)"           -> "iIéÉ",
+    "\\bk"              -> "k\u212a",
+    "\\bi"              -> "",
+    "(?:ki)"            -> "",
+    "\\s"               -> " ",
+    "[\\s]"             -> " ",
+    "."                 -> "aAiIİıkK\u212asSſw1_ !éÉàÀåÅ\u212bßẞσςΣµμΜǅǆǄΩ\u2126\u0345ι日"
+  )
+
+  /** The option i, and the flag i before a pattern, in a group, and of a group */
+  val folding: Seq[Case] =
+    foldedLetters.flatMap { (p, expected) =>
+      Seq(
+        all(p, Some("i"), expected),
+        all(s"(?i)${p}", None, expected),
+        all(s"(?:(?i)${p})", None, expected),
+        all(s"(?i:${p})", None, expected)
+      )
+    } ++
+      Seq(
+        all("(?i:é)", None, "éÉ"),
+        all("(?i:i)", None, "iI"),
+        all("(?i:[a-z])", None, "aAiIkK\u212asSſw"),
+        all("(?-i)é", None, "é"),
+        all("(?i)(?-i)é", None, "é"),
+        all("(?-i)i", None, "i"),
+        all("(?i)(?-i)i", None, "i"),
+        all("(?-i)\\w", None, "aAiIkKsSw1_"),
+        all("(?i)(?-i)\\w", None, "aAiIkKsSw1_"),
+        all("(?-i:i)", None, "i"),
+        all("(?i)(?-i:i)", None, "i"),
+        all("((?i)k)", None, "kK\u212a"),
+        all("((?i)i)ı", None, ""),
+        all("(?:(?i)é)À", None, ""),
+        Case("regexp_extract_all", Seq(letters, "(?-i:[à-é])É", 0L), Seq("éÉ")),
+        Case("regexp_extract_all", Seq(letters, "(?i)(?-i:[à-é])É", 0L), Seq("éÉ")),
+        Case("regexp_extract_all", Seq(letters, "a(?i)a", 0L), Seq("aA")),
+        Case("regexp_extract_all", Seq(letters, "(?i)é(?-i)É", 0L), Seq("éÉ")),
+        Case("regexp_extract_all", Seq(letters, "(?i)i(?-i:I)", 0L), Seq("iI")),
+        Case("regexp_extract_all", Seq(letters, "((?i)i)I", 0L), Seq("iI")),
+        Case("regexp_extract_all", Seq(letters, "(?i)\\Qi\\E+", 0L), Seq("iI")),
+        Case("regexp_extract_all", Seq(letters, "i+", 0L, "i"), Seq("iI")),
+        Case("regexp_extract_all", Seq(letters, "i{2}", 0L, "i"), Seq("iI")),
+        all("[i\\D]", Some("i"), letters.replace("1", "")),
+        all("[^i\\S]", Some("i"), " "),
+        all("i", Some("li"), "iI"),
+        all("ı", Some("li"), "ı"),
+        all("é", Some("li"), "éÉ"),
+        all("i", Some("c"), "i"),
+        find("\\É.", "(?i)\\Q\\é.\\E", true),
+        find("a \u212aelvin", "(?i)\\bKELVIN", false),
+        matches("aÉb", "\\bé\\b", "i", true),
+        find("aÉb", "(?i)a\\bé\\bb", true),
+        find("ISTANBUL", "(?i)^istanbul$", true),
+        find("İSTANBUL", "(?i)^istanbul$", false),
+        find("ıstanbul", "(?i)^ISTANBUL$", false),
+        find("ID-ß", "(?i)^id-[ẞ]{1}$", true),
+        find("\ud801\udc00", "(?i)\ud801\udc28", true),
+        find("\ud801\udc00", "(?i)[\ud801\udc28]", true),
+        find("\ud801\udc00", "(?i)[^\ud801\udc28]", false)
+      )
+
   /** Calls that fail. DuckDB rejects the replacement of some also when nothing matches */
   val failing: Seq[(String, Seq[Any])] = Seq(
     "regexp_replace" -> Seq("abc", "(b)", "\\2"),
