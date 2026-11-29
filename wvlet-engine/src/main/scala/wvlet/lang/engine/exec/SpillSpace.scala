@@ -23,6 +23,9 @@ trait SpillSpace:
   /** A new empty file for batches of `schema` */
   def newFile(schema: Schema): SpillFile
 
+  /** Whether blocks of this space hold strings as Latin-1 bytes where they fit */
+  def latin1Strings: Boolean
+
   /** Bytes written to this space's files so far */
   def bytesWritten: Long
 
@@ -36,10 +39,13 @@ trait SpillSpace:
 trait SpillFile:
   def schema: Schema
 
+  /** Whether its blocks hold strings as Latin-1 bytes where they fit ([[SpillSpace]]) */
+  def latin1Strings: Boolean
+
   /** Append the rows of `b` (deferred columns are gathered) */
   def append(b: Batch): Unit =
     val c = b.compact()
-    appendBlock(SpillBlocks.encode(c), c.size, MemoryContext.estimatedBytes(c))
+    appendBlock(SpillBlocks.encode(c, latin1Strings), c.size, MemoryContext.estimatedBytes(c))
 
   /**
     * Append a block [[SpillBlocks.encode]] made (e.g. on another thread) of `rows` rows and
@@ -102,6 +108,6 @@ trait SpillCompat:
   def defaultDirectory: String
 
   /** A spill space in a new folder under `directory`, created on its first file */
-  def newSpace(directory: String): SpillSpace
+  def newSpace(directory: String, latin1Strings: Boolean = true): SpillSpace
 
 object SpillCompat extends SpillCompatImpl

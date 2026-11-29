@@ -269,7 +269,7 @@ final class JoinSpill(
   /** Append probe rows of evicted partition `p`, encoded by the calling thread */
   def appendProbe(p: Int, probeSchema: Schema, b: Batch): Unit =
     val c     = b.compact()
-    val block = SpillBlocks.encode(c)
+    val block = SpillBlocks.encode(c, space.latin1Strings)
     val bytes = MemoryContext.estimatedBytes(c)
     synchronized {
       if probeFiles(p) == null then

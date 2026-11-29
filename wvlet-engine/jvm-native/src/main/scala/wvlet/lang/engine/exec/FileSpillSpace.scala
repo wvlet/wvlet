@@ -35,7 +35,7 @@ import scala.util.Random
   * owner only. [[close]] deletes the files this space created, then the folder; a shutdown hook
   * closes the spaces still open when the process exits
   */
-final class FileSpillSpace(parent: String) extends SpillSpace:
+final class FileSpillSpace(parent: String, val latin1Strings: Boolean = true) extends SpillSpace:
   @volatile
   private var dir: File = null
 
@@ -133,6 +133,8 @@ object FileSpillSpace:
 /** One spill file of a [[FileSpillSpace]]: length-prefixed [[SpillBlocks]] */
 final class FileSpillFile private[exec] (space: FileSpillSpace, file: File, val schema: Schema)
     extends SpillFile:
+  def latin1Strings: Boolean = space.latin1Strings
+
   private var out: DataOutputStream = null
   private var finished              = false
   @volatile

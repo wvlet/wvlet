@@ -203,6 +203,10 @@ final class MemoryContext private[exec] (
   @volatile
   private var spillDirectory: String = null
 
+  // Whether the spill files hold strings as Latin-1 bytes where they fit
+  @volatile
+  private var spillLatin1 = true
+
   // Created on the query's first spill; guarded by the root
   private var space: SpillSpace = null
 
@@ -232,10 +236,11 @@ final class MemoryContext private[exec] (
     * `thresholdBytes` (on the query's own context). No-op on [[MemoryContext.NoOp]] and where
     * [[SpillCompat]] can't spill
     */
-  def withSpill(thresholdBytes: Long, directory: String): this.type =
+  def withSpill(thresholdBytes: Long, directory: String, latin1Strings: Boolean = true): this.type =
     if pool != null && parent == null && SpillCompat.isSupported then
       spillThreshold = thresholdBytes
       spillDirectory = directory
+      spillLatin1 = latin1Strings
     this
 
   /** Whether holders of this query can spill: a threshold is set and files can be written */
@@ -278,7 +283,7 @@ final class MemoryContext private[exec] (
       if r.closed then
         throw StatusCode.RESOURCE_EXHAUSTED.newException("The query has ended")
       if r.space == null then
-        r.space = SpillCompat.newSpace(r.spillDirectory)
+        r.space = SpillCompat.newSpace(r.spillDirectory, r.spillLatin1)
       r.space
     }
 

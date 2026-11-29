@@ -79,7 +79,9 @@ final class AggSpillRouter(
         // The copy and the blocks the task makes, on top of the rows reserved as they came
         chunkMemory.reserve(((footprint - 1) * chunkSize).toLong)
       val bs = chunk.toIndexedSeq
-      val h  = runner.submit(() => AggSpillRouter.route(schema, keys, longDecimalKeys, bs, seed))
+      val h  = runner.submit(() =>
+        AggSpillRouter.route(schema, keys, longDecimalKeys, bs, seed, space.latin1Strings)
+      )
       inFlight.enqueue((h, chunkMemory, chunkSize))
       chunk = mutable.ArrayBuffer.empty[Batch]
       chunkMemory = memory.child()
@@ -156,7 +158,8 @@ object AggSpillRouter:
       keys: IndexedSeq[VExpr],
       longDecimalKeys: Boolean,
       batches: IndexedSeq[Batch],
-      seed: Int
+      seed: Int,
+      latin1Strings: Boolean
   ): Array[Block] =
     val parts  = AggSpill.Partitions
     val hasher = GroupTable(keys.map(_.ptype), 0, longDecimalKeys)
@@ -178,8 +181,10 @@ object AggSpillRouter:
         null
       else
         val b = Batch.concat(schema, ps.toSeq)
-        Block(SpillBlocks.encode(b), b.size, MemoryContext.estimatedBytes(b))
+        Block(SpillBlocks.encode(b, latin1Strings), b.size, MemoryContext.estimatedBytes(b))
     }
+
+  end route
 
 end AggSpillRouter
 

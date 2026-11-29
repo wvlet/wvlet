@@ -145,6 +145,32 @@ class AggSpillTest extends UniTest:
     spillFolders shouldBe Nil
   }
 
+  test("should write fewer bytes for the same rows with latin1_spill_strings") {
+    def spilled(opts: OptimizerOptions): (Seq[String], Long) =
+      val engine = engineOf(opts).withSpillThreshold(256L * 1024)
+      val memory = engine.newQueryMemory()
+      try
+        withRelation(queries(1)) { r =>
+          MemoryContext.withCurrent(memory) {
+            val op = engine.physicalPlan(GenSQL.expand(r, summon[Context]))
+            try
+              val rows =
+                op.drain().flatMap(b => (0 until b.size).map(i => b.row(i).mkString("|"))).sorted
+              (rows, memory.spilledBytes)
+            finally
+              op.close()
+          }
+        }
+      finally memory.close()
+    val (latin1, small) = spilled(OptimizerOptions())
+    val (utf16, large)  = spilled(OptimizerOptions().withDisabled(Optimization.Latin1SpillStrings))
+    latin1 shouldBe utf16
+    latin1.nonEmpty shouldBe true
+    small > 0 shouldBe true
+    (small * 10 < large * 9) shouldBe true
+    spillFolders shouldBe Nil
+  }
+
   test("should hold the input in memory with spill_aggregation off") {
     val engine = engineOf(OptimizerOptions().withDisabled(Optimization.SpillAggregation))
       .withSpillThreshold(1)

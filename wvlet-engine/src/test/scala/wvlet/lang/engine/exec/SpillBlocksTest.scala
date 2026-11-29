@@ -83,6 +83,69 @@ class SpillBlocksTest extends UniTest:
     r.column(1).asInstanceOf[StrVec].holdsEntries shouldBe true
   }
 
+  test("should round-trip strings exactly, as Latin-1 bytes or not") {
+    val schema = Schema(IndexedSeq(Field("s", PType.Str)))
+    // Past the strings sampled before the block is tried as Latin-1
+    def late(x: String): Array[String] = Array.tabulate(200)(i => s"row ${i}") :+ x
+    val latin1                         = Seq(
+      late("caf\u00e9 \u00ff \u0080 ? ??"),
+      late("\u0000\u0001\u007f"),
+      Array("", "", ""),
+      Array("a", null, "", "?")
+    )
+    val others = Seq(
+      late("\u0100"),
+      late("\u65e5\u672c\u8a9e"),
+      late("\ud83d\ude00"),
+      // Unpaired surrogates, which no charset can encode
+      late("\ud800"),
+      late("x\udc00y"),
+      late("\ude00\ud83d"),
+      Array("\ud800", "?"),
+      Array("\u0100", "a")
+    )
+    def check(values: Array[String], fits: Boolean): Unit =
+      val nulls = values.map(_ == null)
+      val b     = Batch(Array[Vec](StrVec(values, nulls)), values.length)
+      val on    = SpillBlocks.encode(b)
+      val off   = SpillBlocks.encode(b, latin1Strings = false)
+      Seq(on, off).foreach(bytes => rowsOf(SpillBlocks.decode(schema, bytes)) shouldBe rowsOf(b))
+      val chars = values.filter(_ != null).map(_.length).sum
+      off.length - on.length shouldBe (
+        if fits then
+          chars
+        else
+          0
+      )
+    latin1.foreach(check(_, fits = true))
+    others.foreach(check(_, fits = false))
+    // Entries and codes; every string of a decoded block stays its own
+    val coded = Batch(
+      Array[Vec](StrVec.ofEntries(Array("caf\u00e9", "b"), Array(1, -1, 0, 1), nulls, 4)),
+      4
+    )
+    Seq(true, false).foreach { l =>
+      val r = SpillBlocks.decode(schema, SpillBlocks.encode(coded, l))
+      rowsOf(r) shouldBe rowsOf(coded)
+      r.column(0).asInstanceOf[StrVec].holdsEntries shouldBe true
+    }
+  }
+
+  test("should keep columns' encodings apart in one block") {
+    val schema = Schema(
+      IndexedSeq(Field("a", PType.Str), Field("k", PType.Int64), Field("b", PType.Str))
+    )
+    val b = Batch(
+      Array[Vec](
+        StrVec(Array("plain", "caf\u00e9", null), Array(false, false, true)),
+        LongVec(PType.Int64, Array(1L, -2L, 3L), null),
+        StrVec(Array("\u65e5\u672c", "x", "y"), null)
+      ),
+      3
+    )
+    rowsOf(roundTrip(schema, b)) shouldBe rowsOf(b)
+  }
+
   test("should round-trip an empty batch and gather deferred columns") {
     val schema = Schema(IndexedSeq(Field("i", PType.Int64)))
     roundTrip(schema, Batch.empty(schema)).size shouldBe 0

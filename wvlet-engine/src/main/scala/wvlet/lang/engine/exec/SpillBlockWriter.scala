@@ -39,7 +39,7 @@ final class SpillBlockWriter(file: SpillFile, schema: Schema, runner: TaskRunner
     private val encoded = ComputeOnce { () =>
       val b = Batch.concat(schema, batches)
       batches = null
-      Block(SpillBlocks.encode(b), b.size, MemoryContext.estimatedBytes(b))
+      Block(SpillBlocks.encode(b, file.latin1Strings), b.size, MemoryContext.estimatedBytes(b))
     }
 
     private val handle = runner.submit(() => encoded.run())
