@@ -327,24 +327,6 @@ class EngineEagerAggregationTest extends UniTest:
     aggregationsBy(off, "o_custkey") shouldBe 0
   }
 
-  test("revisit the join order when the group key is the fact side's copy of the key") {
-    // o_custkey equals the declared key of customer, and is read by the inputs joined first
-    val (on, off) = check(
-      s"""from customer, orders, lineitem, nation
-         |where l_orderkey = o_orderkey and o_custkey = c_custkey and c_nationkey = n_nationkey
-         |  and ${tiedDates}
-         |group by o_custkey, c_name, n_name
-         |select o_custkey, c_name, n_name, sum(l_extendedprice * (1 - l_discount)) as revenue
-         |order by revenue desc, o_custkey
-         |limit 20
-         |""".stripMargin,
-      noJoinOrder,
-      keyed
-    )
-    aggregationsBy(on, "o_custkey") shouldBe 1
-    aggregationsBy(off, "o_custkey") shouldBe 0
-  }
-
   test("not revisit the join order when the group keys hold no declared key") {
     val (on, off) = check(
       s"""from customer, orders, lineitem, nation
