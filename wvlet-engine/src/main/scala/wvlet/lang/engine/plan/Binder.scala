@@ -616,8 +616,9 @@ class Binder(
     val input    = inputBinder
     val args0    = Binder.callArgs(f)
     val distinct = f.args.exists(_.isDistinct)
-    val args     = (receiver(f) ++ args0).map(input.bindExpr)
-    Aggregates.checkArgCount(name, args.size)
+    val bound    = (receiver(f) ++ args0).map(input.bindExpr)
+    Aggregates.checkArgCount(name, bound.size)
+    val args  = ArgumentRules.check(name, bound)
     val fname =
       if (name == "count") && args.isEmpty then
         "count_star"
@@ -626,7 +627,6 @@ class Binder(
     val filter = f.filter.map(x => input.bindExpr(x))
     // ORDER BY inside the call (array_agg(x ORDER BY y)): the keys follow the values in args
     val keys = f.args.flatMap(_.orderBy).map(s => planner.sortKey(s, input.bindExpr(s.sortKey)))
-    // Some aggregates take constant arguments after the value (quantiles, string_agg separator)
     AggCall(
       fname,
       args ++ keys.map(_.expr),

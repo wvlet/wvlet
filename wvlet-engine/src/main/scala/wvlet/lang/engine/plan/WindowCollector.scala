@@ -109,8 +109,9 @@ class WindowCollector(
     val ignoreNulls = nullTreatment.contains(NullTreatment.IgnoreNulls)
     if ignoreNulls && !WindowCall.ignoreNullsFunctions.contains(name) then
       unsupported("IGNORE NULLS")
-    val args = (b.receiver(f) ++ Binder.callArgs(f)).map(b.bind)
-    WindowCall.checkArgCount(name, args.size)
+    val bound = (b.receiver(f) ++ Binder.callArgs(f)).map(b.bind)
+    WindowCall.checkArgCount(name, bound.size)
+    val args  = ArgumentRules.check(name, bound)
     val fname =
       if name == "count" && args.isEmpty then
         "count_star"

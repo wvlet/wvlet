@@ -42,3 +42,5 @@ trait TextCompatImpl extends TextCompat:
         // which differs only for the letters outside ASCII that fold to ASCII (the Kelvin sign)
         case _: PatternSyntaxException if p.forall(_ < 128) =>
           Pattern.compile(p, flags | Pattern.CASE_INSENSITIVE)
+
+  def regexLookaround: Boolean = true

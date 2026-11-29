@@ -47,6 +47,18 @@ class RegexOptionsTest extends UniTest:
     wrong shouldBe Nil
   }
 
+  test("fail where DuckDB does") {
+    val accepted = failing.filter { (name, args) =>
+      try
+        value(lookup(name, args.map(const)))
+        true
+      catch
+        case _: Exception =>
+          false
+    }
+    accepted shouldBe Nil
+  }
+
   test("reject unknown, NULL, and non-constant options when binding") {
     for (name, args) <- withOptions do
       val fixed                     = args.map(const)

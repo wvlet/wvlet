@@ -755,12 +755,12 @@ object ScalarFunctions:
     reg("regexp_like")(exactly(2))(regexpMatches("regexp_matches", _))
     reg("regexp_replace")(exactly(3, 4)) { args =>
       regexFn("regexp_replace", args.take(3).map(str), args.lift(3), PType.Str) { (a, p, o) =>
-        val m = p.matcher(a(0).asInstanceOf[String])
-        val r = a(2).asInstanceOf[String].replaceAll("\\\\(\\d)", "\\$$1")
-        if o.global then
-          m.replaceAll(r)
-        else
-          m.replaceFirst(r)
+        RegexSyntax.replace(
+          a(0).asInstanceOf[String],
+          p,
+          a(2).asInstanceOf[String],
+          global = o.global
+        )
       }
     }
 
@@ -884,9 +884,15 @@ object ScalarFunctions:
       }
     }
     reg("regexp_split_to_array")(exactly(2, 3)) { args =>
-      regexFn("regexp_split_to_array", args.take(2).map(str), args.lift(2), PType.AnyT)((a, p, _) =>
-        TextFunctions.regexpSplit(a(0).asInstanceOf[String], p)
-      )
+      regexFn("regexp_split_to_array", args.take(2).map(str), args.lift(2), PType.AnyT) {
+        (a, p, _) =>
+          val s = a(0).asInstanceOf[String]
+          // The empty pattern splits into characters, of which there are none
+          if s.isEmpty && a(1).asInstanceOf[String].isEmpty then
+            Nil
+          else
+            TextFunctions.regexpSplit(s, p)
+      }
     }
     reg("sha1")(exactly(1)) { args =>
       fn("sha1", Seq(stringArg("sha1", args.head)), PType.Str)(a =>

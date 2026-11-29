@@ -40,3 +40,5 @@ trait TextCompatImpl extends TextCompat:
       else
         0
     Pattern.compile(p, Pattern.UNIX_LINES | dot | fold)
+
+  def regexLookaround: Boolean = false

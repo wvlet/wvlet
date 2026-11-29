@@ -1029,7 +1029,8 @@ object Aggregates:
       var i = 0
       while i < n do
         val x = v.get(i)
-        if x != null then
+        // A NULL separator, which is the same for every row, leaves NULL
+        if x != null && (sep == null || !sep.isNull(i)) then
           val g = groups(i)
           values(g) match
             case null =>
@@ -1040,7 +1041,7 @@ object Aggregates:
                 if sep == null then
                   ","
                 else
-                  Option(sep.get(i)).map(ValueOps.toStr).getOrElse(",")
+                  ValueOps.toStr(sep.get(i))
               sb.append(s).append(ValueOps.toStr(x, v.ptype))
             case _ =>
         i += 1
@@ -1438,7 +1439,10 @@ object Aggregates:
 
   end BitAgg
 
-  /** Exact quantiles over collected values; the fraction comes from the second argument */
+  /**
+    * Exact quantiles over collected values. The fraction is the second argument, a constant
+    * (`ArgumentRules`); a negative one counts from the largest value
+    */
   final class Quantile(val ptype: PType, fixed: Option[Double], continuous: Boolean)
       extends ObjAccumulator:
     private var fraction: Option[Double]                           = fixed
@@ -1462,15 +1466,20 @@ object Aggregates:
         i += 1
 
     def result(numGroups: Int): Vec =
-      val q = fraction.getOrElse(0.5)
-      val b = VecBuilder(ptype, numGroups)
-      var g = 0
+      val signed = fraction.getOrElse(0.5)
+      val q      = math.abs(signed)
+      val b      = VecBuilder(ptype, numGroups)
+      var g      = 0
       while g < numGroups do
         values(g) match
           case null =>
             b.addNull()
           case buf: mutable.ArrayBuffer[Any] @unchecked =>
-            val sorted = buf.sortWith((x, y) => ValueOps.compare(x, y) < 0)
+            val sorted =
+              if signed < 0 then
+                buf.sortWith((x, y) => ValueOps.compare(x, y) > 0)
+              else
+                buf.sortWith((x, y) => ValueOps.compare(x, y) < 0)
             if continuous && ptype == PType.Float64 then
               val pos = q * (sorted.size - 1)
               val lo  = math.floor(pos).toInt

@@ -48,7 +48,7 @@ case class RegexOptions(
         if literal then
           RegexOptions.quote(p)
         else
-          p
+          RegexSyntax.toJava(p, caseInsensitive, TextFunctions.regexLookaround)
         ,
         caseInsensitive,
         dotAll
