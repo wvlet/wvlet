@@ -481,16 +481,17 @@ class ParquetSource(
 
   /**
     * UINT64 columns are read as signed Int64 values while Parquet statistics order them unsigned,
-    * so a filter on them could skip row groups holding matching rows
+    * so a filter on them could skip row groups holding matching rows. UUID columns are read as
+    * their text while their statistics hold the 16 bytes
     */
   override def canFilterOn(column: String): Boolean = parquetSchema
     .field(column)
     .forall {
       case p: ParquetField.Primitive =>
-        !(
+        val unsignedLong =
           p.physicalType == PhysicalType.INT64 &&
             p.logicalType.contains(LogicalType.Integer(64, false))
-        )
+        !unsignedLong && !ParquetSource.isUuid(p)
       case _ =>
         true
     }
@@ -1046,7 +1047,8 @@ class ParquetSource(
           b.column(names(k)) match
             case x: ColumnVector.BinaryColumn
                 if spec.parallelStrings && !spec.plainStringBytes && types(k) == PType.Str &&
-                  x.dictionarySize == 0 && x.size >= 2 * ParquetSource.StringRangeRows =>
+                  x.dictionarySize == 0 && x.size >= 2 * ParquetSource.StringRangeRows &&
+                  !ParquetSource.isUuid(x.field) =>
               plain(positions(k)) = x
             case c =>
               vecs(positions(k)) = ParquetSource.toVec(
@@ -1499,6 +1501,8 @@ object ParquetSource:
         DoubleVec(Vec.mapFloatToDouble(x.values), nulls)
       case (x: ColumnVector.DoubleColumn, PType.Float64) =>
         DoubleVec(x.values, nulls)
+      case (x: ColumnVector.BinaryColumn, PType.Str) if isUuid(x.field) =>
+        uuidStrings(x, nulls)
       case (x: ColumnVector.BinaryColumn, PType.Str) if dictionaryCodes && x.dictionarySize > 0 =>
         // A dictionary larger than the batch would cost more to hold than the rows' strings
         if lazyStrings && x.dictionarySize <= x.size then
@@ -1540,6 +1544,33 @@ object ParquetSource:
     end match
 
   end toVec
+
+  /** A column of 16-byte UUIDs, which the engine reads as their canonical text */
+  private[catalog] def isUuid(f: ParquetField): Boolean =
+    f match
+      case p: ParquetField.Primitive =>
+        p.physicalType == PhysicalType.FIXED_LEN_BYTE_ARRAY &&
+        p.logicalType.contains(LogicalType.Uuid)
+      case _ =>
+        false
+
+  private def uuidStrings(x: ColumnVector.BinaryColumn, nulls: Array[Boolean]): StrVec =
+    val out = new Array[String](x.size)
+    var i   = 0
+    while i < out.length do
+      if nulls == null || !nulls(i) then
+        val at = x.offsets(i)
+        out(i) = java.util.UUID(bigEndianLong(x.data, at), bigEndianLong(x.data, at + 8)).toString
+      i += 1
+    StrVec(out, nulls)
+
+  private def bigEndianLong(bytes: Array[Byte], from: Int): Long =
+    var v = 0L
+    var i = from
+    while i < from + 8 do
+      v = (v << 8) | (bytes(i) & 0xffL)
+      i += 1
+    v
 
   /** The strings of a dictionary-encoded column with the dictionary entry of each row */
   private def stringsWithCodes(x: ColumnVector.BinaryColumn, nulls: Array[Boolean]): StrVec =
@@ -1596,6 +1627,8 @@ object ParquetSource:
         ValueOps.formatTimestamp(t.getEpochSecond * ValueOps.MicrosPerSecond + t.getNano / 1000)
       case b: Array[Byte] =>
         String(b, "UTF-8")
+      case u: java.util.UUID =>
+        u.toString
       case other =>
         other
 
