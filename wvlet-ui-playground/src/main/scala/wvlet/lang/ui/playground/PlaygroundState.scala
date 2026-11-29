@@ -215,6 +215,24 @@ class PlaygroundState extends LogSupport:
     mode             := m
     openNotebook(NotebookText.parse(t))
 
+  /** Start a blank notebook in the current language, with its query editor focused */
+  def openNew(): Unit =
+    example          := None
+    selectedExample  := None
+    selectedFunction := None
+    setHash("new")
+    openNotebook(Seq(CellSource(CellKind.Code, "")))
+    // Nothing ran, so the right panel would stay on the previous notebook's query
+    output := RunOutput()
+    cells
+      .get
+      .headOption
+      .foreach { c =>
+        focused := Some(c.id)
+        // After the editor is built
+        js.timers.setTimeout(50)(c.focusEditor())
+      }
+
   /** The notebook as text: what a share link and a saved file hold */
   def notebookText: String = NotebookText.render(cells.get.map(_.source)).text
 
@@ -270,7 +288,7 @@ class PlaygroundState extends LogSupport:
   def runAll(opened: Boolean = false): Unit =
     clearStale()
     // The unchanged examples of a function page run by themselves, one at a time
-    val code = cells.get.filter(c => c.isCode && !c.isExampleAsIs)
+    val code = cells.get.filter(c => c.hasCode && !c.isExampleAsIs)
     val outs = code.flatMap(c => execute(c, None, QuerySelection.Single, opened).map(c -> _))
     if outs.isEmpty then
       status := ""
@@ -705,6 +723,8 @@ class PlaygroundState extends LogSupport:
             ) match
               case Some((t, m)) =>
                 openText(t, m)
+              case None if param("new").isDefined =>
+                openNew()
               case None =>
                 open(Examples.default)
 

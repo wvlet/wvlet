@@ -152,7 +152,15 @@ class PlaygroundUI(state: PlaygroundState) extends RxElement:
         span("Wvlet"),
         span(cls -> "pg-brand__sub", "Playground")
       ),
-      div(cls  -> "pg-header__mode", modeTabs),
+      div(cls -> "pg-header__mode", modeTabs),
+      Button("+ New")
+        .withSize(ButtonSize.Small)
+        .withVariant(ButtonVariant.Ghost)
+        .withLabel("Write a new query in a blank notebook")
+        .onClick { () =>
+          state.openNew()
+          state.closeSidebarOnNarrow()
+        },
       span(cls -> "pg-grow"),
       label(
         cls -> "pg-field",

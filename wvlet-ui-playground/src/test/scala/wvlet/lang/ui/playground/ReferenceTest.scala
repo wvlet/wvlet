@@ -87,7 +87,7 @@ class ReferenceTest extends UniTest:
     val text = "from nation\nselect n_name.upper"
     val h    = engine.hover(text, text.indexOf("upper") + 1)
     h.isDefined shouldBe true
-    h.get.content shouldContain "Example: `'Wvlet'.upper`"
+    h.get.content shouldContain "Example: `'tokyo'.upper`"
   }
 
   test("should complete the columns of a table") {

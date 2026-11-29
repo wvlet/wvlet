@@ -154,18 +154,11 @@ class Sidebar(state: PlaygroundState) extends RxElement:
     subscriptions = Seq(
       Rx.join(state.openCategory, state.selectedFunction)
         .run((c, f) => functionRow := f.orElse(c.map(FunctionNode.categoryKey))),
-      // Unfold what opened, also when a search that is on now ends, and scroll to it
+      // Unfold only what opened, also when a search that is on now ends, and scroll to it
       state
         .functionOpens
         .run { _ =>
-          state
-            .openCategory
-            .get
-            .map(FunctionNode.categoryKey)
-            .foreach { k =>
-              functionExpanded.update(_ + k)
-              unfoldedBeforeSearch += k
-            }
+          state.openCategory.get.map(FunctionNode.categoryKey).foreach(unfoldOnly)
           // After the tab renders
           js.timers.setTimeout(50)(revealFunctionRow())
         },
@@ -191,19 +184,51 @@ class Sidebar(state: PlaygroundState) extends RxElement:
     subscriptions.foreach(_.cancel)
     subscriptions = Nil
 
+  private def functionList: Option[dom.Element] = Option(
+    dom.document.querySelector(".pg-fn-tree [role=tree]")
+  )
+
+  // The rows of the function list that show now
+  private def functionRows: Seq[FunctionNode] = StdLibReference
+    .filter(state.functionFilter.get)
+    .flatMap { s =>
+      val category = FunctionNode.Category(s)
+      if functionExpanded.get.contains(category.key) then
+        category +: s.entries.map(FunctionNode.Leaf(_))
+      else
+        Seq(category)
+    }
+
+  // The category that moved when it was opened last, and when
+  private var lastUnfolded = ""
+  private var unfoldedAt   = 0.0
+
+  /**
+    * Unfold a category and fold the others. The matches of a search stay unfolded, until it ends.
+    * The list scrolls to keep the category's row in place, as far as it can.
+    */
+  private def unfoldOnly(key: String): Unit =
+    unfoldedBeforeSearch = Set(key)
+    val list         = functionList
+    val scrollBefore = list.map(_.scrollTop).getOrElse(0.0)
+    def position     = functionRows.indexWhere(_.key == key)
+    val before       = position
+    functionExpanded := (
+      if state.functionFilter.get.trim.isEmpty then
+        Set(key)
+      else
+        functionExpanded.get + key
+    )
+    val moved = position - before
+    if moved != 0 then
+      lastUnfolded = key
+      unfoldedAt = js.Date.now()
+      list.foreach(_.scrollTop = scrollBefore + moved * Sidebar.rowHeight)
+
   // Scroll the function list to the highlighted row, when a link or the page itself opened it
   private def revealFunctionRow(): Unit =
-    val rows = StdLibReference
-      .filter(state.functionFilter.get)
-      .flatMap { s =>
-        val category = FunctionNode.Category(s)
-        if functionExpanded.get.contains(category.key) then
-          category +: s.entries.map(FunctionNode.Leaf(_))
-        else
-          Seq(category)
-      }
-    val i = rows.indexWhere(r => functionRow.get.contains(r.key))
-    Option(dom.document.querySelector(".pg-fn-tree [role=tree]")).foreach { e =>
+    val i = functionRows.indexWhere(r => functionRow.get.contains(r.key))
+    functionList.foreach { e =>
       val top     = i * Sidebar.rowHeight
       val visible = top >= e.scrollTop && top + Sidebar.rowHeight <= e.scrollTop + e.clientHeight
       if i >= 0 && !visible then
@@ -246,12 +271,14 @@ class Sidebar(state: PlaygroundState) extends RxElement:
         e.name
     }
     .onSelect {
+      case n if n.key != lastUnfolded && js.Date.now() - unfoldedAt < Sidebar.doubleClickMillis =>
+        // The second click of a double click, on the row that moved under the pointer
+        functionRow := Some(lastUnfolded)
       case FunctionNode.Leaf(e) =>
         state.functionPages.openFunction(e)
         state.closeSidebarOnNarrow()
       case c: FunctionNode.Category =>
-        // Only the arrow folds
-        functionExpanded.update(_ + c.key)
+        // Only the arrow folds it; opening it folds the others
         FunctionPage.find(c.s.category.id).foreach(state.functionPages.openCategory)
         state.closeSidebarOnNarrow()
     }
@@ -342,10 +369,7 @@ class Sidebar(state: PlaygroundState) extends RxElement:
                   val onArrow =
                     e.target.asInstanceOf[dom.Element].closest(".uni-tree__chevron") != null
                   if !onArrow then
-                    state
-                      .openCategory
-                      .get
-                      .foreach(c => functionExpanded.update(_ + FunctionNode.categoryKey(c)))
+                    state.openCategory.get.foreach(c => unfoldOnly(FunctionNode.categoryKey(c)))
                 },
                 functionTree
               )
@@ -374,3 +398,6 @@ end Sidebar
 object Sidebar:
   /** The height of a row of the example and function lists, in pixels */
   val rowHeight: Int = 26
+
+  /** The longest time between the clicks of a double click */
+  val doubleClickMillis: Double = 500

@@ -35,7 +35,7 @@ trait any = {
   def null_if(v:any): any = sql"nullif(${this},${v})"
 
   -- Name of the runtime type of this value
-  -- @example 'Wvlet'.type_of
+  -- @example '2024-03-15'.type_of
   def type_of: string = sql"typeof(${this})"
 
   -- TODO Support type args: def to_decimal[P,S]: decimal[P,S]
