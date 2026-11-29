@@ -7,7 +7,7 @@ Date: 2026-11-28 · PR #2642
 Join builds of one pipeline run at the same time and share the query's spill threshold. `JoinBuild.readSpillable` marked a build spilled at its first refused `tryReserve` and never undid it. In TPC-H q9 at SF100, the 150M-row orders build fills the threshold (and then spills, returning it) within a few ms of the small partsupp build (4.4M rows, 700 MB) reading its first batches. With heaps of 10 to 16 GB, partsupp was refused in about half of the runs. It then kept all of its 64 partitions in most of them, yet counted as spilled:
 
 - its filter on `l_partkey` was a range instead of a bitmap, since `FilterKeys` gave a build past `MaxKeys` rows only the range. 413M instead of 22M lineitem rows went on to the orders join
-- two spilled builds in one pipeline make `MorselOp` run the spill tail on one thread
+- two spilled builds in one pipeline make `MorselOp` run the spill tail on one thread (since replaced by [stages of tasks](2026-11-29-engine-spill-tail-stages.md))
 
 Those runs took 32-57 s instead of 8 s and spilled 17-22 GB instead of 2 GB. At 8 GB orders happened to spill before partsupp's first batch, so no run was slow.
 
@@ -30,6 +30,6 @@ TPC-H q9 at SF100, 2 JVMs per heap and 8 timed runs per arm, contents equal to D
 
 ## Consequences
 
-- Builds with evicted partitions keep the serial tail when another build of the pipeline is spilled too, and which build is refused still depends on timing. Not decided here: which build should spill, and splitting the tail of several spilled builds.
+- Builds with evicted partitions kept the serial tail when another build of the pipeline was spilled too; they now join in [stages of tasks](2026-11-29-engine-spill-tail-stages.md). Which build is refused still depends on timing, and which should spill is not decided here.
 - A query can hold up to 32 MB per filtered key (16 MB once grown) past its threshold for the bitmap.
 - The rows of a build back in memory are in partition order, so matches of one key come out in another order than in a build that was never refused, as they do from a spilled one.
