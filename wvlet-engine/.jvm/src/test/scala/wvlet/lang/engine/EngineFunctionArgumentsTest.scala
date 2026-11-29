@@ -60,6 +60,10 @@ class EngineFunctionArgumentsTest extends UniTest:
         Option.when(v != c.expected)(s"${c.name}${c.args} is ${v} in DuckDB")
       }
     wrong shouldBe Nil
+    for (name, args) <- RegexCases.failing do
+      intercept[SQLException] {
+        duck(s"select ${name}(${args.map(literal).mkString(", ")})")
+      }
     for
       (name, args) <- RegexCases.withOptions
       options      <- RegexCases.invalidOptions.map(literal) ++ Seq("NULL", "o")
@@ -210,6 +214,108 @@ class EngineFunctionArgumentsTest extends UniTest:
 
   test("trim the characters of TRIM(c FROM s)") {
     check("select o_orderkey, trim('C' from o_clerk) as t from orders where o_orderkey < 100")
+  }
+
+  private val byKey = "over (partition by o_orderstatus order by o_orderkey)"
+
+  for call <- Seq(
+      "lag(o_custkey, o_orderkey % 5)",
+      "lead(o_custkey, o_orderkey % 5)",
+      "lag(o_custkey, o_orderkey % 7 - 3)",
+      "lead(o_custkey, o_orderkey % 7 - 3)",
+      "lag(o_custkey, o_orderkey % 5, -o_custkey)",
+      "lag(o_custkey, nullif(o_orderkey % 3, 1), 7)",
+      "lead(o_custkey, nullif(o_orderkey % 3, 1), 7)",
+      "lag(o_custkey, NULL, 7)",
+      "lag(o_custkey, 4294967297, 7)",
+      "lead(o_custkey, 9223372036854775807, 7)",
+      "lead(o_custkey, -9223372036854775807, 7)",
+      "lag(o_custkey, '2')",
+      "lag(o_custkey, 1, 2.5)",
+      "lag(o_custkey, 1, '7')",
+      "lag(o_clerk, 1, o_custkey)",
+      "lag(o_totalprice, 1, 2.555)",
+      "ntile(o_orderkey % 5 + 1)",
+      "ntile(nullif(o_orderkey % 5, 0))",
+      "ntile(4294967297)",
+      "ntile('3')",
+      "nth_value(o_custkey, nullif(o_orderkey % 5, 0))",
+      "nth_value(o_custkey, 4294967297)",
+      "quantile_disc(o_custkey, -0.25)",
+      "string_agg(o_orderstatus, '-')",
+      "string_agg(o_orderstatus, NULL)"
+    )
+  do
+    test(s"give DuckDB's rows of ${call}") {
+      check(s"select o_orderkey, ${call} ${byKey} as r from orders where o_orderkey < 300")
+    }
+
+  end for
+
+  test("read offsets per row in partitions of one row") {
+    check(
+      "select o_orderkey, lag(o_custkey, o_orderkey % 2, 7) over " +
+        "(partition by o_orderkey order by o_custkey) as r from orders where o_orderkey < 300"
+    )
+  }
+
+  test("count negative fractions from the largest value") {
+    check(
+      "select o_orderstatus, quantile_cont(o_custkey, -0.2) as a, " +
+        "quantile_disc(o_custkey, -0.2) as b, quantile_cont(o_custkey, 0.1 + 0.4) as c, " +
+        "quantile_cont(o_custkey, 1) as d from orders group by o_orderstatus"
+    )
+  }
+
+  test("leave NULL with a NULL separator") {
+    check("select o_orderstatus, string_agg(o_clerk, NULL) as r from orders group by 1")
+  }
+
+  for (call, message) <- Seq(
+      "quantile_cont(o_custkey, o_orderkey / 1e9)"   -> "constant",
+      "quantile_disc(o_custkey, o_orderkey / 1e9)"   -> "constant",
+      "quantile(o_custkey, o_orderkey / 1e9)"        -> "constant",
+      "approx_quantile(o_custkey, o_orderkey / 1e9)" -> "constant",
+      "quantile_cont(o_custkey, random())"           -> "constant",
+      "quantile_cont(o_custkey, NULL)"               -> "must not be NULL",
+      "quantile_cont(o_custkey, 1.5)"                -> "between -1 and 1",
+      "quantile_cont(o_custkey, '0.5')"              -> "fraction",
+      "approx_quantile(o_custkey, -0.5)"             -> "between 0 and 1",
+      "string_agg(o_clerk, o_orderstatus)"           -> "constant",
+      "string_agg(o_clerk, 1)"                       -> "string"
+    )
+  do
+    test(s"reject the argument of ${call}") {
+      for over <- Seq("", " over (order by o_orderkey)") do
+        rejected(s"select ${call}${over} as r from orders where o_orderkey < 0", message)
+    }
+
+  for (call, message) <- Seq(
+      "lag(o_custkey, 1.5)"       -> "integer",
+      "lag(o_custkey, o_clerk)"   -> "integer",
+      "lead(o_custkey, true)"     -> "integer",
+      "ntile(1.5)"                -> "integer",
+      "nth_value(o_custkey, 1.5)" -> "integer",
+      "ntile(0)"                  -> "greater than zero",
+      "ntile(-1)"                 -> "greater than zero",
+      "ntile(o_orderkey % 2)"     -> "greater than zero"
+    )
+  do
+    test(s"reject the argument of ${call} over rows") {
+      rejected(s"select ${call} over (order by o_orderkey) as r from orders", message)
+    }
+
+  test("fail for an argument of ntile only over rows") {
+    check("select ntile(0) over (order by o_orderkey) as r from orders where o_orderkey < 0")
+  }
+
+  test("replace and match with $ in columns") {
+    check(
+      "select o_orderkey, regexp_replace(o_clerk, '0+', concat('$', o_orderstatus)) as r, " +
+        "regexp_matches(concat(o_clerk, chr(10)), '[0-9]$') as m, " +
+        "regexp_matches(concat(o_clerk, chr(10)), '(?m)[0-9]$') as l " +
+        "from orders where o_orderkey < 100"
+    )
   }
 
 end EngineFunctionArgumentsTest

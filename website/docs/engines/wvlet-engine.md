@@ -75,6 +75,10 @@ ltrim expects 1 argument, but got 2
 
 The regular expression functions of `sql"..."` fragments and SQL queries (`regexp_matches`, `regexp_replace`, `regexp_extract`, `regexp_extract_all`, `regexp_split_to_array`) take DuckDB's options as a constant last argument, e.g. `regexp_matches(s, 'abc', 'i')`: `c` and `i` for case-sensitive and case-insensitive matching, `l` for a literal pattern, `s` to let `.` match a newline (`m`, `n`, and `p` undo it), and `g` to replace every match.
 
+Patterns have RE2's syntax, as in DuckDB: `$` matches only at the end of the text, or of a line with `(?m)`. In a replacement, `\0` to `\9` are groups, `\\` is a backslash, and `$` is text. Inline flags other than `i`, `m`, and `s` are rejected. In the browser, `(?m)^` is rejected.
+
+The fraction of `quantile_cont`, `quantile_disc`, `quantile`, and `approx_quantile` and the separator of `string_agg` must be constants. `lag`, `lead`, `ntile`, and `nth_value` read their integer argument from each row.
+
 ## Mixing with other connectors
 
 A profile can hold a `wvlet` connector next to other engines; switch to it with `use wvlet` (see [Working with Multiple Connectors](../usage/connectors.md)).

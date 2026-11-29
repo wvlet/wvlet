@@ -465,53 +465,18 @@ class WindowOp(
               x += 1
             k = e + 1
         case "ntile" =>
-          val buckets = ValueOps.toLong(args(0).get(rows.headOption.getOrElse(0)))
-          var k       = 0
-          val base    = size / buckets
-          val extra   = size % buckets
-          while k < size do
-            // The first `extra` buckets have one more row
-            val bucket =
-              if k < extra * (base + 1) then
-                k / (base + 1)
-              else
-                extra + (k - extra * (base + 1)) / math.max(1, base)
-            out.setLong(rows(k), bucket + 1)
-            k += 1
+          WindowArguments.ntile(out, args(0), rows)
         case "lag" | "lead" =>
-          val offset =
-            if args.length > 1 then
-              ValueOps.toLong(args(1).get(rows.headOption.getOrElse(0))).toInt
-            else
-              1
-          val default =
-            if args.length > 2 then
-              args(2)
-            else
-              null
-          var k = 0
-          while k < size do
-            val j =
-              if c.name == "lag" then
-                k - offset
-              else
-                k + offset
-            if j >= 0 && j < size then
-              out.copyFrom(rows(k), args(0), rows(j))
-            else if default != null then
-              out.copyFrom(rows(k), default, rows(k))
-            else
-              out.setNull(rows(k))
-            k += 1
+          WindowArguments.shift(out, args, rows, backward = c.name == "lag")
         case "first_value" | "last_value" | "nth_value" =>
           var k = 0
           while k < size do
             val (s, e) = frameRange(c, rows, k, peers)
             val nth    =
               if c.name == "nth_value" then
-                ValueOps.toLong(args(1).get(rows(k))).toInt
+                WindowArguments.integerAt(args(1), rows(k), 0)
               else
-                1
+                1L
             val v = args(0)
             // The position of the picked row in the frame [s, e], or -1 for none
             var picked = -1

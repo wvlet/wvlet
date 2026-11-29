@@ -25,9 +25,12 @@ trait TextCompat:
 
   /**
     * A regular expression with RE2's meaning of `.` (all but `\n`, or any character with `dotAll`)
-    * and Unicode case folding
+    * and Unicode case folding. `p` is the result of [[RegexSyntax.toJava]]
     */
   def compileRegex(p: String, caseInsensitive: Boolean, dotAll: Boolean): Pattern
+
+  /** Whether the platform's regex library has lookahead and lookbehind */
+  def regexLookaround: Boolean
 
 /**
   * String functions with DuckDB's semantics, in pure Scala so that they run on every platform.
@@ -218,24 +221,40 @@ object TextFunctions extends TextCompatImpl:
       throw StatusCode
         .INVALID_ARGUMENT
         .newException(s"regexp_extract_all: pattern has no group ${group}")
-    val out = Seq.newBuilder[String]
-    while m.find() do
+    val out  = Seq.newBuilder[String]
+    var more = m.find()
+    while more do
       out += m.group(group)
+      more = RegexSyntax.findNext(m, s)
     out.result()
 
   /**
-    * Split around matches of the pattern, keeping empty strings. As DuckDB (RE2), an empty match at
-    * the start or end does not split, so an empty pattern splits into characters
+    * Split around matches of the pattern, keeping empty strings. As DuckDB, an empty match at the
+    * start of the rest of the text splits after its first character, unless that is the last one
     */
   def regexpSplit(s: String, p: Pattern): Seq[String] =
     val m    = p.matcher(s)
     val out  = Seq.newBuilder[String]
     var last = 0
-    while m.find() do
-      val empty = m.start() == m.end()
-      if !(empty && (m.start() == 0 || m.start() == s.length)) then
-        out += s.substring(last, m.start())
-        last = m.end()
+    var more = last < s.length && m.find(last)
+    while more do
+      val emptyAtStart = m.end() == last
+      val start        =
+        if emptyAtStart then
+          last + Character.charCount(s.codePointAt(last))
+        else
+          m.start()
+      val end =
+        if emptyAtStart then
+          start
+        else
+          m.end()
+      if emptyAtStart && start == s.length then
+        more = false
+      else
+        out += s.substring(last, start)
+        last = end
+        more = last < s.length && m.find(last)
     out += s.substring(last)
     out.result()
 
