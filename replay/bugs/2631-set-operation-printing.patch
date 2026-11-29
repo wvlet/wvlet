@@ -1,0 +1,27 @@
+--- a/wvlet-lang/src/main/scala/wvlet/lang/compiler/codegen/SqlGenerator.scala
++++ b/wvlet-lang/src/main/scala/wvlet/lang/compiler/codegen/SqlGenerator.scala
+@@ -1137,7 +1137,7 @@
+       case s: SetOperation =>
+         def setOperand(x: Relation, needsParens: Boolean): Doc =
+           // Only the rule below puts an operand in parentheses, not the context of the operation
+-          val d = query(x, SQLBlock())(using InStatement)
++          val d = query(x, SQLBlock())(using sc)
+           if !needsParens then
+             d
+           else if dbType == DBType.Hive || SqlGenerator.startsWithCTE(x) then
+@@ -1147,12 +1147,12 @@
+           else
+             paren(d)
+         val rels: List[Doc] =
+-          s.children.map(SqlGenerator.unbraced) match
++          s.children.toList match
+             case Nil =>
+               Nil
+             case head :: tail =>
+-              val hd = setOperand(head, needsParens = !SqlGenerator.bindsFirst(head, s))
+-              val tl = tail.map(x => setOperand(x, needsParens = !SqlGenerator.bindsAfter(x, s)))
++              val hd = setOperand(head, needsParens = false)
++              val tl = tail.map(x => setOperand(x, needsParens = false))
+               hd :: tl
+         val op  = text(s.toSQLOp)
+         val sql = verticalAppend(rels, op)

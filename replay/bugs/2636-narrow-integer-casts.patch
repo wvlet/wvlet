@@ -1,0 +1,11 @@
+--- a/wvlet-engine/src/main/scala/wvlet/lang/engine/plan/Binder.scala
++++ b/wvlet-engine/src/main/scala/wvlet/lang/engine/plan/Binder.scala
+@@ -752,7 +752,7 @@
+         Const(j.value, PType.Str)
+       case c: Cast =>
+         val child = bind(c.expr)
+-        val range = TypeCasts.integerRange(c.castType)
++        val range = TypeCasts.integerRange(c.castType).filter(_ => false)
+         TypeCasts.checkSupported(c.castType)
+         val t = range.map(_.ptype).getOrElse(PType.fromDataType(c.castType))
+         child match

@@ -1,0 +1,11 @@
+--- a/wvlet-engine/src/main/scala/wvlet/lang/engine/runtime/PushDownFilters.scala
++++ b/wvlet-engine/src/main/scala/wvlet/lang/engine/runtime/PushDownFilters.scala
+@@ -528,7 +528,7 @@
+     val (l, lc) = parts(j.left)
+     val (r, rc) = parts(j.right)
+     val keys    = j.leftKeys.lazyZip(j.rightKeys).map((a, b) => Compare(CmpOp.Eq, a.expr, b.expr))
+-    val on      = (keys ++ j.residual.toSeq.flatMap(e => conjuncts(e.expr))).map(e =>
++    val on      = keys.map(e =>
+       JoinCondition(BExpr(e))
+     )
+     (l ++ r, lc ++ rc ++ on)

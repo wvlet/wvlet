@@ -1,0 +1,27 @@
+--- a/wvlet-engine/src/main/scala/wvlet/lang/engine/expr/VExpr.scala
++++ b/wvlet-engine/src/main/scala/wvlet/lang/engine/expr/VExpr.scala
+@@ -49,8 +49,10 @@
+         ValueText.quoted(s)
+       case _: String | null =>
+         String.valueOf(v)
+-      case _: Iterable[?] | _: Array[?] =>
+-        ValueText.typed(v)
++      case xs: Seq[?] =>
++        xs.map(valueSig(_)).mkString("[", ",", "]")
++      case m: Map[?, ?] =>
++        m.map((k, x) => s"${valueSig(k)}:${valueSig(x)}").mkString("{", ",", "}")
+       case d: Double =>
+         ValueText.double(d)
+       case other =>
+@@ -58,10 +60,7 @@
+ 
+   /** A constant of type `t` as signature text */
+   def valueSig(v: Any, t: PType): String =
+-    if t == PType.AnyT then
+-      ValueText.typed(v)
+-    else
+-      valueSig(v)
++    valueSig(v)
+ 
+ end VExpr
+ 

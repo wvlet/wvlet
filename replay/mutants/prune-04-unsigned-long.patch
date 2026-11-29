@@ -1,0 +1,11 @@
+--- a/wvlet-engine/src/main/scala/wvlet/lang/engine/catalog/TableSource.scala
++++ b/wvlet-engine/src/main/scala/wvlet/lang/engine/catalog/TableSource.scala
+@@ -497,7 +497,7 @@
+         val unsignedLong =
+           p.physicalType == PhysicalType.INT64 &&
+             p.logicalType.contains(LogicalType.Integer(64, false))
+-        !unsignedLong && !ParquetSource.isUuid(p)
++        !ParquetSource.isUuid(p)
+       case _ =>
+         true
+     }

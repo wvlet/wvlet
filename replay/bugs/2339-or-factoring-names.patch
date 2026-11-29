@@ -1,0 +1,11 @@
+--- a/wvlet-engine/src/main/scala/wvlet/lang/engine/plan/PlannerSubqueries.scala
++++ b/wvlet-engine/src/main/scala/wvlet/lang/engine/plan/PlannerSubqueries.scala
+@@ -58,7 +58,7 @@
+     e match
+       case o: Or =>
+         val branches = splitOr(o).map(splitAnd)
+-        val keyed    = branches.map(_.map(c => (SourceKey.of(c), c)))
++        val keyed    = branches.map(_.map(c => (exprName(c), c)))
+         val keySets  = keyed.map(_.map(_._1).toSet)
+         val common   = keySets.reduce(_ intersect _)
+         if common.isEmpty then

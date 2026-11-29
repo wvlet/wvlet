@@ -1,0 +1,47 @@
+--- a/wvlet-lang/src/main/scala/wvlet/lang/compiler/codegen/SqlGenerator.scala
++++ b/wvlet-lang/src/main/scala/wvlet/lang/compiler/codegen/SqlGenerator.scala
+@@ -147,7 +147,7 @@
+     private def hasLimit: Boolean   = limit.nonEmpty
+ 
+     /** True if the select list has window functions, which read every row of their input */
+-    lazy val windowed: Boolean = selectItems.exists(hasWindow)
++    lazy val windowed: Boolean = false
+ 
+     /**
+       * Whether an operator applied before every clause of this block can join it. It can when no
+@@ -964,7 +964,7 @@
+       case l: Limit if block.accepts(FoldOp.Limit) =>
+         relation(l.child, block.copy(limit = Some(l.limit)))
+       case s: Sort if block.accepts(sortOp(s, block)) =>
+-        relation(s.child, block.copy(orderBy = s.orderBy, windowOrder = computesWindows(s)))
++        relation(s.child, block.copy(orderBy = s.orderBy, windowOrder = false))
+       case h: PartitioningHint =>
+         // Generate CLUSTER BY, DISTRIBUTE BY, SORT BY clauses only for Hive
+         if dbType == DBType.Hive then
+@@ -983,7 +983,7 @@
+         )
+       case d: Distinct =>
+         val op =
+-          if d.child.selectItems.exists(hasWindow) then
++          if false then
+             FoldOp.DistinctWindow(whereOnPartitions(block, d.child.selectItems))
+           else
+             FoldOp.Distinct(whereScopeSafe(block, d.child.selectItems))
+@@ -1036,7 +1036,7 @@
+         aggregation(s, block, s, block, accepted = block.accepts(FoldOp.Agg))
+       case s: Selection =>
+         val op =
+-          if s.selectItems.exists(hasWindow) then
++          if false then
+             FoldOp.Window(whereOnPartitions(block, s.selectItems))
+           else
+             FoldOp.Project(whereScopeSafe(block, s.selectItems))
+@@ -1866,7 +1866,7 @@
+     val windowsKeepOrder =
+       !dbType.keepsSubqueryOrder || !block.selectItems.exists(hasInputOrderedWindow)
+     val safe = windowsKeepOrder && s.orderBy.forall(k => scopeSafe(k.sortKey, block.selectItems))
+-    if s.orderBy.exists(hasWindow) then
++    if false then
+       FoldOp.SortWindow(safe)
+     else
+       FoldOp.Sort(safe)

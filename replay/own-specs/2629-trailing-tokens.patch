@@ -1,0 +1,146 @@
+diff --git b/spec/sql/basic/at-alias.sql a/spec/sql/basic/at-alias.sql
+index d78f5090e..2bdfc5927 100644
+--- b/spec/sql/basic/at-alias.sql
++++ a/spec/sql/basic/at-alias.sql
+@@ -2,41 +2,41 @@
+ -- Based on the MAP alias test pattern
+ 
+ -- Simple table alias
+-SELECT * FROM VALUES (1, 'test') as t(id, name), VALUES (2, 'at') at (id2, name2);
++SELECT * FROM VALUES (1, 'test') as t(id, name), VALUES (2, 'at') at (id2, name2)
+ 
+ -- AT with explicit AS keyword  
+-SELECT * FROM VALUES (1, 'test') AS at;
++SELECT * FROM VALUES (1, 'test') AS at
+ 
+ -- AT in JOIN clauses (the main issue)
+ SELECT * FROM VALUES (1, 'alice') t(id, name) 
+-LEFT JOIN VALUES (1, 'profile') AT ON (t.id = AT.id);
++LEFT JOIN VALUES (1, 'profile') AT ON (t.id = AT.id)
+ 
+ -- AT in complex subqueries
+-SELECT * FROM (SELECT * FROM VALUES (1, 'test') at) sub;
++SELECT * FROM (SELECT * FROM VALUES (1, 'test') at) sub
+ 
+ -- AT in RIGHT JOIN
+ SELECT * FROM VALUES (1, 'alice') t(id, name) 
+-RIGHT JOIN VALUES (2, 'profile') at ON (t.id = at.id);
++RIGHT JOIN VALUES (2, 'profile') at ON (t.id = at.id)
+ 
+ -- AT in INNER JOIN  
+ SELECT * FROM VALUES (1, 'alice') t(id, name) 
+-INNER JOIN VALUES (1, 'profile') at ON (t.id = at.id);
++INNER JOIN VALUES (1, 'profile') at ON (t.id = at.id)
+ 
+ -- Multiple JOINs with AT
+ SELECT * FROM VALUES (1, 'alice') t(id, name) 
+ LEFT JOIN VALUES (1, 'profile') at ON (t.id = at.id)
+-LEFT JOIN VALUES (1, 'settings') s ON (t.id = s.id);
++LEFT JOIN VALUES (1, 'settings') s ON (t.id = s.id)
+ 
+ -- AT as table alias in field access
+-SELECT at.id, at.name FROM VALUES (1, 'test') at;
++SELECT at.id, at.name FROM VALUES (1, 'test') at
+ 
+ -- Mixed case with both AT TIME ZONE and AT as alias 
+ -- (verify both contexts work)
+ SELECT at.id, TIMESTAMP '2023-01-01 12:00:00' AT TIME ZONE 'UTC' as utc_time
+-FROM VALUES (1, 'test') at;
++FROM VALUES (1, 'test') at
+ 
+ -- AT as a column alias
+-SELECT id AS at FROM VALUES (1) t(id);
++SELECT id AS at FROM VALUES (1) t(id)
+ 
+ -- AT as a column alias for a literal
+-SELECT 123 AS at;
++SELECT 123 AS at
+diff --git b/spec/sql/basic/map-alias.sql a/spec/sql/basic/map-alias.sql
+index b661c89d4..e3ce63587 100644
+--- b/spec/sql/basic/map-alias.sql
++++ a/spec/sql/basic/map-alias.sql
+@@ -2,10 +2,10 @@
+ -- This should parse successfully after fixing the parser
+ 
+ -- Simple table alias with VALUES
+-SELECT * FROM (VALUES (1, 'Alice'), (2, 'Bob')) map;
++SELECT * FROM (VALUES (1, 'Alice'), (2, 'Bob')) AS users(id, name) map;
+ 
+ -- Explicit AS alias
+-SELECT * FROM (VALUES (1, 'Alice'), (2, 'Bob')) AS map;
++SELECT * FROM (VALUES (1, 'Alice'), (2, 'Bob')) AS users(id, name) AS map;
+ 
+ -- JOIN with MAP alias
+ SELECT * 
+@@ -47,7 +47,7 @@ SELECT CONCAT(u.name, ' - ID:', CAST(u.id AS VARCHAR)) AS map
+ FROM (VALUES (1, 'Alice'), (2, 'Bob')) AS u(id, name);
+ 
+ -- Test with uppercase MAP alias
+-SELECT * FROM (VALUES (1, 'Alice'), (2, 'Bob')) MAP;
++SELECT * FROM (VALUES (1, 'Alice'), (2, 'Bob')) AS users(id, name) MAP;
+ 
+ -- Test with mixed-case MAP alias
+-SELECT * FROM (VALUES (1, 'Alice'), (2, 'Bob')) mAp;
+\ No newline at end of file
++SELECT * FROM (VALUES (1, 'Alice'), (2, 'Bob')) AS users(id, name) mAp;
+\ No newline at end of file
+diff --git b/spec/sql/basic/tablesample-unsupported.sql a/spec/sql/basic/tablesample-unsupported.sql
+deleted file mode 100644
+index 6100df07f..000000000
+--- b/spec/sql/basic/tablesample-unsupported.sql
++++ /dev/null
+@@ -1,22 +0,0 @@
+--- Sampling forms the SQL parser does not read yet
+-
+--- DuckDB TABLESAMPLE with percentage symbol
+-SELECT * FROM information_schema.tables TABLESAMPLE BERNOULLI (10%);
+-
+--- DuckDB USING SAMPLE with row count
+-SELECT * FROM information_schema.tables USING SAMPLE 5;
+-
+--- DuckDB USING SAMPLE with explicit rows keyword
+-SELECT * FROM information_schema.tables USING SAMPLE 5 rows;
+-
+--- DuckDB USING SAMPLE with percentage
+-SELECT * FROM information_schema.tables USING SAMPLE 10%;
+-
+--- DuckDB USING SAMPLE with explicit percent keyword  
+-SELECT * FROM information_schema.tables USING SAMPLE 10 percent;
+-
+--- DuckDB USING SAMPLE with reservoir method
+-SELECT * FROM information_schema.tables USING SAMPLE reservoir(10%);
+-
+--- An arithmetic expression starting with a number
+-SELECT * FROM information_schema.tables TABLESAMPLE BERNOULLI (50 + 25);
+diff --git b/spec/sql/basic/tablesample.sql a/spec/sql/basic/tablesample.sql
+index 48c1d678d..a6bf320c5 100644
+--- b/spec/sql/basic/tablesample.sql
++++ a/spec/sql/basic/tablesample.sql
+@@ -16,6 +16,25 @@ SELECT * FROM information_schema.tables TABLESAMPLE SYSTEM (15);
+ -- TABLESAMPLE with DECIMAL percentage
+ SELECT * FROM information_schema.tables TABLESAMPLE BERNOULLI (DECIMAL '12');
+ 
++-- DuckDB TABLESAMPLE with percentage symbol
++SELECT * FROM information_schema.tables TABLESAMPLE BERNOULLI (10%);
++
++-- DuckDB USING SAMPLE with row count
++SELECT * FROM information_schema.tables USING SAMPLE 5;
++
++-- DuckDB USING SAMPLE with explicit rows keyword
++SELECT * FROM information_schema.tables USING SAMPLE 5 rows;
++
++-- DuckDB USING SAMPLE with percentage
++SELECT * FROM information_schema.tables USING SAMPLE 10%;
++
++-- DuckDB USING SAMPLE with explicit percent keyword  
++SELECT * FROM information_schema.tables USING SAMPLE 10 percent;
++
++-- DuckDB USING SAMPLE with reservoir method
++SELECT * FROM information_schema.tables USING SAMPLE reservoir(10%);
++
+ -- Test cases for arithmetic expressions in TABLESAMPLE (should work after fix)
+ SELECT * FROM information_schema.tables TABLESAMPLE BERNOULLI ((100 - 10));
+-SELECT * FROM information_schema.tables TABLESAMPLE BERNOULLI (((10)));
++SELECT * FROM information_schema.tables TABLESAMPLE BERNOULLI (50 + 25);
++SELECT * FROM information_schema.tables TABLESAMPLE BERNOULLI (((10)));
+\ No newline at end of file

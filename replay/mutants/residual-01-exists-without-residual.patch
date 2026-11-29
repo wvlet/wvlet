@@ -1,0 +1,11 @@
+--- a/wvlet-engine/src/main/scala/wvlet/lang/engine/exec/HashJoinOp.scala
++++ b/wvlet-engine/src/main/scala/wvlet/lang/engine/exec/HashJoinOp.scala
+@@ -1226,7 +1226,7 @@
+   private def probeBatch(probe: Batch): Batch =
+     val keyVecs = leftKeys.map(_.eval(probe)).toArray
+     val first   = joinBuild.firstMatches(keyVecs, probe.size)
+-    if residual.isEmpty && kind.outputsProbeOnly then
++    if kind.outputsProbeOnly then
+       // A semi / anti join without a residual only asks whether a match exists: the first one
+       // answers it, without walking the chain of build rows sharing the key
+       return ProbeRows.exists(probe, first, kind == JoinKind.Semi, lateGather)

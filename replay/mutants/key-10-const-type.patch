@@ -1,0 +1,11 @@
+--- a/wvlet-engine/src/main/scala/wvlet/lang/engine/expr/VExpr.scala
++++ b/wvlet-engine/src/main/scala/wvlet/lang/engine/expr/VExpr.scala
+@@ -85,7 +85,7 @@
+       cached = v
+       v
+ 
+-  def sig: String                  = s"lit(${text}:${ptype})"
++  def sig: String                  = s"lit(${text})"
+   override def isConstant: Boolean = true
+ 
+   // Passes match expressions by == too (CommonSubexpressions), and Scala's == takes List(1) and

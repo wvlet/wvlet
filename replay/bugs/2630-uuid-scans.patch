@@ -1,0 +1,12 @@
+--- a/wvlet-engine/src/main/scala/wvlet/lang/engine/catalog/TableSource.scala
++++ b/wvlet-engine/src/main/scala/wvlet/lang/engine/catalog/TableSource.scala
+@@ -1568,8 +1568,7 @@
+   private[catalog] def isUuid(f: ParquetField): Boolean =
+     f match
+       case p: ParquetField.Primitive =>
+-        p.physicalType == PhysicalType.FIXED_LEN_BYTE_ARRAY &&
+-        p.logicalType.contains(LogicalType.Uuid)
++        false
+       case _ =>
+         false
+ 

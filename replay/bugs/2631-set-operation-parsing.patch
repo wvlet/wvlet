@@ -1,0 +1,35 @@
+--- a/wvlet-lang/src/main/scala/wvlet/lang/compiler/parser/SqlParser.scala
++++ b/wvlet-lang/src/main/scala/wvlet/lang/compiler/parser/SqlParser.scala
+@@ -3454,29 +3454,27 @@
+     * than UNION and EXCEPT
+     */
+   def queryRest(r: Relation): Relation =
+-    @tailrec
+     def intersects(left: Relation): Relation =
+       val t = scanner.lookAhead()
+       t.token match
+         case SqlToken.INTERSECT =>
+           consume(SqlToken.INTERSECT)
+           val isDistinct = setQuantifier()
+-          intersects(Intersect(left, setOperand(), isDistinct, spanFrom(t)))
++          Intersect(left, queryRest(setOperand()), isDistinct, spanFrom(t))
+         case _ =>
+           left
+ 
+-    @tailrec
+     def loop(left: Relation): Relation =
+       val t = scanner.lookAhead()
+       t.token match
+         case SqlToken.UNION =>
+           consume(SqlToken.UNION)
+           val isDistinct = setQuantifier()
+-          loop(Union(left, intersects(setOperand()), isDistinct, spanFrom(t)))
++          Union(left, queryRest(setOperand()), isDistinct, spanFrom(t))
+         case SqlToken.EXCEPT =>
+           consume(SqlToken.EXCEPT)
+           val isDistinct = setQuantifier()
+-          loop(Except(left, intersects(setOperand()), isDistinct, spanFrom(t)))
++          Except(left, queryRest(setOperand()), isDistinct, spanFrom(t))
+         case _ =>
+           left
+ 

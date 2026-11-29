@@ -1,0 +1,11 @@
+--- a/wvlet-engine/src/main/scala/wvlet/lang/engine/runtime/DependentGroupKeys.scala
++++ b/wvlet-engine/src/main/scala/wvlet/lang/engine/runtime/DependentGroupKeys.scala
+@@ -229,7 +229,7 @@
+           .foreach { no =>
+             if !determined.contains(no) &&
+               keysOf(no).exists(k =>
+-                k.forall(pos => covered((no, pos))) && k.forall(pos => noNulls((no, pos)))
++                k.forall(pos => covered((no, pos)))
+               )
+             then
+               determined += no

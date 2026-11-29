@@ -1,0 +1,11 @@
+--- a/wvlet-engine/src/main/scala/wvlet/lang/engine/plan/ScanFilters.scala
++++ b/wvlet-engine/src/main/scala/wvlet/lang/engine/plan/ScanFilters.scala
+@@ -462,7 +462,7 @@
+         // The engine floors TIMESTAMP(NANOS) values to micros, while uni compares the nanos in
+         // the statistics: every nanosecond of the constant's micro equals it to the engine
+         case t: Instant if op == CmpOp.Eq || op == CmpOp.Le || op == CmpOp.Gt =>
+-          val last = t.plusNanos(999)
++          val last = t
+           op match
+             case CmpOp.Eq =>
+               Some(col >= t && col <= last)

@@ -1,0 +1,11 @@
+--- a/wvlet-engine/src/main/scala/wvlet/lang/engine/exec/RowKeyFilter.scala
++++ b/wvlet-engine/src/main/scala/wvlet/lang/engine/exec/RowKeyFilter.scala
+@@ -188,7 +188,7 @@
+   private final class KeySet(pruneByKeys: Boolean) extends ParquetFilter.IntegerSet:
+     def contains(v: Long): Boolean                       = mayContain(v)
+     def min: Long                                        = lo
+-    def max: Long                                        = hi
++    def max: Long                                        = hi - 1
+     override def mayIntersect(a: Long, b: Long): Boolean =
+       if pruneByKeys then
+         RowKeyFilter.this.mayIntersect(a, b)

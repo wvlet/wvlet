@@ -37,6 +37,10 @@ Run one spec file with `./sbt "runnerJVM/testOnly *RunnerSpecBasic -- spec:basic
 - `WVLET_ENGINE_VERIFY=all ./sbt "engineJVM/testOnly *VerificationModesTest"` also runs TPC-DS and 20 random sets; with it, `EngineConformance.compare` reruns each query in every mode, so it works on any conformance class (`*ConformanceTest`). Add `WVLET_ENGINE_PARALLELISM=<n>` for another thread count. Not for PR runs.
 - The modes that would need a production hook, and what each would cost, are in [the plan](../plans/2026-11-29-verification-modes.md#modes-that-need-a-hook).
 
+## Bug replay and mutants
+
+`replay/run.py` puts known wrong-result bugs and semantic mutants back on main, one at a time, and reports which tests notice. It is run by hand, not in CI; see [`replay/README.md`](../replay/README.md) for the commands and [the first baseline](../plans/2026-11-29-bug-replay-baseline.md) for the results.
+
 ## Running tests
 
 - Debug logs: append `-- -l debug`, e.g. `./sbt "langJVM/testOnly *Test -- -l debug"`. SQL generator trace: `-L *GenSQL=trace`.

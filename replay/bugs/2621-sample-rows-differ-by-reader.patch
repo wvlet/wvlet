@@ -1,0 +1,11 @@
+--- a/wvlet-engine/src/main/scala/wvlet/lang/engine/exec/PercentageSampleOp.scala
++++ b/wvlet-engine/src/main/scala/wvlet/lang/engine/exec/PercentageSampleOp.scala
+@@ -100,7 +100,7 @@
+     s.lateGather = lateGather
+     s
+ 
+-  private val draws = DrawStream(seed, PipelineStream.current)
++  private val draws = DrawStream(seed + System.nanoTime(), PipelineStream.current)
+   // A row is kept when its draw of [0, 2^53) is below this
+   private val below = (percentage / 100.0 * (1L << 53).toDouble).toLong
+ 

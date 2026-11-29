@@ -1,0 +1,11 @@
+--- a/wvlet-engine/src/main/scala/wvlet/lang/engine/runtime/PushDownFilters.scala
++++ b/wvlet-engine/src/main/scala/wvlet/lang/engine/runtime/PushDownFilters.scala
+@@ -563,7 +563,7 @@
+       case Compare(_, a, b) =>
+         isColumnOf(a, cols) || isColumnOf(b, cols)
+       case InList(c, values, hasNullValue, _, _) =>
+-        isColumnOf(c, cols) && (values.nonEmpty || hasNullValue)
++        isColumnOf(c, cols)
+       case NotExpr(c) =>
+         strict(c, cols)
+       case AndExpr(a, b) =>

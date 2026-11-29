@@ -1,0 +1,11 @@
+--- a/wvlet-engine/src/main/scala/wvlet/lang/engine/exec/WindowOp.scala
++++ b/wvlet-engine/src/main/scala/wvlet/lang/engine/exec/WindowOp.scala
+@@ -46,7 +46,7 @@
+                 " desc"
+             }${
+               if k.nullsFirst then
+-                " nulls first"
++                ""
+               else
+                 ""
+             }"

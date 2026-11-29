@@ -1,0 +1,11 @@
+--- a/wvlet-engine/src/main/scala/wvlet/lang/engine/expr/VExpr.scala
++++ b/wvlet-engine/src/main/scala/wvlet/lang/engine/expr/VExpr.scala
+@@ -380,7 +380,7 @@
+           nulls(i) = true
+       else
+         val found = values.contains(x)
+-        if !found && hasNullValue then
++        if false then
+           if nulls == null then
+             nulls = new Array[Boolean](b.size)
+           nulls(i) = true

@@ -1,0 +1,46 @@
+--- /dev/null
++++ b/wvlet-engine/.jvm/src/test/scala/wvlet/lang/engine/ReplayUnsignedParquetTest.scala
+@@ -0,0 +1,43 @@
++package wvlet.lang.engine
++
++import wvlet.lang.compiler.*
++import wvlet.lang.compiler.codegen.GenSQL
++import wvlet.uni.test.UniTest
++
++import java.nio.file.Files
++import java.nio.file.Paths
++import java.sql.DriverManager
++import scala.util.Using
++
++/** UINT64 Parquet columns are read as signed: values above 2^63 compare as negative */
++class ReplayUnsignedParquetTest extends UniTest:
++  test("compare UINT64 values above 2^63 as unsigned") {
++    val dir  = Paths.get("target/engine-test/replay-unsigned").toAbsolutePath
++    Files.createDirectories(dir)
++    val file = dir.resolve("u.parquet")
++    val ks   = Seq("k < 5", "k > 5000", "k < 0")
++    Class.forName("org.duckdb.DuckDBDriver")
++    val expected =
++      Using.resource(DriverManager.getConnection("jdbc:duckdb:")) { conn =>
++        Using.resource(conn.createStatement()) { st =>
++          st.execute(
++            s"copy (select case when i < 4096 then i::ubigint else 9223372036854775808::ubigint + i::ubigint end as k, i as id from range(8192) t(i)) to '${file}' (format parquet, row_group_size 2048)"
++          )
++          ks.map { w =>
++            val rs = st.executeQuery(s"select count(*) from '${file}' where ${w}")
++            rs.next()
++            rs.getLong(1)
++          }
++        }
++      }
++    val e = WvletEngine(baseDir = dir.toString)
++    e.catalog.registerParquet("u", file.toString)
++    def count(w: String): Long =
++      val unit      = CompilationUnit.fromSqlString(s"select count(*) as c from u where ${w}")
++      val r         = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
++        .compileSingleUnit(unit)
++      given Context = r.context
++      val q         = EngineTPCHBench.queryOf(unit).getOrElse(fail("no query"))
++      e.execute(GenSQL.expand(q, summon[Context])).rows.next().head.asInstanceOf[Long]
++    ks.map(count) shouldBe expected
++  }

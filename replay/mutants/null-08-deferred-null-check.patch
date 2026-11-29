@@ -1,0 +1,11 @@
+--- a/wvlet-engine/src/main/scala/wvlet/lang/engine/expr/DeferredNullChecks.scala
++++ b/wvlet-engine/src/main/scala/wvlet/lang/engine/expr/DeferredNullChecks.scala
+@@ -70,7 +70,7 @@
+           else
+             while i < n do
+               val p = sel(i)
+-              o(i) = (p < 0 || nulls(p)) != negate
++              o(i) = (p < 0) != negate
+               i += 1
+           BoolVec(o, null)
+       case _ =>

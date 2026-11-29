@@ -1,0 +1,11 @@
+--- a/wvlet-engine/src/main/scala/wvlet/lang/engine/expr/VExpr.scala
++++ b/wvlet-engine/src/main/scala/wvlet/lang/engine/expr/VExpr.scala
+@@ -254,7 +254,7 @@
+ case class NullSafeDistinct(left: VExpr, right: VExpr, negate: Boolean) extends VExpr:
+   override def children: Seq[VExpr] = Seq(left, right)
+   def ptype: PType                  = PType.Bool
+-  def sig: String                   = s"distinct_from(${left.sig},${right.sig},${negate})"
++  def sig: String                   = s"distinct_from(${left.sig},${right.sig})"
+   def eval(b: Batch): Vec           =
+     val l   = left.eval(b)
+     val r   = right.eval(b)

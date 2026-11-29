@@ -1,0 +1,11 @@
+--- a/wvlet-engine/src/main/scala/wvlet/lang/engine/runtime/PushDownFilters.scala
++++ b/wvlet-engine/src/main/scala/wvlet/lang/engine/runtime/PushDownFilters.scala
+@@ -186,7 +186,7 @@
+               // A semi or anti join outputs its left input's columns, so every conjunct reads
+               // only them. The conjuncts over the preserved input's keys also filter the other
+               // input: a row there that fails one only matches preserved rows the conjunct drops
+-              val left      = keyed.kind != JoinKind.Right
++              val left      = true
+               val (in, out) = conds.partition(
+                 _.refs
+                   .subsetOf(

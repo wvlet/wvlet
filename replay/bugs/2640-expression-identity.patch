@@ -1,0 +1,46 @@
+--- a/wvlet-engine/src/main/scala/wvlet/lang/engine/expr/VExpr.scala
++++ b/wvlet-engine/src/main/scala/wvlet/lang/engine/expr/VExpr.scala
+@@ -131,7 +131,7 @@
+       case _ =>
+         ""
+ 
+-  def sig: String         = s"${name}${key}(${args.map(_.sig).mkString(",")})"
++  def sig: String         = s"${name}(${args.map(_.sig).mkString(",")})"
+   def eval(b: Batch): Vec =
+     val vs  = args.map(_.eval(b)).toArray
+     val out = VecBuilder(ptype, b.size)
+@@ -159,10 +159,7 @@
+   override def children: Seq[VExpr] = Seq(child)
+   def sig: String                   =
+     val name =
+-      if tryCast then
+-        "try_cast"
+-      else
+-        "cast"
++      "cast"
+     s"${name}(${child.sig} as ${ptype})"
+ 
+   def eval(b: Batch): Vec =
+--- a/wvlet-engine/src/main/scala/wvlet/lang/engine/exec/WindowOp.scala
++++ b/wvlet-engine/src/main/scala/wvlet/lang/engine/exec/WindowOp.scala
+@@ -44,19 +44,9 @@
+                 ""
+               else
+                 " desc"
+-            }${
+-              if k.nullsFirst then
+-                " nulls first"
+-              else
+-                ""
+             }"
+         )
+-        .mkString(",")};${frame})${
+-        if ignoreNulls then
+-          " ignore nulls"
+-        else
+-          ""
+-      }"
++        .mkString(",")};${frame})"
+ 
+ end WindowCall
+ 

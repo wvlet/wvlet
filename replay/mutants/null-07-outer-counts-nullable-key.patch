@@ -1,0 +1,12 @@
+--- a/wvlet-engine/src/main/scala/wvlet/lang/engine/runtime/DependentGroupKeys.scala
++++ b/wvlet-engine/src/main/scala/wvlet/lang/engine/runtime/DependentGroupKeys.scala
+@@ -307,8 +307,7 @@
+           .uniqueKeys
+           .exists { k =>
+             val kp = k.map(c => names.indexOf(c.toLowerCase))
+-            k.nonEmpty && kp.forall(_ >= 0) && kp.toSet.subsetOf(pos) &&
+-            (nullsMatchNothing || kp.forall(i => s.source.noNulls(s.source.schema(i).name)))
++            k.nonEmpty && kp.forall(_ >= 0) && kp.toSet.subsetOf(pos)
+           }
+       case Filter(child, _, _) =>
+         uniqueOn(child, cols, nullsMatchNothing)
