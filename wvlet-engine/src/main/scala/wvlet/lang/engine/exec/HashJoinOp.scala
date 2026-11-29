@@ -187,6 +187,18 @@ final class JoinBuild(
     */
   var largeRowFilters: Boolean = true
 
+  /**
+    * Whether a spilled build past [[RowKeyFilter.MaxKeys]] rows sets the bitmap an in-memory one
+    * would, filled while it routes its rows (`spilled_build_row_filter`)
+    */
+  var spilledRowFilters: Boolean = true
+
+  /**
+    * Whether a build refused memory while reading, of which no partition was written out in the
+    * end, is an in-memory build again (`unspill_unevicted_build`)
+    */
+  var unspillUnevicted: Boolean = true
+
   /** Whether narrow flat entries fit the row number in fewer bits (`narrow_join_entries`) */
   var narrowEntries: Boolean = true
 
@@ -221,7 +233,13 @@ final class JoinBuild(
     if !built then
       synchronized {
         if !built then
-          buildTable()
+          try
+            buildTable()
+          catch
+            case e: Throwable =>
+              if releaseInput != null then
+                releaseInput()
+              throw e
           built = true
       }
 
@@ -229,48 +247,82 @@ final class JoinBuild(
     * The build input with `spill`: read with [[MemoryContext.tryReserve]] of each batch and what
     * building on it adds ([[JoinBuild.inputBytes]]), routed to [[JoinSpill]] partitions once the
     * query would pass its spill threshold. Returns the rows to build the table over (the kept
-    * partitions when spilled) and the context counting them until the table is built
+    * partitions when spilled), whose reservations [[releaseInput]] returns once the table is
+    * counted.
+    *
+    * `spilled` is set at the end only, so no reader of [[isSpilled]] sees it change. A build that
+    * was refused memory but evicted no partition stays an in-memory build
+    * (`unspill_unevicted_build`): another build may have held the threshold for a moment only. Its
+    * kept partitions were all reserved below the threshold, by the same estimate as its batches
     */
-  private def readSpillable(): (Seq[Batch], MemoryContext) =
-    val input = memory.child()
-    val b     = mutable.ArrayBuffer.empty[Batch]
-    var x     = right.next()
-    while x != null do
-      val c = x.compact()
-      if spilled == null && !input.tryReserve(JoinBuild.inputBytes(c)) then
-        // The buffered rows move to the partitions, which count them again
-        val s = JoinSpill(right.schema, rightKeys, memory, spillDepth, spillProbeBloom)
+  private def readSpillable(): Seq[Batch] =
+    val input         = memory.child()
+    val b             = mutable.ArrayBuffer.empty[Batch]
+    var s: JoinSpill  = null
+    var k: FilterKeys = null
+    releaseInput =
+      () =>
         input.release()
-        filterKeys = FilterKeys.of(filters, rightKeys)
-        b.foreach { y =>
-          if filterKeys != null then
-            filterKeys.add(y)
-          s.add(y)
-        }
-        b.clear()
-        spilled = s
-      if spilled != null then
-        if filterKeys != null then
-          filterKeys.add(c)
-        spilled.add(c)
+        if s != null then
+          s.releaseKept()
+    try
+      var x = right.next()
+      while x != null do
+        val c = x.compact()
+        if s == null && !input.tryReserve(JoinBuild.inputBytes(c)) then
+          // The buffered rows move to the partitions, which count them again
+          s = JoinSpill(right.schema, rightKeys, memory, spillDepth, spillProbeBloom)
+          input.release()
+          k = FilterKeys.of(filters, rightKeys, spilledRowFilters && largeRowFilters, memory)
+          b.foreach { y =>
+            if k != null then
+              k.add(y)
+            s.add(y)
+          }
+          b.clear()
+        if s != null then
+          if k != null then
+            k.add(c)
+          s.add(c)
+        else
+          b += c
+        x = right.next()
+      if s == null then
+        b.toSeq
       else
-        b += c
-      x = right.next()
-    if spilled != null then
-      (spilled.finish(), null)
-    else
-      (b.toSeq, input)
+        val kept = s.finish()
+        if unspillUnevicted && !s.anyEvicted then
+          if k != null then
+            k.release()
+          JoinSpill.unspilled.incrementAndGet()
+        else
+          filterKeys = k
+          spilled = s
+        kept
+    catch
+      case e: Throwable =>
+        if k != null then
+          k.release()
+        if s != null then
+          s.discard()
+        throw e
+    end try
+
+  end readSpillable
 
   // The build keys of a spilled build that its runtime filters need, collected while routing
   private var filterKeys: FilterKeys = null
 
+  // Returns what readSpillable reserved for the rows it read, null before it runs
+  private var releaseInput: () => Unit = null
+
   private def buildTable(): Unit =
-    val spillable        = spill && memory.canSpill
-    val (batches, input) =
+    val spillable = spill && memory.canSpill
+    val batches   =
       if spillable then
         readSpillable()
       else
-        (memory.drain(right), null)
+        memory.drain(right)
     val rows = batches.iterator.map(_.size.toLong).sum
     // The row chains and hash tables or direct index, before they are allocated (counted ahead
     // with the input when spillable)
@@ -361,10 +413,8 @@ final class JoinBuild(
     if spillable then
       // The table and its rows, counted at their sizes, replace the input's ahead reservation
       val held = MemoryContext.estimatedBytes(build) + structure
-      if input != null then
-        input.release()
-      if spilled != null then
-        spilled.releaseKept()
+      releaseInput()
+      releaseInput = null
       memory.reserve(held)
     else
       memory.reserve(structure - rows * JoinBuild.IndexBytesPerRow)
@@ -960,6 +1010,16 @@ class HashJoinOp(
   /** Whether builds past `RowKeyFilter.MaxKeys` rows may set bitmaps (`large_build_row_filter`) */
   def withLargeRowFilters(enabled: Boolean): this.type =
     joinBuild.largeRowFilters = enabled
+    this
+
+  /** Whether spilled builds set bitmaps past `MaxKeys` rows too (`spilled_build_row_filter`) */
+  def withSpilledRowFilters(enabled: Boolean): this.type =
+    joinBuild.spilledRowFilters = enabled
+    this
+
+  /** Whether builds that evicted nothing return to memory (`unspill_unevicted_build`) */
+  def withUnspillUnevicted(enabled: Boolean): this.type =
+    joinBuild.unspillUnevicted = enabled
     this
 
   def withMissFilter(enabled: Boolean): this.type =

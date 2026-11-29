@@ -341,6 +341,13 @@ object RowKeyFilter:
   val MaxLargeBitmapBits: Long = 1L << 27
 
   /**
+    * The bitmap filter of a build's keys, bit `x - lo` set for each key x ([[SpilledKeyBitmap]]):
+    * `lo` is a multiple of 64 at or below the smallest key, `hi` the largest, and `n` the rows
+    */
+  private[exec] def ofBits(lo: Long, hi: Long, bits: Array[Long], n: Int): RowKeyFilter =
+    RowKeyFilter(Kind.Bitmap, lo, hi, bits, 0, n)
+
+  /**
     * The filter for the build keys at rows `rows(0 until n)` (all non-NULL) of `keys`, whose range
     * is [lo, hi], or None for keys that are not integer vectors. With `largeBitmaps`, a build with
     * more than [[MaxKeys]] rows whose range spans at most [[MaxLargeBitmapBits]] values gets a

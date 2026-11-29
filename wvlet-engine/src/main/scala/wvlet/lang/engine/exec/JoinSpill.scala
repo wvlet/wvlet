@@ -266,6 +266,12 @@ final class JoinSpill(
     keptMemory.foreach(_.release())
     kept.foreach(_.clear())
 
+  /** Give up a build that failed while reading: its reservations and files */
+  def discard(): Unit =
+    releaseKept()
+    releaseBloom()
+    (0 until Partitions).foreach(delete)
+
   /** Append probe rows of evicted partition `p`, encoded by the calling thread */
   def appendProbe(p: Int, probeSchema: Schema, b: Batch): Unit =
     val c     = b.compact()
@@ -332,6 +338,9 @@ object JoinSpill:
 
   /** Spill tails split into one task per partition (for tests) */
   val splitTails: AtomicLong = AtomicLong(0)
+
+  /** Builds marked spilled that returned to memory, with nothing evicted (for tests) */
+  val unspilled: AtomicLong = AtomicLong(0)
 
   /** Spilled partitions joined (for tests) */
   val partitionsJoined: AtomicLong = AtomicLong(0)
@@ -567,15 +576,23 @@ end JoinSpill
   * The build keys a spilled build's runtime filters need, collected while the build routes its
   * rows: per filtered key the [min, max] range of the valid rows (no NULL key), and their keys
   * while there are at most [[RowKeyFilter.MaxKeys]] of them, so the filters are those an in-memory
-  * build of every row would set
+  * build of every row would set.
+  *
+  * Past `MaxKeys`, an in-memory build sets a bitmap when its range fits one
+  * (`large_build_row_filter`). With `bitmaps` (`spilled_build_row_filter`), so does this: the held
+  * keys move to a [[SpilledKeyBitmap]] per key, which takes the later ones as they are routed (a
+  * filter then is a range when the bitmap gave up)
   */
 final class FilterKeys private (
     groups: IndexedSeq[(Int, Seq[RuntimeFilter])],
-    keys: IndexedSeq[VExpr]
+    keys: IndexedSeq[VExpr],
+    bitmaps: Boolean,
+    memory: MemoryContext
 ):
   private val bounds = new Array[(Long, Long)](groups.size)
   private val held   = Array.fill(groups.size)(mutable.ArrayBuffer.empty[Vec])
   private val sample = new Array[Vec](groups.size)
+  private val bits   = new Array[SpilledKeyBitmap](groups.size)
   private var rows   = 0L
 
   /** Add the keys of a compacted build batch */
@@ -583,27 +600,58 @@ final class FilterKeys private (
     val raw         = keys.map(_.eval(c)).toArray
     val (valid, nv) = JoinBuildSteps.validRows(raw, c.size, TaskRunner.Sequential)
     if nv > 0 then
+      val before = rows
       rows += nv
       var g = 0
       while g < groups.size do
-        val k = raw(groups(g)._1)
-        JoinBuildSteps
-          .keyRange(k, valid, nv, TaskRunner.Sequential)
-          .foreach { (lo, hi) =>
-            val b = bounds(g)
-            bounds(g) =
-              if b == null then
-                (lo, hi)
-              else
-                (math.min(b._1, lo), math.max(b._2, hi))
-          }
+        val k     = raw(groups(g)._1)
+        val range = JoinBuildSteps.keyRange(k, valid, nv, TaskRunner.Sequential)
+        range.foreach { (lo, hi) =>
+          val b = bounds(g)
+          bounds(g) =
+            if b == null then
+              (lo, hi)
+            else
+              (math.min(b._1, lo), math.max(b._2, hi))
+        }
         if rows <= RowKeyFilter.MaxKeys then
           held(g) += k.gather(valid, nv)
         else
+          // Crossing MaxKeys: the held keys' bits, then every later batch's
+          if bitmaps && before <= RowKeyFilter.MaxKeys && range.nonEmpty then
+            startBitmap(g)
           held(g).clear()
+          if bits(g) != null then
+            range match
+              case Some((lo, hi)) =>
+                bits(g).add(k, valid, nv, lo, hi)
+              case None =>
+                // Keys without a range can't be added: a filter missing them would be wrong
+                bits(g).release()
+                bits(g) = null
         if sample(g) == null then
           sample(g) = k.gather(valid, 1)
         g += 1
+    end if
+
+  end add
+
+  private def startBitmap(g: Int): Unit =
+    val b = SpilledKeyBitmap(SpilledKeyBitmap.maxBits(memory), memory)
+    // Sized for every key seen, so that it grows only for later ones
+    b.cover(bounds(g)._1, bounds(g)._2)
+    held(g).foreach { v =>
+      val n = v.size
+      if n > 0 then
+        b.add(v, Array.range(0, n), n, bounds(g)._1, bounds(g)._2)
+    }
+    bits(g) = b
+
+  /** Return the bitmaps' reservations, when the filters are set another way */
+  def release(): Unit = bits.foreach { b =>
+    if b != null then
+      b.release()
+  }
 
   /** Set the filters from every key added */
   def set(steps: TaskRunner): Unit =
@@ -618,8 +666,12 @@ final class FilterKeys private (
           val all = Batch.concatVecs(keys(k).ptype, vs, n)
           RuntimeFilter.setAll(fs, all, Array.range(0, n), n, steps)
         else
+          val n      = math.min(rows, Int.MaxValue.toLong).toInt
+          val bitmap = Option(bits(g)).flatMap(_.filter(n))
           // Past MaxKeys an in-memory build sets a range per-row filter too
-          lazy val perRow = RowKeyFilter.of(sample(g), Array.empty[Int], rows.toInt, b._1, b._2)
+          lazy val perRow = bitmap.orElse(
+            RowKeyFilter.of(sample(g), Array.empty[Int], n, b._1, b._2)
+          )
           fs.foreach(_.set(b, perRow))
       held(g).clear()
       g += 1
@@ -627,9 +679,17 @@ final class FilterKeys private (
 end FilterKeys
 
 object FilterKeys:
-  /** The collector of the keys `filters` read, null without filters */
-  def of(filters: Seq[RuntimeFilter], keys: IndexedSeq[VExpr]): FilterKeys =
+  /**
+    * The collector of the keys `filters` read, null without filters; its bitmaps reserve in
+    * `memory`
+    */
+  def of(
+      filters: Seq[RuntimeFilter],
+      keys: IndexedSeq[VExpr],
+      bitmaps: Boolean,
+      memory: MemoryContext
+  ): FilterKeys =
     if filters.isEmpty then
       null
     else
-      FilterKeys(filters.groupBy(_.key).toIndexedSeq.sortBy(_._1), keys)
+      FilterKeys(filters.groupBy(_.key).toIndexedSeq.sortBy(_._1), keys, bitmaps, memory)

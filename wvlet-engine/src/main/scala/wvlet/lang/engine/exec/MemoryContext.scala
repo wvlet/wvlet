@@ -324,6 +324,36 @@ final class MemoryContext private[exec] (
   /** The most estimated bytes of scan parts the query had in flight at once */
   def peakScanBytes: Long = root.scanPeak.get()
 
+  /**
+    * Reserve `bytes` unless the query would pass its limit or the pool its capacity: false then,
+    * reserving nothing and failing nothing. Past the spill threshold it still reserves: for what a
+    * query can do without ([[SpilledKeyBitmap]]) but must not fail for
+    */
+  private[exec] def reserveIfRoom(bytes: Long): Boolean =
+    if pool == null || bytes <= 0 then
+      true
+    else
+      val r    = root
+      var now  = r.reserved.get()
+      var done = false
+      var room = true
+      while room && !done do
+        room = now <= r.limitBytes - bytes && pool.reservedBytes <= pool.capacityBytes - bytes
+        if room then
+          done = r.reserved.compareAndSet(now, now + bytes)
+          if !done then
+            now = r.reserved.get()
+      if done then
+        var c = this
+        while c.parent != null do
+          c.reserved.addAndGet(bytes)
+          c = c.parent
+        pool.add(bytes)
+        var p = r.peak.get()
+        while now + bytes > p && !r.peak.compareAndSet(p, now + bytes) do
+          p = r.peak.get()
+      done
+
   private def add(bytes: Long): Unit =
     val total = reserved.addAndGet(bytes)
     var p     = peak.get()
