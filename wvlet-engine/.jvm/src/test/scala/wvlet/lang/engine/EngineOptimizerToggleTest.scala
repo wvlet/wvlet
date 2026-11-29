@@ -358,6 +358,9 @@ class EngineOptimizerToggleTest extends UniTest:
     // AggSpillTest checks that the flag keeps a spilling aggregation's input in memory
     Optimization.SpillAggregation ->
       "Changes whether aggregations past the spill threshold spill their input, not the plan",
+    // PartitionedAggOpTest checks that a spilled partition's rows reach several partitions
+    Optimization.SpilledRoutingRemix ->
+      "Changes which partition task aggregates a spilled partition's rows, not the plan",
     // AggSpillTest checks that an aggregation whose routed copy doesn't fit spills its input
     Optimization.CountAggRouting ->
       "Changes whether aggregations reserve their routed copy and spill, not the plan",
