@@ -915,20 +915,6 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
     * and everything after it would be re-parsed as part of the last branch. Wrap them in
     * parentheses to preserve the expression boundary
     */
-  /**
-    * An argument of a scalar or aggregate call, where `x = v` names an argument if the function has
-    * a parameter x
-    */
-  private def callArg(a: FunctionArg)(using sc: SyntaxContext): Doc =
-    (a.name, a.value) match
-      case (Some(n), v) =>
-        wl(text(n.name), text("=>"), expr(a.withoutName))
-      case (None, Eq(_: Identifier, right, _))
-          if a.paramName.isEmpty && !right.isInstanceOf[NullLiteral] =>
-        expr(a.copy(value = ParenthesizedExpression(a.value, a.value.span)))
-      case _ =>
-        expr(a)
-
   private def operand(e: Expression)(using sc: SyntaxContext): Doc =
     e match
       case _: CaseExpr | _: IfExpr =>
@@ -936,11 +922,49 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
       case _ =>
         expr(e)
 
+  /**
+    * An argument of a scalar or aggregate call, where `x = v` names an argument if the function has
+    * a parameter x
+    */
+  private def callArg(a: FunctionArg)(using sc: SyntaxContext): Doc =
+    (a.name, a.value) match
+      case (Some(n), v) =>
+        wl(text(NameExpr.fromString(n.name).toWvletAttributeName), text("=>"), expr(a.withoutName))
+      case (None, Eq(_: Identifier, right, _))
+          if a.paramName.isEmpty && !right.isInstanceOf[NullLiteral] =>
+        expr(a.copy(value = ParenthesizedExpression(a.value, a.value.span)))
+      case _ =>
+        expr(a)
+
+  /** The SQL parser's trim([side] [chars] from string), as the functions Wvlet can call */
+  private def sqlTrim(f: FunctionApply): FunctionApply =
+    val isTrim =
+      f.base match
+        case i: Identifier =>
+          i.unquotedValue.equalsIgnoreCase("trim")
+        case _ =>
+          false
+    f.args match
+      case init :+ string if string.name.exists(_.name == "from") && isTrim =>
+        val sides         = Map("LEADING" -> "ltrim", "TRAILING" -> "rtrim", "BOTH" -> "trim")
+        val (name, chars) =
+          init match
+            case (head @ FunctionArg(_, i: Identifier, _, _, _, _)) :: rest
+                if sides.contains(i.leafName) =>
+              (sides(i.leafName), rest)
+            case _ =>
+              ("trim", init)
+        f.copy(base = UnquotedIdentifier(name, f.base.span), args = string.withoutName :: chars)
+      case _ =>
+        f
+
   private def expr(e: Expression)(using sc: SyntaxContext): Doc =
     code(e) {
       e match
         case g: UnresolvedGroupingKey =>
           expr(g.child)
+        case trim: FunctionApply if sqlTrim(trim) ne trim =>
+          expr(sqlTrim(trim))
         case f: FunctionApply =>
           // Special handling for MAP(...) so we can emit Wvlet-native map { key: value, ... }
           f.base match

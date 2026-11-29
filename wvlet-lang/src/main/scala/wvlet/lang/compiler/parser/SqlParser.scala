@@ -2721,6 +2721,9 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
               case _ =>
                 None
 
+          // The characters of trim(string, chars)
+          var secondArg: Option[Expression] = None
+
           // Check for the pattern: [chars] FROM string
           // or just: string
           // Special case: if we have trimType and next is FROM, there's no chars to trim
@@ -2736,12 +2739,10 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
                   consume(SqlToken.FROM)
                   val fromExpr = expression()
                   (Some(firstExpr), fromExpr)
-                case SqlToken.COMMA if trimType.isEmpty =>
-                  // trim(string, chars)
-                  consume(SqlToken.COMMA)
-                  (Some(expression()), firstExpr)
                 case _ =>
                   // No FROM clause, firstExpr is the string to trim
+                  if trimType.isEmpty && consumeIfExist(SqlToken.COMMA) then
+                    secondArg = Some(expression())
                   (None, firstExpr)
 
           consume(SqlToken.R_PAREN)
@@ -2777,7 +2778,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
                 )
               case (None, None) =>
                 // TRIM(string)
-                List(FunctionArg(None, trimFrom, false, Nil, trimFrom.span))
+                (trimFrom :: secondArg.toList).map(e => FunctionArg(None, e, span = e.span))
 
           FunctionApply(funcName, args, None, None, None, spanFrom(t))
         case SqlToken.L_PAREN =>

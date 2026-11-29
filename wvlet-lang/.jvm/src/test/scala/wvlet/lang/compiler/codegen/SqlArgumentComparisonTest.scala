@@ -347,6 +347,14 @@ class SqlArgumentComparisonTest extends UniTest:
     toWv("select pick(a = 1, 5) from t") shouldContain "pick((a = 1), 5)"
     toWv("select f(a => 1, b := 2) from t") shouldContain "f(a => 1, b => 2)"
     toWv("select x = null, f(x = null) from t") shouldContain "f((x = (null)))"
+    toWv(
+      "select trim(s, 'x'), trim('x' from s), trim(leading 'x' from s), trim(both from s) from t"
+    ) shouldContain "`trim`(s, 'x'), `trim`(s, 'x'), ltrim(s, 'x'), `trim`(s)"
+    val trims =
+      "select trim(s, 'x') as a, trim('x' from s) as b, trim(leading 'x' from s) as c, trim(trailing from s) as d from (values ('xax'), (' x ')) t(s)"
+    rows(fromWv(toWv(trims))) shouldBe rows(trims)
+    toWv("select f(\"my col\" := 1) from t") shouldContain "f(`my col` => 1)"
+    toWv("select f(\"from\" := 1) from t") shouldContain "f(`from` => 1)"
     val named = toWv("from t\nselect pick(a = 1, (b = 2), x is null)", "q.wv")
     named shouldContain "pick(a = 1, (b = 2), x is null)"
     toWv(named, "q.wv") shouldBe named
@@ -383,6 +391,14 @@ class SqlArgumentComparisonTest extends UniTest:
   }
 
   test("trim the characters of a second argument") {
+    for (db, expected) <- List(
+        DBType.Trino     -> "trim('x' from s)",
+        DBType.Snowflake -> "trim(s, 'x')",
+        DBType.BigQuery  -> "trim(s, 'x')",
+        DBType.DuckDB    -> "trim(s, 'x')"
+      )
+    do
+      normalized(fromSql("select trim(s, 'x') from t", db)) shouldContain expected
     for q <- List(
         "select trim('xaxx', 'x') as r",
         "select trim(s, c) as r from (values ('abca', 'a'), (null, 'a'), ('a', null)) t(s, c)",

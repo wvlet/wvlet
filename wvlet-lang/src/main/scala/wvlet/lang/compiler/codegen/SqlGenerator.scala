@@ -2088,6 +2088,16 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       case f: FunctionApply =>
         // Special handling for specific functions
         f.base match
+          case id: UnquotedIdentifier
+              if id.unquotedValue.toLowerCase == "trim" && f.args.size == 2 &&
+                f.args.forall(_.isPlainArg) && dbType != DBType.Trino =>
+            // Snowflake and BigQuery have no trim(chars from string)
+            val stem       = text("trim") + paren(cl(f.args.map(x => expr(x))))
+            val withFilter = f
+              .filter
+              .map(c => stem + wl("filter", paren(wl("where", expr(c)))))
+              .getOrElse(stem)
+            wl(withFilter, f.window.map(x => expr(x)))
           case id: UnquotedIdentifier if id.unquotedValue.toLowerCase == "trim" =>
             // Generate special TRIM syntax
             val parts = List.newBuilder[Doc]
