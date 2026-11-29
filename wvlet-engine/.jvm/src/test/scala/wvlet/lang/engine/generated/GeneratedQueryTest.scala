@@ -46,6 +46,8 @@ class GeneratedQueryTest extends UniTest:
   test("return DuckDB's rows for generated queries") {
     val report = DifferentialReport(runner)
     val start  = System.nanoTime()
+    // First, so that a run that doesn't end can be replayed
+    println(s"GeneratedQueryTest: ${seeds.size} seeds from ${seeds.headOption.getOrElse("-")}")
     seeds.foreach(report.check)
     val text = report.summary((System.nanoTime() - start) / 1000000)
     val path = Path.of(
@@ -57,14 +59,15 @@ class GeneratedQueryTest extends UniTest:
         }.txt"
     )
     Files.createDirectories(path.getParent)
-    Files.writeString(path, s"seeds from ${seeds.head}\n${text}")
+    Files.writeString(path, s"seeds from ${seeds.headOption.getOrElse("-")}\n${text}")
     info(text.linesIterator.take(20).mkString("\n"))
+    Files.writeString(path.resolveSibling("floors.txt"), report.floors)
     if report.failures.nonEmpty then
       fail(text)
     if replay.isEmpty && cases.isEmpty then
       // Only go up
-      (report.featureCount >= 100) shouldBe true
-      report.neverCompared shouldBe Nil
+      report.belowFloor shouldBe Nil
+      report.notBothFailing shouldBe Nil
       report.count(Outcome.OracleDisagrees) shouldBe 0
       (report.fewestCompared >= 900) shouldBe true
   }
@@ -158,6 +161,7 @@ end GeneratedQueryTest
 /** Counts outcomes per route, storage, and feature, and reduces the first failures */
 class DifferentialReport(runner: DifferentialRunner, maxReduced: Int = 40):
   private val outcomes     = mutable.TreeMap.empty[(String, String), Int]
+  private val failing      = mutable.Set.empty[(String, String)]
   private val generated    = mutable.Set.empty[String]
   private val features     = mutable.TreeMap.empty[(String, String), Int]
   val failures             = mutable.ArrayBuffer.empty[(Long, Route, Storage, Outcome)]
@@ -177,6 +181,8 @@ class DifferentialReport(runner: DifferentialRunner, maxReduced: Int = 40):
       outcomes((via, o.label)) = outcomes.getOrElse((via, o.label), 0) + 1
       if o == Outcome.Compared then
         q.features.foreach(f => features((f, via)) = features.getOrElse((f, via), 0) + 1)
+      if o == Outcome.BothFail then
+        q.features.foreach(f => failing += ((f, via)))
       if o.isFailure then
         failures += ((seed, route, storage, o))
         val kind = s"${route.label} ${o.signature}"
@@ -188,10 +194,19 @@ class DifferentialReport(runner: DifferentialRunner, maxReduced: Int = 40):
             1
         if reduced.size < maxReduced && seen < most then
           reducedKinds(kind) = seen + 1
-          val text = describe(seed, q, route, storage)
-          val key  = text.linesIterator.drop(1).mkString("\n")
+          val text =
+            o match
+              case Outcome.TimedOut(_) =>
+                // Each candidate that still hangs would take the whole time limit
+                s"seed ${seed}, ${via}: ${o}\n${runner.text(q, route, storage).getOrElse("")}"
+              case _ =>
+                describe(seed, q, route, storage)
+          val key = text.linesIterator.drop(1).mkString("\n")
           if !reduced.valuesIterator.exists(_.linesIterator.drop(1).mkString("\n") == key) then
             reduced(s"${seed} ${via}") = text
+    end for
+
+  end check
 
   private def describe(seed: Long, q: Query, route: Route, storage: Storage): String =
     val (small, rows) = runner.reduce(q, route, storage)
@@ -232,14 +247,38 @@ class DifferentialReport(runner: DifferentialRunner, maxReduced: Int = 40):
   // Casts of the edge values that don't fit: every query with one fails, on both engines
   private val alwaysFailing = Set("cast Int64 to Int32", "cast Str to Int32")
 
-  /** Features of the generated queries that some route never returned rows for */
-  def neverCompared: Seq[String] =
+  private def vias: Seq[String] =
     for
-      f       <- (generated.toSet -- alwaysFailing).toSeq.sorted
       storage <- Storage.values.toSeq
       route   <- Route.values
-      if !features.contains((f, s"${route.label}/${storage.label}"))
-    yield s"${f} on ${route.label}/${storage.label}"
+    yield s"${route.label}/${storage.label}"
+
+  /** The features of [[FeatureFloors]] with fewer non-empty comparisons, and those not listed */
+  def belowFloor: Seq[String] =
+    val low =
+      for
+        (f, n) <- FeatureFloors.floors.toSeq.sorted
+        via    <- vias
+        got = features.getOrElse((f, via), 0)
+        if got < n
+      yield s"${f} on ${via}: ${got} < ${n}"
+    val unlisted = generated.toSet -- FeatureFloors.floors.keySet -- alwaysFailing
+    low ++ unlisted.toSeq.sorted.map(f => s"${f} has no floor")
+
+  /** These must fail on their values on every route, not be rejected on one */
+  def notBothFailing: Seq[String] =
+    for
+      f   <- alwaysFailing.toSeq.sorted
+      via <- vias
+      if !failing.contains((f, via))
+    yield s"${f} on ${via}"
+
+  def floors: String = generated
+    .toSeq
+    .sorted
+    .filterNot(alwaysFailing.contains)
+    .map(f => s"${f}\t${vias.map(v => features.getOrElse((f, v), 0)).min}")
+    .mkString("\n")
 
   def count(o: Outcome): Int =
     outcomes
@@ -248,8 +287,6 @@ class DifferentialReport(runner: DifferentialRunner, maxReduced: Int = 40):
           n
       }
       .sum
-
-  def featureCount: Int = generated.size
 
   /** The non-empty comparisons of the route and storage that has the fewest */
   def fewestCompared: Int =

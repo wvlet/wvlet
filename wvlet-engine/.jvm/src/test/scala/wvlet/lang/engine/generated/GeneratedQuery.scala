@@ -56,6 +56,9 @@ enum Use:
   /** Only returned: a known difference covers its comparisons, or its value is inexact */
   case ReturnOnly
 
+  /** Only returned, and its last digits may differ */
+  case Approximate
+
 /** A value as text, or NULL */
 case class Lit(text: Option[String], t: T)
 
@@ -244,6 +247,18 @@ case class Query(
 ):
   import Query.*
 
+  /** One item over one table, without a filter (see [[QueryGenerator]]): only these may fail */
+  def mayFail: Boolean =
+    (from, where, body) match
+      case (
+            Source.Table(_, _),
+            None,
+            Body.Select(List((_, E.Cast(_, _) | E.Arith(_, _, _, _))), false)
+          ) =>
+        order.isEmpty
+      case _ =>
+        false
+
   def outputs: List[Output] =
     body match
       case Body.Select(items, _) =>
@@ -256,7 +271,7 @@ case class Query(
               n,
               a.t,
               if inexact then
-                Use.ReturnOnly
+                Use.Approximate
               else
                 Use.Any
               ,
@@ -395,7 +410,7 @@ object Query:
       case E.Col(_, _, _, use) =>
         use
       case _ if isApproximate(e) =>
-        Use.ReturnOnly
+        Use.Approximate
       case _ =>
         Use.Any
 
@@ -405,7 +420,7 @@ object Query:
     e.foreach {
       case E.Arith("/", _, _, _) =>
         found = true
-      case E.Col(_, n, T.Float64, Use.ReturnOnly) if n.startsWith("avg") =>
+      case E.Col(_, _, _, Use.Approximate) =>
         found = true
       case _ =>
     }

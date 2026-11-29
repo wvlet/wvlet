@@ -70,6 +70,8 @@ enum Outcome(val label: String):
     this match
       case OneSideFails(side, m) =>
         s"${side} ${m.replaceAll("[0-9]+|'[^']*'", "#").take(60)}"
+      case Differs(m) if m.startsWith("column") =>
+        "types differ"
       case o =>
         o.label
 
@@ -178,6 +180,9 @@ class DifferentialRunner(
       onTimeout()
       t.interrupt()
       t.join(5000)
+      if t.isAlive then
+        // It still uses the engine or the connection: later results couldn't be trusted
+        throw IllegalStateException("A timed-out query doesn't stop")
       Ran.TimedOut
     else
       result.get()
@@ -351,30 +356,42 @@ class DifferentialRunner(
           case Route.Flow =>
             runEngine(CompilationUnit.fromWvletString(t))
           case Route.GenSql =>
-            try
-              val sql =
-                compiled(CompilationUnit.fromWvletString(t)) { rel =>
-                  GenSQL.generateSQLFromRelation(rel, addHeader = false).sql
-                }
-              duckdb(sql)
-            catch
-              case e: Exception =>
-                Ran.Failed(s"GenSQL: ${messageOf(e)}", e)
+            // The SQL is generated on a thread of its own too
+            val sql = AtomicReference[String]()
+            timed(() => ()) {
+              compiled(CompilationUnit.fromWvletString(t)) { rel =>
+                sql.set(GenSQL.generateSQLFromRelation(rel, addHeader = false).sql)
+              }
+              Ran.Ok(Rows(Nil, Nil))
+            } match
+              case Ran.Ok(_) =>
+                duckdb(sql.get())
+              case Ran.Failed(m, e) =>
+                Ran.Failed(s"GenSQL: ${m}", e)
+              case other =>
+                other
 
   def compare(q: Query, route: Route, storage: Storage): Outcome =
-    def once = outcome(q, expected(q), run(q, route, storage))
-    once match
-      case Outcome.TimedOut(_) =>
-        // A stall of the machine: alone, the query gets another chance
-        oracleRows = None
-        once
+    def once: (Ran, Ran) = (expected(q), run(q, route, storage))
+    val first            = once
+    val (exp, actual)    =
+      outcome(q, first._1, first._2) match
+        case Outcome.TimedOut(_) =>
+          // A stall of the machine: alone, the query gets another chance
+          oracleRows = None
+          once
+        case _ =>
+          first
+    outcome(q, exp, actual) match
       case o @ (Outcome.Differs(_) | Outcome.OneSideFails(_, _)) =>
-        val unoptimized = withoutOptimizer(duckdb(oracle(q)))
-        outcome(q, unoptimized, run(q, route, storage)) match
-          case Outcome.Compared | Outcome.Empty | Outcome.OnlyNulls =>
-            Outcome.OracleDisagrees
-          case _ =>
-            o
+        // The same result of Wvlet, against DuckDB's two
+        val unoptimized         = withoutOptimizer(duckdb(oracle(q)))
+        def matches(o: Outcome) =
+          o == Outcome.Compared || o == Outcome.Empty || o == Outcome.OnlyNulls
+        if !matches(outcome(q, exp, unoptimized)) && matches(outcome(q, unoptimized, actual)) then
+          Outcome.OracleDisagrees
+        else
+          o
       case o =>
         o
 
@@ -531,6 +548,8 @@ object DifferentialRunner:
         .zip(a.types)
         .zipWithIndex
         .collectFirst {
+          case ((Some(x), None), i) =>
+            s"column ${i + 1} is of type ${x}, but the engine doesn't type it"
           // A hugeint may come back as a decimal: the engine has no hugeint
           case ((Some(x), Some(y)), i)
               if x != y && !(x == "hugeint" && (y == "integer" || y == "decimal")) =>
@@ -559,6 +578,8 @@ object DifferentialRunner:
         Outcome.TimedOut("DuckDB")
       case (_, Ran.TimedOut) =>
         Outcome.TimedOut("engine")
+      case (Ran.Failed(m, e), _) if !q.mayFail || !isValueError(e) =>
+        Outcome.OneSideFails("DuckDB", m)
       case (Ran.Failed(_, _), Ran.Failed(m, e)) if !isValueError(e) =>
         // DuckDB fails on a value, but Wvlet on the query itself
         Outcome.OneSideFails("Wvlet", m)
@@ -604,13 +625,23 @@ object DifferentialRunner:
 
   /** True if the query was valid and failed on a value */
   private def isValueError(e: Throwable): Boolean =
+    val m = messageOf(e)
     e match
       case w: WvletLangException =>
-        w.statusCode == StatusCode.INVALID_ARGUMENT
+        w.statusCode == StatusCode.INVALID_ARGUMENT && engineValueErrors.exists(m.contains)
       case _: java.sql.SQLException =>
-        true
+        duckdbValueErrors.exists(m.startsWith)
       case _ =>
         false
+
+  private val engineValueErrors = List(
+    "out of the range",
+    "Could not convert",
+    "Integer overflow",
+    "long overflow"
+  )
+
+  private val duckdbValueErrors = List("Conversion Error", "Out of Range Error")
 
   /** The NOT_IMPLEMENTED messages that count as unsupported, with the reason */
   val unsupported: Map[String, String] = Map.empty
