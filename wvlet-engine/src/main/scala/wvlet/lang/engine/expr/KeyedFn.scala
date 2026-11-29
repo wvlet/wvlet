@@ -14,6 +14,7 @@
 package wvlet.lang.engine.expr
 
 import wvlet.lang.api.Span
+import wvlet.lang.engine.vector.PType
 
 /**
   * The function of a [[RowFn]] that reads values besides the row (a unit, an interval, a lambda),
@@ -31,6 +32,9 @@ trait KeyedFn extends (Array[Any] => Any):
     */
   def isVolatile: Boolean = false
 
+  /** The type of the elements of the list a call returns, or Any when it isn't known */
+  def elementType: PType = PType.AnyT
+
 object KeyedFn:
   /** The function `f` of the row and of the values `values`, which `f` holds */
   def apply(values: Any*)(f: Array[Any] => Any): KeyedFn = Fn(
@@ -40,18 +44,18 @@ object KeyedFn:
 
   /**
     * The function `f` that evaluates a lambda, keyed by the lambda's text. `isVolatile` tells
-    * whether its body calls a volatile function, which `f` may bind only when it runs
+    * whether its body calls a volatile function, which `f` may bind only when it runs, and
+    * `elementType` is the type of the elements of the list it returns
     */
-  def ofLambda(text: String, isVolatile: Boolean)(f: Array[Any] => Any): KeyedFn = Fn(
-    ValueText.typed(text),
-    f,
-    isVolatile
-  )
+  def ofLambda(text: String, isVolatile: Boolean, elementType: PType = PType.AnyT)(
+      f: Array[Any] => Any
+  ): KeyedFn = Fn(ValueText.typed(text), f, isVolatile, elementType)
 
   private final class Fn(
       val key: String,
       f: Array[Any] => Any,
-      override val isVolatile: Boolean = false
+      override val isVolatile: Boolean = false,
+      override val elementType: PType = PType.AnyT
   ) extends KeyedFn:
     override def apply(args: Array[Any]): Any = f(args)
 

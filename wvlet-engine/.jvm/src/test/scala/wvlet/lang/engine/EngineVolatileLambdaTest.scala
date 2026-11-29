@@ -147,6 +147,22 @@ class EngineVolatileLambdaTest extends UniTest:
     rows.map(_(1)) shouldBe Seq(25L)
   }
 
+  for (name, list) <- Seq(
+      "transform"       -> "list_transform([1, 2], lambda y: random())",
+      "transform again" ->
+        "list_transform(list_transform([1, 2], lambda y: random()), lambda z: z + 1)",
+      "filter"   -> "list_filter(list_transform([1, 2], lambda y: y + random()), lambda z: z > 0)",
+      "zip_with" -> "zip_with([1, 2], [3, 4], lambda x, y: x + random())",
+      "nulls by chance" ->
+        "list_transform([1, 2], lambda y: case when random() < 0.5 then random() else null end)"
+    )
+  do
+    test(s"keep the element type of a volatile list: ${name}") {
+      val sum = s"list_reduce(${list}, lambda a, b: coalesce(a, 0.0) + coalesce(b, 0.0), 0.5)"
+      sql(s"select ${sum} + 1 as x from nation").size shouldBe 25
+      sql(s"select ${sum} + 1 as x from nation").distinct.size > 1 shouldBe true
+    }
+
   test("fold only a lambda without volatile functions") {
     def explain(body: String): String =
       val text = s"select n_name from nation where list_transform([1], lambda y: ${body})[1] < 2"
