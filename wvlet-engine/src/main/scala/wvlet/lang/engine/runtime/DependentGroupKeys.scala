@@ -34,8 +34,9 @@ import scala.collection.mutable
   * and from every column of a table once a declared key of it is known. Columns are traced through
   * filters, samples, deterministic projections, both inputs of inner hash joins, and the preserved
   * input of outer, semi and anti hash joins: a NULL-padded row of a table would break its key's
-  * uniqueness, so the padded input of an outer join is not traced. Declared keys hold NULLs as
-  * values (no two rows share them), so a group of NULL keys is still one table row.
+  * uniqueness, so the padded input of an outer join is not traced. A declared key determines its
+  * table's columns only if it holds no NULL ([[wvlet.lang.engine.catalog.TableSource.noNulls]], or
+  * an inner join on it): any number of rows may have a NULL key, and they are one group.
   *
   * TPC-H q10 groups by customer's seven columns and nation's name, all determined by `c_custkey`:
   * it now groups by that one long key. The aggregation's columns keep their ids, and a projection
@@ -181,18 +182,26 @@ object DependentGroupKeys extends Pass:
     /** The declared unique keys of scan `no`, as source positions */
     private def declaredKeys(no: Int): Seq[Set[Int]] =
       val source = scans(no).source
-      // Rows with a NULL key may share it, unless an inner join on the column drops them
-      val joined = equalities.iterator.flatMap((a, b) => Iterator(a, b)).toSet
       val names  = source.schema.fields.map(_.name.toLowerCase)
       source
         .uniqueKeys
         .flatMap { k =>
           val pos = k.map(c => names.indexOf(c.toLowerCase))
-          Option.when(
-            k.nonEmpty && pos.forall(_ >= 0) &&
-              pos.forall(i => joined((no, i)) || source.noNulls(source.schema(i).name))
-          )(pos.toSet)
+          Option.when(k.nonEmpty && pos.forall(_ >= 0))(pos.toSet)
         }
+
+    // Rows with a NULL key may share it, unless an inner join on the column drops them
+    private lazy val joined = equalities.iterator.flatMap((a, b) => Iterator(a, b)).toSet
+    private val known       = mutable.Map.empty[Src, Boolean]
+
+    private def noNulls(c: Src): Boolean =
+      joined(c) ||
+        known.getOrElseUpdate(
+          c, {
+            val source = scans(c._1).source
+            source.noNulls(source.schema(c._2).name)
+          }
+        )
 
     private lazy val keysOf: IndexedSeq[Seq[Set[Int]]] = scans.indices.map(declaredKeys)
 
@@ -218,7 +227,10 @@ object DependentGroupKeys extends Pass:
         scans
           .indices
           .foreach { no =>
-            if !determined.contains(no) && keysOf(no).exists(_.forall(pos => covered((no, pos))))
+            if !determined.contains(no) &&
+              keysOf(no).exists(k =>
+                k.forall(pos => covered((no, pos))) && k.forall(pos => noNulls((no, pos)))
+              )
             then
               determined += no
               changed = true

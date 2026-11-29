@@ -50,12 +50,19 @@ class EngineNullableKeysTest extends UniTest:
             |  case when i < 100 then 'e' || i end as email from range(103) t(i)""".stripMargin
         copy("users", users)
         copy("full_users", s"select * from (${users}) where k is not null")
+        // The CTE key rewrite takes the first integer key of a table
+        copy("people", s"select id, email from (${users})")
+        copy("full_people", s"select id, email from (${users}) where email is not null")
         // Ten sales per user
         copy("sales", "select i % 103 as uid, i as amt, i % 2 as yr from range(2060) t(i)")
       }
     }
     val e = WvletEngine(baseDir = dir.toString, optimizer = options)
     e.catalog.registerParquet("sales", dir.resolve("sales.parquet").toString)
+    Seq("people", "full_people").foreach(t =>
+      e.catalog
+        .registerParquet(t, dir.resolve(s"${t}.parquet").toString, Seq(Seq("id"), Seq("email")))
+    )
     Seq("users", "full_users").foreach(t =>
       e.catalog
         .registerParquet(
@@ -65,6 +72,8 @@ class EngineNullableKeysTest extends UniTest:
         )
     )
     e
+
+  end engine
 
   private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
 
@@ -129,20 +138,33 @@ class EngineNullableKeysTest extends UniTest:
         |select email, sum(amt) as s, count(*) as n""".stripMargin
     val r = check(Optimization.EagerAggregation, q)
     r.count(_.startsWith("null,")) shouldBe 1
+    // The rewrite that went wrong applies to the same query over users that all have an email
+    fires(Optimization.EagerLookupProjection, q.replace("users", "full_users")) shouldBe true
   }
 
   test("keep the groups of a shared CTE by a nullable unique string key") {
-    val q =
-      """with t as {
-        |  from sales, users
-        |  where uid = id
-        |  group by email, yr
-        |  select email, yr, sum(amt) as s
-        |}
-        |from t as a, t as b, t as c
-        |where a.email = b.email and a.yr = 0 and b.yr = 1 and a.email = 'e1' and c.email is null
-        |select a.email as e, c.yr as y, c.s as s""".stripMargin
-    check(Optimization.CTEDeterminingJoinKeys, q).size shouldBe 2
+    def q(t: String) =
+      s"""with t as {
+         |  from sales, ${t}
+         |  where uid = id
+         |  group by email, yr
+         |  select email, yr, sum(amt) as s
+         |}
+         |from t as a, t as b
+         |where a.email = b.email and a.yr = 0 and b.yr = 1
+         |select a.email as e, b.s as s
+         |concat { from t where yr = 0 select email as e, s }""".stripMargin
+    check(Optimization.CTEDeterminingJoinKeys, q("people"))
+    // Without the other rewrites that read the key
+    val alone = options.withDisabled(Optimization.DependentGroupKeys, Optimization.EagerAggregation)
+    val r     = rows(engine.withOptimizer(alone), q("people"))
+    r.count(_.startsWith("null,")) shouldBe 1
+    r shouldBe
+      rows(
+        engine.withOptimizer(alone.withDisabled(Optimization.CTEDeterminingJoinKeys)),
+        q("people")
+      )
+    fires(Optimization.CTEDeterminingJoinKeys, q("full_people")) shouldBe true
   }
 
   test("keep the rewrites for a declared key without NULLs") {
@@ -195,6 +217,28 @@ class EngineNullableKeysTest extends UniTest:
     val s = ParquetSource("folder", folder.toString)
     s.noNulls("id") shouldBe true
     s.noNulls("k") shouldBe false
+    s.noNulls("g") shouldBe true
+    // sales has none of the users' columns: they are NULL in its rows
+    Files.copy(
+      dir.resolve("sales.parquet"),
+      folder.resolve("sales.parquet"),
+      StandardCopyOption.REPLACE_EXISTING
+    )
+    ParquetSource("evolved", folder.toString).noNulls("g") shouldBe false
+    Files.delete(folder.resolve("sales.parquet"))
+  }
+
+  test("not take a partition column as one without NULLs") {
+    val part = dir.resolve("parts/p=1")
+    Files.createDirectories(part)
+    Files.copy(
+      dir.resolve("users.parquet"),
+      part.resolve("users.parquet"),
+      StandardCopyOption.REPLACE_EXISTING
+    )
+    val s = ParquetSource("parts", dir.resolve("parts").toString)
+    s.noNulls("id") shouldBe true
+    s.noNulls("p") shouldBe false
   }
 
   test("generate benchmark tables without NULLs in their key columns") {
@@ -208,6 +252,21 @@ class EngineNullableKeysTest extends UniTest:
           mem.noNulls(c) shouldBe true
         }
     }
+  }
+
+  test("read the null counts of a file again once it is rewritten") {
+    def replace(name: String) = Files.copy(
+      dir.resolve(s"${name}.parquet"),
+      dir.resolve("changing.parquet"),
+      StandardCopyOption.REPLACE_EXISTING
+    )
+    replace("full_users")
+    engine
+      .catalog
+      .registerParquet("changing", dir.resolve("changing.parquet").toString, Seq(Seq("k")))
+    rows(engine, grouped("changing")).size shouldBe 100
+    replace("users")
+    rows(engine, grouped("changing")).count(_.startsWith("null,")) shouldBe 3
   }
 
 end EngineNullableKeysTest

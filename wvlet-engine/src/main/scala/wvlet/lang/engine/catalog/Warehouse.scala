@@ -52,25 +52,17 @@ class ManagedTable(name: String, path: String)
     try ds.files.isEmpty
     finally ds.close()
 
-  // What `create table` declared, kept in the table's spec property
-  private lazy val spec: Option[wvlet.lang.engine.TableWriter.TableSpec] =
+  /** The unique keys `create table` declared, kept in the table's spec property */
+  override lazy val uniqueKeys: Seq[Seq[String]] =
     try
       properties
         .get(wvlet.lang.engine.TableWriter.SpecProperty)
         .filter(_.nonEmpty)
-        .map(wvlet.lang.engine.TableWriter.specFromJson(_, schema))
+        .map(wvlet.lang.engine.TableWriter.specFromJson(_, schema).uniqueKeys)
+        .getOrElse(Nil)
     catch
       case NonFatal(_) =>
-        None
-
-  /** The unique keys `create table` declared */
-  override lazy val uniqueKeys: Seq[Seq[String]] = spec.map(_.uniqueKeys).getOrElse(Nil)
-
-  /** A column declared `not null` (a primary key's are), or without NULLs in the statistics */
-  override def noNulls(column: String): Boolean =
-    spec.exists(_.columns.exists(c => c.notNull && c.name == column)) || super.noNulls(column)
-
-end ManagedTable
+        Nil
 
 /** One data file of a managed table, read with the table's columns */
 private[engine] class DataFilePart(

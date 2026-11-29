@@ -1,6 +1,6 @@
 # ADR: A declared unique key identifies rows only where it holds no NULL
 
-Date: 2026-11-29 · PR #PRNUM
+Date: 2026-11-29 · PR #2649
 
 ## Context
 
@@ -10,7 +10,7 @@ Date: 2026-11-29 · PR #PRNUM
 
 ## Decision
 
-- `TableSource.noNulls(column)` says when a column is known to hold no NULL: Parquet row-group and Iceberg file null counts, a `not null` or primary key column of a managed table, or the rows of an in-memory table. Unknown counts as nullable.
+- `TableSource.noNulls(column)` says when a column is known to hold no NULL: Parquet row-group and Iceberg file null counts, or the rows of an in-memory table. Unknown counts as nullable. A single file's counts are read from its current footer, as the source outlives rewrites of it. No declaration is trusted: `append to '<table folder>'` and other Iceberg writers don't check `not null`.
 - `DependentGroupKeys.determines` and `uniqueOn` use a declared key only if each of its columns has no NULL. An inner equi-join on the column also counts, as it drops the NULL rows.
 - Join lookups (`looksUp`, `dimension_group_ids`) keep nullable keys: a NULL matches nothing.
 - `cte_determining_join_keys` adds the long key to a grouping only if the string key has no NULL or the group keys determine the long key.
@@ -18,4 +18,4 @@ Date: 2026-11-29 · PR #PRNUM
 ## Consequences
 
 - No golden plan changes.
-- Keys of files without null counts, and partition columns, lose these rewrites. A sidecar's `primaryKey` is not taken as NULL-free: the statistics show it, and a wrong declaration should change as little as possible.
+- Keys of files without null counts, and partition columns, lose these rewrites.
