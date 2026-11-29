@@ -1291,6 +1291,13 @@ enum Optimization(val name: String):
   case SpillCTEResults extends Optimization("spill_cte_results")
 
   /**
+    * With `spill_cte_results`, a shared result's spill blocks are encoded by tasks, in order,
+    * instead of by the thread that drains it ([[wvlet.lang.engine.exec.SpillBlockWriter]]). Changes
+    * no plan
+    */
+  case ParallelSharedSpill extends Optimization("parallel_shared_spill")
+
+  /**
     * A sort whose input would take the query past its spill threshold sorts what fits, writes it as
     * a sorted run file, and merges the runs as it emits its rows (external merge sort,
     * [[wvlet.lang.engine.exec.SortSpill]]); with a limit, a full buffer is first cut to its top

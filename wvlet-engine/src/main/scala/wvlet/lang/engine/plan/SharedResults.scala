@@ -47,13 +47,20 @@ trait SharedResults:
     // The result's own reservation, returned once its last reader finishes ([[armReads]])
     private val holder = memory.child()
     private val spill  = enabled(Optimization.SpillCTEResults)
+    // Encodes the spill blocks of the result in tasks
+    private val spillRunner =
+      if enabled(Optimization.ParallelSharedSpill) then
+        TaskRunner.default
+      else
+        TaskRunner.Sequential
+
     // The computed rows, kept to delete a spill file when the result is released
     @volatile
     private var computed: SharedRows = null
 
     private val result = ComputeOnce { () =>
       debug(s"Materializing a shared result:\n${op.explain()}")
-      val r = SharedRows.drain(holder, op, spill)
+      val r = SharedRows.drain(holder, op, spill, spillRunner)
       computed = r
       r
     }

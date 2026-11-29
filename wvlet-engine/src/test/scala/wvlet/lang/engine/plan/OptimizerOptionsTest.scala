@@ -201,6 +201,7 @@ class OptimizerOptionsTest extends UniTest:
         "release_cte_results",
         "spill_headroom",
         "spill_cte_results",
+        "parallel_shared_spill",
         "spill_sort",
         "spill_window",
         "bound_scan_decode",
