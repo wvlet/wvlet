@@ -38,8 +38,22 @@ class EngineStdlibCoverageCheck extends UniTest:
   private val conformance     = EngineConformance(".", Nil, _ => ())
   override def afterAll: Unit = conformance.close()
 
+  /**
+    * Functions that return DuckDB's value as another type, with the exact difference of the first
+    * probe: an integer's ceil and floor are DOUBLE in DuckDB. They count towards `minCovered`, as
+    * the value is right. Any other difference, or none, fails. This list must only shrink
+    */
+  private val knownGaps: Map[String, String] =
+    (
+      for
+        owner <- Seq("int", "long")
+        name  <- Seq("ceil", "floor")
+      yield s"${owner}.${name}" -> "row mismatch:\nexpected: Vector(3.0)\nactual:   Vector(3)"
+    ).toMap
+
   private enum Outcome:
     case Covered,
+      KnownGap,
       Mismatch,
       Unsupported,
       EngineError,
@@ -211,7 +225,17 @@ class EngineStdlibCoverageCheck extends UniTest:
     .distinctBy(f => (f.ownerType, f.signature))
 
   test("engine coverage of stdlib functions must not regress") {
-    val results                = engineFunctions.map(f => (f, run(f)))
+    val results = engineFunctions.map { f =>
+      val r       = run(f)
+      val name    = s"${f.ownerType}.${f.name}"
+      val outcome =
+        knownGaps.get(name) match
+          case Some(gap) if r._1 == Outcome.Mismatch && r._2.startsWith(s"${gap} (query: ") =>
+            (Outcome.KnownGap, r._2)
+          case _ =>
+            r
+      (f, outcome)
+    }
     val byOutcome              = results.groupBy(_._2._1)
     def count(o: Outcome): Int = byOutcome.get(o).map(_.size).getOrElse(0)
     val summary                =
@@ -244,7 +268,12 @@ class EngineStdlibCoverageCheck extends UniTest:
     val out = Path.of("target/engine-stdlib-coverage.txt")
     Files.createDirectories(out.getParent)
     Files.writeString(out, report + "\n")
-    if count(Outcome.Covered) < minCovered then
+    val gaps = results.collect { case (f, (Outcome.KnownGap, _)) =>
+      s"${f.ownerType}.${f.name}"
+    }
+    // A gap that closed leaves the list, and one that differs in another way is a wrong value
+    gaps.toSet shouldBe knownGaps.keySet
+    if count(Outcome.Covered) + count(Outcome.KnownGap) < minCovered then
       fail(s"Engine stdlib coverage regressed: ${summary} (expected >= ${minCovered})")
   }
 

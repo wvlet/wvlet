@@ -210,7 +210,7 @@ This page owns how `wvlet-engine` plans and executes Wvlet relations, and the ga
 ## Correctness gates
 
 - `EngineBasicSpecTest` runs spec/basic with `PlanValidator` on.
-- Engine tests check rows against DuckDB through generated SQL (`EngineConformance.compare`), with fixed rows where DuckDB evaluates a form differently (for example `sample`, `describe`).
+- Engine tests check rows against DuckDB through generated SQL (`EngineConformance.compare`), by value and class (integers of any width are one class, except inside lists, maps, and structs), with fixed rows where DuckDB evaluates a form differently (for example `sample`, `describe`).
 - Shared engine tests also run on `engineJS`; Scala.js prints `-0.0` as `0`.
 
 ## Golden plans

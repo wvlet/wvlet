@@ -22,6 +22,7 @@ import wvlet.lang.model.plan.*
 import wvlet.uni.log.LogSupport
 
 import java.math.BigDecimal as JBigDecimal
+import java.math.BigInteger
 import java.sql.Connection
 import java.sql.DriverManager
 
@@ -325,6 +326,8 @@ class EngineConformance(
         Some(d)
       case b: JBigDecimal =>
         Some(b.doubleValue())
+      case b: BigInteger =>
+        Some(b.doubleValue())
       case _ =>
         None
 
@@ -343,6 +346,8 @@ class EngineConformance(
       case (null, null) =>
         true
       case (null, _) | (_, null) =>
+        false
+      case _ if !sameClass(x, y) =>
         false
       case _ =>
         (numeric(x), numeric(y)) match
@@ -380,8 +385,8 @@ object EngineConformance:
         b.longValue()
       case l: java.lang.Long =>
         l.longValue()
-      case b: java.math.BigInteger =>
-        JBigDecimal(b)
+      case b: BigInteger =>
+        b
       case f: java.lang.Float =>
         f.doubleValue()
       case d: java.lang.Double =>
@@ -389,59 +394,109 @@ object EngineConformance:
       case b: JBigDecimal =>
         b
       case d: java.sql.Date =>
-        d.toString
+        Tagged("date", d.toString)
       case d: java.time.LocalDate =>
-        d.toString
+        Tagged("date", d.toString)
       case t: java.sql.Timestamp =>
-        val s = t.toString.stripSuffix(".0")
-        s
+        Tagged("timestamp", t.toString.stripSuffix(".0"))
       case t: java.time.LocalDateTime =>
-        ValueOps.formatTimestamp(
-          Math.addExact(
-            Math.multiplyExact(t.toEpochSecond(java.time.ZoneOffset.UTC), 1000000L),
-            t.getNano / 1000L
+        Tagged(
+          "timestamp",
+          ValueOps.formatTimestamp(
+            Math.addExact(
+              Math.multiplyExact(t.toEpochSecond(java.time.ZoneOffset.UTC), 1000000L),
+              t.getNano / 1000L
+            )
           )
         )
       case t: java.time.OffsetDateTime =>
         // JDBC shows TIMESTAMPTZ in the JVM's zone: render the instant in UTC, as the engine does
         val i = t.toInstant
-        ValueOps.formatTimestampTz(
-          Math.addExact(Math.multiplyExact(i.getEpochSecond, 1000000L), i.getNano / 1000L)
+        Tagged(
+          "timestamptz",
+          ValueOps.formatTimestampTz(
+            Math.addExact(Math.multiplyExact(i.getEpochSecond, 1000000L), i.getNano / 1000L)
+          )
         )
       case b: java.lang.Boolean =>
         b.booleanValue()
-      case a: java.sql.Array =>
-        nested(a.getArray.asInstanceOf[Array[AnyRef]].toSeq.map(normalizeJdbc))
-      case s: org.duckdb.DuckDBStruct =>
-        import scala.jdk.CollectionConverters.*
-        nested(s.getMap.asScala.toSeq.map((k, v) => (k, normalizeJdbc(v))).toMap)
-      case m: java.util.Map[?, ?] =>
-        import scala.jdk.CollectionConverters.*
-        nested(m.asScala.toSeq.map((k, v) => (normalizeJdbc(k), normalizeJdbc(v))).toMap)
+      case s: String =>
+        s
+      case _: java.sql.Array | _: org.duckdb.DuckDBStruct | _: java.util.Map[?, ?] =>
+        Tagged("nested", nested(v))
       case other =>
-        other.toString
+        Tagged(other.getClass.getSimpleName, other.toString)
 
-  /** A canonical string for lists, maps, and structs (as maps of field names) */
+  /** A value compared by its class and text. Prints the text, which sorts rows */
+  private[engine] case class Tagged(cls: String, text: String):
+    override def toString: String = text
+
+  /**
+    * True if normalized values are of one class. Integers of any width are (both sides are Long, or
+    * DuckDB's hugeint), and the engine, which has no hugeint, may return one as a decimal
+    */
+  private def sameClass(x: Any, y: Any): Boolean =
+    def cls(v: Any): String =
+      v match
+        case _: Long | _: BigInteger =>
+          "integer"
+        case Tagged(c, _) =>
+          c
+        case other =>
+          other.getClass.getName
+    (x, y) match
+      case (_: BigInteger, _: JBigDecimal) | (_: JBigDecimal, _: BigInteger) =>
+        true
+      case _ =>
+        cls(x) == cls(y)
+
+  /**
+    * A canonical text of a list, map, or struct (a map of field names, as the engine keeps it) of
+    * DuckDB or the engine, with the class of each element: equal texts mean equal classes, also in
+    * the width of integers
+    */
   private def nested(v: Any): String =
+    import scala.jdk.CollectionConverters.*
+    def entries(kvs: Iterable[(Any, Any)]): String = kvs
+      .toSeq
+      .map((k, x) => (nested(k), nested(x)))
+      .sorted
+      .map((k, x) => s"${k}=${x}")
+      .mkString("{", ", ", "}")
     v match
       case null =>
         "NULL"
+      case a: java.sql.Array =>
+        nested(a.getArray.asInstanceOf[Array[AnyRef]].toSeq)
+      case s: org.duckdb.DuckDBStruct =>
+        entries(s.getMap.asScala)
+      case m: java.util.Map[?, ?] =>
+        entries(m.asScala)
       case s: Seq[?] =>
         s.map(nested).mkString("[", ", ", "]")
       case m: scala.collection.Map[?, ?] =>
-        m.toSeq
-          .map((k, x) => (nested(k), nested(x)))
-          .sortBy(_._1)
-          .map((k, x) => s"${k}=${x}")
-          .mkString("{", ", ", "}")
-      case i: Int =>
-        i.toLong.toString
+        entries(m)
+      case i: (Int | Short | Byte) =>
+        i.toString
+      case l: Long =>
+        s"${l}L"
       case d: Double =>
-        ValueOps.formatDouble(d)
+        s"${ValueOps.formatDouble(d)}:double"
+      case f: Float =>
+        s"${ValueOps.formatDouble(f.toDouble)}:double"
       case b: JBigDecimal =>
-        b.stripTrailingZeros().toPlainString
+        s"${b.stripTrailingZeros().toPlainString}:decimal"
+      case b: BigInteger =>
+        s"${b}:hugeint"
+      case b: Boolean =>
+        b.toString
+      case s: String =>
+        s"'${s.replace("'", "''")}'"
       case other =>
-        other.toString
+        s"${normalizeJdbc(other)}:${other.getClass.getSimpleName}"
+    end match
+
+  end nested
 
   private[engine] def normalizeEngine(v: Any, t: PType): Any =
     if v == null then
@@ -451,11 +506,11 @@ object EngineConformance:
         case PType.Int32 =>
           v.asInstanceOf[Int].toLong
         case PType.Date =>
-          ValueOps.formatDate(v.asInstanceOf[Int])
+          Tagged("date", ValueOps.formatDate(v.asInstanceOf[Int]))
         case PType.Timestamp =>
-          ValueOps.formatTimestamp(v.asInstanceOf[Long])
+          Tagged("timestamp", ValueOps.formatTimestamp(v.asInstanceOf[Long]))
         case PType.TimestampTz =>
-          ValueOps.formatTimestampTz(v.asInstanceOf[Long])
+          Tagged("timestamptz", ValueOps.formatTimestampTz(v.asInstanceOf[Long]))
         case PType.AnyT =>
           v match
             // Dynamically typed values (e.g., unnested list elements)
@@ -469,12 +524,12 @@ object EngineConformance:
               b
             case b: Boolean =>
               b
-            case s: Seq[?] =>
-              nested(s)
-            case m: scala.collection.Map[?, ?] =>
-              nested(m)
+            case s: String =>
+              s
+            case _: Seq[?] | _: scala.collection.Map[?, ?] =>
+              Tagged("nested", nested(v))
             case other =>
-              other.toString
+              Tagged(other.getClass.getSimpleName, other.toString)
         case _ =>
           v
 
