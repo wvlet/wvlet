@@ -29,6 +29,7 @@ import wvlet.lang.compiler.pipeline.ModelBuildPlanner
 import wvlet.lang.compiler.pipeline.ModelGraph
 import wvlet.lang.model.plan.FlowDef
 import wvlet.lang.model.plan.ModelDef
+import wvlet.lang.runner.engine.WvletEngineSession
 import wvlet.uni.io.IO
 
 /**
@@ -99,6 +100,8 @@ object ModelBuildPlan:
     val compiler = Compiler(
       CompilerOptions(sourceFolders = List(workFolder), workEnv = workEnv, dbType = dbType)
     )
+    if dbType == DBType.Wvlet then
+      WvletEngineSession.typeFilesWithEngine(compiler, workEnv.path)
     val compileResult = compiler.compile()
     // Surface compile errors (e.g. an invalid model config) with their own status code
     compileResult.failureReport.toList match

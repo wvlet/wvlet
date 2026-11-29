@@ -13,6 +13,7 @@
  */
 package wvlet.lang.compiler.analyzer
 
+import wvlet.lang.api.Span
 import wvlet.lang.catalog.Catalog.TableName
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.ContextLogSupport
@@ -25,6 +26,7 @@ import wvlet.lang.compiler.analyzer.duckdb.DuckDB
 import wvlet.lang.compiler.ContextUtil.*
 import wvlet.lang.compiler.typer.TableShapeDeclaredAsType
 import wvlet.lang.model.DataType
+import wvlet.lang.model.DataType.EmptyRelationType
 import wvlet.lang.model.DataType.SchemaType
 import wvlet.lang.model.DataType.UnresolvedRelationType
 import wvlet.lang.model.RelationType
@@ -363,31 +365,65 @@ object RelationRefResolver extends ContextLogSupport:
         m
 
   /**
-    * Resolve a data-file reference (json/jsonl/parquet/csv/tsv, optionally gz/zst compressed) into
-    * a FileScan by analyzing the file schema. References to `.wv`/`.sql` files are not handled
-    * here.
+    * Resolve a data-file reference (json/jsonl/parquet/csv/tsv, optionally gz/zst compressed, or a
+    * local path whose schema the default catalog's engine knows) into a FileScan by analyzing the
+    * file schema. References to `.wv`/`.sql` files are not handled here.
     */
-  def resolveDataFileRef(f: FileRef)(using context: Context): Option[Relation] = DataFilePath
-    .parse(f.filePath)
-    .flatMap { dataFile =>
-      val file =
-        if DuckDBAnalyzer.usesJsonAnalyzer(f.filePath, dataFile) then
-          // JSONAnalyzer reads the file itself, so fail early with FILE_NOT_FOUND when missing
-          Some(context.getDataFile(f.filePath))
-        else if DuckDB.isAvailable then
-          Some(context.dataFilePath(f.filePath))
+  def resolveDataFileRef(f: FileRef)(using context: Context): Option[Relation] =
+    DataFilePath.parse(f.filePath) match
+      case Some(dataFile) if !isTableMetadata(f.filePath) =>
+        val analyzed = analyzeDataFile(f, dataFile)
+        // Without DuckDB, or for a folder or a glob, which DuckDB's schemaOf doesn't describe
+        if analyzed.forall(_.schema == EmptyRelationType) then
+          // An analyzed path is resolved against the working folder, where the engine will read it
+          analyzed
+            .flatMap(a => scanOfCatalogFile(a.filePath, f.span))
+            .orElse(scanOfCatalogFile(f.filePath, f.span))
+            .orElse(analyzed)
         else
-          // No DuckDB on this platform (e.g. Scala.js without libduckdb): leave the reference
-          // unresolved so the query can still be compiled and run by the engine
-          None
-      file.map { path =>
-        val relationType =
-          context
-            .global
-            .fileSchemaCache
-            .getOrElseUpdate(path)(DuckDBAnalyzer.guessSchema(path, Some(dataFile)))
-        FileScan(SingleQuoteString(path, f.span), relationType, relationType.fields, f.span)
-      }
+          analyzed
+      case _ =>
+        // A folder, a glob, or an Iceberg table
+        scanOfCatalogFile(f.filePath, f.span)
+
+  // An Iceberg table's metadata, which is not a JSON data file
+  private def isTableMetadata(path: String): Boolean = path.toLowerCase.endsWith(".metadata.json")
+
+  /**
+    * The path is kept as asked, so that the engine that told its schema also looks it up again. The
+    * schema is not kept in the FileSchemaCache: it depends on the catalog, and the engine keeps
+    * footers on its own. Remote paths are left unresolved: compiling doesn't open them
+    */
+  private def scanOfCatalogFile(path: String, span: Span)(using
+      context: Context
+  ): Option[FileScan] =
+    if DataFilePath.isRemote(path) then
+      None
+    else
+      context
+        .catalog
+        .findFileSchema(path)
+        .map(s => FileScan(SingleQuoteString(path, span), s, s.fields, span))
+
+  private def analyzeDataFile(f: FileRef, dataFile: DataFilePath)(using
+      context: Context
+  ): Option[FileScan] =
+    val file =
+      if DuckDBAnalyzer.usesJsonAnalyzer(f.filePath, dataFile) then
+        // JSONAnalyzer reads the file itself, so fail early with FILE_NOT_FOUND when missing
+        Some(context.getDataFile(f.filePath))
+      else if DuckDB.isAvailable then
+        Some(context.dataFilePath(f.filePath))
+      else
+        // No DuckDB on this platform (e.g. Scala.js without libduckdb)
+        None
+    file.map { path =>
+      val relationType =
+        context
+          .global
+          .fileSchemaCache
+          .getOrElseUpdate(path)(DuckDBAnalyzer.guessSchema(path, Some(dataFile)))
+      FileScan(SingleQuoteString(path, f.span), relationType, relationType.fields, f.span)
     }
 
 end RelationRefResolver

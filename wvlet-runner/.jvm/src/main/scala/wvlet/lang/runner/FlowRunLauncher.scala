@@ -27,6 +27,7 @@ import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.model.expr.FunctionArg
 import wvlet.lang.model.plan.FlowDef
 import wvlet.lang.runner.connector.ConnectorProvider
+import wvlet.lang.runner.engine.WvletEngineSession
 import wvlet.uni.control.Control
 import wvlet.uni.log.LogSupport
 
@@ -52,9 +53,14 @@ object FlowRunLauncher extends LogSupport:
           )
       )
 
-  /** Compile all .wv files in the work folder and collect flow definitions */
-  def loadFlows(workFolder: String, workEnv: WorkEnv): LoadedFlows =
+  /**
+    * Compile all .wv files in the work folder and collect flow definitions. When the profile's
+    * default engine is the in-process wvlet engine, it types the data files they read
+    */
+  def loadFlows(workFolder: String, workEnv: WorkEnv, profile: Profile): LoadedFlows =
     val compiler = Compiler(CompilerOptions(sourceFolders = List(workFolder), workEnv = workEnv))
+    if WvletEngineSession.isInProcess(profile.defaultEngine) then
+      WvletEngineSession.typeFilesWithEngine(compiler, workEnv.path)
     val compileResult = compiler.compile()
     val flows         = List.newBuilder[(CompilationUnit, FlowDef)]
     compileResult

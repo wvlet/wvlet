@@ -14,6 +14,7 @@
 package wvlet.lang.catalog
 
 import wvlet.lang.compiler.DBType
+import wvlet.lang.model.DataType
 
 /**
   * A [[Catalog]] that defers building its backing catalog (and thus opening any database
@@ -53,6 +54,9 @@ class LazyCatalog(
       tableName: Catalog.TableName,
       defaultSchema: String
   ): Option[Catalog.TableDef] = underlying.findTable(tableName, defaultSchema)
+
+  override def findFileSchema(path: String): Option[DataType.SchemaType] = underlying
+    .findFileSchema(path)
 
   override def getTable(schemaName: String, tableName: String): Catalog.TableDef = underlying
     .getTable(schemaName, tableName)

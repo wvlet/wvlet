@@ -16,8 +16,10 @@ package wvlet.lang.engine
 import wvlet.lang.engine.runtime.PlanAccelerator
 
 import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Context
+import wvlet.lang.compiler.Name
 import wvlet.lang.compiler.SourceIO
 import wvlet.lang.compiler.codegen.CodeFormatterConfig
 import wvlet.lang.compiler.codegen.GenSQL
@@ -28,11 +30,15 @@ import wvlet.lang.engine.catalog.*
 import wvlet.lang.engine.exec.*
 import wvlet.lang.engine.plan.*
 import wvlet.lang.engine.vector.*
+import wvlet.lang.model.DataType.NamedType
+import wvlet.lang.model.DataType.SchemaType
+import wvlet.lang.model.RelationType
 import wvlet.lang.model.plan.*
 
 import wvlet.uni.log.LogSupport
 
 import scala.collection.immutable.ListMap
+import scala.util.control.NonFatal
 
 /** Rows produced by the engine */
 case class EngineResult(
@@ -107,31 +113,7 @@ class WvletEngine(
     def tableSource(name: String, fullName: String): Option[TableSource] = catalog
       .informationSchema(fullName)
 
-    def fileSource(path: String): Option[TableSource] =
-      if RemoteAccess.isRemote(path) then
-        RemoteFiles.validate(path)
-      val resolved = resolvePath(path)
-      val lower    = path.toLowerCase
-      val name     = path.split("[/\\\\]").last.takeWhile(_ != '.')
-      if lower.endsWith(".parquet") || lower.contains("*.parquet") ||
-        lower.endsWith(".metadata.json") || SourceIO.isDirectory(resolved)
-      then
-        Some(
-          ParquetSource(
-            name,
-            resolved,
-            optimizer.isEnabled(Optimization.ParquetFooterCache),
-            s3 = s3
-          )
-        )
-      else if lower.endsWith(".json") || lower.endsWith(".jsonl") || lower.endsWith(".ndjson") ||
-        lower.endsWith(".json.gz") || lower.endsWith(".jsonl.gz")
-      then
-        Some(JsonSource(name, resolved))
-      else if lower.endsWith(".csv") || lower.endsWith(".tsv") || lower.endsWith(".csv.gz") then
-        Some(CsvSource(name, resolved))
-      else
-        None
+    def fileSource(path: String): Option[TableSource] = engineFileSource(path)
 
     def parseSql(r: RawSQL): Relation =
       val sql  = SqlGenerator(CodeFormatterConfig()).print(r.sql).stripPrefix("'").stripSuffix("'")
@@ -144,6 +126,52 @@ class WvletEngine(
       parseSqlText(text)
 
   end DefaultResolver
+
+  /** The source that reads the file, folder, or glob `path` of a query */
+  private def engineFileSource(path: String): Option[TableSource] =
+    if RemoteAccess.isRemote(path) then
+      RemoteFiles.validate(path)
+    val resolved = resolvePath(path)
+    val lower    = path.toLowerCase
+    val name     = path.split("[/\\\\]").last.takeWhile(_ != '.')
+    if lower.endsWith(".parquet") || lower.contains("*.parquet") ||
+      lower.endsWith(".metadata.json") || SourceIO.isDirectory(resolved)
+    then
+      Some(
+        ParquetSource(name, resolved, optimizer.isEnabled(Optimization.ParquetFooterCache), s3 = s3)
+      )
+    else if lower.endsWith(".json") || lower.endsWith(".jsonl") || lower.endsWith(".ndjson") ||
+      lower.endsWith(".json.gz") || lower.endsWith(".jsonl.gz")
+    then
+      Some(JsonSource(name, resolved))
+    else if lower.endsWith(".csv") || lower.endsWith(".tsv") || lower.endsWith(".csv.gz") then
+      Some(CsvSource(name, resolved))
+    else
+      None
+
+  /**
+    * The schema of the local Parquet file, folder, or glob, or Iceberg table that a query's `path`
+    * reads, from footers and table metadata only. None for other formats, remote paths, and what
+    * can't be read, which fails when a query scans it
+    */
+  def fileSchema(path: String): Option[SchemaType] =
+    if RemoteAccess.isRemote(path) then
+      None
+    else
+      try
+        engineFileSource(path).collect { case p: ParquetSource =>
+          SchemaType(
+            None,
+            Name.typeName(RelationType.newRelationTypeName),
+            p.columnDataTypes.map((name, t) => NamedType(Name.termName(name), t)).toList
+          )
+        }
+      catch
+        case e: WvletLangException if e.statusCode == StatusCode.QUERY_CANCELLED =>
+          throw e
+        case NonFatal(e) =>
+          debug(s"Can't read the schema of ${path}: ${e.getMessage}")
+          None
 
   private def parseSqlText(text: String): Relation =
     val unit                = CompilationUnit.fromSqlString(text)

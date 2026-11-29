@@ -136,7 +136,11 @@ class WvletFlowCommand(opts: WvletCliGlobalOption) extends LogSupport:
       args: List[FunctionArg] = Nil
   ): Unit =
     val workEnv = WorkEnv(flowOption.workFolder, opts.logLevel)
-    val loaded  = FlowRunLauncher.loadFlows(flowOption.workFolder, workEnv)
+    val loaded  = FlowRunLauncher.loadFlows(
+      flowOption.workFolder,
+      workEnv,
+      flowOption.resolveProfile
+    )
     val profile = flowOption.resolveProfile
     // System.exit is deferred until the resource block releases the run store
     var failed = false
@@ -156,6 +160,8 @@ class WvletFlowCommand(opts: WvletCliGlobalOption) extends LogSupport:
     }
     if failed && !WvletMain.isInSbt then
       System.exit(1)
+
+  end executeFlow
 
   /**
     * `wvlet build` on the JVM: run the planned models as a flow named `build` on the flow executor,
@@ -796,7 +802,11 @@ class WvletFlowCommand(opts: WvletCliGlobalOption) extends LogSupport:
       flowOption: WvletFlowOption
   ): (List[(CompilationUnit, FlowDef)], CompileResult, WorkEnv) =
     val workEnv = WorkEnv(flowOption.workFolder, opts.logLevel)
-    val loaded  = FlowRunLauncher.loadFlows(flowOption.workFolder, workEnv)
+    val loaded  = FlowRunLauncher.loadFlows(
+      flowOption.workFolder,
+      workEnv,
+      flowOption.resolveProfile
+    )
     (loaded.flows, loaded.compileResult, workEnv)
 
   /** Extract the flows that have a cron schedule, paired with their defining units */

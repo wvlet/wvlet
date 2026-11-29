@@ -19,6 +19,7 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.catalog.Catalog
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.InMemoryCatalog
+import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.LocalFile
@@ -111,7 +112,11 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
     * The compile-time catalog: carries the `wvlet` dialect and the schemas of registered tables, so
     * the typer resolves their columns
     */
-  val catalog: InMemoryCatalog = EngineCatalog.compileCatalog(catalogName, DBType.Wvlet)
+  val catalog: InMemoryCatalog = EngineCatalog.compileCatalog(
+    catalogName,
+    DBType.Wvlet,
+    engine.fileSchema
+  )
 
   catalog.createSchema(
     Catalog.TableSchema(Some(catalogName), schemaName),
@@ -812,6 +817,21 @@ object WvletEngineSession:
   def tableNameOf(fileName: String): String =
     val lower = fileName.toLowerCase
     dataFileSuffixes.find(lower.endsWith).map(s => fileName.dropRight(s.length)).getOrElse(fileName)
+
+  /**
+    * Let `compiler` type the data files that the in-process engine reads relative to `baseDir`, as
+    * a session's own catalog does. For builds and flows, whose compilation knows no tables of a
+    * session and may target another dialect: the catalog is otherwise the compiler's default one
+    */
+  def typeFilesWithEngine(compiler: Compiler, baseDir: String): Unit =
+    val engine  = WvletEngine(baseDir = baseDir)
+    val default = compiler.getDefaultCatalog
+    compiler.setDefaultCatalog(
+      new InMemoryCatalog(default.catalogName, Nil, default.dbType):
+        override def findFileSchema(path: String): Option[DataType.SchemaType] = engine.fileSchema(
+          path
+        )
+    )
 
   /**
     * A table source for a path by its extension (same rules as file references in queries), or a
