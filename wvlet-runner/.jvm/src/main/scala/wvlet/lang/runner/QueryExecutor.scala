@@ -79,6 +79,8 @@ class QueryExecutor(
 
   override protected def finalQueryAllRows: Boolean = config.finalQueryAllRows
 
+  override protected def displayRowLimit: Int = config.rowLimit
+
   def setRowLimit(limit: Int): QueryExecutor =
     config = config.copy(rowLimit = limit)
     this

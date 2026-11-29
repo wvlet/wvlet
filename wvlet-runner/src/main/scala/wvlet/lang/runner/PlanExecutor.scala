@@ -60,6 +60,8 @@ class PlanExecutor(
   // The REPL's `rows` command changes it between statements
   private var currentRowLimit: Int = rowLimit
 
+  override protected def displayRowLimit: Int = currentRowLimit
+
   /** Set the maximum number of rows a query returns */
   def setRowLimit(limit: Int): PlanExecutor =
     currentRowLimit = limit

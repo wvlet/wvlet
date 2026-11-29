@@ -126,6 +126,32 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
       case _ =>
         None
 
+  /** The rows of a query result that are displayed and returned */
+  protected def displayRowLimit: Int
+
+  /**
+    * The queries of `e` whose rows its tests read (`_.rows`, `_.json`), and so need every row. A
+    * test reads the query executed last before it. Debug blocks are executed as plans of their own
+    */
+  private def testedQueries(e: ExecutionPlan): List[ExecuteQuery] =
+    var last: Option[ExecuteQuery]   = None
+    val found                        = List.newBuilder[ExecuteQuery]
+    def iter(e: ExecutionPlan): Unit =
+      e match
+        case q: ExecuteQuery =>
+          last = Some(q)
+        case ExecuteTest(t) if TestEvaluator.readsRows(t) =>
+          found ++= last
+        case ExecuteSave(_, q) =>
+          iter(q)
+        case ExecuteFor(_, body) =>
+          iter(body)
+        case ExecuteTasks(tasks) =>
+          tasks.foreach(iter)
+        case _ =>
+    iter(e)
+    found.result()
+
   private def readsRowCount(e: ExecutionPlan): Boolean =
     e match
       case _: ExecuteTest =>
@@ -159,6 +185,7 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
   private def executePlan(executionPlan: ExecutionPlan, context: Context): QueryResult =
     var lastResult: QueryResult = QueryResult.empty
     val results                 = List.newBuilder[QueryResult]
+    val tested                  = testedQueries(executionPlan)
 
     // TODO: Use an external reporting object to collect the results
     def report(r: QueryResult): QueryResult =
@@ -195,6 +222,19 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
         case q @ ExecuteQuery(plan) =>
           if finalQuery.exists(_ eq q) then
             report(executeQueryAllRows(plan))
+          else if tested.exists(_ eq q) then
+            val all = executeQueryAllRows(plan)
+            // Display and return only the first rows, and keep all of them for the tests
+            val shown = report(
+              all match
+                case t: TableRows =>
+                  t.take(displayRowLimit)
+                case other =>
+                  other
+            )
+            if all.isSuccessfulQueryResult then
+              lastResult = all
+            shown
           else
             report(executeQuery(plan))
         case ExecuteSave(save, queryPlan) =>
@@ -207,7 +247,7 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
           debugInput
         case ExecuteTest(test) =>
           trace(s"run test: ${test.testExpr}")
-          report(TestEvaluator.evaluate(test, lastResult, workEnv))
+          report(TestEvaluator.evaluate(test, lastResult, workEnv, displayRowLimit))
         case ExecuteTasks(tasks) =>
           val results = tasks.map { task =>
             process(task)
@@ -247,7 +287,11 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
     // add to the `results` builder (e.g., nested task flows).
     val aggregated = QueryResult.fromList(results.result())
     if aggregated.isEmpty && !lastResult.isEmpty then
-      lastResult
+      lastResult match
+        case t: TableRows if tested.nonEmpty =>
+          t.take(displayRowLimit)
+        case other =>
+          other
     else
       aggregated
 

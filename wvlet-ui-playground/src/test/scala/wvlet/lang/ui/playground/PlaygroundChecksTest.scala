@@ -35,6 +35,21 @@ class PlaygroundChecksTest extends UniTest:
     out.failedTests shouldBe 1
   }
 
+  test("should see every row in a test, not only the displayed ones") {
+    val out = engine.run(
+      """from nation
+        |select n_nationkey, n_name
+        |order by n_nationkey
+        |test _.rows should contain [24, 'UNITED STATES']
+        |test _.rows should not contain [24, 'UNITED STATES']
+        |test _.output should contain "25 rows (10 shown)"
+        |""".stripMargin,
+      rowLimit = 10
+    )
+    out.result.get.rows.size shouldBe 10
+    out.tests.map(_.status) shouldBe Seq(TestStatus.Passed, TestStatus.Failed, TestStatus.Passed)
+  }
+
   test("should check tests of every statement in the file, not only the selected one") {
     val out = engine.run("""from region
         |test _.size should be 5

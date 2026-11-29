@@ -1,0 +1,10 @@
+-- Tests see every row of a result, not only the displayed ones (40 rows)
+from [[0], [1], [2], [3], [4], [5], [6], [7], [8], [9]] as a(x)
+cross join [[0], [1], [2], [3], [4], [5], [6], [7], [8], [9]] as b(y)
+select a.x * 10 + b.y as n
+order by n
+test _.size should be 100
+test _.rows should contain [0]
+test _.rows should contain [99]
+test _.rows should not contain [100]
+test _.json should contain """{"n":99}"""

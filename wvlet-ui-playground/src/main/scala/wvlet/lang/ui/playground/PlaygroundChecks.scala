@@ -171,7 +171,7 @@ class PlaygroundChecks(
         result(TestStatus.Failed, s"The tested query failed: ${err}")
       case Some(Right(rows)) =>
         try
-          TestEvaluator.evaluate(t, EngineTableRows.of(rows, rowLimit), workEnv) match
+          TestEvaluator.evaluate(t, EngineTableRows.of(rows, Int.MaxValue), workEnv, rowLimit) match
             case s: TestSuccess =>
               result(TestStatus.Passed, s.msg)
             case f: TestFailure =>

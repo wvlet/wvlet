@@ -103,6 +103,55 @@ class PlanExecutorWvletEngineTest extends UniTest:
       r.getAllErrors shouldBe Nil
   }
 
+  private def failures(r: QueryResult): Seq[String] = r.getAllErrors.map(_.getMessage)
+
+  // 15000 rows; o_orderkey 59976 is on the last one
+  private val orders = "from tpch.tiny.orders select o_orderkey"
+
+  for (name, q) <- Seq(
+      "contain"     -> s"${orders} test _.rows should contain [59976]",
+      "not contain" -> s"${orders} limit 100 test _.rows should not contain [59976]",
+      "json"        -> s"""${orders} test _.json should contain \"\"\"{"o_orderkey":59976}\"\"\"""",
+      "several tests" ->
+        s"${orders} test _.size should be 15000 test _.rows should contain [59976]",
+      "a middle query" ->
+        s"${orders} test _.rows should contain [59976] where o_orderkey < 5 test _.size should be 4",
+      "a saved query"     -> s"${orders} test _.rows should contain [59976] save to tested_orders",
+      "a later statement" ->
+        s"from tpch.tiny.nation\n\n${orders} test _.rows should contain [59976]"
+    )
+  do
+    test(s"see every row in a test: ${name}") {
+      failures(run(q)) shouldBe Nil
+    }
+
+  test("fail a test on a row past the displayed ones") {
+    failures(run(s"${orders} test _.rows should not contain [59976]")).size shouldBe 1
+    failures(run(s"${orders} test _.rows should contain [59977]")).size shouldBe 1
+  }
+
+  test("return only the displayed rows of a tested query") {
+    val t = tables(run(s"${orders} test _.rows should contain [59976]")).last
+    (t.rows.size, t.totalRows, t.isTruncated) shouldBe (40, 15000, true)
+  }
+
+  test("keep the failure message of a large result short") {
+    val msg = failures(run(s"${orders} test _.rows should contain [59977]")).head
+    (msg.length < 2000) shouldBe true
+    msg shouldContain "more"
+  }
+
+  test("see each column of a repeated name in a test") {
+    val q = "from [[1, 2]] as t(a, b) select a, b as a"
+    failures(run(s"${q} test _.rows should be [[1, 2]]")) shouldBe Nil
+  }
+
+  test("keep the displayed rows in _.output") {
+    failures(
+      run("""from tpch.tiny.orders test _.output should contain "15,000 rows (40 shown)"""")
+    ) shouldBe Nil
+  }
+
   test("evaluate test statements on engine results") {
     val result = run("""from [[1], [2], [3]] as t(a)
                        |agg _.count as n
