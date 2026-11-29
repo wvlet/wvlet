@@ -39,6 +39,15 @@ class NestedLoopJoinOp(
   // The query's memory budget, captured where the join is planned: the build rows
   private val memory = MemoryContext.current.child()
 
+  private var bounded = true
+
+  /** Whether output batches are bounded (`bound_nested_loops`) */
+  def boundedOutput: Boolean = bounded
+
+  def withBoundedOutput(b: Boolean): this.type =
+    bounded = b
+    this
+
   def next(): Batch =
     if finished then
       return null
@@ -46,12 +55,17 @@ class NestedLoopJoinOp(
       build = memory.materialize(right)
       if kind == JoinKind.Right || kind == JoinKind.Full then
         buildMatched = new Array[Boolean](build.size)
+    val outputRows =
+      if bounded then
+        NestedLoopProbe.OutputRows
+      else
+        Int.MaxValue
     var out: Batch = null
     while out == null do
       if probing == null then
         val probe = left.next()
         if probe != null then
-          probing = NestedLoopProbe(probe, build, cond, kind, buildMatched)
+          probing = NestedLoopProbe(probe, build, cond, kind, buildMatched, outputRows)
       if probing == null then
         val rest = emitUnmatchedBuild()
         if rest == null then
@@ -65,6 +79,8 @@ class NestedLoopJoinOp(
       if out == null then
         probing = null
     out
+
+  end next
 
   private def emitUnmatchedBuild(): Batch =
     if buildMatched == null || emittedUnmatched then
@@ -89,7 +105,8 @@ private[exec] class NestedLoopProbe(
     build: Batch,
     cond: Option[VExpr],
     kind: JoinKind,
-    buildMatched: Array[Boolean]
+    buildMatched: Array[Boolean],
+    outputRows: Int = NestedLoopProbe.OutputRows
 ):
   import NestedLoopProbe.*
 
@@ -118,7 +135,7 @@ private[exec] class NestedLoopProbe(
       val li = mutable.ArrayBuilder.make[Int]
       val ri = mutable.ArrayBuilder.make[Int]
       var n  = 0
-      while l < nl && n < OutputRows do
+      while l < nl && n < outputRows do
         n += joinChunk(li, ri, emitsPairs)
       if emitsPairs && n > 0 then
         return Batch(

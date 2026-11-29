@@ -61,6 +61,11 @@ class NestedLoopJoinTest extends UniTest:
     (max <= NestedLoopProbe.OutputRows + NestedLoopProbe.ChunkPairs) shouldBe true
   }
 
+  test("should emit all pairs of a probe batch at once without bound_nested_loops") {
+    drain(join(3000, 2000, None, JoinKind.Cross).withBoundedOutput(false)) shouldBe
+      (6000000L, 6000000)
+  }
+
   test("should split one probe row's pairs with a large build") {
     val (total, max) = drain(join(20, 200000, None, JoinKind.Cross))
     total shouldBe 4000000L

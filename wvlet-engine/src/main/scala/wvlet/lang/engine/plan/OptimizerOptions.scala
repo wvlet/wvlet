@@ -1372,6 +1372,13 @@ enum Optimization(val name: String):
     */
   case LargeFlatTables extends Optimization("large_flat_tables")
 
+  /**
+    * Emit a nested-loop join's pairs once about
+    * [[wvlet.lang.engine.exec.NestedLoopProbe.OutputRows]] have matched, instead of holding all the
+    * pairs of a probe batch: a range join of 100K rows with 100K rows ran out of a 12 GB heap
+    */
+  case BoundNestedLoops extends Optimization("bound_nested_loops")
+
 end Optimization
 
 object Optimization:

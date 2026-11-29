@@ -384,7 +384,10 @@ class EngineOptimizerToggleTest extends UniTest:
       "Changes which probe rows of a spilled join go to files, not the plan",
     // JoinSpillTest checks that split spill tails build their partitions without hanging
     Optimization.SpillTailLocalBuilds ->
-      "Changes which threads build spilled partitions' joins, not the plan"
+      "Changes which threads build spilled partitions' joins, not the plan",
+    // NestedLoopJoinTest checks the output batches with and without the flag
+    Optimization.BoundNestedLoops ->
+      "Changes the size of nested-loop joins' output batches, not the plan"
   )
 
   override def afterAll: Unit =
