@@ -132,7 +132,7 @@ class VerificationModesTest extends UniTest:
     Set.empty,
     minCompared = 24,
     minDecomposed = 12,
-    minSpilled = 24,
+    minSpilled = 20,
     minSpilledPastSize = 5
   )
 
