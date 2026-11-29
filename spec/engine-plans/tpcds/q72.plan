@@ -16,7 +16,7 @@ Scan[catalog_returns](columns=cr_item_sk,cr_order_number join_filter=cr_item_sk,
           ↓ Morsel[parallelism=N] -> [cs_sold_date_sk:long, cs_ship_date_sk:long, cs_bill_cdemo_sk:long, cs_bill_hdemo_sk:long, cs_item_sk:long, cs_promo_sk:long, cs_order_number:long, cs_quantity:long, hd_demo_sk:long, d_date_sk:long, d_date:date, d_week_seq:long]
         ↙ HashJoin[Inner](#0 = #1) -> [d_date_sk:long, d_date:date, cs_sold_date_sk:long, cs_ship_date_sk:long, cs_bill_cdemo_sk:long, cs_bill_hdemo_sk:long, cs_item_sk:long, cs_promo_sk:long, cs_order_number:long, cs_quantity:long, hd_demo_sk:long, d_date_sk:long, d_date:date, d_week_seq:long]
         ↓ Project(#4, #6, #7, #8, #9, #12, #13, #1) -> [cs_bill_cdemo_sk:long, cs_item_sk:long, cs_promo_sk:long, cs_order_number:long, cs_quantity:long, d_date:date, d_week_seq:long, d_date:date]
-        ↓ Filter((#7>date_add_days(#5,lit(5:int))), keep=0,1,2,3,4,6) -> [cs_bill_cdemo_sk:long, cs_item_sk:long, cs_promo_sk:long, cs_order_number:long, cs_quantity:long, d_week_seq:long]
+        ↓ Filter((#7>date_add_days[1](#5,lit(5:int))), keep=0,1,2,3,4,6) -> [cs_bill_cdemo_sk:long, cs_item_sk:long, cs_promo_sk:long, cs_order_number:long, cs_quantity:long, d_week_seq:long]
           Scan[item](columns=i_item_sk,i_item_desc) -> [i_item_sk:long, i_item_desc:string]
           ↓ Morsel[parallelism=N] -> [i_item_sk:long, i_item_desc:string]
         ↙ HashJoin[Inner](#1 = #0) -> [cs_bill_cdemo_sk:long, cs_item_sk:long, cs_promo_sk:long, cs_order_number:long, cs_quantity:long, d_week_seq:long, i_item_sk:long, i_item_desc:string]

@@ -44,9 +44,21 @@ case class WindowCall(
                 ""
               else
                 " desc"
+            }${
+              if k.nullsFirst then
+                " nulls first"
+              else
+                ""
             }"
         )
-        .mkString(",")};${frame})"
+        .mkString(",")};${frame})${
+        if ignoreNulls then
+          " ignore nulls"
+        else
+          ""
+      }"
+
+end WindowCall
 
 object WindowCall:
   val rankingFunctions: Set[String] = Set(

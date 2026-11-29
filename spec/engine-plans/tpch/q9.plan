@@ -19,7 +19,7 @@ Scan[orders](columns=o_orderkey,o_orderdate join_filter=o_orderkey) -> [o_orderk
   ↓ Morsel[parallelism=N] -> [ps_supplycost:decimal(15,2), n_name:string, l_orderkey:long, l_quantity:decimal(15,2), l_extendedprice:decimal(15,2), l_discount:decimal(15,2)]
 ↙ HashJoin[Inner](#0 = #2) -> [o_orderkey:long, o_orderdate:date, ps_supplycost:decimal(15,2), n_name:string, l_orderkey:long, l_quantity:decimal(15,2), l_extendedprice:decimal(15,2), l_discount:decimal(15,2)]
 ↓ Project(#2, #3, #5, #6, #7, #1) -> [ps_supplycost:decimal(15,2), n_name:string, l_quantity:decimal(15,2), l_extendedprice:decimal(15,2), l_discount:decimal(15,2), o_orderdate:date]
-↓ Project(#1, date_part(#5), ((#3*(lit(1.00:decimal(16,2))-#4))-(#0*#2))) -> [nation:string, o_year:long, amount:decimal(32,4)]
+↓ Project(#1, date_part[year](#5), ((#3*(lit(1.00:decimal(16,2))-#4))-(#0*#2))) -> [nation:string, o_year:long, amount:decimal(32,4)]
 ↓ Project(#0, #1, #2) -> [nation:string, o_year:long, amount:decimal(32,4)]
 ↓ HashAgg(keys=[#0, #1], aggs=[agg:sum(#2)]) -> [nation:string, o_year:long, __partial_0:decimal(38,4)]
 ↓ Morsel[parallelism=N] -> [nation:string, o_year:long, __partial_0:decimal(38,4)]

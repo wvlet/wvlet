@@ -85,8 +85,16 @@ case class RowFn(
     nullSafe: Boolean = false
 ) extends VExpr:
   override def children: Seq[VExpr] = args
-  def sig: String                   = s"${name}(${args.map(_.sig).mkString(",")})"
-  def eval(b: Batch): Vec           =
+  // What the function holds besides its arguments, which tells expressions apart
+  private def key: String =
+    f match
+      case k: KeyedFn =>
+        s"[${k.key}]"
+      case _ =>
+        ""
+
+  def sig: String         = s"${name}${key}(${args.map(_.sig).mkString(",")})"
+  def eval(b: Batch): Vec =
     val vs  = args.map(_.eval(b)).toArray
     val out = VecBuilder(ptype, b.size)
     val row = new Array[Any](vs.length)
@@ -107,10 +115,19 @@ case class RowFn(
       i += 1
     out.result()
 
+end RowFn
+
 case class CastExpr(child: VExpr, ptype: PType, tryCast: Boolean = false) extends VExpr:
   override def children: Seq[VExpr] = Seq(child)
-  def sig: String                   = s"cast(${child.sig} as ${ptype})"
-  def eval(b: Batch): Vec           =
+  def sig: String                   =
+    val name =
+      if tryCast then
+        "try_cast"
+      else
+        "cast"
+    s"${name}(${child.sig} as ${ptype})"
+
+  def eval(b: Batch): Vec =
     val v = child.eval(b)
     if v.ptype == ptype then
       v
