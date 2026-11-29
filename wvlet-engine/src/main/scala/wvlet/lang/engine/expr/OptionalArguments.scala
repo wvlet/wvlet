@@ -52,7 +52,7 @@ private[expr] object OptionalArguments:
     else
       Double.PositiveInfinity
 
-  private def towardZero(d: Double): Double =
+  def towardZero(d: Double): Double =
     if d < 0 then
       math.ceil(d)
     else
@@ -121,7 +121,15 @@ private[expr] object OptionalArguments:
             else
               r
         )
-      case PType.Float64 | PType.Null | PType.AnyT =>
+      case PType.AnyT =>
+        // A list element may be a decimal, which must not be truncated as a double
+        throw StatusCode
+          .NOT_IMPLEMENTED
+          .newException(
+            "trunc of a list or map element with digits is not supported in the engine; cast it " +
+              "to a number"
+          )
+      case PType.Float64 | PType.Null =>
         RowFn(
           "trunc",
           Seq(CastExpr(x, PType.Float64), digits),
@@ -244,15 +252,12 @@ private[expr] object OptionalArguments:
   end slice
 
   def listSlice(args: Seq[VExpr]): VExpr =
-    def toLong(e: VExpr): VExpr =
-      if e.ptype == PType.Int64 then
-        e
-      else
-        CastExpr(e, PType.Int64)
-    val step = args.drop(3).map(e => toLong(ArgumentRules.integer("list_slice", "step", e)))
+    val step = args
+      .drop(3)
+      .map(e => ScalarFunctions.toLong(ArgumentRules.integer("list_slice", "step", e)))
     RowFn(
       "list_slice",
-      args.head +: (args.slice(1, 3).map(toLong) ++ step),
+      args.head +: (args.slice(1, 3).map(ScalarFunctions.toLong) ++ step),
       PType.AnyT,
       a =>
         slice(

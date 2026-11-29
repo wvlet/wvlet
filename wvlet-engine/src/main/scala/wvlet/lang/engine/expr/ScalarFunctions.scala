@@ -77,7 +77,7 @@ object ScalarFunctions:
     s"${h.substring(0, 8)}-${h.substring(8, 12)}-${h.substring(12, 16)}-${h.substring(16, 20)}-${h
         .substring(20)}"
 
-  private def toLong(e: VExpr): VExpr =
+  private[expr] def toLong(e: VExpr): VExpr =
     if e.ptype == PType.Int64 then
       e
     else
@@ -1010,11 +1010,7 @@ object ScalarFunctions:
           args.head
         case _ =>
           fn("trunc", Seq(toDouble(args.head)), PType.Float64)(a =>
-            val d = a(0).asInstanceOf[Double];
-            if d < 0 then
-              math.ceil(d)
-            else
-              math.floor(d)
+            OptionalArguments.towardZero(a(0).asInstanceOf[Double])
           )
     }
     def dbl(name: String)(f: Double => Double): Unit =

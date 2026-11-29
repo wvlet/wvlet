@@ -395,12 +395,13 @@ class EngineFunctionArgumentsTest extends UniTest:
     }
 
   for (call, message) <- Seq(
-      "trunc(o_totalprice, cast(o_orderkey as integer))" -> "constant",
-      "trunc(o_totalprice, 1.5)"                         -> "integer",
-      s"list_sort(${keys}, o_orderstatus)"               -> "constant",
-      s"list_sort(${keys}, 'up')"                        -> "Unrecognized",
-      s"list_reverse_sort(${keys}, 'desc')"              -> "Unrecognized",
-      s"list_slice(${keys}, 1, 2, 1.5)"                  -> "integer"
+      "trunc(o_totalprice, cast(o_orderkey as integer))"    -> "constant",
+      "trunc(o_totalprice, 1.5)"                            -> "integer",
+      s"list_sort(${keys}, o_orderstatus)"                  -> "constant",
+      s"list_sort(${keys}, 'up')"                           -> "Unrecognized",
+      s"list_reverse_sort(${keys}, 'desc')"                 -> "Unrecognized",
+      s"list_slice(${keys}, 1, 2, 1.5)"                     -> "integer",
+      "trunc(list_extract(list_value(o_totalprice), 1), 2)" -> "cast"
     )
   do
     test(s"reject ${call} over zero rows too") {
