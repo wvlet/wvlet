@@ -2,6 +2,7 @@
 """Put known bugs and mutants back one at a time, and report which tests notice. See README.md."""
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -19,6 +20,8 @@ TREE = WORK / "worktree"
 RESULTS = WORK / "results"
 GATES = {"lang": "wvlet-lang", "engine": "wvlet-engine", "runner": "wvlet-runner"}
 KINDS = ("bugs", "mutants", "open")
+# The verdicts --skip-done keeps
+FINAL = ("detected", "own tests only", "not detected", "reproduces", "no longer reproduces")
 
 
 def git(*args, cwd=TREE, check=True):
@@ -41,10 +44,13 @@ def sbt(args, log, timeout):
         )
         try:
             return p.wait(timeout)
-        except subprocess.TimeoutExpired:
+        except BaseException as e:
+            # Ctrl-C doesn't reach sbt's own session, and an orphan would go on writing reports
             os.killpg(p.pid, 9)
             p.wait()
-            return None
+            if isinstance(e, subprocess.TimeoutExpired):
+                return None
+            raise
 
 
 def prepare(base):
@@ -69,7 +75,7 @@ def patches():
 def gates_of(patch):
     """The gates that a patched file can change: wvlet-engine's tests don't see wvlet-runner, and
     wvlet-lang's see only wvlet-lang"""
-    files = [l[6:] for l in patch.read_text().splitlines() if l.startswith("+++ b/")]
+    files = [l[6:] for l in patch.read_text().splitlines() if l.startswith(("--- a/", "+++ b/"))]
     # A patch whose paths can't be read runs every gate
     if files and all(f.startswith("wvlet-engine/") for f in files):
         return ["engine", "runner"]
@@ -78,6 +84,11 @@ def gates_of(patch):
 
 def reports(gate):
     return (TREE / "target" / "out" / "jvm").glob(f"*/{GATES[gate]}/test-reports")
+
+
+def stable(name):
+    """A test name without the port a test server got, which differs in every run"""
+    return re.sub(r"localhost:\d+", "localhost:<port>", name)
 
 
 def collect(gate):
@@ -92,13 +103,15 @@ def collect(gate):
             for t in root.iter("testcase"):
                 tests = seen.setdefault(t.get("classname"), {})
                 ok = t.find("failure") is None and t.find("error") is None
-                tests[t.get("name")] = tests.get(t.get("name"), True) and ok
+                name = stable(t.get("name"))
+                tests[name] = tests.get(name, True) and ok
     return seen
 
 
-def errored(text):
+def errored(text, known):
     """{class: {test: ok}} of the classes with an erroring test (`x`), read from the log: sbt writes
-    no report for them and ends the run"""
+    no report for them and ends the run. `known` gives the baseline's names of their tests, since a
+    failure's name and message are only separated by ": ", which names contain too"""
     seen, current = {}, None
     for line in text.splitlines():
         line = re.sub(r"\x1b\[[0-9;]*m", "", line)
@@ -107,34 +120,50 @@ def errored(text):
         if m:
             current = m.group(1)
         elif t and current:
-            mark, name = t.groups()
-            name = re.sub(r" \([\d.]+m?s\)$", "", name) if mark == "+" else name.split(": ")[0]
+            mark, name = t.group(1), stable(t.group(2))
+            if mark == "+":
+                name = re.sub(r" \([\d.]+m?s\)$", "", name)
+            else:
+                # An ignored test is marked as a failure
+                if re.search(r": ignored( - |$)", name):
+                    mark = "+"
+                named = [n for n in known.get(current, {}) if name == n or name.startswith(n + ": ")]
+                name = max(named, key=len, default=name.split(": ")[0])
             seen.setdefault(current, {})[name] = mark
     return {
         c: {n: k == "+" for n, k in ts.items()} for c, ts in seen.items() if "x" in ts.values()
     }
 
 
-def run_gate(gate, log, timeout, only=None):
+def run_gate(gate, log, timeout, only, known):
     for d in reports(gate):
         shutil.rmtree(d)
     start = log.stat().st_size if log.exists() else 0
-    code = sbt([f"{gate}JVM/testOnly {' '.join(only or ['*'])}"], log, timeout)
+    code = sbt([f"{gate}JVM/testOnly {' '.join(only)}"], log, timeout)
     with open(log, errors="replace") as f:
         f.seek(start)
-        logged = errored(f.read())
+        logged = errored(f.read(), known)
     return code, {**logged, **collect(gate)}
 
 
 def baseline(sha, gate, timeout):
-    """The classes and tests of the unpatched commit, run once per commit"""
+    """The classes and tests of the unpatched commit, run once per commit. A class that errors ends
+    the others of its run, so the rest run again until sbt finds no test that hasn't run"""
     f = WORK / f"baseline-{sha[:9]}-{gate}.json"
     if f.exists():
-        return json.loads(f.read_text())
+        seen = json.loads(f.read_text())
+        return {c: {stable(t): ok for t, ok in ts.items()} for c, ts in seen.items()}
+    log = WORK / f"baseline-{gate}.log"
     reset()
-    code, seen = run_gate(gate, WORK / f"baseline-{gate}.log", timeout)
-    if not seen:
-        sys.exit(f"{gate}: no test ran on the unpatched commit; see {WORK}/baseline-{gate}.log")
+    code, seen = run_gate(gate, log, timeout, ["*"], {})
+    while code:
+        code, ran = run_gate(gate, log, timeout, ["*", *(f"-{c}" for c in sorted(seen))], {})
+        if not ran:
+            break
+        seen.update(ran)
+    # Cached results must be of a complete run: a missing class would never be run again
+    if code != 0 or not seen:
+        sys.exit(f"{gate}: the run on the unpatched commit isn't complete; see {log}")
     f.write_text(json.dumps(seen, indent=1))
     bad = [f"{c}: {t}" for c, ts in seen.items() for t, ok in ts.items() if not ok]
     if bad:
@@ -149,34 +178,42 @@ def failing(seen, base):
     )
 
 
-def run_all(gate, log, timeout, classes):
+def run_all(gate, log, timeout, classes, known):
     """Run every given class. A class that errors ends the others of its run, so the rest run again;
-    a class that still has no result is left out of the returned map, never taken as passed"""
+    a class that still has no result is left out of the returned map, never taken as passed. The
+    tests an erroring test kept from running are run one by one, for the same reason"""
     code, seen, left = 0, {}, classes
     while left and code is not None:
-        code, ran = run_gate(gate, log, timeout, left)
+        code, ran = run_gate(gate, log, timeout, left, known)
         seen.update(ran)
         rest = [c for c in left if c not in ran]
         if rest == left:
             break
         left = rest
+    for c, tests in seen.items():
+        for t in [t for t in known.get(c, {}) if t not in tests and code is not None]:
+            # uni-test runs the tests whose name contains the text; quotes can't be passed on
+            part = max(re.split(r'["\\\\]|<port>', t), key=len)
+            code, ran = run_gate(gate, log, timeout, [c, "--", f'"-t:{part}"'], known)
+            tests.update({n: ok for n, ok in ran.get(c, {}).items() if n not in tests})
     return code, seen
 
 
 def check_gate(gate, log, base, timeout):
     """One gate on the patched tree: failing tests, the classes that gave no report, and whether
     it timed out"""
-    code, seen = run_all(gate, log, timeout, sorted(base))
-    missing = sorted(set(base) - set(seen))
+    code, seen = run_all(gate, log, timeout, sorted(base), base)
+    missing = set(base) - set(seen)
+    missing |= {f"{c}: {t}" for c, ts in seen.items() for t in base[c] if t not in ts}
     fails = failing(seen, base)
     # Few failures of a class may be flaky tests: they count only when they fail again
     few = sorted({c for c, _ in fails if sum(f[0] == c for f in fails) <= 3})
     for c in few:
-        _, again = run_gate(gate, log, timeout, [c])
-        repeated = set(failing(again, base))
-        # A class without a result the second time is kept
-        dropped = [f for f in fails if f[0] == c and c in again and f not in repeated]
-        if dropped:
+        _, again = run_all(gate, log, timeout, [c], base)
+        if c not in again:
+            missing.add(c)
+        dropped = [f for f in fails if f[0] == c and f not in failing(again, base)]
+        if dropped and c in again:
             print(f"    failed once and passed again, not counted: {dropped}")
         fails = [f for f in fails if f not in dropped]
     return fails, missing, code is None
@@ -184,28 +221,33 @@ def check_gate(gate, log, base, timeout):
 
 def without_own_specs(name, patch, gate, fails, log, base, timeout):
     """The failures that stay when the specs the bug's fix added are removed. Suites that read a whole
-    spec folder fail on them too, so a test name alone doesn't tell. None when they can't be removed"""
+    spec folder fail on them too, so a test name alone doesn't tell. Also the classes that gave no result, whose failures
+    are dropped. None when the specs can't be removed"""
     specs = HERE / "own-specs" / f"{patch.stem}.patch"
     if not name.startswith("bugs/") or not specs.exists() or not fails:
-        return fails
+        return fails, set()
     if git("apply", "--check", str(specs), check=False).returncode != 0:
         return None
     git("apply", str(specs))
     classes = sorted({c for c, _ in fails})
-    _, seen = run_all(gate, log, timeout, classes)
-    kept = [f for f in fails if f in failing(seen, base) or f[0] not in seen]
+    _, seen = run_all(gate, log, timeout, classes, base)
+    missing = set(classes) - set(seen)
+    kept = [f for f in fails if f in failing(seen, base)]
     if kept:
         # The tests that fail without the bug too fail for the missing specs
         git("apply", "-R", str(patch))
-        _, clean = run_all(gate, log, timeout, sorted({c for c, _ in kept}))
-        kept = [f for f in kept if f not in failing(clean, base)]
+        again = {c for c, _ in kept}
+        _, clean = run_all(gate, log, timeout, sorted(again), base)
+        missing |= again - set(clean)
+        kept = [f for f in kept if f[0] in clean and f not in failing(clean, base)]
         git("apply", str(patch))
     git("apply", "-R", str(specs))
-    return kept
+    return kept, missing
 
 
 def is_own(test, own):
-    """Whether `class: test` matches one of the bug's own tests (a prefix, with an optional class)"""
+    """Whether `class: test` matches one of the bug's own tests: a regular
+    expression found anywhere in it"""
     return any(re.search(o, test) for o in own)
 
 
@@ -215,13 +257,15 @@ def replay(name, patch, catalog, sha, args):
     log.write_text("")
     r = {"id": name, "base": sha, "gates": {}, "detected_by": [], "own": [], "missing": []}
     reset()
+    entry = catalog.get(name, {})
+    gates = args.gates.split(",") if args.gates else entry.get("gates") or gates_of(patch)
     a = git("apply", "--check", str(patch), check=False)
     if a.returncode != 0:
         r["verdict"] = "doesn't apply"
         return r
+    # Open tests have no baseline
+    bases = {} if name.startswith("open/") else {g: baseline(sha, g, args.timeout) for g in gates}
     git("apply", str(patch))
-    entry = catalog.get(name, {})
-    gates = args.gates.split(",") if args.gates else entry.get("gates") or gates_of(patch)
     # Main and test code must both build: an unbuildable mutant isn't a kill
     code = sbt([f"{g}JVM/Test/compile" for g in gates], log, args.timeout)
     if code != 0:
@@ -229,27 +273,30 @@ def replay(name, patch, catalog, sha, args):
         return r
     if name.startswith("open/"):
         for g in gates:
-            code, seen = run_gate(g, log, args.timeout, entry["tests"])
+            code, seen = run_gate(g, log, args.timeout, entry["tests"], {})
             ran = {c for c in seen if any(c.endswith(t.strip("*")) for t in entry["tests"])}
             fails = failing({c: seen[c] for c in ran}, {})
             r["own"] += [f"{c}: {t}" for c, t in fails]
-            if not ran:
-                r["missing"] += entry["tests"]
+            r["missing"] += [
+                t for t in entry["tests"] if code is None or not any(c.endswith(t.strip("*")) for c in ran)
+            ]
         r["verdict"] = (
             "reproduces" if r["own"] else "incomplete" if r["missing"] else "no longer reproduces"
         )
         return r
     timed_out = False
     for g in gates:
-        base_of_gate = baseline_of(sha, g, args, patch)
+        base_of_gate = bases[g]
         fails, missing, slow = check_gate(g, log, base_of_gate, args.timeout)
         mine = [f for f in fails if is_own(": ".join(f), entry.get("own", []))]
         rest = [f for f in fails if f not in mine]
-        kept = without_own_specs(name, patch, g, rest, log, base_of_gate, args.timeout)
-        if kept is None:
+        result = without_own_specs(name, patch, g, rest, log, base_of_gate, args.timeout)
+        if result is None:
             r["verdict"] = "own specs don't apply"
             return r
-        own = [f"{c}: {t}" for c, t in fails if (c, t) not in kept]
+        kept, unknown = result
+        missing = sorted(missing | unknown)
+        own = [f"{c}: {t}" for c, t in fails if (c, t) not in kept and c not in unknown]
         other = [f"{c}: {t}" for c, t in kept]
         r["gates"][g] = {"detected": len(other), "own": len(own), "missing": missing, "timed_out": slow}
         r["detected_by"] += other
@@ -271,13 +318,12 @@ def replay(name, patch, catalog, sha, args):
     return r
 
 
-def baseline_of(sha, gate, args, patch):
-    f = WORK / f"baseline-{sha[:9]}-{gate}.json"
-    if f.exists():
-        return json.loads(f.read_text())
-    seen = baseline(sha, gate, args.timeout)
-    git("apply", str(patch))
-    return seen
+def inputs_of(name, patch, catalog, sha, args):
+    """What a result depends on, for --skip-done"""
+    specs = HERE / "own-specs" / f"{patch.stem}.patch"
+    texts = [patch.read_text(), specs.read_text() if specs.exists() else "", catalog.get(name, {})]
+    texts += [sha, args.gates, args.first]
+    return hashlib.sha256(json.dumps(texts).encode()).hexdigest()
 
 
 def main():
@@ -287,7 +333,7 @@ def main():
     ap.add_argument("--base", default="HEAD", help="the commit to patch (default: HEAD)")
     ap.add_argument("--gates", help="comma-separated: lang,engine,runner (default: by patched files)")
     ap.add_argument("--first", action="store_true", help="stop at the first gate that detects it")
-    ap.add_argument("--skip-done", action="store_true", help="keep results of the same commit")
+    ap.add_argument("--skip-done", action="store_true", help="keep final verdicts of the same commit, patch, and options")
     ap.add_argument("--timeout", type=int, default=2400, help="seconds per sbt run")
     ap.add_argument("--clean", action="store_true", help="remove the scratch worktree and exit")
     args = ap.parse_args()
@@ -308,10 +354,15 @@ def main():
     RESULTS.mkdir(parents=True, exist_ok=True)
     for name in chosen:
         out = RESULTS / (name.replace("/", "-") + ".json")
-        if args.skip_done and out.exists() and json.loads(out.read_text())["base"] == sha:
-            continue
+        inputs = inputs_of(name, known[name], catalog, sha, args)
+        if args.skip_done and out.exists():
+            done = json.loads(out.read_text())
+            if done.get("inputs") == inputs and done["verdict"] in FINAL:
+                print(f"{name}: {done['verdict']} (kept)", flush=True)
+                continue
         start = time.time()
         r = replay(name, known[name], catalog, sha, args)
+        r["inputs"] = inputs
         r["seconds"] = round(time.time() - start)
         out.write_text(json.dumps(r, indent=1))
         print(f"{name}: {r['verdict']} ({r['seconds']}s)", flush=True)

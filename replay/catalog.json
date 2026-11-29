@@ -156,7 +156,7 @@
     "own": [
       "EngineNullableKeysTest",
       "PlanExecutorWvletWarehouseTest: group the rows whose unique column is NULL",
-      "PlanExecutorWvletWarehouseTest: group the NULL keys that an append by path"
+      "PlanExecutorWvletWarehouseTest: group the NULL keys that (an append by path|another writer)"
     ]
   }
 }
