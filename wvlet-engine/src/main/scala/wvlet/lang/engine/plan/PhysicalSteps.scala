@@ -103,6 +103,8 @@ trait PhysicalSteps:
       j.withMissFilter(true)
     if !enabled(Optimization.JoinDirectIndex) then
       j.withDirectIndex(false)
+    if !enabled(Optimization.BoundHashJoins) then
+      j.withBoundedOutput(false)
     if !enabled(Optimization.NarrowJoinEntries) then
       j.withNarrowEntries(false)
     if !enabled(Optimization.LargeFlatTables) then

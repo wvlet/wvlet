@@ -120,6 +120,21 @@ class JoinSpillTest extends UniTest:
       "null else o_custkey end k from orders) on c_custkey = k"
   )
 
+  // Each key has about 1M pairs, so a spilled partition's join emits several batches
+  test("should give the same rows when spilled partitions emit bounded batches") {
+    val orders = "(select * from orders where o_orderkey < 20000)"
+    val q      =
+      s"select count(*), sum(a.o_orderkey * 3 + b.o_custkey) from ${orders} a join ${orders} b " +
+        "on a.o_orderpriority = b.o_orderpriority"
+    val unbounded = engineOf(
+      OptimizerOptions().withDisabled(Optimization.SpillAggregation, Optimization.BoundHashJoins)
+    )
+    val expected             = sortedRows(run(unbounded, q))
+    val (actual, evicted, _) = spills(sortedRows(run(engineOf().withSpillThreshold(16L * 1024), q)))
+    actual shouldBe expected
+    (evicted > 0) shouldBe true
+  }
+
   test("should give the same rows when join builds spill as when they fit") {
     val inMemory = engineOf()
     // Under these thresholds the builds keep some partitions and write the rest

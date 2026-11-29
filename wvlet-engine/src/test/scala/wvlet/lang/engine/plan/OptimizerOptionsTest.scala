@@ -222,7 +222,8 @@ class OptimizerOptionsTest extends UniTest:
         "spilled_build_row_filter",
         "unspill_unevicted_build",
         "parallel_spill_stages",
-        "spilled_routing_remix"
+        "spilled_routing_remix",
+        "bound_hash_joins"
       )
   }
 
