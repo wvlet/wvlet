@@ -89,3 +89,15 @@ test _.rows should be [
   ['a', '4.50s', '4.39kB'],
   ['b', '500.00ms', '500B'],
 ]
+
+-- NaN and infinity have no text, and a value that rounds to zero has no sign
+from [[1, 'NaN'], [2, 'Infinity'], [3, '-0.001']] as odd(id, s)
+select id, s.to_double as x
+select id, x.bytes.pretty as a, x.pretty_count as b, x.nanos.pretty as c
+order by id
+
+test _.rows should be [
+  [1, null, null, null],
+  [2, null, null, null],
+  [3, '0.00B', '0.00', '0.00ns'],
+]

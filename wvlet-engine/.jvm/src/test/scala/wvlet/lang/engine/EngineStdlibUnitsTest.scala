@@ -38,11 +38,7 @@ class EngineStdlibUnitsTest extends UniTest:
     result.failureReport.values.headOption.foreach(e => throw e)
     given ctx: Context = result.context
     val plan           = EngineTPCHBench.queryOf(unit).getOrElse(fail("No query"))
-    WvletEngine()
-      .execute(GenSQL.expand(plan, ctx))
-      .rows
-      .map(_.toSeq)
-      .toSeq
+    WvletEngine().execute(GenSQL.expand(plan, ctx)).rows.map(_.toSeq).toSeq
 
   private def check(query: String): Unit =
     val r = conformance.compareQuery(query)
@@ -97,6 +93,30 @@ class EngineStdlibUnitsTest extends UniTest:
         "select x, x.bytes.pretty as s, x.seconds.pretty as d, x.to_double.hours.pretty as h, " +
         "x.megabytes.to_bytes as b, x.pretty_count as c"
     )
+  }
+
+  test("print no text for NaN and infinity, and no sign for a value that rounds to zero") {
+    val q =
+      "from [['NaN'], ['Infinity'], ['-Infinity'], ['-0.001'], ['-0.005'], ['-1e-12']] as t(s)\n" +
+        "select s.to_double as x\n" +
+        "select x.bytes.pretty as s, x.seconds.pretty as d, x.pretty_count as c"
+    check(q)
+    run(q).map(_.map(v => Option(v).map(_.toString).getOrElse("null")).mkString(" ")) shouldBe
+      Seq(
+        "null null null",
+        "null null null",
+        "null null null",
+        "0.00B -1.00ms 0.00",
+        "-0.01B -5.00ms -0.01",
+        "0.00B 0.00ns 0.00"
+      )
+  }
+
+  test("count whole values near the limit of exact doubles") {
+    run(
+      "from [['4503599627370497.0'], ['4503.599627370497T'], ['-2.5'], ['2.5']] as t(s)\n" +
+        "select s.to_count as n"
+    ).map(_.head.toString) shouldBe Seq("4503599627370497", "4503599627370497", "-3", "3")
   }
 
   test("fail on text that is not of the kind, in a column with valid text") {
