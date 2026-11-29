@@ -153,6 +153,9 @@ class PlaygroundEngineTest extends UniTest:
     labels("from mm\nselect n_name.") shouldContain "upper"
     labels("from m") shouldContain "mm"
     labels("val a = v.to_") shouldContain "to_string"
+    // Not the columns of the model above
+    labels("") shouldContain "mm"
+    labels("") shouldNotContain "n_name"
   }
 
   test("should convert SQL to Wvlet") {

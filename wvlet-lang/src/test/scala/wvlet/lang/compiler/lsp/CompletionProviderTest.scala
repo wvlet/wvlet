@@ -287,6 +287,38 @@ class CompletionProviderTest extends UniTest:
     labelsAt(s"${typedInput}agg id.|") shouldContain "bit_and"
     labelsAt(s"${typedInput}agg (price * 2).|") shouldContain "sum"
 
+  // An unclosed interpolated string at the cursor must not hang the scanner
+  List("from sql\"\nselect t.|x\n\"", "from sql\"abc\nwhere a.|", "from s`abc\nwhere a.|").foreach {
+    q =>
+      test(s"should return inside an unclosed string: ${q.replace("\n", " ")}"):
+        labelsAt(q) shouldNotContain "select"
+  }
+
+  // (text, a member of the value's type, a member of another type)
+  List(
+    ("join [[1, 'b']] as u(k, nm) on name.|", "upper", "sqrt"),
+    ("join [[1, 'b']] as u(k, nm) on id = k and nm.|", "upper", "sqrt"),
+    ("test name.|", "upper", "sqrt"),
+    ("test name.upper.|", "trim", "sqrt"),
+    ("pivot on name.|", "upper", "sqrt"),
+    ("select [[1]].flatten.max.|", "sqrt", "upper")
+  ).foreach { (q, member, other) =>
+    test(s"should complete members in: ${q}"):
+      val labels = labelsAt(s"${typedInput}${q}")
+      labels shouldContain member
+      labels shouldNotContain other
+  }
+
+  test("should use the return type of a user-defined method named like an aggregate"):
+    val labels = labelsAt(
+      "type pt extends string = {\n  def max: date = this::date\n}\n" +
+        "type tt = {\n  c: pt\n}\nfrom tt\nselect c.max.|"
+    )
+    labels shouldContain "add_days"
+
+  test("should complete def arguments next to a vararg"):
+    labelsAt("def g(x: int*, s: string): string = s.|") shouldContain "upper"
+
   test("should not offer keywords after a dot without a value"):
     labelsAt("select 1..|") shouldBe Set.empty
     labelsAt("from [[1]] as t(x)\nlimit 1.|") shouldNotContain "select"

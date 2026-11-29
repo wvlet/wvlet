@@ -32,20 +32,20 @@ import wvlet.lang.compiler.parser.WvletToken
   *   the query operator the receiver is in (e.g. `select`, `agg`, `where`)
   * @param inWindow
   *   true inside `over (...)`, which orders or partitions rows
+  * @param isDefinition
+  *   true in the body of a val or def, which has no columns to read
   */
 private[lsp] case class MemberReceiver(
     expr: String,
     input: String,
     operator: WvletToken,
-    inWindow: Boolean = false
+    inWindow: Boolean = false,
+    isDefinition: Boolean = false
 ):
   /** True in a `select`, `add`, or `agg`, whose expressions can aggregate a column */
   def canAggregate: Boolean =
     !inWindow &&
       (operator == WvletToken.SELECT || operator == WvletToken.ADD || operator == WvletToken.AGG)
-
-  /** False for a value outside query operators, such as the body of a val, which has no columns */
-  def inQuery: Boolean = operator != WvletToken.VAL
 
   /** True for a single name such as `price`, rather than a literal or a computed value */
   def isName: Boolean =
@@ -99,17 +99,27 @@ private[lsp] object MemberReceiver:
     GROUP,
     ORDER,
     HAVING,
-    PIVOT
+    PIVOT,
+    TEST
   )
 
   /** Tokens that start a top-level statement */
   private val statementHeads: Set[WvletToken] = Set(FROM, MODEL, TYPE, DEF, VAL, FOR, SELECT)
 
+  /** The tokens of the text, or Nil when it ends inside a string or has another broken token */
   private def scan(text: String): IndexedSeq[Token] =
-    val scanner = WvletScanner(SourceFile.fromWvletString(text), ScannerConfig(skipComments = true))
-    val tokens  = IndexedSeq.newBuilder[Token]
-    var t       = scanner.nextToken()
-    while t.token != EOF && t.token != ERROR do
+    // Without error tokens, the scanner never reaches the end of an unclosed interpolated string
+    val scanner = WvletScanner(
+      SourceFile.fromWvletString(text),
+      ScannerConfig(skipComments = true, reportErrorToken = true)
+    )
+    val tokens     = IndexedSeq.newBuilder[Token]
+    var lastOffset = -1
+    var t          = scanner.nextToken()
+    while t.token != EOF do
+      if t.token == ERROR || t.offset < lastOffset || t.length == 0 && t.offset == lastOffset then
+        return IndexedSeq.empty
+      lastOffset = t.offset
       tokens += t
       t = scanner.nextToken()
     tokens.result()
@@ -203,7 +213,8 @@ private[lsp] object MemberReceiver:
             operator = Some(t)
           else if t.token == VAL || t.token == DEF then
             definition = i
-          else if t.token == FROM || t.token == ON then
+          else if t.token == FROM || (t.token == ON && !(i > 0 && tokens(i - 1).token == PIVOT))
+          then
             // No columns to read yet, as in `from [[1.`
             definition = i
         i -= 1
@@ -226,7 +237,15 @@ private[lsp] object MemberReceiver:
             before
           else
             s"${before}select ${arguments.mkString(", ")}"
-        Some(MemberReceiver(expr, input, VAL))
+        Some(
+          MemberReceiver(
+            expr,
+            input,
+            VAL,
+            isDefinition =
+              definition >= 0 && (tokens(head).token == VAL || tokens(head).token == DEF)
+          )
+        )
       else
         operator.map { op =>
           val input =
@@ -281,9 +300,9 @@ private[lsp] object MemberReceiver:
           case (from, until) if until - from >= 3 && tokens(from + 1).token == COLON =>
             val dataType = text.substring(tokens(from + 2).offset, tokens(until).offset).trim
             // A cast takes no type arguments, as in decimal(10,2). Leave out a default value, too
-            s"null::${dataType.takeWhile(c => c != '=' && c != '(' && c != '[').trim} as ${tokens(
-                from
-              ).str}"
+            s"null::${dataType
+                .takeWhile(c => c != '=' && c != '(' && c != '[' && c != '*')
+                .trim} as ${tokens(from).str}"
         }
     else
       Nil

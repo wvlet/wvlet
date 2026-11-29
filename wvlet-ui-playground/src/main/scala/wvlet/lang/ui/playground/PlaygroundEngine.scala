@@ -185,7 +185,12 @@ class PlaygroundEngine(val scaleFactor: Double = PlaygroundEngine.defaultScaleFa
           ""
         else
           definitions.mkString("", "\n", "\n;\n")
-      CompletionProvider.complete(above + text, above.length + offset, editorCompiler)
+      CompletionProvider.complete(
+        above + text,
+        above.length + offset,
+        editorCompiler,
+        from = above.length
+      )
     catch
       case NonFatal(e) =>
         Nil

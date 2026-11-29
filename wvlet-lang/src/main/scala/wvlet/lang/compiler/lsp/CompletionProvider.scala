@@ -184,8 +184,8 @@ object CompletionProvider:
     * relation nearest to the cursor is used as a fallback so that suggestions come from the query
     * being edited rather than an unrelated definition elsewhere in the file.
     */
-  def columnItems(plan: LogicalPlan, offset: Int): List[CompletionItem] =
-    enclosingRelation(plan, offset) match
+  def columnItems(plan: LogicalPlan, offset: Int, from: Int = 0): List[CompletionItem] =
+    enclosingRelation(plan, offset, from) match
       case None =>
         Nil
       case Some(enclosing) =>
@@ -204,11 +204,11 @@ object CompletionProvider:
     * The query relation that most tightly encloses the cursor, falling back to the relation nearest
     * to the cursor when none contains it (e.g. a trailing space or newline at the end of the file)
     */
-  private def enclosingRelation(plan: LogicalPlan, offset: Int): Option[Relation] =
+  private def enclosingRelation(plan: LogicalPlan, offset: Int, from: Int = 0): Option[Relation] =
     val relations = plan
       .collectAllNodes
       .collect {
-        case r: Relation if r.span.exists =>
+        case r: Relation if r.span.exists && r.span.start >= from =>
           r
       }
     if relations.isEmpty then
@@ -245,8 +245,16 @@ object CompletionProvider:
     *   0-based character offset of the cursor
     * @param compiler
     *   A compiler used for the best-effort full typing pass that resolves column names
+    * @param from
+    *   Start of the text being edited in `content`, when definitions it can use come before it. The
+    *   columns of queries in those definitions are not offered
     */
-  def complete(content: String, offset: Int, compiler: Compiler): List[CompletionItem] =
+  def complete(
+      content: String,
+      offset: Int,
+      compiler: Compiler,
+      from: Int = 0
+  ): List[CompletionItem] =
     // A member-access context (`alias.`, `schema.`, `name.upper.`, `1.`) returns only the members
     // of the qualifier, so typing `.` does not pop the full keyword list
     memberDotAt(content, offset) match
@@ -286,7 +294,7 @@ object CompletionProvider:
               else
                 valueItems
             dedup(
-              if values.nonEmpty || (receiver.exists(!_.inQuery) && !isRelationOrSchema) then
+              if values.nonEmpty || (receiver.exists(_.isDefinition) && !isRelationOrSchema) then
                 values
               else
                 named
@@ -295,7 +303,7 @@ object CompletionProvider:
             // Never the keyword list, which can't follow a dot
             dedup(valueItems)
       case None =>
-        dedup(generalItems(content, offset, compiler))
+        dedup(generalItems(content, offset, compiler, from))
 
     end match
 
@@ -316,7 +324,12 @@ object CompletionProvider:
     else
       None
 
-  private def generalItems(content: String, offset: Int, compiler: Compiler): List[CompletionItem] =
+  private def generalItems(
+      content: String,
+      offset: Int,
+      compiler: Compiler,
+      from: Int
+  ): List[CompletionItem] =
     val items = List.newBuilder[CompletionItem]
 
     // Tier 1: keywords (always)
@@ -338,7 +351,7 @@ object CompletionProvider:
       compiler.compileSingleUnit(typedUnit)
       val plan = typedUnit.resolvedPlan
       if plan.nonEmpty then
-        items ++= columnItems(plan, offset)
+        items ++= columnItems(plan, offset, from)
     catch
       case _: Throwable =>
       // Ignore typing errors — column completion is opportunistic
@@ -488,28 +501,32 @@ object CompletionProvider:
     * is called on
     */
   private def withReceiverType(receiver: MemberReceiver, compiler: Compiler)(
-      body: (DataType, Context) => List[CompletionItem]
+      body: (DataType, Seq[NamedType], Context) => List[CompletionItem]
   ): List[CompletionItem] =
     val unit = CompilationUnit.fromWvletString(receiver.probeQuery(probeColumn))
     try
       val result   = compiler.compileSingleUnit(unit)
-      val dataType = unit
+      val relation = unit
         .resolvedPlan
         .collectAllNodes
-        .collect { case r: Relation =>
-          r
+        .collectFirst {
+          case r: Relation
+              if r.relationType.fields.exists(_.name.name == probeColumn) &&
+                !r.inputRelationType.fields.exists(_.name.name == probeColumn) =>
+            r
         }
-        .flatMap(_.relationType.fields)
-        .find(_.name.name == probeColumn)
+      val dataType = relation
+        .flatMap(_.relationType.fields.find(_.name.name == probeColumn))
         .map(_.dataType)
+      val columns                      = relation.toList.flatMap(_.inputRelationType.fields)
       def probed: List[CompletionItem] = dataType
         // decimal and array[A] can stay unresolved, but their names tell the members
         .filter(t => t.isResolved || StdLibIndex.membersByType.contains(t.typeName.name))
         .toList
-        .flatMap(body(_, result.context))
+        .flatMap(body(_, columns, result.context))
       genericReturn(receiver) match
         case Some((parent, returnsArray)) =>
-          withReceiverType(parent, compiler) { (parentType, context) =>
+          withReceiverType(parent, compiler) { (parentType, parentColumns, context) =>
             val elem =
               parentType match
                 case DataType.ArrayType(e) =>
@@ -518,18 +535,30 @@ object CompletionProvider:
                   other
             // A function of the value's own type (string's concat) hides the array one
             val ownTypes = List(parentType.typeName.name).filter(_ != "array")
-            val isOwn    = stdlibMembersOf(ownTypes, context.dbType).exists(d =>
-              receiver.lastMember.exists(_._1 == d.name)
-            )
+            val ownNames =
+              stdlibMembersOf(ownTypes, context.dbType).map(_.name) ++
+                ownTypes.flatMap(t =>
+                  FunctionInliner
+                    .memberMethodsInHierarchy(Name.typeName(t), context)
+                    .map(_.name.name)
+                )
+            val isOwn = receiver.lastMember.exists((name, _) => ownNames.contains(name))
             if isOwn then
               probed
             else if returnsArray then
-              body(DataType.ArrayType(elem), context)
+              val array =
+                elem match
+                  case inner: DataType.ArrayType if receiver.lastMember.exists(_._1 == "flatten") =>
+                    inner
+                  case _ =>
+                    DataType.ArrayType(elem)
+              body(array, parentColumns, context)
             else
-              body(elem, context)
+              body(elem, parentColumns, context)
           }
         case None =>
           probed
+      end match
     catch
       case _: Throwable =>
         Nil
@@ -561,36 +590,18 @@ object CompletionProvider:
         }
     }
 
-  /** True when the query before the receiver has a column of its name, unlike a val */
-  private def isInputColumn(receiver: MemberReceiver, compiler: Compiler): Boolean =
-    val unit = CompilationUnit.fromWvletString(receiver.probeQuery(probeColumn))
-    try
-      compiler.compileSingleUnit(unit)
-      unit
-        .resolvedPlan
-        .collectAllNodes
-        .collect {
-          case r: Relation if r.relationType.fields.exists(_.name.name == probeColumn) =>
-            r.inputRelationType.fields
-        }
-        .flatten
-        .exists(_.name.name.equalsIgnoreCase(receiver.expr.trim))
-    catch
-      case _: Throwable =>
-        false
-    finally
-      compiler.releaseUnit(unit)
-
   private def receiverMemberItems(
       receiver: MemberReceiver,
       compiler: Compiler
   ): List[CompletionItem] =
-    withReceiverType(receiver, compiler) { (dataType, context) =>
+    withReceiverType(receiver, compiler) { (dataType, columns, context) =>
       // Any column can be aggregated, not only the grouped ones typed as arrays
       val isExpression = receiver.operator == WvletToken.AGG && receiver.expr.startsWith("(")
       val aggregates   =
-        if receiver.canAggregate && dataType.typeName.name != "array" &&
-          (isExpression || (receiver.isName && isInputColumn(receiver, compiler)))
+        if receiver.canAggregate && dataType.typeName.name != "array" && (
+            isExpression ||
+              (receiver.isName && columns.exists(_.name.name.equalsIgnoreCase(receiver.expr.trim)))
+          )
         then
           aggregateItems(dataType, context)
         else
