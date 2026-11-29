@@ -25,6 +25,12 @@ import wvlet.lang.api.Span
 trait KeyedFn extends (Array[Any] => Any):
   def key: String
 
+  /**
+    * Whether a call may return another value for the same arguments (a lambda that calls
+    * `random()`), so that it must not be folded, shared, or moved
+    */
+  def isVolatile: Boolean = false
+
 object KeyedFn:
   /** The function `f` of the row and of the values `values`, which `f` holds */
   def apply(values: Any*)(f: Array[Any] => Any): KeyedFn = Fn(
@@ -32,7 +38,21 @@ object KeyedFn:
     f
   )
 
-  private final class Fn(val key: String, f: Array[Any] => Any) extends KeyedFn:
+  /**
+    * The function `f` that evaluates a lambda, keyed by the lambda's text. `isVolatile` tells
+    * whether its body calls a volatile function, which `f` may bind only when it runs
+    */
+  def ofLambda(text: String, isVolatile: Boolean)(f: Array[Any] => Any): KeyedFn = Fn(
+    ValueText.typed(text),
+    f,
+    isVolatile
+  )
+
+  private final class Fn(
+      val key: String,
+      f: Array[Any] => Any,
+      override val isVolatile: Boolean = false
+  ) extends KeyedFn:
     override def apply(args: Array[Any]): Any = f(args)
 
   /**

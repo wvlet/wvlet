@@ -123,6 +123,20 @@ case class RowFn(
     nullSafe: Boolean = false
 ) extends VExpr:
   override def children: Seq[VExpr] = args
+
+  /** Whether a call may return another value for the same arguments */
+  def isVolatile: Boolean =
+    ScalarFunctions.volatileFunctions.contains(name) || {
+      f match
+        case k: KeyedFn =>
+          k.isVolatile
+        case _ =>
+          false
+    }
+
+  // A volatile call over constants still has a value per row
+  override def isConstant: Boolean = super.isConstant && !isVolatile
+
   // What the function holds besides its arguments, which tells expressions apart
   private def key: String =
     f match

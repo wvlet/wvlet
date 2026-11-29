@@ -766,7 +766,7 @@ object PushDownFilters extends Pass:
 
   private[engine] def isDeterministic(e: VExpr): Boolean =
     e match
-      case f: RowFn if ScalarFunctions.volatileFunctions.contains(f.name) =>
+      case f: RowFn if f.isVolatile =>
         false
       case other =>
         other.children.forall(isDeterministic)

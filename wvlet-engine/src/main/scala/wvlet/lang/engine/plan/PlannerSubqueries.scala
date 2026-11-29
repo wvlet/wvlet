@@ -563,14 +563,7 @@ trait PlannerSubqueries:
     * Whether `e` calls a non-deterministic function (`random()`), whose calls each draw their own
     * values: merged into one query, equal calls would be computed once
     */
-  private[plan] def callsVolatile(e: Expression): Boolean =
-    var found = false
-    e.traverseExpressions {
-      case f: FunctionApply
-          if ScalarFunctions.volatileFunctions.contains(Binder.functionName(f).toLowerCase) =>
-        found = true
-    }
-    found
+  private[plan] def callsVolatile(e: Expression): Boolean = Binder.callsVolatile(e)
 
   /** Uncorrelated scalar subquery as a constant */
   def bindScalarSubquery(binder: Binder, sub: Relation): VExpr =

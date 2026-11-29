@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.plan
 
+import wvlet.lang.api.Span
 import wvlet.lang.api.Span.NoSpan
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
@@ -222,6 +223,29 @@ object Binder:
     * subquery's plan: equal to the copy of `p` in a condition expanded around it
     */
   def expandTemplatesIn(p: LogicalPlan): LogicalPlan = p.transformUpExpressions(expandRule)
+
+  /**
+    * Whether `e` calls a function that returns a new value on every call (`random()`), or a native
+    * function, anywhere: in lambda bodies, subqueries, and `sql"..."` templates too. It reads the
+    * unbound expression, as a lambda body may be bound only when its list is evaluated
+    */
+  def callsVolatile(e: Expression): Boolean =
+    def calls(x: Any): Boolean =
+      x match
+        case f: FunctionApply
+            if ScalarFunctions.volatileFunctions.contains(functionName(f).toLowerCase) =>
+          true
+        case n: NativeExpression =>
+          NativeFunction.isImplemented(n.name)
+        case _: Span =>
+          false
+        case xs: Iterable[?] =>
+          xs.exists(calls)
+        case p: Product =>
+          p.productIterator.exists(calls)
+        case _ =>
+          false
+    calls(expandTemplates(e))
 
   private lazy val expandRule: PartialFunction[Expression, Expression] = {
     case s: InterpolatedString if isSqlTemplate(s) =>
@@ -1511,6 +1535,7 @@ class Binder(
     def asList(v: Any): Seq[Any]   = v.asInstanceOf[Seq[Any]]
     val inputs                     = list +: init.toSeq
     val lambdaText                 = KeyedFn.textOf(lambda)
+    val isVolatile                 = Binder.callsVolatile(lambda.body)
     def initOf(a: Array[Any]): Any =
       if init.isDefined then
         a(1)
@@ -1523,14 +1548,19 @@ class Binder(
           name,
           inputs,
           PType.AnyT,
-          KeyedFn(lambdaText) { a =>
+          KeyedFn.ofLambda(lambdaText, isVolatile) { a =>
             val elems = asList(a(0))
             compiled.computeIfAbsent(elementTypeOf(elems), t => compile(t)._2)(elems, initOf(a))
           }
         )
       case elemType =>
         val (ptype, eval) = compile(elemType)
-        RowFn(name, inputs, ptype, KeyedFn(lambdaText)(a => eval(asList(a(0)), initOf(a))))
+        RowFn(
+          name,
+          inputs,
+          ptype,
+          KeyedFn.ofLambda(lambdaText, isVolatile)(a => eval(asList(a(0)), initOf(a)))
+        )
     end match
 
   end bindLambdaCall
@@ -1568,6 +1598,7 @@ class Binder(
 
     def asList(v: Any): Seq[Any]               = v.asInstanceOf[Seq[Any]]
     val lambdaText                             = KeyedFn.textOf(lambda)
+    val isVolatile                             = Binder.callsVolatile(lambda.body)
     val xStatic                                = listElementType(xs)
     val yStatic                                = listElementType(ys)
     def isDynamic(e: VExpr, t: PType): Boolean =
@@ -1583,7 +1614,7 @@ class Binder(
         "zip_with",
         Seq(xs, ys),
         PType.AnyT,
-        KeyedFn(lambdaText) { a =>
+        KeyedFn.ofLambda(lambdaText, isVolatile) { a =>
           val l1    = asList(a(0))
           val l2    = asList(a(1))
           val types = (
@@ -1606,7 +1637,7 @@ class Binder(
         "zip_with",
         Seq(xs, ys),
         PType.AnyT,
-        KeyedFn(lambdaText)(a => eval(asList(a(0)), asList(a(1))))
+        KeyedFn.ofLambda(lambdaText, isVolatile)(a => eval(asList(a(0)), asList(a(1))))
       )
     end if
 
