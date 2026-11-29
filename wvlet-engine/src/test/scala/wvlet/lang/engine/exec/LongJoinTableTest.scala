@@ -165,6 +165,181 @@ class LongJoinTableTest extends UniTest:
     m shouldBe (49 to 0 by -1).map(Seq(_)) :+ Nil
   }
 
+  test("should let one-Long entries pass the slot limit") {
+    val n   = 3000
+    val max = 4096L // n rows at most half full take 8192 slots
+    def build(step: Long, large: Boolean, maxSlots: Long, reserve: Long => Unit) =
+      val key         = Array.tabulate(n)(i => (i % 2000).toLong * step)
+      val chain       = Array.fill(n)(-1)
+      val (t, unique) = LongJoinTable.build(
+        key,
+        Array(key.indices.toArray),
+        0,
+        chain,
+        TaskRunner.Sequential,
+        largeTables = large,
+        maxSlots = maxSlots,
+        reserveLarge = reserve
+      )
+      (key, chain, t, unique)
+    var asked            = Seq.empty[Long]
+    val ok: Long => Unit = b => asked = asked :+ b
+    build(7L, large = false, max, ok)._3 shouldBe null
+    // Two-Long entries keep the limit
+    build(1L << 50, large = true, max, ok)._3 shouldBe null
+    asked shouldBe Nil
+    val (key, chain, t, unique) = build(7L, large = true, max, ok)
+    t.hasNarrowEntries shouldBe true
+    unique shouldBe false
+    asked shouldBe Seq(8192L * 8)
+    t.sizeBytes shouldBe 8192L * 8
+    val probe = Array.tabulate(4000)(i => i.toLong * 7L - (i % 2))
+    val out   = new Array[Int](probe.length)
+    t.firstRows(probe, null, probe.length, out)
+    out.toSeq shouldBe probe.toSeq.map(k => key.indexWhere(_ == k))
+    chain(0) shouldBe 2000
+    // Above twice the limit, and below the limit (which asks nothing)
+    build(7L, large = true, max / 2, ok)._3 shouldBe null
+    asked = Nil
+    (build(7L, large = true, max * 2, ok)._3 == null) shouldBe false
+    asked shouldBe Nil
+  }
+
+  test("should leave builds past the slot limit with over 5 slots per row to GroupTables") {
+    // Two partitions, one holding nearly every row: 2 * 4096 slots for 1500 rows (5.4 per row)
+    val keys             = Iterator.from(0).map(_.toLong * 7L)
+    val (p0, p1)         = keys.take(6000).partition(k => LongJoinTable.hash(k) >= 0)
+    val key              = p0.take(1400).toArray ++ p1.take(100)
+    val rowsOf           = Array(Array.range(0, 1400), Array.range(1400, 1500))
+    def build(max: Long) =
+      LongJoinTable
+        .build(
+          key,
+          rowsOf,
+          1,
+          Array.fill(key.length)(-1),
+          TaskRunner.Sequential,
+          largeTables = true,
+          maxSlots = max
+        )
+        ._1
+    (build(8192L) == null) shouldBe false
+    build(4096L) shouldBe null
+  }
+
+  test("should leave halved builds with over 5 slots per row to GroupTables") {
+    // Eight partitions by the top three hash bits, the first with 1100 rows and the others with
+    // `rest`: half full takes 8 * 4096 slots, halved 8 * 2048 (54% of the largest region)
+    def build(rest: Int): LongJoinTable =
+      val byPart = Array.fill(8)(Array.newBuilder[Long])
+      val sizes  = new Array[Int](8)
+      var k      = 0L
+      while sizes
+          .indices
+          .exists(p =>
+            sizes(p) < (
+              if p == 0 then
+                1100
+              else
+                rest
+            )
+          )
+      do
+        val p = LongJoinTable.hash(k) >>> 29
+        if sizes(p) < (
+            if p == 0 then
+              1100
+            else
+              rest
+          )
+        then
+          byPart(p) += k
+          sizes(p) += 1
+        k += 7
+      val key     = byPart.flatMap(_.result())
+      val offsets = sizes.scanLeft(0)(_ + _)
+      LongJoinTable
+        .build(
+          key,
+          Array.tabulate(8)(p => Array.range(offsets(p), offsets(p + 1))),
+          3,
+          Array.fill(key.length)(-1),
+          TaskRunner.Sequential,
+          largeTables = true,
+          maxSlots = 16384L
+        )
+        ._1
+    end build
+    // 2402 rows: 6.8 slots per row. 3340 rows: 4.9
+    build(186) shouldBe null
+    build(320).sizeBytes shouldBe 16384L * 8
+  }
+
+  test("should count the Bloom filter of a table past the slot limit") {
+    val key    = Array.tabulate(3000)(_.toLong * 7L)
+    var asked  = 0L
+    val (t, _) = LongJoinTable.build(
+      key,
+      Array(key.indices.toArray),
+      0,
+      Array.fill(key.length)(-1),
+      TaskRunner.Sequential,
+      missFilter = true,
+      minFilterBytes = 0L,
+      largeTables = true,
+      maxSlots = 4096L,
+      reserveLarge = b => asked = b
+    )
+    t.hasMissFilter shouldBe true
+    asked shouldBe t.sizeBytes
+  }
+
+  test("should fill a table past the slot limit over half to halve it") {
+    def slots(n: Int, step: Long, large: Boolean, maxSlots: Long): Long =
+      val key    = Array.tabulate(n)(_.toLong * step)
+      val (t, _) = LongJoinTable.build(
+        key,
+        Array(key.indices.toArray),
+        0,
+        Array.fill(n)(-1),
+        TaskRunner.Sequential,
+        largeTables = large,
+        maxSlots = maxSlots
+      )
+      if t == null then
+        0L
+      else
+        val probe = Array.tabulate(2 * n)(i => (i / 2).toLong * step + (i % 2))
+        val out   = new Array[Int](probe.length)
+        t.firstRows(probe, null, probe.length, out)
+        out.toSeq shouldBe
+          probe
+            .indices
+            .map(i =>
+              if i % 2 == 0 then
+                i / 2
+              else
+                -1
+            )
+        t.sizeBytes / 8
+    // Half full takes 8192 slots; 2400 rows fill 59% of 4096
+    slots(2400, 7L, large = true, 4096L) shouldBe 4096L
+    slots(2500, 7L, large = true, 4096L) shouldBe 8192L
+    // Below the limit, with the flag off, and for two-Long entries, regions stay half full
+    slots(2400, 7L, large = true, 8192L) shouldBe 8192L
+    slots(2400, 7L, large = false, 4096L) shouldBe 0L
+    slots(2400, 1L << 50, large = true, 4096L) shouldBe 0L
+  }
+
+  test("should reserve only what a large table takes beyond the bytes reserved ahead") {
+    val m = MemoryPool().newQuery()
+    JoinBuild.reserveLargeTable(m, 100L, spillable = true)(3000L)
+    m.reservedBytes shouldBe 3000L - 100L * JoinBuild.HashedBytesPerRow
+    JoinBuild.reserveLargeTable(m, 100L, spillable = false)(700L)
+    m.reservedBytes shouldBe 600L
+    m.close()
+  }
+
   test("should leave builds skewed by a frequent key to GroupTables") {
     // Most rows share one key, so one partition holds nearly every row
     val n     = 70000

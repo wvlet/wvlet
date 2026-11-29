@@ -104,6 +104,8 @@ trait PhysicalSteps:
       j.withDirectIndex(false)
     if !enabled(Optimization.NarrowJoinEntries) then
       j.withNarrowEntries(false)
+    if !enabled(Optimization.LargeFlatTables) then
+      j.withLargeFlatTables(false)
     if !enabled(Optimization.ParallelJoinBuild) then
       j.withParallelBuild(false)
     if !enabled(Optimization.ParallelJoinKeys) then

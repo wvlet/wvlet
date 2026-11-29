@@ -27,6 +27,14 @@ extension (j: HashJoinOp)
     j
 
   /**
+    * Whether the join's flat table may pass [[LongJoinTable.MaxSlots]] slots when its entries take
+    * one Long (`large_flat_tables`); set before the build is made
+    */
+  def withLargeFlatTables(enabled: Boolean): HashJoinOp =
+    j.joinBuild.largeFlatTables = enabled
+    j
+
+  /**
     * Whether a large build computes its key ranges, packed keys, partitions, and flat table on the
     * build runner (`parallel_join_keys`); set before the build is made
     */
