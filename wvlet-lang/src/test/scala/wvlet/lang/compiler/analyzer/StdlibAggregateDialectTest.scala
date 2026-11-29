@@ -54,4 +54,43 @@ class StdlibAggregateDialectTest extends UniTest:
       "array_agg(item) within group (order by ts) as items"
   }
 
+  private val numbers = "from [[1500], [3000]] as t(n)\n"
+
+  test("chain a numeric method after an aggregation without group by") {
+    generateSQL(s"${numbers}agg n.sum.sqrt as a", DBType.DuckDB) shouldContain "sqrt(sum(n)) as a"
+    generateSQL(s"${numbers}agg (n * 2).sum.sqrt as a", DBType.DuckDB) shouldContain
+      "sqrt(sum((n * 2))) as a"
+    generateSQL(s"${numbers}agg n.max.power(2) as a", DBType.Trino) shouldContain
+      "power(max(n),2) as a"
+    generateSQL(s"${numbers}agg n.sum.round(1) as a", DBType.DuckDB) shouldContain
+      "round(sum(n),1) as a"
+    generateSQL(s"${numbers}agg n.avg.round(1) as a", DBType.DuckDB) shouldContain
+      "round(avg(n),1) as a"
+  }
+
+  test("keep the aggregated type in the next stage") {
+    generateSQL(s"${numbers}agg n.sum as s\nselect s.sqrt as a", DBType.DuckDB) shouldContain
+      "sqrt(s) as a"
+  }
+
+  test("chain a string method after an aggregation without group by") {
+    generateSQL("from [['b'], ['a']] as t(s)\nagg s.max.upper as a", DBType.DuckDB) shouldContain
+      "upper(max(s)) as a"
+  }
+
+  test("keep the type of an aggregated unit value") {
+    val unit =
+      """trait my_unit = {
+        |  def show: string = sql"concat(cast(${this} as varchar), 'u')"
+        |}
+        |trait numeric = {
+        |  def my_unit: my_unit = sql"${this}"
+        |}
+        |""".stripMargin
+    generateSQL(s"${unit}${numbers}agg n.my_unit.sum.show as a", DBType.DuckDB) shouldContain
+      "concat(cast(sum(n) as varchar), 'u') as a"
+    generateSQL(s"${unit}${numbers}agg n.sum.my_unit.show as a", DBType.DuckDB) shouldContain
+      "concat(cast(sum(n) as varchar), 'u') as a"
+  }
+
 end StdlibAggregateDialectTest

@@ -21,6 +21,7 @@ import wvlet.lang.compiler.Name
 import wvlet.lang.compiler.Symbol
 import wvlet.lang.compiler.TypeSymbolInfo
 import wvlet.lang.compiler.ContextUtil.*
+import wvlet.lang.model.DataType
 import wvlet.lang.model.DataType.VarArgType
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
@@ -64,6 +65,33 @@ object AggregationResolver extends ContextLogSupport:
       .find(_.name == nme)
       .filterNot(_ => hasOwnMember)
       .flatMap(sym => FunctionInliner.selectMethodVariant(List(sym.symbolInfo), knownArgs, ctx))
+      .map(bindElementType(_, d.qualifier))
+
+  /**
+    * Bind the array's element type (A in array[A]) to the type of the aggregated expression.
+    * Without a group by, the receiver is the row value itself rather than an array of it, and an
+    * unbound return type would leave the next method of a chain (e.g. {{{x.sum.sqrt}}}) unresolved
+    */
+  private def bindElementType(m: MethodSymbolInfo, qualifier: Expression)(using
+      ctx: Context
+  ): MethodSymbolInfo =
+    val elemType =
+      qualifier.tpe match
+        case t: DataType if t.isResolved =>
+          t
+        case _ =>
+          qualifier.dataType
+    ctx.findSymbolByName(Name.typeName("array")).map(_.symbolInfo) match
+      case Some(t: TypeSymbolInfo) if elemType.isResolved =>
+        m.bind(
+          t.typeParams
+            .collect { case p: DataType.TypeParameter =>
+              p.typeName -> elemType
+            }
+            .toMap
+        )
+      case _ =>
+        m
 
   /**
     * Resolve aggregation shorthands in a single-visit recursion. A FunctionApply and its base
