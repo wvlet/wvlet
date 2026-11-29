@@ -1,5 +1,6 @@
 package wvlet.lang.server
 
+import wvlet.lang.api.UrlRedaction
 import wvlet.lang.api.v1.query.QueryMemory
 import wvlet.lang.compiler.query.QueryMemoryUsage
 import wvlet.lang.compiler.query.QueryMetric
@@ -23,7 +24,7 @@ class QueryRecorder extends QueryProgressMonitor:
 
   override def newQuery(sql: String): Unit = synchronized {
     if sqls.size < QueryRecorder.MaxStatements then
-      sqls :+= sql
+      sqls :+= UrlRedaction.redact(sql)
   }
 
   override def engineQueryStarted(plan: => String, memory: QueryMemoryUsage): Unit =
@@ -35,7 +36,7 @@ class QueryRecorder extends QueryProgressMonitor:
     synchronized {
       text.foreach(t =>
         if plans.size < QueryRecorder.MaxStatements then
-          plans :+= t
+          plans :+= UrlRedaction.redact(t)
       )
       if memory.isTracking then
         // A query's statements run one after another, so earlier contexts holding nothing have

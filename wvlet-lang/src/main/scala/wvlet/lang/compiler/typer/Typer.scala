@@ -25,6 +25,7 @@ import wvlet.lang.compiler.Name
 import wvlet.lang.compiler.Phase
 import wvlet.lang.compiler.TermName
 import wvlet.lang.compiler.Symbol
+import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.compiler.ValSymbolInfo
 import wvlet.lang.model.expr.ArrayConstructor
 import wvlet.lang.model.expr.NameExpr
@@ -848,6 +849,7 @@ object Typer extends Phase("typer") with LogSupport:
     case f: FileRef if f.filePath.endsWith(".wv") || f.filePath.endsWith(".sql") =>
       resolveQueryFileRef(f)
     case f: FileRef =>
+      RemoteAccess.checkReference(f.filePath)
       // Data files (json/jsonl/csv/tsv/parquet, optionally compressed); other paths stay as-is
       RelationRefResolver.resolveDataFileRef(f).getOrElse(f)
     case p: PartialQueryApply =>

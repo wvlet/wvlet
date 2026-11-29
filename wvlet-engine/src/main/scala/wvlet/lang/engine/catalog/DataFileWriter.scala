@@ -97,7 +97,11 @@ object DataFileWriter extends LogSupport:
     if path.contains("://") then
       throw StatusCode
         .NOT_IMPLEMENTED
-        .newException(s"Writing to remote paths is not supported by the wvlet engine yet: ${path}")
+        .newException(
+          s"Writing to remote paths is not supported by the wvlet engine yet: ${RemoteFiles.display(
+              path
+            )}"
+        )
     val opts   = options.map((k, v) => k.toLowerCase -> v)
     val format = DataFileFormat.of(path, opts.get("format").map(_.toString))
     parentOf(path).foreach(IO.createDirectoryIfNotExists)
@@ -115,6 +119,8 @@ object DataFileWriter extends LogSupport:
       case text =>
         IO.writeString(path, "")
         textChunks(text, schema, batches, opts, withHeader = true).foreach(IO.appendString(path, _))
+
+  end write
 
   /**
     * Add rows to the end of an existing CSV / TSV / JSON lines file without rewriting its rows, so

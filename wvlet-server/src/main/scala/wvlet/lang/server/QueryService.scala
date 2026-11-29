@@ -1,5 +1,6 @@
 package wvlet.lang.server
 
+import wvlet.lang.api.UrlRedaction
 import wvlet.lang.api.SourceLocation
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
@@ -91,7 +92,10 @@ class QueryService(
       recorder: QueryRecorder
   ):
     // For the list's case-insensitive text filter, computed once per query
-    lazy val lowerQuery: String = request.query.toLowerCase(Locale.ROOT)
+    lazy val lowerQuery: String = shownQuery.toLowerCase(Locale.ROOT)
+
+    // The text as others see it: a URL in it may be presigned
+    lazy val shownQuery: String = UrlRedaction.redact(request.query)
 
   private val workers: ExecutorService = Executors.newFixedThreadPool(
     config.maxRunningQueries,
@@ -204,7 +208,7 @@ class QueryService(
         // CREATED goes out before the query can be dispatched, so listeners see events in order.
         // A cancel landing in between marks it CANCELED; the worker then skips it and reports
         // its completion
-        emit(event(QueryEventType.CREATED, s, info, query = Some(request.query)))
+        emit(event(QueryEventType.CREATED, s, info, query = Some(s.shownQuery)))
         lock.synchronized {
           admitting -= 1
           queued.put(s.queryId, s)
@@ -349,7 +353,7 @@ class QueryService(
     QueryDetail(
       summary = summaryOf(s, info, Instant.now()),
       requestId = s.request.requestId.toString,
-      query = s.request.query,
+      query = s.shownQuery,
       sql = s.recorder.sql,
       enginePlans = s.recorder.enginePlans,
       errors = info.errors
@@ -363,7 +367,7 @@ class QueryService(
       status = info.status,
       sessionId = s.request.sessionId,
       profile = s.request.profile,
-      queryHead = s.request.query.take(QuerySummary.HeadLength),
+      queryHead = s.shownQuery.take(QuerySummary.HeadLength),
       createdAt = s.createdAt,
       startedAt = info.startedAt,
       completedAt = info.completedAt,
@@ -502,13 +506,18 @@ class QueryService(
       errors
         .map {
           case e: WvletLangException =>
-            QueryError(e.statusCode, e.getMessage, e.sourceLocation, Some(e))
+            QueryError(
+              e.statusCode,
+              UrlRedaction.redact(e.getMessage),
+              e.sourceLocation.copy(codeLineAt = UrlRedaction.redact(e.sourceLocation.codeLineAt)),
+              Some(e).filter(e => UrlRedaction.redact(e.getMessage) == e.getMessage)
+            )
           case other: Throwable =>
             QueryError(
               StatusCode.NON_RETRYABLE_INTERNAL_ERROR,
-              other.getMessage,
+              UrlRedaction.redact(other.getMessage),
               SourceLocation.NoSourceLocation,
-              Some(other)
+              Some(other).filter(e => UrlRedaction.redact(e.getMessage) == e.getMessage)
             )
         }
         .toList
@@ -524,6 +533,8 @@ class QueryService(
         errors = errorReport
       )
     )
+
+  end failQuery
 
   private def event(
       eventType: QueryEventType,

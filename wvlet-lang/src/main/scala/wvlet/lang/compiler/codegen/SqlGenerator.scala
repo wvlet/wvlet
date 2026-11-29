@@ -3,6 +3,7 @@ package wvlet.lang.compiler.codegen
 import wvlet.lang.api.Span
 import wvlet.lang.api.Span.NoSpan
 import wvlet.lang.api.StatusCode
+import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.compiler.transform.ExpressionEvaluator
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.DBType
@@ -1051,6 +1052,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       case r: RawSQL =>
         selectExpr(expr(r.sqlExpr))
       case t: TableInput =>
+        checkRemoteAccess(t)
         selectAll(expr(t.sqlExpr), block)
       case v: Values =>
         // VALUES in FROM clause needs parentheses
@@ -1070,6 +1072,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         // For a simple table input,
         a.child match
           case t: TableInput =>
+            checkRemoteAccess(t)
             selectAll(group(wl(expr(t.sqlExpr), "as", tableAlias)), block)
           case v: Values =>
             // VALUES with alias needs parentheses
@@ -1911,6 +1914,19 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
   )
 
   private def indented(d: Doc): Doc = nest(maybeNewline + d)
+
+  // The SQL engine opens the path itself. A quoted name can be one too: DuckDB reads
+  // `from "https://host/x.parquet"` as a file
+  private def checkRemoteAccess(t: TableInput): Unit =
+    t match
+      case f: FileRef =>
+        RemoteAccess.checkReference(f.filePath)
+      case f: FileScan =>
+        RemoteAccess.checkReference(f.filePath)
+      case r: TableRef =>
+        RemoteAccess.checkReference(r.name.leafName)
+        RemoteAccess.checkReference(r.name.fullName)
+      case _ =>
 
   private def selectAll(fromStmt: Doc, block: SQLBlock)(using sc: SyntaxContext): Doc =
     def renderSelect(input: Doc): Doc =

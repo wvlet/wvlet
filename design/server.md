@@ -31,6 +31,11 @@
 - Low-memory killer (`--low-memory-killer-delay`, `QueryManagerConfig.lowMemoryKillerDelay`, default 5 s): when the pool stays over capacity that long with more than one engine query open, `MemoryPool.killLargestIfStillOver` marks the query holding the most bytes; it fails with RESOURCE_EXHAUSTED through the normal error path (FAILED status, COMPLETED event). One victim at a time, and the delay restarts when the killed query closes. Reservations past capacity check it, and `QueryService` checks on a 500 ms timer, since a query holding memory without growing never reserves ([plan](../plans/2026-11-27-memory-follow-ups.md)).
 - Memory counts only in-process engine queries; DuckDB and remote engines are not counted.
 
+## Remote access
+
+- A server's queries come from others, so they read nothing remote unless `--allow-remote <prefix>` (repeatable) allows it. `WvletServer.design` sets the process-wide `RemoteAccess` policy before any service is built, and nothing undoes it; a bad prefix fails the start. See [remote files](engine.md#remote-files) for what must check it.
+- Query text, errors, SQL, and plans are shown and logged without the query strings and user info of the URLs in them (`UrlRedaction`).
+
 ## Tests
 
 - [`QueryManagerTest`](../wvlet-server/src/test/scala/wvlet/lang/server/QueryManagerTest.scala) holds queries in their slot with a listener that blocks STARTED events, so admission tests don't depend on query run times. [`QueryMonitorTest`](../wvlet-server/src/test/scala/wvlet/lang/server/QueryMonitorTest.scala) covers listing, detail, engine plan and memory capture, and cluster info. With [`QueryServiceTest`](../wvlet-server/src/test/scala/wvlet/lang/server/QueryServiceTest.scala) and the RPC round trip: `./sbt "server/testOnly *QueryManagerTest *QueryServiceTest *QueryMonitorTest *QueryIdRpcRoundTripTest"`.

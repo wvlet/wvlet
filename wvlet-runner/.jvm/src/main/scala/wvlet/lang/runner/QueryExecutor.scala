@@ -14,6 +14,7 @@
 package wvlet.lang.runner
 
 import wvlet.lang.connector.codec.JDBCCodec
+import wvlet.lang.api.UrlRedaction
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.ConnectorConfig
@@ -305,8 +306,8 @@ class QueryExecutor(
     if activeEngineSession.isDefined then
       throw WvletEngineSession.sqlNotSupported(sqls)
     sqls.foreach: sql =>
-      workEnv.info(s"Executing SQL:\n${sql}")
-      debug(s"Executing SQL:\n${sql}")
+      workEnv.info(s"Executing SQL:\n${UrlRedaction.redact(sql)}")
+      debug(s"Executing SQL:\n${UrlRedaction.redact(sql)}")
       given monitor: QueryProgressMonitor = context.queryProgressMonitor
       try
         activeDBConnector.execute(sql)
@@ -363,8 +364,8 @@ class QueryExecutor(
           )
 
   override protected def executeSave(save: Save)(using context: Context): QueryResult =
-    trace(s"Executing save:\n${save.pp}")
-    workEnv.trace(s"Executing save: ${save.pp}")
+    trace(s"Executing save:\n${UrlRedaction.redact(save.pp)}")
+    workEnv.trace(s"Executing save: ${UrlRedaction.redact(save.pp)}")
     (save, activeEngineSession) match
       case (_, Some(session)) =>
         session.save(save)
@@ -388,7 +389,9 @@ class QueryExecutor(
       throw StatusCode
         .NOT_IMPLEMENTED
         .newException(
-          s"Saving to a remote path is not supported on ${context.dbType}: ${targetPath}"
+          s"Saving to a remote path is not supported on ${context.dbType}: ${UrlRedaction.redact(
+              targetPath
+            )}"
         )
     val options = localEngineSession.saveOptionsOf(save)
     // The Iceberg writer collects every row before committing, so it can't stream a remote result
@@ -687,8 +690,8 @@ class QueryExecutor(
     finally config = savedConfig
 
   private def executeQueryPlan(plan: LogicalPlan)(using context: Context): QueryResult =
-    trace(s"Executing query: ${plan.pp}")
-    workEnv.trace(s"Executing plan: ${plan.pp}")
+    trace(s"Executing query: ${UrlRedaction.redact(plan.pp)}")
+    workEnv.trace(s"Executing plan: ${UrlRedaction.redact(plan.pp)}")
     // Execute any embedded flow runs and ad-hoc tool calls first, replacing them with their
     // summary tables
     val rewritten =
@@ -699,7 +702,7 @@ class QueryExecutor(
           other
     (rewritten, activeEngineSession) match
       case (q: Relation, Some(session)) =>
-        workEnv.info(s"Executing on the wvlet engine:\n${q.pp}")
+        workEnv.info(s"Executing on the wvlet engine:\n${UrlRedaction.redact(q.pp)}")
         session.execute(q, config.rowLimit, exactTotal = needsExactTotal)
       case (q: Relation, None) =>
         // A query reading only local files runs on the in-process wvlet engine when the active
@@ -728,8 +731,8 @@ class QueryExecutor(
           workEnv.info("Auto-switched to the wvlet engine for local file read.")
           return localEngineSession.execute(q, config.rowLimit, exactTotal = needsExactTotal)
         val generatedSQL = GenSQL.generateSQLFromRelation(q)
-        workEnv.info(s"Executing SQL:\n${generatedSQL.sql}")
-        debug(s"Executing SQL:\n${generatedSQL.sql}")
+        workEnv.info(s"Executing SQL:\n${UrlRedaction.redact(generatedSQL.sql)}")
+        debug(s"Executing SQL:\n${UrlRedaction.redact(generatedSQL.sql)}")
         try
           given monitor: QueryProgressMonitor = context.queryProgressMonitor
           val connector                       = activeDBConnector

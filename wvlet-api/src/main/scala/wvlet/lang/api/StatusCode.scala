@@ -105,8 +105,9 @@ enum StatusCode(statusType: StatusType):
     val baseMsg   = s"[${this.name}] ${msg}"
     val locString = s"${sourceLocation.locationString}"
     val column    = sourceLocation.position.map(_.column).getOrElse(1)
-    val line      = sourceLocation.codeLineAt
-    val err       =
+    // The line may quote a presigned URL
+    val line = UrlRedaction.redact(sourceLocation.codeLineAt)
+    val err  =
       if line.isEmpty then
         s"${baseMsg} (${locString})"
       else
