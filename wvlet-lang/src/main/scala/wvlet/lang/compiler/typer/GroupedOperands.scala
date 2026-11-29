@@ -22,6 +22,7 @@ import wvlet.lang.compiler.analyzer.FunctionInliner
 import wvlet.lang.model.DataType.AggregationType
 import wvlet.lang.model.DataType.ConcatType
 import wvlet.lang.model.DataType.SchemaType
+import wvlet.lang.model.Type.NoType
 import wvlet.lang.model.expr.*
 
 /**
@@ -105,44 +106,84 @@ private[typer] object GroupedOperands:
       typeExpr: (Expression, Context) => Unit
   )(using ctx: Context): Unit =
     typeExpr(operand, ctx)
-    val candidates = memberRefs(operand).filter(isRowMethodCandidate)
+    val candidates = calls(operand).filter(isRowMethodCandidate)
     if candidates.nonEmpty then
+      resetTypes(operand)
       typeExpr(operand, rowCtx)
-      // Nothing to gain when no candidate is a method of the row value, e.g. a struct field or an
+      // Nothing to gain when no candidate resolves for the row value, e.g. a struct field or an
       // unknown method
       if !candidates.exists(findMethod(_).isDefined) then
+        resetTypes(operand)
         typeExpr(operand, ctx)
 
-  /**
-    * A member reference with the arguments of its call
-    */
-  private case class MemberRef(ref: DotRef, args: Option[List[FunctionArg]])
+  end typeOperand
 
-  private def memberRefs(e: Expression): List[MemberRef] =
+  /**
+    * Clear the types that the typing rules don't overwrite, since they keep a type recorded before.
+    * An inlined template (`sql"..."`) is not cleared: only the inlining knows its return type
+    */
+  private def resetTypes(operand: Expression): Unit = operand.traverseExpressions {
+    case e @ (
+          _: ArrayConstructor | _: RowConstructor | _: MapValue | _: ListExpr | _: FunctionArg |
+          _: SortItem | _: ArrayAccess | _: DotRef | _: FunctionApply
+        ) =>
+      e.tpe = NoType
+  }
+
+  /**
+    * A member reference (`n.abs`) or a function name (`f` of `f(n)`), with the arguments of its
+    * call
+    */
+  private case class Call(base: Expression, args: Option[List[FunctionArg]])
+
+  private def calls(e: Expression): List[Call] =
     e match
-      case f @ FunctionApply(d: DotRef, args, _, _, _, _) =>
-        MemberRef(d, Some(args)) :: (d.qualifier :: args ++ f.filter).flatMap(memberRefs)
+      case f: FunctionApply =>
+        val operands = f.args ++ f.filter
+        Call(f.base, Some(f.args)) :: (
+          f.base match
+            case d: DotRef =>
+              (d.qualifier :: operands).flatMap(calls)
+            case _ =>
+              operands.flatMap(calls)
+        )
       case d: DotRef =>
-        MemberRef(d, None) :: memberRefs(d.qualifier)
+        Call(d, None) :: calls(d.qualifier)
       case other =>
-        other.children.toList.flatMap(memberRefs)
+        other.children.toList.flatMap(calls)
 
   /**
     * True for a member that is unresolved, or that resolved to a function of array values only
-    * because the column is grouped (e.g. `s.length` of a string column)
+    * because the column is grouped (e.g. `s.length` of a string column). A function whose body
+    * calls members is one, too: they are looked up when the body is inlined
     */
-  private def isRowMethodCandidate(m: MemberRef)(using ctx: Context): Boolean =
-    AggregationFunctions.operandsOf(m.ref).isEmpty && {
-      findMethod(m) match
-        case Some(method) =>
-          method.owner.name.name == "array"
-        case None =>
-          !m.ref.tpe.isResolved
-    }
+  private def isRowMethodCandidate(c: Call)(using ctx: Context): Boolean =
+    val method = findMethod(c)
+    c.base match
+      case d: DotRef if AggregationFunctions.operandsOf(d).isDefined =>
+        false
+      case d: DotRef =>
+        method match
+          case Some(m) =>
+            m.owner.name.name == "array" || callsMember(m)
+          case None =>
+            !d.tpe.isResolved
+      case _ =>
+        method.exists(callsMember)
 
-  private def findMethod(m: MemberRef)(using ctx: Context): Option[MethodSymbolInfo] =
+  private def callsMember(m: MethodSymbolInfo): Boolean =
+    var found = false
+    m.body
+      .foreach(
+        _.traverseExpressions { case _: DotRef =>
+          found = true
+        }
+      )
+    found
+
+  private def findMethod(c: Call)(using ctx: Context): Option[MethodSymbolInfo] =
     try
-      FunctionInliner.findFunctionDef(m.ref, m.args.getOrElse(Nil), bareMember = m.args.isEmpty)
+      FunctionInliner.findFunctionDef(c.base, c.args.getOrElse(Nil), bareMember = c.args.isEmpty)
     catch
       case _: WvletLangException =>
         None

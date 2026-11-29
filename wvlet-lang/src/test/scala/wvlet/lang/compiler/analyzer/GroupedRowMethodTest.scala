@@ -119,6 +119,21 @@ class GroupedRowMethodTest extends UniTest:
       "max(upper(k)) as a, lower(k) as b"
   }
 
+  test("resolve methods in the body of a function called in an aggregation") {
+    val f = "def magnitude(x: int): int = x.abs\n"
+    Seq(
+      "magnitude(n).sum"             -> "sum(abs(n))",
+      "n.count_if(magnitude(n) > 5)" -> "count_if(abs(n) > 5)"
+    ).foreach { (expr, expected) =>
+      val (unit, result) = compile(s"${f}${rows}group by k\nagg ${expr} as a", DBType.DuckDB)
+      GenSQL.generateSQL(unit)(using result.context) shouldContain expected
+    }
+  }
+
+  test("type an array of grouped columns as an array of their values") {
+    grouped("[s, s].get(1).trim.max") shouldContain "max(trim([s, s][1])) as a"
+  }
+
   test("keep the type of a bare grouped column") {
     grouped("n.avg.from_unixtime") shouldContain "make_timestamp(cast(avg(n) as bigint) * 1000000)"
   }
