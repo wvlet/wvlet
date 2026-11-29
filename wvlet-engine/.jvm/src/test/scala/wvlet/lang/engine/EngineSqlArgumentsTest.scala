@@ -18,7 +18,7 @@ import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.model.plan.Relation
 import wvlet.uni.test.UniTest
 
-/** NULL comparisons, trim, and argument names of .sql input on the engine */
+/** NULL comparisons, is true, trim, and argument names of .sql input on the engine */
 class EngineSqlArgumentsTest extends UniTest:
   private val conformance = EngineConformance.tpch(OptimizerOptions().withValidatePlans(true))
 
@@ -57,6 +57,23 @@ class EngineSqlArgumentsTest extends UniTest:
           fail(s"${result.message}\n${q}")
       }
     }
+
+  // SqlIsTrueTest checks the SQL generated for these against DuckDB
+  for c <- Seq("is true", "is not true", "is false", "is not false") do
+    for q <- Seq(
+        s"select n_name, (r_regionkey = 1) ${c} as c from nation left join region on n_regionkey = r_regionkey and r_regionkey < 3",
+        s"select n_name from nation left join region on n_regionkey = r_regionkey and r_regionkey < 3 where (r_regionkey = 1) ${c}",
+        s"select count_if((r_regionkey = 1) ${c}) as c from nation left join region on n_regionkey = r_regionkey and r_regionkey < 3",
+        s"select n_name from nation where (select r_name = 'ASIA' from region where r_regionkey = n_regionkey and r_regionkey < 3) ${c}"
+      )
+    do
+      test(s"return DuckDB's rows for ${q}") {
+        sql(q) { rel =>
+          val result = conformance.compare(q, rel)
+          if !result.matched || result.message.startsWith("skipped") then
+            fail(s"${result.message}\n${q}")
+        }
+      }
 
   for q <- Seq(
       "select upper(s => n_name) from nation",

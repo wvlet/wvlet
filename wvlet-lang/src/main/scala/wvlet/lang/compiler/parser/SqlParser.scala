@@ -2150,6 +2150,9 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
                   consume(SqlToken.FROM)
                   val right = additiveExpression()
                   valueExpressionRest(NotDistinctFrom(expr, right, spanFrom(t)))
+                case SqlToken.TRUE | SqlToken.FALSE =>
+                  // Unlike !=, never NULL
+                  valueExpressionRest(DistinctFrom(expr, literal(), spanFrom(t)))
                 case _ =>
                   val right = additiveExpression()
                   valueExpressionRest(NotEq(expr, right, spanFrom(t)))
@@ -2161,9 +2164,13 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
               consume(SqlToken.FROM)
               val right = additiveExpression()
               valueExpressionRest(DistinctFrom(expr, right, spanFrom(t)))
+            case SqlToken.TRUE | SqlToken.FALSE =>
+              // Unlike =, never NULL
+              valueExpressionRest(NotDistinctFrom(expr, literal(), spanFrom(t)))
             case _ =>
               val right = additiveExpression()
               valueExpressionRest(Eq(expr, right, spanFrom(t)))
+          end match
         case SqlToken.LT =>
           consume(SqlToken.LT)
           val right = additiveExpression()

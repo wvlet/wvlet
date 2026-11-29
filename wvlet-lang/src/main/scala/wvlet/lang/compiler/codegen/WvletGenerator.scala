@@ -958,6 +958,25 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
       case _ =>
         f
 
+  /**
+    * SQL's `x is [not] true`, which is never NULL. Wvlet has no such test, and its `is` is `=`,
+    * which is NULL for a NULL x
+    */
+  private def truthTest(e: BinaryExpression, whenNull: Boolean)(using sc: SyntaxContext): Doc =
+    // Parentheses keep x = true from naming an argument
+    val left =
+      e.left match
+        case i: Identifier =>
+          expr(i)
+        case other =>
+          paren(expr(other))
+    val op =
+      if whenNull then
+        "!="
+      else
+        "="
+    text("coalesce") + paren(cl(paren(wl(left, op, expr(e.right))), text(whenNull.toString)))
+
   private def expr(e: Expression)(using sc: SyntaxContext): Doc =
     code(e) {
       e match
@@ -1041,6 +1060,10 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
           wl(operand(child), "is null")
         case IsNotNull(child, _) =>
           wl(operand(child), "is not null")
+        case d @ DistinctFrom(_, _: BooleanLiteral, _) =>
+          truthTest(d, whenNull = true)
+        case d @ NotDistinctFrom(_, _: BooleanLiteral, _) =>
+          truthTest(d, whenNull = false)
         case DistinctFrom(left, right, _) =>
           wl(operand(left), "!=", operand(right))
         case NotDistinctFrom(left, right, _) =>
