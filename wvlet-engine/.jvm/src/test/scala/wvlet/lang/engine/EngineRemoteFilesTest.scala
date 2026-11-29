@@ -765,4 +765,87 @@ class EngineRemoteFilesTest extends UniTest:
     ) shouldBe local
   }
 
+  // A URL is also a relative path: `s3:/bucket/d/k.parquet`
+  private def withShadow[A](body: => A): A =
+    val shadow = Path.of("s3:/bucket/d/k.parquet").toAbsolutePath
+    Files.createDirectories(shadow.getParent)
+    try
+      duckdb(
+        s"copy (select i as k, 1 as g, 1.0::double as v from range(10) t(i)) to '${shadow}' (format parquet)"
+      )
+      body
+    finally
+      Files.deleteIfExists(shadow)
+      Iterator.iterate(shadow.getParent)(_.getParent).take(3).foreach(d => Files.deleteIfExists(d))
+
+  // Ten rows without a key
+  private lazy val nullableKeys: Path =
+    val p = dir.resolve("k.parquet")
+    duckdb(s"""copy (select case when i >= 10 then i end as k, i as g, i * 1.0::double as v
+         |  from range(100) t(i)) to '${p}' (format parquet)""".stripMargin)
+    p
+
+  private def putNullableKeys(): Unit =
+    fresh()
+    val bytes = Files.readAllBytes(nullableKeys)
+    server.put("/d/k.parquet", bytes, Some("\"k1\""))
+    server.put("/bucket/d/k.parquet", bytes, Some("\"k1\""))
+
+  private val kUrls = Seq(s"${server.url}/d/k.parquet", "s3://bucket/d/k.parquet")
+
+  test("should know the columns without NULLs of a remote file as of a local one") {
+    putNullableKeys()
+    def known(path: String): Seq[Boolean] =
+      val src = ParquetSource("k", path, true, s3 = s3)
+      Seq("k", "g", "v", "missing").map(src.noNulls)
+    val local = known(nullableKeys.toString)
+    local shouldBe Seq(false, true, true, false)
+    kUrls.foreach(known(_) shouldBe local)
+  }
+
+  test("should not take a local file at a URL's relative path for the remote file") {
+    putNullableKeys()
+    def rows(path: String): Seq[Seq[Any]] =
+      val e = newEngine
+      e.catalog.register(ParquetSource("keyed", path, true, Seq(Seq("k")), s3 = s3))
+      run("from keyed group by k, g, v agg _.count as c order by g", e)
+    val local = rows(nullableKeys.toString)
+    local.size shouldBe 100
+    withShadow {
+      ParquetSource("k", kUrls.last, true, s3 = s3).noNulls("k") shouldBe false
+      rows(kUrls.last) shouldBe local
+    }
+  }
+
+  test("should read the null counts of the version that a source reads") {
+    putNullableKeys()
+    val src = ParquetSource("k", kUrls.head, true, s3 = s3)
+    src.schema
+    // The new version has no NULL in x, and this source doesn't read it
+    server.put("/d/k.parquet", aBytes, Some("\"k2\""))
+    src.noNulls("k") shouldBe false
+    src.noNulls("g") shouldBe true
+  }
+
+  test("should stop reading null counts on an interrupt") {
+    putNullableKeys()
+    // No strong ETag: the footer isn't kept, so the null counts are read again
+    server.put("/d/k.parquet", Files.readAllBytes(nullableKeys), None)
+    val src = ParquetSource("k", kUrls.head, false)
+    src.schema
+    server.stalled = false
+    server.delayMillis = 0
+    Thread.currentThread().interrupt()
+    val result =
+      try
+        Right(src.noNulls("g"))
+      catch
+        case e: WvletLangException =>
+          Left(e.statusCode)
+      finally
+        Thread.interrupted()
+    // Either the footer was at hand, or the interrupt is reported as a cancel
+    Seq(Right(true), Left(StatusCode.QUERY_CANCELLED)).contains(result) shouldBe true
+  }
+
 end EngineRemoteFilesTest

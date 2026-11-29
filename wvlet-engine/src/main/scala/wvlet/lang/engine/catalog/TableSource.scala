@@ -737,25 +737,31 @@ class ParquetSource(
     else
       folder.exists(_.noNulls(column))
 
-  // From the footer of the file as it is now, not as this source first read it: the file may have
-  // been rewritten since
+  // From the footer of a local file as it is now, not as this source first read it: the file may
+  // have been rewritten since. A remote file's is that of the version this source reads, whose
+  // failures and cancels are the query's
   private def fileHasNoNulls(column: String): Boolean =
-    try
-      val f = ParquetFooterCache.open(path).file
+    if isRemote then
+      hasNoNulls(openFile(footerCache).file, column)
+    else
       try
-        f.schema.field(column) match
-          case Some(p: ParquetField.Primitive) if !p.isRepeated =>
-            f.rowGroups.nonEmpty &&
-            f.rowGroups
-              .forall(
-                _.columns.lift(p.columnIndex).flatMap(_.statistics).exists(_.nullCount.contains(0L))
-              )
-          case _ =>
-            false
-      finally f.close()
-    catch
-      case _: Exception =>
-        false
+        hasNoNulls(ParquetFooterCache.open(path).file, column)
+      catch
+        case _: Exception =>
+          false
+
+  private def hasNoNulls(f: ParquetFile, column: String): Boolean =
+    try
+      f.schema.field(column) match
+        case Some(p: ParquetField.Primitive) if !p.isRepeated =>
+          f.rowGroups.nonEmpty &&
+          f.rowGroups
+            .forall(
+              _.columns.lift(p.columnIndex).flatMap(_.statistics).exists(_.nullCount.contains(0L))
+            )
+        case _ =>
+          false
+    finally f.close()
 
   override def estimatedRows: Option[Long] =
     if isSingleFile then
