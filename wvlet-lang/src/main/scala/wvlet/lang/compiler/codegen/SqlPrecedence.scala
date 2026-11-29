@@ -81,12 +81,18 @@ private[codegen] object SqlPrecedence:
     * The precedence of the operators outside parentheses in the text of a template. A template
     * whose text isn't a scalar expression (e.g., a query, a list) is left as it is
     */
-  private def ofTemplate(parts: List[Expression]): Int =
+  private def ofTemplate(allParts: List[Expression]): Int =
+    val parts = allParts.filter {
+      case s: StringPart =>
+        s.value.trim.nonEmpty
+      case _ =>
+        true
+    }
     parts match
       case List(p) if !p.isInstanceOf[StringPart] =>
         of(p)
       case _ =>
-        val text =
+        ofText(
           parts
             .map {
               case s: StringPart =>
@@ -96,132 +102,165 @@ private[codegen] object SqlPrecedence:
                 " x "
             }
             .mkString
-        ofText(text)
+        )
 
-  private val NonScalar     = Set("select", "with", "from", "values", "distinct", "order", "lambda")
-  private val ComparisonKey = Set("is", "in", "like", "ilike", "between", "similar", "rlike")
+  // Words of text that isn't a scalar expression
+  private val NonScalar = Set(
+    "select",
+    "with",
+    "from",
+    "values",
+    "distinct",
+    "order",
+    "lambda",
+    "as"
+  )
 
+  private val InfixWords = Map(
+    "is"      -> Comparison,
+    "in"      -> Comparison,
+    "like"    -> Comparison,
+    "ilike"   -> Comparison,
+    "between" -> Comparison,
+    "similar" -> Comparison,
+    "rlike"   -> Comparison,
+    "regexp"  -> Comparison,
+    "glob"    -> Comparison,
+    "or"      -> Or,
+    "and"     -> And,
+    "div"     -> Multiplicative,
+    "mod"     -> Multiplicative
+  )
+
+  // The longer operators first, as they are read greedily
+  private val Operators = List(
+    "->>" -> Lowest,
+    "<=>" -> Comparison,
+    "->"  -> Lowest,
+    "::"  -> Atom,
+    "||"  -> Other,
+    "<="  -> Comparison,
+    ">="  -> Comparison,
+    "<>"  -> Comparison,
+    "!="  -> Comparison,
+    "=="  -> Comparison,
+    "//"  -> Multiplicative,
+    "="   -> Comparison,
+    "<"   -> Comparison,
+    ">"   -> Comparison,
+    "+"   -> Additive,
+    "-"   -> Additive,
+    "*"   -> Multiplicative,
+    "/"   -> Multiplicative,
+    "%"   -> Multiplicative
+  )
+
+  private val TokenPattern =
+    """'(?:[^']|'')*'|"(?:[^"]|"")*"|[A-Za-z0-9_][A-Za-z0-9_.]*|[(\[{]|[)\]}]|,|[^\s]""".r
+
+  /** The precedence of SQL text, or Atom if it isn't one complete scalar expression */
   private[codegen] def ofText(sql: String): Int =
-    val s                   = sql.toLowerCase
-    var level               = Atom
-    var depth               = 0
-    var i                   = 0
-    var operand             = false
-    var isScalar            = true
-    def found(p: Int): Unit =
+    var level    = Atom
+    var depth    = 0
+    var betweens = 0
+    // True after a value, where an operator is expected
+    var operand  = false
+    var isScalar = true
+    var prev     = ""
+    var pos      = 0
+
+    def infix(p: Int): Unit =
       if depth == 0 then
+        if !operand && prev != "not" then
+          isScalar = false
         level = math.min(level, p)
       operand = false
-    while i < s.length do
-      val c = s.charAt(i)
-      if c == '\'' || c == '"' then
-        val end = s.indexOf(c, i + 1)
-        i =
-          if end < 0 then
-            s.length
-          else
-            end + 1
-        operand = true
-      else if c.isLetterOrDigit || c == '_' then
-        val start = i
-        while i < s.length &&
-          (s.charAt(i).isLetterOrDigit || s.charAt(i) == '_' || s.charAt(i) == '.')
-        do
-          i += 1
-        val word = s.substring(start, i)
-        if word == "case" then
-          depth += 1
-        else if word == "end" then
-          depth -= 1
-          operand = true
-        else if depth == 0 && NonScalar.contains(word) then
-          isScalar = false
-        else if word == "or" then
-          found(Or)
-        else if word == "and" then
-          // The first `and` at the depth of a between belongs to it
-          if depth == 0 && betweens > 0 then
-            betweens -= 1
-            operand = false
-          else
-            found(And)
-        else if word == "not" then
-          found(
-            if operand then
-              Comparison
-            else
-              Not
-          )
-        else if ComparisonKey.contains(word) then
-          if word == "between" && depth == 0 then
-            betweens += 1
-          found(Comparison)
-        else
-          operand = true
-      else
-        c match
-          case '(' | '[' | '{' =>
-            depth += 1
-            operand = false
-            i += 1
-          case ')' | ']' | '}' =>
-            depth -= 1
-            operand = true
-            i += 1
-          case ',' =>
-            if depth == 0 then
+
+    while pos < sql.length && isScalar do
+      TokenPattern.findPrefixMatchOf(sql.subSequence(pos, sql.length)) match
+        case None =>
+          pos += 1
+        case Some(m) =>
+          val rest  = sql.substring(pos)
+          val op    = Operators.find((o, _) => rest.startsWith(o))
+          val token = op.map(_._1).getOrElse(m.matched).toLowerCase
+          pos += token.length
+          token match
+            case "(" | "[" | "{" =>
+              depth += 1
+              operand = false
+            case ")" | "]" | "}" =>
+              depth -= 1
+              operand = true
+            case "case" =>
+              depth += 1
+            case "end" if depth > 0 =>
+              depth -= 1
+              operand = true
+            case _ if depth > 0 =>
+              ()
+            case "," =>
               isScalar = false
-            operand = false
-            i += 1
-          case '+' | '-' | '*' | '/' | '%' | '=' | '<' | '>' | '!' | '|' | '&' | '^' | '~' | ':' =>
-            val start = i
-            while i < s.length && "+-*/%=<>!|&^~:".indexOf(s.charAt(i)) >= 0 do
-              i += 1
-            s.substring(start, i) match
-              case "+" | "-" =>
-                found(
-                  if operand then
-                    Additive
-                  else
-                    Unary
-                )
-              case "*" | "/" | "//" | "%" =>
-                found(Multiplicative)
-              case "::" =>
-                found(Atom)
-              case "=" | "==" | "<" | ">" | "<=" | ">=" | "<>" | "!=" =>
-                found(Comparison)
-              case "->" | "->>" =>
-                found(Lowest)
-              case _ =>
-                found(Other)
-          case _ =>
-            i += 1
-      end if
+            case "+" | "-" if !operand =>
+              level = math.min(level, Unary)
+            case "not" if prev == "is" =>
+              ()
+            case "not" =>
+              if !operand then
+                level = math.min(level, Not)
+            case "distinct" if prev == "is" || prev == "not" =>
+              ()
+            case "from" if prev == "distinct" =>
+              ()
+            case "and" if betweens > 0 =>
+              betweens -= 1
+              operand = false
+            case w if NonScalar.contains(w) =>
+              isScalar = false
+            case w
+                if InfixWords.contains(w) &&
+                  (operand || prev == "not" || w == "and" || w == "or") =>
+              if w == "between" then
+                betweens += 1
+              infix(InfixWords(w))
+            case w if op.isDefined =>
+              infix(op.get._2)
+            case w if w.head.isLetterOrDigit || "_'\"".indexOf(w.head) >= 0 =>
+              operand = true
+            case w if "|&^~!:#@".indexOf(w.head) >= 0 =>
+              level = math.min(level, Other)
+              operand = false
+            case _ =>
+              operand = true
+          end match
+          prev = token
     end while
-    if isScalar then
+    if isScalar && operand then
       level
     else
       Atom
 
   end ofText
 
-  private val WordsBefore = Set("distinct", "from", "by", "when", "then", "else", "where")
+  private val WordsBefore = Set("select", "distinct", "from", "by", "when", "then", "else", "where")
   private val WordsAfter  = Set("as", "from", "order", "then", "when", "else", "end", "using")
+
+  private val DistinctFromPattern = """(?i)\b(is|not)\s+distinct\s+from$""".r
 
   /**
     * True when the text around a value in a template delimits it, e.g., `f(${x}, 1)` and
     * `cast(${x} as t)`
     */
   def isBounded(before: String, after: String): Boolean =
-    val b          = before.trim
-    val a          = after.trim.toLowerCase
-    val startsHere =
+    val b              = before.trim
+    val a              = after.trim.toLowerCase
+    val isDistinctFrom = DistinctFromPattern.findFirstIn(b).isDefined
+    val startsHere     =
       b.isEmpty || "([,".indexOf(b.last) >= 0 ||
         WordsBefore.contains(b.toLowerCase.reverse.takeWhile(_.isLetter).reverse)
     val endsHere =
       a.isEmpty || ")],".indexOf(a.head) >= 0 || WordsAfter.contains(a.takeWhile(_.isLetter))
-    startsHere && endsHere
+    startsHere && endsHere && !isDistinctFrom
 
   /** The precedence that a value needs where the text of a template doesn't delimit it */
   def neededBetween(before: String, after: String): Int =

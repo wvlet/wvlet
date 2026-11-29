@@ -68,6 +68,9 @@ class SqlOperatorParensTest extends UniTest:
       |def s_not(x: boolean): boolean = sql"not ${x}"
       |def s_max(x: long): long = sql"greatest(${x}, 0)"
       |def s_neg(x: long): long = sql"-${x}"
+      |def s_id(x: long): long = sql"${x}"
+      |def s_df(x: any, y: any): boolean = sql"${x} is distinct from ${y}"
+      |def s_m(x: long): boolean = sql"${x}=-1"
       |def s_case(x: boolean): long = sql"case when ${x} then 1 else 0 end"
       |def s_cast(x: any): string = sql"${x}::varchar"
       |""".stripMargin
@@ -94,6 +97,22 @@ class SqlOperatorParensTest extends UniTest:
         "distinct a + b"                -> SqlPrecedence.Atom,
         "a, b + c"                      -> SqlPrecedence.Atom,
         "a and b between 1 and 2"       -> SqlPrecedence.And,
+        "*"                             -> SqlPrecedence.Atom,
+        "t.*"                           -> SqlPrecedence.Atom,
+        "a + b as s"                    -> SqlPrecedence.Atom,
+        "= 1"                           -> SqlPrecedence.Atom,
+        "and b = 2"                     -> SqlPrecedence.Atom,
+        "a is not null"                 -> SqlPrecedence.Comparison,
+        "a is distinct from b"          -> SqlPrecedence.Comparison,
+        "a is not distinct from b + 1"  -> SqlPrecedence.Comparison,
+        "a=-1"                          -> SqlPrecedence.Comparison,
+        "a <=> b"                       -> SqlPrecedence.Comparison,
+        "a div b"                       -> SqlPrecedence.Multiplicative,
+        "mod(a, b)"                     -> SqlPrecedence.Atom,
+        "a::varchar"                    -> SqlPrecedence.Atom,
+        "'it''s or'"                    -> SqlPrecedence.Atom,
+        "not a and b"                   -> SqlPrecedence.And,
+        "a not between 1 and 2"         -> SqlPrecedence.Comparison,
         "it's"                          -> SqlPrecedence.Atom,
         "1e-3"                          -> SqlPrecedence.Additive
       )
@@ -105,61 +124,67 @@ class SqlOperatorParensTest extends UniTest:
   private val wv     = "from [[1, 2, 3, true, false, null]] as t(a, b, c, p, q, n)"
 
   for (call, expected) <- List(
-      "t_mul(a + b, c)"             -> "(a + b) * c",
-      "t_mul(c, a + b)"             -> "c * (a + b)",
-      "t_sub(a, b - c)"             -> "a - (b - c)",
-      "t_sub(a, b + c)"             -> "a - (b + c)",
-      "t_sub(a - b, c)"             -> "(a - b) - c",
-      "t_mul(a, t_add(b, c))"       -> "a * (b + c)",
-      "t_add(a, b) * c"             -> "(a + b) * c",
-      "t_neg(a + b)"                -> "-(a + b)",
-      "t_neg(-a)"                   -> "-(-a)",
-      "t_neg(t_neg(a))"             -> "-(-a)",
-      "t_eq((a = 1), p)"            -> "(a = 1) = p",
-      "t_eq(p, a = 1)"              -> "p = (a = 1)",
-      "t_eq(p, a = 2)"              -> "p = (a = 2)",
-      "t_eq(a < b, p)"              -> "(a < b) = p",
-      "t_eq(p and q, q)"            -> "(p and q) = q",
-      "t_and(p or q, q)"            -> "(p or q) and q",
-      "t_and(q, p or q)"            -> "q and (p or q)",
-      "t_or(p and q, p)"            -> "(p and q) or p",
-      "t_not(p or q)"               -> "not (p or q)",
-      "t_not(q and q)"              -> "not (q and q)",
-      "t_not(p) = p"                -> "(not p) = p",
-      "t_isnull(a = n)"             -> "(a = n) is null",
-      "t_isnull(p and q)"           -> "(p and q) is null",
-      "t_btw(a + b, 1, c)"          -> "(a + b) between 1 and c",
-      "t_in(a + b)"                 -> "(a + b) in (1, 3)",
-      "s_mul(a + b, c)"             -> "(a + b) * c",
-      "s_mul(c, a + b)"             -> "c * (a + b)",
-      "s_sub(a, b - c)"             -> "a - (b - c)",
-      "s_mul(s_add(a, b), c)"       -> "(a + b) * c",
-      "s_add(a, b) * c"             -> "(a + b) * c",
-      "c * s_add(a, b)"             -> "c * (a + b)",
-      "a - s_sub(b, c)"             -> "a - (b - c)",
-      "-s_add(a, b)"                -> "-(a + b)",
-      "t_mul(s_add(a, b), c)"       -> "(a + b) * c",
-      "s_mul(t_add(a, b), c)"       -> "(a + b) * c",
-      "s_eq(p, a = 1)"              -> "p = (a = 1)",
-      "s_not(p or q)"               -> "not (p or q)",
-      "s_or(p, q) and q"            -> "(p or q) and q",
-      "not s_or(p, q)"              -> "not (p or q)",
-      "s_cast(a + b)"               -> "(a + b)::varchar",
-      "s_cast(-a)"                  -> "(-a)::varchar",
-      "s_neg(-a)"                   -> "-(-a)",
-      "s_neg(-1)"                   -> "-(-1)",
-      "s_mul(-1, -a)"               -> "(-1) * (-a)",
-      "s_max(a + b) * c"            -> "greatest(a + b, 0) * c",
-      "s_case(p or q)"              -> "case when p or q then 1 else 0 end",
-      "s_case(q) + a"               -> "(case when q then 1 else 0 end) + a",
-      "s_add(a, b) between a and c" -> "(a + b) between a and c",
-      "s_add(a, b) in (3)"          -> "(a + b) in (3)",
-      "s_or(p, q) is null"          -> "(p or q) is null",
-      "'x'.concat('y').like('xy')"  -> "('x' || 'y') like 'xy'",
-      "a + b * c"                   -> "a + b * c",
-      "(a + b) * c"                 -> "(a + b) * c",
-      "a - b - c"                   -> "a - b - c",
-      "not a = b and p"             -> "not a = b and p"
+      "t_mul(a + b, c)"              -> "(a + b) * c",
+      "t_mul(c, a + b)"              -> "c * (a + b)",
+      "t_sub(a, b - c)"              -> "a - (b - c)",
+      "t_sub(a, b + c)"              -> "a - (b + c)",
+      "t_sub(a - b, c)"              -> "(a - b) - c",
+      "t_mul(a, t_add(b, c))"        -> "a * (b + c)",
+      "t_add(a, b) * c"              -> "(a + b) * c",
+      "t_neg(a + b)"                 -> "-(a + b)",
+      "t_neg(-a)"                    -> "-(-a)",
+      "t_neg(t_neg(a))"              -> "-(-a)",
+      "t_eq((a = 1), p)"             -> "(a = 1) = p",
+      "t_eq(p, a = 1)"               -> "p = (a = 1)",
+      "t_eq(p, a = 2)"               -> "p = (a = 2)",
+      "t_eq(a < b, p)"               -> "(a < b) = p",
+      "t_eq(p and q, q)"             -> "(p and q) = q",
+      "t_and(p or q, q)"             -> "(p or q) and q",
+      "t_and(q, p or q)"             -> "q and (p or q)",
+      "t_or(p and q, p)"             -> "(p and q) or p",
+      "t_not(p or q)"                -> "not (p or q)",
+      "t_not(q and q)"               -> "not (q and q)",
+      "t_not(p) = p"                 -> "(not p) = p",
+      "t_isnull(a = n)"              -> "(a = n) is null",
+      "t_isnull(p and q)"            -> "(p and q) is null",
+      "t_btw(a + b, 1, c)"           -> "(a + b) between 1 and c",
+      "t_in(a + b)"                  -> "(a + b) in (1, 3)",
+      "s_mul(a + b, c)"              -> "(a + b) * c",
+      "s_mul(c, a + b)"              -> "c * (a + b)",
+      "s_sub(a, b - c)"              -> "a - (b - c)",
+      "s_mul(s_add(a, b), c)"        -> "(a + b) * c",
+      "s_add(a, b) * c"              -> "(a + b) * c",
+      "c * s_add(a, b)"              -> "c * (a + b)",
+      "a - s_sub(b, c)"              -> "a - (b - c)",
+      "-s_add(a, b)"                 -> "-(a + b)",
+      "t_mul(s_add(a, b), c)"        -> "(a + b) * c",
+      "s_mul(t_add(a, b), c)"        -> "(a + b) * c",
+      "s_eq(p, a = 1)"               -> "p = (a = 1)",
+      "s_not(p or q)"                -> "not (p or q)",
+      "s_or(p, q) and q"             -> "(p or q) and q",
+      "not s_or(p, q)"               -> "not (p or q)",
+      "s_cast(a + b)"                -> "(a + b)::varchar",
+      "s_cast(-a)"                   -> "(-a)::varchar",
+      "s_neg(-a)"                    -> "-(-a)",
+      "s_neg(-1)"                    -> "-(-1)",
+      "s_mul(-1, -a)"                -> "(-1) * (-a)",
+      "s_id(a + b) * c"              -> "(a + b) * c",
+      "s_id(s_id(a + b)) * c"        -> "(a + b) * c",
+      "s_df(p, a = 1)"               -> "p is distinct from (a = 1)",
+      "(p) = s_df(a, b)"             -> "p = (a is distinct from b)",
+      "(p) = s_m(a)"                 -> "p = (a = -1)",
+      "sql\"${s_add(a, b)} * ${c}\"" -> "(a + b) * c",
+      "s_max(a + b) * c"             -> "greatest(a + b, 0) * c",
+      "s_case(p or q)"               -> "case when p or q then 1 else 0 end",
+      "s_case(q) + a"                -> "(case when q then 1 else 0 end) + a",
+      "s_add(a, b) between a and c"  -> "(a + b) between a and c",
+      "s_add(a, b) in (3)"           -> "(a + b) in (3)",
+      "s_or(p, q) is null"           -> "(p or q) is null",
+      "'x'.concat('y').like('xy')"   -> "('x' || 'y') like 'xy'",
+      "a + b * c"                    -> "a + b * c",
+      "(a + b) * c"                  -> "(a + b) * c",
+      "a - b - c"                    -> "a - b - c",
+      "not a = b and p"              -> "not a = b and p"
     )
   do
     test(s"keep the operands of ${call}") {
@@ -186,5 +211,44 @@ class SqlOperatorParensTest extends UniTest:
         val sql = generate("q.wv", q)
         (sql, rows(sql)) shouldBe (sql, exp)
     }
+
+  test("leave the fragments of a template as they are") {
+    for (outer, fragment, expected) <- List(
+        ("count(@)", "*", "count(*)"),
+        ("a @", "= 1", "a = 1"),
+        ("a = 1 @", "and b = 2", "a = 1 and b = 2"),
+        ("array_agg(a order by @)", "b desc", "array_agg(a order by b desc)")
+      )
+    do
+      val parts = outer.split("@", -1).toList
+      val e     = wvlet
+        .lang
+        .model
+        .expr
+        .InterpolatedString(
+          wvlet.lang.model.expr.NameExpr.fromString("sql"),
+          List(
+            part(parts.head),
+            wvlet
+              .lang
+              .model
+              .expr
+              .InterpolatedString(
+                wvlet.lang.model.expr.NameExpr.fromString("sql"),
+                List(part(fragment)),
+                wvlet.lang.model.DataType.AnyType,
+                false,
+                wvlet.lang.api.Span.NoSpan
+              ),
+            part(parts.last)
+          ),
+          wvlet.lang.model.DataType.AnyType,
+          false,
+          wvlet.lang.api.Span.NoSpan
+        )
+      SqlGenerator(CodeFormatterConfig(sqlDBType = DBType.DuckDB)).print(e) shouldBe expected
+  }
+
+  private def part(s: String) = wvlet.lang.model.expr.StringPart(s, wvlet.lang.api.Span.NoSpan)
 
 end SqlOperatorParensTest
