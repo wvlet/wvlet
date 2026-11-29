@@ -27,7 +27,7 @@ Lane: Express — a bug fix with a clear diagnosis; the launch prompt leaves the
 - On Scala.js, a case-insensitive ASCII pattern with `\b` folds ASCII only. A non-ASCII one fails.
 - `regexp_like` takes two arguments: DuckDB has no such function, and Snowflake's options differ.
 - **Every registered function declares its argument counts**: registering a scalar function without them doesn't compile, and aggregates and ranking window functions have a table that a test checks for completeness. Other counts, too few included, fail with the function's name and the counts it takes.
-- **Other dropped parts of a call are rejected too**: the ones in Background. `trim(c from s)` is bound by its name instead, as it has one meaning.
+- **Other dropped parts of a call are read or rejected**: a receiver is the first argument, `count_if(x = 1)` is a comparison (the parsers read it as an argument named x), `trim(c from s)` trims `c` from `s`. DISTINCT, FILTER, ORDER BY, and IGNORE NULLS are rejected where they aren't read.
 - Arguments only DuckDB implements (listed in Background) are rejected, and group name lists too. Implementing them is separate work.
 - No `Optimization` toggle, as turning it off would bring the wrong rows back. `design/engine.md` gets the new contract and the engine docs page the new errors.
 - Known limits, listed in the PR for follow-up: Java's `$` also matches before a final newline; `quantile_cont(x, y)`, `lag(x, y)`, and `ntile(y)` read a per-row `y` from one row; on Scala.js, the `\b` fallback above doesn't match K (Kelvin sign) with `k`.

@@ -105,14 +105,11 @@ class WindowCollector(
       throw StatusCode
         .NOT_IMPLEMENTED
         .newException(s"${what} is not supported in the window function ${name}")
-    if f.args.exists(_.isDistinct) then
-      unsupported("DISTINCT")
-    if f.args.exists(_.orderBy.nonEmpty) then
-      unsupported("ORDER BY of an argument")
-    if f.filter.isDefined then
-      unsupported("FILTER")
-    b.rejectNamedArgs(f)
-    val args = (b.columnReceiver(f) ++ Binder.callArgs(f).map(_.value)).map(b.bind)
+    Binder.modifierOf(f).foreach(unsupported)
+    val ignoreNulls = nullTreatment.contains(NullTreatment.IgnoreNulls)
+    if ignoreNulls && !WindowCall.ignoreNullsFunctions.contains(name) then
+      unsupported("IGNORE NULLS")
+    val args = (b.receiver(f) ++ Binder.callArgs(f)).map(b.bind)
     WindowCall.checkArgCount(name, args.size)
     val fname =
       if name == "count" && args.isEmpty then
@@ -144,7 +141,6 @@ class WindowCollector(
               Some(n)
         FrameSpec(fr.frameType == FrameType.RowsFrame, bound(fr.start), bound(fr.end))
       }
-    val ignoreNulls = nullTreatment.contains(NullTreatment.IgnoreNulls)
     WindowCall(
       fname,
       args,

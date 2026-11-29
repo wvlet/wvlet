@@ -370,8 +370,31 @@ object Binder:
       case other =>
         other.children.exists(containsWindow)
 
+  /** The sides of trim(side from s), which the SQL parser passes as an argument */
+  private val TrimSides = Set("leading", "trailing", "both")
+
+  /**
+    * The value of an argument. The parsers read `f(x = 1)` as an argument named x, but the engine's
+    * functions have no parameter names: it is a comparison
+    */
+  def argOf(a: FunctionArg): Expression =
+    a.name match
+      case Some(n) =>
+        Eq(UnquotedIdentifier(n.name, a.span), a.value, a.span)
+      case None =>
+        a.value
+
+  /** The first DISTINCT, ORDER BY, or FILTER of a call */
+  def modifierOf(f: FunctionApply): Option[String] =
+    if f.args.exists(_.isDistinct) then
+      Some("DISTINCT")
+    else if f.args.exists(_.orderBy.nonEmpty) then
+      Some("ORDER BY")
+    else
+      f.filter.map(_ => "FILTER")
+
   /** The arguments of an aggregate or window call; `count(*)` has none */
-  def callArgs(f: FunctionApply): List[FunctionArg] =
+  def callArgs(f: FunctionApply): List[Expression] =
     def isStar(a: FunctionArg): Boolean =
       a.value match
         case _: AllColumns | _: Wildcard =>
@@ -382,7 +405,7 @@ object Binder:
       throw StatusCode
         .INVALID_ARGUMENT
         .newException(s"${functionName(f)} doesn't take * as an argument; only count(*) does")
-    f.args.filterNot(isStar)
+    f.args.filterNot(isStar).map(argOf)
 
   def functionName(f: FunctionApply): String =
     f.base match
@@ -557,19 +580,19 @@ class Binder(
     * the row does not group by that key
     */
   private def bindGrouping(f: FunctionApply, a: AggContext): VExpr =
+    Binder.modifierOf(f).foreach(m => error(s"${m} is not supported in grouping()", f))
     val gid = a
       .groupingId
       .getOrElse(error("grouping() needs GROUP BY ROLLUP, CUBE, or GROUPING SETS", f))
-    val bits =
-      f.args
-        .map { arg =>
-          bindInAgg(arg.value, a) match
-            case ColRef(i, _, _) if i < gid =>
-              i
-            case _ =>
-              error(s"grouping() argument is not a grouping key: ${arg.value}", f)
-        }
-        .toIndexedSeq
+    val bits = (receiver(f) ++ f.args.map(Binder.argOf))
+      .map { arg =>
+        bindInAgg(arg, a) match
+          case ColRef(i, _, _) if i < gid =>
+            i
+          case _ =>
+            error(s"grouping() argument is not a grouping key: ${arg}", f)
+      }
+      .toIndexedSeq
     RowFn(
       "grouping",
       Seq(a.keyRef(gid)),
@@ -588,12 +611,11 @@ class Binder(
 
   /** Bind an aggregate function call (arguments over the aggregation input) */
   def aggCall(f: FunctionApply): AggCall =
-    val name  = functionName(f)
-    val input = inputBinder
-    rejectNamedArgs(f)
+    val name     = functionName(f)
+    val input    = inputBinder
     val args0    = Binder.callArgs(f)
     val distinct = f.args.exists(_.isDistinct)
-    val args     = (input.columnReceiver(f) ++ args0.map(_.value)).map(input.bindExpr)
+    val args     = (receiver(f) ++ args0).map(input.bindExpr)
     Aggregates.checkArgCount(name, args.size)
     val fname =
       if (name == "count") && args.isEmpty then
@@ -1046,33 +1068,20 @@ class Binder(
       case other =>
         structField(bind(other), name)
 
-  /** The engine's functions have no parameter names, so a named argument would be misplaced */
-  def rejectNamedArgs(f: FunctionApply): Unit = f
-    .args
-    .flatMap(_.name)
-    .headOption
-    .foreach(n => error(s"Named argument ${n.name} of ${functionName(f)} is not supported", f))
-
   /**
     * The receiver of a method-style call of an aggregate or window function, `x.f(y)`, which is its
-    * first argument. A name that is no column (a schema, `_`) is not a receiver
+    * first argument. `_` stands for the rows
     */
-  def columnReceiver(f: FunctionApply): List[Expression] =
+  def receiver(f: FunctionApply): List[Expression] =
     f.base match
-      case d: DotRef if isNamePath(d.qualifier) =>
-        val isColumn =
-          try
-            bindExpr(d.qualifier)
-            true
-          catch
-            case _: ColumnNotFound =>
-              false
-        if isColumn then
-          List(d.qualifier)
-        else
-          Nil
       case d: DotRef =>
-        List(d.qualifier)
+        d.qualifier match
+          case _: ContextInputRef =>
+            Nil
+          case i: Identifier if i.leafName == "_" =>
+            Nil
+          case q =>
+            List(q)
       case _ =>
         Nil
 
@@ -1421,11 +1430,7 @@ class Binder(
     * lists (e.g. a column) the body is bound on first use from the element values, once per element
     * type
     */
-  private def bindLambdaCall(
-      name: String,
-      f: FunctionApply,
-      receiverArgs: List[Expression]
-  ): VExpr =
+  private def bindLambdaCall(name: String, f: FunctionApply, callArgs: List[Expression]): VExpr =
     val isReduce =
       name match
         case "list_reduce" | "array_reduce" | "reduce" =>
@@ -1435,7 +1440,7 @@ class Binder(
     val (listArg, lambda, initArg) =
       // The list may be the receiver of a method call: xs.list_transform(x -> x + 1). A reduce
       // may take an initial value last, as DuckDB's list_reduce(xs, f, init)
-      (receiverArgs ++ f.args.map(_.value)) match
+      callArgs match
         case List(l, lam: LambdaExpr) =>
           (l, lam, None)
         case List(l, lam: LambdaExpr, init) if isReduce =>
@@ -1534,12 +1539,13 @@ class Binder(
     * shorter list padded with NULL. As in bindLambdaCall, a list whose element type is unknown at
     * plan time (e.g. a column) has the body bound on first use, once per pair of element types
     */
-  private def bindZipWith(f: FunctionApply, receiverArgs: List[Expression]): VExpr =
-    val (xsArg, ysArg, lambda) = (receiverArgs ++ f.args.map(_.value)) match
-      case List(xs, ys, lam: LambdaExpr) =>
-        (xs, ys, lam)
-      case _ =>
-        error("zip_with expects two lists and a lambda", f)
+  private def bindZipWith(f: FunctionApply, callArgs: List[Expression]): VExpr =
+    val (xsArg, ysArg, lambda) =
+      callArgs match
+        case List(xs, ys, lam: LambdaExpr) =>
+          (xs, ys, lam)
+        case _ =>
+          error("zip_with expects two lists and a lambda", f)
     if lambda.args.size != 2 then
       error("zip_with expects a lambda with 2 parameter(s)", f)
     val xs                                                               = bind(xsArg)
@@ -1651,24 +1657,13 @@ class Binder(
 
   private def bindFunction(f: FunctionApply): VExpr =
     val name = functionName(f)
-    if f.args.exists(_.isDistinct) then
-      error(s"DISTINCT is not supported in the scalar function ${name}", f)
-    if f.args.exists(_.orderBy.nonEmpty) then
-      error(s"ORDER BY is not supported in the scalar function ${name}", f)
-    if f.filter.isDefined then
-      error(s"FILTER is not supported for the scalar function ${name}", f)
-    // The SQL parser passes trim(chars from s) as trim(chars, from = s)
-    val argList =
-      f.args match
-        case List(chars, s) if name == "trim" && s.name.exists(_.name == "from") =>
-          List(s.value, chars.value)
-        case args =>
-          rejectNamedArgs(f)
-          args.map(_.value)
     if Aggregates.isAggregate(name) then
       throw StatusCode
         .INVALID_ARGUMENT
         .newException(s"Aggregate function ${name} is not allowed here")
+    Binder
+      .modifierOf(f)
+      .foreach(m => error(s"${m} is not supported in the scalar function ${name}", f))
     // Method-style call on a receiver: x.fn(args) when fn is not a qualified column
     val receiverArgs: List[Expression] =
       f.base match
@@ -1681,6 +1676,17 @@ class Binder(
           List(d.qualifier)
         case _ =>
           Nil
+    val argList =
+      f.args match
+        // The SQL parser passes trim(chars from s) as trim(chars, from = s)
+        case List(chars, s) if name == "trim" && s.name.exists(_.name == "from") =>
+          chars.value match
+            case i: Identifier if TrimSides.contains(i.leafName.toLowerCase) =>
+              error(s"trim(${i.leafName} from ...) is not supported in the engine", f)
+            case c =>
+              List(s.value, c)
+        case args =>
+          args.map(Binder.argOf)
     name match
       case "cast" | "try_cast" =>
         error(s"Unexpected cast function call", f)
@@ -1748,9 +1754,9 @@ class Binder(
               KeyedFn(unit)(a => intervalOf(unit, a(0).asInstanceOf[Double]))
             )
       case "zip_with" if f.args.exists(_.value.isInstanceOf[LambdaExpr]) =>
-        bindZipWith(f, receiverArgs)
+        bindZipWith(f, receiverArgs ++ argList)
       case _ if LambdaFunctions.contains(name) && f.args.exists(_.value.isInstanceOf[LambdaExpr]) =>
-        bindLambdaCall(name, f, receiverArgs)
+        bindLambdaCall(name, f, receiverArgs ++ argList)
       case "now" if args.isEmpty =>
         Const(currentMicros(), PType.TimestampTz)
       case "date_add" if args.size == 2 =>

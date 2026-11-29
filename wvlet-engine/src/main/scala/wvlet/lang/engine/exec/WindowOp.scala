@@ -78,6 +78,9 @@ object WindowCall:
 
   val rankingFunctions: Set[String] = argCounts.keySet
 
+  /** The functions that read IGNORE NULLS */
+  val ignoreNullsFunctions: Set[String] = Set("first_value", "last_value", "nth_value")
+
   /** Fail unless the ranking or aggregate function takes n arguments */
   def checkArgCount(name: String, n: Int): Unit =
     argCounts.get(name) match

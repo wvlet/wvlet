@@ -173,6 +173,9 @@ class EngineFunctionArgumentsTest extends UniTest:
       "sum(o_custkey) filter (where o_orderkey < 100) over ()"       -> "FILTER",
       "upper(distinct o_clerk)"                                      -> "DISTINCT",
       "upper(o_clerk) filter (where o_orderkey < 100)"               -> "FILTER",
+      "lag(o_custkey) ignore nulls over ()"                          -> "IGNORE NULLS",
+      "trim(both from o_clerk)"                                      -> "trim(",
+      "o_custkeyy.sum(o_orderkey)"                                   -> "o_custkeyy",
       "max(o_custkey, *)"                                            -> "max",
       "count(o_custkey, *)"                                          -> "count",
       "o_custkey.sum(o_orderkey)"                                    -> "sum",
@@ -182,6 +185,28 @@ class EngineFunctionArgumentsTest extends UniTest:
     test(s"reject the unread part of ${call}") {
       rejected(s"select ${call} as r from orders", message)
     }
+
+  /** The only value of a query's rows, for calls whose SQL for DuckDB loses their argument names */
+  private def engineValue(q: String): Any =
+    var v: Any = null
+    sql(q)(rel => v = conformance.engine.execute(rel).rows.next().head)
+    v
+
+  test("compare in an argument of the form x = 1") {
+    engineValue("select count_if(o_orderstatus = 'F') as n from orders") shouldBe
+      engineValue("select count(*) as n from orders where o_orderstatus = 'F'")
+    engineValue("select count(*) as n from orders where coalesce(o_custkey = 1, false)") shouldBe
+      engineValue("select count(*) as n from orders where o_custkey = 1")
+    engineValue("select bool_and(o_custkey = 1) as b from orders") shouldBe false
+  }
+
+  test("read the receiver of a window call over aggregated rows") {
+    val lag          = "lag(o.o_custkey, 1) over (order by o.o_custkey)"
+    val receiver     = "o.o_custkey.lag(1) over (order by o.o_custkey)"
+    def q(e: String) =
+      s"select max(k) as k from (select ${e} as k from orders o group by o.o_custkey) t"
+    engineValue(q(receiver)) shouldBe engineValue(q(lag))
+  }
 
   test("trim the characters of TRIM(c FROM s)") {
     check("select o_orderkey, trim('C' from o_clerk) as t from orders where o_orderkey < 100")
