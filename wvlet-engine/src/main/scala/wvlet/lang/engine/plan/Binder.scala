@@ -1135,17 +1135,36 @@ class Binder(
       case _ =>
         Nil
 
-  private def structField(e: VExpr, name: String): VExpr = RowFn(
-    s"field_${name}",
-    Seq(e),
-    PType.AnyT,
-    a =>
-      a(0) match
-        case m: Map[?, ?] =>
-          m.asInstanceOf[Map[Any, Any]].getOrElse(name, null)
-        case other =>
-          null
-  )
+  /**
+    * The field of a struct (or the value of a map key). A value of another type has no fields, e.g.
+    * a call of an unknown method `s.foo` that the compiler left as is
+    */
+  private def structField(e: VExpr, name: String): VExpr =
+    def fail(typeName: String) =
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          s"Unknown field or function '${name}' for a value of type ${typeName}. If it is a function, check its name, arguments, and the type of the value"
+        )
+    e.ptype match
+      case PType.AnyT | PType.Null =>
+        RowFn(
+          s"field_${name}",
+          Seq(e),
+          PType.AnyT,
+          a =>
+            a(0) match
+              case m: Map[?, ?] =>
+                m.asInstanceOf[Map[Any, Any]].getOrElse(name, null)
+              case null =>
+                null
+              case _: Seq[?] =>
+                fail("array")
+              case other =>
+                fail(other.getClass.getSimpleName)
+        )
+      case t =>
+        fail(t.toDataType.typeName.name)
 
   private def unifyPair(l: VExpr, r: VExpr): (VExpr, VExpr) =
     val t = PType.common(l.ptype, r.ptype)

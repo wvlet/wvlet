@@ -27,6 +27,7 @@ import wvlet.lang.model.Type.ImportType
 import wvlet.lang.model.Type.PackageType
 import wvlet.lang.model.Type.FunctionType
 import wvlet.lang.model.DataType
+import wvlet.lang.model.RelationType
 import wvlet.lang.model.DataType.*
 
 /**
@@ -421,8 +422,14 @@ object TyperRules:
     */
   def dotRefRules(using ctx: Context): PartialFunction[Expression, Expression] = {
     case dotRef: DotRef =>
-      val qualifierType = dotRef.qualifier.tpe
-      val fieldName     = dotRef.name.leafName
+      val qualifierType =
+        (dotRef.qualifier, dotRef.qualifier.tpe) match
+          case (id: Identifier, _: (ErrorType | Type.FunctionType)) =>
+            // Not a column: the qualifier may name a relation in the input, which hides a function
+            RelationType.findRelation(ctx.inputType, id.unquotedValue).getOrElse(id.tpe)
+          case (_, t) =>
+            t
+      val fieldName = dotRef.name.leafName
 
       // Typing is best-effort: an ambiguous method reference (e.g. same-named defs in multiple
       // types with a still-unresolved qualifier) is not a type, not a user error. The inlining
@@ -435,7 +442,7 @@ object TyperRules:
             None
 
       qualifierType match
-        case schema: SchemaType =>
+        case schema: RelationType =>
           // Look up field in schema
           schema.fields.find(_.name.name == fieldName) match
             case Some(field) =>

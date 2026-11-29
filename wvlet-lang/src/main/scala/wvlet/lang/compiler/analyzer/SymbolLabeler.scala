@@ -44,6 +44,7 @@ import wvlet.lang.model.Type.ImportType
 import wvlet.lang.model.Type.PackageType
 import wvlet.lang.model.expr.ArrayConstructor
 import wvlet.lang.model.expr.DotRef
+import wvlet.lang.model.expr.Expression
 import wvlet.lang.model.expr.Identifier
 import wvlet.lang.model.expr.NameExpr
 import wvlet.lang.model.expr.QualifiedName
@@ -197,7 +198,8 @@ object SymbolLabeler extends Phase("symbol-labeler"):
       ft = toFunctionType(t.functionDef, t.functionDef.defContexts),
       body = t.functionDef.expr,
       t.functionDef.defContexts,
-      ctx.compilationUnit
+      ctx.compilationUnit,
+      argDefaults(t.functionDef)
     )
     t.symbol = sym
     sym.tree = t
@@ -301,6 +303,9 @@ object SymbolLabeler extends Phase("symbol-labeler"):
     pkgSymbol
 
   end registerPackageSymbol
+
+  private def argDefaults(f: FunctionDef): Map[TermName, Expression] =
+    f.args.flatMap(a => a.defaultValue.map(a.name -> _)).toMap
 
   private def toFunctionType(f: FunctionDef, defContexts: List[DefContext]): FunctionType =
     FunctionType(
@@ -441,7 +446,8 @@ object SymbolLabeler extends Phase("symbol-labeler"):
                   ft,
                   f.expr,
                   t.defContexts ++ f.defContexts,
-                  ctx.compilationUnit
+                  ctx.compilationUnit,
+                  argDefaults(f)
                 )
                 if !funSym.hasSymbolInfo then
                   funSym.symbolInfo = methodSymbolInfo
@@ -502,7 +508,8 @@ object SymbolLabeler extends Phase("symbol-labeler"):
           ft,
           f.expr,
           t.defContexts ++ f.defContexts,
-          ctx.compilationUnit
+          ctx.compilationUnit,
+          argDefaults(f)
         )
         if !funSym.hasSymbolInfo then
           funSym.symbolInfo = newSymbolInfo

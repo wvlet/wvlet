@@ -267,7 +267,8 @@ object FunctionInliner extends ContextLogSupport:
 
   /**
     * Select the method definition for a bare member reference (a DotRef with no argument list, e.g.
-    * `expr.upper`). Only no-arg variants are considered, but they may coexist with arg-taking
+    * `expr.upper`). Only variants callable without arguments are considered (no-arg variants first,
+    * then those whose parameters all have default values), but they may coexist with arg-taking
     * overloads of the same name (e.g. `mk_string` and `mk_string(separator)`): the Typer resolves a
     * FunctionApply and its base DotRef as one unit, so a DotRef reaching this path is genuinely
     * bare and can never swallow an enclosing call's arguments.
@@ -281,8 +282,8 @@ object FunctionInliner extends ContextLogSupport:
       .collect { case m: MethodSymbolInfo =>
         m
       }
-    val pool = dialectCompatible(candidates, context).filter(_.ft.args.isEmpty)
-    pool.sortBy(variantRank(_, context)).headOption
+    val pool = dialectCompatible(candidates, context).filter(_.isCallableWithoutArgs)
+    pool.sortBy(m => (m.ft.args.nonEmpty, variantRank(m, context))).headOption
 
   /**
     * The maximum depth of nested function/partial-query inlining, used as a safety net against
@@ -450,7 +451,8 @@ object FunctionInliner extends ContextLogSupport:
       .map(_.symbolInfo)
     selectBareMethodVariant(symbolInfos, context)
       .filter { m =>
-        m.body.isDefined && !isEngineNative(m) && !m.owner.symbolInfo.isInstanceOf[TypeSymbolInfo]
+        m.ft.args.isEmpty && m.body.isDefined && !isEngineNative(m) &&
+        !m.owner.symbolInfo.isInstanceOf[TypeSymbolInfo]
       }
       .map(m => inlineFunctionBody(id, m, Nil))
 
@@ -490,35 +492,48 @@ object FunctionInliner extends ContextLogSupport:
           context.sourceLocationAt(base.span)
         )
 
+    def bind(e: Expression, args: List[(TermName, Expression)]): Expression = e
+      .transformUpExpression {
+        case th: This =>
+          base match
+            case d: DotRef =>
+              // Replace ${this} with ${qual} in DotRef(qual, method)
+              d.qualifier
+            case _ =>
+              th
+        case i: Identifier =>
+          // Replace function arguments to the resolved args
+          args.find(_._1 == i.toTermName) match
+            case Some((_, expr)) =>
+              expr
+            case None =>
+              i
+      }
+
+    // Parameters without an argument take their default values, which may read `this` and the
+    // parameters before them
+    val boundArgs =
+      m.ft
+        .args
+        .foldLeft(resolvedArgs) { (args, param) =>
+          m.argDefaults.get(param.name) match
+            case Some(default) if !args.exists(_._1 == param.name) =>
+              args :+ (param.name -> bind(default, args))
+            case _ =>
+              args
+        }
     val newExpr: Expression =
       m.body match
         case Some(methodBody) =>
           // Substitute-first: bind `this` and the arguments resolved in the caller's frame
-          val substituted = methodBody
-            .transformUpExpression {
-              case th: This =>
-                base match
-                  case d: DotRef =>
-                    // Replace ${this} with ${qual} in DotRef(qual, method)
-                    d.qualifier
-                  case _ =>
-                    th
-              case i: Identifier =>
-                // Replace function arguments to the resolved args
-                resolvedArgs.find(_._1 == i.toTermName) match
-                  case Some((_, expr)) =>
-                    expr
-                  case None =>
-                    i
-            }
-            .transformUpExpression {
-              // A template may apply a lambda argument, e.g. ${f(this[i], other[i])}: substitute
-              // the call arguments for the lambda parameters (beta reduction), so that an engine
-              // without lambda values (DuckDB) gets plain SQL
-              case FunctionApply(l: LambdaExpr, args, None, None, None, _)
-                  if l.args.size == args.size && args.forall(_.isPlainArg) =>
-                applyLambda(l, args.map(_.value))
-            }
+          val substituted = bind(methodBody, boundArgs).transformUpExpression {
+            // A template may apply a lambda argument, e.g. ${f(this[i], other[i])}: substitute
+            // the call arguments for the lambda parameters (beta reduction), so that an engine
+            // without lambda values (DuckDB) gets plain SQL
+            case FunctionApply(l: LambdaExpr, args, None, None, None, _)
+                if l.args.size == args.size && args.forall(_.isPlainArg) =>
+              applyLambda(l, args.map(_.value))
+          }
           // Then inline function calls nested in the body, with this function on the active path
           // so that self-referential or mutually recursive definitions are detected. This must be
           // a top-down traversal: a bottom-up one would visit the base DotRef of a member call

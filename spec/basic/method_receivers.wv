@@ -1,0 +1,32 @@
+-- A method resolves on a column qualified with a table alias
+from [['a', 2.6]] as mr(s, x)
+where mr.s.upper = 'A'
+select mr.s.upper as u, mr.s.upper.lower as l, mr.x.round(0) as r
+
+test _.rows should be [['A', 'a', 3.0]]
+
+-- On both sides of a join
+from [['a']] as mr1(s)
+join [['bb']] as mr2(s) on mr1.s.upper = 'A'
+select mr1.s.upper as u, mr2.s.length as n
+
+test _.rows should be [['A', 2]]
+
+-- A grouping key is one value, and another column is an array
+from [[4, 1], [4, 9]] as mr3(k, v)
+group by mr3.k
+agg mr3.k.sqrt as root, mr3.v.max.sqrt as top
+
+test _.rows should be [[4, 2.0, 3.0]]
+
+from [[4]] as mr4(k)
+group by mr4.k as key
+agg mr4.k.sqrt as root
+
+test _.rows should be [[4, 2.0]]
+
+-- Parameters with default values may be left out
+from [[2.6]] as mr5(x)
+select x.round as a, x.round() as b, x.round(0) as c, x.round.sqrt.round as d
+
+test _.rows should be [[3.0, 3.0, 3.0, 2.0]]

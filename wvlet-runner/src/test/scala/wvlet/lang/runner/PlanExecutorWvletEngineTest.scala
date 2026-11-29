@@ -71,6 +71,20 @@ class PlanExecutorWvletEngineTest extends UniTest:
     WvletEngineSession.isInProcess(engineConfig.withType("duckdb")) shouldBe false
   }
 
+  test("report an unknown method of a value instead of returning NULL") {
+    Seq(
+      "from [['a']] as t(s) select s.nosuch as a"      -> "string",
+      "from [['a']] as t(s) select t.s.nosuch as a"    -> "string",
+      "from [[[1, 2]]] as t(xs) select xs.nosuch as a" -> "array"
+    ).foreach { (query, typeName) =>
+      val e = intercept[WvletLangException] {
+        run(query).getAllErrors.headOption.foreach(e => throw e)
+      }
+      e.getMessage shouldContain
+        s"Unknown field or function 'nosuch' for a value of type ${typeName}"
+    }
+  }
+
   test("execute a query on the engine") {
     val result = run("""from [[1, 'a'], [2, 'b'], [3, 'c']] as t(id, name)
                        |where id >= 2
