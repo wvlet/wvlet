@@ -374,24 +374,29 @@ class MorselOp(
         tailDone = true
         startTails()
       else
-        inFlight.dequeue() match
+        inFlight.head match
           case Item.Task(h, last, grant) =>
+            // Taken once it has ended: when the wait is interrupted, `close` waits for it too,
+            // before it drops what the task reads
+            current = h.get().iterator
+            inFlight.dequeue()
             running -= 1
-            try current = h.get().iterator
-            finally
-              if grant != null then
-                grant.release()
+            if grant != null then
+              grant.release()
             if last != null then
               // Every part of its segment has finished: release what the splits hold
               last.close()
               opened -= last
           case Item.OnCaller(seg) =>
+            inFlight.dequeue()
             streaming =
               PipelineStream.withCurrent(PipelineStream.part(segmentIndex(seg), 0)) {
                 seg.pipeline(seg.scan)
               }
           case Item.Stream(run) =>
+            inFlight.dequeue()
             streaming = run()
+      end if
     end while
     current.next()
 

@@ -171,4 +171,51 @@ class MorselOpTest extends UniTest:
       (0L until 100L by 2L)
   }
 
+  test("should wait, when interrupted, for the part whose result it was waiting for") {
+    // One part takes long: the reader waits for it when it is interrupted. Closing must wait for
+    // that part too before it releases what the parts read
+    val events  = java.util.concurrent.ConcurrentLinkedQueue[String]()
+    val started = java.util.concurrent.CountDownLatch(1)
+    val runs    = java.util.concurrent.atomic.AtomicInteger(0)
+    val op      = MorselOp(
+      ScanOp(Splittable(3), schema, None, None),
+      x =>
+        if runs.getAndIncrement() == 0 then
+          started.countDown()
+          Thread.sleep(700)
+          events.add("part ended")
+        x
+      ,
+      schema,
+      runner,
+      Nil,
+      List(() =>
+        events.add("released")
+        ()
+      )
+    )
+    val error = StringBuilder()
+    val t     =
+      new Thread:
+        override def run(): Unit =
+          try
+            QueryToken.asQuery { token =>
+              try op.drain()
+              finally QueryToken.closing(token)(op.close())
+            }
+          catch
+            case e: wvlet.lang.api.WvletLangException =>
+              error.append(e.statusCode.toString)
+    t.start()
+    started.await(10, java.util.concurrent.TimeUnit.SECONDS)
+    // Let the reader reach its wait for the part
+    Thread.sleep(200)
+    t.interrupt()
+    t.join(10000)
+    error.toString shouldBe "QUERY_CANCELLED"
+    // A part that closing didn't wait for ends later
+    Thread.sleep(800)
+    events.toArray.toSeq shouldBe Seq("part ended", "released")
+  }
+
 end MorselOpTest
