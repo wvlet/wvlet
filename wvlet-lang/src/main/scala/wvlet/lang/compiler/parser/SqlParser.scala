@@ -2113,6 +2113,17 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
       case _ =>
         valueExpression()
 
+  /**
+    * Eq and NotEq with a bare NullLiteral are Wvlet's null checks. In SQL `x = null` is never true,
+    * so keep it a comparison with the parenthesized NULL
+    */
+  private def nullOperand(e: Expression): Expression =
+    e match
+      case n: NullLiteral =>
+        ParenthesizedExpression(n, n.span)
+      case _ =>
+        e
+
   def valueExpression(): Expression =
     def valueExpressionRest(expr: Expression): Expression =
       val t = scanner.lookAhead()
@@ -2120,11 +2131,11 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
         case SqlToken.EQ =>
           consume(SqlToken.EQ)
           val right = additiveExpression()
-          valueExpressionRest(Eq(expr, right, spanFrom(t)))
+          valueExpressionRest(Eq(expr, nullOperand(right), spanFrom(t)))
         case SqlToken.NEQ | SqlToken.NEQ2 =>
           consumeToken()
           val right = additiveExpression()
-          valueExpressionRest(NotEq(expr, right, spanFrom(t)))
+          valueExpressionRest(NotEq(expr, nullOperand(right), spanFrom(t)))
         case SqlToken.IS =>
           consume(SqlToken.IS)
           scanner.lookAhead().token match
@@ -2456,6 +2467,12 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
         case _ =>
           val nameOrArg = expression()
           nameOrArg match
+            // Named argument `arg => value` or `arg := value`
+            case i: Identifier
+                if scanner.lookAhead().token == SqlToken.R_DOUBLE_ARROW ||
+                  scanner.lookAhead().token == SqlToken.COLON_EQ =>
+              consumeToken()
+              (Some(Name.termName(i.leafName)), expression(), false)
             // Check for named argument `arg = value`
             case i: Identifier if isNamed && scanner.lookAhead().token == SqlToken.EQ =>
               consume(SqlToken.EQ)
@@ -2719,6 +2736,10 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
                   consume(SqlToken.FROM)
                   val fromExpr = expression()
                   (Some(firstExpr), fromExpr)
+                case SqlToken.COMMA if trimType.isEmpty =>
+                  // trim(string, chars)
+                  consume(SqlToken.COMMA)
+                  (Some(expression()), firstExpr)
                 case _ =>
                   // No FROM clause, firstExpr is the string to trim
                   (None, firstExpr)

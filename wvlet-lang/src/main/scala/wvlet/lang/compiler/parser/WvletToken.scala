@@ -127,6 +127,7 @@ enum WvletToken(val tokenType: TokenType, val str: String):
   case L_ARROW        extends WvletToken(Op, "<-")
   case R_ARROW        extends WvletToken(Op, "->")
   case R_DOUBLE_ARROW extends WvletToken(Op, "=>")
+  case COLON_EQ       extends WvletToken(Op, ":=")
 
   // Special keywords
   case EQ   extends WvletToken(Op, "=")

@@ -608,51 +608,23 @@ object FunctionInliner extends ContextLogSupport:
       case m: MethodSymbolInfo =>
         val functionArgTypes = m.ft.args
         val paramNames       = functionArgTypes.map(_.name)
+        val varArgs          =
+          functionArgTypes
+            .collect {
+              case a if a.dataType.isInstanceOf[VarArgType] =>
+                a.name
+            }
+            .toSet
         // Mapping function arguments aligned to the function definition
-        var index        = 0
-        val resolvedArgs = List.newBuilder[(TermName, Expression)]
-
-        def mapArg(args: List[FunctionArg]): Unit =
-          if !args.isEmpty then
-            args.head match
-              case FunctionArg(None, expr, _, _, span, _) =>
-                if index >= functionArgTypes.length then
-                  throw StatusCode
-                    .SYNTAX_ERROR
-                    .newException("Too many arguments", context.sourceLocationAt(span))
-                val argType = functionArgTypes(index)
-                argType.dataType match
-                  case VarArgType(elemType) =>
-                    index += 1
-                    resolvedArgs += argType.name -> ListExpr(args.map(_.withoutName), span)
-                  // all args are consumed
-                  case _ =>
-                    index += 1
-                    resolvedArgs += argType.name -> expr
-                    mapArg(args.tail)
-              case FunctionArg(Some(argName), expr, _, _, span, _) =>
-                functionArgTypes.find(_.name == argName) match
-                  case Some(argType) =>
-                    argType.dataType match
-                      case VarArgType(elemType) =>
-                        resolvedArgs += argName -> ListExpr(args.map(_.withoutName), expr.span)
-                      // all args are consumed
-                      case _ =>
-                        resolvedArgs += argName -> expr
-                        mapArg(args.tail)
-                  case None =>
-                    throw StatusCode
-                      .SYNTAX_ERROR
-                      .newException(
-                        s"Unknown argument name: ${argName}",
-                        context.sourceLocationAt(span)
-                      )
-
-        // Resolve function arguments
-        mapArg(f.args.map(_.bindTo(paramNames)))
+        val resolvedArgs = bindArgs(f.args, paramNames, varArgs).map {
+          case (name, List(arg)) if !varArgs.contains(name) =>
+            name -> arg.value
+          case (name, args) =>
+            name -> ListExpr(args, args.head.span)
+        }
 
         // Resolve identifiers in the function body with the given function arguments
-        val expr = inlineFunctionBody(f.base, m, resolvedArgs.result(), activeFunctions)
+        val expr = inlineFunctionBody(f.base, m, resolvedArgs, activeFunctions)
 
         f.window match
           case Some(w) =>
@@ -780,39 +752,73 @@ object FunctionInliner extends ContextLogSupport:
     .asInstanceOf[Relation]
 
   /**
+    * Assign the arguments of a call to the parameters of its definition. A positional argument
+    * takes the first parameter that has no argument yet and that no later argument names after a
+    * named one; a variable-length parameter takes the rest of the arguments.
+    */
+  private def bindArgs(
+      args: List[FunctionArg],
+      params: Seq[TermName],
+      varArgs: Set[TermName] = Set.empty
+  )(using context: Context): List[(TermName, List[FunctionArg])] =
+    def fail(message: String, arg: FunctionArg): Nothing =
+      throw StatusCode.SYNTAX_ERROR.newException(message, context.sourceLocationAt(arg.span))
+
+    @annotation.tailrec
+    def loop(
+        rest: List[FunctionArg],
+        bound: List[(TermName, List[FunctionArg])],
+        afterNamed: Boolean
+    ): List[(TermName, List[FunctionArg])] =
+      rest match
+        case Nil =>
+          bound.reverse
+        case arg :: tail =>
+          val taken = bound.map(_._1).toSet
+          val param =
+            arg.name match
+              case Some(n) =>
+                if !params.contains(n) then
+                  fail(s"Unknown argument name: ${n}", arg)
+                if taken.contains(n) then
+                  fail(s"Duplicate argument for parameter '${n}'", arg)
+                n
+              case None =>
+                val named =
+                  if afterNamed then
+                    rest.flatMap(_.name).toSet
+                  else
+                    Set.empty[TermName]
+                params
+                  .find(p => !taken.contains(p) && !named.contains(p))
+                  .getOrElse(fail("Too many arguments", arg))
+          if varArgs.contains(param) then
+            ((param -> rest.map(_.withoutName)) :: bound).reverse
+          else
+            loop(tail, (param -> List(arg.withoutName)) :: bound, afterNamed || arg.name.isDefined)
+
+    loop(args.map(_.bindTo(params)), Nil, false)
+
+  end bindArgs
+
+  /**
     * Substitute parameter references in the partial query body with actual argument values.
     */
-  private def substituteParams(
-      body: Relation,
-      params: List[DefArg],
-      args: List[Expression]
+  private def substituteParams(body: Relation, params: List[DefArg], args: List[Expression])(using
+      context: Context
   ): Relation =
     // Create a mapping from parameter names to argument values
     val paramNames = params.map(_.name)
-    val boundArgs  = args.map {
-      case f: FunctionArg =>
-        f.bindTo(paramNames)
-      case arg =>
-        arg
-    }
-    // Positional arguments fill the parameters that no argument names
-    val named =
-      boundArgs
-        .collect { case f: FunctionArg =>
-          f.name
-        }
-        .flatten
-        .toSet
-    val positional = paramNames.filterNot(named.contains).iterator
     val paramMap   =
-      boundArgs
-        .map {
-          case arg: FunctionArg =>
-            arg.name.getOrElse(positional.next()) -> arg.withoutName
-          case arg =>
-            positional.next() -> arg
-        }
-        .toMap
+      bindArgs(
+        args.map {
+          case f: FunctionArg =>
+            f
+          case e =>
+            FunctionArg(None, e, span = e.span)
+        },
+        paramNames
+      ).map((name, args) => name -> args.head).toMap
     // The caller checked the number of arguments
     paramNames
       .find(!paramMap.contains(_))

@@ -258,7 +258,7 @@ class SqlArgumentComparisonTest extends UniTest:
       fromWv(
         "def q(lo: int, hi: int) = where k >= lo and k <= hi\nfrom [[1]] as t(k) | q(lo = 1, lo = 2)"
       )
-    }.getMessage shouldContain "Missing argument for parameter 'hi'"
+    }.getMessage shouldContain "Duplicate argument for parameter 'lo'"
   }
 
   test("print a named variable-length argument by its values") {
@@ -296,6 +296,101 @@ class SqlArgumentComparisonTest extends UniTest:
         |from m(lo = 3)
         |""".stripMargin)
     rows(sql) shouldBe List(List("3"))
+  }
+
+  test("keep SQL comparisons with NULL unknown") {
+    for e <- List(
+        "x = null",
+        "x <> null",
+        "null = x",
+        "x = (null)",
+        "x is null",
+        "x is not null",
+        "count_if(x = null) over ()",
+        "case when x = null then 1 else 2 end",
+        "coalesce(x != null, false)"
+      )
+    do
+      val q   = s"select ${e} as r from ${data}(k, x, v) order by k"
+      val sql = fromSql(q)
+      (sql, rows(sql)) shouldBe (sql, rows(q))
+    for c <- List("x = null", "x <> null", "not (x = null)") do
+      val q   = s"select count(*) as r from ${data}(k, x, v) where ${c}"
+      val sql = fromSql(q)
+      (sql, rows(sql)) shouldBe (sql, rows(q))
+    // Wvlet's = null is a null check
+    val wv = fromWv("from [['a'], [null]] as t(x)\nwhere x = null\nagg _.count as r")
+    rows(wv) shouldBe List(List("1"))
+  }
+
+  test("bind positional arguments around named ones") {
+    for call <- List("add2(a = 1, 2)", "add2(b = 2, 1)", "add2(1, b = 2)", "add2(b => 2, a := 1)")
+    do
+      val sql = fromWv(s"${defs}\nfrom [[1, 2]] as t(k, v)\nselect ${call} as r")
+      (sql, rows(sql)) shouldBe (sql, List(List("21")))
+    for (call, message) <- List(
+        "add2(1, a = 2)"     -> "Duplicate argument for parameter 'a'",
+        "add2(a = 1, a = 2)" -> "Duplicate argument for parameter 'a'",
+        "add2(1, c => 2)"    -> "Unknown argument name: c",
+        "add2(1, 2, 3)"      -> "Too many arguments"
+      )
+    do
+      intercept[WvletLangException] {
+        fromWv(s"${defs}\nfrom [[1, 2]] as t(k, v)\nselect ${call} as r")
+      }.getMessage shouldContain message
+  }
+
+  test("keep a comparison when converting SQL to Wvlet") {
+    def toWv(q: String, name: String = "q.sql"): String =
+      val unit = CompilationUnit(SourceFile.fromString(name, q))
+      WvletGenerator().print(wvlet.lang.compiler.parser.ParserPhase.parseOnly(unit))
+    toWv("select pick(a = 1, 5) from t") shouldContain "pick((a = 1), 5)"
+    toWv("select f(a => 1, b := 2) from t") shouldContain "f(a => 1, b => 2)"
+    toWv("select x = null, f(x = null) from t") shouldContain "f((x = (null)))"
+    val named = toWv("from t\nselect pick(a = 1, (b = 2), x is null)", "q.wv")
+    named shouldContain "pick(a = 1, (b = 2), x is null)"
+    toWv(named, "q.wv") shouldBe named
+  }
+
+  test("pass arguments named with => and :=") {
+    val st = duckdb.createStatement()
+    st.execute("create or replace macro named_args(a, b := 1) as a + 10 * b")
+    st.execute("create or replace macro named_rows(n, m := 1) as table select n + m as r")
+    st.close()
+    for q <- List(
+        "select named_args(1, b => 5) as r",
+        "select named_args(1, b := 5) as r",
+        "select struct_pack(a := 1, b := 'x') as r",
+        "select * from named_rows(1, m => 5)",
+        "select * from named_rows(1, m := 5)",
+        "select struct_pack(a := k = 1) as r from (values (1)) t(k)"
+      )
+    do
+      val sql = fromSql(q)
+      (sql, rows(sql)) shouldBe (sql, rows(q))
+    for wv <- List(
+        "from named_rows(1, m => 5)",
+        "from named_rows(1, m := 5)",
+        "from named_rows(1, m = 5)"
+      )
+    do
+      rows(fromWv(wv)) shouldBe List(List("6"))
+    val sql = fromWv("from [[1]] as t(k)\nselect named_args(k, b => 5) as r")
+    (sql, rows(sql)) shouldBe (sql, List(List("51")))
+    for db <- List(DBType.Trino, DBType.Snowflake) do
+      normalized(fromSql("select f(a => 1, b := g(c => 2)) from t", db)) shouldContain
+        "f(a => 1, b => g(c => 2))"
+  }
+
+  test("trim the characters of a second argument") {
+    for q <- List(
+        "select trim('xaxx', 'x') as r",
+        "select trim(s, c) as r from (values ('abca', 'a'), (null, 'a'), ('a', null)) t(s, c)",
+        "select trim(concat('x', s), 'xy') as r from (values ('yay')) t(s)"
+      )
+    do
+      val sql = fromSql(q)
+      (sql, rows(sql)) shouldBe (sql, rows(q))
   }
 
 end SqlArgumentComparisonTest

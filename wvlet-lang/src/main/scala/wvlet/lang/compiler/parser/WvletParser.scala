@@ -4005,6 +4005,13 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
         // `x is null` is also parsed as Eq, but doesn't name an argument
         val hasName = scanner.peekAhead(2).lift(1).exists(_.token == WvletToken.EQ)
         expression() match
+          case i: Identifier
+              if scanner.lookAhead().token == WvletToken.R_DOUBLE_ARROW ||
+                scanner.lookAhead().token == WvletToken.COLON_EQ =>
+            // `x => v` and `x := v` always name an argument
+            consumeToken()
+            val v = expression()
+            FunctionArg(Some(Name.termName(i.leafName)), v, isDistinct, Nil, spanFrom(t))
           case Eq(i: Identifier, v, _) if hasName && isNamed =>
             FunctionArg(Some(Name.termName(i.leafName)), v, isDistinct, Nil, spanFrom(t))
           case e @ Eq(i: Identifier, _, _) if hasName =>

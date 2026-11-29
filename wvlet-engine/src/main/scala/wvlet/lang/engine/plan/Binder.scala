@@ -374,13 +374,14 @@ object Binder:
   private val TrimSides = Set("leading", "trailing", "both")
 
   /**
-    * The value of an argument. The engine's functions have no parameter names, so an argument a
-    * parser named is a comparison
+    * The value of an argument. The engine's functions have no parameter names
     */
   def argOf(a: FunctionArg): Expression =
     a.name match
       case Some(n) =>
-        Eq(UnquotedIdentifier(n.name, a.span), a.value, a.span)
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(s"The engine's functions have no argument named ${n.name}")
       case None =>
         a.value
 

@@ -915,6 +915,20 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
     * and everything after it would be re-parsed as part of the last branch. Wrap them in
     * parentheses to preserve the expression boundary
     */
+  /**
+    * An argument of a scalar or aggregate call, where `x = v` names an argument if the function has
+    * a parameter x
+    */
+  private def callArg(a: FunctionArg)(using sc: SyntaxContext): Doc =
+    (a.name, a.value) match
+      case (Some(n), v) =>
+        wl(text(n.name), text("=>"), expr(a.withoutName))
+      case (None, Eq(_: Identifier, right, _))
+          if a.paramName.isEmpty && !right.isInstanceOf[NullLiteral] =>
+        expr(a.copy(value = ParenthesizedExpression(a.value, a.value.span)))
+      case _ =>
+        expr(a)
+
   private def operand(e: Expression)(using sc: SyntaxContext): Doc =
     e match
       case _: CaseExpr | _: IfExpr =>
@@ -965,7 +979,7 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
                     expr(BackQuotedIdentifier(d.unquotedValue, d.dataType, d.span))
                   case other =>
                     expr(other)
-              val args = paren(cl(f.args.map(x => expr(x))))
+              val args = paren(cl(f.args.map(x => callArg(x))))
               val w    = f.window.map(x => expr(x))
               val stem = base + args
               wl(stem, w)
