@@ -374,8 +374,8 @@ object Binder:
   private val TrimSides = Set("leading", "trailing", "both")
 
   /**
-    * The value of an argument. The parsers read `f(x = 1)` as an argument named x, but the engine's
-    * functions have no parameter names: it is a comparison
+    * The value of an argument. The engine's functions have no parameter names, so an argument a
+    * parser named is a comparison
     */
   def argOf(a: FunctionArg): Expression =
     a.name match

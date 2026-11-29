@@ -340,18 +340,49 @@ case class WindowApply(
   override def children: Seq[Expression]          = Seq(base, window)
   override protected def structuralType: DataType = base.dataType
 
+/**
+  * An argument of a call.
+  *
+  * @param name
+  *   the name of the argument, when the syntax makes it one (e.g. table functions, `run flow`)
+  * @param paramName
+  *   set for `x = v` in a call that may or may not declare a parameter x. The value is the
+  *   comparison `x = v`, and only the code that binds arguments to declared parameters reads this,
+  *   through [[bindTo]]
+  */
 case class FunctionArg(
     name: Option[TermName] = None,
     value: Expression,
     isDistinct: Boolean = false,
     orderBy: List[SortItem] = Nil,
-    span: Span
+    span: Span,
+    paramName: Option[TermName] = None
 ) extends Expression:
+  /**
+    * This argument for a definition with the given parameters: `x = v` names the argument if x is a
+    * parameter, and is a comparison otherwise
+    */
+  def bindTo(params: Seq[TermName]): FunctionArg =
+    (paramName, value) match
+      case (Some(n), eq: Eq) if params.contains(n) =>
+        copy(name = paramName, value = eq.right, paramName = None)
+      case _ =>
+        this
+
+  /** The argument as a positional one */
+  def withoutName: FunctionArg =
+    if name.isEmpty then
+      this
+    else
+      copy(name = None)
+
   /** True when the argument is a bare value: no name, no DISTINCT and no ORDER BY */
   def isPlainArg: Boolean = name.isEmpty && !isDistinct && orderBy.isEmpty
 
   override def children: Seq[Expression]          = value +: orderBy
   override protected def structuralType: DataType = value.dataType
+
+end FunctionArg
 
 case class ArrayAccess(arrayExpr: Expression, index: Expression, span: Span) extends Expression:
   override def children: Seq[Expression] = Seq(arrayExpr, index)
