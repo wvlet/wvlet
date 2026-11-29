@@ -2306,32 +2306,42 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           }
         wl("over", paren(wl(s.result())))
       case Eq(left, n: NullLiteral, _) =>
-        wl(expr(left), "is null")
+        wl(operand(left, SqlPrecedence.Other), "is null")
       case NotEq(left, n: NullLiteral, _) =>
-        wl(expr(left), "is not null")
+        wl(operand(left, SqlPrecedence.Other), "is not null")
       case IsNull(child, _) =>
-        wl(expr(child), "is null")
+        wl(operand(child, SqlPrecedence.Other), "is null")
       case IsNotNull(child, _) =>
-        wl(expr(child), "is not null")
+        wl(operand(child, SqlPrecedence.Other), "is not null")
       case DistinctFrom(left, right, _) =>
-        wl(expr(left), "is distinct from", expr(right))
+        wl(
+          operand(left, SqlPrecedence.Other),
+          "is distinct from",
+          operand(right, SqlPrecedence.Other)
+        )
       case NotDistinctFrom(left, right, _) =>
-        wl(expr(left), "is not distinct from", expr(right))
+        wl(
+          operand(left, SqlPrecedence.Other),
+          "is not distinct from",
+          operand(right, SqlPrecedence.Other)
+        )
       case a: ArithmeticUnaryExpr =>
         a.sign match
           case Sign.NoSign =>
             expr(a.child)
           case Sign.Positive =>
-            text("+") + expr(a.child)
+            text("+") + operand(a.child, SqlPrecedence.Atom)
           case Sign.Negative =>
-            text("-") + expr(a.child)
+            text("-") + operand(a.child, SqlPrecedence.Atom)
       case l: LikeExpression =>
         val escapeClause = l.escape.map(e => ws + text("ESCAPE") + ws + expr(e)).getOrElse(empty)
-        expr(l.left) + ws + text(l.operatorName) + ws + expr(l.right) + escapeClause
+        operand(l.left, SqlPrecedence.Other) + ws + text(l.operatorName) + ws +
+          operand(l.right, SqlPrecedence.Other) + escapeClause
       case r: RLikeExpression =>
         // Handle RLIKE based on database support
         if dbType.supportRLike then
-          expr(r.left) + ws + text(r.operatorName) + ws + expr(r.right)
+          operand(r.left, SqlPrecedence.Other) + ws + text(r.operatorName) + ws +
+            operand(r.right, SqlPrecedence.Other)
         else
           // For databases that don't support RLIKE (e.g., DuckDB), use regexp_matches
           r match
@@ -2341,9 +2351,18 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
               text("NOT") + ws + text("regexp_matches") + paren(cl(expr(r.left), expr(r.right)))
       case c: LogicalConditionalExpression =>
         // For adding optional newlines for AND/OR
-        expr(c.left) + wsOrNL + text(c.operatorName) + ws + expr(c.right)
+        val p = SqlPrecedence.of(c)
+        operand(c.left, p) + wsOrNL + text(c.operatorName) + ws + operand(c.right, p)
+      case a: ArithmeticBinaryExpr =>
+        // Operators of the same level associate to the left
+        val p = SqlPrecedence.of(a)
+        wl(operand(a.left, p), a.operatorName, operand(a.right, p + 1))
       case b: BinaryExpression =>
-        wl(expr(b.left), b.operatorName, expr(b.right))
+        wl(
+          operand(b.left, SqlPrecedence.Other),
+          b.operatorName,
+          operand(b.right, SqlPrecedence.Other)
+        )
       case s: StringPart =>
         text(s.stringValue)
       case j: JsonLiteral =>
@@ -2396,7 +2415,27 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       case p: ParenthesizedExpression =>
         paren(expr(p.child))
       case i: InterpolatedString =>
-        concat(i.parts.map(expr))
+        def textAt(k: Int): String =
+          i.parts.lift(k) match
+            case Some(s: StringPart) =>
+              s.value
+            case None =>
+              ""
+            case Some(_) =>
+              // Two values next to each other
+              "x"
+        concat(
+          i.parts
+            .zipWithIndex
+            .map { (part, k) =>
+              if part.isInstanceOf[StringPart] ||
+                SqlPrecedence.isBounded(textAt(k - 1), textAt(k + 1))
+              then
+                expr(part)
+              else
+                operand(part, SqlPrecedence.neededBetween(textAt(k - 1), textAt(k + 1)))
+            }
+        )
       case s: SubQueryExpression =>
         // Generate the sub query as a top-level statement and wrap it later
         val sql = query(s.query, SQLBlock())(using InStatement)
@@ -2405,17 +2444,13 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         text("if") + paren(cl(expr(i.cond), expr(i.onTrue), expr(i.onFalse)))
       case n: Not =>
         // Parenthesize and/or children: `not a or b` binds as `(not a) or b` in SQL
-        n.child match
-          case c: LogicalConditionalExpression =>
-            wl("not", paren(expr(c)))
-          case other =>
-            wl("not", expr(other))
+        wl("not", operand(n.child, SqlPrecedence.Not))
       case l: ListExpr =>
         cl(l.exprs.map(x => expr(x)))
       case d @ DotRef(qual: Expression, name: NameExpr, _, _) =>
         expr(qual) + "." + expr(name)
       case in: In =>
-        val left  = expr(in.a)
+        val left  = operand(in.a, SqlPrecedence.Other)
         val right =
           in.list match
             case (s: SubQueryExpression) :: Nil =>
@@ -2424,7 +2459,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
               paren(cl(in.list.map(x => expr(x))))
         wl(left, "in", right)
       case notIn: NotIn =>
-        val left  = expr(notIn.a)
+        val left  = operand(notIn.a, SqlPrecedence.Other)
         val right =
           notIn.list match
             case (s: SubQueryExpression) :: Nil =>
@@ -2471,7 +2506,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
             )
             text("json_object") + paren(wl(params, modifiers))
       case a: ArrayAccess =>
-        expr(a.arrayExpr) + text("[") + expr(a.index) + text("]")
+        operand(a.arrayExpr, SqlPrecedence.Atom) + text("[") + expr(a.index) + text("]")
       case c: CaseExpr =>
         wl(
           wl("case", c.target.map(expr)),
@@ -2539,9 +2574,21 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
             val values = ArrayConstructor(m.entries.map(_.value), m.span)
             text("MAP") + paren(cl(List(expr(keys), expr(values))))
       case b: Between =>
-        wl(expr(b.e), "between", expr(b.a), "and", expr(b.b))
+        wl(
+          operand(b.e, SqlPrecedence.Other),
+          "between",
+          operand(b.a, SqlPrecedence.Other),
+          "and",
+          operand(b.b, SqlPrecedence.Other)
+        )
       case b: NotBetween =>
-        wl(expr(b.e), "not between", expr(b.a), "and", expr(b.b))
+        wl(
+          operand(b.e, SqlPrecedence.Other),
+          "not between",
+          operand(b.a, SqlPrecedence.Other),
+          "and",
+          operand(b.b, SqlPrecedence.Other)
+        )
       case e: Extract =>
         wl("extract", paren(wl(text(e.interval.name.toUpperCase), "from", expr(e.expr))))
       case c: Cast =>
@@ -2571,8 +2618,8 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           wl(text(castKeyword) + paren(wl(expr(c.child), "as", text(formatTypeForDB(c.castType)))))
         )
       case a: AtTimeZone =>
-        expr(a.expr) + ws + text("AT") + ws + text("TIME") + ws + text("ZONE") + ws +
-          expr(a.timezone)
+        operand(a.expr, SqlPrecedence.Atom) + ws + text("AT") + ws + text("TIME") + ws +
+          text("ZONE") + ws + expr(a.timezone)
       case n: NativeExpression =>
         expr(ExpressionEvaluator.eval(n))
       case e: Exists =>
@@ -2624,6 +2671,13 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         text(s"$$${n.name}")
       case other =>
         unsupportedNode(s"Expression ${other.nodeName}", other.span)
+
+  /** An operand of an operator, parenthesized if it binds more loosely than the operator needs */
+  private def operand(e: Expression, precedence: Int)(using sc: SyntaxContext): Doc =
+    if SqlPrecedence.of(e) < precedence then
+      paren(expr(e))
+    else
+      expr(e)
 
   private def generateTupleInExpression(
       tuple: Expression,
