@@ -10,7 +10,7 @@ Date: 2026-11-29 · PR #2649
 
 ## Decision
 
-- `TableSource.noNulls(column)` says when a column is known to hold no NULL: Parquet row-group and Iceberg file null counts, or the rows of an in-memory table. Unknown counts as nullable. A single file's counts are read from its current footer, as the source outlives rewrites of it. No declaration is trusted: `append to '<table folder>'` and other Iceberg writers don't check `not null`.
+- `TableSource.noNulls(column)` says when a column is known to hold no NULL: Parquet row-group and Iceberg file null counts, or the rows of an in-memory table. Unknown counts as nullable. A single file's counts are read from its current footer, as the source outlives rewrites of it. No declaration is trusted: other Iceberg writers don't know the table's `not null`, and a sidecar file is never checked.
 - `DependentGroupKeys.determines` and `uniqueOn` use a declared key only if each of its columns has no NULL. An inner equi-join on the column also counts, as it drops the NULL rows.
 - Join lookups (`looksUp`, `dimension_group_ids`) keep nullable keys: a NULL matches nothing.
 - `cte_determining_join_keys` adds the long key to a grouping only if the string key has no NULL or the group keys determine the long key.

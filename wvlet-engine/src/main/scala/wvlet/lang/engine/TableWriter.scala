@@ -58,11 +58,25 @@ class TableWriter(engine: WvletEngine, warehouse: Option[Warehouse] = None) exte
       name.toLowerCase,
       catalog.find(name) match
         case Some(m: ManagedTable) =>
-          m.properties.get(SpecProperty).filter(_.nonEmpty).map(specFromJson(_, m.schema))
+          declaredSpec(m)
         case _ =>
           None
     )
   )
+
+  // The declared shape kept in a warehouse table's properties
+  private def declaredSpec(m: ManagedTable): Option[TableSpec] = m
+    .properties
+    .get(SpecProperty)
+    .filter(_.nonEmpty)
+    .map(specFromJson(_, m.schema))
+
+  // The rows to check an append against: unique keys need the existing ones, NOT NULL doesn't
+  private def existingForKeys(spec: Option[TableSpec], table: TableSource): Seq[Batch] =
+    if spec.exists(_.uniqueKeys.nonEmpty) then
+      batchesOf(table)
+    else
+      Nil
 
   private def setSpec(name: String, spec: Option[TableSpec]): Unit = specs.synchronized(
     specs(name.toLowerCase) = spec
@@ -156,7 +170,8 @@ class TableWriter(engine: WvletEngine, warehouse: Option[Warehouse] = None) exte
     * Rows map to the file's columns by position. CSV / TSV / JSON lines files get the new rows
     * appended as text, leaving the existing rows untouched; Parquet files are rewritten with the
     * new rows cast to the file's column types, through a temporary file. A folder holding an
-    * Iceberg table gets the rows, cast to the table's column types, as a new snapshot
+    * Iceberg table gets the rows, cast to the table's column types, as a new snapshot, when they
+    * satisfy the constraints that `create table` kept in the table's properties
     */
   def appendToFile(path: String, query: Relation)(using Context): Unit =
     if path.toLowerCase.endsWith(".metadata.json") then
@@ -167,17 +182,16 @@ class TableWriter(engine: WvletEngine, warehouse: Option[Warehouse] = None) exte
         )
     val result = engine.execute(query)
     if IcebergWriter.isTable(path) then
-      val schema   = unqualified(ParquetSource(path, path).schema)
+      // Read from the folder, not the session: it may be no table of this warehouse
+      val table    = ManagedTable(path, path)
+      val schema   = unqualified(table.schema)
       val sourceOf = positionalSources(path, schema, result.schema, Nil)
-      IcebergWriter.append(
-        path,
-        schema,
-        result
-          .batches
-          .map(b =>
-            castBatch(b, result.schema, schema, sourceOf, IndexedSeq.fill(schema.size)(null))
-          )
-      )
+      val added    = result
+        .batches
+        .map(b => castBatch(b, result.schema, schema, sourceOf, nulls(schema)))
+      val spec = declaredSpec(table)
+      checkConstraints(path, schema, existingForKeys(spec, table) ++ added, added, spec)
+      IcebergWriter.append(path, schema, added)
     else if !SourceIO.existsFile(path) then
       DataFileWriter.write(path, unqualified(result.schema), result.batches)
     else
@@ -190,9 +204,7 @@ class TableWriter(engine: WvletEngine, warehouse: Option[Warehouse] = None) exte
           val oldBatches = batchesOf(existing).toIndexedSeq
           val newBatches = result
             .batches
-            .map(b =>
-              castBatch(b, result.schema, schema, sourceOf, IndexedSeq.fill(schema.size)(null))
-            )
+            .map(b => castBatch(b, result.schema, schema, sourceOf, nulls(schema)))
           DataFileWriter.replace(path, schema, oldBatches ++ newBatches)
         case format =>
           // The file's column names (JSON keys, CSV header); values keep their query types
@@ -620,12 +632,7 @@ class TableWriter(engine: WvletEngine, warehouse: Option[Warehouse] = None) exte
     if keys.isEmpty then
       val sourceOf = positionalSources(name, schema, result.schema, columns)
       val added = result.batches.map(b => castBatch(b, result.schema, schema, sourceOf, defaults))
-      // Unique keys need the existing rows; NOT NULL only the new ones
-      val existing =
-        if specOf(name).exists(_.uniqueKeys.nonEmpty) then
-          batchesOf(table)
-        else
-          Nil
+      val existing = existingForKeys(specOf(name), table)
       checkConstraints(name, schema, existing ++ added, notNullOf = added)
       register(wh.append(name, schema, added))
     else
@@ -897,7 +904,15 @@ class TableWriter(engine: WvletEngine, warehouse: Option[Warehouse] = None) exte
       schema: Schema,
       batches: Seq[Batch],
       notNullOf: Seq[Batch]
-  ): Unit = specOf(name)
+  ): Unit = checkConstraints(name, schema, batches, notNullOf, specOf(name))
+
+  private def checkConstraints(
+      name: String,
+      schema: Schema,
+      batches: Seq[Batch],
+      notNullOf: Seq[Batch],
+      declared: Option[TableSpec]
+  ): Unit = declared
     .filter(_.columns.size == schema.size)
     .foreach { spec =>
       spec

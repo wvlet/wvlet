@@ -25,5 +25,5 @@ Date: 2026-11-25 · PR #2461
 - `key_join_estimates` alone changes TPC-DS q17, q25, q29 and q85; with `probe_scan_cost`, 25 golden plans change (TPC-H q8, q9, q10). SF10 one-JVM A/B of both: q25 0.81x wall / 0.58x CPU, q17 0.83x CPU, q29 0.89x CPU, q72 0.88x wall; suites flat (TPC-DS wall 1.00 / CPU 0.98, TPC-H wall 0.95 / CPU 1.02).
 - Probes that are joins pay no scan charge, so a large single input can become the build: TPC-H q10 builds on customer instead of probing it with a join filter (CPU about 1.15x). Charging both sides symmetrically is a follow-up.
 - Benchmarks give the engine the specifications' keys and DuckDB none; DuckDB's estimator multiplies per-column divisors without a cap, so it gets q25 right without them.
-- A wrong declaration (a key that isn't unique) misestimates joins but can't change results, since only join order and build sides read it.
+- A wrong declaration (a key that isn't unique) misestimated joins but couldn't change results while only join order and build sides read it. Rewrites such as `dependent_group_keys` now rely on declared keys, so a wrong declaration can return wrong rows.
 - The same metadata is the basis for grouping by a key alone with dependent columns carried (TPC-H q10, TPC-DS q23, q47), a follow-up.

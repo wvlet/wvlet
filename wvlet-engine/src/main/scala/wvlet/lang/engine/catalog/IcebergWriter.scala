@@ -103,14 +103,16 @@ object IcebergWriter:
     * `append to '<dir>'`: commit `batches` as a new snapshot of the Iceberg table at `path`.
     * `schema` must be the table's schema (names and types); uni keeps the table's partition spec
     */
-  def append(path: String, schema: Schema, batches: Seq[Batch]): Unit = write(
-    path,
-    schema,
-    batches,
-    ParquetWriteMode.Append,
-    Nil,
-    DataFileWriter.writeOptionsOf(Map.empty)
-  )
+  def append(path: String, schema: Schema, batches: Seq[Batch]): Unit =
+    write(
+      path,
+      schema,
+      batches,
+      ParquetWriteMode.Append,
+      Nil,
+      DataFileWriter.writeOptionsOf(Map.empty)
+    )
+    ParquetSource.folderAppends.incrementAndGet()
 
   /**
     * Commit `batches` to the Iceberg table at `path` with uni's `mode`. With `replacedFiles`
