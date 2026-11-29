@@ -197,7 +197,7 @@ object SqlGenerator:
   end SQLBlock
 
   /** A window in SQL text, such as `sql"row_number() over (order by x)"` */
-  private val sqlWindow = "(?i)\\bover\\s*(\\(|[a-z_\"])".r.unanchored
+  private val sqlWindow = "(?i)\\bover\\s*(\\(|[a-z_\"`]|$)".r.unanchored
 
   private def isWindow(e: Expression): Boolean =
     e match
@@ -306,6 +306,9 @@ object SqlGenerator:
         true
       case f: FunctionApply if f.window.exists(ordered(f.base, _)) =>
         true
+      case s: StringPart =>
+        // SQL text doesn't tell which order the window follows
+        isWindow(s)
       case _ =>
         operands(e).exists(hasInputOrderedWindow)
 
@@ -1860,7 +1863,8 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
     // Only DuckDB keeps the order of a subquery. Elsewhere a nested ORDER BY would give the windows
     // no order either, and lose the order of the result
     val keepsOrder       = Set(DBType.DuckDB, DBType.InMemory, DBType.Wvlet).contains(dbType)
-    val windowsKeepOrder = !keepsOrder || !block.selectItems.exists(hasInputOrderedWindow)
+    val windowsKeepOrder =
+      !dbType.keepsSubqueryOrder || !block.selectItems.exists(hasInputOrderedWindow)
     val safe = windowsKeepOrder && s.orderBy.forall(k => scopeSafe(k.sortKey, block.selectItems))
     if s.orderBy.exists(hasWindow) then
       FoldOp.SortWindow(safe)

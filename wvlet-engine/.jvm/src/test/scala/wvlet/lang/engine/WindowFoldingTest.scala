@@ -179,7 +179,8 @@ class WindowFoldingTest extends UniTest:
       "row_number() over ()",
       "v.lag over ()",
       "v.first_value over (partition by g)",
-      "sum(v) over (rows[,0])"
+      "sum(v) over (rows[,0])",
+      "sql\"row_number() over ()\""
     ).foreach { w =>
       check(2, "order by id desc, g", s"select id, ${w} as s")()
       check(3, "order by id desc, g", s"select id, v, ${w} as s", "where v > 1")()

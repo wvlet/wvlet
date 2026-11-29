@@ -165,6 +165,11 @@ class SqlBlockFoldingTest extends UniTest:
     selects(sqlToSQL("select a from t order by rank() over (order by b) limit 3")) shouldBe 1
   }
 
+  test("find a window in SQL text") {
+    for w <- List("over (order by b)", "over w", "over ${w}") do
+      selects(wvletToSQL(s"from t select a, sql\"count(*) ${w}\" as n where a > 0")) shouldBe 2
+  }
+
   test("not treat a window of a subquery as the select list's") {
     val sql = wvletToSQL(
       "from t select a, (from u select sum(b) over () as s limit 1) as s where a > 0"
