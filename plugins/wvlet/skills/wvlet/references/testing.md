@@ -1,7 +1,8 @@
 # Testing Wvlet queries
 
-`test` statements follow a query in a `.wv` file and assert on its result. They are evaluated in
-test-run mode (spec runners and CI); a normal `wvlet run` ignores them.
+`test` statements follow a query in a `.wv` file and assert on its result. `wvlet run`,
+the REPL, and the server evaluate them, and a failing test fails the run. `wvlet compile` ignores
+them.
 
 ```wvlet run
 val users(id, name, age) = [
