@@ -222,6 +222,7 @@ class OptimizerOptionsTest extends UniTest:
         "bound_nested_loops",
         "spilled_build_row_filter",
         "unspill_unevicted_build",
+        "release_input_before_spill",
         "parallel_spill_stages",
         "spilled_routing_remix",
         "bound_hash_joins"

@@ -206,6 +206,12 @@ final class JoinBuild(
   var spilledRowFilters: Boolean = true
 
   /**
+    * Whether a build refused memory returns what its buffered rows reserve before it makes its
+    * spilled state (`release_input_before_spill`)
+    */
+  var releaseBeforeSpill: Boolean = true
+
+  /**
     * Whether a build refused memory while reading, of which no partition was written out in the
     * end, is an in-memory build again (`unspill_unevicted_build`)
     */
@@ -282,7 +288,11 @@ final class JoinBuild(
       while x != null do
         val c = x.compact()
         if s == null && !input.tryReserve(JoinBuild.inputBytes(c)) then
-          // The buffered rows move to the partitions, which count them again
+          // The buffered rows move to the partitions, which count them again. Released before
+          // JoinSpill reserves and allocates its Bloom filter: until then the query is over its
+          // threshold, and any other build that asks for memory is refused
+          if releaseBeforeSpill then
+            input.release()
           s = JoinSpill(
             right.schema,
             rightKeys,
@@ -294,7 +304,8 @@ final class JoinBuild(
             else
               TaskRunner.Sequential
           )
-          input.release()
+          if !releaseBeforeSpill then
+            input.release()
           k = FilterKeys.of(filters, rightKeys, spilledRowFilters && largeRowFilters, memory)
           b.foreach { y =>
             if k != null then
@@ -1065,6 +1076,11 @@ class HashJoinOp(
   /** Whether spilled builds set bitmaps past `MaxKeys` rows too (`spilled_build_row_filter`) */
   def withSpilledRowFilters(enabled: Boolean): this.type =
     joinBuild.spilledRowFilters = enabled
+    this
+
+  /** Whether refused builds release before they spill (`release_input_before_spill`) */
+  def withReleaseBeforeSpill(enabled: Boolean): this.type =
+    joinBuild.releaseBeforeSpill = enabled
     this
 
   /** Whether builds that evicted nothing return to memory (`unspill_unevicted_build`) */

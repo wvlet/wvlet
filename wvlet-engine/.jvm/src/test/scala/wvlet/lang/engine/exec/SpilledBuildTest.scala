@@ -227,6 +227,75 @@ class SpilledBuildTest extends UniTest:
     }
   }
 
+  /** The build key, running `hook` when its type is first read once armed: in JoinSpill's making */
+  private class TypeHookKey(hook: () => Unit, routing: () => Unit) extends VExpr:
+    var armed        = false
+    private var made = false
+    def ptype: PType =
+      if armed then
+        armed = false
+        hook()
+        made = true
+      key.ptype
+
+    def sig: String         = key.sig
+    def eval(b: Batch): Vec =
+      if made then
+        made = false
+        routing()
+      key.eval(b)
+
+  test("should not refuse a second build while a refused one makes its spilled state") {
+    def join(rows: Iterator[Batch], k: VExpr) = HashJoinOp(
+      IteratorOp(schema, () => probe.iterator, "probe"),
+      IteratorOp(schema, () => rows, "build"),
+      IndexedSeq(key),
+      IndexedSeq(k),
+      JoinKind.Inner,
+      None,
+      joined
+    ).withSpill(true)
+    Seq(true, false).foreach { releaseFirst =>
+      val memory = MemoryPool().newQuery().withSpill(threshold, spillRoot.getPath)
+      MemoryContext.withCurrent(memory) {
+        var evicted = -1L
+        var routed  = -1L
+        val small   = join(input(8000, 3000).iterator, key).withReleaseBeforeSpill(releaseFirst)
+        val hook    = TypeHookKey(
+          () =>
+            // Another build runs while the large one, refused, makes its JoinSpill
+            val e0 = JoinSpill.partitionsEvicted.get()
+            small.joinBuild.ensureBuilt()
+            evicted = JoinSpill.partitionsEvicted.get() - e0
+          ,
+          // The large build's first row is routed: what it held was returned by now
+          () => routed = memory.reservedBytes
+        )
+        // Its input fills the threshold: the next batch is refused, and nothing fits beside it
+        val batches = input(200000, 100000)
+        val large   = join(
+          batches
+            .iterator
+            .map { b =>
+              hook.armed = evicted < 0 && memory.spillHeadroom < (64L << 10)
+              b
+            },
+          hook
+        ).withReleaseBeforeSpill(releaseFirst)
+        large.joinBuild.ensureBuilt()
+        large.joinBuild.isSpilled shouldBe true
+        // Refused and written out with nothing of its own to give up, unless the large one released
+        (evicted > 0) shouldBe !releaseFirst
+        (routed >= 0 && routed < threshold / 2) shouldBe true
+        small.joinBuild.isSpilled shouldBe !releaseFirst
+        large.close()
+        small.close()
+        memory.close()
+      }
+    }
+    spillFolders shouldBe Nil
+  }
+
   test("should return its reservations and files when its input fails") {
     Seq(true, false).foreach { released =>
       val memory = MemoryPool().newQuery().withSpill(threshold, spillRoot.getPath)
