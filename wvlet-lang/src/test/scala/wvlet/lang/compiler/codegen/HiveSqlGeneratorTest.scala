@@ -14,6 +14,25 @@ class HiveSqlGeneratorTest extends UniTest:
     val generator = SqlGenerator(CodeFormatterConfig(sqlDBType = DBType.Hive))
     generator.print(plan)
 
+  private def printSQL(sql: String, dbType: DBType = DBType.Hive): String =
+    val plan = SqlParser(CompilationUnit.fromSqlString(sql)).parse()
+    SqlGenerator(CodeFormatterConfig(sqlDBType = dbType)).print(plan).replaceAll("\\s+", " ")
+
+  test("should print set operands that need grouping as derived tables") {
+    val q = "select a from t except (select b from u union all select c from v)"
+    printSQL(q) shouldContain
+      "except select * from (select b from u union all select c from v) as t"
+    printSQL("(select a from t limit 1) union all select b from u") shouldContain
+      "select * from (select a from t limit 1) as t union all"
+    // Other engines read operands in parentheses
+    printSQL(q, DBType.Trino) shouldContain "except (select b from u union all select c from v)"
+  }
+
+  test("should print a chain of set operations without derived tables") {
+    printSQL("select a from t union all select b from u union all select c from v") shouldBe
+      "select a from t union all select b from u union all select c from v"
+  }
+
   test("generate Hive-specific functions") {
     // Note: Function transformation is now done in HiveRewriteFunctions phase
     // These tests would need full compilation pipeline to work properly

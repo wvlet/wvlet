@@ -941,10 +941,13 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       case s: SetOperation =>
         def setOperand(x: Relation, needsParens: Boolean): Doc =
           val d = query(x, SQLBlock())(using sc)
-          if needsParens then
-            paren(d)
-          else
+          if !needsParens then
             d
+          else if dbType == DBType.Hive then
+            // Before Hive 4.0, an operand of a set operation can't be in parentheses (HIVE-27649)
+            group(wl("select", "*", "from", paren(d), "as", "t"))
+          else
+            paren(d)
         val rels: List[Doc] =
           s.children.toList match
             case Nil =>
