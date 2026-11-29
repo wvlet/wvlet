@@ -222,6 +222,80 @@ class PartitionedAggOpTest extends UniTest:
     dir.delete()
   }
 
+  /** Rows of distinct keys that the first spill files put in one file */
+  private def oneFile: Seq[Batch] =
+    val n    = 64000
+    val cols = Array[Vec](
+      LongVec(PType.Int64, Array.tabulate(n)(_.toLong), null),
+      StrVec(Array.tabulate(n)(i => s"s${i}"), null),
+      LongVec(PType.Int64, Array.tabulate(n)(i => (i % 31).toLong), null)
+    )
+    val all    = Batch(cols, n)
+    val hashes = GroupTable(keys.map(_.ptype), 0, false).keyHashes(keys.map(_.eval(all)).toArray, n)
+    val idx    = GroupTable.partitionRows(hashes, n, AggSpill.Partitions)(0)
+    Seq(all.gather(idx, idx.length))
+
+  // Spilled partitions that run one per wave: those that fit, and those that are split first
+  for (name, split) <- Seq("first files" -> false, "split files" -> true) do
+    test(s"should route a spilled partition of the ${name} to several in-memory partitions") {
+      // Split files come from one spill file, so that few files are written
+      val batches =
+        if split then
+          oneFile
+        else
+          this.batches
+      val expected = rows(HashAggOp(BatchesOp(schema, batches), keys, aggs, outSchema))
+      val input    = batches.map(MemoryContext.estimatedBytes).sum
+      val dir      = java.nio.file.Files.createTempDirectory("wvlet-agg-remix-test").toFile
+      // (rows, spilled partitions routed in memory, partitions that got rows, files split)
+      def run(remix: Boolean): (Seq[String], Long, Long, Long) =
+        val threshold =
+          if split then
+            1L
+          else
+            input / 8
+        val memory = MemoryPool().newQuery().withSpill(threshold, dir.getPath)
+        // Another holder takes the threshold, so that no wave has headroom for two partitions
+        if !split then
+          memory.child().reserve(threshold)
+        val routings = PartitionedAggOp.spilledRoutings.get()
+        val got      = PartitionedAggOp.spilledRoutedPartitions.get()
+        val splits   = AggSpill.filesSplit.get()
+        val op       =
+          MemoryContext.withCurrent(memory) {
+            PartitionedAggOp(
+              BatchesOp(schema, batches),
+              keys,
+              aggs,
+              outSchema,
+              runner,
+              minParallelRows = 0
+            ).withRemixSpilledRouting(remix)
+          }
+        try (
+          rows(op),
+          PartitionedAggOp.spilledRoutings.get() - routings,
+          PartitionedAggOp.spilledRoutedPartitions.get() - got,
+          AggSpill.filesSplit.get() - splits
+        )
+        finally memory.close()
+      end run
+      val (on, routed, partitions, onSplits) = run(remix = true)
+      on shouldBe expected
+      (onSplits > 0) shouldBe split
+      routed > 0 shouldBe true
+      partitions > routed shouldBe true
+      // Without the remix, every routing puts its rows in one partition
+      val (off, offRouted, offPartitions, _) = run(remix = false)
+      off shouldBe expected
+      offRouted shouldBe routed
+      offPartitions shouldBe offRouted
+      Option(dir.list()).map(_.toSeq).getOrElse(Nil) shouldBe Nil
+      dir.delete()
+    }
+
+  end for
+
   test("should count a spilled partition's group keys' Strings as its own") {
     val strs   = StrVec(Array.tabulate(100)(i => s"a string of some length ${i}"), null)
     val shared = strs.gather(Array.tabulate(100)(i => 99 - i), 100)

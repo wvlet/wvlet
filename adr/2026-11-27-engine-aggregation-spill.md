@@ -12,7 +12,7 @@ Date: 2026-11-27 · PR #2584
 - Past the spill threshold, the aggregation routes the rows it buffered and every later row by key hash into 64 spill files, releasing the buffer. Tasks hash, gather, and encode chunks of the input; the reader thread appends their blocks in chunk order. The files are aggregated in waves: as many partitions as fit the headroom (at least a quarter of the threshold) at twice their estimated bytes (rows plus about as much for groups). A wave of one partition runs the in-memory parallel aggregation over it; a wider one runs a task per partition. A wave's reservations return when the next wave starts, after the consumer took its groups.
 - A file needing more than half the threshold is split once more with another hash seed; deeper, it runs anyway and meets the query's hard limit.
 - Plain strings at most half distinct in a block are written as entries plus codes: smaller files, and partitions read back coded, so grouping uses codes.
-- Sorted splits and packed routing apply only to inputs that fit; spilled partitions pack their keys from their own ranges. Output order changes only when the query spills (it is unspecified).
+- Sorted splits and packed routing apply only to inputs that fit; spilled partitions pack their keys from their own ranges. A wave's single partition routes unpacked keys by another hash than its file since [spilled_routing_remix](2026-11-29-engine-spilled-routing-remix.md). Output order changes only when the query spills (it is unspecified).
 - Behind `spill_aggregation` (on by default); off, the input is held whole as before.
 
 ## Consequences

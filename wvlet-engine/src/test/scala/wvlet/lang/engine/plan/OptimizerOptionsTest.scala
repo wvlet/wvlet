@@ -221,7 +221,8 @@ class OptimizerOptionsTest extends UniTest:
         "bound_nested_loops",
         "spilled_build_row_filter",
         "unspill_unevicted_build",
-        "parallel_spill_stages"
+        "parallel_spill_stages",
+        "spilled_routing_remix"
       )
   }
 

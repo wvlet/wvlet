@@ -1467,6 +1467,15 @@ enum Optimization(val name: String):
     */
   case ParallelSpillStages extends Optimization("parallel_spill_stages")
 
+  /**
+    * An aggregation's spilled partition that runs alone (`spill_aggregation`) is routed to its
+    * in-memory partitions by another hash than the one that chose its file. By the same one, 64
+    * in-memory partitions (the count at 20 threads) take the same leading bits as the 64 files, so
+    * one task got every row. Only keys routed unpacked (strings, mostly) share that hash. Changes
+    * no plan
+    */
+  case SpilledRoutingRemix extends Optimization("spilled_routing_remix")
+
 end Optimization
 
 object Optimization:

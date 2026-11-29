@@ -179,6 +179,32 @@ class AggSpillTest extends UniTest:
     r.numRows > 0 shouldBe true
   }
 
+  test("should route spilled partitions by another hash unless spilled_routing_remix is off") {
+    // PartitionedAggOpTest checks what the flag does
+    def flags(opts: OptimizerOptions): Seq[Boolean] =
+      withRelation("from lineitem group by l_comment select l_comment, n = _.count") { r =>
+        def collect(op: Operator): Seq[Boolean] =
+          val own =
+            op match
+              case a: PartitionedAggOp =>
+                Seq(a.remixSpilledRouting)
+              case _ =>
+                Nil
+          own ++ op.children.flatMap(collect)
+        val op = engineOf(opts).physicalPlan(GenSQL.expand(r, summon[Context]))
+        try collect(op)
+        finally op.close()
+      }
+    val on  = flags(OptimizerOptions())
+    val off = flags(OptimizerOptions().withDisabled(Optimization.SpilledRoutingRemix))
+    on.size shouldBe off.size
+    on.forall(identity) shouldBe true
+    off.exists(identity) shouldBe false
+    // One thread plans no partitioned aggregation
+    if TaskRunner.default.parallelism > 1 then
+      on.nonEmpty shouldBe true
+  }
+
   test("should delete a query's spill files when it fails") {
     // Spills past 1 byte, then fails at the 1 MB limit while routing or reading back
     val engine = engineOf().withSpillThreshold(1).withQueryMemoryLimit(1L << 20)

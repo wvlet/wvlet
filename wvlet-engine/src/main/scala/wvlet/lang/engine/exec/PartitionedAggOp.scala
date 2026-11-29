@@ -175,6 +175,17 @@ class PartitionedAggOp(
     countRouting = enabled
     this
 
+  /**
+    * Whether a spilled partition's rows are routed to its in-memory partitions by another hash than
+    * the one that chose its file (`spilled_routing_remix`)
+    */
+  var remixSpilledRouting: Boolean = true
+
+  /** Set [[remixSpilledRouting]] */
+  def withRemixSpilledRouting(enabled: Boolean): this.type =
+    remixSpilledRouting = enabled
+    this
+
   // Routes the input to spill files past the threshold, or null while it fits in memory
   private var spilled: AggSpillRouter = null
 
@@ -459,7 +470,11 @@ class PartitionedAggOp(
                 out(p) += t
               p += 1
           case None =>
-            val h   = hasher.keyHashes(keys.map(_.eval(b)).toArray, b.size)
+            val h = hasher.keyHashes(keys.map(_.eval(b)).toArray, b.size)
+            // A spill file's rows share the leading bits of this hash (or, in a split file, of the
+            // file it was split from), which would pick one partition for all of them
+            if remixSpilledRouting && !top then
+              AggSpillRouter.reseed(h, b.size, PartitionedAggOp.InMemorySeed)
             val idx = GroupTable.partitionRows(h, b.size, parts)
             var p   = 0
             while p < parts do
@@ -469,7 +484,12 @@ class PartitionedAggOp(
       }
       out
     end route
-    val routed  = eachRun(route)
+    val routed = eachRun(route)
+    if !top then
+      PartitionedAggOp.spilledRoutings.incrementAndGet()
+      PartitionedAggOp
+        .spilledRoutedPartitions
+        .addAndGet((0 until parts).count(p => routed.exists(_(p).nonEmpty)))
     val handles = (0 until parts).map { p =>
       val ps = routed.flatMap(_(p))
       runner.submit(() => aggregateAll(ps, expectedGroups / parts, packing))
@@ -523,6 +543,13 @@ class PartitionedAggOp(
 end PartitionedAggOp
 
 object PartitionedAggOp:
+  // The seed of a spilled partition's in-memory routing: not AggSpill's 0 (first files) or 1 (split)
+  private[exec] final val InMemorySeed = 2
+
+  /** Spilled partitions routed to in-memory partitions, and those that got rows (for tests) */
+  private[engine] val spilledRoutings         = java.util.concurrent.atomic.AtomicLong(0L)
+  private[engine] val spilledRoutedPartitions = java.util.concurrent.atomic.AtomicLong(0L)
+
   /** Whether most of the first non-null rows of `s` hold distinct String instances */
   private[exec] def ownsStrings(s: StrVec): Boolean =
     val n     = math.min(s.size, 4096)
