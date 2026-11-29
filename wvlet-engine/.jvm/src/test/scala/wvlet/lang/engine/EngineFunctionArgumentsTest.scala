@@ -365,8 +365,34 @@ class EngineFunctionArgumentsTest extends UniTest:
     accepted shouldBe Nil
   }
 
-  // Elements of one width: list_value keeps INTEGER and BIGINT elements apart, unlike DuckDB
-  private val keys = "list_value(o_orderkey, NULL, o_custkey, cast(7 as bigint))"
+  for call <- Seq(
+      "list_value(o_orderkey, 7)",
+      "list_value(NULL, 7, o_orderkey, NULL)",
+      "list_value(o_custkey, o_totalprice)",
+      "list_value(1, 2.5)",
+      "list_value(1.5, 2.25)",
+      "list_value(1, cast(2 as double), 2.5)",
+      "list_value(cast(1 as double), 9007199254740993)",
+      "list_value(o_orderkey, o_totalprice, cast(o_totalprice as double))",
+      "list_value(1, 2)",
+      "list_value(NULL, NULL)",
+      "list_value('a', NULL, o_clerk)",
+      "[o_orderkey, 7]",
+      "[1, 2.5]",
+      "[o_orderkey, NULL, 2.5]",
+      "array_to_string(list_value(1, 2.5), ',')",
+      "list_extract([1, 2.5], 1)",
+      "list_contains([1, 2.5], 1.0)",
+      "list_contains([1.0, 2.5], 1)",
+      "list_sort(list_distinct([1, 1.0, 2.5]))",
+      "list_sort([2.5, 1, NULL])"
+    )
+  do
+    test(s"give one numeric type to the elements of ${call}") {
+      check(s"select ${call} as r from orders where o_orderkey < 100")
+    }
+
+  private val keys = "list_value(o_orderkey, NULL, o_custkey, 7)"
 
   for call <- Seq(
       "ltrim(o_clerk, 'Clerk#')",

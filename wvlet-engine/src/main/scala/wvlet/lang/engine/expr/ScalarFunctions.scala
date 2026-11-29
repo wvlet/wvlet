@@ -104,6 +104,22 @@ object ScalarFunctions:
     .reduceOption(PType.common)
     .getOrElse(PType.Null)
 
+  /**
+    * The elements of a list: numbers of several types are cast to their common type, as in DuckDB
+    */
+  private[engine] def listElements(args: Seq[VExpr]): Seq[VExpr] =
+    val types = args.map(_.ptype).filter(_ != PType.Null).distinct
+    if types.size > 1 && types.forall(_.isNumeric) then
+      val t = commonType(args)
+      args.map(a =>
+        if a.ptype == t then
+          a
+        else
+          CastExpr(a, t)
+      )
+    else
+      args
+
   /** `begin + len`, saturating at Long.MaxValue for a region running past every string */
   private[expr] def regionEnd(begin: Long, len: Long): Long =
     if begin > 0 && len > Long.MaxValue - begin then
@@ -1340,7 +1356,7 @@ object ScalarFunctions:
 
     // ---- lists ----
     reg("list_value", "array_value", "list_pack")(atLeast(0)) { args =>
-      nullSafeFn("list_value", args, PType.AnyT)(a => a.toSeq)
+      nullSafeFn("list_value", listElements(args), PType.AnyT)(a => a.toSeq)
     }
     def length(args: Seq[VExpr]): VExpr =
       fn("array_length", args, PType.Int64) { a =>

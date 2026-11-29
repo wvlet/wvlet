@@ -923,10 +923,10 @@ class Binder(
       case f: FunctionApply =>
         bindFunction(f)
       case a: ArrayConstructor =>
-        val vs = a.values.map(bindExpr)
+        val vs = ScalarFunctions.listElements(a.values.map(bindExpr))
         RowFn("array", vs, PType.AnyT, x => x.toList, nullSafe = true)
       case l: ListExpr =>
-        val vs = l.exprs.map(bindExpr)
+        val vs = ScalarFunctions.listElements(l.exprs.map(bindExpr))
         RowFn("list", vs, PType.AnyT, x => x.toList, nullSafe = true)
       case a: ArrayAccess =>
         val arr = bind(a.arrayExpr)
