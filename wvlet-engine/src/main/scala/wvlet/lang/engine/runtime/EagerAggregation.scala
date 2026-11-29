@@ -93,9 +93,16 @@ object EagerAggregation extends Pass:
         p.withChildren(next)
     node match
       case a: Aggregate =>
-        rewrite(a, ctx.options, newId) match
+        val outerCounts =
+          if ctx.options.isEnabled(Optimization.OuterCountPushdown) then
+            OuterCounts.rewrite(a, ctx.options, newId)
+          else
+            None
+        outerCounts.foreach(_ => ctx.fired(Optimization.OuterCountPushdown.name))
+        outerCounts.orElse(rewrite(a, ctx.options, newId)) match
           case Some(r) =>
-            ctx.fired(name)
+            if outerCounts.isEmpty then
+              ctx.fired(name)
             r
           case None =>
             val inJoin =
@@ -582,7 +589,7 @@ object EagerAggregation extends Pass:
       .product >= MinRetention
 
   /** The estimated groups of `a`, unknown when a key's distinct values are */
-  private def outerGroups(a: Aggregate): Option[Double] =
+  private[runtime] def outerGroups(a: Aggregate): Option[Double] =
     a.keys
       .foldLeft(Option(1.0)) { (acc, k) =>
         acc.flatMap(n =>
@@ -611,7 +618,7 @@ object EagerAggregation extends Pass:
     * Whether p is a scan or a shared CTE read under projections and filters estimated to keep at
     * least [[MinRetention]] of its rows
     */
-  private def retained(p: RuntimePlan, options: OptimizerOptions): Boolean =
+  private[runtime] def retained(p: RuntimePlan, options: OptimizerOptions): Boolean =
     def loop(p: RuntimePlan): Option[Double] =
       p match
         case _: Scan | _: CTERef =>
@@ -701,6 +708,6 @@ object EagerAggregation extends Pass:
       case _ =>
         None
 
-  private def deterministic(e: BExpr): Boolean = PushDownFilters.isDeterministic(e.expr)
+  private[runtime] def deterministic(e: BExpr): Boolean = PushDownFilters.isDeterministic(e.expr)
 
 end EagerAggregation

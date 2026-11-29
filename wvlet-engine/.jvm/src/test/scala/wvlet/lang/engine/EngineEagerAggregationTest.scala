@@ -301,4 +301,107 @@ class EngineEagerAggregationTest extends UniTest:
     on shouldBe off
   }
 
+  private def without(o: Optimization): WvletEngine = conformance
+    .engine
+    .withOptimizer(options.withDisabled(o))
+
+  private def countsByOrderKey(plan: String): Boolean = plan
+    .linesIterator
+    .exists(l => l.contains("HashAgg(") && l.contains("-> [o_custkey:"))
+
+  private val noOuterCounts      = without(Optimization.OuterCountPushdown)
+  private val noOuterCountsKeyed = keyed
+    .engine
+    .withOptimizer(options.withDisabled(Optimization.OuterCountPushdown))
+
+  test("count the other side of an outer join per key, as a lookup of a declared key") {
+    val (on, off) = check(
+      """from customer
+        |left join orders on c_custkey = o_custkey and o_comment not like '%special%requests%'
+        |group by c_custkey
+        |select c_custkey, count(*) as n, count(o_orderkey) as orders
+        |order by c_custkey
+        |""".stripMargin,
+      noOuterCountsKeyed,
+      keyed
+    )
+    countsByOrderKey(on) shouldBe true
+    countsByOrderKey(off) shouldBe false
+    aggregations(on) shouldBe aggregations(off)
+  }
+
+  test("sum the counts below an outer join when an outer group may span several rows") {
+    val (on, off) = check(
+      """from customer
+        |left join orders on c_custkey = o_custkey and o_orderdate >= '1993-01-01':date
+        |group by c_name
+        |select c_name, count(*) as n, count(o_orderkey) as orders
+        |order by c_name
+        |""".stripMargin,
+      noOuterCounts
+    )
+    countsByOrderKey(on) shouldBe true
+    aggregations(on) shouldBe aggregations(off) + 1
+  }
+
+  test("not count below an outer join under few outer groups") {
+    val (on, off) = check(
+      """from customer
+        |left join orders on c_custkey = o_custkey and o_orderdate >= '1993-01-01':date
+        |group by c_nationkey
+        |select c_nationkey, count(*) as n, count(o_orderkey) as orders
+        |order by c_nationkey
+        |""".stripMargin,
+      noOuterCounts
+    )
+    on shouldBe off
+  }
+
+  test("count below a right join") {
+    val (on, _) = check(
+      """from orders
+        |right join customer on o_custkey = c_custkey
+        |group by c_custkey
+        |select c_custkey, count(*) as n, count(o_comment) as orders
+        |order by c_custkey
+        |""".stripMargin,
+      noOuterCounts
+    )
+    countsByOrderKey(on) shouldBe true
+  }
+
+  test(
+    "not count below an outer join for calls that aren't counts of the other side, or an unsafe or two-sided condition"
+  ) {
+    Seq(
+      "count(c_name) as n",
+      "count(*) as n, sum(o_totalprice) as s",
+      "count(distinct o_orderkey) as n"
+    ).foreach { calls =>
+      val (on, off) = check(
+        s"""from customer
+          |left join orders on c_custkey = o_custkey
+          |group by c_custkey
+          |select c_custkey, ${calls}
+          |order by c_custkey
+          |""".stripMargin,
+        noOuterCounts
+      )
+      on shouldBe off
+    }
+    // o_orderkey * 2 may overflow on an order that no customer matches
+    Seq("o_totalprice > c_acctbal", "o_orderkey * 2 > 10").foreach { cond =>
+      val (on, off) = check(
+        s"""from customer
+          |left join orders on c_custkey = o_custkey and ${cond}
+          |group by c_custkey
+          |select c_custkey, count(*) as n
+          |order by c_custkey
+          |""".stripMargin,
+        noOuterCounts
+      )
+      on shouldBe off
+    }
+  }
+
 end EngineEagerAggregationTest
