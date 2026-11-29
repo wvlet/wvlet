@@ -282,7 +282,8 @@ class WvletEngine(
         .newQuery(limit)
         .withSpill(
           math.min(limit, spillThreshold.getOrElse(defaultSpillThreshold)),
-          spillDirectory.getOrElse(SpillCompat.defaultDirectory)
+          spillDirectory.getOrElse(SpillCompat.defaultDirectory),
+          latin1Strings = optimizer.isEnabled(Optimization.Latin1SpillStrings)
         )
     else
       MemoryContext.NoOp

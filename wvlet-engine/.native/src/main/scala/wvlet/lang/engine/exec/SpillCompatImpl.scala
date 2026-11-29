@@ -25,4 +25,7 @@ trait SpillCompatImpl extends SpillCompat:
     .orElse(sys.env.get("TMPDIR"))
     .getOrElse("/tmp")
 
-  def newSpace(directory: String): SpillSpace = FileSpillSpace(directory)
+  def newSpace(directory: String, latin1Strings: Boolean): SpillSpace = FileSpillSpace(
+    directory,
+    latin1Strings
+  )

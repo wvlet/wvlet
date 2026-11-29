@@ -375,6 +375,8 @@ class EngineOptimizerToggleTest extends UniTest:
     // CTESpillTest checks spilled results against in-memory runs
     Optimization.SpillCTEResults ->
       "Changes whether shared CTE results past the spill threshold go to a file, not the plan",
+    // SpillBlocksTest and AggSpillTest check the spilled rows and bytes with and without the flag
+    Optimization.Latin1SpillStrings -> "Changes how spill files hold strings, not the plan",
     // CTESpillTest checks the encoded rows with and without the flag
     Optimization.ParallelSharedSpill ->
       "Changes which thread encodes a spilled shared result, not the plan",

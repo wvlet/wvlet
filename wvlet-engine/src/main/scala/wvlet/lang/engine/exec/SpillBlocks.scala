@@ -22,10 +22,12 @@ import java.nio.ByteBuffer
 /**
   * The block format of spill files: one batch as bytes, with every column as the engine holds it.
   * Per column a tag, a null flag (and one byte per row when it has nulls), then its values:
-  * primitives as arrays, strings as UTF-16 chars with a length per row (-1 for null; UTF-16 keeps
-  * any String exactly), strings held as batch entries as the entries and the codes, and BigDecimal
-  * decimals as scale and unscaled bytes. The column types come from the schema on read. Lists,
-  * maps, structs, and intervals (`AnyT`) are not spillable ([[spillable]]).
+  * primitives as arrays, strings as their chars with a length per row (-1 for null), strings held
+  * as batch entries as the entries and the codes, and BigDecimal decimals as scale and unscaled
+  * bytes. A column's strings are Latin-1 bytes when those read back as the same strings
+  * (`latin1_spill_strings`), else UTF-16 chars, which keep any String exactly. The column types
+  * come from the schema on read. Lists, maps, structs, and intervals (`AnyT`) are not spillable
+  * ([[spillable]]).
   */
 object SpillBlocks:
   private final val TBool    = 0
@@ -36,23 +38,39 @@ object SpillBlocks:
   private final val TEntries = 5
   private final val TBigDec  = 6
   private final val TNull    = 7
+  // TStr and TEntries with the strings as Latin-1 bytes
+  private final val TStrLatin1     = 8
+  private final val TEntriesLatin1 = 9
 
   /** Whether batches of `schema` can be written as blocks */
   def spillable(schema: Schema): Boolean = schema.types.forall(_ != PType.AnyT)
 
-  /** The bytes of `b`'s rows (its deferred columns gathered) */
-  def encode(b: Batch): Array[Byte] =
-    val cols  = b.columns.map(dedup)
+  /**
+    * The bytes of `b`'s rows (its deferred columns gathered). With `latin1Strings`, a column's
+    * strings are written as Latin-1 bytes when they all fit
+    */
+  def encode(b: Batch, latin1Strings: Boolean = true): Array[Byte] =
+    val cols = b.columns.map(dedup)
+    // The Latin-1 bytes of each column's strings, or null for UTF-16 and other columns
+    val latin1 = cols.map(v =>
+      if latin1Strings then
+        latin1Of(v)
+      else
+        null
+    )
     var bytes = 8L
     var i     = 0
     while i < cols.length do
-      bytes += columnBytes(cols(i))
+      bytes += columnBytes(cols(i), latin1(i))
       i += 1
     require(bytes <= Int.MaxValue, s"A spill block of ${bytes} bytes is too large")
     val buf = ByteBuffer.allocate(bytes.toInt)
     buf.putInt(b.size)
     buf.putInt(cols.length)
-    cols.foreach(putColumn(buf, _))
+    i = 0
+    while i < cols.length do
+      putColumn(buf, cols(i), latin1(i))
+      i += 1
     buf.array()
 
   /** The batch of `schema` written as `bytes` by [[encode]] */
@@ -122,7 +140,19 @@ object SpillBlocks:
       case _ =>
         v
 
-  private def columnBytes(v: Vec): Long =
+  // The Latin-1 bytes of a string column's values (its entries, held as entries), or null when it
+  // isn't a string column or they don't all read back from Latin-1
+  private def latin1Of(v: Vec): Array[Byte] =
+    v match
+      case s: StrVec if s.holdsEntries =>
+        val e = entriesOf(s)
+        SpillStrings.latin1(e, e.length)
+      case s: StrVec =>
+        SpillStrings.latin1(s.values, s.size)
+      case _ =>
+        null
+
+  private def columnBytes(v: Vec, latin1: Array[Byte]): Long =
     val n     = v.size.toLong
     val nulls =
       if v.nulls != null then
@@ -141,9 +171,9 @@ object SpillBlocks:
           8L * n
         case s: StrVec if s.holdsEntries =>
           val e = entriesOf(s)
-          4L + strBytes(e, e.length) + 4L * n
+          4L + strBytes(e, e.length, latin1) + 4L * n
         case s: StrVec =>
-          strBytes(s.values, s.size)
+          strBytes(s.values, s.size, latin1)
         case o: ObjVec if o.ptype == PType.Null =>
           0L
         case o: ObjVec =>
@@ -166,9 +196,11 @@ object SpillBlocks:
   private def unsupported(t: PType, x: Any): Nothing =
     throw IllegalArgumentException(s"Cannot spill a ${t} value of ${x.getClass.getName}")
 
-  private def strBytes(values: Array[String], n: Int): Long =
+  private def strBytes(values: Array[String], n: Int, latin1: Array[Byte]): Long =
     var total = 4L * n
-    var i     = 0
+    if latin1 != null then
+      return total + latin1.length
+    var i = 0
     while i < n do
       val s = values(i)
       if s != null then
@@ -184,7 +216,7 @@ object SpillBlocks:
     else
       Array.empty
 
-  private def putColumn(buf: ByteBuffer, v: Vec): Unit =
+  private def putColumn(buf: ByteBuffer, v: Vec, latin1: Array[Byte]): Unit =
     val tag =
       v match
         case _: BoolVec =>
@@ -196,9 +228,15 @@ object SpillBlocks:
         case _: DoubleVec =>
           TDouble
         case s: StrVec if s.holdsEntries =>
-          TEntries
+          if latin1 != null then
+            TEntriesLatin1
+          else
+            TEntries
         case _: StrVec =>
-          TStr
+          if latin1 != null then
+            TStrLatin1
+          else
+            TStr
         case o: ObjVec if o.ptype == PType.Null =>
           TNull
         case _: ObjVec =>
@@ -241,11 +279,11 @@ object SpillBlocks:
       case s: StrVec if s.holdsEntries =>
         val e = entriesOf(s)
         buf.putInt(e.length)
-        putStrings(buf, e, e.length)
+        putStrings(buf, e, e.length, latin1)
         buf.asIntBuffer().put(s.codes, 0, s.size)
         skip(buf, 4L * s.size)
       case s: StrVec =>
-        putStrings(buf, s.values, s.size)
+        putStrings(buf, s.values, s.size, latin1)
       case o: ObjVec if o.ptype == PType.Null =>
       case o: ObjVec                          =>
         var i = 0
@@ -268,7 +306,12 @@ object SpillBlocks:
 
   private def skip(buf: ByteBuffer, bytes: Long): Unit = buf.position(buf.position() + bytes.toInt)
 
-  private def putStrings(buf: ByteBuffer, values: Array[String], n: Int): Unit =
+  private def putStrings(
+      buf: ByteBuffer,
+      values: Array[String],
+      n: Int,
+      latin1: Array[Byte]
+  ): Unit =
     val lens = buf.asIntBuffer()
     var i    = 0
     while i < n do
@@ -281,6 +324,9 @@ object SpillBlocks:
       )
       i += 1
     skip(buf, 4L * n)
+    if latin1 != null then
+      buf.put(latin1)
+      return
     val chars = buf.asCharBuffer()
     var total = 0L
     i = 0
@@ -292,10 +338,20 @@ object SpillBlocks:
       i += 1
     skip(buf, 2L * total)
 
-  private def getStrings(buf: ByteBuffer, n: Int): Array[String] =
+  end putStrings
+
+  private def getStrings(buf: ByteBuffer, n: Int, latin1: Boolean): Array[String] =
     val lens = new Array[Int](n)
     buf.asIntBuffer().get(lens)
     skip(buf, 4L * n)
+    if latin1 then
+      val (out, read) = SpillStrings.fromLatin1(
+        buf.array(),
+        buf.arrayOffset() + buf.position(),
+        lens
+      )
+      skip(buf, read)
+      return out
     var total = 0L
     var i     = 0
     while i < n do
@@ -315,6 +371,8 @@ object SpillBlocks:
         off += len
       i += 1
     out
+
+  end getStrings
 
   private def getColumn(buf: ByteBuffer, t: PType, n: Int): Vec =
     val tag   = buf.get().toInt
@@ -351,10 +409,10 @@ object SpillBlocks:
         buf.asDoubleBuffer().get(a)
         skip(buf, 8L * n)
         DoubleVec(a, nulls)
-      case TStr =>
-        StrVec(getStrings(buf, n), nulls)
-      case TEntries =>
-        val e     = getStrings(buf, buf.getInt())
+      case TStr | TStrLatin1 =>
+        StrVec(getStrings(buf, n, tag == TStrLatin1), nulls)
+      case TEntries | TEntriesLatin1 =>
+        val e     = getStrings(buf, buf.getInt(), tag == TEntriesLatin1)
         val codes = new Array[Int](n)
         buf.asIntBuffer().get(codes)
         skip(buf, 4L * n)

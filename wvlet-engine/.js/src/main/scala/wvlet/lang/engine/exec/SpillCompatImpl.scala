@@ -15,9 +15,9 @@ package wvlet.lang.engine.exec
 
 /** Scala.js has no file I/O: queries never spill, and fail past their memory limit as before */
 trait SpillCompatImpl extends SpillCompat:
-  def isSupported: Boolean                    = false
-  def defaultThresholdBytes: Long             = Long.MaxValue
-  def defaultScanDecodeBudgetBytes: Long      = Long.MaxValue
-  def defaultDirectory: String                = ""
-  def newSpace(directory: String): SpillSpace =
+  def isSupported: Boolean                                            = false
+  def defaultThresholdBytes: Long                                     = Long.MaxValue
+  def defaultScanDecodeBudgetBytes: Long                              = Long.MaxValue
+  def defaultDirectory: String                                        = ""
+  def newSpace(directory: String, latin1Strings: Boolean): SpillSpace =
     throw UnsupportedOperationException("Scala.js cannot spill to files")

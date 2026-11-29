@@ -51,7 +51,10 @@ trait SpillCompatImpl extends SpillCompat:
 
   def defaultDirectory: String = System.getProperty("java.io.tmpdir")
 
-  def newSpace(directory: String): SpillSpace = FileSpillSpace(directory)
+  def newSpace(directory: String, latin1Strings: Boolean): SpillSpace = FileSpillSpace(
+    directory,
+    latin1Strings
+  )
 
 end SpillCompatImpl
 

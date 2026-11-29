@@ -118,7 +118,11 @@ final class SortSpill(op: SortOp, memory: MemoryContext):
       .map { from =>
         val to = math.min(part.length, from + Batch.DefaultSize)
         val b  = all.gather(java.util.Arrays.copyOfRange(part, from, to), to - from)
-        AggSpillRouter.Block(SpillBlocks.encode(b), b.size, MemoryContext.estimatedBytes(b))
+        AggSpillRouter.Block(
+          SpillBlocks.encode(b, space.latin1Strings),
+          b.size,
+          MemoryContext.estimatedBytes(b)
+        )
       }
       .toIndexedSeq
 

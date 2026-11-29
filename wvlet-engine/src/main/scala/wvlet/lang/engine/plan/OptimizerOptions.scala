@@ -1341,6 +1341,13 @@ enum Optimization(val name: String):
   case ParallelSharedSpill extends Optimization("parallel_shared_spill")
 
   /**
+    * Spill files hold a column's strings as Latin-1 bytes when every one of them reads back from
+    * those bytes unchanged, instead of as UTF-16 chars ([[wvlet.lang.engine.exec.SpillStrings]]).
+    * Changes no plan, and nothing when nothing spills
+    */
+  case Latin1SpillStrings extends Optimization("latin1_spill_strings")
+
+  /**
     * A sort whose input would take the query past its spill threshold sorts what fits, writes it as
     * a sorted run file, and merges the runs as it emits its rows (external merge sort,
     * [[wvlet.lang.engine.exec.SortSpill]]); with a limit, a full buffer is first cut to its top
