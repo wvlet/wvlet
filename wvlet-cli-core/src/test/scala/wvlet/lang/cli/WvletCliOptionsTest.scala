@@ -90,6 +90,8 @@ class WvletCliOptionsTest extends UniTest:
     )
     val t = TableRows(schema, Seq(ListMap("a" -> 2L, "b" -> 3L)), 1)
     WvletCliCommands.toCsv(t) shouldBe "a,a,b\n2,2,3\n"
+    val b = TableRows(schema, Seq(ListMap("a" -> Array[Byte](1, 2), "b" -> 3L)), 1)
+    WvletCliCommands.toCsv(b) shouldBe "a,a,b\nAQI=,AQI=,3\n"
   }
 
   test("reject an unknown --format") {

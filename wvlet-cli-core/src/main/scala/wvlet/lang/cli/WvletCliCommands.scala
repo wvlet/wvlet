@@ -276,6 +276,8 @@ object WvletCliCommands:
 
   private def csvCell(v: Any): String =
     v match
+      case b: Array[Byte] =>
+        java.util.Base64.getEncoder.encodeToString(b)
       case _: Map[?, ?] | _: Seq[?] | _: Array[?] =>
         jsonCodec.toJson(v)
       case other =>
