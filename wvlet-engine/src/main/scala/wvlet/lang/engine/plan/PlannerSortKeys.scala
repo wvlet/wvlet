@@ -47,14 +47,6 @@ trait PlannerSortKeys:
     val nullsFirst = s.nullOrdering.contains(NullOrdering.NullIsFirst)
     SortKey(e, !s.ordering.contains(SortOrdering.Descending), nullsFirst)
 
-  /** SQL text of an expression, used to match ORDER BY keys with select items */
-  private[plan] def exprText(e: Expression): String =
-    e match
-      case p: ParenthesizedExpression =>
-        exprText(p.child)
-      case other =>
-        printSql(other)
-
   private[plan] def itemExpr(a: Attribute): Option[Expression] =
     a match
       case s: SingleColumn =>
@@ -87,7 +79,7 @@ trait PlannerSortKeys:
               itemExpr(i).exists(isStar)
           } =>
         val outNames = items.map(i => nameOf(i).toLowerCase).toSet
-        val texts    = items.map(i => itemExpr(i).map(exprText))
+        val itemKeys = items.map(i => itemExpr(i).map(SourceKey.of))
         s.orderBy
           .map { k =>
             k.sortKey match
@@ -96,8 +88,8 @@ trait PlannerSortKeys:
               case i: Identifier if outNames.contains(i.leafName.toLowerCase) =>
                 k
               case key =>
-                val text   = exprText(key)
-                val byExpr = texts.indexWhere(_.contains(text))
+                val text   = SourceKey.of(key)
+                val byExpr = itemKeys.indexWhere(_.contains(text))
                 val idx    =
                   if byExpr >= 0 then
                     byExpr

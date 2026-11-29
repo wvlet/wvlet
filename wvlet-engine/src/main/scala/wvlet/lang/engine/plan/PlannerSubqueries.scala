@@ -53,34 +53,29 @@ trait PlannerSubqueries:
       case other =>
         List(other)
 
-  /**
-    * The key [[factorOr]] matches conjuncts by: their SQL text, with column qualifiers, quoted
-    * literals (whitespace kept), and LIKE's ESCAPE. Not [[exprName]], which names `l.b` and `r.b`
-    * alike as `b`, nor [[printSql]], which reads `'x  y'` as `'x y'`
-    */
-  private[plan] def exprKey(e: Expression): String =
-    if enabled(Optimization.PlanningMemo) then
-      // A subquery's conditions are factored each time it is planned, as copies (`planning_memo`):
-      // equal expressions print the same SQL text
-      exprKeys.getOrElseUpdate(e, sqlText(e))
-    else
-      sqlText(e)
-
-  // The keys exprKey computed so far, by expression
-  private[plan] val exprKeys = scala.collection.mutable.HashMap.empty[Expression, String]
-
   /** (a and b) or (a and c) => a and (b or c), so join keys inside OR branches become usable */
   private[plan] def factorOr(e: Expression): List[Expression] =
     e match
       case o: Or =>
         val branches = splitOr(o).map(splitAnd)
-        val keySets  = branches.map(_.map(exprKey).toSet)
+        val keyed    = branches.map(_.map(c => (SourceKey.of(c), c)))
+        val keySets  = keyed.map(_.map(_._1).toSet)
         val common   = keySets.reduce(_ intersect _)
         if common.isEmpty then
           List(e)
         else
-          val commonExprs = branches.head.filter(c => common.contains(exprKey(c)))
-          val rest        = branches.map(_.filterNot(c => common.contains(exprKey(c))))
+          val commonExprs = keyed
+            .head
+            .collect {
+              case (k, c) if common.contains(k) =>
+                c
+            }
+          val rest = keyed.map(
+            _.collect {
+              case (k, c) if !common.contains(k) =>
+                c
+            }
+          )
           if rest.exists(_.isEmpty) then
             commonExprs
           else
