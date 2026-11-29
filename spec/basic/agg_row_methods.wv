@@ -1,0 +1,46 @@
+-- A row method before an aggregation after group by
+from [['a', 4, 'xy'], ['a', 9, 'abc'], ['b', 16, 'z']] as ev(k, n, s)
+group by k
+agg
+  n.sqrt.sum as roots,
+  (n - 10).abs.max as distance,
+  n.sqrt.sum.round(1) as rounded,
+  s.upper.max as last_upper,
+  s.length.max as longest,
+  s.reverse.max as reversed,
+  n.millis.sum.pretty as elapsed,
+order by k
+
+test _.rows should be [
+  ['a', 5.0, 6, 5.0, 'XY', 3, 'yx', '13.00ms'],
+  ['b', 4.0, 6, 4.0, 'Z', 1, 'z', '16.00ms'],
+]
+
+-- Row methods in the arguments of an aggregation
+from [['a', 4, 'xy'], ['a', -9, 'abc'], ['b', 16, 'z']] as ev(k, n, s)
+group by k
+agg
+  n.count_if(n.abs > 5) as far,
+  s.max_by(n.abs) as farthest,
+  sum(n.abs) as total,
+order by k
+
+test _.rows should be [
+  ['a', 1, 'abc', 13],
+  ['b', 1, 'z', 16],
+]
+
+-- An array column keeps the methods of arrays
+from [['a', [1, 2]], ['a', [3]]] as ev(k, xs)
+group by k
+agg xs.size.max as longest
+
+test _.rows should be [['a', 2]]
+
+-- A filter of groups
+from [['a', 4], ['b', -9]] as ev(k, n)
+group by k
+where n.abs.sum > 5
+agg n.abs.sum as total
+
+test _.rows should be [['b', 9]]

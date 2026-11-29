@@ -273,7 +273,7 @@ object FunctionInliner extends ContextLogSupport:
     * FunctionApply and its base DotRef as one unit, so a DotRef reaching this path is genuinely
     * bare and can never swallow an enclosing call's arguments.
     */
-  private def selectBareMethodVariant(
+  private[analyzer] def selectBareMethodVariant(
       symbolInfos: List[SymbolInfo],
       context: Context
   ): Option[MethodSymbolInfo] =

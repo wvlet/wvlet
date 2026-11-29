@@ -162,7 +162,7 @@ A unit on a number says what the number is, `pretty` shows it as readable text, 
 | `s.to_data_size`, `s.to_duration`, `s.to_count` | Read text: `'2.5GB'.to_data_size.to_bytes`, `'2.5h'.to_duration.to_minutes`, `'1.5M'.to_count`. Units are case-sensitive (`kB`, `ms`, `K`). Other text is an error |
 | `s.try_to_data_size`, `s.try_to_duration`, `s.try_to_count` | The same, with NULL for other text |
 
-A value with a unit is a plain number in the results: bytes for a data size and seconds for an elapsed time. Data sizes are exact up to 2^53 bytes. Calculate and aggregate first, then add the unit:
+A value with a unit is a plain number in the results: bytes for a data size and seconds for an elapsed time. Data sizes are exact up to 2^53 bytes. Calculate first, then add the unit. An aggregation keeps the unit, so `elapsed_ms.sum.millis.pretty` and `elapsed_ms.millis.sum.pretty` give the same text:
 
 ```wvlet
 from requests

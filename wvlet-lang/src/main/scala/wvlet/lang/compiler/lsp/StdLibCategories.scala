@@ -13,6 +13,8 @@
  */
 package wvlet.lang.compiler.lsp
 
+import wvlet.lang.compiler.analyzer.AggregationFunctions
+
 /**
   * A group of stdlib functions by purpose (text, dates, aggregates, ...), the way function
   * references are organized
@@ -207,49 +209,6 @@ object StdLibCategories:
 
   private val jsonNames = Set("json_extract", "json_extract_string", "to_json")
 
-  private val aggregateNames = Set(
-    "count",
-    "count_distinct",
-    "count_if",
-    "count_approx_distinct",
-    "arbitrary",
-    "any",
-    "min",
-    "max",
-    "min_by",
-    "max_by",
-    "map_agg",
-    "to_array",
-    "bool_and",
-    "bool_or",
-    "string_agg",
-    "sum",
-    "avg",
-    "median",
-    "approx_quantile",
-    "bit_and",
-    "bit_or",
-    "bit_xor"
-  )
-
-  private val statisticalNames = Set(
-    "variance",
-    "stddev",
-    "stddev_pop",
-    "stddev_samp",
-    "var_pop",
-    "var_samp",
-    "corr",
-    "covar_pop",
-    "covar_samp",
-    "regr_slope",
-    "regr_intercept",
-    "regr_r2",
-    "regr_count",
-    "kurtosis",
-    "skewness"
-  )
-
   private val windowNames = Set("lag", "lead", "first_value", "last_value", "nth_value")
 
   private val windowFunctions = Set(
@@ -288,9 +247,9 @@ object StdLibCategories:
           Encoding
         case "" =>
           Other
-        case "array" if aggregateNames(n) =>
+        case "array" if AggregationFunctions.aggregates(n) =>
           Aggregate
-        case "array" if statisticalNames(n) =>
+        case "array" if AggregationFunctions.statistics(n) =>
           Statistical
         case "array" if windowNames(n) =>
           Window

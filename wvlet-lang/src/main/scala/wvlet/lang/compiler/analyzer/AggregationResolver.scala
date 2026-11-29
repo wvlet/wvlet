@@ -47,11 +47,14 @@ object AggregationResolver extends ContextLogSupport:
     * Select an aggregation-shorthand definition for the member reference `d` with the given call
     * arguments: the name must be a member of the array type, and must not be a member of the
     * qualifier's own type (e.g. map.size, string.split), which resolves through the typed member
-    * path with dialect selection instead.
+    * path with dialect selection instead. `knownArgs` is None for a bare member, which resolves
+    * only to a no-arg variant.
     */
-  private def findAggShorthand(aggFunctions: List[Symbol], d: DotRef, knownArgs: List[FunctionArg])(
-      using ctx: Context
-  ): Option[MethodSymbolInfo] =
+  private def findAggShorthand(
+      aggFunctions: List[Symbol],
+      d: DotRef,
+      knownArgs: Option[List[FunctionArg]]
+  )(using ctx: Context): Option[MethodSymbolInfo] =
     val nme = d.name.toTermName
 
     def hasOwnMember: Boolean =
@@ -64,7 +67,13 @@ object AggregationResolver extends ContextLogSupport:
     aggFunctions
       .find(_.name == nme)
       .filterNot(_ => hasOwnMember)
-      .flatMap(sym => FunctionInliner.selectMethodVariant(List(sym.symbolInfo), knownArgs, ctx))
+      .flatMap { sym =>
+        knownArgs match
+          case Some(args) =>
+            FunctionInliner.selectMethodVariant(List(sym.symbolInfo), args, ctx)
+          case None =>
+            FunctionInliner.selectBareMethodVariant(List(sym.symbolInfo), ctx)
+      }
       .map(bindElementType(_, d.qualifier))
 
   /**
@@ -160,7 +169,7 @@ object AggregationResolver extends ContextLogSupport:
             f.copy(base = newBase, args = newArgs, window = newWindow)
           else
             f
-        findAggShorthand(aggFunctions, newBase, nf.args) match
+        findAggShorthand(aggFunctions, newBase, Some(nf.args)) match
           case Some(m)
               if nf.args.size <= m.ft.args.size ||
                 m.ft.args.exists(_.dataType.isInstanceOf[VarArgType]) =>
@@ -174,9 +183,7 @@ object AggregationResolver extends ContextLogSupport:
             d
           else
             d.copy(qualifier = q)
-        findAggShorthand(aggFunctions, nd, Nil)
-          // A genuinely bare member resolves only to a no-arg variant
-          .filter(_.ft.args.isEmpty)
+        findAggShorthand(aggFunctions, nd, None)
           .map(m => FunctionInliner.inlineFunctionBody(nd, m, Nil))
           .getOrElse(nd)
       case other =>
