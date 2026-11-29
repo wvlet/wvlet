@@ -60,6 +60,23 @@ class TextFunctionsTest extends UniTest:
     }.getMessage shouldContain "no group 3"
   }
 
+  test("should split around a separator, keeping empty strings") {
+    TextFunctions.split("a,,b,", ",") shouldBe Seq("a", "", "b", "")
+    TextFunctions.split(",", ",") shouldBe Seq("", "")
+    TextFunctions.split("aaa", "aa") shouldBe Seq("", "a")
+    TextFunctions.split("a.b", ".") shouldBe Seq("a", "b")
+    TextFunctions.split("a\\Eb", "\\E") shouldBe Seq("a", "b")
+    TextFunctions.split("ab", "x") shouldBe Seq("ab")
+    TextFunctions.split("", ",") shouldBe Seq("")
+  }
+
+  test("should split into code points by an empty separator") {
+    TextFunctions.split("ab", "") shouldBe Seq("a", "b")
+    TextFunctions.split("\ud83d\ude00a", "") shouldBe Seq("\ud83d\ude00", "a")
+    TextFunctions.split("e\u0301", "") shouldBe Seq("e", "\u0301")
+    TextFunctions.split("", "") shouldBe Nil
+  }
+
   test("should split around regex matches, keeping empty strings") {
     val comma = java.util.regex.Pattern.compile(",")
     TextFunctions.regexpSplit("a,,b,", comma) shouldBe Seq("a", "", "b", "")
