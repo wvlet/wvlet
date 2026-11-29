@@ -237,6 +237,28 @@ object SqlGenerator:
       case _ =>
         None
 
+  /** `x` without the braces or parentheses around it */
+  @scala.annotation.tailrec
+  private def unbraced(x: Relation): Relation =
+    x match
+      case b: BracedRelation =>
+        unbraced(b.child)
+      case _ =>
+        x
+
+  /** True if the text of `x` starts with a WITH clause */
+  @scala.annotation.tailrec
+  private def startsWithCTE(x: Relation): Boolean =
+    x match
+      case _: WithQuery =>
+        true
+      case _: BracedRelation | _: AliasedRelation =>
+        false
+      case u: UnaryRelation =>
+        startsWithCTE(u.child)
+      case _ =>
+        false
+
   /** True if `x` can be the left input of `s` without parentheses */
   private def bindsFirst(x: Relation, s: SetOperation): Boolean =
     exposed(x) match
@@ -940,13 +962,18 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         sql
       case s: SetOperation =>
         def setOperand(x: Relation, needsParens: Boolean): Doc =
-          val d = query(x, SQLBlock())(using sc)
-          if needsParens then
-            paren(d)
-          else
+          // Only the rule below puts an operand in parentheses, not the context of the operation
+          val d = query(x, SQLBlock())(using InStatement)
+          if !needsParens then
             d
+          else if dbType == DBType.Hive || SqlGenerator.startsWithCTE(x) then
+            // Before Hive 4.0, an operand of a set operation can't be in parentheses (HIVE-27649),
+            // and Trino's can't be a WITH query
+            group(wl("select", "*", "from", paren(d), "as", "t"))
+          else
+            paren(d)
         val rels: List[Doc] =
-          s.children.toList match
+          s.children.map(SqlGenerator.unbraced) match
             case Nil =>
               Nil
             case head :: tail =>

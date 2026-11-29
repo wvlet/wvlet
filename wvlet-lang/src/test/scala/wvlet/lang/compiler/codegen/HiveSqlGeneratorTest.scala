@@ -14,6 +14,53 @@ class HiveSqlGeneratorTest extends UniTest:
     val generator = SqlGenerator(CodeFormatterConfig(sqlDBType = DBType.Hive))
     generator.print(plan)
 
+  private def printSQL(sql: String, dbType: DBType = DBType.Hive): String =
+    val plan = SqlParser(CompilationUnit.fromSqlString(sql)).parse()
+    SqlGenerator(CodeFormatterConfig(sqlDBType = dbType)).print(plan).replaceAll("\\s+", " ")
+
+  test("should print set operands that need grouping as derived tables") {
+    val q = "select a from t except (select b from u union all select c from v)"
+    printSQL(q) shouldContain
+      "except select * from (select b from u union all select c from v) as t"
+    printSQL("(select a from t limit 1) union all select b from u") shouldContain
+      "select * from (select a from t limit 1) as t union all"
+    // Other engines read operands in parentheses
+    printSQL(q, DBType.Trino) shouldContain "except (select b from u union all select c from v)"
+  }
+
+  test("should print a WITH operand as a derived table for every engine") {
+    for t <- Seq(DBType.Trino, DBType.DuckDB, DBType.Snowflake) do
+      printSQL(
+        "select 2 as x union all (with a as (select 1 as x) select x from a)",
+        t
+      ) shouldContain "union all select * from (with a as"
+      printSQL(
+        "(with a as (select 1 as x) select x from a order by x limit 1) union all select 2",
+        t
+      ) shouldContain "select * from (with a as"
+  }
+
+  test("should print nested set operations for Hive without operands in parentheses") {
+    printSQL("select * from (select a from t union all select b from u) x") shouldContain
+      "( select a from t union all select b from u )"
+    printSQL(
+      "select * from (select a from t except (select b from u union all select c from v)) x"
+    ) shouldContain
+      "select a from t except select * from (select b from u union all select c from v) as t )"
+  }
+
+  test("should print the operands of concat for Hive without parentheses") {
+    generateSQL("from a concat { from b limit 1 }").replaceAll("\\s+", " ") shouldContain
+      "union all select * from (select * from b limit 1) as t"
+    generateSQL("from a concat { from b }").replaceAll("\\s+", " ") shouldContain
+      "union all select * from b"
+  }
+
+  test("should print a chain of set operations without derived tables") {
+    printSQL("select a from t union all select b from u union all select c from v") shouldBe
+      "select a from t union all select b from u union all select c from v"
+  }
+
   test("generate Hive-specific functions") {
     // Note: Function transformation is now done in HiveRewriteFunctions phase
     // These tests would need full compilation pipeline to work properly
