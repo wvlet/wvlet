@@ -1246,14 +1246,13 @@ class Planner(
       keys: List[GroupingKey]
   ): (List[GroupingKey], Option[List[Set[Int]]]) =
     val base                         = mutable.ArrayBuffer.empty[GroupingKey]
-    def indexOf(k: GroupingKey): Int =
-      val text = exprText(k.child)
-      base.indexWhere(b => exprText(b.child) == text) match
-        case -1 =>
-          base += k
-          base.size - 1
-        case i =>
-          i
+    val indexes                      = mutable.HashMap.empty[String, Int]
+    def indexOf(k: GroupingKey): Int = indexes.getOrElseUpdate(
+      SourceKey.of(k.child), {
+        base += k
+        base.size - 1
+      }
+    )
     def keyOf(e: Expression): GroupingKey =
       e match
         case k: GroupingKey =>
