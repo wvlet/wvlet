@@ -41,33 +41,33 @@ Functions of string values.
 
 | Function | Description | Example | Result |
 |----------|-------------|---------|--------|
-| `string.length: int` | Number of characters in the string | `'Wvlet'.length` | `5` |
-| `string.upper: string` |  | `'Wvlet'.upper` | `'WVLET'` |
-| `string.lower: string` |  | `'Wvlet'.lower` | `'wvlet'` |
-| `string.trim: string` |  | `'  Wvlet  '.trim` | `'Wvlet'` |
-| `string.ltrim: string` |  | `'  Wvlet'.ltrim` | `'Wvlet'` |
-| `string.rtrim: string` |  | `'Wvlet  '.rtrim` | `'Wvlet'` |
-| `string.reverse: string` |  | `'Wvlet'.reverse` | `'telvW'` |
-| `string.concat(other: string): string` | Concatenate the given string after this string | `'Wv'.concat('let')` | `'Wvlet'` |
+| `string.length: int` | Number of characters in the string | `'San Francisco'.length` | `13` |
+| `string.upper: string` |  | `'tokyo'.upper` | `'TOKYO'` |
+| `string.lower: string` |  | `'Ada.Lovelace@Example.com'.lower` | `'ada.lovelace@example.com'` |
+| `string.trim: string` |  | `'  blue whale  '.trim` | `'blue whale'` |
+| `string.ltrim: string` |  | `'   42.50'.ltrim` | `'42.50'` |
+| `string.rtrim: string` |  | `'Dear Grace,  '.rtrim` | `'Dear Grace,'` |
+| `string.reverse: string` |  | `'stressed'.reverse` | `'desserts'` |
+| `string.concat(other: string): string` | Concatenate the given string after this string | `'sun'.concat('flower')` | `'sunflower'` |
 | `string.replace(search: string, replacement: string): string` | Replace all occurrences of the search string with the replacement string | `'a-b-c'.replace('-', '/')` | `'a/b/c'` |
 | `string.lpad(length: int, pad: string): string` | Pad the string to the given length by prepending (lpad) or appending (rpad) the pad string | `'42'.lpad(5, '0')` | `'00042'` |
 | `string.rpad(length: int, pad: string): string` |  | `'ab'.rpad(5, '.')` | `'ab...'` |
-| `string.strpos(substr: string): int` | 1-origin position of the first occurrence of the substring (0 if not found) | `'Wvlet'.strpos('let')` | `3` |
-| `string.substring(start: int): string` | Substring from the 1-origin start position (to the end, or of the given length) | `'Wvlet'.substring(3)` | `'let'` |
-| `string.substring(start: int, length: int): string` | Substring from the 1-origin start position (to the end, or of the given length) | `'Wvlet'.substring(2, 3)` | `'vle'` |
+| `string.strpos(substr: string): int` | 1-origin position of the first occurrence of the substring (0 if not found) | `'ada@example.com'.strpos('@')` | `4` |
+| `string.substring(start: int): string` | Substring from the 1-origin start position (to the end, or of the given length) | `'ORD-20417'.substring(5)` | `'20417'` |
+| `string.substring(start: int, length: int): string` | Substring from the 1-origin start position (to the end, or of the given length) | `'2024-03-15'.substring(6, 2)` | `'03'` |
 | `string.translate(source: string, target: string): string` | Replace each character of `source` with the character at the same position in `target`; characters of `source` with no counterpart in `target` are removed | `'2024-03-15'.translate('-', '/')` | `'2024/03/15'` |
-| `string.contains(substr: string): boolean` | Engines: duckdb, trino, hive, snowflake, bigquery. | `'Wvlet'.contains('vle')` | `true` |
+| `string.contains(substr: string): boolean` | Engines: duckdb, trino, hive, snowflake, bigquery. | `'dark chocolate cake'.contains('chocolate')` | `true` |
 | `string.split(separator: string): array[string]` | Split the string by the separator into an array of strings Engines: duckdb, trino, hive, snowflake, bigquery. | `'a,b,c'.split(',')` | `['a', 'b', 'c']` |
 | `string.octet_length: int` | Number of bytes in the UTF-8 encoding of the string Engines: duckdb, trino, hive, snowflake, bigquery. | `'é'.octet_length` | `2` |
-| `string.normalize: string` | Unicode NFC normalization Engines: duckdb, trino, bigquery. | `'Wvlet'.normalize` | `'Wvlet'` |
+| `string.normalize: string` | Unicode NFC normalization Engines: duckdb, trino, bigquery. | `'Café'.normalize.length` | `4` |
 | `string.hamming_distance(other: string): int` | Number of positions with different characters; the strings must have the same length Engines: duckdb, trino. | `'karolin'.hamming_distance('kathrin')` | `3` |
 | `string.jaro_winkler_similarity(other: string): double` | Jaro-Winkler similarity from 0 (different) to 1 (equal); case-sensitive Engines: duckdb. | `'martha'.jaro_winkler_similarity('marhta')` | `0.961111` |
 | `string.levenshtein(other: string): int` | Edit distance between two strings Engines: duckdb, trino, hive, snowflake, bigquery. | `'kitten'.levenshtein('sitting')` | `3` |
-| `string.format(a: any): string` | printf-style formatting with this string as the format. Each specifier takes the next argument: %s text, %d an int or long, %f a double or decimal; %% is a literal %. Use %-10s or %10s to pad, %05d to zero-pad, %+d for a sign, and %.2f for decimal places. Rounding of %f differs slightly by engine, and other specifiers are engine-specific. A NULL argument gives NULL. Up to 5 arguments Engines: duckdb, trino, hive, bigquery. | `'Hello, %s!'.format('Wvlet')`<br/>`'%05d'.format(42)`<br/>`'%.2f'.format(3.14159)` | `'Hello, Wvlet!'`<br/>`'00042'`<br/>`'3.14'` |
+| `string.format(a: any): string` | printf-style formatting with this string as the format. Each specifier takes the next argument: %s text, %d an int or long, %f a double or decimal; %% is a literal %. Use %-10s or %10s to pad, %05d to zero-pad, %+d for a sign, and %.2f for decimal places. Rounding of %f differs slightly by engine, and other specifiers are engine-specific. A NULL argument gives NULL. Up to 5 arguments Engines: duckdb, trino, hive, bigquery. | `'Hello, %s!'.format('Ada')`<br/>`'%05d'.format(42)`<br/>`'%.2f'.format(3.14159)` | `'Hello, Ada!'`<br/>`'00042'`<br/>`'3.14'` |
 | `string.format(a: any, b: any): string` | printf-style formatting with this string as the format. Each specifier takes the next argument: %s text, %d an int or long, %f a double or decimal; %% is a literal %. Use %-10s or %10s to pad, %05d to zero-pad, %+d for a sign, and %.2f for decimal places. Rounding of %f differs slightly by engine, and other specifiers are engine-specific. A NULL argument gives NULL. Up to 5 arguments Engines: duckdb, trino, hive, bigquery. | `'%s=%d'.format('x', 3)`<br/>`'%05d %.2f'.format(42, 3.14159)` | `'x=3'`<br/>`'00042 3.14'` |
-| `string.format(a: any, b: any, c: any): string` | printf-style formatting with this string as the format. Each specifier takes the next argument: %s text, %d an int or long, %f a double or decimal; %% is a literal %. Use %-10s or %10s to pad, %05d to zero-pad, %+d for a sign, and %.2f for decimal places. Rounding of %f differs slightly by engine, and other specifiers are engine-specific. A NULL argument gives NULL. Up to 5 arguments Engines: duckdb, trino, hive, bigquery. | `'%s/%s/%s'.format('a', 'b', 'c')` | `'a/b/c'` |
-| `string.format(a: any, b: any, c: any, d: any): string` | printf-style formatting with this string as the format. Each specifier takes the next argument: %s text, %d an int or long, %f a double or decimal; %% is a literal %. Use %-10s or %10s to pad, %05d to zero-pad, %+d for a sign, and %.2f for decimal places. Rounding of %f differs slightly by engine, and other specifiers are engine-specific. A NULL argument gives NULL. Up to 5 arguments Engines: duckdb, trino, hive, bigquery. | `'%s %s %s %s'.format('a', 'b', 'c', 'd')` | `'a b c d'` |
-| `string.format(a: any, b: any, c: any, d: any, e: any): string` | printf-style formatting with this string as the format. Each specifier takes the next argument: %s text, %d an int or long, %f a double or decimal; %% is a literal %. Use %-10s or %10s to pad, %05d to zero-pad, %+d for a sign, and %.2f for decimal places. Rounding of %f differs slightly by engine, and other specifiers are engine-specific. A NULL argument gives NULL. Up to 5 arguments Engines: duckdb, trino, hive, bigquery. | `'%s%s%s%s%s'.format('W', 'v', 'l', 'e', 't')` | `'Wvlet'` |
+| `string.format(a: any, b: any, c: any): string` | printf-style formatting with this string as the format. Each specifier takes the next argument: %s text, %d an int or long, %f a double or decimal; %% is a literal %. Use %-10s or %10s to pad, %05d to zero-pad, %+d for a sign, and %.2f for decimal places. Rounding of %f differs slightly by engine, and other specifiers are engine-specific. A NULL argument gives NULL. Up to 5 arguments Engines: duckdb, trino, hive, bigquery. | `'%s, %s, %s'.format('Kyoto', 'Osaka', 'Nara')` | `'Kyoto, Osaka, Nara'` |
+| `string.format(a: any, b: any, c: any, d: any): string` | printf-style formatting with this string as the format. Each specifier takes the next argument: %s text, %d an int or long, %f a double or decimal; %% is a literal %. Use %-10s or %10s to pad, %05d to zero-pad, %+d for a sign, and %.2f for decimal places. Rounding of %f differs slightly by engine, and other specifiers are engine-specific. A NULL argument gives NULL. Up to 5 arguments Engines: duckdb, trino, hive, bigquery. | `'%s ordered %d x %s at $%.2f'.format('Ada', 3, 'tea', 4.5)` | `'Ada ordered 3 x tea at $4.50'` |
+| `string.format(a: any, b: any, c: any, d: any, e: any): string` | printf-style formatting with this string as the format. Each specifier takes the next argument: %s text, %d an int or long, %f a double or decimal; %% is a literal %. Use %-10s or %10s to pad, %05d to zero-pad, %+d for a sign, and %.2f for decimal places. Rounding of %f differs slightly by engine, and other specifiers are engine-specific. A NULL argument gives NULL. Up to 5 arguments Engines: duckdb, trino, hive, bigquery. | `'%d-%02d-%02d %02d:%02d'.format(2024, 3, 15, 9, 5)` | `'2024-03-15 09:05'` |
 
 ## Pattern Matching {#pattern-matching}
 
@@ -75,13 +75,13 @@ Match strings against `like` patterns, prefixes, and regular expressions.
 
 | Function | Description | Example | Result |
 |----------|-------------|---------|--------|
-| `string.like(pattern: string): boolean` |  | `'Wvlet'.like('Wv%')` | `true` |
+| `string.like(pattern: string): boolean` |  | `'report-2024.csv'.like('report-%.csv')` | `true` |
 | `string.regexp_extract(pattern: string): string` | Extract the first substring matching the regular expression (the whole match, or the given capture group). NULL when the pattern does not match; an empty match is '' | `from [['order-123']] as t(s) select s.regexp_extract('[0-9]+')` | `'123'` |
 | `string.regexp_extract(pattern: string, group_index: int): string` | Extract the first substring matching the regular expression (the whole match, or the given capture group). NULL when the pattern does not match; an empty match is '' | `from [['key=value']] as t(s) select s.regexp_extract('([a-z]+)=([a-z]+)', 2)` | `'value'` |
-| `string.starts_with(prefix: string): boolean` |  | `'Wvlet'.starts_with('Wv')` | `true` |
+| `string.starts_with(prefix: string): boolean` |  | `'https://example.com'.starts_with('https://')` | `true` |
 | `string.regexp_like(pattern: string): boolean` | Snowflake's REGEXP_LIKE matches the entire string, so use REGEXP_INSTR for the partial-match semantics of the other engines Engines: duckdb, trino, hive, snowflake, bigquery. | `'abc123'.regexp_like('^[a-z]+[0-9]+$')` | `true` |
 | `string.regexp_replace(pattern: string, replacement: string): string` | Replace every substring matching the regular expression with the replacement Engines: duckdb, trino, hive, snowflake, bigquery. | `'a1b22c333'.regexp_replace('[0-9]+', '#')` | `'a#b#c#'` |
-| `string.ends_with(suffix: string): boolean` | Engines: duckdb, trino, hive, snowflake, bigquery. | `'Wvlet'.ends_with('let')` | `true` |
+| `string.ends_with(suffix: string): boolean` | Engines: duckdb, trino, hive, snowflake, bigquery. | `'holiday.jpg'.ends_with('.jpg')` | `true` |
 | `string.regexp_extract_all(pattern: string): array[string]` | All matches of the regular expression (the whole match, or the given capture group) Engines: duckdb, trino, snowflake. | `'a1b22c333'.regexp_extract_all('[0-9]+')` | `['1', '22', '333']` |
 | `string.regexp_extract_all(pattern: string, group_index: int): array[string]` | All matches of the regular expression (the whole match, or the given capture group) Engines: duckdb, trino, snowflake. | `'a=1, b=2'.regexp_extract_all('([a-z])=([0-9])', 1)` | `['a', 'b']` |
 | `string.regexp_split(pattern: string): array[string]` | Split the string around matches of the regular expression, keeping empty strings Engines: duckdb, trino. | `'a1b22c'.regexp_split('[0-9]+')` | `['a', 'b', 'c']` |
@@ -190,7 +190,7 @@ Cast a value to another type.
 | `T.to_boolean: boolean`<br/>T: any, int, long, float, real, double, decimal, string, null | Non-zero is true, NaN included | `'true'.to_boolean` | `true` |
 | `T.to_date: date`<br/>T: any, string, timestamp, null | Cast to the SQL date type | `'2024-03-15'.to_date`<br/>`'2024-03-15 10:30:45'.to_timestamp.to_date` | `2024-03-15`<br/>`2024-03-15` |
 | `T.to_timestamp: timestamp`<br/>T: any, string, null | Cast to the SQL timestamp type | `'2024-03-15 10:30:00'.to_timestamp` | `2024-03-15 10:30:00` |
-| `any.type_of: string` | Name of the runtime type of this value | `'Wvlet'.type_of` | `'string'` |
+| `any.type_of: string` | Name of the runtime type of this value | `'2024-03-15'.type_of` | `'string'` |
 | `string.to_timestamp(format: string): timestamp` | Parse the string as a timestamp with strftime codes (e.g. '%Y-%m-%d %H:%M:%S'); the whole string must match. try_to_timestamp returns NULL where to_timestamp fails Engines: duckdb, trino, bigquery. | `'2024/03/15 10:30'.to_timestamp('%Y/%m/%d %H:%M')` | `2024-03-15 10:30:00` |
 
 ## Comparison and Null Handling {#comparison}
@@ -332,7 +332,7 @@ Read values from JSON text and convert values to JSON.
 |----------|-------------|---------|--------|
 | `any.to_json: json` | Engines: duckdb, trino. |  |  |
 | `string.json_extract(path: string): json` | Extract the JSON value at the JSONPath expression (e.g. '$.store.book') Engines: string: duckdb, trino, hive, snowflake, bigquery. | `from [['{"a": {"b": 1}}']] as t(j) select j.json_extract('$.a')`<br/>`from [['{"a": [1, 2]}']] as t(j) select j.json_extract('$.a').json_extract('$[1]')` | `'{ "b": 1 }'`<br/>`'2'` |
-| `string.json_extract_string(path: string): string` | Extract the value at the JSONPath expression as a plain string Engines: string: duckdb, trino, hive, snowflake, bigquery; json: duckdb, trino. | `'{"name": "Wvlet"}'.json_extract_string('$.name')`<br/>`from [['{"a": {"b": "x"}}']] as t(j) select j.json_extract('$.a').json_extract_string('$.b')` | `'Wvlet'`<br/>`'x'` |
+| `string.json_extract_string(path: string): string` | Extract the value at the JSONPath expression as a plain string Engines: string: duckdb, trino, hive, snowflake, bigquery; json: duckdb, trino. | `'{"name": "Ada", "age": 36}'.json_extract_string('$.name')`<br/>`from [['{"a": {"b": "x"}}']] as t(j) select j.json_extract('$.a').json_extract_string('$.b')` | `'Ada'`<br/>`'x'` |
 
 ## Hashing, Encoding, and IDs {#encoding}
 
@@ -340,13 +340,13 @@ Hash and encode values, and generate unique identifiers.
 
 | Function | Description | Example | Result |
 |----------|-------------|---------|--------|
-| `string.md5: string` | Hex-encoded digest strings Engines: duckdb, trino, hive, snowflake, bigquery. | `'Wvlet'.md5` | `'d2fccb3acd1e05c874b152cf8a812444'` |
-| `string.sha256: string` | Engines: duckdb, trino, hive, snowflake, bigquery. | `'Wvlet'.sha256` | `'46430475c14b6d6b2ee9dcca961da154ddb5b6315521039de8edd3a5bc4a6597'` |
-| `string.sha1: string` | Engines: duckdb, trino, hive, snowflake, bigquery. | `'Wvlet'.sha1` | `'a4eb2f34de10d4c6cc097c5346412bb1973921b0'` |
-| `string.to_base64: string` | Base64 and lowercase hex encodings of the string's UTF-8 bytes, and their inverses Engines: duckdb, trino, hive, snowflake, bigquery. | `'Wvlet'.to_base64` | `'V3ZsZXQ='` |
-| `string.from_base64: string` | Engines: duckdb, trino, hive, snowflake, bigquery. | `'V3ZsZXQ='.from_base64` | `'Wvlet'` |
-| `string.to_hex: string` | Engines: duckdb, trino, hive, snowflake, bigquery. | `'Wvlet'.to_hex` | `'57766c6574'` |
-| `string.from_hex: string` | Engines: duckdb, trino, hive, snowflake, bigquery. | `'57766C6574'.from_hex` | `'Wvlet'` |
+| `string.md5: string` | Hex-encoded digest strings Engines: duckdb, trino, hive, snowflake, bigquery. | `'ada@example.com'.md5` | `'3e3417d7ef77d5932a6734b916515ed5'` |
+| `string.sha256: string` | Engines: duckdb, trino, hive, snowflake, bigquery. | `'ada@example.com'.sha256` | `'b5fc85e55755f9e0d030a10ab4429b6b2944855f9a0d60077fe832becbc41d72'` |
+| `string.sha1: string` | Engines: duckdb, trino, hive, snowflake, bigquery. | `'ada@example.com'.sha1` | `'3ca93ad87e0bb737e653b66ad67731e86bbc050f'` |
+| `string.to_base64: string` | Base64 and lowercase hex encodings of the string's UTF-8 bytes, and their inverses Engines: duckdb, trino, hive, snowflake, bigquery. | `'ada:secret'.to_base64` | `'YWRhOnNlY3JldA=='` |
+| `string.from_base64: string` | Engines: duckdb, trino, hive, snowflake, bigquery. | `'SGVsbG8='.from_base64` | `'Hello'` |
+| `string.to_hex: string` | Engines: duckdb, trino, hive, snowflake, bigquery. | `'Hello'.to_hex` | `'48656c6c6f'` |
+| `string.from_hex: string` | Engines: duckdb, trino, hive, snowflake, bigquery. | `'48656C6C6F'.from_hex` | `'Hello'` |
 | `string.url_encode: string` | Percent-encode the UTF-8 bytes except A-Z a-z 0-9 - _ . ~ (a space becomes %20), and decode it Engines: duckdb, trino. | `'a b&c'.url_encode` | `'a%20b%26c'` |
 | `string.url_decode: string` | Engines: duckdb, trino. | `'a%20b%26c'.url_decode` | `'a b&c'` |
 | `ulid_string: string` | Generate a new ULID |  |  |

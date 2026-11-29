@@ -23,23 +23,23 @@ trait string = {
   -- def +(other:string): string = sql"${this} || ${other}"
 
   -- Number of characters in the string
-  -- @example 'Wvlet'.length
+  -- @example 'San Francisco'.length
   def length: int = sql"length(${this})"
-  -- @example 'Wvlet'.upper
+  -- @example 'tokyo'.upper
   def upper: string = sql"upper(${this})"
-  -- @example 'Wvlet'.lower
+  -- @example 'Ada.Lovelace@Example.com'.lower
   def lower: string = sql"lower(${this})"
-  -- @example '  Wvlet  '.trim
+  -- @example '  blue whale  '.trim
   def trim: string = sql"trim(${this})"
-  -- @example '  Wvlet'.ltrim
+  -- @example '   42.50'.ltrim
   def ltrim: string = sql"ltrim(${this})"
-  -- @example 'Wvlet  '.rtrim
+  -- @example 'Dear Grace,  '.rtrim
   def rtrim: string = sql"rtrim(${this})"
-  -- @example 'Wvlet'.reverse
+  -- @example 'stressed'.reverse
   def reverse: string = sql"reverse(${this})"
 
   -- Concatenate the given string after this string
-  -- @example 'Wv'.concat('let')
+  -- @example 'sun'.concat('flower')
   def concat(other:string): string = sql"${this} || ${other}"
 
   -- Replace all occurrences of the search string with the replacement string
@@ -53,16 +53,16 @@ trait string = {
   def rpad(length:int, pad:string): string = sql"rpad(${this},${length},${pad})"
 
   -- 1-origin position of the first occurrence of the substring (0 if not found)
-  -- @example 'Wvlet'.strpos('let')
+  -- @example 'ada@example.com'.strpos('@')
   def strpos(substr:string): int = sql"strpos(${this},${substr})"
 
-  -- @example 'Wvlet'.like('Wv%')
+  -- @example 'report-2024.csv'.like('report-%.csv')
   def like(pattern:string): boolean = sql"${this} like ${pattern}"
 
   -- Substring from the 1-origin start position (to the end, or of the given length)
-  -- @example 'Wvlet'.substring(3)
+  -- @example 'ORD-20417'.substring(5)
   def substring(start:int): string = sql"substring(${this},${start})"
-  -- @example 'Wvlet'.substring(2, 3)
+  -- @example '2024-03-15'.substring(6, 2)
   def substring(start:int,length:int): string = sql"substring(${this},${start},${length})"
 
   -- Extract the first substring matching the regular expression (the whole match, or the given
@@ -72,7 +72,7 @@ trait string = {
   -- @example from [['key=value']] as t(s) select s.regexp_extract('([a-z]+)=([a-z]+)', 2)
   def regexp_extract(pattern:string, group_index:int): string = sql"regexp_extract(${this},${pattern},${group_index})"
 
-  -- @example 'Wvlet'.starts_with('Wv')
+  -- @example 'https://example.com'.starts_with('https://')
   def starts_with(prefix:string): boolean = sql"starts_with(${this},${prefix})"
 
   -- Replace each character of `source` with the character at the same position in `target`;
@@ -93,34 +93,34 @@ trait string in duckdb = {
   -- Replace every substring matching the regular expression with the replacement
   -- @example 'a1b22c333'.regexp_replace('[0-9]+', '#')
   def regexp_replace(pattern:string, replacement:string): string = sql"regexp_replace(${this},${pattern},${replacement},'g')"
-  -- @example 'Wvlet'.contains('vle')
+  -- @example 'dark chocolate cake'.contains('chocolate')
   def contains(substr:string): boolean = sql"contains(${this},${substr})"
-  -- @example 'Wvlet'.ends_with('let')
+  -- @example 'holiday.jpg'.ends_with('.jpg')
   def ends_with(suffix:string): boolean = sql"ends_with(${this},${suffix})"
   -- Split the string by the separator into an array of strings
   -- @example 'a,b,c'.split(',')
   def split(separator:string): array[string] = sql"string_split(${this},${separator})"
   -- Hex-encoded digest strings
-  -- @example 'Wvlet'.md5
+  -- @example 'ada@example.com'.md5
   def md5: string = sql"md5(${this})"
-  -- @example 'Wvlet'.sha256
+  -- @example 'ada@example.com'.sha256
   def sha256: string = sql"sha256(${this})"
-  -- @example 'Wvlet'.sha1
+  -- @example 'ada@example.com'.sha1
   def sha1: string = sql"sha1(${this})"
   -- Base64 and lowercase hex encodings of the string's UTF-8 bytes, and their inverses
-  -- @example 'Wvlet'.to_base64
+  -- @example 'ada:secret'.to_base64
   def to_base64: string = sql"to_base64(encode(${this}))"
-  -- @example 'V3ZsZXQ='.from_base64
+  -- @example 'SGVsbG8='.from_base64
   def from_base64: string = sql"decode(from_base64(${this}))"
-  -- @example 'Wvlet'.to_hex
+  -- @example 'Hello'.to_hex
   def to_hex: string = sql"lower(hex(${this}))"
-  -- @example '57766C6574'.from_hex
+  -- @example '48656C6C6F'.from_hex
   def from_hex: string = sql"decode(unhex(${this}))"
   -- Number of bytes in the UTF-8 encoding of the string
   -- @example 'é'.octet_length
   def octet_length: int = sql"strlen(${this})"
   -- Unicode NFC normalization
-  -- @example 'Wvlet'.normalize
+  -- @example 'Café'.normalize.length
   def normalize: string = sql"nfc_normalize(${this})"
   -- All matches of the regular expression (the whole match, or the given capture group)
   -- @example 'a1b22c333'.regexp_extract_all('[0-9]+')
@@ -150,7 +150,7 @@ trait string in duckdb = {
   -- Extract a JSON value from a string holding JSON text
   -- @example from [['{"a": {"b": 1}}']] as t(j) select j.json_extract('$.a')
   def json_extract(path:string): json = sql"json_extract(${this},${path})"
-  -- @example '{"name": "Wvlet"}'.json_extract_string('$.name')
+  -- @example '{"name": "Ada", "age": 36}'.json_extract_string('$.name')
   def json_extract_string(path:string): string = sql"json_extract_string(${this},${path})"
   -- Parse the string as a timestamp with strftime codes (e.g. '%Y-%m-%d %H:%M:%S'); the whole
   -- string must match. try_to_timestamp returns NULL where to_timestamp fails
@@ -162,18 +162,18 @@ trait string in duckdb = {
   -- %s text, %d an int or long, %f a double or decimal; %% is a literal %. Use %-10s or %10s to pad,
   -- %05d to zero-pad, %+d for a sign, and %.2f for decimal places. Rounding of %f differs slightly
   -- by engine, and other specifiers are engine-specific. A NULL argument gives NULL. Up to 5 arguments
-  -- @example 'Hello, %s!'.format('Wvlet')
+  -- @example 'Hello, %s!'.format('Ada')
   -- @example '%05d'.format(42)
   -- @example '%.2f'.format(3.14159)
   def format(a:any): string = sql"printf(${this},${a})"
   -- @example '%s=%d'.format('x', 3)
   -- @example '%05d %.2f'.format(42, 3.14159)
   def format(a:any, b:any): string = sql"printf(${this},${a},${b})"
-  -- @example '%s/%s/%s'.format('a', 'b', 'c')
+  -- @example '%s, %s, %s'.format('Kyoto', 'Osaka', 'Nara')
   def format(a:any, b:any, c:any): string = sql"printf(${this},${a},${b},${c})"
-  -- @example '%s %s %s %s'.format('a', 'b', 'c', 'd')
+  -- @example '%s ordered %d x %s at $%.2f'.format('Ada', 3, 'tea', 4.5)
   def format(a:any, b:any, c:any, d:any): string = sql"printf(${this},${a},${b},${c},${d})"
-  -- @example '%s%s%s%s%s'.format('W', 'v', 'l', 'e', 't')
+  -- @example '%d-%02d-%02d %02d:%02d'.format(2024, 3, 15, 9, 5)
   def format(a:any, b:any, c:any, d:any, e:any): string = sql"printf(${this},${a},${b},${c},${d},${e})"
 }
 

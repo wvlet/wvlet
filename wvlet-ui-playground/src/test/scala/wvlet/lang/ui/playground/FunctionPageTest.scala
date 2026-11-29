@@ -77,7 +77,7 @@ class FunctionPageTest extends UniTest:
   }
 
   test("should open an example as a formatted query, or a starter without one") {
-    FunctionExample(entry("upper"), 0).query shouldBe "select 'Wvlet'.upper"
+    FunctionExample(entry("upper"), 0).query shouldBe "select 'tokyo'.upper"
     val none = StdLibReference.entries.find(_.examples.isEmpty).get
     val x    = FunctionExample(none, 0)
     x.isStarter shouldBe true

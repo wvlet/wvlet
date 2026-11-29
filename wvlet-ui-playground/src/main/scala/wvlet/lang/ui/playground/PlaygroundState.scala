@@ -164,6 +164,10 @@ class PlaygroundState extends LogSupport:
         sources :+ CellSource(CellKind.Code, "")
     openCategory := None
     showCells(cs.map(newCell(_, bundled)))
+    // Nothing ran, so the right panel would stay on the previous notebook's query
+    if !cells.get.exists(_.hasCode) then
+      output  := RunOutput()
+      focused := cells.get.find(_.isCode).map(_.id)
     scrollToTop()
 
   /** Replace the notebook with a function page */
@@ -214,6 +218,16 @@ class PlaygroundState extends LogSupport:
     selectedFunction := None
     mode             := m
     openNotebook(NotebookText.parse(t))
+
+  /** Start a blank notebook in the current language, with its query editor focused */
+  def openNew(): Unit =
+    example          := None
+    selectedExample  := None
+    selectedFunction := None
+    setHash("new")
+    openNotebook(Seq(CellSource(CellKind.Code, "")))
+    // After the editor is built
+    js.timers.setTimeout(50)(focusedCell.foreach(_.focusEditor()))
 
   /** The notebook as text: what a share link and a saved file hold */
   def notebookText: String = NotebookText.render(cells.get.map(_.source)).text
@@ -270,7 +284,7 @@ class PlaygroundState extends LogSupport:
   def runAll(opened: Boolean = false): Unit =
     clearStale()
     // The unchanged examples of a function page run by themselves, one at a time
-    val code = cells.get.filter(c => c.isCode && !c.isExampleAsIs)
+    val code = cells.get.filter(c => c.hasCode && !c.isExampleAsIs)
     val outs = code.flatMap(c => execute(c, None, QuerySelection.Single, opened).map(c -> _))
     if outs.isEmpty then
       status := ""
@@ -520,6 +534,9 @@ class PlaygroundState extends LogSupport:
   def clearCell(c: Cell): Unit =
     c.output := None
     c.hadDebugBlocks = false
+    if focused.get.contains(c.id) then
+      output := RunOutput()
+      status := ""
     dropDefinitions(c, cells.get.indexWhere(_.id == c.id) + 1)
 
   private def dropDefinitions(c: Cell, from: Int): Unit =
@@ -705,6 +722,8 @@ class PlaygroundState extends LogSupport:
             ) match
               case Some((t, m)) =>
                 openText(t, m)
+              case None if param("new").isDefined =>
+                openNew()
               case None =>
                 open(Examples.default)
 
