@@ -107,6 +107,18 @@ class EngineStdlibStringTest extends UniTest:
     )
   }
 
+  test("split and split_part match DuckDB, also for an empty separator") {
+    check(
+      "from [['a,b,,c,'], [''], ['abc'], [','], ['\ud83d\ude00a'], ['a.b'], [null]] as t(s)\n" +
+        "select s, s.split(',') as c, s.split('') as e, " + "s.split('.') as d, " +
+        (1 to 3)
+          .map(i =>
+            s"""sql"split_part(s, '', ${i})" as p${i}, sql"split_part(s, ',', ${i})" as q${i}"""
+          )
+          .mkString(", ")
+    )
+  }
+
   test("regexp_split keeps empty strings as DuckDB") {
     check(
       "from [['a,b,,c,'], [''], ['abc'], [',a'], [null]] as t(s)\n" +

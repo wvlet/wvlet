@@ -713,18 +713,13 @@ object ScalarFunctions:
     }
     reg("split", "string_split", "str_split")(exactly(2)) { args =>
       fn("split", args.map(str), PType.AnyT)(a =>
-        a(0)
-          .asInstanceOf[String]
-          .split(java.util.regex.Pattern.quote(a(1).asInstanceOf[String]), -1)
-          .toSeq
+        TextFunctions.split(a(0).asInstanceOf[String], a(1).asInstanceOf[String])
       )
     }
     reg("split_part")(exactly(3)) { args =>
       fn("split_part", Seq(str(args(0)), str(args(1)), toLong(args(2))), PType.Str) { a =>
-        val parts = a(0)
-          .asInstanceOf[String]
-          .split(java.util.regex.Pattern.quote(a(1).asInstanceOf[String]), -1)
-        val i = a(2).asInstanceOf[Long].toInt
+        val parts = TextFunctions.split(a(0).asInstanceOf[String], a(1).asInstanceOf[String])
+        val i     = a(2).asInstanceOf[Long].toInt
         if i >= 1 && i <= parts.length then
           parts(i - 1)
         else

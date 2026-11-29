@@ -229,6 +229,27 @@ object TextFunctions extends TextCompatImpl:
     out.result()
 
   /**
+    * Split around the separator, keeping empty strings. As DuckDB, an empty separator splits into
+    * code points, none of an empty string
+    */
+  def split(s: String, separator: String): IndexedSeq[String] =
+    val out  = IndexedSeq.newBuilder[String]
+    var last = 0
+    if separator.isEmpty then
+      while last < s.length do
+        val end = last + Character.charCount(s.codePointAt(last))
+        out += s.substring(last, end)
+        last = end
+    else
+      var i = s.indexOf(separator)
+      while i >= 0 do
+        out += s.substring(last, i)
+        last = i + separator.length
+        i = s.indexOf(separator, last)
+      out += s.substring(last)
+    out.result()
+
+  /**
     * Split around matches of the pattern, keeping empty strings. As DuckDB, an empty match at the
     * start of the rest of the text splits after its first character, unless that is the last one
     */
