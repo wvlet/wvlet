@@ -1332,42 +1332,36 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
 
   end delete
 
-  /**
-    * @param isOperand
-    *   true for the right side of a set operation, where a trailing ORDER BY / LIMIT belongs to the
-    *   whole set operation
-    */
-  def query(isOperand: Boolean = false): Relation =
+  def query(): Relation =
     val t = scanner.lookAhead()
     t.token match
-      case SqlToken.VALUES =>
-        val r = queryRest(values())
-        if isOperand then
-          r
-        else
-          queryTail(r)
       case SqlToken.WITH =>
         // Handle WITH queries (CTEs)
         val (isRecursive, withStmts) = parseWithCTEs(t)
         val body                     = query()
         WithQuery(isRecursive, withStmts, body, spanFrom(t))
-      case q if q.isQueryStart =>
-        select(isOperand)
+      case _ =>
+        queryTail(queryRest(setOperand()))
+
+  end query
+
+  /** An input of a set operation: a SELECT or VALUES without ORDER BY / LIMIT, or (query) */
+  private def setOperand(): Relation =
+    val t = scanner.lookAhead()
+    t.token match
+      case SqlToken.VALUES =>
+        values()
+      case SqlToken.SELECT =>
+        select()
       case SqlToken.L_PAREN =>
         consume(SqlToken.L_PAREN)
         val subQuery = query()
         consume(SqlToken.R_PAREN)
-        val r = queryRest(subQuery)
-        if isOperand then
-          r
-        else
-          queryTail(r)
+        subQuery
       case _ =>
         unexpected(t)
 
-    end match
-
-  end query
+  end setOperand
 
   def selectItems(): List[Attribute] =
     val t = scanner.lookAhead()
@@ -1436,7 +1430,8 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
 
   end selectItem
 
-  def select(isOperand: Boolean = false): Relation =
+  /** A SELECT up to its HAVING clause */
+  def select(): Relation =
     val t = scanner.lookAhead()
     t.token match
       case SqlToken.SELECT =>
@@ -1464,13 +1459,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
 //              Agg(r, keyAttrs ++ items, spanFrom(t))
 //            case _ =>
 //              Project(r, items, spanFrom(t))
-        if !isOperand then
-          r = queryTail(r)
-        val q = queryRest(r)
-        if isOperand || (q eq r) then
-          q
-        else
-          queryTail(q)
+        r
       case other =>
         unexpected(t)
     end match
@@ -1656,16 +1645,6 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
       case SqlToken.LEFT | SqlToken.RIGHT | SqlToken.INNER | SqlToken.FULL | SqlToken.CROSS |
           SqlToken.ASOF | SqlToken.JOIN =>
         relationRest(join(r))
-      case SqlToken.UNION =>
-        // Handle UNION in nested parentheses contexts like ((SELECT...) UNION ...)
-        // Only delegate to queryRest if we're dealing with a BracedRelation
-        r match
-          case _: BracedRelation =>
-            queryRest(r)
-          case _ =>
-            r // For non-nested contexts, don't handle UNION here
-      case SqlToken.EXCEPT | SqlToken.INTERSECT =>
-        relationRest(intersectOrExcept(r))
       case SqlToken.CLUSTER | SqlToken.DISTRIBUTE | SqlToken.SORT =>
         val hinted = hivePartitionClauses(r)
         relationRest(hinted)
@@ -3424,8 +3403,9 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
                   query()
                 else
                   // Other parenthesized expressions or nested parentheses
-                  relationRest(relation()) match
-                    case u: SetOperation =>
+                  val r = relationRest(relation())
+                  queryRest(r) match
+                    case u: SetOperation if !(u eq r) =>
                       queryTail(u)
                     case other =>
                       other
@@ -3469,18 +3449,48 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
           None
     AliasedRelation(input, alias, columns, spanFrom(alias.span))
 
+  /**
+    * The set operations following a query. They associate to the left, and INTERSECT binds tighter
+    * than UNION and EXCEPT
+    */
   def queryRest(r: Relation): Relation =
-    val t = scanner.lookAhead()
-    t.token match
-      case SqlToken.LEFT | SqlToken.RIGHT | SqlToken.INNER | SqlToken.FULL | SqlToken.CROSS |
-          SqlToken.ASOF | SqlToken.JOIN =>
-        queryRest(join(r))
-      case SqlToken.UNION =>
-        queryRest(union(r))
-      case SqlToken.INTERSECT | SqlToken.EXCEPT =>
-        queryRest(intersectOrExcept(r))
-      case _ =>
-        r
+    @tailrec
+    def intersects(left: Relation): Relation =
+      val t = scanner.lookAhead()
+      t.token match
+        case SqlToken.INTERSECT =>
+          consume(SqlToken.INTERSECT)
+          val isDistinct = setQuantifier()
+          intersects(Intersect(left, setOperand(), isDistinct, spanFrom(t)))
+        case _ =>
+          left
+
+    @tailrec
+    def loop(left: Relation): Relation =
+      val t = scanner.lookAhead()
+      t.token match
+        case SqlToken.UNION =>
+          consume(SqlToken.UNION)
+          val isDistinct = setQuantifier()
+          loop(Union(left, intersects(setOperand()), isDistinct, spanFrom(t)))
+        case SqlToken.EXCEPT =>
+          consume(SqlToken.EXCEPT)
+          val isDistinct = setQuantifier()
+          loop(Except(left, intersects(setOperand()), isDistinct, spanFrom(t)))
+        case _ =>
+          left
+
+    loop(intersects(r))
+
+  end queryRest
+
+  /** The optional ALL or DISTINCT of a set operation; returns whether it is distinct */
+  private def setQuantifier(): Boolean =
+    if consumeIfExist(SqlToken.ALL) then
+      false
+    else
+      consumeIfExist(SqlToken.DISTINCT)
+      true
 
   def join(r: Relation): Relation =
     def joinType(): JoinType =
@@ -3572,30 +3582,6 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
         unexpected(t)
 
   end join
-
-  def union(r: Relation): Relation =
-    val t          = consume(SqlToken.UNION)
-    val isUnionAll = consumeIfExist(SqlToken.ALL)
-    val right      = query(isOperand = true)
-    Union(r, right, !isUnionAll, spanFrom(t))
-
-  def intersectOrExcept(r: Relation): Relation =
-    def isAll: Boolean = consumeIfExist(SqlToken.ALL)
-
-    val t = scanner.lookAhead()
-    t.token match
-      case SqlToken.INTERSECT =>
-        consume(SqlToken.INTERSECT)
-        val isDistinct = !isAll
-        val right      = query(isOperand = true)
-        Intersect(r, right, isDistinct, spanFrom(t))
-      case SqlToken.EXCEPT =>
-        consume(SqlToken.EXCEPT)
-        val isDistinct = !isAll
-        val right      = query(isOperand = true)
-        Except(r, right, isDistinct, spanFrom(t))
-      case _ =>
-        unexpected(t)
 
   def namedTypes(): List[NamedType] =
     val t = scanner.lookAhead()

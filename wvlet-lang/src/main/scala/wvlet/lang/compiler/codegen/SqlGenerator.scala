@@ -220,6 +220,57 @@ object SqlGenerator:
     }
     names.result()
 
+  /**
+    * The set operation, WITH, or ORDER BY / LIMIT that the text of `x` may end with or expose to a
+    * set operation around it. Looks below the operators that fold into the same SELECT, or print
+    * only their input
+    */
+  @scala.annotation.tailrec
+  private def exposed(x: Relation): Option[Relation] =
+    x match
+      case _: SetOperation | _: WithQuery | _: Sort | _: Limit | _: Offset | _: PartitioningHint =>
+        Some(x)
+      case _: BracedRelation | _: AliasedRelation =>
+        None
+      case u: UnaryRelation =>
+        exposed(u.child)
+      case _ =>
+        None
+
+  /** True if `x` can be the left input of `s` without parentheses */
+  private def bindsFirst(x: Relation, s: SetOperation): Boolean =
+    exposed(x) match
+      case None =>
+        true
+      case Some(_: Intersect) =>
+        true
+      case Some(_: SetOperation) =>
+        !s.isInstanceOf[Intersect]
+      case _ =>
+        false
+
+  /** True if `x` can be the right input of `s` without parentheses */
+  private def bindsAfter(x: Relation, s: SetOperation): Boolean =
+    exposed(x) match
+      case None =>
+        true
+      case Some(_: Intersect) =>
+        !s.isInstanceOf[Intersect]
+      // UNION ALL is associative, as long as the set operations it starts with are too
+      case Some(u: SetOperation) =>
+        isUnionAll(u) && isUnionAll(s) && bindsAfter(u.children.head, s)
+      case _ =>
+        false
+
+  private def isUnionAll(x: SetOperation): Boolean =
+    x match
+      case u: Union =>
+        !u.isDistinct
+      case _: Concat =>
+        true
+      case _ =>
+        false
+
 end SqlGenerator
 
 /**
@@ -888,13 +939,19 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         val sql = selectAll(joinSQL, block)
         sql
       case s: SetOperation =>
+        def setOperand(x: Relation, needsParens: Boolean): Doc =
+          val d = query(x, SQLBlock())(using sc)
+          if needsParens then
+            paren(d)
+          else
+            d
         val rels: List[Doc] =
           s.children.toList match
             case Nil =>
               Nil
             case head :: tail =>
-              val hd = query(head, SQLBlock())(using sc)
-              val tl = tail.map(x => query(x, SQLBlock())(using sc))
+              val hd = setOperand(head, needsParens = !SqlGenerator.bindsFirst(head, s))
+              val tl = tail.map(x => setOperand(x, needsParens = !SqlGenerator.bindsAfter(x, s)))
               hd :: tl
         val op  = text(s.toSQLOp)
         val sql = verticalAppend(rels, op)
