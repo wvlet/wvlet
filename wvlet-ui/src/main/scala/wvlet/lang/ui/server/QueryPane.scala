@@ -296,10 +296,11 @@ class QueryPane(state: ConsoleState, openInEditor: String => Unit, newQuery: () 
         div(cls -> "wv-row__head", titleAttr -> q.queryHead, q.queryHead),
         div(
           cls -> "wv-row__meta",
-          span(cls       -> "wv-mono", q.queryId),
+          span(cls -> "wv-mono", q.queryId),
+          // Before the session: the end of the line is clipped, and a cut-off "+" reads as exact
+          q.resultRows.map(n => span(s"${Fmt.rowCount(n, q.hasMoreRows)} rows")).getOrElse(span()),
           span(cls       -> "wv-row__session", q.sessionId.getOrElse(ConsoleLayout.DefaultSession)),
           span(titleAttr -> Fmt.dateTime(q.createdAt), Fmt.ago(q.createdAt, now)),
-          q.resultRows.map(n => span(s"${Fmt.rowCount(n, q.hasMoreRows)} rows")).getOrElse(span()),
           q.errorMessage
             .map(m => span(cls -> "wv-row__error", titleAttr -> m, m.linesIterator.nextOption()))
             .getOrElse(span())

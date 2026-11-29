@@ -197,10 +197,7 @@ class WvletCompiler(
           dbConnectorProvider,
           currentProfile,
           workEnv,
-          if allRows then
-            QueryExecutorConfig(rowLimit = Int.MaxValue).withItemStore(itemStore)
-          else
-            QueryExecutorConfig().withItemStore(itemStore)
+          QueryExecutorConfig().withItemStore(itemStore).withFinalQueryAllRows(allRows)
         )
       ) { executor =>
         val inputUnit     = getInputUnit(forSQL = false)

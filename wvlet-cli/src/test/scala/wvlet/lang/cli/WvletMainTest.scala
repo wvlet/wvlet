@@ -45,6 +45,17 @@ class WvletMainTest extends UniTest:
     csv.linesIterator.count(_.nonEmpty) shouldBe 626
   }
 
+  test("read every row of only the final query with run --format csv") {
+    // The tested query is not printed: its _.rows keep the displayed 40 rows
+    val q   = "from tpch.tiny.orders test _.size should be 15000 limit 100 select o_orderkey"
+    val csv = capture(WvletMain.main(Array("run", "--format", "csv", q)))
+    csv.linesIterator.count(_.nonEmpty) shouldBe 101
+    val d = "from tpch.tiny.orders debug { limit 50 test _.size should be 50 } limit 100"
+    capture(WvletMain.main(Array("run", "--format", "csv", d)))
+      .linesIterator
+      .count(_.nonEmpty) shouldBe 101
+  }
+
   test("fail run when a test assertion fails") {
     val e = intercept[WvletLangException] {
       WvletMain.main(Array("run", "from [[1]] as t(x) test _.size should be 2"))

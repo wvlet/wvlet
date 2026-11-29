@@ -58,9 +58,13 @@ import scala.util.Try
 
 case class QueryExecutorConfig(
     rowLimit: Int = 40,
+    finalQueryAllRows: Boolean = false,
     taskQueue: Option[TaskQueue] = None,
     itemStore: Option[ItemStore] = None
 ):
+  /** Return every row of a statement's last query; its other queries keep the row limit */
+  def withFinalQueryAllRows(b: Boolean): QueryExecutorConfig = copy(finalQueryAllRows = b)
+
   def withTaskQueue(queue: TaskQueue): QueryExecutorConfig = copy(taskQueue = Some(queue))
   def noTaskQueue(): QueryExecutorConfig                   = copy(taskQueue = None)
   def withItemStore(store: ItemStore): QueryExecutorConfig = copy(itemStore = Some(store))
@@ -72,6 +76,8 @@ class QueryExecutor(
     workEnv: WorkEnv,
     private var config: QueryExecutorConfig = QueryExecutorConfig()
 ) extends BasePlanExecutor(workEnv):
+
+  override protected def finalQueryAllRows: Boolean = config.finalQueryAllRows
 
   def setRowLimit(limit: Int): QueryExecutor =
     config = config.copy(rowLimit = limit)

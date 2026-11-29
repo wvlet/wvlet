@@ -21,7 +21,7 @@
 | `wvlet compile -f q.wv --target trino` | SQL for another engine (`duckdb`, `trino`, `snowflake`, `hive`) |
 | `wvlet compile -f q.wv --strict` | Fail on typing errors too |
 | `wvlet run "<query>"`, `wvlet run -f q.wv` | Execute and print the result; a failed `test` exits 1 |
-| `wvlet run -f q.wv --format csv` | Print the last result as CSV |
+| `wvlet run -f q.wv --format csv` | Print every row of the last result as CSV. The default box shows 40 rows, and `10,000+ rows` means the total was not counted |
 | `wvlet to_wvlet "<sql>"` | Convert SQL to Wvlet |
 | `wvlet build [-s sel] [--dry-run]` | Build materialized models in dependency order |
 | `wvlet catalog import` | Generate `table` declarations from a live database |
