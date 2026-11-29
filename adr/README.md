@@ -15,6 +15,7 @@ The language-wide design principles (left-to-right flow, modularity, composabili
 
 ## Index
 
+- [2026-11-29 — Count below an outer join instead of adding a groupjoin](2026-11-29-engine-outer-count-pushdown.md) — why TPC-H q13 gets a plan rewrite rather than a groupjoin operator, and why its projection needs a unique key without NULLs
 - [2026-11-28 — Join builds over large breakers run before a pipeline's other builds](2026-11-28-engine-breaker-builds-first.md) — why `breaker_builds_first` orders a pipeline's builds when an aggregation, sort, or window build is large for the spill threshold, instead of holding a plain build's table through the breaker's transient memory
 - [2026-11-28 — The aggregation spill path counts its routing copies, router chunks, and spilled group-key Strings](2026-11-28-engine-count-aggregation-routing.md) — why `count_agg_routing` reserves the in-memory routing copy and the spill router's chunk footprint, and counts mostly-distinct decoded key Strings of spilled groups as owned, instead of trusting row estimates
 - [2026-11-28 — Shared CTE results past the spill threshold go to one spill file read by block](2026-11-28-engine-cte-result-spill.md) — why a shared CTE result spills whole to one file whose blocks are its readers' parts, and is freed with its last reader

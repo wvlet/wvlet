@@ -168,7 +168,10 @@ private[runtime] object OuterCounts:
     Stats.conjunctionSelectivity(n, others, options) *
       notLikes.map(l => 1.0 - Stats.selectivity(n, JoinCondition(BExpr(l)), options)).product
 
-  /** Whether the join has one row per row of P, and each row of P is a group of its own */
+  /**
+    * Whether the join has one row per row of P, and each row of P is a group of its own: the group
+    * keys hold a declared unique key of P without NULLs, which the rows of one group could share
+    */
   private def perRow(a: Aggregate, p: RuntimePlan, nk: IndexedSeq[BExpr]): Boolean =
     nk.forall(_.expr.isInstanceOf[ColRef]) &&
       DependentGroupKeys.uniqueOn(
@@ -178,7 +181,33 @@ private[runtime] object OuterCounts:
           .collect { case c: ColRef =>
             ColumnId(c.index)
           }
+          .filter(noNulls(p, _))
       )
+
+  /** Whether column `id` of p copies a source column known to hold no NULL */
+  private def noNulls(p: RuntimePlan, id: ColumnId): Boolean =
+    p match
+      case s: Scan =>
+        val i = s.columns.indexWhere(_.id == id)
+        i >= 0 && s.source.noNulls(s.source.schema.fields(s.sourcePosition(i)).name)
+      case Filter(child, _, _) =>
+        noNulls(child, id)
+      case Sample(child, _) =>
+        noNulls(child, id)
+      case Project(child, exprs, columns) =>
+        columns.indexWhere(_.id == id) match
+          case -1 =>
+            false
+          case i =>
+            exprs(i).expr match
+              case c: ColRef =>
+                noNulls(child, ColumnId(c.index))
+              case _ =>
+                false
+      case Join(left, right, JoinKind.Inner, _, _, _, _) =>
+        noNulls(left, id) || noNulls(right, id)
+      case _ =>
+        false
 
   private def plain(c: AggregateCall): Boolean =
     !c.distinct && c.filter.isEmpty && c.order.isEmpty && c.ptype == PType.Int64

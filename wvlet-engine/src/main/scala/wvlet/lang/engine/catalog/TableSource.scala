@@ -128,6 +128,12 @@ trait TableSource:
     */
   def uniqueKeys: Seq[Seq[String]] = Nil
 
+  /**
+    * Whether the column is known to hold no NULL. A declared unique key may hold several NULLs, as
+    * they never collide in a unique constraint
+    */
+  def noNulls(column: String): Boolean = false
+
   /** Foreign keys declared for this source (recorded; join estimates don't read them yet) */
   def foreignKeys: Seq[ForeignKey] = Nil
 
@@ -642,6 +648,19 @@ class ParquetSource(
     end match
 
   end partRanges
+
+  /** From the null counts of every row group of the single file */
+  override def noNulls(column: String): Boolean =
+    isSingleFile && (
+      parquetSchema.field(column) match
+        case Some(p: ParquetField.Primitive) =>
+          rowGroupMeta.nonEmpty &&
+          rowGroupMeta.forall(
+            _.columns.lift(p.columnIndex).flatMap(_.statistics).exists(_.nullCount.contains(0L))
+          )
+        case _ =>
+          false
+    )
 
   override def estimatedRows: Option[Long] =
     if isSingleFile then
