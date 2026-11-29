@@ -161,6 +161,8 @@ jobs:
     needs: changes
     if: ${{ needs.changes.outputs.src == 'true' && (github.event_name == 'push' && github.ref == 'refs/heads/main' || github.event_name == 'pull_request') }}
     runs-on: ubuntu-latest
+    # Normally 6-10 minutes. Bounds a hang when the runner runs out of memory; see design/testing.md
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-java@v6
@@ -177,6 +179,10 @@ jobs:
         # Runs without libduckdb, as the native CLI ships: DuckDB-backed tests skip themselves
         # (DuckDB.canExecute / isAvailable) and the "libduckdb is not available" fallback tests
         # run. DuckDB itself is covered by the JVM and Scala.js jobs.
+        env:
+          # Finished test programs stay alive while others run, and without a cap each heap may grow
+          # to the size of the machine, so together they can exhaust the runner's 16 GB
+          GC_MAXIMUM_HEAP_SIZE: 2g
         run: ./sbt projectNative/test
       - name: Publish Test Report
         uses: mikepenz/action-junit-report@v6
