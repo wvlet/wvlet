@@ -1,0 +1,18 @@
+--- a/wvlet-engine/src/main/scala/wvlet/lang/engine/runtime/PushDownFilters.scala
++++ b/wvlet-engine/src/main/scala/wvlet/lang/engine/runtime/PushDownFilters.scala
+@@ -231,10 +231,12 @@
+           // Each left row matches the same right row whatever the other left rows are, so a
+           // conjunct over left columns keeps the same rows below. A conjunct over right columns
+           // stays above: below, it would change which right row is the closest
+-          val ids       = left.output.map(_.id).toSet
+-          val (in, out) = conds.partition(_.refs.subsetOf(ids))
++          val ids        = left.output.map(_.id).toSet
++          val rid        = right.output.map(_.id).toSet
++          val (in, rest) = conds.partition(_.refs.subsetOf(ids))
++          val (inR, out) = rest.partition(_.refs.subsetOf(rid))
+           moved(in)
+-          filter(j.withChildren(Seq(push(left, in), push(right, Nil))), out)
++          filter(j.withChildren(Seq(push(left, in), push(right, inR))), out)
+         case j @ InnerJoins(treeInputs, joinConds) =>
+           val added = conds
+             .filterNot(c => c.expr == Const(true, PType.Bool))

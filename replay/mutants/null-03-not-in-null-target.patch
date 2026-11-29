@@ -1,0 +1,11 @@
+--- a/wvlet-engine/src/main/scala/wvlet/lang/engine/runtime/RuntimeBinder.scala
++++ b/wvlet-engine/src/main/scala/wvlet/lang/engine/runtime/RuntimeBinder.scala
+@@ -1034,7 +1034,7 @@
+                 IndexedSeq(rk),
+                 buildLeft = false
+               )
+-              filter(anti, IsNullExpr(target, negate = true))
++              anti
+       end match
+ 
+     end subqueryJoin

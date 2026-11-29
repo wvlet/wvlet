@@ -1,0 +1,11 @@
+--- a/wvlet-engine/src/main/scala/wvlet/lang/engine/runtime/PushDownFilters.scala
++++ b/wvlet-engine/src/main/scala/wvlet/lang/engine/runtime/PushDownFilters.scala
+@@ -440,7 +440,7 @@
+         case _ =>
+       val kept = conds.filterNot { c =>
+         val repeated =
+-          enabled && isDeterministic(c.expr) && {
++          enabled && {
+             val r = seen.contains(c.expr)
+             if !r then
+               seen += c.expr

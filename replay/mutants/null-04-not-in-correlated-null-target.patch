@@ -1,0 +1,11 @@
+--- a/wvlet-engine/src/main/scala/wvlet/lang/engine/plan/PlannerSubqueries.scala
++++ b/wvlet-engine/src/main/scala/wvlet/lang/engine/plan/PlannerSubqueries.scala
+@@ -390,7 +390,7 @@
+           // The value over p ++ body, as the residual reads it
+           val y = castExpr(ColRef(outer.size + valueIdx, vs(valueIdx).ptype, vs(valueIdx).name), t)
+           val same = OrExpr(
+-            OrExpr(Compare(CmpOp.Eq, x, y), IsNullExpr(x, negate = false)),
++            Compare(CmpOp.Eq, x, y),
+             IsNullExpr(y, negate = false)
+           )
+           join(valued, JoinKind.Anti, lk, rk, residual(vs) :+ same)

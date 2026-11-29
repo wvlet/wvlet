@@ -1,0 +1,59 @@
+diff --git b/spec/trino/sample-rows.wv a/spec/trino/sample-rows.wv
+deleted file mode 100644
+index d3bee4de6..000000000
+--- b/spec/trino/sample-rows.wv
++++ /dev/null
+@@ -1,53 +0,0 @@
+--- Trino has no reservoir sampling, so a number of rows is drawn with order by random() limit n
+-from [[1], [2], [3], [4]] as t(id)
+-sample 2
+-agg _.count as cnt
+-test _.rows should be [[2]]
+-
+-from [[1], [2], [3], [4]] as t(id)
+-sample reservoir(3)
+-select t.id
+-agg _.count as cnt
+-test _.rows should be [[3]]
+-
+-from [[1], [2], [3], [4]] as t(id)
+-sample bernoulli(1)
+-agg _.count as cnt
+-test _.rows should be [[1]]
+-
+-from [[1], [2], [3], [4]] as t(id)
+-sample 100%
+-agg _.count as cnt
+-test _.rows should be [[4]]
+-
+-from [[1], [2], [3], [4]] as t(id)
+-sample reservoir(100%)
+-agg _.count as cnt
+-test _.rows should be [[4]]
+-
+--- The sample covers the whole join, not its last table
+-from [[1], [2], [3]] as a(id)
+-join [[1], [2], [3]] as b(id) on a.id = b.id
+-sample 2
+-agg _.count as cnt
+-test _.rows should be [[2]]
+-
+-from [[1], [2], [3]] as a(id)
+-join [[1], [2], [3]] as b(id) on a.id = b.id
+-sample 100%
+-agg _.count as cnt
+-test _.rows should be [[3]]
+-
+--- Columns stay reachable through the name of the sampled table
+-from [[1], [2], [3]] as a(id)
+-sample 3
+-where a.id > 1
+-select a.id
+-agg _.count as cnt
+-test _.rows should be [[2]]
+-
+--- Samples as join inputs
+-from { from [[1], [2], [3]] as x(id) sample 3 } as a
+-join { from [[1], [2], [3]] as y(id) sample reservoir(3) } as b on a.id = b.id
+-agg _.count as cnt
+-test _.rows should be [[3]]

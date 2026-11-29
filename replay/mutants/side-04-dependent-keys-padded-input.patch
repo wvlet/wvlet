@@ -1,0 +1,11 @@
+--- a/wvlet-engine/src/main/scala/wvlet/lang/engine/runtime/DependentGroupKeys.scala
++++ b/wvlet-engine/src/main/scala/wvlet/lang/engine/runtime/DependentGroupKeys.scala
+@@ -156,7 +156,7 @@
+             case JoinKind.Left | JoinKind.Semi | JoinKind.Anti =>
+               trace(left)
+             case JoinKind.Right =>
+-              trace(right)
++              trace(left) ++ trace(right)
+             case _ =>
+               Map.empty
+         case InnerJoins(inputs, conds) =>

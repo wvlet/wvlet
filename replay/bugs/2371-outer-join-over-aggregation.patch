@@ -1,0 +1,10 @@
+--- a/wvlet-engine/src/main/scala/wvlet/lang/engine/plan/Parallelizer.scala
++++ b/wvlet-engine/src/main/scala/wvlet/lang/engine/plan/Parallelizer.scala
+@@ -384,7 +384,6 @@
+               tails = Seq(tail),
+               // A join is work: without it, `rewrite` would keep only the projections over an
+               // aggregation below and drop the join
+-              hasWork = true,
+               spillTails = Seq(spillTail),
+               spilled = spilled
+             )

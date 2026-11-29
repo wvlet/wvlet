@@ -1,0 +1,22 @@
+--- a/wvlet-engine/src/main/scala/wvlet/lang/engine/expr/VExpr.scala
++++ b/wvlet-engine/src/main/scala/wvlet/lang/engine/expr/VExpr.scala
+@@ -367,7 +367,7 @@
+     val v                     = child.eval(b)
+     val o                     = new Array[Boolean](b.size)
+     var nulls: Array[Boolean] = null
+-    val noValues              = values.isEmpty && !hasNullValue
++    val noValues              = false
+     var i                     = 0
+     while i < b.size do
+       val x = v.get(i)
+--- a/wvlet-engine/src/main/scala/wvlet/lang/engine/runtime/RuntimeBinder.scala
++++ b/wvlet-engine/src/main/scala/wvlet/lang/engine/runtime/RuntimeBinder.scala
+@@ -1019,8 +1019,6 @@
+           notInValues(sub) match
+             case None =>
+               none
+-            case Some((_, rows)) if rows.size == 0 =>
+-              p
+             case Some((schema, rows)) =>
+               // The value list as a Values leaf, which lowers to the planner's BatchesOp
+               val target   = Binder(planner, BindScope(p.op.schema)).bind(a)

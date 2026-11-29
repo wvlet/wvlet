@@ -1,0 +1,11 @@
+--- a/wvlet-engine/src/main/scala/wvlet/lang/engine/plan/SharedGroups.scala
++++ b/wvlet-engine/src/main/scala/wvlet/lang/engine/plan/SharedGroups.scala
+@@ -52,7 +52,7 @@
+     * its own values
+     */
+   def mergeable(c: AggCall): Boolean =
+-    !c.distinct && c.order.isEmpty && c.args.forall(PushDownFilters.isDeterministic) &&
++    c.order.isEmpty && c.args.forall(PushDownFilters.isDeterministic) &&
+       c.filter.forall(PushDownFilters.isDeterministic) && (
+         c.name.toLowerCase match
+           case "min" | "max" =>

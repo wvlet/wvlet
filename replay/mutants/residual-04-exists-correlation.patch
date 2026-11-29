@@ -1,0 +1,11 @@
+--- a/wvlet-engine/src/main/scala/wvlet/lang/engine/plan/PlannerSubqueries.scala
++++ b/wvlet-engine/src/main/scala/wvlet/lang/engine/plan/PlannerSubqueries.scala
+@@ -361,7 +361,7 @@
+             JoinKind.Anti
+           else
+             JoinKind.Semi
+-        join(inner, kind, lk, rk, residual(innerSchema))
++        join(inner, kind, lk, rk, Nil)
+       case SubqueryConjunct.In(a, _, negate) =>
+         // The compared value: the single select item, after the body's columns
+         val (valued, valueIdx) =

@@ -1,0 +1,162 @@
+{
+  "bugs/2183-select-folding": {
+    "own": [
+      "SqlFoldConformanceTest",
+      "SqlBlockFoldingTest",
+      "sql-block-folding.wv"
+    ]
+  },
+  "bugs/2314-not-in-empty": {
+    "own": [
+      "NotInConformanceTest",
+      "EnginePlanGoldenTest"
+    ]
+  },
+  "bugs/2318-in-list-sig": {
+    "own": [
+      "FactorOrConformanceTest",
+      "InListTest: (tell IN lists|keep the signature)"
+    ]
+  },
+  "bugs/2321-shared-cte-filters": {
+    "own": [
+      "EngineSharedCTEFiltersTest: keep a reader's NOT IN",
+      "SharedReaderFiltersTest"
+    ]
+  },
+  "bugs/2335-literals-print-alike": {
+    "own": [
+      "FactorOrConformanceTest",
+      "VExprSigTest",
+      "EnginePlanGoldenTest"
+    ]
+  },
+  "bugs/2339-or-factoring-names": {
+    "own": [
+      "FactorOrConformanceTest"
+    ]
+  },
+  "bugs/2339-correlated-null-check": {
+    "own": [
+      "EngineDecorrelateTest: check an outer column for NULL",
+      "FactorOrConformanceTest"
+    ]
+  },
+  "bugs/2371-outer-join-over-aggregation": {
+    "own": [
+      "EngineParallelAboveBreakersTest: should keep a right join over an aggregation with only"
+    ]
+  },
+  "bugs/2375-regexp-extract-null": {
+    "own": [
+      "EngineStdlibStringTest: regexp_extract returns NULL",
+      "stdlib_string.wv"
+    ]
+  },
+  "bugs/2377-to-int-rounds": {
+    "own": [
+      "EngineStdlibCastTest: (to_int and to_long|numeric to_boolean|plain casts)",
+      "ValueOpsTest: should cast",
+      "StdlibCastDialectTest",
+      "stdlib_cast.wv"
+    ]
+  },
+  "bugs/2408-nanos-row-groups": {
+    "own": [
+      "EngineTimestampRowGroupPruningTest"
+    ]
+  },
+  "bugs/2466-volatile-sharing": {
+    "own": [
+      "EngineVolatileSharingTest"
+    ]
+  },
+  "bugs/2621-sample-rows-differ-by-reader": {
+    "own": [
+      "EnginePercentageSampleTest",
+      "PercentageSampleOpTest"
+    ]
+  },
+  "bugs/2628-trino-samples": {
+    "own": [
+      "TrinoSampleTest",
+      "sample-rows.wv"
+    ]
+  },
+  "bugs/2629-trailing-tokens": {
+    "own": [
+      "SqlTrailingTokensTest",
+      "tablesample-unsupported.sql"
+    ]
+  },
+  "bugs/2631-set-operation-parsing": {
+    "own": [
+      "EngineSetOperationsTest"
+    ]
+  },
+  "bugs/2631-set-operation-printing": {
+    "own": [
+      "EngineSetOperationsTest"
+    ]
+  },
+  "bugs/2630-uuid-scans": {
+    "own": [
+      "EngineUuidScanTest"
+    ]
+  },
+  "bugs/2636-narrow-integer-casts": {
+    "own": [
+      "EngineNumericCastTest"
+    ]
+  },
+  "bugs/2640-expression-identity": {
+    "own": [
+      "EngineExpressionIdentityTest",
+      "\\.ExpressionIdentityTest",
+      "EnginePlanGoldenTest"
+    ]
+  },
+  "bugs/2645-window-folding": {
+    "own": [
+      "WindowFoldingTest",
+      "window-fold.wv",
+      "SqlFoldConformanceTest",
+      "SqlBlockFoldingTest"
+    ]
+  },
+  "bugs/2647-nested-constants": {
+    "own": [
+      "EngineExpressionIdentityTest: tell .*(\\[|map|nested)",
+      "ExpressionIdentityTest: write values of any type",
+      "EngineExpressionIdentityTest: tell .* and .* apart$"
+    ]
+  },
+  "bugs/2643-regexp-options-ignored": {
+    "own": [
+      "EngineFunctionArgumentsTest",
+      "FunctionArgumentsTest",
+      "RegexOptionsTest"
+    ]
+  },
+  "bugs/2650-named-arguments": {
+    "own": [
+      "SqlArgumentComparisonTest",
+      "function-arg-comparison.wv"
+    ]
+  },
+  "open/ReplayUnsignedParquetTest": {
+    "gates": [
+      "engine"
+    ],
+    "tests": [
+      "*ReplayUnsignedParquetTest"
+    ]
+  },
+  "bugs/2649-nullable-unique-keys": {
+    "own": [
+      "EngineNullableKeysTest",
+      "PlanExecutorWvletWarehouseTest: group the rows whose unique column is NULL",
+      "PlanExecutorWvletWarehouseTest: group the NULL keys that (an append by path|another writer)"
+    ]
+  }
+}

@@ -1,0 +1,11 @@
+--- a/wvlet-engine/src/main/scala/wvlet/lang/engine/plan/ScanFilters.scala
++++ b/wvlet-engine/src/main/scala/wvlet/lang/engine/plan/ScanFilters.scala
+@@ -481,7 +481,7 @@
+             case CmpOp.Gt =>
+               Some(col > v)
+             case CmpOp.Ge =>
+-              Some(col >= v)
++              Some(col > v)
+             case CmpOp.Ne =>
+               None
+       }

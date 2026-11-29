@@ -1,0 +1,11 @@
+--- a/wvlet-engine/src/main/scala/wvlet/lang/engine/runtime/ReduceSemiJoins.scala
++++ b/wvlet-engine/src/main/scala/wvlet/lang/engine/runtime/ReduceSemiJoins.scala
+@@ -76,7 +76,7 @@
+         kind match
+           case JoinKind.Inner | JoinKind.Cross =>
+             Seq(inSet && det, inSet && det)
+-          case JoinKind.Semi | JoinKind.Anti =>
++          case JoinKind.Semi | JoinKind.Anti | JoinKind.Full =>
+             Seq(inSet && det, det)
+           case _ =>
+             Seq(false, false)

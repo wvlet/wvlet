@@ -1,0 +1,51 @@
+--- a/wvlet-stdlib/module/standard/decimal.wv
++++ b/wvlet-stdlib/module/standard/decimal.wv
+@@ -2,12 +2,12 @@
+ 
+ trait decimal = {
+   -- Truncate toward zero (2.5 -> 2, -2.5 -> -2); use round to round
+-  def to_int: int = sql"cast(trunc(${this}) as bigint)"
++  def to_int: int = sql"cast(${this} as bigint)"
+   def to_int in trino: int = sql"cast(truncate(${this}) as bigint)"
+   def to_int in hive: int = sql"cast(${this} as bigint)"
+   def to_int in bigquery: int = sql"cast(trunc(${this}) as int64)"
+   -- Truncate toward zero (2.5 -> 2, -2.5 -> -2); use round to round
+-  def to_long: long = sql"cast(trunc(${this}) as bigint)"
++  def to_long: long = sql"cast(${this} as bigint)"
+   def to_long in trino: long = sql"cast(truncate(${this}) as bigint)"
+   def to_long in hive: long = sql"cast(${this} as bigint)"
+   def to_long in bigquery: long = sql"cast(trunc(${this}) as int64)"
+--- a/wvlet-stdlib/module/standard/double.wv
++++ b/wvlet-stdlib/module/standard/double.wv
+@@ -3,12 +3,12 @@
+ trait double = {
+   -- Truncate toward zero (2.5 -> 2, -2.5 -> -2); use round to round
+   -- @example 3.7.to_int
+-  def to_int: int = sql"cast(trunc(${this}) as bigint)"
++  def to_int: int = sql"cast(${this} as bigint)"
+   def to_int in trino: int = sql"cast(truncate(${this}) as bigint)"
+   def to_int in hive: int = sql"cast(${this} as bigint)"
+   def to_int in bigquery: int = sql"cast(trunc(${this}) as int64)"
+   -- Truncate toward zero (2.5 -> 2, -2.5 -> -2); use round to round
+-  def to_long: long = sql"cast(trunc(${this}) as bigint)"
++  def to_long: long = sql"cast(${this} as bigint)"
+   def to_long in trino: long = sql"cast(truncate(${this}) as bigint)"
+   def to_long in hive: long = sql"cast(${this} as bigint)"
+   def to_long in bigquery: long = sql"cast(trunc(${this}) as int64)"
+--- a/wvlet-stdlib/module/standard/float.wv
++++ b/wvlet-stdlib/module/standard/float.wv
+@@ -2,12 +2,12 @@
+ 
+ trait float = {
+   -- Truncate toward zero (2.5 -> 2, -2.5 -> -2); use round to round
+-  def to_int: int = sql"cast(trunc(${this}) as bigint)"
++  def to_int: int = sql"cast(${this} as bigint)"
+   def to_int in trino: int = sql"cast(truncate(${this}) as bigint)"
+   def to_int in hive: int = sql"cast(${this} as bigint)"
+   def to_int in bigquery: int = sql"cast(trunc(${this}) as int64)"
+   -- Truncate toward zero (2.5 -> 2, -2.5 -> -2); use round to round
+-  def to_long: long = sql"cast(trunc(${this}) as bigint)"
++  def to_long: long = sql"cast(${this} as bigint)"
+   def to_long in trino: long = sql"cast(truncate(${this}) as bigint)"
+   def to_long in hive: long = sql"cast(${this} as bigint)"
+   def to_long in bigquery: long = sql"cast(trunc(${this}) as int64)"

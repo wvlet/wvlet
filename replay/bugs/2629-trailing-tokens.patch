@@ -1,0 +1,12 @@
+--- a/wvlet-lang/src/main/scala/wvlet/lang/compiler/parser/SqlParser.scala
++++ b/wvlet-lang/src/main/scala/wvlet/lang/compiler/parser/SqlParser.scala
+@@ -235,8 +235,7 @@
+               "QUALIFY is not supported. Compute the window function in a subquery and filter it with WHERE"
+             )
+           case _ =>
+-            // Ignoring the rest would run a different query, e.g., without a misspelled WHERE
+-            unexpected(scanner.lookAhead())
++            List(stmt)
+ 
+   def statement(): LogicalPlan =
+     // Reset parameter counter for each statement

@@ -1,0 +1,11 @@
+--- a/wvlet-engine/src/main/scala/wvlet/lang/engine/runtime/PushDownFilters.scala
++++ b/wvlet-engine/src/main/scala/wvlet/lang/engine/runtime/PushDownFilters.scala
+@@ -548,7 +548,7 @@
+         case AndExpr(a, b) =>
+           rejectsNull(a, cols) || rejectsNull(b, cols)
+         case OrExpr(a, b) =>
+-          rejectsNull(a, cols) && rejectsNull(b, cols)
++          rejectsNull(a, cols) || rejectsNull(b, cols)
+         case _ =>
+           false
+     )

@@ -1,0 +1,11 @@
+--- a/wvlet-engine/src/main/scala/wvlet/lang/engine/exec/WindowOp.scala
++++ b/wvlet-engine/src/main/scala/wvlet/lang/engine/exec/WindowOp.scala
+@@ -53,7 +53,7 @@
+         )
+         .mkString(",")};${frame})${
+         if ignoreNulls then
+-          " ignore nulls"
++          ""
+         else
+           ""
+       }"

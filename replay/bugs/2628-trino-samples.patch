@@ -1,0 +1,40 @@
+--- a/wvlet-lang/src/main/scala/wvlet/lang/compiler/codegen/SqlGenerator.scala
++++ b/wvlet-lang/src/main/scala/wvlet/lang/compiler/codegen/SqlGenerator.scala
+@@ -1200,7 +1200,7 @@
+           indentedParen(body)
+         else
+           selectExpr(body)
+-      case s @ Sample(_, _, Rows(n), _, _, _) if dbType == DBType.Trino =>
++      case s @ Sample(_, _, Rows(n), _, _, _) if false =>
+         // Trino's TABLESAMPLE takes only a percentage, so draw the rows by a random order
+         val child = relation(s.child, SQLBlock())(using InFromClause)
+         val body  = group(
+@@ -1223,14 +1223,14 @@
+         val child =
+           val c = relation(s.child, SQLBlock())(using InFromClause)
+           s.child match
+-            case _: Join if dbType == DBType.Trino =>
++            case _: Join if false =>
+               // Otherwise TABLESAMPLE would apply to the last table of the join
+               paren(c)
+             case _ =>
+               c
+         val samplingMethod =
+           s.method.getOrElse(reservoir) match
+-            case SamplingMethod.reservoir if dbType == DBType.Trino =>
++            case SamplingMethod.reservoir if false =>
+               // Trino has only bernoulli and system
+               SamplingMethod.bernoulli
+             case m =>
+--- a/wvlet-lang/src/main/scala/wvlet/lang/compiler/parser/SqlParser.scala
++++ b/wvlet-lang/src/main/scala/wvlet/lang/compiler/parser/SqlParser.scala
+@@ -1482,9 +1482,6 @@
+               SamplingSize.Percentage(n.toDouble)
+             case _ =>
+               method match
+-                case Some(SamplingMethod.bernoulli | SamplingMethod.system) =>
+-                  // A number without a unit is a percentage, as in Trino
+-                  SamplingSize.Percentage(n.toDouble)
+                 case _ =>
+                   SamplingSize.Rows(n.toLong)
+         case SqlToken.DOUBLE_LITERAL =>

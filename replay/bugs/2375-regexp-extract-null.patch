@@ -1,0 +1,11 @@
+--- a/wvlet-stdlib/module/standard/string.wv
++++ b/wvlet-stdlib/module/standard/string.wv
+@@ -145,8 +145,6 @@
+   -- @example 'kitten'.levenshtein('sitting')
+   def levenshtein(other:string): int = sql"levenshtein(${this},${other})"
+   -- DuckDB's regexp_extract returns '' when nothing matches, so return it only on a match
+-  def regexp_extract(pattern:string): string = sql"case when regexp_matches(${this},${pattern}) then regexp_extract(${this},${pattern}) end"
+-  def regexp_extract(pattern:string, group_index:int): string = sql"case when regexp_matches(${this},${pattern}) then regexp_extract(${this},${pattern},${group_index}) end"
+   -- Extract a JSON value from a string holding JSON text
+   -- @example from [['{"a": {"b": 1}}']] as t(j) select j.json_extract('$.a')
+   def json_extract(path:string): json = sql"json_extract(${this},${path})"

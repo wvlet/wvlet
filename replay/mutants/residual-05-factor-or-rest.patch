@@ -1,0 +1,11 @@
+--- a/wvlet-engine/src/main/scala/wvlet/lang/engine/runtime/Normalize.scala
++++ b/wvlet-engine/src/main/scala/wvlet/lang/engine/runtime/Normalize.scala
+@@ -105,7 +105,7 @@
+         else
+           val commonExprs = branches.head.filter(c => common.contains(c.sig))
+           val rest        = branches.map(_.filterNot(c => common.contains(c.sig)))
+-          if rest.exists(_.isEmpty) then
++          if true then
+             Some(commonExprs)
+           else
+             Some(commonExprs :+ rest.map(and).reduce((a, b) => OrExpr(a, b)))

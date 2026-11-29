@@ -1,0 +1,35 @@
+--- a/wvlet-lang/src/main/scala/wvlet/lang/compiler/codegen/SqlGenerator.scala
++++ b/wvlet-lang/src/main/scala/wvlet/lang/compiler/codegen/SqlGenerator.scala
+@@ -2294,7 +2294,7 @@
+         val parts = List.newBuilder[Doc]
+ 
+         // `=` would be a comparison in a scalar function
+-        f.name.foreach(n => parts += wl(text(doubleQuoteIfNecessary(n.name)), "=>"))
++        f.name.filter(_ => false).foreach(n => parts += wl(text(doubleQuoteIfNecessary(n.name)), "=>"))
+ 
+         // Add DISTINCT if present
+         if f.isDistinct then
+--- a/wvlet-lang/src/main/scala/wvlet/lang/compiler/parser/SqlParser.scala
++++ b/wvlet-lang/src/main/scala/wvlet/lang/compiler/parser/SqlParser.scala
+@@ -2486,7 +2486,7 @@
+               val e = expression()
+               (Some(Name.termName(i.leafName)), e, false)
+             // This case handles `arg = value` when it's parsed as Eq expression.
+-            case Eq(i: Identifier, v: Expression, _) if isNamed =>
++            case Eq(i: Identifier, v: Expression, _) =>
+               (Some(Name.termName(i.leafName)), v, false)
+             // Positional argument
+             case _ =>
+--- a/wvlet-engine/src/main/scala/wvlet/lang/engine/plan/Binder.scala
++++ b/wvlet-engine/src/main/scala/wvlet/lang/engine/plan/Binder.scala
+@@ -407,9 +407,7 @@
+   def argOf(a: FunctionArg): Expression =
+     a.name match
+       case Some(n) =>
+-        throw StatusCode
+-          .INVALID_ARGUMENT
+-          .newException(s"The engine's functions have no argument named ${n.name}")
++        Eq(UnquotedIdentifier(n.name, a.span), a.value, a.span)
+       case None =>
+         a.value
+ 

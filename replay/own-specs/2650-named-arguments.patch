@@ -1,0 +1,30 @@
+diff --git b/spec/basic/function-arg-comparison.wv a/spec/basic/function-arg-comparison.wv
+deleted file mode 100644
+index e11acecd0..000000000
+--- b/spec/basic/function-arg-comparison.wv
++++ /dev/null
+@@ -1,24 +0,0 @@
+--- An argument `x = v` is a comparison unless the function declares a parameter x
+-def fac_add(fac_a: int, fac_b: int): int = fac_a + 10 * fac_b
+-
+-def fac_matches(fac_l: string, fac_r: string): long = sql"count_if(${fac_l} = ${fac_r})"
+-
+-def fac_between(fac_lo: int, fac_hi: int) = where fac_k >= fac_lo and fac_k <= fac_hi
+-
+-from [[1, 'F'], [2, 'O'], [3, 'F'], [4, null]] as fac(fac_k, fac_x)
+-agg
+-  count_if(fac_x = 'F') as a,
+-  count_if(fac_x is null) as b,
+-  count(distinct fac_x = 'F') as c,
+-  max(coalesce(fac_x = 'O', false)) as d,
+-  fac_matches(fac_x, 'F') as e
+-test _.rows should be [[2, 1, 2, true, 2]]
+-
+-from [[1, 2]] as fac(fac_k, fac_v)
+-select fac_add(fac_b = fac_v, fac_a = fac_k) as r
+-test _.rows should be [[21]]
+-
+-from [[1], [2], [3], [4]] as fac(fac_k)
+-| fac_between(fac_hi = 3, fac_lo = 2)
+-agg fac_k.sum as r
+-test _.rows should be [[5]]

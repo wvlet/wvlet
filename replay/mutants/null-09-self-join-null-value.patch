@@ -1,0 +1,11 @@
+--- a/wvlet-engine/src/main/scala/wvlet/lang/engine/runtime/SelfJoinAggregate.scala
++++ b/wvlet-engine/src/main/scala/wvlet/lang/engine/runtime/SelfJoinAggregate.scala
+@@ -87,7 +87,7 @@
+           Project(groups, IndexedSeq(BExpr(ref(key))), IndexedSeq(m.leftKey))
+         else
+           Join(
+-            Filter(m.left, BExpr(IsNullExpr(ref(m.leftValue), negate = true))),
++            m.left,
+             groups,
+             JoinKind.Semi,
+             IndexedSeq(BExpr(ref(m.leftKey))),

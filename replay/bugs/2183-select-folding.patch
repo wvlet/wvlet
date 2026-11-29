@@ -1,0 +1,29 @@
+--- a/wvlet-lang/src/main/scala/wvlet/lang/compiler/codegen/SqlGenerator.scala
++++ b/wvlet-lang/src/main/scala/wvlet/lang/compiler/codegen/SqlGenerator.scala
+@@ -166,8 +166,8 @@
+           !hasWhere && !hasGroup
+         case FoldOp.Agg =>
+           !hasWhere && !hasGroup && !hasSelect
+-        case FoldOp.Project(scopeSafe) =>
+-          !hasSelect && !hasGroup && !hasHaving && scopeSafe
++        case FoldOp.Project(_) =>
++          !hasSelect && !hasGroup && !hasHaving
+         case FoldOp.Distinct(scopeSafe) =>
+           !hasSelect && !isDistinct && !hasGroup && !hasHaving && !windowOrder && scopeSafe
+         case FoldOp.Window(partitioned) =>
+@@ -178,13 +178,12 @@
+         case FoldOp.Dedup =>
+           !hasSelect && !isDistinct && !hasGroup && !hasHaving && !windowOrder
+         case FoldOp.Sort(scopeSafe) =>
+-          !hasOrderBy && !hasGroup && !isDistinct && (!hasSelect || scopeSafe)
++          !hasOrderBy
+         case FoldOp.SortWindow(scopeSafe) =>
+           !hasOrderBy && !hasGroup && !isDistinct && !hasHaving && !hasWhere &&
+           (!hasSelect || scopeSafe)
+         case FoldOp.Limit =>
+-          !hasWhere && !hasGroup && !hasHaving && !isDistinct && !hasOrderBy && !hasOffset &&
+-          !hasLimit && !windowed
++          !hasOrderBy && !hasLimit && !windowed
+         case FoldOp.Offset =>
+           !hasWhere && !hasGroup && !hasHaving && !isDistinct && !hasOrderBy && !hasOffset &&
+           !windowed

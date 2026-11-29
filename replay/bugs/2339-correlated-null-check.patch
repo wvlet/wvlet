@@ -1,0 +1,11 @@
+--- a/wvlet-engine/src/main/scala/wvlet/lang/engine/plan/PlannerSubqueries.scala
++++ b/wvlet-engine/src/main/scala/wvlet/lang/engine/plan/PlannerSubqueries.scala
+@@ -274,8 +274,6 @@
+     val other = List.newBuilder[Expression]
+     conds.foreach {
+       // Wvlet's `x = null` (and `x is null`) is a null check (see Binder), not a key
+-      case c @ Eq(_, _: NullLiteral, _) =>
+-        other += c
+       case eq: Eq
+           if bindsIn(eq.left, inner) && !bindsIn(eq.right, inner) && bindsIn(eq.right, outer) =>
+         keys += ((eq.left, eq.right))
