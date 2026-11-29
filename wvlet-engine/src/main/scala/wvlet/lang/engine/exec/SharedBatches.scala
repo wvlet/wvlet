@@ -29,6 +29,9 @@ final class ComputeOnce[A](compute: () => A):
   /** Whether a thread has started the computation */
   def isStarted: Boolean = synchronized(state != 0)
 
+  /** Whether the computation has ended */
+  def isDone: Boolean = synchronized(state == 2)
+
   /** Compute the value on this thread, unless another thread has started; doesn't wait */
   def run(): Unit = runUnless(() => false)
 

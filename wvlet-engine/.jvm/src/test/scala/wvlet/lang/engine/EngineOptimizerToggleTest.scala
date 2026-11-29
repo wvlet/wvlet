@@ -396,6 +396,9 @@ class EngineOptimizerToggleTest extends UniTest:
     // JoinSpillTest checks spilled joins with and without the Bloom filter
     Optimization.SpillJoinProbeBloom ->
       "Changes which probe rows of a spilled join go to files, not the plan",
+    // BloomFillTest checks the filter's bits against the serial fill's
+    Optimization.SpillBloomParallelFill ->
+      "Changes which threads fill a spilled build's Bloom filter, not the plan",
     // SpilledBuildTest checks the spilled build's filters
     Optimization.SpilledBuildRowFilter ->
       "Changes which per-row filter a spilled join build sets, not the plan",
