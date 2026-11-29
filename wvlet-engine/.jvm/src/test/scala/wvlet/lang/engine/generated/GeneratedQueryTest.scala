@@ -1,0 +1,286 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.engine.generated
+
+import wvlet.uni.test.UniTest
+
+import java.nio.file.Files
+import java.nio.file.Path
+import scala.collection.mutable
+
+/**
+  * Runs generated queries over tables of edge values on the engine and on DuckDB, and compares rows
+  * (plans/2026-11-29-differential-conformance.md). `WVLET_DIFF_CASES=100000` runs longer from a
+  * fresh seed; `WVLET_DIFF_SEED=<n>` replays one case
+  */
+class GeneratedQueryTest extends UniTest:
+  // The typer's warnings about each query would drown the report
+  wvlet.uni.log.Logger("wvlet.lang.compiler").setLogLevel(wvlet.uni.log.LogLevel.ERROR)
+  private val runner = DifferentialRunner()
+
+  override def afterAll: Unit = runner.close()
+
+  private val replay = sys.env.get("WVLET_DIFF_SEED").map(_.toLong)
+  private val cases  = sys.env.get("WVLET_DIFF_CASES").map(_.toInt)
+  private val seeds  =
+    (replay, cases) match
+      case (Some(s), _) =>
+        Seq(s)
+      case (None, Some(n)) =>
+        val base = System.nanoTime()
+        (0 until n).map(base + _)
+      case _ =>
+        (0 until 1500).map(_.toLong)
+
+  test("return DuckDB's rows for generated queries") {
+    val report = DifferentialReport(runner)
+    val start  = System.nanoTime()
+    seeds.foreach(report.check)
+    val text = report.summary((System.nanoTime() - start) / 1000000)
+    val path = Path.of(
+      s"target/generated-queries/report${
+          if replay.isEmpty then
+            ""
+          else
+            "-replay"
+        }.txt"
+    )
+    Files.createDirectories(path.getParent)
+    Files.writeString(path, s"seeds from ${seeds.head}\n${text}")
+    info(text.linesIterator.take(20).mkString("\n"))
+    if report.failures.nonEmpty then
+      fail(text)
+    if replay.isEmpty && cases.isEmpty then
+      // Only go up
+      (report.featureCount >= 100) shouldBe true
+      report.neverCompared shouldBe Nil
+      report.count(Outcome.OracleDisagrees) shouldBe 0
+      (report.fewestCompared >= 900) shouldBe true
+  }
+
+  // A known difference that changes or disappears takes its rule in the generator with it
+  for e <- KnownDifferences.all do
+    test(s"known difference: ${e.name}") {
+      runner.results(e) shouldBe (e.duckdb, e.engine)
+      (e.duckdb == e.engine) shouldBe false
+    }
+
+  // Each fault changes the query Wvlet runs. A suite that can't see one can't see a bug like it
+  private val faults = List[(String, Query => Query)](
+    "a dropped filter"             -> SeededFaults.dropWhere,
+    "a left join as an inner join" -> SeededFaults.leftToInner,
+    "a full join as a left join"   -> SeededFaults.fullToLeft,
+    "a dropped DISTINCT"           -> SeededFaults.dropDistinct,
+    "a dropped HAVING"             -> SeededFaults.dropHaving,
+    "NULLS FIRST as NULLS LAST"    -> SeededFaults.nullsLast,
+    "descending as ascending"      -> SeededFaults.ascending,
+    "< as <="                      -> SeededFaults.lessOrEqual,
+    "NOT IN as IN"                 -> SeededFaults.notIn,
+    "= as <>"                      -> SeededFaults.notEqual,
+    "NULL as a value"              -> SeededFaults.nullConstant,
+    "count(x) as count(*)"         -> SeededFaults.countStar,
+    "integers as text"             -> SeededFaults.integersAsText,
+    "a smaller LIMIT"              -> SeededFaults.smallerLimit
+  )
+
+  for (name, fault) <- faults do
+    test(s"notice ${name}") {
+      val faulty = DifferentialRunner(fault = fault)
+      try
+        val noticed = (0 until 400)
+          .iterator
+          .map(s => QueryGenerator.fromSeed(s.toLong))
+          .filter(q => fault(q) != q && fault(q).isValid)
+          .find { q =>
+            faulty.compare(q, Route.Sql, Storage.Parquet).isInstanceOf[Outcome.Differs] &&
+            // The difference is the fault's: without it, the rows match
+            !runner.compare(q, Route.Sql, Storage.Parquet).isFailure
+          }
+        noticed.isDefined shouldBe true
+      finally
+        faulty.close()
+    }
+
+  test("fail when a query times out, and count it apart from matches") {
+    val o = DifferentialRunner.outcome(
+      QueryGenerator.fromSeed(1),
+      Ran.Ok(Rows(Nil, Nil)),
+      Ran.TimedOut
+    )
+    o shouldBe Outcome.TimedOut("engine")
+    o.isFailure shouldBe true
+  }
+
+  private def single(v: Any, t: String): Ran = Ran.Ok(
+    Rows(Seq(Some(t)), Seq(Seq(DifferentialRunner.canonical(v))))
+  )
+
+  private def compareValues(x: Any, xt: String, y: Any, yt: String): Boolean =
+    val q = Query(
+      Source.Table("one", "r"),
+      None,
+      Body.Select(List("c" -> new E.Col("r", "d", T.Float64, Use.Any)), distinct = false)
+    )
+    !DifferentialRunner.outcome(q, single(x, xt), single(y, yt)).isFailure
+
+  test("compare values by class and exactly") {
+    compareValues(1L, "integer", 1L, "integer") shouldBe true
+    compareValues(1L, "integer", java.math.BigDecimal.ONE, "decimal") shouldBe false
+    compareValues(java.math.BigInteger.ONE, "hugeint", java.math.BigDecimal.ONE, "decimal") shouldBe
+      true
+    compareValues(1L, "integer", 1.0, "double") shouldBe false
+    compareValues(null, "integer", null, "string") shouldBe false
+    compareValues(0.0, "double", -0.0, "double") shouldBe false
+    compareValues(Double.NaN, "double", Double.NaN, "double") shouldBe true
+    compareValues(1.0, "double", 1.0000000000000002, "double") shouldBe false
+    compareValues(
+      java.math.BigDecimal("12345678901234567890.123456789"),
+      "decimal",
+      java.math.BigDecimal("12345678901234567890.123456788"),
+      "decimal"
+    ) shouldBe false
+    compareValues("a", "string", "a ", "string") shouldBe false
+  }
+
+end GeneratedQueryTest
+
+/** Counts outcomes per route, storage, and feature, and reduces the first failures */
+class DifferentialReport(runner: DifferentialRunner, maxReduced: Int = 40):
+  private val outcomes     = mutable.TreeMap.empty[(String, String), Int]
+  private val generated    = mutable.Set.empty[String]
+  private val features     = mutable.TreeMap.empty[(String, String), Int]
+  val failures             = mutable.ArrayBuffer.empty[(Long, Route, Storage, Outcome)]
+  private val reducedKinds = mutable.HashMap.empty[String, Int]
+  private val reduced      = mutable.LinkedHashMap.empty[String, String]
+
+  def check(seed: Long): Unit =
+    val q = QueryGenerator.fromSeed(seed)
+    generated ++= q.features
+    require(q.isValid, s"invalid query of seed ${seed}: ${q}")
+    for
+      storage <- Storage.values
+      route   <- Seq(Route.Flow, Route.GenSql, Route.Sql)
+    do
+      val o   = runner.compare(q, route, storage)
+      val via = s"${route.label}/${storage.label}"
+      outcomes((via, o.label)) = outcomes.getOrElse((via, o.label), 0) + 1
+      if o == Outcome.Compared then
+        q.features.foreach(f => features((f, via)) = features.getOrElse((f, via), 0) + 1)
+      if o.isFailure then
+        failures += ((seed, route, storage, o))
+        val kind = s"${route.label} ${o.signature}"
+        val seen = reducedKinds.getOrElse(kind, 0)
+        val most =
+          if o.isInstanceOf[Outcome.Differs] then
+            6
+          else
+            1
+        if reduced.size < maxReduced && seen < most then
+          reducedKinds(kind) = seen + 1
+          val text = describe(seed, q, route, storage)
+          val key  = text.linesIterator.drop(1).mkString("\n")
+          if !reduced.valuesIterator.exists(_.linesIterator.drop(1).mkString("\n") == key) then
+            reduced(s"${seed} ${via}") = text
+
+  private def describe(seed: Long, q: Query, route: Route, storage: Storage): String =
+    val (small, rows) = runner.reduce(q, route, storage)
+    runner.withTables(rows) {
+      val o    = runner.compare(small, route, storage)
+      val used = OracleSql.print(small)
+      val data = rows
+        .toSeq
+        .sortBy(_._1)
+        .filter((n, _) => used.contains(s"${n} as "))
+        .map { (n, rs) =>
+          val cols = EdgeTables
+            .columns
+            .map(_.name)
+            .zipWithIndex
+            .filter((c, _) => used.matches(s"(?s).*\\.${c}\\b.*"))
+          s"  ${n}(${cols.map(_._1).mkString(", ")}): ${rs
+              .map(r => cols.map((_, i) => r.values(i).getOrElse("NULL")).mkString("(", ", ", ")"))
+              .mkString(" ")}"
+        }
+        .mkString("\n")
+      s"""seed ${seed}, ${route.label} over ${storage.label}: ${o}
+         |  replay: WVLET_DIFF_SEED=${seed} ./sbt "engineJVM/testOnly *GeneratedQueryTest"
+         |data:
+         |${data}
+         |expected (DuckDB): ${runner.expected(small)}
+         |  ${used}
+         |got: ${runner.run(small, route, storage)}
+         |  ${runner.text(small, route, storage).getOrElse("")}
+         |${runner
+          .oracleDisagreesWithItself(small)
+          .map(m => s"DuckDB disagrees with itself without its optimizer: ${m}")
+          .getOrElse("")}""".stripMargin
+    }
+
+  end describe
+
+  // Casts of the edge values that don't fit: every query with one fails, on both engines
+  private val alwaysFailing = Set("cast Int64 to Int32", "cast Str to Int32")
+
+  /** Features of the generated queries that some route never returned rows for */
+  def neverCompared: Seq[String] =
+    for
+      f       <- (generated.toSet -- alwaysFailing).toSeq.sorted
+      storage <- Storage.values.toSeq
+      route   <- Route.values
+      if !features.contains((f, s"${route.label}/${storage.label}"))
+    yield s"${f} on ${route.label}/${storage.label}"
+
+  def count(o: Outcome): Int =
+    outcomes
+      .collect {
+        case ((_, l), n) if l == o.label =>
+          n
+      }
+      .sum
+
+  def featureCount: Int = generated.size
+
+  /** The non-empty comparisons of the route and storage that has the fewest */
+  def fewestCompared: Int =
+    (
+      for
+        storage <- Storage.values
+        route   <- Route.values
+      yield outcomes.getOrElse((s"${route.label}/${storage.label}", Outcome.Compared.label), 0)
+    ).min
+
+  def summary(millis: Long): String =
+    val counts = outcomes
+      .map { case ((via, o), n) =>
+        s"  ${via}: ${n} ${o}"
+      }
+      .mkString("\n")
+    val fs = features
+      .groupBy(_._1._1)
+      .toSeq
+      .sortBy(_._1)
+      .map((f, xs) => s"  ${f}: ${xs.map((k, n) => s"${k._2} ${n}").mkString(", ")}")
+      .mkString("\n")
+    s"""${failures.size} failures, ${millis} ms
+       |${counts}
+       |${reduced.values.mkString("\n\n")}
+       |Failing cases: ${failures
+        .map((s, r, st, o) => s"${s} ${r.label}/${st.label} ${o.signature}")
+        .mkString("; ")
+        .take(20000)}
+       |Non-empty comparisons per feature:
+       |${fs}
+       |""".stripMargin
+
+end DifferentialReport
