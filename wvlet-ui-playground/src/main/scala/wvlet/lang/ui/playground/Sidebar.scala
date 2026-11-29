@@ -199,9 +199,10 @@ class Sidebar(state: PlaygroundState) extends RxElement:
         Seq(category)
     }
 
-  // The category that moved when it was opened last, and when
-  private var lastUnfolded = ""
-  private var unfoldedAt   = 0.0
+  // The row of the category or function opened last
+  private var lastOpened = ""
+  // 2 in the second click of a double click, 0 when a key was pressed since
+  private var clickCount = 0
 
   /**
     * Unfold a category and fold the others. The matches of a search stay unfolded, until it ends.
@@ -209,6 +210,7 @@ class Sidebar(state: PlaygroundState) extends RxElement:
     */
   private def unfoldOnly(key: String): Unit =
     unfoldedBeforeSearch = Set(key)
+    lastOpened = state.selectedFunction.get.getOrElse(key)
     val list         = functionList
     val scrollBefore = list.map(_.scrollTop).getOrElse(0.0)
     def position     = functionRows.indexWhere(_.key == key)
@@ -221,8 +223,6 @@ class Sidebar(state: PlaygroundState) extends RxElement:
     )
     val moved = position - before
     if moved != 0 then
-      lastUnfolded = key
-      unfoldedAt = js.Date.now()
       list.foreach(_.scrollTop = scrollBefore + moved * Sidebar.rowHeight)
 
   // Scroll the function list to the highlighted row, when a link or the page itself opened it
@@ -271,9 +271,9 @@ class Sidebar(state: PlaygroundState) extends RxElement:
         e.name
     }
     .onSelect {
-      case n if n.key != lastUnfolded && js.Date.now() - unfoldedAt < Sidebar.doubleClickMillis =>
+      case n if n.key != lastOpened && clickCount > 1 =>
         // The second click of a double click, on the row that moved under the pointer
-        functionRow := Some(lastUnfolded)
+        functionRow := Some(lastOpened)
       case FunctionNode.Leaf(e) =>
         state.functionPages.openFunction(e)
         state.closeSidebarOnNarrow()
@@ -310,7 +310,9 @@ class Sidebar(state: PlaygroundState) extends RxElement:
     .withRowHeight(24)
     .onSelect {
       case TableNode.Table(n, _, _) =>
-        state.openText(s"from ${n}\nlimit 100", InputMode.Wvlet)
+        val query = s"from ${n}\nlimit 100"
+        state.setHash(s"wvlet=${js.URIUtils.encodeURIComponent(query)}")
+        state.openText(query, InputMode.Wvlet)
         state.closeSidebarOnNarrow()
       case _ =>
     }
@@ -363,7 +365,13 @@ class Sidebar(state: PlaygroundState) extends RxElement:
                 )
               ),
               div(
-                cls -> "pg-sidebar__tree pg-fn-tree",
+                cls         -> "pg-sidebar__tree pg-fn-tree",
+                onmousedown -> { (e: dom.MouseEvent) =>
+                  clickCount = e.detail.toString.toInt
+                },
+                onkeydown -> { (_: dom.KeyboardEvent) =>
+                  clickCount = 0
+                },
                 // The tree folds a row on a double click too, but here only the arrow folds
                 ondblclick -> { (e: dom.MouseEvent) =>
                   val onArrow =
@@ -398,6 +406,3 @@ end Sidebar
 object Sidebar:
   /** The height of a row of the example and function lists, in pixels */
   val rowHeight: Int = 26
-
-  /** The longest time between the clicks of a double click */
-  val doubleClickMillis: Double = 500
