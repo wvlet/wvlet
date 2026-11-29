@@ -1288,6 +1288,8 @@ object Typer extends Phase("typer") with LogSupport:
         // A lambda outside a call, e.g. inside the sql"..." template of an inlined stdlib method
         // such as xs.transform(f), keeps the parameter types it got at the call
         typeLambda(l, l.args.map(_.dataType))
+      case _ if GroupedOperands.typeAggregation(expr, (e, c) => typeExpression(e)(using c)) =>
+        ()
       case _ =>
         // Bottom-up: type children first - in place
         expr.children.foreach(typeExpression)

@@ -93,6 +93,7 @@ test _.rows should be [['eu', 1, 50, 1, 'a'], ['us', 2, 70, 2, 'b']]
 - `group by` keys come first in the output; `agg` appends the aggregations.
 - After `group by`, `_1`, `_2`, ... refer to the grouping keys.
 - `where` after `agg` filters groups (SQL `HAVING`).
+- A row method may come before the aggregation: `price.round(0).sum`, `name.lower.count_distinct`.
 - Other aggregations: `x.avg`, `x.min`, `x.max`, `x.to_array`, `x.min_by(y)`; any SQL
   aggregate function call such as `approx_distinct(x)` also works.
 - `from t count` counts all rows; `group by k` without `agg` returns the distinct keys.

@@ -18,3 +18,10 @@ Keep the receiver form as the only Wvlet spelling and correct the docs. Do not a
 - `_` keeps a single meaning in `agg`: the group of rows. It never takes a column argument.
 - No stdlib change, so the engine function catalogs and the stdlib reference page are unaffected.
 - `spec/basic/agg_column_methods.wv` guards the documented forms.
+
+## Row methods before an aggregation (2026-11-29)
+
+- `n.sqrt.sum` was left unexpanded after `group by`, since `n` is an array there and `sqrt` is not an array member. A fallback from arrays to the members of their elements would also accept `n.sqrt` without an aggregation, and `xs.sqrt` of a real array column.
+- Instead, an operand of an aggregation (the receiver, an argument, or the filter) is typed against the rows below the `group by` when one of its methods is unresolved, or is an array method (`s.length.max` is the length of the string), or when it calls a function whose body has methods. Other operands keep their array types, and so their SQL and `--strict` diagnostics.
+- The array type holds aggregations and functions of array values, so `AggregationFunctions` lists the aggregations by name. `GroupedRowMethodTest` fails when a new array member is in neither list.
+- A window call (`n.abs.sum over (...)`) reads the rows after the aggregation, so it is not one.
