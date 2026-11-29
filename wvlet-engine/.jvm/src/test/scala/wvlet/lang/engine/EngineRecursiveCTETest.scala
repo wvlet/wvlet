@@ -41,7 +41,8 @@ class EngineRecursiveCTETest extends UniTest:
       "with recursive t(n) as (select 1 union all select n + 1 from t where n < 5) select * from t",
       "with recursive t as (select 1 as n union all select n + 1 from t) select n from t union all select n from t",
       "with recursive x as (select n from y), y as (select n from x) select * from x",
-      "with a as (select x from a) select * from a"
+      "with a as (select x from a) select * from a",
+      "with recursive t(n) as (select 1 union all select n + 1 from t) select 1 as a order by (select max(n) from t)"
     )
   do
     test(s"should report a CTE that reads itself (${name}): ${sql}") {
