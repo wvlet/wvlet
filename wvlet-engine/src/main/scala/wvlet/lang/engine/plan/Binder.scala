@@ -944,7 +944,7 @@ class Binder(
                 else
                   null
               case m: Map[?, ?] =>
-                m.asInstanceOf[Map[Any, Any]].getOrElse(x(1), null)
+                ElementEquality.get(m.asInstanceOf[Map[Any, Any]], x(1))
               case _ =>
                 null
         )

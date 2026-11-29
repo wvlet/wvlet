@@ -392,6 +392,32 @@ class EngineFunctionArgumentsTest extends UniTest:
       check(s"select ${call} as r from orders where o_orderkey < 100")
     }
 
+  for call <- Seq(
+      "map([1, 2.5], ['a', 'b'])[1]",
+      "map([1, 2.5], ['a', 'b'])[2.5]",
+      "map([1, 2.5], ['a', 'b'])[3]",
+      "map([1.25, 2.5], ['a', 'b'])[2.5]",
+      "map([1.25, 2.5], ['a', 'b'])[o_orderkey + 1.5]",
+      "map([1.25, 2.5], [NULL, 'b'])[1.25]",
+      "map([1, 2], ['a', 'b'])[1.0]",
+      "map([1, 2], ['a', 'b'])[3]",
+      "map([o_orderkey, 8], ['a', 'b'])[8]",
+      "map(['x', 'y'], ['a', 'b'])['y']",
+      "map_contains(map([1, 2.5], ['a', 'b']), 1)",
+      "map_contains(map([1, 2.5], ['a', 'b']), 3)",
+      "map_extract_value(map([1, 2.5], ['a', 'b']), 1)",
+      "list_sort(list_distinct(list_concat([1, 2.5], [1])))",
+      "list_sort(list_distinct(list_concat([2.5], [1.25, 2.5])))",
+      "list_sort(list_distinct([1.5, NULL, 1.5, 2]))",
+      "list_sort(list_distinct(['a', 'b', 'a']))",
+      "list_sort(list_distinct([o_orderkey, 7, 1]))",
+      "[1, 2.5] in ([1.0, 2.5])"
+    )
+  do
+    test(s"compare numbers by value in ${call}") {
+      check(s"select ${call} as r from orders where o_orderkey < 8")
+    }
+
   private val keys = "list_value(o_orderkey, NULL, o_custkey, 7)"
 
   for call <- Seq(

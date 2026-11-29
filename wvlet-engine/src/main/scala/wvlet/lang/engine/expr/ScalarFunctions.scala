@@ -104,6 +104,13 @@ object ScalarFunctions:
     .reduceOption(PType.common)
     .getOrElse(PType.Null)
 
+  private def castAll(args: Seq[VExpr], t: PType): Seq[VExpr] = args.map(a =>
+    if a.ptype == t then
+      a
+    else
+      CastExpr(a, t)
+  )
+
   /**
     * The elements of a list: numbers of several types are cast to their common type, as in DuckDB
     */
@@ -111,12 +118,7 @@ object ScalarFunctions:
     val types = args.map(_.ptype).filter(_ != PType.Null).distinct
     if types.size > 1 && types.forall(_.isNumeric) then
       val t = commonType(args)
-      args.map(a =>
-        if a.ptype == t then
-          a
-        else
-          CastExpr(a, t)
-      )
+      castAll(args, t)
     else
       args
 
@@ -1128,16 +1130,7 @@ object ScalarFunctions:
     }
     reg("greatest")(atLeast(1)) { args =>
       val t = commonType(args)
-      nullSafeFn(
-        "greatest",
-        args.map(a =>
-          if a.ptype == t then
-            a
-          else
-            CastExpr(a, t)
-        ),
-        t
-      ) { a =>
+      nullSafeFn("greatest", castAll(args, t), t) { a =>
         a.iterator
           .filter(_ != null)
           .reduceOption((x, y) =>
@@ -1151,16 +1144,7 @@ object ScalarFunctions:
     }
     reg("least")(atLeast(1)) { args =>
       val t = commonType(args)
-      nullSafeFn(
-        "least",
-        args.map(a =>
-          if a.ptype == t then
-            a
-          else
-            CastExpr(a, t)
-        ),
-        t
-      ) { a =>
+      nullSafeFn("least", castAll(args, t), t) { a =>
         a.iterator
           .filter(_ != null)
           .reduceOption((x, y) =>
@@ -1434,7 +1418,9 @@ object ScalarFunctions:
     sortFn("list_sort", false, exactly(1), "sort_array")
     sortFn("list_reverse_sort", true, exactly(1, 2), "list_reverse_sort", "array_reverse_sort")
     listFn("list_reverse", "array_reverse")((s, _) => s.reverse)
-    listFn("list_distinct", "array_distinct")((s, _) => s.filter(_ != null).distinct)
+    listFn("list_distinct", "array_distinct")((s, _) =>
+      s.filter(_ != null).distinctBy(ElementEquality.key)
+    )
     reg("list_concat", "array_concat", "array_cat", "list_cat")(atLeast(0)) { args =>
       // NULL lists are skipped
       nullSafeFn("list_concat", args, PType.AnyT)(a =>
@@ -1487,7 +1473,7 @@ object ScalarFunctions:
             .foreach { (k, v) =>
               if k == null then
                 throw StatusCode.INVALID_ARGUMENT.newException("map: keys must not be NULL")
-              if !seen.add(k) then
+              if !seen.add(ElementEquality.key(k)) then
                 throw StatusCode.INVALID_ARGUMENT.newException(s"map: duplicate key ${k}")
               b += k -> v
             }
@@ -1501,13 +1487,15 @@ object ScalarFunctions:
       fn("map_values", args, PType.AnyT)(a => a(0).asInstanceOf[Map[Any, Any]].values.toList)
     }
     reg("map_contains", "map_contains_key")(exactly(2)) { args =>
-      fn("map_contains", args, PType.Bool)(a => a(0).asInstanceOf[Map[Any, Any]].contains(a(1)))
+      fn("map_contains", args, PType.Bool)(a =>
+        ElementEquality.contains(a(0).asInstanceOf[Map[Any, Any]], a(1))
+      )
     }
     reg("map_extract_value", "element_at")(exactly(2)) { args =>
       fn("map_extract_value", args, PType.AnyT) { a =>
         a(0) match
           case m: Map[?, ?] =>
-            m.asInstanceOf[Map[Any, Any]].getOrElse(a(1), null)
+            ElementEquality.get(m.asInstanceOf[Map[Any, Any]], a(1))
           case s: Seq[?] =>
             val i = ValueOps.toLong(a(1)).toInt
             if i >= 1 && i <= s.size then
