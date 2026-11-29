@@ -88,13 +88,15 @@ case class TableRows(
   def isTruncated: Boolean = hasMoreRows || rows.size < totalRows
 
   /** The total as text: `12 rows`, or `10,000+ rows` when the query stopped early */
-  def rowCountText: String = f"${totalRows}%,d${
-      if hasMoreRows then
-        "+"
-      else
-        ""
-    } rows"
-  def toJsonLines: String  =
+  def rowCountText: String =
+    f"${totalRows}%,d${
+        if hasMoreRows then
+          "+"
+        else
+          ""
+      } rows"
+
+  def toJsonLines: String =
     val codec     = summon[Weaver[ListMap[String, Any]]]
     val jsonLines = rows
       .map { row =>

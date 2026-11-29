@@ -39,6 +39,12 @@ class WvletMainTest extends UniTest:
     csv shouldContain "name"
   }
 
+  test("print every row with run --format csv") {
+    val q   = "from tpch.tiny.nation as a join tpch.tiny.nation as b on true select a.n_name"
+    val csv = capture(WvletMain.main(Array("run", "--format", "csv", q)))
+    csv.linesIterator.count(_.nonEmpty) shouldBe 626
+  }
+
   test("fail run when a test assertion fails") {
     val e = intercept[WvletLangException] {
       WvletMain.main(Array("run", "from [[1]] as t(x) test _.size should be 2"))

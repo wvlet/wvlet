@@ -291,7 +291,9 @@ class QueryCellView(nb: Notebook, c: NotebookCell) extends RxElement:
           elapsed.map(ms => span(cls -> "wv-tag", Fmt.duration(ms))).getOrElse(span()),
           r.info
             .flatMap(_.result)
-            .map(res => span(cls -> "wv-tag", s"${Fmt.rowCount(res.totalRows, res.hasMoreRows)} rows"))
+            .map(res =>
+              span(cls -> "wv-tag", s"${Fmt.rowCount(res.totalRows, res.hasMoreRows)} rows")
+            )
             .getOrElse(span()),
           r.queryId
             .map(id => a(cls -> "wv-tag wv-tag--link", href -> Page.Console(Some(id)).hash, id))

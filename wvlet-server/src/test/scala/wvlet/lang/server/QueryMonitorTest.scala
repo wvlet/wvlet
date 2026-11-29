@@ -107,6 +107,22 @@ class QueryMonitorTest extends UniTest:
     s.memory.tracked shouldBe false
   }
 
+  // 15000 rows
+  test("should report a result whose rows were not all counted") {
+    def run(q: String): String =
+      val id = engineService.enqueue(QueryRequest(query = q)).queryId
+      awaitFinished(engineService, id)
+      id
+    def check(id: String, rows: Int, more: Boolean): Unit =
+      val r = engineService.fetchNext(QueryInfoRequest(id, "0")).result.getOrElse(fail("no result"))
+      (r.rows.size, r.totalRows, r.hasMoreRows) shouldBe (40, rows, more)
+      val s = engineService.list(QueryListRequest()).queries.find(_.queryId == id).get
+      (s.resultRows, s.hasMoreRows) shouldBe (Some(rows), more)
+
+    check(run("from tpch.tiny.orders"), 10000, true)
+    check(run("from tpch.tiny.orders limit 60"), 60, false)
+  }
+
   test("should filter by status, session, text, and creation time") {
     val before = Instant.now()
     val ok     = run("select 10 as filter_ok", Some("filter-session"))

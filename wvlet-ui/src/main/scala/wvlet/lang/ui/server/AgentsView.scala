@@ -207,7 +207,10 @@ class AgentsView(live: LiveData, actions: UiActions) extends RxElement:
                 cls -> "wv-num",
                 s.baseline.map(b => Fmt.duration(b.median.toLong)).getOrElse("–")
               ),
-              td(cls -> "wv-num", q.resultRows.map(r => Fmt.rowCount(r.toLong, q.hasMoreRows)).getOrElse("–")),
+              td(
+                cls -> "wv-num",
+                q.resultRows.map(r => Fmt.rowCount(r.toLong, q.hasMoreRows)).getOrElse("–")
+              ),
               td(
                 cls -> "wv-sigs__actions",
                 Button("Latest")
