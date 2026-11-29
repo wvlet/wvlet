@@ -81,6 +81,7 @@ class SqlOperatorParensTest extends UniTest:
         "a * (b + c)"                   -> SqlPrecedence.Multiplicative,
         "-a"                            -> SqlPrecedence.Unary,
         "a between 1 and 2"             -> SqlPrecedence.Comparison,
+        "a between 1 and 2 and b"       -> SqlPrecedence.And,
         "a between 1 and 2 or b"        -> SqlPrecedence.Or,
         "a not in (1)"                  -> SqlPrecedence.Comparison,
         "not a"                         -> SqlPrecedence.Not,

@@ -139,13 +139,12 @@ private[codegen] object SqlPrecedence:
         else if word == "or" then
           found(Or)
         else if word == "and" then
-          // The `and` of between is not looser than between itself
-          found(
-            if level == Comparison && s.substring(0, start).contains("between") then
-              Comparison
-            else
-              And
-          )
+          // The first `and` at the depth of a between belongs to it
+          if depth == 0 && betweens > 0 then
+            betweens -= 1
+            operand = false
+          else
+            found(And)
         else if word == "not" then
           found(
             if operand then
@@ -154,6 +153,8 @@ private[codegen] object SqlPrecedence:
               Not
           )
         else if ComparisonKey.contains(word) then
+          if word == "between" && depth == 0 then
+            betweens += 1
           found(Comparison)
         else
           operand = true
