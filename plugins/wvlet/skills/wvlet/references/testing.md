@@ -1,7 +1,8 @@
 # Testing Wvlet queries
 
-`test` statements follow a query in a `.wv` file and assert on its result. They are evaluated in
-test-run mode (spec runners and CI); a normal `wvlet run` ignores them.
+`test` statements follow a query in a `.wv` file and assert on its result. `wvlet run`,
+the REPL, and the server evaluate them, and a failing test fails the run. `wvlet compile` ignores
+them.
 
 ```wvlet run
 val users(id, name, age) = [
@@ -47,6 +48,7 @@ test _.json should contain """{"id":2,"name":"bob"}"""
 
 - Use inline tables (`val t(a, b) = [[...]]`) so a test does not depend on a database.
 - Several `test` lines can follow one query; another query after them starts a new result.
+- A test inside a `debug { ... }` block checks that block's result, and a failure fails the run.
 - `_.output` compares the full box-drawn table; prefer `_.rows` or `_.json`, which do not
   depend on column widths.
 - In the Wvlet repository, `.wv` files under `spec/` are test cases:

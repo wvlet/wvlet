@@ -130,6 +130,112 @@ class PlanExecutorWvletEngineTest extends UniTest:
     failures(run(s"${orders} test _.rows should contain [59977]")).size shouldBe 1
   }
 
+  private val debugged = "from [[1], [2]] as t(x)"
+
+  for (name, q, n) <- Seq(
+      ("a block", s"${debugged} debug { where x = 1 test _.size should be 99 } select x", 1),
+      (
+        "two tests of a block",
+        s"${debugged} debug { test _.size should be 99 test _.size should be 98 } select x",
+        2
+      ),
+      (
+        "one of two blocks",
+        s"${debugged} debug { test _.size should be 99 } debug { test _.size should be 2 } select x",
+        1
+      ),
+      (
+        "both of two blocks",
+        s"${debugged} debug { test _.size should be 99 } debug { test _.size should be 98 } select x",
+        2
+      ),
+      (
+        "a nested block",
+        s"${debugged} debug { debug { test _.size should be 99 } where x = 1 } select x",
+        1
+      ),
+      (
+        "a test before a block",
+        s"${debugged} test _.size should be 99 debug { where x = 1 } select x",
+        1
+      ),
+      (
+        "a block of a tested query",
+        s"${debugged} debug { test _.size should be 99 } test _.size should be 2",
+        1
+      ),
+      (
+        "a block and its query",
+        s"${debugged} debug { test _.size should be 99 } test _.size should be 98",
+        2
+      ),
+      (
+        "a block of a saved query",
+        s"${debugged} debug { test _.size should be 99 } select x save to debugged_t",
+        1
+      ),
+      (
+        "a loop",
+        s"for i in [1, 2] {\n ${debugged} debug { test _.size should be 99 } where x = i\n}",
+        2
+      ),
+      (
+        "an earlier statement",
+        s"${debugged} debug { test _.size should be 99 } select x\n\n${debugged}",
+        1
+      ),
+      (
+        "a passing test between a block and the rest of the query",
+        s"${debugged} debug { where x = 1 } test _.size should be 2 where x = 1",
+        0
+      ),
+      (
+        "a passing test of rows after a block",
+        s"${debugged} debug { where x = 1 } test _.rows should be [[1], [2]] select x",
+        0
+      ),
+      (
+        "passing tests between blocks",
+        s"${debugged} debug { test _.size should be 2 } test _.size should be 2 debug { where x = 1 test _.size should be 1 } select x",
+        0
+      ),
+      (
+        "a save after the test",
+        s"${debugged} debug { test _.size should be 99 save to debugged_s1 } select x",
+        1
+      ),
+      (
+        "a passing test after a save",
+        s"${debugged} debug { where x = 1 save to debugged_s2 test _.rows should be [[1]] } select x",
+        0
+      ),
+      (
+        "a failing test after a save",
+        s"${debugged} debug { where x = 1 save to debugged_s3 test _.size should be 99 } select x",
+        1
+      ),
+      (
+        "a test after an operator over a tested query",
+        s"${debugged} debug { test _.size should be 2 where x = 1 save to debugged_s4 test _.size should be 1 } select x",
+        0
+      ),
+      ("a saved query's own test", s"${debugged} test _.size should be 99 save to debugged_s5", 1),
+      ("a passing block", s"${debugged} debug { test _.size should be 2 } select x", 0)
+    )
+  do
+    test(s"fail the run for failing tests in debug: ${name}") {
+      val r = run(q)
+      failures(r).size shouldBe n
+      r.hasError shouldBe (n > 0)
+    }
+
+  end for
+
+  test("return the statement's own result, not a debug block's, when a debug test fails") {
+    val r = run(s"${debugged} debug { where x = 1 test _.size should be 99 } select x + 10 as y")
+    tables(r).map(_.rows.map(_("y"))) shouldBe List(List(11, 12))
+  }
+
   test("return only the displayed rows of a tested query") {
     val t = tables(run(s"${orders} test _.rows should contain [59976]")).last
     (t.rows.size, t.totalRows, t.isTruncated) shouldBe (40, 15000, true)

@@ -238,12 +238,14 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
           else
             report(executeQuery(plan))
         case ExecuteSave(save, queryPlan) =>
-          // Evaluate test/debug if exists
-          report(process(queryPlan))
+          // Evaluate test/debug if exists, which report their own results
+          process(queryPlan)
           report(executeSave(save))
         case d @ ExecuteDebug(debugPlan, debugExecutionPlan) =>
           val debugInput = lastResult
-          executeDebug(d)
+          // The block's tables are only logged, but its failed tests fail the statement. They are
+          // logged already, so add them without reporting them again
+          results ++= testFailures(executeDebug(d))
           debugInput
         case ExecuteTest(test) =>
           trace(s"run test: ${test.testExpr}")
@@ -301,7 +303,16 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
     val result = execute(debugPlan.debugExecutionPlan, context)
     // TODO: Output to REPL
     workEnv.info(result)
-    QueryResult.empty
+    result
+
+  private def testFailures(r: QueryResult): Seq[TestFailure] =
+    r match
+      case t: TestFailure =>
+        Seq(t)
+      case l: QueryResultList =>
+        l.list.flatMap(testFailures)
+      case _ =>
+        Nil
 
   /**
     * Evaluate the iterable of a for-loop to the literal values to bind, in iteration order: the
