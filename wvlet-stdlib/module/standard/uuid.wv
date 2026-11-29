@@ -1,0 +1,26 @@
+package wvlet.standard
+
+-- UUIDs as lowercase text, e.g. 'f47ac10b-58cc-4372-a567-0e02b2c3d479'. They are strings too
+trait uuid extends string = {
+  -- A 22-character Base62 text (0-9 A-Z a-z) of the UUID. It is URL-safe and sorts as the UUID
+  -- does, so ids of uuidv7 stay in time order
+  -- @example '019078e5-3f6a-7b1c-8d4e-2f9a0b1c3d5e'.to_uuid.to_base62
+  def to_base62 in wvlet: string = sql"to_base62(${this})"
+}
+
+-- uuid(): a random version-4 UUID as a lowercase string, e.g.
+-- 'f47ac10b-58cc-4372-a567-0e02b2c3d479'. A new value for every row
+def uuid in duckdb: uuid = sql"cast(uuid() as varchar)"
+def uuid in trino: uuid = sql"cast(uuid() as varchar)"
+def uuid in snowflake: uuid = sql"uuid_string()"
+def uuid in bigquery: uuid = sql"generate_uuid()"
+
+-- A time-ordered version-7 UUID (RFC 9562) as a lowercase string. A new value for every row, and
+-- ids sort by their creation time
+def uuidv7 in duckdb: uuid = sql"cast(uuidv7() as varchar)"
+
+-- A random, URL-safe id from A-Z a-z 0-9 _ - with 21 characters, or with the given size and
+-- alphabet. A new value for every row
+def nanoid in wvlet: string = sql"nanoid()"
+def nanoid(size:int) in wvlet: string = sql"nanoid(${size})"
+def nanoid(size:int, alphabet:string) in wvlet: string = sql"nanoid(${size},${alphabet})"

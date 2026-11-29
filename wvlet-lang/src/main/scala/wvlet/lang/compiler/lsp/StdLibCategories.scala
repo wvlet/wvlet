@@ -140,6 +140,11 @@ object StdLibCategories:
     "url_encode",
     "url_decode",
     "uuid",
+    "uuidv7",
+    "nanoid",
+    "to_base62",
+    "from_base62",
+    "to_uuid",
     "ulid_string"
   )
 

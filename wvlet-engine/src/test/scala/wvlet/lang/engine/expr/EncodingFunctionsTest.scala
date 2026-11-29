@@ -87,4 +87,84 @@ class EncodingFunctionsTest extends UniTest:
     call("uuid") shouldNotBe u
   }
 
+  test("should generate version-7 UUID strings in order") {
+    val ids = (1 to 1000).map(_ => call("uuidv7").asInstanceOf[String])
+    ids.filterNot(
+      _.matches("[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
+    ) shouldBe Nil
+    ids.distinct.size shouldBe 1000
+    ids.sorted shouldBe ids
+    val short = ids.map(call("to_base62", _).asInstanceOf[String])
+    short.sorted shouldBe short
+    short.map(call("from_base62", _)) shouldBe ids
+  }
+
+  test("should encode any UUID in Base62") {
+    for (uuid, text) <- Seq(
+        "00000000-0000-0000-0000-000000000000" -> "0000000000000000000000",
+        "00000000-0000-0000-0000-00000000003d" -> "000000000000000000000z",
+        "ffffffff-ffff-ffff-ffff-ffffffffffff" -> "7n42DGM5Tflk9n8mt7Fhc7"
+      )
+    do
+      call("to_base62", uuid) shouldBe text
+      call("to_base62", uuid.toUpperCase) shouldBe text
+      call("from_base62", text) shouldBe uuid
+      call("to_uuid", uuid.toUpperCase) shouldBe uuid
+    call("to_base62", null) shouldBe null
+    call("from_base62", null) shouldBe null
+  }
+
+  test("should fail on invalid UUIDs and Base62 texts") {
+    for s <- Seq("", "1-1-1-1-1", "0190", "g0000000-0000-0000-0000-000000000000") do
+      for f <- Seq("to_base62", "to_uuid") do
+        intercept[WvletLangException] {
+          call(f, s)
+        }.getMessage shouldContain "Invalid UUID"
+    // Too short, not in the alphabet, not ASCII, and over 128 bits
+    for s <- Seq("", "abc", "00000000000000000000-0", "00000000000000000000é0", "z" * 22) do
+      intercept[WvletLangException] {
+        call("from_base62", s)
+      }.getMessage shouldContain "Invalid Base62 UUID"
+  }
+
+  test("should generate NanoIds") {
+    call("nanoid").asInstanceOf[String].matches("[A-Za-z0-9_-]{21}") shouldBe true
+    call("nanoid") shouldNotBe call("nanoid")
+    call("nanoid", 10L).asInstanceOf[String].matches("[A-Za-z0-9_-]{10}") shouldBe true
+    call("nanoid", 32L, "01").asInstanceOf[String].matches("[01]{32}") shouldBe true
+    call("nanoid", 1024L).asInstanceOf[String].length shouldBe 1024
+    call("nanoid", 10L, null) shouldBe null
+    ScalarFunctions
+      .lookup("nanoid", Seq(Const(10L, PType.AnyT)))
+      .get
+      .eval(Batch.ofRows(1))
+      .get(0)
+      .asInstanceOf[String]
+      .length shouldBe 10
+  }
+
+  test("should reject invalid NanoId arguments") {
+    for args <- Seq[Seq[Any]](
+        Seq(0L),
+        Seq(-1L),
+        Seq(1025L),
+        Seq(4294967297L),
+        Seq("10"),
+        Seq(10L, ""),
+        Seq(10L, "aa"),
+        Seq(10L, "😀"),
+        Seq(10L, 5L)
+      )
+    do
+      intercept[WvletLangException] {
+        call("nanoid", args*)
+      }.getMessage shouldContain "nanoid"
+    intercept[WvletLangException] {
+      ScalarFunctions
+        .lookup("nanoid", Seq(Const(BigDecimal("1.5").bigDecimal, PType.AnyT)))
+        .get
+        .eval(Batch.ofRows(1))
+    }.getMessage shouldContain "must be an integer"
+  }
+
 end EncodingFunctionsTest

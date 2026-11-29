@@ -64,7 +64,7 @@ object ScalarFunctions:
           .newException(s"${name} of ${other} is not supported in the engine; pass a string")
 
   /** Functions that return a new value on every call, so must not be folded or moved */
-  val volatileFunctions: Set[String] = Set("random", "uuid")
+  val volatileFunctions: Set[String] = Set("random", "uuid", "uuidv7", "nanoid")
 
   /** A random version-4 UUID string */
   private def randomUUID(): String =
@@ -928,6 +928,27 @@ object ScalarFunctions:
     }
     reg("uuid")(exactly(0)) { args =>
       RowFn("uuid", Nil, PType.Str, _ => randomUUID(), nullSafe = true)
+    }
+    reg("uuidv7")(exactly(0)) { args =>
+      RowFn("uuidv7", Nil, PType.Str, _ => IdFunctions.uuidv7(), nullSafe = true)
+    }
+    reg("nanoid")(exactly(0, 1, 2)) { args =>
+      IdFunctions.bindNanoid(args.take(1) ++ args.drop(1).map(stringArg("nanoid", _)))
+    }
+    reg("to_uuid")(exactly(1)) { args =>
+      fn("to_uuid", Seq(stringArg("to_uuid", args.head)), PType.Str)(a =>
+        IdFunctions.toUUID(a(0).asInstanceOf[String]).toString
+      )
+    }
+    reg("to_base62")(exactly(1)) { args =>
+      fn("to_base62", Seq(stringArg("to_base62", args.head)), PType.Str)(a =>
+        IdFunctions.uuidToBase62(a(0).asInstanceOf[String])
+      )
+    }
+    reg("from_base62")(exactly(1)) { args =>
+      fn("from_base62", Seq(stringArg("from_base62", args.head)), PType.Str)(a =>
+        IdFunctions.uuidFromBase62(a(0).asInstanceOf[String])
+      )
     }
     reg("ascii")(exactly(1)) { args =>
       fn("ascii", Seq(str(args.head)), PType.Int64)(a =>

@@ -32,6 +32,8 @@ class VolatileLambdaTest extends UniTest:
         "random()",
         "RANDOM()",
         "1 + uuid()",
+        "uuidv7()",
+        "nanoid(10, 'ab')",
         "list_transform(xs, lambda y: random())",
         "list_transform(xs, lambda y: list_transform(ys, lambda z: z + random()))",
         "list_reduce(xs, lambda a, b: a, random())",

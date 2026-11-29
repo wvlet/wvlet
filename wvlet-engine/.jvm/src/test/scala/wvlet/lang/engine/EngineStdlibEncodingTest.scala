@@ -65,4 +65,22 @@ class EngineStdlibEncodingTest extends UniTest:
     )
   }
 
+  test("uuidv7 returns version-7 UUID strings") {
+    check(
+      "from [[1], [2], [3]] as t(x)\nselect uuidv7 as u\n" +
+        "select u.length as n, u.regexp_extract('^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$') = u as v\n" +
+        "group by n, v\nagg _.count as c"
+    )
+  }
+
+  test("uuid values keep the string methods") {
+    check("select uuid.length as n, ('id-' + uuid).length as m, uuid.to_string.length as k")
+    check("select s\"id-${uuid}\".length as n, uuid.upper.lower.length as m")
+    check("from [[1]] as t(x)\nselect u = uuid\nselect u.length as n, (u + '-x').length as m")
+  }
+
+  test("a list of uuids and strings keeps the string methods") {
+    check("from [['a']] as t(s)\nselect l = [uuid(), s]\nselect l[2].upper as u, l[1].length as n")
+  }
+
 end EngineStdlibEncodingTest

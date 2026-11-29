@@ -90,6 +90,13 @@ Apply these rules in order:
   - The engine implements ORDER BY inside aggregate calls instead of dropping it, so `string_agg(x, ',' ORDER BY y)` in SQL input is ordered too.
   - NULL elements follow the existing `to_array`: DuckDB, Trino, and the engine keep them, Snowflake drops them, and BigQuery rejects them.
 
+- **Ids** (user-requested, 2026-11-29):
+  - `uuidv7` is the name DuckDB and PostgreSQL 18 share. It returns a string and gives a new value per row, as `uuid` does. Order within a millisecond is engine-specific.
+  - `uuid` is a type, `uuid extends string`: `uuid` and `uuidv7` return it and `s.to_uuid` makes it from a string. The operator rules know no `uuid` type, so `uuid + uuid` and `1 + uuid` are no longer rewritten to `concat` and fail on SQL databases (user-approved). With a `string` result, `uuid.to_base62` would give NULL without an error. Values stay text on every engine.
+  - `id.to_base62` is a method of `uuid` that encodes its 128 bits, and `s.from_base62` returns a `uuid`. The receiver type tells it apart from `to_base64` and `to_hex`, which encode a string's UTF-8 bytes, so the type is not repeated in the name.
+  - `nanoid` / `nanoid(size)` / `nanoid(size, alphabet)`, in the argument order of the PostgreSQL extension. Sizes are limited to 1024.
+  - The Base62 and NanoId functions run on uni's implementations, so only the wvlet engine has them. `uuidv7` is on DuckDB too.
+
 - **Higher-order array functions** (user-approved, 2026-11-25):
   - `xs.transform(x -> ...)`, `xs.filter(x -> ...)`, and `xs.reduce((acc, x) -> ...)`, so arrays read like Scala collections and chain: `xs.transform(x -> x * 2).filter(x -> x > 2)`. `transform` and `filter` are the Trino, Spark, and Snowflake names (DuckDB's are `list_transform` / `list_filter`); `reduce` is the name four sources share. Scala's `map` was not adopted: `map` already names the map type and literal (`map {'a': 1}`), and `transform` is the shared SQL name (rule 3).
   - `reduce` folds from the first element, as DuckDB's `list_reduce` without an initial value, and an empty array is an error. Trino has only the initial-value form, so its variant is `reduce(slice(xs, 2, n), xs[1], f, s -> s)`; the out-of-range subscript keeps the empty-array error.

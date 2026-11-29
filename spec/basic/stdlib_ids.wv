@@ -1,0 +1,15 @@
+-- UUIDs are lowercase text with the methods of strings
+from [
+  [1, '019078E5-3F6A-7B1C-8D4E-2F9A0B1C3D5E'],
+  [2, 'f47ac10b-58cc-4372-a567-0e02b2c3d479'],
+  [3, null],
+] as ids(id, s)
+select id, s.to_uuid as u, [s.to_uuid, s] as l
+select u, u.upper as up, u.length as n, 'id-' + u as tagged, 'n' + id as numbered, l[1].upper as first
+order by u
+
+test _.rows should be [
+  ['019078e5-3f6a-7b1c-8d4e-2f9a0b1c3d5e', '019078E5-3F6A-7B1C-8D4E-2F9A0B1C3D5E', 36, 'id-019078e5-3f6a-7b1c-8d4e-2f9a0b1c3d5e', 'n1', '019078E5-3F6A-7B1C-8D4E-2F9A0B1C3D5E'],
+  ['f47ac10b-58cc-4372-a567-0e02b2c3d479', 'F47AC10B-58CC-4372-A567-0E02B2C3D479', 36, 'id-f47ac10b-58cc-4372-a567-0e02b2c3d479', 'n2', 'F47AC10B-58CC-4372-A567-0E02B2C3D479'],
+  [null, null, null, 'id-', 'n3', null],
+]
