@@ -83,6 +83,38 @@ class SqlTrailingTokensTest extends UniTest:
       }
   }
 
+  for sql <- Seq(
+      "select * from ((select 1 as x) union all select 2 as x order by x limit 1) t",
+      "select * from ((select 1 as x) except select 2 as x order by x limit 1) t",
+      "select a from t where a > 1 distribute by a sort by a limit 10",
+      "select a from t group by a sort by a limit 10",
+      "values (2), (1) order by 1 limit 1",
+      "values (1) union all select 2",
+      "select * from (values (1) union all select 2) t",
+      "select 1 fetch first 1 row only",
+      "select 1 as x fetch next row only",
+      "select 1 cluster by x",
+      "(select a from t) union all select a from u where a > 1 cluster by a",
+      "select a, b from t group by a, b",
+      "select a, count(*) from t group by a, grouping sets ((b), ())",
+      "select a, count(*) from t group by rollup(a, b) order by a"
+    )
+  do
+    test(s"should parse: ${sql}") {
+      parse(sql)
+    }
+
+  test("should keep the LIMIT after Hive partition clauses") {
+    query("select a from t where a > 1 distribute by a sort by a limit 10") shouldMatch {
+      case Limit(_: PartitioningHint, _, _) =>
+    }
+  }
+
+  test("should require commas between GROUP BY keys") {
+    syntaxError("select a from t group by a, 1 limt 10") shouldContain "10"
+    syntaxError("select a from t group by a b c") shouldContain "c"
+  }
+
   test("should keep table function arguments") {
     query("select * from generate_series(1, 3)") shouldMatch {
       case Project(f: TableFunctionCall, _, _) =>

@@ -1341,7 +1341,11 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
     val t = scanner.lookAhead()
     t.token match
       case SqlToken.VALUES =>
-        values()
+        val r = queryRest(values())
+        if isOperand then
+          r
+        else
+          queryTail(r)
       case SqlToken.WITH =>
         // Handle WITH queries (CTEs)
         val (isRecursive, withStmts) = parseWithCTEs(t)
@@ -1357,7 +1361,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
         if isOperand then
           r
         else
-          limitAndOffset(orderBy(r))
+          queryTail(r)
       case _ =>
         unexpected(t)
 
@@ -1461,14 +1465,12 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
 //            case _ =>
 //              Project(r, items, spanFrom(t))
         if !isOperand then
-          r = orderBy(r)
-          r = limitAndOffset(r)
-          r = hivePartitionClauses(r)
+          r = queryTail(r)
         val q = queryRest(r)
         if isOperand || (q eq r) then
           q
         else
-          hivePartitionClauses(limitAndOffset(orderBy(q)))
+          queryTail(q)
       case other =>
         unexpected(t)
     end match
@@ -1670,7 +1672,8 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
       case d if d.isQueryDelimiter =>
         EmptyRelation(spanFrom(t))
       case SqlToken.WHERE | SqlToken.GROUP | SqlToken.HAVING | SqlToken.ORDER | SqlToken.LIMIT |
-          SqlToken.OFFSET | SqlToken.UNION | SqlToken.INTERSECT | SqlToken.EXCEPT =>
+          SqlToken.OFFSET | SqlToken.FETCH | SqlToken.CLUSTER | SqlToken.DISTRIBUTE | SqlToken
+            .SORT | SqlToken.UNION | SqlToken.INTERSECT | SqlToken.EXCEPT =>
         // SELECT without FROM clause, followed by WHERE/GROUP BY/HAVING/ORDER BY/LIMIT/etc.
         EmptyRelation(spanFrom(t))
       case _ =>
@@ -1700,6 +1703,12 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
         input
 
   def groupByItemList(): List[GroupingKey] =
+    def moreGroupByItems(): List[GroupingKey] =
+      if consumeIfExist(SqlToken.COMMA) then
+        groupByItemList()
+      else
+        Nil
+
     val t = scanner.lookAhead()
     t.token match
       case SqlToken.GROUPING =>
@@ -1708,7 +1717,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
         consume(SqlToken.L_PAREN)
         val sets = parseGroupingSets()
         consume(SqlToken.R_PAREN)
-        GroupingSets(sets, spanFrom(t)) :: groupByItemList()
+        GroupingSets(sets, spanFrom(t)) :: moreGroupByItems()
       case SqlToken.CUBE =>
         consume(SqlToken.CUBE)
         consume(SqlToken.L_PAREN)
@@ -1718,7 +1727,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
           else
             Nil
         consume(SqlToken.R_PAREN)
-        Cube(keys, spanFrom(t)) :: groupByItemList()
+        Cube(keys, spanFrom(t)) :: moreGroupByItems()
       case SqlToken.ROLLUP =>
         consume(SqlToken.ROLLUP)
         consume(SqlToken.L_PAREN)
@@ -1728,16 +1737,13 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
           else
             Nil
         consume(SqlToken.R_PAREN)
-        Rollup(keys, spanFrom(t)) :: groupByItemList()
+        Rollup(keys, spanFrom(t)) :: moreGroupByItems()
       case _ if startsClauseAfterRelation =>
         Nil
       case id if id.isIdentifier =>
         val item = selectItem()
         val key  = UnresolvedGroupingKey(item.nameExpr, item.expr, spanFrom(t))
-        key :: groupByItemList()
-      case SqlToken.COMMA =>
-        consume(SqlToken.COMMA)
-        groupByItemList()
+        key :: moreGroupByItems()
       case token if token.tokenType == TokenType.Keyword && !canStartExpression(token) =>
         Nil
       case SqlToken.EOF =>
@@ -1748,7 +1754,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
         // expression only
         val e   = expression()
         val key = UnresolvedGroupingKey(NameExpr.EmptyName, e, e.span)
-        key :: groupByItemList()
+        key :: moreGroupByItems()
 
     end match
 
@@ -1805,6 +1811,19 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
         Filter(input, cond, spanFrom(t))
       case _ =>
         input
+
+  /**
+    * The clauses ending a query: ORDER BY, LIMIT / OFFSET / FETCH, and Hive's CLUSTER / DISTRIBUTE
+    * / SORT BY, which come before LIMIT
+    */
+  private def queryTail(input: Relation): Relation =
+    val sorted  = orderBy(input)
+    val limited = limitAndOffset(sorted)
+    val hinted  = hivePartitionClauses(limited)
+    if limited eq sorted then
+      limitAndOffset(hinted)
+    else
+      hinted
 
   def orderBy(input: Relation): Relation =
     val t = scanner.lookAhead()
@@ -3391,7 +3410,11 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
                   query()
                 else
                   // Other parenthesized expressions or nested parentheses
-                  relationRest(relation())
+                  relationRest(relation()) match
+                    case u: SetOperation =>
+                      queryTail(u)
+                    case other =>
+                      other
               consume(SqlToken.R_PAREN)
               BracedRelation(subQuery, spanFrom(t2))
         case SqlToken.UNNEST =>
@@ -3406,6 +3429,9 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
               Unnest(expr, withOrdinality = true, spanFrom(t))
             case _ =>
               Unnest(expr, withOrdinality = false, spanFrom(t))
+        case SqlToken.VALUES =>
+          // `from values ... order by x` sorts the enclosing query
+          values()
         case q if q.isQueryStart =>
           query()
         case _ =>
