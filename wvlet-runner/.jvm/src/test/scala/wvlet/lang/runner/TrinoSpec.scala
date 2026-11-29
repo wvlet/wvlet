@@ -141,6 +141,11 @@ class LocalTrinoSpec extends TrinoSpecRunner("spec/trino")
 /**
   * Run the standard-library specs (spec/basic/stdlib_*.wv) against a real Trino server so the `in
   * trino` SQL mappings are verified by execution, not only by generated-SQL comparison. The specs
-  * use only literal tables, so no fixture data is needed.
+  * use only literal tables, so no fixture data is needed. window-fold.wv checks SELECT folding the
+  * same way.
   */
-class TrinoStdLibSpec extends TrinoSpecRunner("spec/basic", _.startsWith("stdlib_"))
+class TrinoStdLibSpec
+    extends TrinoSpecRunner(
+      "spec/basic",
+      name => name.startsWith("stdlib_") || name == "window-fold.wv"
+    )

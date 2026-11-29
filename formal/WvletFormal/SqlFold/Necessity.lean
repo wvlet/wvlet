@@ -81,4 +81,35 @@ theorem group_where : Necessary { wh := [(atLeastOne, true)] } (.group countRows
   decide
 theorem agg_where : Necessary { wh := [(atLeastOne, true)] } (.agg countRows) [0] := by decide
 
+/-! ### Window functions read every row that reaches them -/
+
+/-- A window that outputs the number of rows, e.g. `count(*) over ()`. -/
+def rowCount : List Nat → List Nat := fun l => l.map fun _ => l.length
+/-- A sort key with a window: reverses the rows when there is more than one. -/
+def reverseMany : List Nat → List Nat := fun l => if l.length ≤ 2 then l else l.reverse
+
+/-- `select count(*) over () as c | where r ≥ 1`, whatever column the filter reads. -/
+theorem window_where : Necessary { wh := [(atLeastOne, true)] } (.window rowCount false)
+    [0, 1] := by decide
+theorem window_group : Necessary { grp := some countRows } (.window List.tail true)
+    [0, 1] := by decide
+theorem distinctWindow_where :
+    Necessary { wh := [(atLeastOne, true)] } (.distinctWindow rowCount false) [0, 1] := by decide
+/-- `limit 1 | select count(*) over ()` outputs 1. -/
+theorem limit_window : Necessary { win := some rowCount } (.limit 1) [0, 1] := by decide
+theorem offset_window : Necessary { win := some rowCount } (.offset 1) [0, 1] := by decide
+/-- `order by r | select row_number() over ()`: the window depends on the rows' order. -/
+theorem sort_unsafeWindow :
+    Necessary { win := some fun l => l.mapIdx fun i r => r + 2 * i } (.sort id false) [1, 0] := by
+  decide
+theorem sortWindow_where :
+    Necessary { wh := [(atLeastOne, true)] } (.sortWindow reverseMany true) [0, 1, 2] := by decide
+/-- `dedup | order by <window>`: SQL computes the window before DISTINCT. -/
+theorem dedup_windowOrder :
+    Necessary { ordWin := some reverseMany } .dedup [0, 0, 1] := by decide
+theorem distinct_windowOrder :
+    Necessary { ordWin := some reverseMany } (.distinct id) [0, 0, 1] := by decide
+theorem distinctWindow_windowOrder :
+    Necessary { ordWin := some reverseMany } (.distinctWindow id true) [0, 0, 1] := by decide
+
 end Wvlet.SqlFold.Necessity

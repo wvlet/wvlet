@@ -45,6 +45,17 @@ enum DBType(
 ):
 
   /**
+    * True if a subquery's ORDER BY decides the order its rows reach the outer query. SQL lets an
+    * engine drop it
+    */
+  def keepsSubqueryOrder: Boolean =
+    this match
+      case DBType.DuckDB | DBType.InMemory | DBType.Wvlet =>
+        true
+      case _ =>
+        false
+
+  /**
     * The db_context name of this engine in the standard library, used to select `def ... in
     * <context>` function variants. The in-memory catalog follows the DuckDB dialect; the wvlet
     * columnar engine has its own `wvlet` context, which inherits the `duckdb` variants
