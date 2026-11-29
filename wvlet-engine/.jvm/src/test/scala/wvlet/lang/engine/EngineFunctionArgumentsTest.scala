@@ -365,7 +365,8 @@ class EngineFunctionArgumentsTest extends UniTest:
     accepted shouldBe Nil
   }
 
-  private val keys = "list_value(o_orderkey, NULL, o_custkey, 7)"
+  // Elements of one width: list_value keeps INTEGER and BIGINT elements apart, unlike DuckDB
+  private val keys = "list_value(o_orderkey, NULL, o_custkey, cast(7 as bigint))"
 
   for call <- Seq(
       "ltrim(o_clerk, 'Clerk#')",
