@@ -30,8 +30,8 @@ import scala.collection.mutable
   * (PVLDB 19(11)). A key is dropped when the other partition keys (or, for a sort key, the
   * partition keys and the sort keys before it) determine it: a constant, a column a filter below
   * equates with a constant, a repeated key, an expression over known columns, or a column that a
-  * declared unique key determines ([[DependentGroupKeys]]). A ranking call keeps at least one sort
-  * key, which `window_top_n` needs.
+  * declared unique key without NULLs determines ([[DependentGroupKeys]]). A ranking call keeps at
+  * least one sort key, which `window_top_n` needs.
   *
   * The window's columns and rows stay the same, so it runs after the passes that read partition
   * keys.

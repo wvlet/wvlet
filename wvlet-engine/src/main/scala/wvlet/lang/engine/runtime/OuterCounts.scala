@@ -207,29 +207,7 @@ private[runtime] object OuterCounts:
           .collect { case c: ColRef =>
             ColumnId(c.index)
           }
-          .filter(noNulls(p, _))
       )
-
-  /** Whether column `id` of p copies a source column known to hold no NULL */
-  private def noNulls(p: RuntimePlan, id: ColumnId): Boolean =
-    p match
-      case s: Scan =>
-        val i = s.columns.indexWhere(_.id == id)
-        i >= 0 && s.source.noNulls(s.sourceColumnName(i))
-      case Filter(child, _, _) =>
-        noNulls(child, id)
-      case Project(child, exprs, columns) =>
-        columns.indexWhere(_.id == id) match
-          case -1 =>
-            false
-          case i =>
-            exprs(i).expr match
-              case c: ColRef =>
-                noNulls(child, ColumnId(c.index))
-              case _ =>
-                false
-      case _ =>
-        false
 
   private def plain(c: AggregateCall): Boolean =
     !c.distinct && c.filter.isEmpty && c.order.isEmpty && c.ptype == PType.Int64

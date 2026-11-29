@@ -264,6 +264,9 @@ class TpcdsSource private[catalog] (val table: String, gen: TpcdsGen) extends Ge
   /** The primary key of the table in the TPC-DS specification */
   override def uniqueKeys: Seq[Seq[String]] = BenchmarkKeys.tpcds(table)
 
+  /** The generator writes no NULL into a key column */
+  override def noNulls(column: String): Boolean = uniqueKeys.exists(_.contains(column))
+
   override def key: Any = ("tpcds", gen.sf, table)
 
 end TpcdsSource

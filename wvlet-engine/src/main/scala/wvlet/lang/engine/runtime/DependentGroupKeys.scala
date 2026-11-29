@@ -34,8 +34,9 @@ import scala.collection.mutable
   * and from every column of a table once a declared key of it is known. Columns are traced through
   * filters, samples, deterministic projections, both inputs of inner hash joins, and the preserved
   * input of outer, semi and anti hash joins: a NULL-padded row of a table would break its key's
-  * uniqueness, so the padded input of an outer join is not traced. Declared keys hold NULLs as
-  * values (no two rows share them), so a group of NULL keys is still one table row.
+  * uniqueness, so the padded input of an outer join is not traced. A declared key determines its
+  * table's columns only if it holds no NULL ([[wvlet.lang.engine.catalog.TableSource.noNulls]], or
+  * an inner join on it): any number of rows may have a NULL key, and they are one group.
   *
   * TPC-H q10 groups by customer's seven columns and nation's name, all determined by `c_custkey`:
   * it now groups by that one long key. The aggregation's columns keep their ids, and a projection
@@ -189,6 +190,19 @@ object DependentGroupKeys extends Pass:
           Option.when(k.nonEmpty && pos.forall(_ >= 0))(pos.toSet)
         }
 
+    // Rows with a NULL key may share it, unless an inner join on the column drops them
+    private lazy val joined = equalities.iterator.flatMap((a, b) => Iterator(a, b)).toSet
+    private val known       = mutable.Map.empty[Src, Boolean]
+
+    private def noNulls(c: Src): Boolean =
+      joined(c) ||
+        known.getOrElseUpdate(
+          c, {
+            val source = scans(c._1).source
+            source.noNulls(source.schema(c._2).name)
+          }
+        )
+
     private lazy val keysOf: IndexedSeq[Seq[Set[Int]]] = scans.indices.map(declaredKeys)
 
     /**
@@ -213,7 +227,10 @@ object DependentGroupKeys extends Pass:
         scans
           .indices
           .foreach { no =>
-            if !determined.contains(no) && keysOf(no).exists(_.forall(pos => covered((no, pos))))
+            if !determined.contains(no) &&
+              keysOf(no).exists(k =>
+                k.forall(pos => covered((no, pos))) && k.forall(pos => noNulls((no, pos)))
+              )
             then
               determined += no
               changed = true
@@ -268,9 +285,14 @@ object DependentGroupKeys extends Pass:
     * Whether no two rows of p share their values of the columns `cols`: p is a scan whose columns
     * `cols` copy a declared key of it, under filters, samples and plain-copy projections, or an
     * inner hash join whose one side is unique on `cols` and whose other side is unique on its join
-    * keys (each row finds at most one match)
+    * keys (each row finds at most one match). The key must be known to hold no NULL, as its NULL
+    * rows may share it, unless `nullsMatchNothing` (a join looks the key up)
     */
-  private[runtime] def uniqueOn(p: RuntimePlan, cols: Seq[ColumnId]): Boolean =
+  private[runtime] def uniqueOn(
+      p: RuntimePlan,
+      cols: Seq[ColumnId],
+      nullsMatchNothing: Boolean = false
+  ): Boolean =
     p match
       case s: Scan =>
         val names = s.source.schema.fields.map(_.name.toLowerCase)
@@ -285,12 +307,13 @@ object DependentGroupKeys extends Pass:
           .uniqueKeys
           .exists { k =>
             val kp = k.map(c => names.indexOf(c.toLowerCase))
-            k.nonEmpty && kp.forall(_ >= 0) && kp.toSet.subsetOf(pos)
+            k.nonEmpty && kp.forall(_ >= 0) && kp.toSet.subsetOf(pos) &&
+            (nullsMatchNothing || kp.forall(i => s.source.noNulls(s.source.schema(i).name)))
           }
       case Filter(child, _, _) =>
-        uniqueOn(child, cols)
+        uniqueOn(child, cols, nullsMatchNothing)
       case Sample(child, _) =>
-        uniqueOn(child, cols)
+        uniqueOn(child, cols, nullsMatchNothing)
       case Project(child, exprs, columns) =>
         val copies = cols.flatMap { c =>
           val i = columns.indexWhere(_.id == c)
@@ -303,13 +326,13 @@ object DependentGroupKeys extends Pass:
               case _ =>
                 None
         }
-        uniqueOn(child, copies)
+        uniqueOn(child, copies, nullsMatchNothing)
       case Join(left, right, JoinKind.Inner, lk, rk, _, _) if lk.nonEmpty =>
         def on(side: RuntimePlan): Seq[ColumnId] =
           val ids = side.output.map(_.id).toSet
           cols.filter(ids.contains)
-        (looksUp(right, rk) && uniqueOn(left, on(left))) ||
-        (looksUp(left, lk) && uniqueOn(right, on(right)))
+        (looksUp(right, rk) && uniqueOn(left, on(left), nullsMatchNothing)) ||
+        (looksUp(left, lk) && uniqueOn(right, on(right), nullsMatchNothing))
       case _ =>
         false
 
@@ -318,7 +341,8 @@ object DependentGroupKeys extends Pass:
     * `side` is unique on them ([[uniqueOn]])
     */
   private[runtime] def looksUp(side: RuntimePlan, keys: Seq[BExpr]): Boolean =
-    keys.forall(_.expr.isInstanceOf[ColRef]) && uniqueOn(side, keys.flatMap(_.refs))
+    keys.forall(_.expr.isInstanceOf[ColRef]) &&
+      uniqueOn(side, keys.flatMap(_.refs), nullsMatchNothing = true)
 
   /** The aggregation grouped by the keys that determine the others, if any key is determined */
   private def reduce(a: Aggregate): Option[RuntimePlan] =

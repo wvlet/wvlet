@@ -31,10 +31,10 @@ import wvlet.lang.engine.vector.PType
   *
   *   - `rows between current row and current row`;
   *   - `range between current row and current row`, with declared unique PARTITION BY and ORDER BY
-  *     columns together, so that no row has a peer;
-  *   - any frame over a partition of one row, whose PARTITION BY columns hold a declared unique
-  *     key. Ranking functions, lag, and lead, which read the partition and not the frame, collapse
-  *     only here.
+  *     columns (without NULLs) together, so that no row has a peer;
+  *   - any frame over a partition of one row, whose PARTITION BY columns hold a declared unique key
+  *     without NULLs. Ranking functions, lag, and lead, which read the partition and not the frame,
+  *     collapse only here.
   *
   * Calls it has no exact expression for stay in the window. It runs before [[PushDownFilters]], so
   * that filters move through the projections it leaves.
@@ -104,7 +104,9 @@ object CollapseWindowFrames extends Pass:
     else
       None
 
-  /** Whether the plain columns among `exprs` hold a declared unique key of the rows of p */
+  /**
+    * Whether the plain columns among `exprs` hold a declared unique key, without NULLs, of p's rows
+    */
   private def uniqueBy(exprs: Seq[BExpr], p: RuntimePlan): Boolean =
     val cols = exprs.collect { case BExpr(r: ColRef) =>
       ColumnId(r.index)

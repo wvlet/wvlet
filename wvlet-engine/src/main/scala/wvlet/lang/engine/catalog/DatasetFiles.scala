@@ -25,6 +25,9 @@ import wvlet.uni.cloud.parquet.format.PhysicalType
   * [[DatasetFiles]] (an Iceberg table, read through uni's dataset reader one file at a time)
   */
 private[catalog] trait FolderFiles:
+  /** Whether every file is known to hold the column without NULLs */
+  def noNulls(column: String): Boolean
+
   /** The files listed, to tell whether the folder changed, and their partition values */
   def listing: FolderListing
 
@@ -101,6 +104,10 @@ private[catalog] final class DatasetFiles(
   lazy val estimatedRows: Option[Long] = DatasetFiles
     .all(files.map(_.stats.map(_.numRows)))
     .map(_.sum)
+
+  override def noNulls(column: String): Boolean =
+    files.nonEmpty &&
+      files.forall(_.stats.flatMap(_.columns.get(column)).exists(_.nullCount.contains(0L)))
 
   /** The union of the files' ranges; None when a file has no statistics for the column */
   def columnRange(column: String): Option[(Long, Long)] =

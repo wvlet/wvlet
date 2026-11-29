@@ -123,14 +123,16 @@ trait TableSource:
 
   /**
     * Column sets declared unique (primary keys included), by column name: no two rows share the
-    * values of all of a set's columns. Join estimates read them, so a source that declares none of
-    * its keys is estimated as before; a source declaring some is taken to declare all of them
+    * values of all of a set's columns, except rows with a NULL among them ([[noNulls]]). Join
+    * estimates read them, so a source that declares none of its keys is estimated as before; a
+    * source declaring some is taken to declare all of them
     */
   def uniqueKeys: Seq[Seq[String]] = Nil
 
   /**
-    * Whether the column is known to hold no NULL. A declared unique key may hold several NULLs, as
-    * they never collide in a unique constraint
+    * Whether the column is known to hold no NULL, by the data's statistics, never by a declaration,
+    * which not every write checks. A declared unique key may hold several NULLs, as they never
+    * collide in a unique constraint
     */
   def noNulls(column: String): Boolean = false
 
@@ -209,7 +211,25 @@ class MemTable(
     batches: Seq[Batch],
     override val uniqueKeys: Seq[Seq[String]] = Nil
 ) extends TableSource:
-  override def estimatedRows: Option[Long]  = Some(batches.map(_.size.toLong).sum)
+  override def estimatedRows: Option[Long] = Some(batches.map(_.size.toLong).sum)
+
+  // Whether each column asked about so far holds no NULL
+  private val withoutNulls = java.util.concurrent.ConcurrentHashMap[String, Option[Boolean]]()
+
+  override def noNulls(column: String): Boolean =
+    val i = schema.names.indexOf(column)
+    i >= 0 &&
+    Option(withoutNulls.get(column))
+      .flatten
+      .getOrElse {
+        val known = batches.forall { b =>
+          val v = b.column(i)
+          v.nulls == null || !(0 until b.size).exists(v.isNull)
+        }
+        withoutNulls.put(column, Some(known))
+        known
+      }
+
   def scan(spec: ScanSpec): Iterator[Batch] =
     spec.columns match
       case None =>
@@ -217,6 +237,8 @@ class MemTable(
       case Some(cols) =>
         val idx = cols.map(c => schema.names.indexOf(c)).toArray
         batches.iterator.map(_.select(idx))
+
+end MemTable
 
 /**
   * A Parquet file, a directory of Parquet files (Hive partitions), or an Iceberg table. With
@@ -649,18 +671,32 @@ class ParquetSource(
 
   end partRanges
 
-  /** From the null counts of every row group of the single file */
+  /** By the null counts of every row group of the single file, or of every file of the folder */
   override def noNulls(column: String): Boolean =
-    isSingleFile && (
-      parquetSchema.field(column) match
-        case Some(p: ParquetField.Primitive) =>
-          rowGroupMeta.nonEmpty &&
-          rowGroupMeta.forall(
-            _.columns.lift(p.columnIndex).flatMap(_.statistics).exists(_.nullCount.contains(0L))
-          )
-        case _ =>
-          false
-    )
+    if isSingleFile then
+      fileHasNoNulls(column)
+    else
+      folder.exists(_.noNulls(column))
+
+  // From the footer of the file as it is now, not as this source first read it: the file may have
+  // been rewritten since
+  private def fileHasNoNulls(column: String): Boolean =
+    try
+      val f = ParquetFooterCache.open(path).file
+      try
+        f.schema.field(column) match
+          case Some(p: ParquetField.Primitive) if !p.isRepeated =>
+            f.rowGroups.nonEmpty &&
+            f.rowGroups
+              .forall(
+                _.columns.lift(p.columnIndex).flatMap(_.statistics).exists(_.nullCount.contains(0L))
+              )
+          case _ =>
+            false
+      finally f.close()
+    catch
+      case _: Exception =>
+        false
 
   override def estimatedRows: Option[Long] =
     if isSingleFile then

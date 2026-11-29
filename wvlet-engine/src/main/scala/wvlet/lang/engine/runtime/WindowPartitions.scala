@@ -49,7 +49,7 @@ private[runtime] class WindowPartitions(w: RuntimePlan.Window):
 
   private def inEvery(f: Seq[VExpr] => Boolean): Boolean = keys.nonEmpty && keys.forall(f)
 
-  // The unique keys the scans below declare, traced once and only when a conjunct asks
+  // The unique keys (without NULLs) the scans below declare, traced once and only when a conjunct asks
   private lazy val lineage = DependentGroupKeys.columnsBelow(w.child)
 
   /**

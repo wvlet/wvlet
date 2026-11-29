@@ -113,6 +113,11 @@ private[catalog] final class ParquetFolder(
     else
       None
 
+  /** Not for a partition key, which the files don't hold, or a column a file lacks */
+  override def noNulls(column: String): Boolean =
+    files.nonEmpty && !listing.keys.contains(column) && !missing.exists(_(column)) &&
+      files.forall(_.noNulls(column))
+
   /** The sum of the files' row counts */
   lazy val estimatedRows: Option[Long] = all(files.map(_.estimatedRows)).map(_.sum)
 

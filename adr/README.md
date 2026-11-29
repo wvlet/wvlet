@@ -15,6 +15,7 @@ The language-wide design principles (left-to-right flow, modularity, composabili
 
 ## Index
 
+- [2026-11-29 — A declared unique key identifies rows only where it holds no NULL](2026-11-29-engine-nullable-unique-keys.md) — why the rewrites on declared keys ask for `TableSource.noNulls`, and why join lookups don't
 - [2026-11-29 — Count below an outer join instead of adding a groupjoin](2026-11-29-engine-outer-count-pushdown.md) — why TPC-H q13 gets a plan rewrite rather than a groupjoin operator, and why its projection needs a unique key without NULLs
 - [2026-11-29 — Join the partitions of several spilled builds in stages of tasks](2026-11-29-engine-spill-tail-stages.md) — why `parallel_spill_stages` joins one spilled build after another with a task per partition and a barrier between them, what it gains on TPC-DS q78, and what memory it does not count
 - [2026-11-28 — Join builds over large breakers run before a pipeline's other builds](2026-11-28-engine-breaker-builds-first.md) — why `breaker_builds_first` orders a pipeline's builds when an aggregation, sort, or window build is large for the spill threshold, instead of holding a plain build's table through the breaker's transient memory

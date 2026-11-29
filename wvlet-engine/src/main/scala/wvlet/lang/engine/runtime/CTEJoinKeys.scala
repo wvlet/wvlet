@@ -32,12 +32,12 @@ import scala.collection.mutable
   *
   * The body column must copy a single-column declared key of a scan, traced through projections,
   * filters, the preserved inputs of joins, union branches (each from the same table), and group
-  * keys, where the long key joins the group keys (the string key determines it, so the groups stay
-  * the same; `dependent_group_keys` then groups by the long key alone). The long key must be
-  * another single-column declared key of the same scan, and non-NULL: an inner equi-join on it
-  * between the scan and the body output. Then `a.k = b.k` (a top-level condition of inner joins of
-  * two readers) is `a.long = b.long and a.k is not null`: equal long keys are one table row, whose
-  * string keys are equal unless NULL.
+  * keys, where the long key joins the group keys (the string key, if it holds no NULL, or the other
+  * group keys determine it, so the groups stay the same; `dependent_group_keys` then groups by the
+  * long key alone). The long key must be another single-column declared key of the same scan, and
+  * non-NULL: an inner equi-join on it between the scan and the body output. Then `a.k = b.k` (a
+  * top-level condition of inner joins of two readers) is `a.long = b.long and a.k is not null`:
+  * equal long keys are one table row, whose string keys are equal unless NULL.
   */
 object CTEJoinKeys:
   import RuntimePlan.*
@@ -52,7 +52,9 @@ object CTEJoinKeys:
       table: String,
       source: String,
       name: String,
-      nonNull: Boolean
+      nonNull: Boolean,
+      // Whether the string key holds no NULL
+      sourceNonNull: Boolean
   )
 
   /**
@@ -95,6 +97,20 @@ object CTEJoinKeys:
   )
 
   /**
+    * Whether the group keys determine the long key of `e` even in rows whose string key is NULL, by
+    * another declared key without NULLs
+    */
+  private def determined(keys: IndexedSeq[BExpr], e: Extended): Boolean =
+    val cols =
+      keys
+        .map(_.expr)
+        .collect { case c: ColRef =>
+          ColumnId(c.index)
+        }
+        .toSet
+    DependentGroupKeys.columnsBelow(e.plan).exists(_.determines(cols, Set(e.key.id)))
+
+  /**
     * The plan with the long key column that determines column `id` of p (a copy of a declared
     * string key) among its outputs, which keep their ids
     */
@@ -122,7 +138,8 @@ object CTEJoinKeys:
                   s.source.name.toLowerCase,
                   s.sourceColumnName(i).toLowerCase,
                   s.sourceColumnName(j).toLowerCase,
-                  nonNull = false
+                  nonNull = false,
+                  sourceNonNull = s.source.noNulls(s.sourceColumnName(i))
                 )
               )
       case Filter(child, cond, counts) =>
@@ -181,20 +198,23 @@ object CTEJoinKeys:
         else
           keys(i).expr match
             case c: ColRef =>
-              extend(child, ColumnId(c.index), newId).map { e =>
-                // The string key determines the long key, so the groups stay the same
-                val col = Column(newId(), e.key.name, e.key.ptype)
-                val n   = keys.size
-                e.copy(
-                  plan = Aggregate(
-                    e.plan,
-                    keys :+ ref(e.key),
-                    calls,
-                    (columns.take(n) :+ col) ++ columns.drop(n)
-                  ),
-                  key = col
-                )
-              }
+              extend(child, ColumnId(c.index), newId)
+                .filter(e => e.sourceNonNull || determined(keys, e))
+                .map { e =>
+                  // The string key determines the long key, so the groups stay the same; rows with a
+                  // NULL string would split by their long keys
+                  val col = Column(newId(), e.key.name, e.key.ptype)
+                  val n   = keys.size
+                  e.copy(
+                    plan = Aggregate(
+                      e.plan,
+                      keys :+ ref(e.key),
+                      calls,
+                      (columns.take(n) :+ col) ++ columns.drop(n)
+                    ),
+                    key = col
+                  )
+                }
             case _ =>
               None
       case Union(inputs, columns) =>
@@ -235,9 +255,11 @@ object CTEJoinKeys:
                   e.table,
                   e.source,
                   e.name,
-                  es.forall(_.nonNull)
+                  es.forall(_.nonNull),
+                  es.forall(_.sourceNonNull)
                 )
               )
+            end if
           end if
         end if
       case _ =>

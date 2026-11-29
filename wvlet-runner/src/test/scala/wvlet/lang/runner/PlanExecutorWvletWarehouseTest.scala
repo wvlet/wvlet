@@ -172,6 +172,69 @@ class PlanExecutorWvletWarehouseTest extends UniTest:
     SourceIO.existsFile(s"${w}/main/decl") shouldBe false
   }
 
+  test("group the rows whose unique column is NULL as a GROUP BY does") {
+    val w = newWarehouse()
+    run(
+      w,
+      """table users = {
+        |  id: int primary key
+        |  email: string unique
+        |  nm: string
+        |}
+        |create table users
+        |append to users (id, email, nm) {
+        |  from [[1, 'a', 'x'], [2, null, 'y'], [3, null, 'z']] as t(id, email, nm)
+        |}""".stripMargin
+    )
+    run(
+      w,
+      """from users
+        |group by email, nm
+        |select email, nm, count(*) as n
+        |order by nm
+        |test _.rows should be [['a', 'x', 1], [null, 'y', 1], [null, 'z', 1]]""".stripMargin
+    )
+    run(
+      w,
+      """from users
+        |select id, count(*) over (partition by email) as n
+        |order by id
+        |test _.rows should be [[1, 1], [2, 2], [3, 2]]""".stripMargin
+    )
+    val users = wvlet.lang.engine.catalog.Warehouse(w).table("users")
+    users.noNulls("id") shouldBe true
+    users.noNulls("email") shouldBe false
+  }
+
+  test("group the NULL keys that an append by path wrote past a NOT NULL constraint") {
+    val w = newWarehouse()
+    run(
+      w,
+      """table pk = {
+        |  id: int primary key
+        |  nm: string
+        |}
+        |create table pk
+        |append to pk (id, nm) {
+        |  from [[1, 'x']] as t(id, nm)
+        |}""".stripMargin
+    )
+    run(
+      w,
+      s"""append to '${w}/main/pk' {
+         |  from [[null, 'y'], [null, 'z']] as t(id, nm)
+         |}""".stripMargin
+    )
+    run(
+      w,
+      s"""from pk
+         |group by id, nm
+         |select id, nm, count(*) as n
+         |order by nm
+         |test _.rows should be [[1, 'x', 1], [null, 'y', 1], [null, 'z', 1]]""".stripMargin
+    )
+  }
+
   test("drop declared constraints when saving over a warehouse table by path") {
     val w = newWarehouse()
     run(
