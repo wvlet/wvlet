@@ -81,4 +81,35 @@ trait numeric = {
   def in(v:any*): boolean = sql"${this} in (${v})"
   -- @example 5.not_in(1, 2, 3)
   def not_in(v:any*): boolean = sql"${this} not in (${v})"
+
+  -- Read this number as a data size in the given unit (of 1024s)
+  -- @example 1073741824.bytes.pretty
+  def bytes: data_size = sql"${this}"
+  def kilobytes: data_size = sql"(cast(${this} as double) * 1024e0)"
+  def megabytes: data_size = sql"(cast(${this} as double) * 1048576e0)"
+  def gigabytes: data_size = sql"(cast(${this} as double) * 1073741824e0)"
+  def terabytes: data_size = sql"(cast(${this} as double) * 1099511627776e0)"
+  def petabytes: data_size = sql"(cast(${this} as double) * 1125899906842624e0)"
+  -- Read this number as an elapsed time in the given unit
+  def nanos: duration = sql"(cast(${this} as double) / 1e9)"
+  def micros: duration = sql"(cast(${this} as double) / 1e6)"
+  def millis: duration = sql"(cast(${this} as double) / 1e3)"
+  -- @example 5400.seconds.pretty
+  def seconds: duration = sql"cast(${this} as double)"
+  def minutes: duration = sql"(cast(${this} as double) * 60e0)"
+  def hours: duration = sql"(cast(${this} as double) * 3600e0)"
+  def days: duration = sql"(cast(${this} as double) * 86400e0)"
+}
+
+trait numeric in duckdb = {
+  -- Human-readable text of a count in thousands (K), millions (M), billions (B), trillions (T), or
+  -- quadrillions (Q), with two decimals unless the value is whole
+  -- @example 1500000.pretty_count
+  def pretty_count: string = sql"case when abs(cast(${this} as double)) >= 1000000000000000e0 then concat(case when cast(${this} as double) < 0 then '-' else '' end, case when (abs(cast(${this} as double)) / 1000000000000000e0) = floor((abs(cast(${this} as double)) / 1000000000000000e0)) then printf('%.0f',(abs(cast(${this} as double)) / 1000000000000000e0)) else printf('%.2f',floor((abs(cast(${this} as double)) / 1000000000000000e0) * 100 + 0.500000001e0) / 100) end, 'Q') when abs(cast(${this} as double)) >= 1000000000000e0 then concat(case when cast(${this} as double) < 0 then '-' else '' end, case when (abs(cast(${this} as double)) / 1000000000000e0) = floor((abs(cast(${this} as double)) / 1000000000000e0)) then printf('%.0f',(abs(cast(${this} as double)) / 1000000000000e0)) else printf('%.2f',floor((abs(cast(${this} as double)) / 1000000000000e0) * 100 + 0.500000001e0) / 100) end, 'T') when abs(cast(${this} as double)) >= 1000000000e0 then concat(case when cast(${this} as double) < 0 then '-' else '' end, case when (abs(cast(${this} as double)) / 1000000000e0) = floor((abs(cast(${this} as double)) / 1000000000e0)) then printf('%.0f',(abs(cast(${this} as double)) / 1000000000e0)) else printf('%.2f',floor((abs(cast(${this} as double)) / 1000000000e0) * 100 + 0.500000001e0) / 100) end, 'B') when abs(cast(${this} as double)) >= 1000000e0 then concat(case when cast(${this} as double) < 0 then '-' else '' end, case when (abs(cast(${this} as double)) / 1000000e0) = floor((abs(cast(${this} as double)) / 1000000e0)) then printf('%.0f',(abs(cast(${this} as double)) / 1000000e0)) else printf('%.2f',floor((abs(cast(${this} as double)) / 1000000e0) * 100 + 0.500000001e0) / 100) end, 'M') when abs(cast(${this} as double)) >= 1000e0 then concat(case when cast(${this} as double) < 0 then '-' else '' end, case when (abs(cast(${this} as double)) / 1000e0) = floor((abs(cast(${this} as double)) / 1000e0)) then printf('%.0f',(abs(cast(${this} as double)) / 1000e0)) else printf('%.2f',floor((abs(cast(${this} as double)) / 1000e0) * 100 + 0.500000001e0) / 100) end, 'K') when abs(cast(${this} as double)) >= 0 then concat(case when cast(${this} as double) < 0 then '-' else '' end, case when abs(cast(${this} as double)) = floor(abs(cast(${this} as double))) then printf('%.0f',abs(cast(${this} as double))) else printf('%.2f',floor(abs(cast(${this} as double)) * 100 + 0.500000001e0) / 100) end, '') end"
+}
+
+trait numeric in trino = {
+  -- Human-readable text of a count in thousands (K), millions (M), billions (B), trillions (T), or
+  -- quadrillions (Q), with two decimals unless the value is whole
+  def pretty_count: string = sql"case when abs(cast(${this} as double)) >= 1000000000000000e0 then concat(case when cast(${this} as double) < 0 then '-' else '' end, case when (abs(cast(${this} as double)) / 1000000000000000e0) = floor((abs(cast(${this} as double)) / 1000000000000000e0)) then format('%.0f',(abs(cast(${this} as double)) / 1000000000000000e0)) else format('%.2f',floor((abs(cast(${this} as double)) / 1000000000000000e0) * 100 + 0.500000001e0) / 100) end, 'Q') when abs(cast(${this} as double)) >= 1000000000000e0 then concat(case when cast(${this} as double) < 0 then '-' else '' end, case when (abs(cast(${this} as double)) / 1000000000000e0) = floor((abs(cast(${this} as double)) / 1000000000000e0)) then format('%.0f',(abs(cast(${this} as double)) / 1000000000000e0)) else format('%.2f',floor((abs(cast(${this} as double)) / 1000000000000e0) * 100 + 0.500000001e0) / 100) end, 'T') when abs(cast(${this} as double)) >= 1000000000e0 then concat(case when cast(${this} as double) < 0 then '-' else '' end, case when (abs(cast(${this} as double)) / 1000000000e0) = floor((abs(cast(${this} as double)) / 1000000000e0)) then format('%.0f',(abs(cast(${this} as double)) / 1000000000e0)) else format('%.2f',floor((abs(cast(${this} as double)) / 1000000000e0) * 100 + 0.500000001e0) / 100) end, 'B') when abs(cast(${this} as double)) >= 1000000e0 then concat(case when cast(${this} as double) < 0 then '-' else '' end, case when (abs(cast(${this} as double)) / 1000000e0) = floor((abs(cast(${this} as double)) / 1000000e0)) then format('%.0f',(abs(cast(${this} as double)) / 1000000e0)) else format('%.2f',floor((abs(cast(${this} as double)) / 1000000e0) * 100 + 0.500000001e0) / 100) end, 'M') when abs(cast(${this} as double)) >= 1000e0 then concat(case when cast(${this} as double) < 0 then '-' else '' end, case when (abs(cast(${this} as double)) / 1000e0) = floor((abs(cast(${this} as double)) / 1000e0)) then format('%.0f',(abs(cast(${this} as double)) / 1000e0)) else format('%.2f',floor((abs(cast(${this} as double)) / 1000e0) * 100 + 0.500000001e0) / 100) end, 'K') when abs(cast(${this} as double)) >= 0 then concat(case when cast(${this} as double) < 0 then '-' else '' end, case when abs(cast(${this} as double)) = floor(abs(cast(${this} as double))) then format('%.0f',abs(cast(${this} as double))) else format('%.2f',floor(abs(cast(${this} as double)) * 100 + 0.500000001e0) / 100) end, '') end"
 }

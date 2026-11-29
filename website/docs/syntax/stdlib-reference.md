@@ -25,6 +25,7 @@ that serves every supported engine (DuckDB, Trino, Hive, Snowflake, and BigQuery
 | [Pattern Matching](#pattern-matching) | 10 |
 | [Numeric](#numeric) | 37 |
 | [Date and Time](#date-time) | 39 |
+| [Units](#units) | 34 |
 | [Type Conversion](#conversion) | 10 |
 | [Comparison and Null Handling](#comparison) | 7 |
 | [Aggregate](#aggregate) | 23 |
@@ -175,6 +176,47 @@ Extract parts of dates and timestamps, shift and truncate them, and format them 
 | `timestamp.from_time_zone(zone: string): timestamp` | Engines: duckdb, trino, hive, snowflake, bigquery. | `'2024-03-15 19:00:00'.to_timestamp.from_time_zone('Asia/Tokyo')` | `2024-03-15 10:00:00` |
 | `current_date: date` | current_date / current_timestamp: today's date and the current time, in UTC (stdlib timestamps are UTC wall-clock times). Written without parentheses Engines: duckdb, trino, snowflake, bigquery. |  |  |
 | `current_timestamp: timestamp` | Engines: duckdb, trino, snowflake, bigquery. |  |  |
+
+## Units {#units}
+
+Data sizes, elapsed times, and counts: give a number a unit, show it as readable text, convert it, and read it from text.
+
+| Function | Description | Example | Result |
+|----------|-------------|---------|--------|
+| `numeric.bytes: data_size` | Read this number as a data size in the given unit (of 1024s) | `1073741824.bytes.pretty` | `'1GB'` |
+| `numeric.kilobytes: data_size` |  |  |  |
+| `numeric.megabytes: data_size` |  |  |  |
+| `numeric.gigabytes: data_size` |  |  |  |
+| `numeric.terabytes: data_size` |  |  |  |
+| `numeric.petabytes: data_size` |  |  |  |
+| `numeric.nanos: duration` | Read this number as an elapsed time in the given unit |  |  |
+| `numeric.micros: duration` |  |  |  |
+| `numeric.millis: duration` |  |  |  |
+| `numeric.seconds: duration` |  | `5400.seconds.pretty` | `'1.50h'` |
+| `numeric.minutes: duration` |  |  |  |
+| `numeric.hours: duration` |  |  |  |
+| `numeric.days: duration` |  |  |  |
+| `numeric.pretty_count: string` | Human-readable text of a count in thousands (K), millions (M), billions (B), trillions (T), or quadrillions (Q), with two decimals unless the value is whole Engines: duckdb, trino. | `1500000.pretty_count` | `'1.50M'` |
+| `string.to_data_size: data_size` | Read text such as 2.5GB or 10 kB as a data size, and text without a unit as bytes. Units are case-sensitive. Other text is an error, and NULL in the try_ form Engines: duckdb, trino. | `'2.5GB'.to_data_size.to_megabytes` | `2560.0` |
+| `string.try_to_data_size: data_size` | Engines: duckdb, trino. | `'5 apples'.try_to_data_size` | `null` |
+| `string.to_duration: duration` | Read text such as 2.5h or 10 ms as an elapsed time; the unit is required. Other text is an error, and NULL in the try_ form Engines: duckdb, trino. | `'1.5h'.to_duration.to_minutes` | `90.0` |
+| `string.try_to_duration: duration` | Engines: duckdb, trino. | `'5 apples'.try_to_duration` | `null` |
+| `string.to_count: long` | Read text such as 1.5M or 1,234 as a number, rounding to an integer. Other text is an error, and NULL in the try_ form Engines: duckdb, trino. | `'1.5M'.to_count` | `1500000` |
+| `string.try_to_count: long` | Engines: duckdb, trino. | `'5 apples'.try_to_count` | `null` |
+| `data_size.to_bytes: long` | Convert this size to a number of bytes (dropping a fraction) or of a larger unit of 1024s | `'2.5GB'.to_data_size.to_bytes` | `2684354560` |
+| `data_size.to_kilobytes: double` |  |  |  |
+| `data_size.to_megabytes: double` |  |  |  |
+| `data_size.to_gigabytes: double` |  | `2560.megabytes.to_gigabytes` | `2.5` |
+| `data_size.to_terabytes: double` |  |  |  |
+| `data_size.to_petabytes: double` |  |  |  |
+| `duration.to_nanos: double` | Convert this elapsed time to a number of the given unit |  |  |
+| `duration.to_micros: double` |  |  |  |
+| `duration.to_millis: double` |  | `1.5.seconds.to_millis` | `1500.0` |
+| `duration.to_seconds: double` |  |  |  |
+| `duration.to_minutes: double` |  | `'2.5h'.to_duration.to_minutes` | `150.0` |
+| `duration.to_hours: double` |  |  |  |
+| `duration.to_days: double` |  |  |  |
+| `T.pretty: string`<br/>T: data_size, duration | Human-readable text in the largest unit that fits (B, kB, MB, GB, TB, PB; 1kB is 1024 bytes), with two decimals unless the value is whole Engines: data_size: duckdb, trino; duration: duckdb, trino. | `1536000.bytes.pretty`<br/>`1500.millis.pretty` | `'1.46MB'`<br/>`'1.50s'` |
 
 ## Type Conversion {#conversion}
 

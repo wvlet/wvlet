@@ -104,6 +104,7 @@ Expressions:
 - Strings use single or double quotes: `'paid'` and `"paid"` are both string literals. Quote identifiers with back quotes: `` `order id` ``.
 - Comparison: `=`, `!=`, `<`, `<=`, `>`, `>=`, `is null`, `is not null`, `in (...)`, `between ... and ...`, `like`. Logic: `and`, `or`, `not`.
 - Aggregations: `_.count` counts rows in a group; `column.sum`, `.avg`, `.min`, `.max`, `.count_distinct` aggregate a column. SQL functions such as `count(*)` and `sum(x)` also work.
+- Units: `n.bytes.pretty` (`1.46MB`), `t.millis.pretty` (`1.50s`), `n.pretty_count` (`1.50M`); convert with `n.megabytes.to_gigabytes`; read text with `'2.5GB'.to_data_size.to_bytes`, `'2.5h'.to_duration.to_minutes`, `'1.5M'.to_count` (`try_to_*` gives NULL on other text). Calculate and aggregate before adding the unit: `x.sum.bytes.pretty`.
 - Casts: `amount::int`, `'2026-01-01'::date`.
 - Conditionals: `if x > 0 then 'pos' else 'neg'`, or `case when x > 0 then 'pos' else 'neg'` (no `end`).
 - String interpolation: `s"order-${id}"`. `'a' + x` concatenates when either side is a string. In both, non-strings are cast and NULL counts as `''` (unlike SQL `||`).

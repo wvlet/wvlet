@@ -1,0 +1,55 @@
+package wvlet.standard
+
+-- Values with a unit: data sizes, elapsed times, and counts. A unit on a number (n.megabytes,
+-- t.millis) or a conversion from text ('2.5GB'.to_data_size) gives a typed value, which is a plain
+-- number in SQL: bytes for data_size and seconds for duration. The units and the text follow
+-- wvlet.uni.util.DataSize, ElapsedTime, and Count.
+
+trait data_size = {
+  -- Convert this size to a number of bytes (dropping a fraction) or of a larger unit of 1024s
+  -- @example '2.5GB'.to_data_size.to_bytes
+  def to_bytes: long = sql"cast(sign(cast(${this} as double)) * floor(abs(cast(${this} as double))) as bigint)"
+  def to_kilobytes: double = sql"(cast(${this} as double) / 1024e0)"
+  def to_megabytes: double = sql"(cast(${this} as double) / 1048576e0)"
+  -- @example 2560.megabytes.to_gigabytes
+  def to_gigabytes: double = sql"(cast(${this} as double) / 1073741824e0)"
+  def to_terabytes: double = sql"(cast(${this} as double) / 1099511627776e0)"
+  def to_petabytes: double = sql"(cast(${this} as double) / 1125899906842624e0)"
+}
+
+trait duration = {
+  -- Convert this elapsed time to a number of the given unit
+  def to_nanos: double = sql"(cast(${this} as double) * 1e9)"
+  def to_micros: double = sql"(cast(${this} as double) * 1e6)"
+  -- @example 1.5.seconds.to_millis
+  def to_millis: double = sql"(cast(${this} as double) * 1e3)"
+  def to_seconds: double = sql"cast(${this} as double)"
+  -- @example '2.5h'.to_duration.to_minutes
+  def to_minutes: double = sql"(cast(${this} as double) / 60e0)"
+  def to_hours: double = sql"(cast(${this} as double) / 3600e0)"
+  def to_days: double = sql"(cast(${this} as double) / 86400e0)"
+}
+
+trait data_size in duckdb = {
+  -- Human-readable text in the largest unit that fits (B, kB, MB, GB, TB, PB; 1kB is 1024 bytes),
+  -- with two decimals unless the value is whole
+  -- @example 1536000.bytes.pretty
+  def pretty: string = sql"case when abs(cast(${this} as double)) >= 1125899906842624e0 then concat(case when cast(${this} as double) < 0 then '-' else '' end, case when (abs(cast(${this} as double)) / 1125899906842624e0) = floor((abs(cast(${this} as double)) / 1125899906842624e0)) then printf('%.0f',(abs(cast(${this} as double)) / 1125899906842624e0)) else printf('%.2f',floor((abs(cast(${this} as double)) / 1125899906842624e0) * 100 + 0.500000001e0) / 100) end, 'PB') when abs(cast(${this} as double)) >= 1099511627776e0 then concat(case when cast(${this} as double) < 0 then '-' else '' end, case when (abs(cast(${this} as double)) / 1099511627776e0) = floor((abs(cast(${this} as double)) / 1099511627776e0)) then printf('%.0f',(abs(cast(${this} as double)) / 1099511627776e0)) else printf('%.2f',floor((abs(cast(${this} as double)) / 1099511627776e0) * 100 + 0.500000001e0) / 100) end, 'TB') when abs(cast(${this} as double)) >= 1073741824e0 then concat(case when cast(${this} as double) < 0 then '-' else '' end, case when (abs(cast(${this} as double)) / 1073741824e0) = floor((abs(cast(${this} as double)) / 1073741824e0)) then printf('%.0f',(abs(cast(${this} as double)) / 1073741824e0)) else printf('%.2f',floor((abs(cast(${this} as double)) / 1073741824e0) * 100 + 0.500000001e0) / 100) end, 'GB') when abs(cast(${this} as double)) >= 1048576e0 then concat(case when cast(${this} as double) < 0 then '-' else '' end, case when (abs(cast(${this} as double)) / 1048576e0) = floor((abs(cast(${this} as double)) / 1048576e0)) then printf('%.0f',(abs(cast(${this} as double)) / 1048576e0)) else printf('%.2f',floor((abs(cast(${this} as double)) / 1048576e0) * 100 + 0.500000001e0) / 100) end, 'MB') when abs(cast(${this} as double)) >= 1024e0 then concat(case when cast(${this} as double) < 0 then '-' else '' end, case when (abs(cast(${this} as double)) / 1024e0) = floor((abs(cast(${this} as double)) / 1024e0)) then printf('%.0f',(abs(cast(${this} as double)) / 1024e0)) else printf('%.2f',floor((abs(cast(${this} as double)) / 1024e0) * 100 + 0.500000001e0) / 100) end, 'kB') when abs(cast(${this} as double)) >= 0 then concat(case when cast(${this} as double) < 0 then '-' else '' end, case when abs(cast(${this} as double)) = floor(abs(cast(${this} as double))) then printf('%.0f',abs(cast(${this} as double))) else printf('%.2f',floor(abs(cast(${this} as double)) * 100 + 0.500000001e0) / 100) end, 'B') end"
+}
+
+trait duration in duckdb = {
+  -- Human-readable text with two decimals in the largest unit that fits (ns, us, ms, s, m, h, d)
+  -- @example 1500.millis.pretty
+  def pretty: string = sql"case when abs(cast(${this} as double)) / 86400e0 > 0.9999e0 then concat(case when cast(${this} as double) < 0 then '-' else '' end, printf('%.2f',floor((abs(cast(${this} as double)) / 86400e0) * 100 + 0.500000001e0) / 100), 'd') when abs(cast(${this} as double)) / 3600e0 > 0.9999e0 then concat(case when cast(${this} as double) < 0 then '-' else '' end, printf('%.2f',floor((abs(cast(${this} as double)) / 3600e0) * 100 + 0.500000001e0) / 100), 'h') when abs(cast(${this} as double)) / 60e0 > 0.9999e0 then concat(case when cast(${this} as double) < 0 then '-' else '' end, printf('%.2f',floor((abs(cast(${this} as double)) / 60e0) * 100 + 0.500000001e0) / 100), 'm') when abs(cast(${this} as double)) > 0.9999e0 then concat(case when cast(${this} as double) < 0 then '-' else '' end, printf('%.2f',floor((abs(cast(${this} as double))) * 100 + 0.500000001e0) / 100), 's') when abs(cast(${this} as double)) * 1e3 > 0.9999e0 then concat(case when cast(${this} as double) < 0 then '-' else '' end, printf('%.2f',floor((abs(cast(${this} as double)) * 1e3) * 100 + 0.500000001e0) / 100), 'ms') when abs(cast(${this} as double)) * 1e6 > 0.9999e0 then concat(case when cast(${this} as double) < 0 then '-' else '' end, printf('%.2f',floor((abs(cast(${this} as double)) * 1e6) * 100 + 0.500000001e0) / 100), 'us') when abs(cast(${this} as double)) >= 0 then concat(case when cast(${this} as double) < 0 then '-' else '' end, printf('%.2f',floor((abs(cast(${this} as double)) * 1e9) * 100 + 0.500000001e0) / 100), 'ns') end"
+}
+
+trait data_size in trino = {
+  -- Human-readable text in the largest unit that fits (B, kB, MB, GB, TB, PB; 1kB is 1024 bytes),
+  -- with two decimals unless the value is whole
+  def pretty: string = sql"case when abs(cast(${this} as double)) >= 1125899906842624e0 then concat(case when cast(${this} as double) < 0 then '-' else '' end, case when (abs(cast(${this} as double)) / 1125899906842624e0) = floor((abs(cast(${this} as double)) / 1125899906842624e0)) then format('%.0f',(abs(cast(${this} as double)) / 1125899906842624e0)) else format('%.2f',floor((abs(cast(${this} as double)) / 1125899906842624e0) * 100 + 0.500000001e0) / 100) end, 'PB') when abs(cast(${this} as double)) >= 1099511627776e0 then concat(case when cast(${this} as double) < 0 then '-' else '' end, case when (abs(cast(${this} as double)) / 1099511627776e0) = floor((abs(cast(${this} as double)) / 1099511627776e0)) then format('%.0f',(abs(cast(${this} as double)) / 1099511627776e0)) else format('%.2f',floor((abs(cast(${this} as double)) / 1099511627776e0) * 100 + 0.500000001e0) / 100) end, 'TB') when abs(cast(${this} as double)) >= 1073741824e0 then concat(case when cast(${this} as double) < 0 then '-' else '' end, case when (abs(cast(${this} as double)) / 1073741824e0) = floor((abs(cast(${this} as double)) / 1073741824e0)) then format('%.0f',(abs(cast(${this} as double)) / 1073741824e0)) else format('%.2f',floor((abs(cast(${this} as double)) / 1073741824e0) * 100 + 0.500000001e0) / 100) end, 'GB') when abs(cast(${this} as double)) >= 1048576e0 then concat(case when cast(${this} as double) < 0 then '-' else '' end, case when (abs(cast(${this} as double)) / 1048576e0) = floor((abs(cast(${this} as double)) / 1048576e0)) then format('%.0f',(abs(cast(${this} as double)) / 1048576e0)) else format('%.2f',floor((abs(cast(${this} as double)) / 1048576e0) * 100 + 0.500000001e0) / 100) end, 'MB') when abs(cast(${this} as double)) >= 1024e0 then concat(case when cast(${this} as double) < 0 then '-' else '' end, case when (abs(cast(${this} as double)) / 1024e0) = floor((abs(cast(${this} as double)) / 1024e0)) then format('%.0f',(abs(cast(${this} as double)) / 1024e0)) else format('%.2f',floor((abs(cast(${this} as double)) / 1024e0) * 100 + 0.500000001e0) / 100) end, 'kB') when abs(cast(${this} as double)) >= 0 then concat(case when cast(${this} as double) < 0 then '-' else '' end, case when abs(cast(${this} as double)) = floor(abs(cast(${this} as double))) then format('%.0f',abs(cast(${this} as double))) else format('%.2f',floor(abs(cast(${this} as double)) * 100 + 0.500000001e0) / 100) end, 'B') end"
+}
+
+trait duration in trino = {
+  -- Human-readable text with two decimals in the largest unit that fits (ns, us, ms, s, m, h, d)
+  def pretty: string = sql"case when abs(cast(${this} as double)) / 86400e0 > 0.9999e0 then concat(case when cast(${this} as double) < 0 then '-' else '' end, format('%.2f',floor((abs(cast(${this} as double)) / 86400e0) * 100 + 0.500000001e0) / 100), 'd') when abs(cast(${this} as double)) / 3600e0 > 0.9999e0 then concat(case when cast(${this} as double) < 0 then '-' else '' end, format('%.2f',floor((abs(cast(${this} as double)) / 3600e0) * 100 + 0.500000001e0) / 100), 'h') when abs(cast(${this} as double)) / 60e0 > 0.9999e0 then concat(case when cast(${this} as double) < 0 then '-' else '' end, format('%.2f',floor((abs(cast(${this} as double)) / 60e0) * 100 + 0.500000001e0) / 100), 'm') when abs(cast(${this} as double)) > 0.9999e0 then concat(case when cast(${this} as double) < 0 then '-' else '' end, format('%.2f',floor((abs(cast(${this} as double))) * 100 + 0.500000001e0) / 100), 's') when abs(cast(${this} as double)) * 1e3 > 0.9999e0 then concat(case when cast(${this} as double) < 0 then '-' else '' end, format('%.2f',floor((abs(cast(${this} as double)) * 1e3) * 100 + 0.500000001e0) / 100), 'ms') when abs(cast(${this} as double)) * 1e6 > 0.9999e0 then concat(case when cast(${this} as double) < 0 then '-' else '' end, format('%.2f',floor((abs(cast(${this} as double)) * 1e6) * 100 + 0.500000001e0) / 100), 'us') when abs(cast(${this} as double)) >= 0 then concat(case when cast(${this} as double) < 0 then '-' else '' end, format('%.2f',floor((abs(cast(${this} as double)) * 1e9) * 100 + 0.500000001e0) / 100), 'ns') end"
+}

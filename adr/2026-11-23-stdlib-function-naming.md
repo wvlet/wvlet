@@ -102,6 +102,15 @@ Apply these rules in order:
   - DuckDB 2.0 rejects the `x -> ...` arrow inside raw SQL templates, so `in duckdb` variants that write a lambda themselves use `lambda x: ...`. The arrow in user code is converted by the SQL generator.
   - DuckDB and Trino variants only, the engines CI runs them on. Snowflake's TRANSFORM / FILTER / REDUCE are a follow-up once they can be tested; Hive and BigQuery have no lambdas.
 
+- **Units** (user-approved, 2026-11-29): the first functions Wvlet adds without an SQL model.
+  - SQL functions are global, so their names carry the kind and the direction (`pg_size_pretty`, `parse_data_size`, `formatReadableTimeDelta`). In Wvlet the receiver's type can carry the kind, so **a new family defines a type, and its methods stay short and generic**. `pretty` is the one display name for values with a unit.
+  - A bare unit says what a number is (`n.bytes`, `t.millis`), and `to_*` converts it to a number in a unit (`to_gigabytes`) or reads it from text (`to_data_size`, `to_duration`; `try_to_*` gives NULL on other text, as `try_to_timestamp`). Function-per-kind names (`format_data_size`), `from_*` readers (`'2.5h'.from_elapsed_time` reads backwards), and units as string arguments (`pretty('ms')`, unchecked) were not adopted.
+  - A count has no unit and so no type: `n.pretty_count` and its reverse `s.to_count`. There is no `pretty_size` or `pretty_duration`, which would be second names for `n.bytes.pretty` and `t.millis.pretty`.
+  - The types are traits erased in SQL: a data size is bytes and a duration is seconds. Arithmetic on them is not typed yet (the operator rules know no unit types), so calculate before adding the unit.
+  - Units and text follow uni's `DataSize`, `ElapsedTime`, and `Count`, except that counts have no digit grouping, negative sizes and times are allowed (one bad row should not fail a query). Units are case-sensitive, as in uni.
+  - Text rounds half up by `floor(abs(x) * 100 + 0.500000001) / 100`, the same double arithmetic on every engine (the last digit keeps decimal ties such as 1.005, which is just below the tie as a double, rounding up as in uni): `round(x, 2)` and `%.2f` differ by engine on ties. Strict readers fail by casting `'Invalid data size: ...'` to a number, because the wvlet engine has no error function; all other casts are `try_cast`, because it evaluates CASE branches for whole batches.
+  - DuckDB (and so the wvlet engine) and Trino only, the engines CI runs.
+
 Later families (JSON, lists, maps, structs) add their rows to this ADR in the PR that introduces them, each with a comparison row.
 
 ### The engine's own SQL names
