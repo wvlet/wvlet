@@ -327,6 +327,10 @@ class WvletEngine(
       catch
         case e: OutOfMemoryError =>
           throw MemoryContext.outOfHeap(memory, e)
+        case e: ArithmeticException =>
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(s"A number is out of the range of its type: ${e.getMessage}", e)
     }
 
   /**

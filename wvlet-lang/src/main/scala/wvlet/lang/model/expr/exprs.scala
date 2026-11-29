@@ -772,6 +772,15 @@ case class TimestampLiteral(value: String, span: Span) extends Literal with Leaf
   this.tpe = DataType.TimestampType(TimestampField.TIMESTAMP, false)
   override def stringValue: String = value
 
+object Literal:
+  /** An integer literal: a long, or a decimal when its digits don't fit in 64 bits */
+  def ofInteger(digits: String, stringValue: String, span: Span): Literal =
+    digits.toLongOption match
+      case Some(v) =>
+        LongLiteral(v, stringValue, span)
+      case None =>
+        DecimalLiteral(digits, stringValue, span)
+
 case class DecimalLiteral(value: String, override val stringValue: String, span: Span)
     extends Literal
     with LeafExpression:

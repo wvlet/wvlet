@@ -3805,7 +3805,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
         case WvletToken.FALSE =>
           FalseLiteral(spanFrom(t))
         case WvletToken.INTEGER_LITERAL =>
-          LongLiteral(removeUnderscore(t.str).toLong, t.str, spanFrom(t))
+          Literal.ofInteger(removeUnderscore(t.str), t.str, spanFrom(t))
         case WvletToken.DOUBLE_LITERAL =>
           DoubleLiteral(t.str.toDouble, t.str, spanFrom(t))
         case WvletToken.FLOAT_LITERAL =>
