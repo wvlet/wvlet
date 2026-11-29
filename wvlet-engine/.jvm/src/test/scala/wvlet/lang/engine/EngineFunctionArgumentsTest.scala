@@ -126,8 +126,8 @@ class EngineFunctionArgumentsTest extends UniTest:
     check("""select o_orderkey, concat('[', trim(s), ']') as t, concat('[', ltrim(s), ']') as l,
         |concat('[', rtrim(s), ']') as r, regexp_matches(s, '(?i)é') as e,
         |regexp_matches(s, '(?i)[^à-é]') as n
-        |from (select o_orderkey, case o_orderkey % 4 when 0 then chr(9) || ' a ' || chr(10)
-        |when 1 then chr(160) || 'É' || chr(8195) when 2 then 'É' else ' i ' end as s
+        |from (select o_orderkey, case o_orderkey % 4 when 0 then concat(chr(9), ' a ', chr(10))
+        |when 1 then concat(chr(160), 'É', chr(8195)) when 2 then 'É' else ' i ' end as s
         |from orders where o_orderkey < 100) t""".stripMargin)
   }
 

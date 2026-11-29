@@ -68,10 +68,8 @@ private[expr] object RegexFolding:
           text
         else
           s"[${RegexSyntax.members(folded)}]"
-      case 'i' | 'I' =>
-        s"(?-u:${text})"
-      case DottedI | DotlessI =>
-        s"(?-i:${text})"
+      case 'i' | 'I' | DottedI | DotlessI =>
+        classOf(false, Seq((c, c)), "", folding)
       case _ if c >= 0x80 && !hasOtherCase(c) && groups.contains(c) =>
         classOf(false, Seq((c, c)), "", folding)
       case _ =>
@@ -93,13 +91,23 @@ private[expr] object RegexFolding:
         "^"
       else
         ""
-    val text = s"[${not}${RegexSyntax.members(fold(ranges))}${others}]"
-    // Without folding, as it is done. Scala.js takes no flags here, and folds nothing
-    folding match
-      case CaseFolding.Expanded =>
-        text
-      case _ =>
-        s"(?-i:${text})"
+    val folded         = fold(ranges)
+    val othersHaveThem = others.contains("\\D") || others.contains("\\S")
+    def lacks(c: Int)  = !othersHaveThem && !folded.exists((s, e) => s <= c && c <= e)
+    // java.util.regex folds the class again, which adds these only. They are taken out in the
+    // class, as a quantifier after a group for a flag recurses on long texts. Written as ranges,
+    // they don't fold with i
+    val added =
+      if folding == CaseFolding.Corrected && folded.exists((s, e) => s <= 'i' && 'i' <= e) then
+        Seq(DottedI, DotlessI).filter(lacks)
+      else
+        Nil
+    val without =
+      if added.isEmpty then
+        ""
+      else
+        s"&&[^${RegexSyntax.members(added.map(c => (c, c)))}]"
+    s"[${not}${RegexSyntax.members(folded)}${others}${without}]"
 
   /** `\w` or `\W` outside of a class */
   def word(negated: Boolean, folding: CaseFolding): String = classOf(
@@ -158,6 +166,18 @@ private[expr] object RegexFolding:
         case _ =>
           None
 
+  /** The bounds of the range or the character at p(i) in a class, and the position after it */
+  private def range(p: String, i: Int): Option[(Int, Int, Int)] = character(p, i).flatMap {
+    (from, next) =>
+      if p.startsWith("-", next) && next + 1 < p.length && p.charAt(next + 1) != ']' then
+        character(p, next + 1).collect {
+          case (to, after) if from <= to =>
+            (from, to, after)
+        }
+      else
+        Some((from, from, next))
+  }
+
   /**
     * The case-insensitive class at p(start) and the position after it, or None for one with members
     * that aren't known here, such as `\p{Lu}`
@@ -169,21 +189,23 @@ private[expr] object RegexFolding:
         start + 2
       else
         start + 1
-    val ranges                              = Seq.newBuilder[(Int, Int)]
-    val others                              = StringBuilder()
-    def read(i: Int): Option[(String, Int)] =
-      if i >= p.length then
-        None
-      else if p.charAt(i) == ']' && i > first then
-        Some((classOf(negated, ranges.result(), others.result(), folding), i + 1))
+    val ranges = Seq.newBuilder[(Int, Int)]
+    val others = StringBuilder()
+    // A loop, as a class can list thousands of letters. It ends with i < 0 for an unknown member
+    var i      = first
+    var closed = false
+    while !closed && i >= 0 && i < p.length do
+      if p.charAt(i) == ']' && i > first then
+        closed = true
+        i += 1
       else if p.startsWith("[:", i) && p.indexOf(":]", i + 2) >= 0 then
         val end = p.indexOf(":]", i + 2)
-        RegexSyntax
-          .posixRanges(p.substring(i + 2, end), ignoreCase = true)
-          .flatMap { r =>
+        RegexSyntax.posixRanges(p.substring(i + 2, end), ignoreCase = true) match
+          case Some(r) =>
             ranges ++= r
-            read(end + 2)
-          }
+            i = end + 2
+          case None =>
+            i = -1
       else if p.charAt(i) == '\\' && i + 1 < p.length && "dDsSwW".indexOf(p.charAt(i + 1)) >= 0 then
         p.charAt(i + 1) match
           case 'w' =>
@@ -192,21 +214,17 @@ private[expr] object RegexFolding:
             ranges ++= RegexSyntax.posixRanges("^word", ignoreCase = true).get
           case c =>
             others ++= s"\\${c}"
-        read(i + 2)
+        i += 2
       else
-        character(p, i).flatMap { (from, next) =>
-          if p.startsWith("-", next) && next + 1 < p.length && p.charAt(next + 1) != ']' then
-            character(p, next + 1)
-              .filter((to, _) => from <= to)
-              .flatMap { (to, after) =>
-                ranges += ((from, to))
-                read(after)
-              }
-          else
-            ranges += ((from, from))
-            read(next)
-        }
-    read(first)
+        i =
+          range(p, i) match
+            case Some((from, to, next)) =>
+              ranges += ((from, to))
+              next
+            case None =>
+              -1
+    end while
+    Option.when(closed)((classOf(negated, ranges.result(), others.result(), folding), i))
 
   end charClass
 

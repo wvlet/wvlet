@@ -367,6 +367,8 @@ object RegexCases:
         Case("regexp_extract_all", Seq(letters, "(?i)\\Qi\\E+", 0L), Seq("iI")),
         Case("regexp_extract_all", Seq(letters, "i+", 0L, "i"), Seq("iI")),
         Case("regexp_extract_all", Seq(letters, "i{2}", 0L, "i"), Seq("iI")),
+        all("[i\\D]", Some("i"), letters.replace("1", "")),
+        all("[^i\\S]", Some("i"), " "),
         all("i", Some("li"), "iI"),
         all("ı", Some("li"), "ı"),
         all("é", Some("li"), "éÉ"),
