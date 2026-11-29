@@ -199,6 +199,27 @@ class PlanExecutorWvletEngineTest extends UniTest:
         s"${debugged} debug { test _.size should be 2 } test _.size should be 2 debug { where x = 1 test _.size should be 1 } select x",
         0
       ),
+      (
+        "a save after the test",
+        s"${debugged} debug { test _.size should be 99 save to debugged_s1 } select x",
+        1
+      ),
+      (
+        "a passing test after a save",
+        s"${debugged} debug { where x = 1 save to debugged_s2 test _.rows should be [[1]] } select x",
+        0
+      ),
+      (
+        "a failing test after a save",
+        s"${debugged} debug { where x = 1 save to debugged_s3 test _.size should be 99 } select x",
+        1
+      ),
+      (
+        "a test after an operator over a tested query",
+        s"${debugged} debug { test _.size should be 2 where x = 1 save to debugged_s4 test _.size should be 1 } select x",
+        0
+      ),
+      ("a saved query's own test", s"${debugged} test _.size should be 99 save to debugged_s5", 1),
       ("a passing block", s"${debugged} debug { test _.size should be 2 } select x", 0)
     )
   do

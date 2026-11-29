@@ -64,8 +64,12 @@ object ExecutionPlanner extends Phase("execution-plan"):
           // Execute the tested query only when its result is consumed: this test chain is the
           // selected execution target, or the tests will read the result in a debug-run.
           // Otherwise just recurse to plan nested test/debug statements
-          nonTestChild.foreach { c =>
-            plans += plan(c, evalQuery = evalQuery || context.isDebugRun)
+          nonTestChild.foreach {
+            case save: Save if context.isDebugRun =>
+              // A save returns no rows: a test after it reads the saved query
+              plans += ExecuteSave(save, plan(save.inputRelation, evalQuery = true))
+            case c =>
+              plans += plan(c, evalQuery = evalQuery || context.isDebugRun)
           }
           if context.isDebugRun then
             plans ++= tests.map(ExecuteTest(_))

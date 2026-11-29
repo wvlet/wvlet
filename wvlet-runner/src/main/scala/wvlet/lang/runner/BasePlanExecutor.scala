@@ -238,8 +238,8 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
           else
             report(executeQuery(plan))
         case ExecuteSave(save, queryPlan) =>
-          // Evaluate test/debug if exists
-          report(process(queryPlan))
+          // Evaluate test/debug if exists, which report their own results
+          process(queryPlan)
           report(executeSave(save))
         case d @ ExecuteDebug(debugPlan, debugExecutionPlan) =>
           val debugInput = lastResult
