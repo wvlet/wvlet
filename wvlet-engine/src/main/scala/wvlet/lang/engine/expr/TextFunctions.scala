@@ -16,11 +16,18 @@ package wvlet.lang.engine.expr
 import wvlet.lang.api.StatusCode
 
 import java.nio.charset.StandardCharsets
+import java.util.regex.Pattern
 
 /** Platform differences in text handling */
 trait TextCompat:
   /** Unicode NFC normalization */
   def nfcNormalize(s: String): String
+
+  /**
+    * A regular expression with RE2's meaning of `.` (all but `\n`, or any character with `dotAll`)
+    * and Unicode case folding
+    */
+  def compileRegex(p: String, caseInsensitive: Boolean, dotAll: Boolean): Pattern
 
 /**
   * String functions with DuckDB's semantics, in pure Scala so that they run on every platform.
@@ -205,7 +212,7 @@ object TextFunctions extends TextCompatImpl:
       sim + prefix * 0.1 * (1.0 - sim)
 
   /** All matches of the pattern: the whole match or the given group, NULL for a missing group */
-  def regexpExtractAll(s: String, p: java.util.regex.Pattern, group: Int): Seq[String] =
+  def regexpExtractAll(s: String, p: Pattern, group: Int): Seq[String] =
     val m = p.matcher(s)
     if group < 0 || group > m.groupCount() then
       throw StatusCode
@@ -220,7 +227,7 @@ object TextFunctions extends TextCompatImpl:
     * Split around matches of the pattern, keeping empty strings. As DuckDB (RE2), an empty match at
     * the start or end does not split, so an empty pattern splits into characters
     */
-  def regexpSplit(s: String, p: java.util.regex.Pattern): Seq[String] =
+  def regexpSplit(s: String, p: Pattern): Seq[String] =
     val m    = p.matcher(s)
     val out  = Seq.newBuilder[String]
     var last = 0

@@ -13,6 +13,8 @@
  */
 package wvlet.lang.engine.expr
 
+import java.util.regex.Pattern
+
 import wvlet.lang.api.StatusCode
 
 /** Scala Native has no Unicode normalizer: ASCII text is already in NFC, other text is rejected */
@@ -24,3 +26,17 @@ trait TextCompatImpl extends TextCompat:
       throw StatusCode
         .NOT_IMPLEMENTED
         .newException("normalize of non-ASCII text is not supported in the native engine")
+
+  // Scala Native's regex is RE2's, whose case folding is always Unicode's: it has no UNICODE_CASE
+  def compileRegex(p: String, caseInsensitive: Boolean, dotAll: Boolean): Pattern =
+    val dot =
+      if dotAll then
+        Pattern.DOTALL
+      else
+        0
+    val fold =
+      if caseInsensitive then
+        Pattern.CASE_INSENSITIVE
+      else
+        0
+    Pattern.compile(p, Pattern.UNIX_LINES | dot | fold)

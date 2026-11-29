@@ -100,11 +100,20 @@ class WindowCollector(
         binder
       else
         Binder(binder.plannerRef, BindScope(input))
-    val name = Binder.functionName(f)
-    val args = f
-      .args
-      .filter(a => !a.value.isInstanceOf[AllColumns] && !a.value.isInstanceOf[Wildcard])
-      .map(a => b.bind(a.value))
+    val name                      = Binder.functionName(f)
+    def unsupported(what: String) =
+      throw StatusCode
+        .NOT_IMPLEMENTED
+        .newException(s"${what} is not supported in the window function ${name}")
+    if f.args.exists(_.isDistinct) then
+      unsupported("DISTINCT")
+    if f.args.exists(_.orderBy.nonEmpty) then
+      unsupported("ORDER BY of an argument")
+    if f.filter.isDefined then
+      unsupported("FILTER")
+    b.rejectNamedArgs(f)
+    val args = (b.columnReceiver(f) ++ Binder.callArgs(f).map(_.value)).map(b.bind)
+    WindowCall.checkArgCount(name, args.size)
     val fname =
       if name == "count" && args.isEmpty then
         "count_star"

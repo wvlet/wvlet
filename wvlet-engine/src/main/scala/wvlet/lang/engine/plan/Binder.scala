@@ -370,6 +370,20 @@ object Binder:
       case other =>
         other.children.exists(containsWindow)
 
+  /** The arguments of an aggregate or window call; `count(*)` has none */
+  def callArgs(f: FunctionApply): List[FunctionArg] =
+    def isStar(a: FunctionArg): Boolean =
+      a.value match
+        case _: AllColumns | _: Wildcard =>
+          true
+        case _ =>
+          false
+    if f.args.exists(isStar) && (f.args.size > 1 || functionName(f) != "count") then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(s"${functionName(f)} doesn't take * as an argument; only count(*) does")
+    f.args.filterNot(isStar)
+
   def functionName(f: FunctionApply): String =
     f.base match
       case i: Identifier =>
@@ -576,19 +590,12 @@ class Binder(
   def aggCall(f: FunctionApply): AggCall =
     val name  = functionName(f)
     val input = inputBinder
-    val args0 = f
-      .args
-      .filter {
-        case FunctionArg(_, _: AllColumns, _, _, _) =>
-          false
-        case FunctionArg(_, w: Wildcard, _, _, _) =>
-          false
-        case _ =>
-          true
-      }
+    rejectNamedArgs(f)
+    val args0    = Binder.callArgs(f)
     val distinct = f.args.exists(_.isDistinct)
-    val args     = args0.map(a => input.bindExpr(a.value))
-    val fname    =
+    val args     = (input.columnReceiver(f) ++ args0.map(_.value)).map(input.bindExpr)
+    Aggregates.checkArgCount(name, args.size)
+    val fname =
       if (name == "count") && args.isEmpty then
         "count_star"
       else
@@ -1038,6 +1045,36 @@ class Binder(
             column(Some(q.leafName), name, d)
       case other =>
         structField(bind(other), name)
+
+  /** The engine's functions have no parameter names, so a named argument would be misplaced */
+  def rejectNamedArgs(f: FunctionApply): Unit = f
+    .args
+    .flatMap(_.name)
+    .headOption
+    .foreach(n => error(s"Named argument ${n.name} of ${functionName(f)} is not supported", f))
+
+  /**
+    * The receiver of a method-style call of an aggregate or window function, `x.f(y)`, which is its
+    * first argument. A name that is no column (a schema, `_`) is not a receiver
+    */
+  def columnReceiver(f: FunctionApply): List[Expression] =
+    f.base match
+      case d: DotRef if isNamePath(d.qualifier) =>
+        val isColumn =
+          try
+            bindExpr(d.qualifier)
+            true
+          catch
+            case _: ColumnNotFound =>
+              false
+        if isColumn then
+          List(d.qualifier)
+        else
+          Nil
+      case d: DotRef =>
+        List(d.qualifier)
+      case _ =>
+        Nil
 
   private def isNamePath(e: Expression): Boolean =
     e match
@@ -1614,6 +1651,20 @@ class Binder(
 
   private def bindFunction(f: FunctionApply): VExpr =
     val name = functionName(f)
+    if f.args.exists(_.isDistinct) then
+      error(s"DISTINCT is not supported in the scalar function ${name}", f)
+    if f.args.exists(_.orderBy.nonEmpty) then
+      error(s"ORDER BY is not supported in the scalar function ${name}", f)
+    if f.filter.isDefined then
+      error(s"FILTER is not supported for the scalar function ${name}", f)
+    // The SQL parser passes trim(chars from s) as trim(chars, from = s)
+    val argList =
+      f.args match
+        case List(chars, s) if name == "trim" && s.name.exists(_.name == "from") =>
+          List(s.value, chars.value)
+        case args =>
+          rejectNamedArgs(f)
+          args.map(_.value)
     if Aggregates.isAggregate(name) then
       throw StatusCode
         .INVALID_ARGUMENT
@@ -1635,7 +1686,7 @@ class Binder(
         error(s"Unexpected cast function call", f)
       case _ =>
     // bind (not bindExpr): arguments may be aggregates in aggregation mode, e.g., x.sum.round(1)
-    lazy val args = (receiverArgs ++ f.args.map(_.value)).map(bind)
+    lazy val args = (receiverArgs ++ argList).map(bind)
     name match
       case "count_star" =>
         error("count(*) is only allowed in aggregations", f)
