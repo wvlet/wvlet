@@ -187,8 +187,8 @@ class WvletCompiler(
   /** Run the query and print the result as a box table */
   def run(): Unit = println(execute().toPrettyBox())
 
-  /** Run the query and return its result */
-  def execute(): QueryResult =
+  /** Run the query and return its result, with every row or only the displayed ones */
+  def execute(allRows: Boolean = false): QueryResult =
     val compiler = createCompiler()
     val workEnv  = compiler.compilerOptions.workEnv
     Control.withResource(ItemStores.forWorkEnv(workEnv)) { itemStore =>
@@ -197,7 +197,10 @@ class WvletCompiler(
           dbConnectorProvider,
           currentProfile,
           workEnv,
-          QueryExecutorConfig().withItemStore(itemStore)
+          if allRows then
+            QueryExecutorConfig(rowLimit = Int.MaxValue).withItemStore(itemStore)
+          else
+            QueryExecutorConfig().withItemStore(itemStore)
         )
       ) { executor =>
         val inputUnit     = getInputUnit(forSQL = false)

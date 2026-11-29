@@ -98,7 +98,34 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
 
   end executeSelectedStatement
 
+  // Whether the statement being executed reads its results' row counts (`test _.size`)
+  private var countsRows = false
+
+  /** Whether query results must count all their rows, instead of stopping early */
+  protected def needsExactTotal: Boolean = countsRows
+
+  private def readsRowCount(e: ExecutionPlan): Boolean =
+    e match
+      case _: ExecuteTest =>
+        true
+      case ExecuteDebug(_, d) =>
+        readsRowCount(d)
+      case ExecuteSave(_, q) =>
+        readsRowCount(q)
+      case ExecuteFor(_, body) =>
+        readsRowCount(body)
+      case ExecuteTasks(tasks) =>
+        tasks.exists(readsRowCount)
+      case _ =>
+        false
+
   def execute(executionPlan: ExecutionPlan, context: Context): QueryResult =
+    val outer = countsRows
+    countsRows = outer || readsRowCount(executionPlan)
+    try executePlan(executionPlan, context)
+    finally countsRows = outer
+
+  private def executePlan(executionPlan: ExecutionPlan, context: Context): QueryResult =
     var lastResult: QueryResult = QueryResult.empty
     val results                 = List.newBuilder[QueryResult]
 
@@ -190,7 +217,7 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
     else
       aggregated
 
-  end execute
+  end executePlan
 
   private def executeDebug(debugPlan: ExecuteDebug)(using context: Context): QueryResult =
     val result = execute(debugPlan.debugExecutionPlan, context)

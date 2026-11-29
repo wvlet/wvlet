@@ -34,8 +34,17 @@ import wvlet.uni.log.LogSupport
 import scala.collection.immutable.ListMap
 
 /** Rows produced by the engine */
-case class EngineResult(schema: Schema, batches: Seq[Batch]):
-  def numRows: Int = batches.map(_.size).sum
+case class EngineResult(
+    schema: Schema,
+    batches: Seq[Batch],
+    /** The rows the query returns, when `batches` hold only the first ones */
+    totalRows: Option[Long] = None,
+    /** The query stopped early: it has more rows than [[rowCount]] */
+    hasMoreRows: Boolean = false
+):
+  /** The rows the query returns, or a lower bound of them with `hasMoreRows` */
+  def rowCount: Long = totalRows.getOrElse(batches.iterator.map(_.size.toLong).sum)
+  def numRows: Int   = math.min(rowCount, Int.MaxValue.toLong).toInt
 
   /** Engine values per row */
   def rows: Iterator[IndexedSeq[Any]] = batches
@@ -286,6 +295,41 @@ class WvletEngine(
       debug(s"[physical plan]\n${planText}")
       ctx.queryProgressMonitor.engineQueryStarted(planText, memory)
       EngineResult(op.schema, memory.drain(op))
+    }
+
+  /**
+    * Run a query relation, holding only its first `keep` rows. The others are counted: up to
+    * `countUpTo` rows (at least `keep`), where the query stops, or all of them when None
+    */
+  def executeHead(r: Relation, keep: Int, countUpTo: Option[Long])(using
+      ctx: Context
+  ): EngineResult =
+    runQuery(r) { (op, memory) =>
+      lazy val planText = op.explain()
+      debug(s"[physical plan]\n${planText}")
+      ctx.queryProgressMonitor.engineQueryStarted(planText, memory)
+      val cap   = countUpTo.map(math.max(_, keep.toLong)).getOrElse(Long.MaxValue)
+      val head  = Seq.newBuilder[Batch]
+      var kept  = 0
+      var count = 0L
+      var b     = op.next()
+      while b != null do
+        memory.checkKilled()
+        QueryToken.check()
+        if kept < keep then
+          val n = math.min(keep - kept, b.size)
+          // A copy of these rows only, so that the batch's arrays can be collected
+          val c = b.gather(Array.tabulate(n)(identity), n)
+          memory.reserve(c)
+          head += c
+          kept += n
+        count += b.size
+        b =
+          if count > cap then
+            null
+          else
+            op.next()
+      EngineResult(op.schema, head.result(), Some(math.min(count, cap)), hasMoreRows = count > cap)
     }
 
   /**

@@ -124,7 +124,8 @@ class WvletServerClient(
             TableRows(
               SchemaType(None, Name.NoTypeName, fields),
               rows,
-              r.actualTotalRows.getOrElse(rows.size)
+              r.actualTotalRows.getOrElse(rows.size),
+              hasMoreRows = r.hasMoreRows
             )
           }
           .getOrElse(QueryResult.empty)

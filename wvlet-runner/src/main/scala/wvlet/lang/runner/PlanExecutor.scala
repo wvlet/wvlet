@@ -90,7 +90,7 @@ class PlanExecutor(
     (plan, engineSessionOf(activeConfig)) match
       case (q: Relation, Some(session)) =>
         workEnv.info(s"Executing on the wvlet engine:\n${q.pp}")
-        session.execute(q, limit)
+        session.execute(q, limit, exactTotal = needsExactTotal)
       case (q: Relation, None) =>
         val generatedSQL = GenSQL.generateSQLFromRelation(q)
         workEnv.info(s"Executing SQL:\n${generatedSQL.sql}")

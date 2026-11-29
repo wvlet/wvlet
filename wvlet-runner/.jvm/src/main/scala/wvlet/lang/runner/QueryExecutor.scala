@@ -694,7 +694,7 @@ class QueryExecutor(
     (rewritten, activeEngineSession) match
       case (q: Relation, Some(session)) =>
         workEnv.info(s"Executing on the wvlet engine:\n${q.pp}")
-        session.execute(q, config.rowLimit)
+        session.execute(q, config.rowLimit, exactTotal = needsExactTotal)
       case (q: Relation, None) =>
         // A query reading only local files runs on the in-process wvlet engine when the active
         // engine (e.g. Trino, Snowflake) can't see local files. DuckDB reads them itself
@@ -720,7 +720,7 @@ class QueryExecutor(
         val engineReadsLocalFiles = engineDBType == DBType.DuckDB || engineDBType == DBType.Generic
         if !engineReadsLocalFiles && readsOnlyLocalFiles(q) then
           workEnv.info("Auto-switched to the wvlet engine for local file read.")
-          return localEngineSession.execute(q, config.rowLimit)
+          return localEngineSession.execute(q, config.rowLimit, exactTotal = needsExactTotal)
         val generatedSQL = GenSQL.generateSQLFromRelation(q)
         workEnv.info(s"Executing SQL:\n${generatedSQL.sql}")
         debug(s"Executing SQL:\n${generatedSQL.sql}")

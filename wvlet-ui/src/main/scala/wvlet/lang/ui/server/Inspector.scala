@@ -198,7 +198,7 @@ class Inspector(state: ConsoleState, openInEditor: String => Unit) extends RxEle
         fact("Completed", timeOf(s.completedAt)),
         fact("Queued", Fmt.duration(s.queuedMillis)),
         fact("Run", s.runMillis.map(Fmt.duration).getOrElse("-")),
-        fact("Rows", s.resultRows.map(n => Fmt.count(n)).getOrElse("-")),
+        fact("Rows", s.resultRows.map(n => Fmt.rowCount(n, s.hasMoreRows)).getOrElse("-")),
         fact("Memory", memory(s)),
         fact(
           "Session",

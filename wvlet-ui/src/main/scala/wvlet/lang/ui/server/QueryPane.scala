@@ -299,7 +299,7 @@ class QueryPane(state: ConsoleState, openInEditor: String => Unit, newQuery: () 
           span(cls       -> "wv-mono", q.queryId),
           span(cls       -> "wv-row__session", q.sessionId.getOrElse(ConsoleLayout.DefaultSession)),
           span(titleAttr -> Fmt.dateTime(q.createdAt), Fmt.ago(q.createdAt, now)),
-          q.resultRows.map(n => span(s"${Fmt.count(n)} rows")).getOrElse(span()),
+          q.resultRows.map(n => span(s"${Fmt.rowCount(n, q.hasMoreRows)} rows")).getOrElse(span()),
           q.errorMessage
             .map(m => span(cls -> "wv-row__error", titleAttr -> m, m.linesIterator.nextOption()))
             .getOrElse(span())

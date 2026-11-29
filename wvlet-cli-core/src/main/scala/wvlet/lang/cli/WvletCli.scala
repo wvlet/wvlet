@@ -32,7 +32,11 @@ class WvletCli(opts: WvletCliGlobalOption) extends WvletCliCommands:
   override protected def generateWvlet(opt: WvletCliCompileOption): String =
     WvletCliCompiler(opt).generateWvlet
 
-  override protected def runLocally(opt: WvletCliCompileOption, profile: Profile): QueryResult =
+  override protected def runLocally(
+      opt: WvletCliCompileOption,
+      profile: Profile,
+      allRows: Boolean
+  ): QueryResult =
     // Compile with the EFFECTIVE engine's dialect: without this, `-p trino-profile` (no -t)
     // would compile DuckDB SQL and execute it on Trino
     val (unit, ctx) = WvletCliCompiler(opt, profile).compileForRun

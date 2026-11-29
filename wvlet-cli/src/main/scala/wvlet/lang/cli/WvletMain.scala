@@ -106,8 +106,11 @@ class WvletMain(opts: WvletCliGlobalOption) extends WvletCliCommands:
   override protected def generateWvlet(opt: WvletCliCompileOption): String =
     withCompiler(opt, compileProfile(opt))(_.generateWvlet)
 
-  override protected def runLocally(opt: WvletCliCompileOption, profile: Profile): QueryResult =
-    withCompiler(opt, profile)(_.execute())
+  override protected def runLocally(
+      opt: WvletCliCompileOption,
+      profile: Profile,
+      allRows: Boolean
+  ): QueryResult = withCompiler(opt, profile)(_.execute(allRows))
 
   override protected def startREPL(opt: WvletREPLOption): Unit = WvletREPLMain(opts, opt).repl()
 
