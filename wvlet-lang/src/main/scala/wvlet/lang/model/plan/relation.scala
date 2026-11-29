@@ -632,7 +632,11 @@ case class GroupBy(child: Relation, groupingKeys: List[GroupingKey], span: Span)
       case k =>
         NamedType(Name.NoName, k.dataType)
     },
-    child.relationType
+    child.relationType,
+    groupingKeys.collect {
+      case UnresolvedGroupingKey(_, column: QualifiedName, _) if column.leafName != "" =>
+        NamedType(Name.termName(column.leafName), column.dataType)
+    }
   )
 
 end GroupBy

@@ -136,10 +136,14 @@ case class MethodSymbolInfo(
     ft: FunctionType,
     body: Option[Expression],
     defContexts: List[DefContext],
-    override val compilationUnit: CompilationUnit
+    override val compilationUnit: CompilationUnit,
+    argDefaults: Map[TermName, Expression] = Map.empty
 ) extends SymbolInfo(SymbolType.MethodDef, owner, symbol, name, ft)
     with LogSupport:
   override def toString: String = s"${owner}.${name}: ${ft}"
+
+  /** True if the method can be called without arguments, i.e., every parameter has a default */
+  def isCallableWithoutArgs: Boolean = ft.args.forall(a => argDefaults.contains(a.name))
 
   def bind(typeArgMap: Map[TypeName, DataType]): MethodSymbolInfo =
     val newFT = ft.bind(typeArgMap)

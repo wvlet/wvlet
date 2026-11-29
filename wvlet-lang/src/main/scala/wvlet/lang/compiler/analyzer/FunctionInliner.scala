@@ -267,7 +267,8 @@ object FunctionInliner extends ContextLogSupport:
 
   /**
     * Select the method definition for a bare member reference (a DotRef with no argument list, e.g.
-    * `expr.upper`). Only no-arg variants are considered, but they may coexist with arg-taking
+    * `expr.upper`). Only variants callable without arguments are considered (no-arg variants first,
+    * then those whose parameters all have default values), but they may coexist with arg-taking
     * overloads of the same name (e.g. `mk_string` and `mk_string(separator)`): the Typer resolves a
     * FunctionApply and its base DotRef as one unit, so a DotRef reaching this path is genuinely
     * bare and can never swallow an enclosing call's arguments.
@@ -281,8 +282,8 @@ object FunctionInliner extends ContextLogSupport:
       .collect { case m: MethodSymbolInfo =>
         m
       }
-    val pool = dialectCompatible(candidates, context).filter(_.ft.args.isEmpty)
-    pool.sortBy(variantRank(_, context)).headOption
+    val pool = dialectCompatible(candidates, context).filter(_.isCallableWithoutArgs)
+    pool.sortBy(m => (m.ft.args.nonEmpty, variantRank(m, context))).headOption
 
   /**
     * The maximum depth of nested function/partial-query inlining, used as a safety net against
@@ -450,7 +451,8 @@ object FunctionInliner extends ContextLogSupport:
       .map(_.symbolInfo)
     selectBareMethodVariant(symbolInfos, context)
       .filter { m =>
-        m.body.isDefined && !isEngineNative(m) && !m.owner.symbolInfo.isInstanceOf[TypeSymbolInfo]
+        m.ft.args.isEmpty && m.body.isDefined && !isEngineNative(m) &&
+        !m.owner.symbolInfo.isInstanceOf[TypeSymbolInfo]
       }
       .map(m => inlineFunctionBody(id, m, Nil))
 
@@ -490,6 +492,9 @@ object FunctionInliner extends ContextLogSupport:
           context.sourceLocationAt(base.span)
         )
 
+    // Parameters without an argument take their default values
+    val boundArgs =
+      resolvedArgs ++ m.argDefaults.filterNot((name, _) => resolvedArgs.exists(_._1 == name))
     val newExpr: Expression =
       m.body match
         case Some(methodBody) =>
@@ -505,7 +510,7 @@ object FunctionInliner extends ContextLogSupport:
                     th
               case i: Identifier =>
                 // Replace function arguments to the resolved args
-                resolvedArgs.find(_._1 == i.toTermName) match
+                boundArgs.find(_._1 == i.toTermName) match
                   case Some((_, expr)) =>
                     expr
                   case None =>

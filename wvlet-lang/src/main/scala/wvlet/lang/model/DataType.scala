@@ -140,6 +140,47 @@ object RelationType:
     else
       DataType.ProjectedType(name, columns, input)
 
+  /**
+    * Find the relation visible as `name` (a table name or an alias) to an expression that reads
+    * `input`, e.g. `t` of `t.id` after `from A as t`. After a group by, the columns of the relation
+    * are arrays, except for the grouping keys
+    */
+  def findRelation(input: DataType, name: String): Option[RelationType] =
+    input match
+      case DataType.AliasedType(alias, base) =>
+        // An alias hides the names inside
+        Option.when(alias.name.equalsIgnoreCase(name))(base)
+      case DataType.ConcatType(_, inputs) =>
+        firstOf(inputs, name)
+      case RelationTypeList(_, inputs) =>
+        // The inputs of a join condition
+        firstOf(inputs, name)
+      case DataType.ProjectedType(_, _, DataType.ConcatType(_, inputs)) =>
+        // A join on the same columns
+        firstOf(inputs, name)
+      case a: DataType.AggregationType =>
+        findRelation(a.valueType, name).map { r =>
+          val columns = r
+            .fields
+            .map { f =>
+              a.keyColumns
+                .find(_.name == f.name)
+                .getOrElse(DataType.NamedType(f.name, DataType.ArrayType(f.dataType)))
+            }
+          DataType.SchemaType(None, r.typeName, columns)
+        }
+      case r: RelationType if r.typeName.name.equalsIgnoreCase(name) =>
+        Some(r)
+      case _ =>
+        None
+
+  private def firstOf(inputs: List[RelationType], name: String): Option[RelationType] = inputs
+    .iterator
+    .flatMap(findRelation(_, name))
+    .nextOption()
+
+end RelationType
+
 case class RelationTypeList(override val typeName: TypeName, inputRelationTypes: List[RelationType])
     extends RelationType(typeName, Nil):
   override def isResolved: Boolean = inputRelationTypes.forall(_.isResolved)
@@ -341,11 +382,15 @@ object DataType extends LogSupport:
     * @param typeName
     * @param groupingKeyTypes
     * @param valueType
+    * @param keyColumns
+    *   the input columns that the keys read as is, e.g. `s` of `group by t.s as k`, which have one
+    *   value in each group
     */
   case class AggregationType(
       override val typeName: TypeName,
       groupingKeyTypes: List[NamedType],
-      valueType: RelationType
+      valueType: RelationType,
+      keyColumns: List[NamedType] = Nil
   ) extends RelationType(typeName, Nil):
 
     private lazy val aggregatedFields: List[NamedType] = valueType
@@ -356,7 +401,10 @@ object DataType extends LogSupport:
 
     override def find(f: Name => Boolean): Option[NamedType] =
       // Resolve aggregated fields as well
-      super.find(f).orElse(aggregatedFields.find(x => f(x.name)))
+      super
+        .find(f)
+        .orElse(keyColumns.find(x => f(x.name)))
+        .orElse(aggregatedFields.find(x => f(x.name)))
 
     override def fields: List[NamedType] =
       groupingKeyTypes :+ NamedType(Name.termName("_"), ArrayType(valueType))

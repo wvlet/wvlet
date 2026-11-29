@@ -372,6 +372,17 @@ class CompletionProviderTest extends UniTest:
     val labels = complete(src, 11).map(_.label).toSet
     labels shouldContain "from"
 
+  test("should complete the functions of a column qualified with an alias"):
+    for q <- Seq(
+        "from [['a']] as n(s)\nselect n.s.",
+        "from [['a']] as n(s)\nwhere n.s.",
+        "from [['a']] as n(s)\njoin [['b']] as m(s) on n.s = m.s\nselect m.s."
+      )
+    do
+      val labels = complete(q, q.length).map(_.label)
+      labels shouldContain "upper"
+      labels shouldNotContain "sqrt"
+
   test("should return no members for an unknown qualifier"):
     val src   = "from [[1]] as t(x)\nselect unknown_alias."
     val items = complete(src, src.length)
