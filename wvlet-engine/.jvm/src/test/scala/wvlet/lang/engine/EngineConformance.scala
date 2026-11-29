@@ -189,7 +189,7 @@ class EngineConformance(
   ): ConformanceResult =
     val r = compareResult(name, q, ordered)(target.execute(q))
     if r.matched && VerificationMode.runAll then
-      ModeVerifier(this).failures(name, q, target) match
+      ModeVerifier(this).failures(q, target, ordered) match
         case Seq() =>
           r
         case failures =>

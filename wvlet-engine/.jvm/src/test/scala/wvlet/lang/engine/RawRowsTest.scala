@@ -45,6 +45,13 @@ class RawRowsTest extends UniTest:
     RawRows.diff(result(PType.Int64, 1L, 2L, 2L), result(PType.Int64, 2L, 1L, 2L)) shouldBe None
   }
 
+  test("should compare the order of rows") {
+    val (a, b) = (result(PType.Int64, 1L, 2L), result(PType.Int64, 2L, 1L))
+    RawRows.diff(a, b) shouldBe None
+    RawRows.orderDiff(a, b, Seq(0)).isDefined shouldBe true
+    RawRows.orderDiff(a, a, Seq(0)) shouldBe None
+  }
+
   test("should count duplicate rows") {
     RawRows
       .diff(result(PType.Int64, 1L, 2L, 2L), result(PType.Int64, 1L, 1L, 2L))
@@ -62,6 +69,9 @@ class RawRowsTest extends UniTest:
     differs(1.0, 1.001) shouldBe true
     differs(0.0, 1e-13) shouldBe true
     differs(1.0, Double.NaN) shouldBe true
+    differs(1.0, Double.PositiveInfinity) shouldBe true
+    differs(Double.NegativeInfinity, Double.PositiveInfinity) shouldBe true
+    differs(Double.PositiveInfinity, Double.PositiveInfinity) shouldBe false
   }
 
   test("should pair rows that are close to several others") {

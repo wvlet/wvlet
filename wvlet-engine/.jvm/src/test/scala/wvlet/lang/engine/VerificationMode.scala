@@ -21,7 +21,8 @@ import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.vector.Batch
 import wvlet.lang.engine.vector.Schema
-import wvlet.lang.model.plan.Relation
+import wvlet.lang.model.expr.NameExpr
+import wvlet.lang.model.plan.*
 
 import java.nio.file.Files
 import java.nio.file.Paths
@@ -44,8 +45,12 @@ case class VerificationMode(
     val engine = spillThreshold.map(tuned.withSpillThreshold).getOrElse(tuned)
     val saved  = properties.keys.map(k => k -> sys.props.get(k)).toMap
     properties.foreach((k, v) => sys.props(k) = v)
-    try body(engine)
-    finally saved.foreach {
+    try
+      if properties.nonEmpty then
+        VerificationMode.requireAnySize()
+      body(engine)
+    finally
+      saved.foreach {
         case (k, Some(v)) =>
           sys.props(k) = v
         case (k, None) =>
@@ -78,6 +83,24 @@ object VerificationMode:
       "parallelSortMinRows",
       "parallelWindowMinRows"
     ).map(k => s"wvlet.engine.${k}" -> "1").toMap
+
+  // Read by the operators, so that a renamed property fails instead of running the default mode
+  private def minRows: Seq[Int] = Seq(
+    exec.PartitionedAggOp.MinParallelRows,
+    exec.JoinBuild.MinParallelRows,
+    exec.SortOp.MinParallelRows,
+    exec.WindowOp.MinParallelRows
+  )
+
+  private def requireAnySize(): Unit = require(
+    minRows.forall(_ == 1),
+    s"The operators don't run in parallel at any size: ${minRows}"
+  )
+
+  /** Fails when a property is set already: the default mode's results would be another mode's */
+  def requireNoneSet(): Unit = anySize
+    .keys
+    .foreach(k => require(!sys.props.contains(k), s"${k} is set outside of a mode"))
 
   /** The same run again: what differs here is nondeterministic, not a mode's fault */
   val again: VerificationMode = VerificationMode("again")
@@ -236,10 +259,12 @@ class VerificationReport(title: String):
       }
       .toSeq
 
-  /** The queries of the mode compared with some rows */
-  def compared(mode: String): Int = outcomes
-    .getOrElse(mode, Nil)
-    .count((_, o) => o == Compared || o == ComparedToDefaultOnly)
+  /**
+    * The queries of the mode compared with the default mode and DuckDB, with some rows. Queries
+    * compared with the default mode only don't count: if DuckDB rejected every query, a wrong
+    * result of every mode would pass
+    */
+  def compared(mode: String): Int = outcomes.getOrElse(mode, Nil).count((_, o) => o == Compared)
 
   def summary: String = outcomes
     .map { (mode, os) =>
@@ -300,6 +325,33 @@ class ModeVerifier(conformance: EngineConformance):
     else
       Failed(s"the default mode fails: ${e}")
 
+  /** How the rows differ, also in the order of the keys of an ORDER BY at the end of the query */
+  private def diff(q: Relation, base: EngineResult, res: EngineResult): Option[String] = RawRows
+    .diff(base, res)
+    .orElse(RawRows.orderDiff(base, res, sortColumns(q, base)))
+
+  /** The output columns that are the leading sort keys of the query's last operators */
+  private def sortColumns(q: Relation, r: EngineResult): Seq[Int] =
+    q match
+      case s: Sort =>
+        s.orderBy
+          .map(_.sortKey)
+          .map {
+            case n: NameExpr =>
+              r.schema.names.indexWhere(_.equalsIgnoreCase(n.leafName))
+            case _ =>
+              -1
+          }
+          .takeWhile(_ >= 0)
+      case l: Limit =>
+        sortColumns(l.child, r)
+      case b: Query =>
+        sortColumns(b.child, r)
+      case t: TestRelation =>
+        sortColumns(t.child, r)
+      case _ =>
+        Nil
+
   def check(
       name: String,
       q: Relation,
@@ -315,7 +367,7 @@ class ModeVerifier(conformance: EngineConformance):
       case Right(base) =>
         try
           val res = run()
-          RawRows.diff(base, res) match
+          diff(q, base, res) match
             case Some(d) =>
               Failed(s"differs from the default mode: ${d}")
             case None =>
@@ -338,7 +390,7 @@ class ModeVerifier(conformance: EngineConformance):
     * The modes in which the query's rows differ from the default mode's, which the caller compared
     * with DuckDB's
     */
-  def failures(name: String, q: Relation, target: WvletEngine)(using Context): Seq[String] =
+  def failures(q: Relation, target: WvletEngine, ordered: Boolean)(using Context): Seq[String] =
     val base = default(q, target)
     VerificationMode
       .all
@@ -348,7 +400,10 @@ class ModeVerifier(conformance: EngineConformance):
           .filter(_ => conformance.determinism(q) == conformance.Determinism.Full)
           .flatMap { b =>
             try
-              RawRows.diff(b, m.run(target)(_.execute(q)))
+              val res = m.run(target)(_.execute(q))
+              diff(q, b, res).orElse(
+                Option.when(ordered)(b.schema.fields.indices).flatMap(RawRows.orderDiff(b, res, _))
+              )
             catch
               case e: Exception =>
                 Some(s"engine error: ${e}")

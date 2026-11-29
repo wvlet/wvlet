@@ -36,6 +36,20 @@ object RawRows:
     val (e, a)                                = (columns(expected), columns(actual))
     Option.when(e != a)(s"columns: expected ${e.mkString(", ")} but got ${a.mkString(", ")}")
 
+  /**
+    * How the values of `columns` differ when compared row by row: the order of the rows of a sorted
+    * result, whose rows with equal keys may come in any order
+    */
+  def orderDiff(expected: EngineResult, actual: EngineResult, columns: Seq[Int]): Option[String] =
+    def keys(r: EngineResult) = r.rows.map(row => columns.map(c => canonical(row(c))).toList).toSeq
+    keys(expected)
+      .zip(keys(actual))
+      .zipWithIndex
+      .collectFirst {
+        case ((e, a), i) if !closeTo(e, a) =>
+          s"row order: row ${i + 1} has the keys ${a}, expected ${e}"
+      }
+
   /** The rows of both, compared as multisets of [[canonical]] values */
   def diffRows(expected: Seq[Any], actual: Seq[Any]): Option[String] =
     if expected.size != actual.size then
@@ -94,7 +108,11 @@ object RawRows:
     (x, y) match
       case (D(_), D(_)) =>
         val (a, b) = (x.asInstanceOf[D].value, y.asInstanceOf[D].value)
-        x == y || (a != 0 && b != 0 && math.abs(a - b) <= 1e-9 * math.max(math.abs(a), math.abs(b)))
+        // An infinity is close to nothing else: the relative bound of an infinity is an infinity
+        x == y || (
+          a.isFinite && b.isFinite && a != 0 && b != 0 &&
+            math.abs(a - b) <= 1e-9 * math.max(math.abs(a), math.abs(b))
+        )
       case (a: List[?], b: List[?]) =>
         a.size == b.size && a.zip(b).forall(closeTo)
       case (a: Map[?, ?], b: Map[?, ?]) =>

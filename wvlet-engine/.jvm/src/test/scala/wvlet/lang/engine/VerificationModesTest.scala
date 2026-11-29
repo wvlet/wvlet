@@ -58,6 +58,7 @@ class VerificationModesTest extends UniTest:
     val report        = VerificationReport(name)
 
     lazy val (queries: Seq[Query], gaps: Seq[String]) =
+      VerificationMode.requireNoneSet()
       val (gap, units) = conformance.units.partition(u => knownGaps(u.sourceFile.fileName))
       (
         units.flatMap { u =>
@@ -112,8 +113,8 @@ class VerificationModesTest extends UniTest:
     "spec basic",
     EngineConformance("spec/basic", Nil, _ => ()),
     EngineBasicSpecTest.knownGaps,
-    minCompared = 215,
-    minDecomposed = 53,
+    minCompared = 203,
+    minDecomposed = 54,
     minSpilled = 40,
     minSpilledPastSize = 0
   )
@@ -283,6 +284,17 @@ object Decomposition:
     }
     found
 
+  private def itemCount(q: Relation): Option[Int] =
+    q match
+      case s: Selection =>
+        Some(s.selectItems.size)
+      case s: Sort =>
+        itemCount(s.child)
+      case q: Query =>
+        itemCount(q.child)
+      case _ =>
+        None
+
   /** The query with each of its items alone (with the group keys, or the items that make rows) */
   private def parts(q: Relation): Option[Seq[Part]] =
     q match
@@ -296,6 +308,8 @@ object Decomposition:
               val columns = (kept :+ i).distinct.sorted
               Part(p.copy(selectItems = columns.map(items).toList), columns)
             }
+            // Not the whole query, which would be compared with itself
+            .filter(_.columns.size < items.size)
         )
       case a: Agg if a.selectItems.forall(_.isInstanceOf[SingleColumn]) =>
         val keys = a.keys.indices
@@ -303,6 +317,7 @@ object Decomposition:
           a.aggExprs
             .indices
             .map(i => Part(a.copy(aggExprs = List(a.aggExprs(i))), keys :+ (a.keys.size + i)))
+            .filter(_.columns.size < a.selectItems.size)
         )
       case s: Sort =>
         parts(s.child)
@@ -325,9 +340,9 @@ object Decomposition:
             Skipped(r)
           case (_, None) =>
             Skipped("does not end in a projection or aggregation of single columns")
-          case (_, Some(ps)) if ps.size < 2 =>
-            Skipped("has one item")
-          case (_, Some(ps)) if ps.flatMap(_.columns).distinct.size != all.schema.size =>
+          case (_, Some(ps)) if ps.isEmpty =>
+            Skipped("has no smaller part")
+          case (_, Some(_)) if !itemCount(q).contains(all.schema.size) =>
             Skipped("the items are not the output columns")
           case (_, Some(_)) if all.numRows == 0 =>
             Empty
