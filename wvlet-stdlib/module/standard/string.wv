@@ -116,6 +116,9 @@ trait string in duckdb = {
   def to_hex: string = sql"lower(hex(${this}))"
   -- @example '48656C6C6F'.from_hex
   def from_hex: string = sql"decode(unhex(${this}))"
+  -- The string as a UUID in lowercase text. An invalid UUID is an error
+  -- @example '019078E5-3F6A-7B1C-8D4E-2F9A0B1C3D5E'.to_uuid
+  def to_uuid: uuid = sql"cast(cast(${this} as uuid) as varchar)"
   -- Number of bytes in the UTF-8 encoding of the string
   -- @example 'é'.octet_length
   def octet_length: int = sql"strlen(${this})"
@@ -194,6 +197,8 @@ trait string in trino = {
   def from_base64: string = sql"from_utf8(from_base64(${this}))"
   def to_hex: string = sql"lower(to_hex(to_utf8(${this})))"
   def from_hex: string = sql"from_utf8(from_hex(${this}))"
+  -- The string as a UUID in lowercase text. An invalid UUID is an error
+  def to_uuid: uuid = sql"cast(cast(${this} as uuid) as varchar)"
   -- Number of bytes in the UTF-8 encoding of the string
   def octet_length: int = sql"length(to_utf8(${this}))"
   -- Unicode NFC normalization
@@ -359,13 +364,6 @@ trait string in bigquery = {
   def format(a:any, b:any, c:any, d:any, e:any): string = sql"format(${this},${a},${b},${c},${d},${e})"
 }
 
--- uuid(): a random version-4 UUID as a lowercase string, e.g.
--- 'f47ac10b-58cc-4372-a567-0e02b2c3d479'. A new value for every row
-def uuid in duckdb: string = sql"cast(uuid() as varchar)"
-def uuid in trino: string = sql"cast(uuid() as varchar)"
-def uuid in snowflake: string = sql"uuid_string()"
-def uuid in bigquery: string = sql"generate_uuid()"
-
 -- Reading text with a unit (see units.wv)
 trait string in duckdb = {
   -- Read text such as 2.5GB or 10 kB as a data size, and text without a unit as bytes. Units are
@@ -401,4 +399,12 @@ trait string in trino = {
   -- NULL in the try_ form
   def to_count: long = sql"coalesce(case when regexp_like(${this}, '^[ ]*(-?[0-9][0-9,]*)[ ]*$') then try_cast(replace(trim(${this}), ',', '') as bigint) else try_cast(case when (try_cast(replace(regexp_extract(${this}, '^[ ]*(-?[0-9][0-9,]*(?:[.][0-9]+)?)[ ]*(?:K|M|B|T|Q)?[ ]*$', 1), ',', '') as double) * case when trim(${this}) like '%K' then 1000e0 when trim(${this}) like '%M' then 1000000e0 when trim(${this}) like '%B' then 1000000000e0 when trim(${this}) like '%T' then 1000000000000e0 when trim(${this}) like '%Q' then 1000000000000000e0 else 1e0 end) = floor((try_cast(replace(regexp_extract(${this}, '^[ ]*(-?[0-9][0-9,]*(?:[.][0-9]+)?)[ ]*(?:K|M|B|T|Q)?[ ]*$', 1), ',', '') as double) * case when trim(${this}) like '%K' then 1000e0 when trim(${this}) like '%M' then 1000000e0 when trim(${this}) like '%B' then 1000000000e0 when trim(${this}) like '%T' then 1000000000000e0 when trim(${this}) like '%Q' then 1000000000000000e0 else 1e0 end)) then (try_cast(replace(regexp_extract(${this}, '^[ ]*(-?[0-9][0-9,]*(?:[.][0-9]+)?)[ ]*(?:K|M|B|T|Q)?[ ]*$', 1), ',', '') as double) * case when trim(${this}) like '%K' then 1000e0 when trim(${this}) like '%M' then 1000000e0 when trim(${this}) like '%B' then 1000000000e0 when trim(${this}) like '%T' then 1000000000000e0 when trim(${this}) like '%Q' then 1000000000000000e0 else 1e0 end) else sign((try_cast(replace(regexp_extract(${this}, '^[ ]*(-?[0-9][0-9,]*(?:[.][0-9]+)?)[ ]*(?:K|M|B|T|Q)?[ ]*$', 1), ',', '') as double) * case when trim(${this}) like '%K' then 1000e0 when trim(${this}) like '%M' then 1000000e0 when trim(${this}) like '%B' then 1000000000e0 when trim(${this}) like '%T' then 1000000000000e0 when trim(${this}) like '%Q' then 1000000000000000e0 else 1e0 end)) * floor(abs((try_cast(replace(regexp_extract(${this}, '^[ ]*(-?[0-9][0-9,]*(?:[.][0-9]+)?)[ ]*(?:K|M|B|T|Q)?[ ]*$', 1), ',', '') as double) * case when trim(${this}) like '%K' then 1000e0 when trim(${this}) like '%M' then 1000000e0 when trim(${this}) like '%B' then 1000000000e0 when trim(${this}) like '%T' then 1000000000000e0 when trim(${this}) like '%Q' then 1000000000000000e0 else 1e0 end)) + 0.5) end as bigint) end, cast(case when ${this} is not null and case when regexp_like(${this}, '^[ ]*(-?[0-9][0-9,]*)[ ]*$') then try_cast(replace(trim(${this}), ',', '') as bigint) else try_cast(case when (try_cast(replace(regexp_extract(${this}, '^[ ]*(-?[0-9][0-9,]*(?:[.][0-9]+)?)[ ]*(?:K|M|B|T|Q)?[ ]*$', 1), ',', '') as double) * case when trim(${this}) like '%K' then 1000e0 when trim(${this}) like '%M' then 1000000e0 when trim(${this}) like '%B' then 1000000000e0 when trim(${this}) like '%T' then 1000000000000e0 when trim(${this}) like '%Q' then 1000000000000000e0 else 1e0 end) = floor((try_cast(replace(regexp_extract(${this}, '^[ ]*(-?[0-9][0-9,]*(?:[.][0-9]+)?)[ ]*(?:K|M|B|T|Q)?[ ]*$', 1), ',', '') as double) * case when trim(${this}) like '%K' then 1000e0 when trim(${this}) like '%M' then 1000000e0 when trim(${this}) like '%B' then 1000000000e0 when trim(${this}) like '%T' then 1000000000000e0 when trim(${this}) like '%Q' then 1000000000000000e0 else 1e0 end)) then (try_cast(replace(regexp_extract(${this}, '^[ ]*(-?[0-9][0-9,]*(?:[.][0-9]+)?)[ ]*(?:K|M|B|T|Q)?[ ]*$', 1), ',', '') as double) * case when trim(${this}) like '%K' then 1000e0 when trim(${this}) like '%M' then 1000000e0 when trim(${this}) like '%B' then 1000000000e0 when trim(${this}) like '%T' then 1000000000000e0 when trim(${this}) like '%Q' then 1000000000000000e0 else 1e0 end) else sign((try_cast(replace(regexp_extract(${this}, '^[ ]*(-?[0-9][0-9,]*(?:[.][0-9]+)?)[ ]*(?:K|M|B|T|Q)?[ ]*$', 1), ',', '') as double) * case when trim(${this}) like '%K' then 1000e0 when trim(${this}) like '%M' then 1000000e0 when trim(${this}) like '%B' then 1000000000e0 when trim(${this}) like '%T' then 1000000000000e0 when trim(${this}) like '%Q' then 1000000000000000e0 else 1e0 end)) * floor(abs((try_cast(replace(regexp_extract(${this}, '^[ ]*(-?[0-9][0-9,]*(?:[.][0-9]+)?)[ ]*(?:K|M|B|T|Q)?[ ]*$', 1), ',', '') as double) * case when trim(${this}) like '%K' then 1000e0 when trim(${this}) like '%M' then 1000000e0 when trim(${this}) like '%B' then 1000000000e0 when trim(${this}) like '%T' then 1000000000000e0 when trim(${this}) like '%Q' then 1000000000000000e0 else 1e0 end)) + 0.5) end as bigint) end is null then concat('Invalid count: ', ${this}) end as bigint))"
   def try_to_count: long = sql"case when regexp_like(${this}, '^[ ]*(-?[0-9][0-9,]*)[ ]*$') then try_cast(replace(trim(${this}), ',', '') as bigint) else try_cast(case when (try_cast(replace(regexp_extract(${this}, '^[ ]*(-?[0-9][0-9,]*(?:[.][0-9]+)?)[ ]*(?:K|M|B|T|Q)?[ ]*$', 1), ',', '') as double) * case when trim(${this}) like '%K' then 1000e0 when trim(${this}) like '%M' then 1000000e0 when trim(${this}) like '%B' then 1000000000e0 when trim(${this}) like '%T' then 1000000000000e0 when trim(${this}) like '%Q' then 1000000000000000e0 else 1e0 end) = floor((try_cast(replace(regexp_extract(${this}, '^[ ]*(-?[0-9][0-9,]*(?:[.][0-9]+)?)[ ]*(?:K|M|B|T|Q)?[ ]*$', 1), ',', '') as double) * case when trim(${this}) like '%K' then 1000e0 when trim(${this}) like '%M' then 1000000e0 when trim(${this}) like '%B' then 1000000000e0 when trim(${this}) like '%T' then 1000000000000e0 when trim(${this}) like '%Q' then 1000000000000000e0 else 1e0 end)) then (try_cast(replace(regexp_extract(${this}, '^[ ]*(-?[0-9][0-9,]*(?:[.][0-9]+)?)[ ]*(?:K|M|B|T|Q)?[ ]*$', 1), ',', '') as double) * case when trim(${this}) like '%K' then 1000e0 when trim(${this}) like '%M' then 1000000e0 when trim(${this}) like '%B' then 1000000000e0 when trim(${this}) like '%T' then 1000000000000e0 when trim(${this}) like '%Q' then 1000000000000000e0 else 1e0 end) else sign((try_cast(replace(regexp_extract(${this}, '^[ ]*(-?[0-9][0-9,]*(?:[.][0-9]+)?)[ ]*(?:K|M|B|T|Q)?[ ]*$', 1), ',', '') as double) * case when trim(${this}) like '%K' then 1000e0 when trim(${this}) like '%M' then 1000000e0 when trim(${this}) like '%B' then 1000000000e0 when trim(${this}) like '%T' then 1000000000000e0 when trim(${this}) like '%Q' then 1000000000000000e0 else 1e0 end)) * floor(abs((try_cast(replace(regexp_extract(${this}, '^[ ]*(-?[0-9][0-9,]*(?:[.][0-9]+)?)[ ]*(?:K|M|B|T|Q)?[ ]*$', 1), ',', '') as double) * case when trim(${this}) like '%K' then 1000e0 when trim(${this}) like '%M' then 1000000e0 when trim(${this}) like '%B' then 1000000000e0 when trim(${this}) like '%T' then 1000000000000e0 when trim(${this}) like '%Q' then 1000000000000000e0 else 1e0 end)) + 0.5) end as bigint) end"
+}
+
+trait string in wvlet = {
+  -- The engine keeps UUIDs as text and has no UUID cast
+  def to_uuid: uuid = sql"to_uuid(${this})"
+  -- The UUID of a 22-character Base62 text made by uuid.to_base62
+  -- @example '7n42DGM5Tflk9n8mt7Fhc7'.from_base62
+  def from_base62: uuid = sql"from_base62(${this})"
 }

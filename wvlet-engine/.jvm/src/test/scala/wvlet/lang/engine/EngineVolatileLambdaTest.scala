@@ -140,6 +140,24 @@ class EngineVolatileLambdaTest extends UniTest:
       wv(s"from nation select a = list_transform([1], x -> ${body})").distinct.size shouldBe 25
   }
 
+  private val inlineRows = (1 to 25).map(i => s"[${i}]").mkString("[", ", ", "] as t(x)")
+
+  test("generate an id per row and call in Wvlet") {
+    for id <- Seq("uuidv7", "uuidv7()", "nanoid", "nanoid()", "nanoid(16)", "nanoid(40, 'ab')") do
+      // Over a table without a known schema, a bare name may be a column
+      val ids = wv(s"from ${inlineRows} select a = ${id}, b = ${id}").flatten
+      (id -> ids.distinct.size) shouldBe (id -> 50)
+    wv("from nation select a = list_transform([1], x -> nanoid(16))").distinct.size shouldBe 25
+    wv("from nation group by a = nanoid(16) select a, c = _.count").map(_(1)) shouldBe
+      Seq.fill(25)(1L)
+  }
+
+  test("keep the id that a filter and an outer query read") {
+    wv(s"from ${inlineRows} select a = uuidv7 select a, b = a.to_base62 where b.from_base62 = a")
+      .distinct
+      .size shouldBe 25
+  }
+
   test("find a lambda over a native function when it is bound again") {
     val rows = wv(
       "from nation group by a = list_transform([1], x -> ulid_string) select a, c = _.count"

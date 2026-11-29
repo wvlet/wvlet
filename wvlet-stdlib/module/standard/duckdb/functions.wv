@@ -760,7 +760,6 @@ def url_encode(a1: string) in duckdb: string = native
 def uuid_extract_timestamp(a1: uuid) in duckdb: timestamp = native
 def uuid_extract_version(a1: uuid) in duckdb: uinteger = native
 def uuidv4 in duckdb: uuid = native
-def uuidv7 in duckdb: uuid = native
 def var_pop(a1: double) in duckdb: double = native
 def var_samp(a1: double) in duckdb: double = native
 def variance(a1: double) in duckdb: double = native

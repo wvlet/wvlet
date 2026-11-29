@@ -79,6 +79,10 @@ Available on all values:
 | `s.to_base64` / `s.from_base64` | Base64 encoding of the UTF-8 bytes, and its inverse |
 | `s.to_hex` / `s.from_hex` | Lowercase hex of the UTF-8 bytes, and its inverse (either case) |
 | `uuid` | A random version-4 UUID string, new for every row (not on Hive); `uuid()` works too |
+| `uuidv7` | A time-ordered version-7 UUID string, new for every row (DuckDB and the wvlet engine) |
+| `s.to_uuid` | A string as a `uuid` in lowercase text; an invalid UUID is an error (DuckDB, Trino, and the wvlet engine) |
+| `id.to_base62` / `s.from_base62` | A `uuid` as a 22-character, URL-safe Base62 text that sorts as the UUID does, and its inverse, e.g. `uuidv7.to_base62`. Call `to_uuid` on a string column first (wvlet engine) |
+| `nanoid` / `nanoid(size)` / `nanoid(size, alphabet)` | A random URL-safe id, new for every row: 21 characters of `A-Za-z0-9_-` by default, up to 1024 (wvlet engine) |
 | `s.to_timestamp(format)` / `s.try_to_timestamp(format)` | Parse with strftime codes (`'%Y-%m-%d %H:%M:%S'`); the whole string must match, and the `try_` form returns NULL instead of failing (DuckDB, Trino, BigQuery) |
 | `s.json_extract(path)` | Extract a JSON value with a JSONPath (e.g. `'$.a.b'`) |
 | `s.json_extract_string(path)` | Extract a JSON value as a plain string |

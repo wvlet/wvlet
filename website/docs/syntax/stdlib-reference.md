@@ -34,7 +34,7 @@ that serves every supported engine (DuckDB, Trino, Hive, Snowflake, and BigQuery
 | [Array](#array) | 24 |
 | [Map](#map) | 5 |
 | [JSON](#json) | 3 |
-| [Hashing, Encoding, and IDs](#encoding) | 11 |
+| [Hashing, Encoding, and IDs](#encoding) | 18 |
 
 ## Text {#text}
 
@@ -389,7 +389,14 @@ Hash and encode values, and generate unique identifiers.
 | `string.from_base64: string` | Engines: duckdb, trino, hive, snowflake, bigquery. | `'SGVsbG8='.from_base64` | `'Hello'` |
 | `string.to_hex: string` | Engines: duckdb, trino, hive, snowflake, bigquery. | `'Hello'.to_hex` | `'48656c6c6f'` |
 | `string.from_hex: string` | Engines: duckdb, trino, hive, snowflake, bigquery. | `'48656C6C6F'.from_hex` | `'Hello'` |
+| `string.to_uuid: uuid` | The string as a UUID in lowercase text. An invalid UUID is an error Engines: duckdb, trino, wvlet. | `'019078E5-3F6A-7B1C-8D4E-2F9A0B1C3D5E'.to_uuid` | `'019078e5-3f6a-7b1c-8d4e-2f9a0b1c3d5e'` |
 | `string.url_encode: string` | Percent-encode the UTF-8 bytes except A-Z a-z 0-9 - _ . ~ (a space becomes %20), and decode it Engines: duckdb, trino. | `'a b&c'.url_encode` | `'a%20b%26c'` |
 | `string.url_decode: string` | Engines: duckdb, trino. | `'a%20b%26c'.url_decode` | `'a b&c'` |
+| `string.from_base62: uuid` | The UUID of a 22-character Base62 text made by uuid.to_base62 Engines: wvlet. | `'7n42DGM5Tflk9n8mt7Fhc7'.from_base62` | `'ffffffff-ffff-ffff-ffff-ffffffffffff'` |
+| `uuid.to_base62: string` | A 22-character Base62 text (0-9 A-Z a-z) of the UUID. It is URL-safe and sorts as the UUID does, so ids of uuidv7 stay in time order Engines: wvlet. | `'019078e5-3f6a-7b1c-8d4e-2f9a0b1c3d5e'.to_uuid.to_base62` | `'02x10lcwnYZPsMW6pk8mK6'` |
 | `ulid_string: string` | Generate a new ULID |  |  |
-| `uuid: string` | uuid(): a random version-4 UUID as a lowercase string, e.g. 'f47ac10b-58cc-4372-a567-0e02b2c3d479'. A new value for every row Engines: duckdb, trino, snowflake, bigquery. |  |  |
+| `uuid: uuid` | uuid(): a random version-4 UUID as a lowercase string, e.g. 'f47ac10b-58cc-4372-a567-0e02b2c3d479'. A new value for every row Engines: duckdb, trino, snowflake, bigquery. |  |  |
+| `uuidv7: uuid` | A time-ordered version-7 UUID (RFC 9562) as a lowercase string. A new value for every row, and ids sort by their creation time Engines: duckdb. |  |  |
+| `nanoid: string` | A random, URL-safe id from A-Z a-z 0-9 _ - with 21 characters, or with the given size and alphabet. A new value for every row Engines: wvlet. |  |  |
+| `nanoid(size: int): string` | A random, URL-safe id from A-Z a-z 0-9 _ - with 21 characters, or with the given size and alphabet. A new value for every row Engines: wvlet. |  |  |
+| `nanoid(size: int, alphabet: string): string` | A random, URL-safe id from A-Z a-z 0-9 _ - with 21 characters, or with the given size and alphabet. A new value for every row Engines: wvlet. |  |  |
