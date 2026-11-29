@@ -2303,10 +2303,15 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
     consume(SqlToken.L_PAREN)
     rest(Nil)
 
-  def functionArgs(): List[FunctionArg] =
+  /**
+    * @param isNamed
+    *   true for a table function, where `x = v` names an argument. Scalar and aggregate functions
+    *   have no argument names in SQL: it is a comparison
+    */
+  def functionArgs(isNamed: Boolean = false): List[FunctionArg] =
     @tailrec
     def parseArgs(acc: List[FunctionArg]): List[FunctionArg] =
-      val arg = functionArg()
+      val arg = functionArg(isNamed)
       scanner.lookAhead().token match
         case SqlToken.COMMA =>
           consume(SqlToken.COMMA)
@@ -2438,7 +2443,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
 
   end parseJsonObjectModifiers
 
-  def functionArg(): FunctionArg =
+  private def functionArg(isNamed: Boolean): FunctionArg =
     val t = scanner.lookAhead()
 
     // Parse the main argument part (DISTINCT, named arg, or expression)
@@ -2452,12 +2457,12 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
           val nameOrArg = expression()
           nameOrArg match
             // Check for named argument `arg = value`
-            case i: Identifier if scanner.lookAhead().token == SqlToken.EQ =>
+            case i: Identifier if isNamed && scanner.lookAhead().token == SqlToken.EQ =>
               consume(SqlToken.EQ)
               val e = expression()
               (Some(Name.termName(i.leafName)), e, false)
             // This case handles `arg = value` when it's parsed as Eq expression.
-            case Eq(i: Identifier, v: Expression, _) =>
+            case Eq(i: Identifier, v: Expression, _) if isNamed =>
               (Some(Name.termName(i.leafName)), v, false)
             // Positional argument
             case _ =>
@@ -3371,7 +3376,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
           scanner.lookAhead().token match
             case SqlToken.L_PAREN =>
               consume(SqlToken.L_PAREN)
-              val args = functionArgs()
+              val args = functionArgs(isNamed = true)
               consume(SqlToken.R_PAREN)
               TableFunctionCall(name, args, spanFrom(t))
             case _ =>

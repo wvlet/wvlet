@@ -607,6 +607,7 @@ object FunctionInliner extends ContextLogSupport:
         f
       case m: MethodSymbolInfo =>
         val functionArgTypes = m.ft.args
+        val paramNames       = functionArgTypes.map(_.name)
         // Mapping function arguments aligned to the function definition
         var index        = 0
         val resolvedArgs = List.newBuilder[(TermName, Expression)]
@@ -614,7 +615,7 @@ object FunctionInliner extends ContextLogSupport:
         def mapArg(args: List[FunctionArg]): Unit =
           if !args.isEmpty then
             args.head match
-              case FunctionArg(None, expr, _, _, span) =>
+              case FunctionArg(None, expr, _, _, span, _) =>
                 if index >= functionArgTypes.length then
                   throw StatusCode
                     .SYNTAX_ERROR
@@ -623,18 +624,18 @@ object FunctionInliner extends ContextLogSupport:
                 argType.dataType match
                   case VarArgType(elemType) =>
                     index += 1
-                    resolvedArgs += argType.name -> ListExpr(args, span)
+                    resolvedArgs += argType.name -> ListExpr(args.map(_.withoutName), span)
                   // all args are consumed
                   case _ =>
                     index += 1
                     resolvedArgs += argType.name -> expr
                     mapArg(args.tail)
-              case FunctionArg(Some(argName), expr, _, _, span) =>
+              case FunctionArg(Some(argName), expr, _, _, span, _) =>
                 functionArgTypes.find(_.name == argName) match
                   case Some(argType) =>
                     argType.dataType match
                       case VarArgType(elemType) =>
-                        resolvedArgs += argName -> ListExpr(args, expr.span)
+                        resolvedArgs += argName -> ListExpr(args.map(_.withoutName), expr.span)
                       // all args are consumed
                       case _ =>
                         resolvedArgs += argName -> expr
@@ -648,7 +649,7 @@ object FunctionInliner extends ContextLogSupport:
                       )
 
         // Resolve function arguments
-        mapArg(f.args)
+        mapArg(f.args.map(_.bindTo(paramNames)))
 
         // Resolve identifiers in the function body with the given function arguments
         val expr = inlineFunctionBody(f.base, m, resolvedArgs.result(), activeFunctions)
@@ -787,13 +788,24 @@ object FunctionInliner extends ContextLogSupport:
       args: List[Expression]
   ): Relation =
     // Create a mapping from parameter names to argument values
-    val paramMap =
-      params
-        .zip(args)
-        .map { case (param, arg) =>
-          param.name -> arg
+    val paramNames = params.map(_.name)
+    val positional = paramNames.iterator
+    val paramMap   =
+      args
+        .map {
+          case f: FunctionArg =>
+            val arg = f.bindTo(paramNames)
+            arg.name.getOrElse(positional.next()) -> arg.withoutName
+          case arg =>
+            positional.next() -> arg
         }
         .toMap
+    // The caller checked the number of arguments
+    paramNames
+      .find(!paramMap.contains(_))
+      .foreach { p =>
+        throw StatusCode.INVALID_ARGUMENT.newException(s"Missing argument for parameter '${p}'")
+      }
 
     // Replace identifier references to parameters with their argument values
     body
@@ -802,5 +814,7 @@ object FunctionInliner extends ContextLogSupport:
           paramMap(Name.termName(i.leafName))
       }
       .asInstanceOf[Relation]
+
+  end substituteParams
 
 end FunctionInliner

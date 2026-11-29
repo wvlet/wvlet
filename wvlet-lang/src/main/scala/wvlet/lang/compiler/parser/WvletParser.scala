@@ -399,7 +399,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
       scanner.lookAhead().token match
         case WvletToken.L_PAREN =>
           consume(WvletToken.L_PAREN)
-          val a = functionArgs()
+          val a = functionArgs(isNamed = true)
           consume(WvletToken.R_PAREN)
           a
         case _ =>
@@ -3267,7 +3267,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
           case WvletToken.L_PAREN =>
             // table function
             consume(WvletToken.L_PAREN)
-            val args = functionArgs()
+            val args = functionArgs(isNamed = true)
             consume(WvletToken.R_PAREN)
             TableFunctionCall(tableOrFunctionName, args, spanFrom(t.span))
           case _ =>
@@ -3975,45 +3975,50 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
     end match
   }
 
-  def functionArgs(): List[FunctionArg] =
+  /**
+    * @param isNamed
+    *   true where `x = v` always names an argument (table functions and flows). Otherwise it is a
+    *   comparison, unless the called definition turns out to have a parameter x
+    */
+  def functionArgs(isNamed: Boolean = false): List[FunctionArg] =
     val t = scanner.lookAhead()
     t.token match
       case WvletToken.R_PAREN =>
         // ok
         Nil
       case _ =>
-        val arg = functionArg()
+        val arg = functionArg(isNamed)
         scanner.lookAhead().token match
           case WvletToken.COMMA =>
             consume(WvletToken.COMMA)
-            arg :: functionArgs()
+            arg :: functionArgs(isNamed)
           case _ =>
             List(arg)
 
-  def functionArg(isDistinct: Boolean = false): FunctionArg = node {
+  def functionArg(isNamed: Boolean, isDistinct: Boolean = false): FunctionArg = node {
     val t = scanner.lookAhead()
-    scanner.lookAhead().token match
-      case id if id.isIdentifier =>
-        val nameOrArg = expression()
-        nameOrArg match
-          case i: Identifier =>
-            scanner.lookAhead().token match
-              case WvletToken.EQ =>
-                consume(WvletToken.EQ)
-                val expr = expression()
-                FunctionArg(Some(Name.termName(i.leafName)), expr, isDistinct, Nil, spanFrom(t))
-              case _ =>
-                FunctionArg(None, nameOrArg, isDistinct, Nil, spanFrom(t))
-          case Eq(i: Identifier, v: Expression, span) =>
-            FunctionArg(Some(Name.termName(i.leafName)), v, isDistinct, Nil, spanFrom(t))
-          case expr: Expression =>
-            FunctionArg(None, nameOrArg, isDistinct, Nil, spanFrom(t))
+    t.token match
       case WvletToken.DISTINCT =>
         consume(WvletToken.DISTINCT)
-        functionArg(isDistinct = true)
+        functionArg(isNamed, isDistinct = true)
+      case id if id.isIdentifier =>
+        // `x is null` and `x == 1` are also parsed as Eq, but don't name an argument
+        val hasName =
+          scanner.peekAhead(3).map(_.token) match
+            case Array(_, WvletToken.EQ, next) =>
+              next != WvletToken.EQ
+            case _ =>
+              false
+        expression() match
+          case Eq(i: Identifier, v, _) if hasName && isNamed =>
+            FunctionArg(Some(Name.termName(i.leafName)), v, isDistinct, Nil, spanFrom(t))
+          case e @ Eq(i: Identifier, _, _) if hasName =>
+            val paramName = Some(Name.termName(i.leafName))
+            FunctionArg(None, e, isDistinct, Nil, spanFrom(t), paramName)
+          case e =>
+            FunctionArg(None, e, isDistinct, Nil, spanFrom(t))
       case _ =>
-        val nameOrArg = expression()
-        FunctionArg(None, nameOrArg, isDistinct, Nil, spanFrom(t))
+        FunctionArg(None, expression(), isDistinct, Nil, spanFrom(t))
   }
 
   /**

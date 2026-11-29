@@ -2265,8 +2265,21 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
             wl(base, window)
         end match
       case f: FunctionArg =>
-        // TODO handle arg name mapping
         val parts = List.newBuilder[Doc]
+
+        // Only an argument of a table function still has a name here
+        f.name
+          .foreach { n =>
+            parts += text(doubleQuoteIfNecessary(n.name))
+            parts +=
+              text(
+                dbType match
+                  case DBType.Trino | DBType.Snowflake =>
+                    "=>"
+                  case _ =>
+                    "="
+              )
+          }
 
         // Add DISTINCT if present
         if f.isDistinct then
