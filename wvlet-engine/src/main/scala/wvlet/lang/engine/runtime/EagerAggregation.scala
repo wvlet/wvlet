@@ -171,6 +171,22 @@ object EagerAggregation extends Pass:
       case _ =>
         None
 
+  /** Whether the pass rewrites `a`, whose child's joins are ordered */
+  private[runtime] def applies(a: Aggregate, options: OptimizerOptions): Boolean =
+    rewrite(a, options, unusedIds()).isDefined || replaces(a, options)
+
+  /** Whether a pre-aggregation in the join tree under `a` replaces it ([[inJoinTree]]) */
+  private[runtime] def replaces(a: Aggregate, options: OptimizerOptions): Boolean =
+    options.isEnabled(Optimization.EagerAggregationInJoinTrees) &&
+      inJoinTree(a, options, unusedIds()).isDefined
+
+  /** Ids for the columns of a rewritten plan that is dropped: not ids of the query */
+  private def unusedIds(): () => ColumnId =
+    var id = 0
+    () =>
+      id -= 1
+      ColumnId(id)
+
   private def lower(c: AggregateCall): String = c.name.toLowerCase
 
   /**

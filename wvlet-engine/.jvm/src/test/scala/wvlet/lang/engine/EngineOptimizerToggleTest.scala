@@ -130,6 +130,9 @@ class EngineOptimizerToggleTest extends UniTest:
     // CommonSubexpressionsTest checks that both ways share the same subexpressions
     Optimization.CseHashedKeys ->
       "Changes how common subexpressions are counted, not which ones are shared",
+    // EngineEagerAggregationTest checks the rewrite; it needs join orders of about the same cost
+    Optimization.EagerJoinOrder ->
+      "Fires only when two join orders cost about the same, as TPC-H q10's do at SF100",
     // EngineLateColumnsTest checks the rewrite and its rows; it needs 64x the limit's rows at the
     // sort, which the golden scales don't reach (TPC-H q10 sorts at most 150 customers)
     Optimization.LateColumns ->

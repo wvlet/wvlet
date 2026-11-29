@@ -265,6 +265,84 @@ class EngineEagerAggregationTest extends UniTest:
     on shouldBe off
   }
 
+  private val noJoinOrder = keyed
+    .engine
+    .withOptimizer(options.withDisabled(Optimization.EagerJoinOrder))
+
+  private def returnedLines(condition: String): String =
+    s"""from customer, orders, lineitem, nation
+       |where l_orderkey = o_orderkey and o_custkey = c_custkey and c_nationkey = n_nationkey
+       |  and ${condition}
+       |group by c_custkey, c_name, n_name
+       |select c_custkey, c_name, n_name, sum(l_extendedprice * (1 - l_discount)) as revenue
+       |order by revenue desc, c_custkey
+       |limit 20
+       |""".stripMargin
+
+  test("sum order lines before the lookups when both join orders cost the same") {
+    // TPC-H q10's tie: without the toggle, the rounding of the cost looks customer up first
+    val (on, off) = check(
+      returnedLines(
+        "l_returnflag = 'R' and o_orderdate >= '1996-01-01'::date and o_orderdate < '1996-04-01'::date"
+      ),
+      noJoinOrder,
+      keyed
+    )
+    aggregationsBy(on, "o_custkey") shouldBe 1
+    aggregationsBy(off, "o_custkey") shouldBe 0
+  }
+
+  test("keep the cheapest join order when the other one can't aggregate early either") {
+    // A selective customer join would drop most lines before they are aggregated
+    val (on, off) = check(
+      returnedLines(
+        "c_mktsegment = 'BUILDING' and o_orderdate >= '1996-01-01'::date and " +
+          "o_orderdate < '1996-04-01'::date"
+      ),
+      noJoinOrder,
+      keyed
+    )
+    on shouldBe off
+  }
+
+  private val tiedDates =
+    "l_returnflag = 'R' and o_orderdate >= '1996-01-01'::date and o_orderdate < '1996-04-01'::date"
+
+  test("revisit the join order when the key is held by a projected customer") {
+    // The declared key reaches the group keys through a projection and a subquery
+    val (on, off) = check(
+      s"""from {
+         |  from customer select c_custkey as ck, c_name, c_nationkey as cn
+         |} as c, orders, lineitem, nation
+         |where l_orderkey = o_orderkey and o_custkey = ck and cn = n_nationkey and ${tiedDates}
+         |group by ck, c_name, n_name
+         |select ck, c_name, n_name, sum(l_extendedprice * (1 - l_discount)) as revenue
+         |order by revenue desc, ck
+         |limit 20
+         |""".stripMargin,
+      noJoinOrder,
+      keyed
+    )
+    aggregationsBy(on, "o_custkey") shouldBe 1
+    aggregationsBy(off, "o_custkey") shouldBe 0
+  }
+
+  test("not revisit the join order when the group keys hold no declared key") {
+    val (on, off) = check(
+      s"""from customer, orders, lineitem, nation
+         |where l_orderkey = o_orderkey and o_custkey = c_custkey and c_nationkey = n_nationkey
+         |  and ${tiedDates}
+         |group by c_name, n_name
+         |select c_name, n_name, sum(l_extendedprice * (1 - l_discount)) as revenue
+         |order by revenue desc, c_name
+         |limit 20
+         |""".stripMargin,
+      noJoinOrder,
+      keyed
+    )
+    on shouldBe off
+  }
+
   private val noLookupProjection = keyed
     .engine
     .withOptimizer(options.withDisabled(Optimization.EagerLookupProjection))

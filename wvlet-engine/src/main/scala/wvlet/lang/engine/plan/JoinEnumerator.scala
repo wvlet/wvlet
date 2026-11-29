@@ -50,22 +50,33 @@ class JoinEnumerator(options: OptimizerOptions):
   def planWithRows[P, C, K](
       g: JoinGraph[P, C],
       search: JoinSearch[P, C, K]
-  ): Option[(P, List[C], Double)] =
+  ): Option[(P, List[C], Double)] = planWithCost(g, search).map(p => (p.tree, p.conds, p.rows))
+
+  /**
+    * The cheapest join tree, with its rows and cost. With `together` (a bitset of inputs, or 0),
+    * the cheapest one that joins those inputs with each other before any other input
+    */
+  def planWithCost[P, C, K](
+      g: JoinGraph[P, C],
+      search: JoinSearch[P, C, K],
+      together: Int = 0
+  ): Option[Planned[P, C]] =
     val n = g.inputs.size
     if n < 2 || n > MaxInputs then
       None
     else
       val (edges, groups) = keyGroups(g, search, analyze(g, search, partitionCost))
       val full            = (1 << n) - 1
-      solve(g, edges, groups).map(dp =>
-        (build(g, search, edges, dp, full), constants(g), dp.rows(full))
+      solve(g, edges, groups, together).map(dp =>
+        Planned(build(g, search, edges, dp, full), constants(g), dp.rows(full), dp.cost(full))
       )
 
   /** The best join of each input set, by bitset, or None if the full set has no plan */
   private def solve[P, C](
       g: JoinGraph[P, C],
       edges: IndexedSeq[Edge],
-      groups: IndexedSeq[KeyGroup]
+      groups: IndexedSeq[KeyGroup],
+      together: Int
   ): Option[Table] =
     val n    = g.inputs.size
     val full = (1 << n) - 1
@@ -78,7 +89,9 @@ class JoinEnumerator(options: OptimizerOptions):
     var pairs = 0
     var s     = 3
     while s <= full && pairs <= PairBudget do
-      if Integer.bitCount(s) > 1 then
+      // With `together`, no set that cuts it: disjoint from it, inside it, or around it
+      val keeps = (s & together) == 0 || within(s, together) || within(together, s)
+      if Integer.bitCount(s) > 1 && keeps then
         // Halves containing the lowest input of s, so that each unordered pair is visited once
         val low = Integer.lowestOneBit(s)
         val ext = s & ~low
@@ -495,6 +508,9 @@ object JoinEnumerator:
     * The most csg-cmp pairs to cost, as in DuckDB; denser graphs are left to the greedy search
     */
   val PairBudget: Int = 10000
+
+  /** A join tree, the conditions left to apply over it, and its estimated rows and cost */
+  case class Planned[P, C](tree: P, conds: List[C], rows: Double, cost: Double)
 
   /** Best plans by input bitset */
   private[plan] class Table(size: Int):

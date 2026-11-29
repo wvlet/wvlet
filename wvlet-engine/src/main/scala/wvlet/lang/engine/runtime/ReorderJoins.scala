@@ -20,6 +20,7 @@ import wvlet.lang.engine.expr.ColRef
 import wvlet.lang.engine.expr.Compare
 import wvlet.lang.engine.plan.CardinalityEstimator
 import wvlet.lang.engine.plan.JoinEdge
+import wvlet.lang.engine.plan.JoinEnumerator
 import wvlet.lang.engine.plan.JoinGraph
 import wvlet.lang.engine.plan.JoinOrderOptimizer
 import wvlet.lang.engine.plan.JoinSearch
@@ -164,6 +165,36 @@ object ReorderJoins extends Pass:
 
   /** The join tree of an [[RuntimePlan.InnerJoins]] node without LEFT joins to move */
   private def orderTree(j: InnerJoins, ctx: OptimizerContext): (RuntimePlan, Double) =
+    val options                 = ctx.options
+    val graph                   = joinGraph(j, ctx)
+    val (tree, remaining, rows) = JoinOrderOptimizer(options).planWithRows(graph, Search(options))
+    (withConditions(tree, remaining), rows)
+
+  private def withConditions(tree: RuntimePlan, conds: List[BExpr]): RuntimePlan =
+    if conds.isEmpty then
+      tree
+    else
+      Filter(tree, and(conds))
+
+  /**
+    * The cost of the cheapest join tree of `j` by exact search, and the cheapest tree that joins
+    * the inputs `together` (a bitset) first
+    */
+  private[runtime] def exactTrees(
+      j: InnerJoins,
+      together: Int,
+      ctx: OptimizerContext
+  ): Option[(Double, JoinEnumerator.Planned[RuntimePlan, BExpr])] =
+    val graph      = joinGraph(j, ctx)
+    val search     = Search(ctx.options)
+    val enumerator = JoinEnumerator(ctx.options)
+    for
+      best <- enumerator.planWithCost(graph, search)
+      tree <- enumerator.planWithCost(graph, search, together)
+    yield (best.cost, tree.copy(tree = withConditions(tree.tree, tree.conds), conds = Nil))
+
+  /** The join graph of the inputs of `j`, filtered by the conditions over one input */
+  private def joinGraph(j: InnerJoins, ctx: OptimizerContext): JoinGraph[RuntimePlan, BExpr] =
     val options = ctx.options
     val inputs  = j.inputs
     val owner   = inputs.indices.flatMap(i => inputs(i).output.map(_.id -> i)).toMap
@@ -211,7 +242,7 @@ object ReorderJoins extends Pass:
             JoinEdge(c.cond, r, sides)
         }
         .toList
-    val graph = JoinGraph(
+    JoinGraph(
       pushed.map(_._1),
       pushed.map(_._2),
       if options.isEnabled(Optimization.ImpliedJoinEqualities) then
@@ -219,13 +250,8 @@ object ReorderJoins extends Pass:
       else
         edges
     )
-    val (tree, remaining, rows) = JoinOrderOptimizer(options).planWithRows(graph, Search(options))
-    if remaining.isEmpty then
-      (tree, rows)
-    else
-      (Filter(tree, and(remaining)), rows)
 
-  end orderTree
+  end joinGraph
 
   /**
     * `edges` with the equalities that follow from their column equalities
