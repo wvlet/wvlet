@@ -28,6 +28,15 @@ Run one spec file with `./sbt "runnerJVM/testOnly *RunnerSpecBasic -- spec:basic
 - Agent docs and the bundled skill have their own snippet and freshness tests; see [agent docs](agent-docs.md).
 - Compiler performance: compare before and after with `WVLET_TYPER_BENCH=1 ./sbt "langJVM/testOnly *TyperBench"` (a log-only timing probe, ignored without the variable).
 
+## Verification modes
+
+`VerificationModesTest` (JVM) reruns spec/basic and TPC-H in other execution modes: parallel at any size, sequential, spilling, without pruning, unoptimized, with random sets of optimizations off, and over other Parquet layouts. Each result must have the same raw values as the default mode (`RawRows`: types, value classes, scales, the sign of zero) and the same rows as DuckDB. Each select item or aggregate computed alone must equal its column of the whole query (`Decomposition`).
+
+- The report in `target/verification-modes/` counts, per mode, the queries compared, compared with the default mode only (DuckDB rejects them), empty, skipped with a reason, and failed. The floors on compared queries only go up.
+- A failure prints the mode's disabled optimizations (`WVLET_ENGINE_OPTIMIZER_DISABLED` takes the same names), properties, and spill threshold.
+- `WVLET_ENGINE_VERIFY=all ./sbt "engineJVM/testOnly *VerificationModesTest"` also runs TPC-DS and 20 random sets; with it, `EngineConformance.compare` reruns each query in every mode, so it works on any conformance class (`*ConformanceTest`). Add `WVLET_ENGINE_PARALLELISM=<n>` for another thread count. Not for PR runs.
+- The modes that would need a production hook, and what each would cost, are in [the plan](../plans/2026-11-29-verification-modes.md#modes-that-need-a-hook).
+
 ## Running tests
 
 - Debug logs: append `-- -l debug`, e.g. `./sbt "langJVM/testOnly *Test -- -l debug"`. SQL generator trace: `-L *GenSQL=trace`.
