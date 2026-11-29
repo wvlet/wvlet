@@ -37,21 +37,33 @@ trait VExpr:
 
 object VExpr:
   /**
-    * A constant as signature text: as is, or quoted SQL-style when its text could read as NULL, an
-    * empty value, or more than one value or expression (`'x:string),lit(y'` against `'x', 'y'`).
-    * Passes match conditions by signature (FactorOr, PushDownFilters), so the text must tell
-    * different values apart. Lists and maps print their elements the same way
+    * A constant of a known type as signature text: as is, or quoted SQL-style when its text could
+    * read as NULL, an empty value, or more than one value or expression (`'x:string),lit(y'`
+    * against `'x', 'y'`). Passes match conditions by signature (FactorOr, PushDownFilters), so the
+    * text must tell different values apart. A value whose type doesn't settle its class takes
+    * [[ValueText.typed]] instead
     */
   def valueSig(v: Any): String =
     v match
-      case s: String if s.isEmpty || s == "null" || s.exists(ch => ",'()[]{}:".indexOf(ch) >= 0) =>
-        s"'${s.replace("'", "''")}'"
-      case xs: Seq[?] =>
-        xs.map(valueSig).mkString("[", ",", "]")
-      case m: Map[?, ?] =>
-        m.map((k, x) => s"${valueSig(k)}:${valueSig(x)}").mkString("{", ",", "}")
+      case s: String if s.isEmpty || s == "null" || s.exists(ValueText.isDelimiter) =>
+        ValueText.quoted(s)
+      case _: String | null =>
+        String.valueOf(v)
+      case _: Iterable[?] | _: Array[?] =>
+        ValueText.typed(v)
+      case d: Double =>
+        ValueText.double(d)
       case other =>
         String.valueOf(other)
+
+  /** A constant of type `t` as signature text */
+  def valueSig(v: Any, t: PType): String =
+    if t == PType.AnyT then
+      ValueText.typed(v)
+    else
+      valueSig(v)
+
+end VExpr
 
 /** A reference to an input column */
 case class ColRef(index: Int, ptype: PType, name: String) extends VExpr:
@@ -73,8 +85,34 @@ case class Const(value: Any, ptype: PType) extends VExpr:
       cached = v
       v
 
-  def sig: String                  = s"lit(${VExpr.valueSig(value)}:${ptype})"
+  def sig: String                  = s"lit(${text}:${ptype})"
   override def isConstant: Boolean = true
+
+  // Passes match expressions by == too (CommonSubexpressions), and Scala's == takes List(1) and
+  // List(1L), or 0.0 and -0.0 in a list, as equal: a value whose type doesn't settle its class is
+  // compared as it is written
+  private def text: String = VExpr.valueSig(value, ptype)
+
+  override def equals(o: Any): Boolean =
+    o match
+      case c: Const =>
+        (c eq this) ||
+        c.ptype == ptype && (
+          if ptype == PType.AnyT then
+            c.text == text
+          else
+            c.value == value
+        )
+      case _ =>
+        false
+
+  override def hashCode: Int =
+    if ptype == PType.AnyT then
+      text.hashCode
+    else
+      31 * value.## + ptype.hashCode
+
+end Const
 
 /** Evaluate a row-wise function: the fallback path for functions without a vector kernel */
 case class RowFn(
@@ -308,7 +346,7 @@ case class InList(
         Iterator("null")
       else
         Iterator.empty
-    val vs = values.iterator.map(VExpr.valueSig) ++ nullMarker
+    val vs = values.iterator.map(VExpr.valueSig(_, child.ptype)) ++ nullMarker
     s"in(${child.sig},${vs.mkString(",")},${negate})"
 
   // The substring the values are compared against by region, when `substringRegions` applies

@@ -396,7 +396,10 @@ The model proves today's behavior. These are left for follow-ups:
   signature have the same value (`FaithfulOn`). The fixture replays the collisions found in
   `InList.sig` (a NULL value, and values joined with commas) and in `Const.sig` (the text
   `'null'` against a NULL). The signatures that print user text (`Const`, `InList`, `LikeExpr`)
-  quote a string whose text could read as other syntax (`VExpr.valueSig`), and `LikeExpr.sig`
+  quote a string whose text could read as other syntax (`VExpr.valueSig`), values whose type
+  doesn't settle their class (nested values, type any) are written with it (`ValueText.typed`,
+  which the model cannot state; `EngineExpressionIdentityTest` replays `[10]` against `['10']`),
+  and `LikeExpr.sig`
   includes the ESCAPE character; `FactorOrConformanceTest` replays the `coalesce` and LIKE cases
   the model cannot state. Function names (`RowFn`) are not user text.
 - Expressions are deterministic and total in the model: a volatile function (`random()`) under

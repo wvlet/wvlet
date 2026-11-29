@@ -28,7 +28,7 @@ trait KeyedFn extends (Array[Any] => Any):
 object KeyedFn:
   /** The function `f` of the row and of the values `values`, which `f` holds */
   def apply(values: Any*)(f: Array[Any] => Any): KeyedFn = Fn(
-    values.map(VExpr.valueSig).mkString(","),
+    values.map(ValueText.typed).mkString(","),
     f
   )
 
