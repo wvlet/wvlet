@@ -1414,6 +1414,27 @@ enum Optimization(val name: String):
     */
   case BoundNestedLoops extends Optimization("bound_nested_loops")
 
+  /**
+    * A spilled hash join build (`spill_join`) with more than
+    * [[wvlet.lang.engine.exec.RowKeyFilter.MaxKeys]] rows gives its probe scans the bitmap filter
+    * that `large_build_row_filter` gives an in-memory one, filled while the build routes its rows,
+    * instead of the range alone. TPC-H q9 at SF100 with -Xmx12g: when the 4.3M-row build of green
+    * parts' partsupp rows spilled, 413M instead of 22M lineitem rows went on to the orders join.
+    * Changes no plan, and nothing when the build fits. No effect without `large_build_row_filter`
+    */
+  case SpilledBuildRowFilter extends Optimization("spilled_build_row_filter")
+
+  /**
+    * A hash join build that was refused memory while it read its input, but wrote no partition out
+    * in the end, is an in-memory build again instead of a spilled one (`spill_join`). Builds read
+    * at the same time, so a small one can be refused in the few ms in which a large one fills the
+    * spill threshold, before that one spills and returns its memory; marked spilled, it lost its
+    * exact filters, and two spilled builds in one pipeline run their spill tail on one thread.
+    * TPC-H q9 at SF100 took 32-50 s instead of 8 s in about half of its runs with -Xmx10g to 16g.
+    * Changes no plan
+    */
+  case UnspillUnevictedBuild extends Optimization("unspill_unevicted_build")
+
 end Optimization
 
 object Optimization:

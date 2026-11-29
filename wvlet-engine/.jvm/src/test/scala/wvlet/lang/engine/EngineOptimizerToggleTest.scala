@@ -388,6 +388,12 @@ class EngineOptimizerToggleTest extends UniTest:
     // JoinSpillTest checks spilled joins with and without the Bloom filter
     Optimization.SpillJoinProbeBloom ->
       "Changes which probe rows of a spilled join go to files, not the plan",
+    // SpilledBuildTest checks the spilled build's filters
+    Optimization.SpilledBuildRowFilter ->
+      "Changes which per-row filter a spilled join build sets, not the plan",
+    // SpilledBuildTest checks which builds return to memory
+    Optimization.UnspillUnevictedBuild ->
+      "Changes which join builds count as spilled, not the plan",
     // JoinSpillTest checks that split spill tails build their partitions without hanging
     Optimization.SpillTailLocalBuilds ->
       "Changes which threads build spilled partitions' joins, not the plan",
