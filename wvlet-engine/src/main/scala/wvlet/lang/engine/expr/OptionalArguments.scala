@@ -31,14 +31,15 @@ private[expr] object OptionalArguments:
 
   /** Remove the characters (code points) in `chars` from the ends of `s` */
   def trim(s: String, chars: String, left: Boolean, right: Boolean): String =
-    val set   = chars.codePoints().toArray
     var begin = 0
     var end   = s.length
+    // indexOf of a code point: it doesn't match half of a surrogate pair
+    def removed(c: Int) = chars.indexOf(c) >= 0
     if left then
-      while begin < end && set.contains(s.codePointAt(begin)) do
+      while begin < end && removed(s.codePointAt(begin)) do
         begin += Character.charCount(s.codePointAt(begin))
     if right then
-      while begin < end && set.contains(s.codePointBefore(end)) do
+      while begin < end && removed(s.codePointBefore(end)) do
         end -= Character.charCount(s.codePointBefore(end))
     s.substring(begin, end)
 
