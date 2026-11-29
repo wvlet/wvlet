@@ -42,7 +42,7 @@ object ParquetFooterCache:
     * The footer of one version of a file (its `size` and `lastModified` in epoch milliseconds),
     * with the column statistics of its first [[ParquetFile]], computed once
     */
-  final class Entry private[ParquetFooterCache] (
+  final class Entry private[catalog] (
       val size: Long,
       val lastModified: Long,
       val metadata: FileMetaData

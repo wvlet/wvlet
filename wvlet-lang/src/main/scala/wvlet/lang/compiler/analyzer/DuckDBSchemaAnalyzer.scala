@@ -14,6 +14,7 @@
 package wvlet.lang.compiler.analyzer
 
 import wvlet.lang.compiler.analyzer.duckdb.DuckDB
+import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.model.RelationType
 
 /**
@@ -47,6 +48,7 @@ object DuckDBAnalyzer:
 
   /** Same as [[guessSchema]] for a path whose extension has already been classified */
   def guessSchema(path: String, dataFile: Option[DataFilePath]): RelationType =
+    RemoteAccess.checkReference(path)
     dataFile match
       case Some(f) if usesJsonAnalyzer(path, f) =>
         JSONAnalyzer.analyzeJSONFile(path, f)

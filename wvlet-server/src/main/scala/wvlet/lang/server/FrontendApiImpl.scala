@@ -36,7 +36,7 @@ class FrontendApiImpl(queryService: QueryService, workEnv: WorkEnv)
     )
 
   override def submitQuery(request: QueryRequest): QueryResponse =
-    debug(s"Received:\n${request}")
+    debug(s"Received:\n${wvlet.lang.api.UrlRedaction.redact(request.toString)}")
     val resp = queryService.enqueue(request)
     resp
 

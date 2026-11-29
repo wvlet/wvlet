@@ -1,0 +1,286 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.engine.catalog
+
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.UrlRedaction
+import wvlet.lang.api.WvletLangException
+import wvlet.lang.compiler.remote.RemoteAccess
+import wvlet.lang.compiler.remote.RemoteLocation
+import wvlet.lang.engine.exec.RemoteCall
+import wvlet.uni.cloud.CloudErrorCode
+import wvlet.uni.cloud.CloudException
+import wvlet.uni.cloud.parquet.ParquetException
+import wvlet.uni.cloud.storage.StorageErrorCode
+import wvlet.uni.http.Http
+import wvlet.uni.http.HttpChannel
+import wvlet.uni.http.HttpClientConfig
+import wvlet.uni.http.HttpException
+import wvlet.uni.http.HttpMethod
+import wvlet.uni.http.Request
+import wvlet.uni.http.Response
+
+/** One version of a remote object: every read of a query must find it unchanged */
+private[catalog] case class ObjectVersion(
+    size: Long,
+    etag: Option[String],
+    lastModified: Option[String]
+):
+  /** The ETag, when it is a strong one: equal ones promise equal bytes */
+  val strongETag: Option[String] = etag.filter(e =>
+    e.length > 2 && e.startsWith("\"") && e.endsWith("\"")
+  )
+
+  /** Whether the answer `r` to a read comes from another version, as far as its headers tell */
+  def differsFrom(r: Response): Boolean =
+    def weak(e: String) = e.stripPrefix("W/")
+    val other           = r.header("ETag")
+    val otherETag       =
+      // An answer without the ETag can't be told to be of the version
+      strongETag.isDefined && other.isEmpty ||
+        etag.zip(other).exists((a, b) => a != b && (strongETag.isDefined || weak(a) != weak(b)))
+    val otherTime =
+      strongETag.isEmpty && lastModified.zip(r.header("Last-Modified")).exists((a, b) => a != b)
+    val otherSize = RemoteHttp.contentRange(r).flatMap(_._2).exists(_ != size)
+    otherETag || otherTime || otherSize
+
+/**
+  * HTTP requests to remote files, without uni's client on top of the channel: a redirect is
+  * followed only where the [[RemoteAccess]] policy allows it, and no message quotes a URL's query
+  * string, a response body, or a header.
+  */
+private[catalog] object RemoteHttp:
+  private val MaxAttempts  = 4
+  private val MaxRedirects = 5
+
+  /** A server that doesn't say it answers ranges sends files up to this size whole */
+  private val MaxWholeFile = 64L * 1024 * 1024
+
+  lazy val config: HttpClientConfig     = Http.client.noFollowRedirects.noRetry
+  private lazy val channel: HttpChannel = config.channelFactory.newChannel
+
+  private def isTransient(status: Int): Boolean =
+    status == 408 || status == 429 || status == 500 || status == 502 || status == 503 ||
+      status == 504
+
+  /** Send `req` once or, after transient failures, up to [[MaxAttempts]] times */
+  def send(req: Request): Response =
+    def attempt(n: Int): Response =
+      def again(): Response =
+        RemoteCall.pause(100L << n)
+        attempt(n + 1)
+      val last   = n + 1 >= MaxAttempts
+      val result =
+        try
+          Right(channel.send(req, config))
+        catch
+          case e: java.io.IOException =>
+            Left(e)
+          case e: HttpException if e.isRetryable =>
+            Left(e)
+      result match
+        case Right(r) if isTransient(r.statusCode) && !last =>
+          again()
+        case Right(r) =>
+          r
+        case Left(_) if !last =>
+          again()
+        case Left(e) =>
+          throw e
+    attempt(0)
+
+  /** Send a request to `from`, following redirects the policy allows; the answer and its origin */
+  def follow(
+      from: RemoteLocation,
+      method: HttpMethod,
+      headers: Seq[(String, String)]
+  ): (Response, RemoteLocation) =
+    def hop(l: RemoteLocation, redirects: Int): (Response, RemoteLocation) =
+      RemoteAccess.check(l)
+      val req =
+        headers.foldLeft(Request(method, l.url).setHeader("Accept-Encoding", "identity"))((r, h) =>
+          r.setHeader(h._1, h._2)
+        )
+      val resp = send(req)
+      resp.statusCode match
+        case 301 | 302 | 303 | 307 | 308 =>
+          if redirects >= MaxRedirects then
+            throw StatusCode
+              .QUERY_EXECUTION_FAILURE
+              .newException(s"Too many redirects from ${from}")
+          val target = resp
+            .header("Location")
+            .getOrElse(throw failed(from, s"HTTP ${resp.statusCode} without a location"))
+          hop(l.redirectTo(target), redirects + 1)
+        case _ =>
+          (resp, l)
+    hop(from, 0)
+
+  def rangeHeader(offset: Long, length: Int): String = s"bytes=${offset}-${offset + length - 1}"
+
+  /** The first byte and the total size, if given, in `Content-Range: bytes 0-9/100` */
+  def contentRange(r: Response): Option[(Long, Option[Long])] = r
+    .header("Content-Range")
+    .flatMap { v =>
+      v.trim.toLowerCase.stripPrefix("bytes").trim.split("[-/]") match
+        case Array(first, _, total) =>
+          first.trim.toLongOption.map(f => (f, total.trim.toLongOption))
+        case _ =>
+          None
+    }
+
+  /** The current version of `loc`, and where its redirects lead */
+  def probe(loc: RemoteLocation): (ObjectVersion, RemoteLocation) =
+    val (head, at)                       = follow(loc, HttpMethod.HEAD, Nil)
+    def version(r: Response, size: Long) = ObjectVersion(
+      size,
+      r.header("ETag"),
+      r.header("Last-Modified")
+    )
+    val size = head
+      .header("Content-Length")
+      .flatMap(_.trim.toLongOption)
+      .filter(_ => head.isSuccessful)
+    def isEncoded = head.header("Content-Encoding").exists(e => !e.equalsIgnoreCase("identity"))
+    size match
+      case Some(n) if !isEncoded =>
+        val ranges = head.header("Accept-Ranges").map(_.trim.toLowerCase)
+        if ranges.contains("none") || ranges.isEmpty && n > MaxWholeFile then
+          throw noRanges(loc)
+        (version(head, n), at)
+      // The size is unknown, or HEAD isn't answered (a URL may be good for GET only)
+      case _ if head.isSuccessful || Set(400, 401, 403, 405, 501)(head.statusCode) =>
+        val (r, at) = follow(loc, HttpMethod.GET, Seq("Range" -> "bytes=0-0"))
+        if !r.isSuccessful then
+          throw status(loc, r.statusCode)
+        contentRange(r) match
+          case Some((0, Some(total))) if r.statusCode == 206 =>
+            (version(r, total), at)
+          case _ =>
+            throw noRanges(loc)
+      case _ =>
+        throw status(loc, head.statusCode)
+
+  end probe
+
+  /** The bytes `[offset, offset + length)` in `r`, the answer to a ranged GET of `loc` */
+  def rangeBody(
+      loc: RemoteLocation,
+      version: ObjectVersion,
+      r: Response,
+      offset: Long,
+      length: Int
+  ): Array[Byte] =
+    if r.statusCode == 412 || r.statusCode == 416 then
+      throw changed(loc)
+    if !r.isSuccessful then
+      throw status(loc, r.statusCode)
+    if version.differsFrom(r) then
+      throw changed(loc)
+    val bytes = r.contentAsBytes.getOrElse(Array.emptyByteArray)
+    if r.statusCode == 206 then
+      if !contentRange(r).exists(_._1 == offset) || bytes.length != length then
+        throw failed(loc, s"asked for ${length} bytes at ${offset}, but got another range")
+      bytes
+    else if bytes.length.toLong == version.size && offset + length <= bytes.length then
+      // The server ignores ranges and sent the whole file
+      java.util.Arrays.copyOfRange(bytes, offset.toInt, offset.toInt + length)
+    else
+      throw noRanges(loc)
+
+  def failed(loc: RemoteLocation, why: String): WvletLangException = StatusCode
+    .QUERY_EXECUTION_FAILURE
+    .newException(s"Failed to read ${loc}: ${why}")
+
+  def changed(loc: RemoteLocation): WvletLangException = failed(
+    loc,
+    "it changed while the query was reading it. Run the query again"
+  )
+
+  private def noRanges(loc: RemoteLocation): WvletLangException = failed(
+    loc,
+    "the server doesn't support range requests"
+  )
+
+  def notFound(loc: RemoteLocation): WvletLangException = StatusCode
+    .FILE_NOT_FOUND
+    .newException(s"${loc} is not found")
+
+  private def denied(loc: RemoteLocation, code: String): WvletLangException = StatusCode
+    .PERMISSION_DENIED
+    .newException(s"Access to ${loc} was denied (${code})")
+
+  private def status(loc: RemoteLocation, code: Int): WvletLangException =
+    code match
+      case 404 | 410 =>
+        notFound(loc)
+      case 401 | 403 =>
+        denied(loc, s"HTTP ${code}")
+      case _ =>
+        failed(loc, s"HTTP ${code}")
+
+  /**
+    * The error of a query for a failed read of `loc`. Built from codes only, with no cause: what a
+    * server or an SDK says may quote a signed URL, an account, or a role
+    */
+  def error(loc: RemoteLocation, e: Throwable): Throwable =
+    val causes = Iterator.iterate(e)(_.getCause).takeWhile(_ != null).take(10).toSeq
+    causes
+      .collectFirst {
+        case w: WvletLangException =>
+          w
+        case i: InterruptedException =>
+          i
+        case c: CloudException =>
+          ofCloud(loc, c)
+        case h: HttpException if h.statusCode.isDefined =>
+          status(loc, h.statusCode.get)
+        case v: VirtualMachineError =>
+          v
+      }
+      .getOrElse(failed(loc, reason(e)))
+
+  private def ofCloud(loc: RemoteLocation, e: CloudException): WvletLangException =
+    val code = e.code.filter(c => c.isLetterOrDigit || c == '.' || c == '_').take(60)
+    (code, e.statusCode) match
+      case (CloudErrorCode.NoCredentials, _) =>
+        StatusCode
+          .UNAUTHENTICATED
+          .newException(
+            s"No AWS credentials found to read ${loc}. Set them up as for the AWS CLI, or set " +
+              "s3Anonymous: true in the connector for a public bucket"
+          )
+      case (StorageErrorCode.NoSuchKey | StorageErrorCode.NoSuchBucket, _) | (_, Some(404)) =>
+        notFound(loc)
+      case (_, Some(412)) =>
+        changed(loc)
+      case (StorageErrorCode.WrongRegion, _) =>
+        failed(loc, "the bucket is in another region. Set s3Region in the connector, or AWS_REGION")
+      case (_, Some(401 | 403)) =>
+        denied(loc, code)
+      case _ =>
+        failed(loc, code)
+
+  private def reason(e: Throwable): String =
+    val name = e.getClass.getSimpleName
+    // Other exceptions (of a URL that can't be parsed) may quote more than an IO error does
+    Option(e.getMessage)
+      .filter(_ => e.isInstanceOf[java.io.IOException] || e.isInstanceOf[ParquetException])
+      .flatMap(_.linesIterator.nextOption()) match
+      case Some(m) =>
+        s"${name}: ${UrlRedaction.redact(m).take(200)}"
+      case None =>
+        name
+
+end RemoteHttp

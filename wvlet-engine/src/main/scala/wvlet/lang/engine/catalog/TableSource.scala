@@ -14,6 +14,7 @@
 package wvlet.lang.engine.catalog
 
 import wvlet.lang.api.StatusCode
+import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.engine.exec.ScanDecodeBudget
 import wvlet.lang.engine.exec.TaskRunner
 import wvlet.lang.engine.vector.*
@@ -259,9 +260,49 @@ class ParquetSource(
     val folderFiles: Boolean = true,
     val datasetFiles: Boolean = true,
     val partitionRowFilters: Boolean = true,
-    val icebergRowGroups: Boolean = true
+    val icebergRowGroups: Boolean = true,
+    val s3: S3Settings = S3Settings.default
 ) extends TableSource:
-  override def key: Any = ("parquet", path)
+  /** Whether `path` is on https or an object store, read as [[RemoteFiles]] allows */
+  val isRemote: Boolean = RemoteAccess.isRemote(path)
+
+  // The version of a single remote file that this source reads, for its whole life
+  private lazy val remoteFile: RemoteFile =
+    if pinnedBy == null then
+      RemoteFiles.open(path, s3)
+    else
+      pinnedBy.remoteFile
+
+  // The source whose version this one reads, when a query reads one file under several names
+  private var pinnedBy: ParquetSource = null
+
+  /** This source, reading the version that `other` (of the same path) does */
+  private[engine] def sharing(other: ParquetSource): ParquetSource =
+    val s = ParquetSource(name, path, other.footerCache, declaredKeys, s3 = s3)
+    s.pinnedBy = other
+    s
+
+  /**
+    * Two sources of the same path and different S3 endpoints, or different versions, aren't the
+    * same data
+    */
+  override def key: Any =
+    if isRemote && isSingleFile then
+      ("parquet", remoteFile.cacheKey, remoteFile.version)
+    else if isRemote then
+      ("parquet", path, s3)
+    else
+      ("parquet", path)
+
+  /**
+    * A source in a catalog outlives a query, and one of a remote file reads one version: a query
+    * reads the file through a source of its own
+    */
+  def forQuery(cacheFooters: Boolean): ParquetSource =
+    if isRemote && isSingleFile then
+      ParquetSource(name, path, cacheFooters, declaredKeys, s3 = s3)
+    else
+      this
 
   // Keys of a sidecar file (`<name>.keys.json`, or `_keys.json` in a folder), read when first asked
   private lazy val sidecarKeys: TableKeys = TableKeys.forPath(path).over(schema.names)
@@ -276,7 +317,11 @@ class ParquetSource(
   override def foreignKeys: Seq[ForeignKey] = sidecarKeys.foreignKeys
 
   /** Whether `path` names one Parquet file, rather than a folder or a glob */
-  val isSingleFile: Boolean = path.endsWith(".parquet") && !path.exists(c => c == '*' || c == '{')
+  val isSingleFile: Boolean =
+    if isRemote then
+      RemoteFiles.isSingleFile(path)
+    else
+      path.endsWith(".parquet") && !path.exists(c => c == '*' || c == '{')
 
   // When the folder was last listed (System.nanoTime), how long until it is listed again, its
   // listing, and its files
@@ -430,7 +475,8 @@ class ParquetSource(
         folderFiles = false,
         datasetFiles,
         partitionRowFilters,
-        icebergRowGroups
+        icebergRowGroups,
+        s3
       )
 
   /** This source without `datasetFiles`: an Iceberg table is read through uni's dataset reader */
@@ -446,7 +492,8 @@ class ParquetSource(
         folderFiles,
         datasetFiles = false,
         partitionRowFilters,
-        icebergRowGroups
+        icebergRowGroups,
+        s3
       )
 
   /** This source without `partitionRowFilters`: a partitioned folder takes no row filter */
@@ -462,7 +509,8 @@ class ParquetSource(
         folderFiles,
         datasetFiles,
         partitionRowFilters = false,
-        icebergRowGroups
+        icebergRowGroups,
+        s3
       )
 
   /**
@@ -481,12 +529,15 @@ class ParquetSource(
         folderFiles,
         datasetFiles,
         partitionRowFilters,
-        icebergRowGroups = false
+        icebergRowGroups = false,
+        s3
       )
 
   /** Open the single file, through the footer cache when `cached` */
   private def openFile(cached: Boolean): ParquetFooterCache.Opened =
-    if cached then
+    if isRemote then
+      remoteFile.open(cached)
+    else if cached then
       ParquetFooterCache.open(path)
     else
       ParquetFooterCache.Opened(Parquet.open(path), None, false)
@@ -497,9 +548,14 @@ class ParquetSource(
       try f.schema
       finally f.close()
     else
-      val ds = ParquetSource.openDataset(path)
-      try ds.schema
-      finally ds.close()
+      val ds = ParquetSource.openDataset(path, s3)
+      try
+        ds.schema
+      catch
+        case e: Exception if isRemote =>
+          throw RemoteFiles.datasetError(path, e)
+      finally
+        ds.close()
 
   lazy val schema: Schema = Schema(
     parquetSchema.fields.map(f => Field(f.name, ParquetSource.ptypeOf(f), List(name)))
@@ -776,14 +832,21 @@ class ParquetSource(
             .synchronized(localStats.getOrElseUpdate((column, stat), compute))
             .asInstanceOf[Option[A]]
         case Some(v) =>
-          ParquetSource.cachedStat(path, column, stat, v) match
+          ParquetSource.cachedStat(statPath, column, stat, v) match
             case Some(d) =>
               d.asInstanceOf[Option[A]]
             case None =>
               // Computed outside the lock, so that a scan doesn't block other planners
               val d = compute
-              ParquetSource.putStat(path, column, stat, v, d)
+              ParquetSource.putStat(statPath, column, stat, v, d)
               d
+
+  // What the statistics of this file are cached under: a remote file's version is its ETag
+  private lazy val statPath: String =
+    if isRemote then
+      s"${remoteFile.cacheKey} ${remoteFile.version.etag.getOrElse("")}"
+    else
+      path
 
   // The file version (None: not trusted) and when it was read (System.nanoTime)
   @volatile
@@ -798,7 +861,10 @@ class ParquetSource(
   private def fileVersion(): Option[(Long, Long)] =
     val now     = System.nanoTime()
     val checked = checkedVersion
-    if checked != null && now - checked._1 < ParquetSource.VersionRecheckNanos then
+    if isRemote then
+      val v = remoteFile.version
+      v.strongETag.map(_ => (v.size, 0L))
+    else if checked != null && now - checked._1 < ParquetSource.VersionRecheckNanos then
       checked._2
     else
       val v = ParquetFooterCache
@@ -1045,8 +1111,16 @@ class ParquetSource(
         case Some(it) =>
           it
         case None =>
-          val ds = ParquetSource.openDataset(path)
-          ParquetSource.closing(ds.readBatches(options).map(batch), () => ds.close())
+          val ds      = ParquetSource.openDataset(path, s3)
+          val batches = ds.readBatches(options).map(batch)
+          ParquetSource.closing(
+            if isRemote then
+              RemoteFiles.guarded(path, batches)
+            else
+              batches
+            ,
+            () => ds.close()
+          )
     end if
 
   end scan
@@ -1359,7 +1433,28 @@ object ParquetSource:
     * refuses to read of an Iceberg table (ORC data files, encryption) is a NOT_IMPLEMENTED error
     * naming the table
     */
-  def openDataset(path: String): ParquetDataset =
+  def openDataset(path: String, s3: S3Settings = S3Settings.default): ParquetDataset =
+    if RemoteAccess.isRemote(path) then
+      openRemoteDataset(path, s3)
+    else
+      openLocalDataset(path)
+
+  private def openRemoteDataset(path: String, s3: S3Settings): ParquetDataset =
+    try
+      RemoteFiles.openDataset(path, s3, ParquetDatasetOptions.default)
+    catch
+      case e: Exception =>
+        throw RemoteFiles.datasetError(path, e)
+
+  private def unreadableTable(path: String, e: ParquetException) = StatusCode
+    .NOT_IMPLEMENTED
+    .newException(
+      s"The wvlet engine can't read the Iceberg table ${RemoteFiles.display(path)}: ${e
+          .getMessage}",
+      e
+    )
+
+  private def openLocalDataset(path: String): ParquetDataset =
     cachedPartitionTypes(path) match
       case Some(types) =>
         // Listed once with the types inferred before. A value that no longer parses, or a key
@@ -1426,12 +1521,7 @@ object ParquetSource:
       Parquet.dataset(path)
     catch
       case e: ParquetException if isIcebergPath(path) =>
-        throw StatusCode
-          .NOT_IMPLEMENTED
-          .newException(
-            s"The wvlet engine can't read the Iceberg table ${path}: ${e.getMessage}",
-            e
-          )
+        throw unreadableTable(path, e)
 
   private[catalog] def isIcebergPath(path: String): Boolean =
     path.endsWith(".metadata.json") || IcebergWriter.isTable(path)
@@ -1705,9 +1795,15 @@ class EngineCatalog:
     tables.remove(name.toLowerCase)
   }
 
-  def find(name: String): Option[TableSource] = tables.synchronized {
-    tables.get(name.toLowerCase)
-  }
+  def find(name: String): Option[TableSource] = tables
+    .synchronized(tables.get(name.toLowerCase))
+    .map {
+      // Whoever reads the table (a query, or a statement that rewrites it) reads its version of now
+      case p: ParquetSource =>
+        p.forQuery(cacheFooters = true)
+      case t =>
+        t
+    }
 
   def tableNames: Seq[String] = tables.synchronized(tables.values.map(_.name).toSeq)
 

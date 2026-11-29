@@ -2215,7 +2215,10 @@ private[gpu] object GpuPlans:
           case Values(columns, _) =>
             check(columns.nonEmpty && cfg.isEnabled(GpuFeature.UploadValues), "values")
           case Scan(src: ParquetSource, columns, _, _) =>
-            check(src.isSingleFile && columns.nonEmpty, s"multi-file or empty scan of ${src}")
+            check(
+              src.isSingleFile && !src.isRemote && columns.nonEmpty,
+              s"multi-file, remote, or empty scan of ${src}"
+            )
           case s: Scan =>
             Some(s"${node}: source ${s.source.getClass.getSimpleName}")
           case Filter(child, cond, _) =>

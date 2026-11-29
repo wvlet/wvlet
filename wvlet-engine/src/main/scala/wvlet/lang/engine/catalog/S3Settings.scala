@@ -1,0 +1,55 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.engine.catalog
+
+import wvlet.lang.api.WvletLangException
+import wvlet.lang.compiler.remote.RemoteLocation
+
+/**
+  * How to reach S3 or an S3-compatible store. What is unset comes from the standard AWS environment
+  * and profile. Credentials are never set here: they come from the AWS default chain, unless
+  * `anonymous`.
+  *
+  * @param region
+  *   the signing region
+  * @param endpoint
+  *   the URL of an S3-compatible service
+  * @param pathStyle
+  *   address objects as `endpoint/bucket/key` instead of `bucket.endpoint/key`
+  * @param anonymous
+  *   send unsigned requests, for public buckets
+  */
+case class S3Settings(
+    region: Option[String] = None,
+    endpoint: Option[String] = None,
+    pathStyle: Boolean = false,
+    anonymous: Boolean = false
+):
+  def withRegion(r: String): S3Settings     = copy(region = Some(r))
+  def noRegion(): S3Settings                = copy(region = None)
+  def withEndpoint(url: String): S3Settings = copy(endpoint = Some(url.stripSuffix("/")))
+  def noEndpoint(): S3Settings              = copy(endpoint = None)
+  def withPathStyle(b: Boolean): S3Settings = copy(pathStyle = b)
+  def withAnonymous(b: Boolean): S3Settings = copy(anonymous = b)
+
+object S3Settings:
+  val default: S3Settings = S3Settings()
+
+  /** Whether `url` can be an endpoint: http(s)://host[:port][/path], with no user info or query */
+  def isEndpoint(url: String): Boolean =
+    try
+      RemoteLocation.parse(url).isHttp
+    catch
+      case _: WvletLangException =>
+        false

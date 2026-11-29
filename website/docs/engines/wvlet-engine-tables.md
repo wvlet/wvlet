@@ -48,6 +48,23 @@ A folder of Parquet files may hold Hive partitions (`key=value/` sub-folders, as
 
 A folder's files may hold only some of its columns (columns added later, with the same types): a file without a column reads it as NULL. Local folders and Iceberg tables are read file by file in parallel, and an Iceberg table's manifest statistics skip the data files a filter excludes.
 
+### Remote Parquet files
+
+On the JVM, Native, and Node.js, the engine reads a single Parquet file on https or S3 by its path, in queries and in `tables`:
+
+```wvlet
+from 'https://data.example.com/orders.parquet'
+from 's3://bucket/sales/orders.parquet'
+```
+
+- Public https needs no setup. Plain `http://` is read only from localhost. A URL with a query string (such as a presigned URL) is not supported yet.
+- S3 uses the credentials the AWS CLI would use (environment, profile, SSO, or role). Keys are never read from a Wvlet profile.
+- Connector properties override the AWS environment: `s3Region`, `s3Endpoint` (an S3-compatible service; also `AWS_ENDPOINT_URL_S3`), `s3PathStyle` (`endpoint/bucket/key` addresses, as MinIO needs), and `s3Anonymous` (no credentials, for public buckets).
+- Only the needed byte ranges are read, so the server must support range requests.
+- A file that changes while a query reads it fails the query, if the server sends an ETag, as S3 does. With no ETag or a weak one, a change is noticed only by its size or Last-Modified time.
+- JSON and CSV files, and writing, are local only. Globs (`s3://bucket/dir/*.parquet`) and Iceberg `metadata.json` files on S3 are read by one thread.
+- A [server](../usage/remote-server.md#remote-files) reads remote files only where its operator allows them.
+
 ### Declaring table keys
 
 Parquet files carry no key information, so the engine can't tell a join on a composite primary key from a join on columns that merely share values. Declare keys in a sidecar JSON file and the join planner uses them to estimate multi-column joins: a join that covers a declared key of one side is estimated as a foreign key to that primary key, and a join on columns that are no key of either table as independent columns.

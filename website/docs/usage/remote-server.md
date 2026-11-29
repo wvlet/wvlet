@@ -74,6 +74,21 @@ The server runs a bounded number of queries at once and queues the rest; a clien
 wvlet server --port 9090 --max-running-queries 4 --max-queued-queries 100 --max-query-memory 2GB
 ```
 
+## Remote files
+
+A server reads no remote file (`https://`, `s3://`) by default, since its queries come from others and would use the server's network and AWS credentials. `--allow-remote <prefix>` (repeatable) allows the paths under a prefix:
+
+```bash
+wvlet server --allow-remote s3://bucket/sales/ --allow-remote https://data.example.com/
+```
+
+- A prefix ends with `/`, and the scheme, host, port, and path must all match. `http://` is accepted only for localhost.
+- A redirect is followed only to a location that is allowed too, so a host that redirects to a CDN needs both prefixes.
+- Anything else fails with `PERMISSION_DENIED`, including a connector's `tables` that name a path outside the prefixes.
+- Remote paths are never written.
+- Query strings and user info of URLs are hidden in the query list, errors, and event logs.
+- This covers file paths in Wvlet queries and what the wvlet engine reads. A DuckDB or Trino connector opens what its own table functions and raw SQL name: restrict it in that engine.
+
 ## Monitoring API
 
 The server's `FrontendApi` (uni RPC: `POST /wvlet.lang.api.v1.frontend.FrontendApi/<method>` with a JSON `{"request": {...}}` body) reports what it runs; the [web UI](./ui.md) polls it about once a second:

@@ -13,6 +13,7 @@
  */
 package wvlet.lang.runner
 
+import wvlet.lang.api.UrlRedaction
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.v1.flow.StageState
 import wvlet.lang.catalog.ConnectorConfig
@@ -124,7 +125,7 @@ class ModelBuilder(profile: Profile, workEnv: WorkEnv) extends AutoCloseable wit
         GenSQL
           .generateSaveSQL(save, ctx)
           .foreach { sql =>
-            workEnv.info(s"Building ${m.name}:\n${sql}")
+            workEnv.info(s"Building ${m.name}:\n${UrlRedaction.redact(sql)}")
             connectorProvider.getConnector(config).execute(sql)
           }
 

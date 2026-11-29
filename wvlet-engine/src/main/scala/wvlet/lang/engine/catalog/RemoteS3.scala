@@ -1,0 +1,149 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.engine.catalog
+
+import wvlet.lang.compiler.remote.RemoteLocation
+import wvlet.uni.cloud.AwsCredentialsProvider
+import wvlet.uni.cloud.storage.ObjectUri
+import wvlet.uni.cloud.storage.S3Config
+import wvlet.uni.cloud.storage.S3ObjectStore
+import wvlet.uni.http.HttpAsyncChannel
+import wvlet.uni.http.HttpChannel
+import wvlet.uni.http.HttpChannelFactory
+import wvlet.uni.http.HttpClientConfig
+import wvlet.uni.http.HttpMethod
+import wvlet.uni.http.Request
+import wvlet.uni.http.Response
+
+/**
+  * Reads of S3 objects through uni's [[S3ObjectStore]], which signs the requests. uni's ranged GET
+  * takes no condition, so the channel below it adds `If-Match` (S3 doesn't require that header to
+  * be signed) and checks the version of each answer.
+  */
+private[catalog] object RemoteS3:
+  // One per settings, so that a credentials provider keeps what it resolved
+  private val configs = scala.collection.mutable.HashMap.empty[S3Settings, S3Config]
+  // The region of a bucket that isn't in the configured one
+  private val regions = scala.collection.mutable.HashMap.empty[String, String]
+
+  /** uni's S3 config of `s`, with what is unset from the AWS environment and profile */
+  def config(s: S3Settings): S3Config = configs.synchronized {
+    configs.getOrElseUpdate(
+      s, {
+        val base     = S3Config.default.withPathStyle(s.pathStyle)
+        val endpoint = s
+          .endpoint
+          .orElse(sys.env.get("AWS_ENDPOINT_URL_S3").filter(_.nonEmpty))
+          .orElse(sys.env.get("AWS_ENDPOINT_URL").filter(_.nonEmpty))
+        val withEndpoint = endpoint.fold(base)(base.withEndpoint)
+        // Resolved once: it reads ~/.aws/config
+        val region = s.region.getOrElse(withEndpoint.resolvedRegion)
+        val c      = withEndpoint.withRegion(region)
+        if s.anonymous then
+          c.withCredentials(AwsCredentialsProvider.anonymous)
+        else
+          c
+      }
+    )
+  }
+
+  /** Use `c` for the settings `s`: for tests, which must not sign with the user's credentials */
+  private[engine] def setConfig(s: S3Settings, c: S3Config): Unit = configs.synchronized(
+    configs.put(s, c)
+  )
+
+  def uriOf(loc: RemoteLocation): ObjectUri = ObjectUri(loc.host, loc.path.drop(1), loc.scheme)
+
+  // Only AWS tells the region to use instead, and only where none was chosen
+  private def mayMove(s: S3Settings): Boolean =
+    s.region.isEmpty && s.endpoint.isEmpty && config(s).endpoint.isEmpty
+
+  private def store(loc: RemoteLocation, s: S3Settings, channel: Channel): S3ObjectStore =
+    val base = config(s)
+    val c    =
+      if mayMove(s) then
+        regions.synchronized(regions.get(loc.host)).fold(base)(base.withRegion)
+      else
+        base
+    S3ObjectStore(c.withHttpClient(RemoteHttp.config.withChannelFactory(channel)))
+
+  /** The current version of the object */
+  def probe(loc: RemoteLocation, s: S3Settings): ObjectVersion =
+    val channel = Channel(loc, None)
+    def head()  = store(loc, s, channel).head(uriOf(loc))
+    val info    =
+      try
+        head()
+      catch
+        case e: Exception =>
+          channel.otherRegion.filter(_ => mayMove(s)) match
+            case Some(r) =>
+              regions.synchronized(regions.put(loc.host, r))
+              head()
+            case None =>
+              throw e
+    info match
+      case Some(i) =>
+        ObjectVersion(i.size, i.etag, i.lastModified)
+      case None =>
+        throw RemoteHttp.notFound(loc)
+
+  /** A reader of `version` of the object */
+  def reader(
+      loc: RemoteLocation,
+      s: S3Settings,
+      version: ObjectVersion
+  ): (Long, Int) => Array[Byte] =
+    val st = store(loc, s, Channel(loc, Some(version)))
+    (offset, length) =>
+      val bytes = st.getRange(uriOf(loc), offset, length.toLong)
+      if bytes.length != length then
+        throw RemoteHttp.changed(loc)
+      bytes
+
+  /** Sends what the store signed, conditional on `version` */
+  private class Channel(loc: RemoteLocation, version: Option[ObjectVersion])
+      extends HttpChannelFactory
+      with HttpChannel:
+    @volatile
+    var otherRegion: Option[String] = None
+
+    override def newChannel: HttpChannel           = this
+    override def newAsyncChannel: HttpAsyncChannel =
+      throw UnsupportedOperationException("Asynchronous reads of S3 objects")
+
+    override def send(request: Request, config: HttpClientConfig): Response =
+      val conditional =
+        version
+          .flatMap(_.strongETag)
+          .filter(_ => request.method == HttpMethod.GET)
+          .fold(request)(request.setHeader("If-Match", _))
+      val r = RemoteHttp.send(conditional)
+      r.header("x-amz-bucket-region")
+        .filter(x => !r.isSuccessful && x.matches("[a-z0-9-]{1,40}"))
+        .foreach(x => otherRegion = Some(x))
+      version.foreach { v =>
+        if r.isSuccessful && v.differsFrom(r) then
+          throw RemoteHttp.changed(loc)
+        // Checked here, as uni's store returns only the bytes
+        if r.statusCode == 206 then
+          val first = RemoteHttp.contentRange(r).map(x => s"bytes=${x._1}-")
+          if !first.exists(f => request.header("Range").exists(_.startsWith(f))) then
+            throw RemoteHttp.failed(loc, "the answer is of another range")
+      }
+      r
+
+  end Channel
+
+end RemoteS3

@@ -691,6 +691,25 @@ class Planner(
     }
     names.foreach(n => sharedScanReads.get(n).foreach(k => cteRefCounts(n) = cteRefCounts(n) + k))
 
+  // The source of each remote file of this query, so that all its scans read one version
+  private val remoteSources = mutable.HashMap.empty[(String, S3Settings), ParquetSource]
+
+  private def pinned(s: TableSource): TableSource =
+    s match
+      case p: ParquetSource if p.isRemote && p.isSingleFile =>
+        remoteSources.synchronized {
+          val first = remoteSources.getOrElseUpdate(
+            (p.path, p.s3),
+            p.forQuery(enabled(Optimization.ParquetFooterCache))
+          )
+          if first.name == p.name then
+            first
+          else
+            p.sharing(first)
+        }
+      case other =>
+        other
+
   /** The source of a catalog table (not a CTE) */
   private[engine] def tableSource(name: String, fullName: String): TableSource = withFolderFiles(
     catalog
@@ -718,7 +737,7 @@ class Planner(
     * a catalog, so the toggles apply here, per planner
     */
   private def withFolderFiles(s: TableSource): TableSource =
-    s match
+    pinned(s) match
       case p: ParquetSource =>
         val folders =
           if enabled(Optimization.FolderFileScans) then

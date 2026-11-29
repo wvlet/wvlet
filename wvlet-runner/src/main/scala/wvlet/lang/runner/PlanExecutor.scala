@@ -13,6 +13,7 @@
  */
 package wvlet.lang.runner
 
+import wvlet.lang.api.UrlRedaction
 import wvlet.lang.api.StatusCode
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.InMemoryCatalog
@@ -91,12 +92,12 @@ class PlanExecutor(
   private def executeQuery(plan: LogicalPlan, limit: Int)(using context: Context): QueryResult =
     (plan, engineSessionOf(activeConfig)) match
       case (q: Relation, Some(session)) =>
-        workEnv.info(s"Executing on the wvlet engine:\n${q.pp}")
+        workEnv.info(s"Executing on the wvlet engine:\n${UrlRedaction.redact(q.pp)}")
         session.execute(q, limit, exactTotal = needsExactTotal)
       case (q: Relation, None) =>
         val generatedSQL = GenSQL.generateSQLFromRelation(q)
-        workEnv.info(s"Executing SQL:\n${generatedSQL.sql}")
-        debug(s"Executing SQL:\n${generatedSQL.sql}")
+        workEnv.info(s"Executing SQL:\n${UrlRedaction.redact(generatedSQL.sql)}")
+        debug(s"Executing SQL:\n${UrlRedaction.redact(generatedSQL.sql)}")
         given monitor: QueryProgressMonitor = context.queryProgressMonitor
         TableRows.fromCrossPlatformResult(activeConnector.execute(generatedSQL.sql), limit)
       case _ =>
@@ -122,8 +123,8 @@ class PlanExecutor(
     if WvletEngineSession.isInProcess(activeConfig) then
       throw WvletEngineSession.sqlNotSupported(sqls)
     sqls.foreach { sql =>
-      workEnv.info(s"Executing SQL:\n${sql}")
-      debug(s"Executing SQL:\n${sql}")
+      workEnv.info(s"Executing SQL:\n${UrlRedaction.redact(sql)}")
+      debug(s"Executing SQL:\n${UrlRedaction.redact(sql)}")
       given monitor: QueryProgressMonitor = context.queryProgressMonitor
       activeConnector.execute(sql)
     }

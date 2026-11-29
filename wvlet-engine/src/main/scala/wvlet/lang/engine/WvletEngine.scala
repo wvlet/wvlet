@@ -23,6 +23,7 @@ import wvlet.lang.compiler.codegen.CodeFormatterConfig
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.compiler.codegen.SqlGenerator
 import wvlet.lang.compiler.parser.SqlParser
+import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.engine.catalog.*
 import wvlet.lang.engine.exec.*
 import wvlet.lang.engine.plan.*
@@ -98,7 +99,8 @@ class WvletEngine(
     val memoryPool: MemoryPool = MemoryPool.process,
     val queryMemoryLimit: Option[Long] = None,
     val spillThreshold: Option[Long] = None,
-    val spillDirectory: Option[String] = None
+    val spillDirectory: Option[String] = None,
+    val s3: S3Settings = S3Settings.default
 ) extends LogSupport:
 
   private class DefaultResolver(using ctx: Context) extends SourceResolver:
@@ -106,13 +108,22 @@ class WvletEngine(
       .informationSchema(fullName)
 
     def fileSource(path: String): Option[TableSource] =
+      if RemoteAccess.isRemote(path) then
+        RemoteFiles.validate(path)
       val resolved = resolvePath(path)
       val lower    = path.toLowerCase
       val name     = path.split("[/\\\\]").last.takeWhile(_ != '.')
       if lower.endsWith(".parquet") || lower.contains("*.parquet") ||
         lower.endsWith(".metadata.json") || SourceIO.isDirectory(resolved)
       then
-        Some(ParquetSource(name, resolved, optimizer.isEnabled(Optimization.ParquetFooterCache)))
+        Some(
+          ParquetSource(
+            name,
+            resolved,
+            optimizer.isEnabled(Optimization.ParquetFooterCache),
+            s3 = s3
+          )
+        )
       else if lower.endsWith(".json") || lower.endsWith(".jsonl") || lower.endsWith(".ndjson") ||
         lower.endsWith(".json.gz") || lower.endsWith(".jsonl.gz")
       then
@@ -219,7 +230,8 @@ class WvletEngine(
       memoryPool: MemoryPool = memoryPool,
       queryMemoryLimit: Option[Long] = queryMemoryLimit,
       spillThreshold: Option[Long] = spillThreshold,
-      spillDirectory: Option[String] = spillDirectory
+      spillDirectory: Option[String] = spillDirectory,
+      s3: S3Settings = s3
   ): WvletEngine = WvletEngine(
     catalog,
     baseDir,
@@ -228,7 +240,8 @@ class WvletEngine(
     memoryPool,
     queryMemoryLimit,
     spillThreshold,
-    spillDirectory
+    spillDirectory,
+    s3
   )
 
   /** An engine running only the given planner optimizations, over the same catalog and folder */
@@ -260,6 +273,9 @@ class WvletEngine(
 
   /** An engine whose queries write spill files in a folder of their own under `dir` */
   def withSpillDirectory(dir: String): WvletEngine = copy(spillDirectory = Some(dir))
+
+  /** An engine reading `s3://` paths with these settings */
+  def withS3Settings(s: S3Settings): WvletEngine = copy(s3 = s)
 
   /** An engine whose queries spill under the system temp folder */
   def noSpillDirectory(): WvletEngine = copy(spillDirectory = None)

@@ -1,5 +1,7 @@
 package wvlet.lang.server
 
+import wvlet.lang.api.UrlRedaction
+import wvlet.lang.compiler.remote.{RemoteAccess, RemoteAccessPolicy}
 import wvlet.lang.api.v1.flow.FlowApi
 import wvlet.lang.api.v1.frontend.{FileApi, FrontendApi, FrontendRPC}
 import wvlet.lang.api.v1.task.TaskApi
@@ -91,7 +93,13 @@ case class WvletServerConfig(
       description =
         "How long wvlet-engine queries may stay over the memory pool size before the largest one fails (e.g. 10s, or off). default: 5s"
     )
-    lowMemoryKillerDelay: Option[String] = None
+    lowMemoryKillerDelay: Option[String] = None,
+    @option(
+      prefix = "--allow-remote",
+      description =
+        "Let queries read remote files under this prefix (e.g. s3://bucket/sales/ or https://data.example.com/). Repeatable. default: none"
+    )
+    allowRemote: Seq[String] = Nil
 ):
   lazy val workEnv: WorkEnv = WorkEnv(path = workDir)
 
@@ -109,6 +117,9 @@ case class WvletServerConfig(
         .getOrElse(c.noLowMemoryKiller())
     }
     c
+
+  /** What the server's queries may read remotely: only the paths under `--allow-remote` */
+  def remoteAccessPolicy: RemoteAccessPolicy = RemoteAccessPolicy.allowPrefixes(allowRemote)
 
   /** The folder of the daily query event logs (`query-events-yyyy-MM-dd.jsonl`) */
   def queryEventLogFolder: String = s"${workEnv.targetFolder}/logs"
@@ -163,7 +174,11 @@ object WvletServer extends LogSupport:
             Rx.single(successResponse(value, route))
       catch
         case NonFatal(e) =>
-          warn(s"RPC error on ${request.path}: ${e.getMessage}", e)
+          val msg = s"RPC error on ${request.path}: ${UrlRedaction.redact(e.getMessage)}"
+          if UrlRedaction.quotesSecret(e) then
+            warn(msg)
+          else
+            warn(msg, e)
           Rx.single(errorResponse(e))
 
     private def successResponse(value: Any, route: RPCRoute): Response = Response
@@ -286,6 +301,11 @@ object WvletServer extends LogSupport:
       profile
 
   def design(config: WvletServerConfig): Design =
+    // Before anything can run a query or open a connector's tables. A server's queries come from
+    // others, so this is never undone for the life of the process
+    RemoteAccess.setProcessPolicy(config.remoteAccessPolicy)
+    if config.allowRemote.nonEmpty then
+      info(s"Queries may read remote files under: ${config.remoteAccessPolicy}")
     // Bind the actual port that was acquired so downstream consumers of
     // WvletServerConfig observe the same port the Netty server is listening on.
     val port         = unusedPortFrom(config.port)

@@ -13,6 +13,7 @@
  */
 package wvlet.lang.runner.engine
 
+import wvlet.lang.api.UrlRedaction
 import wvlet.lang.api.Span
 import wvlet.lang.api.StatusCode
 import wvlet.lang.catalog.Catalog
@@ -23,6 +24,7 @@ import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.LocalFile
 import wvlet.lang.compiler.Name
 import wvlet.lang.compiler.SourceIO
+import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.compiler.codegen.GenSQL
 import scala.collection.mutable
 import wvlet.lang.engine.vector.ValueOps
@@ -39,6 +41,8 @@ import wvlet.lang.engine.catalog.JsonSource
 import wvlet.lang.engine.catalog.ManagedTable
 import wvlet.lang.engine.catalog.MemTable
 import wvlet.lang.engine.catalog.ParquetSource
+import wvlet.lang.engine.catalog.RemoteFiles
+import wvlet.lang.engine.catalog.S3Settings
 import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.catalog.GeneratedSource
 import wvlet.lang.engine.catalog.TpcdsGen
@@ -65,6 +69,8 @@ import scala.util.control.NonFatal
   *     partitioned Parquet directory)
   *   - `dataDir`: a folder whose data files and sub-folders are registered by name (file name
   *     without extension)
+  *   - `s3Region`, `s3Endpoint`, `s3PathStyle`, `s3Anonymous`: how to reach S3 ([[S3Settings]]).
+  *     Credentials come from the AWS default chain, never from the profile
   *   - `prepareTPCH`: `true` registers the eight TPC-H tables at scale factor `tpchScaleFactor`
   *     (default 0.01), generated while they're scanned ([[TpchGen]]), as the DuckDB connector's
   *     properties of the same names do. `prepareTPCDS` registers the 24 TPC-DS tables at
@@ -79,7 +85,21 @@ import scala.util.control.NonFatal
   * for this session only.
   */
 class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSupport:
-  val engine: WvletEngine = WvletEngine(baseDir = baseDir)
+  private val s3Settings: S3Settings =
+    val endpoint =
+      property("s3Endpoint", "an http(s) URL without user info")(s =>
+        Some(s).filter(u => S3Settings.isEndpoint(u))
+      )
+    val region =
+      property("s3Region", "a region name")(s => Some(s).filter(_.matches("[A-Za-z0-9-]+")))
+    S3Settings(
+      region,
+      endpoint.map(_.stripSuffix("/")),
+      pathStyle = booleanProperty("s3PathStyle"),
+      anonymous = booleanProperty("s3Anonymous")
+    )
+
+  val engine: WvletEngine = WvletEngine(baseDir = baseDir, s3 = s3Settings)
 
   private val catalogName = config.catalog.getOrElse(WvletEngineSession.connectorType)
   private val schemaName  = config.schema.getOrElse("main")
@@ -124,6 +144,13 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
     .get("warehouse")
     .map { dir =>
       val root = resolvePath(dir.toString)
+      if RemoteAccess.isRemote(root) then
+        throw StatusCode
+          .NOT_IMPLEMENTED
+          .newException(
+            s"warehouse of connector '${config.name}' must be a local folder: " +
+              RemoteFiles.display(root)
+          )
       if SourceIO.existsFile(root) && !SourceIO.isDirectory(root) then
         throw StatusCode
           .INVALID_ARGUMENT
@@ -136,7 +163,13 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
   registerBenchmarkTables()
   registerWarehouseTables()
 
+  // A rejected s3Endpoint may hold keys, so it is not printed
   private def property[A](key: String, expected: String)(parse: String => Option[A]): Option[A] =
+    def shown(v: Any): String =
+      if key == "s3Endpoint" then
+        ""
+      else
+        s": ${UrlRedaction.redact(v.toString)}"
     config
       .properties
       .get(key)
@@ -144,7 +177,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
         parse(v.toString).getOrElse(
           throw StatusCode
             .INVALID_ARGUMENT
-            .newException(s"${key} of connector '${config.name}' must be ${expected}: ${v}")
+            .newException(s"${key} of connector '${config.name}' must be ${expected}${shown(v)}")
         )
       }
 
@@ -239,11 +272,13 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
           m.foreach { case (name, path) =>
             val resolved = resolvePath(path.toString)
             val src      = WvletEngineSession
-              .sourceOf(name.toString, resolved, SourceIO.isDirectory(resolved))
+              .sourceOf(name.toString, resolved, SourceIO.isDirectory(resolved), s3Settings)
               .getOrElse(
                 throw StatusCode
                   .INVALID_ARGUMENT
-                  .newException(s"Unsupported data file for table ${name}: ${path}")
+                  .newException(
+                    s"Unsupported data file for table ${name}: ${RemoteFiles.display(resolved)}"
+                  )
               )
             register(src)
           }
@@ -782,11 +817,18 @@ object WvletEngineSession:
     * A table source for a path by its extension (same rules as file references in queries), or a
     * folder (Iceberg table or a directory of Parquet files)
     */
-  def sourceOf(name: String, path: String, isDirectory: Boolean): Option[TableSource] =
+  def sourceOf(
+      name: String,
+      path: String,
+      isDirectory: Boolean,
+      s3: S3Settings = S3Settings.default
+  ): Option[TableSource] =
+    if RemoteAccess.isRemote(path) then
+      RemoteFiles.validate(path)
     val lower                                   = path.toLowerCase
     def endsWithAny(suffixes: String*): Boolean = suffixes.exists(lower.endsWith)
     if isDirectory || endsWithAny(".parquet", ".metadata.json") || lower.contains("*.parquet") then
-      Some(ParquetSource(name, path))
+      Some(ParquetSource(name, path, s3 = s3))
     else if endsWithAny(".json", ".jsonl", ".ndjson", ".json.gz", ".jsonl.gz", ".ndjson.gz") then
       Some(JsonSource(name, path))
     else if endsWithAny(".csv", ".tsv", ".csv.gz", ".tsv.gz") then
