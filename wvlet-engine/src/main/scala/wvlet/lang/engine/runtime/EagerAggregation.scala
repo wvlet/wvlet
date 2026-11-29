@@ -101,7 +101,8 @@ object EagerAggregation extends Pass:
         outerCounts.foreach(_ => ctx.fired(Optimization.OuterCountPushdown.name))
         outerCounts.orElse(rewrite(a, ctx.options, newId)) match
           case Some(r) =>
-            ctx.fired(name)
+            if outerCounts.isEmpty then
+              ctx.fired(name)
             r
           case None =>
             val inJoin =

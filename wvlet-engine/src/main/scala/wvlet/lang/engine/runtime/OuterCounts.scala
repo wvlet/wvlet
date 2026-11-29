@@ -28,13 +28,16 @@ import wvlet.lang.engine.vector.PType
   *   - `count(*)` becomes `sum(coalesce(n, 1))`, as an unmatched P row is one joined row
   *
   * A conjunct of the ON condition over N's columns alone filters N before it is counted. When the
-  * group keys hold a declared unique key of P and the join keys are plain columns of N, each joined
-  * row is one group, and the outer aggregation is a projection of the coalesced counts: TPC-H q13
-  * counts its orders per `o_custkey` and joins them to the customers, without gathering and
-  * grouping `c_custkey` for 15M joined rows at SF10.
+  * group keys hold a declared unique key of P without NULLs ([[perRow]]) and the join keys are
+  * plain columns of N, each joined row is one group, and the outer aggregation is a projection of
+  * the coalesced counts: TPC-H q13 counts its orders per `o_custkey` and joins them to the
+  * customers, without gathering and grouping `c_custkey` for 15M joined rows at SF10.
   *
   * It fires when N's partial groups are estimated at most 1/[[EagerAggregation.MinReduction]] of
-  * its rows, and P keeps most of its rows, as [[EagerAggregation]] does.
+  * its rows, and, unless each joined row is one group, at most [[EagerAggregation.MinReduction]]
+  * times the outer groups. P must keep most of its rows, as [[EagerAggregation]] requires, and hold
+  * most of N's keys: the join's key filter no longer reaches N's scan, so a small P (ten customers
+  * of a million) would have every row of N counted.
   */
 private[runtime] object OuterCounts:
   import RuntimePlan.*
@@ -45,19 +48,19 @@ private[runtime] object OuterCounts:
       case j @ Join(left, right, kind @ (JoinKind.Left | JoinKind.Right), lk, rk, residual, _)
           if lk.nonEmpty && a.keys.nonEmpty && a.calls.nonEmpty &&
             (a.keys ++ lk ++ rk ++ residual).forall(EagerAggregation.deterministic) =>
-        val keepsLeft  = kind == JoinKind.Left
-        val (p, n, nk) =
+        val keepsLeft      = kind == JoinKind.Left
+        val (p, n, pk, nk) =
           if keepsLeft then
-            (left, right, rk)
+            (left, right, lk, rk)
           else
-            (right, left, lk)
+            (right, left, rk, lk)
         val pIds    = p.output.map(_.id).toSet
         val nCols   = n.output.map(c => c.id -> c).toMap
         val conds   = residual.toSeq.flatMap(r => FactorOr.conjuncts(r.expr)).map(BExpr(_))
         val applies =
           a.keys.forall(_.refs.subsetOf(pIds)) &&
             a.calls.forall(c => isRowCount(c) || countedColumn(c).exists(nCols.contains)) &&
-            conds.forall(c => c.refs.subsetOf(nCols.keySet) && cannotFail(c.expr)) &&
+            conds.forall(c => c.refs.subsetOf(nCols.keySet) && Selection.isSafe(c.expr)) &&
             EagerAggregation.retained(p, options)
         if !applies then
           None
@@ -75,10 +78,23 @@ private[runtime] object OuterCounts:
             }
           val rows = Stats.treeRows(n, options) * kept(n, conds, options)
           // Few outer groups aggregate cheaply after the join: finer partial groups don't repay
-          val min        = EagerAggregation.MinReduction
+          val min = EagerAggregation.MinReduction
+          // The keys of P, at most its rows
+          lazy val pKeys =
+            pk.map(_.expr)
+              .foldLeft(Option(1.0)) {
+                case (acc, c: ColRef) =>
+                  acc.flatMap(k =>
+                    EagerAggregation.distinct(p, ColumnId(c.index)).map(d => k * math.max(1.0, d))
+                  )
+                case _ =>
+                  None
+              }
+              .fold(Stats.treeRows(p, options))(math.min(_, Stats.treeRows(p, options)))
           lazy val outer = EagerAggregation.outerGroups(a)
           val reduces    = est.exists(e =>
-            e * min <= rows && (perRow(a, p, nk) || outer.forall(_ * min >= e))
+            e * min <= rows && pKeys >= EagerAggregation.MinRetention * e &&
+              (perRow(a, p, nk) || outer.forall(_ * min >= e))
           )
           Option.when(groups.nonEmpty && reduces)(push(a, j, keepsLeft, p, in, nk, groups, newId))
         end if
@@ -153,20 +169,30 @@ private[runtime] object OuterCounts:
 
   /**
     * The estimated fraction of n's rows the conditions keep. A NOT LIKE keeps the complement of
-    * what the LIKE is estimated to keep; [[Stats.selectivity]] takes the same default for both
+    * what the LIKE is estimated to keep; [[Stats.selectivity]] takes the same default for both;
+    * unless sampled values estimated the two apart
     */
   private def kept(n: RuntimePlan, conds: Seq[BExpr], options: OptimizerOptions): Double =
     val (notLikes, others) = conds.partitionMap(c =>
       c.expr match
         case l: LikeExpr if l.negate =>
-          Left(l.copy(negate = false))
-        case NotExpr(l: LikeExpr) if !l.negate =>
           Left(l)
+        case NotExpr(l: LikeExpr) if !l.negate =>
+          Left(l.copy(negate = true))
         case _ =>
           Right(JoinCondition(c))
     )
+    def selectivity(e: VExpr) = Stats.selectivity(n, JoinCondition(BExpr(e)), options)
     Stats.conjunctionSelectivity(n, others, options) *
-      notLikes.map(l => 1.0 - Stats.selectivity(n, JoinCondition(BExpr(l)), options)).product
+      notLikes
+        .map { l =>
+          val (like, notLike) = (selectivity(l.copy(negate = false)), selectivity(l))
+          if like == notLike then
+            1.0 - like
+          else
+            notLike
+        }
+        .product
 
   /**
     * Whether the join has one row per row of P, and each row of P is a group of its own: the group
@@ -189,10 +215,8 @@ private[runtime] object OuterCounts:
     p match
       case s: Scan =>
         val i = s.columns.indexWhere(_.id == id)
-        i >= 0 && s.source.noNulls(s.source.schema.fields(s.sourcePosition(i)).name)
+        i >= 0 && s.source.noNulls(s.sourceColumnName(i))
       case Filter(child, _, _) =>
-        noNulls(child, id)
-      case Sample(child, _) =>
         noNulls(child, id)
       case Project(child, exprs, columns) =>
         columns.indexWhere(_.id == id) match
@@ -204,8 +228,6 @@ private[runtime] object OuterCounts:
                 noNulls(child, ColumnId(c.index))
               case _ =>
                 false
-      case Join(left, right, JoinKind.Inner, _, _, _, _) =>
-        noNulls(left, id) || noNulls(right, id)
       case _ =>
         false
 
@@ -224,17 +246,5 @@ private[runtime] object OuterCounts:
         Some(ColumnId(r.index))
       case _ =>
         None
-
-  /** Whether `e` can't fail on a row of N that the join would not have matched */
-  private def cannotFail(e: VExpr): Boolean =
-    e match
-      case _: ColRef | _: Const =>
-        true
-      case _: Compare | _: AndExpr | _: OrExpr | _: NotExpr | _: IsNullExpr | _: LikeExpr =>
-        e.children.forall(cannotFail)
-      case InList(x, _, _, _, _) =>
-        cannotFail(x)
-      case _ =>
-        false
 
 end OuterCounts

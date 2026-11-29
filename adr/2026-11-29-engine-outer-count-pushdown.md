@@ -1,6 +1,6 @@
 # ADR: Count below an outer join instead of adding a groupjoin
 
-Date: 2026-11-29 · PR #PRNUM
+Date: 2026-11-29 · PR #2641
 
 ## Context
 
