@@ -126,12 +126,12 @@ class EngineConformance(
     results.result()
 
   /** How much of a nondeterministic query's result can be compared */
-  private enum Determinism:
+  private[engine] enum Determinism:
     case Full,
       RowCountOnly,
       SchemaOnly
 
-  private def determinism(q: Relation): Determinism =
+  private[engine] def determinism(q: Relation): Determinism =
     var d                            = Determinism.Full
     def weaken(x: Determinism): Unit =
       if x.ordinal > d.ordinal then
@@ -180,11 +180,27 @@ class EngineConformance(
   /**
     * Compare one query's rows on `target` (this conformance's engine by default) with DuckDB's, as
     * multisets, or in order with `ordered` (for queries whose ORDER BY keys are a total order). A
-    * query DuckDB rejects is reported as matched, with a message starting with "skipped"
+    * query DuckDB rejects is reported as matched, with a message starting with "skipped". With
+    * `WVLET_ENGINE_VERIFY=all`, the query must also return the same rows in every
+    * [[VerificationMode]]
     */
   def compare(name: String, q: Relation, target: WvletEngine = engine, ordered: Boolean = false)(
       using ctx: Context
   ): ConformanceResult =
+    val r = compareResult(name, q, ordered)(target.execute(q))
+    if r.matched && VerificationMode.runAll then
+      ModeVerifier(this).failures(q, target, ordered) match
+        case Seq() =>
+          r
+        case failures =>
+          ConformanceResult(name, matched = false, failures.mkString("\n"))
+    else
+      r
+
+  /** Compare the rows `run` returns for the query with DuckDB's, as [[compare]] does */
+  private[engine] def compareResult(name: String, q: Relation, ordered: Boolean = false)(
+      run: => EngineResult
+  )(using ctx: Context): ConformanceResult =
     val mode     = determinism(q)
     val expected =
       try
@@ -204,7 +220,7 @@ class EngineConformance(
       case Right((cols, expectedRows)) =>
         val actual =
           try
-            val res = target.execute(q)
+            val res = run
             Right(
               (
                 res.schema.names,
@@ -273,7 +289,7 @@ class EngineConformance(
         end match
     end match
 
-  end compare
+  end compareResult
 
   /**
     * DuckDB's rows per SQL text: the expected rows do not depend on the engine, so comparing the
