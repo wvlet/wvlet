@@ -1459,6 +1459,15 @@ enum Optimization(val name: String):
     */
   case UnspillUnevictedBuild extends Optimization("unspill_unevicted_build")
 
+  /**
+    * The spill tail of a pipeline over several spilled join builds (`spill_join`) and no right /
+    * full join runs in stages, one per spilled build from the lowest join up, each as one task per
+    * evicted partition, instead of joining every partition of every build on one thread. TPC-DS q78
+    * at SF100 with -Xmx8g joins the 128 partitions of its two spilled builds so. Changes no plan.
+    * No effect without `spill_tail_local_builds`
+    */
+  case ParallelSpillStages extends Optimization("parallel_spill_stages")
+
 end Optimization
 
 object Optimization:

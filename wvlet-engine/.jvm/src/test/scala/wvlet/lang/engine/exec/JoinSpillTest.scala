@@ -224,6 +224,219 @@ class JoinSpillTest extends UniTest:
     JoinSpill.splitTails.get() > split shouldBe true
   }
 
+  test("should join the partitions of several spilled builds in stages of tasks") {
+    val fact = writeParquet(
+      "fact4",
+      "range::bigint as id, (range % 60000)::bigint as k, (range % 7)::bigint as g",
+      200000,
+      10000
+    )
+    val dim  = writeParquet("dim4", "range::bigint as k, 'name#' || range as name", 50000, 50000)
+    val base = OptimizerOptions().withDisabled(Optimization.SpillAggregation)
+    def engine(opts: OptimizerOptions) =
+      val e = engineOf(opts)
+      e.catalog.registerParquet("fact", fact)
+      e.catalog.registerParquet("dim", dim)
+      e
+    val inMemory = engine(base)
+    val staged   = engine(base).withSpillThreshold(512L * 1024)
+    val serial   = engine(base.withDisabled(Optimization.ParallelSpillStages)).withSpillThreshold(
+      512L * 1024
+    )
+    // Builds without a local runner could wait for tasks behind the tail's: never staged
+    val sharedBuilds = engine(base.withDisabled(Optimization.SpillTailLocalBuilds))
+      .withSpillThreshold(512L * 1024)
+    // The stages also probe builds that are not spilled, below and above the spilled ones
+    val small   = "left join (select k, name from dim where k < 40) s on f.g = s.k"
+    val queries = Seq(
+      "select f.id, d.name, e.name from fact f join dim d on f.k = d.k " +
+        "join dim e on f.id % 50000 = e.k",
+      "select f.id, d.name, e.name from fact f left join dim d on f.k = d.k " +
+        "left join dim e on f.id % 70000 = e.k",
+      "select f.id, d.name, e.name, s.name from fact f " + small +
+        " left join dim d on f.k = d.k left join dim e on f.id % 70000 = e.k",
+      "select f.id, d.name, e.name, h.name from fact f left join dim d on f.k = d.k " +
+        "left join dim e on f.id % 70000 = e.k left join dim h on f.id % 55000 = h.k",
+      "select f.g, count(*), count(d.name), max(e.name) from fact f left join dim d on f.k = d.k " +
+        "left join dim e on f.id % 70000 = e.k group by f.g"
+    )
+    queries.foreach { q =>
+      val expected = sortedRows(run(inMemory, q))
+      val s0       = JoinSpill.stagedTails.get()
+      sortedRows(run(staged, q)) shouldBe expected
+      val s1 = JoinSpill.stagedTails.get()
+      s1 > s0 shouldBe true
+      sortedRows(run(serial, q)) shouldBe expected
+      sortedRows(run(sharedBuilds, q)) shouldBe expected
+      JoinSpill.stagedTails.get() shouldBe s1
+    }
+    // A right / full join's unmatched rows come once, after every partition: not in stages
+    val s2    = JoinSpill.stagedTails.get()
+    val outer =
+      "select f.id, d.name, e.k from fact f left join dim d on f.k = d.k " +
+        "full join dim e on f.id % 70000 = e.k"
+    sortedRows(run(staged, outer)) shouldBe sortedRows(run(inMemory, outer))
+    JoinSpill.stagedTails.get() shouldBe s2
+    spillFolders shouldBe Nil
+  }
+
+  test("should not wait on queued tasks or keep reservations in staged spill tails") {
+    val fact = writeParquet(
+      "fact5",
+      "range::bigint as id, (range % 60000)::bigint as k",
+      200000,
+      10000
+    )
+    val dim    = writeParquet("dim5", "range::bigint as k, 'name#' || range as name", 50000, 50000)
+    val engine = engineOf()
+    engine.catalog.registerParquet("fact", fact)
+    engine.catalog.registerParquet("dim", dim)
+    val q =
+      "select f.id, d.name, e.name from fact f left join dim d on f.k = d.k " +
+        "left join dim e on f.id % 70000 = e.k"
+    val rows   = run(engine, q).numRows
+    val key    = "wvlet.engine.partitionedJoinMinRows"
+    val staged = JoinSpill.stagedTails.get()
+    val pool   = java.util.concurrent.Executors.newSingleThreadExecutor()
+    // Every partition's build is large enough to build in tasks
+    System.setProperty(key, "1")
+    try
+      val f = pool.submit { () =>
+        val memory = MemoryPool().newQuery().withSpill(512L * 1024, spillRoot.getPath)
+        val n      =
+          withRelation(q) { r =>
+            MemoryContext.withCurrent(memory) {
+              val op = engine.physicalPlan(GenSQL.expand(r, summon[Context]))
+              try op.drain().map(_.size).sum
+              finally op.close()
+            }
+          }
+        val left = memory.reservedBytes
+        memory.close()
+        (n, left)
+      }
+      f.get(120, java.util.concurrent.TimeUnit.SECONDS) shouldBe (rows, 0L)
+    finally
+      System.clearProperty(key)
+      pool.shutdownNow()
+    JoinSpill.stagedTails.get() > staged shouldBe true
+    spillFolders shouldBe Nil
+  }
+
+  test("should drop everything when closed, failed, or cancelled in the middle of a stage") {
+    val fact = writeParquet(
+      "fact6",
+      "range::bigint as id, (range % 60000)::bigint as k",
+      400000,
+      10000
+    )
+    val dim    = writeParquet("dim6", "range::bigint as k, 'name#' || range as name", 50000, 50000)
+    val engine = engineOf().withSpillThreshold(512L * 1024)
+    engine.catalog.registerParquet("fact", fact)
+    engine.catalog.registerParquet("dim", dim)
+    val q =
+      "select f.id, d.name, e.name from fact f left join dim d on f.k = d.k " +
+        "left join dim e on f.id % 70000 = e.k"
+    def files: Seq[String] = Option(spillRoot.listFiles())
+      .toSeq
+      .flatten
+      .flatMap(d => Option(d.list()).toSeq.flatten)
+    // Pulls rows until a stage has started, and one batch of it
+    def intoStage(op: Operator): Unit =
+      val s0 = JoinSpill.stagedTails.get()
+      while JoinSpill.stagedTails.get() == s0 do
+        (op.next() != null) shouldBe true
+    // Whether some partition was joined after `body` returned
+    def joinsAfter(body: => Unit): Boolean =
+      body
+      val joined = JoinSpill.partitionsJoined.get()
+      Thread.sleep(300)
+      JoinSpill.partitionsJoined.get() != joined
+
+    // A limit above closes the pipeline while its first stage runs
+    var context: MemoryContext = null
+    var afterClose             = -1L
+    joinsAfter {
+      withRelation(q) { r =>
+        engine.runQuery(r) { (op, memory) =>
+          context = memory
+          intoStage(op)
+          files.nonEmpty shouldBe true
+          op.close()
+          files shouldBe Nil
+          afterClose = memory.reservedBytes
+        }
+      }
+    } shouldBe false
+    afterClose shouldBe 0L
+    context.reservedBytes shouldBe 0L
+    spillFolders shouldBe Nil
+
+    // The query fails, or its thread is interrupted
+    Seq("fail", "cancel").foreach { how =>
+      val error = StringBuilder()
+      val late  = joinsAfter {
+        val t = Thread(() =>
+          try
+            withRelation(q) { r =>
+              engine.runQuery(r) { (op, memory) =>
+                context = memory
+                intoStage(op)
+                if how == "fail" then
+                  throw IllegalStateException("failed")
+                Thread.currentThread().interrupt()
+                op.drain(): Unit
+              }
+            }
+          catch
+            case e: WvletLangException =>
+              error.append(e.statusCode.toString): Unit
+            case e: Throwable =>
+              error.append(e.getMessage): Unit
+        )
+        t.start()
+        t.join(60000)
+        t.isAlive shouldBe false
+      }
+      error.toString shouldBe (
+        if how == "fail" then
+          "failed"
+        else
+          "QUERY_CANCELLED"
+      )
+      late shouldBe false
+      context.reservedBytes shouldBe 0L
+      spillFolders shouldBe Nil
+    }
+  }
+
+  test("should split every partition of staged tails that is refused memory") {
+    val fact = writeParquet(
+      "fact7",
+      "range::bigint as id, (range % 6000)::bigint as k",
+      50000,
+      5000
+    )
+    val dim    = writeParquet("dim7", "range::bigint as k, 'name#' || range as name", 5000, 5000)
+    val engine = engineOf()
+    engine.catalog.registerParquet("fact", fact)
+    engine.catalog.registerParquet("dim", dim)
+    val q =
+      "select f.id, d.name, e.name from fact f left join dim d on f.k = d.k " +
+        "left join dim e on f.id % 7000 = e.k"
+    val expected                  = sortedRows(run(engine, q))
+    val staged                    = JoinSpill.stagedTails.get()
+    val (actual, evicted, joined) = spills(sortedRows(run(engine.withSpillThreshold(1), q)))
+    actual shouldBe expected
+    JoinSpill.stagedTails.get() > staged shouldBe true
+    // Both builds' 64 partitions are refused, and so is what each of them splits into: those are
+    // joined without spilling again, whatever the threshold
+    evicted shouldBe joined
+    debug(s"${evicted} partitions evicted")
+    (evicted > 128) shouldBe true
+    spillFolders shouldBe Nil
+  }
+
   test("should join probe rows the Bloom filter rules out in memory, for every join kind") {
     // 39 of 40 probe keys have no build row: a spilled build's Bloom filter keeps those out of the
     // probe files, and the in-memory table drops them or emits them unmatched

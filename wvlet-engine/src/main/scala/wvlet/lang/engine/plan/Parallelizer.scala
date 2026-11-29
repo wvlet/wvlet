@@ -327,15 +327,46 @@ object Parallelizer:
               template.withLeft(x, OuterMode.Tail).withSpillFinish().withSpillRange(from, until)
             else
               template.withLeft(x).withSpillFinish().withSpillRange(from, until)
+          // The tail in stages, one per spillable join (`parallel_spill_stages`): those of the
+          // joins below probe this join, and its own joins its evicted partitions
+          def spillStages(below: Vector[MorselOp.Stage]): Vector[MorselOp.Stage] =
+            val probing = below.map(_.map(x => template.withLeft(x)))
+            if !template.spills || !template.joinBuild.stagedSpillTails ||
+              !template.joinBuild.localSpillBuilds
+            then
+              // A join's task must not build in tasks of the runner that runs it
+              probing
+            else
+              probing :+
+                MorselOp.Stage(
+                  p.spilled.size,
+                  () =>
+                    Option(template.joinBuild.spillState)
+                      .toSeq
+                      .flatMap(s => (0 until JoinSpill.Partitions).filter(s.evicted(_))),
+                  k =>
+                    finishing(
+                      IteratorOp(j.left.schema, () => Iterator.empty, "SpilledProbe"),
+                      k,
+                      k + 1
+                    ),
+                  () => Option(template.joinBuild.spillState).foreach(_.discard())
+                )
           val spillTail =
             p.spillTails match
               case Seq(inner) =>
                 // Split by spilled partition only without right / full joins, whose unmatched
                 // rows must be emitted once, after every partition
+                val splittable = inner.splittable && p.tails.isEmpty && !isOuterBuild(j.kind)
                 MorselOp.Tail(
                   (from, until) => x => finishing(inner.run(from, until)(x), from, until),
-                  splittable = inner.splittable && p.tails.isEmpty && !isOuterBuild(j.kind),
-                  scan = inner.scan
+                  splittable = splittable,
+                  scan = inner.scan,
+                  stages =
+                    if splittable then
+                      spillStages(inner.stages)
+                    else
+                      Vector.empty
                 )
               case inner =>
                 MorselOp

@@ -339,6 +339,9 @@ object JoinSpill:
   /** Spill tails split into one task per partition (for tests) */
   val splitTails: AtomicLong = AtomicLong(0)
 
+  /** Spill tails over several spilled builds run in stages of tasks (for tests) */
+  val stagedTails: AtomicLong = AtomicLong(0)
+
   /** Builds marked spilled that returned to memory, with nothing evicted (for tests) */
   val unspilled: AtomicLong = AtomicLong(0)
 
