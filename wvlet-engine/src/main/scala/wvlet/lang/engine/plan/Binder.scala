@@ -157,6 +157,8 @@ object Binder:
 
   private val ExtractPattern = """(?i)\bextract\s*\(\s*([a-z_]+)\s+from\s+""".r
 
+  private val ExtractPrefix = """(?i)\bextract\(\s*$""".r
+
   /** IN-list items with list arguments expanded in place */
   private def flattenList(list: List[Expression]): List[Expression] = list.flatMap { x =>
     unwrapArg(x) match
@@ -185,7 +187,8 @@ object Binder:
       case e =>
         unwrapArg(e) match
           // A field name of extract(<field> from ...) must be inlined as a keyword
-          case lit: StringLiteral if sb.toString.trim.toLowerCase.endsWith("extract(") =>
+          // (not the first argument of regexp_extract)
+          case lit: StringLiteral if ExtractPrefix.findFirstIn(sb.toString).isDefined =>
             sb.append(lit.unquotedValue)
           case _ =>
             val name = s"${PlaceholderPrefix}${args.size}"

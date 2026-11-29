@@ -1,0 +1,103 @@
+-- Human-readable data sizes, elapsed times, and counts
+from [
+  [1, 0], [2, 1023], [3, 1024], [4, 1005], [5, 2675], [6, 1536000], [7, 1073741824], [8, -1536], [9, null],
+] as numbers(id, n)
+select
+  n.bytes.pretty as size,
+  n.millis.pretty as elapsed,
+  n.pretty_count as cnt,
+order by id
+
+test _.rows should be [
+  ['0B', '0.00ns', '0'],
+  ['1023B', '1.02s', '1.02K'],
+  ['1kB', '1.02s', '1.02K'],
+  ['1005B', '1.01s', '1.01K'],
+  ['2.61kB', '2.68s', '2.68K'],
+  ['1.46MB', '25.60m', '1.54M'],
+  ['1GB', '12.43d', '1.07B'],
+  ['-1.50kB', '-1.54s', '-1.54K'],
+  [null, null, null],
+]
+
+-- Text to numbers in a unit. Text that is not of the kind gives NULL in the try_ form
+from [
+  [1, '2.5GB'], [2, '10 kB'], [3, '-1.5MB'], [4, '1024'], [5, '1,234'], [6, '1.5M'], [7, '2.5h'],
+  [8, '10 ms'], [9, '1e3us'], [10, '59.995s'], [11, '9007199254740993'], [12, '5mb'], [13, ''], [14, null],
+] as texts(id, s)
+select
+  id,
+  s.try_to_data_size.to_bytes as bytes,
+  s.try_to_duration as secs,
+  s.try_to_duration.pretty as elapsed,
+  s.try_to_count as cnt,
+order by id
+
+test _.rows should be [
+  [1, 2684354560, null, null, null],
+  [2, 10240, null, null, null],
+  [3, -1572864, null, null, null],
+  [4, 1024, null, null, 1024],
+  [5, null, null, null, 1234],
+  [6, null, null, null, 1500000],
+  [7, null, 9000.0, '2.50h', null],
+  [8, null, 0.01, '10.00ms', null],
+  [9, null, 0.001, '1.00ms', null],
+  [10, null, 59.995, '1.00m', null],
+  [11, 9007199254740992, null, null, 9007199254740993],
+  [12, null, null, null, null],
+  [13, null, null, null, null],
+  [14, null, null, null, null],
+]
+
+-- The strict forms, which fail on other text
+from [[1, '1.5GB', '90 s', '2K'], [2, null, null, null]] as good(id, a, b, c)
+select
+  a.to_data_size.to_megabytes as mb,
+  b.to_duration.to_minutes as mins,
+  c.to_count as cnt,
+order by id
+
+test _.rows should be [
+  [1536.0, 1.5, 2000],
+  [null, null, null],
+]
+
+-- A value keeps its unit in the next stage and after an aggregation
+from [['a', 1500], ['a', 3000], ['b', 500]] as events(k, n)
+select k, n, n.millis as elapsed
+where elapsed > 1
+select elapsed.pretty as shown, elapsed.to_millis as ms
+order by ms
+
+test _.rows should be [
+  ['1.50s', 1500.0],
+  ['3.00s', 3000.0],
+]
+
+from [[1500], [3000]] as ev(n)
+agg n.sum.millis.pretty as a, n.millis.sum.pretty as b, n.sum.bytes.pretty as c, n.sum.pretty_count as d
+
+test _.rows should be [['4.50s', '4.50s', '4.39kB', '4.50K']]
+
+from [['a', 1500], ['a', 3000], ['b', 500]] as ev(k, n)
+group by k
+agg n.sum.millis.pretty as a, n.sum.bytes.pretty as b
+order by k
+
+test _.rows should be [
+  ['a', '4.50s', '4.39kB'],
+  ['b', '500.00ms', '500B'],
+]
+
+-- NaN and infinity have no text, and a value that rounds to zero has no sign
+from [[1, 'NaN'], [2, 'Infinity'], [3, '-0.001']] as odd(id, s)
+select id, s.to_double as x
+select id, x.bytes.pretty as a, x.pretty_count as b, x.nanos.pretty as c
+order by id
+
+test _.rows should be [
+  [1, null, null, null],
+  [2, null, null, null],
+  [3, '0.00B', '0.00', '0.00ns'],
+]

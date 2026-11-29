@@ -144,6 +144,33 @@ select
   event_time.format('%Y-%m-%d') as day
 ```
 
+## Units: Data Sizes, Elapsed Times, and Counts
+
+A unit on a number says what the number is, `pretty` shows it as readable text, and `to_*` converts it or reads it from text:
+
+| Function | Description |
+|----------|-------------|
+| `n.bytes`, `n.kilobytes`, ... `n.petabytes` | A data size. Units are powers of 1024 |
+| `t.nanos`, `t.micros`, `t.millis`, `t.seconds`, `t.minutes`, `t.hours`, `t.days` | An elapsed time |
+| `x.pretty` | Text in the largest unit that fits: `1536000.bytes.pretty` → `1.46MB`, `1500.millis.pretty` → `1.50s` |
+| `n.pretty_count` | Text of a count: `1500000.pretty_count` → `1.50M` (K, M, B, T, Q; powers of 1000) |
+| `x.to_bytes`, ... / `x.to_millis`, ... | Convert to a number in a unit: `2560.megabytes.to_gigabytes` → `2.5` |
+| `s.to_data_size`, `s.to_duration`, `s.to_count` | Read text: `'2.5GB'.to_data_size.to_bytes`, `'2.5h'.to_duration.to_minutes`, `'1.5M'.to_count`. Units are case-sensitive (`kB`, `ms`, `K`). Other text is an error |
+| `s.try_to_data_size`, `s.try_to_duration`, `s.try_to_count` | The same, with NULL for other text |
+
+A value with a unit is a plain number in the results: bytes for a data size and seconds for an elapsed time. Data sizes are exact up to 2^53 bytes. Calculate and aggregate first, then add the unit:
+
+```wvlet
+from requests
+group by path
+agg
+  response_bytes.sum.bytes.pretty as traffic,
+  elapsed_ms.max.millis.pretty as slowest,
+  _.count.pretty_count as requests
+```
+
+These functions run on the wvlet engine, DuckDB, and Trino.
+
 ## Array Functions
 
 On array values (e.g. from `split`, array literals, or `array_agg`):

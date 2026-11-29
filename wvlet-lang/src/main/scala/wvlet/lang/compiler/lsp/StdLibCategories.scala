@@ -50,6 +50,12 @@ object StdLibCategories:
     "Extract parts of dates and timestamps, shift and truncate them, and format them as text."
   )
 
+  val Units = StdLibCategory(
+    "units",
+    "Units",
+    "Data sizes, elapsed times, and counts: give a number a unit, show it as readable text, convert it, and read it from text."
+  )
+
   val Conversion = StdLibCategory("conversion", "Type Conversion", "Cast a value to another type.")
   val Comparison = StdLibCategory(
     "comparison",
@@ -97,6 +103,7 @@ object StdLibCategories:
     PatternMatching,
     Numeric,
     DateTime,
+    Units,
     Conversion,
     Comparison,
     Aggregate,
@@ -155,6 +162,32 @@ object StdLibCategories:
     "to_hex",
     "to_unixtime",
     "to_time_zone"
+  )
+
+  // Types of values with a unit (units.wv); all of their functions are in Units
+  private val unitTypes = Set("data_size", "duration")
+
+  private val unitNames = Set(
+    "bytes",
+    "kilobytes",
+    "megabytes",
+    "gigabytes",
+    "terabytes",
+    "petabytes",
+    "nanos",
+    "micros",
+    "millis",
+    "seconds",
+    "minutes",
+    "hours",
+    "days",
+    "pretty_count",
+    "to_data_size",
+    "to_duration",
+    "to_count",
+    "try_to_data_size",
+    "try_to_duration",
+    "try_to_count"
   )
 
   private val comparisonNames = Set(
@@ -226,7 +259,9 @@ object StdLibCategories:
   /** The category of a stdlib function */
   def categoryOf(f: StdLibFunctionDoc): StdLibCategory =
     val n = f.name
-    if jsonNames(n) then
+    if unitTypes(f.ownerType) || unitNames(n) then
+      Units
+    else if jsonNames(n) then
       Json
     else if encodingNames(n) then
       Encoding

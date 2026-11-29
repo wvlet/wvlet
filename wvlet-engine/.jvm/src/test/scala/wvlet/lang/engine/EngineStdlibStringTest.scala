@@ -59,6 +59,10 @@ class EngineStdlibStringTest extends UniTest:
     check(q)
   }
 
+  test("regexp_extract takes a string literal as the text") {
+    check("from [[1]] as t(i)\nselect 'a1b22'.regexp_extract('[0-9]+') as v")
+  }
+
   test("format fills %s and %% as DuckDB, with NULL in giving NULL") {
     check(
       "from [['a', 'b'], ['日本', ''], [null, 'x'], ['c', null]] as p(a, b)\n" +
