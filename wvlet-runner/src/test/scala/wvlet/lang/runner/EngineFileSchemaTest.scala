@@ -44,7 +44,7 @@ class EngineFileSchemaTest extends UniTest:
     val dir =
       s"target/engine-file-schema/${System.nanoTime()}-${scala.util.Random.nextInt(1000000)}"
     IO.createDirectoryIfNotExists(IO.path(dir))
-    dir
+    IO.currentDirectory.resolve(dir).posixPath
 
   /** Run `statements` in one session that works in `dir` */
   private def run(dir: String, statements: String*): Unit =
@@ -114,7 +114,7 @@ class EngineFileSchemaTest extends UniTest:
   }
 
   private def compiler(dir: String): Compiler = Compiler(
-    CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(dir), dbType = DBType.Wvlet)
+    CompilerOptions(sourceFolders = List(dir), workEnv = WorkEnv(dir), dbType = DBType.Wvlet)
   )
 
   // The plan's reference to its file: a FileScan when typed
@@ -144,6 +144,15 @@ class EngineFileSchemaTest extends UniTest:
     // A switch to another catalog takes the engine's answer away
     c.setDefaultCatalog(compiler(dir).getDefaultCatalog)
     fileInput(c, "d") shouldBe (false, true)
+  }
+
+  test("leave a metadata.json of no Iceberg table to the JSON analyzer") {
+    val dir = newFolder()
+    IO.writeString(IO.path(s"${dir}/x.metadata.json"), """[{"n": 16}]""")
+    val c = compiler(dir)
+    fileInput(c, "x.metadata.json") shouldBe (true, false)
+    WvletEngineSession.typeFilesWithEngine(c, dir)
+    fileInput(c, "x.metadata.json") shouldBe (true, false)
   }
 
   test("build a model that calls methods on a Parquet file's columns") {

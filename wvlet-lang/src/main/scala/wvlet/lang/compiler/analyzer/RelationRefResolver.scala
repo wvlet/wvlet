@@ -370,21 +370,24 @@ object RelationRefResolver extends ContextLogSupport:
     * file schema. References to `.wv`/`.sql` files are not handled here.
     */
   def resolveDataFileRef(f: FileRef)(using context: Context): Option[Relation] =
+    def asWritten = scanOfCatalogFile(f.filePath, f.span)
     DataFilePath.parse(f.filePath) match
-      case Some(dataFile) if !isTableMetadata(f.filePath) =>
-        val analyzed = analyzeDataFile(f, dataFile)
-        // Without DuckDB, or for a folder or a glob, which DuckDB's schemaOf doesn't describe
-        if analyzed.forall(_.schema == EmptyRelationType) then
-          // An analyzed path is resolved against the working folder, where the engine will read it
-          analyzed
-            .flatMap(a => scanOfCatalogFile(a.filePath, f.span))
-            .orElse(scanOfCatalogFile(f.filePath, f.span))
-            .orElse(analyzed)
-        else
-          analyzed
-      case _ =>
+      case Some(dataFile) if isTableMetadata(f.filePath) =>
+        asWritten.orElse(analyzeDataFile(f, dataFile))
+      case Some(dataFile) =>
+        analyzeDataFile(f, dataFile) match
+          case Some(a) if a.schema == EmptyRelationType =>
+            // A folder or a glob, which DuckDB's schemaOf doesn't describe. The engine will read
+            // the analyzed path, which is resolved against the working folder
+            scanOfCatalogFile(a.filePath, f.span).orElse(Some(a))
+          case Some(a) =>
+            Some(a)
+          case None =>
+            // No DuckDB on this platform
+            asWritten
+      case None =>
         // A folder, a glob, or an Iceberg table
-        scanOfCatalogFile(f.filePath, f.span)
+        asWritten
 
   // An Iceberg table's metadata, which is not a JSON data file
   private def isTableMetadata(path: String): Boolean = path.toLowerCase.endsWith(".metadata.json")

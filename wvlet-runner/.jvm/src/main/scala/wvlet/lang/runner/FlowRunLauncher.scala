@@ -54,12 +54,16 @@ object FlowRunLauncher extends LogSupport:
       )
 
   /**
-    * Compile all .wv files in the work folder and collect flow definitions. When the profile's
-    * default engine is the in-process wvlet engine, it types the data files they read
+    * Compile all .wv files in the work folder and collect flow definitions. With the `profile` that
+    * will run them, the in-process wvlet engine types the data files they read
     */
-  def loadFlows(workFolder: String, workEnv: WorkEnv, profile: Profile): LoadedFlows =
+  def loadFlows(
+      workFolder: String,
+      workEnv: WorkEnv,
+      profile: Option[Profile] = None
+  ): LoadedFlows =
     val compiler = Compiler(CompilerOptions(sourceFolders = List(workFolder), workEnv = workEnv))
-    if WvletEngineSession.isInProcess(profile.defaultEngine) then
+    if profile.exists(p => WvletEngineSession.isInProcess(p.defaultEngine)) then
       WvletEngineSession.typeFilesWithEngine(compiler, workEnv.path)
     val compileResult = compiler.compile()
     val flows         = List.newBuilder[(CompilationUnit, FlowDef)]

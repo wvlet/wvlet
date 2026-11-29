@@ -11,6 +11,7 @@ import wvlet.lang.api.v1.flow.StageState
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.runner.FlowExecutionResult
 import wvlet.lang.runner.ModelBuildPlan
+import wvlet.lang.runner.engine.WvletEngineSession
 import wvlet.lang.runner.PlanResult
 import wvlet.lang.runner.QueryResult
 import wvlet.lang.runner.QueryResultList
@@ -97,7 +98,8 @@ trait WvletCliCommands extends LogSupport:
       opt.workFolder,
       workEnv,
       opt.selectors,
-      profile.defaultEngine.dbType
+      profile.defaultEngine.dbType,
+      inProcess = WvletEngineSession.isInProcess(profile.defaultEngine)
     )
     if opt.dryRun then
       plan

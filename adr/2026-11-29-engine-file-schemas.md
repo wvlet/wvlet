@@ -1,6 +1,6 @@
 # ADR: The in-process engine types the Parquet files it reads
 
-Date: 2026-11-29 · PR #XXXX
+Date: 2026-11-29 · PR #2686
 
 ## Context
 

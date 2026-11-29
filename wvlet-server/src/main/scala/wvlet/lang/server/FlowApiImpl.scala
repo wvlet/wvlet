@@ -132,7 +132,7 @@ class FlowApiImpl(
         // the run itself executes in the background (an RPC must not block for a whole flow)
         val loaded =
           try
-            val l = FlowRunLauncher.loadFlows(workEnv.path, workEnv, profile)
+            val l = FlowRunLauncher.loadFlows(workEnv.path, workEnv, Some(profile))
             l.find(r.flowName)
             l
           catch
@@ -169,7 +169,7 @@ class FlowApiImpl(
 
   override def getFlowGraph: FlowGraph =
     try
-      val loaded = FlowRunLauncher.loadFlows(workEnv.path, workEnv, profile)
+      val loaded = FlowRunLauncher.loadFlows(workEnv.path, workEnv)
       val errors =
         loaded
           .compileResult
