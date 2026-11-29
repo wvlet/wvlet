@@ -95,7 +95,7 @@ Keywords are lower-case. Each operator takes the output of the previous line as 
 | `val` | Define a constant or an inline table | `val t(id, name) = [[1, 'a'], [2, 'b']]` |
 | `test` | Assert on the result | `test _.size should be 10` |
 
-In a call, `f(x = v)` names an argument only if `def f` declares a parameter `x`. Otherwise it is a comparison, as in SQL: `count_if(status = 'F')`. Parenthesize it to always compare: `f((x = v))`.
+In a call, `f(x = v)` names an argument only if `def f` declares a parameter `x`. Otherwise it is a comparison, as in SQL: `count_if(status = 'F')`. Parenthesize it to always compare: `f((x = v))`. `f(x => v)` (or `:=`) always names an argument, including those of the target database's functions and macros.
 
 `exclude`, `rename`, and `shift` on a table with no known schema (e.g. `wvlet compile` without a catalog) compile to `* exclude (...)` / `* rename (... as ...)` on DuckDB and Snowflake (BigQuery: `* except`, no rename); other SQL targets such as Trino fail at compile time, so give the table a schema or `select` the columns.
 

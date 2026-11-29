@@ -2088,6 +2088,16 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       case f: FunctionApply =>
         // Special handling for specific functions
         f.base match
+          case id: UnquotedIdentifier
+              if id.unquotedValue.toLowerCase == "trim" && f.args.size == 2 &&
+                f.args.forall(_.isPlainArg) && dbType != DBType.Trino =>
+            // Snowflake and BigQuery have no trim(chars from string)
+            val stem       = text("trim") + paren(cl(f.args.map(x => expr(x))))
+            val withFilter = f
+              .filter
+              .map(c => stem + wl("filter", paren(wl("where", expr(c)))))
+              .getOrElse(stem)
+            wl(withFilter, f.window.map(x => expr(x)))
           case id: UnquotedIdentifier if id.unquotedValue.toLowerCase == "trim" =>
             // Generate special TRIM syntax
             val parts = List.newBuilder[Doc]
@@ -2267,19 +2277,8 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       case f: FunctionArg =>
         val parts = List.newBuilder[Doc]
 
-        // Only an argument of a table function still has a name here
-        f.name
-          .foreach { n =>
-            parts += text(doubleQuoteIfNecessary(n.name))
-            parts +=
-              text(
-                dbType match
-                  case DBType.Trino | DBType.Snowflake =>
-                    "=>"
-                  case _ =>
-                    "="
-              )
-          }
+        // `=` would be a comparison in a scalar function
+        f.name.foreach(n => parts += wl(text(doubleQuoteIfNecessary(n.name)), "=>"))
 
         // Add DISTINCT if present
         if f.isDistinct then

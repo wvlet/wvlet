@@ -22,6 +22,7 @@ import wvlet.lang.model.expr.IsNotNull
 import wvlet.lang.model.expr.IsNull
 import wvlet.lang.model.expr.NotEq
 import wvlet.lang.model.expr.NullLiteral
+import wvlet.lang.model.expr.ParenthesizedExpression
 import wvlet.lang.model.plan.LogicalPlan
 
 /**
@@ -61,7 +62,14 @@ class SQLValidator extends Phase("sql-validator"):
       op: String,
       context: Context
   ): Unit =
-    (left, right) match
+    def unwrap(e: Expression): Expression =
+      e match
+        case p: ParenthesizedExpression =>
+          unwrap(p.child)
+        case _ =>
+          e
+
+    (unwrap(left), unwrap(right)) match
       case (_: NullLiteral, _) =>
         val suggestion =
           s"${right.pp} is ${
@@ -92,5 +100,8 @@ class SQLValidator extends Phase("sql-validator"):
           )
       case _ =>
       // No warning needed
+    end match
+
+  end checkNullComparison
 
 end SQLValidator

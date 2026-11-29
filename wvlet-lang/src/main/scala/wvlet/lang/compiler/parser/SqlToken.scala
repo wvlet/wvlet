@@ -77,7 +77,9 @@ enum SqlToken(val tokenType: TokenType, val str: String):
   case STAR         extends SqlToken(Op, "*")
   case QUESTION     extends SqlToken(Op, "?")
 
-  case R_ARROW extends SqlToken(Op, "->")
+  case R_ARROW        extends SqlToken(Op, "->")
+  case R_DOUBLE_ARROW extends SqlToken(Op, "=>")
+  case COLON_EQ       extends SqlToken(Op, ":=")
 
   // Special keywords
   case EQ   extends SqlToken(Op, "=")
