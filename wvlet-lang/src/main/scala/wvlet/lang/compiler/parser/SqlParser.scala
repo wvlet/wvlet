@@ -227,8 +227,16 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
           case SqlToken.SEMICOLON =>
             consume(SqlToken.SEMICOLON)
             stmt :: statementList()
-          case _ =>
+          case SqlToken.EOF =>
             List(stmt)
+          case SqlToken.QUALIFY =>
+            unexpected(
+              scanner.lookAhead(),
+              "QUALIFY is not supported. Compute the window function in a subquery and filter it with WHERE"
+            )
+          case _ =>
+            // Ignoring the rest would run a different query, e.g., without a misspelled WHERE
+            unexpected(scanner.lookAhead())
 
   def statement(): LogicalPlan =
     // Reset parameter counter for each statement
@@ -1324,7 +1332,12 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
 
   end delete
 
-  def query(): Relation =
+  /**
+    * @param isOperand
+    *   true for the right side of a set operation, where a trailing ORDER BY / LIMIT belongs to the
+    *   whole set operation
+    */
+  def query(isOperand: Boolean = false): Relation =
     val t = scanner.lookAhead()
     t.token match
       case SqlToken.VALUES =>
@@ -1335,12 +1348,16 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
         val body                     = query()
         WithQuery(isRecursive, withStmts, body, spanFrom(t))
       case q if q.isQueryStart =>
-        select()
+        select(isOperand)
       case SqlToken.L_PAREN =>
         consume(SqlToken.L_PAREN)
         val subQuery = query()
         consume(SqlToken.R_PAREN)
-        queryRest(subQuery)
+        val r = queryRest(subQuery)
+        if isOperand then
+          r
+        else
+          limitAndOffset(orderBy(r))
       case _ =>
         unexpected(t)
 
@@ -1393,7 +1410,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
             // Regular AS alias
             val alias = identifier()
             SingleColumn(alias, item, spanFrom(t))
-        case id if id.isIdentifier =>
+        case id if id.isIdentifier && !startsClauseAfterRelation =>
           val alias = identifier()
           // Propagate the column name for a single column reference
           SingleColumn(alias, item, spanFrom(t))
@@ -1415,7 +1432,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
 
   end selectItem
 
-  def select(): Relation =
+  def select(isOperand: Boolean = false): Relation =
     val t = scanner.lookAhead()
     t.token match
       case SqlToken.SELECT =>
@@ -1443,11 +1460,15 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
 //              Agg(r, keyAttrs ++ items, spanFrom(t))
 //            case _ =>
 //              Project(r, items, spanFrom(t))
-        r = orderBy(r)
-        r = limitAndOffset(r)
-        r = hivePartitionClauses(r)
-        r = queryRest(r)
-        r
+        if !isOperand then
+          r = orderBy(r)
+          r = limitAndOffset(r)
+          r = hivePartitionClauses(r)
+        val q = queryRest(r)
+        if isOperand || (q eq r) then
+          q
+        else
+          hivePartitionClauses(limitAndOffset(orderBy(q)))
       case other =>
         unexpected(t)
     end match
@@ -1589,7 +1610,12 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
       case SqlToken.TABLESAMPLE =>
         // Handle TABLESAMPLE and continue with other relation operations
         val sampledR = handleTableSample(r)
-        relationRest(sampledR)
+        relationRest(
+          if consumeIfExist(SqlToken.AS) then
+            tableAlias(sampledR)
+          else
+            sampledR
+        )
       case SqlToken.LATERAL =>
         // Save token position for span tracking
         val lateralToken = consume(SqlToken.LATERAL)
@@ -1703,6 +1729,8 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
             Nil
         consume(SqlToken.R_PAREN)
         Rollup(keys, spanFrom(t)) :: groupByItemList()
+      case _ if startsClauseAfterRelation =>
+        Nil
       case id if id.isIdentifier =>
         val item = selectItem()
         val key  = UnresolvedGroupingKey(item.nameExpr, item.expr, spanFrom(t))
@@ -1797,11 +1825,45 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
     val t = scanner.lookAhead()
     t.token match
       case SqlToken.LIMIT =>
-        consume(SqlToken.LIMIT)
-        val limit = consume(SqlToken.INTEGER_LITERAL)
-        Limit(offset(input), LongLiteral(limit.str.toLong, limit.str, limit.span), spanFrom(t))
+        val limit = rowCount()
+        Limit(offset(input), limit, spanFrom(t))
+      case SqlToken.OFFSET =>
+        // `OFFSET o LIMIT l` and `OFFSET o FETCH FIRST n ROWS ONLY`
+        val skipped = offset(input)
+        val t2      = scanner.lookAhead()
+        t2.token match
+          case SqlToken.LIMIT | SqlToken.FETCH =>
+            val limit = rowCount()
+            Limit(skipped, limit, spanFrom(t2))
+          case _ =>
+            skipped
+      case SqlToken.FETCH =>
+        val limit = rowCount()
+        Limit(input, limit, spanFrom(t))
       case _ =>
-        offset(input)
+        input
+
+  /** The row count of `LIMIT n` or `FETCH (FIRST | NEXT) [n] (ROW | ROWS) ONLY` */
+  private def rowCount(): LongLiteral =
+    def integer(): LongLiteral =
+      val n = consume(SqlToken.INTEGER_LITERAL)
+      LongLiteral(n.str.toLong, n.str, n.span)
+
+    if consumeIfExist(SqlToken.LIMIT) then
+      integer()
+    else
+      val t = consume(SqlToken.FETCH)
+      if !consumeIfExist(SqlToken.FIRST) then
+        consume(SqlToken.NEXT)
+      val n =
+        if scanner.lookAhead().token == SqlToken.INTEGER_LITERAL then
+          integer()
+        else
+          LongLiteral(1, "1", spanFrom(t))
+      if !consumeIfExist(SqlToken.ROWS) then
+        consume(SqlToken.ROW)
+      consume(SqlToken.ONLY)
+      n
 
   def offset(input: Relation): Relation =
     val t = scanner.lookAhead()
@@ -1809,6 +1871,8 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
       case SqlToken.OFFSET =>
         consume(SqlToken.OFFSET)
         val offset = consume(SqlToken.INTEGER_LITERAL)
+        if !consumeIfExist(SqlToken.ROWS) then
+          consumeIfExist(SqlToken.ROW)
         Offset(input, LongLiteral(offset.str.toLong, offset.str, offset.span), spanFrom(t))
       case _ =>
         input
@@ -3257,12 +3321,34 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
       case SqlToken.AS =>
         consume(SqlToken.AS)
         tableAlias(r)
-      case id if id.isIdentifier || id == SqlToken.DOUBLE_QUOTE_STRING =>
+      case id
+          if (id.isIdentifier || id == SqlToken.DOUBLE_QUOTE_STRING) &&
+            !startsClauseAfterRelation =>
         tableAlias(r)
       case _ =>
         r
 
   end relation
+
+  /**
+    * True when the next non-reserved keyword starts a clause following a relation, rather than
+    * being its alias: `from t offset 2`, `from t fetch first 2 rows only`, `from t cluster by x`
+    */
+  private def startsClauseAfterRelation: Boolean =
+    scanner.lookAhead().token match
+      case SqlToken.OFFSET | SqlToken.FETCH | SqlToken.CLUSTER | SqlToken.DISTRIBUTE | SqlToken
+            .SORT =>
+        scanner.peekTokens(2) match
+          case List(SqlToken.OFFSET, SqlToken.INTEGER_LITERAL) =>
+            true
+          case List(SqlToken.FETCH, SqlToken.FIRST | SqlToken.NEXT) =>
+            true
+          case List(SqlToken.CLUSTER | SqlToken.DISTRIBUTE | SqlToken.SORT, SqlToken.BY) =>
+            true
+          case _ =>
+            false
+      case _ =>
+        false
 
   def relationPrimary(): Relation =
     val t = scanner.lookAhead()
@@ -3270,7 +3356,14 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
       t.token match
         case id if id.isIdentifier =>
           val name = qualifiedName()
-          TableRef(name, spanFrom(t))
+          scanner.lookAhead().token match
+            case SqlToken.L_PAREN =>
+              consume(SqlToken.L_PAREN)
+              val args = functionArgs()
+              consume(SqlToken.R_PAREN)
+              TableFunctionCall(name, args, spanFrom(t))
+            case _ =>
+              TableRef(name, spanFrom(t))
         case SqlToken.DOUBLE_QUOTE_STRING =>
           val name = qualifiedName()
           TableRef(name, spanFrom(t))
@@ -3443,7 +3536,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
   def union(r: Relation): Relation =
     val t          = consume(SqlToken.UNION)
     val isUnionAll = consumeIfExist(SqlToken.ALL)
-    val right      = query()
+    val right      = query(isOperand = true)
     Union(r, right, !isUnionAll, spanFrom(t))
 
   def intersectOrExcept(r: Relation): Relation =
@@ -3454,12 +3547,12 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
       case SqlToken.INTERSECT =>
         consume(SqlToken.INTERSECT)
         val isDistinct = !isAll
-        val right      = query()
+        val right      = query(isOperand = true)
         Intersect(r, right, isDistinct, spanFrom(t))
       case SqlToken.EXCEPT =>
         consume(SqlToken.EXCEPT)
         val isDistinct = !isAll
-        val right      = query()
+        val right      = query(isOperand = true)
         Except(r, right, isDistinct, spanFrom(t))
       case _ =>
         unexpected(t)

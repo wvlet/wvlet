@@ -12,6 +12,15 @@ import scala.annotation.switch
 class SqlScanner(sourceFile: SourceFile, config: ScannerConfig = ScannerConfig())
     extends ScannerBase[SqlToken](sourceFile, config):
 
+  /**
+    * Peek the next `n` tokens without consuming them, skipping comments. Call this after
+    * `lookAhead()`, whose token is the first one returned
+    */
+  def peekTokens(n: Int): List[SqlToken] =
+    val start = lookAhead().span.start
+    val s     = SqlScanner(sourceFile, config.copy(startFrom = start, skipComments = true))
+    List.fill(n)(s.nextToken().token)
+
   override protected def getNextToken(lastToken: SqlToken): Unit =
     if next.token == SqlToken.EMPTY then
       current.lastOffset = lastCharOffset

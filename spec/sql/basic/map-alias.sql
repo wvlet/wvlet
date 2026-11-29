@@ -2,10 +2,10 @@
 -- This should parse successfully after fixing the parser
 
 -- Simple table alias with VALUES
-SELECT * FROM (VALUES (1, 'Alice'), (2, 'Bob')) AS users(id, name) map;
+SELECT * FROM (VALUES (1, 'Alice'), (2, 'Bob')) map;
 
 -- Explicit AS alias
-SELECT * FROM (VALUES (1, 'Alice'), (2, 'Bob')) AS users(id, name) AS map;
+SELECT * FROM (VALUES (1, 'Alice'), (2, 'Bob')) AS map;
 
 -- JOIN with MAP alias
 SELECT * 
@@ -47,7 +47,7 @@ SELECT CONCAT(u.name, ' - ID:', CAST(u.id AS VARCHAR)) AS map
 FROM (VALUES (1, 'Alice'), (2, 'Bob')) AS u(id, name);
 
 -- Test with uppercase MAP alias
-SELECT * FROM (VALUES (1, 'Alice'), (2, 'Bob')) AS users(id, name) MAP;
+SELECT * FROM (VALUES (1, 'Alice'), (2, 'Bob')) MAP;
 
 -- Test with mixed-case MAP alias
-SELECT * FROM (VALUES (1, 'Alice'), (2, 'Bob')) AS users(id, name) mAp;
+SELECT * FROM (VALUES (1, 'Alice'), (2, 'Bob')) mAp;
