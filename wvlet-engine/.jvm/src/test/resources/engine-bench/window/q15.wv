@@ -1,0 +1,5 @@
+-- adverse: a dense_rank() bound whose keys arrive in descending order
+from lineitem
+select l_returnflag, dense_rank() over (partition by l_returnflag order by l_orderkey desc) as r
+where r <= 1000
+agg r.sum as s, _.count as c

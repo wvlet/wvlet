@@ -185,6 +185,46 @@ class WindowOpTest extends UniTest:
       topRows(cs, t, parallel, Some(chunkRows)) shouldBe expected
   }
 
+  test("should keep the values of calls that read only the rows before under a rank bound") {
+    val frames = Seq(
+      None,
+      Some(FrameSpec(true, None, Some(0))),
+      Some(FrameSpec(true, None, Some(-1))),
+      Some(FrameSpec(true, Some(-2), Some(0))),
+      Some(FrameSpec(false, None, Some(0)))
+    )
+    val rankings = Seq("row_number", "rank", "dense_rank").map(
+      call(_, Nil, Seq(g), order, None, PType.Int64)
+    )
+    val others =
+      call("lag", Seq(v), Seq(g), order, None, PType.Int64) +:
+        frames.flatMap(f =>
+          Seq("sum", "max", "first_value", "last_value").map(
+            call(_, Seq(v), Seq(g), order, f, PType.Int64)
+          )
+        )
+    val cs = (rankings ++ others).toIndexedSeq
+    cs.forall(WindowTopN.prefixCall) shouldBe true
+    val all = sharedRows(cs, parallel = false, share = true)
+    for
+      (bound, i) <- Seq("row_number", "rank", "dense_rank").zipWithIndex
+      k          <- Seq(0, 1, 2, 3, 7, 50, 1000)
+    do
+      val column = ColRef(3 + i, PType.Int64, "w")
+      val cond   = Compare(CmpOp.Le, column, Const(k.toLong, PType.Int64))
+      val top    = WindowOp.topNOf(cs, 3, cond, prefix = true)
+      WindowOp.topNOf(cs, 3, cond) shouldBe None
+      top.map(_.dense) shouldBe Some(bound == "dense_rank")
+      def within(rows: Seq[String]) = rows.filter(_.split(",")(3 + i).toLong <= k)
+      for
+        parallel <- Seq(false, true)
+        share    <- Seq(false, true)
+      do
+        within(sharedRows(cs, parallel, share, top)) shouldBe within(all)
+        within(sharedRows(cs, parallel, share, top.map(_.copy(streamable = true)))) shouldBe
+          within(all)
+  }
+
   test("should group window calls by equal PARTITION BY and ORDER BY") {
     WindowOp.callGroups(sharedCalls, share = true) shouldBe
       Seq(IndexedSeq(0, 2, 3, 5, 6), IndexedSeq(1, 4), IndexedSeq(7))

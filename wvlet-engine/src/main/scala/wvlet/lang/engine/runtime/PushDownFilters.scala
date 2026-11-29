@@ -55,6 +55,8 @@ import scala.util.control.NonFatal
   *   - into every input of a UNION, INTERSECT, or EXCEPT, by position and cast to the output type,
   *     and below a DISTINCT;
   *   - below a window, when the conjunct reads only columns that every window call partitions by.
+  *     With `window_partition_filters`, also when the partition keys determine its value, and the
+  *     whole partitions a comparison of a partitioned date implies ([[WindowPartitions]]).
   *
   * It stops at filters (whose own conjuncts push down from there), limits, and full joins. A
   * conjunct keeps its literal count (selectivity) as it moves.
@@ -288,9 +290,27 @@ object PushDownFilters extends Pass:
           // A conjunct over columns every call partitions by removes whole partitions, so the
           // window values of the other rows stay the same
           val keys = calls.map(_.partitionColumns).reduceOption(_ intersect _).getOrElse(Set.empty)
-          val (in, out) = conds.partition(_.refs.subsetOf(keys))
+          val (in, rest) = conds.partition(_.refs.subsetOf(keys))
           moved(in)
-          filter(withChild(w, push(child, in)), out)
+          if rest.isEmpty || !windowPartitions then
+            filter(withChild(w, push(child, in)), rest)
+          else
+            val parts              = WindowPartitions(w)
+            val (byPartition, out) = rest.partition(c => parts.determines(c.expr))
+            // The whole partitions a conjunct implies. When that is the conjunct itself (its
+            // constant starts a partition), it isn't applied again above
+            val implied = out.map(c => c -> parts.implied(c.expr))
+            val exact   = implied.collect {
+              case (c, Seq(e)) if e == c.expr =>
+                c
+            }
+            val below = implied.flatMap(_._2).distinct.map(e => Conjunct(e, Map(e.sig -> 1)))
+            if byPartition.nonEmpty || below.nonEmpty then
+              ctx.fired(Optimization.WindowPartitionFilters.name)
+            filter(
+              withChild(w, push(child, in ++ byPartition ++ below)),
+              out.filterNot(exact.contains)
+            )
         case u @ Unnest(child, _, keepInput, _, _) =>
           // Each row of the child repeats its columns in every row it unnests to (one, for an
           // outer unnest without elements), so a conjunct over them keeps the same rows below
@@ -348,6 +368,10 @@ object PushDownFilters extends Pass:
 
     /** Whether an `or` over inner join inputs filters each of them (`or_implied_filters`) */
     private val impliedFilters = enabled && ctx.options.isEnabled(Optimization.OrImpliedFilters)
+
+    /** Whether filters on whole window partitions move below windows */
+    private val windowPartitions =
+      enabled && ctx.options.isEnabled(Optimization.WindowPartitionFilters)
 
     /** Whether conjuncts carry across join keys (`join_key_filters`) */
     private val carryKeys = enabled && ctx.options.isEnabled(Optimization.JoinKeyFilters)

@@ -1,0 +1,5 @@
+-- reduce_window_keys: repeated and determined sort keys
+from lineitem
+select l_quantity, row_number() over (
+  partition by l_suppkey order by l_suppkey, l_orderkey, l_orderkey + 1, l_linenumber) as r
+agg r.sum as s, _.count as c

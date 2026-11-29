@@ -14,7 +14,9 @@
 package wvlet.lang.engine.runtime
 
 import wvlet.lang.engine.exec.JoinKind
+import wvlet.lang.engine.expr.CmpOp
 import wvlet.lang.engine.expr.ColRef
+import wvlet.lang.engine.expr.Compare
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.vector.PType
 
@@ -157,6 +159,22 @@ object DependentGroupKeys extends Pass:
               trace(right)
             case _ =>
               Map.empty
+        case InnerJoins(inputs, conds) =>
+          // Before the joins are ordered: the equalities between the inputs' columns
+          val all = inputs.map(trace).reduce(_ ++ _)
+          conds.foreach { c =>
+            c.cond.expr match
+              case Compare(CmpOp.Eq, a: ColRef, b: ColRef) if a.ptype == b.ptype =>
+                (
+                  all.get(ColumnId(a.index)).flatMap(_.copy),
+                  all.get(ColumnId(b.index)).flatMap(_.copy)
+                ) match
+                  case (Some(sa), Some(sb)) =>
+                    equalities += ((sa, sb))
+                  case _ =>
+              case _ =>
+          }
+          all
         case _ =>
           Map.empty
 
@@ -226,6 +244,25 @@ object DependentGroupKeys extends Pass:
         lineage.determines(known, cols.flatMap(xt(_).srcs).toSet)
       }
     }
+
+  /** The traced columns of a plan, for passes that ask which columns determine others */
+  private[runtime] class ColumnsBelow(p: RuntimePlan):
+    private val lineage = Lineage()
+    private val traced  = lineage.trace(p)
+
+    def hasKeys: Boolean = lineage.scans.exists(_.source.uniqueKeys.nonEmpty)
+
+    /** Whether rows of p with the same values of the columns `known` share those of `cols` */
+    def determines(known: Set[ColumnId], cols: Set[ColumnId]): Boolean =
+      cols.forall(traced.contains) &&
+        lineage.determines(
+          known.flatMap(c => traced.get(c).flatMap(_.copy)),
+          cols.flatMap(traced(_).srcs)
+        )
+
+  /** The columns below p, when a declared unique key or an equality could determine some */
+  private[runtime] def columnsBelow(p: RuntimePlan): Option[ColumnsBelow] = Some(ColumnsBelow(p))
+    .filter(_.hasKeys)
 
   /**
     * Whether no two rows of p share their values of the columns `cols`: p is a scan whose columns

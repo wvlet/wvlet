@@ -57,3 +57,4 @@ import WvletFormal.SemiAntiProbe.Rule
 import WvletFormal.SemiAntiProbe.Traces
 import WvletFormal.AggregateWindows.Rule
 import WvletFormal.AggregateWindows.Traces
+import WvletFormal.WindowFilter.Rule

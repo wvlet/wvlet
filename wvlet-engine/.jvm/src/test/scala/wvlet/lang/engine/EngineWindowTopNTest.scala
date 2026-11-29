@@ -91,10 +91,13 @@ class EngineWindowTopNTest extends UniTest:
         |select l_returnflag, rank() over (partition by l_returnflag order by l_quantity) as rk,
         |  sum(l_quantity) over (partition by l_returnflag) as total
         |where rk <= 3""".stripMargin) shouldNotContain "top="
-    // dense_rank() <= k may keep more than k distinct rows' worth of ties: not bounded
-    explain("""from 'spec/tpch/data/lineitem.parquet'
+    // dense_rank() <= k may keep any number of tied rows, of k distinct keys
+    val dense =
+      """from 'spec/tpch/data/lineitem.parquet'
         |select l_returnflag, dense_rank() over (order by l_quantity) as rk
-        |where rk <= 3""".stripMargin) shouldNotContain "top="
+        |where rk <= 3""".stripMargin
+    explain(dense) shouldContain "top=3 dense"
+    explain(dense, options.withDisabled(Optimization.WindowTopNPrefix)) shouldNotContain "top="
   }
 
   test("pass the window kernel and partition sharing flags to the window operators") {

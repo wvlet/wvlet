@@ -1,0 +1,5 @@
+-- adverse: a large dense_rank() bound over nearly unique keys
+from lineitem
+select l_returnflag, dense_rank() over (partition by l_returnflag order by l_partkey) as r
+where r <= 1000
+agg r.sum as s, _.count as c

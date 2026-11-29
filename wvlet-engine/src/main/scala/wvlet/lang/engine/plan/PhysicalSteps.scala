@@ -59,6 +59,7 @@ trait PhysicalSteps:
     maskedCaseWhen = enabled(Optimization.MaskedCaseWhen),
     windowSharePartitions = enabled(Optimization.WindowSharePartitions),
     windowTopNStream = enabled(Optimization.WindowTopNStream),
+    windowTopNPrefix = enabled(Optimization.WindowTopNPrefix),
     constCaseSelect = enabled(Optimization.ConstCaseSelect),
     caseAggFilters = enabled(Optimization.CaseAggFilters),
     dictionaryAggFilters = enabled(Optimization.DictionaryAggFilters),

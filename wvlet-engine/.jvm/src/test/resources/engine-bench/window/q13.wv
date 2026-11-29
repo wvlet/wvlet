@@ -1,0 +1,7 @@
+-- adverse: a semi join that keeps every partition, under a rank bound
+from {
+  from orders
+  select o_custkey, rank() over (partition by o_custkey order by o_totalprice) as r
+} as o
+where r <= 1 and exists { from customer as c where c.c_custkey = o.o_custkey }
+agg r.sum as s, _.count as c

@@ -1171,12 +1171,21 @@ object ScalarFunctions:
               .INVALID_ARGUMENT
               .newException("date_part requires a constant part name")
       val t = args(1).ptype
-      fn("date_part", Seq(args(1)), PType.Int64)(a => datePart(part, t, a(0)))
+      part.toLowerCase match
+        case "year" | "years" | "y" =>
+          fn("date_part", Seq(args(1)), PType.Int64)(
+            DateBucket("year")(a => datePart(part, t, a(0)))
+          )
+        case _ =>
+          fn("date_part", Seq(args(1)), PType.Int64)(a => datePart(part, t, a(0)))
     }
     def part(name: String): Unit =
       reg(name) { args =>
         val t = args.head.ptype
-        fn(name, args, PType.Int64)(a => datePart(name, t, a(0)))
+        if name == "year" then
+          fn(name, args, PType.Int64)(DateBucket("year")(a => datePart(name, t, a(0))))
+        else
+          fn(name, args, PType.Int64)(a => datePart(name, t, a(0)))
       }
     Seq(
       "year",
@@ -1265,7 +1274,7 @@ object ScalarFunctions:
         else
           args(1)
       // DuckDB returns a timestamp for date inputs truncated to a sub-day unit
-      fn("date_trunc", Seq(in), t)(a => dateTrunc(unit, t, a(0)))
+      fn("date_trunc", Seq(in), t)(DateBucket(unit)(a => dateTrunc(unit, t, a(0))))
     }
     reg("date_diff", "datediff") { args =>
       val unit =

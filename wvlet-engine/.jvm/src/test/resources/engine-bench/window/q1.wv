@@ -1,0 +1,5 @@
+-- collapse_window_frames: the frame is the current row
+from lineitem
+select l_orderkey, l_linenumber,
+  sum(l_quantity) over (partition by l_suppkey order by l_orderkey rows[0, 0]) as q
+agg q.sum as s, _.count as c

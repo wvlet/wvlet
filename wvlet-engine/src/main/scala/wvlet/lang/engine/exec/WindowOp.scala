@@ -115,7 +115,9 @@ class WindowOp(
     val top = topN
       .map(t =>
         s", top=${t.limit}${
-            if t.ties then
+            if t.dense then
+              " dense"
+            else if t.ties then
               " with ties"
             else
               ""
@@ -123,7 +125,7 @@ class WindowOp(
       )
       .getOrElse("")
     val streamed =
-      if topN.isDefined && streamTopN then
+      if topN.exists(_.streamable) && streamTopN then
         ", streamed"
       else
         ""
@@ -185,7 +187,7 @@ class WindowOp(
     val keys = spillKeys
     val all  =
       topN match
-        case Some(t) if streamTopN =>
+        case Some(t) if streamTopN && (t.streamable || keys.isEmpty) =>
           topInput(t)
         case _ if keys.nonEmpty =>
           WindowSpill.readInput(child, keys, calls.size, memory, runner, spillDepth) match
@@ -536,7 +538,12 @@ class WindowOp(
       cmp,
       hashes
     ).foreach { part =>
-      var e = 0
+      // A bound of 0 keeps no row of the partition
+      var e =
+        if part.isEmpty then
+          evals.length
+        else
+          0
       while e < evals.length do
         evals(e).evalRows(part)
         e += 1
@@ -1174,9 +1181,13 @@ object WindowOp:
     * Keep only the rows of each partition that rank within `limit` by the ORDER BY keys: the first
     * `limit` rows, and with `ties` every row tied with the last of them (rank() <= limit). Valid
     * when every call is a row_number() or rank() over the same window, whose values depend only on
-    * the rows before them, and a filter above drops the other rows
+    * the rows before them, and a filter above drops the other rows. With
+    * [[WindowTopN.prefixCall]]s, other calls over the same window keep their values too. With
+    * `dense`, `limit` counts distinct ORDER BY keys (dense_rank() <= limit) and every tied row
+    * stays. Without `streamable`, a window that could spill its input materializes it instead of
+    * streaming the top-N, whose kept rows can't spill
     */
-  case class TopN(limit: Long, ties: Boolean)
+  case class TopN(limit: Long, ties: Boolean, dense: Boolean = false, streamable: Boolean = true)
 
   /**
     * Sorts the row indexes `part` by one Int32, Date, or Int64 key the way [[IndexSort]] does with
@@ -1272,6 +1283,8 @@ object WindowOp:
     val n = part.length
     if t.limit >= n then
       return part
+    if t.dense then
+      return WindowTopN.denseTopRows(part, t.limit.toInt, cmp)
     if t.limit <= 0 then
       return Array.emptyIntArray
     val k    = t.limit.toInt
@@ -1331,33 +1344,50 @@ object WindowOp:
     * The top-N a filter `cond` over the output of a window op with `calls` over `width` input
     * columns allows: when every call is a row_number() or rank() over the same window with ORDER
     * BY, and a conjunct of `cond` bounds one call's value by a constant (`r <= k`, `r < k`,
-    * `r = k`)
+    * `r = k`). With `prefix`, dense_rank() may be bounded too, and the other calls may be any
+    * [[WindowTopN.prefixCall]]
     */
-  def topNOf(calls: Seq[WindowCall], width: Int, cond: VExpr): Option[TopN] =
+  def topNOf(
+      calls: Seq[WindowCall],
+      width: Int,
+      cond: VExpr,
+      prefix: Boolean = false
+  ): Option[TopN] =
     val first                              = calls.headOption
     def sameWindow(c: WindowCall): Boolean = first.exists { f =>
-      c.partitionBy.map(_.sig) == f.partitionBy.map(_.sig) &&
-      c.orderBy.map(k => (k.expr.sig, k.ascending, k.nullsFirst)) ==
-        f.orderBy.map(k => (k.expr.sig, k.ascending, k.nullsFirst))
+      // Not by signature, which omits what a RowFn closes over (the unit of date_trunc)
+      c.partitionBy == f.partitionBy && c.orderBy == f.orderBy
     }
     val eligible =
       calls.nonEmpty &&
-        calls.forall(c => (c.name == "row_number" || c.name == "rank") && sameWindow(c)) &&
-        first.exists(_.orderBy.nonEmpty)
+        calls.forall(c =>
+          (c.name == "row_number" || c.name == "rank" || (prefix && WindowTopN.prefixCall(c))) &&
+            sameWindow(c)
+        ) && first.exists(_.orderBy.nonEmpty)
     def conjuncts(e: VExpr): List[VExpr] =
       e match
         case AndExpr(l, r) =>
           conjuncts(l) ++ conjuncts(r)
         case other =>
           List(other)
-    def limitOf(e: VExpr): Option[Long] = rankBound(e, _ >= width).map(_._2)
+    def bounds(names: String*): Seq[Long] = conjuncts(cond)
+      .flatMap(rankBound(_, i => i >= width && names.contains(calls(i - width).name)))
+      .map((_, k) => math.max(0L, k))
+    // Streaming as before for windows of rankings only: their rows never took the spilling path
+    val ranksOnly = calls.forall(c => c.name == "row_number" || c.name == "rank")
     if !eligible then
       None
     else
-      conjuncts(cond)
-        .flatMap(limitOf)
+      bounds("row_number", "rank")
         .minOption
-        .map(l => TopN(math.max(0L, l), ties = calls.exists(_.name == "rank")))
+        // Every call but row_number() gives tied rows the value of all of them, or may
+        .map(l => TopN(l, ties = calls.exists(_.name != "row_number"), streamable = ranksOnly))
+        .orElse(
+          bounds("dense_rank")
+            .minOption
+            .filter(prefix && _ <= WindowTopN.MaxDenseLimit)
+            .map(l => TopN(l, ties = true, dense = true, streamable = false))
+        )
 
   end topNOf
 

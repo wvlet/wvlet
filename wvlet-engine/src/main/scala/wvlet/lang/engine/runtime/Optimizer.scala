@@ -190,14 +190,17 @@ object Optimizer:
   /** The passes, in order */
   val defaultPasses: Seq[Pass] = Seq(
     Normalize,
+    CollapseWindowFrames,
     PushDownFilters,
     ReduceSemiJoins,
     ReorderJoins,
+    WindowSemiJoins,
     GroupKeySemiJoins,
     AggregateWindows,
     EagerAggregation,
     DependentGroupKeys,
     DimensionGroupIds,
+    ReduceWindowKeys,
     LateColumns,
     PruneColumns,
     PushScanFilters

@@ -116,6 +116,12 @@ class EngineOptimizerToggleTest extends UniTest:
     * tests that check that they take effect
     */
   private val noPlanChange: Map[Optimization, String] = Map(
+    // EngineWindowRewritesTest checks the five window rewrites' plans and rows
+    Optimization.CollapseWindowFrames -> "No TPC-H or TPC-DS window has such a frame or partition",
+    Optimization.WindowPartitionFilters -> "No TPC-H or TPC-DS window has such a filter above it",
+    Optimization.WindowSemiJoins  -> "No TPC-H or TPC-DS window has such a semi join above it",
+    Optimization.ReduceWindowKeys -> "No TPC-H or TPC-DS window has such keys",
+    Optimization.WindowTopNPrefix -> "No TPC-H or TPC-DS window has such a rank bound",
     // EnginePlanningMemoTest checks that a subquery's correlation is checked once
     Optimization.PlanningMemo ->
       "Changes how often planning checks a subquery's correlation, not the plan",

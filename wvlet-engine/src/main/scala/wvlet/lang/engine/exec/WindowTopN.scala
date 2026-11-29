@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.exec
 
+import wvlet.lang.engine.expr.Const
 import wvlet.lang.engine.vector.*
 
 /**
@@ -22,6 +23,82 @@ import wvlet.lang.engine.vector.*
 object WindowTopN:
   /** Input rows per chunk of a streamed top-N */
   val ChunkRows: Int = 64 * 1024
+
+  /** The largest dense_rank() bound that keeps a sorted array of the distinct keys */
+  val MaxDenseLimit: Long = 1024
+
+  /**
+    * Whether the values of `c` (a call with ORDER BY) for the first rows of a partition, up to the
+    * last row tied with them, are the same without the rows after them: rankings that count the
+    * rows before, lag, and calls whose frame ends at the current row, its peers, or before it. Not
+    * percent_rank, cume_dist, and ntile, which read the partition's size, nor lead
+    */
+  def prefixCall(c: WindowCall): Boolean =
+    val name = c.name.toLowerCase
+    name match
+      case "row_number" | "rank" | "dense_rank" =>
+        true
+      case "percent_rank" | "cume_dist" | "ntile" | "lead" =>
+        false
+      case "lag" =>
+        c.args.drop(1).headOption match
+          case None =>
+            true
+          case Some(Const(k: (Int | Long), _)) =>
+            k.asInstanceOf[Number].longValue >= 0
+          case _ =>
+            false
+      case _ =>
+        c.frame match
+          case None =>
+            true
+          case Some(f) =>
+            // A RANGE end other than UNBOUNDED is the last peer, however it is written
+            f.end.exists(e => e <= 0 || !f.rows)
+
+  /**
+    * The rows of `part` whose ORDER BY keys are among its `k` first distinct keys, in input order:
+    * one row per key, kept sorted. Every row when moving the sorted keys costs more than sorting
+    * the partition would save (keys that arrive in descending order): a filter above drops the
+    * others
+    */
+  def denseTopRows(part: Array[Int], k: Int, cmp: SortOp.RowComparator): Array[Int] =
+    if k <= 0 then
+      return Array.emptyIntArray
+    val firsts = new Array[Int](k)
+    // Rows moved so far, against the budget of a few per input row
+    var moved  = 0L
+    val budget = 8L * part.length
+    var size   = 0
+    var i      = 0
+    while i < part.length do
+      val row = part(i)
+      if size < k || cmp.compareRows(row, firsts(size - 1)) < 0 then
+        // The first key not before the row's
+        var lo = 0
+        var hi = size
+        while lo < hi do
+          val mid = (lo + hi) >>> 1
+          if cmp.compareRows(firsts(mid), row) < 0 then
+            lo = mid + 1
+          else
+            hi = mid
+        if lo == size || cmp.compareRows(firsts(lo), row) != 0 then
+          val last = math.min(size, k - 1)
+          System.arraycopy(firsts, lo, firsts, lo + 1, last - lo)
+          firsts(lo) = row
+          size = last + 1
+          moved += last - lo
+          if moved > budget then
+            return part
+      i += 1
+    if size < k then
+      part
+    else
+      val bound = firsts(size - 1)
+      part.filter(cmp.compareRows(_, bound) <= 0)
+
+  end denseTopRows
 
   /**
     * The rows of `b` within the top `t` of their partitions of the window of `c`

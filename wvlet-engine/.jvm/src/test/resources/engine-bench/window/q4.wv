@@ -1,0 +1,5 @@
+-- window_top_n_prefix: dense_rank() bound
+from lineitem
+select l_suppkey, dense_rank() over (partition by l_suppkey order by l_extendedprice desc) as r
+where r <= 3
+agg r.sum as s, _.count as c
