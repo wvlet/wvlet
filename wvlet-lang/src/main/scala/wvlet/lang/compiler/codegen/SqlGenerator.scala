@@ -942,9 +942,41 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           indentedParen(body)
         else
           selectExpr(body)
+      case s @ Sample(_, _, Rows(n), _, _, _) if dbType == DBType.Trino =>
+        // Trino's TABLESAMPLE takes only a percentage, so draw the rows by a random order
+        val child = relation(s.child, SQLBlock())(using InFromClause)
+        val body  = group(
+          wl("select", "*", "from", child, "order by", "random()", "limit", text(n.toString))
+        )
+        // Keep the input's name visible to the operators after the sample
+        val alias =
+          s.child match
+            case a: AliasedRelation =>
+              Some(expr(a.alias))
+            case _ =>
+              None
+        if sc.inFromClause then
+          wl(indentedParen(body), alias.map(a => wl("as", a)))
+        else if alias.nonEmpty && !block.isEmpty then
+          selectAll(wl(indentedParen(body), "as", alias), block)
+        else
+          selectExpr(body)
       case s: Sample =>
-        val child          = relation(s.child, SQLBlock())(using InFromClause)
-        val samplingMethod = s.method.getOrElse(reservoir)
+        val child =
+          val c = relation(s.child, SQLBlock())(using InFromClause)
+          s.child match
+            case _: Join if dbType == DBType.Trino =>
+              // Otherwise TABLESAMPLE would apply to the last table of the join
+              paren(c)
+            case _ =>
+              c
+        val samplingMethod =
+          s.method.getOrElse(reservoir) match
+            case SamplingMethod.reservoir if dbType == DBType.Trino =>
+              // Trino has only bernoulli and system
+              SamplingMethod.bernoulli
+            case m =>
+              m
 
         val body: Doc =
           // Both Trino and DuckDB support TABLESAMPLE in FROM clause, but with different percentage format

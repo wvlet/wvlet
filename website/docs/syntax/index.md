@@ -1906,6 +1906,11 @@ sample bernoulli (10%)
 Reservoir sampling of a number of rows returns exactly that many rows (if available). A percentage returns approximately that share of the rows with `system` and `bernoulli`, and on the wvlet engine with every method.
 :::
 
+Trino's `TABLESAMPLE` has only `bernoulli` and `system`, and takes only a percentage. In the SQL generated for Trino:
+
+- a sample of a number of rows, with any method, becomes `order by random() limit n`, which reads the whole input.
+- a `reservoir` percentage, the default for `sample 10%`, becomes `tablesample bernoulli`.
+
 In the wvlet engine, a sample of a number of rows:
 
 - draws the rows uniformly from the whole input, for every sampling method. Use `limit` for the first rows.

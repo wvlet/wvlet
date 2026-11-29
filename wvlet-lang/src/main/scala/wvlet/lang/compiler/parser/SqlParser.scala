@@ -1455,14 +1455,26 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
   end select
 
   private def handleTableSample(r: Relation): Relation =
-    def samplingSize(): SamplingSize =
+    def samplingSize(method: Option[SamplingMethod] = None): SamplingSize =
       val t = scanner.lookAhead()
       t.token match
         case SqlToken.INTEGER_LITERAL =>
           consumeToken()
-          consumeIfExist(SqlToken.ROWS)
-          // TODO: In Trino, INTEGER sampling size is a percentage
-          SamplingSize.Rows(removeUnderscore(t.str).toLong)
+          val n = removeUnderscore(t.str)
+          scanner.lookAhead().token match
+            case SqlToken.ROWS =>
+              consumeToken()
+              SamplingSize.Rows(n.toLong)
+            case SqlToken.MOD =>
+              consumeToken()
+              SamplingSize.Percentage(n.toDouble)
+            case _ =>
+              method match
+                case Some(SamplingMethod.bernoulli | SamplingMethod.system) =>
+                  // A number without a unit is a percentage, as in Trino
+                  SamplingSize.Percentage(n.toDouble)
+                case _ =>
+                  SamplingSize.Rows(n.toLong)
         case SqlToken.DOUBLE_LITERAL =>
           consumeToken()
           // % is not required in Trino
@@ -1480,6 +1492,8 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
           // For any other expression (parenthesized, arithmetic, etc.)
           val expr = expression()
           SamplingSize.PercentageExpr(expr)
+      end match
+    end samplingSize
 
     def samplingMethod(): SamplingMethod =
       val t          = scanner.lookAhead()
@@ -1510,7 +1524,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
         val m = samplingMethod() // e.g., BERNOULLI, SYSTEM
         consume(SqlToken.L_PAREN)
         // Handle different expression types for sampling size
-        val size = samplingSize()
+        val size = samplingSize(Some(m))
         consume(SqlToken.R_PAREN)
         Sample(r, Some(m), size, spanFrom(r.span))
       case SqlToken.USING =>
