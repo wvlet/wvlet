@@ -1,0 +1,7 @@
+-- adverse: a rank bound over small partitions keeps most rows
+from lineitem
+select l_orderkey,
+  rank() over (partition by l_orderkey order by l_extendedprice) as r,
+  sum(l_quantity) over (partition by l_orderkey order by l_extendedprice) as q
+where r <= 6
+agg q.sum as s, _.count as c

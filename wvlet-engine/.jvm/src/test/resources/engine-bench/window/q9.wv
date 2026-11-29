@@ -1,0 +1,8 @@
+-- window_partition_filters: the partition key determines the filter's column
+from {
+  from lineitem
+  join orders on o_orderkey = l_orderkey
+  select o_orderpriority, rank() over (partition by o_orderkey order by l_extendedprice) as r
+} as t
+where o_orderpriority = '1-URGENT'
+agg r.sum as s, _.count as c

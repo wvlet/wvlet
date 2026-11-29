@@ -1,0 +1,58 @@
+-- Window queries the engine rewrites: the rows must not depend on the rewrite
+
+-- A frame of the current row
+from [['a', 1], ['a', 5], ['b', 2], ['b', null]] as t(g, v)
+select g, v,
+  sum(v) over (partition by g order by v rows[0, 0]) as s,
+  count(v) over (partition by g order by v rows[0, 0]) as c
+order by g, v
+
+test _.rows should be [
+  ['a', 1, 1, 1],
+  ['a', 5, 5, 1],
+  ['b', 2, 2, 1],
+  ['b', null, null, 0],
+]
+
+-- A filter inside a year keeps the year's whole partition in the window
+from {
+  from [
+    ['2019-12-31', 1], ['2020-01-01', 10], ['2020-02-15', 20], ['2020-12-31', 30], ['2021-01-01', 100]
+  ] as t(s, v)
+  select s, v, sum(v) over (partition by year(s::date)) as total
+} as w
+where s::date >= '2020-02-15'::date and s::date <= '2020-12-31'::date
+select s, v, total
+order by s
+
+test _.rows should be [
+  ['2020-02-15', 20, 60],
+  ['2020-12-31', 30, 60],
+]
+
+-- A rank bound keeps the values of running calls, and dense_rank() keeps every tied row
+from [['a', 1, 10], ['a', 2, 20], ['a', 2, 30], ['a', 3, 40], ['b', 7, 1], ['b', 8, 2]] as t(g, o, v)
+select g, o, v,
+  dense_rank() over (partition by g order by o) as d,
+  sum(v) over (partition by g order by o) as s
+where d <= 2
+order by g, o, v
+
+test _.rows should be [
+  ['a', 1, 10, 1, 10],
+  ['a', 2, 20, 2, 60],
+  ['a', 2, 30, 2, 60],
+  ['b', 7, 1, 1, 1],
+  ['b', 8, 2, 2, 3],
+]
+
+-- Repeated and determined sort keys
+from [['a', 2], ['a', 1], ['b', 3]] as t(g, v)
+select g, v, row_number() over (partition by g order by g, v, v desc) as r
+order by g, v
+
+test _.rows should be [
+  ['a', 1, 1],
+  ['a', 2, 2],
+  ['b', 3, 1],
+]

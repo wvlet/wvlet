@@ -1,0 +1,6 @@
+-- reduce_window_keys: o_orderkey determines the other partition keys
+from lineitem
+join orders on o_orderkey = l_orderkey
+select l_quantity, rank() over (
+  partition by o_orderkey, o_orderstatus, o_clerk, o_orderpriority order by l_linenumber) as r
+agg r.sum as s, _.count as c

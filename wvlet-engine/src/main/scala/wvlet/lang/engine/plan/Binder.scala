@@ -923,18 +923,23 @@ class Binder(
           nullSafe = true
         )
       case x: Extract =>
-        val child = bind(x.expr)
-        val t     = child.ptype
-        RowFn(
-          s"extract_${x.interval.name}",
-          Seq(child),
-          PType.Int64,
+        val child                      = bind(x.expr)
+        val t                          = child.ptype
+        val extract: Array[Any] => Any =
           a =>
             ScalarFunctions
               .lookup(x.interval.name, Seq(Materialized(Vec.constant(t, a(0), 1))))
               .get
               .eval(Batch.ofRows(1))
               .get(0)
+        RowFn(
+          s"extract_${x.interval.name}",
+          Seq(child),
+          PType.Int64,
+          if x.interval == IntervalField.Year then
+            DateBucket("year")(extract)
+          else
+            extract
         )
       case _: CurrentDate =>
         Const((currentMicros() / ValueOps.MicrosPerDay).toInt, PType.Date)

@@ -251,6 +251,33 @@ enum Optimization(val name: String):
     */
   case AggregateWindows extends Optimization("aggregate_windows")
 
+  /**
+    * A window call whose frames hold one row (`rows between current row and current row`, or a
+    * partition key that is unique) becomes a projection
+    * ([[wvlet.lang.engine.runtime.CollapseWindowFrames]])
+    */
+  case CollapseWindowFrames extends Optimization("collapse_window_frames")
+
+  /**
+    * With `push_down_filters`, a filter whose value the PARTITION BY keys determine, through
+    * expressions or declared unique keys, moves below the window, and a comparison of a date adds
+    * the bound of the whole `year(d)` or `date_trunc(unit, d)` partitions it reaches below the
+    * window ([[wvlet.lang.engine.runtime.WindowPartitions]])
+    */
+  case WindowPartitionFilters extends Optimization("window_partition_filters")
+
+  /**
+    * A semi or anti join on the PARTITION BY keys of a window removes whole partitions, so it runs
+    * below the window ([[wvlet.lang.engine.runtime.WindowSemiJoins]])
+    */
+  case WindowSemiJoins extends Optimization("window_semi_joins")
+
+  /**
+    * A window partitions and sorts only by the keys that the others, constants, and declared unique
+    * keys don't determine ([[wvlet.lang.engine.runtime.ReduceWindowKeys]])
+    */
+  case ReduceWindowKeys extends Optimization("reduce_window_keys")
+
   /** Read and pass only the columns the operators above use */
   case PruneColumns extends Optimization("prune_columns")
 
@@ -1112,6 +1139,14 @@ enum Optimization(val name: String):
     * every call reads the same sorted partitions
     */
   case WindowSharePartitions extends Optimization("window_share_partitions")
+
+  /**
+    * `window_top_n` also applies to a bound on a dense_rank(), and to windows with other calls
+    * whose values read only the rows up to the current row and its peers (running aggregates, lag,
+    * ...), so that the rows a rank bound drops can't change the kept rows' values
+    * ([[wvlet.lang.engine.exec.WindowTopN.prefixCall]])
+    */
+  case WindowTopNPrefix extends Optimization("window_top_n_prefix")
 
   // --- Physical: expressions and deferred columns ----------------------------------------------
 

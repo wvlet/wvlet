@@ -1,0 +1,7 @@
+-- adverse: a date bound that keeps every year
+from {
+  from orders
+  select o_orderdate, avg(o_totalprice) over (partition by year(o_orderdate)) as a
+} as t
+where o_orderdate >= '1992-02-15':date
+agg a.max as m, _.count as c

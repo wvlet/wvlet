@@ -1,0 +1,8 @@
+-- window_partition_filters: a date bound implies whole years
+from {
+  from orders
+  select o_orderkey, o_orderdate,
+    avg(o_totalprice) over (partition by year(o_orderdate)) as a
+} as t
+where o_orderdate >= '1998-02-15':date
+agg a.max as m, _.count as c

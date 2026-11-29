@@ -1,0 +1,8 @@
+-- window_semi_joins: a selective semi join on the partition key
+from {
+  from orders
+  select o_orderkey, o_custkey,
+    sum(o_totalprice) over (partition by o_custkey order by o_orderkey) as s
+} as o
+where exists { from customer as c where c.c_custkey = o.o_custkey and c.c_nationkey = 3 }
+agg s.max as m, _.count as c
