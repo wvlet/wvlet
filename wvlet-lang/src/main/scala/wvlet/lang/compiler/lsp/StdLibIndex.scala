@@ -44,6 +44,8 @@ import wvlet.lang.model.plan.*
   * @param examples
   *   The `-- @example <expr>` lines of the doc comment: an expression (`'Wvlet'.upper`) or a query
   *   (`from [[1], [2]] as t(x) agg x.sum`) whose result shows how the function works
+  * @param numericElement
+  *   true for a member of `array[A of numeric]`, which needs numeric elements
   */
 case class StdLibFunctionDoc(
     name: String,
@@ -53,7 +55,8 @@ case class StdLibFunctionDoc(
     dialects: List[String],
     description: String,
     examples: List[String] = Nil,
-    arity: Int = 0
+    arity: Int = 0,
+    numericElement: Boolean = false
 )
 
 /**
@@ -148,7 +151,8 @@ object StdLibIndex:
       ownerType: String,
       typeContexts: List[String],
       fn: FunctionDef,
-      comment: List[String]
+      comment: List[String],
+      numericElement: Boolean = false
   ): StdLibFunctionDoc =
     val own              = fn.defContexts.map(_.contextType.leafName.toLowerCase)
     val (examples, docs) = comment.partition(_.startsWith(ExampleTag))
@@ -160,7 +164,8 @@ object StdLibIndex:
       dialects = (typeContexts ++ own).distinct,
       description = docs.mkString(" "),
       examples = examples.map(_.stripPrefix(ExampleTag).trim).filter(_.nonEmpty),
-      arity = fn.args.size
+      arity = fn.args.size,
+      numericElement = numericElement
     )
 
   /**
@@ -183,11 +188,20 @@ object StdLibIndex:
             p.statements
               .foreach {
                 case t: TypeDef =>
-                  val typeContexts = t.defContexts.map(_.contextType.leafName.toLowerCase)
+                  val typeContexts   = t.defContexts.map(_.contextType.leafName.toLowerCase)
+                  val numericElement = t
+                    .params
+                    .exists {
+                      case DataType.UnresolvedTypeParameter(_, Some(bound)) =>
+                        bound.leafName == "numeric"
+                      case _ =>
+                        false
+                    }
                   t.elems
                     .foreach {
                       case f: FunctionDef =>
-                        entries += entryOf(t.name.name, typeContexts, f, commentLines(sf, f))
+                        entries +=
+                          entryOf(t.name.name, typeContexts, f, commentLines(sf, f), numericElement)
                       case _ =>
                     }
                 case t: TopLevelFunctionDef =>
@@ -204,6 +218,7 @@ object StdLibIndex:
       catch
         case _: Throwable =>
         // The embedded stdlib always parses; guard anyway so editor tooling can never fail on it
+      end try
     }
     entries.result()
 
@@ -223,6 +238,9 @@ object StdLibIndex:
   lazy val membersByType: Map[String, List[StdLibFunctionDoc]] = allFunctions
     .filter(_.ownerType.nonEmpty)
     .groupBy(_.ownerType)
+
+  /** Names of the type parameters of stdlib types (`A` of `array[A]`, `K` and `V` of `map[K,V]`) */
+  val typeParameterNames: Set[String] = Set("A", "K", "V")
 
   /** All definitions (member and top-level) for the given function name, or Nil */
   def functionsNamed(name: String): List[StdLibFunctionDoc] =

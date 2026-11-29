@@ -17,6 +17,7 @@ import wvlet.lang.api.Span
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.Context
+import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.MethodSymbolInfo
 import wvlet.lang.compiler.Name
 import wvlet.lang.compiler.analyzer.FunctionInliner
@@ -246,13 +247,75 @@ object CompletionProvider:
     *   A compiler used for the best-effort full typing pass that resolves column names
     */
   def complete(content: String, offset: Int, compiler: Compiler): List[CompletionItem] =
-    dotContextAt(content, offset) match
-      case Some(dotCtx) =>
-        // A member-access context (`alias.`, `schema.`) returns only the members of the
-        // qualifier, so typing `.` does not pop the full keyword list
-        dedup(memberItems(content, offset, dotCtx, compiler))
+    // A member-access context (`alias.`, `schema.`, `name.upper.`, `1.`) returns only the members
+    // of the qualifier, so typing `.` does not pop the full keyword list
+    memberDotAt(content, offset) match
+      case Some(dotOffset) =>
+        val receiver =
+          try
+            MemberReceiver.at(content, dotOffset)
+          catch
+            case _: Throwable =>
+              None
+        val qualified = dotContextAt(content, offset)
+        // A name may refer to a relation, a schema, or `_`, which are not values
+        def nameItems(dotCtx: DotContext): List[CompletionItem] =
+          val items = memberItems(content, offset, dotCtx, compiler)
+          receiver match
+            case Some(r) if items.isEmpty =>
+              // The text around the cursor may not parse; retry without it
+              val query = s"${r.queryWith(r.expr)}."
+              memberItems(
+                query,
+                query.length,
+                dotCtx.copy(dotOffset = query.length - 1, prefix = ""),
+                compiler
+              )
+            case _ =>
+              items
+        def valueItems: List[CompletionItem] = receiver
+          .map(receiverMemberItems(_, compiler))
+          .getOrElse(Nil)
+        qualified match
+          case Some(dotCtx) =>
+            val named              = nameItems(dotCtx)
+            val isRelationOrSchema = named.exists(i => i.kind != CompletionItemKind.Function)
+            val values             =
+              if isRelationOrSchema || dotCtx.qualifier == List("_") then
+                Nil
+              else
+                valueItems
+            dedup(
+              if values.nonEmpty then
+                values
+              else
+                named
+            )
+          case None if receiver.isDefined =>
+            dedup(valueItems)
+          case None =>
+            dedup(generalItems(content, offset, compiler))
       case None =>
         dedup(generalItems(content, offset, compiler))
+
+    end match
+
+  end complete
+
+  /**
+    * The offset of the `.` right before the member name being typed at the cursor, or None when
+    * there is none, or it is in a decimal literal (`1.5`), a string, or a comment
+    */
+  private def memberDotAt(content: String, offset: Int): Option[Int] =
+    val at = math.min(math.max(offset, 0), content.length)
+    var i  = at
+    while i > 0 && (content(i - 1).isLetterOrDigit || content(i - 1) == '_') do
+      i -= 1
+    val startsWithDigit = i < at && content(i).isDigit
+    if i > 0 && content(i - 1) == '.' && !startsWithDigit && !inStringOrComment(content, i - 1) then
+      Some(i - 1)
+    else
+      None
 
   private def generalItems(content: String, offset: Int, compiler: Compiler): List[CompletionItem] =
     val items = List.newBuilder[CompletionItem]
@@ -339,21 +402,139 @@ object CompletionProvider:
   private val numericTypeNames = Set("int", "long", "float", "real", "double", "decimal")
 
   /**
-    * Stdlib member completion items for a value of the given types, one item per distinct overload
-    * signature (dialect variants of one signature merge into a single item)
+    * How specific a stdlib definition is to the target engine (lower is more specific), or None for
+    * a definition of another engine. Follows FunctionInliner.dialectScore
     */
-  private def stdlibMemberItemsOf(typeNames: List[String]): List[CompletionItem] =
+  private def dialectRank(d: StdLibFunctionDoc, dbType: DBType): Option[Int] =
+    val chain = dbType.dialectContextChain
+    if d.dialects.isEmpty then
+      Some(chain.size)
+    else
+      Some(chain.indexWhere(d.dialects.contains)).filter(_ >= 0)
+
+  /**
+    * Stdlib functions callable on a value of the given types, following the compiler's lookup:
+    * numeric types widen to `numeric` and every type to `any`, a function of an earlier type hides
+    * the ones of later types with the same name and argument count, and only the definitions for
+    * the target engine apply
+    */
+  private def stdlibMembersOf(typeNames: List[String], dbType: DBType): List[StdLibFunctionDoc] =
     val widened = typeNames.flatMap { t =>
       if numericTypeNames.contains(t) then
         List(t, "numeric")
       else
         List(t)
     }
+    val seen = scala.collection.mutable.Set.empty[(String, Int)]
     (widened :+ "any")
       .distinct
-      .flatMap(t => StdLibIndex.membersByType.getOrElse(t, Nil))
-      .map(d => CompletionItem(d.name, CompletionItemKind.Function, stdlibDetail(d)))
-      .distinct
+      .flatMap { t =>
+        val ranked = StdLibIndex
+          .membersByType
+          .getOrElse(t, Nil)
+          .flatMap(d => dialectRank(d, dbType).map(d -> _))
+          .filterNot((d, _) => seen.contains((d.name, d.arity)))
+        val best = ranked.groupMapReduce((d, _) => (d.name, d.arity))(_._2)(math.min)
+        seen ++= best.keys
+        ranked.collect {
+          case (d, rank) if best((d.name, d.arity)) == rank =>
+            d
+        }
+      }
+
+  private def stdlibItems(docs: List[StdLibFunctionDoc]): List[CompletionItem] =
+    docs.map(d => CompletionItem(d.name, CompletionItemKind.Function, stdlibDetail(d))).distinct
+
+  private def stdlibMemberItemsOf(typeNames: List[String], context: Context): List[CompletionItem] =
+    stdlibItems(stdlibMembersOf(typeNames, context.dbType))
+
+  /** Functions that aggregate the values of a column of the given type */
+  private def aggregateItems(elementType: DataType, context: Context): List[CompletionItem] =
+    stdlibItems(
+      stdlibMembersOf(List("array"), context.dbType).filter { d =>
+        val category = StdLibCategories.categoryOf(d)
+        d.ownerType == "array" &&
+        (!d.numericElement || elementType.isNumeric) &&
+        (category == StdLibCategories.Aggregate || category == StdLibCategories.Statistical)
+      }
+    )
+
+  /** Members of a value of the given type: user-defined methods, then stdlib functions */
+  private def valueMemberItems(dataType: DataType, context: Context): List[CompletionItem] =
+    val typeName = dataType.typeName.name
+    val stdlib   = stdlibMembersOf(List(typeName), context.dbType).filter { d =>
+      !d.numericElement || (
+        dataType match
+          case DataType.ArrayType(elem) =>
+            !elem.isResolved || elem.isNumeric
+          case _ =>
+            true
+      )
+    }
+    userMethodItems(Some(typeName), context) ++ stdlibItems(stdlib)
+
+  private val probeColumn = "wv_completion_receiver"
+
+  /**
+    * Compile the receiver and read its data type with `body`, called with the context it was typed
+    * in. A function returning its type parameter (`def sum: A`) has no concrete type, so use the
+    * element type of the value it is called on
+    */
+  private def withReceiverType(receiver: MemberReceiver, compiler: Compiler)(
+      body: (DataType, Context) => List[CompletionItem]
+  ): List[CompletionItem] =
+    val unit = CompilationUnit.fromWvletString(receiver.probeQuery(probeColumn))
+    try
+      val result   = compiler.compileSingleUnit(unit)
+      val dataType = unit
+        .resolvedPlan
+        .collectAllNodes
+        .collect { case r: Relation =>
+          r
+        }
+        .flatMap(_.relationType.fields)
+        .find(_.name.name == probeColumn)
+        .map(_.dataType)
+      dataType match
+        case Some(t) if StdLibIndex.typeParameterNames.contains(t.typeName.name) =>
+          receiver
+            .parent
+            .toList
+            .flatMap { p =>
+              withReceiverType(p, compiler) {
+                case (DataType.ArrayType(elem), c) =>
+                  body(elem, c)
+                case (other, c) =>
+                  body(other, c)
+              }
+            }
+        case Some(t) if t.isResolved =>
+          body(t, result.context)
+        case _ =>
+          Nil
+    catch
+      case _: Throwable =>
+        Nil
+    finally
+      // The context reads the symbols of the unit, so release it after `body`
+      compiler.releaseUnit(unit)
+    end try
+
+  end withReceiverType
+
+  private def receiverMemberItems(
+      receiver: MemberReceiver,
+      compiler: Compiler
+  ): List[CompletionItem] =
+    withReceiverType(receiver, compiler) { (dataType, context) =>
+      // Any column can be aggregated, not only the grouped ones typed as arrays
+      val aggregates =
+        if receiver.canAggregate && receiver.isName && dataType.typeName.name != "array" then
+          aggregateItems(dataType, context)
+        else
+          Nil
+      valueMemberItems(dataType, context) ++ aggregates
+    }
 
   /** All stdlib top-level functions (e.g. row_number, ulid_string) with their signatures */
   private lazy val stdlibTopLevelItems: List[CompletionItem] =
@@ -539,7 +720,7 @@ object CompletionProvider:
           // aggregation shorthands (array members like count/sum) that apply to `_`
           columnItems(plan, offset) ++
             userMethodItems(contextInputTypeName(plan, offset), result.context) ++
-            stdlibMemberItemsOf(List("array"))
+            stdlibMemberItemsOf(List("array"), result.context)
         else
           // A column qualifier gets the user-defined methods of its declared type (e.g. a
           // trait-typed column suggests the trait's defs, #2018) and the stdlib members of its
@@ -552,7 +733,8 @@ object CompletionProvider:
               qualifierColumnType(plan, qualifier, offset)
           columnType match
             case Some(t) =>
-              userMethodItems(Some(t), result.context) ++ stdlibMemberItemsOf(List(t))
+              userMethodItems(Some(t), result.context) ++
+                stdlibMemberItemsOf(List(t), result.context)
             case None =>
               // Unknown qualifier: an empty member list is better than misleading suggestions
               Nil
@@ -691,11 +873,12 @@ object CompletionProvider:
             CompletionItem(m.name.name, CompletionItemKind.Function, methodDetail(m))
           )
           val inheritedStdlibItems =
-            val owners = preset.map(_.owner.name.name).distinct
+            // The stdlib members of the type itself are listed by the caller
+            val owners = preset.map(_.owner.name.name).distinct.filter(_ != t)
             if owners.isEmpty then
               Nil
             else
-              stdlibMemberItemsOf(owners)
+              stdlibMemberItemsOf(owners, context)
           userItems ++ inheritedStdlibItems
         catch
           case _: Throwable =>

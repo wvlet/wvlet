@@ -15,6 +15,7 @@ package wvlet.lang.compiler.lsp
 
 import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
+import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.WorkEnv
 import wvlet.uni.test.UniTest
 
@@ -163,11 +164,122 @@ class CompletionProviderTest extends UniTest:
     labels shouldContain "order_id"
     labels shouldContain "status"
 
-  test("should not treat decimal literals as member access"):
-    val src    = "from [[1.5]] as t(x)\nselect 1."
-    val labels = complete(src, src.length).map(_.label).toSet
-    // Falls back to general completion (keywords present)
-    labels shouldContain "select"
+  private val typedInput =
+    "from [[1, 'alice', [1, 2], '2024-01-01'::date, 1.5]] as person(id, name, arr, d, price)\n"
+
+  /** Labels completed at the `|` mark */
+  private def labelsAt(marked: String): Set[String] =
+    val offset = marked.indexOf('|')
+    complete(marked.patch(offset, "", 1), offset).map(_.label).toSet
+
+  test("should complete members of a number literal after a dot"):
+    val labels = labelsAt("select 1.|")
+    labels shouldContain "abs"
+    labels shouldContain "round"
+    labels shouldContain "to_string"
+    labels shouldNotContain "upper"
+    labels shouldNotContain "select"
+    // A literal is not a column to aggregate
+    labels shouldNotContain "sum"
+    labelsAt("select 1.5.|") shouldContain "ceil"
+    labelsAt("select 1.to|") shouldContain "to_string"
+
+  test("should not treat the digits of a decimal literal as a member"):
+    labelsAt("select 1.5|") shouldContain "select"
+
+  // (expression, a member of its type, a member of another type)
+  List(
+    ("'abc'", "upper", "sqrt"),
+    ("\"abc\"", "upper", "sqrt"),
+    ("(id + 1)", "sqrt", "upper"),
+    ("[1, 2]", "size", "upper"),
+    ("'2024-01-01'::date", "year", "upper"),
+    ("name.upper", "trim", "sqrt"),
+    ("name.upper()", "trim", "sqrt"),
+    ("name.length", "sqrt", "upper"),
+    ("name.substring(1, 2).trim", "upper", "sqrt"),
+    ("concat(name, ')')", "upper", "sqrt"),
+    ("d.year", "sqrt", "add_days"),
+    ("arr[1]", "sqrt", "upper"),
+    ("arr.size", "sqrt", "upper"),
+    ("price.sum", "sqrt", "upper")
+  ).foreach { (expr, member, other) =>
+    test(s"should complete members of the type of ${expr}"):
+      val labels = labelsAt(s"${typedInput}select ${expr}.|")
+      labels shouldContain member
+      labels shouldNotContain other
+      labels shouldNotContain "select"
+  }
+
+  // The rest of the query is incomplete or follows the cursor
+  List(
+    "where name.|\nselect id",
+    "select concat(name.|",
+    "select id, concat(name.|, 'x') as",
+    "select name.| as",
+    "order by name.up|",
+    "select sum(id) over (order by name.|",
+    "select name\n  .|",
+    "add name.| as n\nwhere"
+  ).foreach { q =>
+    test(s"should complete members in an incomplete query: ${q.replace("\n", " ")}"):
+      val labels = labelsAt(s"${typedInput}${q}")
+      labels shouldContain "upper"
+      labels shouldNotContain "sqrt"
+  }
+
+  test("should complete columns of an alias in an incomplete call"):
+    val labels = labelsAt(s"${typedInput}select concat(person.|")
+    labels shouldContain "name"
+    labels shouldNotContain "upper"
+
+  test("should complete members inside a model that reads another model"):
+    val labels = labelsAt(
+      "model m1 = {\n  from [['a']] as t(s)\n}\nmodel m2 = {\n  from m1\n  where s.|\n  select s\n}"
+    )
+    labels shouldContain "upper"
+
+  test("should complete members inside a subquery"):
+    val labels = labelsAt("from (from [['a']] as t(s) where s.upper.|")
+    labels shouldContain "trim"
+
+  test("should offer aggregates of a column without group by"):
+    val labels = labelsAt(s"${typedInput}agg price.|")
+    labels shouldContain "sum"
+    labels shouldContain "round"
+    val strings = labelsAt(s"${typedInput}agg name.|")
+    strings shouldContain "count_distinct"
+    strings shouldContain "max"
+    strings shouldNotContain "sum"
+    labelsAt(s"${typedInput}where price.|") shouldNotContain "sum"
+
+  test("should offer numeric aggregates only for grouped numeric columns"):
+    labelsAt(s"${typedInput}group by id\nagg price.|") shouldContain "sum"
+    val strings = labelsAt(s"${typedInput}group by id\nagg name.|")
+    strings shouldContain "count_distinct"
+    strings shouldNotContain "sum"
+
+  test("should offer only functions of the target engine"):
+    def signatures(dbType: DBType, member: String): Set[String] =
+      val src      = s"${typedInput}select name."
+      val compiler = Compiler(CompilerOptions(workEnv = WorkEnv(path = "."), dbType = dbType))
+      CompletionProvider
+        .complete(src, src.length, compiler)
+        .filter(_.label == member)
+        .map(_.detail)
+        .toSet
+    StdLibIndex
+      .membersByType("string")
+      .groupBy(_.name)
+      .filter((_, ds) => ds.forall(d => d.dialects.nonEmpty && !d.dialects.contains("trino")))
+      .keys
+      .foreach(name => signatures(DBType.Trino, name) shouldBe Set.empty)
+    signatures(DBType.Trino, "upper").nonEmpty shouldBe true
+
+  test("should not offer an any member hidden by the type's own one"):
+    val src   = s"${typedInput}select id."
+    val items = complete(src, src.length).filter(_.label == "to_string")
+    items.size shouldBe 1
 
   test("should not treat dots inside string literals as member access"):
     // Typing a quoted file path must keep the general suggestions
