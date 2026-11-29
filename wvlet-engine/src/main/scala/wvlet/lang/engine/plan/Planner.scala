@@ -67,6 +67,12 @@ class Planner(
     */
   private[engine] val memory: MemoryContext = MemoryContext.current
 
+  /**
+    * The query's clock: now() is one value wherever the query reads it, and in each binding of an
+    * expression
+    */
+  private[plan] val queryMicros: Long = System.currentTimeMillis() * 1000L
+
   private[plan] var hiddenSeq                            = 0
   private[engine] def hiddenName(prefix: String): String =
     hiddenSeq += 1

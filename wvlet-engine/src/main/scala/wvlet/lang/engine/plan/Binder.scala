@@ -971,7 +971,7 @@ class Binder(
 
   end bindPlain
 
-  private def currentMicros(): Long = System.currentTimeMillis() * 1000L
+  private def currentMicros(): Long = planner.queryMicros
 
   /** Micros of a date, timestamp, or timestamp string value */
   private def timestampMicros(t: PType, v: Any): Long =
@@ -1700,6 +1700,8 @@ class Binder(
         bindZipWith(f, receiverArgs)
       case _ if LambdaFunctions.contains(name) && f.args.exists(_.value.isInstanceOf[LambdaExpr]) =>
         bindLambdaCall(name, f, receiverArgs)
+      case "now" if args.isEmpty =>
+        Const(currentMicros(), PType.TimestampTz)
       case "date_add" if args.size == 2 =>
         args(1) match
           case Const(iv: Interval, _) =>

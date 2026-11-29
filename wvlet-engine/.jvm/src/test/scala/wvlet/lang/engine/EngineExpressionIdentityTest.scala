@@ -186,4 +186,26 @@ class EngineExpressionIdentityTest extends UniTest:
     )
   }
 
+  test("find an expression again whose values differ between its bindings") {
+    // The binder binds window calls and group keys twice: each binding runs the subquery
+    val subquery =
+      "(o_custkey, o_orderkey) in (from orders where random() < 0.5 select o_custkey, o_orderkey)"
+    (1 to 3).foreach { _ =>
+      rows(s"""from orders
+              |select rank() over (order by if ${subquery} then 1 else 0) as r
+              |agg _.count as c""".stripMargin).map(_.map(String.valueOf)) shouldBe
+        Seq(Seq("15000"))
+    }
+    // The clock moves between the bindings
+    (1 to 50).foreach { _ =>
+      rows("""from orders where o_orderkey < 10
+             |select o_orderkey, rank() over (
+             |  order by o_orderdate::timestamp + (now() - '2024-01-01 00:00:00'::timestamp)) as r
+             |agg _.count as c""".stripMargin).size shouldBe 1
+      rows("""from orders where o_orderkey < 10
+             |select o_orderkey, rank() over (order by now(), o_orderkey) as r
+             |agg _.count as c""".stripMargin).size shouldBe 1
+    }
+  }
+
 end EngineExpressionIdentityTest

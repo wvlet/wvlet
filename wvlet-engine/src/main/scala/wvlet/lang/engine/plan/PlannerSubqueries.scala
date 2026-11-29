@@ -623,14 +623,8 @@ trait PlannerSubqueries:
     val cols    = types.indices.map(i => Kernels.castTo(b.columns(i), types(i)))
     val rows    = (0 until b.size).map(r => cols.map(_.get(r)))
     val exact   = rows.filter(_.forall(_ != null)).toSet
-    // The set of rows as text, digested: a subquery may have many
-    val rowsKey = MD5.hex(
-      rows
-        .map(_.map(KeyedFn.textOf).map(t => s"${t.length}:${t}").mkString)
-        .distinct
-        .sorted
-        .mkString("\n")
-    )
+    // The subquery's text, as bindings of it may read other rows (random(), a limit)
+    val key = MD5.hex(KeyedFn.textOf(sub))
     RowFn(
       if negate then
         "tuple_not_in"
@@ -639,7 +633,7 @@ trait PlannerSubqueries:
       ,
       targets.indices.map(i => castExpr(targets(i), types(i))),
       PType.Bool,
-      KeyedFn(rowsKey) { a =>
+      KeyedFn(key) { a =>
         val t       = a.toIndexedSeq
         val in: Any =
           if t.forall(_ != null) && exact.contains(t) then
