@@ -13,8 +13,23 @@
  */
 package wvlet.lang.engine.expr
 
+import java.util.regex.Pattern
+
 trait TextCompatImpl extends TextCompat:
   def nfcNormalize(s: String): String = java
     .text
     .Normalizer
     .normalize(s, java.text.Normalizer.Form.NFC)
+
+  def compileRegex(p: String, caseInsensitive: Boolean, dotAll: Boolean): Pattern =
+    val dot =
+      if dotAll then
+        Pattern.DOTALL
+      else
+        0
+    val fold =
+      if caseInsensitive then
+        Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE
+      else
+        0
+    Pattern.compile(p, Pattern.UNIX_LINES | dot | fold)

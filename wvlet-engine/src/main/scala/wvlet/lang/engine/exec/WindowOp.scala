@@ -61,19 +61,33 @@ case class WindowCall(
 end WindowCall
 
 object WindowCall:
-  val rankingFunctions: Set[String] = Set(
-    "row_number",
-    "rank",
-    "dense_rank",
-    "percent_rank",
-    "cume_dist",
-    "ntile",
-    "lag",
-    "lead",
-    "first_value",
-    "last_value",
-    "nth_value"
+  /** The numbers of arguments of each ranking function */
+  private val argCounts: Map[String, ArgCount] = Map(
+    "row_number"   -> ArgCount.exactly(0),
+    "rank"         -> ArgCount.exactly(0),
+    "dense_rank"   -> ArgCount.exactly(0),
+    "percent_rank" -> ArgCount.exactly(0),
+    "cume_dist"    -> ArgCount.exactly(0),
+    "ntile"        -> ArgCount.exactly(1),
+    "lag"          -> ArgCount.exactly(1, 2, 3),
+    "lead"         -> ArgCount.exactly(1, 2, 3),
+    "first_value"  -> ArgCount.exactly(1),
+    "last_value"   -> ArgCount.exactly(1),
+    "nth_value"    -> ArgCount.exactly(2)
   )
+
+  val rankingFunctions: Set[String] = argCounts.keySet
+
+  /** The functions that read IGNORE NULLS */
+  val ignoreNullsFunctions: Set[String] = Set("first_value", "last_value", "nth_value")
+
+  /** Fail unless the ranking or aggregate function takes n arguments */
+  def checkArgCount(name: String, n: Int): Unit =
+    argCounts.get(name) match
+      case Some(c) =>
+        c.check(name, n)
+      case None =>
+        Aggregates.checkArgCount(name, n)
 
   def resultType(name: String, argTypes: Seq[PType]): PType =
     name match
@@ -85,6 +99,8 @@ object WindowCall:
         argTypes.headOption.getOrElse(PType.Null)
       case other =>
         Aggregates.resultType(other, argTypes)
+
+end WindowCall
 
 /**
   * Appends one column per window call to the input rows (input order is not preserved). For calls

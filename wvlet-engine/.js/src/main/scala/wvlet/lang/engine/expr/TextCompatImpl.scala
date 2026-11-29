@@ -13,6 +13,8 @@
  */
 package wvlet.lang.engine.expr
 
+import java.util.regex.Pattern
+import java.util.regex.PatternSyntaxException
 import scala.scalajs.js
 
 /** Scala.js has no java.text.Normalizer: use JavaScript's String.prototype.normalize */
@@ -21,3 +23,22 @@ trait TextCompatImpl extends TextCompat:
     .asInstanceOf[js.Dynamic]
     .normalize("NFC")
     .asInstanceOf[String]
+
+  def compileRegex(p: String, caseInsensitive: Boolean, dotAll: Boolean): Pattern =
+    val flags =
+      Pattern.UNIX_LINES | (
+        if dotAll then
+          Pattern.DOTALL
+        else
+          0
+      )
+    if !caseInsensitive then
+      Pattern.compile(p, flags)
+    else
+      try
+        Pattern.compile(p, flags | Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE)
+      catch
+        // Unicode folding with \b needs ECMAScript 2018. An ASCII pattern can fold ASCII instead,
+        // which differs only for the letters outside ASCII that fold to ASCII (the Kelvin sign)
+        case _: PatternSyntaxException if p.forall(_ < 128) =>
+          Pattern.compile(p, flags | Pattern.CASE_INSENSITIVE)

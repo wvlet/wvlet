@@ -28,20 +28,20 @@ object ScalarFunctions:
 
   private type Builder = Seq[VExpr] => VExpr
 
+  /** A function: the numbers of arguments it takes, all of which `build` reads */
+  private case class Function(counts: ArgCount, build: Builder)
+
   def lookup(name: String, args: Seq[VExpr]): Option[VExpr] = registry
     .get(name.toLowerCase)
-    .map(f => KeyedFn.withConstants(f(args), args))
+    .map { f =>
+      f.counts.check(name, args.size)
+      KeyedFn.withConstants(f.build(args), args)
+    }
 
   def isDefined(name: String): Boolean = registry.contains(name.toLowerCase)
 
   /** Every name in the scalar registry, lowercase */
   def names: Set[String] = registry.keySet
-
-  private def arity(name: String, args: Seq[VExpr], n: Int*): Unit =
-    if !n.contains(args.size) then
-      throw StatusCode
-        .INVALID_ARGUMENT
-        .newException(s"${name} expects ${n.mkString(" or ")} arguments, but got ${args.size}")
 
   private def str(e: VExpr): VExpr =
     if e.ptype == PType.Str then
@@ -399,13 +399,6 @@ object ScalarFunctions:
       i += 1
     prev(b.length)
 
-  private def regex(p: String): java.util.regex.Pattern = java.util.regex.Pattern.compile(p)
-
-  private val regexCache = scala.collection.mutable.HashMap.empty[String, java.util.regex.Pattern]
-  private def cachedRegex(p: String): java.util.regex.Pattern = regexCache.synchronized {
-    regexCache.getOrElseUpdate(p, regex(p))
-  }
-
   private def outOfRange(name: String) = StatusCode
     .INVALID_ARGUMENT
     .newException(s"${name} value is out of range")
@@ -517,13 +510,15 @@ object ScalarFunctions:
 
   end numericRound
 
-  private val registry: Map[String, Builder] =
-    val m                                     = Map.newBuilder[String, Builder]
-    def reg(names: String*)(b: Builder): Unit = names.foreach(n => m += n -> b)
+  private val registry: Map[String, Function] =
+    val m                                                       = Map.newBuilder[String, Function]
+    def reg(names: String*)(counts: ArgCount)(b: Builder): Unit = names.foreach(n =>
+      m += n -> Function(counts, b)
+    )
+    import ArgCount.*
 
     // ---- strings ----
-    reg("length", "char_length", "character_length", "len") { args =>
-      arity("length", args, 1)
+    reg("length", "char_length", "character_length", "len")(exactly(1)) { args =>
       args.head.ptype match
         case PType.AnyT =>
           fn("length", args, PType.Int64) { a =>
@@ -540,13 +535,13 @@ object ScalarFunctions:
             a(0).asInstanceOf[String].codePointCount(0, a(0).asInstanceOf[String].length).toLong
           )
     }
-    reg("upper", "ucase") { args =>
+    reg("upper", "ucase")(exactly(1)) { args =>
       fn("upper", Seq(str(args.head)), PType.Str)(a => a(0).asInstanceOf[String].toUpperCase)
     }
-    reg("lower", "lcase") { args =>
+    reg("lower", "lcase")(exactly(1)) { args =>
       fn("lower", Seq(str(args.head)), PType.Str)(a => a(0).asInstanceOf[String].toLowerCase)
     }
-    reg("trim") { args =>
+    reg("trim")(exactly(1, 2)) { args =>
       if args.size == 1 then
         fn("trim", Seq(str(args.head)), PType.Str)(a => a(0).asInstanceOf[String].trim)
       else
@@ -560,21 +555,20 @@ object ScalarFunctions:
             .reverse
         }
     }
-    reg("ltrim") { args =>
+    reg("ltrim")(exactly(1)) { args =>
       fn("ltrim", Seq(str(args.head)), PType.Str)(a =>
         a(0).asInstanceOf[String].dropWhile(_.isWhitespace)
       )
     }
-    reg("rtrim") { args =>
+    reg("rtrim")(exactly(1)) { args =>
       fn("rtrim", Seq(str(args.head)), PType.Str)(a =>
         a(0).asInstanceOf[String].reverse.dropWhile(_.isWhitespace).reverse
       )
     }
-    reg("reverse") { args =>
+    reg("reverse")(exactly(1)) { args =>
       fn("reverse", Seq(str(args.head)), PType.Str)(a => a(0).asInstanceOf[String].reverse)
     }
-    reg("substring", "substr") { args =>
-      arity("substring", args, 2, 3)
+    reg("substring", "substr")(exactly(2, 3)) { args =>
       val in = str(args(0)) +: args.tail.map(toLong)
       fn("substring", in, PType.Str) { a =>
         utf8Substring(
@@ -587,28 +581,28 @@ object ScalarFunctions:
         )
       }
     }
-    reg("left") { args =>
+    reg("left")(exactly(2)) { args =>
       fn("left", Seq(str(args(0)), toLong(args(1))), PType.Str)(a =>
         utf8Substring(a(0).asInstanceOf[String], 1, Some(a(1).asInstanceOf[Long]))
       )
     }
-    reg("right") { args =>
+    reg("right")(exactly(2)) { args =>
       fn("right", Seq(str(args(0)), toLong(args(1))), PType.Str) { a =>
         val s = a(0).asInstanceOf[String]
         val n = a(1).asInstanceOf[Long].toInt
         s.substring(math.max(0, s.length - n))
       }
     }
-    reg("concat") { args =>
+    reg("concat")(atLeast(1)) { args =>
       // DuckDB's concat skips NULL arguments
       nullSafeFn("concat", args.map(str), PType.Str)(a =>
         a.iterator.filter(_ != null).map(_.toString).mkString
       )
     }
-    reg("||", "__wv_concat") { args =>
+    reg("||", "__wv_concat")(atLeast(1)) { args =>
       fn("||", args.map(str), PType.Str)(a => a.mkString)
     }
-    reg("concat_ws") { args =>
+    reg("concat_ws")(atLeast(1)) { args =>
       nullSafeFn("concat_ws", args.map(str), PType.Str) { a =>
         if a(0) == null then
           null
@@ -617,9 +611,7 @@ object ScalarFunctions:
       }
     }
     // A NULL format or argument gives NULL, as in DuckDB. Numbers keep their type for %d and %f
-    reg("printf") { args =>
-      if args.isEmpty then
-        throw StatusCode.INVALID_ARGUMENT.newException("printf expects at least 1 argument")
+    reg("printf")(atLeast(1)) { args =>
       val values = args
         .tail
         .map { a =>
@@ -642,12 +634,12 @@ object ScalarFunctions:
           .format(i => a(i + 1))
       }
     }
-    reg("replace") { args =>
+    reg("replace")(exactly(3)) { args =>
       fn("replace", args.map(str), PType.Str)(a =>
         a(0).asInstanceOf[String].replace(a(1).asInstanceOf[String], a(2).asInstanceOf[String])
       )
     }
-    reg("lpad") { args =>
+    reg("lpad")(exactly(3)) { args =>
       fn("lpad", Seq(str(args(0)), toLong(args(1)), str(args(2))), PType.Str) { a =>
         val s   = a(0).asInstanceOf[String]
         val n   = a(1).asInstanceOf[Long].toInt
@@ -663,7 +655,7 @@ object ScalarFunctions:
           sb.toString.take(n - s.length) + s
       }
     }
-    reg("rpad") { args =>
+    reg("rpad")(exactly(3)) { args =>
       fn("rpad", Seq(str(args(0)), toLong(args(1)), str(args(2))), PType.Str) { a =>
         val s   = a(0).asInstanceOf[String]
         val n   = a(1).asInstanceOf[Long].toInt
@@ -679,7 +671,7 @@ object ScalarFunctions:
           sb.toString.take(n)
       }
     }
-    reg("strpos", "instr", "position") { args =>
+    reg("strpos", "instr", "position")(exactly(2)) { args =>
       fn("strpos", args.map(str), PType.Int64) { a =>
         val s = a(0).asInstanceOf[String]
         val i = s.indexOf(a(1).asInstanceOf[String])
@@ -689,17 +681,17 @@ object ScalarFunctions:
           s.codePointCount(0, i) + 1L
       }
     }
-    reg("starts_with", "prefix") { args =>
+    reg("starts_with", "prefix")(exactly(2)) { args =>
       fn("starts_with", args.map(str), PType.Bool)(a =>
         a(0).asInstanceOf[String].startsWith(a(1).asInstanceOf[String])
       )
     }
-    reg("ends_with", "suffix") { args =>
+    reg("ends_with", "suffix")(exactly(2)) { args =>
       fn("ends_with", args.map(str), PType.Bool)(a =>
         a(0).asInstanceOf[String].endsWith(a(1).asInstanceOf[String])
       )
     }
-    reg("contains") { args =>
+    reg("contains")(exactly(2)) { args =>
       if args.head.ptype == PType.AnyT then
         // contains(list, x)
         fn("contains", args, PType.Bool) { a =>
@@ -714,12 +706,12 @@ object ScalarFunctions:
           a(0).asInstanceOf[String].contains(a(1).asInstanceOf[String])
         )
     }
-    reg("repeat") { args =>
+    reg("repeat")(exactly(2)) { args =>
       fn("repeat", Seq(str(args(0)), toLong(args(1))), PType.Str)(a =>
         a(0).asInstanceOf[String] * a(1).asInstanceOf[Long].toInt
       )
     }
-    reg("split", "string_split", "str_split") { args =>
+    reg("split", "string_split", "str_split")(exactly(2)) { args =>
       fn("split", args.map(str), PType.AnyT)(a =>
         a(0)
           .asInstanceOf[String]
@@ -727,7 +719,7 @@ object ScalarFunctions:
           .toSeq
       )
     }
-    reg("split_part") { args =>
+    reg("split_part")(exactly(3)) { args =>
       fn("split_part", Seq(str(args(0)), str(args(1)), toLong(args(2))), PType.Str) { a =>
         val parts = a(0)
           .asInstanceOf[String]
@@ -739,58 +731,107 @@ object ScalarFunctions:
           ""
       }
     }
-    reg("regexp_matches", "regexp_like") { args =>
-      fn("regexp_matches", args.take(2).map(str), PType.Bool)(a =>
-        cachedRegex(a(1).asInstanceOf[String]).matcher(a(0).asInstanceOf[String]).find()
+    // The options are part of the signature in their parsed form, as they may be a constant
+    // expression, which `lookup` doesn't add
+    def regexFn(
+        name: String,
+        args: Seq[VExpr],
+        options: Option[VExpr],
+        out: PType,
+        nullGroup: Boolean = false
+    )(f: (Array[Any], java.util.regex.Pattern, RegexOptions) => Any): VExpr =
+      val o                        = RegexOptions.of(name, options)
+      def call(a: Array[Any]): Any = f(a, o.pattern(a(1).asInstanceOf[String]), o)
+      if options.isEmpty then
+        fn(name, args, out)(call)
+      else
+        fn(name, args, out)(KeyedFn(o.key, nullGroup)(call))
+    def regexpMatches(name: String, args: Seq[VExpr]): VExpr =
+      regexFn(name, args.take(2).map(str), args.lift(2), PType.Bool)((a, p, _) =>
+        p.matcher(a(0).asInstanceOf[String]).find()
       )
-    }
-    reg("regexp_replace") { args =>
-      val global =
-        args.lift(3) match
-          case Some(Const(v, _)) if v != null =>
-            v.toString.contains("g")
-          case _ =>
-            false
-      fn("regexp_replace", args.take(3).map(str), PType.Str) { a =>
-        val m = cachedRegex(a(1).asInstanceOf[String]).matcher(a(0).asInstanceOf[String])
+    reg("regexp_matches")(exactly(2, 3))(regexpMatches("regexp_matches", _))
+    // Not a DuckDB function: the options of other engines' regexp_like have other meanings
+    reg("regexp_like")(exactly(2))(regexpMatches("regexp_matches", _))
+    reg("regexp_replace")(exactly(3, 4)) { args =>
+      regexFn("regexp_replace", args.take(3).map(str), args.lift(3), PType.Str) { (a, p, o) =>
+        val m = p.matcher(a(0).asInstanceOf[String])
         val r = a(2).asInstanceOf[String].replaceAll("\\\\(\\d)", "\\$$1")
-        if global then
+        if o.global then
           m.replaceAll(r)
         else
           m.replaceFirst(r)
       }
     }
-    reg("regexp_extract") { args =>
-      val in = Seq(str(args(0)), str(args(1))) ++ args.drop(2).take(1).map(toLong)
-      fn("regexp_extract", in, PType.Str) { a =>
-        val m   = cachedRegex(a(1).asInstanceOf[String]).matcher(a(0).asInstanceOf[String])
-        val grp =
+
+    /** The text, the pattern, and the group of an extracting function */
+    def extractArgs(name: String, args: Seq[VExpr]): Seq[VExpr] =
+      args.take(2).map(str) ++
+        args
+          .lift(2)
+          .map { g =>
+            g.ptype match
+              case PType.Int32 | PType.Int64 | PType.Null =>
+                toLong(g)
+              case other =>
+                throw StatusCode
+                  .NOT_IMPLEMENTED
+                  .newException(
+                    s"${name} with a ${other.name} as its group is not supported in the engine; " +
+                      "pass a group number, or constant string options after it"
+                  )
+          }
+    reg("regexp_extract")(exactly(2, 3, 4)) { args =>
+      // The third of three arguments is a group, or options
+      val (in, options) =
+        if args.size == 3 && args(2).ptype == PType.Str then
+          (args.take(2), args.lift(2))
+        else
+          (args.take(3), args.lift(3))
+      // As DuckDB, a NULL group of a match is an empty string
+      val nullGroup = in
+        .lift(2)
+        .exists {
+          case Const(null, _) =>
+            true
+          case _ =>
+            false
+        }
+      regexFn(
+        "regexp_extract",
+        extractArgs(
+          "regexp_extract",
+          if nullGroup then
+            in.take(2)
+          else
+            in
+        ),
+        options,
+        PType.Str,
+        nullGroup
+      ) { (a, p, _) =>
+        val m     = p.matcher(a(0).asInstanceOf[String])
+        val group =
           if a.length > 2 then
             a(2).asInstanceOf[Long].toInt
           else
             0
-        if m.find() then
-          val g = m.group(grp)
-          if g == null then
-            ""
-          else
-            g
+        if !nullGroup && m.find() then
+          Option(m.group(group)).getOrElse("")
         else
           ""
       }
     }
-    reg("md5") { args =>
+    reg("md5")(exactly(1)) { args =>
       fn("md5", Seq(str(args.head)), PType.Str)(a => MD5.hex(a(0).asInstanceOf[String]))
     }
     // DuckDB's strlen counts UTF-8 bytes, unlike length
-    reg("strlen") { args =>
-      arity("strlen", args, 1)
+    reg("strlen")(exactly(1)) { args =>
       fn("strlen", Seq(stringArg("strlen", args.head)), PType.Int64)(a =>
         TextFunctions.octetLength(a(0).asInstanceOf[String])
       )
     }
-    reg("translate") { args =>
-      arity("translate", args, 3)
+    reg("translate")(exactly(3)) { args =>
       (args(1), args(2)) match
         case (Const(f: String, _), Const(t: String, _)) =>
           // Constant character sets: build the mapping once, not per row
@@ -806,66 +847,53 @@ object ScalarFunctions:
             )
           )
     }
-    reg("nfc_normalize") { args =>
-      arity("nfc_normalize", args, 1)
+    reg("nfc_normalize")(exactly(1)) { args =>
       fn("nfc_normalize", Seq(stringArg("nfc_normalize", args.head)), PType.Str)(a =>
         TextFunctions.nfcNormalize(a(0).asInstanceOf[String])
       )
     }
-    reg("url_encode") { args =>
-      arity("url_encode", args, 1)
+    reg("url_encode")(exactly(1)) { args =>
       fn("url_encode", Seq(stringArg("url_encode", args.head)), PType.Str)(a =>
         TextFunctions.urlEncode(a(0).asInstanceOf[String])
       )
     }
-    reg("url_decode") { args =>
-      arity("url_decode", args, 1)
+    reg("url_decode")(exactly(1)) { args =>
       fn("url_decode", Seq(stringArg("url_decode", args.head)), PType.Str)(a =>
         TextFunctions.urlDecode(a(0).asInstanceOf[String])
       )
     }
-    reg("hamming") { args =>
-      arity("hamming", args, 2)
+    reg("hamming")(exactly(2)) { args =>
       fn("hamming", args.map(str), PType.Int64)(a =>
         TextFunctions.hamming(a(0).asInstanceOf[String], a(1).asInstanceOf[String])
       )
     }
-    reg("jaro_winkler_similarity") { args =>
-      arity("jaro_winkler_similarity", args, 2)
+    reg("jaro_winkler_similarity")(exactly(2)) { args =>
       fn("jaro_winkler_similarity", args.map(str), PType.Float64)(a =>
         TextFunctions.jaroWinkler(a(0).asInstanceOf[String], a(1).asInstanceOf[String])
       )
     }
-    reg("regexp_extract_all") { args =>
-      arity("regexp_extract_all", args, 2, 3)
-      val in = Seq(str(args(0)), str(args(1))) ++ args.drop(2).map(toLong)
-      fn("regexp_extract_all", in, PType.AnyT) { a =>
+    reg("regexp_extract_all")(exactly(2, 3, 4)) { args =>
+      val in = extractArgs("regexp_extract_all", args.take(3))
+      regexFn("regexp_extract_all", in, args.lift(3), PType.AnyT) { (a, p, _) =>
         val group =
           if a.length > 2 then
             a(2).asInstanceOf[Long].toInt
           else
             0
-        TextFunctions.regexpExtractAll(
-          a(0).asInstanceOf[String],
-          cachedRegex(a(1).asInstanceOf[String]),
-          group
-        )
+        TextFunctions.regexpExtractAll(a(0).asInstanceOf[String], p, group)
       }
     }
-    reg("regexp_split_to_array") { args =>
-      arity("regexp_split_to_array", args, 2)
-      fn("regexp_split_to_array", args.map(str), PType.AnyT)(a =>
-        TextFunctions.regexpSplit(a(0).asInstanceOf[String], cachedRegex(a(1).asInstanceOf[String]))
+    reg("regexp_split_to_array")(exactly(2, 3)) { args =>
+      regexFn("regexp_split_to_array", args.take(2).map(str), args.lift(2), PType.AnyT)((a, p, _) =>
+        TextFunctions.regexpSplit(a(0).asInstanceOf[String], p)
       )
     }
-    reg("sha1") { args =>
-      arity("sha1", args, 1)
+    reg("sha1")(exactly(1)) { args =>
       fn("sha1", Seq(stringArg("sha1", args.head)), PType.Str)(a =>
         Encoding.sha1(a(0).asInstanceOf[String])
       )
     }
-    reg("sha256") { args =>
-      arity("sha256", args, 1)
+    reg("sha256")(exactly(1)) { args =>
       fn("sha256", Seq(stringArg("sha256", args.head)), PType.Str)(a =>
         Encoding.sha256(a(0).asInstanceOf[String])
       )
@@ -873,40 +901,34 @@ object ScalarFunctions:
     // The engine has no binary type: DuckDB's encode/decode (VARCHAR <-> BLOB) pass strings
     // through, and the decoders below return the decoded UTF-8 string
     for name <- Seq("encode", "decode") do
-      reg(name) { args =>
-        arity(name, args, 1)
+      reg(name)(exactly(1)) { args =>
         stringArg(name, args.head)
       }
-    reg("to_base64") { args =>
-      arity("to_base64", args, 1)
+    reg("to_base64")(exactly(1)) { args =>
       fn("to_base64", Seq(stringArg("to_base64", args.head)), PType.Str)(a =>
         Encoding.toBase64(a(0).asInstanceOf[String])
       )
     }
-    reg("from_base64") { args =>
-      arity("from_base64", args, 1)
+    reg("from_base64")(exactly(1)) { args =>
       fn("from_base64", Seq(stringArg("from_base64", args.head)), PType.Str)(a =>
         Encoding.utf8(Encoding.fromBase64(a(0).asInstanceOf[String]))
       )
     }
-    reg("hex") { args =>
-      arity("hex", args, 1)
+    reg("hex")(exactly(1)) { args =>
       // Uppercase, as DuckDB's hex of a string's bytes
       fn("hex", Seq(stringArg("hex", args.head)), PType.Str)(a =>
         Encoding.hex(a(0).asInstanceOf[String].getBytes("UTF-8")).toUpperCase
       )
     }
-    reg("unhex") { args =>
-      arity("unhex", args, 1)
+    reg("unhex")(exactly(1)) { args =>
       fn("unhex", Seq(stringArg("unhex", args.head)), PType.Str)(a =>
         Encoding.utf8(Encoding.unhex(a(0).asInstanceOf[String]))
       )
     }
-    reg("uuid") { args =>
-      arity("uuid", args, 0)
+    reg("uuid")(exactly(0)) { args =>
       RowFn("uuid", Nil, PType.Str, _ => randomUUID(), nullSafe = true)
     }
-    reg("ascii") { args =>
+    reg("ascii")(exactly(1)) { args =>
       fn("ascii", Seq(str(args.head)), PType.Int64)(a =>
         if a(0).asInstanceOf[String].isEmpty then
           0L
@@ -914,14 +936,14 @@ object ScalarFunctions:
           a(0).asInstanceOf[String].codePointAt(0).toLong
       )
     }
-    reg("chr") { args =>
+    reg("chr")(exactly(1)) { args =>
       fn("chr", Seq(toLong(args.head)), PType.Str)(a =>
         String(Character.toChars(a(0).asInstanceOf[Long].toInt))
       )
     }
 
     // ---- numbers ----
-    reg("abs") { args =>
+    reg("abs")(exactly(1)) { args =>
       val x = args.head
       fn("abs", args, x.ptype) { a =>
         a(0) match
@@ -937,14 +959,14 @@ object ScalarFunctions:
             other
       }
     }
-    reg("round") { args =>
+    reg("round")(exactly(1, 2)) { args =>
       numericRound("round", args, RoundingMode.HALF_UP)
     }
     // Banker's rounding (ties to the even neighbor), as DuckDB's round_even
-    reg("round_even") { args =>
+    reg("round_even")(exactly(1, 2)) { args =>
       numericRound("round_even", args, RoundingMode.HALF_EVEN)
     }
-    reg("floor") { args =>
+    reg("floor")(exactly(1)) { args =>
       args.head.ptype match
         case d: PType.Decimal =>
           fn("floor", args, PType.decimal(d.precision, 0))(a =>
@@ -957,7 +979,7 @@ object ScalarFunctions:
             math.floor(a(0).asInstanceOf[Double])
           )
     }
-    reg("ceil", "ceiling") { args =>
+    reg("ceil", "ceiling")(exactly(1)) { args =>
       args.head.ptype match
         case d: PType.Decimal =>
           fn("ceil", args, PType.decimal(d.precision, 0))(a =>
@@ -970,7 +992,7 @@ object ScalarFunctions:
             math.ceil(a(0).asInstanceOf[Double])
           )
     }
-    reg("trunc") { args =>
+    reg("trunc")(exactly(1)) { args =>
       args.head.ptype match
         case d: PType.Decimal =>
           fn("trunc", args.take(1), PType.decimal(d.precision, 0))(a =>
@@ -988,7 +1010,7 @@ object ScalarFunctions:
           )
     }
     def dbl(name: String)(f: Double => Double): Unit =
-      reg(name) { args =>
+      reg(name)(exactly(1)) { args =>
         fn(name, Seq(toDouble(args.head)), PType.Float64)(a => f(a(0).asInstanceOf[Double]))
       }
     dbl("sqrt")(math.sqrt)
@@ -1011,14 +1033,12 @@ object ScalarFunctions:
     dbl("acosh")(acosh)
     dbl("atanh")(d => 0.5 * math.log1p(2 * d / (1 - d)))
     dbl("cot")(d => 1 / math.tan(d))
-    reg("gcd") { args =>
-      arity("gcd", args, 2)
+    reg("gcd")(exactly(2)) { args =>
       fn("gcd", args.map(toLong), PType.Int64)(a =>
         gcd(a(0).asInstanceOf[Long], a(1).asInstanceOf[Long])
       )
     }
-    reg("lcm") { args =>
-      arity("lcm", args, 2)
+    reg("lcm")(exactly(2)) { args =>
       fn("lcm", args.map(toLong), PType.Int64) { a =>
         val x = a(0).asInstanceOf[Long]
         val y = a(1).asInstanceOf[Long]
@@ -1032,8 +1052,7 @@ object ScalarFunctions:
               throw outOfRange("lcm")
       }
     }
-    reg("factorial") { args =>
-      arity("factorial", args, 1)
+    reg("factorial")(exactly(1)) { args =>
       fn("factorial", Seq(toLong(args.head)), PType.Int64) { a =>
         val n = a(0).asInstanceOf[Long]
         if n < 0 then
@@ -1049,7 +1068,7 @@ object ScalarFunctions:
       }
     }
     dbl("radians")(math.toRadians)
-    reg("log") { args =>
+    reg("log")(exactly(1, 2)) { args =>
       if args.size == 1 then
         fn("log", Seq(toDouble(args.head)), PType.Float64)(a =>
           math.log10(a(0).asInstanceOf[Double])
@@ -1059,25 +1078,25 @@ object ScalarFunctions:
           math.log(a(1).asInstanceOf[Double]) / math.log(a(0).asInstanceOf[Double])
         )
     }
-    reg("power", "pow") { args =>
+    reg("power", "pow")(exactly(2)) { args =>
       fn("power", args.map(toDouble), PType.Float64)(a =>
         math.pow(a(0).asInstanceOf[Double], a(1).asInstanceOf[Double])
       )
     }
-    reg("atan2") { args =>
+    reg("atan2")(exactly(2)) { args =>
       fn("atan2", args.map(toDouble), PType.Float64)(a =>
         math.atan2(a(0).asInstanceOf[Double], a(1).asInstanceOf[Double])
       )
     }
-    reg("pi") { _ =>
+    reg("pi")(exactly(0)) { _ =>
       Const(math.Pi, PType.Float64)
     }
-    reg("sign") { args =>
+    reg("sign")(exactly(1)) { args =>
       fn("sign", Seq(toDouble(args.head)), PType.Int64)(a =>
         math.signum(a(0).asInstanceOf[Double]).toLong
       )
     }
-    reg("mod") { args =>
+    reg("mod")(exactly(2)) { args =>
       val t = commonType(args)
       Arith(
         ArithOp.Mod,
@@ -1089,10 +1108,10 @@ object ScalarFunctions:
           t
       )
     }
-    reg("random") { _ =>
+    reg("random")(exactly(0)) { _ =>
       RowFn("random", Nil, PType.Float64, _ => scala.util.Random.nextDouble(), nullSafe = true)
     }
-    reg("greatest") { args =>
+    reg("greatest")(atLeast(1)) { args =>
       val t = commonType(args)
       nullSafeFn(
         "greatest",
@@ -1115,7 +1134,7 @@ object ScalarFunctions:
           .orNull
       }
     }
-    reg("least") { args =>
+    reg("least")(atLeast(1)) { args =>
       val t = commonType(args)
       nullSafeFn(
         "least",
@@ -1140,10 +1159,10 @@ object ScalarFunctions:
     }
 
     // ---- conditionals ----
-    reg("coalesce", "ifnull") { args =>
+    reg("coalesce", "ifnull")(atLeast(1)) { args =>
       Coalesce(args, commonType(args))
     }
-    reg("nullif") { args =>
+    reg("nullif")(exactly(2)) { args =>
       val t = PType.common(args(0).ptype, args(1).ptype)
       nullSafeFn("nullif", Seq(CastExpr(args(0), t), CastExpr(args(1), t)), args(0).ptype) { a =>
         if a(0) != null && a(1) != null && ValueOps.compare(a(0), a(1)) == 0 then
@@ -1152,16 +1171,16 @@ object ScalarFunctions:
           a(0)
       }
     }
-    reg("if", "iff") { args =>
+    reg("if", "iff")(exactly(3)) { args =>
       val t = PType.common(args(1).ptype, args(2).ptype)
       CaseWhen(Seq(args(0) -> args(1)), Some(args(2)), t)
     }
-    reg("typeof") { args =>
+    reg("typeof")(exactly(1)) { args =>
       Const(args.head.ptype.name, PType.Str)
     }
 
     // ---- dates ----
-    reg("date_part", "datepart") { args =>
+    reg("date_part", "datepart")(exactly(2)) { args =>
       val part =
         args.head match
           case Const(v, _) =>
@@ -1180,7 +1199,7 @@ object ScalarFunctions:
           fn("date_part", Seq(args(1)), PType.Int64)(a => datePart(part, t, a(0)))
     }
     def part(name: String): Unit =
-      reg(name) { args =>
+      reg(name)(exactly(1)) { args =>
         val t = args.head.ptype
         if name == "year" then
           fn(name, args, PType.Int64)(DateBucket("year")(a => datePart(name, t, a(0))))
@@ -1203,25 +1222,24 @@ object ScalarFunctions:
       "weekofyear"
     ).foreach(part)
     // Seconds since the epoch with the fraction, a DOUBLE as in DuckDB
-    reg("epoch") { args =>
+    reg("epoch")(exactly(1)) { args =>
       val t = args.head.ptype
       fn("epoch", args, PType.Float64)(a => toMicros(t, a(0)).toDouble / ValueOps.MicrosPerSecond)
     }
-    reg("dayname") { args =>
+    reg("dayname")(exactly(1)) { args =>
       val t = args.head.ptype
       fn("dayname", args, PType.Str)(a => DateTimeFunctions.dayName(toMicros(t, a(0))))
     }
-    reg("monthname") { args =>
+    reg("monthname")(exactly(1)) { args =>
       val t = args.head.ptype
       fn("monthname", args, PType.Str)(a => DateTimeFunctions.monthName(toMicros(t, a(0))))
     }
-    reg("isoyear") { args =>
+    reg("isoyear")(exactly(1)) { args =>
       val t = args.head.ptype
       fn("isoyear", args, PType.Int64)(a => DateTimeFunctions.isoYear(toMicros(t, a(0))))
     }
     def strptimeFn(name: String, failAsNull: Boolean): Unit =
-      reg(name) { args =>
-        arity(name, args, 2)
+      reg(name)(exactly(2)) { args =>
         // The result type depends on the format: a format with a zone gives an instant
         val out =
           args(1) match
@@ -1251,11 +1269,10 @@ object ScalarFunctions:
       }
     strptimeFn("strptime", failAsNull = false)
     strptimeFn("try_strptime", failAsNull = true)
-    reg("now") { args =>
-      arity("now", args, 0)
+    reg("now")(exactly(0)) { args =>
       Const(System.currentTimeMillis() * 1000L, PType.TimestampTz)
     }
-    reg("date_trunc", "datetrunc") { args =>
+    reg("date_trunc", "datetrunc")(exactly(2)) { args =>
       val unit =
         args.head match
           case Const(v, _) =>
@@ -1276,7 +1293,7 @@ object ScalarFunctions:
       // DuckDB returns a timestamp for date inputs truncated to a sub-day unit
       fn("date_trunc", Seq(in), t)(DateBucket(unit)(a => dateTrunc(unit, t, a(0))))
     }
-    reg("date_diff", "datediff") { args =>
+    reg("date_diff", "datediff")(exactly(3)) { args =>
       val unit =
         args.head match
           case Const(v, _) =>
@@ -1289,13 +1306,13 @@ object ScalarFunctions:
         dateDiff(unit, toMicros(t1, a(0)), toMicros(t2, a(1)))
       )
     }
-    reg("strftime") { args =>
+    reg("strftime")(exactly(2)) { args =>
       val t = args.head.ptype
       fn("strftime", Seq(args(0), str(args(1))), PType.Str)(a =>
         strftime(toMicros(t, a(0)), a(1).asInstanceOf[String])
       )
     }
-    reg("make_date") { args =>
+    reg("make_date")(exactly(3)) { args =>
       fn("make_date", args.map(toLong), PType.Date)(a =>
         ValueOps.daysFromCivil(
           a(0).asInstanceOf[Long].toInt,
@@ -1304,7 +1321,7 @@ object ScalarFunctions:
         )
       )
     }
-    reg("last_day") { args =>
+    reg("last_day")(exactly(1)) { args =>
       val t = args.head.ptype
       fn("last_day", args, PType.Date) { a =>
         val d         = Math.floorDiv(toMicros(t, a(0)), ValueOps.MicrosPerDay).toInt
@@ -1313,20 +1330,20 @@ object ScalarFunctions:
       }
     }
     // Epoch seconds to an instant, rounded to the nearest microsecond as DuckDB does
-    reg("to_timestamp") { args =>
+    reg("to_timestamp")(exactly(1)) { args =>
       fn("to_timestamp", Seq(toDouble(args.head)), PType.TimestampTz)(a =>
         Math.rint(a(0).asInstanceOf[Double] * ValueOps.MicrosPerSecond).toLong
       )
     }
-    reg("epoch_ms") { args =>
+    reg("epoch_ms")(exactly(1)) { args =>
       fn("epoch_ms", Seq(toLong(args.head)), PType.Timestamp)(a => a(0).asInstanceOf[Long] * 1000L)
     }
 
     // ---- lists ----
-    reg("list_value", "array_value", "list_pack") { args =>
+    reg("list_value", "array_value", "list_pack")(atLeast(0)) { args =>
       nullSafeFn("list_value", args, PType.AnyT)(a => a.toSeq)
     }
-    reg("array_length", "len", "list_length", "cardinality") { args =>
+    reg("array_length", "len", "list_length", "cardinality")(exactly(1)) { args =>
       fn("array_length", args.take(1), PType.Int64) { a =>
         a(0) match
           case s: Seq[?] =>
@@ -1339,12 +1356,12 @@ object ScalarFunctions:
             throw StatusCode.INVALID_ARGUMENT.newException(s"Not a list: ${other}")
       }
     }
-    reg("list_contains", "array_contains", "list_has", "array_has") { args =>
+    reg("list_contains", "array_contains", "list_has", "array_has")(exactly(2)) { args =>
       fn("list_contains", args, PType.Bool) { a =>
         a(0).asInstanceOf[Seq[Any]].exists(x => x != null && ValueOps.compare(x, a(1)) == 0)
       }
     }
-    reg("list_extract", "array_extract", "list_element") { args =>
+    reg("list_extract", "array_extract", "list_element")(exactly(2)) { args =>
       fn("list_extract", Seq(args(0), toLong(args(1))), PType.AnyT) { a =>
         a(0) match
           case s: Seq[?] =>
@@ -1363,7 +1380,7 @@ object ScalarFunctions:
             null
       }
     }
-    reg("array_to_string", "list_aggr_string", "array_join") { args =>
+    reg("array_to_string", "list_aggr_string", "array_join")(exactly(2)) { args =>
       fn("array_to_string", Seq(args(0), str(args(1))), PType.Str)(a =>
         a(0)
           .asInstanceOf[Seq[Any]]
@@ -1373,7 +1390,7 @@ object ScalarFunctions:
       )
     }
 
-    reg("list_position", "array_position", "list_indexof", "array_indexof") { args =>
+    reg("list_position", "array_position", "list_indexof", "array_indexof")(exactly(2)) { args =>
       // 1-origin position of the first match, or NULL when absent
       fn("list_position", args, PType.Int64) { a =>
         val i = a(0)
@@ -1387,7 +1404,7 @@ object ScalarFunctions:
     }
 
     def listFn(names: String*)(f: (Seq[Any], Array[Any]) => Any): Unit =
-      reg(names*) { args =>
+      reg(names*)(exactly(1)) { args =>
         fn(names.head, args, PType.AnyT)(a => f(a(0).asInstanceOf[Seq[Any]], a))
       }
     listFn("list_sort", "array_sort", "sort_array") { (s, _) =>
@@ -1401,13 +1418,13 @@ object ScalarFunctions:
     }
     listFn("list_reverse", "array_reverse")((s, _) => s.reverse)
     listFn("list_distinct", "array_distinct")((s, _) => s.filter(_ != null).distinct)
-    reg("list_concat", "array_concat", "array_cat", "list_cat") { args =>
+    reg("list_concat", "array_concat", "array_cat", "list_cat")(atLeast(0)) { args =>
       // NULL lists are skipped
       nullSafeFn("list_concat", args, PType.AnyT)(a =>
         a.iterator.filter(_ != null).flatMap(_.asInstanceOf[Seq[Any]]).toList
       )
     }
-    reg("list_slice", "array_slice") { args =>
+    reg("list_slice", "array_slice")(exactly(3)) { args =>
       fn("list_slice", args.head +: args.tail.map(toLong), PType.AnyT) { a =>
         val s                 = a(0).asInstanceOf[Seq[Any]]
         def pos(i: Long): Int =
@@ -1421,8 +1438,7 @@ object ScalarFunctions:
       }
     }
     def rangeFn(name: String, inclusive: Boolean): Unit =
-      reg(name) { args =>
-        arity(name, args, 1, 2, 3)
+      reg(name)(exactly(1, 2, 3)) { args =>
         fn(name, args.map(toLong), PType.AnyT) { a =>
           val (start, stop) =
             if a.length == 1 then
@@ -1448,8 +1464,7 @@ object ScalarFunctions:
     // ---- maps ----
     // DuckDB's map(keys, values): keys must be unique and non-NULL, and the lists must align.
     // VectorMap keeps insertion order with constant-time inserts and lookups
-    reg("map") { args =>
-      arity("map", args, 0, 2)
+    reg("map")(exactly(0, 2)) { args =>
       if args.isEmpty then
         Const(scala.collection.immutable.VectorMap.empty[Any, Any], PType.AnyT)
       else
@@ -1474,16 +1489,16 @@ object ScalarFunctions:
           b.result()
         }
     }
-    reg("map_keys") { args =>
+    reg("map_keys")(exactly(1)) { args =>
       fn("map_keys", args, PType.AnyT)(a => a(0).asInstanceOf[Map[Any, Any]].keys.toList)
     }
-    reg("map_values") { args =>
+    reg("map_values")(exactly(1)) { args =>
       fn("map_values", args, PType.AnyT)(a => a(0).asInstanceOf[Map[Any, Any]].values.toList)
     }
-    reg("map_contains", "map_contains_key") { args =>
+    reg("map_contains", "map_contains_key")(exactly(2)) { args =>
       fn("map_contains", args, PType.Bool)(a => a(0).asInstanceOf[Map[Any, Any]].contains(a(1)))
     }
-    reg("map_extract_value", "element_at") { args =>
+    reg("map_extract_value", "element_at")(exactly(2)) { args =>
       fn("map_extract_value", args, PType.AnyT) { a =>
         a(0) match
           case m: Map[?, ?] =>
@@ -1501,7 +1516,7 @@ object ScalarFunctions:
 
     // ---- floating point ----
     def dblPredicate(names: String*)(f: Double => Boolean): Unit =
-      reg(names*) { args =>
+      reg(names*)(exactly(1)) { args =>
         args.head.ptype match
           case PType.Float64 =>
             fn(names.head, args, PType.Bool)(a => f(a(0).asInstanceOf[Double]))
@@ -1514,14 +1529,14 @@ object ScalarFunctions:
     dblPredicate("isfinite")(d => !d.isNaN && !d.isInfinite)
 
     // ---- string similarity ----
-    reg("levenshtein", "editdist3") { args =>
+    reg("levenshtein", "editdist3")(exactly(2)) { args =>
       fn("levenshtein", args.map(str), PType.Int64)(a =>
         levenshtein(a(0).asInstanceOf[String], a(1).asInstanceOf[String]).toLong
       )
     }
 
     // ---- hashing ----
-    reg("hash") { args =>
+    reg("hash")(atLeast(1)) { args =>
       // DuckDB's hash() returns a UBIGINT
       fn("hash", args, PType.Decimal(20, 0)) { a =>
         val h = DuckDBHash.hashAll(a)
@@ -1530,8 +1545,7 @@ object ScalarFunctions:
     }
 
     // ---- timestamps ----
-    reg("make_timestamp") { args =>
-      arity("make_timestamp", args, 1, 6)
+    reg("make_timestamp")(exactly(1, 6)) { args =>
       if args.size == 1 then
         fn("make_timestamp", Seq(toLong(args.head)), PType.Timestamp)(a => a(0))
       else
@@ -1545,7 +1559,7 @@ object ScalarFunctions:
     }
 
     // ---- JSON ----
-    reg("json_extract_string", "json_extract_path_text", "json_value") { args =>
+    reg("json_extract_string", "json_extract_path_text", "json_value")(exactly(2)) { args =>
       fn("json_extract_string", args.map(str), PType.Str) { a =>
         JsonPath.extract(a(0).asInstanceOf[String], a(1).asInstanceOf[String]) match
           case Some(s: wvlet.uni.json.JSON.JSONString) =>
@@ -1556,7 +1570,7 @@ object ScalarFunctions:
             wvlet.uni.json.JSON.format(other)
       }
     }
-    reg("json_extract", "json_extract_path") { args =>
+    reg("json_extract", "json_extract_path")(exactly(2)) { args =>
       fn("json_extract", args.map(str), PType.Str) { a =>
         JsonPath
           .extract(a(0).asInstanceOf[String], a(1).asInstanceOf[String])

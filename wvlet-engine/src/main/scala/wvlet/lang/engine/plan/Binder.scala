@@ -370,6 +370,43 @@ object Binder:
       case other =>
         other.children.exists(containsWindow)
 
+  /** The sides of trim(side from s), which the SQL parser passes as an argument */
+  private val TrimSides = Set("leading", "trailing", "both")
+
+  /**
+    * The value of an argument. The parsers read `f(x = 1)` as an argument named x, but the engine's
+    * functions have no parameter names: it is a comparison
+    */
+  def argOf(a: FunctionArg): Expression =
+    a.name match
+      case Some(n) =>
+        Eq(UnquotedIdentifier(n.name, a.span), a.value, a.span)
+      case None =>
+        a.value
+
+  /** The first DISTINCT, ORDER BY, or FILTER of a call */
+  def modifierOf(f: FunctionApply): Option[String] =
+    if f.args.exists(_.isDistinct) then
+      Some("DISTINCT")
+    else if f.args.exists(_.orderBy.nonEmpty) then
+      Some("ORDER BY")
+    else
+      f.filter.map(_ => "FILTER")
+
+  /** The arguments of an aggregate or window call; `count(*)` has none */
+  def callArgs(f: FunctionApply): List[Expression] =
+    def isStar(a: FunctionArg): Boolean =
+      a.value match
+        case _: AllColumns | _: Wildcard =>
+          true
+        case _ =>
+          false
+    if f.args.exists(isStar) && (f.args.size > 1 || functionName(f) != "count") then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(s"${functionName(f)} doesn't take * as an argument; only count(*) does")
+    f.args.filterNot(isStar).map(argOf)
+
   def functionName(f: FunctionApply): String =
     f.base match
       case i: Identifier =>
@@ -543,19 +580,19 @@ class Binder(
     * the row does not group by that key
     */
   private def bindGrouping(f: FunctionApply, a: AggContext): VExpr =
+    Binder.modifierOf(f).foreach(m => error(s"${m} is not supported in grouping()", f))
     val gid = a
       .groupingId
       .getOrElse(error("grouping() needs GROUP BY ROLLUP, CUBE, or GROUPING SETS", f))
-    val bits =
-      f.args
-        .map { arg =>
-          bindInAgg(arg.value, a) match
-            case ColRef(i, _, _) if i < gid =>
-              i
-            case _ =>
-              error(s"grouping() argument is not a grouping key: ${arg.value}", f)
-        }
-        .toIndexedSeq
+    val bits = (receiver(f) ++ f.args.map(Binder.argOf))
+      .map { arg =>
+        bindInAgg(arg, a) match
+          case ColRef(i, _, _) if i < gid =>
+            i
+          case _ =>
+            error(s"grouping() argument is not a grouping key: ${arg}", f)
+      }
+      .toIndexedSeq
     RowFn(
       "grouping",
       Seq(a.keyRef(gid)),
@@ -574,21 +611,13 @@ class Binder(
 
   /** Bind an aggregate function call (arguments over the aggregation input) */
   def aggCall(f: FunctionApply): AggCall =
-    val name  = functionName(f)
-    val input = inputBinder
-    val args0 = f
-      .args
-      .filter {
-        case FunctionArg(_, _: AllColumns, _, _, _) =>
-          false
-        case FunctionArg(_, w: Wildcard, _, _, _) =>
-          false
-        case _ =>
-          true
-      }
+    val name     = functionName(f)
+    val input    = inputBinder
+    val args0    = Binder.callArgs(f)
     val distinct = f.args.exists(_.isDistinct)
-    val args     = args0.map(a => input.bindExpr(a.value))
-    val fname    =
+    val args     = (receiver(f) ++ args0).map(input.bindExpr)
+    Aggregates.checkArgCount(name, args.size)
+    val fname =
       if (name == "count") && args.isEmpty then
         "count_star"
       else
@@ -1039,6 +1068,23 @@ class Binder(
       case other =>
         structField(bind(other), name)
 
+  /**
+    * The receiver of a method-style call of an aggregate or window function, `x.f(y)`, which is its
+    * first argument. `_` stands for the rows
+    */
+  def receiver(f: FunctionApply): List[Expression] =
+    f.base match
+      case d: DotRef =>
+        d.qualifier match
+          case _: ContextInputRef =>
+            Nil
+          case i: Identifier if i.leafName == "_" =>
+            Nil
+          case q =>
+            List(q)
+      case _ =>
+        Nil
+
   private def isNamePath(e: Expression): Boolean =
     e match
       case _: Identifier =>
@@ -1384,11 +1430,7 @@ class Binder(
     * lists (e.g. a column) the body is bound on first use from the element values, once per element
     * type
     */
-  private def bindLambdaCall(
-      name: String,
-      f: FunctionApply,
-      receiverArgs: List[Expression]
-  ): VExpr =
+  private def bindLambdaCall(name: String, f: FunctionApply, callArgs: List[Expression]): VExpr =
     val isReduce =
       name match
         case "list_reduce" | "array_reduce" | "reduce" =>
@@ -1398,7 +1440,7 @@ class Binder(
     val (listArg, lambda, initArg) =
       // The list may be the receiver of a method call: xs.list_transform(x -> x + 1). A reduce
       // may take an initial value last, as DuckDB's list_reduce(xs, f, init)
-      (receiverArgs ++ f.args.map(_.value)) match
+      callArgs match
         case List(l, lam: LambdaExpr) =>
           (l, lam, None)
         case List(l, lam: LambdaExpr, init) if isReduce =>
@@ -1497,12 +1539,13 @@ class Binder(
     * shorter list padded with NULL. As in bindLambdaCall, a list whose element type is unknown at
     * plan time (e.g. a column) has the body bound on first use, once per pair of element types
     */
-  private def bindZipWith(f: FunctionApply, receiverArgs: List[Expression]): VExpr =
-    val (xsArg, ysArg, lambda) = (receiverArgs ++ f.args.map(_.value)) match
-      case List(xs, ys, lam: LambdaExpr) =>
-        (xs, ys, lam)
-      case _ =>
-        error("zip_with expects two lists and a lambda", f)
+  private def bindZipWith(f: FunctionApply, callArgs: List[Expression]): VExpr =
+    val (xsArg, ysArg, lambda) =
+      callArgs match
+        case List(xs, ys, lam: LambdaExpr) =>
+          (xs, ys, lam)
+        case _ =>
+          error("zip_with expects two lists and a lambda", f)
     if lambda.args.size != 2 then
       error("zip_with expects a lambda with 2 parameter(s)", f)
     val xs                                                               = bind(xsArg)
@@ -1618,6 +1661,9 @@ class Binder(
       throw StatusCode
         .INVALID_ARGUMENT
         .newException(s"Aggregate function ${name} is not allowed here")
+    Binder
+      .modifierOf(f)
+      .foreach(m => error(s"${m} is not supported in the scalar function ${name}", f))
     // Method-style call on a receiver: x.fn(args) when fn is not a qualified column
     val receiverArgs: List[Expression] =
       f.base match
@@ -1630,12 +1676,23 @@ class Binder(
           List(d.qualifier)
         case _ =>
           Nil
+    val argList =
+      f.args match
+        // The SQL parser passes trim(chars from s) as trim(chars, from = s)
+        case List(chars, s) if name == "trim" && s.name.exists(_.name == "from") =>
+          chars.value match
+            case i: Identifier if TrimSides.contains(i.leafName.toLowerCase) =>
+              error(s"trim(${i.leafName} from ...) is not supported in the engine", f)
+            case c =>
+              List(s.value, c)
+        case args =>
+          args.map(Binder.argOf)
     name match
       case "cast" | "try_cast" =>
         error(s"Unexpected cast function call", f)
       case _ =>
     // bind (not bindExpr): arguments may be aggregates in aggregation mode, e.g., x.sum.round(1)
-    lazy val args = (receiverArgs ++ f.args.map(_.value)).map(bind)
+    lazy val args = (receiverArgs ++ argList).map(bind)
     name match
       case "count_star" =>
         error("count(*) is only allowed in aggregations", f)
@@ -1697,9 +1754,9 @@ class Binder(
               KeyedFn(unit)(a => intervalOf(unit, a(0).asInstanceOf[Double]))
             )
       case "zip_with" if f.args.exists(_.value.isInstanceOf[LambdaExpr]) =>
-        bindZipWith(f, receiverArgs)
+        bindZipWith(f, receiverArgs ++ argList)
       case _ if LambdaFunctions.contains(name) && f.args.exists(_.value.isInstanceOf[LambdaExpr]) =>
-        bindLambdaCall(name, f, receiverArgs)
+        bindLambdaCall(name, f, receiverArgs ++ argList)
       case "now" if args.isEmpty =>
         Const(currentMicros(), PType.TimestampTz)
       case "date_add" if args.size == 2 =>

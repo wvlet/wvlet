@@ -100,11 +100,17 @@ class WindowCollector(
         binder
       else
         Binder(binder.plannerRef, BindScope(input))
-    val name = Binder.functionName(f)
-    val args = f
-      .args
-      .filter(a => !a.value.isInstanceOf[AllColumns] && !a.value.isInstanceOf[Wildcard])
-      .map(a => b.bind(a.value))
+    val name                      = Binder.functionName(f)
+    def unsupported(what: String) =
+      throw StatusCode
+        .NOT_IMPLEMENTED
+        .newException(s"${what} is not supported in the window function ${name}")
+    Binder.modifierOf(f).foreach(unsupported)
+    val ignoreNulls = nullTreatment.contains(NullTreatment.IgnoreNulls)
+    if ignoreNulls && !WindowCall.ignoreNullsFunctions.contains(name) then
+      unsupported("IGNORE NULLS")
+    val args = (b.receiver(f) ++ Binder.callArgs(f)).map(b.bind)
+    WindowCall.checkArgCount(name, args.size)
     val fname =
       if name == "count" && args.isEmpty then
         "count_star"
@@ -135,7 +141,6 @@ class WindowCollector(
               Some(n)
         FrameSpec(fr.frameType == FrameType.RowsFrame, bound(fr.start), bound(fr.end))
       }
-    val ignoreNulls = nullTreatment.contains(NullTreatment.IgnoreNulls)
     WindowCall(
       fname,
       args,

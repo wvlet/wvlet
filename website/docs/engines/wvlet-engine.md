@@ -67,6 +67,14 @@ Queries on the engine can call the [standard library](../syntax/stdlib.md) funct
 
 When the name is another engine's function that a standard library function covers, the message names that function instead (for example, `count_approx_distinct` for Trino's `approx_distinct`). Calls inside `sql"..."` fragments are not checked until the engine runs them.
 
+A call with arguments the engine doesn't implement, such as DuckDB's `ltrim(s, chars)`, fails when the query is planned:
+
+```
+ltrim expects 1 argument, but got 2
+```
+
+The regular expression functions of `sql"..."` fragments and SQL queries (`regexp_matches`, `regexp_replace`, `regexp_extract`, `regexp_extract_all`, `regexp_split_to_array`) take DuckDB's options as a constant last argument, e.g. `regexp_matches(s, 'abc', 'i')`: `c` and `i` for case-sensitive and case-insensitive matching, `l` for a literal pattern, `s` to let `.` match a newline (`m`, `n`, and `p` undo it), and `g` to replace every match.
+
 ## Mixing with other connectors
 
 A profile can hold a `wvlet` connector next to other engines; switch to it with `use wvlet` (see [Working with Multiple Connectors](../usage/connectors.md)).
