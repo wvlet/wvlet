@@ -15,6 +15,7 @@ package wvlet.lang.engine.expr
 
 import wvlet.lang.engine.exec.SortKey
 import wvlet.lang.engine.exec.WindowCall
+import wvlet.lang.engine.plan.Interval
 import wvlet.lang.engine.vector.*
 import wvlet.uni.test.UniTest
 
@@ -140,6 +141,32 @@ class ExpressionIdentityTest extends UniTest:
     KeyedFn.textOf(Seq("null")) == KeyedFn.textOf(Seq(null)) shouldBe false
     KeyedFn.textOf(Some("x")) shouldBe KeyedFn.textOf(Some("x"))
     KeyedFn("a", "b")(_ => 1).key == KeyedFn("a,b")(_ => 1).key shouldBe false
+  }
+
+  test("write values of any type that differ in value or class differently") {
+    val ones   = Seq[Any](1, 1L, "1", java.math.BigDecimal.ONE, "1L", "1:decimal")
+    val zeros  = Seq[Any](0.0, -0.0)
+    val words  = Seq[Any](true, "true", null, "null", Double.NaN, "NaN", "", "a", "a,b")
+    val nested = Seq[Any](Seq("a", "b"), Seq(1), Seq("1"), Seq(Seq(1)), Map(1 -> 2), Map("1" -> 2))
+    val texts  = Seq[Any]("[1]", "[a,b]", "{1:2}", "Interval(0,1)")
+    val intervals = Seq[Any](Interval(0, 1L), Interval(0, 2L), Interval(1, 1L))
+    val bytes     = Seq[Any](Array[Byte](1, 2), Array[Byte](1, 3))
+    val values    = ones ++ zeros ++ words ++ nested ++ texts ++ intervals ++ bytes
+    for wrap <- Seq[Any => Any](identity, Seq(_), v => Map("k" -> v), v => Map(v -> 1)) do
+      values.map(v => Const(wrap(v), PType.AnyT).sig).distinct.size shouldBe values.size
+      values.map(v => KeyedFn(wrap(v))(_ => 1).key).distinct.size shouldBe values.size
+    val anys = ColRef(0, PType.AnyT, "c")
+    values
+      .filter(_ != null)
+      .map(v => InList(anys, Set(v), hasNullValue = false, negate = false).sig)
+      .distinct
+      .size shouldBe values.size - 1
+    // Matching by == tells them apart too
+    values.map(v => Const(Seq(v), PType.AnyT)).distinct.size shouldBe values.size
+    // Equal values have one text
+    Const(Seq("a", 1L), PType.AnyT).sig shouldBe Const(List("a", 1L), PType.AnyT).sig
+    Const(Array[Byte](1), PType.AnyT).sig shouldBe Const(Array[Byte](1), PType.AnyT).sig
+    Const(0.0, PType.Float64).sig == Const(-0.0, PType.Float64).sig shouldBe false
   }
 
 end ExpressionIdentityTest

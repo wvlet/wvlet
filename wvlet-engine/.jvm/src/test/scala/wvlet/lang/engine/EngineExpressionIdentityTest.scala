@@ -2,6 +2,7 @@ package wvlet.lang.engine
 
 import wvlet.lang.compiler.*
 import wvlet.lang.compiler.codegen.GenSQL
+import wvlet.lang.engine.plan.Interval
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.uni.test.UniTest
 
@@ -206,6 +207,88 @@ class EngineExpressionIdentityTest extends UniTest:
              |select o_orderkey, rank() over (order by now(), o_orderkey) as r
              |agg _.count as c""".stripMargin).size shouldBe 1
     }
+  }
+
+  /** A value with its class, also of nested values: their text alone doesn't tell types apart */
+  private def classed(v: Any): String =
+    v match
+      case null =>
+        "null"
+      case xs: Seq[?] =>
+        xs.map(classed).mkString("[", ",", "]")
+      case m: scala.collection.Map[?, ?] =>
+        m.map((k, x) => s"${classed(k)}=${classed(x)}").mkString("{", ",", "}")
+      case i: Interval =>
+        s"interval(${i.months},${i.micros})"
+      case x =>
+        s"${x}:${x.getClass.getSimpleName}"
+
+  private def rawRows(q: String): Seq[Seq[String]] =
+    val unit = CompilationUnit.fromSqlString(q)
+    val r    = Compiler(
+      CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv("."), dbType = DBType.DuckDB)
+    ).compileSingleUnit(unit)
+    given Context = r.context
+    val rel       = EngineTPCHBench.queryOf(unit).getOrElse(fail(s"No query in ${q}"))
+    conformance.engine.execute(rel).rows.map(r => r.indices.map(i => classed(r(i)))).toSeq
+
+  /** Calls of two constants return together what each returns alone */
+  private def aloneAndTogether(a: String, b: String)(call: String => String): Unit =
+    val from             = "from (values (1), (2)) as t(k)"
+    def alone(x: String) = rawRows(s"select ${call(x)} as a ${from}").map(_.head)
+    val (xs, ys)         = (alone(a), alone(b))
+    xs == ys shouldBe false
+    rawRows(s"select ${call(a)} as a, ${call(b)} as b ${from}") shouldBe
+      xs.zip(ys).map((x, y) => Seq(x, y))
+
+  // Not foldable to a constant, so that the calls of two constants are matched by signature
+  private def perRow(x: String): String = s"case when k > 0 then ${x} end"
+
+  for (a, b) <- Seq(
+      "[1]"                 -> "['1']",
+      "[true]"              -> "['true']",
+      "[null]"              -> "['null']",
+      "[1]"                 -> "[1.0e0]",
+      "[1]"                 -> "[cast(1 as bigint)]",
+      "[1.5]"               -> "['1.5']",
+      "[[1]]"               -> "[['1']]",
+      "['1', '2']"          -> "['1,2']",
+      "map {1: 2}"          -> "map {'1': 2}",
+      "map {'a': 1}"        -> "map {'a': '1'}",
+      "interval '1' second" -> "interval '1.5' second"
+    )
+  do
+    test(s"tell ${a} and ${b} apart") {
+      Seq((a, b), (b, a)).foreach { (a, b) =>
+        aloneAndTogether(a, b)(x => s"max(${perRow(x)})")
+        aloneAndTogether(a, b)(x => s"max(${perRow(x)}) filter (where k > 1)")
+        aloneAndTogether(a, b)(x => s"first_value(${perRow(x)}) over (order by k)")
+        // Group keys: the items are expressions over the keys they match
+        def grouped(xs: Seq[String]) = rawRows(
+          s"select ${xs.mkString(", ")}, count(*) as c from (values (1), (2)) as t(k) group by ${xs
+              .mkString(", ")}"
+        )
+        val (x, y) = (perRow(a), perRow(b))
+        grouped(Seq(x, y)) shouldBe
+          Seq(Seq(grouped(Seq(x)).head.head, grouped(Seq(y)).head.head, "2:Long"))
+      }
+    }
+
+  test("tell nested constants of OR branches apart") {
+    def keys(cond: String) = rawRows(
+      s"select k from (values (1), (2)) as t(k) where ${cond} order by k"
+    )
+    // Conditions whose rows depend on the type: 10 is above 9, and '10' is not
+    for (isX, isY) <- Seq(
+        s"${perRow("[10]")} > [9]"        -> s"${perRow("['10']")} > [9]",
+        s"${perRow("map {1: 2}")}[1] = 2" -> s"${perRow("map {'1': 2}")}[1] = 2"
+      )
+    do
+      val (xs, ys) = (keys(isX), keys(isY))
+      if xs == ys then
+        fail(s"${isX} and ${isY} keep the same rows: ${xs}")
+      val expected = xs.filter(_ == Seq("1:Integer")) ++ ys.filter(_ == Seq("2:Integer"))
+      keys(s"(${isX} and k = 1) or (${isY} and k = 2)") shouldBe expected
   }
 
 end EngineExpressionIdentityTest
