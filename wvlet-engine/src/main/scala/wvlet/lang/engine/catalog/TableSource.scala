@@ -324,9 +324,9 @@ class ParquetSource(
       path.endsWith(".parquet") && !path.exists(c => c == '*' || c == '{')
 
   // When the folder was last listed (System.nanoTime), how long until it is listed again, its
-  // listing, and its files
+  // listing, its files, and the ParquetSource.folderAppends it was listed at
   @volatile
-  private var checkedFolder: (Long, Long, Option[FolderListing], Option[FolderFiles]) = null
+  private var checkedFolder: (Long, Long, Option[FolderListing], Option[FolderFiles], Long) = null
 
   /**
     * The files of a folder of Parquet files (plain, or Hive partitions), read as single-file
@@ -345,7 +345,9 @@ class ParquetSource(
     else
       val now     = System.nanoTime()
       val checked = checkedFolder
-      if checked != null && now - checked._1 < checked._2 then
+      // Read before listing, so an append during the listing has the folder listed again
+      val writes = ParquetSource.folderAppends.get()
+      if checked != null && checked._5 == writes && now - checked._1 < checked._2 then
         checked._4
       else
         var took               = 0L
@@ -385,7 +387,8 @@ class ParquetSource(
           System.nanoTime(),
           math.max(ParquetSource.VersionRecheckNanos, ParquetSource.FolderRecheckFactor * took),
           listing,
-          current
+          current,
+          writes
         )
         current
       end if
@@ -1305,6 +1308,14 @@ object ParquetSource:
     * between listings
     */
   val FolderRecheckFactor: Long = 50
+
+  /**
+    * Counts the appends to Iceberg table folders by path in this process. A write by name registers
+    * a new source, but an append by path doesn't know the sources reading the folder: each lists
+    * its folder again when this count has changed. An append keeps the columns and keys a source
+    * read
+    */
+  private[catalog] val folderAppends = java.util.concurrent.atomic.AtomicLong()
 
   /** Up to how many (file, column) distinct-count estimates are kept */
   val MaxDistinctEntries: Int = 4096

@@ -24,6 +24,10 @@ import wvlet.lang.compiler.SourceIO
 import wvlet.lang.compiler.Symbol
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.planner.ExecutionPlanner
+import wvlet.lang.engine.catalog.IcebergWriter
+import wvlet.lang.engine.catalog.Warehouse
+import wvlet.lang.engine.vector.Batch
+import wvlet.lang.engine.vector.Vec
 import wvlet.lang.runner.connector.SqlConnectorProvider
 import wvlet.uni.log.LogLevel
 import wvlet.uni.test.UniTest
@@ -206,7 +210,7 @@ class PlanExecutorWvletWarehouseTest extends UniTest:
     users.noNulls("email") shouldBe false
   }
 
-  test("group the NULL keys that an append by path wrote past a NOT NULL constraint") {
+  test("group the NULL keys that another writer added past a NOT NULL constraint") {
     val w = newWarehouse()
     run(
       w,
@@ -219,11 +223,18 @@ class PlanExecutorWvletWarehouseTest extends UniTest:
         |  from [[1, 'x']] as t(id, nm)
         |}""".stripMargin
     )
-    run(
-      w,
-      s"""append to '${w}/main/pk' {
-         |  from [[null, 'y'], [null, 'z']] as t(id, nm)
-         |}""".stripMargin
+    // Another engine doesn't know the constraints, which are in a wvlet table property
+    val pk    = Warehouse(w).table("pk")
+    val types = pk.schema.fields.map(_.ptype)
+    IcebergWriter.append(
+      pk.path,
+      pk.schema,
+      Seq(
+        Batch(
+          Array(Vec.fromValues(types(0), Seq(null, null)), Vec.fromValues(types(1), Seq("y", "z"))),
+          2
+        )
+      )
     )
     run(
       w,
@@ -232,6 +243,123 @@ class PlanExecutorWvletWarehouseTest extends UniTest:
          |select id, nm, count(*) as n
          |order by nm
          |test _.rows should be [[1, 'x', 1], [null, 'y', 1], [null, 'z', 1]]""".stripMargin
+    )
+  }
+
+  test("check a table's constraints when appending to it by path") {
+    val w = newWarehouse()
+    run(
+      w,
+      """table acc = {
+        |  id: int primary key
+        |  email: string unique
+        |  name: string not null
+        |}
+        |create table acc
+        |append to acc (id, email, name) {
+        |  from [[1, 'a', 'x']] as t(id, email, name)
+        |}""".stripMargin
+    )
+    def rejected(row: String, message: String): Unit =
+      val e = intercept[WvletLangException] {
+        run(w, s"append to '${w}/main/acc' {\n  from [${row}] as t(id, email, name)\n}")
+      }
+      e.getMessage shouldContain message
+    rejected("[2, 'b', null]", "NOT NULL")
+    rejected("[null, 'b', 'y']", "NOT NULL")
+    rejected("[1, 'b', 'y']", "unique")
+    rejected("[2, 'a', 'y']", "unique")
+    rejected("[2, 'b', 'y'], [2, 'c', 'z']", "unique")
+    // NULLs don't collide in a unique column
+    run(
+      w,
+      s"""append to '${w}/main/acc' {
+         |  from [[2, null, 'y'], [3, null, 'z']] as t(id, email, name)
+         |}""".stripMargin
+    )
+    run(w, "from acc\norder by id\nselect id\ntest _.rows should be [[1], [2], [3]]")
+  }
+
+  test("read the rows appended by path in the same session") {
+    val w = newWarehouse()
+    run(w, "from [[1]] as t(id)\nsave to live")
+    // Every read lists the folder, so only a fresh listing sees the rows appended right before it
+    run(
+      w,
+      s"""from live
+         |test _.rows should be [[1]]
+         |
+         |append to '${w}/main/live' {
+         |  from [[2]] as t(id)
+         |}
+         |
+         |from live
+         |order by id
+         |test _.rows should be [[1], [2]]
+         |
+         |append to '${w}/main/live' {
+         |  from [[3]] as t(id)
+         |}
+         |
+         |from live
+         |order by id
+         |test _.rows should be [[1], [2], [3]]
+         |
+         |from live
+         |select count(*) as n
+         |test _.rows should be [[3]]""".stripMargin
+    )
+  }
+
+  test("keep rows appended by path when a later append in the session checks keys") {
+    val w = newWarehouse()
+    run(
+      w,
+      """table acc = {
+        |  id: int primary key
+        |  email: string unique
+        |  name: string not null
+        |}
+        |create table acc
+        |append to acc (id, email, name) {
+        |  from [[1, 'a', 'x']] as t(id, email, name)
+        |}""".stripMargin
+    )
+    val e = intercept[WvletLangException] {
+      run(
+        w,
+        s"""from acc
+           |test _.size should be 1
+           |
+           |append to '${w}/main/acc' {
+           |  from [[2, 'b', 'y']] as t(id, email, name)
+           |}
+           |
+           |append to acc (id, email, name) {
+           |  from [[2, 'c', 'z']] as t(id, email, name)
+           |}""".stripMargin
+      )
+    }
+    e.getMessage shouldContain "unique"
+  }
+
+  test("read the rows appended by path to a folder registered as a table") {
+    val w = newWarehouse()
+    run(w, "from [[1]] as t(id)\nsave to ext")
+    val path = s"${w}/main/ext"
+    run(
+      newWarehouse(),
+      s"""from ev
+         |test _.rows should be [[1]]
+         |
+         |append to '${path}' {
+         |  from [[2]] as t(id)
+         |}
+         |
+         |from ev
+         |order by id
+         |test _.rows should be [[1], [2]]""".stripMargin,
+      Map("tables" -> Map("ev" -> path))
     )
   }
 

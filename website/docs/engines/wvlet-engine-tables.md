@@ -85,7 +85,7 @@ Parquet files carry no key information, so the engine can't tell a join on a com
 - `primaryKey` is one column list; `uniqueKeys` is a list of column lists. Both mean that no two rows share all the listed columns' values.
 - `foreignKeys` are recorded but not yet used in planning.
 - Declare every unique key of a table once you declare one: a join on columns outside every declared key is then taken to be a non-key join.
-- Keys only steer join order and build sides, never results. A wrong declaration can make a plan slower but can't change its answer.
+- The engine trusts the declared keys without checking them, and some rewrites rely on them: grouping by a declared key and other columns of its table may group by the key alone. A wrong declaration can therefore return wrong rows. Declaring `o_custkey` unique on `orders`, for example, merges the groups of different orders of a customer. Declare only keys the data satisfies, and remove a declaration that stops holding.
 - A sidecar that can't be parsed, or a key naming a column the table doesn't have, is ignored with a warning. Tables made by `create table` keep their declared `primary key` / `unique` columns themselves.
 
 ### Built-in tpch and tpcds catalogs
@@ -310,6 +310,6 @@ from 'warehouse/events/metadata/v1.metadata.json'
 ```
 
 - `save to '<dir>' with format: 'iceberg'` creates a table in a new or empty folder. Options: `partition_by` (comma-separated identity partition columns) and `compression`. On an existing Iceberg table, `save to` commits a snapshot that replaces every row: the schema follows the result, and the table keeps its partition spec unless `partition_by` is given or the result drops a partition column. Older snapshots stay readable from their `metadata/vN.metadata.json` files. A non-empty folder that isn't an Iceberg table is an error
-- `append to '<dir>'` commits the rows as a new snapshot, mapped to the table's columns by position and cast to their types. It works on tables committed as `metadata/vN.metadata.json` (as the wvlet engine and Hadoop-catalog writers create them); a table that a catalog owns, such as one written by pyiceberg or a REST catalog, is read-only. `append to` a folder that isn't an Iceberg table is an error, since `append to` can't name the format
+- `append to '<dir>'` commits the rows as a new snapshot, mapped to the table's columns by position and cast to their types. A table made by `create table` checks the rows against its `not null`, `primary key`, and `unique` constraints, as an append by name does. It works on tables committed as `metadata/vN.metadata.json` (as the wvlet engine and Hadoop-catalog writers create them); a table that a catalog owns, such as one written by pyiceberg or a REST catalog, is read-only. `append to` a folder that isn't an Iceberg table is an error, since `append to` can't name the format
 - Reads cover partitioned tables, format versions 1 to 3, and schema evolution (promoted, added, dropped, and renamed columns, matched by Iceberg field ID). Position deletes, deletion vectors, and equality deletes are applied, so rows deleted merge-on-read don't appear. Tables with ORC data files or encryption aren't supported and report an error
 - The engine never deletes table files; a failed commit removes only the files it wrote
