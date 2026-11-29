@@ -209,7 +209,8 @@ class OptimizerOptionsTest extends UniTest:
         "large_build_row_filter",
         "spill_join_probe_bloom",
         "spill_tail_local_builds",
-        "large_flat_tables"
+        "large_flat_tables",
+        "bound_nested_loops"
       )
   }
 

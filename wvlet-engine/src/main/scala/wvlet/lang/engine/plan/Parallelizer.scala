@@ -424,7 +424,9 @@ object Parallelizer:
             // again under the query's context
             .map(x =>
               MemoryContext.withCurrent(MemoryContext.NoOp)(
-                NestedLoopJoinOp(x, shared, None, JoinKind.Cross, j.schema)
+                NestedLoopJoinOp(x, shared, None, JoinKind.Cross, j.schema).withBoundedOutput(
+                  j.boundedOutput
+                )
               )
             )
         }
@@ -886,7 +888,9 @@ object Parallelizer:
             ).withFlagsOf(j)
             BuildKeyMatch.bind(copy, j.prefilters)
           case j: NestedLoopJoinOp =>
-            NestedLoopJoinOp(r(j.left), r(j.right), j.cond, j.kind, j.schema)
+            NestedLoopJoinOp(r(j.left), r(j.right), j.cond, j.kind, j.schema).withBoundedOutput(
+              j.boundedOutput
+            )
           case s: SetOpOp if !s.all =>
             // INTERSECT / EXCEPT (without ALL) need only the distinct rows of each side: reduce
             // them in parallel first

@@ -169,6 +169,9 @@ trait PhysicalSteps:
       Planner.markUnmatchedLeftProbes(pruned)
     // After the unmatched-only LEFT joins are known
     Planner.foreachHashJoin(pruned)(configureJoin)
+    // Before parallelizing: the joins made per part take the flag from these
+    if !enabled(Optimization.BoundNestedLoops) then
+      Planner.disableBoundNestedLoops(pruned)
     // Before parallelizing: the per-part aggregations take the option from these operators
     if !enabled(Optimization.ColumnMajorFusedSums) then
       Planner.disableColumnMajorSums(pruned)
@@ -571,6 +574,15 @@ trait PhysicalWalkers:
       case _ =>
     op.children.foreach(disableSpillSortWindow(_, sort, window))
     op.sharedInputs.foreach(disableSpillSortWindow(_, sort, window))
+
+  /** Let nested-loop joins hold all the pairs of a probe batch */
+  private[engine] def disableBoundNestedLoops(op: Operator): Unit =
+    op match
+      case j: NestedLoopJoinOp =>
+        j.withBoundedOutput(false)
+      case _ =>
+    op.children.foreach(disableBoundNestedLoops)
+    op.sharedInputs.foreach(disableBoundNestedLoops)
 
   /** Let morsel pipelines submit parts up to their window, whatever their decode bytes */
   private[engine] def disableScanDecodeBudget(op: Operator): Unit =
