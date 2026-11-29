@@ -43,9 +43,10 @@ object CommonSubexpressions:
   private val MaxShared = 32
 
   /** A shared subexpression while they are chosen: resolved to a column position at the end */
-  private case class SharedRef(k: Int, ptype: PType) extends VExpr:
+  private[engine] case class SharedRef(k: Int, ptype: PType) extends VExpr:
     def eval(b: Batch): Vec = throw IllegalStateException(s"Unresolved shared expression ${k}")
     def sig: String         = s"shared${k}"
+    def id: ExprId          = ExprId.of("shared", ptype, k)
     override def isConstant: Boolean = false
 
   /**

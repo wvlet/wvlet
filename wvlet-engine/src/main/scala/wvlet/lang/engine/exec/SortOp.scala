@@ -16,7 +16,8 @@ package wvlet.lang.engine.exec
 import wvlet.lang.engine.expr.*
 import wvlet.lang.engine.vector.*
 
-case class SortKey(expr: VExpr, ascending: Boolean, nullsFirst: Boolean)
+case class SortKey(expr: VExpr, ascending: Boolean, nullsFirst: Boolean) extends Identified:
+  def id: ExprId = ExprId.of("sort_key", expr.ptype, (ascending, nullsFirst), Seq(expr))
 
 /**
   * Full sort; with a limit only the top rows are kept. Inputs of at least `minParallelRows` rows

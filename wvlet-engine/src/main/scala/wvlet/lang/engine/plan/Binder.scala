@@ -250,6 +250,27 @@ object Binder:
           false
     calls(expandTemplates(e))
 
+  /**
+    * Whether `e` reads, anywhere, what its text doesn't identify: the rows of a subquery, or the
+    * query's clock
+    */
+  def readsContext(e: Expression): Boolean =
+    def reads(x: Any): Boolean =
+      x match
+        case _: LogicalPlan | _: CurrentTimeBase =>
+          true
+        case f: FunctionApply if functionName(f).equalsIgnoreCase("now") =>
+          true
+        case _: Span =>
+          false
+        case xs: Iterable[?] =>
+          xs.exists(reads)
+        case p: Product =>
+          p.productIterator.exists(reads)
+        case _ =>
+          false
+    reads(expandTemplates(e))
+
   private lazy val expandRule: PartialFunction[Expression, Expression] = {
     case s: InterpolatedString if isSqlTemplate(s) =>
       val (parsed, args) = parseTemplate(s.parts)
@@ -1565,6 +1586,7 @@ class Binder(
     val inputs                     = list +: init.toSeq
     val lambdaText                 = KeyedFn.textOf(lambda)
     val isVolatile                 = Binder.callsVolatile(lambda.body)
+    def readsContext               = Binder.readsContext(lambda.body)
     def initOf(a: Array[Any]): Any =
       if init.isDefined then
         a(1)
@@ -1577,7 +1599,7 @@ class Binder(
           name,
           inputs,
           PType.AnyT,
-          KeyedFn.ofLambda(lambdaText, isVolatile) { a =>
+          KeyedFn.ofLambda(lambdaText, isVolatile, readsContext = readsContext) { a =>
             val elems = asList(a(0))
             compiled.computeIfAbsent(elementTypeOf(elems), t => compile(t)._3)(elems, initOf(a))
           }
@@ -1588,7 +1610,9 @@ class Binder(
           name,
           inputs,
           ptype,
-          KeyedFn.ofLambda(lambdaText, isVolatile, elements)(a => eval(asList(a(0)), initOf(a)))
+          KeyedFn.ofLambda(lambdaText, isVolatile, elements, readsContext)(a =>
+            eval(asList(a(0)), initOf(a))
+          )
         )
     end match
 
@@ -1629,6 +1653,7 @@ class Binder(
     def asList(x: VExpr, v: Any): Seq[Any]     = CollectionArguments.list("zip_with", x, v)
     val lambdaText                             = KeyedFn.textOf(lambda)
     val isVolatile                             = Binder.callsVolatile(lambda.body)
+    def readsContext                           = Binder.readsContext(lambda.body)
     val xStatic                                = listElementType(xs)
     val yStatic                                = listElementType(ys)
     def isDynamic(e: VExpr, t: PType): Boolean =
@@ -1644,7 +1669,7 @@ class Binder(
         "zip_with",
         Seq(xs, ys),
         PType.AnyT,
-        KeyedFn.ofLambda(lambdaText, isVolatile) { a =>
+        KeyedFn.ofLambda(lambdaText, isVolatile, readsContext = readsContext) { a =>
           val l1    = asList(xs, a(0))
           val l2    = asList(ys, a(1))
           val types = (
@@ -1667,7 +1692,7 @@ class Binder(
         "zip_with",
         Seq(xs, ys),
         PType.AnyT,
-        KeyedFn.ofLambda(lambdaText, isVolatile, elements)(a =>
+        KeyedFn.ofLambda(lambdaText, isVolatile, elements, readsContext)(a =>
           eval(asList(xs, a(0)), asList(ys, a(1)))
         )
       )

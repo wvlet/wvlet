@@ -28,6 +28,7 @@ import wvlet.lang.engine.vector.*
 case class PerDictEntry(inner: VExpr, column: Int, local: VExpr) extends VExpr:
   def ptype: PType                  = inner.ptype
   def sig: String                   = inner.sig
+  def id: ExprId                    = inner.id
   override def children: Seq[VExpr] = Seq(inner)
   override def isConstant: Boolean  = false
 

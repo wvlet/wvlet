@@ -39,6 +39,13 @@ case class FusedDecimalMul(x: VExpr, inner: Arith, innerLeft: Boolean, ptype: PT
     else
       s"(${x.sig}*${inner.sig})"
 
+  // The id of the product it replaces
+  def id: ExprId =
+    if innerLeft then
+      Arith(ArithOp.Mul, inner, x, ptype).id
+    else
+      Arith(ArithOp.Mul, x, inner, ptype).id
+
   // The constant operand, as the inner Add / Sub reads it
   private val constLeft: Boolean = inner.left.isInstanceOf[Const]
 

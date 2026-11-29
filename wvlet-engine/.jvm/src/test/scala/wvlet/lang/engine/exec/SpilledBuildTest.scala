@@ -14,6 +14,7 @@
 package wvlet.lang.engine.exec
 
 import wvlet.lang.engine.expr.ColRef
+import wvlet.lang.engine.expr.ExprId
 import wvlet.lang.engine.expr.VExpr
 import wvlet.lang.engine.vector.*
 import wvlet.uni.test.UniTest
@@ -63,6 +64,7 @@ class SpilledBuildTest extends UniTest:
     private var ran         = false
     def ptype: PType        = key.ptype
     def sig: String         = key.sig
+    def id: ExprId          = key.id
     def eval(b: Batch): Vec =
       if !ran then
         ran = true
