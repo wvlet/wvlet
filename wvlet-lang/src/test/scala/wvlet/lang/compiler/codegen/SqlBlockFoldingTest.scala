@@ -141,4 +141,35 @@ class SqlBlockFoldingTest extends UniTest:
     selects(sqlToSQL("select * from (select * from t order by x limit 3) offset 2")) shouldBe 2
   }
 
+  test("nest a filter after a windowed select and a window after a limit in every dialect") {
+    for db <- List(DBType.DuckDB, DBType.Trino, DBType.Snowflake, DBType.Hive) do
+      def sql(wv: String): String =
+        val plan = WvletParser(CompilationUnit.fromWvletString(wv)).parse()
+        SqlGenerator(CodeFormatterConfig(sqlDBType = db)).print(plan)
+      selects(sql("from t select a, sum(b) over (partition by c) as s where a > 0")) shouldBe 2
+      selects(sql("from t limit 3 select a, sum(b) over () as s")) shouldBe 2
+      // The filter keeps or drops whole partitions
+      selects(sql("from t select a, sum(b) over (partition by a) as s where a > 0")) shouldBe 1
+      // Only DuckDB keeps the order of a subquery
+      selects(sql("from t order by a select a, row_number() over () as n")) shouldBe (
+        if db == DBType.DuckDB then
+          2
+        else
+          1
+      )
+  }
+
+  test("keep ORDER BY and LIMIT of a windowed SQL query in one block") {
+    selects(sqlToSQL("select a, rank() over (order by b) r from t order by r limit 3")) shouldBe 1
+    selects(sqlToSQL("select row_number() over () n from t where a > 0 order by a")) shouldBe 1
+    selects(sqlToSQL("select a from t order by rank() over (order by b) limit 3")) shouldBe 1
+  }
+
+  test("not treat a window of a subquery as the select list's") {
+    val sql = wvletToSQL(
+      "from t select a, (from u select sum(b) over () as s limit 1) as s where a > 0"
+    )
+    selects(sql) shouldBe 2
+  }
+
 end SqlBlockFoldingTest

@@ -84,9 +84,9 @@ lake exe factor-or-traces   # regenerate the OR factoring conformance fixture
 | `WvletFormal/ModelBuild/Graph.lean` | `upstreamsOf`, `closure`, `parseSelectors`, `select` | `mem_upstreamsOf`: edges are the materialized models reachable through ephemeral models only, self-edges included; `mem_closure_ups` / `mem_closure_downs`: closures are transitive upstream / downstream reachability; `selectParsed_spec`: `select` returns exactly the models the selectors select, in definition order, without duplicates |
 | `WvletFormal/ModelBuild/Order.lean` | `buildOrder` rounds, `findCycle` | `buildOrder_spec`: the order is a permutation of the selection in which every model follows the selected models it reads, and it fails exactly when the selection has a cycle, reporting a real one; `rounds_level`: every model after the first round reads a selected model of the round just before it (so no model waits longer than its upstream models require), and `rounds_sublist`: each round keeps input order; `findCycle_spec`: a cycle is reported exactly when one exists; `buildOrder_ok_of_acyclic`: after `findCycle` passes, every selection orders |
 | `WvletFormal/ModelBuild/Traces.lean`, `ModelBuildTraces.lean` | — | exports the model build conformance fixture |
-| `WvletFormal/SqlFold/Model.lean` | pipeline operators over a list of rows (filter, projection, `select distinct`, `dedup`, group by, aggregation, sort, limit, offset); one SELECT block in SQL clause order; `accepts` and `fold`, which mirror `SQLBlock.accepts` and `SqlGenerator.relation` | — |
+| `WvletFormal/SqlFold/Model.lean` | pipeline operators over a list of rows (filter, projection, `select distinct`, `dedup`, group by, aggregation, sort, limit, offset, and select lists and sort keys with window functions); one SELECT block in SQL clause order; `accepts` and `fold`, which mirror `SQLBlock.accepts` and `SqlGenerator.relation` | — |
 | `WvletFormal/SqlFold/Sound.lean` | — | `fold_sound`: evaluating the nested blocks `fold` builds gives exactly the rows of running the pipeline, provided the scope flags it relies on are truthful (`Scoped`); `merge_sound`: each accepted operator's clause computes the operator; `fold_shapes`: the exported shape-level fold decides as `fold` does; filters commute with sorting (`filter_sortBy`) and duplicate elimination (`filter_dedup`) |
-| `WvletFormal/SqlFold/Necessity.lean` | — | for each refusal that guards rows (LIMIT or OFFSET under WHERE, GROUP BY, HAVING, DISTINCT, ORDER BY; LIMIT under OFFSET; ORDER BY under GROUP BY or a renaming projection; a projection under a filter it renames or a grouping; `dedup` under a projection; a grouping under WHERE), a block and rows where merging anyway changes the result |
+| `WvletFormal/SqlFold/Necessity.lean` | — | for each refusal that guards rows (LIMIT or OFFSET under WHERE, GROUP BY, HAVING, DISTINCT, ORDER BY; LIMIT under OFFSET; ORDER BY under GROUP BY or a renaming projection; a projection under a filter it renames or a grouping; `dedup` under a projection; a grouping under WHERE; a windowed select list under WHERE or over LIMIT, OFFSET or an order it reads; a windowed sort key under WHERE or over duplicate elimination), a block and rows where merging anyway changes the result |
 | `WvletFormal/SqlFold/Traces.lean`, `SqlFoldTraces.lean` | — | exports the SQL block folding conformance fixture |
 | `WvletFormal/Rewrite/Value.lean` | SQL values with NULL, static types, `Tri` (Kleene three-valued logic, kept independent of the rules for reuse), `ite3` (`if` / `CASE WHEN`) | `Tri` laws (double negation, commutativity, associativity, De Morgan) |
 | `WvletFormal/Rewrite/Expr.lean` | the expression shapes `RewriteExpr` touches, their Typer types, and one evaluator: Wvlet meaning for string `+`, `s"..."`, and the `if(...)` call; engine meaning for `concat`, `coalesce`, `IfExpr`, and `cast`, where an `Engine` says whether `concat` skips NULLs (DuckDB) or returns NULL (Trino, Snowflake, Hive), and whether it accepts non-strings | — |
@@ -164,7 +164,7 @@ behavior as traces:
   chains. `ModelBuildConformanceTest` (langJVM) replays it against `ModelOrder`.
 - `lake exe sql-fold-traces` writes
   `wvlet-lang/.jvm/src/test/resources/wvlet/lang/compiler/codegen/sql-fold-traces.json`: every
-  block shape folding can reach (384) with the operators it accepts, and every pipeline of up to
+  block shape folding can reach (720) with the operators it accepts, and every pipeline of up to
   three operators with its blocks. `SqlFoldConformanceTest` (langJVM) replays the decisions
   against `SQLBlock.accepts`, and compiles each pipeline that Wvlet can write one node per operator
   to check its number of SELECT blocks.
@@ -312,7 +312,14 @@ The model proves today's behavior. These are left for follow-ups:
   which the model trusts; NULLs and three-valued logic are out of scope.
 - A grouping is an opaque function of its input rows, and an aggregation includes its select
   list. The model does not check that SQL accepts a select list over a GROUP BY.
-- Operators outside the model (joins, set operations, pivot, sampling, window functions) always
+- A window is an opaque function of its rows. The model trusts `SqlGenerator` on which select lists
+  have one (`hasWindow`), that a filter reads only partition columns (`whereOnPartitions`), and
+  that a window doesn't follow the order of its input (`hasInputOrderedWindow`). The last one is
+  checked only on DuckDB: elsewhere `order by x | select row_number() over ()` stays in one block,
+  since a nested ORDER BY would give the window no order either.
+- A window in a sort key sees the projected row in the model, but SQL resolves its names to the
+  input: `select 10 - v as v | order by sum(v) over ()` still folds, and sorts by the input's `v`.
+- Operators outside the model (joins, set operations, pivot, sampling) always
   start a SELECT block of their own.
 
 ## Known gaps of the model build model

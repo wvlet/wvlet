@@ -133,6 +133,25 @@ theorem none_of_isSome {α : Type} {o : Option α} (h : o.isSome = false) : o = 
   cases o <;> simp_all
 
 theorem allWhere_nil : (allWhere ([] : List ((R → Bool) × Bool))) = fun _ => true := rfl
+theorem filter_allWhere_cons (q : (R → Bool) × Bool) (qs : List ((R → Bool) × Bool))
+    (l : List R) :
+    l.filter (allWhere (q :: qs)) = (l.filter q.1).filter (allWhere qs) := by
+  rw [List.filter_filter]
+  congr 1
+  funext r
+  simp only [allWhere, Bool.and_comm]
+
+/-- A window whose partitions every conjunct keeps or drops whole commutes with WHERE. -/
+theorem filter_window (w : List R → List R) (wh : List ((R → Bool) × Bool))
+    (h : ∀ q ∈ wh, ∀ l, (w l).filter q.1 = w (l.filter q.1)) :
+    ∀ l, (w l).filter (allWhere wh) = w (l.filter (allWhere wh)) := by
+  induction wh with
+  | nil => intro l; rw [allWhere_nil, filter_true', filter_true']
+  | cons q qs ih =>
+    intro l
+    rw [filter_allWhere_cons, filter_allWhere_cons, h q (by simp),
+      ih (fun q' hq' => h q' (by simp [hq']))]
+
 theorem allHaving_nil : (allHaving ([] : List (R → Bool))) = fun _ => true := rfl
 
 variable [DecidableEq R]
@@ -185,7 +204,7 @@ theorem filter_dedup (p : R → Bool) (l : List R) : (dedup l).filter p = dedup 
 theorem merge_sound (b : Block R) (op : Op R) (ha : accepts b.shape op.kind = true)
     (hs : b.scopeOk op) (xs : List R) : (b.add op).eval xs = b.eval (op.step xs) := by
   cases b with
-  | mk wh grp aggSel hav sel dist ord off lim =>
+  | mk wh grp aggSel hav sel dist ord off lim win ordWin =>
   cases op with
   | filter p s =>
     have hf : xs.filter (allWhere ((p, s) :: wh)) = (xs.filter p).filter (allWhere wh) := by
@@ -197,7 +216,7 @@ theorem merge_sound (b : Block R) (op : Op R) (ha : accepts b.shape op.kind = tr
   | having p =>
     simp only [accepts, Block.shape, Op.kind, Bool.and_eq_true, Bool.not_eq_true'] at ha
     obtain ⟨hw, hg⟩ := ha
-    have hw := empty_wh (b := ⟨wh, grp, aggSel, hav, sel, dist, ord, off, lim⟩) hw
+    have hw := empty_wh (b := ⟨wh, grp, aggSel, hav, sel, dist, ord, off, lim, win, ordWin⟩) hw
     have hg := none_of_isSome hg
     subst hw hg
     have hf : xs.filter (allHaving (p :: hav)) = (xs.filter p).filter (allHaving hav) := by
@@ -210,15 +229,16 @@ theorem merge_sound (b : Block R) (op : Op R) (ha : accepts b.shape op.kind = tr
   | project f =>
     simp only [accepts, Block.shape, Op.kind, Bool.and_eq_true, Bool.not_eq_true',
       Bool.or_eq_true, Bool.or_eq_false_iff] at ha
-    obtain ⟨⟨⟨⟨hsel, _⟩, hg⟩, hh⟩, hws⟩ := ha
+    obtain ⟨⟨⟨⟨⟨hsel, _⟩, hwin⟩, hg⟩, hh⟩, hws⟩ := ha
     have hsel := none_of_isSome hsel
+    have hwin := none_of_isSome hwin
     have hg := none_of_isSome hg
-    have hh := empty_hav (b := ⟨wh, grp, aggSel, hav, sel, dist, ord, off, lim⟩) hh
-    subst hsel hg hh
+    have hh := empty_hav (b := ⟨wh, grp, aggSel, hav, sel, dist, ord, off, lim, win, ordWin⟩) hh
+    subst hsel hwin hg hh
     have hsafe : ∀ q ∈ wh, ∀ r, q.1 (f r) = q.1 r := by
       intro q hq
       rcases hws with hw | hw
-      · have := empty_wh (b := ⟨wh, none, aggSel, [], none, dist, ord, off, lim⟩) hw
+      · have := empty_wh (b := ⟨wh, none, aggSel, [], none, dist, ord, off, lim, none, ordWin⟩) hw
         simp_all
       · exact hs q hq (safe_of_allSafe wh hw q hq)
     have hmap : (xs.map f).filter (allWhere wh) = (xs.filter (allWhere wh)).map f := by
@@ -231,15 +251,17 @@ theorem merge_sound (b : Block R) (op : Op R) (ha : accepts b.shape op.kind = tr
   | distinct f =>
     simp only [accepts, Block.shape, Op.kind, Bool.and_eq_true, Bool.not_eq_true',
       Bool.or_eq_true, Bool.or_eq_false_iff] at ha
-    obtain ⟨⟨⟨⟨⟨hsel, _⟩, hd⟩, hg⟩, hh⟩, hws⟩ := ha
+    obtain ⟨⟨⟨⟨⟨⟨⟨hsel, _⟩, hwin⟩, hd⟩, hg⟩, hh⟩, how⟩, hws⟩ := ha
     have hsel := none_of_isSome hsel
+    have hwin := none_of_isSome hwin
+    have how := none_of_isSome how
     have hg := none_of_isSome hg
-    have hh := empty_hav (b := ⟨wh, grp, aggSel, hav, sel, dist, ord, off, lim⟩) hh
-    subst hsel hg hh hd
+    have hh := empty_hav (b := ⟨wh, grp, aggSel, hav, sel, dist, ord, off, lim, win, ordWin⟩) hh
+    subst hsel hwin hg hh hd how
     have hsafe : ∀ q ∈ wh, ∀ r, q.1 (f r) = q.1 r := by
       intro q hq
       rcases hws with hw | hw
-      · have := empty_wh (b := ⟨wh, none, aggSel, [], none, false, ord, off, lim⟩) hw
+      · have := empty_wh (b := ⟨wh, none, aggSel, [], none, false, ord, off, lim, none, none⟩) hw
         simp_all
       · exact hs q hq (safe_of_allSafe wh hw q hq)
     have hmap : (xs.map f).filter (allWhere wh) = (xs.filter (allWhere wh)).map f := by
@@ -252,17 +274,19 @@ theorem merge_sound (b : Block R) (op : Op R) (ha : accepts b.shape op.kind = tr
   | dedup =>
     simp only [accepts, Block.shape, Op.kind, Bool.and_eq_true, Bool.not_eq_true',
       Bool.or_eq_false_iff] at ha
-    obtain ⟨⟨⟨⟨hsel, _⟩, hd⟩, hg⟩, hh⟩ := ha
+    obtain ⟨⟨⟨⟨⟨⟨hsel, _⟩, hwin⟩, hd⟩, hg⟩, hh⟩, how⟩ := ha
     have hsel := none_of_isSome hsel
+    have hwin := none_of_isSome hwin
+    have how := none_of_isSome how
     have hg := none_of_isSome hg
-    have hh := empty_hav (b := ⟨wh, grp, aggSel, hav, sel, dist, ord, off, lim⟩) hh
-    subst hsel hg hh hd
+    have hh := empty_hav (b := ⟨wh, grp, aggSel, hav, sel, dist, ord, off, lim, win, ordWin⟩) hh
+    subst hsel hwin hg hh hd how
     simp only [Block.add, Block.eval, Block.select, Block.finish, Op.step, allHaving_nil,
       filter_true', ite_true, Bool.false_eq_true, ite_false, filter_dedup]
   | group g =>
     simp only [accepts, Block.shape, Op.kind, Bool.and_eq_true, Bool.not_eq_true'] at ha
     obtain ⟨hw, hg⟩ := ha
-    have hw := empty_wh (b := ⟨wh, grp, aggSel, hav, sel, dist, ord, off, lim⟩) hw
+    have hw := empty_wh (b := ⟨wh, grp, aggSel, hav, sel, dist, ord, off, lim, win, ordWin⟩) hw
     have hg := none_of_isSome hg
     subst hw hg
     simp only [Block.add, Block.eval, Block.select, Block.finish, Op.step, allWhere_nil,
@@ -270,7 +294,7 @@ theorem merge_sound (b : Block R) (op : Op R) (ha : accepts b.shape op.kind = tr
   | agg g =>
     simp only [accepts, Block.shape, Op.kind, Bool.and_eq_true, Bool.not_eq_true'] at ha
     obtain ⟨⟨hw, hg⟩, _⟩ := ha
-    have hw := empty_wh (b := ⟨wh, grp, aggSel, hav, sel, dist, ord, off, lim⟩) hw
+    have hw := empty_wh (b := ⟨wh, grp, aggSel, hav, sel, dist, ord, off, lim, win, ordWin⟩) hw
     have hg := none_of_isSome hg
     subst hw hg
     simp only [Block.add, Block.eval, Block.select, Block.finish, Op.step, allWhere_nil,
@@ -278,42 +302,121 @@ theorem merge_sound (b : Block R) (op : Op R) (ha : accepts b.shape op.kind = tr
   | sort k s =>
     simp only [accepts, Block.shape, Op.kind, Bool.and_eq_true, Bool.not_eq_true',
       Bool.or_eq_true, Bool.or_eq_false_iff] at ha
-    obtain ⟨⟨⟨ho, hg⟩, hd⟩, hsel⟩ := ha
+    obtain ⟨⟨⟨⟨ho, how⟩, hg⟩, hd⟩, hsel⟩ := ha
     have ho := none_of_isSome ho
+    have how := none_of_isSome how
     have hg := none_of_isSome hg
-    subst ho hg hd
-    cases sel with
-    | none =>
-      simp only [Block.add, Block.eval, Block.select, Block.finish, Op.step, Bool.false_eq_true,
+    subst ho how hg hd
+    cases sel <;> cases win
+    · simp only [Block.add, Block.eval, Block.select, Block.finish, Op.step, Bool.false_eq_true,
         ite_false, filter_sortBy]
-    | some f =>
-      have hk : ∀ r, k (f r) = k r := by
-        rcases hsel with h | h
-        · simp at h
-        · subst h; exact hs f rfl
-      simp only [Block.add, Block.eval, Block.select, Block.finish, Op.step, Bool.false_eq_true,
-        ite_false, filter_sortBy, sortBy_map k f hk]
+    all_goals
+      have hs' : s = true := by simpa using hsel
+      subst hs'
+      first
+        | have hk := hs.1 _ rfl
+          have hw := hs.2 _ rfl
+          simp only [Block.add, Block.eval, Block.select, Block.finish, Op.step,
+            Bool.false_eq_true, ite_false, filter_sortBy, sortBy_map _ _ hk, hw]
+        | have hk := hs.1 _ rfl
+          simp only [Block.add, Block.eval, Block.select, Block.finish, Op.step,
+            Bool.false_eq_true, ite_false, filter_sortBy, sortBy_map _ _ hk]
+        | have hw := hs.2 _ rfl
+          simp only [Block.add, Block.eval, Block.select, Block.finish, Op.step,
+            Bool.false_eq_true, ite_false, filter_sortBy, hw]
+  | window w part =>
+    simp only [accepts, Block.shape, Op.kind, Bool.and_eq_true, Bool.not_eq_true',
+      Bool.or_eq_true, Bool.or_eq_false_iff] at ha
+    obtain ⟨⟨⟨⟨⟨hsel, _⟩, hwin⟩, hg⟩, hh⟩, hw⟩ := ha
+    have hh := empty_hav (b := ⟨wh, grp, aggSel, hav, sel, dist, ord, off, lim, win, ordWin⟩) hh
+    have hsel := none_of_isSome hsel
+    have hwin := none_of_isSome hwin
+    have hg := none_of_isSome hg
+    subst hh hsel hwin hg
+    have hmap : (w xs).filter (allWhere wh) = w (xs.filter (allWhere wh)) := by
+      rcases hw with hw | hw
+      · have : wh = [] := by cases wh <;> simp_all
+        subst this
+        simp only [allWhere_nil, filter_true']
+      · obtain ⟨hsafe, hp⟩ := hw
+        subst hp
+        exact filter_window w wh (fun q hq => hs q hq (safe_of_allSafe wh hsafe q hq)) xs
+    simp only [Block.add, Block.eval, Block.select, Block.finish, Op.step, allHaving_nil,
+      filter_true', hmap]
+  | distinctWindow w part =>
+    simp only [accepts, Block.shape, Op.kind, Bool.and_eq_true, Bool.not_eq_true',
+      Bool.or_eq_true, Bool.or_eq_false_iff] at ha
+    obtain ⟨⟨⟨⟨⟨⟨⟨hsel, _⟩, hwin⟩, hd⟩, hg⟩, hh⟩, how⟩, hw⟩ := ha
+    have hh := empty_hav (b := ⟨wh, grp, aggSel, hav, sel, dist, ord, off, lim, win, ordWin⟩) hh
+    have hsel := none_of_isSome hsel
+    have hwin := none_of_isSome hwin
+    have how := none_of_isSome how
+    have hg := none_of_isSome hg
+    subst hh hsel hwin how hg hd
+    have hmap : (w xs).filter (allWhere wh) = w (xs.filter (allWhere wh)) := by
+      rcases hw with hw | hw
+      · have : wh = [] := by cases wh <;> simp_all
+        subst this
+        simp only [allWhere_nil, filter_true']
+      · obtain ⟨hsafe, hp⟩ := hw
+        subst hp
+        exact filter_window w wh (fun q hq => hs q hq (safe_of_allSafe wh hsafe q hq)) xs
+    simp only [Block.add, Block.eval, Block.select, Block.finish, Op.step, allHaving_nil,
+      filter_true', hmap, ite_true, Bool.false_eq_true, ite_false, filter_dedup]
+  | sortWindow o s =>
+    simp only [accepts, Block.shape, Op.kind, Bool.and_eq_true, Bool.not_eq_true',
+      Bool.or_eq_true, Bool.or_eq_false_iff] at ha
+    obtain ⟨⟨⟨⟨⟨⟨ho, how⟩, hg⟩, hd⟩, hh⟩, hw⟩, hsel⟩ := ha
+    have hw := empty_wh (b := ⟨wh, grp, aggSel, hav, sel, dist, ord, off, lim, win, ordWin⟩) hw
+    have hh := empty_hav (b := ⟨wh, grp, aggSel, hav, sel, dist, ord, off, lim, win, ordWin⟩) hh
+    have ho := none_of_isSome ho
+    have how := none_of_isSome how
+    have hg := none_of_isSome hg
+    subst hw hh ho how hg hd
+    cases sel <;> cases win
+    · simp only [Block.add, Block.eval, Block.select, Block.finish, Op.step, allWhere_nil,
+        allHaving_nil, filter_true', Bool.false_eq_true, ite_false]
+    all_goals
+      have hs' : s = true := by simpa using hsel
+      subst hs'
+      first
+        | have hk := hs.1 _ rfl
+          have hw := hs.2 _ rfl
+          simp only [Block.add, Block.eval, Block.select, Block.finish, Op.step, allWhere_nil,
+            allHaving_nil, filter_true', Bool.false_eq_true, ite_false, hk, hw]
+        | have hk := hs.1 _ rfl
+          simp only [Block.add, Block.eval, Block.select, Block.finish, Op.step, allWhere_nil,
+            allHaving_nil, filter_true', Bool.false_eq_true, ite_false, hk]
+        | have hw := hs.2 _ rfl
+          simp only [Block.add, Block.eval, Block.select, Block.finish, Op.step, allWhere_nil,
+            allHaving_nil, filter_true', Bool.false_eq_true, ite_false, hw]
   | limit n =>
-    simp only [accepts, Block.shape, Op.kind, Bool.and_eq_true, Bool.not_eq_true'] at ha
-    obtain ⟨⟨⟨⟨⟨⟨hw, hg⟩, hh⟩, hd⟩, ho⟩, hoff⟩, hl⟩ := ha
-    have hw := empty_wh (b := ⟨wh, grp, aggSel, hav, sel, dist, ord, off, lim⟩) hw
-    have hh := empty_hav (b := ⟨wh, grp, aggSel, hav, sel, dist, ord, off, lim⟩) hh
+    simp only [accepts, Block.shape, Op.kind, Bool.and_eq_true, Bool.not_eq_true',
+      Bool.or_eq_false_iff] at ha
+    obtain ⟨⟨⟨⟨⟨⟨⟨hw, hg⟩, hh⟩, hd⟩, ho, how⟩, hoff⟩, hl⟩, hwin⟩ := ha
+    have how := none_of_isSome how
+    have hwin := none_of_isSome hwin
+    have hw := empty_wh (b := ⟨wh, grp, aggSel, hav, sel, dist, ord, off, lim, win, ordWin⟩) hw
+    have hh := empty_hav (b := ⟨wh, grp, aggSel, hav, sel, dist, ord, off, lim, win, ordWin⟩) hh
     have hg := none_of_isSome hg
     have ho := none_of_isSome ho
     have hoff := none_of_isSome hoff
     have hl := none_of_isSome hl
-    subst hw hh hg ho hoff hl hd
+    subst hw hh hg ho hoff hl hd how hwin
     cases sel <;> simp [Block.add, Block.eval, Block.select, Block.finish, Op.step,
       allWhere_nil, allHaving_nil, filter_true', List.map_take]
   | offset n =>
-    simp only [accepts, Block.shape, Op.kind, Bool.and_eq_true, Bool.not_eq_true'] at ha
-    obtain ⟨⟨⟨⟨⟨hw, hg⟩, hh⟩, hd⟩, ho⟩, hoff⟩ := ha
-    have hw := empty_wh (b := ⟨wh, grp, aggSel, hav, sel, dist, ord, off, lim⟩) hw
-    have hh := empty_hav (b := ⟨wh, grp, aggSel, hav, sel, dist, ord, off, lim⟩) hh
+    simp only [accepts, Block.shape, Op.kind, Bool.and_eq_true, Bool.not_eq_true',
+      Bool.or_eq_false_iff] at ha
+    obtain ⟨⟨⟨⟨⟨⟨hw, hg⟩, hh⟩, hd⟩, ho, how⟩, hoff⟩, hwin⟩ := ha
+    have how := none_of_isSome how
+    have hwin := none_of_isSome hwin
+    have hw := empty_wh (b := ⟨wh, grp, aggSel, hav, sel, dist, ord, off, lim, win, ordWin⟩) hw
+    have hh := empty_hav (b := ⟨wh, grp, aggSel, hav, sel, dist, ord, off, lim, win, ordWin⟩) hh
     have hg := none_of_isSome hg
     have ho := none_of_isSome ho
     have hoff := none_of_isSome hoff
-    subst hw hh hg ho hoff hd
+    subst hw hh hg ho hoff hd how hwin
     cases sel <;> cases lim <;> simp [Block.add, Block.eval, Block.select, Block.finish, Op.step,
       allWhere_nil, allHaving_nil, filter_true', List.map_drop]
 
@@ -330,6 +433,9 @@ omit [DecidableEq R] in
 theorem scopeOk_empty (op : Op R) : ({} : Block R).scopeOk op := by
   cases op with
   | sort k s => cases s <;> simp [Block.scopeOk]
+  | sortWindow o s => cases s <;> simp [Block.scopeOk]
+  | window w p => cases p <;> simp [Block.scopeOk]
+  | distinctWindow w p => cases p <;> simp [Block.scopeOk]
   | _ => simp [Block.scopeOk]
 
 /-- Run a pipeline given last operator first. -/

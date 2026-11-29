@@ -33,17 +33,25 @@ def kindName : Kind → String
   | .agg => "agg"
   | .sort true => "sort"
   | .sort false => "sortUnsafe"
+  | .window true => "windowPartitioned"
+  | .window false => "window"
+  | .distinctWindow true => "distinctWindowPartitioned"
+  | .distinctWindow false => "distinctWindow"
+  | .sortWindow true => "sortWindow"
+  | .sortWindow false => "sortWindowUnsafe"
   | .limit => "limit"
   | .offset => "offset"
 
 def kinds : List Kind :=
   [.filter true, .filter false, .having, .project, .distinct, .dedup, .group, .agg, .sort true,
-    .sort false, .limit, .offset]
+    .sort false, .window true, .window false, .distinctWindow true, .distinctWindow false,
+    .sortWindow true, .sortWindow false, .limit, .offset]
 
 def shapeJson (s : Shape) : String :=
   jobj [("where", jbool s.where_), ("whereSafe", jbool s.whereSafe), ("group", jbool s.group),
     ("having", jbool s.having), ("select", jbool s.select), ("distinct", jbool s.distinct),
-    ("orderBy", jbool s.orderBy), ("offset", jbool s.offset), ("limit", jbool s.limit)]
+    ("orderBy", jbool s.orderBy), ("offset", jbool s.offset), ("limit", jbool s.limit),
+    ("window", jbool s.window), ("windowOrder", jbool s.windowOrder)]
 
 /-- One fold step: the shapes a block can move to. -/
 def successors (s : Shape) : List Shape :=

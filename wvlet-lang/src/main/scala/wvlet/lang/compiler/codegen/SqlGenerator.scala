@@ -73,6 +73,16 @@ object SqlGenerator:
     /** `select distinct`, with the same scope condition as [[Project]] */
     case Distinct(scopeSafe: Boolean)
 
+    /**
+      * A projection whose select list has window functions
+      * @param partitioned
+      *   Every WHERE conjunct of the block keeps or drops whole partitions of every window
+      */
+    case Window(partitioned: Boolean)
+
+    /** `select distinct` whose select list has window functions, as [[Window]] */
+    case DistinctWindow(partitioned: Boolean)
+
     /** Duplicate elimination over whole rows */
     case Dedup
 
@@ -85,9 +95,13 @@ object SqlGenerator:
     /**
       * ORDER BY
       * @param scopeSafe
-      *   No sort key names a column the block's select list computes or renames
+      *   No sort key names a column the block's select list computes or renames, and sorting the
+      *   rows before the windows of that select list is the same as sorting them after
       */
     case Sort(scopeSafe: Boolean)
+
+    /** ORDER BY a key that has window functions, with the same condition as [[Sort]] */
+    case SortWindow(scopeSafe: Boolean)
     case Limit
     case Offset
 
@@ -104,6 +118,8 @@ object SqlGenerator:
     *   The select list aggregates without grouping keys (a global Agg or Count)
     * @param having
     * @param orderBy
+    * @param windowOrder
+    *   A sort key has window functions, which SQL computes before DISTINCT
     * @param limit
     * @param offset
     */
@@ -117,6 +133,7 @@ object SqlGenerator:
       aggregated: Boolean = false,
       having: List[Filter] = Nil,
       orderBy: List[SortItem] = Nil,
+      windowOrder: Boolean = false,
       limit: Option[Expression] = None,
       offset: Option[Expression] = None,
       partitionOptions: List[PartitionWriteOption] = Nil
@@ -128,6 +145,9 @@ object SqlGenerator:
     private def hasOrderBy: Boolean = orderBy.nonEmpty
     private def hasOffset: Boolean  = offset.nonEmpty
     private def hasLimit: Boolean   = limit.nonEmpty
+
+    /** True if the select list has window functions, which read every row of their input */
+    lazy val windowed: Boolean = selectItems.exists(hasWindow)
 
     /**
       * Whether an operator applied before every clause of this block can join it. It can when no
@@ -149,16 +169,25 @@ object SqlGenerator:
         case FoldOp.Project(scopeSafe) =>
           !hasSelect && !hasGroup && !hasHaving && scopeSafe
         case FoldOp.Distinct(scopeSafe) =>
-          !hasSelect && !isDistinct && !hasGroup && !hasHaving && scopeSafe
+          !hasSelect && !isDistinct && !hasGroup && !hasHaving && !windowOrder && scopeSafe
+        case FoldOp.Window(partitioned) =>
+          !hasSelect && !hasGroup && !hasHaving && (!hasWhere || partitioned)
+        case FoldOp.DistinctWindow(partitioned) =>
+          !hasSelect && !isDistinct && !hasGroup && !hasHaving && !windowOrder &&
+          (!hasWhere || partitioned)
         case FoldOp.Dedup =>
-          !hasSelect && !isDistinct && !hasGroup && !hasHaving
+          !hasSelect && !isDistinct && !hasGroup && !hasHaving && !windowOrder
         case FoldOp.Sort(scopeSafe) =>
           !hasOrderBy && !hasGroup && !isDistinct && (!hasSelect || scopeSafe)
+        case FoldOp.SortWindow(scopeSafe) =>
+          !hasOrderBy && !hasGroup && !isDistinct && !hasHaving && !hasWhere &&
+          (!hasSelect || scopeSafe)
         case FoldOp.Limit =>
           !hasWhere && !hasGroup && !hasHaving && !isDistinct && !hasOrderBy && !hasOffset &&
-          !hasLimit
+          !hasLimit && !windowed
         case FoldOp.Offset =>
-          !hasWhere && !hasGroup && !hasHaving && !isDistinct && !hasOrderBy && !hasOffset
+          !hasWhere && !hasGroup && !hasHaving && !isDistinct && !hasOrderBy && !hasOffset &&
+          !windowed
 
     def isEmpty: Boolean =
       child.isEmpty && !isDistinct && selectItems.isEmpty && whereFilter.isEmpty &&
@@ -166,6 +195,141 @@ object SqlGenerator:
         offset.isEmpty
 
   end SQLBlock
+
+  /** A window in SQL text, such as `sql"row_number() over (order by x)"` */
+  private val sqlWindow = "(?i)\\bover\\s*(\\(|[a-z_\"])".r.unanchored
+
+  private def isWindow(e: Expression): Boolean =
+    e match
+      case _: WindowApply =>
+        true
+      case f: FunctionApply =>
+        f.window.nonEmpty
+      case s: StringPart =>
+        sqlWindow.matches(s.stringValue)
+      case _ =>
+        false
+
+  /** Whether `e` has window functions, not counting those of its subqueries */
+  private[codegen] def hasWindow(e: Expression): Boolean =
+    isWindow(e) || operands(e).exists(hasWindow)
+
+  /** The expressions `e` evaluates on each row, without those of its subqueries */
+  private def operands(e: Expression): Seq[Expression] =
+    e match
+      case _: SubQueryExpression =>
+        Nil
+      case i: InRelation =>
+        List(i.a)
+      case i: NotInRelation =>
+        List(i.a)
+      case i: TupleInRelation =>
+        List(i.tuple)
+      case i: TupleNotInRelation =>
+        List(i.tuple)
+      case _ =>
+        e.children
+
+  /**
+    * The columns that every window in `items` partitions by, or None if SQL text hides a window
+    */
+  private[codegen] def partitionColumns(items: List[Attribute]): Option[Set[String]] =
+    def columns(w: Window): Set[String] =
+      w.partitionBy
+        .collect { case id: Identifier =>
+          id.leafName.toLowerCase
+        }
+        .toSet
+    def windows(e: Expression): List[Option[Set[String]]] =
+      val own =
+        e match
+          case w: WindowApply =>
+            List(Some(columns(w.window)))
+          case f: FunctionApply =>
+            f.window.map(w => Some(columns(w))).toList
+          case _ if isWindow(e) =>
+            List(None)
+          case _ =>
+            Nil
+      own ++ operands(e).flatMap(windows)
+    val found = items.flatMap(windows)
+    Option.when(found.nonEmpty && found.forall(_.isDefined))(found.flatten.reduce(_ intersect _))
+
+  /**
+    * Whether the value of the predicate `e` depends only on `columns`. Subqueries and SQL text may
+    * read other columns, and functions may be nondeterministic, so they count as reading more
+    */
+  private[codegen] def readsOnly(e: Expression, columns: Set[String]): Boolean =
+    def plain(x: Expression): Boolean =
+      x match
+        case _: FunctionApply | _: WindowApply | _: InterpolatedString | _: NativeExpression |
+            _: SubQueryExpression | _: InRelation | _: NotInRelation | _: TupleInRelation |
+            _: TupleNotInRelation | _: Exists =>
+          false
+        case _ =>
+          x.children.forall(plain)
+    val names = referencedNames(e)
+    names.nonEmpty && names.subsetOf(columns) && plain(e)
+
+  /** Aggregates of a whole partition that don't depend on the order of its rows */
+  private val orderFreeAggregates = Set(
+    "sum",
+    "count",
+    "avg",
+    "min",
+    "max",
+    "stddev",
+    "stddev_samp",
+    "stddev_pop",
+    "variance",
+    "var_samp",
+    "var_pop",
+    "bool_and",
+    "bool_or",
+    "count_if",
+    "approx_distinct",
+    "approx_count_distinct",
+    "median"
+  )
+
+  /**
+    * Whether `e` has a window whose values follow the order of the input rows, such as
+    * `row_number() over ()`: it has no ORDER BY of its own, and isn't a plain aggregate of the
+    * whole partition. A window with its own ORDER BY never asks for the input's order
+    */
+  private[codegen] def hasInputOrderedWindow(e: Expression): Boolean =
+    def ordered(base: Expression, w: Window): Boolean =
+      w.orderBy.isEmpty &&
+        (w.frame.nonEmpty || !aggregateNames(base).exists(orderFreeAggregates.contains))
+    e match
+      case w: WindowApply if ordered(w.base, w.window) =>
+        true
+      case f: FunctionApply if f.window.exists(ordered(f.base, _)) =>
+        true
+      case _ =>
+        operands(e).exists(hasInputOrderedWindow)
+
+  /** The name of the function that `e`, the base of a window, calls */
+  @scala.annotation.tailrec
+  private def aggregateNames(e: Expression): Option[String] =
+    e match
+      case t: TypedExpression =>
+        aggregateNames(t.child)
+      case f: FunctionApply =>
+        aggregateNames(f.base)
+      case d: DotRef =>
+        Some(d.name.leafName.toLowerCase)
+      case i: Identifier =>
+        Some(i.leafName.toLowerCase)
+      case i: InterpolatedString =>
+        // An inlined function, such as sql"sum(${x})"
+        i.parts
+          .headOption
+          .collect { case s: StringPart =>
+            s.stringValue.takeWhile(c => c != '(').trim.toLowerCase
+          }
+      case _ =>
+        None
 
   /**
     * Whether `e` can move across the select list `items` without changing what its names refer to:
@@ -796,11 +960,8 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         relation(o.child, block.copy(offset = Some(o.rows)))
       case l: Limit if block.accepts(FoldOp.Limit) =>
         relation(l.child, block.copy(limit = Some(l.limit)))
-      case s: Sort
-          if block.accepts(
-            FoldOp.Sort(s.orderBy.forall(k => scopeSafe(k.sortKey, block.selectItems)))
-          ) =>
-        relation(s.child, block.copy(orderBy = s.orderBy))
+      case s: Sort if block.accepts(sortOp(s, block)) =>
+        relation(s.child, block.copy(orderBy = s.orderBy, windowOrder = computesWindows(s)))
       case h: PartitioningHint =>
         // Generate CLUSTER BY, DISTRIBUTE BY, SORT BY clauses only for Hive
         if dbType == DBType.Hive then
@@ -818,7 +979,12 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           accepted = block.accepts(FoldOp.Agg) && block.accepts(FoldOp.Dedup)
         )
       case d: Distinct =>
-        if block.accepts(FoldOp.Distinct(whereScopeSafe(block, d.child.selectItems))) then
+        val op =
+          if d.child.selectItems.exists(hasWindow) then
+            FoldOp.DistinctWindow(whereOnPartitions(block, d.child.selectItems))
+          else
+            FoldOp.Distinct(whereScopeSafe(block, d.child.selectItems))
+        if block.accepts(op) then
           relation(d.child.child, block.copy(isDistinct = true, selectItems = d.child.selectItems))
         else
           nestedSelect(d, block)
@@ -866,7 +1032,12 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       case s: Selection if isAggregation(s) =>
         aggregation(s, block, s, block, accepted = block.accepts(FoldOp.Agg))
       case s: Selection =>
-        if block.accepts(FoldOp.Project(whereScopeSafe(block, s.selectItems))) then
+        val op =
+          if s.selectItems.exists(hasWindow) then
+            FoldOp.Window(whereOnPartitions(block, s.selectItems))
+          else
+            FoldOp.Project(whereScopeSafe(block, s.selectItems))
+        if block.accepts(op) then
           relation(s.child, block.copy(selectItems = s.selectItems))
         else
           // Start a new SQLBlock with the given select items
@@ -1674,6 +1845,46 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
   private def whereScopeSafe(block: SQLBlock, items: List[Attribute]): Boolean = block
     .whereFilter
     .forall(f => scopeSafe(f.filterExpr, items))
+
+  /**
+    * Whether every WHERE conjunct of `block` can move below a projection with `items`, because it
+    * keeps or drops whole partitions of every window in them
+    */
+  private def whereOnPartitions(block: SQLBlock, items: List[Attribute]): Boolean =
+    whereScopeSafe(block, items) &&
+      partitionColumns(items).exists { columns =>
+        block.whereFilter.forall(f => readsOnly(f.filterExpr, columns))
+      }
+
+  private def sortOp(s: Sort, block: SQLBlock): FoldOp =
+    // Only DuckDB keeps the order of a subquery. Elsewhere a nested ORDER BY would give the windows
+    // no order either, and lose the order of the result
+    val keepsOrder       = Set(DBType.DuckDB, DBType.InMemory, DBType.Wvlet).contains(dbType)
+    val windowsKeepOrder = !keepsOrder || !block.selectItems.exists(hasInputOrderedWindow)
+    val safe = windowsKeepOrder && s.orderBy.forall(k => scopeSafe(k.sortKey, block.selectItems))
+    if s.orderBy.exists(hasWindow) then
+      FoldOp.SortWindow(safe)
+    else
+      FoldOp.Sort(safe)
+
+  /**
+    * True if a sort key has window functions that `s` computes itself. A key that repeats a select
+    * item, as SQL requires over SELECT DISTINCT, only reads that column
+    */
+  private def computesWindows(s: Sort)(using SyntaxContext): Boolean =
+    def render(e: Expression): String = formatter.render(0, expr(e))
+    lazy val items: Set[String]       =
+      s.child match
+        case c: Distinct =>
+          c.child
+            .selectItems
+            .collect { case SingleColumn(_, e, _) =>
+              render(e)
+            }
+            .toSet
+        case _ =>
+          Set.empty
+    s.orderBy.exists(k => hasWindow(k.sortKey) && !items.contains(render(k.sortKey)))
 
   private def tableAliasOf(alias: NameExpr, columnNames: Option[List[NamedType]])(using
       sc: SyntaxContext

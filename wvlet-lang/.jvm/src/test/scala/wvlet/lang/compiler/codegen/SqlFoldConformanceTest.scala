@@ -95,6 +95,12 @@ class SqlFoldConformanceTest extends UniTest:
     "agg",
     "sort",
     "sortUnsafe",
+    "windowPartitioned",
+    "window",
+    "distinctWindowPartitioned",
+    "distinctWindow",
+    "sortWindow",
+    "sortWindowUnsafe",
     "limit",
     "offset"
   )
@@ -129,7 +135,10 @@ class SqlFoldConformanceTest extends UniTest:
           Nil
       ,
       selectItems =
-        if has("select") then
+        if has("window") then
+          val w = WindowApply(id("f"), Window(Nil, Nil, None, NoSpan), None, NoSpan)
+          List(SingleColumn(NameExpr.EmptyName, w, NoSpan))
+        else if has("select") then
           List(SingleColumn(NameExpr.EmptyName, id("a"), NoSpan))
         else
           Nil
@@ -141,6 +150,7 @@ class SqlFoldConformanceTest extends UniTest:
         else
           Nil
       ,
+      windowOrder = has("windowOrder"),
       offset =
         if has("offset") then
           Some(LongLiteral(1, "1", NoSpan))
@@ -181,14 +191,30 @@ class SqlFoldConformanceTest extends UniTest:
         FoldOp.Sort(true)
       case "sortUnsafe" =>
         FoldOp.Sort(false)
+      case "windowPartitioned" =>
+        FoldOp.Window(whereSafe)
+      case "window" =>
+        // An operator with no WHERE to cross is accepted whatever the flag says
+        FoldOp.Window(false)
+      case "distinctWindowPartitioned" =>
+        FoldOp.DistinctWindow(whereSafe)
+      case "distinctWindow" =>
+        FoldOp.DistinctWindow(false)
+      case "sortWindow" =>
+        FoldOp.SortWindow(true)
+      case "sortWindowUnsafe" =>
+        FoldOp.SortWindow(false)
       case "limit" =>
         FoldOp.Limit
       case "offset" =>
         FoldOp.Offset
+    end match
+
+  end foldOp
 
   test("accept exactly the operators the model accepts on every reachable block shape") {
     val decisions = cases("decisions")
-    decisions.size shouldBe 384
+    decisions.size shouldBe 720
     for
       c          <- decisions
       aggregated <- List(false, true)
@@ -231,6 +257,18 @@ class SqlFoldConformanceTest extends UniTest:
         "order by a"
       case "sortUnsafe" =>
         "order by c"
+      case "windowPartitioned" =>
+        "select a, sum(b) over (partition by a) as c"
+      case "window" =>
+        "select a, sum(b) over (partition by b) as c"
+      case "distinctWindowPartitioned" =>
+        "select distinct a, sum(b) over (partition by a) as c"
+      case "distinctWindow" =>
+        "select distinct a, sum(b) over (partition by b) as c"
+      case "sortWindow" =>
+        "order by rank() over (order by a)"
+      case "sortWindowUnsafe" =>
+        "order by rank() over (order by c)"
       case "limit" =>
         "limit 3"
       case other =>
@@ -245,7 +283,10 @@ class SqlFoldConformanceTest extends UniTest:
       ops
         .zip(ops.drop(1))
         .forall { (a, b) =>
-          !(a == "group" && Set("filter", "filterUnsafe", "project").contains(b))
+          !(
+            a == "group" &&
+              Set("filter", "filterUnsafe", "project", "window", "windowPartitioned").contains(b)
+          )
         }
 
   private val selectKeyword = "(?i)\\bselect\\b".r
@@ -257,7 +298,7 @@ class SqlFoldConformanceTest extends UniTest:
 
   test("compile every pipeline into as many SELECT blocks as the model builds") {
     val pipelines = cases("pipelines")
-    pipelines.size shouldBe 1486
+    pipelines.size shouldBe 5254
     var replayed = 0
     for c <- pipelines do
       val ops = arr(c("ops")).map(str)
