@@ -79,4 +79,8 @@ class EngineStdlibEncodingTest extends UniTest:
     check("from [[1]] as t(x)\nselect u = uuid\nselect u.length as n, (u + '-x').length as m")
   }
 
+  test("a list of uuids and strings keeps the string methods") {
+    check("from [['a']] as t(s)\nselect l = [uuid(), s]\nselect l[2].upper as u, l[1].length as n")
+  }
+
 end EngineStdlibEncodingTest

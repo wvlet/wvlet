@@ -934,15 +934,23 @@ enum IntervalField(val name: String):
   case TimezoneHour   extends IntervalField("timezone_hour")
   case TimezoneMinute extends IntervalField("timezone_minute")
 
+private object ValueTypes:
+  /** The type of values of an array or a map: their only type, or any. A uuid is a string */
+  def merge(types: List[DataType]): DataType =
+    types.distinct match
+      case t :: Nil =>
+        t
+      case ts
+          if ts.contains(DataType.StringType) &&
+            ts.forall(t => t == DataType.StringType || t.typeName.name == "uuid") =>
+        DataType.StringType
+      case _ =>
+        AnyType
+
 // Value constructor
 case class ArrayConstructor(values: List[Expression], span: Span) extends Expression:
 
-  def elementType: DataType =
-    val elemTypes = values.map(_.dataType).distinct
-    if elemTypes.size == 1 then
-      elemTypes.head
-    else
-      AnyType
+  def elementType: DataType = ValueTypes.merge(values.map(_.dataType))
 
   override protected def structuralType: DataType = ArrayType(elementType)
   override def children: Seq[Expression]          = values
@@ -962,18 +970,14 @@ case class MapValue(entries: List[MapEntry], span: Span) extends Expression:
   private def mergedType(types: List[DataType]): DataType =
     // Map literal keys may parse as plain identifiers without a resolved type; `any` keeps the
     // map type itself resolved so that map functions can be looked up
-    types
-      .map(t =>
+    ValueTypes.merge(
+      types.map(t =>
         if t.isResolved then
           t
         else
           AnyType
       )
-      .distinct match
-      case t :: Nil =>
-        t
-      case _ =>
-        AnyType
+    )
 
   override protected def structuralType: DataType =
     if entries.isEmpty then

@@ -6,9 +6,10 @@ select
   upper(u) as up,
   length(u) as n,
   concat('id-', coalesce(cast(u as string), '')) as tagged,
-  concat('n', coalesce(cast(id as string), '')) as numbered
+  concat('n', coalesce(cast(id as string), '')) as numbered,
+  upper(l[1]) as "first"
 from (
-  select id, to_uuid(s) as u
+  select id, to_uuid(s) as u, ARRAY[to_uuid(s), s] as l
   from (
     values
       (1, '019078E5-3F6A-7B1C-8D4E-2F9A0B1C3D5E'),
