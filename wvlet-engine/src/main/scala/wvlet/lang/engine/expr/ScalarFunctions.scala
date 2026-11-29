@@ -77,7 +77,7 @@ object ScalarFunctions:
     s"${h.substring(0, 8)}-${h.substring(8, 12)}-${h.substring(12, 16)}-${h.substring(16, 20)}-${h
         .substring(20)}"
 
-  private def toLong(e: VExpr): VExpr =
+  private[expr] def toLong(e: VExpr): VExpr =
     if e.ptype == PType.Int64 then
       e
     else
@@ -546,25 +546,25 @@ object ScalarFunctions:
         fn("trim", Seq(str(args.head)), PType.Str)(a => a(0).asInstanceOf[String].trim)
       else
         fn("trim", Seq(str(args(0)), str(args(1))), PType.Str) { a =>
-          val chars = a(1).asInstanceOf[String].toSet
-          a(0)
-            .asInstanceOf[String]
-            .dropWhile(chars.contains)
-            .reverse
-            .dropWhile(chars.contains)
-            .reverse
+          OptionalArguments.trim(a(0).asInstanceOf[String], a(1).asInstanceOf[String], true, true)
         }
     }
-    reg("ltrim")(exactly(1)) { args =>
-      fn("ltrim", Seq(str(args.head)), PType.Str)(a =>
-        a(0).asInstanceOf[String].dropWhile(_.isWhitespace)
-      )
-    }
-    reg("rtrim")(exactly(1)) { args =>
-      fn("rtrim", Seq(str(args.head)), PType.Str)(a =>
-        a(0).asInstanceOf[String].reverse.dropWhile(_.isWhitespace).reverse
-      )
-    }
+    def trimFn(name: String, left: Boolean)(one: String => String): Unit =
+      reg(name)(exactly(1, 2)) { args =>
+        if args.size == 1 then
+          fn(name, Seq(str(args.head)), PType.Str)(a => one(a(0).asInstanceOf[String]))
+        else
+          fn(name, args.map(stringArg(name, _)), PType.Str)(a =>
+            OptionalArguments.trim(
+              a(0).asInstanceOf[String],
+              a(1).asInstanceOf[String],
+              left,
+              !left
+            )
+          )
+      }
+    trimFn("ltrim", left = true)(_.dropWhile(_.isWhitespace))
+    trimFn("rtrim", left = false)(_.reverse.dropWhile(_.isWhitespace).reverse)
     reg("reverse")(exactly(1)) { args =>
       fn("reverse", Seq(str(args.head)), PType.Str)(a => a(0).asInstanceOf[String].reverse)
     }
@@ -998,8 +998,10 @@ object ScalarFunctions:
             math.ceil(a(0).asInstanceOf[Double])
           )
     }
-    reg("trunc")(exactly(1)) { args =>
+    reg("trunc")(exactly(1, 2)) { args =>
       args.head.ptype match
+        case _ if args.size == 2 =>
+          OptionalArguments.trunc(args(0), args(1))
         case d: PType.Decimal =>
           fn("trunc", args.take(1), PType.decimal(d.precision, 0))(a =>
             a(0).asInstanceOf[JBigDecimal].setScale(0, RoundingMode.DOWN)
@@ -1008,11 +1010,7 @@ object ScalarFunctions:
           args.head
         case _ =>
           fn("trunc", Seq(toDouble(args.head)), PType.Float64)(a =>
-            val d = a(0).asInstanceOf[Double];
-            if d < 0 then
-              math.ceil(d)
-            else
-              math.floor(d)
+            OptionalArguments.towardZero(a(0).asInstanceOf[Double])
           )
     }
     def dbl(name: String)(f: Double => Double): Unit =
@@ -1349,8 +1347,8 @@ object ScalarFunctions:
     reg("list_value", "array_value", "list_pack")(atLeast(0)) { args =>
       nullSafeFn("list_value", args, PType.AnyT)(a => a.toSeq)
     }
-    reg("array_length", "len", "list_length", "cardinality")(exactly(1)) { args =>
-      fn("array_length", args.take(1), PType.Int64) { a =>
+    def length(args: Seq[VExpr]): VExpr =
+      fn("array_length", args, PType.Int64) { a =>
         a(0) match
           case s: Seq[?] =>
             s.size.toLong
@@ -1361,6 +1359,12 @@ object ScalarFunctions:
           case other =>
             throw StatusCode.INVALID_ARGUMENT.newException(s"Not a list: ${other}")
       }
+    reg("len", "list_length", "cardinality")(exactly(1))(length)
+    reg("array_length")(exactly(1, 2)) { args =>
+      if args.size == 1 then
+        length(args)
+      else
+        OptionalArguments.arrayLength(args(0), args(1))
     }
     reg("list_contains", "array_contains", "list_has", "array_has")(exactly(2)) { args =>
       fn("list_contains", args, PType.Bool) { a =>
@@ -1413,15 +1417,11 @@ object ScalarFunctions:
       reg(names*)(exactly(1)) { args =>
         fn(names.head, args, PType.AnyT)(a => f(a(0).asInstanceOf[Seq[Any]], a))
       }
-    listFn("list_sort", "array_sort", "sort_array") { (s, _) =>
-      // NULLs last, as in DuckDB
-      val (nulls, values) = s.partition(_ == null)
-      values.sortWith((x, y) => ValueOps.compare(x, y) < 0) ++ nulls
-    }
-    listFn("list_reverse_sort", "array_reverse_sort") { (s, _) =>
-      val (nulls, values) = s.partition(_ == null)
-      values.sortWith((x, y) => ValueOps.compare(x, y) > 0) ++ nulls
-    }
+    def sortFn(name: String, reverse: Boolean, counts: ArgCount, names: String*): Unit =
+      reg(names*)(counts)(args => OptionalArguments.listSort(name, args, reverse))
+    sortFn("list_sort", false, exactly(1, 2, 3), "list_sort", "array_sort")
+    sortFn("list_sort", false, exactly(1), "sort_array")
+    sortFn("list_reverse_sort", true, exactly(1, 2), "list_reverse_sort", "array_reverse_sort")
     listFn("list_reverse", "array_reverse")((s, _) => s.reverse)
     listFn("list_distinct", "array_distinct")((s, _) => s.filter(_ != null).distinct)
     reg("list_concat", "array_concat", "array_cat", "list_cat")(atLeast(0)) { args =>
@@ -1430,19 +1430,7 @@ object ScalarFunctions:
         a.iterator.filter(_ != null).flatMap(_.asInstanceOf[Seq[Any]]).toList
       )
     }
-    reg("list_slice", "array_slice")(exactly(3)) { args =>
-      fn("list_slice", args.head +: args.tail.map(toLong), PType.AnyT) { a =>
-        val s                 = a(0).asInstanceOf[Seq[Any]]
-        def pos(i: Long): Int =
-          if i < 0 then
-            math.max(0, s.size + i.toInt + 1)
-          else
-            i.toInt
-        val begin = math.max(1, pos(a(1).asInstanceOf[Long]))
-        val end   = math.min(s.size, pos(a(2).asInstanceOf[Long]))
-        s.slice(begin - 1, end)
-      }
-    }
+    reg("list_slice", "array_slice")(exactly(3, 4))(OptionalArguments.listSlice)
     def rangeFn(name: String, inclusive: Boolean): Unit =
       reg(name)(exactly(1, 2, 3)) { args =>
         fn(name, args.map(toLong), PType.AnyT) { a =>

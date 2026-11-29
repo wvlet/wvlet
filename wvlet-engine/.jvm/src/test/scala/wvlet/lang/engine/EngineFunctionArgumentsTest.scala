@@ -14,6 +14,7 @@
 package wvlet.lang.engine
 
 import wvlet.lang.compiler.*
+import wvlet.lang.engine.expr.OptionalCases
 import wvlet.lang.engine.expr.RegexCases
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.uni.test.UniTest
@@ -156,8 +157,8 @@ class EngineFunctionArgumentsTest extends UniTest:
   for (call, name) <- Seq(
       "acos(0.5, 'a')"                              -> "acos",
       "upper(o_clerk, 'x')"                         -> "upper",
-      "ltrim(o_clerk, 'C')"                         -> "ltrim",
-      "trunc(o_totalprice, 1)"                      -> "trunc",
+      "ltrim(o_clerk, 'C', 'l')"                    -> "ltrim",
+      "trunc(o_totalprice, 1, 2)"                   -> "trunc",
       "regexp_like(o_clerk, 'clerk', 'i')"          -> "regexp_like",
       "sum(o_custkey, 2)"                           -> "sum",
       "max(o_custkey, 2)"                           -> "max",
@@ -317,5 +318,94 @@ class EngineFunctionArgumentsTest extends UniTest:
         "from orders where o_orderkey < 100"
     )
   }
+
+  /** A value as SQL text: doubles are written as such, since 1.5 is a decimal */
+  private def typed(v: Any): String =
+    v match
+      case xs: Seq[?] =>
+        xs.map(typed).mkString("[", ", ", "]")
+      case d: Double =>
+        s"'${d}'::double"
+      case other =>
+        literal(other)
+
+  private def numbers(v: Any): Any =
+    v match
+      case i: Int =>
+        i.toLong
+      case xs: Seq[?] =>
+        xs.map(numbers)
+      case other =>
+        other
+
+  test("the recorded results of optional arguments are DuckDB's") {
+    val wrong = OptionalCases
+      .valid
+      .flatMap { c =>
+        val q = s"select ${c.name}(${c.args.map(typed).mkString(", ")})"
+        val v =
+          try
+            numbers(duck(q))
+          catch
+            case e: SQLException =>
+              e.getMessage
+        Option.when(v != c.expected)(s"${q} is ${v} in DuckDB, not ${c.expected}")
+      }
+    wrong shouldBe Nil
+    val accepted = OptionalCases
+      .failing
+      .filter { (name, args) =>
+        try
+          duck(s"select ${name}(${args.map(typed).mkString(", ")})")
+          true
+        catch
+          case _: SQLException =>
+            false
+      }
+    accepted shouldBe Nil
+  }
+
+  private val keys = "list_value(o_orderkey, NULL, o_custkey, 7)"
+
+  for call <- Seq(
+      "ltrim(o_clerk, 'Clerk#')",
+      "rtrim(o_clerk, '0123456789')",
+      "rtrim(o_clerk, cast(o_orderkey as varchar))",
+      "ltrim(o_clerk, NULL)",
+      "trunc(o_totalprice, 1)",
+      "trunc(o_totalprice, -2)",
+      "trunc(o_totalprice, 5)",
+      "trunc(o_totalprice, -30)",
+      "trunc(cast(o_totalprice as double) / 7, 2)",
+      "trunc(cast(o_totalprice as double) / 7, cast(o_orderkey % 9 - 4 as integer))",
+      "trunc(cast(o_totalprice as double) / -7, cast(o_orderkey % 9 - 4 as integer))",
+      "trunc(o_custkey, cast(o_orderkey % 4 - 3 as integer))",
+      s"list_sort(${keys}, 'desc')",
+      s"list_sort(${keys}, concat('de', 'sc'), 'nulls first')",
+      s"list_reverse_sort(${keys}, 'nulls first')",
+      s"list_slice(${keys}, 1, 4, 2)",
+      s"list_slice(${keys}, 4, 1, o_orderkey % 3 - 3)",
+      s"list_slice(${keys}, o_orderkey % 9 - 4, o_custkey % 9 - 4, o_orderkey % 2 + 1)",
+      s"list_slice(${keys}, o_orderkey % 9 - 4, o_custkey % 9 - 4)",
+      s"array_length(${keys}, 1)"
+    )
+  do
+    test(s"give DuckDB's values of ${call}") {
+      check(s"select o_orderkey, ${call} as r from orders where o_orderkey < 2000")
+    }
+
+  for (call, message) <- Seq(
+      "trunc(o_totalprice, cast(o_orderkey as integer))"    -> "constant",
+      "trunc(o_totalprice, 1.5)"                            -> "integer",
+      s"list_sort(${keys}, o_orderstatus)"                  -> "constant",
+      s"list_sort(${keys}, 'up')"                           -> "Unrecognized",
+      s"list_reverse_sort(${keys}, 'desc')"                 -> "Unrecognized",
+      s"list_slice(${keys}, 1, 2, 1.5)"                     -> "integer",
+      "trunc(list_extract(list_value(o_totalprice), 1), 2)" -> "cast"
+    )
+  do
+    test(s"reject ${call} over zero rows too") {
+      rejected(s"select ${call} as r from orders where o_orderkey < 0", message)
+    }
 
 end EngineFunctionArgumentsTest

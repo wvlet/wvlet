@@ -48,7 +48,7 @@ object ArgumentRules:
   private def invalid(message: String) = throw StatusCode.INVALID_ARGUMENT.newException(message)
 
   /** The value of an argument that must not depend on the rows */
-  private def constant(name: String, what: String, e: VExpr): Any = Kernels
+  private[engine] def constant(name: String, what: String, e: VExpr): Any = Kernels
     .scalarOf(e)
     .getOrElse(invalid(s"The ${what} of ${name} must be a constant expression"))
 
@@ -73,7 +73,8 @@ object ArgumentRules:
     if constant(name, "separator", e) != null && e.ptype != PType.Str then
       invalid(s"The separator of ${name} must be a string")
 
-  private def integer(name: String, what: String, e: VExpr): VExpr =
+  /** An integer argument, with a string literal cast */
+  private[engine] def integer(name: String, what: String, e: VExpr): VExpr =
     e match
       case Const(_, PType.Str) =>
         // A string literal is cast, unlike other strings

@@ -68,16 +68,17 @@ class FunctionArgumentsTest extends UniTest:
     countError("greatest", 0).getOrElse("") shouldContain "at least 1 argument"
   }
 
-  test("reject the arguments that only DuckDB implements") {
+  test("reject more than the optional arguments") {
     for (name, n) <- Seq(
-        "ltrim"             -> 2,
-        "rtrim"             -> 2,
-        "trunc"             -> 2,
-        "list_sort"         -> 2,
-        "list_sort"         -> 3,
-        "list_reverse_sort" -> 2,
-        "list_slice"        -> 4,
-        "array_length"      -> 2
+        "ltrim"             -> 3,
+        "rtrim"             -> 3,
+        "trunc"             -> 3,
+        "list_sort"         -> 4,
+        "list_reverse_sort" -> 3,
+        "list_slice"        -> 5,
+        "array_length"      -> 3,
+        "len"               -> 2,
+        "sort_array"        -> 2
       )
     do
       (name, countError(name, n).isDefined) shouldBe (name, true)
