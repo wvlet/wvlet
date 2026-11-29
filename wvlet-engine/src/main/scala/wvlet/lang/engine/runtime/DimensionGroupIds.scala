@@ -157,8 +157,11 @@ object DimensionGroupIds extends Pass:
               case c: ColRef
                   if keys.nonEmpty &&
                     (c.ptype == PType.Int64 || c.ptype == PType.Int32) && oneScan(d) &&
-                    DependentGroupKeys.uniqueOn(d, Seq(ColumnId(c.index))) &&
-                    Stats.treeRows(other, options) >= MinFanout * Stats.treeRows(d, options) &&
+                    DependentGroupKeys.uniqueOn(
+                      d,
+                      Seq(ColumnId(c.index)),
+                      nullsMatchNothing = true
+                    ) && Stats.treeRows(other, options) >= MinFanout * Stats.treeRows(d, options) &&
                     coarse(d, keys.map(_._2), options) && !aggregated(other) =>
                 val pk  = d.output.find(_.id.value == c.index).get
                 val rep = Column(newId(), s"${pk.name}_rep", pk.ptype)

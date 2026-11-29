@@ -172,6 +172,39 @@ class PlanExecutorWvletWarehouseTest extends UniTest:
     SourceIO.existsFile(s"${w}/main/decl") shouldBe false
   }
 
+  test("group the rows whose unique column is NULL as a GROUP BY does") {
+    val w = newWarehouse()
+    run(
+      w,
+      """table users = {
+        |  id: int primary key
+        |  email: string unique
+        |}
+        |create table users
+        |append to users (id, email) {
+        |  from [[1, 'a'], [2, null], [3, null]] as t(id, email)
+        |}""".stripMargin
+    )
+    run(
+      w,
+      """from users
+        |group by email, id
+        |select email, id, count(*) as n
+        |order by id
+        |test _.rows should be [['a', 1, 1], [null, 2, 1], [null, 3, 1]]""".stripMargin
+    )
+    run(
+      w,
+      """from users
+        |select id, count(*) over (partition by email) as n
+        |order by id
+        |test _.rows should be [[1, 1], [2, 2], [3, 2]]""".stripMargin
+    )
+    val users = wvlet.lang.engine.catalog.Warehouse(w).table("users")
+    users.noNulls("id") shouldBe true
+    users.noNulls("email") shouldBe false
+  }
+
   test("drop declared constraints when saving over a warehouse table by path") {
     val w = newWarehouse()
     run(

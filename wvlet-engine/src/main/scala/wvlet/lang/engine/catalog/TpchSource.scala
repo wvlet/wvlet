@@ -140,6 +140,9 @@ class TpchSource private[catalog] (val table: String, gen: TpchGen) extends Gene
   /** The primary key of the table in the TPC-H specification */
   override def uniqueKeys: Seq[Seq[String]] = BenchmarkKeys.tpch(table)
 
+  /** The generator writes no NULL into a key column */
+  override def noNulls(column: String): Boolean = uniqueKeys.exists(_.contains(column))
+
   // Tables of the same name at the same scale factor hold the same rows
   override def key: Any = ("tpch", gen.sf, table)
 

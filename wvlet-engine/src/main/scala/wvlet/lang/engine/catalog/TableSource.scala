@@ -129,8 +129,8 @@ trait TableSource:
   def uniqueKeys: Seq[Seq[String]] = Nil
 
   /**
-    * Whether the column is known to hold no NULL. A declared unique key may hold several NULLs, as
-    * they never collide in a unique constraint
+    * Whether the column is known to hold no NULL, by the data's statistics or a declaration. A
+    * declared unique key may hold several NULLs, as they never collide in a unique constraint
     */
   def noNulls(column: String): Boolean = false
 
@@ -209,7 +209,19 @@ class MemTable(
     batches: Seq[Batch],
     override val uniqueKeys: Seq[Seq[String]] = Nil
 ) extends TableSource:
-  override def estimatedRows: Option[Long]  = Some(batches.map(_.size.toLong).sum)
+  override def estimatedRows: Option[Long] = Some(batches.map(_.size.toLong).sum)
+
+  // Whether each column asked about so far holds no NULL
+  private val withoutNulls = java.util.concurrent.ConcurrentHashMap[String, Boolean]()
+
+  override def noNulls(column: String): Boolean =
+    val i = schema.names.indexOf(column)
+    i >= 0 &&
+    withoutNulls.computeIfAbsent(
+      column,
+      _ => batches.forall(b => (0 until b.size).forall(!b.column(i).isNull(_)))
+    )
+
   def scan(spec: ScanSpec): Iterator[Batch] =
     spec.columns match
       case None =>
@@ -649,18 +661,22 @@ class ParquetSource(
 
   end partRanges
 
-  /** From the null counts of every row group of the single file */
+  /** By the null counts of every row group of the single file, or of every file of the folder */
   override def noNulls(column: String): Boolean =
-    isSingleFile && (
-      parquetSchema.field(column) match
-        case Some(p: ParquetField.Primitive) =>
-          rowGroupMeta.nonEmpty &&
-          rowGroupMeta.forall(
-            _.columns.lift(p.columnIndex).flatMap(_.statistics).exists(_.nullCount.contains(0L))
-          )
-        case _ =>
-          false
-    )
+    if isSingleFile then
+      fileHasNoNulls(column)
+    else
+      folder.exists(_.noNulls(column))
+
+  private def fileHasNoNulls(column: String): Boolean =
+    parquetSchema.field(column) match
+      case Some(p: ParquetField.Primitive) =>
+        rowGroupMeta.nonEmpty &&
+        rowGroupMeta.forall(
+          _.columns.lift(p.columnIndex).flatMap(_.statistics).exists(_.nullCount.contains(0L))
+        )
+      case _ =>
+        false
 
   override def estimatedRows: Option[Long] =
     if isSingleFile then
