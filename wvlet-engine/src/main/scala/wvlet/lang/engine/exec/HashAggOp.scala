@@ -383,6 +383,7 @@ class HashAggOp(
     // Whether grouping stopped before the input ended: the rest of it passes through
     var stopped = false
     while b != null do
+      QueryToken.check()
       val groups =
         if keys.isEmpty then
           if zeros.length < b.size then

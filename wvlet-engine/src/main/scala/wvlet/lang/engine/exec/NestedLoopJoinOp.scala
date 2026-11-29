@@ -13,7 +13,6 @@
  */
 package wvlet.lang.engine.exec
 
-import wvlet.lang.compiler.QueryCancel
 import wvlet.lang.engine.expr.*
 import wvlet.lang.engine.vector.*
 
@@ -173,7 +172,7 @@ private[exec] class NestedLoopProbe(
       ri: mutable.ArrayBuilder[Int],
       emitsPairs: Boolean
   ): Int =
-    QueryCancel.check()
+    QueryToken.check()
     // Whole probe rows, or a range of the build rows for one probe row
     val rows = math.min(nl - l, math.max(1, ChunkPairs / nr))
     val cols = math.min(nr - r, ChunkPairs)

@@ -303,34 +303,40 @@ class WvletEngine(
     */
   def runQuery[A](r: Relation)(run: (Operator, MemoryContext) => A)(using ctx: Context): A =
     asQuery {
-      val memory = newQueryMemory()
-      try
+      QueryToken.asQuery { token =>
+        val memory = newQueryMemory()
         try
-          MemoryContext.withCurrent(memory) {
-            val op =
+          try
+            MemoryContext.withCurrent(memory) {
+              val op =
+                try
+                  physicalPlan(GenSQL.expand(r, ctx))
+                catch
+                  case e: Throwable =>
+                    token.abandon()
+                    memory.abandon()
+                    throw e
               try
-                physicalPlan(GenSQL.expand(r, ctx))
+                run(op, memory)
               catch
                 case e: Throwable =>
+                  token.abandon()
                   memory.abandon()
                   throw e
-            try
-              run(op, memory)
-            catch
-              case e: Throwable =>
-                memory.abandon()
-                throw e
-            finally
-              op.close()
-          }
-        finally memory.close()
-      catch
-        case e: OutOfMemoryError =>
-          throw MemoryContext.outOfHeap(memory, e)
-        case e: ArithmeticException =>
-          throw StatusCode
-            .INVALID_ARGUMENT
-            .newException(s"A number is out of the range of its type: ${e.getMessage}", e)
+              finally
+                // Closing waits for the query's tasks, and runs after the token stopped them
+                QueryToken.closing(token)(op.close())
+            }
+          finally memory.close()
+        catch
+          case e: OutOfMemoryError =>
+            throw MemoryContext.outOfHeap(memory, e)
+          case e: ArithmeticException =>
+            throw StatusCode
+              .INVALID_ARGUMENT
+              .newException(s"A number is out of the range of its type: ${e.getMessage}", e)
+        end try
+      }
     }
 
   /**

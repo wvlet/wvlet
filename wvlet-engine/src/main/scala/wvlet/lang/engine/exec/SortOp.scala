@@ -349,6 +349,8 @@ object SortOp:
       to: Array[Int],
       limit: Int = Int.MaxValue
   ): Array[Int] =
+    // Not in the loops here or in IndexSort, where a check slows sorts by 10% or more
+    QueryToken.check()
     var total = 0L
     var r     = 0
     while r < runs.length do

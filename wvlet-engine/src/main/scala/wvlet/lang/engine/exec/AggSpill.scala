@@ -101,6 +101,7 @@ final class AggSpillRouter(
       while p < blocks.length do
         val b = blocks(p)
         if b != null then
+          QueryToken.check()
           if files(p) == null then
             files(p) = space.newFile(schema)
             AggSpill.filesWritten.incrementAndGet()
