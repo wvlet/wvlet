@@ -28,6 +28,18 @@ class HiveSqlGeneratorTest extends UniTest:
     printSQL(q, DBType.Trino) shouldContain "except (select b from u union all select c from v)"
   }
 
+  test("should print a WITH operand as a derived table for every engine") {
+    for t <- Seq(DBType.Trino, DBType.DuckDB, DBType.Snowflake) do
+      printSQL(
+        "select 2 as x union all (with a as (select 1 as x) select x from a)",
+        t
+      ) shouldContain "union all select * from (with a as"
+      printSQL(
+        "(with a as (select 1 as x) select x from a order by x limit 1) union all select 2",
+        t
+      ) shouldContain "select * from (with a as"
+  }
+
   test("should print a chain of set operations without derived tables") {
     printSQL("select a from t union all select b from u union all select c from v") shouldBe
       "select a from t union all select b from u union all select c from v"
