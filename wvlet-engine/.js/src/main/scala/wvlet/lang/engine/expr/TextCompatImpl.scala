@@ -25,11 +25,13 @@ trait TextCompatImpl extends TextCompat:
     .asInstanceOf[String]
 
   def compileRegex(p: String, caseInsensitive: Boolean, dotAll: Boolean): Pattern =
-    val flags = Pattern.UNIX_LINES |
-      (if dotAll then
-         Pattern.DOTALL
-       else
-         0)
+    val flags =
+      Pattern.UNIX_LINES | (
+        if dotAll then
+          Pattern.DOTALL
+        else
+          0
+      )
     if !caseInsensitive then
       Pattern.compile(p, flags)
     else
