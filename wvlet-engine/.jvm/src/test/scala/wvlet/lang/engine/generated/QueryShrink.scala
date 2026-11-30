@@ -17,10 +17,24 @@ import wvlet.uni.test.check.Shrink
 
 /** Smaller candidates of a failing query. Some are invalid (see [[Query.isValid]]) */
 object QueryShrink:
-  val query: Shrink[Query] = Shrink(queries)
-
   private def drops[A](xs: List[A]): LazyList[List[A]] =
     LazyList.tabulate(xs.size)(i => xs.patch(i, Nil, 1))
+
+  val query: Shrink[Query] = Shrink(q => sharedBodies(q) #::: queries(q))
+
+  /** The query with the body of one CTE smaller, for all its readers */
+  private def sharedBodies(q: Query): LazyList[Query] = LazyList
+    .from(q.shared.distinctBy(_._1))
+    .flatMap { (name, body) =>
+      queries(body).map(smaller =>
+        q.mapSources {
+          case Source.Shared(`name`, _, a) =>
+            Source.Shared(name, smaller, a)
+          case s =>
+            s
+        }
+      )
+    }
 
   private def queries(q: Query): LazyList[Query] =
     // An output of the query is a column of no other: a query inside is a candidate by itself
@@ -38,6 +52,8 @@ object QueryShrink:
     s match
       case Source.Derived(q, _) =>
         LazyList(q)
+      case Source.Shared(_, q, _) =>
+        LazyList(q)
       case Source.Join(_, l, r, _) =>
         nested(l) #::: nested(r)
       case _ =>
@@ -49,6 +65,9 @@ object QueryShrink:
         LazyList.empty
       case Source.Derived(q, a) =>
         queries(q).filter(_.outputs.nonEmpty).map(Source.Derived(_, a))
+      case Source.Shared(_, q, a) =>
+        // One reader with a copy of its own. The body shrinks for every reader at once, below
+        LazyList(Source.Derived(q, a))
       case Source.Join(k, l, r, on) =>
         LazyList(l, r) #::: sources(l).map(Source.Join(k, _, r, on)) #:::
           sources(r).map(Source.Join(k, l, _, on)) #:::
@@ -81,7 +100,13 @@ object QueryShrink:
       case Body.Aggregate(keys, aggs, having) =>
         LazyList.from(having.map(_ => withBody(Body.Aggregate(keys, aggs, None)))) #:::
           drops(keys).map(k => withBody(Body.Aggregate(k, aggs, having))) #:::
-          drops(aggs).map(a => withBody(Body.Aggregate(keys, a, having))) #:::
+          LazyList
+            .from(aggs.indices)
+            .filter(i => aggs(i)._2.filter.nonEmpty)
+            .map(i =>
+              val (n, a) = aggs(i)
+              withBody(Body.Aggregate(keys, aggs.updated(i, n -> a.copy(filter = None)), having))
+            ) #::: drops(aggs).map(a => withBody(Body.Aggregate(keys, a, having))) #:::
           LazyList
             .from(having)
             .flatMap(exprs)
@@ -117,8 +142,8 @@ object QueryShrink:
         queries(q).map(E.Exists(_, n))
       case E.Scalar(q, t) =>
         queries(q).filter(x => x.isSingleRow && x.outputs.map(_.t) == List(t)).map(E.Scalar(_, t))
-      case E.Window(f, args, partition, order, Frame.Default, t) if partition.nonEmpty =>
-        LazyList(E.Window(f, args, Nil, order, Frame.Default, t))
+      case E.Window(f, args, partition, order, Frame.Default, t, ignore) if partition.nonEmpty =>
+        LazyList(E.Window(f, args, Nil, order, Frame.Default, t, ignore))
       case E.In(x, vs, n) if vs.size > 1 =>
         drops(vs).map(E.In(x, _, n))
       case _ =>

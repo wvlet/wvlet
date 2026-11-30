@@ -1,29 +1,6 @@
---- a/wvlet-engine/src/main/scala/wvlet/lang/engine/expr/VExpr.scala
-+++ b/wvlet-engine/src/main/scala/wvlet/lang/engine/expr/VExpr.scala
-@@ -131,7 +131,7 @@
-       case _ =>
-         ""
- 
--  def sig: String         = s"${name}${key}(${args.map(_.sig).mkString(",")})"
-+  def sig: String         = s"${name}(${args.map(_.sig).mkString(",")})"
-   def eval(b: Batch): Vec =
-     val vs  = args.map(_.eval(b)).toArray
-     val out = VecBuilder(ptype, b.size)
-@@ -159,10 +159,7 @@
-   override def children: Seq[VExpr] = Seq(child)
-   def sig: String                   =
-     val name =
--      if tryCast then
--        "try_cast"
--      else
--        "cast"
-+      "cast"
-     s"${name}(${child.sig} as ${ptype})"
- 
-   def eval(b: Batch): Vec =
 --- a/wvlet-engine/src/main/scala/wvlet/lang/engine/exec/WindowOp.scala
 +++ b/wvlet-engine/src/main/scala/wvlet/lang/engine/exec/WindowOp.scala
-@@ -44,19 +44,9 @@
+@@ -52,19 +52,9 @@ case class WindowCall(
                  ""
                else
                  " desc"
@@ -44,3 +21,26 @@
  
  end WindowCall
  
+--- a/wvlet-engine/src/main/scala/wvlet/lang/engine/expr/VExpr.scala
++++ b/wvlet-engine/src/main/scala/wvlet/lang/engine/expr/VExpr.scala
+@@ -157,7 +157,7 @@ case class RowFn(
+         val params = (name, Option.empty[String], nullSafe, PType.AnyT: PType)
+         ExprId.of("fn", ptype, params, args, hasValue = !isVolatile)
+ 
+-  def sig: String         = s"${name}${key}(${args.map(_.sig).mkString(",")})"
++  def sig: String         = s"${name}(${args.map(_.sig).mkString(",")})"
+   def eval(b: Batch): Vec =
+     val vs  = args.map(_.eval(b)).toArray
+     val out = VecBuilder(ptype, b.size)
+@@ -185,10 +185,7 @@ case class CastExpr(child: VExpr, ptype: PType, tryCast: Boolean = false) extend
+   override def children: Seq[VExpr] = Seq(child)
+   def sig: String                   =
+     val name =
+-      if tryCast then
+-        "try_cast"
+-      else
+-        "cast"
++      "cast"
+     s"${name}(${child.sig} as ${ptype})"
+ 
+   def id: ExprId = ExprId.of("cast", ptype, tryCast, Seq(child))

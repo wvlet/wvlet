@@ -23,6 +23,13 @@ class PlainSql(table: (String, String) => String):
   private val OrP, AndP, NotP, CmpP, AddP, MulP, UnaryP, PrimaryP = PlainSql.next()
 
   def print(q: Query): String =
+    q.shared.distinctBy(_._1) match
+      case Nil =>
+        query(q)
+      case ctes =>
+        s"with ${ctes.map((n, c) => s"${n} as (${query(c)})").mkString(", ")} ${query(q)}"
+
+  private def query(q: Query): String =
     q.body match
       case Body.SetOp(op, all, l, r) =>
         val strength = PlainSql.strength(op)
@@ -31,14 +38,14 @@ class PlainSql(table: (String, String) => String):
           x.body match
             case Body.SetOp(o, _, _, _)
                 if x.order.isEmpty && x.limit.isEmpty && PlainSql.strength(o) >= min =>
-              print(x)
+              query(x)
             case Body.SetOp(_, _, _, _) =>
-              s"(${print(x)})"
+              s"(${query(x)})"
             case _
                 if x.order.nonEmpty || x.limit.nonEmpty || KnownDifferences.printsAsSelectStar(x) =>
-              s"(${print(x)})"
+              s"(${query(x)})"
             case _ =>
-              print(x)
+              query(x)
         val parts = List(
           operand(l, strength),
           s"${op}${
@@ -100,7 +107,7 @@ class PlainSql(table: (String, String) => String):
       case _ =>
     q.body match
       case Body.Aggregate(keys, _, Some(h)) if KnownDifferences.printsHavingAsFilter(keys, h) =>
-        val grouped = print(q.copy(body = q.body.withoutHaving, order = Nil, limit = None))
+        val grouped = query(q.copy(body = q.body.withoutHaving, order = Nil, limit = None))
         (s"select * from (${grouped}) as h where ${expr(h)}" +: sorted(q)).mkString(" ")
       case _ =>
         (lines.result() ++ sorted(q)).mkString(" ")
@@ -136,7 +143,9 @@ class PlainSql(table: (String, String) => String):
       case Source.Table(name, alias) =>
         table(name, alias)
       case Source.Derived(q, alias) =>
-        s"(${print(q)}) as ${alias}"
+        s"(${query(q)}) as ${alias}"
+      case Source.Shared(name, _, alias) =>
+        s"${name} as ${alias}"
       case Source.Join(k, l, r, on) =>
         // Joins nest to the left, which needs no parentheses
         val right =
@@ -153,7 +162,10 @@ class PlainSql(table: (String, String) => String):
           "distinct "
         else
           ""
-      }${a.arg.map(expr).getOrElse("*")})"
+      }${a.arg.map(expr).getOrElse("*")})${a
+        .filter
+        .map(f => s" filter (where ${expr(f)})")
+        .getOrElse("")}"
 
   def literal(l: Lit): String = lit(l)._1
 
@@ -245,6 +257,26 @@ class PlainSql(table: (String, String) => String):
             }like ${PlainSql.quote(p)}",
           CmpP
         )
+      case E.LikeEscape(x, p, esc, neg) =>
+        (
+          s"${at(x, AddP)} ${
+              if neg then
+                "not "
+              else
+                ""
+            }like ${PlainSql.quote(p)} escape ${PlainSql.quote(esc)}",
+          CmpP
+        )
+      case E.Distinct(l, r, same) =>
+        (
+          s"${at(l, AddP)} is ${
+              if same then
+                "not "
+              else
+                ""
+            }distinct from ${at(r, AddP)}",
+          CmpP
+        )
       case E.Arith(op @ ("+" | "-"), l, r, _) =>
         (s"${at(l, AddP)} ${op} ${at(r, AddP + 1)}", AddP)
       case E.Arith(op, l, r, _) =>
@@ -260,19 +292,19 @@ class PlainSql(table: (String, String) => String):
                 "not "
               else
                 ""
-            }in (${print(q)})",
+            }in (${query(q)})",
           CmpP
         )
       case E.Exists(q, neg) =>
         if neg then
-          (s"not exists (${print(q)})", NotP)
+          (s"not exists (${query(q)})", NotP)
         else
-          (s"exists (${print(q)})", PrimaryP)
+          (s"exists (${query(q)})", PrimaryP)
       case E.Scalar(q, _) =>
-        (s"(${print(q)})", PrimaryP)
+        (s"(${query(q)})", PrimaryP)
       case E.TryCast(x, to) =>
         (s"try_cast(${at(x, OrP)} as ${to.sql})", PrimaryP)
-      case E.Window(f, args, partition, order, frame, _) =>
+      case E.Window(f, args, partition, order, frame, _, ignore) =>
         val p =
           Option.when(partition.nonEmpty)(
             s"partition by ${partition.map(at(_, OrP)).mkString(", ")}"
@@ -319,7 +351,12 @@ class PlainSql(table: (String, String) => String):
             "*"
           else
             args.map(at(_, OrP)).mkString(", ")
-        (s"${f}(${a}) over (${List(p, o, fr).flatten.mkString(" ")})", PrimaryP)
+        val nulls =
+          if ignore then
+            KnownDifferences.IgnoreNulls
+          else
+            ""
+        (s"${f}(${a})${nulls} over (${List(p, o, fr).flatten.mkString(" ")})", PrimaryP)
       case E.Cast(x, to) =>
         (s"cast(${at(x, OrP)} as ${to.sql})", PrimaryP)
     end match

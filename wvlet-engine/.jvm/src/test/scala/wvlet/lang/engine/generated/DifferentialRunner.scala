@@ -361,6 +361,8 @@ class DifferentialRunner(
           db.tables(n).isEmpty
         case Source.Derived(x, _) =>
           usesEmpty(x)
+        case Source.Shared(_, x, _) =>
+          usesEmpty(x)
         case Source.Join(_, l, r, _) =>
           go(l) || go(r)
     go(q.from) || q.operands.exists(usesEmpty) || q.exprs.flatMap(_.subqueries).exists(usesEmpty)

@@ -196,3 +196,27 @@ Replay of the suite alone, untuned, on fcae44539 (the code before the review fix
 | side-05-asof-right-filter | missed |  | |
 
 Fresh damaged SQL: 10,000 fresh seeds gave 25 damaged texts that Wvlet accepts and DuckDB rejects, in shapes not listed (`join` without ON, an empty `group by`, `select` as an operand). 10,000 fresh generated queries gave no unexplained difference.
+
+## Amendment: close the gaps of the replay
+
+Lane: Standard — direction chosen by the user after PR 2 ("Close the gaps"). Merge is asked.
+
+**Why the shapes in scope were missed** (from the code and the patches, read after the untuned replay)
+
+- The engine matches expressions by `sig` in few places: aggregate calls, group keys and the items that read them, window calls, the branches of an OR, conditions of scans and CTEs read twice, and their estimates. Common subexpressions compare with `==`. PR 2 put near misses mostly in select lists, where no signature is read.
+- `key-01`, `key-05` to `key-10`, #2318, #2335, and the cast and closure parts of #2640: no two aggregates, keys, or OR branches of one query differ in one thing only. `key-04`: no IGNORE NULLS. `key-06`: no IS DISTINCT FROM. `key-09`: no aggregation read both in FROM and in an IN subquery.
+- `key-05` shows only when the cast fails, and only where calls are matched, so a select list can't show it.
+- #2318, #2321, #2335: lists differing only in NULL or in where one text ends, and text that reads like another constant, aren't generated.
+- #2321: no CTE. #2339 (OR): no near miss between columns of one name in two relations, in an OR beside a subquery. `residual-05`: no OR whose branches share a conjunct.
+- #2631 (printing): the flow printer puts every operand in braces, and braces are printed as parentheses.
+
+**Design**
+
+- A second family of queries (`SharingGenerator`) with its own seeds. Seeds 0 to 3,699 keep their queries, so the untuned score can be repeated, and their floors stay.
+- It puts an expression and near misses of it into each place where something may be merged: aggregates and FILTER, group keys, windows, OR branches (also in ON and beside a subquery), readers of one CTE, subqueries over one table, one aggregation in FROM and in IN.
+- A near miss changes one thing at any depth: a constant, its type, NULL against the text `null`, an item of a list, the column's relation, a negation, DISTINCT, a filter, a function's option or unit.
+- New nodes: CTEs (the oracle writes the body at every reader), FILTER, IS [NOT] DISTINCT FROM, IGNORE NULLS, LIKE ESCAPE, set operations written as one flow pipeline. Each has three printers and a seeded fault.
+- A cast that may fail may also be the argument of `min` or `max` beside its `try_cast`, without keys, filter, or join: every row is read there, as in the select list.
+- The score is reported apart: the shapes were chosen after reading the misses, so it doesn't estimate what the suite finds in unknown bugs.
+
+**Not covered**: what the plan excludes (volatile functions, Parquet layouts, declared keys, nested types, Trino), `x = null` of flow in a correlated filter (#2339), named arguments (#2650).

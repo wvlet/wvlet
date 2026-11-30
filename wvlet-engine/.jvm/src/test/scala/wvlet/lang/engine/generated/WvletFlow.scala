@@ -19,7 +19,8 @@ class WvletFlow(table: (String, String) => Option[String]):
 
   def print(q: Query): Option[String] =
     try
-      printQuery(q)
+      val ctes = q.shared.distinctBy(_._1).map((n, c) => s"with ${n} as { ${subquery(c)} }\n")
+      printQuery(q).map(x => s"${ctes.mkString}${x}")
     catch
       case NoForm =>
         None
@@ -32,7 +33,12 @@ class WvletFlow(table: (String, String) => Option[String]):
           b <- printQuery(r)
         yield
           // Braces keep the operand's order and limit inside
-          val left  = s"from { ${a} } as ${alias(l)}"
+          val left =
+            if q.piped then
+              // Operators apply to everything above them
+              a
+            else
+              s"from { ${a} } as ${alias(l)}"
           val right = s"{ ${b} }"
           val set   =
             op match
@@ -122,6 +128,8 @@ class WvletFlow(table: (String, String) => Option[String]):
         table(name, alias)
       case Source.Derived(q, alias) =>
         printQuery(q).map(x => s"{ ${x} } as ${alias}")
+      case Source.Shared(name, _, alias) =>
+        Some(s"${name} as ${alias}")
       case Source.Join(_, _, _: Source.Join, _) =>
         None
       case Source.Join(k, l, r, on) =>
@@ -131,6 +139,8 @@ class WvletFlow(table: (String, String) => Option[String]):
         yield s"${a}\n${k.sql} ${b}${on.map(e => s" on ${expr(e)}").getOrElse("")}"
 
   private def agg(a: Agg): String =
+    if a.filter.nonEmpty then
+      throw NoForm
     (a.fn, a.arg) match
       case ("count", None) =>
         "_.count"
@@ -248,7 +258,18 @@ class WvletFlow(table: (String, String) => Option[String]):
         s"(${subquery(q)})"
       case E.TryCast(_, _) =>
         throw NoForm
-      case E.Window(f, args, partition, order, frame, _) =>
+      case E.LikeEscape(x, p, esc, neg) =>
+        s"(${expr(x)} ${
+            if neg then
+              "not "
+            else
+              ""
+          }like ${quote(p)} escape ${quote(esc)})"
+      case E.Distinct(_, _, _) =>
+        throw NoForm
+      case E.Window(_, _, _, _, _, _, true) =>
+        throw NoForm
+      case E.Window(f, args, partition, order, frame, _, _) =>
         val p =
           Option.when(partition.nonEmpty)(s"partition by ${partition.map(expr).mkString(", ")}")
         val o =

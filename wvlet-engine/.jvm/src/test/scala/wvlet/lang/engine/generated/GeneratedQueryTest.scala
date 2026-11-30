@@ -28,7 +28,9 @@ import scala.collection.mutable
 class GeneratedQueryTest extends UniTest:
   // The typer's warnings about each query would drown the report
   wvlet.uni.log.Logger("wvlet.lang.compiler").setLogLevel(wvlet.uni.log.LogLevel.ERROR)
-  private val QuickSeeds = 300
+  private val QuickSeeds   = 300
+  private val QuickSharing = 100
+  private val FullSharing  = 2000
 
   private val runner = DifferentialRunner()
 
@@ -48,12 +50,14 @@ class GeneratedQueryTest extends UniTest:
         val base = System.nanoTime()
         (0 until n).map(base + _)
       case _ =>
-        val n =
+        val (base, sharing) =
           if full then
-            3700
+            (QueryGenerator.BaseSeeds, FullSharing)
           else
-            QuickSeeds
-        (0 until n).map(_.toLong)
+            (QuickSeeds, QuickSharing)
+        (0 until base).map(_.toLong) ++ QueryGenerator.sharingSeeds(sharing)
+
+  private val damagedSeeds = seeds.filterNot(QueryGenerator.isSharing)
 
   test("return DuckDB's rows for generated queries") {
     val report = DifferentialReport(runner)
@@ -92,7 +96,8 @@ class GeneratedQueryTest extends UniTest:
     val counts   = mutable.TreeMap.empty[(String, String), Int]
     val failures = mutable.ArrayBuffer.empty[String]
     val reported = mutable.ArrayBuffer.empty[String]
-    seeds.foreach { seed =>
+    // The texts are of the queries of QueryGenerator alone
+    damagedSeeds.foreach { seed =>
       val sql             = runner.sharedText(QueryGenerator.fromSeed(seed))
       val (damaged, kind) = DamagedSql(sql, seed)
       val o               =
@@ -138,8 +143,8 @@ class GeneratedQueryTest extends UniTest:
             n
           }
           .sum
-      (ran >= seeds.size / 60) shouldBe true
-      (rejected >= seeds.size / 2) shouldBe true
+      (ran >= damagedSeeds.size / 60) shouldBe true
+      (rejected >= damagedSeeds.size / 2) shouldBe true
     if failures.nonEmpty then
       fail(s"${failures.size} failures, see ${path}\n${text}\n${failures.take(5).mkString("\n")}")
   }
@@ -201,13 +206,31 @@ class GeneratedQueryTest extends UniTest:
     "a call shared with its near miss" -> SeededFaults.sharedPair
   )
 
-  for (name, fault) <- faults do
+  // In the queries of SharingGenerator
+  private val sharingFaults = List[(String, Query => Query)](
+    "IS DISTINCT FROM as <>"                 -> SeededFaults.distinctFrom,
+    "a dropped ESCAPE"                       -> SeededFaults.likeEscape,
+    "a dropped IGNORE NULLS"                 -> SeededFaults.respectNulls,
+    "a dropped FILTER"                       -> SeededFaults.dropAggFilter,
+    "an aggregate shared with its near miss" -> SeededFaults.sharedAggregate,
+    "a FILTER shared with its near miss"     -> SeededFaults.sharedAggFilter,
+    "a reader's filter in the body of a CTE" -> SeededFaults.ctePushdown,
+    "dropped parts of OR branches"           -> SeededFaults.dropBranches,
+    "a dropped NULL of a list"               -> SeededFaults.dropListNulls,
+    "a function's option shared"             -> SeededFaults.sharedOption,
+    "a pipeline's INTERSECT first"           -> SeededFaults.pipedByPrecedence
+  )
+
+  for (name, fault, seeds) <-
+      faults.map((n, f) => (n, f, (0 until 2000).map(_.toLong))) ++
+        sharingFaults.map((n, f) => (n, f, QueryGenerator.sharingSeeds(2000)))
+  do
     test(s"notice ${name}") {
       val faulty = DifferentialRunner(fault = fault)
       try
-        val noticed = (0 until 2000)
+        val noticed = seeds
           .iterator
-          .map(s => QueryGenerator.fromSeed(s.toLong))
+          .map(QueryGenerator.fromSeed)
           .filter(q => fault(q) != q && fault(q).isValid)
           .find { q =>
             faulty.compare(q, Route.Sql, Storage.Parquet).isInstanceOf[Outcome.Differs] &&
@@ -363,9 +386,10 @@ class DifferentialReport(runner: DifferentialRunner, maxReduced: Int = 40):
       route   <- Route.values
     yield s"${route.label}/${storage.label}"
 
-  /** Flow has no try_cast */
+  /** Flow has none of these */
   private def viasOf(feature: String): Seq[String] =
-    if feature == "try_cast" then
+    val sqlOnly = Set("try_cast", "filter", "is distinct from", "is not distinct from")
+    if sqlOnly(feature) || feature.contains("ignore nulls") then
       vias.filter(_.startsWith("sql"))
     else
       vias

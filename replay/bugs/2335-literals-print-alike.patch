@@ -1,15 +1,15 @@
 --- a/wvlet-engine/src/main/scala/wvlet/lang/engine/expr/VExpr.scala
 +++ b/wvlet-engine/src/main/scala/wvlet/lang/engine/expr/VExpr.scala
-@@ -85,7 +85,7 @@
+@@ -87,7 +87,7 @@ case class Const(value: Any, ptype: PType) extends VExpr:
        cached = v
        v
  
 -  def sig: String                  = s"lit(${text}:${ptype})"
 +  def sig: String                  = s"lit(${value}:${ptype})"
+   def id: ExprId                   = ExprId.of("const", ptype, IdKey.value(value))
    override def isConstant: Boolean = true
  
-   // Passes match expressions by == too (CommonSubexpressions), and Scala's == takes List(1) and
-@@ -880,8 +880,7 @@
+@@ -923,8 +923,7 @@ case class LikeExpr(
    def ptype: PType                  = PType.Bool
    // The escape character changes what the pattern matches: `'a!%' escape '!'` matches `a%` only
    def sig: String =
@@ -17,5 +17,5 @@
 -    s"like(${child.sig},${VExpr.valueSig(pattern)},${negate},${caseInsensitive}${esc})"
 +    s"like(${child.sig},${pattern},${negate},${caseInsensitive})"
  
-   private val matcher: String => Boolean = LikeMatcher.compile(pattern, caseInsensitive, escape)
-   // The byte matcher for vectors held as bytes (`plain_string_bytes`), null for String-only patterns
+   def id: ExprId = ExprId.of("like", ptype, (pattern, negate, caseInsensitive, escape), Seq(child))
+ 
