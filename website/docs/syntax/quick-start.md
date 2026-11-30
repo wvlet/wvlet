@@ -9,7 +9,7 @@ sidebar_position: 1
 
 Let's start with a simple example. If you haven't installed the `wvlet` command, [install Wvlet](../usage/install.md) first. `wvlet` with no arguments starts an [interactive shell](../usage/repl.md) that runs queries on the in-process [Wvlet engine](../engines/wvlet-engine.md), so there is no database to set up.
 
-Every Wvlet engine session can read a generated [TPC-H benchmark](https://www.tpc.org/tpch/) data set as `tpch.<scale>.<table>`. This tutorial uses the smallest one, `tpch.tiny` (scale factor 0.01). Rows are generated in memory while a query reads them, so nothing is written to disk. See [Built-in tpch and tpcds catalogs](../engines/wvlet-engine-tables.md#built-in-tpch-and-tpcds-catalogs) for larger scale factors and the TPC-DS tables.
+Every Wvlet engine session can read a generated [TPC-H benchmark](https://www.tpc.org/tpch/) data set as `tpch.<scale>.<table>`. This tutorial uses the smallest one, `tpch.tiny` (scale factor 0.01). Rows are generated in memory while a query reads them, so nothing is written to disk. See [Built-in tpch and tpcds catalogs](../engines/wvlet-engine-sample-data.md) for larger scale factors and the TPC-DS tables.
 
 :::tip
 The prompt is `wv>`, after the `wv` alias of `wvlet repl` on the JVM CLI. To run one query without the shell, use `wvlet run`, for example `wvlet run "from tpch.tiny.customer limit 3"`.

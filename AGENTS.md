@@ -48,7 +48,7 @@
 
 ## Docs
 
-- New features update `website/docs`.
+- New features update `website/docs`, following [`website/AGENTS.md`](website/AGENTS.md): write for users, and keep internals in `design/` and `adr/`.
 - When syntax, operators, CLI commands, or options change, update `website/docs/for-ai-agents.md` and the bundled skill in `plugins/wvlet/skills/wvlet/` in the same PR. See [agent docs](design/agent-docs.md).
 - Write markdown docs as one line per paragraph; prefer bullets and links over restating.
 

@@ -24,7 +24,7 @@ The engine reads Parquet and Iceberg with its own Scala readers, so no platform 
 ## What it supports
 
 - Queries over files and registered tables: filters, projections, joins (including ASOF joins), aggregations, window functions, subqueries, `pivot`, `unnest`, lambdas, and `show` commands.
-- All 22 TPC-H and 99 TPC-DS queries, and built-in [TPC-H and TPC-DS catalogs](wvlet-engine-tables.md#built-in-tpch-and-tpcds-catalogs) to try them.
+- All 22 TPC-H and 99 TPC-DS queries, and built-in [TPC-H and TPC-DS catalogs](wvlet-engine-sample-data.md) to try them.
 - Reading Parquet, Iceberg, JSON, and CSV data, including Hive-partitioned Parquet folders, and [single Parquet files on https and S3](wvlet-engine-tables.md#remote-parquet-files).
 - `save to`, `append to`, and `delete` on tables, and `save to` / `append to` Parquet, CSV, JSON files and Iceberg tables.
 - `create table`, `drop table`, `truncate`, `create` / `drop schema`, `reshape` (or SQL `alter table`), and `rename table`.
@@ -87,7 +87,8 @@ A profile can hold a `wvlet` connector next to other engines; switch to it with 
 
 ## Next
 
-- [Tables and Files](wvlet-engine-tables.md): register tables, use the built-in TPC-H and TPC-DS catalogs, save results, and persist tables as Iceberg.
+- [Tables and Files](wvlet-engine-tables.md): query files, save results, and keep tables across sessions as Iceberg.
+- [Sample Data](wvlet-engine-sample-data.md): the built-in TPC-H and TPC-DS tables.
 - [Performance](wvlet-engine-performance.md): TPC-H and TPC-DS at scale factor 10, against DuckDB, DataFusion, and Trino.
 - [GPU Executor](wvlet-engine-gpu.md): the experimental cudf offload and its DGX Spark results.
 - [Embedding](wvlet-engine-embedding.md): running the engine inside your application (planned).

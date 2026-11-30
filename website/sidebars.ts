@@ -50,6 +50,9 @@ const sidebars: SidebarsConfig = {
           link: {type: 'doc', id: 'engines/wvlet-engine'},
           items: [
             'engines/wvlet-engine-tables',
+            'engines/wvlet-engine-tables-reference',
+            'engines/wvlet-engine-sample-data',
+            'engines/wvlet-engine-table-keys',
             'engines/wvlet-engine-performance',
             'engines/wvlet-engine-gpu',
             'engines/wvlet-engine-embedding',
