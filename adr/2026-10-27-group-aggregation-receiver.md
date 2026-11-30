@@ -25,3 +25,8 @@ Keep the receiver form as the only Wvlet spelling and correct the docs. Do not a
 - Instead, an operand of an aggregation (the receiver, an argument, or the filter) is typed against the rows below the `group by` when one of its methods is unresolved, or is an array method (`s.length.max` is the length of the string), or when it calls a function whose body has methods. Other operands keep their array types, and so their SQL and `--strict` diagnostics.
 - The array type holds aggregations and functions of array values, so `AggregationFunctions` lists the aggregations by name. `GroupedRowMethodTest` fails when a new array member is in neither list.
 - A window call (`n.abs.sum over (...)`) reads the rows after the aggregation, so it is not one.
+
+## concat of a receiver of unknown type (2026-11-29)
+
+- `concat` is a member of both `string` and `array`, and a receiver without a type is looked up in the members of `array`. With a string argument it is the string method instead, as `list_concat` takes no string.
+- This does not apply to a column read for each row of a group (`x.concat('a')` after `group by`, or next to an aggregation): the engine returns an arbitrary row's value for `x || 'a'`, which would hide the mistake. The array method stays, and the engine reports that it needs a list.

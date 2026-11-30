@@ -145,6 +145,49 @@ class GroupedRowMethodTest extends UniTest:
     grouped("n.avg.from_unixtime") shouldContain "make_timestamp(cast(avg(n) as bigint) * 1000000)"
   }
 
+  private def unknown(query: String, dbType: DBType = DBType.DuckDB): String =
+    val (unit, result) = compile(s"from no_such_table ${query}", dbType)
+    GenSQL.generateSQL(unit)(using result.context)
+
+  test("resolve concat of an aggregated column of unknown type to the string method") {
+    Seq(DBType.DuckDB, DBType.Trino, DBType.Snowflake, DBType.Hive, DBType.BigQuery, DBType.Wvlet)
+      .foreach { t =>
+        unknown("group by k agg x.max.concat('a') as y", t) shouldContain "max(x) || 'a' as y"
+        unknown("group by k agg max(x).concat('a') as y", t) shouldContain "max(x) || 'a' as y"
+        unknown("group by k agg x.concat('a').max as y", t) shouldContain "max(x || 'a') as y"
+        unknown("select x.concat('a') as y", t) shouldContain "x || 'a' as y"
+        grouped("s.max.concat('a')", t) shouldContain "max(s) || 'a' as a"
+      }
+    unknown("group by k agg x.max.concat('a').upper as y") shouldContain "upper(max(x) || 'a')"
+  }
+
+  test("keep the array concat of a grouped column without an aggregation") {
+    unknown("group by k agg x.concat('a') as y") shouldContain "list_concat(x,'a')"
+    unknown("group by k agg x.concat('a').max over () as y") shouldContain "list_concat(x,'a')"
+    unknown("agg x.concat('a') as y") shouldContain "list_concat(x,'a')"
+    grouped("s.concat('a')") shouldContain "list_concat(s,'a')"
+  }
+
+  test("keep the array concat when a column is read outside of the aggregation") {
+    val arrayConcat = "list_concat("
+    unknown("select x.max as m, y.concat('a') as c") shouldContain arrayConcat
+    unknown("select count(*) as n, y.concat('a') as c") shouldContain arrayConcat
+    unknown("group by k agg (s + x.max).concat('a') as c") shouldContain arrayConcat
+    unknown("group by k agg (x.max over ()).concat('a') as c") shouldContain arrayConcat
+    // A window call doesn't aggregate the rows
+    unknown("select x.concat('a') as c, y.sum over () as s") shouldContain "x || 'a' as c"
+    unknown("group by k agg (x.max + x.min).concat('a') as c") shouldContain
+      "(max(x) + min(x)) || 'a'"
+    unknown("group by k agg x.max.trim.concat('a') as c") shouldContain "|| 'a'"
+  }
+
+  test("keep the array concat of an array") {
+    unknown("select x.concat([1]) as y") shouldContain "list_concat(x,[1])"
+    unknown("group by k agg x.to_array.concat('a') as y") shouldContain
+      "list_concat(array_agg(x),'a')"
+    grouped("xs.max.concat([9])") shouldContain "list_concat(max(xs),[9])"
+  }
+
   test("report no type mismatch for operands that resolve against the group") {
     Seq("d.count_if(d.or_else(d) > '2024-01-05')", "(d - d).max", "n.abs.sum", "(s + 'x').max")
       .foreach { expr =>
