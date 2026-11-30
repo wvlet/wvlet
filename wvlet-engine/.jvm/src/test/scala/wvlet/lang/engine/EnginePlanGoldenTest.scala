@@ -13,9 +13,11 @@
  */
 package wvlet.lang.engine
 
+import wvlet.lang.compiler.Context
 import wvlet.lang.engine.catalog.BenchmarkKeys
 import wvlet.lang.engine.exec.TaskRunner
 import wvlet.lang.engine.plan.OptimizerOptions
+import wvlet.lang.model.plan.Relation
 import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
@@ -82,34 +84,62 @@ object EnginePlanGolden:
 
     /** Plan file name -> plan text, for every unit of the spec folder */
     def generate(optimizer: OptimizerOptions = OptimizerOptions()): Map[String, String] =
-      val (data, tables) = dataDir()
-      val c              = EngineConformance(
-        specPath,
-        Nil,
-        engine =>
-          tables.foreach(t =>
-            engine.catalog.registerParquet(t, s"${data}/${t}.parquet", BenchmarkKeys.of(name, t))
-          ),
-        optimizer
-      )
-      try
-        c.units
-          .map { unit =>
-            val name  = unit.sourceFile.fileName.stripSuffix(".wv")
-            val plans = c.explain(unit)
-            val text  = plans
-              .zipWithIndex
-              .map { (p, i) =>
-                s"-- ${name}#${i + 1}\n${normalize(p, data)}\n"
-              }
-              .mkString("\n")
-            s"${name}.plan" -> text
-          }
-          .filter(_._2.nonEmpty)
-          .toMap
+      val c = compile()
+      try c.plans(optimizer).toMap
       finally c.close()
 
+    /** Compile the suite's queries, to plan them with several optimizer settings */
+    def compile(): CompiledSuite =
+      val (data, tables) = dataDir()
+      CompiledSuite(this, data, tables)
+
   end Suite
+
+  /** The queries of a suite, compiled once: only planning depends on the optimizer settings */
+  class CompiledSuite(suite: Suite, data: String, tables: Seq[String]) extends AutoCloseable:
+    private def register(engine: WvletEngine): Unit = tables.foreach(t =>
+      engine.catalog.registerParquet(t, s"${data}/${t}.parquet", BenchmarkKeys.of(suite.name, t))
+    )
+
+    // Only compiles the queries: each `plans` call has an engine of its own
+    private val conformance = EngineConformance(suite.specPath, Nil, _ => ())
+
+    // Plan file name -> the queries in the file. Lazy, so that the owner can close this when a query
+    // fails to compile
+    private lazy val queries: Seq[(String, Seq[(Relation, Context)])] = conformance
+      .units
+      .map { unit =>
+        s"${unit.sourceFile.fileName.stripSuffix(".wv")}.plan" ->
+          conformance.queries(unit)((_, q) => (q, summon[Context]))
+      }
+      .filter(_._2.nonEmpty)
+
+    /**
+      * Plan file name -> plan text, planned as they are read, so that a reader can stop early. Each
+      * call plans with an engine and catalog of its own: statistics read for other settings could
+      * change the plans
+      */
+    def plans(optimizer: OptimizerOptions): Iterator[(String, String)] =
+      val engine = WvletEngine(baseDir = suite.specPath, optimizer = optimizer)
+      register(engine)
+      queries
+        .iterator
+        .map { (file, qs) =>
+          val name = file.stripSuffix(".plan")
+          val text = qs
+            .zipWithIndex
+            .map { case ((q, ctx), i) =>
+              given Context = ctx
+              val plan      = EngineConformance.explain(engine, q)
+              s"-- ${name}#${i + 1}\n${normalize(plan, data)}\n"
+            }
+            .mkString("\n")
+          file -> text
+        }
+
+    override def close(): Unit = conformance.close()
+
+  end CompiledSuite
 
   val suites: Seq[Suite] = Seq(
     Suite("tpch", "spec/tpch", () => ("spec/tpch/data", EngineTPCHBench.tables)),

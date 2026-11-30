@@ -89,13 +89,7 @@ class EngineConformance(
 
   /** The engine's physical plan of each query in the unit, or the planning error */
   def explain(unit: CompilationUnit): Seq[String] =
-    queries(unit) { (_, q) =>
-      try
-        engine.explain(q)
-      catch
-        case e: Exception =>
-          s"error: ${e.getMessage}"
-    }
+    queries(unit)((_, q) => EngineConformance.explain(engine, q))
 
   /** Apply f to each query of the unit, named `<file name>#<query number>` */
   private[engine] def queries[A](unit: CompilationUnit)(
@@ -218,8 +212,10 @@ class EngineConformance(
           matched = true,
           s"skipped (DuckDB error: ${e.getMessage.take(120)})"
         )
-      case Right((cols, expectedRows)) =>
-        val actual =
+      case Right(expectedResult) =>
+        val cols         = expectedResult.columns
+        val expectedRows = expectedResult.rows
+        val actual       =
           try
             val res = run
             Right(
@@ -268,12 +264,12 @@ class EngineConformance(
                 if ordered then
                   expectedRows
                 else
-                  expectedRows.sortBy(rowKey)
+                  expectedResult.sorted
               val a =
                 if ordered then
                   actualRows
                 else
-                  actualRows.sortBy(rowKey)
+                  sortByKey(actualRows)
               val diff = e.zip(a).find((x, y) => !rowEquals(x, y))
               diff match
                 case Some((x, y)) =>
@@ -297,13 +293,19 @@ class EngineConformance(
     * same query on several engines (e.g., one per optimizer setting) runs it once. Errors are not
     * cached
     */
-  private val duckdbResults = scala
-    .collection
-    .mutable
-    .Map
-    .empty[String, (Seq[String], Seq[Seq[Any]])]
+  private val duckdbResults = scala.collection.mutable.Map.empty[String, ExpectedRows]
 
-  private def runDuckDB(sql: String): (Seq[String], Seq[Seq[Any]]) =
+  /** DuckDB's columns and rows of a query. Several engines' rows are compared with `sorted` */
+  private case class ExpectedRows(columns: Seq[String], rows: Seq[Seq[Any]]):
+    lazy val sorted: Seq[Seq[Any]] = sortByKey(rows)
+
+  /** Rows in the order of [[rowKey]], formatted once per row: `sortBy` would per comparison */
+  private def sortByKey(rows: Seq[Seq[Any]]): Seq[Seq[Any]] = rows
+    .map(r => rowKey(r) -> r)
+    .sortBy(_._1)
+    .map(_._2)
+
+  private def runDuckDB(sql: String): ExpectedRows =
     debug(s"DuckDB SQL:\n${sql}")
     val st = conn.createStatement()
     try
@@ -314,7 +316,7 @@ class EngineConformance(
       val rows = Seq.newBuilder[Seq[Any]]
       while rs.next() do
         rows += (1 to n).map(i => readJdbc(rs, i))
-      (cols, rows.result())
+      ExpectedRows(cols, rows.result())
     finally
       st.close()
 
@@ -364,6 +366,14 @@ class EngineConformance(
 end EngineConformance
 
 object EngineConformance:
+  /** The engine's physical plan of the query, or the planning error */
+  def explain(engine: WvletEngine, q: Relation)(using Context): String =
+    try
+      engine.explain(q)
+    catch
+      case e: Exception =>
+        s"error: ${e.getMessage}"
+
   /** One JDBC value, normalized to compare with [[normalizeEngine]]'s */
   private[engine] def readJdbc(rs: java.sql.ResultSet, i: Int): Any =
     // java.sql.Timestamp renders in the JVM's zone, which shifts wall-clock times inside

@@ -87,8 +87,32 @@ class EngineOptimizerToggleTest extends UniTest:
       Set.empty
     )
 
-  // The plans with every optimization on, to compare with the plans without one
-  private lazy val baselinePlans = EnginePlanGolden.suites.map(_.generate())
+  /**
+    * The TPC-H and TPC-DS queries, compiled once for all optimizations, and their plans per base
+    * settings, planned once
+    */
+  private object plans:
+    private var opened      = Seq.empty[EnginePlanGolden.CompiledSuite]
+    private lazy val suites =
+      opened = EnginePlanGolden.suites.map(_.compile())
+      opened
+
+    private val basePlans = scala
+      .collection
+      .mutable
+      .Map
+      .empty[(OptimizerOptions, Int), Map[String, String]]
+
+    /** True if some plan with `options` isn't the one with `base`. Stops at the first such plan */
+    def differ(base: OptimizerOptions, options: OptimizerOptions): Boolean = suites
+      .iterator
+      .zipWithIndex
+      .exists { (suite, i) =>
+        val expected = basePlans.getOrElseUpdate((base, i), suite.plans(base).toMap)
+        suite.plans(options).exists((file, plan) => expected(file) != plan)
+      }
+
+    def close(): Unit = opened.foreach(_.close())
 
   /**
     * Queries too slow to run without an optimization: without OR factoring, q19's join has no
@@ -427,6 +451,7 @@ class EngineOptimizerToggleTest extends UniTest:
   override def afterAll: Unit =
     basic.close()
     tpch.close()
+    plans.close()
 
   for o <- Optimization.values do
     val options = OptimizerOptions().withDisabled(o)
@@ -443,29 +468,24 @@ class EngineOptimizerToggleTest extends UniTest:
       if TaskRunner.default.parallelism <= 1 && o == Optimization.Parallelize then
         ignore("Plans are not parallelized on one processor")
       noPlanChange.get(o).foreach(ignore(_))
-      val changed =
+      val base =
         if o == Optimization.PrefixLikeSelectivity then
           // Sampled string values estimate the prefix LIKEs of Parquet scans first
-          val base = OptimizerOptions().withDisabled(Optimization.StringValueSelectivity)
-          EnginePlanGolden.suites.exists(s => s.generate(base.withDisabled(o)) != s.generate(base))
+          OptimizerOptions().withDisabled(Optimization.StringValueSelectivity)
         else if o == Optimization.NestedGroupEstimates then
           // TPC-DS q65's nested aggregation reads its shared CTE's exact row count otherwise
-          val base = OptimizerOptions().withDisabled(Optimization.ShareDuplicateSubqueries)
-          EnginePlanGolden.suites.exists(s => s.generate(base.withDisabled(o)) != s.generate(base))
-        else if withoutCountIn.contains(o) then
-          val base0 = OptimizerOptions().withDisabled(Optimization.CountInSubqueries)
+          OptimizerOptions().withDisabled(Optimization.ShareDuplicateSubqueries)
+        else if o == Optimization.LeftGroupKeySemiJoins then
           // TPC-H q20's aggregation is on the right of its join once probe scans are charged
-          val base =
-            if o == Optimization.LeftGroupKeySemiJoins then
-              base0.withDisabled(Optimization.ProbeScanCost)
-            else
-              base0
-          EnginePlanGolden.suites.exists(s => s.generate(base.withDisabled(o)) != s.generate(base))
+          OptimizerOptions().withDisabled(
+            Optimization.CountInSubqueries,
+            Optimization.ProbeScanCost
+          )
+        else if withoutCountIn.contains(o) then
+          OptimizerOptions().withDisabled(Optimization.CountInSubqueries)
         else
-          EnginePlanGolden
-            .suites
-            .zip(baselinePlans)
-            .exists((s, baseline) => s.generate(options) != baseline)
+          OptimizerOptions()
+      val changed = plans.differ(base, base.withDisabled(o))
       if !changed then
         fail(s"Disabling ${o.name} changed no plan: is the flag wired to the optimization?")
     }
