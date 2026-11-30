@@ -1,0 +1,11 @@
+# Writing website docs
+
+These pages are for people who use Wvlet. Show what they can do with it, and how. Maintainers read [`design/`](../design/README.md) and [`adr/`](../adr/README.md) instead.
+
+- **Lead with the outcome.** Open with what the reader can do and why it is useful, then the shortest working example. Order sections by the reader's tasks, with no-setup uses before configuration.
+- **Include a detail only if it changes what readers type, the results they get, the safety of their data, or a choice they make** (such as a speed or cost they can act on). Leave out how the engine does it, optimizer rules, test results, and PR history; put contracts in `design/` and reasons in an ADR.
+- **Keep what protects readers.** Data loss, wrong results, security, and compatibility limits stay, in an admonition next to the feature when they can hurt. Say what works before what doesn't.
+- **Guide or reference.** Guides carry the common path. Option lists, limits, and edge cases go on a reference page, linked from the guide. Give a niche feature its own page.
+- **Revise before adding.** A new feature changes the sentence or example that covers it; don't append a bullet per PR. If a page outgrows its topic, split it.
+
+Pages under `docs/development/` are for contributors and may describe internals. Benchmark pages report the setup behind their numbers.
