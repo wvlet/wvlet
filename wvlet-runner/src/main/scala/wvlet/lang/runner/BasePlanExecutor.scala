@@ -271,8 +271,7 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
       val plan = q.plan
       if finalQuery.exists(_ eq q) then
         report(executeQueryAllRows(plan))
-      else if tested.exists(_ eq q) || failing.exists(_ eq q) then
-        // The first rows may come before the row that fails
+      else if tested.exists(_ eq q) then
         val all = executeQueryAllRows(plan)
         // Display and return only the first rows, and keep all of them for the tests
         val shown = report(

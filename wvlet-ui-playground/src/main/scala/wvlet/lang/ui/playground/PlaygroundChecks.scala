@@ -87,8 +87,6 @@ class PlaygroundChecks(
     case Query(r: Relation)
     case Test(t: TestRelation)
     case DebugBlock(d: Debug, steps: Seq[Step])
-    // A step that isn't run here. A test after it can't expect the error of an earlier query
-    case Skipped
 
   // A query result, run on first use: tests of the same query share one run
   private class Pending(val r: Relation):
@@ -118,7 +116,7 @@ class PlaygroundChecks(
 
   private def hasCheck(s: Step): Boolean =
     s match
-      case _: Step.Query | Step.Skipped =>
+      case _: Step.Query =>
         false
       case _ =>
         true
@@ -133,26 +131,20 @@ class PlaygroundChecks(
         Seq(Step.Test(t))
       case ExecuteDebug(d, debugPlan) =>
         Seq(Step.DebugBlock(d, flatten(debugPlan)))
-      case ExecuteNothing =>
-        Nil
       // Saves, commands, and vals have side effects or are already defined by the run
       case _ =>
-        Seq(Step.Skipped)
+        Nil
 
   // Run steps in order; returns the last query result, for a debug block to show
   private def runSteps(steps: Seq[Step], out: mutable.Builder[Check, Seq[Check]])(using
       Context
   ): Option[Pending] =
     var last: Option[Pending] = None
-    var skipped               = false
     steps.foreach {
-      case Step.Skipped =>
-        skipped = true
       case Step.Query(r) =>
         last = Some(Pending(r))
-        skipped = false
       case Step.Test(t) =>
-        out += test(t, last.filterNot(_ => skipped && TestEvaluator.readsError(t)))
+        out += test(t, last)
       case Step.DebugBlock(d, inner) =>
         val nested = Seq.newBuilder[Check]
         val result = runSteps(inner, nested)

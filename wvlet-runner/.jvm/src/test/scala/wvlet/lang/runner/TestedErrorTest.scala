@@ -175,6 +175,15 @@ class TestedErrorTest extends UniTest:
       )
     }
 
+    test(s"don't expect the error of a part whose statement succeeds: ${name}") {
+      val part = "from [['1'], ['x']] as t(a)\nselect a, a::int as b"
+      // Without the test, the filter runs before the cast
+      passes(s"${part}\nwhere a = '1'")
+      fails(s"${part}\ntest _.error should contain 'ould not convert'\nwhere a = '1'")(
+        "ould not convert"
+      )
+    }
+
     test(s"don't expect errors of names and types: ${name}") {
       for q <- Seq("from no_such_table", "from [[1]] as t(a)\nselect no_such_function(a) as b") do
         fails(s"${q}\ntest _.error should contain 'no_such'")("no_such")
@@ -220,6 +229,30 @@ class TestedErrorTest extends UniTest:
     isDataError(Sent.Engine, StatusCode.INVALID_ARGUMENT.newException("x")) shouldBe true
     isDataError(Sent.Engine, IllegalStateException("x")) shouldBe false
     isDataError(Sent.Database, RuntimeException()) shouldBe false
+  }
+
+  test("don't expect an error of preparing a query after an earlier expected one") {
+    val profile  = Profile.defaultDuckDBProfile
+    var prepare  = false
+    val provider = ConnectorProvider(workEnv)
+    val executor =
+      new QueryExecutor(provider, profile, workEnv):
+        override protected def executeQuery(plan: wvlet.lang.model.plan.LogicalPlan)(using
+            wvlet.lang.compiler.Context
+        ): QueryResult =
+          if prepare then
+            throw StatusCode.INVALID_ARGUMENT.newException("Could not convert")
+          else
+            super.executeQuery(plan)
+    val q =
+      "from [['x']] as t(a)\nselect a::int as b\ntest _.error should contain 'ould not convert'"
+    runOn(executor, profile, q).getError shouldBe None
+    prepare = true
+    intercept[wvlet.lang.api.WvletLangException] {
+      runOn(executor, profile, q)
+    }
+    executor.close()
+    provider.close()
   }
 
   test("take the diagnosis from a message") {
