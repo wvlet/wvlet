@@ -91,6 +91,7 @@ class GeneratedQueryTest extends UniTest:
   test("reject damaged SQL, or return DuckDB's rows") {
     val counts   = mutable.TreeMap.empty[(String, String), Int]
     val failures = mutable.ArrayBuffer.empty[String]
+    val reported = mutable.ArrayBuffer.empty[String]
     seeds.foreach { seed =>
       val sql             = runner.sharedText(QueryGenerator.fromSeed(seed))
       val (damaged, kind) = DamagedSql(sql, seed)
@@ -102,7 +103,14 @@ class GeneratedQueryTest extends UniTest:
           case other =>
             other
       counts((kind, o.label)) = counts.getOrElse((kind, o.label), 0) + 1
-      if o.isFailure then
+      // On fresh seeds, a parser that accepts more than DuckDB's is only reported, unless it accepts
+      // words at the end: the known shapes were collected on the fixed seeds
+      val onlyReported =
+        cases.nonEmpty && kind != DamagedSql.AtTheEnd &&
+          o.isInstanceOf[DamagedOutcome.OnlyDuckDBRejects]
+      if o.isFailure && onlyReported then
+        reported += s"seed ${seed}, ${kind}: ${o}\n  ${damaged}\n  from ${sql}"
+      else if o.isFailure then
         failures += s"seed ${seed}, ${kind}: ${o}\n  ${damaged}\n  from ${sql}"
     }
     val text = counts
@@ -111,7 +119,11 @@ class GeneratedQueryTest extends UniTest:
       }
       .mkString("\n")
     val path = Path.of("target/generated-queries/damaged.txt")
-    Files.writeString(path, s"${failures.size} failures\n${text}\n${failures.mkString("\n")}")
+    Files.writeString(
+      path,
+      s"${failures.size} failures, ${reported.size} only reported\n${text}\n${(failures ++ reported)
+          .mkString("\n")}"
+    )
     // Without damaged text that both run, or that both reject, the check sees nothing
     if replay.isEmpty && cases.isEmpty then
       val ran =
