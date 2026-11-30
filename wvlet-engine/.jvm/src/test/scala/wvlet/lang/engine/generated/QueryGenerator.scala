@@ -270,7 +270,10 @@ object QueryGenerator:
           case E.IsNull(x, n) =>
             List(E.IsNull(x, !n))
           case E.In(x, vs, n) =>
-            List(E.In(x, vs, !n), E.In(x, const(x.t) :: vs.drop(1), n))
+            List(
+              E.In(x, vs, !n),
+              E.In(x, List(const(x.t)).filterNot(KnownDifferences.inListAvoids) ++ vs.drop(1), n)
+            )
           case E.Like(x, p, n) =>
             List(E.Like(x, p, !n), E.Like(x, pick(patterns), n))
           case E.And(l, rt) =>
@@ -355,7 +358,12 @@ object QueryGenerator:
               .flatMap((a, i) => nearMiss(a).map(x => E.Call(f, args.updated(i, x), t)))
           case _ =>
             Nil
-      val candidates = (changed ++ arguments).filter(_ != e)
+      val candidates = (changed ++ arguments).filter {
+        case E.In(_, Nil, _) =>
+          false
+        case x =>
+          x != e
+      }
       Option.when(candidates.nonEmpty)(pick(candidates))
 
     end nearMiss

@@ -162,12 +162,35 @@ object SeededFaults:
       E.Exists(s, !n)
     }
 
+  /** A subquery without the conjuncts that read a column of the outer query */
+  private def uncorrelated(s: Query): Query =
+    val own                      = s.from.columns.map(c => c.rel -> c.name).toSet
+    def conjuncts(e: E): List[E] =
+      e match
+        case E.And(l, r) =>
+          conjuncts(l) ++ conjuncts(r)
+        case x =>
+          List(x)
+    def readsOuter(e: E): Boolean =
+      var found = false
+      e.foreach {
+        case E.Col(rel, n, _, _) if !own((rel, n)) =>
+          found = true
+        case _ =>
+      }
+      found
+    s.copy(where =
+      s.where.flatMap(w => conjuncts(w).filterNot(readsOuter).reduceOption(E.And(_, _)))
+    )
+
   def dropCorrelation(q: Query): Query =
     mapExprs(q) {
       case E.InQuery(e, s, n) =>
-        E.InQuery(e, s.copy(where = None), n)
+        E.InQuery(e, uncorrelated(s), n)
       case E.Exists(s, n) =>
-        E.Exists(s.copy(where = None), n)
+        E.Exists(uncorrelated(s), n)
+      case E.Scalar(s, t) =>
+        E.Scalar(uncorrelated(s), t)
     }
 
   /** The second of a near-miss pair evaluated as the first, as when their identities collide */

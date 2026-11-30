@@ -95,7 +95,7 @@ object DamagedSql:
 
   /** SqlParser never returns from a type whose parentheses don't close */
   def hangs(sql: String): Boolean =
-    """as \w+ \( (?!\d+ (?:, \d+ )?\))""".r.findFirstIn(sql).isDefined
+    """cast \( [^()]* as \w+ \( (?!\d+ (?:, \d+ )?\))""".r.findFirstIn(sql).isDefined
 
   private val shapes = List(
     "an unknown type" ->
@@ -104,8 +104,9 @@ object DamagedSql:
       """(?<!as )\b(?!(?:date|timestamp|like|then|else|when|and|or|by|select|between|distinct|not|in|case)\b)[a-z]+ '\d{4}-"""
         .r,
     "NULLS without FIRST or LAST" -> """\bnulls (?!first\b|last\b)|\bnulls$""".r,
-    "a list without a comma"      ->
-      """(?:[\d')]|\b(?:true|false)|\b[rsq]\d+\.\w+) (?:cast \(|select\b|true\b|false\b|'|\d|- \d|[rsq]\d+\.\w)"""
+    // Only inside a list: elsewhere, adjacent operands are text that a parser may have dropped
+    "a list without a comma" ->
+      """\bin \( (?:(?!\bselect\b)(?:cast \( [^()]*(?:\([^()]*\) )?\)|[^()]))*?(?:[\d')]|\b(?:true|false)) (?:cast \(|true\b|false\b|'|\d|- \d|[rsq]\d+\.\w)"""
         .r,
     "a list with an empty item"   -> """, ,""".r,
     "an unknown column in EXISTS" -> """exists \( select (?!s\d+\.\w+ as c\d+ from\b)""".r,
