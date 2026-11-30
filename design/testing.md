@@ -50,6 +50,18 @@ Run one spec file with `./sbt "runnerJVM/testOnly *RunnerSpecBasic -- spec:basic
 - Two families of queries: seeds below 3,700 are of `QueryGenerator` alone and keep their queries, and from there on every even seed is of `SharingGenerator`. It puts an expression and near misses of it (one thing changed, at any depth) where an engine may merge them: aggregates and FILTER, group keys, windows, OR branches, readers of one CTE, subqueries over one table. A new place where the engine matches expressions gets its shape there. Damaged SQL is of the first family only.
 - A new node of the query AST goes into `OracleSql`, `PlainSql`, and `WvletFlow`, and gets a seeded fault in `SeededFaults` when its meaning can be dropped.
 
+## sqllogictest corpora
+
+`SqliteLogicTest` (JVM, `logictest/`) runs the sqllogictest files of SQLite that DataFusion keeps, at a pinned commit: queries and expected rows written by others, so the rows pass neither through our parser nor through DuckDB. DuckDB runs the statements and writes the tables to Parquet, and the engine runs the queries as SQL.
+
+- PRs run the sample under `src/test/resources/logic-tests`, and `SltRunnerTest`, which checks that the suite can fail. The whole corpus is too heavy for PRs: `logic-tests.yml` fetches it by git and runs it nightly and on dispatch (`gh workflow run logic-tests.yml --ref <branch>`), and it isn't part of "CI passed". Locally: `WVLET_SLT_FULL=1 ./sbt "engineJVM/testOnly *SqliteLogicTest"`, with `WVLET_SLT_WORKERS=<n>` for the number of JVMs, and `WVLET_SLT_SQLITE=<folder>` for a copy of the files. Workers are JVMs, not threads: compiling on several threads of one JVM isn't safe.
+- A failure prints the file, line, SQL, both results, and the command that replays the query. `target/logic-tests/sqlite.txt` counts every outcome, with an example of each reason.
+- Only "compared" is evidence. Empty and all-NULL results, rejections, exceptions, and skips (each by reason), and time-outs are counted apart. Rejections and exceptions don't fail: a query that stops working lowers `SltFloors`, the compared queries per folder, which only go up.
+- These fail: rows that differ, the same values in a column of another type class, a time-out, and a file that disagrees with both the engine and DuckDB. DuckDB is asked only when the engine's result isn't the file's. For that last kind the query also runs on DuckDB under the rules of the file's database (`SltDialect.rules`, e.g. integer division), and the report says whether one gives the file's rows and types.
+- A query is skipped when it names a relation that isn't what the file says: a view, a table with types that Parquet changes, or anything in a statement that went other than the file says. An unknown directive or control skips the rest of the file, because it may change what later records mean.
+- The files aren't SQLite's word everywhere: DataFusion replaced results by its own errors, types, and in places values. Queries that expect its errors are skipped.
+- `SltAccepted` holds the differences that don't fail, each with a narrow rule, a reason, and a ceiling in `SltFloors` that only goes down. Adding one needs the maintainer's approval.
+
 ## Bug replay and mutants
 
 `replay/run.py` puts known wrong-result bugs and semantic mutants back on main, one at a time, and reports which tests notice. It is run by hand, not in CI; `--generated` runs only the generated queries, and counts only rows that differ or one side failing; see [`replay/README.md`](../replay/README.md) for the commands and [the first baseline](../plans/2026-11-29-bug-replay-baseline.md) for the results.

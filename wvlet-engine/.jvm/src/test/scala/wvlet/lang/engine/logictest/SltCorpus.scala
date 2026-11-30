@@ -1,0 +1,114 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.engine.logictest
+
+import java.nio.file.Files
+import java.nio.file.Path
+
+/** Where the files come from. Commits are pinned, and git checks what it fetches by its hash */
+object SltCorpus:
+  private val SqliteRepo   = "https://github.com/apache/datafusion-testing.git"
+  private val SqliteCommit = "64e2529880aeefb81844ea0de26548332086379d"
+
+  private val resources = Path.of("wvlet-engine/.jvm/src/test/resources/logic-tests")
+
+  /** The records that pull requests run, see README.md beside them */
+  val sqliteSample: Path = resources.resolve("sqlite")
+
+  /** The whole corpus, fetched once. `WVLET_SLT_SQLITE` names a folder that has it */
+  def sqlite(): Path =
+    sys.env.get("WVLET_SLT_SQLITE") match
+      case Some(dir) =>
+        Path.of(dir)
+      case None =>
+        fetch("sqlite", SqliteRepo, SqliteCommit).resolve("data/sqlite")
+
+  private def fetch(name: String, repo: String, commit: String): Path =
+    val dir  = Path.of("target/logic-tests/corpora").resolve(s"${name}-${commit.take(10)}")
+    val done = dir.resolve(".fetched")
+    if !Files.exists(done) then
+      Files.createDirectories(dir)
+      git(dir, "init", "-q")
+      git(dir, "fetch", "-q", "--depth", "1", repo, commit)
+      git(dir, "-c", "advice.detachedHead=false", "checkout", "-q", "--force", commit)
+      Files.writeString(done, commit)
+    dir
+
+  private def git(dir: Path, args: String*): Unit =
+    val command = "git" +: args
+    val code    = ProcessBuilder(command*).directory(dir.toFile).inheritIO().start().waitFor()
+    if code != 0 then
+      throw IllegalStateException(s"${command.mkString(" ")} failed with ${code}")
+
+end SltCorpus
+
+/** The numbers of compared queries and of accepted differences, per folder of a corpus */
+object SltFloors:
+  // Measured on aarch64, the whole corpus
+  val sqlite: Map[String, Int] = Map(
+    "."                    -> 5651,
+    "index/between"        -> 80390,
+    "index/commute"        -> 336384,
+    "index/in"             -> 79495,
+    "index/orderby"        -> 226140,
+    "index/orderby_nosort" -> 263970,
+    "index/random"         -> 24810,
+    "index/view"           -> 25440,
+    "random/aggregates"    -> 589030,
+    "random/expr"          -> 595486,
+    "random/groupby"       -> 80445,
+    "random/select"        -> 757664
+  )
+
+  val sqliteAccepted: Map[String, Int] = Map(
+    "the file follows another rule"           -> 315586,
+    "a cast to integer truncates in the file" -> 1,
+    "FLOAT8 is an unknown type"               -> 744,
+    "INT overflow"                            -> 4,
+    "-0.0 is not 0"                           -> 3
+  )
+
+  val sqliteSample: Map[String, Int] = Map(
+    "."                    -> 1183,
+    "index/between"        -> 290,
+    "index/commute"        -> 280,
+    "index/in"             -> 150,
+    "index/orderby"        -> 280,
+    "index/orderby_nosort" -> 180,
+    "index/view"           -> 200,
+    "random/aggregates"    -> 574,
+    "random/expr"          -> 663,
+    "random/groupby"       -> 431,
+    "random/select"        -> 422
+  )
+
+  val sqliteSampleAccepted: Map[String, Int] = Map("the file follows another rule" -> 310)
+
+  def below(actual: Map[String, Int], floors: Map[String, Int]): List[String] = floors
+    .toList
+    .sorted
+    .collect {
+      case (k, n) if actual.getOrElse(k, 0) < n =>
+        s"${k}: ${actual.getOrElse(k, 0)} compared, fewer than ${n}"
+    }
+
+  def above(actual: Map[String, Int], ceilings: Map[String, Int]): List[String] = actual
+    .toList
+    .sorted
+    .collect {
+      case (k, n) if n > ceilings.getOrElse(k, 0) =>
+        s"${k}: ${n} accepted differences, more than ${ceilings.getOrElse(k, 0)}"
+    }
+
+end SltFloors

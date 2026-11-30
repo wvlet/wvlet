@@ -1,0 +1,40 @@
+name: Logic tests
+
+# The whole sqllogictest corpus of SQLite, kept out of pull requests because of its time. See
+# design/testing.md.
+# To check a branch: gh workflow run logic-tests.yml --ref <branch>
+on:
+  schedule:
+    - cron: '0 21 * * *'
+  workflow_dispatch:
+  # TEMPORARY: one run before the merge
+  push:
+    branches: ['internal/sqllogictest-sqlite-20261129_233002']
+
+permissions:
+  contents: read
+
+jobs:
+  logic_tests:
+    name: Logic tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: 'temurin'
+          java-version: '25'
+      - uses: ./.github/actions/sbt-cache
+      - name: SQLite
+        run: ./sbt "engineJVM/testOnly *SqliteLogicTest"
+        env:
+          WVLET_SLT_FULL: '1'
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: logic-tests
+          path: |
+            target/logic-tests/*.txt
+            target/logic-tests/*/*.log
+          if-no-files-found: ignore

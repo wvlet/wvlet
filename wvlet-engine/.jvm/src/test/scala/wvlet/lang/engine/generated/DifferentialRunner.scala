@@ -18,6 +18,7 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.*
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.EngineConformance
+import wvlet.lang.engine.EngineResult
 import wvlet.lang.engine.EngineTPCHBench
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.vector.PType
@@ -181,44 +182,10 @@ class DifferentialRunner(
     conn.close()
     Files.walk(dir).sorted(java.util.Comparator.reverseOrder()).forEach(p => Files.delete(p))
 
-  /** Run `body` on a thread that is interrupted at the deadline */
   private def timed(onTimeout: () => Unit)(body: => Ran): Ran =
-    val result = AtomicReference[Ran](Ran.TimedOut)
-    val t      = Thread(() =>
-      try
-        result.set(body)
-      catch
-        case e: Throwable =>
-          result.set(Ran.Failed(messageOf(e), e))
-    )
-    t.setDaemon(true)
-    t.start()
-    t.join(timeoutMillis)
-    if t.isAlive then
-      onTimeout()
-      t.interrupt()
-      t.join(5000)
-      if t.isAlive then
-        // It still uses the engine or the connection: later results couldn't be trusted
-        throw IllegalStateException("A timed-out query doesn't stop")
-      Ran.TimedOut
-    else
-      result.get()
+    DifferentialRunner.timed(timeoutMillis)(onTimeout)(body)
 
-  def duckdb(sql: String): Ran =
-    val st = conn.createStatement()
-    try
-      timed(() => st.cancel()) {
-        val rs    = st.executeQuery(sql)
-        val md    = rs.getMetaData
-        val n     = md.getColumnCount
-        val types = (1 to n).map(i => duckdbClass(md.getColumnTypeName(i)))
-        val rows  = Seq.newBuilder[Seq[Any]]
-        while rs.next() do
-          rows += (1 to n).map(i => canonical(EngineConformance.readJdbc(rs, i)))
-        Ran.Ok(Rows(types, rows.result()))
-      }
-    finally st.close()
+  def duckdb(sql: String): Ran = DifferentialRunner.duckdb(conn, sql, timeoutMillis)
 
   def expected(q: Query): Ran =
     val sql = oracle(q)
@@ -263,19 +230,7 @@ class DifferentialRunner(
   private def runEngine(unit: CompilationUnit): Ran =
     timed(() => ()) {
       compiled(unit) { rel =>
-        val res = engine.execute(rel)
-        Ran.Ok(
-          Rows(
-            res.schema.types.map(engineClass).toSeq,
-            res
-              .rows
-              .map(r =>
-                r.indices
-                  .map(i => canonical(EngineConformance.normalizeEngine(r(i), res.schema(i).ptype)))
-              )
-              .toSeq
-          )
-        )
+        Ran.Ok(engineRows(engine.execute(rel)))
       }
     }
 
@@ -548,6 +503,55 @@ class DifferentialRunner(
 end DifferentialRunner
 
 object DifferentialRunner:
+  /** Run `body` on a thread that is interrupted at the deadline */
+  def timed(timeoutMillis: Long)(onTimeout: () => Unit)(body: => Ran): Ran =
+    val result = AtomicReference[Ran](Ran.TimedOut)
+    val t      = Thread(() =>
+      try
+        result.set(body)
+      catch
+        case e: Throwable =>
+          result.set(Ran.Failed(messageOf(e), e))
+    )
+    t.setDaemon(true)
+    t.start()
+    t.join(timeoutMillis)
+    if t.isAlive then
+      onTimeout()
+      t.interrupt()
+      t.join(5000)
+      if t.isAlive then
+        // It still uses the engine or the connection: later results couldn't be trusted
+        throw IllegalStateException("A timed-out query doesn't stop")
+      Ran.TimedOut
+    else
+      result.get()
+
+  def duckdb(conn: Connection, sql: String, timeoutMillis: Long): Ran =
+    val st = conn.createStatement()
+    try
+      timed(timeoutMillis)(() => st.cancel()) {
+        val rs    = st.executeQuery(sql)
+        val md    = rs.getMetaData
+        val n     = md.getColumnCount
+        val types = (1 to n).map(i => duckdbClass(md.getColumnTypeName(i)))
+        val rows  = Seq.newBuilder[Seq[Any]]
+        while rs.next() do
+          rows += (1 to n).map(i => canonical(EngineConformance.readJdbc(rs, i)))
+        Ran.Ok(Rows(types, rows.result()))
+      }
+    finally st.close()
+
+  def engineRows(res: EngineResult): Rows = Rows(
+    res.schema.types.map(engineClass).toSeq,
+    res
+      .rows
+      .map(r =>
+        r.indices.map(i => canonical(EngineConformance.normalizeEngine(r(i), res.schema(i).ptype)))
+      )
+      .toSeq
+  )
+
   def messageOf(e: Throwable): String = Option(e.getMessage)
     .getOrElse(e.getClass.getName)
     .linesIterator
