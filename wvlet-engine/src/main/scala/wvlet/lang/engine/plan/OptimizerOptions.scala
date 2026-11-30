@@ -1468,6 +1468,15 @@ enum Optimization(val name: String):
   case UnspillUnevictedBuild extends Optimization("unspill_unevicted_build")
 
   /**
+    * A hash join build that is refused memory returns what its buffered rows reserve before it
+    * makes its spilled state, whose Bloom filter takes 64 MB at heaps from about 10 GB. Until then
+    * the query is over its spill threshold, and a build read at the same time is refused and writes
+    * out its partitions while it holds nothing to give up. In TPC-H q9 at SF100 with 10 to 14 GB
+    * heaps, the small partsupp build was in about 4% of the runs. Changes no plan
+    */
+  case ReleaseInputBeforeSpill extends Optimization("release_input_before_spill")
+
+  /**
     * The spill tail of a pipeline over several spilled join builds (`spill_join`) and no right /
     * full join runs in stages, one per spilled build from the lowest join up, each as one task per
     * evicted partition, instead of joining every partition of every build on one thread. TPC-DS q78

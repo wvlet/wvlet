@@ -131,6 +131,8 @@ trait PhysicalSteps:
       j.withParallelBloomFill(false)
     if !enabled(Optimization.SpilledBuildRowFilter) then
       j.withSpilledRowFilters(false)
+    if !enabled(Optimization.ReleaseInputBeforeSpill) then
+      j.withReleaseBeforeSpill(false)
     if !enabled(Optimization.UnspillUnevictedBuild) then
       j.withUnspillUnevicted(false)
 

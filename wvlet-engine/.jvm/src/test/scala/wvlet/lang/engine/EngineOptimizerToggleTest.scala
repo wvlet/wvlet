@@ -402,6 +402,9 @@ class EngineOptimizerToggleTest extends UniTest:
     // SpilledBuildTest checks the spilled build's filters
     Optimization.SpilledBuildRowFilter ->
       "Changes which per-row filter a spilled join build sets, not the plan",
+    // SpilledBuildTest checks what a second build gets meanwhile
+    Optimization.ReleaseInputBeforeSpill ->
+      "Changes when a refused join build returns its reservation, not the plan",
     // SpilledBuildTest checks which builds return to memory
     Optimization.UnspillUnevictedBuild ->
       "Changes which join builds count as spilled, not the plan",
