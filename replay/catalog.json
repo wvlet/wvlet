@@ -171,19 +171,19 @@
       "ScalarSubqueryEmptyTest: read a constant"
     ]
   },
-  "bugs/NNNN-exists-over-aggregate": {
+  "bugs/2713-exists-over-aggregate": {
     "own": [
       "ScalarSubqueryEmptyTest: hold EXISTS",
       "DecorrelateConformanceTest: return the model's rows for EXISTS over an aggregation"
     ]
   },
-  "bugs/NNNN-exists-mark-over-aggregate": {
+  "bugs/2713-exists-mark-over-aggregate": {
     "own": [
       "ScalarSubqueryEmptyTest: hold EXISTS",
       "DecorrelateConformanceTest: return the model's rows for EXISTS over an aggregation"
     ]
   },
-  "bugs/NNNN-volatile-value-over-no-rows": {
+  "bugs/2713-volatile-value-over-no-rows": {
     "own": [
       "ScalarSubqueryEmptyTest: evaluate a volatile"
     ]
