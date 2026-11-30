@@ -101,10 +101,12 @@ object EnginePlanGolden:
       engine.catalog.registerParquet(t, s"${data}/${t}.parquet", BenchmarkKeys.of(suite.name, t))
     )
 
-    private val conformance = EngineConformance(suite.specPath, Nil, register)
+    // Only compiles the queries: each `plans` call has an engine of its own
+    private val conformance = EngineConformance(suite.specPath, Nil, _ => ())
 
-    // Plan file name -> the queries in the file
-    private val queries: Seq[(String, Seq[(Relation, Context)])] = conformance
+    // Plan file name -> the queries in the file. Lazy, so that the owner can close this when a query
+    // fails to compile
+    private lazy val queries: Seq[(String, Seq[(Relation, Context)])] = conformance
       .units
       .map { unit =>
         s"${unit.sourceFile.fileName.stripSuffix(".wv")}.plan" ->
