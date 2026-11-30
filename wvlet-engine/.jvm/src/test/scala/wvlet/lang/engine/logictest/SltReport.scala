@@ -26,6 +26,9 @@ class SltReport:
   val counts   = mutable.TreeMap.empty[(String, String, String), Int]
   val failures = mutable.ArrayBuffer.empty[SltResult]
 
+  // Every difference of a corpus whose differences are listed, also the accepted ones
+  private val differences = mutable.TreeMap.empty[(String, Int, String, String), (Int, SltResult)]
+
   // Shares of the corpus without a result: not evidence of anything
   val unfinished = mutable.ArrayBuffer.empty[String]
 
@@ -49,6 +52,9 @@ class SltReport:
       examples.getOrElseUpdate((r.outcome.label, reason), r)
     if accepted.isEmpty && SltReport.fails(r.outcome) then
       failures += r
+    if SltReport.fails(r.outcome) && SltKnown.lists(r.file) then
+      val k = (r.file, r.line, r.outcome.label, SltKnown.key(r))
+      differences(k) = (differences.get(k).map(_._1).getOrElse(0) + 1, r)
 
   def merge(other: SltReport): Unit =
     other
@@ -58,6 +64,11 @@ class SltReport:
       }
     failures ++= other.failures
     unfinished ++= other.unfinished
+    other
+      .differences
+      .foreach { case (k, (n, r)) =>
+        differences(k) = (differences.get(k).map(_._1).getOrElse(0) + n, r)
+      }
     other.examples.foreach((k, r) => examples.getOrElseUpdate(k, r))
 
   def count(label: String): Int =
@@ -83,12 +94,14 @@ class SltReport:
           0
       )(_ + _)
 
+  private lazy val accepting = SltAccepted.all.map(_.name).toSet ++ SltKnown.entries.map(_.cause)
+
   /** How often a difference the maintainer accepted was seen */
   def accepted: Map[String, Int] =
     counts
       .toSeq
       .collect {
-        case ((_, _, reason), n) if SltAccepted.all.exists(_.name == reason) =>
+        case ((_, _, reason), n) if accepting.contains(reason) =>
           (reason, n)
       }
       .groupMapReduce(_._1)(_._2)(_ + _)
@@ -147,6 +160,18 @@ class SltReport:
 
   end summary
 
+  /** The entries [[SltKnown]] would have, with the cause it has, and the SQL and the detail */
+  def writeDifferences(path: Path): Unit =
+    def field(s: String) = s.replaceAll("\\s+", " ")
+    val lines            = differences
+      .toSeq
+      .map { case ((f, l, label, key), (n, r)) =>
+        val cause = SltKnown.causeOf(r).getOrElse("new")
+        Seq(cause, f, l.toString, label, key, n.toString, field(r.outcome.detail), field(r.sql))
+          .mkString("\t")
+      }
+    Files.write(path, lines.asJava)
+
   /** The report as lines a worker hands to its parent */
   def write(path: Path): Unit =
     def field(s: String) = s.replace("\\", "\\\\").replace("\t", "\\t").replace("\n", "\\n")
@@ -160,8 +185,13 @@ class SltReport:
         .map { (kind, reason, r) =>
           Seq(kind, reason, r.file, r.line.toString, r.sql, r.outcome.label, r.outcome.detail)
         }
+    val ds = differences
+      .toSeq
+      .map { case ((f, l, label, key), (n, r)) =>
+        Seq("difference", key, n.toString, f, l.toString, r.sql, label, r.outcome.detail)
+      }
     // The last line shows that the worker got there
-    Files.write(path, ((cs ++ rs).map(_.map(field).mkString("\t")) :+ "end").asJava)
+    Files.write(path, ((cs ++ rs ++ ds).map(_.map(field).mkString("\t")) :+ "end").asJava)
 
 end SltReport
 
@@ -178,7 +208,7 @@ object SltReport:
     o match
       case _: (SltOutcome.Differs | SltOutcome.OtherClass | SltOutcome.OnlyFileDiffers) =>
         true
-      case SltOutcome.TimedOut =>
+      case SltOutcome.TimedOut | SltOutcome.Accepted(_) =>
         true
       case _ =>
         false
@@ -218,6 +248,9 @@ object SltReport:
           report.examples((r.outcome.label, reason)) = r
         case "failure" :: _ :: rest =>
           report.failures += result(rest)
+        case "difference" :: key :: n :: rest =>
+          val r = result(rest)
+          report.differences((r.file, r.line, r.outcome.label, key)) = (n.toInt, r)
         case other =>
           throw IllegalStateException(s"Unknown line: ${other}")
       }
@@ -242,6 +275,8 @@ object SltReport:
               SltOutcome.OtherClass(detail)
             case "only the file differs" =>
               SltOutcome.OnlyFileDiffers(detail)
+            case l if l == SltOutcome.Accepted("").label =>
+              SltOutcome.Accepted(detail)
             case _ =>
               SltOutcome.Differs(detail)
         SltResult(file, line.toInt, sql, o)

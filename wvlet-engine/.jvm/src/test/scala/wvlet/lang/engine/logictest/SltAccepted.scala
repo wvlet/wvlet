@@ -106,7 +106,7 @@ object SltAccepted:
 
   def reasonOf(r: SltResult): Option[String] =
     if SltReport.fails(r.outcome) then
-      all.find(_.matches(r)).map(_.name)
+      all.find(_.matches(r)).map(_.name).orElse(SltKnown.causeOf(r))
     else
       None
 

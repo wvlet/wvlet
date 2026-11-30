@@ -1,0 +1,363 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.engine.logictest
+
+import wvlet.lang.engine.generated.Rows
+import wvlet.lang.engine.plan.Interval
+
+import java.util.regex.Pattern
+import scala.util.matching.Regex
+
+/** The sqllogictest files of DuckDB, of the version the tests run */
+object DuckDBDialect extends SltDialect:
+  def name: String          = "duckdb"
+  def suffixes: Seq[String] = Seq(".test")
+  def format: SltFormat     = SltFormat.DuckDB
+
+  override def fileIsDuckDBs: Boolean = true
+
+  // "true" is a condition on a loop's variable that holds
+  def databases: Set[String]       = Set("duckdb", "true")
+  def rewrite(sql: String): String = sql
+
+  def skip(q: SltRecord.Query): Option[String] =
+    q.expected match
+      case Expected.Lines(Seq(one)) if one.startsWith("<FILE>:") =>
+        Some("the rows are in another file")
+      case Expected.Lines(Nil) if q.label.isDefined =>
+        Some("the rows are those of the label's other queries")
+      case _ =>
+        None
+
+  def skipErrors: Option[String] = None
+
+  def provides(requirement: String): Boolean =
+    requirement.split("\\s+").toList match
+      case "vector_size" :: n :: _ =>
+        n.toIntOption.exists(_ <= 2048)
+      case "exact_vector_size" :: n :: _ =>
+        n == "2048"
+      case "block_size" :: n :: _ =>
+        n == "262144"
+      case r :: _ =>
+        provided(r)
+      case Nil =>
+        false
+
+  private val provided = Set(
+    "parquet",
+    "json",
+    "icu",
+    "core_functions",
+    "skip_reload",
+    "noforcestorage",
+    "no_force_storage",
+    "no_alternative_verify",
+    "no_vector_verification",
+    "no_latest_storage",
+    "notwindows",
+    "notmingw",
+    "64bit",
+    "strinline"
+  )
+
+  def rules: List[(String, String, String)]                                      = Nil
+  def typeRule(sql: String): Option[(String, (Char, Option[String]) => Boolean)] = None
+
+  /** DuckDB's letters give the number of columns only: the types are asked of DuckDB */
+  def classes(letter: Char): Set[String] = Set.empty
+
+  def render(value: Any): String = SqliteDialect.render(value)
+
+  // Settings that change how DuckDB runs a query, not what it means
+  private val harmless: Regex = (
+    "threads|memory_limit|max_memory|variable|disabled_optimizers|(enable|disable)_optimizer|" +
+      "(enable|disable)_verification|verify_.*|debug_.*|(enable|disable)_profiling|profiling_.*|" +
+      "profile_output|tracked_metrics|explain_output|.*checkpoint.*|force_compression|force_bitpacking_mode|" +
+      "preserve_insertion_order|temp_directory|max_temp_directory_size|immediate_transaction_mode|" +
+      "index_scan_.*|.*_threshold|max_vacuum_tasks|max_execution_time|" +
+      "read_ahead_depth|.*variant_.*shredding.*|lambda_syntax|late_materialization_max_rows|" +
+      "prefer_range_joins|async_threads|(enable|disable)_progress_bar|storage_compatibility_version|" +
+      "max_expression_depth|operator_memory_limit|delim_join_as_cte|experimental_metadata_reuse|" +
+      "table_info|show_tables|database_list|storage_info|parquet_.*|enable_external_access|" +
+      "enable_object_cache|enable_external_file_cache|autoload_known_extensions|version|database_size|" +
+      "autoinstall_known_extensions|allowed_.*|secret_directory|perfect_ht_.*|enable_checkpoint.*"
+  ).r
+
+  private val Setting =
+    "(?i)^(?:\\s|--[^\\n]*\\n)*(set|reset|pragma|use)\\s+(?:(?:global|session|local)\\s+)?\"?(\\w+)"
+      .r
+
+  /** The setting a statement changes, and whether it is reset, unless a query means the same */
+  def setting(sql: String): Option[(String, Boolean)] = Setting
+    .findFirstMatchIn(sql)
+    .map(m => (m.group(1).toLowerCase, m.group(2).toLowerCase))
+    .flatMap {
+      case (_, name) if Default.findFirstIn(sql).isDefined =>
+        Some((name, true))
+      case ("use", _) =>
+        Some(("use", false))
+      case (_, name) if harmless.matches(name) =>
+        None
+      case (verb, name) =>
+        Some((name, verb == "reset"))
+    }
+
+  private val Logs = "(?i)(enable|disable|truncate)_logging|enable_profil|profiling_(mode|output)".r
+
+  def logs(sql: String): Boolean = Logs.findFirstIn(sql).isDefined
+
+  // What the settings are anyway
+  private val Default =
+    ("(?i)(calendar\\W+gregorian\\b|timezone\\W+UTC\\b|default_null_order\\W+nulls_last)").r
+
+  private val comments = "(?s)--[^\\n]*|/\\*.*?\\*/".r
+  private val text     = "(?s)'(?:[^']|'')*'".r
+  private val Read     = "(?i)^[\\s(]*(select|with|from|values|table|pivot|unpivot)\\b".r
+  private val Change   =
+    "(?i)\\b(insert\\s+into|update\\s+\\S+\\s+set|delete\\s+from|merge\\s+into)\\b".r
+
+  /** Whether a text only reads. DuckDB's files also give statements as queries, e.g. EXPLAIN */
+  def isRead(sql: String): Boolean =
+    val bare = text.replaceAllIn(comments.replaceAllIn(sql, " "), "''")
+    Read.findFirstIn(bare).isDefined && Change.findFirstIn(bare).isEmpty &&
+    !bare.trim.stripSuffix(";").contains(';')
+
+  /** The text with strings and what is in parentheses left out */
+  private def outside(sql: String): String =
+    val bare  = text.replaceAllIn(comments.replaceAllIn(sql, " "), "''")
+    val sb    = StringBuilder()
+    var depth = 0
+    bare.foreach { c =>
+      if c == '(' then
+        depth += 1
+      else if c == ')' then
+        depth -= 1
+      else if depth == 0 then
+        sb += c
+    }
+    sb.result()
+
+  /** Whether the rows of the whole query have an order */
+  def ordered(sql: String): Boolean = "(?i)\\border\\s+by\\b".r.findFirstIn(outside(sql)).isDefined
+
+  /** What the files' values stand for: how DuckDB's own runner reads them (result_helper.cpp) */
+  def compare(q: SltRecord.Query, types: Seq[String], rows: Seq[Seq[String]]): Option[String] =
+    val width  = types.size
+    val actual = rows.map(_.zip(types).map((v, t) => shown(v, t)))
+    val sorted =
+      q.sort match
+        case SortMode.NoSort =>
+          actual
+        case SortMode.RowSort =>
+          actual.sorted(using SltRunner.rowOrder)
+        case SortMode.ValueSort =>
+          actual.flatten.sorted.map(Seq(_))
+    val values = sorted.flatten
+    q.expected match
+      case Expected.Hash(n, _) if n != values.size =>
+        Some(s"${n} values expected, but DuckDB has ${values.size}")
+      case Expected.Hash(_, md5) =>
+        Option.when(SltRunner.md5(values) != md5)("the hash of the values differs")
+      case Expected.Lines(_) if q.types.length != width =>
+        Some(s"${q.types.length} columns expected, but DuckDB has ${width}")
+      case Expected.Lines(lines) =>
+        val rowwise  = (width > 1 && lines.size == rows.size) || lines.forall(_.contains('\t'))
+        val expected =
+          if rowwise then
+            // An empty value at the end doesn't count
+            lines.flatMap(_.stripSuffix("\t").split("\t", -1))
+          else
+            lines
+        if expected.size != values.size then
+          Some(s"${expected.size} values expected, but DuckDB has ${values.size}")
+        else
+          values
+            .indices
+            .find(i => !same(values(i), expected(i), types(i % width)))
+            .map(i => s"${expected(i)} expected, but DuckDB has ${values(i)}".take(300))
+    end match
+
+  end compare
+
+  private def shown(v: String, t: String): String =
+    (v, t) match
+      case (null, _) =>
+        "NULL"
+      case ("true", "BOOLEAN") =>
+        "1"
+      case ("false", "BOOLEAN") =>
+        "0"
+      case ("", _) =>
+        "(empty)"
+      case _ =>
+        v.replace("\u0000", "\\0")
+
+  private def double(s: String): Option[Double] =
+    s.trim.toLowerCase.stripPrefix("+") match
+      case "nan" | "-nan" =>
+        Some(Double.NaN)
+      case "inf" | "infinity" =>
+        Some(Double.PositiveInfinity)
+      case "-inf" | "-infinity" =>
+        Some(Double.NegativeInfinity)
+      case x =>
+        x.toDoubleOption
+
+  /** The engine has lists and structs, but doesn't type their columns */
+  def isNested(cls: Option[String]): Boolean = cls.exists(c =>
+    c.endsWith("]") || c == "struct" || c == "map" || c == "tuple" || c == "interval"
+  )
+
+  // JDBC has no text for a blob, and the engine has fewer names of types
+  def typed(rows: Rows, types: Seq[String], text: Seq[Seq[String]]): Rows =
+    val classes = rows
+      .types
+      .map(
+        _.map {
+          case "utinyint" | "usmallint" | "uinteger" =>
+            "integer"
+          case "ubigint" | "uhugeint" =>
+            "hugeint"
+          case "timestamp with time zone" =>
+            "timestamptz"
+          case c =>
+            c
+        }
+      )
+    val values = rows
+      .rows
+      .zip(text)
+      .map((r, t) =>
+        r.indices
+          .map(i =>
+            if types(i) == "BLOB" && r(i) != null then
+              ("blob", t(i))
+            else if types(i) == "INTERVAL" && r(i) != null then
+              interval(t(i))
+            else
+              r(i)
+          )
+      )
+    widened(Rows(classes, values))
+
+  end typed
+
+  private val IntervalPart = "(-?\\d+) (year|month|day)s?".r
+  private val IntervalTime = "(-?)(\\d+):(\\d\\d):(\\d\\d)(?:\\.(\\d+))?".r.unanchored
+
+  /** DuckDB keeps days apart from the time, the engine doesn't */
+  def interval(text: String): Any =
+    val parts = IntervalPart.findAllMatchIn(text).map(m => m.group(2) -> m.group(1).toLong).toMap
+    val time  =
+      text match
+        case IntervalTime(sign, h, m, s, f) =>
+          val micros =
+            (h.toLong * 3600 + m.toLong * 60 + s.toLong) * 1000000 +
+              Option(f).map(_.padTo(6, '0').take(6).toLong).getOrElse(0L)
+          if sign == "-" then
+            -micros
+          else
+            micros
+        case _ =>
+          0L
+    interval(
+      parts.getOrElse("year", 0L) * 12 + parts.getOrElse("month", 0L),
+      parts.getOrElse("day", 0L) * 86400000000L + time
+    )
+
+  private def interval(months: Long, micros: Long): Any =
+    ("interval", s"${months} months ${micros} microseconds")
+
+  def withIntervals(rows: Rows, values: Seq[Seq[Any]]): Rows = rows.copy(rows =
+    rows
+      .rows
+      .zip(values)
+      .map((r, vs) =>
+        r.zip(vs)
+          .map {
+            case (_, Interval(months, micros)) =>
+              interval(months, micros)
+            case (v, _) =>
+              v
+          }
+      )
+  )
+
+  private val NoText = "INTERVAL|BLOB|UUID|TIME|DATE|BIT|ENUM|VARIANT|JSON|GEOMETRY|UNION|BIGNUM".r
+
+  /** A list or struct of values that JDBC gives as objects without a comparable text */
+  def unreadableInside(t: String): Boolean =
+    (t.endsWith("]") || t.startsWith("STRUCT") || t.startsWith("MAP") || t.startsWith("TUPLE")) &&
+      NoText.findFirstIn(t).isDefined
+
+  /** Files that aren't run, with the reason: their queries are skipped */
+  val excluded: Map[String, String] = Map(
+    "filter/between_nested_exponential.test"   -> "compiling doesn't end (a bug, filed)",
+    "filter/test_columns_filter.test"          -> "compiling runs out of heap (a bug, filed)",
+    "parser/test_deep_expression_nesting.test" -> "compiling doesn't end (a bug, filed)",
+    "function/string/test_levenshtein_interrupt.test" -> "takes too long",
+    "join/inner/null_safe_runtime_filter_plan.test"   -> "takes too long",
+    "types/bignum/test_bignum_sum.test"               -> "takes too long"
+  )
+
+  private val Width = "(?<=[0-9])(L|:hugeint|:BigInt)(?=[,\\]}=]|$)".r
+
+  /** Integers of every width are one class, also in lists and structs */
+  def widened(rows: Rows): Rows = rows.copy(rows =
+    rows
+      .rows
+      .map(
+        _.map {
+          case ("nested", s: String) =>
+            ("nested", Width.replaceAllIn(s, ""))
+          case v =>
+            v
+        }
+      )
+  )
+
+  private val Exact  = "(?:U?(?:TINY|SMALL|BIG|HUGE)?INT(?:EGER)?|DECIMAL.*)".r
+  private val Regexp = "(?s)<(!?)REGEX>:(.*)".r
+
+  private def same(actual: String, expected: String, t: String): Boolean =
+    def number(s: String) = scala.util.Try(java.math.BigDecimal(s.trim)).toOption
+    (expected, t) match
+      case _ if actual == expected =>
+        true
+      case (Regexp(not, re), _) =>
+        Pattern.compile(re, Pattern.DOTALL).matcher(actual).matches() == not.isEmpty
+      case (_, "BOOLEAN") =>
+        Set("true", "false")(expected.toLowerCase) &&
+        (expected.toLowerCase == "true") ==
+          (actual == "1") && actual != "NULL"
+      case (_, "DOUBLE" | "FLOAT") =>
+        (double(actual), double(expected)) match
+          case (Some(a), Some(e)) =>
+            // DuckDB takes 1% of the value, but a file has the digits it has
+            a == e || (a.isNaN && e.isNaN) || math.abs(a - e) <= math.abs(a) * 0.01 + 1e-8
+          case _ =>
+            false
+      case (_, Exact()) =>
+        (number(actual), number(expected)) match
+          case (Some(a), Some(e)) =>
+            a.compareTo(e) == 0
+          case _ =>
+            false
+      case _ =>
+        false
+
+  end same
+
+end DuckDBDialect

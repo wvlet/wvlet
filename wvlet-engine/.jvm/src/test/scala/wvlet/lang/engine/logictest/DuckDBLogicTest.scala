@@ -1,0 +1,99 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.engine.logictest
+
+import wvlet.uni.test.UniTest
+
+import java.nio.file.Files
+import java.nio.file.Path
+
+/**
+  * Runs DuckDB's sqllogictest files (design/testing.md). PRs run the files under
+  * src/test/resources; `WVLET_SLT_FULL=1` fetches the corpus and runs all of it, and
+  * `WVLET_SLT_REPLAY=<file>:<line>` runs one query
+  */
+class DuckDBLogicTest extends UniTest:
+  SltDialect.silence()
+
+  private val full   = sys.env.get("WVLET_SLT_FULL").contains("1")
+  private val replay = sys.env.get("WVLET_SLT_REPLAY")
+  private val out    = Path.of("target/logic-tests")
+
+  private def root: Path =
+    if full then
+      SltCorpus.duckdb()
+    else
+      SltCorpus.duckdbSample
+
+  test("return the rows that DuckDB's files expect") {
+    if replay.isDefined then
+      skip("replaying one query")
+    val files  = SltFiles(root, DuckDBDialect.suffixes)
+    val report =
+      if full then
+        SltWorker.run(
+          root,
+          DuckDBDialect,
+          sys.env.get("WVLET_SLT_WORKERS").map(_.toInt).getOrElse(4),
+          out.resolve("duckdb")
+        )
+      else
+        files.run(DuckDBDialect)
+    val text = report.summary(r =>
+      val mode =
+        if full then
+          "WVLET_SLT_FULL=1 "
+        else
+          ""
+      s"""${mode}WVLET_SLT_REPLAY=${r.file}:${r.line} ./sbt "engineJVM/testOnly *DuckDBLogicTest""""
+    )
+    Files.createDirectories(out)
+    Files.writeString(out.resolve("duckdb.txt"), text)
+    // Every difference, to sort new ones by their cause
+    report.writeDifferences(out.resolve("duckdb-differences.tsv"))
+    info(text.linesIterator.take(20).mkString("\n"))
+    report.unfinished.toList shouldBe Nil
+    if report.failures.nonEmpty then
+      fail(text.substring(text.lastIndexOf(s"\n${report.failures.size} failures")))
+    val floors =
+      if full then
+        SltFloors.duckdb
+      else
+        SltFloors.duckdbSample
+    SltFloors.below(report.compared, floors) shouldBe Nil
+    val names    = files.names.map(_.stripSuffix(".gz")).toSet
+    val ceilings = SltKnown.ceilings(names)
+    SltFloors.above(report.accepted, ceilings) shouldBe Nil
+    // What is fixed must leave the list
+    ceilings.filter((cause, n) => report.accepted.getOrElse(cause, 0) < n) shouldBe Map.empty
+  }
+
+  test("replay one query") {
+    replay match
+      case Some(at) =>
+        val (file, line) = (at.substring(0, at.lastIndexOf(':')), at.split(":").last.toInt)
+        val files        = SltFiles(root, DuckDBDialect.suffixes)
+        val name         = files.names.find(_.stripSuffix(".gz") == file).get
+        var found        = 0
+        SltRunner(DuckDBDialect).run(file, files.text(name), Some(line)) { r =>
+          found += 1
+          println(s"${at}: ${r.outcome.label}: ${r.outcome.detail}\n${r.sql}")
+        }
+        // A line of a loop runs several times
+        found >= 1 shouldBe true
+      case None =>
+        skip("WVLET_SLT_REPLAY isn't set")
+  }
+
+end DuckDBLogicTest

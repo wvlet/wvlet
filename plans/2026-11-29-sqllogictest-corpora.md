@@ -8,7 +8,7 @@
 
 ## Background
 
-- SQLite's files are taken from `apache/datafusion-testing` at 64e2529880 (MIT by its `data/sqlite/NOTICE.txt`): 595 files, 5.6M queries, 810 MB. DuckDB's `test/sql` (MIT) is PR 2.
+- SQLite's files are taken from `apache/datafusion-testing` at 64e2529880 (MIT by its `data/sqlite/NOTICE.txt`): 595 files, 5.6M queries, 810 MB. DuckDB's `test/sql` (MIT), at the tag of the DuckDB we run, v2.0.1, is PR 2.
 - They aren't SQLite's word everywhere. DataFusion's maintainers replaced about 56K results by DataFusion's own error messages, retyped the columns of 174K queries, and replaced 2,251 results by another database's. Comments in the files say where.
 - SQLite divides integers as integers. DuckDB 2.0.1 and Wvlet return doubles, so files disagree with both.
 - Compiling on several threads of one JVM isn't safe: names are interned in an unsynchronized map and compared by identity. A run with 4 threads broke one compiler for 1,999 queries. The same table keeps every name for the life of the JVM: on spark2 a worker held 5 million after 11 minutes, about 700 MB, and on x64 three workers of 2 GB ran out of heap. So a worker runs at most 16 files. Filed as an item; not fixed here.
@@ -39,6 +39,12 @@ Lane: Express — test code and a workflow only; the requirements and merge auth
 **Pull requests**
 
 1. Parser, runner, SQLite. 2. DuckDB's files and their dialect. 3. `replay/run.py` runs the suite; the table of which bugs and mutants it finds.
+
+**DuckDB's files**
+
+- Their letters give no types, so typed rows come from DuckDB: its text must be the file's, and its rows the engine's. A renderer of our own for nested values and intervals would be the code under test twice.
+- Differences are listed one by one with a hash of both results. Narrow rules, as for SQLite, can't separate 2,300 differences of about 80 causes without hiding new ones.
+- Files of others may name any path: DuckDB reads and writes the run's folder only.
 
 ## Alternatives and Why Not?
 

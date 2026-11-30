@@ -21,6 +21,10 @@ object SltCorpus:
   private val SqliteRepo   = "https://github.com/apache/datafusion-testing.git"
   private val SqliteCommit = "64e2529880aeefb81844ea0de26548332086379d"
 
+  // The commit of v2.0.1, the version of duckdb_jdbc: the files and the DuckDB they run on agree
+  private val DuckDBRepo   = "https://github.com/duckdb/duckdb.git"
+  private val DuckDBCommit = "8d78114e90a53823803660bf821f6073ac87da8c"
+
   private val resources = Path.of("wvlet-engine/.jvm/src/test/resources/logic-tests")
 
   /** The records that pull requests run, see README.md beside them */
@@ -34,13 +38,32 @@ object SltCorpus:
       case None =>
         fetch("sqlite", SqliteRepo, SqliteCommit).resolve("data/sqlite")
 
-  private def fetch(name: String, repo: String, commit: String): Path =
+  /** Files that pull requests run */
+  val duckdbSample: Path = resources.resolve("duckdb")
+
+  /** `WVLET_SLT_DUCKDB` names a folder that has test/sql of the pinned commit */
+  def duckdb(): Path =
+    sys.env.get("WVLET_SLT_DUCKDB") match
+      case Some(dir) =>
+        Path.of(dir)
+      case None =>
+        fetch("duckdb", DuckDBRepo, DuckDBCommit, Some("/test/sql/")).resolve("test/sql")
+
+  /** `only` keeps git from fetching the other files of a large repository */
+  private def fetch(name: String, repo: String, commit: String, only: Option[String] = None): Path =
     val dir  = Path.of("target/logic-tests/corpora").resolve(s"${name}-${commit.take(10)}")
     val done = dir.resolve(".fetched")
     if !Files.exists(done) then
       Files.createDirectories(dir)
       git(dir, "init", "-q")
-      git(dir, "fetch", "-q", "--depth", "1", repo, commit)
+      val filter =
+        only match
+          case Some(path) =>
+            git(dir, "sparse-checkout", "set", "--no-cone", path)
+            List("--filter=blob:none")
+          case None =>
+            Nil
+      git(dir, ("fetch" :: "-q" :: "--depth" :: "1" :: filter ::: List(repo, commit))*)
       git(dir, "-c", "advice.detachedHead=false", "checkout", "-q", "--force", commit)
       Files.writeString(done, commit)
     dir
@@ -53,7 +76,10 @@ object SltCorpus:
 
 end SltCorpus
 
-/** The numbers of compared queries and of accepted differences, per folder of a corpus */
+/**
+  * The numbers of compared queries per folder of a corpus, and of accepted differences. What
+  * DuckDB's files accept is in [[SltKnown]]
+  */
 object SltFloors:
   // Measured on aarch64, the whole corpus
   val sqlite: Map[String, Int] = Map(
@@ -96,6 +122,25 @@ object SltFloors:
   )
 
   val sqliteSampleAccepted: Map[String, Int] = Map("the file follows another rule" -> 310)
+
+  // DuckDB's corpus has too many folders for a list here
+  private lazy val duckdbFloors: List[List[String]] =
+    Files
+      .readString(Path.of("wvlet-engine/.jvm/src/test/resources/logic-tests/duckdb-floors.tsv"))
+      .linesIterator
+      .filterNot(_.startsWith("#"))
+      .map(_.split("\t").toList)
+      .toList
+
+  private def duckdbFloors(run: String): Map[String, Int] =
+    duckdbFloors
+      .collect { case `run` :: folder :: n :: Nil =>
+        folder -> n.toInt
+      }
+      .toMap
+
+  def duckdb: Map[String, Int]       = duckdbFloors("full")
+  def duckdbSample: Map[String, Int] = duckdbFloors("sample")
 
   def below(actual: Map[String, Int], floors: Map[String, Int]): List[String] = floors
     .toList
