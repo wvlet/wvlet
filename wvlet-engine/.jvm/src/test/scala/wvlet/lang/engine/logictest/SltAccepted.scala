@@ -35,12 +35,14 @@ object SltAccepted:
     Entry(
       "a cast to integer truncates in the file",
       "CAST(44.51 AS INTEGER) is 44 in SQLite, and 45 in DuckDB and the engine",
-      at("random/expr/slt_good_14.slt:50056")
+      at("random/expr/slt_good_14.slt:50056" -> "expected [1141], but got [1167]")
     ),
     Entry(
       "FLOAT8 is an unknown type",
       "wvlet-correctness-float8-is-an-unknown-type: the values are right, the column is untyped",
-      r => otherClass(r) && r.sql.toUpperCase.contains("FLOAT8")
+      r =>
+        otherClass(r) && r.sql.toUpperCase.contains("FLOAT8") &&
+          r.outcome.detail.contains("is of type double, but the engine doesn't type it")
     ),
     Entry(
       "INT overflow",
@@ -51,18 +53,20 @@ object SltAccepted:
       "-0.0 is not 0",
       "wvlet-correctness-negative-zero-equality",
       at(
-        "random/expr/slt_good_61.slt:21617",
-        "random/expr/slt_good_89.slt:41011",
-        "random/groupby/slt_good_7.slt:61460"
+        "random/expr/slt_good_61.slt:21617"   -> "expected [-40], but got [NULL]; DuckDB agrees",
+        "random/expr/slt_good_89.slt:41011"   -> "expected [NULL], but got [29]; DuckDB agrees",
+        "random/groupby/slt_good_7.slt:61460" ->
+          "expected [-81 NULL], but got [-81 0]; DuckDB agrees"
       )
     )
   )
 
   val all: List[Entry] = sqlite
 
-  private def at(places: String*): SltResult => Boolean =
-    val set = places.toSet
-    r => set(s"${r.file}:${r.line}")
+  /** One query with one wrong result */
+  private def at(places: (String, String)*): SltResult => Boolean =
+    val details = places.toMap
+    r => details.get(s"${r.file}:${r.line}").exists(r.outcome.detail.startsWith)
 
   private def otherClass(r: SltResult): Boolean =
     r.outcome match

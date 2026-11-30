@@ -136,6 +136,17 @@ class SltRunnerTest extends UniTest:
     skipped(
       s"statement ok\nCREATE TABLE t1(a HUGEINT)\n\nstatement ok\nINSERT INTO t1 VALUES (1)\n${q}"
     ) shouldBe "skipped: a table with types that Parquet lacks"
+    // What is written from a table that can't be trusted can't be either
+    skipped(
+      s"${table}statement ok\nINSERT INTO t1 VALUES (1)\n\n" +
+        s"statement ok\nCREATE TABLE t2 AS SELECT * FROM t1\n${q.replace("t1", "t2")}"
+    ) shouldBe "skipped: a statement that DuckDB rejects"
+    skipped(s"${table}statement error nope\nDELETE FROM t1\n${q}") shouldBe
+      "skipped: a statement with an error of the file's database"
+    skipped(s"${table}statement error nope\nCREATE INDEX i ON t1(a)\n${q}") shouldBe "compared: "
+    // A failed statement isn't held against relations it doesn't name
+    skipped(s"${table}statement ok\nCREATE VIEW v AS SELECT x FROM none\n${q}") shouldBe
+      "compared: "
     skipped(s"${table}frobnicate\n${q}") shouldBe "skipped: unknown directive: frobnicate"
     skipped(s"${table}require icu\n${q}") shouldBe "skipped: require icu"
     skipped(s"${table}halt\n${q}") shouldBe "skipped: after halt"
@@ -161,6 +172,20 @@ class SltRunnerTest extends UniTest:
       "same values, other class"
     query(sql, "2\n3", _ => "SELECT no_such_column FROM t1") shouldBe "exception"
     query(sql, "2\n3", _ => "SELECT a FROM") shouldBe "rejected"
+    query(sql, "2\n3", _.replace("SELECT a", "SELECT cast(a as decimal(9, 0))")) shouldBe
+      "same values, other class"
+    // A rule of the file's database doesn't excuse what DuckDB gets right without it
+    val ordered = "SELECT a FROM t1 ORDER BY a"
+    run(
+      s"${table}query I nosort\n${ordered}\n----\n1\n2\n3\n",
+      _.replace("ORDER BY a", "ORDER BY a DESC")
+    ).map(_.label) shouldBe List("rows differ")
+    query(
+      "SELECT b FROM t1 WHERE a = 1",
+      "1.5",
+      _.replace("SELECT b", "SELECT cast('Infinity' as double)"),
+      "R"
+    ) shouldBe "rows differ"
     // All three differ
     query(sql, "7\n8", _.replace(">=", ">")) shouldBe "rows differ"
   }
