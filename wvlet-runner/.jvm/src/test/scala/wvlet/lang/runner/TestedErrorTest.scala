@@ -185,7 +185,12 @@ class TestedErrorTest extends UniTest:
     }
 
     test(s"don't expect errors of names and types: ${name}") {
-      for q <- Seq("from no_such_table", "from [[1]] as t(a)\nselect no_such_function(a) as b") do
+      for q <- Seq(
+          "from no_such_table",
+          "from [[1]] as t(a)\nselect no_such_function(a) as b",
+          "from [[1]] as t(a)\nselect a.no_such() as b"
+        )
+      do
         fails(s"${q}\ntest _.error should contain 'no_such'")("no_such")
     }
 
@@ -224,9 +229,21 @@ class TestedErrorTest extends UniTest:
       .values
       .filter(_ != StatusCode.INVALID_ARGUMENT)
       .foreach { c =>
-        isDataError(Sent.Engine, c.newException("x")) shouldBe false
+        isDataError(Sent.Engine, c.newException("Could not convert 'x' to long")) shouldBe false
       }
-    isDataError(Sent.Engine, StatusCode.INVALID_ARGUMENT.newException("x")) shouldBe true
+    def engine(msg: String) = isDataError(
+      Sent.Engine,
+      StatusCode.INVALID_ARGUMENT.newException(msg)
+    )
+    engine("Could not convert 'x' to long") shouldBe true
+    engine("Integer overflow: 1") shouldBe true
+    engine("Unknown field or function 'Could not convert'") shouldBe false
+    engine("x") shouldBe false
+    // The values in a message aren't kinds of errors
+    isDataError(
+      Sent.Database,
+      jdbc("Conversion Error: Could not convert string 'IO Error'")
+    ) shouldBe true
     isDataError(Sent.Engine, IllegalStateException("x")) shouldBe false
     isDataError(Sent.Database, RuntimeException()) shouldBe false
   }

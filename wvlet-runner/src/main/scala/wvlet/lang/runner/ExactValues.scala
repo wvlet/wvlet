@@ -291,6 +291,11 @@ private[runner] object ExactValues:
         Text(s.unquotedValue)
       case a: ArrayConstructor =>
         Arr(a.values.map(literal))
+      case p: ParenthesizedExpression =>
+        literal(p.child)
+      case ArithmeticUnaryExpr(sign, c: Cast, _) if !c.tryCast =>
+        // `-128::tinyint` is the sign of a cast to the parser, but is written as a value
+        cast(c, sign == Sign.Negative)
       case u: ArithmeticUnaryExpr =>
         (literal(u.child), u.sign) match
           case (Integer(v), Sign.Negative) =>
@@ -307,6 +312,13 @@ private[runner] object ExactValues:
         cast(c)
       case other =>
         fail(s"Unsupported value in an exact test: ${other}")
+
+  private def unwrap(e: Expression): Expression =
+    e match
+      case p: ParenthesizedExpression =>
+        unwrap(p.child)
+      case other =>
+        other
 
   private def inRange(v: BigInt, t: DataType): Boolean =
     val signed = Map(
@@ -334,7 +346,7 @@ private[runner] object ExactValues:
       .orElse(unsigned.get(name).map(bits => v >= 0 && v < (BigInt(1) << bits)))
       .getOrElse(false)
 
-  private def cast(c: Cast): ExactValue =
+  private def cast(c: Cast, outerNegative: Boolean = false): ExactValue =
     def unsupported: Nothing = fail(
       s"Unsupported cast to ${c.castType.typeDescription} in an exact test"
     )
@@ -346,11 +358,11 @@ private[runner] object ExactValues:
         dbl(v)
     // The digits as they are written, also of 1e3
     val (negative, inner) =
-      c.child match
+      unwrap(c.child) match
         case u: ArithmeticUnaryExpr =>
-          (u.sign == Sign.Negative, u.child)
+          (outerNegative ^ (u.sign == Sign.Negative), unwrap(u.child))
         case other =>
-          (false, other)
+          (outerNegative, other)
     val digits: Option[String] =
       inner match
         case l: LongLiteral =>
@@ -367,7 +379,10 @@ private[runner] object ExactValues:
       else
         d
     }
-    (kindOf(c.castType), signed, c.child) match
+    (kindOf(c.castType), signed, unwrap(c.child)) match
+      // Only numbers have a sign
+      case (_, None, s: StringLiteral) if outerNegative =>
+        unsupported
       case (Some(_), _, _: NullLiteral) =>
         Null
       case (Some(DoubleKind), Some(d), _) =>

@@ -143,7 +143,7 @@ select a::int as b
 test _.error should contain 'Could not convert'
 ```
 
-- It works on DuckDB, for conversion, invalid input, out of range, and constraint errors, and on the Wvlet engine, for invalid arguments. Every other error fails the run, such as an unknown table, a time-out, a cancelled query, or a lack of memory, and so does any error of another database.
+- It works on DuckDB, for conversion, invalid input, out of range, and constraint errors, and on the Wvlet engine, for values that can't be converted or are out of range, overflows, and scalar subqueries of several rows. Every other error fails the run, such as an unknown table, a time-out, a cancelled query, or a lack of memory, and so does any error of another database.
 - Only `should contain` and `should be` with a text are supported, as `should not contain` would also pass for an unrelated error.
 - The message is the database's, so it differs between databases. It doesn't have the SQL and the source line that some messages repeat, but may name the values and columns of the query.
 - Errors in the middle of a statement, in a `debug` block, and before `save` fail the run.

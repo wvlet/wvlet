@@ -179,6 +179,10 @@ class TestEvaluatorTest extends UniTest:
       v  <- Seq(
         "300::tinyint",
         "256::utinyint",
+        "-1::utinyint",
+        "(-1)::utinyint",
+        "-129::tinyint",
+        "-'1'::varchar",
         "3000000000::int",
         "123::decimal[2,0]",
         "1e400::double",
@@ -188,7 +192,9 @@ class TestEvaluatorTest extends UniTest:
     do
       fails(s"_.rows ${op} [[${v}]]", int)("Unsupported cast")
     passes("_.rows should be exactly [[127::tinyint]]", typed(DataType.LongType, 127L))
-    passes("_.rows should be exactly [[-127::tinyint]]", typed(DataType.LongType, -127L))
+    passes("_.rows should be exactly [[-128::tinyint]]", typed(DataType.LongType, -128L))
+    passes("_.rows should be exactly [[(-128)::tinyint]]", typed(DataType.LongType, -128L))
+    passes("_.rows should be exactly [[-(-5)::int]]", typed(DataType.LongType, 5L))
     passes(
       "_.rows should be exactly [[99.5::decimal[3,1]]]",
       typed(DataType.DecimalType.of(3, 1), "99.5")

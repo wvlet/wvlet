@@ -124,6 +124,12 @@ class PlaygroundChecksTest extends UniTest:
     val bad = "from [['x']] as t(a)\nselect a::int as b"
     engine.run(s"${bad}\ntest _.error should contain 'ould not convert'").error shouldBe None
     engine.run(s"${bad}\ntest _.error should contain 'other'").error.isDefined shouldBe true
+    // A constant fails while planning
+    engine
+      .run(
+        "from [[1]] as t(a)\nselect 'x'::int as b\ntest _.error should contain 'ould not convert'"
+      )
+      .error shouldBe None
     // A save isn't run here, so it has no error to expect
     engine
       .run(

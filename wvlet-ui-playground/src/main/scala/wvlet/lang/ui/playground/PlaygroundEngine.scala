@@ -43,6 +43,7 @@ import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.vector.ValueOps
 import wvlet.lang.model.plan.*
+import wvlet.lang.runner.TestedError
 import wvlet.uni.log.LogLevel
 import wvlet.uni.log.LogSupport
 
@@ -276,18 +277,22 @@ class PlaygroundEngine(val scaleFactor: Double = PlaygroundEngine.defaultScaleFa
             checks = checksOf(unit, target, rowLimit, Map.empty)
           )
         case Some(rel) =>
-          val stages = target.planStages(rel)
-          try
-            out = out.copy(
-              boundPlan = stages.bound.map(_.explain).getOrElse(""),
-              runtimePlan = stages.optimized.map(_.explain).getOrElse(""),
-              firedRules = stages.firedRules.toSeq.sortBy((name, n) => (-n, name)),
-              physicalPlan = stages.physical.explain()
-            )
-          finally stages.close()
-          val execStart = System.nanoTime()
+          // Planning evaluates constants, so it may fail with an error that a test expects
+          def plan(): Unit =
+            val stages = target.planStages(rel)
+            try
+              out = out.copy(
+                boundPlan = stages.bound.map(_.explain).getOrElse(""),
+                runtimePlan = stages.optimized.map(_.explain).getOrElse(""),
+                firedRules = stages.firedRules.toSeq.sortBy((name, n) => (-n, name)),
+                physicalPlan = stages.physical.explain()
+              )
+            finally stages.close()
+          var execStart = System.nanoTime()
           val res       =
             try
+              plan()
+              execStart = System.nanoTime()
               Right(target.execute(rel))
             catch
               case NonFatal(e) =>
@@ -299,7 +304,9 @@ class PlaygroundEngine(val scaleFactor: Double = PlaygroundEngine.defaultScaleFa
             checksOf(unit, target, rowLimit, res.toOption.map(rel -> _).toMap)
           )
           res match
-            case Left(_) if expectedErrors(out.checks).contains(rel) =>
+            case Left(e)
+                if TestedError.isDataError(TestedError.Sent.Engine, e) &&
+                  expectedErrors(out.checks).contains(rel) =>
               out.copy(
                 result = Some(ResultTable(Nil, IndexedSeq.empty, 0)),
                 elapsedMillis = runMillis
@@ -483,14 +490,14 @@ class PlaygroundEngine(val scaleFactor: Double = PlaygroundEngine.defaultScaleFa
 
   end runnable
 
-  // Every `test` and `debug` of the file, run like `wvlet test` does. A failure here is shown as
-  // a check, and never fails the run of the selected statement. `known` holds results already run
   /** The queries whose error a test expected */
   private def expectedErrors(checks: Seq[Check]): Seq[Relation] = checks.collect {
     case Check.Test(_, _, _, _, Some(r)) =>
       r
   }
 
+  // Every `test` and `debug` of the file, run like `wvlet test` does. A failure here is shown as
+  // a check, and never fails the run of the selected statement. `known` holds results already run
   private def checksOf(
       unit: CompilationUnit,
       target: WvletEngine,

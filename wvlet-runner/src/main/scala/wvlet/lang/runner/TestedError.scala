@@ -46,6 +46,15 @@ object TestedError:
     "TransactionContext Error"
   )
 
+  // The engine's errors that the values of a query cause
+  private val EngineDataErrors = List(
+    "^Could not convert ",
+    "out of the range",
+    "^Integer overflow",
+    "^long overflow",
+    "^A scalar subquery returned more than one row"
+  ).map(_.r)
+
   // How the Native and JS sessions start their messages
   private val SessionPrefix = "duckdb_query failed: "
 
@@ -58,12 +67,21 @@ object TestedError:
       case Sent.Engine =>
         e match
           case w: WvletLangException =>
-            w.statusCode == StatusCode.INVALID_ARGUMENT
+            // Wrong names and types have this code, too
+            w.statusCode == StatusCode.INVALID_ARGUMENT && {
+              val text = textOf(w)
+              EngineDataErrors.exists(_.findFirstIn(text).isDefined)
+            }
           case _ =>
             false
       case Sent.Database =>
         val message = Option(e.getMessage).getOrElse("").stripPrefix(SessionPrefix)
-        DuckDBDataErrors.exists(message.startsWith) && !DuckDBOtherErrors.exists(textOf(e).contains)
+        DuckDBDataErrors.exists(message.startsWith) &&
+        !textOf(e)
+          .linesIterator
+          .drop(1)
+          .map(_.stripPrefix("Error: "))
+          .exists(line => DuckDBOtherErrors.exists(line.startsWith))
 
   /**
     * The diagnosis without the query text that messages repeat (the source line, the generated SQL,
