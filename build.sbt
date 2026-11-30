@@ -602,7 +602,11 @@ lazy val engine = crossProject(JVMPlatform, JSPlatform, NativePlatform)
 // Example GPU executor for the in-process engine: runs the plan subtrees it supports on an NVIDIA
 // GPU through cudf-java. JVM only and optional (not in the CLI pack). cudf ships its native
 // libraries per CUDA version and CPU: set CUDF_CLASSIFIER (default cuda13-arm64, e.g. for a DGX
-// Spark; cuda12 for x86_64 with CUDA 12). See plans/2026-11-24-gpu-engine-executor.md
+// Spark; cuda12 for x86_64 with CUDA 12). CI sets CUDF_JAR to a copy without the native libraries
+// (under 1 MB of 320) instead, to compile and run the tests that need no device. See
+// plans/2026-11-24-gpu-engine-executor.md
+val CUDF_JAR = sys.env.get("CUDF_JAR").filter(_.nonEmpty)
+
 lazy val engineGpu = project
   .in(file("wvlet-engine-gpu"))
   .settings(
@@ -611,12 +615,22 @@ lazy val engineGpu = project
     name        := "wvlet-engine-gpu",
     description := "Example GPU executor for the wvlet engine (cudf)",
     libraryDependencies ++=
-      Seq(
-        ("ai.rapids" % "cudf" % CUDF_VERSION).classifier(
-          sys.env.getOrElse("CUDF_CLASSIFIER", "cuda13-arm64")
+      Seq("org.duckdb" % "duckdb_jdbc" % DUCKDB_JDBC_VERSION % Test) ++
+        (
+          if (CUDF_JAR.isEmpty)
+            Seq(
+              ("ai.rapids" % "cudf" % CUDF_VERSION).classifier(
+                sys.env.getOrElse("CUDF_CLASSIFIER", "cuda13-arm64")
+              )
+            )
+          else
+            Seq("org.slf4j" % "slf4j-api" % "1.7.30") // As cudf depends on
         ),
-        "org.duckdb" % "duckdb_jdbc" % DUCKDB_JDBC_VERSION % Test
-      ),
+    Compile / unmanagedJars ++=
+      Def.uncached {
+        val converter = fileConverter.value
+        CUDF_JAR.toSeq.map(f => Attributed.blank(converter.toVirtualFile(file(f).toPath)))
+      },
     specRunnerSettings,
     // The heap shares a DGX Spark's memory with the GPU pool: raise WVLET_GPU_TEST_HEAP for SF100.
     // Uncached: sbt's task cache doesn't see environment variables
