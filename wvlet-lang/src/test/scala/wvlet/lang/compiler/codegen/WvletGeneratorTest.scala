@@ -31,6 +31,43 @@ class WvletGeneratorTest extends UniTest:
     print("from t select exactly, x as exactly2 where exactly = 1") shouldContain "exactly"
   }
 
+  private def fromSql(sql: String): String = WvletGenerator().print(
+    ParserPhase.parseOnly(CompilationUnit.fromSqlString(sql))
+  )
+
+  test("should keep the operands of signs and postfix forms of SQL") {
+    for (sql, expected) <- Seq(
+        "- - a"                              -> "-(-a)",
+        "- + a"                              -> "-(+a)",
+        "- - - a"                            -> "-(-(-a))",
+        "- (a + b)"                          -> "-(a + b)",
+        "1 - - a"                            -> "1 - -a",
+        "cast(a + b as integer)"             -> "(a + b)::int",
+        "cast(+ a + a as integer)"           -> "(+a + a)::int",
+        "cast(- a as integer)"               -> "(-a)::int",
+        "cast(a = b as integer)"             -> "(a = b)::int",
+        "cast(a and b as integer)"           -> "(a and b)::int",
+        "cast(not a as integer)"             -> "(not a)::int",
+        "cast(a is null as integer)"         -> "(a is null)::int",
+        "cast(a in (1, 2) as integer)"       -> "(a in (1, 2))::int",
+        "cast(a between 1 and 2 as integer)" -> "(a between 1 and 2)::int",
+        "cast(a like 'x' as integer)"        -> "(a like 'x')::int",
+        "- cast(a as integer)"               -> "-a::int",
+        "cast((a + b) as integer)"           -> "(a + b)::int",
+        "cast(f(a) as integer)"              -> "f(a)::int",
+        "extract(year from a + b)"           -> "(a + b).extract('year')",
+        "extract(year from a)"               -> "a.extract('year')"
+      )
+    do
+      val printed = fromSql(s"select ${sql} as x from t").linesIterator.mkString(" ")
+      (sql, printed) shouldMatch {
+        case (_, p: String) if p.contains(s"select ${expected} as x") =>
+      }
+      printed.contains("--") shouldBe false
+      // The printed query is read as it was meant
+      print(printed).linesIterator.mkString(" ").replace("`", "") shouldBe printed
+  }
+
   test("should preserve names of named function arguments") {
     val printed = print("""from t
         |select approx_percentile(price, percentile = 0.95)""".stripMargin)
