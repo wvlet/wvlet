@@ -241,6 +241,7 @@ class SpilledBuildTest extends UniTest:
       key.ptype
 
     def sig: String         = key.sig
+    def id: ExprId          = key.id
     def eval(b: Batch): Vec =
       if made then
         made = false
