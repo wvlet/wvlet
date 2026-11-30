@@ -28,12 +28,13 @@ def git(*args, cwd=TREE, check=True):
     return subprocess.run(["git", *args], cwd=cwd, check=check, capture_output=True, text=True)
 
 
-def sbt(args, log, timeout):
+def sbt(args, log, timeout, extra_env=None):
     """Run one sbt batch; returns its exit code, or None when it timed out"""
     env = dict(os.environ)
     # The cores and heap of a CI runner, so that a busy machine stays usable
     env["JAVA_TOOL_OPTIONS"] = "-XX:ActiveProcessorCount=4"
     env["JVM_OPTS"] = "-Xmx4g"
+    env.update(extra_env or {})
     with open(log, "a") as out:
         out.write(f"$ sbt {args}\n")
         out.flush()
@@ -338,7 +339,9 @@ def replay_generated(name, patch, sha, args):
     for f in ("report.txt", "damaged.txt"):
         (out / f).unlink(missing_ok=True)
     start = time.time()
-    code = sbt(["engineJVM/testOnly *GeneratedQueryTest"], log, args.timeout)
+    code = sbt(
+        ["engineJVM/testOnly *GeneratedQueryTest"], log, args.timeout, {"WVLET_DIFF_FULL": "1"}
+    )
     r["seconds"] = round(time.time() - start)
     texts = {f: (out / f).read_text() if (out / f).exists() else None for f in ("report.txt", "damaged.txt")}
     r["found"] = {}

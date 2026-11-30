@@ -21,16 +21,23 @@ import scala.collection.mutable
 
 /**
   * Runs generated queries over tables of edge values on the engine and on DuckDB, and compares rows
-  * (plans/2026-11-29-differential-conformance.md). `WVLET_DIFF_CASES=100000` runs longer from a
-  * fresh seed; `WVLET_DIFF_SEED=<n>` replays one case
+  * (plans/2026-11-29-differential-conformance.md). PRs run a few seeds; `WVLET_DIFF_FULL=1` runs
+  * all fixed seeds and checks the floors, `WVLET_DIFF_CASES=100000` runs longer from a fresh seed;
+  * `WVLET_DIFF_SEED=<n>` replays one case
   */
 class GeneratedQueryTest extends UniTest:
   // The typer's warnings about each query would drown the report
   wvlet.uni.log.Logger("wvlet.lang.compiler").setLogLevel(wvlet.uni.log.LogLevel.ERROR)
+  private val QuickSeeds = 300
+
   private val runner = DifferentialRunner()
 
   override def afterAll: Unit = runner.close()
 
+  /**
+    * The full run has a workflow of its own (generated-queries.yml): PRs run the first seeds only
+    */
+  private val full   = sys.env.get("WVLET_DIFF_FULL").contains("1")
   private val replay = sys.env.get("WVLET_DIFF_SEED").map(_.toLong)
   private val cases  = sys.env.get("WVLET_DIFF_CASES").map(_.toInt)
   private val seeds  =
@@ -41,7 +48,12 @@ class GeneratedQueryTest extends UniTest:
         val base = System.nanoTime()
         (0 until n).map(base + _)
       case _ =>
-        (0 until 3700).map(_.toLong)
+        val n =
+          if full then
+            3700
+          else
+            QuickSeeds
+        (0 until n).map(_.toLong)
 
   test("return DuckDB's rows for generated queries") {
     val report = DifferentialReport(runner)
@@ -64,7 +76,11 @@ class GeneratedQueryTest extends UniTest:
     Files.writeString(path.resolveSibling("floors.txt"), report.floors)
     if report.failures.nonEmpty then
       fail(text)
-    if replay.isEmpty && cases.isEmpty then
+    if replay.isEmpty && cases.isEmpty && !full then
+      // Too few for the floors, but not nothing
+      report.count(Outcome.OracleDisagrees) shouldBe 0
+      (report.fewestCompared >= 80) shouldBe true
+    if full then
       // Only go up
       report.belowFloor shouldBe Nil
       report.notBothFailing shouldBe Nil

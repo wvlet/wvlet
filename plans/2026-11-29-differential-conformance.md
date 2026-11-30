@@ -102,6 +102,7 @@ Lane: Standard — a new gate in CI, several PRs, and rules for what counts as a
 - Wrong results still on main land as listed open bugs, with each list approved in its PR.
 - Doubles compare exactly, with named exceptions.
 - Damaged SQL that only Wvlet rejects is reported, and doesn't fail.
+- Heavy runs stay out of the regular PR checks (after #2704 measured 189 s in CI): PRs run a quick subset, and a separate workflow runs everything. This replaces the 3-minute budget and "No new CI job" under Cost.
 
 ## Alternatives and Why Not?
 
