@@ -159,6 +159,35 @@ class ScalarSubqueryEmptyTest extends UniTest:
         (item, Seq("1|false", "2|false", "3|false", "null|false"))
   }
 
+  test("test the groups of EXISTS over a grouped aggregation") {
+    for item <- Seq("count(*)", "max(c)", "count(*) + 1") do
+      val e = s"exists (select ${item} from ${inner} group by b having b = l.a)"
+      (item, sql(s"select l.a from ${outer} where ${e}")) shouldBe (item, Seq("1", "3"))
+      (item, sql(s"select l.a from ${outer} where not ${e}")) shouldBe (item, Seq("2", "null"))
+      (item, sql(s"select l.a from ${outer} where l.a = 5 or ${e}")) shouldBe (item, Seq("1", "3"))
+  }
+
+  test("reject a condition of EXISTS over an aggregate that could be a HAVING") {
+    for condition <- Seq("having l.a > 1", "where l.a > 1") do
+      for e <- Seq("exists", "not exists", "l.a = 5 or exists") do
+        intercept[Exception] {
+          sql(s"select l.a from ${outer} where ${e} (select count(*) from ${inner} ${condition})")
+        }
+  }
+
+  test("resolve a name that both relations have to the subquery in EXISTS over an aggregate") {
+    sql(
+      "select l.b from (values (1), (2)) as l(b) " +
+        s"where exists (select count(*) from ${inner} where b = l.b)"
+    ) shouldBe Seq("1", "2")
+  }
+
+  test("plan EXISTS without running the subqueries of its items") {
+    sql(s"""select l.a from ${outer} where exists (
+         |  select (select q from (values (1), (2)) as z(q)) from ${inner} where r.b = l.a
+         |)""".stripMargin) shouldBe Seq("1", "3")
+  }
+
   test("test the rows of EXISTS without an aggregate of its own") {
     for item <- Seq("1", "*", "c", "(select count(*) from (values (1)) as z(q))") do
       val e = s"exists (select ${item} from ${inner} where r.b = l.a)"

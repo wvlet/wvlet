@@ -1009,20 +1009,31 @@ object SharingGenerator:
           where
         else
           key :: where
-      def subquery(e: E): Query =
+      def subquery(e: E, where: List[E]): Query =
         val s        = new Source.Table(t, fresh("s"))
         def on(e: E) = e.transform { case E.Col(first.alias, n, ct, use) =>
           E.Col(s.alias, n, ct, use)
         }
         Query(
           s,
-          Some(correlated.map(on).reduceLeft(E.And(_, _))),
+          Some(where.map(on).reduceLeft(E.And(_, _))),
           Body.Select(List(fresh("c") -> on(e)), false)
         )
       val e      = item
-      val values = List(e, item).map(x => E.Scalar(subquery(x), x.t))
-      val exists = E.Exists(subquery(item), r.nextBoolean())
-      val cond   =
+      val values = List(e, item).map(x => E.Scalar(subquery(x, correlated), x.t))
+      // Over outer columns only, a condition could be a HAVING, which the engine rejects
+      val inner  = correlated.filter(_ != E.Cmp("=", one, column(outer, "k")))
+      val exists = E.Exists(
+        subquery(
+          item,
+          if inner.contains(key) then
+            inner
+          else
+            key :: inner
+        ),
+        r.nextBoolean()
+      )
+      val cond =
         r.nextInt(4) match
           case 0 =>
             Some(exists)

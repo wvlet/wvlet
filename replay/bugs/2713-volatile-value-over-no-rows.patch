@@ -1,6 +1,6 @@
 --- a/wvlet-engine/src/main/scala/wvlet/lang/engine/plan/PlannerSubqueries.scala
 +++ b/wvlet-engine/src/main/scala/wvlet/lang/engine/plan/PlannerSubqueries.scala
-@@ -545,7 +545,7 @@
+@@ -544,7 +544,7 @@
        value,
        c => Const(input.columns(c.index).get(0), c.ptype)
      )

@@ -22,6 +22,7 @@ import wvlet.lang.engine.vector.*
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
 
+import scala.collection.mutable
 import scala.util.control.NonFatal
 
 /**
@@ -352,10 +353,8 @@ trait PlannerSubqueries:
           )
       b.join(p, body, kind, lk, rk, res.reduceOption((x, y) => AndExpr(x, y)), buildLeft)
     s match
-      case SubqueryConjunct.Exists(_, negate) if aggregates(items, innerSchema) =>
-        // One row for every outer row, whatever the body has. Bind the conditions to reject unknown
-        // columns
-        residual(innerSchema)
+      case SubqueryConjunct.Exists(sub, negate)
+          if alwaysExists(sub, items, correlated, outer, innerSchema) =>
         if negate then
           b.filter(p, Const(false, PType.Bool))
         else
@@ -568,21 +567,57 @@ trait PlannerSubqueries:
   end emptyGroupValue
 
   /**
-    * Whether a subquery's select items aggregate: without GROUP BY, it then returns one row, also
-    * over no rows
+    * Whether a correlated EXISTS is over an aggregation without GROUP BY, which returns one row
+    * also over no rows. HAVING is a filter like WHERE here: over a GROUP BY the subquery returns
+    * the groups that pass, and without one a HAVING can't be told from a WHERE, except that it
+    * reads no column of the subquery outside aggregates. A condition that could be either is
+    * rejected
     */
-  private def aggregates(items: Option[List[Attribute]], input: Schema): Boolean = items.exists(
-    _.exists { item =>
-      val ctx = AggContext(BindScope(input), IndexedSeq.empty, IndexedSeq.empty)
-      try
-        Binder(this, BindScope(Schema.empty), Some(ctx)).bind(item)
-        ctx.callsAggregate
-      catch
-        case NonFatal(_) =>
-          // `*`, or an item that reads an outer column
-          ctx.callsAggregate || Binder.containsAggregate(item)
-    }
-  )
+  private def alwaysExists(
+      sub: Relation,
+      items: Option[List[Attribute]],
+      correlated: List[Expression],
+      outer: Schema,
+      inner: Schema
+  ): Boolean =
+    val grouped =
+      stripWrappers(sub) match
+        case p: Project =>
+          isGrouped(p.child)
+        case d: Distinct =>
+          isGrouped(d.child.child)
+        case _ =>
+          false
+    // `unnest(array_agg(c))` returns no rows over no rows
+    val aggregates = items.exists(its =>
+      its.exists(Binder.containsAggregate) && its.forall(i => unnestArg(i).isEmpty)
+    )
+    if !aggregates || grouped then
+      false
+    else
+      // Binding the conditions also rejects unknown columns
+      correlated.foreach { c =>
+        val refs = mutable.BitSet.empty
+        VExprs.collectRefs(residualBinder(outer, inner).bind(c), refs)
+        if !refs.exists(_ >= outer.size) then
+          throw StatusCode
+            .NOT_IMPLEMENTED
+            .newException(
+              s"Unsupported correlated EXISTS over an aggregate: a condition over outer columns only: ${c}"
+            )
+      }
+      true
+
+  end alwaysExists
+
+  private def isGrouped(r: Relation): Boolean =
+    stripWrappers(r) match
+      case f: Filter =>
+        isGrouped(f.child)
+      case _: GroupBy =>
+        true
+      case _ =>
+        false
 
   /** A scalar subquery, or one compared by IN, returns one column */
   private[engine] def requireOneColumn(n: Int): Unit =
@@ -617,9 +652,7 @@ trait PlannerSubqueries:
     val outerSchema                = b.op(outer).schema
     val (inner, correlated, items) = planCorrelated(sub, plan, filtered)
     val innerSchema                = b.op(inner).schema
-    if aggregates(items, innerSchema) then
-      // One row for every outer row
-      correlated.foreach(residualBinder(outerSchema, innerSchema).bind)
+    if alwaysExists(sub, items, correlated, outerSchema, innerSchema) then
       return alwaysMarked(b, outer)
     val (pairs, rest) = correlationKeys(correlated, innerSchema, outerSchema)
     if rest.nonEmpty || pairs.isEmpty then
