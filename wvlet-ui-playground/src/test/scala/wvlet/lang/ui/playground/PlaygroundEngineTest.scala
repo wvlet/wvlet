@@ -147,6 +147,17 @@ class PlaygroundEngineTest extends UniTest:
     labels("from nation\nwh") shouldContain "where"
   }
 
+  test("should complete the tables after from before other names") {
+    val tables = engine.tables.map(_.name).sorted.toList
+    Seq("from ", "from na", "from nation\njoin ").foreach { text =>
+      val items = engine.complete(text, text.length)
+      items.map(_.label).take(tables.size) shouldBe tables
+    }
+    // An unclosed string above the query hides the position, but not the tables
+    val broken = "val s = \"abc\nfrom na"
+    engine.complete(broken, broken.length).map(_.label) shouldContain "nation"
+  }
+
   test("should complete with the definitions of the cells above") {
     val above                = Seq("model mm = {\n  from nation\n  select n_name\n}", "val v = 123")
     def labels(text: String) = engine.complete(text, text.length, above).map(_.label).toSet

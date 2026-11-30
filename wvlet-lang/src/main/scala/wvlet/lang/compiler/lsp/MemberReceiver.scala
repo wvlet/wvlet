@@ -86,9 +86,9 @@ private[lsp] object MemberReceiver:
   // `count(`, `concat(`, ... are keywords that also name functions, so any word can be a callee
   private def isWord(t: Token): Boolean = t.token.isIdentifier || t.token.isKeyword
 
-  private def isOpener(t: WvletToken): Boolean = t == L_PAREN || t == L_BRACKET || t == L_BRACE
+  def isOpener(t: WvletToken): Boolean = t == L_PAREN || t == L_BRACKET || t == L_BRACE
 
-  private def isCloser(t: WvletToken): Boolean = t == R_PAREN || t == R_BRACKET || t == R_BRACE
+  def isCloser(t: WvletToken): Boolean = t == R_PAREN || t == R_BRACKET || t == R_BRACE
 
   /** Operators whose expressions read the rows of the query before them */
   private val expressionOperators: Set[WvletToken] = Set(
@@ -107,7 +107,7 @@ private[lsp] object MemberReceiver:
   private val statementHeads: Set[WvletToken] = Set(FROM, MODEL, TYPE, DEF, VAL, FOR, SELECT)
 
   /** The tokens of the text, or Nil when it ends inside a string or has another broken token */
-  private def scan(text: String): IndexedSeq[Token] =
+  def scan(text: String): IndexedSeq[Token] =
     // Without error tokens, the scanner never reaches the end of an unclosed interpolated string
     val scanner = WvletScanner(
       SourceFile.fromWvletString(text),
@@ -125,7 +125,7 @@ private[lsp] object MemberReceiver:
     tokens.result()
 
   /** The index of the bracket that the closing bracket at `i` closes, or -1 */
-  private def openerOf(tokens: IndexedSeq[Token], i: Int): Int =
+  def openerOf(tokens: IndexedSeq[Token], i: Int): Int =
     var depth = 0
     var k     = i
     while k >= 0 do

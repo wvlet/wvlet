@@ -62,6 +62,10 @@ object CompletionItemKind:
   * throws for malformed or incomplete input: each completion tier is attempted independently and
   * degrades gracefully so that at least keyword candidates are always returned.
   *
+  * The candidates are returned best first. Clients keep this order among the candidates that match
+  * the typed text equally well. [[CompletionPosition]] decides it from the tokens before the
+  * cursor.
+  *
   * The candidates are produced in three tiers:
   *   1. Keywords — always available.
   *   1. In-file definitions (model / type / val / flow / partial-query names) — extracted with a
@@ -121,7 +125,12 @@ object CompletionProvider:
         case m: ModelDef =>
           buf += CompletionItem(m.name.fullName, CompletionItemKind.Class, "model")
         case t: TypeDef =>
-          buf += CompletionItem(t.name.name, CompletionItemKind.Struct, "type")
+          val detail =
+            if t.tableBinding.nonEmpty then
+              "table"
+            else
+              "type"
+          buf += CompletionItem(t.name.name, CompletionItemKind.Struct, detail)
         case f: TopLevelFunctionDef =>
           buf +=
             CompletionItem(
@@ -303,7 +312,30 @@ object CompletionProvider:
             // Never the keyword list, which can't follow a dot
             dedup(valueItems)
       case None =>
-        dedup(generalItems(content, offset, compiler, from))
+        val at        = math.min(math.max(offset, 0), content.length)
+        var wordStart = at
+        while wordStart > 0 &&
+          (content(wordStart - 1).isLetterOrDigit || content(wordStart - 1) == '_')
+        do
+          wordStart -= 1
+        val word     = content.substring(wordStart, at)
+        val position = CompletionPosition.at(content, wordStart)
+        // With no name typed yet, `from ` or `select ` doesn't parse, which would hide the models
+        // and columns. Complete as if a name were there
+        val needsName =
+          word.isEmpty &&
+            (position == CompletionPosition.Relation || position == CompletionPosition.Value)
+        val text =
+          if needsName then
+            s"${content.substring(0, at)}${placeholderName}${content.substring(at)}"
+          else
+            content
+        val items = dedup(generalItems(text, at, compiler, from)).filterNot(i =>
+          // The half-typed word itself, taken for a column of unknown type
+          i.kind == CompletionItemKind.Field &&
+            (i.label == placeholderName || (i.label == word && i.detail == unresolvedType))
+        )
+        position.sort(items)
 
     end match
 
@@ -365,6 +397,8 @@ object CompletionProvider:
     // current document must not drop them
     items ++= workspaceDefinitionItems(compiler)
 
+    items ++= catalogTableItems(compiler)
+
     // Tier 4: stdlib top-level functions (window ranking functions, ulid_string, ...) with
     // their signatures, then well-known SQL function names
     items ++= stdlibTopLevelItems
@@ -384,6 +418,22 @@ object CompletionProvider:
         .compilationUnitsInSourcePaths
         .filterNot(_.isPreset)
         .flatMap(unit => definitionItems(unit.unresolvedPlan))
+    catch
+      case _: Throwable =>
+        Nil
+
+  private val placeholderName = "wv_completion_name"
+
+  private val unresolvedType = DataType.UnknownType.typeName.name
+
+  /** The tables of the default catalog that can be read without a schema name */
+  private def catalogTableItems(compiler: Compiler): List[CompletionItem] =
+    try
+      compiler
+        .getDefaultCatalog
+        .listTableNames(compiler.getDefaultSchema)
+        .map(name => CompletionItem(name, CompletionItemKind.Struct, "table"))
+        .toList
     catch
       case _: Throwable =>
         Nil
@@ -448,10 +498,12 @@ object CompletionProvider:
           .filterNot((d, _) => seen.contains((d.name, d.arity)))
         val best = ranked.groupMapReduce((d, _) => (d.name, d.arity))(_._2)(math.min)
         seen ++= best.keys
-        ranked.collect {
-          case (d, rank) if best((d.name, d.arity)) == rank =>
-            d
-        }
+        ranked
+          .collect {
+            case (d, rank) if best((d.name, d.arity)) == rank =>
+              d
+          }
+          .sortBy(_.name)
       }
 
   private def stdlibItems(docs: List[StdLibFunctionDoc]): List[CompletionItem] =

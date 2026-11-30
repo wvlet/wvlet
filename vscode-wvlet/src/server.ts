@@ -232,8 +232,10 @@ connection.onCompletion(async (params): Promise<CompletionItem[]> => {
     const items: LspCompletionItem[] = JSON.parse(resultJson);
 
     return items.map(
-      (item): CompletionItem => ({
+      (item, index): CompletionItem => ({
         label: item.label,
+        // The items come best first; the editor would sort equal matches by label
+        sortText: String(index).padStart(5, '0'),
         kind: item.kind as CompletionItemKind,
         detail: item.detail,
       })

@@ -43,6 +43,8 @@ the `sales` schema.
 
 Typing `.` after any other value suggests the functions of its type: `1.` lists numeric functions such as `round`, `name.upper.` lists string functions, and a column in `agg` also lists the aggregates that apply to it. The rest of the query may still be incomplete.
 
+Suggestions are ordered by where you type: tables and models come first after `from`, columns first inside `select` or `where`, and query operators such as `where` first on a new line. After a dot, the functions of the value's own type come before the aggregates.
+
 Column suggestions rely on type resolution, so they appear once the surrounding query
 is complete enough to be analyzed. Outside member-access contexts, keyword and definition
 suggestions are always available, including while a query is still being written.

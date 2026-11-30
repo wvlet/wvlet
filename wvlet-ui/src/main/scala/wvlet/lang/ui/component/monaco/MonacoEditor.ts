@@ -71,8 +71,10 @@ export class MonacoEditor {
                     i.kind === 3 && i.detail.startsWith('(') && !isCalled;
                 const items = complete(model.getValue(), model.getOffsetAt(position));
                 return {
-                    suggestions: items.map(i => ({
+                    suggestions: items.map((i, index) => ({
                         label: i.label,
+                        // The items come best first; Monaco would sort equal matches by label
+                        sortText: String(index).padStart(5, '0'),
                         kind: kinds[i.kind] ?? K.Text,
                         detail: i.detail,
                         insertText: asCall(i) ? `${i.label}($0)` : i.label,
