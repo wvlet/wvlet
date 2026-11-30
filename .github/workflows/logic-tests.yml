@@ -1,11 +1,11 @@
 name: Logic tests
 
-# The whole sqllogictest corpus of SQLite, kept out of pull requests because of its time. See
+# The whole sqllogictest corpus of SQLite, weekly because it takes a runner for hours. See
 # design/testing.md.
 # To check a branch: gh workflow run logic-tests.yml --ref <branch>
 on:
   schedule:
-    - cron: '0 21 * * *'
+    - cron: '0 21 * * 0'
   workflow_dispatch:
 
 permissions:

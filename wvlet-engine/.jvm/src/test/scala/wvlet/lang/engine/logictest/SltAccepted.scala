@@ -36,7 +36,7 @@ object SltAccepted:
       "the file follows both rules in one query",
       "It divides integers as integers, and what NULLIF made a double as doubles. DuckDB has no " +
         "setting for both. Each value was computed by hand",
-      at(
+      onlyFile(
         "random/expr/slt_good_11.slt:35245" ->
           "expected [-21 -41.952380952381], but got [-21 -41.24329004329]",
         "random/expr/slt_good_112.slt:38673" ->
@@ -56,7 +56,7 @@ object SltAccepted:
     Entry(
       "a cast to integer truncates in the file",
       "CAST(44.51 AS INTEGER) is 44 in SQLite, and 45 in DuckDB and the engine",
-      at("random/expr/slt_good_14.slt:50056" -> "expected [1141], but got [1167]")
+      onlyFile("random/expr/slt_good_14.slt:50056" -> "expected [1141], but got [1167]")
     ),
     Entry(
       "FLOAT8 is an unknown type",
@@ -73,21 +73,29 @@ object SltAccepted:
     Entry(
       "-0.0 is not 0",
       "wvlet-correctness-negative-zero-equality",
-      at(
-        "random/expr/slt_good_61.slt:21617"   -> "expected [-40], but got [NULL]; DuckDB agrees",
-        "random/expr/slt_good_89.slt:41011"   -> "expected [NULL], but got [29]; DuckDB agrees",
-        "random/groupby/slt_good_7.slt:61460" ->
-          "expected [-81 NULL], but got [-81 0]; DuckDB agrees"
+      wrong(
+        "random/expr/slt_good_61.slt:21617"   -> "expected [-40], but got [NULL]",
+        "random/expr/slt_good_89.slt:41011"   -> "expected [NULL], but got [29]",
+        "random/groupby/slt_good_7.slt:61460" -> "expected [-81 NULL], but got [-81 0]"
       )
     )
   )
 
   val all: List[Entry] = sqlite
 
-  /** One query with one wrong result */
-  private def at(places: (String, String)*): SltResult => Boolean =
-    val details = places.toMap
-    r => details.get(s"${r.file}:${r.line}").exists(r.outcome.detail.startsWith)
+  /** One query of one result, which is DuckDB's too */
+  private def onlyFile(places: (String, String)*): SltResult => Boolean =
+    val expected = places.toMap
+    r =>
+      expected.get(s"${r.file}:${r.line}").exists(m => r.outcome == SltOutcome.OnlyFileDiffers(m))
+
+  /** One query of one wrong result */
+  private def wrong(places: (String, String)*): SltResult => Boolean =
+    val expected = places.toMap
+    r =>
+      expected
+        .get(s"${r.file}:${r.line}")
+        .exists(m => r.outcome == SltOutcome.Differs(s"${m}; DuckDB agrees with the file"))
 
   private def otherClass(r: SltResult): Boolean =
     r.outcome match

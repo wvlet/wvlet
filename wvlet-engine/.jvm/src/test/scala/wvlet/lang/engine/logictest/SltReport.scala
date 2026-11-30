@@ -314,50 +314,76 @@ object SltWorker:
     Files.createDirectories(dir)
     val files  = SltFiles(root, dialect.suffixes).names.size
     val shares = math.max(1, (files + FilesPerJvm - 1) / FilesPerJvm)
-    val next   = java.util.concurrent.atomic.AtomicInteger(0)
     val report = SltReport()
+    val next   = java.util.concurrent.atomic.AtomicInteger(0)
+    val done   = mutable.Set.empty[Int]
     val pool   = (0 until workers).map { _ =>
       val t = Thread(() =>
         var i = next.getAndIncrement()
         while i < shares do
           val r = share(root, dialect, dir, i, shares)
-          report.synchronized(report.merge(r))
+          report.synchronized {
+            report.merge(r)
+            done += i
+          }
           i = next.getAndIncrement()
       )
+      t.setDaemon(true)
       t.start()
       t
     }
-    pool.foreach(_.join())
+    try
+      pool.foreach(_.join())
+    finally
+      // Also when the test is cancelled: no further JVMs start, and those running end
+      next.set(shares)
+      running.forEach(p => p.destroyForcibly())
+    // However a share was lost
+    (0 until shares)
+      .filterNot(done)
+      .foreach(i => report.unfinished += s"share ${i} of ${shares}: no result")
     report
+
+  end run
+
+  private val running = java.util.concurrent.ConcurrentHashMap.newKeySet[Process]()
 
   private def share(root: Path, dialect: SltDialect, dir: Path, i: Int, shares: Int): SltReport =
     val out = dir.resolve(s"share-${i}.tsv")
     val log = dir.resolve(s"share-${i}.log")
-    Files.deleteIfExists(out)
-    val command = List(
-      Path.of(System.getProperty("java.home"), "bin", "java").toString,
-      "-Xmx2g",
-      "-cp",
-      classPath,
-      "wvlet.lang.engine.logictest.SltWorker",
-      root.toString,
-      dialect.name,
-      out.toString,
-      i.toString,
-      shares.toString
-    )
     try
+      Files.deleteIfExists(out)
+      val command = List(
+        Path.of(System.getProperty("java.home"), "bin", "java").toString,
+        "-Xmx2g",
+        "-cp",
+        classPath,
+        "wvlet.lang.engine.logictest.SltWorker",
+        root.toString,
+        dialect.name,
+        out.toString,
+        i.toString,
+        shares.toString
+      )
       val p = ProcessBuilder(command*).redirectErrorStream(true).redirectOutput(log.toFile).start()
+      running.add(p)
       val code =
-        try p.waitFor()
-        finally p.destroyForcibly()
+        try
+          p.waitFor()
+        finally
+          p.destroyForcibly()
+          running.remove(p)
       if code != 0 then
         throw IllegalStateException(s"exit code ${code}")
       SltReport.read(out)
     catch
-      case e: Exception =>
+      // Errors too: a share without a result must be known
+      case e: Throwable =>
         val r = SltReport()
-        r.unfinished += s"share ${i} of ${shares}: ${e.getMessage}, see ${log}"
+        r.unfinished += s"share ${i} of ${shares}: ${e}, see ${log}"
         r
+    end try
+
+  end share
 
 end SltWorker

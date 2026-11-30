@@ -34,7 +34,7 @@ Lane: Express — test code and a workflow only; the requirements and merge auth
 **What runs where**
 
 - PRs: a fixed sample of every folder, in the repository, in one JVM.
-- Nightly and on dispatch: everything, fetched by git at the pinned commit, on several JVMs of one job. Not part of "CI passed".
+- Weekly (the user's choice, 2026-11-30: it takes a runner for hours) and on dispatch: everything, fetched by git at the pinned commit, on several JVMs of one job. Not part of "CI passed".
 
 **Pull requests**
 

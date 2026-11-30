@@ -209,6 +209,8 @@ class SltRunnerTest extends UniTest:
     // The file's value by chance, where the file divides as integers: DuckDB has 0.5
     val half = "SELECT a / 2 FROM t1 WHERE a = 1"
     query(half, "0", _.replace("a / 2", "cast(0 as double)")) shouldBe "rows differ"
+    // Nor is an untyped column excused before its rows are compared
+    query(half, "0", _.replace("a / 2", "cast(0 as float8)")) shouldBe "rows differ"
     // Exact values aren't compared with a tolerance
     run("query R nosort\nSELECT 12345678901.00\n----\n12345678901\n", _.replace("901.00", "902.00"))
       .map(_.label) shouldBe List("rows differ")
@@ -259,6 +261,25 @@ class SltRunnerTest extends UniTest:
     outcomes.count(_ == SltOutcome.Compared) shouldBe 0
   }
 
+  test("accept a pinned difference only as it was seen") {
+    def accepted(line: String, o: SltOutcome) =
+      SltAccepted
+        .reasonOf(SltResult(line.takeWhile(_ != ':'), line.split(":").last.toInt, "", o))
+        .isDefined
+    val cast = "random/expr/slt_good_14.slt:50056"
+    val m    = "expected [1141], but got [1167]"
+    accepted(cast, SltOutcome.OnlyFileDiffers(m)) shouldBe true
+    accepted(cast, SltOutcome.OnlyFileDiffers("expected [1141], but got [1168]")) shouldBe false
+    accepted(cast, SltOutcome.Differs(s"${m}; DuckDB agrees with the file")) shouldBe false
+    accepted(cast, SltOutcome.OtherClass(s"${m}. Unlike DuckDB: integer is decimal")) shouldBe false
+    accepted(cast, SltOutcome.TimedOut) shouldBe false
+    val zero = "random/expr/slt_good_89.slt:41011"
+    val z    = "expected [NULL], but got [29]"
+    accepted(zero, SltOutcome.Differs(s"${z}; DuckDB agrees with the file")) shouldBe true
+    accepted(zero, SltOutcome.Differs(s"${z}; DuckDB has other rows: x")) shouldBe false
+    accepted(zero, SltOutcome.OnlyFileDiffers(z)) shouldBe false
+  }
+
   test("hand reports between JVMs without loss") {
     val report = SltReport()
     val o      = SltOutcome.Rejected("a\tb\\n\n")
@@ -278,7 +299,7 @@ class SltRunnerTest extends UniTest:
   test("keep the results of other shares when one fails") {
     val dir = java.nio.file.Files.createTempDirectory("slt-shares")
     val q   = "query I\nSELECT 1\n----\n1\n"
-    // 17 files are two shares. The second one, with a file that isn't gzipped, fails
+    // 17 files are two shares. The first one, with a file that isn't gzipped, fails
     (0 until 16).foreach(i => java.nio.file.Files.writeString(dir.resolve(f"f${i}%02d.slt"), q))
     java.nio.file.Files.writeString(dir.resolve("a.slt.gz"), q)
     try
@@ -286,6 +307,14 @@ class SltRunnerTest extends UniTest:
       report.unfinished.size shouldBe 1
       report.count("compared") shouldBe 8
       report.summary(_ => "") shouldContain "INCOMPLETE"
+      // No worker takes a share
+      SltWorker.run(dir, SqliteDialect, 0, dir.resolve("none")).unfinished.size shouldBe 2
+      // Not a place for logs and results
+      val file = java.nio.file.Files.writeString(dir.resolve("file"), "")
+      intercept[java.io.IOException](SltWorker.run(dir, SqliteDialect, 1, file))
+      // Can't be deleted before the share starts
+      val taken = java.nio.file.Files.createDirectories(dir.resolve("taken/share-1.tsv/x"))
+      SltWorker.run(dir, SqliteDialect, 2, dir.resolve("taken")).unfinished.size shouldBe 2
     finally
       java
         .nio

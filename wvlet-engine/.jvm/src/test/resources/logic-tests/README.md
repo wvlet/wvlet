@@ -1,6 +1,6 @@
 # sqllogictest samples
 
-- `sqlite/`: the first queries of a few files of `data/sqlite` in https://github.com/apache/datafusion-testing at 64e2529880aeefb81844ea0de26548332086379d, whole records only, gzipped. `SqliteLogicTest` runs them on every PR; the nightly run takes the whole corpus.
+- `sqlite/`: the first queries of a few files of `data/sqlite` in https://github.com/apache/datafusion-testing at 64e2529880aeefb81844ea0de26548332086379d, whole records only, gzipped. `SqliteLogicTest` runs them on every PR; the weekly run takes the whole corpus.
 - Their license, as chosen by DataFusion's `data/sqlite/NOTICE.txt` from SQLite's COPYRIGHT.md, is MIT:
 
 > Copyright © 2008 D. Richard Hipp

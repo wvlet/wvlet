@@ -203,8 +203,9 @@ class SltRunner(
                       stopped = Some("after a query that doesn't stop")
                       SltOutcome.TimedOut
                     case e: java.sql.SQLException =>
-                      stopped = Some("DuckDB doesn't list its tables")
-                      SltOutcome.Skipped(stopped.get)
+                      // After the engine answered: what it answered may be wrong
+                      stopped = Some("after an error of DuckDB")
+                      SltOutcome.Differs(s"not known: ${DifferentialRunner.messageOf(e)}")
             done(q.line, q.sql, o)
         case q: QueryError =>
           val reason = excludedBy(q.conditions)
@@ -377,12 +378,19 @@ class SltRunner(
       }
 
     private def query(q: Query): SltOutcome =
-      refresh()
-      val sql   = dialect.rewrite(q.sql)
-      val words = Session.words(sql).toSeq.sorted
-      words.flatMap(w => distrusted.get(w).orElse(unreadable.get(w))).headOption match
-        case Some(reason) =>
-          SltOutcome.Skipped(reason)
+      val sql    = dialect.rewrite(q.sql)
+      val reason =
+        try
+          refresh()
+          val words = Session.words(sql).toSeq.sorted
+          words.flatMap(w => distrusted.get(w).orElse(unreadable.get(w))).headOption
+        catch
+          case e: java.sql.SQLException =>
+            stopped = Some("DuckDB doesn't list its tables")
+            stopped
+      reason match
+        case Some(r) =>
+          SltOutcome.Skipped(r)
         case None =>
           runEngine(fault(sql)) match
             case Ran.TimedOut =>
@@ -431,10 +439,10 @@ class SltRunner(
       DifferentialRunner.duckdb(conn, sql, timeoutMillis) match
         case Ran.Ok(duckdb) =>
           classUnlikeDuckDB(duckdb, rows) match
+            case _ if !sameRows(q, duckdb, rows) =>
+              SltOutcome.Differs(s"${m}; DuckDB has other rows: ${show(duckdb)}")
             case Some(d) =>
               SltOutcome.OtherClass(s"${m}. Unlike DuckDB: ${d}")
-            case None if !sameRows(q, duckdb, rows) =>
-              SltOutcome.Differs(s"${m}; DuckDB has other rows: ${show(duckdb)}")
             case None if classDiffers(q, duckdb).isDefined =>
               SltOutcome.OnlyFileDiffers(s"class: ${m}", ruleOf(q, sql))
             case None =>
@@ -464,13 +472,31 @@ class SltRunner(
         case other =>
           SltOutcome.Differs(s"${m}; DuckDB: ${other}")
 
+    /**
+      * The values are the same, whatever their classes: [[classUnlikeDuckDB]] compares these.
+      * Columns of one class compare by class and value, the others by their text
+      */
     private def sameRows(q: Query, duckdb: Rows, rows: Rows): Boolean =
       val config = ResultCompareConfig().withAbsTolerance(0.0).withRelTolerance(1e-9)
-      if q.sort == SortMode.NoSort && Session.OrderBy.findFirstIn(q.sql).isDefined then
-        rows.rows.size == duckdb.rows.size &&
-        rows.rows.zip(duckdb.rows).forall((a, d) => ResultCompare.same(Seq(a), Seq(d), config))
+      val asText = duckdb.types.zipAll(rows.types, None, None).map(_ != _)
+      def values(r: Rows): Seq[Seq[Any]] = r
+        .rows
+        .map(
+          _.zip(asText)
+            .map {
+              case (v, true) if v != null =>
+                dialect.render(v)
+              case (v, _) =>
+                v
+            }
+        )
+      val (a, d) = (values(rows), values(duckdb))
+      if rows.types.size != duckdb.types.size then
+        false
+      else if q.sort == SortMode.NoSort && Session.OrderBy.findFirstIn(q.sql).isDefined then
+        a.size == d.size && a.zip(d).forall((x, y) => ResultCompare.same(Seq(x), Seq(y), config))
       else
-        ResultCompare.same(rows.rows, duckdb.rows, config)
+        ResultCompare.same(a, d, config)
 
     /**
       * The rules of the file's database under which DuckDB returns the file's rows and types, as
