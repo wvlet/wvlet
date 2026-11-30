@@ -348,10 +348,17 @@ object SltWorker:
   private val FilesPerJvm = 16
 
   /** Run a corpus on `workers` JVMs at a time. A share that fails doesn't take the others along */
-  def run(root: Path, dialect: SltDialect, workers: Int, dir: Path): SltReport =
+  def run(
+      root: Path,
+      dialect: SltDialect,
+      workers: Int,
+      dir: Path,
+      filesPerJvm: Int = FilesPerJvm,
+      jvmOptions: List[String] = Nil
+  ): SltReport =
     Files.createDirectories(dir)
     val files  = SltFiles(root, dialect.suffixes).names.size
-    val shares = math.max(1, (files + FilesPerJvm - 1) / FilesPerJvm)
+    val shares = math.max(1, (files + filesPerJvm - 1) / filesPerJvm)
     val report = SltReport()
     val next   = java.util.concurrent.atomic.AtomicInteger(0)
     val done   = mutable.Set.empty[Int]
@@ -359,7 +366,7 @@ object SltWorker:
       val t = Thread(() =>
         var i = next.getAndIncrement()
         while i < shares do
-          val r = share(root, dialect, dir, i, shares)
+          val r = share(root, dialect, dir, i, shares, jvmOptions)
           report.synchronized {
             report.merge(r)
             done += i
@@ -386,23 +393,31 @@ object SltWorker:
 
   private val running = java.util.concurrent.ConcurrentHashMap.newKeySet[Process]()
 
-  private def share(root: Path, dialect: SltDialect, dir: Path, i: Int, shares: Int): SltReport =
+  private def share(
+      root: Path,
+      dialect: SltDialect,
+      dir: Path,
+      i: Int,
+      shares: Int,
+      jvmOptions: List[String]
+  ): SltReport =
     val out = dir.resolve(s"share-${i}.tsv")
     val log = dir.resolve(s"share-${i}.log")
     try
       Files.deleteIfExists(out)
-      val command = List(
-        Path.of(System.getProperty("java.home"), "bin", "java").toString,
-        "-Xmx2g",
-        "-cp",
-        classPath,
-        "wvlet.lang.engine.logictest.SltWorker",
-        root.toString,
-        dialect.name,
-        out.toString,
-        i.toString,
-        shares.toString
-      )
+      val java    = Path.of(System.getProperty("java.home"), "bin", "java").toString
+      val command =
+        (java :: "-Xmx2g" :: jvmOptions) ++
+          List(
+            "-cp",
+            classPath,
+            "wvlet.lang.engine.logictest.SltWorker",
+            root.toString,
+            dialect.name,
+            out.toString,
+            i.toString,
+            shares.toString
+          )
       val p = ProcessBuilder(command*).redirectErrorStream(true).redirectOutput(log.toFile).start()
       running.add(p)
       val code =
