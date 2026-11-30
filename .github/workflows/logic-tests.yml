@@ -7,9 +7,6 @@ on:
   schedule:
     - cron: '0 21 * * *'
   workflow_dispatch:
-  # TEMPORARY: one run before the merge
-  push:
-    branches: ['internal/sqllogictest-sqlite-20261129_233002']
 
 permissions:
   contents: read
