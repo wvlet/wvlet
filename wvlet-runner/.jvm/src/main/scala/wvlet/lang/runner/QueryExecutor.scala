@@ -705,7 +705,9 @@ class QueryExecutor(
     (rewritten, activeEngineSession) match
       case (q: Relation, Some(session)) =>
         workEnv.info(s"Executing on the wvlet engine:\n${UrlRedaction.redact(q.pp)}")
-        session.execute(q, config.rowLimit, exactTotal = needsExactTotal)
+        sending(TestedError.Sent.Engine) {
+          session.execute(q, config.rowLimit, exactTotal = needsExactTotal)
+        }
       case (q: Relation, None) =>
         // A query reading only local files runs on the in-process wvlet engine when the active
         // engine (e.g. Trino, Snowflake) can't see local files. DuckDB reads them itself
@@ -749,37 +751,39 @@ class QueryExecutor(
                 // JDBC path preserves typed values for `test _.rows` assertions and the web UI.
                 TableRows.fromCrossPlatformResult(sc.execute(generatedSQL.sql), config.rowLimit)
               case None =>
-                connector.runQuery(generatedSQL.sql) { rs =>
-                  val metadata = rs.getMetaData
-                  val fields   =
-                    for i <- 1 to metadata.getColumnCount
-                    yield NamedType(
-                      Name.termName(metadata.getColumnName(i)),
-                      Try(DataType.parse(metadata.getColumnTypeName(i))).getOrElse {
-                        UnresolvedType(metadata.getColumnTypeName(i))
-                      }
-                    )
-                  val outputType = SchemaType(None, Name.NoTypeName, fields.toList)
-                  trace(outputType)
+                sending(TestedError.Sent.Database) {
+                  connector.runQuery(generatedSQL.sql) { rs =>
+                    val metadata = rs.getMetaData
+                    val fields   =
+                      for i <- 1 to metadata.getColumnCount
+                      yield NamedType(
+                        Name.termName(metadata.getColumnName(i)),
+                        Try(DataType.parse(metadata.getColumnTypeName(i))).getOrElse {
+                          UnresolvedType(metadata.getColumnTypeName(i))
+                        }
+                      )
+                    val outputType = SchemaType(None, Name.NoTypeName, fields.toList)
+                    trace(outputType)
 
-                  val codec    = JDBCCodec(rs)
-                  val rowCodec = summon[Weaver[ListMap[String, Any]]]
-                  var rowCount = 0
-                  val it       = codec.mapMsgPackMapRows { msgpack =>
-                    if rowCount <= config.rowLimit then
-                      rowCodec.unweave(msgpack)
-                    else
-                      null
+                    val codec    = JDBCCodec(rs)
+                    val rowCodec = summon[Weaver[ListMap[String, Any]]]
+                    var rowCount = 0
+                    val it       = codec.mapMsgPackMapRows { msgpack =>
+                      if rowCount <= config.rowLimit then
+                        rowCodec.unweave(msgpack)
+                      else
+                        null
+                    }
+
+                    val rows = Seq.newBuilder[ListMap[String, Any]]
+                    while it.hasNext do
+                      val row = it.next()
+                      rowCount += 1
+                      if row != null && rowCount <= config.rowLimit then
+                        rows += row
+
+                    TableRows(outputType, rows.result(), rowCount, valueSource = ValueSource.Jdbc)
                   }
-
-                  val rows = Seq.newBuilder[ListMap[String, Any]]
-                  while it.hasNext do
-                    val row = it.next()
-                    rowCount += 1
-                    if row != null && rowCount <= config.rowLimit then
-                      rows += row
-
-                  TableRows(outputType, rows.result(), rowCount, valueSource = ValueSource.Jdbc)
                 }
           result
         catch

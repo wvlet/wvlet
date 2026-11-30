@@ -152,6 +152,55 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
     iter(e)
     found.result()
 
+  /**
+    * The queries of `e` that a test expects to fail: those executed last before an `_.error` test.
+    * A query that is saved is none, as there is nothing to save when it fails, and neither is a
+    * part of a statement
+    */
+  private def expectedToFail(e: ExecutionPlan): List[ExecuteQuery] =
+    var last: Option[ExecuteQuery]   = None
+    val found                        = List.newBuilder[ExecuteQuery]
+    def iter(e: ExecutionPlan): Unit =
+      e match
+        case q: ExecuteQuery =>
+          // The relation before a test in the middle runs without its surroundings (e.g. `with`),
+          // so it may fail when the statement doesn't
+          last = Some(q).filter(_.plan.isInstanceOf[Query])
+        case ExecuteTest(t) =>
+          if TestEvaluator.readsError(t) then
+            found ++= last
+        case ExecuteFor(_, body) =>
+          last = None
+          iter(body)
+          last = None
+        case ExecuteTasks(tasks) =>
+          tasks.foreach(iter)
+        case ExecuteSave(_, q) =>
+          iter(q)
+          last = None
+        case _: ExecuteDebug =>
+        case ExecuteNothing  =>
+        case _               =>
+          last = None
+    iter(e)
+    found.result()
+
+  // The last error of a sent query that a test may expect
+  private var dataError: Option[Throwable] = None
+
+  /** Send a query. Only its errors can be expected by a test, not those of preparing it */
+  protected def sending[A](to: TestedError.Sent)(send: => A): A =
+    try
+      send
+    catch
+      case e: Exception =>
+        dataError = Some(e).filter(TestedError.isDataError(to, _))
+        throw e
+
+  private def isDataError(e: Throwable): Boolean = dataError.exists { d =>
+    (d eq e) || (d eq e.getCause)
+  }
+
   private def readsRowCount(e: ExecutionPlan): Boolean =
     e match
       case _: ExecuteTest =>
@@ -186,6 +235,7 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
     var lastResult: QueryResult = QueryResult.empty
     val results                 = List.newBuilder[QueryResult]
     val tested                  = testedQueries(executionPlan)
+    val failing                 = expectedToFail(executionPlan)
 
     // TODO: Use an external reporting object to collect the results
     def report(r: QueryResult): QueryResult =
@@ -217,26 +267,39 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
 
       r
 
+    def processQuery(q: ExecuteQuery)(using Context): QueryResult =
+      val plan = q.plan
+      if finalQuery.exists(_ eq q) then
+        report(executeQueryAllRows(plan))
+      else if tested.exists(_ eq q) then
+        val all = executeQueryAllRows(plan)
+        // Display and return only the first rows, and keep all of them for the tests
+        val shown = report(
+          all match
+            case t: TableRows =>
+              t.take(displayRowLimit)
+            case other =>
+              other
+        )
+        if all.isSuccessfulQueryResult then
+          lastResult = all
+        shown
+      else
+        report(executeQuery(plan))
+
     def process(e: ExecutionPlan)(using ctx: Context): QueryResult =
       e match
-        case q @ ExecuteQuery(plan) =>
-          if finalQuery.exists(_ eq q) then
-            report(executeQueryAllRows(plan))
-          else if tested.exists(_ eq q) then
-            val all = executeQueryAllRows(plan)
-            // Display and return only the first rows, and keep all of them for the tests
-            val shown = report(
-              all match
-                case t: TableRows =>
-                  t.take(displayRowLimit)
-                case other =>
-                  other
-            )
-            if all.isSuccessfulQueryResult then
-              lastResult = all
-            shown
-          else
-            report(executeQuery(plan))
+        case q: ExecuteQuery if failing.exists(_ eq q) =>
+          try
+            processQuery(q)
+          catch
+            case e: Exception if isDataError(e) =>
+              // Not reported, as it doesn't fail the run. The test after it checks the error
+              workEnv.debug(s"The query failed as tested: ${e.getMessage}")
+              lastResult = ErrorResult(e)
+              QueryResult.empty
+        case q: ExecuteQuery =>
+          processQuery(q)
         case ExecuteSave(save, queryPlan) =>
           // Evaluate test/debug if exists, which report their own results
           process(queryPlan)

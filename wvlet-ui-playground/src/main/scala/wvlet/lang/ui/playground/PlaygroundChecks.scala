@@ -23,6 +23,8 @@ import wvlet.lang.model.plan.*
 import wvlet.lang.runner.TestEvaluator
 import wvlet.lang.runner.TestFailure
 import wvlet.lang.runner.TestSuccess
+import wvlet.lang.runner.TestedError
+import wvlet.lang.runner.ErrorResult
 import wvlet.lang.runner.engine.EngineTableRows
 import wvlet.uni.log.LogSupport
 
@@ -44,7 +46,9 @@ enum Check(val line: Int, val source: String):
       override val line: Int,
       override val source: String,
       status: TestStatus,
-      message: String
+      message: String,
+      /** The query whose error the test expected */
+      expectedErrorOf: Option[Relation] = None
   ) extends Check(line, source)
 
   /** The rows a `debug { ... }` block produced, or why its query failed */
@@ -85,13 +89,13 @@ class PlaygroundChecks(
     case DebugBlock(d: Debug, steps: Seq[Step])
 
   // A query result, run on first use: tests of the same query share one run
-  private class Pending(r: Relation):
-    lazy val result: Either[String, EngineResult] =
+  private class Pending(val r: Relation):
+    lazy val result: Either[Throwable, EngineResult] =
       try
         Right(execute(r))
       catch
         case NonFatal(e) =>
-          Left(PlaygroundChecks.errorMessage(e))
+          Left(e)
 
   /** Run the checks of the file. The context must be a debug-run context (`isDebugRun`). */
   def run()(using ctx: Context): Seq[Check] =
@@ -147,7 +151,7 @@ class PlaygroundChecks(
         val table  =
           result match
             case Some(p) =>
-              p.result.map(toTable)
+              p.result.left.map(PlaygroundChecks.errorMessage).map(toTable)
             case None =>
               Left("The debug block has no query to show")
         out += Check.Debug(lineOf(d.span), blockAt(d.span), table)
@@ -156,18 +160,28 @@ class PlaygroundChecks(
     last
 
   private def test(t: TestRelation, last: Option[Pending])(using Context): Check =
-    val span                                        = t.testExpr.span
-    def result(status: TestStatus, message: String) = Check.Test(
-      lineOf(span),
-      sourceAt(span),
-      status,
-      message
-    )
+    val span = t.testExpr.span
+    def result(
+        status: TestStatus,
+        message: String,
+        expectedErrorOf: Option[Relation] = None
+    ): Check.Test = new Check.Test(lineOf(span), sourceAt(span), status, message, expectedErrorOf)
+
     last.map(_.result) match
       case None =>
         result(TestStatus.Failed, "No query result to test")
-      case Some(Left(err)) =>
-        result(TestStatus.Failed, s"The tested query failed: ${err}")
+      case Some(Left(e))
+          if TestEvaluator.readsError(t) && last.exists(_.r.isInstanceOf[Query]) &&
+            TestedError.isDataError(TestedError.Sent.Engine, e) =>
+        TestEvaluator.evaluate(t, ErrorResult(e), workEnv, rowLimit) match
+          case s: TestSuccess =>
+            result(TestStatus.Passed, s.msg, last.map(_.r))
+          case f: TestFailure =>
+            result(TestStatus.Failed, f.msg)
+          case other =>
+            result(TestStatus.Failed, other.toString)
+      case Some(Left(e)) =>
+        result(TestStatus.Failed, s"The tested query failed: ${PlaygroundChecks.errorMessage(e)}")
       case Some(Right(rows)) =>
         try
           // Tests of the size or the columns don't need the rows as values
@@ -186,6 +200,7 @@ class PlaygroundChecks(
         catch
           case NonFatal(e) =>
             result(TestStatus.Failed, PlaygroundChecks.errorMessage(e))
+    end match
 
   end test
 
