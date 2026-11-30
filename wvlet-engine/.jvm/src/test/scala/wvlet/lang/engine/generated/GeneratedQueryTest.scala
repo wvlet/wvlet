@@ -34,7 +34,13 @@ class GeneratedQueryTest extends UniTest:
 
   private val runner = DifferentialRunner()
 
-  override def afterAll: Unit = runner.close()
+  // One runner for all faults: opening DuckDB and writing the tables is most of their time
+  private var currentFault: Query => Query = identity
+  private lazy val faulty                  = DifferentialRunner(fault = q => currentFault(q))
+
+  override def afterAll: Unit =
+    runner.close()
+    faulty.close()
 
   /**
     * The full run has a workflow of its own (generated-queries.yml): PRs run the first seeds only
@@ -226,7 +232,7 @@ class GeneratedQueryTest extends UniTest:
         sharingFaults.map((n, f) => (n, f, QueryGenerator.sharingSeeds(2000)))
   do
     test(s"notice ${name}") {
-      val faulty = DifferentialRunner(fault = fault)
+      currentFault = fault
       try
         val noticed = seeds
           .iterator
@@ -239,7 +245,7 @@ class GeneratedQueryTest extends UniTest:
           }
         noticed.isDefined shouldBe true
       finally
-        faulty.close()
+        currentFault = identity
     }
 
   test("fail when a query times out, and count it apart from matches") {
