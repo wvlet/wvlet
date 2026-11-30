@@ -255,7 +255,7 @@ Aggregate the values of a column after `group by`, or of the whole table with `a
 
 | Function | Description | Example | Result |
 |----------|-------------|---------|--------|
-| `array.count: int` |  | `from [[1], [2], [2]] as t(x) agg x.count` | `3` |
+| `array.count: int` | The values that are not NULL. `_.count` counts rows | `from [[1], [2], [null]] as t(x) agg x.count` | `2` |
 | `array.count_distinct: int` |  | `from [[1], [2], [2]] as t(x) agg x.count_distinct` | `2` |
 | `array.count_if(cond: boolean): int` |  | `from [[1], [2], [3]] as t(x) agg x.count_if(x > 1)` | `2` |
 | `array.count_approx_distinct: int` | Fast and memory-efficient approximate counting of distinct elements Engines: trino, duckdb, snowflake, bigquery. | `from [[1], [2], [2]] as t(x) agg x.count_approx_distinct` | `2` |

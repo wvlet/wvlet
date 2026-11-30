@@ -492,10 +492,26 @@ object FunctionInliner extends ContextLogSupport:
           context.sourceLocationAt(base.span)
         )
 
+    // sql"count(${this})", other than a definition that uses `this` in another way
+    def countsThis(body: Expression): Boolean =
+      body match
+        case InterpolatedString(_, StringPart("count(", _) :: (_: This) :: rest, _, _, _) =>
+          rest.forall {
+            case s: StringPart =>
+              s.value == ")"
+            case _ =>
+              false
+          }
+        case _ =>
+          false
+
     def bind(e: Expression, args: List[(TermName, Expression)]): Expression = e
       .transformUpExpression {
         case th: This =>
           base match
+            case DotRef(c: ContextInputRef, _, _, _) if countsThis(e) =>
+              // _.count counts rows, and v.count the values of v that aren't NULL
+              Wildcard(c.span)
             case d: DotRef =>
               // Replace ${this} with ${qual} in DotRef(qual, method)
               d.qualifier

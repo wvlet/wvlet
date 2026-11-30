@@ -21,8 +21,9 @@ trait array[A] = {
   def get(index: int) in hive: A = sql"${this}[${index} - 1]"
   def get(index: int) in snowflake: A = sql"get(${this},${index} - 1)"
   def get(index: int) in bigquery: A = sql"${this}[ordinal(${index})]"
-  -- @example from [[1], [2], [2]] as t(x) agg x.count
-  def count: int = sql"count(*)"
+  -- The values that are not NULL. `_.count` counts rows
+  -- @example from [[1], [2], [null]] as t(x) agg x.count
+  def count: int = sql"count(${this})"
   -- @example from [[1], [2], [2]] as t(x) agg x.count_distinct
   def count_distinct: int = sql"count(distinct ${this})"
   -- @example from [[1], [2], [3]] as t(x) agg x.count_if(x > 1)
