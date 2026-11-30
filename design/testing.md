@@ -51,6 +51,22 @@ Run one spec file with `./sbt "runnerJVM/testOnly *RunnerSpecBasic -- spec:basic
 
 `replay/run.py` puts known wrong-result bugs and semantic mutants back on main, one at a time, and reports which tests notice. It is run by hand, not in CI; see [`replay/README.md`](../replay/README.md) for the commands and [the first baseline](../plans/2026-11-29-bug-replay-baseline.md) for the results.
 
+## Benchmark cells
+
+`bench/run.py` A/Bs engine toggles on the bench hosts. A cell is one line, `suite queries sf heap toggles`, e.g. `tpcds q67 100 8g spilled_routing_remix`, with the options `jvms=2 runs=3 warm=1 spill=<bytes> need=<counter> timeout=<s>`. Use it instead of a new probe.
+
+```bash
+bench/run.py build                                         # kit of a clean commit in target/bench-kit/
+bench/run.py submit <name> cells.txt --kit <kit> --screen  # one run per arm: counters and plan diff say which cells to time
+bench/run.py submit <name> cells.txt --kit <kit>           # time them; the same command resumes
+bench/run.py wait <name>                                   # fetch runs.tsv and verdict.tsv, exit with the result
+```
+
+- Each JVM runs four engines, `off`, `off2`, `on`, `on2`, under the host's lock. The cell stays on one host; no number is compared across hosts. `EngineCellBench` runs one JVM.
+- Verdicts are computed (`judge`): an effect needs every JVM in the same direction, more than the A/A gap, and 5%. "path never ran": no counter or plan differs between on and off (`need=<counter>` names one that must be non-zero in an on run instead; `need=none` turns the check off). "unclear: rerun with jvms=4": raise `jvms` in the cell and submit again with the same name.
+- The rows of every run are compared with DuckDB's; a cell in which a run was not compared is FAILED. `match_ties`, `order_unverified`, and `empty` are listed apart. Exit code 0: nothing slower; 1: slower; 2: FAILED (rows, error, out of memory, missing runs, foreign JVM); 3: the driver failed.
+- Hosts are in `~/.wvlet-bench/hosts.json` (or `WVLET_BENCH_HOSTS`), outside the repository: `{"gateway": <ssh name of the first host>, "hosts": [{"name", "ssh" (from the first host; empty for itself), "root", "java", "lock", "data": {"tpch-sf100": <folder>}}]}`. The first host is preferred and runs the driver. Parquet folders are `<root>/<suite>-sf<sf>` unless `data` names them.
+
 ## Running tests
 
 - Debug logs: append `-- -l debug`, e.g. `./sbt "langJVM/testOnly *Test -- -l debug"`. SQL generator trace: `-L *GenSQL=trace`.
