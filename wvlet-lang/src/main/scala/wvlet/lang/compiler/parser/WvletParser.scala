@@ -911,14 +911,15 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
         List(arg)
 
   private def activateParam(): FunctionArg = node {
-    val t = scanner.lookAhead()
-    val e = expression()
+    val t      = scanner.lookAhead()
+    val isTest = startsWithIs()
+    val e      = expression()
     e match
       case i: Identifier if scanner.lookAhead().token == WvletToken.COLON =>
         consume(WvletToken.COLON)
         val value = expression()
         FunctionArg(Some(Name.termName(i.leafName)), value, false, Nil, spanFrom(t))
-      case Eq(i: Identifier, v: Expression, _) =>
+      case Eq(i: Identifier, v: Expression, _) if !isTest =>
         FunctionArg(Some(Name.termName(i.leafName)), v, false, Nil, spanFrom(t))
       case other =>
         FunctionArg(None, other, false, Nil, spanFrom(t))
@@ -2976,6 +2977,15 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
 
   end selectItems
 
+  /**
+    * True if the next tokens are `x is`: `x is null` is also parsed as Eq, but it tests x and
+    * doesn't name a column or an argument as `x = ...` does
+    */
+  private def startsWithIs(): Boolean = scanner
+    .peekAhead(2)
+    .lift(1)
+    .exists(_.token == WvletToken.IS)
+
   def selectItem(): SingleColumn = node {
     def selectItemWithAlias(item: Expression): SingleColumn =
       val t = scanner.lookAhead()
@@ -2995,9 +3005,10 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
     val t = scanner.lookAhead()
     t.token match
       case id if id.isIdentifier =>
+        val isTest          = startsWithIs()
         val exprOrColumName = expression()
         exprOrColumName match
-          case Eq(columnName: Identifier, expr: Expression, span) =>
+          case Eq(columnName: Identifier, expr: Expression, span) if !isTest =>
             SingleColumn(columnName, expr, spanFrom(t))
           case _ =>
             selectItemWithAlias(exprOrColumName)

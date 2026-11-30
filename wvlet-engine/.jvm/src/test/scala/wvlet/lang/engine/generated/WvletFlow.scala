@@ -85,7 +85,7 @@ class WvletFlow(table: (String, String) => Option[String]):
             "distinct "
           else
             ""
-        lines += Some(s"select ${d}${items.map((n, e) => s"${expr(e)} as ${n}").mkString(", ")}")
+        lines += Some(s"select ${d}${items.map((n, e) => s"${item(q, e)} as ${n}").mkString(", ")}")
       case Body.Aggregate(keys, aggs, having) =>
         if keys.nonEmpty then
           // `name = expression` names a grouping key
@@ -97,6 +97,19 @@ class WvletFlow(table: (String, String) => Option[String]):
     Option.when(all.forall(_.nonEmpty))(all.flatten.mkString("\n"))
 
   end operators
+
+  /** A select item: over one table, a NULL test of a column by its bare name, as people write it */
+  private def item(q: Query, e: E): String =
+    (q.from, e) match
+      case (Source.Table(_, alias), E.IsNull(E.Col(rel, n, _, _), neg)) if rel == alias =>
+        s"${n} is ${
+            if neg then
+              "not "
+            else
+              ""
+          }null"
+      case _ =>
+        expr(e)
 
   private def sorted(q: Query): List[String] =
     val lines = List.newBuilder[String]
