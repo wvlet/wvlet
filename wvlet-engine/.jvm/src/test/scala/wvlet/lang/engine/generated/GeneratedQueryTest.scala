@@ -31,6 +31,9 @@ class GeneratedQueryTest extends UniTest:
   private val QuickSeeds   = 300
   private val QuickSharing = 40
   private val FullSharing  = 2000
+  // Correlated scalar subqueries
+  private val QuickCorrelated = 20
+  private val FullCorrelated  = 200
 
   private val runner = DifferentialRunner()
 
@@ -56,14 +59,15 @@ class GeneratedQueryTest extends UniTest:
         val base = System.nanoTime()
         (0 until n).map(base + _)
       case _ =>
-        val (base, sharing) =
+        val (base, sharing, correlated) =
           if full then
-            (QueryGenerator.BaseSeeds, FullSharing)
+            (QueryGenerator.BaseSeeds, FullSharing, FullCorrelated)
           else
-            (QuickSeeds, QuickSharing)
-        (0 until base).map(_.toLong) ++ QueryGenerator.sharingSeeds(sharing)
+            (QuickSeeds, QuickSharing, QuickCorrelated)
+        (0 until base).map(_.toLong) ++ QueryGenerator.sharingSeeds(sharing) ++
+          QueryGenerator.correlatedSeeds(correlated)
 
-  private val damagedSeeds = seeds.filterNot(QueryGenerator.isSharing)
+  private val damagedSeeds = seeds.filter(QueryGenerator.isBase)
 
   test("return DuckDB's rows for generated queries") {
     val report = DifferentialReport(runner)

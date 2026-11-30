@@ -255,7 +255,15 @@ class WvletFlow(table: (String, String) => Option[String]):
         else
           s"(exists { ${subquery(q)} })"
       case E.Scalar(q, _) =>
-        s"(${subquery(q)})"
+        q.body match
+          // The engine has no correlated `agg` (the listed gap of conditions), but aggregates in a
+          // correlated `select`
+          case Body.Aggregate(Nil, List((n, a)), None)
+              if q.isCorrelatedByEquality && q.isUnsorted =>
+            val from = source(q.from).getOrElse(throw NoForm)
+            s"(from ${from} where ${expr(q.where.get)}\nselect ${agg(a)} as ${n})"
+          case _ =>
+            s"(${subquery(q)})"
       case E.TryCast(_, _) =>
         throw NoForm
       case E.LikeEscape(x, p, esc, neg) =>

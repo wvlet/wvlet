@@ -39,7 +39,8 @@ Machine-checked models of Wvlet behavior where example-based tests sample poorly
   NOT, return SQL's rows, NULLs and duplicates included.
 - Correlated scalar subqueries (wvlet-engine's `Planner.decorrelateScalar`): the body grouped by
   the correlation keys, left-joined to the outer input, with the value over no rows (`count` = 0)
-  for the unmatched outer rows, gives every outer row SQL's value, NULL keys included.
+  for the unmatched outer rows, gives every outer row SQL's value, NULL keys included. A select item
+  without an aggregate call gives unmatched outer rows NULL.
 
 See
 [adr/2026-11-18-lean-formal-verification.md](../adr/2026-11-18-lean-formal-verification.md) for
@@ -122,8 +123,8 @@ lake exe factor-or-traces   # regenerate the OR factoring conformance fixture
 | `WvletFormal/Decorrelate/Rule.lean` | SQL's `[NOT] EXISTS` and `IN` over a correlated subquery (`existsSql`, `inSql`); `planCorrelated`'s split of the subquery's WHERE (`locals` filter the body, `corrs` go on the join); `planExists` and `planIn`: the semi and anti joins of `correlatedJoin`; `markJoin`: `decorrelateExists`' left join with the distinct correlation keys and its `key is not null` flag | `planExists_sound`, `planIn_sound`: the joins return SQL's rows of the WHERE conjunct, for every pair of inputs and conjunct list, NULLs and duplicates included; `markJoin_sound`: the mark join keeps every outer row once, flagged by SQL's EXISTS (never unknown), when the correlated conditions are key equalities; `markFilter_sound`: so any condition over the flag (EXISTS under OR, NOT, or CASE) keeps SQL's rows |
 | `WvletFormal/Decorrelate/Necessity.lean` | — | EXISTS as an inner join duplicates outer rows, and removing the duplicates also removes duplicate outer rows SQL keeps; the mark's left join over the body instead of its distinct keys duplicates outer rows; a semi join under OR drops rows; NOT EXISTS is not NOT IN (a NULL outer key, a NULL inner key) |
 | `WvletFormal/Decorrelate/Traces.lean`, `DecorrelateTraces.lean` | — | exports the decorrelation conformance fixture, with the pushdown model's semi and anti join cases |
-| `WvletFormal/Scalar/Rule.lean` | SQL's value of a correlated scalar subquery (`scalarSql`: an aggregate, any function of its rows, over the inner rows that make the WHERE TRUE); `planScalar`: `decorrelateScalar`'s GROUP BY of the filtered body by the inner keys (NULL keys form a group), the left join on the keys, and the `CASE WHEN key IS NULL THEN empty` projection, skipped when the value over no rows is NULL | `planScalar_sound`: the plan keeps every outer row once, in order, with SQL's value, for every aggregate, NULL keys, duplicate outer rows, and groups without rows included; `scalarFilter_sound`: so any condition over the value keeps SQL's rows |
-| `WvletFormal/Scalar/Necessity.lean` | — | without the projection, `count` of an outer row without a group is NULL, not 0; an inner join drops those rows; telling unmatched rows by a NULL value (`coalesce`) replaces a matched group's NULL (`nullif(count(*), 1)`); matching NULL keys as GROUP BY groups them gives a NULL outer key the NULL group's count |
+| `WvletFormal/Scalar/Rule.lean` | SQL's value of a correlated scalar subquery (`scalarSql`: an aggregate, any function of its rows, over the inner rows that make the WHERE TRUE); `planScalar`: `decorrelateScalar`'s GROUP BY of the filtered body by the inner keys (NULL keys form a group), the left join on the keys, and the `CASE WHEN key IS NULL THEN empty` projection, skipped when the value over no rows is NULL | `planScalar_sound`: the plan keeps every outer row once, in order, with SQL's value, for every aggregate, NULL keys, duplicate outer rows, and groups without rows included; `scalarFilter_sound`: so any condition over the value keeps SQL's rows; `planItem_sound`: an item without an aggregate call, over each column's `arbitrary` value, is SQL's value when no outer row matches several rows, and NULL for an outer row without a match |
+| `WvletFormal/Scalar/Necessity.lean` | — | without the projection, `count` of an outer row without a group is NULL, not 0; an inner join drops those rows; telling unmatched rows by a NULL value (`coalesce`) replaces a matched group's NULL (`nullif(count(*), 1)`); matching NULL keys as GROUP BY groups them gives a NULL outer key the NULL group's count; evaluating an item without an aggregate call (`42`, `c is null`) on a row of NULLs gives unmatched outer rows a value instead of NULL (`item_over_nulls_unsound`) |
 | `WvletFormal/Scalar/Traces.lean`, `ScalarSubqueryTraces.lean` | — | exports the scalar subquery conformance fixture |
 | `WvletFormal/SemiReduce/Rule.lean` | `projHas`: a row's projection to columns `K` occurs in a relation; the semi-join reduction of `ReduceSemiJoins` (an inner join whose needed columns `K` are the left input's, read where only the set of rows matters) | `innerJoin_proj_iff_semiJoin`: `X ⋈ Y` and `X ⋉ Y` on the same ON condition have the same rows projected to `K`, as sets, a NULL condition dropping the pair in both; `semiJoin_reduce`, `antiJoin_reduce`, `notIn_reduce`: so IN / EXISTS, NOT EXISTS, and NOT IN (whose NULL handling reads only the set of values, `inTri_congr`) over either input keep the same rows |
 | `WvletFormal/SemiReduce/Traces.lean`, `SemiReduceTraces.lean` | — | exports the semi-join reduction conformance fixture |
@@ -242,7 +243,9 @@ behavior as traces:
   with NULL keys, a group whose values are all NULL, and duplicate rows, with the value per outer
   row of 7 aggregates (`count(*)`, `count(d)`, `sum`, `max`, `count(*) + 1`,
   `coalesce(sum(d), 0)`, and a CASE over `count(*)` that is NULL on matched groups) over 4
-  correlations (a key, a key with a local filter on NULLs or on values, and two keys).
+  correlations (a key, a key with a local filter on NULLs or on values, and two keys), and of 6
+  items without an aggregate call (a constant, `d`, `coalesce`, and CASE) over a table with one row
+  per key.
   `ScalarSubqueryConformanceTest` (engineJVM) reads each row's value back through WHERE conditions
   (`is null`, `= v`, and one under OR), with decorrelation on and off, compares rows with the model
   and DuckDB, and checks the plan: one left join over an aggregation, with the
@@ -441,5 +444,10 @@ The model proves today's behavior. These are left for follow-ups:
 - The correlations are `outer = inner` equalities on columns; the planner rejects other
   correlations, and the model does not replay the rejection. Casts to a common key type are
   trusted.
+- An item without an aggregate call over several matching rows is an error in SQL, which the
+  engine doesn't raise. `planItem_sound` excludes it, and the fixture has one row per key.
+- `Planner.decorrelateScalar` tells aggregating items from the others by
+  `AggContext.callsAggregate`, set while binding. The model takes that as given;
+  `ScalarSubqueryEmptyTest` checks it.
 - The local/correlated split of the subquery's WHERE is `Decorrelate.holds_split`'s; the model
   starts from the key pairs and the local conjuncts.

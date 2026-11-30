@@ -96,6 +96,8 @@ class ScalarSubqueryConformanceTest extends UniTest:
 
   private val left  = values(rows(fixture("left")))
   private val right = values(rows(fixture("right")))
+  // One row per key, for items without an aggregate call
+  private val unique = values(rows(fixture("unique")))
 
   private def inlineTable(rs: List[List[String]]): String = rs
     .map(_.mkString("[", ", ", "]"))
@@ -222,6 +224,34 @@ class ScalarSubqueryConformanceTest extends UniTest:
           )
         )
       )
+  }
+
+  private val itemCases = arr(fixture("itemCases")).map(obj)
+
+  test("give unmatched outer rows NULL for an item without an aggregate call") {
+    itemCases.size shouldBe 24
+    for c <- itemCases do
+      val rs    = rows(c("rows"))
+      val sub   = s"(select ${str(c("item"))} from ${unique} as r(c, d) where ${str(c("where"))})"
+      val query = s"select a, b, ${sub} as v from ${left} as l(a, b)"
+      check(query, rs)
+      // The left join's NULL is the value over no rows, so nothing replaces it
+      checkPlan(query, emptyIsNull = true)
+      check(
+        s"select a, b from ${left} as l(a, b) where ${sub} is null",
+        rs.filter(_(2) == "null").map(_.take(2))
+      )
+      for v <- rs.map(_(2)).distinct.filter(_ != "null") do
+        check(
+          s"select a, b from ${left} as l(a, b) where b is null or ${sub} = ${v}",
+          rs.filter(r => r(1) == "null" || r(2) == v).map(_.take(2))
+        )
+      check(
+        s"select a, b, ${sub} as v, count(*) as n from ${left} as l(a, b) group by a, b",
+        grouped(rs, _.take(2))
+      )
+      // The NULL outer key matches no row
+      rs.exists(r => r(0) == "null" && r(2) == "null") shouldBe true
   }
 
   /** The model's rows grouped by `key` (outer columns), with the value and the group's row count */

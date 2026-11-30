@@ -400,7 +400,8 @@ trait PlannerSubqueries:
     *
     * An outer row without a group gets the subquery's value over no rows: NULL for most aggregates,
     * but 0 for `count`. When that value is not NULL, it is projected for the rows whose (never NULL
-    * when matched) joined key is NULL
+    * when matched) joined key is NULL. A select item without an aggregate call (`42`, `coalesce(c,
+    * 0)`) has no row to evaluate on there, so its value is the left join's NULL
     */
   private[plan] def decorrelateScalar[P](
       b: JoinPlanBuilder[P] & AggPlanBuilder[P],
@@ -452,7 +453,12 @@ trait PlannerSubqueries:
       .indices
       .map(i => castExpr(aggCtx.keyRef(i), PType.common(outerKeys(i).ptype, innerKeys(i).ptype)))
     val joined = b.join(outer, proj, JoinKind.Left, lk, rk, None, buildLeft = false)
-    emptyGroupValue(innerSchema, innerKeys, calls, aggCtx.outputSchema, value) match
+    val empty  =
+      if aggCtx.callsAggregate then
+        emptyGroupValue(innerSchema, innerKeys, calls, aggCtx.outputSchema, value)
+      else
+        None
+    empty match
       case None =>
         (joined, valueName)
       case Some(empty) =>
@@ -479,8 +485,8 @@ trait PlannerSubqueries:
   end decorrelateScalar
 
   /**
-    * The value of a scalar subquery over a group without rows, computed at plan time: None when it
-    * is NULL
+    * The value of an aggregating scalar subquery over a group without rows, computed at plan time:
+    * None when it is NULL
     */
   private[plan] def emptyGroupValue(
       inputSchema: Schema,
@@ -496,11 +502,16 @@ trait PlannerSubqueries:
       calls,
       Schema(callFields)
     )
-    // The aggregation's layout (keys, then calls), with NULL keys
+    // The aggregation's layout (keys, then calls), with NULL keys. A constant key (`1 = outer.a`)
+    // keeps its value: the item's own `1` reads it
     val row = ProjectOp(
       global,
-      keys.map(k => Const(null, k.ptype)) ++
-        callFields.indices.map(i => ColRef(i, callFields(i).ptype, callFields(i).name)),
+      keys.map { k =>
+        if k.isConstant then
+          k
+        else
+          Const(null, k.ptype)
+      } ++ callFields.indices.map(i => ColRef(i, callFields(i).ptype, callFields(i).name)),
       aggSchema
     )
     val result = Operator.materialize(
@@ -511,6 +522,8 @@ trait PlannerSubqueries:
       None
     else
       Some(Const(v.get(0), value.ptype))
+
+  end emptyGroupValue
 
   /**
     * A correlated EXISTS as a boolean column: left join `outer` with the distinct correlation keys

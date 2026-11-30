@@ -192,6 +192,14 @@ enum E(val t: T):
           Nil
     mine ++ children.flatMap(_.subqueries)
 
+  /** A column of a relation other than `alias` */
+  def isOuterColumn(alias: String): Boolean =
+    this match
+      case Col(rel, _, _, _) =>
+        rel != alias
+      case _ =>
+        false
+
   def foreach(f: E => Unit): Unit =
     f(this)
     children.foreach(_.foreach(f))
@@ -214,8 +222,12 @@ enum E(val t: T):
           "not exists"
         else
           "exists"
-      case Scalar(_, _) =>
-        "scalar subquery"
+      case Scalar(q, _) =>
+        q.body match
+          case Body.Select(_, _) =>
+            "scalar subquery of a row"
+          case _ =>
+            "scalar subquery"
       case TryCast(_, _) =>
         "try_cast"
       case Window(f, _, _, _, frame, _, ignore) =>
@@ -444,6 +456,56 @@ case class Query(
         true
       case _ =>
         false
+
+  /**
+    * Whether the WHERE reads columns of an enclosing query, in equalities alone: the correlations
+    * the engine supports in a scalar subquery
+    */
+  def isCorrelatedByEquality: Boolean =
+    val own                      = from.columns.map(_.rel).toSet
+    def conjuncts(e: E): List[E] =
+      e match
+        case E.And(l, r) =>
+          conjuncts(l) ++ conjuncts(r)
+        case _ =>
+          List(e)
+    def readsOuter(e: E): Boolean =
+      var outer = false
+      e.foreach {
+        case E.Col(rel, _, _, _) if !own(rel) =>
+          outer = true
+        case _ =>
+      }
+      outer
+    val correlated = where.toList.flatMap(conjuncts).filter(readsOuter)
+    correlated.nonEmpty &&
+    correlated.forall {
+      case E.Cmp("=", _, _) =>
+        true
+      case _ =>
+        false
+    }
+
+  def isUnsorted: Boolean = order.isEmpty && limit.isEmpty
+
+  /**
+    * An aggregation without keys, or one table filtered by its unique column: at most one row, so
+    * it can be a scalar subquery
+    */
+  def isAtMostOneRow: Boolean =
+    def equalsId(alias: String, e: E): Boolean =
+      e match
+        case E.And(l, r) =>
+          equalsId(alias, l) || equalsId(alias, r)
+        case E.Cmp("=", E.Col(rel, "id", _, _), other) =>
+          rel == alias && other.isOuterColumn(alias)
+        case _ =>
+          false
+    (from, body) match
+      case (Source.Table(_, a), Body.Select(List(_), _)) =>
+        where.exists(equalsId(a, _))
+      case _ =>
+        isSingleRow
 
   def operands: List[Query] =
     body match

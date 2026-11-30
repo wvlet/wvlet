@@ -19,6 +19,12 @@ whose first joined key is NULL, the unmatched ones, by that value (`emptyGroupVa
 The aggregate is any function of the group's rows (`Agg`), so `count`, `sum`, `max`, and
 expressions over aggregate calls (`case when count(*) > 0 then ... end`) are all instances; its
 value over no rows is `agg []`.
+
+A select item without an aggregate call (`select 42`, `select coalesce(d, 0)`) isn't an aggregate
+over no rows: the subquery then has no row, and SQL's value is NULL, whatever the item evaluates to
+on a row of NULLs. The plan is the same, with `rowValue` as the group's value: the item over the
+group's `arbitrary` value of each column, which is the matching row when there is one
+(`planItem_sound`). With several, SQL raises an error and the plan doesn't, so they are excluded.
 -/
 import WvletFormal.Decorrelate.Rule
 
@@ -207,5 +213,51 @@ theorem scalarFilter_sound (L R : List Col) (disj : ∀ c ∈ R, c ∉ L) (ks : 
   | cons x xs ih =>
     by_cases h : f x (scalarSql L (andAll (keyConds ks ++ lws)) agg x rs) == .true <;>
       simp_all [Function.comp_def]
+
+/-! ### Select items without an aggregate call -/
+
+/-- A select item evaluated on one row of the body. -/
+abbrev RowItem := Row → Value
+
+/-- SQL's value of `(from rs where w select item)`: the item on the only row of the subquery, NULL
+without rows, and an error (`none`) with several. -/
+def rowSql (L : List Col) (w : Cond) (item : RowItem) (x : Row) (rs : Rel) : Option Value :=
+  match rs.filter fun y => w.holds (Row.merge L x y) with
+  | [] => some .null
+  | [y] => some (item y)
+  | _ => none
+
+/-- `arbitrary(c)` per column, as the plan aggregates the columns the item reads: the first value
+that is not NULL. -/
+def arbitrary (r : Rel) : Row := fun c =>
+  ((r.map fun y => y c).find? fun v => decide (v ≠ .null)).getD .null
+
+/-- The plan's value of a group for an item without an aggregate call. Its value over no rows is
+NULL, not `item` on a row of NULLs, so the plan doesn't replace the left join's NULL. -/
+def rowValue (item : RowItem) : Agg := fun r => if r.isEmpty then .null else item (arbitrary r)
+
+theorem arbitrary_singleton (y : Row) : arbitrary [y] = y := by
+  funext c
+  by_cases h : y c = .null <;> simp [arbitrary, h]
+
+/-- The plan keeps every outer row once, in order, with SQL's value of a subquery without an
+aggregate call, when no outer row has several matching rows. -/
+theorem planItem_sound (L R : List Col) (disj : ∀ c ∈ R, c ∉ L) (ks : Keys) (hne : ks ≠ [])
+    (hk : ∀ k ∈ ks, (∀ c ∈ k.1.reads, c ∈ L) ∧ (∀ c ∈ k.2.reads, c ∈ R)) (lws : List Cond)
+    (hl : ∀ w ∈ lws, readsOnly w R = true) (item : RowItem) (ls rs : Rel)
+    (hone : ∀ x ∈ ls,
+      (rs.filter fun y => (andAll (keyConds ks ++ lws)).holds (Row.merge L x y)).length ≤ 1) :
+    (planScalar ks (rowValue item) (filter (andAll lws) rs) ls).map (fun (x, v) => (x, some v)) =
+      ls.map fun x => (x, rowSql L (andAll (keyConds ks ++ lws)) item x rs) := by
+  rw [planScalar_sound L R disj ks hne hk lws hl, List.map_map]
+  apply List.map_congr_left
+  intro x hx
+  have h := hone x hx
+  simp only [Function.comp_def, scalarSql, rowSql]
+  generalize (rs.filter fun y => (andAll (keyConds ks ++ lws)).holds (Row.merge L x y)) = m at h
+  match m, h with
+  | [], _ => simp [rowValue]
+  | [y], _ => simp [rowValue, arbitrary_singleton]
+  | _ :: _ :: _, h => simp at h
 
 end Wvlet.Scalar

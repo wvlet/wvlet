@@ -88,6 +88,19 @@ class AggContext(
 ):
   val calls = mutable.ArrayBuffer.empty[AggCall]
 
+  private var aggregated = false
+
+  /**
+    * Whether an expression bound here calls an aggregate function. `calls` can't tell: it also has
+    * the implicit `arbitrary` of columns that aren't grouping keys
+    */
+  def callsAggregate: Boolean = aggregated
+
+  /** Add an aggregate call of the query's text */
+  def addAggregate(c: AggCall): VExpr =
+    aggregated = true
+    addCall(c)
+
   def addCall(c: AggCall): VExpr =
     val i =
       calls.indexWhere(_.sig == c.sig) match
@@ -575,7 +588,7 @@ class Binder(
       case f: FunctionApply if f.window.isEmpty && functionName(f) == "grouping" =>
         bindGrouping(f, a)
       case f: FunctionApply if f.window.isEmpty && Aggregates.isAggregate(functionName(f)) =>
-        a.addCall(aggCall(f))
+        a.addAggregate(aggCall(f))
       case s: InterpolatedString if isSqlTemplate(s) =>
         bindInAgg(expandTemplates(s), a)
       case t: TypedExpression =>
