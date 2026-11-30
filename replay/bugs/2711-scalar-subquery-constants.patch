@@ -1,11 +1,11 @@
 --- a/wvlet-engine/src/main/scala/wvlet/lang/engine/plan/PlannerSubqueries.scala
 +++ b/wvlet-engine/src/main/scala/wvlet/lang/engine/plan/PlannerSubqueries.scala
-@@ -454,7 +454,7 @@
+@@ -470,7 +470,7 @@ trait PlannerSubqueries:
        .map(i => castExpr(aggCtx.keyRef(i), PType.common(outerKeys(i).ptype, innerKeys(i).ptype)))
      val joined = b.join(outer, proj, JoinKind.Left, lk, rk, None, buildLeft = false)
      val empty  =
 -      if aggCtx.callsAggregate then
 +      if aggCtx.callsAggregate || true then
-         emptyGroupValue(innerSchema, innerKeys, calls, aggCtx.outputSchema, value)
-       else
-         None
+         emptyGroupValue(
+           innerSchema,
+           innerKeys,
