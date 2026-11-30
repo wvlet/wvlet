@@ -1189,7 +1189,6 @@ a list, struct or map cast to text prints as Scala does	types/nested/list/test_s
 a list, struct or map cast to text prints as Scala does	types/variant/json_cast.test	113	rows differ	4b2acebe479a	1
 a list, struct or map cast to text prints as Scala does	types/variant/list_to_variant_null_after_value.test	31	rows differ	1cfc55602f7a	1
 a list, struct or map cast to text prints as Scala does	types/variant/variant_to_json_null.test	55	rows differ	27f60d07768f	1
-a scalar subquery of several columns or rows is accepted	error/subquery_single_column.test	6	the engine accepts what must fail	b6968f805521	1
 aggregates: first, last, any_value, quantile and others	aggregate/aggregates/test_any_value.test	100	rows differ	76a1f782021a	1
 aggregates: first, last, any_value, quantile and others	aggregate/aggregates/test_any_value.test	105	rows differ	78ff02143485	1
 aggregates: first, last, any_value, quantile and others	aggregate/aggregates/test_any_value.test	115	rows differ	9c851caa75cd	1
