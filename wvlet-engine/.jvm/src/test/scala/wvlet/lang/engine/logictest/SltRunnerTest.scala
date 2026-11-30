@@ -629,6 +629,38 @@ class SltRunnerTest extends UniTest:
     SltKnown.unlike(Nil, Map(a.place -> 1)).size shouldBe 1
   }
 
+  test("find in a run what the test fails on") {
+    val differs = SltResult("a/f.test", 1, "select 1", SltOutcome.Differs("x"))
+    val gone    = SltKnown.Entry("c", "a/f.test", 2, "rows differ", "k", 1)
+    val more    = SltKnown.Entry("c", "a/f.test", 1, "rows differ", SltKnown.key(differs), 1)
+    def verdict(
+        results: Seq[SltResult],
+        floors: Map[String, Int] = Map.empty,
+        known: List[SltKnown.Entry] = Nil,
+        unfinished: Seq[String] = Nil
+    ) =
+      val report = SltReport()
+      results.foreach(report.add)
+      report.unfinished ++= unfinished
+      SltVerdict(report, floors, Some(Map.empty), known).findings.map(f => f.kind -> f.count)
+    verdict(Nil) shouldBe Nil
+    verdict(Seq(differs, differs)) shouldBe List("new: rows differ" -> 2)
+    verdict(Seq(differs.copy(outcome = SltOutcome.TimedOut))) shouldBe List("new: timed out" -> 1)
+    // Seen twice, listed once. The report asks the list on disk, so it also calls them new
+    verdict(Seq(differs, differs), known = List(more)) shouldBe
+      List("new: rows differ" -> 2, "more: rows differ" -> 1)
+    verdict(Nil, known = List(gone)) shouldBe List("gone: rows differ" -> 1)
+    // A query that is rejected now is fewer compared, not a wrong result
+    verdict(
+      Seq(differs.copy(outcome = SltOutcome.Rejected("no such function"))),
+      Map("a" -> 1)
+    ) shouldBe List("below the floor" -> 1)
+    val ruled = SltOutcome.OnlyFileDiffers("x", Some("integer division"))
+    verdict(Seq(differs.copy(file = "a/f.slt", outcome = ruled))) shouldBe
+      List("above the ceiling" -> 1)
+    verdict(Nil, unfinished = Seq("share 1")) shouldBe List("unfinished" -> 1)
+  }
+
   test("know a difference of DuckDB's files only as it was seen") {
     val r    = SltResult("f.test", 3, "select 1", SltOutcome.Differs("x"))
     val path = java.nio.file.Files.createTempFile("known", ".tsv")

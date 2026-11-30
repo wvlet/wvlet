@@ -72,23 +72,23 @@ class DuckDBLogicTest extends UniTest:
     // Every difference, to sort new ones by their cause
     report.writeDifferences(out.resolve("duckdb-differences.tsv"))
     info(text.linesIterator.take(20).mkString("\n"))
-    report.unfinished.toList shouldBe Nil
-    if report.failures.nonEmpty then
-      fail(text.substring(text.lastIndexOf(s"\n${report.failures.size} failures")))
     val floors =
       if full then
         SltFloors.duckdb
       else
         SltFloors.duckdbSample
-    SltFloors.below(report.compared, floors) shouldBe Nil
     // What is fixed must leave the list. A whole run must see all of it
-    val names = files.names.map(_.stripSuffix(".gz")).toSet
+    val names   = files.names.map(_.stripSuffix(".gz")).toSet
+    val known   = SltKnown.entries.filter(e => full || names(e.file))
+    val verdict = SltVerdict(report, floors, None, known)
+    verdict.write(out.resolve("duckdb-verdict.tsv"))
+    verdict.unfinished shouldBe Nil
+    if verdict.failures.nonEmpty then
+      fail(text.substring(text.lastIndexOf(s"\n${report.failures.size} failures")))
+    verdict.below shouldBe Nil
     if full then
       DuckDBDialect.excluded.keySet.diff(names) shouldBe Set.empty
-    SltKnown.unlike(
-      SltKnown.entries.filter(e => full || names(e.file)),
-      report.differenceCounts
-    ) shouldBe Nil
+    verdict.unlike shouldBe Nil
   }
 
   test("replay one query") {

@@ -75,18 +75,20 @@ abstract class SqliteLogicSuite(
     Files.createDirectories(out)
     Files.writeString(out.resolve(s"${dialect.name}.txt"), text)
     info(text.linesIterator.take(30).mkString("\n"))
-    // Before the floors, which a missing share would fail with a less useful message
-    report.unfinished.toList shouldBe Nil
-    if report.failures.nonEmpty then
-      fail(text.substring(text.lastIndexOf(s"\n${report.failures.size} failures")))
     val (floors, ceilings) =
       if runsFull then
         full
       else
         sample
+    val verdict = SltVerdict(report, floors, Some(ceilings), Nil)
+    verdict.write(out.resolve(s"${dialect.name}-verdict.tsv"))
+    // Before the floors, which a missing share would fail with a less useful message
+    verdict.unfinished shouldBe Nil
+    if verdict.failures.nonEmpty then
+      fail(text.substring(text.lastIndexOf(s"\n${report.failures.size} failures")))
     // The first only go up, the second only down
-    SltFloors.below(report.compared, floors) shouldBe Nil
-    SltFloors.above(report.accepted, ceilings) shouldBe Nil
+    verdict.below shouldBe Nil
+    verdict.above shouldBe Nil
   }
 
   test("replay one query") {

@@ -35,7 +35,7 @@ def sbt(args, log, timeout, extra_env=None):
     env["JAVA_TOOL_OPTIONS"] = "-XX:ActiveProcessorCount=4"
     env["JVM_OPTS"] = "-Xmx4g"
     # A caller's seeds would judge each patch on other queries
-    for k in ("WVLET_DIFF_SEED", "WVLET_DIFF_CASES", "WVLET_DIFF_FULL"):
+    for k in ("WVLET_DIFF_SEED", "WVLET_DIFF_CASES", "WVLET_DIFF_FULL", "WVLET_SLT_FULL", "WVLET_SLT_REPLAY", "WVLET_SLT_WORKERS"):
         env.pop(k, None)
     env.update(extra_env or {})
     with open(log, "a") as out:
@@ -322,8 +322,9 @@ def replay(name, patch, catalog, sha, args):
     return r
 
 
-def run_generated(log, timeout):
-    """The counts of the suite's report on the tree as it is, its exit code, and an example"""
+def run_generated(suite, log, timeout):
+    """The counts of the suite's report on the tree as it is, its exit code, whether the report is
+    complete, and an example"""
     out = TREE / "target" / "generated-queries"
     for f in ("report.txt", "damaged.txt"):
         (out / f).unlink(missing_ok=True)
@@ -343,20 +344,76 @@ def run_generated(log, timeout):
     return found, code, all(t is not None for t in texts), example
 
 
-def replay_generated(name, patch, sha, args):
-    """Run only GeneratedQueryTest on the patched tree. A bug counts as found only by rows that differ
-    from DuckDB's, or by one side failing: not by floors, known differences, or time-outs. The
-    unpatched tree must have none of these"""
-    log = WORK / "logs" / (name.replace("/", "-") + "-generated.log")
+def generated_verdict(found, code):
+    if any(n for k, n in found.items() if k != "timed out"):
+        return "found"
+    return None
+
+
+def run_logic_tests(suite, log, timeout):
+    """The findings the test class wrote (SltVerdict): a run without them, or cut off, is incomplete"""
+    out = TREE / "target" / "logic-tests" / f"{suite.corpus}-verdict.tsv"
+    out.unlink(missing_ok=True)
+    env = {"WVLET_SLT_FULL": "1"} if suite.full else {}
+    if suite.workers:
+        env["WVLET_SLT_WORKERS"] = str(suite.workers)
+    test = {"sqlite": "SqliteLogicTest", "duckdb": "DuckDBLogicTest"}[suite.corpus]
+    code = sbt([f"engineJVM/testOnly *.{test}"], log, timeout, env)
+    lines = out.read_text().splitlines() if out.exists() else []
+    rows = [l.split("\t", 2) for l in lines if l != "end"]
+    found = {kind: int(n) for kind, n, _ in rows}
+    example = "\n".join(f"{kind}: {text}" for kind, _, text in rows)
+    return found, code, lines[-1:] == ["end"] and "unfinished" not in found, example
+
+
+def logic_tests_verdict(found, code):
+    """Found only by a result that differs: new, more often than listed, or above a ceiling. Known
+    differences that are gone are told apart, because a query that is rejected now is gone too. A
+    time-out, fewer compared queries, and lost shares prove nothing, and any of them can be what
+    made a known difference go"""
+    differs = [k for k in found if re.match("new|more|above", k) and not k.endswith(": timed out")]
+    if differs:
+        return "found"
+    gone = [k for k in found if k.startswith("gone") and not k.endswith(": timed out")]
+    if gone and not any(k == "unfinished" or k.endswith(": timed out") for k in found):
+        return "found (known differences are gone)"
+    if any(k.endswith(": timed out") for k in found):
+        return "timed out"
+    if code and "below the floor" in found and "unfinished" not in found:
+        return "not found (fewer queries compared)"
+    return None
+
+
+class Suite:
+    """A test class that is replayed alone, judged by its report and not by its exit code"""
+
+    def __init__(self, tag, run, judge, corpus=None, full=False, workers=None):
+        self.tag, self.run, self.judge = tag, run, judge
+        self.corpus, self.full, self.workers = corpus, full, workers
+
+
+def suites_of(args):
+    suites = [Suite("generated", run_generated, generated_verdict)] if args.generated else []
+    for c in args.logic_tests.split(",") if args.logic_tests else []:
+        if c not in ("sqlite", "duckdb"):
+            sys.exit(f"Not a corpus: {c}")
+        tag = f"{c}-{'full' if args.full else 'sample'}"
+        suites.append(Suite(tag, run_logic_tests, logic_tests_verdict, c, args.full, args.workers))
+    return suites
+
+
+def replay_suite(name, patch, sha, args, suite):
+    """Run only one suite on the patched tree. The unpatched tree must have no findings"""
+    log = WORK / "logs" / f"{name.replace('/', '-')}-{suite.tag}.log"
     log.parent.mkdir(parents=True, exist_ok=True)
     log.write_text("")
     r = {"id": name, "base": sha}
-    base = WORK / f"baseline-{sha[:9]}-generated.json"
+    base = WORK / f"baseline-{sha[:9]}-{suite.tag}.json"
     if not base.exists():
         reset()
-        found, code, complete, _ = run_generated(log, args.timeout)
+        found, code, complete, _ = suite.run(suite, log, args.timeout)
         if code != 0 or not complete or any(found.values()):
-            sys.exit(f"The suite doesn't pass on the unpatched commit: {found}; see {log}")
+            sys.exit(f"{suite.tag} doesn't pass on the unpatched commit: {found}; see {log}")
         base.write_text(json.dumps(found))
     reset()
     if git("apply", "--check", str(patch), check=False).returncode != 0:
@@ -367,9 +424,12 @@ def replay_generated(name, patch, sha, args):
     if code != 0:
         r["verdict"] = "doesn't build" if code is not None else "timed out"
         return r
-    r["found"], code, complete, r["example"] = run_generated(log, args.timeout)
-    if any(n for k, n in r["found"].items() if k != "timed out"):
-        r["verdict"] = "found"
+    start = time.time()
+    r["found"], code, complete, r["example"] = suite.run(suite, log, args.timeout)
+    r["seconds"] = round(time.time() - start)
+    verdict = suite.judge(r["found"], code)
+    if verdict and (complete or verdict == "found"):
+        r["verdict"] = verdict
     elif code is None:
         r["verdict"] = "timed out"
     elif not complete:
@@ -379,11 +439,11 @@ def replay_generated(name, patch, sha, args):
     return r
 
 
-def inputs_of(name, patch, catalog, sha, args):
+def inputs_of(name, patch, catalog, sha, args, tag=None):
     """What a result depends on, for --skip-done"""
     specs = HERE / "own-specs" / f"{patch.stem}.patch"
     texts = [patch.read_text(), specs.read_text() if specs.exists() else "", catalog.get(name, {})]
-    texts += [sha, args.gates, args.first]
+    texts += [sha, args.gates, args.first, tag]
     return hashlib.sha256(json.dumps(texts).encode()).hexdigest()
 
 
@@ -395,6 +455,9 @@ def main():
     ap.add_argument("--gates", help="comma-separated: lang,engine,runner (default: by patched files)")
     ap.add_argument("--first", action="store_true", help="stop at the first gate that detects it")
     ap.add_argument("--generated", action="store_true", help="run only the generated queries")
+    ap.add_argument("--logic-tests", metavar="CORPORA", help="run only these corpora: sqlite, duckdb, or sqlite,duckdb")
+    ap.add_argument("--full", action="store_true", help="run the whole corpora instead of the PR samples")
+    ap.add_argument("--workers", type=int, help="JVMs of a whole corpus (default: 4)")
     ap.add_argument("--skip-done", action="store_true", help="keep final verdicts of the same commit, patch, and options")
     ap.add_argument("--timeout", type=int, default=2400, help="seconds per sbt run")
     ap.add_argument("--clean", action="store_true", help="remove the scratch worktree and exit")
@@ -414,18 +477,20 @@ def main():
     sha = git("rev-parse", args.base, cwd=REPO).stdout.strip()
     prepare(sha)
     RESULTS.mkdir(parents=True, exist_ok=True)
+    suites = suites_of(args)
     for name in chosen:
-        if args.generated:
-            out = RESULTS / (name.replace("/", "-") + "-generated.json")
-            inputs = inputs_of(name, known[name], catalog, sha, args)
+        for suite in suites:
+            out = RESULTS / f"{name.replace('/', '-')}-{suite.tag}.json"
+            inputs = inputs_of(name, known[name], catalog, sha, args, suite.tag)
             if args.skip_done and out.exists():
                 done = json.loads(out.read_text())
                 if done.get("inputs") == inputs and re.match("(not )?found", done["verdict"]):
                     continue
-            r = replay_generated(name, known[name], sha, args)
+            r = replay_suite(name, known[name], sha, args, suite)
             r["inputs"] = inputs
             out.write_text(json.dumps(r, indent=1))
-            print(f"{name}: {r['verdict']} {r.get('found', '')}", flush=True)
+            print(f"{suite.tag} {name}: {r['verdict']} {r.get('found', '')}", flush=True)
+        if suites:
             continue
         out = RESULTS / (name.replace("/", "-") + ".json")
         inputs = inputs_of(name, known[name], catalog, sha, args)
