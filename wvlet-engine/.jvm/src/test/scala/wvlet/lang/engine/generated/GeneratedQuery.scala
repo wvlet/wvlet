@@ -1,0 +1,429 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.engine.generated
+
+/**
+  * A typed query over the tables of [[EdgeTables]]. No class here is one of Wvlet's plans or
+  * expressions, so that the printers ([[OracleSql]], [[PlainSql]], [[WvletFlow]]) share nothing
+  * with the code under test but the meaning of these nodes
+  */
+enum T(val sql: String, val flow: String, val typeClass: String):
+  case Bool    extends T("boolean", "boolean", "boolean")
+  case Int32   extends T("integer", "int", "integer")
+  case Int64   extends T("bigint", "long", "integer")
+  case Float64 extends T("double", "double", "double")
+  case Dec9    extends T("decimal(9,2)", "decimal[9,2]", "decimal")
+  case Dec18   extends T("decimal(18,4)", "decimal[18,4]", "decimal")
+  case Dec38   extends T("decimal(38,10)", "decimal[38,10]", "decimal")
+  // DuckDB's types of the sums of Dec9 and Dec18. Kept apart from Dec38: with a scale of its own,
+  // DuckDB would round a mix of both
+  case SumDec9   extends T("decimal(38,2)", "decimal[38,2]", "decimal")
+  case SumDec18  extends T("decimal(38,4)", "decimal[38,4]", "decimal")
+  case Str       extends T("varchar", "string", "string")
+  case Date      extends T("date", "date", "date")
+  case Timestamp extends T("timestamp", "timestamp", "timestamp")
+
+  def isDecimal: Boolean = typeClass == "decimal"
+
+  /** The type under which the report counts features */
+  def counted: T =
+    this match
+      case SumDec9 =>
+        Dec9
+      case SumDec18 =>
+        Dec18
+      case t =>
+        t
+
+  def isInteger: Boolean = typeClass == "integer"
+
+/** How the values of a column may be used */
+enum Use:
+  /** Compared, grouped, sorted */
+  case Any
+
+  /** Only returned: a known difference covers its comparisons, or its value is inexact */
+  case ReturnOnly
+
+  /** Only returned, and its last digits may differ */
+  case Approximate
+
+/** A value as text, or NULL */
+case class Lit(text: Option[String], t: T)
+
+enum E(val t: T):
+  case Const(lit: Lit)                                 extends E(lit.t)
+  case Col(rel: String, name: String, ct: T, use: Use) extends E(ct)
+  case Cmp(op: String, l: E, r: E)                     extends E(T.Bool)
+  case And(l: E, r: E)                                 extends E(T.Bool)
+  case Or(l: E, r: E)                                  extends E(T.Bool)
+  case Not(e: E)                                       extends E(T.Bool)
+  case IsNull(e: E, negate: Boolean)                   extends E(T.Bool)
+  case Between(e: E, lo: E, hi: E)                     extends E(T.Bool)
+  case In(e: E, values: List[Lit], negate: Boolean)    extends E(T.Bool)
+  case Like(e: E, pattern: String, negate: Boolean)    extends E(T.Bool)
+  case Arith(op: String, l: E, r: E, at: T)            extends E(at)
+  case If(c: E, a: E, b: E)                            extends E(a.t)
+  case Call(fn: String, args: List[E], ft: T)          extends E(ft)
+  case Cast(e: E, to: T)                               extends E(to)
+
+  def children: List[E] =
+    this match
+      case Const(_) | Col(_, _, _, _) =>
+        Nil
+      case Cmp(_, l, r) =>
+        List(l, r)
+      case And(l, r) =>
+        List(l, r)
+      case Or(l, r) =>
+        List(l, r)
+      case Not(e) =>
+        List(e)
+      case IsNull(e, _) =>
+        List(e)
+      case Between(e, lo, hi) =>
+        List(e, lo, hi)
+      case In(e, _, _) =>
+        List(e)
+      case Like(e, _, _) =>
+        List(e)
+      case Arith(_, l, r, _) =>
+        List(l, r)
+      case If(c, a, b) =>
+        List(c, a, b)
+      case Call(_, args, _) =>
+        args
+      case Cast(e, _) =>
+        List(e)
+
+  def withChildren(cs: List[E]): E =
+    (this, cs) match
+      case (Cmp(op, _, _), List(l, r)) =>
+        Cmp(op, l, r)
+      case (And(_, _), List(l, r)) =>
+        And(l, r)
+      case (Or(_, _), List(l, r)) =>
+        Or(l, r)
+      case (Not(_), List(e)) =>
+        Not(e)
+      case (IsNull(_, n), List(e)) =>
+        IsNull(e, n)
+      case (Between(_, _, _), List(e, lo, hi)) =>
+        Between(e, lo, hi)
+      case (In(_, vs, n), List(e)) =>
+        In(e, vs, n)
+      case (Like(_, p, n), List(e)) =>
+        Like(e, p, n)
+      case (Arith(op, _, _, at), List(l, r)) =>
+        Arith(op, l, r, at)
+      case (If(_, _, _), List(c, a, b)) =>
+        If(c, a, b)
+      case (Call(f, _, ft), args) =>
+        Call(f, args, ft)
+      case (Cast(_, to), List(e)) =>
+        Cast(e, to)
+      case _ =>
+        this
+
+  def foreach(f: E => Unit): Unit =
+    f(this)
+    children.foreach(_.foreach(f))
+
+  def transform(f: PartialFunction[E, E]): E = f.applyOrElse(
+    this,
+    (e: E) => e.withChildren(e.children.map(_.transform(f)))
+  )
+
+  /** The name of this node in the report's feature counts */
+  def feature: String =
+    this match
+      case Const(_) =>
+        "constant"
+      case Col(_, _, t, _) =>
+        s"column ${t}"
+      case Cmp(op, l, _) =>
+        s"${op} ${l.t.counted}"
+      case And(_, _) =>
+        "and"
+      case Or(_, _) =>
+        "or"
+      case Not(_) =>
+        "not"
+      case IsNull(_, n) =>
+        if n then
+          "is not null"
+        else
+          "is null"
+      case Between(_, _, _) =>
+        "between"
+      case In(_, _, n) =>
+        if n then
+          "not in list"
+        else
+          "in list"
+      case Like(_, _, n) =>
+        if n then
+          "not like"
+        else
+          "like"
+      case Arith(op, _, _, t) =>
+        s"${op} ${t}"
+      case If(_, _, _) =>
+        "if"
+      case Call(f, _, _) =>
+        f
+      case Cast(e, to) =>
+        s"cast ${e.t} to ${to}"
+
+end E
+
+/** An aggregate of one argument, or of none for count(*) */
+case class Agg(fn: String, arg: Option[E], distinct: Boolean, t: T):
+  def feature: String =
+    s"${fn}${
+        if distinct then
+          " distinct"
+        else
+          ""
+      }"
+
+enum JoinType(val sql: String):
+  case Inner extends JoinType("join")
+  case Left  extends JoinType("left join")
+  case Right extends JoinType("right join")
+  case Full  extends JoinType("full join")
+  case Cross extends JoinType("cross join")
+
+enum Source:
+  case Table(name: String, alias: String)
+  case Derived(q: Query, alias: String)
+  case Join(kind: JoinType, l: Source, r: Source, on: Option[E])
+
+  /** Every column a query over this source can read */
+  def columns: List[E.Col] =
+    this match
+      case Table(name, alias) =>
+        EdgeTables.columns.map(c => E.Col(alias, c.name, c.t, c.use))
+      case Derived(q, alias) =>
+        q.outputs.map(o => E.Col(alias, o.name, o.t, o.use))
+      case Join(_, l, r, _) =>
+        l.columns ++ r.columns
+
+/** A column of a query's result */
+case class Output(name: String, t: T, use: Use, approximate: Boolean)
+
+enum Body:
+  case Select(items: List[(String, E)], distinct: Boolean)
+
+  /** `having` refers to the output columns (with no relation name) */
+  case Aggregate(keys: List[(String, E)], aggs: List[(String, Agg)], having: Option[E])
+
+  def withoutHaving: Body =
+    this match
+      case Aggregate(keys, aggs, _) =>
+        Aggregate(keys, aggs, None)
+      case s =>
+        s
+
+case class SortKey(column: String, desc: Boolean, nullsFirst: Boolean)
+
+case class Query(
+    from: Source,
+    where: Option[E],
+    body: Body,
+    order: List[SortKey] = Nil,
+    limit: Option[Int] = None
+):
+  import Query.*
+
+  /** One item over one table, without a filter (see [[QueryGenerator]]): only these may fail */
+  def mayFail: Boolean =
+    (from, where, body) match
+      case (
+            Source.Table(_, _),
+            None,
+            Body.Select(List((_, E.Cast(_, _) | E.Arith(_, _, _, _))), false)
+          ) =>
+        order.isEmpty
+      case _ =>
+        false
+
+  def outputs: List[Output] =
+    body match
+      case Body.Select(items, _) =>
+        items.map((n, e) => Output(n, e.t, useOf(e), isApproximate(e)))
+      case Body.Aggregate(keys, aggs, _) =>
+        keys.map((n, e) => Output(n, e.t, useOf(e), isApproximate(e))) ++
+          aggs.map { (n, a) =>
+            val inexact = a.fn == "avg"
+            Output(
+              n,
+              a.t,
+              if inexact then
+                Use.Approximate
+              else
+                Use.Any
+              ,
+              inexact
+            )
+          }
+
+  /** Every expression of this block, without those of derived tables */
+  def exprs: List[E] =
+    val b =
+      body match
+        case Body.Select(items, _) =>
+          items.map(_._2)
+        case Body.Aggregate(keys, aggs, having) =>
+          keys.map(_._2) ++ aggs.flatMap(_._2.arg) ++ having
+    ons(from) ++ where ++ b
+
+  /** Every expression of the query, with those of derived tables */
+  def allExprs: List[E] =
+    def derived(s: Source): List[E] =
+      s match
+        case Source.Table(_, _) =>
+          Nil
+        case Source.Derived(q, _) =>
+          q.allExprs
+        case Source.Join(_, l, r, _) =>
+          derived(l) ++ derived(r)
+    exprs ++ derived(from)
+
+  def features: Set[String] =
+    val out                     = Set.newBuilder[String]
+    def source(s: Source): Unit =
+      s match
+        case Source.Table(_, _)   =>
+        case Source.Derived(q, _) =>
+          out += "derived table"
+          out ++= q.features
+        case Source.Join(k, l, r, _) =>
+          out += k.sql
+          source(l)
+          source(r)
+    source(from)
+    if where.nonEmpty then
+      out += "where"
+    body match
+      case Body.Select(_, d) =>
+        if d then
+          out += "select distinct"
+      case Body.Aggregate(keys, aggs, having) =>
+        out += (
+          if keys.isEmpty then
+            "aggregate"
+          else
+            "group by"
+        )
+        out ++= aggs.map(_._2.feature)
+        if having.nonEmpty then
+          out += "having"
+    if order.nonEmpty then
+      out += "order by"
+    if limit.nonEmpty then
+      out += "limit"
+    exprs.foreach(_.foreach(e => out += e.feature))
+    out.result()
+
+  end features
+
+  /**
+    * True if every column is in scope and each block can be printed: candidates of the reducer may
+    * not
+    */
+  def isValid: Boolean =
+    val scope                  = from.columns.map(c => c.rel -> c.name).toSet
+    val outs                   = outputs.map(_.name)
+    def inScope(e: E): Boolean =
+      var ok = true
+      e.foreach {
+        case E.Col(rel, name, _, _) if !scope((rel, name)) =>
+          ok = false
+        case _ =>
+      }
+      ok
+    def validSource(s: Source): Boolean =
+      s match
+        case Source.Table(_, _) =>
+          true
+        case Source.Derived(q, _) =>
+          q.isValid
+        case Source.Join(k, l, r, on) =>
+          val cols = s.columns.map(c => c.rel -> c.name).toSet
+          validSource(l) && validSource(r) &&
+          on.forall { e =>
+            var ok = true
+            e.foreach {
+              case E.Col(rel, name, _, _) if !cols((rel, name)) =>
+                ok = false
+              case _ =>
+            }
+            ok
+          }
+    val validBody =
+      body match
+        case Body.Select(items, _) =>
+          items.nonEmpty && items.forall((_, e) => inScope(e))
+        case Body.Aggregate(keys, aggs, having) =>
+          keys.size + aggs.size > 0 && aggs.nonEmpty && keys.forall((_, e) => inScope(e)) &&
+          aggs.forall(_._2.arg.forall(inScope)) &&
+          having.forall { h =>
+            var ok = true
+            h.foreach {
+              case E.Col(_, name, _, _) if !outs.contains(name) =>
+                ok = false
+              case _ =>
+            }
+            ok
+          }
+    // LIMIT picks the same rows on both engines only under an order of every column
+    val validLimit = limit.isEmpty || order.map(_.column).toSet == outs.toSet
+    validSource(from) && where.forall(inScope) && validBody && validLimit &&
+    order.forall(k => outs.contains(k.column))
+
+  end isValid
+
+end Query
+
+object Query:
+  def ons(s: Source): List[E] =
+    s match
+      case Source.Join(_, l, r, on) =>
+        ons(l) ++ ons(r) ++ on
+      case _ =>
+        Nil
+
+  def useOf(e: E): Use =
+    e match
+      case E.Col(_, _, _, use) =>
+        use
+      case _ if isApproximate(e) =>
+        Use.Approximate
+      case _ =>
+        Use.Any
+
+  /** Results of these may differ in the last digits: the named exceptions to exact doubles */
+  def isApproximate(e: E): Boolean =
+    var found = false
+    e.foreach {
+      case E.Arith("/", _, _, _) =>
+        found = true
+      case E.Col(_, _, _, Use.Approximate) =>
+        found = true
+      case _ =>
+    }
+    found
+
+end Query

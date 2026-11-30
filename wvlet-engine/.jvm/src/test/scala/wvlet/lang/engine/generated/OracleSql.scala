@@ -1,0 +1,158 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.engine.generated
+
+/**
+  * Prints a query as the DuckDB SQL whose rows are expected. Every operator is parenthesized, every
+  * constant is cast from a string, and every default is written out, so that nothing depends on
+  * precedence, literal types, or DuckDB's settings
+  */
+object OracleSql:
+  def print(q: Query): String =
+    val block =
+      q.body match
+        case Body.Select(items, distinct) =>
+          val d =
+            if distinct then
+              "distinct "
+            else
+              ""
+          s"select ${d}${items.map((n, e) => s"${expr(e)} as ${n}").mkString(", ")} ${tail(q)}"
+        case Body.Aggregate(keys, aggs, having) =>
+          val items =
+            keys.map((n, e) => s"${expr(e)} as ${n}") ++ aggs.map((n, a) => s"${agg(a)} as ${n}")
+          val groups =
+            if keys.isEmpty then
+              ""
+            else
+              s" group by ${keys.map((_, e) => expr(e)).mkString(", ")}"
+          val grouped = s"select ${items.mkString(", ")} ${tail(q)}${groups}"
+          having match
+            case Some(h) =>
+              s"select * from (${grouped}) as h where ${expr(h)}"
+            case None =>
+              grouped
+    val sorted =
+      if q.order.isEmpty then
+        block
+      else
+        val keys = q
+          .order
+          .map { k =>
+            val dir =
+              if k.desc then
+                "desc"
+              else
+                "asc"
+            val nulls =
+              if k.nullsFirst then
+                "nulls first"
+              else
+                "nulls last"
+            s"${k.column} ${dir} ${nulls}"
+          }
+        s"select * from (${block}) as o order by ${keys.mkString(", ")}"
+    s"${sorted}${q.limit.map(n => s" limit ${n}").getOrElse("")}"
+
+  end print
+
+  private def tail(q: Query): String =
+    s"from ${source(q.from)}${q.where.map(w => s" where ${expr(w)}").getOrElse("")}"
+
+  private def source(s: Source): String =
+    s match
+      case Source.Table(name, alias) =>
+        s"${name} as ${alias}"
+      case Source.Derived(q, alias) =>
+        s"(${print(q)}) as ${alias}"
+      case Source.Join(k, l, r, on) =>
+        s"(${source(l)} ${k.sql} ${source(r)}${on.map(e => s" on ${expr(e)}").getOrElse("")})"
+
+  private def agg(a: Agg): String =
+    val arg = a.arg.map(expr).getOrElse("*")
+    val d   =
+      if a.distinct then
+        "distinct "
+      else
+        ""
+    a.fn match
+      case "sum" if a.t.isInteger =>
+        // Widened by hand: an integer sum's value doesn't depend on the type DuckDB picks for it
+        s"cast(sum(${d}cast(${arg} as hugeint)) as hugeint)"
+      case "sum" if a.t.isDecimal =>
+        s"cast(sum(${d}${arg}) as ${a.t.sql})"
+      case fn =>
+        s"${fn}(${d}${arg})"
+
+  def literal(l: Lit): String =
+    l.text match
+      case None =>
+        s"cast(null as ${l.t.sql})"
+      case Some(v) =>
+        s"cast('${v.replace("'", "''")}' as ${l.t.sql})"
+
+  def expr(e: E): String =
+    e match
+      case E.Const(l) =>
+        literal(l)
+      case E.Col("", n, _, _) =>
+        n
+      case E.Col(r, n, _, _) =>
+        s"${r}.${n}"
+      case E.Cmp("is distinct from", l, r) =>
+        s"(${expr(l)} is distinct from ${expr(r)})"
+      case E.Cmp(op, l, r) =>
+        s"(${expr(l)} ${op} ${expr(r)})"
+      case E.And(l, r) =>
+        s"(${expr(l)} and ${expr(r)})"
+      case E.Or(l, r) =>
+        s"(${expr(l)} or ${expr(r)})"
+      case E.Not(x) =>
+        s"(not ${expr(x)})"
+      case E.IsNull(x, neg) =>
+        s"(${expr(x)} is ${
+            if neg then
+              "not "
+            else
+              ""
+          }null)"
+      case E.Between(x, lo, hi) =>
+        s"((${expr(x)} >= ${expr(lo)}) and (${expr(x)} <= ${expr(hi)}))"
+      case E.In(x, vs, neg) =>
+        // An OR of equalities, the definition of IN
+        val any = vs.map(v => s"(${expr(x)} = ${literal(v)})").mkString("(", " or ", ")")
+        if neg then
+          s"(not ${any})"
+        else
+          any
+      case E.Like(x, p, neg) =>
+        s"(${expr(x)} ${
+            if neg then
+              "not "
+            else
+              ""
+          }like '${p.replace("'", "''")}')"
+      case E.Arith(op, l, r, t) if t.isDecimal =>
+        // DuckDB would pick a type, and round values of CASE or a set operation to it
+        s"cast((${expr(l)} ${op} ${expr(r)}) as ${t.sql})"
+      case E.Arith(op, l, r, _) =>
+        s"(${expr(l)} ${op} ${expr(r)})"
+      case E.If(c, a, b) =>
+        s"(case when ${expr(c)} then ${expr(a)} else ${expr(b)} end)"
+      case E.Call(f, args, _) =>
+        s"${f}(${args.map(expr).mkString(", ")})"
+      case E.Cast(x, to) =>
+        s"cast(${expr(x)} as ${to.sql})"
+
+end OracleSql
