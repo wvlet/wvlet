@@ -236,7 +236,7 @@ Replay on d4f5862c4 of the suite alone, 5,700 fixed seeds, every patch. **Tuned*
 - #2640 is now found through all its parts (closure keys, window NULLS FIRST, IGNORE NULLS, casts): key-01, key-03, key-04, key-05.
 - Eight patches had stopped applying after #2679: only their context was refreshed, the changed lines are the same.
 - Cost in CI: the class of the PR run took 21.7 s on da633439f (one run; 26.8 and 25.1 s on earlier commits with more work, 15.3 s on main). The full run took 4.7 minutes for the fixed seeds and 15 for 20,000 fresh ones.
-- A first full run in CI ran out of heap: the suite's compiler kept every query. The failing case it was reducing was that error; the same 20,000 seeds give no difference with more heap. The compiler is now renewed.
+- A first full run in CI ran out of heap: the suite's compiler kept every query. It died while reducing a failing case, which its log doesn't name. The same 20,000 seeds give no failure with a 16 GB heap, so that case was probably the error itself. The compiler is now renewed.
 - Differences found: IGNORE NULLS inside a call's parentheses is dropped (wrong rows), lpad and rpad count UTF-16 units. From damaged SQL: NULL IN (), SELECT (*), and a reduced repro of a correlated scalar subquery of several rows. One item each, none fixed.
 
 | Patch | Untuned | Tuned | Failing seeds (PR 2's / new) | In the PR run |
