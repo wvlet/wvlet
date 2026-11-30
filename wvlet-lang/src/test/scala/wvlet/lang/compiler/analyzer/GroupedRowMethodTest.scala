@@ -145,6 +145,36 @@ class GroupedRowMethodTest extends UniTest:
     grouped("n.avg.from_unixtime") shouldContain "make_timestamp(cast(avg(n) as bigint) * 1000000)"
   }
 
+  private def unknown(query: String, dbType: DBType = DBType.DuckDB): String =
+    val (unit, result) = compile(s"from no_such_table ${query}", dbType)
+    GenSQL.generateSQL(unit)(using result.context)
+
+  test("resolve concat of an aggregated column of unknown type to the string method") {
+    Seq(DBType.DuckDB, DBType.Trino, DBType.Snowflake, DBType.Hive, DBType.BigQuery, DBType.Wvlet)
+      .foreach { t =>
+        unknown("group by k agg x.max.concat('a') as y", t) shouldContain "max(x) || 'a' as y"
+        unknown("group by k agg max(x).concat('a') as y", t) shouldContain "max(x) || 'a' as y"
+        unknown("group by k agg x.concat('a').max as y", t) shouldContain "max(x || 'a') as y"
+        unknown("select x.concat('a') as y", t) shouldContain "x || 'a' as y"
+        grouped("s.max.concat('a')", t) shouldContain "max(s) || 'a' as a"
+      }
+    unknown("group by k agg x.max.concat('a').upper as y") shouldContain "upper(max(x) || 'a')"
+  }
+
+  test("keep the array concat of a grouped column without an aggregation") {
+    unknown("group by k agg x.concat('a') as y") shouldContain "list_concat(x,'a')"
+    unknown("group by k agg x.concat('a').max over () as y") shouldContain "list_concat(x,'a')"
+    unknown("agg x.concat('a') as y") shouldContain "list_concat(x,'a')"
+    grouped("s.concat('a')") shouldContain "list_concat(s,'a')"
+  }
+
+  test("keep the array concat of an array") {
+    unknown("select x.concat([1]) as y") shouldContain "list_concat(x,[1])"
+    unknown("group by k agg x.to_array.concat('a') as y") shouldContain
+      "list_concat(array_agg(x),'a')"
+    grouped("xs.max.concat([9])") shouldContain "list_concat(max(xs),[9])"
+  }
+
   test("report no type mismatch for operands that resolve against the group") {
     Seq("d.count_if(d.or_else(d) > '2024-01-05')", "(d - d).max", "n.abs.sum", "(s + 'x').max")
       .foreach { expr =>

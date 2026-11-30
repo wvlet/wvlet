@@ -1384,7 +1384,9 @@ object ScalarFunctions:
     }
     reg("list_contains", "array_contains", "list_has", "array_has")(exactly(2)) { args =>
       fn("list_contains", args, PType.Bool) { a =>
-        a(0).asInstanceOf[Seq[Any]].exists(x => x != null && ValueOps.compare(x, a(1)) == 0)
+        CollectionArguments
+          .list("list_contains", args.head, a(0))
+          .exists(x => x != null && ValueOps.compare(x, a(1)) == 0)
       }
     }
     reg("list_extract", "array_extract", "list_element")(exactly(2)) { args =>
@@ -1408,8 +1410,8 @@ object ScalarFunctions:
     }
     reg("array_to_string", "list_aggr_string", "array_join")(exactly(2)) { args =>
       fn("array_to_string", Seq(args(0), str(args(1))), PType.Str)(a =>
-        a(0)
-          .asInstanceOf[Seq[Any]]
+        CollectionArguments
+          .list("array_to_string", args.head, a(0))
           .filter(_ != null)
           .map(ValueOps.toStr)
           .mkString(a(1).asInstanceOf[String])
@@ -1419,8 +1421,8 @@ object ScalarFunctions:
     reg("list_position", "array_position", "list_indexof", "array_indexof")(exactly(2)) { args =>
       // 1-origin position of the first match, or NULL when absent
       fn("list_position", args, PType.Int64) { a =>
-        val i = a(0)
-          .asInstanceOf[Seq[Any]]
+        val i = CollectionArguments
+          .list("list_position", args.head, a(0))
           .indexWhere(x => x != null && ValueOps.compare(x, a(1)) == 0)
         if i < 0 then
           null
@@ -1431,7 +1433,9 @@ object ScalarFunctions:
 
     def listFn(names: String*)(f: (Seq[Any], Array[Any]) => Any): Unit =
       reg(names*)(exactly(1)) { args =>
-        fn(names.head, args, PType.AnyT)(a => f(a(0).asInstanceOf[Seq[Any]], a))
+        fn(names.head, args, PType.AnyT)(a =>
+          f(CollectionArguments.list(names.head, args.head, a(0)), a)
+        )
       }
     def sortFn(name: String, reverse: Boolean, counts: ArgCount, names: String*): Unit =
       reg(names*)(counts)(args => OptionalArguments.listSort(name, args, reverse))
@@ -1443,7 +1447,11 @@ object ScalarFunctions:
     reg("list_concat", "array_concat", "array_cat", "list_cat")(atLeast(0)) { args =>
       // NULL lists are skipped
       nullSafeFn("list_concat", args, PType.AnyT)(a =>
-        a.iterator.filter(_ != null).flatMap(_.asInstanceOf[Seq[Any]]).toList
+        a.indices
+          .iterator
+          .filter(a(_) != null)
+          .flatMap(i => CollectionArguments.list("list_concat", args(i), a(i)))
+          .toList
       )
     }
     reg("list_slice", "array_slice")(exactly(3, 4))(OptionalArguments.listSlice)
@@ -1479,8 +1487,8 @@ object ScalarFunctions:
         Const(scala.collection.immutable.VectorMap.empty[Any, Any], PType.AnyT)
       else
         fn("map", args, PType.AnyT) { a =>
-          val ks = a(0).asInstanceOf[Seq[Any]]
-          val vs = a(1).asInstanceOf[Seq[Any]]
+          val ks = CollectionArguments.list("map", args(0), a(0))
+          val vs = CollectionArguments.list("map", args(1), a(1))
           if ks.size != vs.size then
             throw StatusCode
               .INVALID_ARGUMENT
@@ -1500,13 +1508,19 @@ object ScalarFunctions:
         }
     }
     reg("map_keys")(exactly(1)) { args =>
-      fn("map_keys", args, PType.AnyT)(a => a(0).asInstanceOf[Map[Any, Any]].keys.toList)
+      fn("map_keys", args, PType.AnyT)(a =>
+        CollectionArguments.map("map_keys", args.head, a(0)).keys.toList
+      )
     }
     reg("map_values")(exactly(1)) { args =>
-      fn("map_values", args, PType.AnyT)(a => a(0).asInstanceOf[Map[Any, Any]].values.toList)
+      fn("map_values", args, PType.AnyT)(a =>
+        CollectionArguments.map("map_values", args.head, a(0)).values.toList
+      )
     }
     reg("map_contains", "map_contains_key")(exactly(2)) { args =>
-      fn("map_contains", args, PType.Bool)(a => a(0).asInstanceOf[Map[Any, Any]].contains(a(1)))
+      fn("map_contains", args, PType.Bool)(a =>
+        CollectionArguments.map("map_contains", args.head, a(0)).contains(a(1))
+      )
     }
     reg("map_extract_value", "element_at")(exactly(2)) { args =>
       fn("map_extract_value", args, PType.AnyT) { a =>

@@ -1,0 +1,62 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.engine.expr
+
+import wvlet.lang.api.StatusCode
+import wvlet.lang.engine.vector.*
+
+/** Access to list and map arguments, which reports a user error for a value of another type */
+private[engine] object CollectionArguments:
+
+  /** The value of `arg` as a list. NULL stays null */
+  def list(name: String, arg: VExpr, v: Any): Seq[Any] =
+    v match
+      case null =>
+        null
+      case s: Seq[?] =>
+        s
+      case _ =>
+        mismatch(name, "list", arg, v)
+
+  /** The value of `arg` as a map. NULL stays null */
+  def map(name: String, arg: VExpr, v: Any): Map[Any, Any] =
+    v match
+      case null =>
+        null
+      case m: Map[?, ?] =>
+        m.asInstanceOf[Map[Any, Any]]
+      case _ =>
+        mismatch(name, "map", arg, v)
+
+  private def mismatch(name: String, expected: String, arg: VExpr, v: Any): Nothing =
+    throw StatusCode
+      .INVALID_ARGUMENT
+      .newException(s"${name} needs a ${expected}, but got a value of type ${typeName(arg, v)}")
+
+  private def typeName(arg: VExpr, v: Any): String =
+    (arg.ptype, v) match
+      case (PType.AnyT, _: Seq[?]) =>
+        "list"
+      case (PType.AnyT, _: Map[?, ?]) =>
+        "map"
+      case (PType.AnyT, _: String) =>
+        PType.Str.name
+      case (PType.AnyT, _: Boolean) =>
+        PType.Bool.name
+      case (PType.AnyT, _) =>
+        "scalar"
+      case (t, _) =>
+        t.name
+
+end CollectionArguments

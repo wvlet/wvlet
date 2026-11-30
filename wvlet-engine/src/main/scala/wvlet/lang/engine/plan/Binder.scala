@@ -1561,7 +1561,7 @@ class Binder(
               (0 until elems.size).map(out.get).toList
           )
 
-    def asList(v: Any): Seq[Any]   = v.asInstanceOf[Seq[Any]]
+    def asList(v: Any): Seq[Any]   = CollectionArguments.list(name, list, v)
     val inputs                     = list +: init.toSeq
     val lambdaText                 = KeyedFn.textOf(lambda)
     val isVolatile                 = Binder.callsVolatile(lambda.body)
@@ -1626,7 +1626,7 @@ class Binder(
         (0 until n).map(out.get).toList
       (body.ptype, eval)
 
-    def asList(v: Any): Seq[Any]               = v.asInstanceOf[Seq[Any]]
+    def asList(x: VExpr, v: Any): Seq[Any]     = CollectionArguments.list("zip_with", x, v)
     val lambdaText                             = KeyedFn.textOf(lambda)
     val isVolatile                             = Binder.callsVolatile(lambda.body)
     val xStatic                                = listElementType(xs)
@@ -1645,8 +1645,8 @@ class Binder(
         Seq(xs, ys),
         PType.AnyT,
         KeyedFn.ofLambda(lambdaText, isVolatile) { a =>
-          val l1    = asList(a(0))
-          val l2    = asList(a(1))
+          val l1    = asList(xs, a(0))
+          val l2    = asList(ys, a(1))
           val types = (
             if xDynamic then
               elementTypeOf(l1)
@@ -1667,7 +1667,9 @@ class Binder(
         "zip_with",
         Seq(xs, ys),
         PType.AnyT,
-        KeyedFn.ofLambda(lambdaText, isVolatile, elements)(a => eval(asList(a(0)), asList(a(1))))
+        KeyedFn.ofLambda(lambdaText, isVolatile, elements)(a =>
+          eval(asList(xs, a(0)), asList(ys, a(1)))
+        )
       )
     end if
 

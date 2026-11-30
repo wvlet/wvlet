@@ -216,7 +216,9 @@ private[expr] object OptionalArguments:
         name,
         args.take(1),
         PType.AnyT,
-        KeyedFn(desc, first)(a => sorted(a(0).asInstanceOf[Seq[Any]], desc, first))
+        KeyedFn(desc, first)(a =>
+          sorted(CollectionArguments.list(name, args.head, a(0)), desc, first)
+        )
       )
 
   /** The elements from `begin` to `end` (1-origin, negative from the end), each `step`-th one */
@@ -264,7 +266,7 @@ private[expr] object OptionalArguments:
       PType.AnyT,
       a =>
         slice(
-          a(0).asInstanceOf[Seq[Any]],
+          CollectionArguments.list("list_slice", args.head, a(0)),
           a(1).asInstanceOf[Long],
           a(2).asInstanceOf[Long],
           if a.length > 3 then

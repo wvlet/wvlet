@@ -124,20 +124,75 @@ object AggregationResolver extends ContextLogSupport:
         m
 
   /**
+    * `concat` with a string argument is the string method when the type of its receiver is unknown:
+    * the array method of the same name would not take a string. A column of grouped rows is left
+    * out unless it is aggregated, since the engine would return the value of an arbitrary row.
+    * `receiver` is the qualifier of `d` with its aggregations inlined
+    */
+  private def findStringConcat(
+      d: DotRef,
+      receiver: Expression,
+      args: List[FunctionArg],
+      grouped: Boolean
+  )(using ctx: Context): Option[MethodSymbolInfo] =
+    def hasAggregation: Boolean =
+      var found = false
+      d.qualifier
+        .traverseExpressions {
+          case e: Expression if AggregationFunctions.operandsOf(e).isDefined =>
+            found = true
+        }
+      found
+    // An aggregation of an untyped column (x.max) has an unbound type parameter (A) as its type
+    def isUnknown: Boolean =
+      val t = receiver.dataType
+      !t.isResolved || ctx.findSymbolByName(t.typeName).isEmpty
+    // array[A] of an unknown element type (x.to_array) is not a resolved type, but is an array
+    def isArray: Boolean =
+      val arrayName = Name.typeName("array")
+      receiver.dataType.typeName == arrayName || (
+        receiver.tpe match
+          case t: DataType =>
+            t.typeName == arrayName
+          case _ =>
+            false
+      )
+    args match
+      case List(arg)
+          if d.name.leafName == "concat" && isUnknown && !isArray &&
+            arg.value.dataType == DataType.StringType &&
+            (!grouped || hasAggregation) =>
+        ctx
+          .findSymbolByName(DataType.StringType.typeName)
+          .map(_.symbolInfo.findMember(d.name.toTermName))
+          .filterNot(_.isNoSymbol)
+          .flatMap(m => FunctionInliner.selectMethodVariant(List(m.symbolInfo), args, ctx))
+      case _ =>
+        None
+
+  end findStringConcat
+
+  /**
     * Resolve aggregation shorthands in a single-visit recursion. A FunctionApply and its base
     * DotRef are handled as one unit so that a no-arg variant never shadows an arg-taking overload
     * of the same member (e.g. lag and lag(offset)); parameterized members (count_if, min_by,
     * lag(offset)) bind their arguments here. Each node is visited exactly once — re-traversing
     * subtrees would be exponential on deeply nested expressions (e.g. TPC-DS q4 never finishes)
     */
-  private def resolveAggregationExpr(aggFunctions: List[Symbol], e: Expression)(using
-      ctx: Context
-  ): Expression =
+  private def resolveAggregationExpr(
+      aggFunctions: List[Symbol],
+      grouped: Boolean,
+      e: Expression,
+      windowBase: Boolean = false
+  )(using ctx: Context): Expression =
+    // The operands of an aggregation are evaluated for each row. A window call reads the rows after
+    // the aggregation instead
+    val inner = grouped && (windowBase || AggregationFunctions.operandsOf(e).isEmpty)
     e match
       case f @ FunctionApply(d: DotRef, _, _, _, _, _) =>
         // Resolve the apply and its base member as a unit; only the qualifier is a free
         // expression
-        val q       = resolveAggregationExpr(aggFunctions, d.qualifier)
+        val q       = resolveAggregationExpr(aggFunctions, inner, d.qualifier)
         val newBase =
           if q eq d.qualifier then
             d
@@ -146,7 +201,7 @@ object AggregationResolver extends ContextLogSupport:
         val newArgs = f
           .args
           .map { a =>
-            resolveAggregationExpr(aggFunctions, a) match
+            resolveAggregationExpr(aggFunctions, inner, a) match
               case fa: FunctionArg =>
                 fa
               case _ =>
@@ -155,7 +210,7 @@ object AggregationResolver extends ContextLogSupport:
         val newWindow = f
           .window
           .map { w =>
-            resolveAggregationExpr(aggFunctions, w) match
+            resolveAggregationExpr(aggFunctions, inner, w) match
               case nw: Window =>
                 nw
               case _ =>
@@ -169,7 +224,9 @@ object AggregationResolver extends ContextLogSupport:
             f.copy(base = newBase, args = newArgs, window = newWindow)
           else
             f
-        findAggShorthand(aggFunctions, newBase, Some(nf.args)) match
+        findStringConcat(d, newBase.qualifier, nf.args, grouped).orElse(
+          findAggShorthand(aggFunctions, newBase, Some(nf.args))
+        ) match
           case Some(m)
               if nf.args.size <= m.ft.args.size ||
                 m.ft.args.exists(_.dataType.isInstanceOf[VarArgType]) =>
@@ -177,7 +234,7 @@ object AggregationResolver extends ContextLogSupport:
           case _ =>
             nf
       case d: DotRef =>
-        val q  = resolveAggregationExpr(aggFunctions, d.qualifier)
+        val q  = resolveAggregationExpr(aggFunctions, inner, d.qualifier)
         val nd =
           if q eq d.qualifier then
             d
@@ -186,8 +243,12 @@ object AggregationResolver extends ContextLogSupport:
         findAggShorthand(aggFunctions, nd, None)
           .map(m => FunctionInliner.inlineFunctionBody(nd, m, Nil))
           .getOrElse(nd)
+      case w: WindowApply =>
+        w.mapChildExpressions(c =>
+          resolveAggregationExpr(aggFunctions, inner, c, windowBase = c eq w.base)
+        )
       case other =>
-        other.mapChildExpressions(e => resolveAggregationExpr(aggFunctions, e))
+        other.mapChildExpressions(e => resolveAggregationExpr(aggFunctions, inner, e))
     end match
   end resolveAggregationExpr
 
@@ -204,11 +265,14 @@ object AggregationResolver extends ContextLogSupport:
         val withAgg =
           r match
             case s: GeneralSelection =>
+              // agg without group by aggregates all rows
+              val grouped =
+                s.isInstanceOf[Agg] || s.child.relationType.isInstanceOf[DataType.AggregationType]
               // Resolve within each direct expression of this node only; nested relations are
               // rewritten by their own transformUp visit, and test expressions stay as written
               // because TestRelation is not a GeneralSelection
               s.transformChildExpressions { case e: Expression =>
-                  resolveAggregationExpr(aggFunctions, e)
+                  resolveAggregationExpr(aggFunctions, grouped, e)
                 }
                 .asInstanceOf[Relation]
             case _ =>
