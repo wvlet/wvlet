@@ -293,7 +293,8 @@ private[runner] object ExactValues:
         Arr(a.values.map(literal))
       case p: ParenthesizedExpression =>
         literal(p.child)
-      case ArithmeticUnaryExpr(sign, c: Cast, _) if !c.tryCast =>
+      case ArithmeticUnaryExpr(sign, c: Cast, _)
+          if !c.tryCast && !unwrap(c.child).isInstanceOf[StringLiteral] =>
         // `-128::tinyint` is the sign of a cast to the parser, but is written as a value
         cast(c, sign == Sign.Negative)
       case u: ArithmeticUnaryExpr =>
@@ -380,9 +381,6 @@ private[runner] object ExactValues:
         d
     }
     (kindOf(c.castType), signed, unwrap(c.child)) match
-      // Only numbers have a sign
-      case (_, None, s: StringLiteral) if outerNegative =>
-        unsupported
       case (Some(_), _, _: NullLiteral) =>
         Null
       case (Some(DoubleKind), Some(d), _) =>

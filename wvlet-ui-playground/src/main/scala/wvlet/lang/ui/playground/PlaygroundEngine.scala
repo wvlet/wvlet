@@ -13,6 +13,7 @@
  */
 package wvlet.lang.ui.playground
 
+import wvlet.lang.api.StatusCode
 import wvlet.lang.api.LinePosition
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.api.v1.query.QuerySelection
@@ -295,6 +296,13 @@ class PlaygroundEngine(val scaleFactor: Double = PlaygroundEngine.defaultScaleFa
               execStart = System.nanoTime()
               Right(target.execute(rel))
             catch
+              // Planning throws this as it is, and execution as the error below
+              case e: ArithmeticException =>
+                Left(
+                  StatusCode
+                    .INVALID_ARGUMENT
+                    .newException(s"A number is out of the range of its type: ${e.getMessage}", e)
+                )
               case NonFatal(e) =>
                 Left(e)
           val execMillis = (System.nanoTime() - execStart) / 1e6

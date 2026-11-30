@@ -130,6 +130,11 @@ class PlaygroundChecksTest extends UniTest:
         "from [[1]] as t(a)\nselect 'x'::int as b\ntest _.error should contain 'ould not convert'"
       )
       .error shouldBe None
+    engine
+      .run(
+        "from [[1]] as t(a)\nselect '99999999999999999999'::long as b\ntest _.error should contain 'out of the range'"
+      )
+      .error shouldBe None
     // A save isn't run here, so it has no error to expect
     engine
       .run(

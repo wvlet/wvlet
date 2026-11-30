@@ -196,6 +196,22 @@ class TestedErrorTest extends UniTest:
 
   end for
 
+  test("expect the engine's value errors") {
+    val engine = WvletEngineProfiles.of()
+    for (q, text) <- Seq(
+        ("from [['99999999999999999999']] as t(a)\nselect a::long as b", "out of the range"),
+        ("from [[21]] as t(a)\nselect factorial(a) as b", "out of range"),
+        ("from [['x']] as t(a)\nselect strptime(a, '%Y') as b", "Could not parse"),
+        ("from [[9223372036854775807]] as t(a)\nselect a + 1 as b", "out of the range")
+      )
+    do
+      (q, errorOf(engine, s"${q}\ntest _.error should contain '${text}'")) shouldBe (q, None)
+    errorOf(
+      engine,
+      "from [[1]] as t(a)\nselect a.`out of the range`() as b\ntest _.error should contain 'out of'"
+    ).isDefined shouldBe true
+  }
+
   test("expect only errors that values cause") {
     import TestedError.Sent
     import TestedError.isDataError
@@ -239,6 +255,7 @@ class TestedErrorTest extends UniTest:
     engine("Integer overflow: 1") shouldBe true
     engine("Unknown field or function 'Could not convert'") shouldBe false
     engine("x") shouldBe false
+    engine("Unknown field or function 'out of the range' for a value") shouldBe false
     // The values in a message aren't kinds of errors
     isDataError(
       Sent.Database,

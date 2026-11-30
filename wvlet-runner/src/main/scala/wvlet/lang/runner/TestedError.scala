@@ -46,12 +46,17 @@ object TestedError:
     "TransactionContext Error"
   )
 
-  // The engine's errors that the values of a query cause
+  // The engine's errors that the values of a query cause. They match from the start, as messages
+  // of wrong names quote the query
   private val EngineDataErrors = List(
     "^Could not convert ",
-    "out of the range",
+    "^Could not parse string ",
+    "^A number is out of the range of its type",
+    "^\\S+ is out of the range of ",
+    "^\\S+ value is out of range",
+    "^factorial\\(\\S+\\) is out of range",
+    "^\\S+ is not a whole number",
     "^Integer overflow",
-    "^long overflow",
     "^A scalar subquery returned more than one row"
   ).map(_.r)
 

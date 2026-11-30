@@ -182,7 +182,6 @@ class TestEvaluatorTest extends UniTest:
         "-1::utinyint",
         "(-1)::utinyint",
         "-129::tinyint",
-        "-'1'::varchar",
         "3000000000::int",
         "123::decimal[2,0]",
         "1e400::double",
@@ -191,6 +190,12 @@ class TestEvaluatorTest extends UniTest:
       )
     do
       fails(s"_.rows ${op} [[${v}]]", int)("Unsupported cast")
+    for v <- Seq("-'1'::varchar", "+'1'::varchar", "+'2024-01-02'::date") do
+      fails(s"_.rows should be exactly [[${v}]]", int)("A sign needs a number")
+    passes(
+      "_.rows should be exactly [[-'Infinity'::double]]",
+      typed(DataType.DoubleType, Double.NegativeInfinity)
+    )
     passes("_.rows should be exactly [[127::tinyint]]", typed(DataType.LongType, 127L))
     passes("_.rows should be exactly [[-128::tinyint]]", typed(DataType.LongType, -128L))
     passes("_.rows should be exactly [[(-128)::tinyint]]", typed(DataType.LongType, -128L))
