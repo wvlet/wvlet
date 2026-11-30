@@ -154,7 +154,8 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
 
   /**
     * The queries of `e` that a test expects to fail: those executed last before an `_.error` test.
-    * A query that is saved is none, as there is nothing to save when it fails
+    * A query that is saved is none, as there is nothing to save when it fails, and neither is a
+    * part of a statement
     */
   private def expectedToFail(e: ExecutionPlan): List[ExecuteQuery] =
     var last: Option[ExecuteQuery]   = None
@@ -162,7 +163,9 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
     def iter(e: ExecutionPlan): Unit =
       e match
         case q: ExecuteQuery =>
-          last = Some(q)
+          // The relation before a test in the middle runs without its surroundings (e.g. `with`),
+          // so it may fail when the statement doesn't
+          last = Some(q).filter(_.plan.isInstanceOf[Query])
         case ExecuteTest(t) =>
           if TestEvaluator.readsError(t) then
             found ++= last
@@ -181,6 +184,22 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
           last = None
     iter(e)
     found.result()
+
+  // The last error of a sent query that a test may expect
+  private var dataError: Option[Throwable] = None
+
+  /** Send a query. Only its errors can be expected by a test, not those of preparing it */
+  protected def sending[A](to: TestedError.Sent)(send: => A): A =
+    try
+      send
+    catch
+      case e: Exception =>
+        dataError = Some(e).filter(TestedError.isDataError(to, _))
+        throw e
+
+  private def isDataError(e: Throwable): Boolean = dataError.exists { d =>
+    (d eq e) || (d eq e.getCause)
+  }
 
   private def readsRowCount(e: ExecutionPlan): Boolean =
     e match
@@ -275,7 +294,7 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
           try
             processQuery(q)
           catch
-            case e: Exception if TestedError.canExpect(e) =>
+            case e: Exception if isDataError(e) =>
               // Not reported, as it doesn't fail the run. The test after it checks the error
               workEnv.debug(s"The query failed as tested: ${e.getMessage}")
               lastResult = ErrorResult(e)

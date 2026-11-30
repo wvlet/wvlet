@@ -30,27 +30,10 @@ import wvlet.lang.model.plan.TestRelation
 object TestEvaluator:
 
   /** Whether a test reads the rows of the result, not only its size, columns, or display */
-  def readsRows(test: TestRelation): Boolean =
-    var found = false
-    test
-      .testExpr
-      .traverseExpressions {
-        case DotRef(i: Identifier, name, _, _)
-            if i.fullName == "_" && (name.leafName == "rows" || name.leafName == "json") =>
-          found = true
-      }
-    found
+  def readsRows(test: TestRelation): Boolean = inspects(test, "rows", "json")
 
   /** Whether a test expects the query before it to fail */
-  def readsError(test: TestRelation): Boolean =
-    var found = false
-    test
-      .testExpr
-      .traverseExpressions {
-        case DotRef(i: Identifier, name, _, _) if i.fullName == "_" && name.leafName == "error" =>
-          found = true
-      }
-    found
+  def readsError(test: TestRelation): Boolean = inspects(test, "error")
 
   // How much of a value a message shows: elements of a list, and characters of a text
   private val MaxShownElements = 40
@@ -161,9 +144,9 @@ object TestEvaluator:
     def errorTest(e: Expression): QueryResult =
       val (exact, right) =
         e match
-          case ShouldExpr(TestType.ShouldBe, ErrorRef(), s: StringLiteral, _) =>
+          case ShouldExpr(TestType.ShouldBe, Inspection("error"), s: StringLiteral, _) =>
             (true, s.unquotedValue.trim)
-          case ShouldExpr(TestType.ShouldContain, ErrorRef(), s: StringLiteral, _) =>
+          case ShouldExpr(TestType.ShouldContain, Inspection("error"), s: StringLiteral, _) =>
             (false, s.unquotedValue.trim)
           case _ =>
             unsupported("Use _.error should contain 'text', or _.error should be 'text'")
@@ -199,8 +182,8 @@ object TestEvaluator:
 
     def requireRows(left: Expression, what: String): Unit =
       left match
-        case DotRef(i: Identifier, name, _, _) if i.fullName == "_" && name.leafName == "rows" =>
-        case _                                                                                 =>
+        case Inspection("rows") =>
+        case _                  =>
           unsupported(s"${what} compares only _.rows")
 
     // `difference` says how the rows differ, if they do
@@ -486,13 +469,23 @@ object TestEvaluator:
 
   end evaluate
 
-  /** `_.error` */
-  private object ErrorRef:
-    def unapply(e: Expression): Boolean =
+  /** An inspection of the result, such as `_.rows`: its name */
+  private object Inspection:
+    def unapply(e: Expression): Option[String] =
       e match
-        case DotRef(i: Identifier, name, _, _) =>
-          i.fullName == "_" && name.leafName == "error"
+        case DotRef(i: Identifier, name, _, _) if i.fullName == "_" =>
+          Some(name.leafName)
         case _ =>
-          false
+          None
+
+  private def inspects(test: TestRelation, names: String*): Boolean =
+    var found = false
+    test
+      .testExpr
+      .traverseExpressions {
+        case Inspection(name) if names.contains(name) =>
+          found = true
+      }
+    found
 
 end TestEvaluator

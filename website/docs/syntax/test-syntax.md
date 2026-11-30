@@ -76,7 +76,7 @@ select name
 | _.types   | The column types, as `_.output` shows them |
 | _.output  | Pretty print query result, with the displayed rows (40 by default) |  
 | _.json    | JSON line format of every result row   |
-| _.error   | The error of the query, without the query text |
+| _.error   | The error of the query |
 | _.rows    | every row, in array of array representation |
 
 
@@ -135,7 +135,7 @@ Types that a connector doesn't tell apart are compared as one: on the Wvlet engi
 
 ## Expected Errors
 
-Use `_.error` at the end of a query that must fail while it runs. The error then doesn't fail the run, and a query that succeeds fails the test:
+Use `_.error` at the end of a statement whose values make it fail. The error then doesn't fail the run, and a query that succeeds fails the test:
 
 ```wvlet
 from [['1'], ['x']] as t(a)
@@ -143,7 +143,8 @@ select a::int as b
 test _.error should contain 'Could not convert'
 ```
 
+- It works on DuckDB, for conversion, invalid input, out of range, and constraint errors, and on the Wvlet engine, for invalid arguments. Every other error fails the run, such as an unknown table, a time-out, a cancelled query, or a lack of memory, and so does any error of another database.
 - Only `should contain` and `should be` with a text are supported, as `should not contain` would also pass for an unrelated error.
-- The message is the database's, so it differs between databases. The query text that some messages repeat isn't part of `_.error`.
-- Errors at compile time, time-outs, cancelled queries, features that aren't supported, and internal errors still fail the run.
+- The message is the database's, so it differs between databases. It doesn't have the SQL and the source line that some messages repeat, but may name the values and columns of the query.
+- Errors in the middle of a statement, in a `debug` block, and before `save` fail the run.
 - The other tests of a query that failed, such as `_.size`, fail.

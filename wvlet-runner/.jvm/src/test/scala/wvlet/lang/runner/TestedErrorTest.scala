@@ -163,38 +163,70 @@ class TestedErrorTest extends UniTest:
           |test _.error should contain 'ould not convert'""".stripMargin)
     }
 
-    test(s"expect an error in a debug block: ${name}") {
+    test(s"fail the run for an error in a debug block: ${name}") {
       fails(
         "from [['x']] as t(a)\ndebug { select a::int as b test _.error should contain 'other' }\nselect a"
-      )("did not contain")
-      passes(
-        "from [['x']] as t(a)\ndebug { select a::int as b test _.error should contain 'ould not convert' }\nselect a"
+      )("onvert")
+    }
+
+    test(s"don't expect errors that the runner's own split causes: ${name}") {
+      fails("with p as { from [[1]] as t(a) }\nfrom p\ntest _.error should contain 'p'\nselect a")(
+        "p"
       )
+    }
+
+    test(s"don't expect errors of names and types: ${name}") {
+      for q <- Seq("from no_such_table", "from [[1]] as t(a)\nselect no_such_function(a) as b") do
+        fails(s"${q}\ntest _.error should contain 'no_such'")("no_such")
     }
 
   end for
 
-  test("don't expect errors that say nothing about the query") {
-    for c <- Seq(
-        StatusCode.OPERATION_TIMED_OUT,
-        StatusCode.QUERY_CANCELLED,
-        StatusCode.NOT_IMPLEMENTED,
-        StatusCode.INTERNAL_ERROR,
-        StatusCode.RESOURCE_EXHAUSTED,
-        StatusCode.UNEXPECTED_STATE,
-        StatusCode.TEST_FAILED
-      )
-    do
-      TestedError.canExpect(c.newException("x")) shouldBe false
-    TestedError.canExpect(IllegalStateException("x")) shouldBe false
-    TestedError.canExpect(MatchError("x")) shouldBe false
-    TestedError.canExpect(StatusCode.INVALID_ARGUMENT.newException("x")) shouldBe true
+  test("expect only errors that values cause") {
+    import TestedError.Sent
+    import TestedError.isDataError
+    def jdbc(msg: String)   = java.sql.SQLException(msg)
+    def native(msg: String) = StatusCode
+      .NOT_IMPLEMENTED
+      .newException(s"duckdb_query failed: ${msg}")
+    for e <- Seq(jdbc, native) do
+      for k <- Seq("Conversion", "Invalid Input", "Out of Range", "Constraint") do
+        isDataError(Sent.Database, e(s"${k} Error: x")) shouldBe true
+      for m <- Seq(
+          "INTERRUPT Error: Interrupted!",
+          "Out of Memory Error: x",
+          "INTERNAL Error: x",
+          "Not implemented Error: x",
+          "Catalog Error: x",
+          "Binder Error: x",
+          "Parser Error: x",
+          "IO Error: x",
+          "Connection Error: x",
+          "Invalid Input Error: closed pending query result\nError: INTERRUPT Error: Interrupted!",
+          ""
+        )
+      do
+        isDataError(Sent.Database, e(m)) shouldBe false
+    isDataError(
+      Sent.Database,
+      StatusCode.QUERY_EXECUTION_FAILURE.newException("Trino query failed: x")
+    ) shouldBe false
+    StatusCode
+      .values
+      .filter(_ != StatusCode.INVALID_ARGUMENT)
+      .foreach { c =>
+        isDataError(Sent.Engine, c.newException("x")) shouldBe false
+      }
+    isDataError(Sent.Engine, StatusCode.INVALID_ARGUMENT.newException("x")) shouldBe true
+    isDataError(Sent.Engine, IllegalStateException("x")) shouldBe false
+    isDataError(Sent.Database, RuntimeException()) shouldBe false
   }
 
   test("take the diagnosis from a message") {
     def text(msg: String) = TestedError.textOf(StatusCode.SYNTAX_ERROR.newException(msg))
     text("Conversion Error: a\n\nLINE 1: select needle\n  ^\n[sql]\nselect needle") shouldBe
       "Conversion Error: a"
+    text("duckdb_query failed: Conversion Error: a") shouldBe "Conversion Error: a"
     text("a\n[sql]\nselect needle") shouldBe "a"
     text("[INVALID_ARGUMENT] a") shouldBe "a"
     TestedError.textOf(RuntimeException()) shouldBe ""

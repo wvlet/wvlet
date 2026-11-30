@@ -308,10 +308,42 @@ private[runner] object ExactValues:
       case other =>
         fail(s"Unsupported value in an exact test: ${other}")
 
+  private def inRange(v: BigInt, t: DataType): Boolean =
+    val signed = Map(
+      "tinyint"  -> 8,
+      "byte"     -> 8,
+      "smallint" -> 16,
+      "short"    -> 16,
+      "int"      -> 32,
+      "integer"  -> 32,
+      "bigint"   -> 64,
+      "long"     -> 64,
+      "hugeint"  -> 128
+    )
+    val unsigned = Map(
+      "utinyint"  -> 8,
+      "usmallint" -> 16,
+      "uinteger"  -> 32,
+      "ubigint"   -> 64,
+      "uhugeint"  -> 128
+    )
+    val name = t.typeName.name.toLowerCase
+    signed
+      .get(name)
+      .map(bits => v >= -(BigInt(1) << (bits - 1)) && v < (BigInt(1) << (bits - 1)))
+      .orElse(unsigned.get(name).map(bits => v >= 0 && v < (BigInt(1) << bits)))
+      .getOrElse(false)
+
   private def cast(c: Cast): ExactValue =
     def unsupported: Nothing = fail(
       s"Unsupported cast to ${c.castType.typeDescription} in an exact test"
     )
+    // The literal itself would be another value
+    def finite(v: Double): ExactValue =
+      if v.isInfinite then
+        unsupported
+      else
+        dbl(v)
     // The digits as they are written, also of 1e3
     val (negative, inner) =
       c.child match
@@ -326,7 +358,7 @@ private[runner] object ExactValues:
         case d: DecimalLiteral =>
           Some(d.value.replace("_", ""))
         case d: DoubleLiteral =>
-          Some(d.value.toString)
+          Some(d.stringValue.replace("_", "").replaceFirst("[fFdD]$", ""))
         case _ =>
           None
     val signed = digits.map { d =>
@@ -339,9 +371,9 @@ private[runner] object ExactValues:
       case (Some(_), _, _: NullLiteral) =>
         Null
       case (Some(DoubleKind), Some(d), _) =>
-        dbl(d.toDouble)
+        finite(d.toDouble)
       case (Some(FloatKind), Some(d), _) =>
-        dbl(d.toFloat.toDouble)
+        finite(d.toFloat.toDouble)
       case (Some(DoubleKind | FloatKind), _, s: StringLiteral) =>
         s.unquotedValue match
           case "NaN" =>
@@ -355,15 +387,21 @@ private[runner] object ExactValues:
       case (Some(DecimalKind), Some(d), _) =>
         val v = java.math.BigDecimal(d)
         c.castType match
-          case DataType.DecimalType(_, DataType.IntConstant(scale))
-              if v.stripTrailingZeros.scale > scale =>
-            // The cast would round it
+          case DataType.DecimalType(DataType.IntConstant(precision), DataType.IntConstant(scale))
+              if v.signum != 0 &&
+                (v.stripTrailingZeros.scale > scale || v.precision - v.scale > precision - scale) =>
+            // The cast would round it, or fail
             unsupported
           case _ =>
             decimal(v)
       case (Some(IntegerKind), Some(d), _) if d.matches("-?\\d+") =>
-        Integer(BigInt(d))
-      case (Some(TextKind), _, s: StringLiteral) =>
+        val v = BigInt(d)
+        if inRange(v, c.castType) then
+          Integer(v)
+        else
+          unsupported
+      // A length may cut the text
+      case (Some(TextKind), _, s: StringLiteral) if c.castType.typeParams.isEmpty =>
         Text(s.unquotedValue)
       case (Some(DateKind), _, s: StringLiteral) =>
         date(s.unquotedValue).getOrElse(unsupported)

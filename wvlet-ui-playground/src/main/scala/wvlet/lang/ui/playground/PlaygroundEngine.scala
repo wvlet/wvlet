@@ -299,6 +299,11 @@ class PlaygroundEngine(val scaleFactor: Double = PlaygroundEngine.defaultScaleFa
             checksOf(unit, target, rowLimit, res.toOption.map(rel -> _).toMap)
           )
           res match
+            case Left(_) if expectedErrors(out.checks).contains(rel) =>
+              out.copy(
+                result = Some(ResultTable(Nil, IndexedSeq.empty, 0)),
+                elapsedMillis = runMillis
+              )
             case Left(e) =>
               throw e
             case Right(r) =>
@@ -480,6 +485,12 @@ class PlaygroundEngine(val scaleFactor: Double = PlaygroundEngine.defaultScaleFa
 
   // Every `test` and `debug` of the file, run like `wvlet test` does. A failure here is shown as
   // a check, and never fails the run of the selected statement. `known` holds results already run
+  /** The queries whose error a test expected */
+  private def expectedErrors(checks: Seq[Check]): Seq[Relation] = checks.collect {
+    case Check.Test(_, _, _, _, Some(r)) =>
+      r
+  }
+
   private def checksOf(
       unit: CompilationUnit,
       target: WvletEngine,

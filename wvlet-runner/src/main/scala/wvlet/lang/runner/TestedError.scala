@@ -20,30 +20,54 @@ import wvlet.lang.api.WvletLangException
 /** The errors of a query that a test can expect (`_.error`) */
 object TestedError:
 
-  // These say nothing about the query: it wasn't run, was stopped, or hit a bug
-  private val Unexpected = Set(
-    StatusCode.OPERATION_TIMED_OUT,
-    StatusCode.CONNECTOR_NOT_INSTALLED,
-    StatusCode.UNAUTHENTICATED,
-    StatusCode.NOT_IMPLEMENTED,
-    StatusCode.NON_RETRYABLE_INTERNAL_ERROR,
-    StatusCode.COMPILATION_FAILURE,
-    StatusCode.UNEXPECTED_STATE,
-    StatusCode.QUERY_CANCELLED,
-    StatusCode.TEST_FAILED
+  /** What a query was sent to when it failed */
+  enum Sent:
+    case Engine,
+      Database
+
+  // The kinds of DuckDB's errors that the values of a query cause. The status code doesn't tell
+  // them from time-outs, cancellation, a lack of memory, or bugs
+  private val DuckDBDataErrors = List(
+    "Conversion Error:",
+    "Invalid Input Error:",
+    "Out of Range Error:",
+    "Constraint Error:"
   )
 
-  /** Whether a test may expect the error. Others fail the run */
-  def canExpect(e: Throwable): Boolean =
-    e match
-      case w: WvletLangException =>
-        w.statusCode.isUserError && !Unexpected(w.statusCode)
-      case _ =>
-        false
+  // DuckDB may wrap these in an error of another kind
+  private val DuckDBOtherErrors = List(
+    "INTERRUPT Error",
+    "Out of Memory Error",
+    "INTERNAL Error",
+    "FATAL Error",
+    "Not implemented Error",
+    "IO Error",
+    "Connection Error",
+    "TransactionContext Error"
+  )
+
+  // How the Native and JS sessions start their messages
+  private val SessionPrefix = "duckdb_query failed: "
 
   /**
-    * The diagnosis without the query that messages repeat (the source line, the generated SQL, and
-    * DuckDB's `LINE 1: ...`): a test must not match its own query
+    * Whether the values of the query cause the error, so that a test may expect it. Others fail the
+    * run, and so do all errors of databases whose errors can't be told apart
+    */
+  def isDataError(sent: Sent, e: Throwable): Boolean =
+    sent match
+      case Sent.Engine =>
+        e match
+          case w: WvletLangException =>
+            w.statusCode == StatusCode.INVALID_ARGUMENT
+          case _ =>
+            false
+      case Sent.Database =>
+        val message = Option(e.getMessage).getOrElse("").stripPrefix(SessionPrefix)
+        DuckDBDataErrors.exists(message.startsWith) && !DuckDBOtherErrors.exists(textOf(e).contains)
+
+  /**
+    * The diagnosis without the query text that messages repeat (the source line, the generated SQL,
+    * and DuckDB's `LINE 1: ...`): a test must not match its own query
     */
   def textOf(e: Throwable): String =
     val message = Option(e.getMessage).getOrElse("")
@@ -52,7 +76,7 @@ object TestedError:
         case w: WvletLangException =>
           val line = UrlRedaction.redact(w.sourceLocation.codeLineAt)
           if line.isEmpty then
-            message
+            message.stripSuffix(s" (${w.sourceLocation.locationString})")
           else
             before(message, s"\n${line} (${w.sourceLocation.locationString})")
         case _ =>
@@ -63,7 +87,7 @@ object TestedError:
           located.substring(0, i)
         case None =>
           located
-    before(text, "\n[sql]\n").replaceFirst("^\\[[A-Z_]+\\] ", "").trim
+    before(text, "\n[sql]\n").replaceFirst("^\\[[A-Z_]+\\] ", "").stripPrefix(SessionPrefix).trim
 
   private def before(s: String, marker: String): String =
     s.indexOf(marker) match

@@ -88,13 +88,16 @@ class TestEvaluatorTest extends UniTest:
   }
 
   test("fail without the rows to test") {
-    Seq(QueryResult.empty, ErrorResult(Exception("failed"))).foreach { r =>
-      fails("_.size should be 0", r)("No query result to test")
-      fails("_.rows should be []", r)("No query result to test")
-      fails("_.columns should not contain 'b'", r)("No query result to test")
-      fails("_.json should be ''", r)("No query result to test")
-      fails("_.output should not contain 'x'", r)("No query result to test")
-    }
+    for (r, message) <- Seq(
+        (QueryResult.empty, "No query result to test"),
+        (ErrorResult(Exception("failed")), "The query failed: failed")
+      )
+    do
+      fails("_.size should be 0", r)(message)
+      fails("_.rows should be []", r)(message)
+      fails("_.columns should not contain 'b'", r)(message)
+      fails("_.json should be ''", r)(message)
+      fails("_.output should not contain 'x'", r)(message)
     val part = table(1L).copy(totalRows = 2)
     fails("_.rows should not contain [2]", part)("only a part")
     fails("_.json should not contain '2'", part)("only a part")
@@ -167,6 +170,48 @@ class TestEvaluatorTest extends UniTest:
       fails(s"_.rows ${op} [[1.25::decimal[10,1]]]", int)("Unsupported cast")
       fails(s"_.rows ${op} [1]", int)("must be a list")
       fails(s"_.rows ${op} 1", int)("needs rows")
+  }
+
+  test("reject casts that change the value") {
+    val int = typed(DataType.LongType, 1L)
+    for
+      op <- Seq("should be exactly", "should not be exactly")
+      v  <- Seq(
+        "300::tinyint",
+        "256::utinyint",
+        "3000000000::int",
+        "123::decimal[2,0]",
+        "1e400::double",
+        "1e39::float",
+        "'abc'::varchar[2]"
+      )
+    do
+      fails(s"_.rows ${op} [[${v}]]", int)("Unsupported cast")
+    passes("_.rows should be exactly [[127::tinyint]]", typed(DataType.LongType, 127L))
+    passes("_.rows should be exactly [[-127::tinyint]]", typed(DataType.LongType, -127L))
+    passes(
+      "_.rows should be exactly [[99.5::decimal[3,1]]]",
+      typed(DataType.DecimalType.of(3, 1), "99.5")
+    )
+    passes(
+      "_.rows should be exactly [[0.01::decimal[2,2]]]",
+      typed(DataType.DecimalType.of(2, 2), "0.01")
+    )
+  }
+
+  test("read underscores in exponents") {
+    passes("_.rows should be [[1_0e3]]", table(10000.0))
+  }
+
+  test("show rows that are the same only to Scala apart") {
+    evaluate("_.rows should be {['x']}", table(1L, 1.5, "1")) shouldMatch { case f: TestFailure =>
+      f.msg shouldContain "unexpected: [1]"
+      f.msg shouldContain "unexpected: ['1']"
+    }
+    evaluate("_.rows should be {['x']}", table((1 to 100000).map(_.toLong).toList)) shouldMatch {
+      case f: TestFailure =>
+        (f.msg.length < 1000) shouldBe true
+    }
   }
 
   test("pair rows in any order, though equality isn't transitive") {

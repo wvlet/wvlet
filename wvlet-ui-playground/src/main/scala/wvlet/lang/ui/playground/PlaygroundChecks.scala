@@ -46,7 +46,9 @@ enum Check(val line: Int, val source: String):
       override val line: Int,
       override val source: String,
       status: TestStatus,
-      message: String
+      message: String,
+      /** The query whose error the test expected */
+      expectedErrorOf: Option[Relation] = None
   ) extends Check(line, source)
 
   /** The rows a `debug { ... }` block produced, or why its query failed */
@@ -85,9 +87,11 @@ class PlaygroundChecks(
     case Query(r: Relation)
     case Test(t: TestRelation)
     case DebugBlock(d: Debug, steps: Seq[Step])
+    // A step that isn't run here. A test after it can't expect the error of an earlier query
+    case Skipped
 
   // A query result, run on first use: tests of the same query share one run
-  private class Pending(r: Relation):
+  private class Pending(val r: Relation):
     lazy val result: Either[Throwable, EngineResult] =
       try
         Right(execute(r))
@@ -114,7 +118,7 @@ class PlaygroundChecks(
 
   private def hasCheck(s: Step): Boolean =
     s match
-      case _: Step.Query =>
+      case _: Step.Query | Step.Skipped =>
         false
       case _ =>
         true
@@ -129,20 +133,26 @@ class PlaygroundChecks(
         Seq(Step.Test(t))
       case ExecuteDebug(d, debugPlan) =>
         Seq(Step.DebugBlock(d, flatten(debugPlan)))
+      case ExecuteNothing =>
+        Nil
       // Saves, commands, and vals have side effects or are already defined by the run
       case _ =>
-        Nil
+        Seq(Step.Skipped)
 
   // Run steps in order; returns the last query result, for a debug block to show
   private def runSteps(steps: Seq[Step], out: mutable.Builder[Check, Seq[Check]])(using
       Context
   ): Option[Pending] =
     var last: Option[Pending] = None
+    var skipped               = false
     steps.foreach {
+      case Step.Skipped =>
+        skipped = true
       case Step.Query(r) =>
         last = Some(Pending(r))
+        skipped = false
       case Step.Test(t) =>
-        out += test(t, last)
+        out += test(t, last.filterNot(_ => skipped && TestEvaluator.readsError(t)))
       case Step.DebugBlock(d, inner) =>
         val nested = Seq.newBuilder[Check]
         val result = runSteps(inner, nested)
@@ -158,20 +168,22 @@ class PlaygroundChecks(
     last
 
   private def test(t: TestRelation, last: Option[Pending])(using Context): Check =
-    val span                                        = t.testExpr.span
-    def result(status: TestStatus, message: String) = Check.Test(
-      lineOf(span),
-      sourceAt(span),
-      status,
-      message
-    )
+    val span = t.testExpr.span
+    def result(
+        status: TestStatus,
+        message: String,
+        expectedErrorOf: Option[Relation] = None
+    ): Check.Test = new Check.Test(lineOf(span), sourceAt(span), status, message, expectedErrorOf)
+
     last.map(_.result) match
       case None =>
         result(TestStatus.Failed, "No query result to test")
-      case Some(Left(e)) if TestEvaluator.readsError(t) && TestedError.canExpect(e) =>
+      case Some(Left(e))
+          if TestEvaluator.readsError(t) && last.exists(_.r.isInstanceOf[Query]) &&
+            TestedError.isDataError(TestedError.Sent.Engine, e) =>
         TestEvaluator.evaluate(t, ErrorResult(e), workEnv, rowLimit) match
           case s: TestSuccess =>
-            result(TestStatus.Passed, s.msg)
+            result(TestStatus.Passed, s.msg, last.map(_.r))
           case f: TestFailure =>
             result(TestStatus.Failed, f.msg)
           case other =>

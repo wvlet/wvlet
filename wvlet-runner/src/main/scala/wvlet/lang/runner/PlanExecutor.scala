@@ -93,13 +93,17 @@ class PlanExecutor(
     (plan, engineSessionOf(activeConfig)) match
       case (q: Relation, Some(session)) =>
         workEnv.info(s"Executing on the wvlet engine:\n${UrlRedaction.redact(q.pp)}")
-        session.execute(q, limit, exactTotal = needsExactTotal)
+        sending(TestedError.Sent.Engine) {
+          session.execute(q, limit, exactTotal = needsExactTotal)
+        }
       case (q: Relation, None) =>
         val generatedSQL = GenSQL.generateSQLFromRelation(q)
         workEnv.info(s"Executing SQL:\n${UrlRedaction.redact(generatedSQL.sql)}")
         debug(s"Executing SQL:\n${UrlRedaction.redact(generatedSQL.sql)}")
         given monitor: QueryProgressMonitor = context.queryProgressMonitor
-        TableRows.fromCrossPlatformResult(activeConnector.execute(generatedSQL.sql), limit)
+        sending(TestedError.Sent.Database) {
+          TableRows.fromCrossPlatformResult(activeConnector.execute(generatedSQL.sql), limit)
+        }
       case _ =>
         QueryResult.empty
 

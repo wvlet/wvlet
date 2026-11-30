@@ -121,6 +121,20 @@ class PlaygroundChecksTest extends UniTest:
     statuses("_.error should contain 'other'") shouldBe Seq(TestStatus.Failed)
     statuses("_.error should not contain 'other'") shouldBe Seq(TestStatus.Failed)
     statuses("_.size should be 0") shouldBe Seq(TestStatus.Failed)
+    val bad = "from [['x']] as t(a)\nselect a::int as b"
+    engine.run(s"${bad}\ntest _.error should contain 'ould not convert'").error shouldBe None
+    engine.run(s"${bad}\ntest _.error should contain 'other'").error.isDefined shouldBe true
+    // A save isn't run here, so it has no error to expect
+    engine
+      .run(
+        "from [['x']] as t(a)\ndebug { select a::int as b save to t2 test _.error should contain 'ould not convert' }"
+      )
+      .tests
+      .map(_.status) shouldBe Seq(TestStatus.Failed)
+    engine
+      .run(s"${bad}\ntest _.error should contain 'ould not convert'\n;\nselect 'x'::int as c")
+      .error
+      .isDefined shouldBe true
   }
 
   test("should run a plain query without checks") {

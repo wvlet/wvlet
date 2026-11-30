@@ -3543,11 +3543,8 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
             case _ =>
               unexpected(t)
         val isContain = testType == TestType.ShouldContain || testType == TestType.ShouldNotContain
-        val right     =
-          if !isContain && scanner.lookAhead().token == WvletToken.L_BRACE then
-            expectedInBraces()
-          else
-            booleanExpression()
+        rowBagAllowed = !isContain && scanner.lookAhead().token == WvletToken.L_BRACE
+        val right = booleanExpression()
         ShouldExpr(testType, left = expr, right, spanFrom(t))
       case _ =>
         expr
@@ -3620,9 +3617,15 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
           val q: Relation = querySingle()
           SubQueryExpression(q, spanFrom(t))
         case WvletToken.L_BRACE =>
-          val lt = consume(WvletToken.L_BRACE)
+          val lt      = consume(WvletToken.L_BRACE)
+          val mayRows = rowBagAllowed
+          rowBagAllowed = false
           val t2 = scanner.lookAhead()
           t2.token match
+            case WvletToken.L_BRACKET if mayRows =>
+              rowBag(lt)
+            case WvletToken.R_BRACE if mayRows =>
+              throw StatusCode.SYNTAX_ERROR.newException("Use [] for no rows", lt.sourceLocation)
             case WvletToken.FROM =>
               val q = queryBody()
               consume(WvletToken.R_BRACE)
@@ -3751,41 +3754,29 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
     ArrayConstructor(elements.result(), spanFrom(t))
   }
 
-  /** The expected value of a test in braces: rows in any order `{[1], [2]}`, or a struct */
-  private def expectedInBraces(): Expression = node {
-    val lt = consume(WvletToken.L_BRACE)
-    scanner.lookAhead().token match
-      case WvletToken.L_BRACKET =>
-        val rows          = List.newBuilder[ArrayConstructor]
-        def nextRow: Unit =
-          val t = scanner.lookAhead()
-          t.token match
-            case WvletToken.L_BRACKET =>
-              rows += array()
-              if scanner.lookAhead().token == WvletToken.COMMA then
-                consume(WvletToken.COMMA)
-                nextRow
-            case WvletToken.R_BRACE =>
-            // A trailing comma
-            case _ =>
-              throw StatusCode
-                .SYNTAX_ERROR
-                .newException(
-                  "Rows in any order must be lists: {[1, 'a'], [2, 'b']}",
-                  t.sourceLocation
-                )
-        nextRow
-        consume(WvletToken.R_BRACE)
-        RowBag(rows.result(), spanFrom(lt))
-      case WvletToken.R_BRACE =>
-        throw StatusCode.SYNTAX_ERROR.newException("Use [] for no rows", lt.sourceLocation)
-      case WvletToken.FROM =>
-        val q = queryBody()
-        consume(WvletToken.R_BRACE)
-        primaryExpressionRest(SubQueryExpression(q, q.span))
-      case _ =>
-        primaryExpressionRest(struct(lt))
-    end match
+  // Whether the next brace may start the rows of a test in any order
+  private var rowBagAllowed = false
+
+  /** The rest of rows in any order `{[1], [2]}` */
+  private def rowBag(lBraceToken: TokenData[WvletToken]): RowBag = node {
+    val rows          = List.newBuilder[ArrayConstructor]
+    def nextRow: Unit =
+      val t = scanner.lookAhead()
+      t.token match
+        case WvletToken.L_BRACKET =>
+          rows += array()
+          if scanner.lookAhead().token == WvletToken.COMMA then
+            consume(WvletToken.COMMA)
+            nextRow
+        case WvletToken.R_BRACE =>
+        // A trailing comma
+        case _ =>
+          throw StatusCode
+            .SYNTAX_ERROR
+            .newException("Rows in any order must be lists: {[1, 'a'], [2, 'b']}", t.sourceLocation)
+    nextRow
+    consume(WvletToken.R_BRACE)
+    RowBag(rows.result(), spanFrom(lBraceToken))
   }
 
   def struct(lBraceToken: TokenData[WvletToken]): StructValue = node {
@@ -3881,7 +3872,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
         case WvletToken.DECIMAL_LITERAL =>
           DecimalLiteral(removeUnderscore(t.str), t.str, spanFrom(t))
         case WvletToken.EXP_LITERAL =>
-          DecimalLiteral(t.str, t.str, spanFrom(t))
+          DecimalLiteral(removeUnderscore(t.str), t.str, spanFrom(t))
         case WvletToken.SINGLE_QUOTE_STRING =>
           SingleQuoteString(t.str, spanFrom(t))
         case WvletToken.DOUBLE_QUOTE_STRING =>

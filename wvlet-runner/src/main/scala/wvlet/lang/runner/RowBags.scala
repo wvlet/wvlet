@@ -15,8 +15,9 @@ package wvlet.lang.runner
 
 /** Compares rows in any order, where duplicates count */
 private[runner] object RowBags:
-  private val MaxShownRows  = 20
-  private val MaxShownChars = 200
+  private val MaxShownRows     = 20
+  private val MaxShownElements = 40
+  private val MaxShownChars    = 200
 
   /**
     * How the rows differ, or None. Equality may not be transitive ('1' and '1.0' equal 1, but not
@@ -67,9 +68,12 @@ private[runner] object RowBags:
   end difference
 
   private def show(label: String, rows: Seq[Any]): String =
-    // In the order of their first appearance
-    val counts = scala.collection.mutable.LinkedHashMap.empty[Any, Int]
-    rows.foreach(r => counts.update(r, counts.getOrElse(r, 0) + 1))
+    // In the order of their first appearance, by their text, as 1 and 1.0 are the same to Scala
+    val counts = scala.collection.mutable.LinkedHashMap.empty[String, Int]
+    rows.foreach { r =>
+      val t = text(r)
+      counts.update(t, counts.getOrElse(t, 0) + 1)
+    }
     val counted = counts.toSeq
     val lines   = counted
       .take(MaxShownRows)
@@ -79,7 +83,7 @@ private[runner] object RowBags:
             s" (${n} times)"
           else
             ""
-        s"\n${label}: ${text(r)}${times}"
+        s"\n${label}: ${r}${times}"
       }
     val more = counted.size - lines.size
     lines.mkString + (
@@ -92,7 +96,12 @@ private[runner] object RowBags:
   private def text(v: Any): String =
     v match
       case s: Seq[?] =>
-        s.map(text).mkString("[", ", ", "]")
+        val more =
+          if s.size > MaxShownElements then
+            s", ... ${s.size - MaxShownElements} more"
+          else
+            ""
+        s.iterator.take(MaxShownElements).map(text).mkString("[", ", ", s"${more}]")
       case s: String =>
         s"'${shorten(s)}'"
       case other =>
