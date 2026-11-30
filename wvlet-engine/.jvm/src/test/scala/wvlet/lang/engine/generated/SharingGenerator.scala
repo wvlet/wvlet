@@ -27,6 +27,11 @@ object SharingGenerator:
     Sharing(p.rng).sharing()
   }
 
+  /** Correlated scalar subqueries: see [[Sharing.correlatedScalars]] */
+  val correlated: Gen[Query] = Gen { p =>
+    Sharing(p.rng).correlatedScalars()
+  }
+
   private class Sharing(random: Random) extends QueryGenerator.Builder(random):
     /** Flow has no FILTER, IS DISTINCT FROM, IGNORE NULLS, or try_cast: most queries do without */
     private val sqlOnly = chance(45)
@@ -868,6 +873,95 @@ object SharingGenerator:
       )
 
     end scalars
+
+    /**
+      * Correlated scalar subqueries of at most one row per outer row, side by side: an item of the
+      * row, near misses of it, and aggregates over the same rows. Over no rows an item is NULL even
+      * when it is a constant, and an aggregate has the value of an empty group
+      */
+    def correlatedScalars(): Query =
+      val outer = table()
+      val t     = pick(Seq("t1", "t2", "one", "none"))
+      val first = new Source.Table(t, fresh("s"))
+      val cols  = first.columns
+      // `id` is unique, and k and i have values that aren't ids, and NULL
+      val key     = column(outer, pick(Seq("id", "k", "k", "i")))
+      val own     = Option.when(chance(50))(atom(cols))
+      def item: E =
+        r.nextInt(6) match
+          case 0 =>
+            E.Const(safeConst(pick(setTypes)))
+          case 1 =>
+            val c = pick(safe(cols))
+            E.Call("coalesce", List(c, E.Const(constant(c.t))), c.t)
+          case 2 =>
+            E.IsNull(pick(safe(cols)), r.nextBoolean())
+          case 3 =>
+            E.If(atom(cols), E.Const(safeConst(T.Int32)), E.Const(safeConst(T.Int32)))
+          case 4 =>
+            atom(cols)
+          case _ =>
+            scalar(cols)
+      def subquery(body: Either[E, Agg]): E =
+        val s        = new Source.Table(t, fresh("s"))
+        def on(e: E) = e.transform { case c: E.Col =>
+          E.Col(s.alias, c.name, c.ct, c.use)
+        }
+        val matching = E.Cmp("=", column(s, "id"), key)
+        val local    = own.map(x =>
+          on(
+            if chance(50) then
+              x
+            else
+              near(x, cols)
+          )
+        )
+        val where = local.foldLeft(matching: E)(E.And(_, _))
+        body match
+          case Left(e) =>
+            E.Scalar(Query(s, Some(where), Body.Select(List(fresh("c") -> on(e)), false)), e.t)
+          case Right(a) =>
+            E.Scalar(
+              Query(s, Some(where), Body.Aggregate(Nil, List(named(a.mapExprs(on))), None)),
+              a.t
+            )
+      val e    = item
+      val subs = List(
+        subquery(Left(e)),
+        subquery(
+          Left(
+            if chance(50) then
+              near(e, cols)
+            else
+              item
+          )
+        ),
+        subquery(Right(aggregateOf(cols).copy(filter = None)))
+      )
+      val tested = pick(subs)
+      val where  =
+        r.nextInt(4) match
+          case 0 =>
+            Some(E.IsNull(tested, r.nextBoolean()))
+          case 1 =>
+            Some(E.Or(atom(outer.columns), E.IsNull(tested, r.nextBoolean())))
+          case _ =>
+            None
+      val items = subs.map { x =>
+        fresh("c") -> (
+          if chance(25) then
+            E.If(
+              E.IsNull(x, r.nextBoolean()),
+              E.Const(Lit(Some("1"), T.Int32)),
+              E.Const(Lit(Some("2"), T.Int32))
+            )
+          else
+            x
+        )
+      }
+      Query(outer, where, Body.Select((fresh("c") -> column(outer, "id")) :: items, false))
+
+    end correlatedScalars
 
     /** One aggregation, in FROM and again in an IN subquery that keeps some of its groups */
     private def sameGroups(): Query =

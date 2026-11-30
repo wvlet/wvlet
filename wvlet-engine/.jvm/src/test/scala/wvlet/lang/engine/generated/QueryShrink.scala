@@ -141,7 +141,9 @@ object QueryShrink:
       case E.Exists(q, n) =>
         queries(q).map(E.Exists(_, n))
       case E.Scalar(q, t) =>
-        queries(q).filter(x => x.isSingleRow && x.outputs.map(_.t) == List(t)).map(E.Scalar(_, t))
+        queries(q)
+          .filter(x => x.isAtMostOneRow && x.outputs.map(_.t) == List(t))
+          .map(E.Scalar(_, t))
       case E.Window(f, args, partition, order, Frame.Default, t, ignore) if partition.nonEmpty =>
         LazyList(E.Window(f, args, Nil, order, Frame.Default, t, ignore))
       case E.In(x, vs, n) if vs.size > 1 =>

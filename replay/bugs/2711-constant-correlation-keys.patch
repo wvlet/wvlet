@@ -1,0 +1,14 @@
+--- a/wvlet-engine/src/main/scala/wvlet/lang/engine/plan/PlannerSubqueries.scala
++++ b/wvlet-engine/src/main/scala/wvlet/lang/engine/plan/PlannerSubqueries.scala
+@@ -507,10 +507,7 @@
+     val row = ProjectOp(
+       global,
+       keys.map { k =>
+-        if k.isConstant then
+-          k
+-        else
+-          Const(null, k.ptype)
++        Const(null, k.ptype)
+       } ++ callFields.indices.map(i => ColRef(i, callFields(i).ptype, callFields(i).name)),
+       aggSchema
+     )

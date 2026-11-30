@@ -48,12 +48,26 @@ object QueryGenerator:
   /** The first seeds of [[SharingGenerator]] */
   def sharingSeeds(n: Int): Seq[Long] = (0 until n).map(i => BaseSeeds + 2L * i)
 
+  /**
+    * From [[BaseSeeds]] on, one in ten of the other seeds has correlated scalar subqueries
+    * ([[SharingGenerator.correlated]])
+    */
+  def isCorrelated(seed: Long): Boolean = seed >= BaseSeeds && seed % 20 == 1
+
+  /** The first seeds of [[SharingGenerator.correlated]] */
+  def correlatedSeeds(n: Int): Seq[Long] = (0 until n).map(i => BaseSeeds + 1 + 20L * i)
+
+  /** Whether [[Builder]] alone makes the seed's query */
+  def isBase(seed: Long): Boolean = !isSharing(seed) && !isCorrelated(seed)
+
   def fromSeed(seed: Long): Query =
     // Mix the seed, since the first draws of neighboring Random seeds are close
     val rng = Random(scala.util.hashing.byteswap64(seed))
     val gen =
       if isSharing(seed) then
         SharingGenerator.query
+      else if isCorrelated(seed) then
+        SharingGenerator.correlated
       else if rng.nextInt(8) == 0 then
         failing
       else

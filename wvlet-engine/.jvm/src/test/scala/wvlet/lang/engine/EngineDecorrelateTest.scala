@@ -413,6 +413,18 @@ class EngineDecorrelateTest extends UniTest:
     leftJoins(withQuery(query)(engine.withOptimizer(o).runtimePlan(_))) shouldBe 1
   }
 
+  test("give NULL for a constant of a correlated group without rows") {
+    def query(item: String, condition: String) =
+      s"""select n_name from nation
+         |where (
+         |  select ${item} from supplier where s_suppkey = n_nationkey and s_acctbal > 5000
+         |) ${condition}""".stripMargin
+    for item <- Seq("42", "coalesce(s_acctbal, 0)", "s_name is null", "count(*)") do
+      val isNull = sameRows(query(item, "is null")).size
+      isNull + sameRows(query(item, "is not null")).size shouldBe 25
+      (item, isNull > 0) shouldBe (item, item != "count(*)")
+  }
+
   test("give count of a correlated group without rows as 0") {
     val query =
       """select n_name from nation

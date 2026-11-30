@@ -63,4 +63,23 @@ theorem null_safe_match_unsound :
       sql count [outer .null] [inner .null, inner .null] = [.int 0] := by
   decide
 
+/-- `42` and `c is null` (as 1 or 0): items without an aggregate call that are not NULL on a row of
+NULLs. -/
+private def constant : RowItem := fun _ => .int 42
+private def isNull : RowItem := fun y => if y 1 = .null then .int 1 else .int 0
+
+private def nulls : Row := fun _ => .null
+
+/-- Evaluating an item without an aggregate call over a row of NULLs, as if the subquery returned
+one row over no rows, gives an unmatched (or NULL) outer key a value where SQL has NULL. -/
+theorem item_over_nulls_unsound :
+    values ((leftJoined ks (rowValue constant) [inner (.int 1)] [outer (.int 2), outer .null]).map
+        (fixEmpty (constant nulls))) = [.int 42, .int 42] ∧
+      values ((leftJoined ks (rowValue isNull) [inner (.int 1)] [outer (.int 2)]).map
+        (fixEmpty (isNull nulls))) = [.int 1] ∧
+      rowSql L corr constant (outer (.int 2)) [inner (.int 1)] = some Value.null ∧
+      rowSql L corr constant (outer .null) [inner (.int 1)] = some Value.null ∧
+      rowSql L corr isNull (outer (.int 2)) [inner (.int 1)] = some Value.null := by
+  decide
+
 end Wvlet.Scalar.Necessity

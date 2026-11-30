@@ -7,7 +7,8 @@ group meets an inner table with NULL keys, NULL values, a group whose values are
 duplicate rows, through subqueries with `count(*)`, `count(d)`, `sum`, `max`, and expressions
 over them whose value over no rows is or is not NULL, correlated by one key, one key and a local
 filter, or two keys. Each case gives the value of the engine's plan (`planScalar`) per outer row,
-which `Rule.lean` proves equal to SQL's.
+which `Rule.lean` proves equal to SQL's. Items without an aggregate call (constants, `coalesce`,
+`is null`) read an inner table with one row per key, where `planItem_sound` holds.
 
 Columns: `a`, `b` on the outer table (ids 0, 1), `c`, `d` on the inner table (ids 2, 3).
 -/
@@ -48,6 +49,12 @@ def rightRows : List (List Value) :=
     [v 3, .null], [v 5, v 40]]
 
 def ls : Rel := leftRows.map mkRow
+/-- Inner rows with one row per key: key 3's value is NULL, and NULL keys still have two rows. -/
+def uniqueRows : List (List Value) :=
+  [[v 1, v 100], [v 2, v 5], [v 3, .null], [v 4, v 5], [.null, v 30], [.null, v 7], [v 5, v 40]]
+
+def us : Rel := uniqueRows.map fun r => mkRow ([.null, .null] ++ r)
+
 def rs : Rel := rightRows.map fun r => mkRow ([.null, .null] ++ r)
 
 /-- The integer values of `d` in a group, NULLs skipped. -/
@@ -70,6 +77,17 @@ def aggs : List (String × Agg) :=
   , ("coalesce(sum(d), 0)", fun r => .int (ds r).sum)
   , ("case when count(*) > 0 then null else 1 end", fun r => if r.length > 0 then .null else .int 1) ]
 
+private def orElse (x y : Value) : Value := if x = .null then y else x
+
+/-- Items without an aggregate call in SQL, with their value on a row. -/
+def items : List (String × RowItem) :=
+  [ ("42", fun _ => .int 42)
+  , ("d", fun y => y 3)
+  , ("coalesce(d, 0)", fun y => orElse (y 3) (.int 0))
+  , ("coalesce(c, 9)", fun y => orElse (y 2) (.int 9))
+  , ("case when d is null then 1 else 2 end", fun y => if y 3 = .null then .int 1 else .int 2)
+  , ("case when d is null then 1 else null end", fun y => if y 3 = .null then .int 1 else .null) ]
+
 /-- Correlations: the keys (`outer = inner`) and the subquery's local conjuncts. -/
 def wheres : List (Keys × List Cond) :=
   [ ([(a, c)], [])
@@ -91,10 +109,21 @@ def jcase (agg : String × Agg) (w : Keys × List Cond) : String :=
        , ("emptyIsNull", if agg.2 [] = .null then "true" else "false")
        , ("rows", jarr (rows.map fun (x, val) => jrow x val)) ]
 
+/-- The items' cases are the values of `planScalar` over `rowValue`: NULL over no rows. -/
+def jitem (item : String × RowItem) (w : Keys × List Cond) : String :=
+  let (ks, lws) := w
+  let rows := planScalar ks (rowValue item.2) (filter (andAll lws) us) ls
+  jobj [ ("item", jstr item.1)
+       , ("where", jwhere (subWhere ks lws))
+       , ("rows", jarr (rows.map fun (x, val) => jrow x val)) ]
+
 def fixture : String :=
+  let rowCases := wheres.flatMap fun w => items.map fun item => jitem item w
   let cases := wheres.flatMap fun w => aggs.map fun agg => jcase agg w
   jobj [ ("left", jarr (leftRows.map fun r => jarr (r.map jvalue)))
        , ("right", jarr (rightRows.map fun r => jarr (r.map jvalue)))
-       , ("cases", "[\n  " ++ ",\n  ".intercalate cases ++ "\n]") ] ++ "\n"
+       , ("unique", jarr (uniqueRows.map fun r => jarr (r.map jvalue)))
+       , ("cases", "[\n  " ++ ",\n  ".intercalate cases ++ "\n]")
+       , ("itemCases", "[\n  " ++ ",\n  ".intercalate rowCases ++ "\n]") ] ++ "\n"
 
 end Wvlet.Scalar.Traces
