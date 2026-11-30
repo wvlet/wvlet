@@ -25,7 +25,7 @@ object SeededFaults:
         case Body.Aggregate(keys, aggs, having) =>
           Body.Aggregate(
             keys.map((n, e) => n -> e.transform(f)),
-            aggs.map((n, a) => n -> a.copy(arg = a.arg.map(_.transform(f)))),
+            aggs.map((n, a) => n -> a.mapExprs(_.transform(f))),
             having.map(_.transform(f))
           )
     q.copy(where = q.where.map(_.transform(f)), body = body)
@@ -133,7 +133,7 @@ object SeededFaults:
   /** (a op b) op c as a op (b op c), the precedence mistake of set operations */
   def regroupSetOps(q: Query): Query =
     q.body match
-      case Body.SetOp(op, all, Query(_, _, Body.SetOp(op2, all2, a, b), Nil, None), c) =>
+      case Body.SetOp(op, all, Query(_, _, Body.SetOp(op2, all2, a, b), Nil, None, _), c) =>
         q.copy(body =
           Body.SetOp(op2, all2, a, Query(Source.Empty, None, Body.SetOp(op, all, b, c)))
         )
@@ -142,19 +142,19 @@ object SeededFaults:
 
   def windowNulls(q: Query): Query =
     mapExprs(q) {
-      case E.Window(f, args, p, o, frame, t) if o.nonEmpty =>
-        E.Window(f, args, p, o.map(k => k.copy(nullsFirst = !k.nullsFirst)), frame, t)
+      case E.Window(f, args, p, o, frame, t, i) if o.nonEmpty =>
+        E.Window(f, args, p, o.map(k => k.copy(nullsFirst = !k.nullsFirst)), frame, t, i)
     }
 
   def windowPartition(q: Query): Query =
     mapExprs(q) {
-      case E.Window(f, args, p, o, frame, t) if p.nonEmpty =>
-        E.Window(f, args, Nil, o, frame, t)
+      case E.Window(f, args, p, o, frame, t, i) if p.nonEmpty =>
+        E.Window(f, args, Nil, o, frame, t, i)
     }
 
   def windowFrame(q: Query): Query =
-    mapExprs(q) { case E.Window(f, args, p, o, Frame.Rows(a, b), t) =>
-      E.Window(f, args, p, o, Frame.Rows(a, b.map(_ + 1)), t)
+    mapExprs(q) { case E.Window(f, args, p, o, Frame.Rows(a, b), t, i) =>
+      E.Window(f, args, p, o, Frame.Rows(a, b.map(_ + 1)), t, i)
     }
 
   def notExists(q: Query): Query =
@@ -212,6 +212,153 @@ object SeededFaults:
                 other
             },
             d
+          )
+        )
+      case _ =>
+        q
+
+  def distinctFrom(q: Query): Query =
+    mapExprs(q) {
+      case E.Distinct(l, r, true) =>
+        E.Cmp("=", l, r)
+      case E.Distinct(l, r, false) =>
+        E.Cmp("<>", l, r)
+    }
+
+  def likeEscape(q: Query): Query =
+    mapExprs(q) { case E.LikeEscape(e, p, _, n) =>
+      E.Like(e, p, n)
+    }
+
+  def respectNulls(q: Query): Query =
+    mapExprs(q) { case E.Window(f, args, p, o, frame, t, true) =>
+      E.Window(f, args, p, o, frame, t)
+    }
+
+  private def mapAggs(q: Query)(f: List[Agg] => List[Agg]): Query =
+    q.body match
+      case Body.Aggregate(keys, aggs, having) =>
+        q.copy(body = Body.Aggregate(keys, aggs.map(_._1).zip(f(aggs.map(_._2))), having))
+      case _ =>
+        q
+
+  def dropAggFilter(q: Query): Query = mapAggs(q)(_.map(_.copy(filter = None)))
+
+  /** An aggregate evaluated as an earlier one that differs only in its argument's parts */
+  def sharedAggregate(q: Query): Query =
+    mapAggs(q)(as =>
+      as.map(a => as.find(b => b.fn == a.fn && b.t == a.t && b.filter == a.filter).getOrElse(a))
+    )
+
+  /** A FILTER evaluated as an earlier one */
+  def sharedAggFilter(q: Query): Query =
+    mapAggs(q)(as =>
+      val first = as.find(_.filter.nonEmpty).flatMap(_.filter)
+      as.map(a => a.copy(filter = a.filter.flatMap(_ => first)))
+    )
+
+  /** The second reader of a CTE reads the filter of the first: that of WHERE's first conjunct */
+  def ctePushdown(q: Query): Query =
+    (q.from, q.where) match
+      case (Source.Join(_, Source.Shared(n, body, _), _, _), Some(E.And(first, _))) =>
+        // Both readers get the rows that the first one's filter keeps
+        val items =
+          body.body match
+            case Body.Select(items, _) =>
+              items.toMap
+            case _ =>
+              Map.empty
+        var valid  = body.where.isEmpty
+        val pushed = first.transform {
+          case E.Col(_, name, _, _) if items.contains(name) =>
+            items(name)
+        }
+        pushed.foreach {
+          case E.Col(rel, name, _, _)
+              if !body.from.columns.exists(c => c.rel == rel && c.name == name) =>
+            valid = false
+          case _ =>
+        }
+        if valid then
+          q.mapSources {
+            case Source.Shared(`n`, _, alias) =>
+              Source.Shared(n, body.copy(where = Some(pushed)), alias)
+            case s =>
+              s
+          }
+        else
+          q
+      case _ =>
+        q
+
+  /** The parts of an OR's branches that they don't share, dropped */
+  def dropBranches(q: Query): Query =
+    def conjuncts(e: E): List[E] =
+      e match
+        case E.And(l, r) =>
+          conjuncts(l) ++ conjuncts(r)
+        case x =>
+          List(x)
+    q.copy(where =
+      q.where
+        .map(
+          _.transform { case or @ E.Or(l, r) =>
+            conjuncts(l).intersect(conjuncts(r)).reduceOption(E.And(_, _)).getOrElse(or)
+          }
+        )
+    )
+
+  def dropListNulls(q: Query): Query =
+    mapExprs(q) {
+      case E.In(e, vs, n) if vs.exists(_.text.nonEmpty) =>
+        E.In(e, vs.filter(_.text.nonEmpty), n)
+    }
+
+  /** A call with the unit or option of the first call of the function */
+  def sharedOption(q: Query): Query =
+    def at(f: String) =
+      if f.startsWith("date_") then
+        0
+      else if f == "regexp_replace" then
+        3
+      else
+        2
+    val functions = Set("date_part", "date_trunc", "regexp_matches", "regexp_replace")
+    val calls     = q
+      .exprs
+      .flatMap { e =>
+        val found = List.newBuilder[E.Call]
+        e.foreach {
+          case c: E.Call if functions(c.fn) =>
+            found += c
+          case _ =>
+        }
+        found.result()
+      }
+    def args(f: String, as: List[E]) = as.patch(at(f), Nil, 1)
+    mapExprs(q) {
+      case E.Call(f, as, t) if functions(f) && as.size > at(f) =>
+        calls
+          .find(c => c.fn == f && c.args.size == as.size && args(f, c.args) == args(f, as))
+          .getOrElse(E.Call(f, as, t))
+    }
+
+  /** The operators of one flow pipeline by SQL's precedence, where INTERSECT binds first */
+  def pipedByPrecedence(q: Query): Query =
+    q.body match
+      case Body.SetOp(
+            "intersect",
+            all,
+            Query(_, _, Body.SetOp(op @ ("union" | "except"), all2, a, b), Nil, None, _),
+            c
+          ) if q.piped =>
+        q.copy(
+          piped = false,
+          body = Body.SetOp(
+            op,
+            all2,
+            a,
+            Query(Source.Empty, None, Body.SetOp("intersect", all, b, c))
           )
         )
       case _ =>

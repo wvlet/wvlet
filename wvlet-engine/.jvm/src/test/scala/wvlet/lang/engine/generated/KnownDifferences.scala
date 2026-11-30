@@ -75,6 +75,9 @@ object KnownDifferences:
   /** SqlParser types `timestamp '...'` as a TIMESTAMP WITH TIME ZONE */
   def timestampLiteral(v: String): String = s"cast('${v}' as timestamp)"
 
+  /** SqlParser drops IGNORE NULLS inside the parentheses, where DuckDB reads it */
+  val IgnoreNulls: String = " ignore nulls"
+
   /** As [[inListAvoids]], for the values of a subquery */
   def inQueryAvoids(c: E.Col): Boolean = c.t == T.Float64 && c.name != "f"
 
@@ -441,6 +444,22 @@ object KnownDifferences:
       """select a + 1 as b, count(*) as n from (values (1), (2)) as t(a) group by a * 2""",
       duckdb = "error: Binder Error: column \"a\" must appear in the GROUP BY clause ",
       engine = "integer, integer: (2, 1) (3, 1)"
+    ),
+    Entry(
+      "IGNORE NULLS inside a call",
+      "2026-11-29-wvlet-correctness-ignore-nulls-inside-a-call",
+      Sql,
+      """select first_value(a ignore nulls) over (order by i) as x from (values (1, null), (2, 3)) as t(i, a)""",
+      duckdb = "integer: (3) (NULL)",
+      engine = "integer: (NULL) (NULL)"
+    ),
+    Entry(
+      "lpad of a 4-byte character",
+      "2026-11-29-wvlet-correctness-lpad-counts-utf16",
+      Sql,
+      """select lpad(a, 3, 'x') as x, rpad(a, 3, 'x') as y from (values ('😀')) as t(a)""",
+      duckdb = "string, string: (xx😀, 😀xx)",
+      engine = "string, string: (x😀, 😀x)"
     ),
     Entry(
       "an unknown column in EXISTS",

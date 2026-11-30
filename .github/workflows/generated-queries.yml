@@ -34,7 +34,8 @@ jobs:
         if: ${{ !cancelled() }}
         run: ./sbt "engineJVM/testOnly *GeneratedQueryTest"
         env:
-          WVLET_DIFF_CASES: '10000'
+          # Half of them are of SharingGenerator
+          WVLET_DIFF_CASES: '20000'
       - uses: actions/upload-artifact@v7
         if: always()
         with:

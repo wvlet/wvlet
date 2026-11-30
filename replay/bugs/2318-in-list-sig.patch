@@ -1,6 +1,6 @@
 --- a/wvlet-engine/src/main/scala/wvlet/lang/engine/expr/VExpr.scala
 +++ b/wvlet-engine/src/main/scala/wvlet/lang/engine/expr/VExpr.scala
-@@ -346,7 +346,7 @@
+@@ -382,7 +382,7 @@ case class InList(
          Iterator("null")
        else
          Iterator.empty
@@ -8,4 +8,4 @@
 +    val vs = values.iterator.map(String.valueOf) ++ nullMarker
      s"in(${child.sig},${vs.mkString(",")},${negate})"
  
-   // The substring the values are compared against by region, when `substringRegions` applies
+   def id: ExprId = ExprId.of("in", ptype, (IdKey.values(values), hasNullValue, negate), Seq(child))

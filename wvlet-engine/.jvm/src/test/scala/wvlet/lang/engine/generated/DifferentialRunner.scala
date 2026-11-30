@@ -153,8 +153,8 @@ class DifferentialRunner(
     "tables"
   )
 
-  private val engine   = WvletEngine()
-  private val compiler = Compiler(
+  private val engine      = WvletEngine()
+  private def newCompiler = Compiler(
     CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv("."), dbType = DBType.Wvlet)
   )
 
@@ -239,6 +239,10 @@ class DifferentialRunner(
         case Some((t, rel, c)) if t == text =>
           (rel, c)
         case _ =>
+          // A compiler keeps every unit it compiled: 20,000 seeds would fill a CI runner's heap
+          if compiles % 2000 == 1999 then
+            compiler = newCompiler
+          compiles += 1
           val r = compiler.compileSingleUnit(unit)
           r.failureReport.headOption.foreach((_, e) => throw e)
           val rel = GenSQL.expand(
@@ -248,6 +252,9 @@ class DifferentialRunner(
           lastCompiled = Some((text, rel, r.context))
           (rel, r.context)
     body(using c)(rel)
+
+  private var compiler = newCompiler
+  private var compiles = 0
 
   // The flow and the GenSQL routes read one text
   @volatile
@@ -360,6 +367,8 @@ class DifferentialRunner(
         case Source.Table(n, _) =>
           db.tables(n).isEmpty
         case Source.Derived(x, _) =>
+          usesEmpty(x)
+        case Source.Shared(_, x, _) =>
           usesEmpty(x)
         case Source.Join(_, l, r, _) =>
           go(l) || go(r)

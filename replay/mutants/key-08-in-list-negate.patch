@@ -1,11 +1,11 @@
 --- a/wvlet-engine/src/main/scala/wvlet/lang/engine/expr/VExpr.scala
 +++ b/wvlet-engine/src/main/scala/wvlet/lang/engine/expr/VExpr.scala
-@@ -347,7 +347,7 @@
+@@ -383,7 +383,7 @@ case class InList(
        else
          Iterator.empty
      val vs = values.iterator.map(VExpr.valueSig(_, child.ptype)) ++ nullMarker
 -    s"in(${child.sig},${vs.mkString(",")},${negate})"
 +    s"in(${child.sig},${vs.mkString(",")})"
  
-   // The substring the values are compared against by region, when `substringRegions` applies
-   private lazy val region: SubstringInList =
+   def id: ExprId = ExprId.of("in", ptype, (IdKey.values(values), hasNullValue, negate), Seq(child))
+ 

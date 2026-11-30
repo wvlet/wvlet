@@ -37,27 +37,40 @@ object QueryGenerator:
     Builder(p.rng).failing()
   }
 
+  /**
+    * The fixed seeds 0 until 3,700 are of [[Builder]] alone: their queries stay. From there on,
+    * every other seed is one of [[SharingGenerator]]
+    */
+  val BaseSeeds = 3700
+
+  def isSharing(seed: Long): Boolean = seed >= BaseSeeds && seed % 2 == 0
+
+  /** The first seeds of [[SharingGenerator]] */
+  def sharingSeeds(n: Int): Seq[Long] = (0 until n).map(i => BaseSeeds + 2L * i)
+
   def fromSeed(seed: Long): Query =
     // Mix the seed, since the first draws of neighboring Random seeds are close
     val rng = Random(scala.util.hashing.byteswap64(seed))
     val gen =
-      if rng.nextInt(8) == 0 then
+      if isSharing(seed) then
+        SharingGenerator.query
+      else if rng.nextInt(8) == 0 then
         failing
       else
         query
     gen(Params(rng, 8))
 
-  private class Builder(r: Random):
-    private var names                         = 0
-    private def fresh(prefix: String): String =
+  private[generated] class Builder(protected val r: Random):
+    protected var names                         = 0
+    protected def fresh(prefix: String): String =
       names += 1
       s"${prefix}${names}"
 
-    private def pick[A](xs: Seq[A]): A = xs(r.nextInt(xs.size))
-    private def chance(percent: Int)   = r.nextInt(100) < percent
-    private def comparable(c: E.Col)   = c.use == Use.Any
+    protected def pick[A](xs: Seq[A]): A = xs(r.nextInt(xs.size))
+    protected def chance(percent: Int)   = r.nextInt(100) < percent
+    protected def comparable(c: E.Col)   = c.use == Use.Any
 
-    private val tableChoices = Seq.fill(10)("t1") ++ Seq.fill(7)("t2") ++ Seq("one", "none")
+    protected val tableChoices = Seq.fill(10)("t1") ++ Seq.fill(7)("t2") ++ Seq("one", "none")
 
     def query(depth: Int): Query =
       if depth > 0 && chance(18) then
@@ -65,7 +78,7 @@ object QueryGenerator:
       else
         block(depth)
 
-    private val setTypes = List(
+    protected val setTypes = List(
       T.Int32,
       T.Int32,
       T.Int64,
@@ -79,7 +92,7 @@ object QueryGenerator:
     )
 
     /** A tree of `n` set operations over selects of these types */
-    private def setOp(depth: Int, types: List[T], n: Int): Query =
+    protected def setOp(depth: Int, types: List[T], n: Int): Query =
       if n == 0 then
         val src = Source.Table(pick(tableChoices), fresh("r"))
         val q   = Query(
@@ -115,7 +128,7 @@ object QueryGenerator:
           )
         )
 
-    private def block(depth: Int): Query =
+    protected def block(depth: Int): Query =
       val src   = source(depth)
       val cols  = src.columns
       val cond  = Option.when(chance(45))(bool(cols, 2))
@@ -129,7 +142,7 @@ object QueryGenerator:
       ordered(Query(src, where, body))
 
     /** With an ORDER BY, and a LIMIT when the order is of every column */
-    private def ordered(q: Query): Query =
+    protected def ordered(q: Query): Query =
       val outs                  = q.outputs
       val sortable              = outs.filter(_.use == Use.Any)
       def keys(os: Seq[Output]) = r
@@ -143,14 +156,14 @@ object QueryGenerator:
       else
         q.copy(order = keys(sortable.take(1 + r.nextInt(sortable.size))))
 
-    private def leaf(depth: Int): Source =
+    protected def leaf(depth: Int): Source =
       if depth > 0 && chance(30) then
         Source.Derived(query(depth - 1), fresh("q"))
       else
         val t = pick(tableChoices)
         Source.Table(t, fresh("r"))
 
-    private def source(depth: Int): Source =
+    protected def source(depth: Int): Source =
       val left  = leaf(depth)
       val joins =
         r.nextInt(10) match
@@ -162,7 +175,7 @@ object QueryGenerator:
             2
       (0 until joins).foldLeft(left)((l, _) => join(l, leaf(depth - 1)))
 
-    private def join(l: Source, rt: Source): Source =
+    protected def join(l: Source, rt: Source): Source =
       val kind = pick(
         Seq(
           JoinType.Inner,
@@ -206,7 +219,7 @@ object QueryGenerator:
 
     end join
 
-    private def select(cols: List[E.Col], src: Source): Body =
+    protected def select(cols: List[E.Col], src: Source): Body =
       val distinct = chance(20)
       val items    =
         List.fill(1 + r.nextInt(4)) {
@@ -250,15 +263,15 @@ object QueryGenerator:
 
     end select
 
-    private def isWindow(e: E): Boolean =
+    protected def isWindow(e: E): Boolean =
       e match
-        case E.Window(_, _, _, _, _, _) =>
+        case E.Window(_, _, _, _, _, _, _) =>
           true
         case _ =>
           false
 
     /** The expression with one thing changed, if it has something to change */
-    private def nearMiss(e: E): Option[E] =
+    protected def nearMiss(e: E): Option[E] =
       val changed =
         e match
           case E.Const(Lit(Some(v), t)) =>
@@ -296,7 +309,7 @@ object QueryGenerator:
             )
           case E.Cast(x, to) =>
             List(E.TryCast(x, to))
-          case E.Window(f, args, p, order, frame, t) =>
+          case E.Window(f, args, p, order, frame, t, _) =>
             val flips =
               order.map(k => k.copy(nullsFirst = !k.nullsFirst)) match
                 case k :: rest =>
@@ -369,7 +382,7 @@ object QueryGenerator:
     end nearMiss
 
     /** The values of the last argument, a constant, of functions that take one */
-    private val functionArguments = Map(
+    protected val functionArguments = Map(
       "substring"      -> Seq("1", "2", "3"),
       "repeat"         -> Seq("0", "1", "2"),
       "round"          -> Seq("0", "1"),
@@ -379,20 +392,20 @@ object QueryGenerator:
       "contains"       -> Seq("a", "b", "", "%")
     )
 
-    private def call(f: String, x: E, lt: T, t: T): E = E.Call(
+    protected def call(f: String, x: E, lt: T, t: T): E = E.Call(
       f,
       List(x, E.Const(Lit(Some(pick(functionArguments(f))), lt))),
       t
     )
 
-    private def stringFunction(s: E): E =
+    protected def stringFunction(s: E): E =
       pick(Seq("repeat", "regexp_extract")) match
         case f @ "regexp_extract" =>
           call(f, s, T.Str, T.Str)
         case f =>
           call(f, s, T.Int32, T.Str)
 
-    private def tables(s: Source): Option[List[String]] =
+    protected def tables(s: Source): Option[List[String]] =
       s match
         case Source.Table(_, a) =>
           Some(List(a))
@@ -404,7 +417,7 @@ object QueryGenerator:
         case _ =>
           None
 
-    private def window(cols: List[E.Col], src: Source): Option[E] =
+    protected def window(cols: List[E.Col], src: Source): Option[E] =
       val usable = cols.filter(comparable)
       // Without outer joins, the row numbers of the tables make an order total
       val ids = tables(src).map(_.flatMap(a => cols.filter(c => c.rel == a && c.name == "id")))
@@ -498,7 +511,7 @@ object QueryGenerator:
     end window
 
     /** A condition with a subquery, often correlated */
-    private def subquery(cols: List[E.Col], depth: Int): E =
+    protected def subquery(cols: List[E.Col], depth: Int): E =
       val usable                 = cols.filter(comparable)
       val inner                  = Source.Table(pick(tableChoices), fresh("s"))
       val ics                    = inner.columns
@@ -568,11 +581,11 @@ object QueryGenerator:
     end subquery
 
     /** A quotient by a constant other than zero */
-    private def divided(cols: List[E.Col]): Option[E] = Option
+    protected def divided(cols: List[E.Col]): Option[E] = Option
       .when(cols.exists(_.name == "k"))(pick(cols.filter(_.name == "k")))
       .map(k => E.Arith("/", k, E.Const(Lit(Some(pick(Seq("2", "-3", "7"))), T.Int32)), T.Float64))
 
-    private def aggregate(cols: List[E.Col]): Body =
+    protected def aggregate(cols: List[E.Col]): Body =
       val usable = cols.filter(comparable)
       val keys   =
         if usable.isEmpty || chance(25) then
@@ -594,7 +607,7 @@ object QueryGenerator:
       val having = Option.when(outs.nonEmpty && chance(30))(bool(outs, 1))
       Body.Aggregate(keys, aggs, having)
 
-    private def agg(cols: List[E.Col]): (String, Agg) =
+    protected def agg(cols: List[E.Col]): (String, Agg) =
       val usable = cols.filter(comparable)
       // Columns and types whose sums neither overflow nor depend on the order
       val additive = cols.filter(c =>
@@ -651,13 +664,13 @@ object QueryGenerator:
     end agg
 
     /** A constant of the type: usually an edge value of a column of the type */
-    private def const(t: T): Lit =
+    protected def const(t: T): Lit =
       if chance(5) then
         Lit(None, t)
       else
         Lit(pick(EdgeTables.valuesOf(t)), t)
 
-    private def ofType(cols: List[E.Col], t: T, depth: Int): E =
+    protected def ofType(cols: List[E.Col], t: T, depth: Int): E =
       val cs = cols.filter(c => c.t == t && comparable(c))
       if cs.nonEmpty && (depth == 0 || chance(60)) then
         pick(cs)
@@ -666,7 +679,7 @@ object QueryGenerator:
       else
         E.Const(const(t))
 
-    private def value(cols: List[E.Col], depth: Int): E =
+    protected def value(cols: List[E.Col], depth: Int): E =
       val t = pick(cols).t
       if t == T.Bool && depth > 0 then
         bool(cols, depth)
@@ -675,7 +688,7 @@ object QueryGenerator:
       else
         pick(cols.filter(_.t == t))
 
-    private def compound(cols: List[E.Col], t: T, depth: Int): E =
+    protected def compound(cols: List[E.Col], t: T, depth: Int): E =
       val d = depth - 1
       t match
         case T.Bool =>
@@ -736,7 +749,7 @@ object QueryGenerator:
 
     end compound
 
-    private def bool(cols: List[E.Col], depth: Int): E =
+    protected def bool(cols: List[E.Col], depth: Int): E =
       val usable = cols.filter(comparable)
       if usable.isEmpty then
         E.IsNull(pick(cols), r.nextBoolean())
@@ -787,9 +800,9 @@ object QueryGenerator:
 
     end bool
 
-    private val patterns = Seq("%", "a%", "%b", "_", "%é%", "a_", "", "日%")
+    protected val patterns = Seq("%", "a%", "%b", "_", "%é%", "a_", "", "日%")
 
-    private val cmps = Seq("=", "=", "<>", "<", "<=", ">", ">=", ">=")
+    protected val cmps = Seq("=", "=", "<>", "<", "<=", ">", ">=", ">=")
 
     def failing(): Query =
       val src  = Source.Table(pick(Seq("t1", "t2", "one")), fresh("r"))

@@ -85,6 +85,9 @@ object OracleSql:
         s"${name} as ${alias}"
       case Source.Derived(q, alias) =>
         s"(${print(q)}) as ${alias}"
+      case Source.Shared(_, q, alias) =>
+        // A reader of a CTE reads the rows of its query
+        s"(${print(q)}) as ${alias}"
       case Source.Join(k, l, r, on) =>
         s"(${source(l)} ${k.sql} ${source(r)}${on.map(e => s" on ${expr(e)}").getOrElse("")})"
 
@@ -95,14 +98,15 @@ object OracleSql:
         "distinct "
       else
         ""
+    val where = a.filter.map(f => s" filter (where ${expr(f)})").getOrElse("")
     a.fn match
       case "sum" if a.t.isInteger =>
         // Widened by hand: an integer sum's value doesn't depend on the type DuckDB picks for it
-        s"cast(sum(${d}cast(${arg} as hugeint)) as hugeint)"
+        s"cast(sum(${d}cast(${arg} as hugeint))${where} as hugeint)"
       case "sum" if a.t.isDecimal =>
-        s"cast(sum(${d}${arg}) as ${a.t.sql})"
+        s"cast(sum(${d}${arg})${where} as ${a.t.sql})"
       case fn =>
-        s"${fn}(${d}${arg})"
+        s"${fn}(${d}${arg})${where}"
 
   def literal(l: Lit): String =
     l.text match
@@ -119,8 +123,6 @@ object OracleSql:
         n
       case E.Col(r, n, _, _) =>
         s"${r}.${n}"
-      case E.Cmp("is distinct from", l, r) =>
-        s"(${expr(l)} is distinct from ${expr(r)})"
       case E.Cmp(op, l, r) =>
         s"(${expr(l)} ${op} ${expr(r)})"
       case E.And(l, r) =>
@@ -152,6 +154,20 @@ object OracleSql:
             else
               ""
           }like '${p.replace("'", "''")}')"
+      case E.LikeEscape(x, p, esc, neg) =>
+        s"(${expr(x)} ${
+            if neg then
+              "not "
+            else
+              ""
+          }like '${p.replace("'", "''")}' escape '${esc}')"
+      case E.Distinct(l, r, same) =>
+        s"(${expr(l)} is ${
+            if same then
+              "not "
+            else
+              ""
+          }distinct from ${expr(r)})"
       case E.Arith(op, l, r, t) if t.isDecimal =>
         // DuckDB would pick a type, and round values of CASE or a set operation to it
         s"cast((${expr(l)} ${op} ${expr(r)}) as ${t.sql})"
@@ -177,7 +193,7 @@ object OracleSql:
         s"(${print(q)})"
       case E.TryCast(x, to) =>
         s"try_cast(${expr(x)} as ${to.sql})"
-      case E.Window(f, args, partition, order, frame, t) =>
+      case E.Window(f, args, partition, order, frame, t, ignore) =>
         val p =
           if partition.isEmpty then
             ""
@@ -224,6 +240,11 @@ object OracleSql:
                 "*"
               else
                 args.map(expr).mkString(", ")
+            }${
+              if ignore then
+                " ignore nulls"
+              else
+                ""
             }) ${over}"
         if f == "sum" && (t.isInteger || t.isDecimal) then
           s"cast(${call} as ${

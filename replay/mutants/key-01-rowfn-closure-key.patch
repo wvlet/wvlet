@@ -1,8 +1,8 @@
 --- a/wvlet-engine/src/main/scala/wvlet/lang/engine/expr/VExpr.scala
 +++ b/wvlet-engine/src/main/scala/wvlet/lang/engine/expr/VExpr.scala
-@@ -131,7 +131,7 @@
-       case _ =>
-         ""
+@@ -157,7 +157,7 @@ case class RowFn(
+         val params = (name, Option.empty[String], nullSafe, PType.AnyT: PType)
+         ExprId.of("fn", ptype, params, args, hasValue = !isVolatile)
  
 -  def sig: String         = s"${name}${key}(${args.map(_.sig).mkString(",")})"
 +  def sig: String         = s"${name}(${args.map(_.sig).mkString(",")})"
