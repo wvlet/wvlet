@@ -86,6 +86,33 @@ trait Expression extends SyntaxTreeNode with LogSupport:
     val newArgs = productIterator.map(recursiveTransform).toSeq
     copyInstance(newArgs)
 
+  /** Apply the function to the plans that are direct children of this expression */
+  def mapPlans(f: LogicalPlan => LogicalPlan): Expression =
+    var changed                = false
+    def iter(arg: Any): AnyRef =
+      arg match
+        case l: LogicalPlan =>
+          val newPlan = f(l)
+          if !newPlan.eq(l) then
+            changed = true
+          newPlan
+        case Some(x) =>
+          Some(iter(x))
+        case s: Seq[?] =>
+          s.map(iter)
+        case other: AnyRef =>
+          other
+        case null =>
+          null
+
+    val newArgs = productIterator.map(iter).toIndexedSeq
+    if changed then
+      copyInstance(newArgs)
+    else
+      this
+
+  end mapPlans
+
   def traversePlan[U](rule: PartialFunction[LogicalPlan, U]): Unit =
     def recursiveTraverse(arg: Any): Unit =
       arg match
