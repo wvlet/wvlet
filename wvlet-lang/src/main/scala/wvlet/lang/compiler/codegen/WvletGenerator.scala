@@ -6,6 +6,7 @@ import wvlet.lang.compiler.codegen.SyntaxContext.*
 import wvlet.lang.compiler.codegen.CodeFormatter
 import wvlet.lang.compiler.codegen.CodeFormatterConfig
 import wvlet.lang.compiler.transform.ExpressionEvaluator
+import wvlet.lang.model.DataType
 import wvlet.lang.model.SyntaxTreeNode
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
@@ -465,7 +466,8 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
               if u.columns.size == 1 then
                 Some(wl("on", expr(u.columns.head)))
               else
-                Some(wl("on", paren(cl(u.columns.map(expr)))))
+                // In parentheses, the keys would be a condition
+                Some(wl("on", cl(u.columns.map(expr))))
             case u: JoinOn =>
               Some(wl("on", expr(u.expr)))
             case u: JoinOnEq =>
@@ -934,6 +936,30 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
     else
       operand(e)
 
+  /** SQL that Wvlet has no form of. An operand is evaluated once, where its hole is */
+  private def sqlTemplate(parts: (Doc | String)*): Doc =
+    val body = parts.map {
+      case s: String =>
+        text(s)
+      case d: Doc =>
+        d
+    }
+    text("sql\"") + body.reduce(_ + _) + text("\"")
+
+  private def hole(e: Expression)(using sc: SyntaxContext): Doc = text("$") + brace(expr(e))
+
+  /** The name of a type in the SQL of a template, which is not translated for the database */
+  private def sqlTypeName(t: DataType): String =
+    t match
+      case DataType.StringType =>
+        "varchar"
+      case DataType.LongType =>
+        "bigint"
+      case DataType.IntType =>
+        "integer"
+      case other =>
+        other.sqlExpr
+
   /** The operand of `.f` or `[i]`, which the type of a cast before it would take as its own */
   private def receiver(e: Expression)(using sc: SyntaxContext): Doc =
     e match
@@ -949,8 +975,6 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
     e match
       case Eq(_: Identifier, right, _) =>
         !right.isInstanceOf[NullLiteral]
-      case NotDistinctFrom(_: Identifier, right, _) =>
-        !right.isInstanceOf[BooleanLiteral]
       case _ =>
         false
 
@@ -1103,9 +1127,9 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
         case d @ NotDistinctFrom(_, _: BooleanLiteral, _) =>
           truthTest(d, whenNull = false)
         case DistinctFrom(left, right, _) =>
-          wl(operand(left), "!=", operand(right))
+          sqlTemplate(hole(left), " is distinct from ", hole(right))
         case NotDistinctFrom(left, right, _) =>
-          wl(operand(left), "=", operand(right))
+          sqlTemplate(hole(left), " is not distinct from ", hole(right))
         case a: ArithmeticUnaryExpr =>
           a.sign match
             case Sign.NoSign =>
@@ -1297,7 +1321,7 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
         case b: NotBetween =>
           wl(operand(b.e), "not between", operand(b.a), "and", operand(b.b))
         case c: Cast if c.tryCast =>
-          receiver(c.child) + text(".") + text(s"to_${c.castType.typeName}")
+          sqlTemplate("try_cast(", hole(c.child), s" as ${sqlTypeName(c.castType)})")
         case c: Cast =>
           // `::` cast keeps type parameters (e.g. decimal[7,2]), which `.to_xxx` cannot express
           tightOperand(c.child) + text("::") + text(c.castType.wvExpr)
