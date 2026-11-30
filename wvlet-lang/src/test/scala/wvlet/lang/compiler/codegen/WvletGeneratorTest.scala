@@ -11,6 +11,26 @@ class WvletGeneratorTest extends UniTest:
     val plan = ParserPhase.parseOnly(unit)
     WvletGenerator().print(plan)
 
+  test("should round-trip the forms of test") {
+    for t <- Seq(
+        "test _.rows should be exactly [[1], [2]]",
+        "test _.rows should not be exactly [[1]]",
+        "test _.rows should be {[1, 'a'], [2, 'b']}",
+        "test _.rows should not be {[1]}",
+        "test _.rows should be exactly {[1], [2]}",
+        "test _.types should be ['int']"
+      )
+    do
+      val printed = print(s"from t\n${t}")
+      // `rows` is printed in backquotes
+      printed shouldContain t.substring(t.indexOf("should"))
+      print(printed) shouldBe printed
+  }
+
+  test("should keep columns named exactly") {
+    print("from t select exactly, x as exactly2 where exactly = 1") shouldContain "exactly"
+  }
+
   test("should preserve names of named function arguments") {
     val printed = print("""from t
         |select approx_percentile(price, percentile = 0.95)""".stripMargin)

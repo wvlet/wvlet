@@ -779,7 +779,7 @@ class QueryExecutor(
                     if row != null && rowCount <= config.rowLimit then
                       rows += row
 
-                  TableRows(outputType, rows.result(), rowCount)
+                  TableRows(outputType, rows.result(), rowCount, valueSource = ValueSource.Jdbc)
                 }
           result
         catch

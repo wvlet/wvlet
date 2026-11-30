@@ -565,10 +565,19 @@ case class Exists(child: Expression, span: Span) extends Expression with UnaryEx
   this.tpe = DataType.BooleanType
 
 enum TestType(val expr: String):
-  case ShouldBe         extends TestType("should be")
-  case ShouldNotBe      extends TestType("should not be")
-  case ShouldContain    extends TestType("should contain")
-  case ShouldNotContain extends TestType("should not contain")
+  case ShouldBe           extends TestType("should be")
+  case ShouldNotBe        extends TestType("should not be")
+  case ShouldBeExactly    extends TestType("should be exactly")
+  case ShouldNotBeExactly extends TestType("should not be exactly")
+  case ShouldContain      extends TestType("should contain")
+  case ShouldNotContain   extends TestType("should not contain")
+
+/**
+  * The rows that a test expects in any order, `{[1, 'a'], [2, 'b']}`. Duplicates count. It appears
+  * only on the right side of `should be` and its variants
+  */
+case class RowBag(rows: List[ArrayConstructor], span: Span) extends Expression:
+  override def children: Seq[Expression] = rows
 
 case class ShouldExpr(testType: TestType, left: Expression, right: Expression, span: Span)
     extends Expression:

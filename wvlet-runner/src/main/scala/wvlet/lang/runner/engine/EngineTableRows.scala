@@ -17,6 +17,7 @@ import wvlet.lang.compiler.Name
 import wvlet.lang.engine.EngineResult
 import wvlet.lang.model.DataType
 import wvlet.lang.runner.TableRows
+import wvlet.lang.runner.ValueSource
 
 import scala.collection.immutable.ListMap
 
@@ -42,13 +43,14 @@ object EngineTableRows:
       // Duplicate column names collapse in a row map: keep the positional rows too
       val rows = result.toExternalRows(rowLimit)
       val maps = rows.map(r => ListMap.from(names.indices.map(i => names(i) -> r(i))))
-      TableRows(schema, maps, result.numRows, Some(rows), result.hasMoreRows)
+      TableRows(schema, maps, result.numRows, Some(rows), result.hasMoreRows, ValueSource.Engine)
     else
       TableRows(
         schema,
         result.toRowMaps(rowLimit),
         result.numRows,
-        hasMoreRows = result.hasMoreRows
+        hasMoreRows = result.hasMoreRows,
+        valueSource = ValueSource.Engine
       )
 
 end EngineTableRows

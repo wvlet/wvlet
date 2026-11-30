@@ -1214,6 +1214,8 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
           wl("exists", expr(e.child))
         case a: ArrayConstructor =>
           bracket(cl(a.values.map(x => expr(x))))
+        case r: RowBag =>
+          text("{") + cl(r.rows.map(x => expr(x))) + text("}")
         case r: RowConstructor =>
           paren(cl(r.values.map(x => expr(x))))
         case a: ArrayAccess =>

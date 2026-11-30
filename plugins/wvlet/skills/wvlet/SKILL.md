@@ -88,7 +88,7 @@ The usual order is `from` → `where` → `add` → `group by` → `agg` → `wh
 | `with` | `with paid as { from orders where status = 'paid' } from paid` |
 | `describe`, `show`, `explain` | `describe orders`, `show tables`, `explain from orders` |
 | `save to`, `append to`, `delete`, `update` | `from t save to 'out.parquet'`, `append to log` |
-| `test`, `debug` | `test _.size should be 3` |
+| `test`, `debug` | `test _.size should be 3`, `test _.rows should be {[2], [1]}` (any order), `test _.rows should be exactly [[1]]` (with types) |
 
 `exclude`, `rename`, and `shift` on a table with no known schema (e.g. `wvlet compile` without a catalog) compile to `* exclude (...)` / `* rename (... as ...)` on DuckDB and Snowflake (BigQuery: `* except`, no rename); other SQL targets such as Trino fail at compile time, so give the table a schema or `select` the columns.
 

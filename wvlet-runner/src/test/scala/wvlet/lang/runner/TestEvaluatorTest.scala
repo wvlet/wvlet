@@ -109,4 +109,104 @@ class TestEvaluatorTest extends UniTest:
     fails("_.rows should be [[null]]", table("null"))("was not equal to")
   }
 
+  private def typed(tpe: DataType, values: Any*): TableRows =
+    val t = table(values*)
+    t.copy(
+      schema = DataType.SchemaType(None, Name.NoTypeName, List(NamedType(Name.termName("a"), tpe))),
+      valueSource = ValueSource.Engine
+    )
+
+  test("compare exactly by the type of the schema") {
+    val dec = DataType.DecimalType.of(10, 2)
+    passes("_.rows should be exactly [[1]]", typed(DataType.LongType, 1L))
+    passes("_.rows should be exactly [[1.0]]", typed(dec, "1.00"))
+    fails("_.rows should be exactly [[1]]", typed(dec, "1.00"))("was not exactly")
+    fails("_.rows should be exactly [['1.00']]", typed(dec, "1.00"))("was not exactly")
+    passes("_.rows should be exactly [['1.00']]", typed(DataType.StringType, "1.00"))
+    passes("_.rows should be exactly [[-0.0::double]]", typed(DataType.DoubleType, -0.0))
+    fails("_.rows should be exactly [[0.0::double]]", typed(DataType.DoubleType, -0.0))(
+      "was not exactly"
+    )
+    passes("_.rows should be exactly [['NaN'::double]]", typed(DataType.DoubleType, Double.NaN))
+    val wide = typed(DataType.UnresolvedType("hugeint"), "9223372036854775808")
+    passes("_.rows should be exactly [[9223372036854775808]]", wide)
+    fails("_.rows should not be exactly [[9223372036854775808]]", wide)("are the same")
+    val min = typed(DataType.LongType, Long.MinValue)
+    passes("_.rows should be exactly [[-9223372036854775808]]", min)
+    fails("_.rows should not be exactly [[-9223372036854775808]]", min)("are the same")
+    passes("_.rows should be exactly [[1e3::double]]", typed(DataType.DoubleType, 1000.0))
+    passes("_.rows should be exactly [[0.1::float]]", typed(DataType.FloatType, 0.1f))
+    passes(
+      "_.rows should be exactly [['2024-01-02'::date]]",
+      typed(DataType.DateType, "2024-01-02")
+    )
+    passes("_.rows should be exactly [[null]]", typed(DataType.AnyType, null))
+    val list = DataType.ArrayType(DataType.LongType)
+    passes("_.rows should be exactly [[[1, null]]]", typed(list, Seq(1L, null)))
+    fails("_.rows should be exactly [[[1, 2]]]", typed(list, Seq(2L, 1L)))("was not exactly")
+  }
+
+  test("fail both ways on values that aren't known") {
+    for
+      op <- Seq("should be exactly", "should not be exactly")
+      t  <- Seq(
+        table(1L),
+        typed(DataType.AnyType, 1L),
+        typed(DataType.JsonType, "1"),
+        typed(DataType.LongType, "x"),
+        typed(DataType.ArrayType(DataType.DateType), Seq(19724L)),
+        typed(DataType.LongType, 1L).copy(valueSource = ValueSource.Text)
+      )
+    do
+      evaluate(s"_.rows ${op} [[1]]", t) shouldMatch { case _: TestFailure =>
+      }
+    val int = typed(DataType.LongType, 1L)
+    for op <- Seq("should be exactly", "should not be exactly") do
+      fails(s"_.rows ${op} [[1e3]]", int)("isn't clear")
+      fails(s"_.rows ${op} [['x'::double]]", int)("Unsupported cast")
+      fails(s"_.rows ${op} [[1.25::decimal[10,1]]]", int)("Unsupported cast")
+      fails(s"_.rows ${op} [1]", int)("must be a list")
+      fails(s"_.rows ${op} 1", int)("needs rows")
+  }
+
+  test("pair rows in any order, though equality isn't transitive") {
+    val t = table("1.0", "1")
+    // '1' must pair with '1', and 1 with '1.0', in every order of the rows
+    passes("_.rows should be {[1], ['1']}", t)
+    passes("_.rows should be {['1'], [1]}", t)
+    passes("_.rows should be {[1], ['1']}", table("1", "1.0"))
+    fails("_.rows should be {['1'], ['1']}", t)("1 missing, 1 unexpected")
+    passes("_.rows should be {['b'], ['a'], ['b']}", table("a", "b", "b"))
+    fails("_.rows should be {['b'], ['a']}", table("a", "b", "b"))("1 unexpected")
+  }
+
+  test("pair many rows") {
+    val values = (1 to 300).map(_.toLong)
+    passes(
+      s"_.rows should be {${values.reverse.map(v => s"[${v}]").mkString(", ")}}",
+      table(values*)
+    )
+  }
+
+  test("summarize many unexpected rows, and show both sides") {
+    val many = table((1 to 100000).map(i => s"${i}" * 100)*)
+    fails("_.rows should be {['x']}", many)("1 missing, 100000 unexpected")
+    fails("_.rows should be {['x']}", many)("missing: ['x']")
+    val wideText = typed(DataType.StringType, (1 to 100).map(i => s"${i}" * 100)*)
+    fails("_.rows should be exactly [['x']]", wideText)("was not exactly\n[['x']]")
+  }
+
+  test("keep parsing other expected values in braces") {
+    fails("_.rows should be {a: 1}")("Unsupported test expression")
+    fails("_.rows should be {from t}")("Unsupported test expression")
+  }
+
+  test("reject other braces") {
+    for t <- Seq("{}", "{1}", "{[1], 2}", "{[1] [2]}") do
+      val e = intercept[wvlet.lang.api.WvletLangException] {
+        evaluate(s"_.rows should be ${t}", table(1L))
+      }
+      e.statusCode shouldBe wvlet.lang.api.StatusCode.SYNTAX_ERROR
+  }
+
 end TestEvaluatorTest
