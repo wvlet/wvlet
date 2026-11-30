@@ -54,6 +54,10 @@ private[engine] object CollectionArguments:
         PType.Str.name
       case (PType.AnyT, _: Boolean) =>
         PType.Bool.name
+      case (PType.AnyT, _: Long) =>
+        PType.Int64.name
+      case (PType.AnyT, _: Double) =>
+        PType.Float64.name
       case (PType.AnyT, _) =>
         "scalar"
       case (t, _) =>

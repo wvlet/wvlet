@@ -25,10 +25,11 @@ Lane: Standard. Query results and SQL change for users. No always-gate area. The
 - The engine's list and map functions, with the lambda functions, report `INVALID_ARGUMENT` with the function name and the type they got. NULL handling doesn't change. This only replaces a crash, so there is no `Optimization` toggle.
 - Tests cover the SQL on every target with and without a known type, grouped and not, and the engine's errors, including that an untyped `s.concat('a')` after `group by` never returns a value.
 
-### To decide
+### Decided
 
-- **What `n_name.concat('a')` on a non-key column means.** Recommended: an error, as for `n.sqrt`. The alternative is an arbitrary row's value, as for a bare `agg n_name` on the engine.
-- **`max(s).concat('a')` with a SQL aggregate.** Recommended: in this PR it changes from a crash to the engine's error, and typing SQL aggregates of grouped columns becomes a follow-up, as it can change `--strict` diagnostics. The alternative is to fix the type here.
+- `n_name.concat('a')` on a non-key column is an error, as for `n.sqrt`.
+- `max(s).concat('a')` with a known `s` becomes the engine's error here. Typing SQL aggregates of grouped columns is a follow-up, as it can change `--strict` diagnostics.
+- "Contains an aggregation" means that no column of the receiver is read outside of one. A `select` with an aggregation counts as grouped.
 
 ## Alternatives and Why Not?
 

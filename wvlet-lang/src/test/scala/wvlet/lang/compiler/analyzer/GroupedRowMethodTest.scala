@@ -168,6 +168,19 @@ class GroupedRowMethodTest extends UniTest:
     grouped("s.concat('a')") shouldContain "list_concat(s,'a')"
   }
 
+  test("keep the array concat when a column is read outside of the aggregation") {
+    val arrayConcat = "list_concat("
+    unknown("select x.max as m, y.concat('a') as c") shouldContain arrayConcat
+    unknown("select count(*) as n, y.concat('a') as c") shouldContain arrayConcat
+    unknown("group by k agg (s + x.max).concat('a') as c") shouldContain arrayConcat
+    unknown("group by k agg (x.max over ()).concat('a') as c") shouldContain arrayConcat
+    // A window call doesn't aggregate the rows
+    unknown("select x.concat('a') as c, y.sum over () as s") shouldContain "x || 'a' as c"
+    unknown("group by k agg (x.max + x.min).concat('a') as c") shouldContain
+      "(max(x) + min(x)) || 'a'"
+    unknown("group by k agg x.max.trim.concat('a') as c") shouldContain "|| 'a'"
+  }
+
   test("keep the array concat of an array") {
     unknown("select x.concat([1]) as y") shouldContain "list_concat(x,[1])"
     unknown("group by k agg x.to_array.concat('a') as y") shouldContain

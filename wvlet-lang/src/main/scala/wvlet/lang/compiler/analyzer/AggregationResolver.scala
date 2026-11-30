@@ -124,6 +124,45 @@ object AggregationResolver extends ContextLogSupport:
         m
 
   /**
+    * True if `e` aggregates rows in this relation, i.e. outside of a window call or a subquery
+    */
+  private def containsAggregation(e: Expression): Boolean =
+    e match
+      case _: WindowApply | _: SubQueryExpression =>
+        false
+      case f: FunctionApply if f.window.isDefined =>
+        false
+      case _ =>
+        AggregationFunctions.operandsOf(e).isDefined || e.children.exists(containsAggregation)
+
+  /** True if `e` contains an aggregation, and reads no column outside of one */
+  private def isAggregated(e: Expression): Boolean =
+    def readsRow(x: Expression): Boolean =
+      x match
+        case _ if AggregationFunctions.operandsOf(x).isDefined =>
+          false
+        case _: WindowApply | _: SubQueryExpression | _: InterpolatedString | _: Identifier =>
+          true
+        case f: FunctionApply =>
+          val receiver =
+            f.base match
+              case d: DotRef =>
+                List(d.qualifier)
+              case _: Identifier =>
+                // The function name
+                Nil
+              case other =>
+                List(other)
+          f.window.isDefined || (receiver ++ f.args ++ f.filter).exists(readsRow)
+        case a: FunctionArg =>
+          readsRow(a.value)
+        case d: DotRef =>
+          readsRow(d.qualifier)
+        case other =>
+          other.children.exists(readsRow)
+    containsAggregation(e) && !readsRow(e)
+
+  /**
     * `concat` with a string argument is the string method when the type of its receiver is unknown:
     * the array method of the same name would not take a string. A column of grouped rows is left
     * out unless it is aggregated, since the engine would return the value of an arbitrary row.
@@ -135,14 +174,6 @@ object AggregationResolver extends ContextLogSupport:
       args: List[FunctionArg],
       grouped: Boolean
   )(using ctx: Context): Option[MethodSymbolInfo] =
-    def hasAggregation: Boolean =
-      var found = false
-      d.qualifier
-        .traverseExpressions {
-          case e: Expression if AggregationFunctions.operandsOf(e).isDefined =>
-            found = true
-        }
-      found
     // An aggregation of an untyped column (x.max) has an unbound type parameter (A) as its type
     def isUnknown: Boolean =
       val t = receiver.dataType
@@ -161,7 +192,7 @@ object AggregationResolver extends ContextLogSupport:
       case List(arg)
           if d.name.leafName == "concat" && isUnknown && !isArray &&
             arg.value.dataType == DataType.StringType &&
-            (!grouped || hasAggregation) =>
+            (!grouped || isAggregated(d.qualifier)) =>
         ctx
           .findSymbolByName(DataType.StringType.typeName)
           .map(_.symbolInfo.findMember(d.name.toTermName))
@@ -265,9 +296,16 @@ object AggregationResolver extends ContextLogSupport:
         val withAgg =
           r match
             case s: GeneralSelection =>
-              // agg without group by aggregates all rows
+              // agg without group by, or a select with an aggregation, aggregates all rows
               val grouped =
-                s.isInstanceOf[Agg] || s.child.relationType.isInstanceOf[DataType.AggregationType]
+                s.isInstanceOf[Agg] ||
+                  s.child.relationType.isInstanceOf[DataType.AggregationType] || (
+                    s match
+                      case p: Selection =>
+                        p.selectItems.exists(containsAggregation)
+                      case _ =>
+                        false
+                  )
               // Resolve within each direct expression of this node only; nested relations are
               // rewritten by their own transformUp visit, and test expressions stay as written
               // because TestRelation is not a GeneralSelection
@@ -284,6 +322,8 @@ object AggregationResolver extends ContextLogSupport:
             withAgg
       }
       .asInstanceOf[Relation]
+
+  end resolveAggregations
 
   // Find the first Aggregate node
   private def findAggregate(r: Relation): Option[GroupBy] =
