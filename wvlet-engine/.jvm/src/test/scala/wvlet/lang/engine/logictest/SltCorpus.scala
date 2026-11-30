@@ -123,9 +123,9 @@ object SltFloors:
 
   val sqliteSampleAccepted: Map[String, Int] = Map("the file follows another rule" -> 310)
 
-  val sqliteFlow: Map[String, Int]         = Map.empty
-  val sqliteFlowAccepted: Map[String, Int] = Map.empty
-  // Conversion to Wvlet loses no query of the sample
+  // Converting to Wvlet loses no query, of the sample or of the whole corpus
+  val sqliteFlow: Map[String, Int]               = sqlite
+  val sqliteFlowAccepted: Map[String, Int]       = sqliteAccepted
   val sqliteFlowSample: Map[String, Int]         = sqliteSample
   val sqliteFlowSampleAccepted: Map[String, Int] = sqliteSampleAccepted
 
