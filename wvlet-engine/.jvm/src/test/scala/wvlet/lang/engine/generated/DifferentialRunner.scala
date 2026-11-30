@@ -374,10 +374,24 @@ class DifferentialRunner(
           o == Outcome.Compared || o == Outcome.Empty || o == Outcome.OnlyNulls
         if !matches(outcome(q, exp, unoptimized)) && matches(outcome(q, unoptimized, actual)) then
           Outcome.OracleDisagrees
+        else if failsOnOptimizedValue(route, actual) &&
+          matches(outcome(q, exp, withoutOptimizer(run(q, route, storage)), Some(route)))
+        then
+          // DuckDB also runs the generated SQL. Its optimizer may evaluate an expression on rows the
+          // query drops (a join key's condition on the other side), and fail there
+          Outcome.OracleDisagrees
         else
           o
       case o =>
         o
+
+  /** Whether DuckDB failed on a value while running SQL that Wvlet generated */
+  private def failsOnOptimizedValue(route: Route, actual: Ran): Boolean =
+    (route, actual) match
+      case (Route.GenSql, Ran.Failed(_, e: java.sql.SQLException)) =>
+        isValueError(e)
+      case _ =>
+        false
 
   private def withoutOptimizer[A](body: => A): A =
     DuckDB.execute(conn, "pragma disable_optimizer")
