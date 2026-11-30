@@ -210,7 +210,7 @@ object RemoteFiles:
   def open(path: String, s3: S3Settings): RemoteFile =
     val loc   = validate(path)
     val key   = RemoteFile.Key(loc.display, Option.when(!loc.isHttp)(s3))
-    val now   = System.nanoTime()
+    val now   = VersionClock.nanoTime()
     val known = heads.synchronized(Option(heads.get(key)))
     known.filter(h => now - h.readAt < ParquetSource.VersionRecheckNanos) match
       case Some(h) =>

@@ -77,7 +77,7 @@ class AggSpillTest extends UniTest:
           None
     f(find(unit.executionPlan).get)
 
-  private def sortedRows(r: EngineResult): Seq[String] = r.rows.map(_.mkString("|")).toSeq.sorted
+  private def rowsOf(r: EngineResult): RowBag = RowBag(r.rows)
 
   /** Spill files and splits the aggregations of `body` made */
   private def spills[A](body: => A): (A, Long, Long) =
@@ -104,8 +104,8 @@ class AggSpillTest extends UniTest:
     // Under a 256 KB threshold every aggregation spills, and the partitions fit in waves
     val spilling = engineOf().withSpillThreshold(256L * 1024)
     queries.foreach { q =>
-      val expected               = sortedRows(run(inMemory, q))
-      val (actual, files, split) = spills(sortedRows(run(spilling, q)))
+      val expected               = rowsOf(run(inMemory, q))
+      val (actual, files, split) = spills(rowsOf(run(spilling, q)))
       debug(s"${q}: ${files} spill files, ${split} split")
       files > 0 shouldBe true
       actual shouldBe expected
@@ -118,8 +118,8 @@ class AggSpillTest extends UniTest:
     // No headroom at all: every partition is split once, then runs anyway
     val spilling               = engineOf().withSpillThreshold(1)
     val q                      = queries.head
-    val expected               = sortedRows(run(inMemory, q))
-    val (actual, files, split) = spills(sortedRows(run(spilling, q)))
+    val expected               = rowsOf(run(inMemory, q))
+    val (actual, files, split) = spills(rowsOf(run(spilling, q)))
     split > 0 shouldBe true
     files > split shouldBe true
     actual shouldBe expected

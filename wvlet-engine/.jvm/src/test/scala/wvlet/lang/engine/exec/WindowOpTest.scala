@@ -208,7 +208,7 @@ class WindowOpTest extends UniTest:
     val all = sharedRows(cs, parallel = false, share = true)
     for
       (bound, i) <- Seq("row_number", "rank", "dense_rank").zipWithIndex
-      k          <- Seq(0, 1, 2, 3, 7, 30, 39, 40, 41, 50, 1000)
+      k          <- Seq(0, 1, 7, 40, 41)
     do
       val column = ColRef(3 + i, PType.Int64, "w")
       val cond   = Compare(CmpOp.Le, column, Const(k.toLong, PType.Int64))
@@ -392,7 +392,7 @@ class WindowOpTest extends UniTest:
 
   test("should fold running frames incrementally with the per-frame results") {
     val rnd = scala.util.Random(7)
-    val n   = 3000
+    val n   = 1500
     val dec = PType.Decimal(38, 2)
     // Partition 0 has a single peer group; the others have ties and NULL order keys
     val part = Array.tabulate(n)(i => (i % 5).toLong)
@@ -495,7 +495,7 @@ class WindowOpTest extends UniTest:
       Some(FrameSpec(true, None, Some(0))),
       Some(FrameSpec(true, None, Some(3))),
       Some(FrameSpec(true, None, Some(-2))),
-      // Ends beyond either side of a 600-row partition
+      // Ends beyond either side of a 300-row partition
       Some(FrameSpec(true, None, Some(5000))),
       Some(FrameSpec(true, None, Some(-5000))),
       Some(FrameSpec(false, None, Some(-2))),

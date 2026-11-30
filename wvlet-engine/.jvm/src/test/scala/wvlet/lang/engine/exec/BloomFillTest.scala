@@ -555,13 +555,13 @@ class BloomFillTest extends UniTest:
           None
     engine.execute(find(unit.executionPlan).get)
 
-  private def rows(r: EngineResult): Seq[String] = r.rows.map(_.mkString("|")).toSeq.sorted
+  private def rowsOf(r: EngineResult): RowBag = RowBag(r.rows)
 
   test("should return the rows of the serial fill and of no filter, with the toggle on and off") {
     val queries = Seq(
-      "select f.id, d.name from fact f join dim d on f.k = d.k",
-      "select f.id, d.name from fact f join dim d on f.k = d.k and f.g = d.g where f.id < 900000",
-      "select f.id, d.name from fact f left join dim d on f.k = d.k"
+      // Keys of two columns hash by column. The tests above compare the fills of one column, and
+      // JoinSpillTest the rows of every join kind
+      "select f.id, d.name from fact f join dim d on f.k = d.k and f.g = d.g where f.id < 900000"
     )
     val inMemory                     = engineOf(base)
     def spilling(off: Optimization*) = engineOf(base.withDisabled(off*)).withSpillThreshold(
@@ -570,20 +570,20 @@ class BloomFillTest extends UniTest:
     val off     = spilling(Optimization.SpillBloomParallelFill)
     val on      = spilling()
     val noBloom = spilling(Optimization.SpillJoinProbeBloom)
-    def skips(e: WvletEngine, q: String): (Seq[String], Long, Long) =
+    def skips(e: WvletEngine, q: String): (RowBag, Long, Long) =
       val b = BloomFill.batchesFilled.get()
       val s = JoinSpill.bloomSkippedRows.get()
-      val r = rows(run(e, q))
+      val r = rowsOf(run(e, q))
       (r, BloomFill.batchesFilled.get() - b, JoinSpill.bloomSkippedRows.get() - s)
     queries.foreach { q =>
-      val expected             = rows(run(inMemory, q))
+      val expected             = rowsOf(run(inMemory, q))
       val e0                   = JoinSpill.partitionsEvicted.get()
       val (offRows, b0, skip0) = skips(off, q)
       JoinSpill.partitionsEvicted.get() > e0 shouldBe true
       val (onRows, b1, skip1) = skips(on, q)
       offRows shouldBe expected
       onRows shouldBe expected
-      rows(run(noBloom, q)) shouldBe expected
+      rowsOf(run(noBloom, q)) shouldBe expected
       // Nothing is filled in tasks with the toggle off. How many rows a filter rules out depends on
       // which partitions were evicted, so only the bits are compared (above)
       b0 shouldBe 0L

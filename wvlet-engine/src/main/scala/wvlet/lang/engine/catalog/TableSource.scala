@@ -344,18 +344,19 @@ class ParquetSource(
     if !mayReadAsFiles then
       None
     else
-      val now     = System.nanoTime()
+      val now     = VersionClock.nanoTime()
       val checked = checkedFolder
       // Read before listing, so an append during the listing has the folder listed again
       val writes = ParquetSource.folderAppends.get()
       if checked != null && checked._5 == writes && now - checked._1 < checked._2 then
         checked._4
       else
+        val start              = System.nanoTime()
         var took               = 0L
         val (listing, current) =
           try
             val (l, ds) = ParquetFolder.listing(path)
-            took = System.nanoTime() - now
+            took = System.nanoTime() - start
             if checked != null && checked._3.contains(l) && checked._4.forall(_.reusable) then
               ds.close()
               (Some(l), checked._4)
@@ -385,7 +386,7 @@ class ParquetSource(
             case _: Exception =>
               (None, None)
         checkedFolder = (
-          System.nanoTime(),
+          VersionClock.nanoTime(),
           math.max(ParquetSource.VersionRecheckNanos, ParquetSource.FolderRecheckFactor * took),
           listing,
           current,
@@ -857,7 +858,7 @@ class ParquetSource(
     else
       path
 
-  // The file version (None: not trusted) and when it was read (System.nanoTime)
+  // The file version (None: not trusted) and when it was read (VersionClock)
   @volatile
   private var checkedVersion: (Long, Option[(Long, Long)]) = null
 
@@ -868,7 +869,7 @@ class ParquetSource(
     * computing an estimate, so that the entry describes the file read or an older version
     */
   private def fileVersion(): Option[(Long, Long)] =
-    val now     = System.nanoTime()
+    val now     = VersionClock.nanoTime()
     val checked = checkedVersion
     if isRemote then
       val v = remoteFile.version

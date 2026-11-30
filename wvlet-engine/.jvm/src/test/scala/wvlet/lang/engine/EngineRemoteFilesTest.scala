@@ -24,6 +24,7 @@ import wvlet.lang.engine.catalog.RemoteFiles
 import wvlet.lang.engine.catalog.RemoteS3TestConfig
 import wvlet.lang.engine.catalog.S3Settings
 import wvlet.lang.engine.catalog.ScanSpec
+import wvlet.lang.engine.catalog.VersionClock
 import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
@@ -95,6 +96,9 @@ class EngineRemoteFilesTest extends UniTest:
     RemoteFiles.clear()
     server.put("/d/a.parquet", aBytes, Some("\"a1\""))
     server.put("/bucket/d/a.parquet", aBytes, Some("\"a1\""))
+
+  // Let enough time pass that what is known of the files' versions is read again
+  private def expireVersions(): Unit = VersionClock.advance(ParquetSource.VersionRecheckNanos)
 
   private def fails(code: StatusCode)(body: => Any): String =
     val e = intercept[WvletLangException](body)
@@ -208,7 +212,7 @@ class EngineRemoteFilesTest extends UniTest:
       objects.foreach(server.put(_, aBytes, etag.map(_ => "\"a1\"")))
       run(s"from '${path}' agg id.min as m") shouldBe Seq(Seq(0L))
       objects.foreach(server.put(_, bBytes, etag))
-      Thread.sleep(1100)
+      expireVersions()
       run(s"from '${path}' agg id.min as m, _.count as c") shouldBe Seq(Seq(1000000L, 100000L))
     }
 
@@ -255,7 +259,7 @@ class EngineRemoteFilesTest extends UniTest:
     engine.catalog.register(ParquetSource("u", aUrl, s3 = s3))
     run("from t agg id.min as m", engine) shouldBe Seq(Seq(0L))
     server.put("/d/a.parquet", bBytes, Some("\"a2\""))
-    Thread.sleep(1100)
+    expireVersions()
     // A table of a session outlives queries: the next one reads the new version
     run("from t as t join u as u on t.id = u.id agg t.id.min as m, _.count as c", engine) shouldBe
       Seq(Seq(1000000L, 100000L))
@@ -267,7 +271,7 @@ class EngineRemoteFilesTest extends UniTest:
     engine.catalog.register(ParquetSource("t", aUrl, s3 = s3))
     run("from t agg id.min as m", engine) shouldBe Seq(Seq(0L))
     server.put("/d/a.parquet", bBytes, Some("\"a2\""))
-    Thread.sleep(1100)
+    expireVersions()
     engine.catalog.get("t").scan(wvlet.lang.engine.catalog.ScanSpec()).map(_.size).sum shouldBe
       100000
     engine.catalog.get("t").columnRange("id") shouldBe Some((1000000L, 1099999L))
@@ -836,7 +840,7 @@ class EngineRemoteFilesTest extends UniTest:
     duckdb(s"""copy (select i as k, case when i >= 10 then i end as g, 1.0::double as v
          |  from range(100) t(i)) to '${p}' (format parquet)""".stripMargin)
     server.put("/d/k.parquet", Files.readAllBytes(p), Some("\"k2\""))
-    Thread.sleep(1100)
+    expireVersions()
     Seq("k", "g").map(source.noNulls) shouldBe Seq(true, false)
     Seq("k", "g").map(src.noNulls) shouldBe Seq(false, true)
   }

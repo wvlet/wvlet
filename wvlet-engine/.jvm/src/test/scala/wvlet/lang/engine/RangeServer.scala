@@ -87,6 +87,9 @@ class RangeServer extends AutoCloseable:
 
   private val gets = AtomicInteger(0)
 
+  // Without this, the server's answers, a write of headers and one of the body, can wait for the
+  // client's delayed ACKs (40 ms on Linux). Read once per JVM, at the first server
+  System.setProperty("sun.net.httpserver.nodelay", "true")
   private val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 256)
   private val pool   = Executors.newCachedThreadPool { (r: Runnable) =>
     val t = Thread(r, "range-server")

@@ -17,6 +17,7 @@ import wvlet.lang.compiler.*
 import wvlet.lang.engine.catalog.ColumnPartRange
 import wvlet.lang.engine.catalog.ParquetSource
 import wvlet.lang.engine.catalog.ScanSpec
+import wvlet.lang.engine.catalog.VersionClock
 import wvlet.lang.engine.exec.RuntimeFilter
 import wvlet.lang.engine.exec.ScanOp
 import wvlet.lang.engine.plan.Optimization
@@ -307,8 +308,8 @@ class ParquetFolderTest extends UniTest:
     val src = ParquetSource("t", dir.toString)
     src.estimatedRows shouldBe Some(4096L)
     write(dir.resolve("part-1.parquet"), 4096, 4096)
-    // Listed again at most every second
-    Thread.sleep(1100)
+    // Listed again at most every second, or 50 times as long as listing took
+    VersionClock.advance(60 * ParquetSource.VersionRecheckNanos)
     src.estimatedRows shouldBe Some(8192L)
     ids(src, ScanSpec(Some(Seq("id")))).size shouldBe 8192
   }

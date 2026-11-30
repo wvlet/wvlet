@@ -77,7 +77,7 @@ class WindowSpillTest extends UniTest:
           None
     f(find(unit.executionPlan).get)
 
-  private def sortedRows(r: EngineResult): Seq[String] = r.rows.map(_.mkString("|")).toSeq.sorted
+  private def rowsOf(r: EngineResult): RowBag = RowBag(r.rows)
 
   /** Window inputs the windows of `body` routed to spill files */
   private def spills[A](body: => A): (A, Long) =
@@ -107,8 +107,8 @@ class WindowSpillTest extends UniTest:
     val inMemory = engineOf()
     val spilling = engineOf().withSpillThreshold(256L * 1024)
     queries.foreach { q =>
-      val expected         = sortedRows(run(inMemory, q))
-      val (actual, inputs) = spills(sortedRows(run(spilling, q)))
+      val expected         = rowsOf(run(inMemory, q))
+      val (actual, inputs) = spills(rowsOf(run(spilling, q)))
       debug(s"${q}: ${inputs} inputs spilled")
       inputs > 0 shouldBe true
       actual shouldBe expected
@@ -119,8 +119,8 @@ class WindowSpillTest extends UniTest:
   test("should split a spilled file again when it does not fit") {
     // No headroom at all: the window over each file spills once more, then holds its input
     val q                = queries.head
-    val expected         = sortedRows(run(engineOf(), q))
-    val (actual, inputs) = spills(sortedRows(run(engineOf().withSpillThreshold(1), q)))
+    val expected         = rowsOf(run(engineOf(), q))
+    val (actual, inputs) = spills(rowsOf(run(engineOf().withSpillThreshold(1), q)))
     inputs > 1 shouldBe true
     actual shouldBe expected
     spillFolders shouldBe Nil
@@ -130,8 +130,8 @@ class WindowSpillTest extends UniTest:
     val q =
       "from orders select o_orderkey, " + "row_number() over (order by o_orderkey) as rn, " +
         "rank() over (partition by o_custkey order by o_orderdate) as r"
-    val expected         = sortedRows(run(engineOf(), q))
-    val (actual, inputs) = spills(sortedRows(run(engineOf().withSpillThreshold(1), q)))
+    val expected         = rowsOf(run(engineOf(), q))
+    val (actual, inputs) = spills(rowsOf(run(engineOf().withSpillThreshold(1), q)))
     inputs shouldBe 0L
     actual shouldBe expected
   }

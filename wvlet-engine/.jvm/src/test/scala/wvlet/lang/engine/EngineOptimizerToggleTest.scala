@@ -28,7 +28,13 @@ import wvlet.uni.test.UniTest
   * catches a query whose correct result secretly depends on an optimization.
   *
   * The queries are compiled, and their DuckDB rows computed, once for all optimizations: only the
-  * engine runs again for each one
+  * engine runs again for each one.
+  *
+  * Only the queries whose plan changes without the optimization run again: the same plan gives the
+  * rows the other tests check. No plan shows an optimization of how operators execute
+  * ([[executionOnly]]): these, and the rest of [[noPlanChange]], are off in groups of about ten,
+  * which every query runs. With `WVLET_ENGINE_VERIFY=all` ([[VerificationMode.runAll]]), every
+  * query runs without each one
   */
 class EngineOptimizerToggleTest extends UniTest:
 
@@ -40,7 +46,21 @@ class EngineOptimizerToggleTest extends UniTest:
       opened = true
       conformance
 
-    private case class Query(name: String, fileName: String, relation: Relation, ctx: Context)
+    private class Query(
+        val name: String,
+        val fileName: String,
+        val relation: Relation,
+        val ctx: Context
+    ):
+      private var known: Option[c.Reference] = None
+
+      /** What DuckDB returns, asked once. An error is asked again, as it may not last */
+      def reference: c.Reference = known.getOrElse {
+        val r = c.referenceOf(relation)(using ctx)
+        if r.rows.isRight then
+          known = Some(r)
+        r
+      }
 
     private lazy val queries: Seq[Query] = c
       .units
@@ -49,15 +69,47 @@ class EngineOptimizerToggleTest extends UniTest:
         c.queries(u)((name, q) => Query(name, u.sourceFile.fileName, q, summon[Context]))
       }
 
+    private def plansOf(options: OptimizerOptions): Seq[String] =
+      val engine = c.engine.withOptimizer(options)
+      queries.map(q => EngineConformance.explain(engine, q.relation)(using q.ctx))
+
+    private lazy val basePlans = plansOf(OptimizerOptions())
+
+    private def changed(options: OptimizerOptions): Seq[Query] = queries
+      .zip(basePlans)
+      .zip(plansOf(options))
+      .collect {
+        // An error of EXPLAIN doesn't show the plan
+        case ((q, base), plan) if base != plan || plan.startsWith("error: ") =>
+          q
+      }
+
+    /** How many queries' plans change with `options` */
+    def numChanged(options: OptimizerOptions): Int = changed(options).size
+
     /**
-      * Fail unless every query returns DuckDB's rows with `options`, skipping the files in
-      * `tooSlow`
+      * Fail unless the queries whose plans change with `options` return DuckDB's rows, skipping the
+      * files in `tooSlow`
       */
-    def check(options: OptimizerOptions, tooSlow: Set[String]): Unit =
+    def checkChanged(options: OptimizerOptions, tooSlow: Set[String]): Unit = check(
+      options,
+      changed(options).filterNot(q => tooSlow.contains(q.fileName))
+    )
+
+    /** Fail unless every query returns DuckDB's rows with `options` */
+    def checkAll(options: OptimizerOptions, tooSlow: Set[String]): Unit = check(
+      options,
+      queries.filterNot(q => tooSlow.contains(q.fileName))
+    )
+
+    private def check(options: OptimizerOptions, run: Seq[Query]): Unit =
       val engine   = c.engine.withOptimizer(options)
-      val failures = queries
-        .filterNot(q => tooSlow.contains(q.fileName))
-        .map(q => c.compare(q.name, q.relation, engine)(using q.ctx))
+      val failures = run
+        .map { q =>
+          given Context = q.ctx
+          // Not `compare`, which would also run each query in every verification mode
+          c.compareTo(q.reference, q.name)(engine.execute(q.relation))
+        }
         .filterNot(_.matched)
       if failures.nonEmpty then
         fail(failures.map(r => s"${r.name}: ${r.message}").mkString("\n"))
@@ -448,21 +500,92 @@ class EngineOptimizerToggleTest extends UniTest:
       "Changes the size of nested-loop joins' output batches, not the plan"
   )
 
+  /**
+    * Optimizations of [[noPlanChange]] that do rewrite or order plans, though not the TPC-H or
+    * TPC-DS plans of the golden scales: spec/basic has plans that some of them change
+    */
+  private val changesOtherPlans: Set[Optimization] = Set(
+    Optimization.CollapseWindowFrames,
+    Optimization.WindowPartitionFilters,
+    Optimization.WindowSemiJoins,
+    Optimization.ReduceWindowKeys,
+    Optimization.WindowTopNPrefix,
+    Optimization.EagerJoinOrder,
+    Optimization.LateColumns,
+    Optimization.ReplanCTEBodies,
+    Optimization.RankFilterRows,
+    Optimization.SampledStringDistinct,
+    Optimization.PartitionProbeScanCost
+  )
+
+  /** Optimizations of how operators execute, which no plan shows */
+  private val executionOnly: Set[Optimization] = noPlanChange.keySet -- changesOtherPlans
+
+  /**
+    * The rows and columns of a grid of the optimizations in [[noPlanChange]], also those of
+    * [[changesOtherPlans]], which may change no plan of the two suites. Two of them share at most
+    * one group, so for any pair there is a group with the first off and the second on
+    */
+  private val executionGroups: Seq[Set[Optimization]] =
+    val all  = Optimization.values.toIndexedSeq.filter(noPlanChange.contains)
+    val side = math.ceil(math.sqrt(all.size)).toInt
+    val grid = all.zipWithIndex
+    grid.groupMap((_, i) => i / side)(_._1).toSeq.sortBy(_._1).map(_._2.toSet) ++
+      grid.groupMap((_, i) => i % side)(_._1).toSeq.sortBy(_._1).map(_._2.toSet)
+
   override def afterAll: Unit =
     basic.close()
     tpch.close()
     plans.close()
 
+  test("find the queries whose plans change") {
+    val off = OptimizerOptions().withDisabled(Optimization.PruneColumns)
+    (basic.numChanged(off) >= 60) shouldBe true
+    (tpch.numChanged(off) >= 20) shouldBe true
+  }
+
+  for (group, i) <- executionGroups.zipWithIndex do
+    test(
+      s"spec/basic and spec/tpch without group ${i}: ${group
+          .map(_.name)
+          .toSeq
+          .sorted
+          .mkString(", ")}"
+    ) {
+      val options = OptimizerOptions().withDisabled(group.toSeq*)
+      basic.checkAll(options, Set.empty)
+      tpch.checkAll(options, Set.empty)
+    }
+
+  test("turn every optimization of no changed plan off, with any other one on") {
+    for
+      a <- noPlanChange.keySet
+      b <- noPlanChange.keySet
+      if a != b
+    do
+      executionGroups.exists(g => g.contains(a) && !g.contains(b)) shouldBe true
+  }
+
   for o <- Optimization.values do
     val options = OptimizerOptions().withDisabled(o)
+    val tooSlow = tpchTooSlow.getOrElse(o, Set.empty)
 
-    test(s"spec/basic without ${o.name}") {
-      basic.check(options, Set.empty)
-    }
+    if VerificationMode.runAll then
+      test(s"spec/basic without ${o.name}") {
+        basic.checkAll(options, Set.empty)
+      }
 
-    test(s"spec/tpch without ${o.name}") {
-      tpch.check(options, tpchTooSlow.getOrElse(o, Set.empty))
-    }
+      test(s"spec/tpch without ${o.name}") {
+        tpch.checkAll(options, tooSlow)
+      }
+    else if !executionOnly.contains(o) then
+      test(s"plans of spec/basic that change without ${o.name}") {
+        basic.checkChanged(options, Set.empty)
+      }
+
+      test(s"plans of spec/tpch that change without ${o.name}") {
+        tpch.checkChanged(options, tooSlow)
+      }
 
     test(s"disabling ${o.name} changes some TPC-H or TPC-DS plan") {
       if TaskRunner.default.parallelism <= 1 && o == Optimization.Parallelize then

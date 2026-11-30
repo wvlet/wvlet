@@ -36,7 +36,7 @@ Run one spec file with `./sbt "runnerJVM/testOnly *RunnerSpecBasic -- spec:basic
 
 - The report in `target/verification-modes/` counts, per mode, the queries compared, compared with the default mode only (DuckDB rejects them), empty, skipped with a reason, and failed. The floors on compared queries only go up.
 - A failure prints the mode's disabled optimizations (`WVLET_ENGINE_OPTIMIZER_DISABLED` takes the same names), properties, and spill threshold.
-- `WVLET_ENGINE_VERIFY=all ./sbt "engineJVM/testOnly *VerificationModesTest"` also runs TPC-DS and 20 random sets; with it, `EngineConformance.compare` reruns each query in every mode, so it works on any conformance class (`*ConformanceTest`). Add `WVLET_ENGINE_PARALLELISM=<n>` for another thread count. Not for PR runs.
+- `WVLET_ENGINE_VERIFY=all ./sbt "engineJVM/testOnly *VerificationModesTest"` also runs TPC-DS and 20 random sets; with it, `EngineConformance.compare` reruns each query in every mode, so it works on any conformance class (`*ConformanceTest`). `EngineOptimizerToggleTest` then runs every query without each toggle instead, in the default mode only. Add `WVLET_ENGINE_PARALLELISM=<n>` for another thread count. Not for PR runs.
 - The modes that would need a production hook, and what each would cost, are in [the plan](../plans/2026-11-29-verification-modes.md#modes-that-need-a-hook).
 
 ## Generated queries
