@@ -621,7 +621,7 @@ trait PlannerSubqueries:
       ,
       targets.indices.map(i => castExpr(targets(i), types(i))),
       PType.Bool,
-      KeyedFn(key) { a =>
+      KeyedFn.ofSubquery(key) { a =>
         val t       = a.toIndexedSeq
         val in: Any =
           if t.forall(_ != null) && exact.contains(t) then

@@ -68,7 +68,14 @@ case class AggCall(
     order: Seq[SortDir] = Nil,
     dictionaryFilter: Boolean = false,
     routedFilter: Boolean = false
-):
+) extends Identified:
+  def id: ExprId = ExprId.of(
+    "agg",
+    ptype,
+    (name, distinct, order.map(d => (d.ascending, d.nullsFirst)), filter.isDefined),
+    args ++ filter
+  )
+
   /** The FILTER condition as evaluated */
   lazy val evalFilter: Option[VExpr] =
     if dictionaryFilter then

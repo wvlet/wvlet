@@ -18,7 +18,8 @@ import wvlet.lang.engine.expr.*
 import wvlet.lang.engine.vector.*
 
 /** A frame bound: None means unbounded; Some(0) is the current row */
-case class FrameSpec(rows: Boolean, start: Option[Long], end: Option[Long])
+case class FrameSpec(rows: Boolean, start: Option[Long], end: Option[Long]) extends Identified:
+  def id: ExprId = ExprId.of("frame", PType.Null, this)
 
 /**
   * One window function call: the function, its arguments, and the window definition. `frame` is
@@ -33,7 +34,14 @@ case class WindowCall(
     frame: Option[FrameSpec],
     ignoreNulls: Boolean,
     ptype: PType
-):
+) extends Identified:
+  def id: ExprId = ExprId.of(
+    "window",
+    ptype,
+    (name, args.size, partitionBy.size, frame, ignoreNulls),
+    args ++ partitionBy ++ orderBy
+  )
+
   def sig: String =
     s"win:${name}(${args.map(_.sig).mkString(",")}) over(${partitionBy
         .map(_.sig)

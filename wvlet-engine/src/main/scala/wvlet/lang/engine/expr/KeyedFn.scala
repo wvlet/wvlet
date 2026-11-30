@@ -32,6 +32,13 @@ trait KeyedFn extends (Array[Any] => Any):
     */
   def isVolatile: Boolean = false
 
+  /**
+    * Whether the function reads what the key doesn't identify: the rows of a subquery, whose text
+    * reads others under another WITH, or each time it runs (a limit), or the query's clock. Such a
+    * call has an [[ExprId]] but no [[ValueId]]. Read only when the id is
+    */
+  def readsContext: Boolean = false
+
   /** The type of the elements of the list a call returns, or Any when it isn't known */
   def elementType: PType = PType.AnyT
 
@@ -47,16 +54,34 @@ object KeyedFn:
     * whether its body calls a volatile function, which `f` may bind only when it runs, and
     * `elementType` is the type of the elements of the list it returns
     */
-  def ofLambda(text: String, isVolatile: Boolean, elementType: PType = PType.AnyT)(
-      f: Array[Any] => Any
-  ): KeyedFn = Fn(ValueText.typed(text), f, isVolatile, elementType)
+  def ofLambda(
+      text: String,
+      isVolatile: Boolean,
+      elementType: PType = PType.AnyT,
+      readsContext: => Boolean = false
+  )(f: Array[Any] => Any): KeyedFn = Fn(
+    ValueText.typed(text),
+    f,
+    isVolatile,
+    elementType,
+    readsContext
+  )
+
+  /** The function `f` over the rows of the subquery of text `text` */
+  def ofSubquery(text: String)(f: Array[Any] => Any): KeyedFn = Fn(
+    ValueText.typed(text),
+    f,
+    context = true
+  )
 
   private final class Fn(
       val key: String,
       f: Array[Any] => Any,
       override val isVolatile: Boolean = false,
-      override val elementType: PType = PType.AnyT
+      override val elementType: PType = PType.AnyT,
+      context: => Boolean = false
   ) extends KeyedFn:
+    override lazy val readsContext: Boolean   = context
     override def apply(args: Array[Any]): Any = f(args)
 
   /**
