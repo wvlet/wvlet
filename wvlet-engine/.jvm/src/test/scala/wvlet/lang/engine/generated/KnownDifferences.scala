@@ -75,19 +75,6 @@ object KnownDifferences:
   /** SqlParser types `timestamp '...'` as a TIMESTAMP WITH TIME ZONE */
   def timestampLiteral(v: String): String = s"cast('${v}' as timestamp)"
 
-  /** The engine pads to a number of UTF-16 units: 😀 counts as two */
-  def padAvoids(e: E): Boolean =
-    var avoids = false
-    e.foreach {
-      case c: E.Col =>
-        avoids ||=
-          EdgeTables
-            .columns
-            .exists(x => x.name == c.name && x.values.flatten.exists(_.exists(_.isSurrogate)))
-      case _ =>
-    }
-    avoids
-
   /** SqlParser drops IGNORE NULLS inside the parentheses, where DuckDB reads it */
   val IgnoreNulls: String = " ignore nulls"
 

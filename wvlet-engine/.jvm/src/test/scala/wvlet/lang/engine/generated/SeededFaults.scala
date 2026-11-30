@@ -319,6 +319,8 @@ object SeededFaults:
     def at(f: String) =
       if f.startsWith("date_") then
         0
+      else if f == "regexp_replace" then
+        3
       else
         2
     val functions = Set("date_part", "date_trunc", "regexp_matches", "regexp_replace")

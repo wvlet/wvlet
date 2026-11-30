@@ -83,13 +83,13 @@ class GeneratedQueryTest extends UniTest:
     if replay.isEmpty && cases.isEmpty && !full then
       // Too few for the floors, but not nothing
       report.count(Outcome.OracleDisagrees) shouldBe 0
-      (report.fewestCompared >= 80) shouldBe true
+      (report.fewestCompared >= 230) shouldBe true
     if full && replay.isEmpty && cases.isEmpty then
       // Only go up
       report.belowFloor shouldBe Nil
       report.notBothFailing shouldBe Nil
       report.count(Outcome.OracleDisagrees) shouldBe 0
-      (report.fewestCompared >= 900) shouldBe true
+      (report.fewestCompared >= 3200) shouldBe true
   }
 
   test("reject damaged SQL, or return DuckDB's rows") {
@@ -162,7 +162,7 @@ class GeneratedQueryTest extends UniTest:
 
   test("notice a parser that drops the words at the end") {
     // The undamaged text stands for what such a parser runs
-    val noticed = seeds
+    val noticed = damagedSeeds
       .iterator
       .take(300)
       .count { seed =>
@@ -170,7 +170,7 @@ class GeneratedQueryTest extends UniTest:
         val (damaged, kind) = DamagedSql(sql, seed)
         kind == DamagedSql.AtTheEnd && runner.compareDamaged(damaged, run = sql).isFailure
       }
-    (replay.nonEmpty || seeds.size < 300 || noticed > 0) shouldBe true
+    (replay.nonEmpty || damagedSeeds.size < 300 || noticed > 0) shouldBe true
   }
 
   // A known difference that changes or disappears takes its rule in the generator with it

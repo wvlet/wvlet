@@ -40,7 +40,7 @@ object FeatureFloors:
 < Float64 35
 < Int32 94
 < Int64 58
-< Str 45
+< Str 46
 < Timestamp 15
 <= Bool 31
 <= Date 27
@@ -68,7 +68,7 @@ object FeatureFloors:
 = Dec38 87
 = Dec9 235
 = Float64 330
-= Int32 752
+= Int32 753
 = Int64 160
 = Str 259
 = Timestamp 66
@@ -93,9 +93,9 @@ object FeatureFloors:
 >= Str 88
 >= Timestamp 58
 aggregate 491
-and 1139
+and 1140
 avg 234
-between 318
+between 319
 cast Bool to Int32 4
 cast Bool to Str 13
 cast Date to Str 13
@@ -118,21 +118,21 @@ column Dec18 695
 column Dec38 630
 column Dec9 1020
 column Float64 1170
-column Int32 2218
+column Int32 2219
 column Int64 909
-column Str 1355
+column Str 1356
 column SumDec18 6
 column SumDec9 32
 column Timestamp 737
 concat 16
-constant 2333
+constant 2334
 contains 6
-count 794
+count 795
 count distinct 221
 count over default frame 119
 count over rows 7
 cross join 179
-cte 158
+cte 159
 date_part 123
 date_trunc 9
 dense_rank over default frame 54
@@ -146,7 +146,7 @@ first_value ignore nulls over rows 2
 first_value over default frame 6
 first_value over rows 5
 full join 155
-group by 996
+group by 997
 having 244
 if 682
 in list 318
@@ -157,7 +157,7 @@ is distinct from 118
 is not distinct from 107
 is not null 248
 is null 223
-join 474
+join 475
 lag over default frame 12
 last_value ignore nulls over default frame 4
 last_value ignore nulls over rows 1
@@ -169,7 +169,6 @@ like 96
 like escape 149
 limit 589
 lower 18
-lpad 3
 max 293
 max over default frame 29
 max over rows 2
@@ -186,15 +185,15 @@ nth_value ignore nulls over rows 4
 nth_value over default frame 10
 nth_value over rows 4
 nullif 305
-or 611
-order by 1144
+or 612
+order by 1145
 piped set operation 42
 rank over default frame 39
 regexp_extract 28
 regexp_matches 123
 regexp_replace 29
 repeat 27
-replace 33
+replace 37
 right join 207
 row_number over default frame 24
 scalar subquery 91
@@ -209,7 +208,7 @@ try_cast 77
 union 220
 union all 218
 upper 26
-where 1628
+where 1629
 """.trim
       .linesIterator
       .map { line =>

@@ -245,11 +245,9 @@ object SharingGenerator:
             T.Str
           )
         case 3 =>
-          val pad = const(pick(Seq("x", "y")), T.Str)
-          if KnownDifferences.padAvoids(s) then
-            E.Call("replace", List(s, const("a", T.Str), pad), T.Str)
-          else
-            E.Call("lpad", List(s, const("3", T.Int32), pad), T.Str)
+          // Not lpad and rpad: see KnownDifferences, "lpad of a 4-byte character"
+          val to = const(pick(Seq("x", "y")), T.Str)
+          E.Call("replace", List(s, const("a", T.Str), to), T.Str)
         case _ =>
           E.Call("substring", List(s, const(pick(Seq("1", "2")), T.Int32)), T.Str)
 
@@ -284,8 +282,7 @@ object SharingGenerator:
       "date_trunc"     -> (0, parts),
       "regexp_matches" -> (2, Seq("i", "c")),
       "regexp_replace" -> (3, Seq("g", "i", "gi", "c")),
-      "replace"        -> (2, Seq("x", "y")),
-      "lpad"           -> (2, Seq("x", "y"))
+      "replace"        -> (2, Seq("x", "y"))
     )
 
     /** The things that can be changed in this node alone */
