@@ -32,8 +32,9 @@ import wvlet.uni.test.UniTest
   *
   * Only the queries whose plan changes without the optimization run again: the same plan gives the
   * rows the other tests check. No plan shows an optimization of how operators execute
-  * ([[executionOnly]]): these are off in groups of about ten, which every query runs. With
-  * `WVLET_ENGINE_VERIFY=all` ([[VerificationMode.runAll]]), every query runs without each one
+  * ([[executionOnly]]): these, and the rest of [[noPlanChange]], are off in groups of about ten,
+  * which every query runs. With `WVLET_ENGINE_VERIFY=all` ([[VerificationMode.runAll]]), every
+  * query runs without each one
   */
 class EngineOptimizerToggleTest extends UniTest:
 
@@ -45,7 +46,21 @@ class EngineOptimizerToggleTest extends UniTest:
       opened = true
       conformance
 
-    private case class Query(name: String, fileName: String, relation: Relation, ctx: Context)
+    private class Query(
+        val name: String,
+        val fileName: String,
+        val relation: Relation,
+        val ctx: Context
+    ):
+      private var known: Option[c.Reference] = None
+
+      /** What DuckDB returns, asked once. An error is asked again, as it may not last */
+      def reference: c.Reference = known.getOrElse {
+        val r = c.referenceOf(relation)(using ctx)
+        if r.rows.isRight then
+          known = Some(r)
+        r
+      }
 
     private lazy val queries: Seq[Query] = c
       .units
@@ -64,7 +79,8 @@ class EngineOptimizerToggleTest extends UniTest:
       .zip(basePlans)
       .zip(plansOf(options))
       .collect {
-        case ((q, base), plan) if base != plan =>
+        // An error of EXPLAIN doesn't show the plan
+        case ((q, base), plan) if base != plan || plan.startsWith("error: ") =>
           q
       }
 
@@ -89,7 +105,11 @@ class EngineOptimizerToggleTest extends UniTest:
     private def check(options: OptimizerOptions, run: Seq[Query]): Unit =
       val engine   = c.engine.withOptimizer(options)
       val failures = run
-        .map(q => c.compare(q.name, q.relation, engine)(using q.ctx))
+        .map { q =>
+          given Context = q.ctx
+          // Not `compare`, which would also run each query in every verification mode
+          c.compareTo(q.reference, q.name)(engine.execute(q.relation))
+        }
         .filterNot(_.matched)
       if failures.nonEmpty then
         fail(failures.map(r => s"${r.name}: ${r.message}").mkString("\n"))
@@ -502,11 +522,12 @@ class EngineOptimizerToggleTest extends UniTest:
   private val executionOnly: Set[Optimization] = noPlanChange.keySet -- changesOtherPlans
 
   /**
-    * The rows and columns of a grid of [[executionOnly]]. Two of them share at most one group, so
-    * for any pair there is a group with the first off and the second on
+    * The rows and columns of a grid of the optimizations in [[noPlanChange]], also those of
+    * [[changesOtherPlans]], which may change no plan of the two suites. Two of them share at most
+    * one group, so for any pair there is a group with the first off and the second on
     */
   private val executionGroups: Seq[Set[Optimization]] =
-    val all  = Optimization.values.toIndexedSeq.filter(executionOnly.contains)
+    val all  = Optimization.values.toIndexedSeq.filter(noPlanChange.contains)
     val side = math.ceil(math.sqrt(all.size)).toInt
     val grid = all.zipWithIndex
     grid.groupMap((_, i) => i / side)(_._1).toSeq.sortBy(_._1).map(_._2.toSet) ++
@@ -536,10 +557,10 @@ class EngineOptimizerToggleTest extends UniTest:
       tpch.checkAll(options, Set.empty)
     }
 
-  test("turn every execution optimization off, with any other one on") {
+  test("turn every optimization of no changed plan off, with any other one on") {
     for
-      a <- executionOnly
-      b <- executionOnly
+      a <- noPlanChange.keySet
+      b <- noPlanChange.keySet
       if a != b
     do
       executionGroups.exists(g => g.contains(a) && !g.contains(b)) shouldBe true

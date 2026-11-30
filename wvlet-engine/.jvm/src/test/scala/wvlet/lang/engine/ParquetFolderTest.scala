@@ -308,8 +308,8 @@ class ParquetFolderTest extends UniTest:
     val src = ParquetSource("t", dir.toString)
     src.estimatedRows shouldBe Some(4096L)
     write(dir.resolve("part-1.parquet"), 4096, 4096)
-    // Listed again at most every second
-    VersionClock.advance(ParquetSource.VersionRecheckNanos)
+    // Listed again at most every second, or 50 times as long as listing took
+    VersionClock.advance(60 * ParquetSource.VersionRecheckNanos)
     src.estimatedRows shouldBe Some(8192L)
     ids(src, ScanSpec(Some(Seq("id")))).size shouldBe 8192
   }

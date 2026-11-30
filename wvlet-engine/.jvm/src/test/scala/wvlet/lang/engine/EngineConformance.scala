@@ -195,10 +195,14 @@ class EngineConformance(
   /** Compare the rows `run` returns for the query with DuckDB's, as [[compare]] does */
   private[engine] def compareResult(name: String, q: Relation, ordered: Boolean = false)(
       run: => EngineResult
-  )(using ctx: Context): ConformanceResult =
-    val reference = referenceOf(q)
-    val mode      = reference.mode
-    val expected  = reference.rows
+  )(using ctx: Context): ConformanceResult = compareTo(referenceOf(q), name, ordered)(run)
+
+  /** Compare the rows `run` returns with those of `reference`, as [[compare]] does */
+  private[engine] def compareTo(reference: Reference, name: String, ordered: Boolean = false)(
+      run: => EngineResult
+  ): ConformanceResult =
+    val mode     = reference.mode
+    val expected = reference.rows
     expected match
       case Left(e) =>
         // Queries DuckDB itself rejects are not conformance targets
@@ -281,33 +285,20 @@ class EngineConformance(
         end match
     end match
 
-  end compareResult
+  end compareTo
 
   /** What a query's rows are compared with: DuckDB's, or the error DuckDB rejects the query with */
-  private case class Reference(
-      ctx: Context,
-      mode: Determinism,
-      rows: Either[Throwable, ExpectedRows]
-  )
+  private[engine] case class Reference(mode: Determinism, rows: Either[Throwable, ExpectedRows])
 
-  // By identity: a caller that compares one query on several engines passes the same instance
-  private val references = java.util.IdentityHashMap[Relation, Reference]()
-
-  private def referenceOf(q: Relation)(using ctx: Context): Reference =
-    val known = references.get(q)
-    if known != null && (known.ctx eq ctx) then
-      known
-    else
-      val rows =
-        try
-          val sql = GenSQL.generateSQLFromRelation(q, addHeader = false).sql
-          Right(duckdbResults.getOrElseUpdate(sql, runDuckDB(sql)))
-        catch
-          case e: Throwable =>
-            Left(e)
-      val r = Reference(ctx, determinism(q), rows)
-      references.put(q, r)
-      r
+  private[engine] def referenceOf(q: Relation)(using ctx: Context): Reference =
+    val rows =
+      try
+        val sql = GenSQL.generateSQLFromRelation(q, addHeader = false).sql
+        Right(duckdbResults.getOrElseUpdate(sql, runDuckDB(sql)))
+      catch
+        case e: Throwable =>
+          Left(e)
+    Reference(determinism(q), rows)
 
   /**
     * DuckDB's rows per SQL text: the expected rows do not depend on the engine, so comparing the
@@ -317,7 +308,7 @@ class EngineConformance(
   private val duckdbResults = scala.collection.mutable.Map.empty[String, ExpectedRows]
 
   /** DuckDB's columns and rows of a query. Several engines' rows are compared with `sorted` */
-  private case class ExpectedRows(columns: Seq[String], rows: Seq[Seq[Any]]):
+  private[engine] case class ExpectedRows(columns: Seq[String], rows: Seq[Seq[Any]]):
     lazy val sorted: Seq[Seq[Any]] = sortByKey(rows)
 
   /** Rows in the order of [[rowKey]], formatted once per row: `sortBy` would per comparison */

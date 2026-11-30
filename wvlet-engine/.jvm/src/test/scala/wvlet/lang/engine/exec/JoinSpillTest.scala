@@ -146,17 +146,22 @@ class JoinSpillTest extends UniTest:
 
   test("should give the same rows when join builds spill as when they fit") {
     val inMemory = engineOf(small = true)
-    // The builds keep some partitions and write the rest
-    val small = engineOf(small = true).withSpillThreshold(4L * 1024)
-    val large = engineOf(small = true).withSpillThreshold(16L * 1024)
+    val small    = engineOf(small = true).withSpillThreshold(4L * 1024)
+    val large    = engineOf(small = true).withSpillThreshold(16L * 1024)
     queries.foreach { q =>
       val expected             = rowsOf(run(inMemory, q))
       val (actual, evicted, _) = spills(rowsOf(run(small, q)))
       actual shouldBe expected
       // Every join kind spills
       evicted > 0 shouldBe true
-      if q == queries.head || q == queries(3) then
-        rowsOf(run(large, q)) shouldBe expected
+      // Some joins are run again where fewer partitions are refused
+      if q == queries.head || q == queries(2) || q == queries(3) then
+        val (actual, evicted, _) = spills(rowsOf(run(large, q)))
+        actual shouldBe expected
+        evicted > 0 shouldBe true
+        if q == queries(2) then
+          // The build has some partitions written out, and the rest in memory
+          evicted < JoinSpill.Partitions shouldBe true
     }
     spillFolders shouldBe Nil
   }

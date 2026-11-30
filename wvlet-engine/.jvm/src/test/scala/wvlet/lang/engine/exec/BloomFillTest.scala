@@ -559,7 +559,8 @@ class BloomFillTest extends UniTest:
 
   test("should return the rows of the serial fill and of no filter, with the toggle on and off") {
     val queries = Seq(
-      // Keys of two columns hash by column; JoinSpillTest joins by one, for every join kind
+      // Keys of two columns hash by column. The tests above compare the fills of one column, and
+      // JoinSpillTest the rows of every join kind
       "select f.id, d.name from fact f join dim d on f.k = d.k and f.g = d.g where f.id < 900000"
     )
     val inMemory                     = engineOf(base)

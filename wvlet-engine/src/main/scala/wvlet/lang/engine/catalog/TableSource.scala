@@ -351,11 +351,12 @@ class ParquetSource(
       if checked != null && checked._5 == writes && now - checked._1 < checked._2 then
         checked._4
       else
+        val start              = System.nanoTime()
         var took               = 0L
         val (listing, current) =
           try
             val (l, ds) = ParquetFolder.listing(path)
-            took = VersionClock.nanoTime() - now
+            took = System.nanoTime() - start
             if checked != null && checked._3.contains(l) && checked._4.forall(_.reusable) then
               ds.close()
               (Some(l), checked._4)
