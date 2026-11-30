@@ -162,6 +162,8 @@ class LogicalPlanPrinter(using ctx: Context) extends LogSupport:
         text(s.stringValue)
       case l: Literal =>
         text(l.stringValue)
+      case r: RowBag =>
+        text("{") + cl(r.rows.map(expr)) + text("}")
       case a: ArrayConstructor =>
         bracket(cl(a.children.map(expr)))
       case t: FunctionDef =>

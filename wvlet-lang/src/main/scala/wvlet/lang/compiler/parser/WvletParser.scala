@@ -3511,7 +3511,15 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
           scanner.lookAhead().token match
             case WvletToken.BE =>
               consume(WvletToken.BE)
-              if not then
+              val next = scanner.lookAhead()
+              // Not a keyword: columns may have this name
+              if next.token == WvletToken.IDENTIFIER && next.str == "exactly" then
+                consume(WvletToken.IDENTIFIER)
+                if not then
+                  TestType.ShouldNotBeExactly
+                else
+                  TestType.ShouldBeExactly
+              else if not then
                 TestType.ShouldNotBe
               else
                 TestType.ShouldBe
@@ -3523,7 +3531,12 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
                 TestType.ShouldContain
             case _ =>
               unexpected(t)
-        val right = booleanExpression()
+        val isContain = testType == TestType.ShouldContain || testType == TestType.ShouldNotContain
+        val right     =
+          if !isContain && scanner.lookAhead().token == WvletToken.L_BRACE then
+            expectedInBraces()
+          else
+            booleanExpression()
         ShouldExpr(testType, left = expr, right, spanFrom(t))
       case _ =>
         expr
@@ -3725,6 +3738,43 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
     nextElement
     consume(WvletToken.R_BRACKET)
     ArrayConstructor(elements.result(), spanFrom(t))
+  }
+
+  /** The expected value of a test in braces: rows in any order `{[1], [2]}`, or a struct */
+  private def expectedInBraces(): Expression = node {
+    val lt = consume(WvletToken.L_BRACE)
+    scanner.lookAhead().token match
+      case WvletToken.L_BRACKET =>
+        val rows          = List.newBuilder[ArrayConstructor]
+        def nextRow: Unit =
+          val t = scanner.lookAhead()
+          t.token match
+            case WvletToken.L_BRACKET =>
+              rows += array()
+              if scanner.lookAhead().token == WvletToken.COMMA then
+                consume(WvletToken.COMMA)
+                nextRow
+            case WvletToken.R_BRACE =>
+            // A trailing comma
+            case _ =>
+              throw StatusCode
+                .SYNTAX_ERROR
+                .newException(
+                  "Rows in any order must be lists: {[1, 'a'], [2, 'b']}",
+                  t.sourceLocation
+                )
+        nextRow
+        consume(WvletToken.R_BRACE)
+        RowBag(rows.result(), spanFrom(lt))
+      case WvletToken.R_BRACE =>
+        throw StatusCode.SYNTAX_ERROR.newException("Use [] for no rows", lt.sourceLocation)
+      case WvletToken.FROM =>
+        val q = queryBody()
+        consume(WvletToken.R_BRACE)
+        primaryExpressionRest(SubQueryExpression(q, q.span))
+      case _ =>
+        primaryExpressionRest(struct(lt))
+    end match
   }
 
   def struct(lBraceToken: TokenData[WvletToken]): StructValue = node {

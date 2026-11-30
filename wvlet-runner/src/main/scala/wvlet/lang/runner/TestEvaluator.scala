@@ -149,8 +149,49 @@ object TestEvaluator:
         unsupported("The result has only a part of the rows, so they can't be tested")
       table
 
+    def requireRows(left: Expression, what: String): Unit =
+      left match
+        case DotRef(i: Identifier, name, _, _) if i.fullName == "_" && name.leafName == "rows" =>
+        case _                                                                                 =>
+          unsupported(s"${what} compares only _.rows")
+
+    // `difference` says how the rows differ, if they do
+    def rowsResult(expectsSame: Boolean, difference: Option[String], e: Expression): QueryResult =
+      difference match
+        case Some(m) if expectsSame =>
+          TestFailure(m, e.sourceLocation)
+        case None if !expectsSame =>
+          TestFailure("The rows are the same", e.sourceLocation)
+        case Some(_) =>
+          TestSuccess("The rows differ", e.sourceLocation)
+        case None =>
+          TestSuccess("The rows are the same", e.sourceLocation)
+
     def eval(e: Expression): QueryResult =
       e match
+        case s @ ShouldExpr(
+              TestType.ShouldBeExactly | TestType.ShouldNotBeExactly,
+              left,
+              right,
+              _
+            ) =>
+          requireRows(left, "`exactly`")
+          val expected = ExactValues.expectedRows(right)
+          val actual   = ExactValues.rowsOf(allRows)
+          val message  =
+            right match
+              case _: RowBag =>
+                RowBags.difference(expected, actual)(_ == _)
+              case _ =>
+                Option.when(expected != actual)(
+                  s"${pp(actual.toList)}\nwas not exactly\n${pp(expected.toList)}"
+                )
+          rowsResult(s.testType == TestType.ShouldBeExactly, message, s)
+        case s @ ShouldExpr(TestType.ShouldBe | TestType.ShouldNotBe, left, bag: RowBag, _) =>
+          requireRows(left, "`{...}`")
+          val rows    = evalOp(left).asInstanceOf[List[Any]]
+          val message = RowBags.difference(bag.rows.map(evalOp), rows)(valueEquals)
+          rowsResult(s.testType == TestType.ShouldBe, message, s)
         case ShouldExpr(TestType.ShouldBe, left, right, _) =>
           val leftValue  = trim(evalOp(left))
           val rightValue = trim(evalOp(right))
@@ -322,6 +363,8 @@ object TestEvaluator:
               table.take(displayRowLimit).toPrettyBox()
             case "columns" =>
               table.schema.fields.map(_.name.name).toList
+            case "types" =>
+              table.schema.fields.map(_.dataType.typeDescription).toList
             case "size" =>
               if table.hasMoreRows then
                 unsupported("The query stopped early, so its number of rows is not known")

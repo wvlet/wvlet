@@ -1,0 +1,31 @@
+-- Exact values: the type class and the value must be the same
+from [[1, 1.5, 'a', true, null]] as t(i, d, s, b, n)
+test _.rows should be exactly [[1, 1.5, 'a', true, null]]
+test _.rows should be exactly [[1, 1.50, 'a', true, null]]
+test _.rows should not be exactly [[1, 1.5, 'a ', true, null]]
+test _.rows should not be exactly [['1', 1.5, 'a', true, null]]
+test _.rows should not be exactly [[1, 1.5::double, 'a', true, null]]
+
+from [[1]] as t(i)
+select '-0.0'::double as z, 'NaN'::double as nan, 1.0::double as d, '2024-01-02'::date as dt
+test _.rows should be exactly [[-0.0::double, 'NaN'::double, 1.0::double, '2024-01-02'::date]]
+test _.rows should not be exactly [[0.0::double, 'NaN'::double, 1.0::double, '2024-01-02'::date]]
+test _.rows should not be exactly [[-0.0::double, 'NaN'::double, 1.0, '2024-01-02'::date]]
+test _.rows should not be exactly [[-0.0::double, 'NaN'::double, 1.0::double, '2024-01-02']]
+
+-- Rows in any order, where duplicates count
+from [[1], [2], [2]] as t(exactly)
+test _.rows should be {[2], [1], [2]}
+test _.rows should be exactly {[2], [2], [1]}
+test _.rows should not be {[2], [1]}
+test _.rows should not be exactly {[2], [1], [1]}
+test _.rows should be [[1], [2], [2]]
+where exactly > 1
+test _.rows should be {[2], [2],}
+
+from [[1]] as t(i)
+where i > 1
+test _.rows should be exactly []
+
+from [['a']] as t(s)
+test _.types should be ['string']

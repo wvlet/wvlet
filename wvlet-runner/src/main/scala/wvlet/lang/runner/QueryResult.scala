@@ -73,6 +73,17 @@ case class QueryResultList(list: Seq[QueryResult]) extends QueryResult:
 
 case class PlanResult(plan: LogicalPlan, result: QueryResult) extends QueryResult
 
+/** Where the values of a result come from, which decides what an exact test can compare */
+enum ValueSource:
+  /** Values of the in-process engine */
+  case Engine
+
+  /** Values read through JDBC */
+  case Jdbc
+
+  /** Values that may have become text. An exact test of them fails */
+  case Text
+
 /**
   * Rows of a query, keyed by column name. `positionalRows` holds the same rows by column position
   * when column names repeat (e.g. `select a, b as a`), where the maps keep only one of the values
@@ -83,7 +94,9 @@ case class TableRows(
     totalRows: Int,
     positionalRows: Option[Seq[IndexedSeq[Any]]] = None,
     /** The query stopped early: it has more than `totalRows` rows */
-    hasMoreRows: Boolean = false
+    hasMoreRows: Boolean = false,
+    /** What the values of the rows still tell about the values of the query */
+    valueSource: ValueSource = ValueSource.Text
 ) extends QueryResult:
   def isTruncated: Boolean = hasMoreRows || rows.size < totalRows
 
