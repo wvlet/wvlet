@@ -646,6 +646,11 @@ class SltRunnerTest extends UniTest:
     verdict(Nil) shouldBe Nil
     verdict(Seq(differs, differs)) shouldBe List("new: rows differ" -> 2)
     verdict(Seq(differs.copy(outcome = SltOutcome.TimedOut))) shouldBe List("new: timed out" -> 1)
+    // DuckDB didn't answer
+    Seq("not known: x", "expected [1], but got [2]; DuckDB: TimedOut").foreach { m =>
+      verdict(Seq(differs.copy(outcome = SltOutcome.Differs(m)))) shouldBe
+        List("unknown: rows differ" -> 1)
+    }
     // Seen twice, listed once. The report asks the list on disk, so it also calls them new
     verdict(Seq(differs, differs), known = List(more)) shouldBe
       List("new: rows differ" -> 2, "more: rows differ" -> 1)
@@ -659,6 +664,20 @@ class SltRunnerTest extends UniTest:
     verdict(Seq(differs.copy(file = "a/f.slt", outcome = ruled))) shouldBe
       List("above the ceiling" -> 1)
     verdict(Nil, unfinished = Seq("share 1")) shouldBe List("unfinished" -> 1)
+    // One line per finding, also for a reader that splits at every kind of line end, and no half of a
+    // character at the end
+    val report = SltReport()
+    val odd    = "a\tb\n\u2028\u0085\u001cc" + "\ud83d\ude00" * 2000
+    report.add(differs.copy(outcome = SltOutcome.Differs(odd)))
+    val file = java.nio.file.Files.createTempFile("verdict", ".tsv")
+    try
+      SltVerdict(report, Map.empty, None, Nil).write(file)
+      val text = java.nio.file.Files.readString(file)
+      text.split("[\n\u2028\u0085\u001c]").toList.size shouldBe 2
+      text.split("\t").size shouldBe 3
+      text shouldContain "a b c"
+    finally
+      java.nio.file.Files.delete(file)
   }
 
   test("know a difference of DuckDB's files only as it was seen") {

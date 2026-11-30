@@ -13,6 +13,8 @@
  */
 package wvlet.lang.engine.logictest
 
+import wvlet.lang.engine.generated.Ran
+
 import java.nio.file.Files
 import java.nio.file.Path
 import scala.jdk.CollectionConverters.*
@@ -42,6 +44,10 @@ class SltVerdict(
   private val seen         = report.differenceCounts
   val unlike: List[String] = SltKnown.unlike(known, seen)
 
+  /**
+    * The kinds are read by `replay/run.py`: "new", "unknown", "more", and "gone", each followed by
+    * ": " and the outcome's label, "above the ceiling", "below the floor", and "unfinished"
+    */
   def findings: List[SltFinding] =
     def found[A](kind: String, all: Seq[A])(example: A => String): Option[SltFinding] = all
       .headOption
@@ -55,11 +61,16 @@ class SltVerdict(
     def times(e: SltKnown.Entry) = seen.getOrElse(e.place, 0)
 
     val fresh = failures
-      .groupBy(_.outcome.label)
+      .groupBy(r =>
+        if SltVerdict.undecided(r.outcome) then
+          s"unknown: ${r.outcome.label}"
+        else
+          s"new: ${r.outcome.label}"
+      )
       .toList
       .sortBy(_._1)
-      .flatMap { (label, rs) =>
-        found(s"new: ${label}", rs)(r => s"${r.file}:${r.line}: ${r.outcome.detail}\n${r.sql}")
+      .flatMap { (kind, rs) =>
+        found(kind, rs)(r => s"${r.file}:${r.line}: ${r.outcome.detail}\n${r.sql}")
       }
     fresh ++ listed("more")(e => times(e) > e.count) ++ listed("gone")(e => times(e) < e.count) ++
       found("above the ceiling", above)(identity) ++ found("below the floor", below)(identity) ++
@@ -70,9 +81,26 @@ class SltVerdict(
   /** Ends with a line "end", so that a file without it is of a run that was cut off */
   def write(path: Path): Unit =
     val lines = findings.map(f =>
-      s"${f.kind}\t${f.count}\t${f.example.take(1500).replaceAll("\\s+", " ")}"
+      val text = f.example.replaceAll("(?U)[\\s\\p{Cntrl}]+", " ")
+      // Not between the halves of a character, which can't be written
+      val end = text.offsetByCodePoints(0, math.min(text.codePointCount(0, text.length), 1500))
+      s"${f.kind}\t${f.count}\t${text.substring(0, end)}"
     )
     Files.createDirectories(path.getParent)
     Files.write(path, (lines :+ "end").asJava)
 
 end SltVerdict
+
+object SltVerdict:
+  /**
+    * The engine's result isn't the file's, and DuckDB didn't answer, so that no accepted difference
+    * could be recognized
+    */
+  def undecided(o: SltOutcome): Boolean =
+    o match
+      case SltOutcome.Differs(m) =>
+        m.startsWith("not known: ") || m.endsWith(s"; DuckDB: ${Ran.TimedOut}")
+      case SltOutcome.OtherClass(m) =>
+        m.endsWith(s". DuckDB: ${Ran.TimedOut}")
+      case _ =>
+        false

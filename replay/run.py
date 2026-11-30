@@ -2,6 +2,7 @@
 """Put known bugs and mutants back one at a time, and report which tests notice. See README.md."""
 
 import argparse
+import functools
 import hashlib
 import json
 import os
@@ -12,6 +13,7 @@ import sys
 import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from typing import Callable, NamedTuple
 
 REPO = Path(__file__).resolve().parent.parent
 HERE = REPO / "replay"
@@ -322,7 +324,7 @@ def replay(name, patch, catalog, sha, args):
     return r
 
 
-def run_generated(suite, log, timeout):
+def run_generated(log, timeout):
     """The counts of the suite's report on the tree as it is, its exit code, whether the report is
     complete, and an example"""
     out = TREE / "target" / "generated-queries"
@@ -350,55 +352,59 @@ def generated_verdict(found, code):
     return None
 
 
-def run_logic_tests(suite, log, timeout):
+def run_logic_tests(corpus, full, workers, log, timeout):
     """The findings the test class wrote (SltVerdict): a run without them, or cut off, is incomplete"""
-    out = TREE / "target" / "logic-tests" / f"{suite.corpus}-verdict.tsv"
+    out = TREE / "target" / "logic-tests" / f"{corpus}-verdict.tsv"
     out.unlink(missing_ok=True)
-    env = {"WVLET_SLT_FULL": "1"} if suite.full else {}
-    if suite.workers:
-        env["WVLET_SLT_WORKERS"] = str(suite.workers)
-    test = {"sqlite": "SqliteLogicTest", "duckdb": "DuckDBLogicTest"}[suite.corpus]
+    env = {"WVLET_SLT_FULL": "1"} if full else {}
+    if workers:
+        env["WVLET_SLT_WORKERS"] = str(workers)
+    test = {"sqlite": "SqliteLogicTest", "duckdb": "DuckDBLogicTest"}[corpus]
     code = sbt([f"engineJVM/testOnly *.{test}"], log, timeout, env)
-    lines = out.read_text().splitlines() if out.exists() else []
-    rows = [l.split("\t", 2) for l in lines if l != "end"]
+    lines = out.read_text(errors="replace").split("\n") if out.exists() else []
+    # A file that was cut off may end within a line
+    rows = [r for r in (l.split("\t", 2) for l in lines) if len(r) == 3]
     found = {kind: int(n) for kind, n, _ in rows}
     example = "\n".join(f"{kind}: {text}" for kind, _, text in rows)
-    return found, code, lines[-1:] == ["end"] and "unfinished" not in found, example
+    return found, code, lines[-2:] == ["end", ""] and "unfinished" not in found, example
 
 
 def logic_tests_verdict(found, code):
-    """Found only by a result that differs: new, more often than listed, or above a ceiling. Known
-    differences that are gone are told apart, because a query that is rejected now is gone too. A
-    time-out, fewer compared queries, and lost shares prove nothing, and any of them can be what
-    made a known difference go"""
-    differs = [k for k in found if re.match("new|more|above", k) and not k.endswith(": timed out")]
-    if differs:
+    """Found only by a result that is wrong: new, or more often than listed. Undecided are findings
+    that can come without one: a known difference is also gone when its query is skipped or rejected
+    now, "unknown" is without DuckDB's answer, and the engine agrees with DuckDB when only the file
+    differs, which is also what most ceilings count"""
+    evidence = ("rows differ", "same values, other class", "the engine accepts what must fail")
+    if any(re.match("(new|more): ", k) and k.split(": ", 1)[1] in evidence for k in found):
         return "found"
-    gone = [k for k in found if k.startswith("gone") and not k.endswith(": timed out")]
-    if gone and not any(k == "unfinished" or k.endswith(": timed out") for k in found):
-        return "found (known differences are gone)"
     if any(k.endswith(": timed out") for k in found):
         return "timed out"
-    if code and "below the floor" in found and "unfinished" not in found:
+    other = [k for k in found if k not in ("below the floor", "unfinished")]
+    if other:
+        return f"undecided ({', '.join(other)})"
+    if "below the floor" in found:
         return "not found (fewer queries compared)"
     return None
 
 
-class Suite:
-    """A test class that is replayed alone, judged by its report and not by its exit code"""
+class Suite(NamedTuple):
+    """A test class that is replayed alone, judged by its report and not by its exit code.
+    `run(log, timeout)` gives what run_generated gives, and `judge(found, code)` a verdict or None"""
 
-    def __init__(self, tag, run, judge, corpus=None, full=False, workers=None):
-        self.tag, self.run, self.judge = tag, run, judge
-        self.corpus, self.full, self.workers = corpus, full, workers
+    tag: str
+    run: Callable
+    judge: Callable
 
 
 def suites_of(args):
     suites = [Suite("generated", run_generated, generated_verdict)] if args.generated else []
-    for c in args.logic_tests.split(",") if args.logic_tests else []:
+    for c in args.logic_tests.split(",") if args.logic_tests is not None else []:
         if c not in ("sqlite", "duckdb"):
             sys.exit(f"Not a corpus: {c}")
-        tag = f"{c}-{'full' if args.full else 'sample'}"
-        suites.append(Suite(tag, run_logic_tests, logic_tests_verdict, c, args.full, args.workers))
+        run = functools.partial(run_logic_tests, c, args.full, args.workers)
+        suites.append(Suite(f"{c}-{'full' if args.full else 'sample'}", run, logic_tests_verdict))
+    if (args.full or args.workers is not None) and args.logic_tests is None:
+        sys.exit("--full and --workers are options of --logic-tests")
     return suites
 
 
@@ -411,7 +417,7 @@ def replay_suite(name, patch, sha, args, suite):
     base = WORK / f"baseline-{sha[:9]}-{suite.tag}.json"
     if not base.exists():
         reset()
-        found, code, complete, _ = suite.run(suite, log, args.timeout)
+        found, code, complete, _ = suite.run(log, args.timeout)
         if code != 0 or not complete or any(found.values()):
             sys.exit(f"{suite.tag} doesn't pass on the unpatched commit: {found}; see {log}")
         base.write_text(json.dumps(found))
@@ -425,7 +431,7 @@ def replay_suite(name, patch, sha, args, suite):
         r["verdict"] = "doesn't build" if code is not None else "timed out"
         return r
     start = time.time()
-    r["found"], code, complete, r["example"] = suite.run(suite, log, args.timeout)
+    r["found"], code, complete, r["example"] = suite.run(log, args.timeout)
     r["seconds"] = round(time.time() - start)
     verdict = suite.judge(r["found"], code)
     if verdict and (complete or verdict == "found"):
