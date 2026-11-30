@@ -22,6 +22,8 @@ TREE = WORK / "worktree"
 RESULTS = WORK / "results"
 GATES = {"lang": "wvlet-lang", "engine": "wvlet-engine", "runner": "wvlet-runner"}
 KINDS = ("bugs", "mutants", "open")
+# The test classes of --logic-tests, by the name of their report
+CORPORA = {"sqlite": "SqliteLogicTest", "sqlite-flow": "SqliteFlowLogicTest", "duckdb": "DuckDBLogicTest"}
 # The verdicts --skip-done keeps
 FINAL = ("detected", "own tests only", "not detected", "reproduces", "no longer reproduces")
 
@@ -359,8 +361,7 @@ def run_logic_tests(corpus, full, workers, log, timeout):
     env = {"WVLET_SLT_FULL": "1"} if full else {}
     if workers:
         env["WVLET_SLT_WORKERS"] = str(workers)
-    test = {"sqlite": "SqliteLogicTest", "duckdb": "DuckDBLogicTest"}[corpus]
-    code = sbt([f"engineJVM/testOnly *.{test}"], log, timeout, env)
+    code = sbt([f"engineJVM/testOnly *.{CORPORA[corpus]}"], log, timeout, env)
     lines = out.read_text(errors="replace").split("\n") if out.exists() else []
     # A file that was cut off may end within a line
     rows = [r for r in (l.split("\t", 2) for l in lines) if len(r) == 3]
@@ -399,7 +400,7 @@ class Suite(NamedTuple):
 def suites_of(args):
     suites = [Suite("generated", run_generated, generated_verdict)] if args.generated else []
     for c in args.logic_tests.split(",") if args.logic_tests is not None else []:
-        if c not in ("sqlite", "duckdb"):
+        if c not in CORPORA:
             sys.exit(f"Not a corpus: {c}")
         run = functools.partial(run_logic_tests, c, args.full, args.workers)
         suites.append(Suite(f"{c}-{'full' if args.full else 'sample'}", run, logic_tests_verdict))
@@ -461,7 +462,7 @@ def main():
     ap.add_argument("--gates", help="comma-separated: lang,engine,runner (default: by patched files)")
     ap.add_argument("--first", action="store_true", help="stop at the first gate that detects it")
     ap.add_argument("--generated", action="store_true", help="run only the generated queries")
-    ap.add_argument("--logic-tests", metavar="CORPORA", help="run only these corpora: sqlite, duckdb, or sqlite,duckdb")
+    ap.add_argument("--logic-tests", metavar="CORPORA", help=f"run only these corpora, comma-separated: {', '.join(CORPORA)}")
     ap.add_argument("--full", action="store_true", help="run the whole corpora instead of the PR samples")
     ap.add_argument("--workers", type=int, help="JVMs of a whole corpus (default: 4)")
     ap.add_argument("--skip-done", action="store_true", help="keep final verdicts of the same commit, patch, and options")
