@@ -39,18 +39,16 @@ class DuckDBLogicTest extends UniTest:
   test("return the rows that DuckDB's files expect") {
     if replay.isDefined then
       skip("replaying one query")
-    val files  = SltFiles(root, DuckDBDialect.suffixes)
-    val report =
+    val files = SltFiles(root, DuckDBDialect.suffixes)
+    // In JVMs of its own, the sample too: what others in this one left of the heap, and the code the
+    // JIT compiled for this corpus's many errors (which then have no message), must not matter
+    val workers =
       if full then
-        SltWorker.run(
-          root,
-          DuckDBDialect,
-          sys.env.get("WVLET_SLT_WORKERS").map(_.toInt).getOrElse(4),
-          out.resolve("duckdb")
-        )
+        sys.env.get("WVLET_SLT_WORKERS").map(_.toInt).getOrElse(4)
       else
-        files.run(DuckDBDialect)
-    val text = report.summary(r =>
+        2
+    val report = SltWorker.run(root, DuckDBDialect, workers, out.resolve("duckdb"))
+    val text   = report.summary(r =>
       val mode =
         if full then
           "WVLET_SLT_FULL=1 "

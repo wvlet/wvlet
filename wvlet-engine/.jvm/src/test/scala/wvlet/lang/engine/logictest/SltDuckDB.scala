@@ -339,6 +339,12 @@ object DuckDBDialect extends SltDialect:
     (t.endsWith("]") || t.startsWith("STRUCT") || t.startsWith("MAP") || t.startsWith("TUPLE")) &&
       NoText.findFirstIn(t).isDefined
 
+  /** Queries whose result is of the machine, so that no entry of the list can hold it */
+  val unstable: Map[String, String] = Map(
+    "aggregate/aggregates/test_skewness.test:131" ->
+      "rounding decides whether it is NaN, other on x64 than on aarch64 (a bug, filed)"
+  )
+
   /** Files that aren't run, with the reason: their queries are skipped */
   val excluded: Map[String, String] = Map(
     "filter/between_nested_exponential.test"   -> "compiling doesn't end (a bug, filed)",
@@ -346,6 +352,7 @@ object DuckDBDialect extends SltDialect:
     "parser/test_deep_expression_nesting.test" -> "compiling doesn't end (a bug, filed)",
     "function/string/test_levenshtein_interrupt.test" -> "takes too long",
     "join/inner/null_safe_runtime_filter_plan.test"   -> "takes too long",
+    "optimizer/plan/test_filter_pushdown_large.test"  -> "fills a heap of 2 GB or not",
     "types/bignum/test_bignum_sum.test"               -> "takes too long"
   )
 

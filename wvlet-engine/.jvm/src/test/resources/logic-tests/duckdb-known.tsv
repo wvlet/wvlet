@@ -493,7 +493,6 @@ NATURAL or USING merges the wrong columns	join/inner/test_using_chain.test	25	ro
 NATURAL or USING merges the wrong columns	join/inner/test_using_chain.test	68	rows differ	74a63381277c	1
 NATURAL or USING merges the wrong columns	join/pushdown/pushdown_generated_columns.test	16	rows differ	bbd502c6d6c3	1
 NaN, -0.0 and infinity	aggregate/aggregates/test_skewness.test	116	rows differ	52625801f103	1
-NaN, -0.0 and infinity	aggregate/aggregates/test_skewness.test	131	rows differ	40387032541c	1
 NaN, -0.0 and infinity	order/order_by_negative_zero.test	28	rows differ	989c888667ae	1
 NaN, -0.0 and infinity	window/test_boundary_expr.test	96	rows differ	0863f56b2e4a	1
 ORDER BY a literal is accepted	order/order_overflow.test	5	the engine accepts what must fail	d22116a2da04	1

@@ -592,9 +592,12 @@ class SltRunner(
       * table keeps the rows: the query runs once, and gives both the values and their text
       */
     private def ownQuery(q: Query, sql: String): SltOutcome =
-      val reason = dialect.skip(q).orElse(notComparable(sql))
-      val table  = "temp.main.__slt_rows"
-      val kept   = runStatement(s"create or replace temp table ${table} as\n${sql}")
+      val reason = dialect
+        .skip(q)
+        .orElse(DuckDBDialect.unstable.get(s"${file}:${q.line}"))
+        .orElse(notComparable(sql))
+      val table = "temp.main.__slt_rows"
+      val kept  = runStatement(s"create or replace temp table ${table} as\n${sql}")
       try
         kept match
           case _ if reason.isDefined =>

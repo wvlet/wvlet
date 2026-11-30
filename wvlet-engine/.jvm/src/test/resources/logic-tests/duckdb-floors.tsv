@@ -85,7 +85,7 @@ full	merge	19
 full	optimizer	200
 full	optimizer/expression	249
 full	optimizer/joins	2
-full	optimizer/plan	41
+full	optimizer/plan	21
 full	order	49
 full	overflow	39
 full	parser	231
@@ -179,7 +179,6 @@ sample	json	20
 sample	merge	8
 sample	optimizer	29
 sample	optimizer/expression	133
-sample	optimizer/plan	22
 sample	order	21
 sample	overflow	15
 sample	parser	115
