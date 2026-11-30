@@ -62,6 +62,10 @@ object CompletionItemKind:
   * throws for malformed or incomplete input: each completion tier is attempted independently and
   * degrades gracefully so that at least keyword candidates are always returned.
   *
+  * The candidates are returned best first. Clients keep this order among the candidates that match
+  * the typed text equally well. [[CompletionPosition]] decides it from the tokens before the
+  * cursor.
+  *
   * The candidates are produced in three tiers:
   *   1. Keywords — always available.
   *   1. In-file definitions (model / type / val / flow / partial-query names) — extracted with a
@@ -112,16 +116,22 @@ object CompletionProvider:
     * from other top-level statements, so surfacing them would only add noise (and a full-tree walk
     * would also visit every expression node of the parse-only plan).
     */
-  def definitionItems(plan: LogicalPlan): List[CompletionItem] =
+  def definitionItems(plan: LogicalPlan, cursor: Option[Int] = None): List[CompletionItem] =
     val buf                        = List.newBuilder[CompletionItem]
     def loop(p: LogicalPlan): Unit =
       p match
         case pkg: PackageDef =>
           pkg.statements.foreach(loop)
-        case m: ModelDef =>
+        case d @ (_: ModelDef | _: ValDef) if cursor.exists(d.span.containsInclusive) =>
+        case m: ModelDef                                                              =>
           buf += CompletionItem(m.name.fullName, CompletionItemKind.Class, "model")
         case t: TypeDef =>
-          buf += CompletionItem(t.name.name, CompletionItemKind.Struct, "type")
+          val detail =
+            if t.tableBinding.nonEmpty then
+              "table"
+            else
+              "type"
+          buf += CompletionItem(t.name.name, CompletionItemKind.Struct, detail)
         case f: TopLevelFunctionDef =>
           buf +=
             CompletionItem(
@@ -154,7 +164,7 @@ object CompletionProvider:
           pkg.statements.foreach(loop)
         case f: ForLoop if f.span.containsInclusive(offset) =>
           buf += CompletionItem(f.variable.name, CompletionItemKind.Variable, "loop variable")
-          f.body.foreach(stmt => buf ++= definitionItems(stmt))
+          f.body.foreach(stmt => buf ++= definitionItems(stmt, Some(offset)))
           f.body.foreach(loop)
         case _ =>
     loop(plan)
@@ -196,7 +206,8 @@ object CompletionProvider:
             case _: Throwable =>
               Nil
         fields
-          .filter(f => !f.name.isEmpty && f.name.name != "<NoName>")
+          // A placeholder in parentheses has the name `<empty>`
+          .filter(f => !f.name.isEmpty && !f.name.name.startsWith("<"))
           .map(f => CompletionItem(f.name.name, CompletionItemKind.Field, f.dataType.typeName.name))
           .distinct
 
@@ -303,7 +314,37 @@ object CompletionProvider:
             // Never the keyword list, which can't follow a dot
             dedup(valueItems)
       case None =>
-        dedup(generalItems(content, offset, compiler, from))
+        val at        = math.min(math.max(offset, 0), content.length)
+        var wordStart = at
+        while wordStart > 0 &&
+          (content(wordStart - 1).isLetterOrDigit || content(wordStart - 1) == '_')
+        do
+          wordStart -= 1
+        // The cursor may be inside the word
+        var wordEnd = at
+        while wordEnd < content.length &&
+          (content(wordEnd).isLetterOrDigit || content(wordEnd) == '_')
+        do
+          wordEnd += 1
+        val word     = content.substring(wordStart, wordEnd)
+        val position = CompletionPosition.at(content, wordStart)
+        // With no name typed yet, `from ` or `select ` doesn't parse, which would hide the models
+        // and columns. Complete as if a name were there
+        val needsName =
+          word.isEmpty &&
+            (position == CompletionPosition.Relation || position == CompletionPosition.Value) &&
+            !(valueFollows(content, at) && parses(content))
+        val text =
+          if needsName then
+            s"${content.substring(0, at)}${placeholderName}${content.substring(at)}"
+          else
+            content
+        val items = dedup(generalItems(text, at, compiler, from)).filterNot(i =>
+          // The half-typed word itself, taken for a column of unknown type
+          i.label == placeholderName ||
+            (i.kind == CompletionItemKind.Field && i.label == word && i.detail == unresolvedType)
+        )
+        position.sort(items)
 
     end match
 
@@ -337,9 +378,22 @@ object CompletionProvider:
 
     // Tier 2: in-file definitions via a parse-only pass (resilient to parse errors)
     val parseUnit = CompilationUnit.fromWvletString(content)
+    var ownNames  = Set.empty[String]
     try
       parseUnit.unresolvedPlan = ParserPhase.parseOnly(parseUnit)
-      items ++= definitionItems(parseUnit.unresolvedPlan)
+      // Not the definition being written, which can't read itself
+      ownNames =
+        parseUnit
+          .unresolvedPlan
+          .collectAllNodes
+          .collect {
+            case m: ModelDef if m.span.containsInclusive(offset) =>
+              m.name.fullName
+            case v: ValDef if v.span.containsInclusive(offset) =>
+              v.name.name
+          }
+          .toSet
+      items ++= definitionItems(parseUnit.unresolvedPlan, Some(offset))
       items ++= loopScopeItems(parseUnit.unresolvedPlan, offset)
     catch
       case _: Throwable =>
@@ -363,7 +417,10 @@ object CompletionProvider:
     // Definitions from the other workspace files (models, table types from an imported
     // catalog, functions). Deliberately outside the typing pass above: a parse error in the
     // current document must not drop them
-    items ++= workspaceDefinitionItems(compiler)
+    // The saved copy of this file is among them, so leave out the definition being written again
+    items ++= workspaceDefinitionItems(compiler).filterNot(i => ownNames.contains(i.label))
+
+    items ++= catalogTableItems(compiler)
 
     // Tier 4: stdlib top-level functions (window ranking functions, ulid_string, ...) with
     // their signatures, then well-known SQL function names
@@ -384,6 +441,39 @@ object CompletionProvider:
         .compilationUnitsInSourcePaths
         .filterNot(_.isPreset)
         .flatMap(unit => definitionItems(unit.unresolvedPlan))
+    catch
+      case _: Throwable =>
+        Nil
+
+  /** Whether the text after the cursor continues with a value, as in `select | id` */
+  private def valueFollows(content: String, offset: Int): Boolean =
+    val rest = content.substring(offset).dropWhile(_.isWhitespace)
+    val word = rest.takeWhile(c => c.isLetterOrDigit || c == '_')
+    if word.isEmpty then
+      rest.headOption.exists(c => "'\"`([".contains(c))
+    else
+      !keywordItems.exists(_.label == word)
+
+  private def parses(content: String): Boolean =
+    try
+      ParserPhase.parseOnly(CompilationUnit.fromWvletString(content))
+      true
+    catch
+      case _: Throwable =>
+        false
+
+  private val placeholderName = "wv_completion_name"
+
+  private val unresolvedType = DataType.UnknownType.typeName.name
+
+  /** The tables of the default catalog that can be read without a schema name */
+  private def catalogTableItems(compiler: Compiler): List[CompletionItem] =
+    try
+      compiler
+        .getDefaultCatalog
+        .listTableNames(compiler.getDefaultSchema)
+        .map(name => CompletionItem(name, CompletionItemKind.Struct, "table"))
+        .toList
     catch
       case _: Throwable =>
         Nil
@@ -448,10 +538,12 @@ object CompletionProvider:
           .filterNot((d, _) => seen.contains((d.name, d.arity)))
         val best = ranked.groupMapReduce((d, _) => (d.name, d.arity))(_._2)(math.min)
         seen ++= best.keys
-        ranked.collect {
-          case (d, rank) if best((d.name, d.arity)) == rank =>
-            d
-        }
+        ranked
+          .collect {
+            case (d, rank) if best((d.name, d.arity)) == rank =>
+              d
+          }
+          .sortBy(_.name)
       }
 
   private def stdlibItems(docs: List[StdLibFunctionDoc]): List[CompletionItem] =

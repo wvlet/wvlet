@@ -86,9 +86,9 @@ private[lsp] object MemberReceiver:
   // `count(`, `concat(`, ... are keywords that also name functions, so any word can be a callee
   private def isWord(t: Token): Boolean = t.token.isIdentifier || t.token.isKeyword
 
-  private def isOpener(t: WvletToken): Boolean = t == L_PAREN || t == L_BRACKET || t == L_BRACE
+  def isOpener(t: WvletToken): Boolean = t == L_PAREN || t == L_BRACKET || t == L_BRACE
 
-  private def isCloser(t: WvletToken): Boolean = t == R_PAREN || t == R_BRACKET || t == R_BRACE
+  def isCloser(t: WvletToken): Boolean = t == R_PAREN || t == R_BRACKET || t == R_BRACE
 
   /** Operators whose expressions read the rows of the query before them */
   private val expressionOperators: Set[WvletToken] = Set(
@@ -107,7 +107,10 @@ private[lsp] object MemberReceiver:
   private val statementHeads: Set[WvletToken] = Set(FROM, MODEL, TYPE, DEF, VAL, FOR, SELECT)
 
   /** The tokens of the text, or Nil when it ends inside a string or has another broken token */
-  private def scan(text: String): IndexedSeq[Token] =
+  private def scan(text: String): IndexedSeq[Token] = tryScan(text).getOrElse(IndexedSeq.empty)
+
+  /** The tokens of the text, or None when it has a broken token */
+  def tryScan(text: String): Option[IndexedSeq[Token]] =
     // Without error tokens, the scanner never reaches the end of an unclosed interpolated string
     val scanner = WvletScanner(
       SourceFile.fromWvletString(text),
@@ -118,14 +121,14 @@ private[lsp] object MemberReceiver:
     var t          = scanner.nextToken()
     while t.token != EOF do
       if t.token == ERROR || t.offset < lastOffset || t.length == 0 && t.offset == lastOffset then
-        return IndexedSeq.empty
+        return None
       lastOffset = t.offset
       tokens += t
       t = scanner.nextToken()
-    tokens.result()
+    Some(tokens.result())
 
   /** The index of the bracket that the closing bracket at `i` closes, or -1 */
-  private def openerOf(tokens: IndexedSeq[Token], i: Int): Int =
+  def openerOf(tokens: IndexedSeq[Token], i: Int): Int =
     var depth = 0
     var k     = i
     while k >= 0 do

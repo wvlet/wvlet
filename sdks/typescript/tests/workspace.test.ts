@@ -119,6 +119,18 @@ describe('WvletJS.setWorkspacePath', () => {
     expect(diagnostics).toEqual([]);
   });
 
+  it('does not complete a model in its own body from its saved copy', () => {
+    const at = (src: string) =>
+      (JSON.parse(WvletJS.getCompletionItems(src, 2, 8)) as LspCompletionItem[]).map((i) => i.label);
+    expect(at('model completed_orders = {\n  from \n}\n')).not.toContain('completed_orders');
+    expect(at('model other = {\n  from \n}\n')).toContain('completed_orders');
+  });
+
+  it('lists tables and models first after from', () => {
+    const items: LspCompletionItem[] = JSON.parse(WvletJS.getCompletionItems('from ', 1, 6));
+    expect(items.slice(0, 2).map((i) => i.label).sort()).toEqual(['completed_orders', 'orders']);
+  });
+
   it('resolves models defined in other workspace files', () => {
     const diagnostics: LspDiagnostic[] = JSON.parse(
       WvletJS.analyzeDiagnostics('from completed_orders select order_id\n')

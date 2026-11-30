@@ -587,4 +587,130 @@ class CompletionProviderTest extends UniTest:
     items.map(_.label) shouldNotContain "outer_v"
     items.map(_.label) shouldNotContain "body_v"
 
+  private def labels(content: String): List[String] = complete(content, content.length).map(_.label)
+
+  private val person = "from [[1, \"alice\"]] as person(id, name)\n"
+
+  /** The candidate an editor selects first: the best ranked one that starts with the last word */
+  private def first(content: String): String =
+    val word = content.reverse.takeWhile(c => c.isLetterOrDigit || c == '_').reverse
+    labels(content).find(_.startsWith(word)).getOrElse("")
+
+  test("should rank query operators first on a new line"):
+    first(s"${person}wh") shouldBe "where"
+    first(s"${person}where id > 1\nwh") shouldBe "where"
+    first(s"${person}select *\nwh") shouldBe "where"
+    first(s"${person}select name\nli") shouldBe "limit"
+    first(s"${person}  | or") shouldBe "order"
+
+  test("should rank words that continue an expression first on the same line"):
+    first(s"${person}where id > 1 a") shouldBe "and"
+    first(s"${person}select id a") shouldBe "as"
+    first(s"${person}order by id d") shouldBe "desc"
+
+  test("should rank the next word of an if or case first"):
+    first(s"${person}select case wh") shouldBe "when"
+    first(s"${person}select case when id > 1 t") shouldBe "then"
+    first(s"${person}select case\n  when id > 1 then 1\n  wh") shouldBe "when"
+    first(s"${person}select if id > 1 then 1 e") shouldBe "else"
+    // A finished one
+    first(s"${person}select case when id > 1 then 1 else 2\nwh") shouldBe "where"
+
+  test("should rank the word that must follow first"):
+    first(s"${person}group b") shouldBe "by"
+    first(s"${person}left j") shouldBe "join"
+
+  test("should rank tables and models first where a relation is read"):
+    val model = "model selected = {\n  from [[1]] as t(x)\n}\n"
+    Seq("from ", "from a, ", "from a\njoin ", "from a\nleft join ", "from a\nintersect all ")
+      .foreach { q =>
+        labels(s"${model}${q}").head shouldBe "selected"
+      }
+    labels(s"${model}from a\nconcat ").take(3) shouldBe List("from", "select", "with")
+
+  test("should rank a val first among the names after tables and models"):
+    val src = "model b = {\n  from [[1]] as t(x)\n}\nval a = 1\nfrom "
+    labels(src).take(2) shouldBe List("b", "a")
+
+  test("should rank columns first in an expression"):
+    labels(s"${person}select ").take(2) shouldBe List("id", "name")
+    labels(s"${person}where ").take(2) shouldBe List("id", "name")
+
+  test("should rank statement heads first at the start of a statement"):
+    labels("").take(3) shouldBe List("from", "select", "with")
+    labels("-- comment\n").head shouldBe "from"
+    first("m") shouldBe "model"
+
+  test("should start a statement after a complete definition"):
+    first("model mm = {\n  from [[1]] as t(x)\n}\nf") shouldBe "from"
+    first("val v = 1\ns") shouldBe "select"
+    first("/* comment */\nf") shouldBe "from"
+    first("---\ndoc\n---\nf") shouldBe "from"
+    first("from (") shouldBe "from"
+
+  test("should not offer a definition in its own body"):
+    labels("model abc = {\n  from ") shouldNotContain "abc"
+    val head = "model abc = {\n  from "
+    complete(s"${head}\n}", head.length).map(_.label) shouldNotContain "abc"
+    labels("val abc = ") shouldNotContain "abc"
+    labels("val abc = 1\nselect ") shouldContain "abc"
+
+  test("should not offer a val in its own body in a for-loop"):
+    val head = "for x in [1] {\n  val abc = "
+    complete(s"${head}\n}", head.length).map(_.label) shouldNotContain "abc"
+
+  test("should not offer the placeholder name"):
+    Seq("for ", "def ", "type ", "flow ", "select (", "from ").foreach { q =>
+      labels(q).exists(_.startsWith("wv_completion")) shouldBe false
+    }
+    complete("for  in [1] {\n  from [[1]] as t(x)\n}", 4).exists(
+      _.label.startsWith("wv_completion")
+    ) shouldBe false
+
+  test("should offer columns before existing text"):
+    Seq("where " -> "id > 1", "select " -> "id, name", "select " -> "\nlimit 10").foreach {
+      (head, rest) =>
+        val before = s"${person}${head}"
+        complete(s"${before} ${rest}", before.length).map(_.label).take(2) shouldBe
+          List("id", "name")
+    }
+
+  test("should treat a keyword used as a name as a name"):
+    val t = "from [[1, 2]] as t(flow, type)\n"
+    first(s"${t}where flow = 1\nwh") shouldBe "where"
+    first(s"${t}select flow\nwh") shouldBe "where"
+    first(s"${t}where t.type = 1\nwh") shouldBe "where"
+    first(s"${t}select flow as type\nwh") shouldBe "where"
+    first(s"${t}where t.type = 1 a") shouldBe "and"
+
+  test("should not offer columns without a usable name"):
+    complete(s"${person}select (", s"${person}select (".length).exists(i =>
+      i.label.startsWith("<")
+    ) shouldBe false
+    val src = s"${person}select (wv)"
+    complete(src, src.length - 3).exists(_.label.startsWith("<")) shouldBe false
+
+  test("should rank the target of save and describe first"):
+    val model = "model abc = {\n  from [[1]] as t(x)\n}\n;\n"
+    first(s"${person}save t") shouldBe "to"
+    labels(s"${model}from abc\nsave to ").head shouldBe "abc"
+    labels(s"${model}describe ").head shouldBe "abc"
+
+  test("should not offer the word being typed as a column"):
+    labels(s"${person}select n") shouldNotContain "n"
+    labels(s"${person}select name") shouldContain "name"
+    // With the cursor inside the word
+    val src = s"${person}select nope"
+    complete(src, src.length - 2).map(_.label) shouldNotContain "nope"
+
+  test("should offer candidates alphabetically after a broken token"):
+    val all = labels("select \"abc\nfrom ").map(_.toLowerCase)
+    all shouldBe all.sorted
+
+  test("should rank the functions of a type before the aggregates of a column"):
+    val ls = labels("from [['a']] as t(name)\nselect name.")
+    ls.indexOf("upper") < ls.indexOf("arbitrary") shouldBe true
+    ls.indexOf("trim") < ls.indexOf("count") shouldBe true
+    ls.indexOf("concat") < ls.indexOf("upper") shouldBe true
+
 end CompletionProviderTest
