@@ -60,7 +60,7 @@ class ConvertedSqlTest extends UniTest:
             case null =>
               "NULL"
             case v =>
-              s"${v} of ${v.getClass.getSimpleName}"
+              v.toString
           }
         )
         .toList
@@ -73,17 +73,18 @@ class ConvertedSqlTest extends UniTest:
 
   private def same(
       expected: (List[Seq[String]], Seq[Option[String]]),
-      actual: (List[Seq[String]], Seq[Option[String]])
+      actual: (List[Seq[String]], Seq[Option[String]]),
+      onEngine: Boolean
   ): Boolean =
     expected._1 == actual._1 && expected._2.size == actual._2.size &&
-      expected._2.zip(actual._2).forall((e, a) => a.isEmpty || e.map(integer) == a.map(integer))
-
-  // The engine's sums are of 64 bits
-  private def integer(t: String): String =
-    if t == "hugeint" then
-      "integer"
-    else
-      t
+      expected
+        ._2
+        .zip(actual._2)
+        .forall((e, a) =>
+          e == a ||
+            // The engine's sums are of 64 bits, and it has columns without a type
+            (onEngine && (a.isEmpty || (e.contains("hugeint") && a.contains("integer"))))
+        )
 
   private def duckdb(sql: String): Rows =
     val conn = DuckDB.connect()
@@ -97,7 +98,7 @@ class ConvertedSqlTest extends UniTest:
 
   private def check(sql0: String): Unit =
     val sql      = sql0.replace("FROM t", s"FROM ${t}").replace("JOIN u", s"JOIN ${u}")
-    val ordered  = sql.contains("ORDER BY")
+    val ordered  = "ORDER BY [^)]*$".r.findFirstIn(sql).isDefined
     val expected = show(duckdb(sql), ordered)
     val flow     = toFlow(sql)
     val engine   =
@@ -106,13 +107,13 @@ class ConvertedSqlTest extends UniTest:
         val rel       = GenSQL.expand(EngineTPCHBench.queryOf(r.unit).get, r.context)
         show(DifferentialRunner.engineRows(WvletEngine().execute(rel)), ordered)
       }
-    if !same(expected, engine) then
+    if !same(expected, engine, onEngine = true) then
       fail(s"engine: ${flow}\n${engine}\nexpected ${expected}")
     val generated =
       compiled(flow, DBType.DuckDB) { r =>
         show(duckdb(GenSQL.generateSQL(r.unit)(using r.context)), ordered)
       }
-    if !same(expected, generated) then
+    if !same(expected, generated, onEngine = false) then
       fail(s"generated: ${flow}\n${generated}\nexpected ${expected}")
 
   private val queries = List(
@@ -178,6 +179,9 @@ class ConvertedSqlTest extends UniTest:
     "SELECT p, count(*) FROM t GROUP BY p HAVING sum(a) IS DISTINCT FROM 3",
     "SELECT a, sum(a) OVER (PARTITION BY a IS DISTINCT FROM b) IS DISTINCT FROM 3 FROM t",
     // USING
+    "WITH k AS (SELECT 1 AS m, 7 AS c UNION ALL SELECT 3, 9), v AS (SELECT 1 AS m, 5 AS e), x AS (SELECT 100 AS w), y AS (SELECT 1 AS o UNION ALL SELECT 2) SELECT o, c, e, w FROM y, (k JOIN v USING (m)), x",
+    "WITH k AS (SELECT 1 AS m, 7 AS c UNION ALL SELECT 3, 9), v AS (SELECT 1 AS m, 5 AS e), x AS (SELECT 100 AS w), y AS (SELECT 1 AS o UNION ALL SELECT 2) SELECT o, c, e, w FROM y CROSS JOIN (k JOIN v USING (m)), x",
+    "WITH k AS (SELECT 1 AS m, 7 AS c UNION ALL SELECT 3, 9), v AS (SELECT 1 AS m, 5 AS e), x AS (SELECT 100 AS w), y AS (SELECT 1 AS o UNION ALL SELECT 2) SELECT c, e, w FROM k JOIN v USING (m), x",
     "SELECT c, w FROM t JOIN u USING (a, b), (values (100), (200)) v(w)",
     "SELECT c, v.w FROM t JOIN u USING (a), (values (100), (200)) v(w)",
     "SELECT c, w FROM t JOIN u USING (a, b) CROSS JOIN (values (100), (200)) v(w)",

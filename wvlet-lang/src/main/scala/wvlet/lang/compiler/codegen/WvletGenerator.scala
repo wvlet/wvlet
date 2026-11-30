@@ -948,6 +948,9 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
         j.cond match
           case _: JoinOnTheSameColumns =>
             true
+          case NoJoinCriteria | _: NaturalJoin =>
+            // Its right side is printed last
+            endsWithKeys(j.right)
           case _ =>
             false
       case _ =>
@@ -968,6 +971,7 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
   /** The name of a type in the SQL of a template, which is not translated for the database later */
   private def sqlTypeName(t: DataType): String =
     def isTrino = config.sqlDBType == DBType.Trino
+    def isHive  = config.sqlDBType == DBType.Hive
     t match
       case DataType.ByteType =>
         "tinyint"
@@ -977,13 +981,13 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
         "integer"
       case DataType.LongType =>
         "bigint"
-      case DataType.FloatType | DataType.RealType =>
+      case DataType.FloatType | DataType.RealType if !isHive =>
         "real"
-      case DataType.StringType if config.sqlDBType == DBType.Hive =>
+      case DataType.StringType if isHive =>
         "string"
       case DataType.StringType =>
         "varchar"
-      case DataType.BinaryType =>
+      case DataType.BinaryType if !isHive =>
         "varbinary"
       case t: DataType.TimestampType =>
         // Its own name has no time zone
@@ -994,7 +998,7 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
           else
             ""
         s"${t.typeName.name}${precision}${zone}"
-      case DataType.ArrayType(e) =>
+      case DataType.ArrayType(e) if !isHive =>
         if isTrino then
           s"array(${sqlTypeName(e)})"
         else
