@@ -64,6 +64,8 @@ Run one spec file with `./sbt "runnerJVM/testOnly *RunnerSpecBasic -- spec:basic
 - The files aren't SQLite's word everywhere: DataFusion replaced results by its own errors, types, and in places values. Queries that expect its errors are skipped.
 - `SltAccepted` holds the differences that don't fail, each with a narrow rule, a reason, and a ceiling in `SltFloors` that only goes down. Adding one needs the maintainer's approval.
 
+`SqliteFlowLogicTest` runs the same files with each query converted to Wvlet (`WvletGenerator`) before the engine gets it. The rows are still the file's, so they check the converter and the parser and typer of flow queries; DuckDB, the second opinion, gets the file's SQL. It has its own floors and report (`sqlite-flow.txt`), the same accepted differences, and a job of its own in the weekly workflow (`-f corpus=SqliteFlow`). Most converted queries are `from`, `where`, `select`, so forms that only Wvlet has need tests of their own.
+
 ### DuckDB's files
 
 `DuckDBLogicTest` runs DuckDB's own `test/sql` at the tag of the DuckDB that the tests run on (bump both together, and sort what differs anew). The same runner, with these differences:

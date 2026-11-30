@@ -11,7 +11,7 @@ on:
       corpus:
         description: 'The corpus to run'
         type: choice
-        options: [all, SQLite, DuckDB]
+        options: [all, SQLite, SqliteFlow, DuckDB]
         default: all
 
 permissions:
@@ -25,7 +25,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        corpus: ${{ fromJSON((!inputs.corpus || inputs.corpus == 'all') && '["SQLite", "DuckDB"]' || format('["{0}"]', inputs.corpus)) }}
+        corpus: ${{ fromJSON((!inputs.corpus || inputs.corpus == 'all') && '["SQLite", "SqliteFlow", "DuckDB"]' || format('["{0}"]', inputs.corpus)) }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-java@v6
@@ -34,7 +34,7 @@ jobs:
           java-version: '25'
       - uses: ./.github/actions/sbt-cache
       - name: Run
-        run: ./sbt "engineJVM/testOnly *.${{ matrix.corpus == 'SQLite' && 'Sqlite' || 'DuckDB' }}LogicTest"
+        run: ./sbt "engineJVM/testOnly *.${{ matrix.corpus == 'SQLite' && 'Sqlite' || matrix.corpus }}LogicTest"
         env:
           WVLET_SLT_FULL: '1'
       - uses: actions/upload-artifact@v7

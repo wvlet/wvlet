@@ -247,6 +247,40 @@ class SltRunnerTest extends UniTest:
     query("SELECT a / 2 FROM t1", "0\n1\n5") shouldBe "none"
   }
 
+  test("run the queries as Wvlet, against the file's rows") {
+    SqliteFlowDialect.toFlow("SELECT a FROM t WHERE a > 1").linesIterator.toList shouldBe
+      List("from t", "where a > 1", "select a")
+    val unit = SqliteFlowDialect.engineUnit("SELECT a FROM t")
+    (unit.isSQL, SqliteDialect.engineUnit("SELECT a FROM t").isSQL) shouldBe (false, true)
+
+    def flow(query: String, rows: String, fault: String => String = identity): SltOutcome =
+      val out  = scala.collection.mutable.ListBuffer.empty[SltOutcome]
+      val file =
+        s"""statement ok
+           |CREATE TABLE t(a INTEGER, b INTEGER)
+           |
+           |statement ok
+           |INSERT INTO t VALUES (1, 10), (2, 20)
+           |
+           |query I rowsort
+           |${query}
+           |----
+           |${rows}
+           |""".stripMargin
+      SltRunner(SqliteFlowDialect, fault = fault).run("test", file)(r => out += r.outcome)
+      out.toList match
+        case List(o) =>
+          o
+        case other =>
+          fail(s"Not one query: ${other}")
+    flow("SELECT - - a FROM t", "1\n2") shouldBe SltOutcome.Compared
+    flow("SELECT CAST(a + b AS INTEGER) FROM t", "11\n22") shouldBe SltOutcome.Compared
+    flow("SELECT a FROM t", "1\n3").label shouldBe "only the file differs"
+    // What is lost on the way to the engine
+    flow("SELECT a FROM t WHERE a > 1", "2", _.replace(" WHERE a > 1", "")).label shouldBe
+      "rows differ"
+  }
+
   test("notice every wrong value in the sample") {
     // Any value of a file replaced: not one query may count as evidence
     val files    = SltFiles(SltCorpus.sqliteSample, SqliteDialect.suffixes)
