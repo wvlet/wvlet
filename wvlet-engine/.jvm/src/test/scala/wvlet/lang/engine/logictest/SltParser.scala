@@ -94,13 +94,13 @@ object SltRecord:
       case "!=" | "<>" =>
         a != b
       case "<" =>
-        a.toLong < b.toLong
+        a.toLongOption.zip(b.toLongOption).exists(_ < _)
       case ">" =>
-        a.toLong > b.toLong
+        a.toLongOption.zip(b.toLongOption).exists(_ > _)
       case "<=" =>
-        a.toLong <= b.toLong
+        a.toLongOption.zip(b.toLongOption).exists(_ <= _)
       case _ =>
-        a.toLong >= b.toLong
+        a.toLongOption.zip(b.toLongOption).exists(_ >= _)
 
   /** Replace a loop's variable in a record */
   def substitute(r: SltRecord, variable: String, value: String): SltRecord =
@@ -211,7 +211,7 @@ object SltParser:
         else
           words match
             case (c @ ("skipif" | "onlyif")) :: db :: _ =>
-              conditions :+= (c, db)
+              conditions ++= db.split("&&").map(c -> _)
             case _ =>
               words match
                 case "endloop" :: Nil if loop.isDefined =>
@@ -284,9 +284,14 @@ object SltParser:
             QueryError(at, sql, conditions, notes)
           case "statement" :: _ :: connection :: Nil if duckdb && words(1) != "debug" =>
             // Which of several transactions sees what isn't followed
-            body()
+            val sql = body()
             result()
-            Unknown(at, s"connection ${connection}")
+            val inside =
+              if words(1) == "error" then
+                Seq(Statement(at, StatementResult.Error, sql))
+              else
+                Nil
+            Unknown(at, s"connection ${connection}", inside)
           case "query" :: Types() :: rest if rest.size <= 2 =>
             val sql  = body()
             val rows = result()
@@ -388,8 +393,8 @@ object SltParser:
           case _ =>
             acc :+ v
       }
-    Option.unless(out.exists(v => v.startsWith("<") || v.startsWith("$") || v.contains("getvar")))(
-      out
-    )
+    Option.unless(
+      out.exists(v => v.matches("<\\w+>") || v.startsWith("$") || v.contains("getvar"))
+    )(out)
 
 end SltParser

@@ -26,6 +26,7 @@ object DuckDBDialect extends SltDialect:
   def format: SltFormat     = SltFormat.DuckDB
 
   override def fileIsDuckDBs: Boolean = true
+  override def timeoutMillis: Long    = 60000
 
   // "true" is a condition on a loop's variable that holds
   def databases: Set[String]       = Set("duckdb", "true")
@@ -100,7 +101,9 @@ object DuckDBDialect extends SltDialect:
       .r
 
   /** The setting a statement changes, and whether it is reset, unless a query means the same */
-  def setting(sql: String): Option[(String, Boolean)] = Setting
+  def settings(sql: String): List[(String, Boolean)] = statements(sql).flatMap(setting)
+
+  private def setting(sql: String): Option[(String, Boolean)] = Setting
     .findFirstMatchIn(sql)
     .map(m => (m.group(1).toLowerCase, m.group(2).toLowerCase))
     .flatMap {
@@ -122,24 +125,47 @@ object DuckDBDialect extends SltDialect:
   private val Default =
     ("(?i)(calendar\\W+gregorian\\b|timezone\\W+UTC\\b|default_null_order\\W+nulls_last)").r
 
-  private val comments = "(?s)--[^\\n]*|/\\*.*?\\*/".r
-  private val text     = "(?s)'(?:[^']|'')*'".r
-  private val Read     = "(?i)^[\\s(]*(select|with|from|values|table|pivot|unpivot)\\b".r
-  private val Change   =
+  // Possessive, since Java's regexes recurse. A doubled quote is two strings side by side
+  // In one pass: a comment's start in a string isn't one, nor a quote in a comment
+  private val Tokens = (
+    "(?s)(--[^\\n]*|/\\*.*?\\*/)|[eE]'[^'\\\\]*+(?:\\\\.[^'\\\\]*+)*+'|'[^']*+'|" +
+      "\"[^\"]*+\"|\\$(\\w*)\\$.*?\\$\\2\\$"
+  ).r
+
+  /** The text without comments, and with nothing in its strings and quoted names */
+  private def bare(sql: String): String = Tokens.replaceAllIn(
+    sql,
+    m =>
+      if m.group(1) != null then
+        " "
+      else
+        "x"
+  )
+
+  private def statements(sql: String): List[String] =
+    val quoted = Tokens.findAllMatchIn(sql).map(m => (m.start, m.end)).toList
+    val cuts   =
+      sql
+        .indices
+        .filter(i => sql(i) == ';' && !quoted.exists((from, to) => from <= i && i < to))
+        .toList
+    (-1 :: cuts).zip(cuts :+ sql.length).map((from, to) => sql.substring(from + 1, to))
+
+  private val Read   = "(?i)^[\\s(]*(select|with|from|values|table|pivot|unpivot)\\b".r
+  private val Change =
     "(?i)\\b(insert\\s+into|update\\s+\\S+\\s+set|delete\\s+from|merge\\s+into)\\b".r
 
   /** Whether a text only reads. DuckDB's files also give statements as queries, e.g. EXPLAIN */
   def isRead(sql: String): Boolean =
-    val bare = text.replaceAllIn(comments.replaceAllIn(sql, " "), "''")
-    Read.findFirstIn(bare).isDefined && Change.findFirstIn(bare).isEmpty &&
-    !bare.trim.stripSuffix(";").contains(';')
+    val b = bare(sql)
+    Read.findFirstIn(b).isDefined && Change.findFirstIn(b).isEmpty &&
+    !b.trim.stripSuffix(";").contains(';')
 
   /** The text with strings and what is in parentheses left out */
   private def outside(sql: String): String =
-    val bare  = text.replaceAllIn(comments.replaceAllIn(sql, " "), "''")
     val sb    = StringBuilder()
     var depth = 0
-    bare.foreach { c =>
+    sql.foreach { c =>
       if c == '(' then
         depth += 1
       else if c == ')' then
@@ -150,7 +176,16 @@ object DuckDBDialect extends SltDialect:
     sb.result()
 
   /** Whether the rows of the whole query have an order */
-  def ordered(sql: String): Boolean = "(?i)\\border\\s+by\\b".r.findFirstIn(outside(sql)).isDefined
+  def ordered(sql: String): Boolean =
+    @scala.annotation.tailrec
+    def whole(s: String): Boolean =
+      val out = outside(s).trim
+      if out.isEmpty && s.startsWith("(") && s.endsWith(")") then
+        // All of it is in parentheses
+        whole(s.drop(1).dropRight(1).trim)
+      else
+        "(?i)\\border\\s+by\\b".r.findFirstIn(out).isDefined
+    whole(bare(sql).trim.stripSuffix(";").trim)
 
   /** What the files' values stand for: how DuckDB's own runner reads them (result_helper.cpp) */
   def compare(q: SltRecord.Query, types: Seq[String], rows: Seq[Seq[String]]): Option[String] =
@@ -180,7 +215,9 @@ object DuckDBDialect extends SltDialect:
             lines.flatMap(_.stripSuffix("\t").split("\t", -1))
           else
             lines
-        if expected.size != values.size then
+        if rowwise && lines.exists(_.stripSuffix("\t").split("\t", -1).size != width) then
+          Some(s"a line that isn't of ${width} values")
+        else if expected.size != values.size then
           Some(s"${expected.size} values expected, but DuckDB has ${values.size}")
         else
           values

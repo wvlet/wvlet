@@ -72,11 +72,12 @@ class DuckDBLogicTest extends UniTest:
       else
         SltFloors.duckdbSample
     SltFloors.below(report.compared, floors) shouldBe Nil
-    val names    = files.names.map(_.stripSuffix(".gz")).toSet
-    val ceilings = SltKnown.ceilings(names)
-    SltFloors.above(report.accepted, ceilings) shouldBe Nil
-    // What is fixed must leave the list
-    ceilings.filter((cause, n) => report.accepted.getOrElse(cause, 0) < n) shouldBe Map.empty
+    // What is fixed must leave the list. A whole run must see all of it
+    val names = files.names.map(_.stripSuffix(".gz")).toSet
+    SltKnown.unlike(
+      SltKnown.entries.filter(e => full || names(e.file)),
+      report.differenceCounts
+    ) shouldBe Nil
   }
 
   test("replay one query") {
@@ -86,7 +87,11 @@ class DuckDBLogicTest extends UniTest:
         val files        = SltFiles(root, DuckDBDialect.suffixes)
         val name         = files.names.find(_.stripSuffix(".gz") == file).get
         var found        = 0
-        SltRunner(DuckDBDialect).run(file, files.text(name), Some(line)) { r =>
+        SltRunner(DuckDBDialect, DuckDBDialect.timeoutMillis).run(
+          file,
+          files.text(name),
+          Some(line)
+        ) { r =>
           found += 1
           println(s"${at}: ${r.outcome.label}: ${r.outcome.detail}\n${r.sql}")
         }

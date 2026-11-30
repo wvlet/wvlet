@@ -455,6 +455,52 @@ class SltRunnerTest extends UniTest:
       false
   }
 
+  test("not be fooled by strings, parentheses, or columns that can't be compared") {
+    DuckDBDialect.ordered("SELECT a FROM t WHERE b <> '--' ORDER BY a") shouldBe true
+    DuckDBDialect.ordered("SELECT a FROM t -- ORDER BY a") shouldBe false
+    DuckDBDialect.ordered("SELECT a FROM t WHERE b = 'ORDER BY'") shouldBe false
+    DuckDBDialect.ordered("(SELECT a FROM t ORDER BY a DESC LIMIT 3);") shouldBe true
+    DuckDBDialect.ordered("SELECT * FROM (SELECT a FROM t ORDER BY a)") shouldBe false
+    DuckDBDialect.ordered("SELECT ')' FROM t ORDER BY a") shouldBe true
+    DuckDBDialect.isRead("SELECT 'a; delete from t'") shouldBe true
+    DuckDBDialect.isRead("SELECT 1; DELETE FROM t") shouldBe false
+    DuckDBDialect.settings("SET threads = 1; SET default_null_order = 'nulls_first'") shouldBe
+      List("default_null_order" -> false)
+    // A column of dates in a list, which isn't compared, beside one that is
+    val q    = s"${two}query IT\nSELECT count(*), list(DATE '2020-01-01') FROM t1\n----\n3\t"
+    val rows = "[2020-01-01, 2020-01-01, 2020-01-01]\n"
+    def label(fault: String => String) = duckdb(q + rows, fault).map(_.takeWhile(_ != ':'))
+    label(identity) shouldBe List("skipped")
+    label(_.replace("count(*)", "count(*) + 1")) shouldBe List("rows differ")
+    // Beyond the rows that the message shows
+    def long(n: Int) = duckdb(
+      s"query I\nSELECT a FROM (VALUES (1), (2), (3), (4), (5)) t(a) ORDER BY a\n----\n1\n2\n3\n4\n5\n",
+      _.replace("(5)", s"(${n})")
+    )
+    long(5) shouldBe List("compared: ")
+    long(6) == long(7) shouldBe false
+    duckdb(s"${two}query T\nSELECT b AS uuid FROM t1 WHERE a = 1\n----\nx\n") shouldBe
+      List("compared: ")
+    duckdb(s"mode skip\n\nrequire httpfs\n\nmode unskip\n\nquery I\nSELECT 1\n----\n1\n") shouldBe
+      List("compared: ")
+    duckdb(s"${two}halt\n\nstatement error\nSELECT x FROM t1\n----\n") shouldBe
+      List("skipped: after halt")
+    duckdb("foreach op < >=\n\nquery I\nSELECT 1 {op} 2\n----\n1\n\nendloop\n").size shouldBe 2
+    duckdb("loop i 0 3\n\nskipif i>=1&&i<=1\nquery I\nSELECT 1\n----\n1\n\nendloop\n").count(
+      _ == "compared: "
+    ) shouldBe 0
+  }
+
+  test("see every entry of the list that a run doesn't") {
+    val a = SltKnown.Entry("c", "f.test", 1, "rows differ", "k1", 4)
+    val b = SltKnown.Entry("c", "f.test", 2, "rows differ", "k2", 1)
+    SltKnown.unlike(List(a, b), Map(a.place -> 4, b.place -> 1)) shouldBe Nil
+    // The cause's total is the same
+    SltKnown.unlike(List(a, b), Map(a.place -> 5)).size shouldBe 2
+    SltKnown.unlike(List(a, a), Map(a.place -> 4)).size shouldBe 1
+    SltKnown.unlike(Nil, Map(a.place -> 1)).size shouldBe 1
+  }
+
   test("know a difference of DuckDB's files only as it was seen") {
     val r    = SltResult("f.test", 3, "select 1", SltOutcome.Differs("x"))
     val path = java.nio.file.Files.createTempFile("known", ".tsv")

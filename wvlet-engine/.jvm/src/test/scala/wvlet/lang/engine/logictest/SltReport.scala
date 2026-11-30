@@ -160,6 +160,9 @@ class SltReport:
 
   end summary
 
+  def differenceCounts: Map[(String, Int, String, String), Int] =
+    differences.view.mapValues(_._1).toMap
+
   /** The entries [[SltKnown]] would have, with the cause it has, and the SQL and the detail */
   def writeDifferences(path: Path): Unit =
     def field(s: String) = s.replaceAll("\\s+", " ")
@@ -308,7 +311,7 @@ class SltFiles(root: Path, suffixes: Seq[String]):
 
   def run(dialect: SltDialect, names: Seq[String] = names): SltReport =
     val report = SltReport()
-    val runner = SltRunner(dialect)
+    val runner = SltRunner(dialect, dialect.timeoutMillis)
     names.foreach(n => runner.run(n.stripSuffix(".gz"), text(n))(report.add))
     report
 

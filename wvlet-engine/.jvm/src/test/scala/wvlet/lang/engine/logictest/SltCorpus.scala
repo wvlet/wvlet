@@ -130,6 +130,12 @@ object SltFloors:
       .linesIterator
       .filterNot(_.startsWith("#"))
       .map(_.split("\t").toList)
+      .map {
+        case row @ (("full" | "sample") :: _ :: n :: Nil) if n.toIntOption.isDefined =>
+          row
+        case other =>
+          throw IllegalArgumentException(s"Not a floor: ${other}")
+      }
       .toList
 
   private def duckdbFloors(run: String): Map[String, Int] =

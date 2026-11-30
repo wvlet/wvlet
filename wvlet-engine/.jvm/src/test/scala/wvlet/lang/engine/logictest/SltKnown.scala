@@ -24,14 +24,15 @@ import scala.jdk.CollectionConverters.*
   * fails
   */
 object SltKnown:
-  case class Entry(cause: String, file: String, line: Int, label: String, key: String, count: Int)
+  case class Entry(cause: String, file: String, line: Int, label: String, key: String, count: Int):
+    def place: (String, Int, String, String) = (file, line, label, key)
 
   private val path = Path.of("wvlet-engine/.jvm/src/test/resources/logic-tests/duckdb-known.tsv")
 
   lazy val entries: List[Entry] = read(path)
 
   private lazy val causes: Map[(String, Int, String, String), String] =
-    entries.map(e => (e.file, e.line, e.label, e.key) -> e.cause).toMap
+    entries.map(e => e.place -> e.cause).toMap
 
   def read(path: Path): List[Entry] = Files
     .readAllLines(path)
@@ -54,8 +55,14 @@ object SltKnown:
 
   def causeOf(r: SltResult): Option[String] = causes.get((r.file, r.line, r.outcome.label, key(r)))
 
-  /** How often each cause may be seen in the files that ran */
-  def ceilings(files: String => Boolean): Map[String, Int] =
-    entries.filter(e => files(e.file)).groupMapReduce(_.cause)(_.count)(_ + _)
+  /** What a run saw more or less often than the list says, entry by entry */
+  def unlike(entries: List[Entry], seen: Map[(String, Int, String, String), Int]): List[String] =
+    val twice = entries.groupBy(_.place).filter(_._2.size > 1).keys.map(p => s"listed twice: ${p}")
+    val known = entries.map(e => e.place -> e.count).toMap
+    val other = (known.keySet ++ seen.keySet)
+      .toList
+      .filter(p => known.getOrElse(p, 0) != seen.getOrElse(p, 0))
+      .map(p => s"${p}: ${known.getOrElse(p, 0)} listed, ${seen.getOrElse(p, 0)} seen")
+    (twice.toList ++ other).sorted
 
 end SltKnown
