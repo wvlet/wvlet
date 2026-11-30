@@ -112,6 +112,17 @@ class PlaygroundChecksTest extends UniTest:
     out.debugBlocks.head.result.isLeft shouldBe true
   }
 
+  test("should check the error that a test expects") {
+    def statuses(test: String) = engine
+      .run(s"from [['x']] as t(a)\nselect a::int as b\ntest ${test}")
+      .tests
+      .map(_.status)
+    statuses("_.error should contain 'ould not convert'") shouldBe Seq(TestStatus.Passed)
+    statuses("_.error should contain 'other'") shouldBe Seq(TestStatus.Failed)
+    statuses("_.error should not contain 'other'") shouldBe Seq(TestStatus.Failed)
+    statuses("_.size should be 0") shouldBe Seq(TestStatus.Failed)
+  }
+
   test("should run a plain query without checks") {
     val out = engine.run("from region")
     out.checks shouldBe Nil

@@ -41,6 +41,17 @@ object TestEvaluator:
       }
     found
 
+  /** Whether a test expects the query before it to fail */
+  def readsError(test: TestRelation): Boolean =
+    var found = false
+    test
+      .testExpr
+      .traverseExpressions {
+        case DotRef(i: Identifier, name, _, _) if i.fullName == "_" && name.leafName == "error" =>
+          found = true
+      }
+    found
+
   // How much of a value a message shows: elements of a list, and characters of a text
   private val MaxShownElements = 40
   private val MaxShownChars    = 4000
@@ -141,8 +152,45 @@ object TestEvaluator:
       lastResult match
         case t: TableRows =>
           t
+        case ErrorResult(e) =>
+          unsupported(s"The query failed: ${TestedError.textOf(e)}")
         case _ =>
           unsupported("No query result to test")
+
+    // The error must be stated: a negated test would pass on any other error
+    def errorTest(e: Expression): QueryResult =
+      val (exact, right) =
+        e match
+          case ShouldExpr(TestType.ShouldBe, ErrorRef(), s: StringLiteral, _) =>
+            (true, s.unquotedValue.trim)
+          case ShouldExpr(TestType.ShouldContain, ErrorRef(), s: StringLiteral, _) =>
+            (false, s.unquotedValue.trim)
+          case _ =>
+            unsupported("Use _.error should contain 'text', or _.error should be 'text'")
+      if right.isEmpty then
+        unsupported("The expected error must have a text")
+      lastResult match
+        case ErrorResult(error) =>
+          val text = TestedError.textOf(error)
+          val same =
+            if exact then
+              text == right
+            else
+              text.contains(right)
+          if same then
+            TestSuccess(cmpMsg("was the error of", text, right), e.sourceLocation)
+          else if exact then
+            TestFailure(cmpMsg("was not equal to", text, right), e.sourceLocation)
+          else
+            TestFailure(cmpMsg("did not contain", text, right), e.sourceLocation)
+        case _: TableRows =>
+          TestFailure(
+            s"The query succeeded, but its error was expected: ${right}",
+            e.sourceLocation
+          )
+        case _ =>
+          unsupported("No query to test")
+    end errorTest
 
     def allRows: TableRows =
       if table.isTruncated then
@@ -428,11 +476,23 @@ object TestEvaluator:
           v
 
     try
-      eval(test.testExpr)
+      if readsError(test) then
+        errorTest(test.testExpr)
+      else
+        eval(test.testExpr)
     catch
       case e: WvletLangException =>
         TestFailure(e.getMessage, test.sourceLocation)
 
   end evaluate
+
+  /** `_.error` */
+  private object ErrorRef:
+    def unapply(e: Expression): Boolean =
+      e match
+        case DotRef(i: Identifier, name, _, _) =>
+          i.fullName == "_" && name.leafName == "error"
+        case _ =>
+          false
 
 end TestEvaluator
