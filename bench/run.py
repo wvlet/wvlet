@@ -8,7 +8,9 @@ import fcntl
 import hashlib
 import json
 import os
+import queue
 import re
+import select
 import shlex
 import shutil
 import signal
@@ -28,6 +30,8 @@ HIGH_LOAD = 12
 # Times a JVM is run again because a foreign JVM ran next to it
 FOREIGN_RETRIES = 2
 BUSY = 75  # the agent's exit code when a foreign JVM is on the host
+# The driver writes a line to its agents every HEARTBEAT seconds; an agent ends after SILENCE seconds without one
+HEARTBEAT, SILENCE = 10, 120
 
 
 # ---- cells ----
@@ -407,18 +411,37 @@ def setup_of(host):
 
 
 def agent(a):
-    """Run under flock: say READY, read one job from stdin, and run it. Ends with the connection"""
+    """Take the host's lock, say READY, read one job from stdin, and run it. Ends with its driver, also while it
+    waits for the lock: stdin closes, or the driver's heartbeat (an empty line) stops coming"""
     kit, jdk = Path(a.kit), json.loads(a.host)
     digest = kit_hash(kit)
+    lines, children = queue.Queue(), []
+
+    def follow_driver():
+        pending = b""
+        while select.select([0], [], [], SILENCE)[0]:
+            data = os.read(0, 4096)
+            if not data:
+                break
+            *done, pending = (pending + data).split(b"\n")
+            for l in done:
+                if l.strip():
+                    lines.put(l.decode())
+        for p in children:
+            p.kill()
+            p.wait()
+        # Nothing was recorded, so the job runs again; the lock goes with this process
+        os._exit(1)
+
+    threading.Thread(target=follow_driver, daemon=True).start()
+    lock = os.open(jdk["lock"], os.O_RDWR | os.O_CREAT, 0o666)
+    fcntl.flock(lock, fcntl.LOCK_EX)
     others = foreign_jvms()
     if others:
         print(f"FOREIGN {' '.join(others)}", flush=True)
-        sys.exit(BUSY)
+        os._exit(BUSY)
     print(f"READY {digest}", flush=True)
-    line = sys.stdin.readline()
-    if not line.strip():
-        return
-    job = json.loads(line)
+    job = json.loads(lines.get())
     cell = Cell(job["line"], job["screen"])
     jdir = Path(job["out"]) / "cells" / cell.id / f"jvm-{job['jvm']}"
     shutil.rmtree(jdir, ignore_errors=True)
@@ -431,16 +454,6 @@ def agent(a):
     def die_with_parent():
         ctypes.CDLL(None).prctl(1, signal.SIGKILL)
 
-    lost = threading.Event()
-
-    def follow_driver():
-        # stdin ends when the driver or the connection is gone
-        while os.read(0, 4096):
-            pass
-        lost.set()
-
-    threading.Thread(target=follow_driver, daemon=True).start()
-
     def java(mode, flags, timeout):
         env = {k: v for k, v in os.environ.items() if not k.startswith(("WVLET_", "JAVA_TOOL", "JDK_JAVA", "_JAVA_OPTIONS"))}
         seen, t0 = set(), time.time()
@@ -451,9 +464,8 @@ def agent(a):
                                  cwd=kit, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
                                  preexec_fn=die_with_parent)
 
+            children[:] = [p]
             while p.poll() is None:
-                if lost.is_set():
-                    p.kill()
                 seen.update(foreign_jvms((p.pid,)))
                 if time.time() - t0 > timeout:
                     p.kill()
@@ -472,16 +484,24 @@ def agent(a):
     check_rc = java("check", [], 3600)[0] if rc == 0 else -1
     if check_rc == 0 and all(c["ok"] == "true" for c in read_tsv(jdir / "contents.tsv")):
         shutil.rmtree(jdir / "dumps")
-    # A job cut off by its driver is not a result
-    if not lost.is_set():
-        write_json(jdir / "status.json", {"rc": rc, "check_rc": check_rc, "foreign": " ".join(seen), "kit": digest,
-                                          "host": jdk["name"], "setup": setup_of(jdk), "line": job["line"], "seconds": time.time() - start})
-        print("DONE", flush=True)
+    write_json(jdir / "status.json", {"rc": rc, "check_rc": check_rc, "foreign": " ".join(seen), "kit": digest,
+                                      "host": jdk["name"], "setup": setup_of(jdk), "line": job["line"],
+                                      "seconds": time.time() - start})
+    print("DONE", flush=True)
     # The thread still reads stdin
     os._exit(0)
 
 
 # ---- the two-host driver (on the first host, so that it survives the build machine's connection) ----
+
+def hang_up(p, writing):
+    with writing:
+        try:
+            p.stdin.close()
+        except OSError:
+            pass
+    p.wait()
+
 
 class Driver:
     def __init__(self, a):
@@ -572,20 +592,31 @@ class Driver:
         silent, foreign = 0, 0
         while self.take(host, claim=False):
             err = open(self.out / f"agent-{host['name']}.log", "a")
-            p = self.remote(host, ["flock", host["lock"], "python3", "-B", f"{self.kit}/run.py", "agent",
+            p = self.remote(host, ["python3", "-B", f"{self.kit}/run.py", "agent",
                                    "--kit", str(self.kit), "--host", json.dumps(host)],
                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err, text=True)
             self.log(f"{host['name']}: waiting for the lock")
+            writing = threading.Lock()
+
+            def heartbeat(p=p, writing=writing):
+                while p.poll() is None:
+                    time.sleep(HEARTBEAT)
+                    try:
+                        with writing:
+                            p.stdin.write("\n")
+                            p.stdin.flush()
+                    except (OSError, ValueError):
+                        return
+
+            threading.Thread(target=heartbeat, daemon=True).start()
             first = p.stdout.readline().split()
             if first[:1] == ["READY"] and first[1] != self.digest:
                 self.log(f"{host['name']}: kit {first[1]} is not {self.digest}")
-                p.stdin.close()
-                p.wait()
-                return
+                hang_up(p, writing)
+                raise RuntimeError("another kit")
             job = self.take(host, claim=True) if first[:1] == ["READY"] else None
             if job is None:
-                p.stdin.close()
-                p.wait()
+                hang_up(p, writing)
                 if first[:1] == ["READY"]:
                     continue
                 silent = 0 if first else silent + 1
@@ -599,14 +630,14 @@ class Driver:
             self.log(f"{host['name']}: {cell.id} jvm {jvm} started")
             t0 = time.time()
             try:
-                p.stdin.write(json.dumps({"line": self.lines[cell.id], "screen": self.screen, "out": str(self.out),
-                                          "jvm": jvm}) + "\n")
-                p.stdin.flush()
+                with writing:
+                    p.stdin.write(json.dumps({"line": self.lines[cell.id], "screen": self.screen, "out": str(self.out),
+                                              "jvm": jvm}) + "\n")
+                    p.stdin.flush()
                 p.stdout.read()
-                p.stdin.close()
             except OSError as e:
                 self.log(f"{host['name']}: {e}")
-            p.wait()
+            hang_up(p, writing)
             self.pull(host)
             jdir = self.cdir(cell) / f"jvm-{jvm}"
             status = read_json(jdir / "status.json")
@@ -632,6 +663,12 @@ class Driver:
         # Every host before any thread: nothing may run on when this fails
         for h in self.hosts:
             self.prepare(h)
+        # Every JVM of this name so far, set aside or not: a resume doesn't get a new budget. A JVM killed with its
+        # driver has no status and is not counted
+        done = [read_json(p) for p in (self.out / "cells").glob("*/*jvm*/status.json")]
+        self.spent = sum(d["seconds"] for d in done if d)
+        if self.spent:
+            self.log(f"lock used by earlier runs of this name: {self.spent / 60:.1f} min")
         for i, h in enumerate(self.hosts):
             t = threading.Thread(target=self.worker, args=(h,))
             threads.append(t)
@@ -738,7 +775,7 @@ def main():
     s.add_argument("--kit", required=True)
     s.add_argument("--screen", action="store_true", help="one run per arm: which cells are worth timing")
     s.add_argument("--hosts", help="names of the hosts to use (default: all)")
-    s.add_argument("--lock-minutes", type=float, default=60, help="stop starting JVMs after this much bench lock")
+    s.add_argument("--lock-minutes", type=float, default=60, help="stop starting JVMs after this much bench lock, all submits of the name together")
     s.set_defaults(f=submit)
     w = sub.add_parser("wait", help=wait.__doc__)
     w.add_argument("name")
