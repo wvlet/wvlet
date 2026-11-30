@@ -64,6 +64,17 @@ Run one spec file with `./sbt "runnerJVM/testOnly *RunnerSpecBasic -- spec:basic
 - The files aren't SQLite's word everywhere: DataFusion replaced results by its own errors, types, and in places values. Queries that expect its errors are skipped.
 - `SltAccepted` holds the differences that don't fail, each with a narrow rule, a reason, and a ceiling in `SltFloors` that only goes down. Adding one needs the maintainer's approval.
 
+### DuckDB's files
+
+`DuckDBLogicTest` runs DuckDB's own `test/sql` at the tag of the DuckDB that the tests run on (bump both together, and sort what differs anew). The same runner, with these differences:
+
+- The type letters of these files are only a number of columns, and their values are text. A query runs once on DuckDB, into a temporary table; its text is compared with the file as DuckDB's `result_helper.cpp` does, and then its typed rows with the engine's. So a compared query agrees with the file, but through DuckDB's types: unlike SQLite's files, the file's rows alone don't check the engine.
+- Files of others run in a sandbox: DuckDB may read and write only the run's own folder, and loads no extension.
+- `statement error` with a query is compared: "both fail" is weak evidence, since any error of the engine counts, and "the engine accepts what must fail" is a difference.
+- Skipped, by reason: what isn't a query (it runs, and what it changes is read), queries after a setting that changes what a query means (`DuckDBDialect.harmless` lists those that don't), macros, types of the file, collations, calls that aren't repeatable, and values inside lists that JDBC gives no text for. An unknown directive (`load`, `restart`, named connections, ...) skips the rest of the file, and `DuckDBDialect.excluded` names files that don't end or fill the heap, and `unstable` queries whose result is of the machine. The sample runs in JVMs of its own, so that what other tests left in theirs doesn't matter.
+- Differences are listed one by one in `logic-tests/duckdb-known.tsv`, with their cause and a hash of the query and both results: a difference that changes is a new one. An entry that isn't seen any more fails, so a fix removes its entries in the same PR. `target/logic-tests/duckdb-differences.tsv` has every difference in that form, with the new ones marked, the SQL, and both results. Adding an entry needs the maintainer's approval.
+- Floors are in `duckdb-floors.tsv` and only go up. The whole corpus takes minutes: `WVLET_SLT_FULL=1 ./sbt "engineJVM/testOnly *DuckDBLogicTest"` (`WVLET_SLT_DUCKDB=<folder>` for a copy of `test/sql`). In the weekly workflow it is a job of its own (`-f corpus=DuckDB`).
+
 ## Bug replay and mutants
 
 `replay/run.py` puts known wrong-result bugs and semantic mutants back on main, one at a time, and reports which tests notice. It is run by hand, not in CI; `--generated` runs only the generated queries, and counts only rows that differ or one side failing; see [`replay/README.md`](../replay/README.md) for the commands and [the first baseline](../plans/2026-11-29-bug-replay-baseline.md) for the results.

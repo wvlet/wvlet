@@ -44,6 +44,12 @@ enum SltOutcome(val label: String):
   /** The file's values, in a column of another type class */
   case OtherClass(message: String) extends SltOutcome("same values, other class")
 
+  /** A query that must fail. Any error of the engine counts, so this is weak evidence */
+  case BothFail extends SltOutcome("both fail")
+
+  /** DuckDB rejects the query, as its file says, and the engine returns rows */
+  case Accepted(message: String) extends SltOutcome("the engine accepts what must fail")
+
   /**
     * DuckDB returns the engine's rows, and the file has others. `rule` is the rule of the file's
     * database under which DuckDB returns the file's rows, too
@@ -67,6 +73,8 @@ enum SltOutcome(val label: String):
         rule.map(r => s"${r}: ").getOrElse("") + m
       case Differs(m) =>
         m
+      case Accepted(m) =>
+        m
       case _ =>
         ""
 
@@ -84,6 +92,14 @@ trait SltDialect:
 
   /** The names that skipif and onlyif know this run by */
   def databases: Set[String]
+
+  def format: SltFormat
+
+  /** Whether the files are of the DuckDB that runs the statements */
+  def fileIsDuckDBs: Boolean = false
+
+  /** How long a query may take. The corpus's heavy queries must not depend on the machine */
+  def timeoutMillis: Long = 10000
 
   /** The text of a canonical value ([[DifferentialRunner.canonical]]) */
   def render(value: Any): String
@@ -136,7 +152,14 @@ class SltRunner(
       "slt"
     )
     try
-      Session(conn, dir.toAbsolutePath, file, only, report).run(SltParser.parse(text))
+      if dialect.fileIsDuckDBs then
+        // Statements of others: they read and write this folder only
+        DuckDB.execute(conn, "set autoinstall_known_extensions = false")
+        DuckDB.execute(conn, s"set allowed_directories = ['${dir.toAbsolutePath}']")
+        DuckDB.execute(conn, "set enable_external_access = false")
+      Session(conn, dir.toAbsolutePath, file, only, report).run(
+        SltParser.parse(text, dialect.format)
+      )
     finally
       conn.close()
       Files.walk(dir).sorted(java.util.Comparator.reverseOrder()).forEach(p => Files.delete(p))
@@ -173,8 +196,40 @@ class SltRunner(
 
     private var valuewise = true
 
+    // Settings under which a query means something else, with the reason
+    private val settings = mutable.Map.empty[String, String]
+
+    // Sections between `mode skip` and `mode unskip`
+    private var skipping = 0
+
+    // Tables handed to the engine since the last change
+    private val handed = mutable.Set.empty[String]
+
+    if dialect.fileIsDuckDBs then
+      stopped = DuckDBDialect.excluded.get(file)
+
     def run(records: Seq[SltRecord]): Unit = records.foreach { r =>
       r match
+        // DuckDB reads nothing but mode there
+        case Control(_, "mode", "unskip") if dialect.fileIsDuckDBs && skipping > 0 =>
+          skipping -= 1
+        case Control(_, "mode", "skip") if dialect.fileIsDuckDBs =>
+          skipping += 1
+        case _ if skipping > 0 && stopped.isEmpty =>
+          SltRunner
+            .queries(List(r))
+            .foreach((line, sql) => done(line, sql, SltOutcome.Skipped("mode skip")))
+        case s: Statement if stopped.isDefined =>
+          if failsAsQuery(s) then
+            done(s.line, s.sql, SltOutcome.Skipped(stopped.get))
+        case l: Loop if dialect.fileIsDuckDBs =>
+          // DuckDB reads modes once, not per round
+          val before = skipping
+          l.values
+            .foreach { v =>
+              skipping = before
+              run(l.body.map(substitute(_, l.variable, v)))
+            }
         case l: Loop =>
           l.values.foreach(v => run(l.body.map(substitute(_, l.variable, v))))
         case q: Query if stopped.isDefined =>
@@ -183,11 +238,63 @@ class SltRunner(
           done(q.line, q.sql, SltOutcome.Skipped(stopped.get))
         case u: Unknown if stopped.isDefined =>
           run(u.inside)
+        case Control(_, "ignored", _) if dialect.fileIsDuckDBs =>
+          ()
         case _ if stopped.isDefined =>
           ()
         case s: Statement =>
-          if !excluded(s.conditions) then
-            statement(s)
+          if excluded(s.conditions) then
+            if failsAsQuery(s) then
+              done(s.line, s.sql, SltOutcome.Skipped(excludedBy(s.conditions).get))
+          else if failsAsQuery(s) then
+            if only.forall(_ == s.line) then
+              done(s.line, s.sql, stoppable(mustFail(dialect.rewrite(replaced(s.sql)))))
+          else if !DuckDBDialect.logs(s.sql) then
+            stoppable {
+              statement(s.copy(sql = replaced(s.sql)))
+              SltOutcome.Compared
+            }
+          else
+            // It would fill the output, and the files ask for its lines
+            stopped = Some("after a statement that logs")
+        case q: Query if dialect.fileIsDuckDBs =>
+          if excluded(q.conditions) then
+            done(q.line, q.sql, SltOutcome.Skipped(excludedBy(q.conditions).get))
+          else
+            val sql  = replaced(q.sql)
+            val read = DuckDBDialect.isRead(sql)
+            // The others may change what later queries read
+            if !read && DuckDBDialect.logs(sql) then
+              stopped = Some("after a statement that logs")
+              done(q.line, q.sql, SltOutcome.Skipped(stopped.get))
+            else if !read then
+              stoppable {
+                statement(Statement(q.line, StatementResult.Ok, sql))
+                SltOutcome.Compared
+              }
+              done(
+                q.line,
+                q.sql,
+                SltOutcome.Skipped(s"not a query: ${sql.trim.takeWhile(_.isLetter).toUpperCase}")
+              )
+            else if only.forall(_ == q.line) || Session.Volatile.findFirstIn(sql).isDefined then
+              done(
+                q.line,
+                q.sql,
+                stoppable(
+                  ownQuery(
+                    q.copy(expected =
+                      q.expected match
+                        case Expected.Lines(ls) =>
+                          Expected.Lines(ls.map(replaced))
+                        case h =>
+                          h
+                    ),
+                    sql
+                  )
+                )
+              )
+            end if
         case q: Query =>
           if only.forall(_ == q.line) then
             val o =
@@ -195,17 +302,7 @@ class SltRunner(
                 case Some(reason) =>
                   SltOutcome.Skipped(reason)
                 case None =>
-                  try
-                    query(q)
-                  catch
-                    case e: IllegalStateException =>
-                      // Its thread still uses the engine: later results couldn't be trusted
-                      stopped = Some("after a query that doesn't stop")
-                      SltOutcome.TimedOut
-                    case e: java.sql.SQLException =>
-                      // After the engine answered: what it answered may be wrong
-                      stopped = Some("after an error of DuckDB")
-                      SltOutcome.Differs(s"not known: ${DifferentialRunner.messageOf(e)}")
+                  stoppable(query(q))
             done(q.line, q.sql, o)
         case q: QueryError =>
           val reason = excludedBy(q.conditions)
@@ -230,6 +327,27 @@ class SltRunner(
           run(inside)
     }
 
+    private def failsAsQuery(s: Statement): Boolean =
+      dialect.fileIsDuckDBs && s.result == StatementResult.Error && DuckDBDialect.isRead(s.sql)
+
+    private def stoppable(body: => SltOutcome): SltOutcome =
+      try
+        body
+      catch
+        case e: IllegalStateException =>
+          // Its thread still uses the engine: later results couldn't be trusted
+          stopped = Some("after a query that doesn't stop")
+          SltOutcome.TimedOut
+        case e: java.sql.SQLException =>
+          // After the engine answered: what it answered may be wrong
+          stopped = Some("after an error of DuckDB")
+          SltOutcome.Differs(s"not known: ${DifferentialRunner.messageOf(e)}")
+
+    private def replaced(sql: String): String = sql
+      .replace("${TEST_DIR}", dir.toString)
+      .replace("{TEST_DIR}", dir.toString)
+      .replace("__TEST_DIR__", dir.toString)
+
     private def done(line: Int, sql: String, o: SltOutcome): Unit =
       if only.forall(_ == line) then
         report(SltResult(file, line, sql, o))
@@ -243,6 +361,15 @@ class SltRunner(
       }
 
     private def excluded(conditions: Seq[(String, String)]) = excludedBy(conditions).isDefined
+
+    private def runStatement(sql: String): Ran =
+      val st = conn.createStatement()
+      try
+        DifferentialRunner.timed(math.max(timeoutMillis, 10000))(() => st.cancel()) {
+          st.execute(sql)
+          Ran.Ok(Rows(Nil, Nil))
+        }
+      finally st.close()
 
     private def statement(s: Statement): Unit =
       val sql = dialect.rewrite(s.sql)
@@ -263,13 +390,29 @@ class SltRunner(
         if Session.Begin.findFirstIn(sql).isDefined then
           inTransaction = true
         val failed =
-          try
-            DuckDB.execute(conn, sql)
-            None
-          catch
-            case e: java.sql.SQLException =>
-              Some(DifferentialRunner.messageOf(e))
+          runStatement(sql) match
+            case Ran.Failed(m, _) =>
+              Some(m)
+            case Ran.TimedOut =>
+              Some("timed out")
+            case _ =>
+              None
         changed = true
+        if dialect.fileIsDuckDBs && failed.isEmpty then
+          DuckDBDialect
+            .settings(sql)
+            .foreach { (name, reset) =>
+              if reset then
+                settings -= name
+              else
+                settings(name) =
+                  s"after ${
+                      if name == "use" then
+                        "USE"
+                      else
+                        s"setting ${name}"
+                    }"
+            }
         val unexpected =
           (s.result, failed) match
             case (StatementResult.Ok, Some(_)) =>
@@ -316,34 +459,54 @@ class SltRunner(
       names("select table_name from duckdb_tables() where not internal").map(_.toLowerCase).toSet ++
         views()
 
-    /** Hand DuckDB's tables to the engine */
-    private def refresh(): Unit =
+    /** Hand DuckDB's tables that a query may name to the engine */
+    private def refresh(words: Set[String]): Unit =
       if changed then
         version += 1
         engine.catalog.tableNames.foreach(engine.catalog.drop)
         unreadable.clear()
+        handed.clear()
         // The engine would read the main schema's table of the same name
-        names("select table_name from duckdb_tables() where not internal and schema_name <> 'main'")
-          .foreach(t => unreadable(t.toLowerCase) = "a table outside the main schema")
-        names("select table_name from duckdb_tables() where not internal and schema_name = 'main'")
-          .zipWithIndex
-          .foreach { (t, i) =>
-            val quoted = s"\"${t.replace("\"", "\"\"")}\""
-            val path   = dir.resolve(s"v${version}_${i}.parquet")
-            try
-              DuckDB.execute(conn, s"copy ${quoted} to '${path}' (format parquet)")
-              // Parquet has no form for some types, and the writer changes them
-              if describe(s"from ${quoted}") == describe(s"from read_parquet('${path}')") then
-                engine.catalog.registerParquet(t, path.toString)
-              else
-                unreadable.getOrElseUpdate(t.toLowerCase, "a table with types that Parquet lacks")
-            catch
-              case e: java.sql.SQLException =>
-                unreadable.getOrElseUpdate(t.toLowerCase, "a table that can't be exported")
-          }
+        names(
+          "select table_name from duckdb_tables() where not internal and not (schema_name = " +
+            "'main' and database_name in (current_database(), 'temp'))"
+        ).foreach(t => unreadable(t.toLowerCase) = "a table outside the main schema")
         // The engine has no views. Giving it the rows of one would hide the view's body
         views().foreach(v => unreadable(v) = "reads a view")
+        if dialect.fileIsDuckDBs then
+          names("select function_name from duckdb_functions() where not internal").foreach(f =>
+            unreadable(f.toLowerCase) = "calls a macro"
+          )
+          names("select type_name from duckdb_types() where not internal").foreach(t =>
+            unreadable(t.toLowerCase) = "names a type of the file"
+          )
+          // Parquet doesn't keep it, and text would compare otherwise
+          names("select table_name from duckdb_tables() where sql ilike '% collate %'").foreach(t =>
+            unreadable(t.toLowerCase) = "a table with a collation"
+          )
         changed = false
+      names(
+        "select table_name from duckdb_tables() where not internal and schema_name = 'main' " +
+          "and database_name in (current_database(), 'temp')"
+      ).filter(t => words(t.toLowerCase) && !handed(t))
+        .foreach { t =>
+          // The size names the file: added one by one, so that no two tables share a file
+          handed += t
+          val quoted = s"\"${t.replace("\"", "\"\"")}\""
+          val path   = dir.resolve(s"v${version}_${handed.size}.parquet")
+          try
+            DuckDB.execute(conn, s"copy ${quoted} to '${path}' (format parquet)")
+            // Parquet has no form for some types, and the writer changes them
+            if describe(s"from ${quoted}") == describe(s"from read_parquet('${path}')") then
+              engine.catalog.registerParquet(t, path.toString)
+            else
+              unreadable.getOrElseUpdate(t.toLowerCase, "a table with types that Parquet lacks")
+          catch
+            case e: java.sql.SQLException =>
+              unreadable.getOrElseUpdate(t.toLowerCase, "a table that can't be exported")
+        }
+
+    end refresh
 
     private def rowsOf(sql: String): Seq[Seq[String]] =
       val st = conn.createStatement()
@@ -374,21 +537,168 @@ class SltRunner(
           EngineTPCHBench.queryOf(unit).getOrElse(throw IllegalStateException("No query")),
           r.context
         )
-        Ran.Ok(DifferentialRunner.engineRows(engine.execute(rel)))
+        val result = engine.execute(rel)
+        val rows   = DifferentialRunner.engineRows(result)
+        Ran.Ok(
+          if dialect.fileIsDuckDBs then
+            DuckDBDialect.withIntervals(rows, result.rows.map(_.toSeq).toSeq)
+          else
+            rows
+        )
       }
 
-    private def query(q: Query): SltOutcome =
-      val sql    = dialect.rewrite(q.sql)
-      val reason =
+    /** Hand the tables to the engine, or say why it can't read what the query does */
+    private def unreadableFor(sql: String): Option[String] =
+      try
+        val words = Session.words(sql)
+        refresh(words)
+        words.toSeq.sorted.flatMap(w => distrusted.get(w).orElse(unreadable.get(w))).headOption
+      catch
+        case e: java.sql.SQLException =>
+          stopped = Some("DuckDB doesn't list its tables")
+          stopped
+
+    private def notComparable(sql: String): Option[String] = settings
+      .values
+      .toSeq
+      .sorted
+      .headOption
+      .orElse(
+        Session
+          .Volatile
+          .findFirstMatchIn(DuckDBDialect.bare(sql))
+          .map(v =>
+            s"calls ${Option(v.group(1)).getOrElse(v.group(2)).toLowerCase}, which isn't repeatable"
+          )
+      )
+      .orElse(unreadableFor(sql))
+
+    /** A query that DuckDB's file says is rejected, and that DuckDB rejects */
+    private def mustFail(sql: String): SltOutcome =
+      val reason = notComparable(sql)
+      DifferentialRunner.duckdb(conn, sql, timeoutMillis) match
+        case _ if reason.isDefined =>
+          SltOutcome.Skipped(reason.get)
+        case Ran.Failed(m, _) if m.startsWith("Out of Memory") =>
+          SltOutcome.Skipped("DuckDB runs out of memory")
+        case Ran.Failed(m, _) =>
+          runEngine(fault(sql)) match
+            case Ran.Ok(rows) =>
+              SltOutcome.Accepted(
+                s"${Session.normalized(m)}; the engine has ${shownWhole(sql, rows)}"
+              )
+            case Ran.TimedOut =>
+              SltOutcome.TimedOut
+            case _ =>
+              SltOutcome.BothFail
+        case Ran.Ok(_) =>
+          SltOutcome.Skipped("DuckDB accepts what its file says fails")
+        case _ =>
+          SltOutcome.Skipped("DuckDB times out")
+
+    /**
+      * A query of a file of the DuckDB that runs here. The file's values have no types, so DuckDB's
+      * rows are first compared with the file as its own runner does, and then with the engine's. A
+      * table keeps the rows: the query runs once, and gives both the values and their text
+      */
+    private def ownQuery(q: Query, sql: String): SltOutcome =
+      val reason = dialect
+        .skip(q)
+        .orElse(DuckDBDialect.unstableReason(s"${file}:${q.line}", sql))
+        .orElse(notComparable(sql))
+      val table = "temp.main.__slt_rows"
+      val kept  = runStatement(s"create or replace temp table ${table} as\n${sql}")
+      try
+        kept match
+          case _ if reason.isDefined =>
+            SltOutcome.Skipped(reason.get)
+          case Ran.Failed(m, _) =>
+            SltOutcome.Skipped(s"DuckDB rejects what its file runs: ${Session.normalized(m)}")
+          case Ran.Ok(_) =>
+            val types = rowsOf(s"describe ${table}").map(_(1))
+            val text  = rowsOf(s"select cast(columns(*) as varchar) from ${table}")
+            DifferentialRunner.duckdb(conn, s"from ${table}", timeoutMillis) match
+              case Ran.Ok(duckdb) =>
+                ownOutcome(
+                  q,
+                  sql,
+                  types,
+                  DuckDBDialect.typed(duckdb, types, text),
+                  DuckDBDialect.compare(q, types, text)
+                )
+              case other =>
+                SltOutcome.Skipped(s"DuckDB's rows can't be read: ${other.toString.take(60)}")
+          case _ =>
+            SltOutcome.Skipped("DuckDB times out")
+      finally
         try
-          refresh()
-          val words = Session.words(sql).toSeq.sorted
-          words.flatMap(w => distrusted.get(w).orElse(unreadable.get(w))).headOption
+          DuckDB.execute(conn, s"drop table if exists ${table}")
         catch
           case e: java.sql.SQLException =>
-            stopped = Some("DuckDB doesn't list its tables")
-            stopped
-      reason match
+            stopped = Some("in a transaction that failed")
+
+    end ownQuery
+
+    private def ownOutcome(
+        q: Query,
+        sql: String,
+        types: Seq[String],
+        duckdb: Rows,
+        notTheFiles: Option[String]
+    ): SltOutcome =
+      runEngine(fault(sql)) match
+        case Ran.TimedOut =>
+          SltOutcome.TimedOut
+        case Ran.Failed(m, _: WvletLangException) =>
+          SltOutcome.Rejected(Session.normalized(m))
+        case Ran.Failed(m, e) =>
+          SltOutcome.Crashed(Session.normalized(s"${e.getClass.getSimpleName}: ${m}"))
+        case Ran.NotExpressible(m) =>
+          SltOutcome.Crashed(m)
+        case Ran.Ok(result) =>
+          val rows = DuckDBDialect.widened(result)
+          val same = sameRows(q, duckdb, rows)
+          notTheFiles match
+            case Some(m) if same =>
+              classUnlikeDuckDB(duckdb, rows) match
+                case Some(d) =>
+                  SltOutcome.OtherClass(s"${m}. Unlike DuckDB: ${d}")
+                case None =>
+                  SltOutcome.OnlyFileDiffers(m)
+            case Some(m) =>
+              SltOutcome.Differs(
+                s"${m}; DuckDB has ${shownWhole(sql, duckdb)}, the engine ${shownWhole(sql, rows)}"
+              )
+            case _
+                if !same && types.exists(DuckDBDialect.unreadableInside) &&
+                  classUnlikeDuckDB(duckdb, rows).isEmpty &&
+                  sameRows(q, masked(duckdb, types), masked(rows, types)) =>
+              // The other columns and the number of rows are right
+              SltOutcome.Skipped("values in lists or structs that JDBC gives no text for")
+            case None if !same =>
+              val order =
+                if sameRows(q.copy(sql = ""), duckdb, rows) then
+                  "in another order: "
+                else
+                  ""
+              SltOutcome.Differs(
+                s"${order}expected ${shownWhole(sql, duckdb)}, but got ${shownWhole(sql, rows)}"
+              )
+            case None =>
+              classUnlikeDuckDB(duckdb, rows) match
+                case Some(d) =>
+                  SltOutcome.OtherClass(d)
+                case None if rows.rows.isEmpty =>
+                  SltOutcome.Empty
+                case None if rows.rows.forall(_.forall(_ == null)) =>
+                  SltOutcome.OnlyNulls
+                case None =>
+                  SltOutcome.Compared
+          end match
+
+    private def query(q: Query): SltOutcome =
+      val sql = dialect.rewrite(q.sql)
+      unreadableFor(sql) match
         case Some(r) =>
           SltOutcome.Skipped(r)
         case None =>
@@ -428,6 +738,7 @@ class SltRunner(
           for
             (t, i) <- rows.types.zipWithIndex
             if t.isDefined || rows.rows.exists(_(i) != null)
+            if !(dialect.fileIsDuckDBs && t.isEmpty && DuckDBDialect.isNested(duckdb.types(i)))
             if DifferentialRunner
               .typesDiffer(Rows(Seq(duckdb.types(i)), Nil), Rows(Seq(t), Nil))
               .isDefined
@@ -493,7 +804,11 @@ class SltRunner(
       val (a, d) = (values(rows), values(duckdb))
       if rows.types.size != duckdb.types.size then
         false
-      else if q.sort == SortMode.NoSort && Session.OrderBy.findFirstIn(q.sql).isDefined then
+      else if if dialect.fileIsDuckDBs then
+          DuckDBDialect.ordered(q.sql)
+        else
+          q.sort == SortMode.NoSort && Session.OrderBy.findFirstIn(q.sql).isDefined
+      then
         a.size == d.size && a.zip(d).forall((x, y) => ResultCompare.same(Seq(x), Seq(y), config))
       else
         ResultCompare.same(a, d, config)
@@ -523,6 +838,45 @@ class SltRunner(
             finally settings.foreach((_, _, off) => DuckDB.execute(conn, off))
           Option.when(explains)((settings.map(_._1) ++ typed.map(_._1)).mkString(", "))
       tried.flatten.headOption
+
+    /** Columns whose values JDBC gives no text for, left out */
+    private def masked(r: Rows, types: Seq[String]): Rows = r.copy(rows =
+      r.rows
+        .map(
+          _.zipWithIndex
+            .map {
+              case (("nested", _), i) if types.lift(i).exists(DuckDBDialect.unreadableInside) =>
+                "a list or struct"
+              case (v, _) =>
+                v
+            }
+        )
+    )
+
+    /** The first rows, and a hash of all: the result is another one if any row is */
+    private def shownWhole(q: String, r: Rows): String =
+      val all = r
+        .rows
+        .map(
+          _.map {
+              case d: Double if !d.isNaN && !d.isInfinite =>
+                // The last digits are of the machine
+                java.math.BigDecimal(d).round(java.math.MathContext(9)).stripTrailingZeros.toString
+              case null =>
+                "NULL"
+              case v =>
+                s"${v}"
+            }
+            .mkString("\t")
+        )
+      val sorted =
+        if DuckDBDialect.ordered(q) then
+          all
+        else
+          all.sorted
+      s"${show(r)} (${r.rows.size} rows, ${SltRunner
+          .md5(r.types.map(_.toString) ++ sorted)
+          .take(8)})"
 
     private def show(r: Rows): String = r.rows.take(3).map(_.map(dialect.render)).mkString(" ")
 
@@ -557,7 +911,7 @@ class SltRunner(
             case SortMode.NoSort =>
               actual
             case SortMode.RowSort =>
-              actual.sorted(using Session.rowOrder)
+              actual.sorted(using SltRunner.rowOrder)
             case SortMode.ValueSort =>
               actual.flatten.sorted.map(Seq(_))
         val values = ordered.flatten
@@ -565,7 +919,7 @@ class SltRunner(
           case Expected.Hash(n, _) if n != values.size =>
             Some(s"${n} values expected, but got ${values.size}")
           case Expected.Hash(_, md5) =>
-            Option.when(Session.md5(values) != md5)("the hash of the values differs")
+            Option.when(SltRunner.md5(values) != md5)("the hash of the values differs")
           case Expected.Lines(lines) =>
             val expected =
               if valuewise then
@@ -583,8 +937,8 @@ class SltRunner(
               None
             else if q.sort == SortMode.NoSort && Session.OrderBy.findFirstIn(q.sql).isEmpty &&
               same(
-                expected.grouped(width).toSeq.sorted(using Session.rowOrder).flatten,
-                actual.sorted(using Session.rowOrder).flatten
+                expected.grouped(width).toSeq.sorted(using SltRunner.rowOrder).flatten,
+                actual.sorted(using SltRunner.rowOrder).flatten
               )
             then
               // No order was asked for
@@ -601,9 +955,15 @@ class SltRunner(
   end Session
 
   private object Session:
+    // DuckDB's files run these, also when the query isn't compared. current_* are keywords, too
+    val Volatile: Regex = (
+      "(?i)\\b(?:(nextval|currval|random|setseed|uuid|gen_random_uuid|uuidv\\d|now|today)\\s*\\(" +
+        "|(current_(?:date|time|timestamp)|localtime|localtimestamp)\\b)"
+    ).r
+
     val OrderBy: Regex = "(?i)\\border\\s+by\\b".r
     private val Word   = "[\\p{L}_][\\p{L}\\p{N}_$]*".r
-    private val Quoted = "\"((?:[^\"]|\"\")+)\"".r
+    private val Quoted = "\"((?:[^\"]++|\"\")+)\"".r
 
     /** The identifiers of a text, in lower case: more than the relations it names */
     def words(sql: String): Set[String] =
@@ -624,22 +984,12 @@ class SltRunner(
     def targets(sql: String): Set[String] =
       Target.findAllMatchIn(sql).map(_.group(1).replace("\"", "").toLowerCase).toSet
 
-    val rowOrder: Ordering[Seq[String]] = scala.math.Ordering.Implicits.seqOrdering[Seq, String]
-
     def close(a: String, b: String): Boolean =
       (a.toDoubleOption, b.toDoubleOption) match
         case (Some(x), Some(y)) if java.lang.Double.isFinite(x) && java.lang.Double.isFinite(y) =>
           math.abs(x - y) <= 1e-9 * math.max(math.abs(x), math.abs(y))
         case _ =>
           false
-
-    def md5(values: Seq[String]): String =
-      val d = java.security.MessageDigest.getInstance("MD5")
-      values.foreach { v =>
-        d.update(v.getBytes("UTF-8"))
-        d.update('\n'.toByte)
-      }
-      d.digest().map(b => f"${b & 0xff}%02x").mkString
 
     /** Messages that differ only in names and numbers count together */
     def normalized(m: String): String = m
@@ -651,13 +1001,43 @@ class SltRunner(
 
 end SltRunner
 
+object SltRunner:
+  /** Lines and texts of the queries of records that aren't run */
+  def queries(records: Seq[SltRecord]): Seq[(Int, String)] = records.flatMap {
+    case q: SltRecord.Query =>
+      Seq(q.line -> q.sql)
+    case q: SltRecord.QueryError =>
+      Seq(q.line -> q.sql)
+    case s: SltRecord.Statement
+        if s.result == StatementResult.Error && DuckDBDialect.isRead(s.sql) =>
+      Seq(s.line -> s.sql)
+    case l: SltRecord.Loop =>
+      queries(l.body)
+    case u: SltRecord.Unknown =>
+      queries(u.inside)
+    case _ =>
+      Nil
+  }
+
+  val rowOrder: Ordering[Seq[String]] = scala.math.Ordering.Implicits.seqOrdering[Seq, String]
+
+  def md5(values: Seq[String]): String =
+    val d = java.security.MessageDigest.getInstance("MD5")
+    values.foreach { v =>
+      d.update(v.getBytes("UTF-8"))
+      d.update('\n'.toByte)
+    }
+    d.digest().map(b => f"${b & 0xff}%02x").mkString
+
+end SltRunner
+
 object SltDialect:
   /** The compiler's warnings about each query would drown the report */
   def silence(): Unit =
     import wvlet.uni.log.*
     List("wvlet.lang.compiler", "wvlet.lang.runner").foreach(Logger(_).setLogLevel(LogLevel.ERROR))
 
-  def of(name: String): SltDialect = List(SqliteDialect)
+  def of(name: String): SltDialect = List(SqliteDialect, DuckDBDialect)
     .find(_.name == name)
     .getOrElse(throw IllegalArgumentException(s"Unknown dialect: ${name}"))
 
@@ -665,6 +1045,7 @@ object SltDialect:
 object SqliteDialect extends SltDialect:
   def name: String          = "sqlite"
   def suffixes: Seq[String] = Seq(".slt")
+  def format: SltFormat     = SltFormat.Sqlite
 
   // FLOAT has 8 bytes in SQLite, and 4 in DuckDB
   private val Float = "(?i)\\bFLOAT\\b".r

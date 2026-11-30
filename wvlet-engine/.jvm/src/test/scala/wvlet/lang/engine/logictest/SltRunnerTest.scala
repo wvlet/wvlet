@@ -325,4 +325,224 @@ class SltRunnerTest extends UniTest:
         .forEach(p => java.nio.file.Files.delete(p))
   }
 
+  private def duckdb(text: String, fault: String => String = identity): List[String] =
+    val out = List.newBuilder[String]
+    SltRunner(DuckDBDialect, fault = fault).run("test", text)(r =>
+      out += s"${r.outcome.label}: ${r.outcome.detail}"
+    )
+    out.result()
+
+  private val two =
+    """statement ok
+      |CREATE TABLE t1(a INTEGER, b VARCHAR)
+      |
+      |statement ok
+      |INSERT INTO t1 VALUES (1, 'x'), (2, ''), (3, NULL)
+      |
+      |statement ok
+      |CREATE TABLE t2(a INTEGER, d DOUBLE, f BOOLEAN)
+      |
+      |statement ok
+      |INSERT INTO t2 VALUES (1, 0.5, true), (4, 1e20, false)
+      |
+      |""".stripMargin
+
+  test("read DuckDB's files as its own runner does") {
+    def query(header: String, sql: String, rows: String) =
+      duckdb(s"${two}query ${header}\n${sql}\n----\n${rows}\n").map(_.takeWhile(_ != ':')).mkString
+    val b = "SELECT a, b FROM t1 ORDER BY a"
+    query("IT", b, "1\tx\n2\t(empty)\n3\tNULL") shouldBe "compared"
+    query("IT", b, "1\nx\n2\n(empty)\n3\nNULL") shouldBe "compared"
+    query("IT", b, "1\tx\n2\t(empty)\n3\ty") shouldBe "only the file differs"
+    query("IT", b, "1\tx\n2\t(empty)") shouldBe "only the file differs"
+    query("I", "SELECT d FROM t2 WHERE a = 4", "100000000000000000000.0") shouldBe "compared"
+    query("I", "SELECT d FROM t2 WHERE a = 4", "200000000000000000000.0") shouldBe
+      "only the file differs"
+    query("I", "SELECT f FROM t2 ORDER BY a", "1\n0") shouldBe "compared"
+    query("I", "SELECT f FROM t2 ORDER BY a", "true\nfalse") shouldBe "compared"
+    query("I", "SELECT f FROM t2 ORDER BY a", "0\n1") shouldBe "only the file differs"
+    query("T", "SELECT b FROM t1 WHERE a = 1", "<REGEX>:[w-y]") shouldBe "compared"
+    query("T", "SELECT b FROM t1 WHERE a = 1", "<!REGEX>:[w-y]") shouldBe "only the file differs"
+    query("I", "SELECT a FROM t1 WHERE a > 5", "") shouldBe "compared, empty"
+    query("T", "SELECT b FROM t1 WHERE a = 3", "NULL") shouldBe "compared, only NULLs"
+    // The MD5 of "1\n2\n3\n"
+    val md5 = "c0710d6b4f15dfa88f600b0e6b624077"
+    query("I rowsort", "SELECT a FROM t1", s"3 values hashing to ${md5}") shouldBe "compared"
+    query("I rowsort", "SELECT a + 1 FROM t1", s"3 values hashing to ${md5}") shouldBe
+      "only the file differs"
+    // Two tables of one query
+    query(
+      "III",
+      "SELECT t1.a, t2.a, d FROM t1, t2 WHERE t1.a <> t2.a AND t1.a = 2 ORDER BY 2",
+      "2\t1\t0.5\n2\t4\t1e20"
+    ) shouldBe "compared"
+    // A line with a # ends the SQL, and a condition compares the loop's variable
+    duckdb(s"${two}loop i 0 3\n\nonlyif i>=1\nquery I\nSELECT {i}\n----\n{i}\n\nendloop\n").map(
+      _.takeWhile(_ != ':')
+    ) shouldBe List("skipped", "compared", "compared")
+    duckdb("foreach t <signed> !hugeint\n\nquery I\nSELECT 1::{t}\n----\n1\n\nendloop\n")
+      .size shouldBe 4
+    duckdb("foreach a,b 1,2 3,4\n\nquery I\nSELECT {a} + {b}\n----\n3\n\nendloop\n").map(
+      _.takeWhile(_ != ':')
+    ) shouldBe List("compared", "only the file differs")
+  }
+
+  test("notice wrong rows, types, and orders of DuckDB's files") {
+    def query(sql: String, rows: String, fault: String => String) =
+      duckdb(s"${two}query I\n${sql}\n----\n${rows}\n", fault).map(_.takeWhile(_ != ':')).mkString
+    val sql = "SELECT a FROM t1 ORDER BY a"
+    query(sql, "1\n2\n3", identity) shouldBe "compared"
+    query(sql, "1\n2\n3", _ + " DESC") shouldBe "rows differ"
+    query(sql, "1\n2\n3", _.replace("SELECT a", "SELECT a + 1")) shouldBe "rows differ"
+    query(sql, "1\n2\n3", _.replace("SELECT a", "SELECT cast(a as decimal(9, 0))")) shouldBe
+      "same values, other class"
+    query(sql, "1\n2\n3", _ => "SELECT a FROM") shouldBe "rejected"
+    // All three differ
+    query(sql, "7\n8\n9", _ + " DESC") shouldBe "rows differ"
+    // An order that isn't the whole query's doesn't count
+    query("SELECT a FROM t1 WHERE a IN (SELECT a FROM t2 ORDER BY a)", "1", identity) shouldBe
+      "compared"
+    val interval = "SELECT INTERVAL '1' DAY"
+    query(interval, "1 day", identity) shouldBe "compared"
+    query(interval, "1 day", _.replace("'1'", "'2'")) shouldBe "rows differ"
+    query("SELECT [1, 2]", "[1, 2]", _.replace("2", "3")) shouldBe "rows differ"
+    query("SELECT [1, 2]", "[1, 2]", _.replace("2", "'2'")) shouldBe "rows differ"
+    query("SELECT [1, 2]", "[1, 2]", identity) shouldBe "compared"
+  }
+
+  test("tell what must fail on DuckDB, and what isn't comparable") {
+    def last(text: String, fault: String => String = identity) =
+      duckdb(s"${two}${text}", fault).last
+    val q     = "\nquery I\nSELECT a FROM t1 WHERE a = 1\n----\n1\n"
+    val error = "statement error\nSELECT x FROM t1\n----\nnot found\n"
+    last(error) shouldBe "both fail: "
+    last(error, _ => "SELECT a FROM t1").takeWhile(_ != ':') shouldBe
+      "the engine accepts what must fail"
+    last("statement error\nSELECT a FROM t1\n----\n") shouldBe
+      "skipped: DuckDB accepts what its file says fails"
+    last(q) shouldBe "compared: "
+    last(s"statement ok\nSET default_null_order = 'nulls_first'\n${q}") shouldBe
+      "skipped: after setting default_null_order"
+    last(
+      s"statement ok\nSET default_null_order = 'nulls_first'\n\n" +
+        s"statement ok\nRESET default_null_order\n${q}"
+    ) shouldBe "compared: "
+    last(s"statement ok\nSET threads = 1\n${q}") shouldBe "compared: "
+    last(s"statement ok\nCREATE SCHEMA s\n\nstatement ok\nUSE s\n${q}") shouldBe
+      "skipped: after USE"
+    last(s"statement ok\nCREATE MACRO a(x) AS x\n${q}") shouldBe "skipped: calls a macro"
+    last(
+      s"statement ok\nCREATE TABLE c(a VARCHAR COLLATE NOCASE)\n${q.replace("t1", "c")}"
+    ) shouldBe "skipped: a table with a collation"
+    last(s"mode skip\n${q}") shouldBe "skipped: mode skip"
+    last(s"mode skip\n${q}\nmode unskip\n${q}") shouldBe "compared: "
+    last(s"statement ok con1\nBEGIN\n${q}") shouldBe "skipped: unknown directive: connection"
+    last(s"concurrentloop i 0 2\n${q}\nendloop\n") shouldBe
+      "skipped: unknown directive: concurrentloop"
+    last(s"restart\n${q}") shouldBe "skipped: unknown directive: restart"
+    last(s"require httpfs\n${q}") shouldBe "skipped: require httpfs"
+    last(s"require vector_size 2048\n${q}") shouldBe "compared: "
+    // A query that writes is run, and what it wrote is read
+    duckdb(
+      s"${two}query I\nINSERT INTO t1 VALUES (9, 'z')\n----\n1\n\nquery I\nSELECT count(*) FROM t1\n----\n4\n"
+    ) shouldBe List("skipped: not a query: INSERT", "compared: ")
+    last("query I\nSELECT random()\n----\n1\n") shouldBe
+      "skipped: calls random, which isn't repeatable"
+    // Files of others must not write elsewhere
+    last("query I\nCOPY t1 TO '/tmp/wvlet_slt_must_not_exist.csv'\n----\n3\n") shouldBe
+      "skipped: not a query: COPY"
+    java.nio.file.Files.exists(java.nio.file.Path.of("/tmp/wvlet_slt_must_not_exist.csv")) shouldBe
+      false
+  }
+
+  test("not be fooled by strings, parentheses, or columns that can't be compared") {
+    DuckDBDialect.ordered("SELECT a FROM t WHERE b <> '--' ORDER BY a") shouldBe true
+    DuckDBDialect.ordered("SELECT a FROM t -- ORDER BY a") shouldBe false
+    DuckDBDialect.ordered("SELECT a FROM t WHERE b = 'ORDER BY'") shouldBe false
+    DuckDBDialect.ordered("(SELECT a FROM t ORDER BY a DESC LIMIT 3);") shouldBe true
+    DuckDBDialect.ordered("SELECT * FROM (SELECT a FROM t ORDER BY a)") shouldBe false
+    DuckDBDialect.ordered("SELECT ')' FROM t ORDER BY a") shouldBe true
+    DuckDBDialect.ordered("SELECT a FROM t ORDER BY\"a\"") shouldBe true
+    DuckDBDialect.ordered("SELECT f(x)ORDER BY 1") shouldBe true
+    DuckDBDialect.ordered("SELECT a FROM t WHERE a LIKE'\\' ORDER BY 'x'") shouldBe true
+    DuckDBDialect.isRead("SELECT'a';;") shouldBe true
+    DuckDBDialect.settings(
+      "/* c */ SET default_null_order = 'nulls_last_on_asc_first_on_desc'"
+    ) shouldBe List("default_null_order" -> false)
+    DuckDBDialect.settings("SET TimeZone = 'UTC+8'") shouldBe List("timezone" -> false)
+    DuckDBDialect.settings("SET TimeZone = 'UTC'") shouldBe List("timezone" -> true)
+    // The file differs, and the engine's type too
+    val three = "query I\nSELECT 1\n----\n7\n"
+    duckdb(three).map(_.takeWhile(_ != ':')) shouldBe List("only the file differs")
+    duckdb(three, _.replace("1", "'1'")).map(_.takeWhile(_ != ':')) shouldBe
+      List("same values, other class")
+    duckdb(s"restart\nquery I\nSELECT 1\n----\n1\n").size shouldBe 1
+    duckdb("foreach op = !=\n\nquery I\nSELECT 1 {op} 1\n----\n1\n\nendloop\n").size shouldBe 2
+    duckdb(
+      "loop i 0 3\n\nmode skip\n\nendloop\n\nmode unskip\n\nquery I\nSELECT 1\n----\n1\n"
+    ) shouldBe List("compared: ")
+    // SQLite's files have no modes
+    labels(s"control mode skip\n\nquery I\nSELECT 1\n----\n1\n") shouldBe
+      List("skipped: unknown control mode skip")
+    DuckDBDialect.isRead("SELECT 'a; delete from t'") shouldBe true
+    DuckDBDialect.isRead("SELECT 1; DELETE FROM t") shouldBe false
+    DuckDBDialect.settings("SET threads = 1; SET default_null_order = 'nulls_first'") shouldBe
+      List("default_null_order" -> false)
+    // A column of dates in a list, which isn't compared, beside one that is
+    val q    = s"${two}query IT\nSELECT count(*), list(DATE '2020-01-01') FROM t1\n----\n3\t"
+    val rows = "[2020-01-01, 2020-01-01, 2020-01-01]\n"
+    def label(fault: String => String) = duckdb(q + rows, fault).map(_.takeWhile(_ != ':'))
+    label(identity) shouldBe List("skipped")
+    label(_.replace("count(*)", "count(*) + 1")) shouldBe List("rows differ")
+    label(_.replace("count(*)", "cast(count(*) as varchar)")) shouldBe List("rows differ")
+    label(_.replace("list(DATE '2020-01-01')", "max(42)")) shouldBe List("rows differ")
+    duckdb(s"${two}query T\nSELECT b AS current_price FROM t1 WHERE a = 1\n----\nx\n") shouldBe
+      List("compared: ")
+    // Beyond the rows that the message shows
+    def long(n: Int) = duckdb(
+      s"query I\nSELECT a FROM (VALUES (1), (2), (3), (4), (5)) t(a) ORDER BY a\n----\n1\n2\n3\n4\n5\n",
+      _.replace("(5)", s"(${n})")
+    )
+    long(5) shouldBe List("compared: ")
+    long(6) == long(7) shouldBe false
+    duckdb(s"${two}query T\nSELECT b AS uuid FROM t1 WHERE a = 1\n----\nx\n") shouldBe
+      List("compared: ")
+    duckdb(s"mode skip\n\nrequire httpfs\n\nmode unskip\n\nquery I\nSELECT 1\n----\n1\n") shouldBe
+      List("compared: ")
+    duckdb(s"${two}halt\n\nstatement error\nSELECT x FROM t1\n----\n") shouldBe
+      List("skipped: after halt")
+    duckdb("foreach op < >=\n\nquery I\nSELECT 1 {op} 2\n----\n1\n\nendloop\n").size shouldBe 2
+    duckdb("loop i 0 3\n\nskipif i>=1&&i<=1\nquery I\nSELECT 1\n----\n1\n\nendloop\n").count(
+      _ == "compared: "
+    ) shouldBe 0
+  }
+
+  test("see every entry of the list that a run doesn't") {
+    val a = SltKnown.Entry("c", "f.test", 1, "rows differ", "k1", 4)
+    val b = SltKnown.Entry("c", "f.test", 2, "rows differ", "k2", 1)
+    SltKnown.unlike(List(a, b), Map(a.place -> 4, b.place -> 1)) shouldBe Nil
+    // The cause's total is the same
+    SltKnown.unlike(List(a, b), Map(a.place -> 5)).size shouldBe 2
+    SltKnown.unlike(List(a, a), Map(a.place -> 4)).size shouldBe 1
+    SltKnown.unlike(Nil, Map(a.place -> 1)).size shouldBe 1
+  }
+
+  test("know a difference of DuckDB's files only as it was seen") {
+    val r    = SltResult("f.test", 3, "select 1", SltOutcome.Differs("x"))
+    val path = java.nio.file.Files.createTempFile("known", ".tsv")
+    try
+      java
+        .nio
+        .file
+        .Files
+        .writeString(path, s"# cause\na cause\tf.test\t3\trows differ\t${SltKnown.key(r)}\t2\n")
+      SltKnown.read(path) shouldBe
+        List(SltKnown.Entry("a cause", "f.test", 3, "rows differ", SltKnown.key(r), 2))
+    finally
+      java.nio.file.Files.delete(path)
+    SltKnown.key(r.copy(sql = "select 2")) == SltKnown.key(r) shouldBe false
+    SltKnown.key(r.copy(outcome = SltOutcome.Differs("y"))) == SltKnown.key(r) shouldBe false
+    SltKnown.causeOf(r) shouldBe None
+  }
+
 end SltRunnerTest
