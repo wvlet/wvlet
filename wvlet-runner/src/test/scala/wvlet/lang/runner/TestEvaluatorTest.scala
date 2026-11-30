@@ -59,7 +59,10 @@ class TestEvaluatorTest extends UniTest:
     fails("_.size + 1 should not be 1")("Unsupported test expression")
     fails("_.rowz should be [[1]]")("Unsupported result inspection function")
     fails("_.columns should be [a]")("Unsupported test expression")
-    fails("-'a' should be 'a'")("Can't negate")
+    fails("-'a' should be 'a'")("A sign needs a number")
+    fails("+'a' should be 'a'")("A sign needs a number")
+    passes("_.size should be +1")
+    fails("_.size should be -1")("was not equal to")
   }
 
   test("fail on values that can't be compared") {

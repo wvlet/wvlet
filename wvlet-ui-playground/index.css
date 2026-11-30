@@ -353,10 +353,6 @@ body {
     background: var(--uni-danger-soft);
 }
 
-.pg-run-check--warning {
-    border-left-color: var(--uni-faint);
-}
-
 .pg-run-check--debug {
     border-left-color: var(--uni-accent);
 }
@@ -381,10 +377,6 @@ body {
 
 .pg-run-check--failed .pg-run-check__icon {
     color: var(--uni-danger);
-}
-
-.pg-run-check--warning .pg-run-check__icon {
-    color: var(--uni-muted);
 }
 
 .pg-run-check--debug .pg-run-check__icon {
@@ -464,11 +456,6 @@ body {
 .wv-line-marker--failed::before {
     content: "✗";
     color: var(--uni-danger);
-}
-
-.wv-line-marker--warning::before {
-    content: "!";
-    color: var(--uni-muted);
 }
 
 .wv-line-marker--debug::before {

@@ -354,20 +354,18 @@ object TestEvaluator:
         case n: NullLiteral =>
           null
         case u: ArithmeticUnaryExpr =>
-          // Negative literals in expected values (e.g. -1)
-          val v = evalOp(u.child)
-          if u.sign == Sign.Negative then
-            v match
-              case l: Long =>
-                -l
-              case d: Double =>
-                -d
-              case b: BigDecimal =>
-                -b
-              case other =>
-                unsupported(s"Can't negate ${pp(other)}")
-          else
-            v
+          // Signed literals in expected values (e.g. -1)
+          (evalOp(u.child), u.sign) match
+            case (l: Long, Sign.Negative) =>
+              -l
+            case (d: Double, Sign.Negative) =>
+              -d
+            case (b: BigDecimal, Sign.Negative) =>
+              -b
+            case (n @ (_: Long | _: Double | _: BigDecimal), _) =>
+              n
+            case (other, _) =>
+              unsupported(s"A sign needs a number: ${pp(other)}")
         case a: ArrayConstructor =>
           a.values.map(evalOp)
         case m: MapValue =>

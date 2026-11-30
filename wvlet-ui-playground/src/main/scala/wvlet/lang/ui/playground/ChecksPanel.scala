@@ -111,8 +111,6 @@ object ChecksPanel:
     def rank(kind: String): Int =
       kind match
         case "failed" =>
-          3
-        case "warning" =>
           2
         case "passed" =>
           1
