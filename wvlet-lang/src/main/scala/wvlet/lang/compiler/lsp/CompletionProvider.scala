@@ -164,7 +164,7 @@ object CompletionProvider:
           pkg.statements.foreach(loop)
         case f: ForLoop if f.span.containsInclusive(offset) =>
           buf += CompletionItem(f.variable.name, CompletionItemKind.Variable, "loop variable")
-          f.body.foreach(stmt => buf ++= definitionItems(stmt))
+          f.body.foreach(stmt => buf ++= definitionItems(stmt, Some(offset)))
           f.body.foreach(loop)
         case _ =>
     loop(plan)
@@ -332,7 +332,8 @@ object CompletionProvider:
         // and columns. Complete as if a name were there
         val needsName =
           word.isEmpty &&
-            (position == CompletionPosition.Relation || position == CompletionPosition.Value)
+            (position == CompletionPosition.Relation || position == CompletionPosition.Value) &&
+            !(valueFollows(content, at) && parses(content))
         val text =
           if needsName then
             s"${content.substring(0, at)}${placeholderName}${content.substring(at)}"
@@ -340,8 +341,8 @@ object CompletionProvider:
             content
         val items = dedup(generalItems(text, at, compiler, from)).filterNot(i =>
           // The half-typed word itself, taken for a column of unknown type
-          i.kind == CompletionItemKind.Field &&
-            (i.label == placeholderName || (i.label == word && i.detail == unresolvedType))
+          i.label == placeholderName ||
+            (i.kind == CompletionItemKind.Field && i.label == word && i.detail == unresolvedType)
         )
         position.sort(items)
 
@@ -377,9 +378,21 @@ object CompletionProvider:
 
     // Tier 2: in-file definitions via a parse-only pass (resilient to parse errors)
     val parseUnit = CompilationUnit.fromWvletString(content)
+    var ownNames  = Set.empty[String]
     try
       parseUnit.unresolvedPlan = ParserPhase.parseOnly(parseUnit)
       // Not the definition being written, which can't read itself
+      ownNames =
+        parseUnit
+          .unresolvedPlan
+          .collectAllNodes
+          .collect {
+            case m: ModelDef if m.span.containsInclusive(offset) =>
+              m.name.fullName
+            case v: ValDef if v.span.containsInclusive(offset) =>
+              v.name.name
+          }
+          .toSet
       items ++= definitionItems(parseUnit.unresolvedPlan, Some(offset))
       items ++= loopScopeItems(parseUnit.unresolvedPlan, offset)
     catch
@@ -404,7 +417,8 @@ object CompletionProvider:
     // Definitions from the other workspace files (models, table types from an imported
     // catalog, functions). Deliberately outside the typing pass above: a parse error in the
     // current document must not drop them
-    items ++= workspaceDefinitionItems(compiler)
+    // The saved copy of this file is among them, so leave out the definition being written again
+    items ++= workspaceDefinitionItems(compiler).filterNot(i => ownNames.contains(i.label))
 
     items ++= catalogTableItems(compiler)
 
@@ -430,6 +444,23 @@ object CompletionProvider:
     catch
       case _: Throwable =>
         Nil
+
+  /** Whether the text after the cursor continues with a value, as in `select | id` */
+  private def valueFollows(content: String, offset: Int): Boolean =
+    val rest = content.substring(offset).dropWhile(_.isWhitespace)
+    val word = rest.takeWhile(c => c.isLetterOrDigit || c == '_')
+    if word.isEmpty then
+      rest.headOption.exists(c => "'\"`([".contains(c))
+    else
+      !keywordItems.exists(_.label == word)
+
+  private def parses(content: String): Boolean =
+    try
+      ParserPhase.parseOnly(CompilationUnit.fromWvletString(content))
+      true
+    catch
+      case _: Throwable =>
+        false
 
   private val placeholderName = "wv_completion_name"
 

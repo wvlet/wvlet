@@ -650,8 +650,38 @@ class CompletionProviderTest extends UniTest:
 
   test("should not offer a definition in its own body"):
     labels("model abc = {\n  from ") shouldNotContain "abc"
+    val head = "model abc = {\n  from "
+    complete(s"${head}\n}", head.length).map(_.label) shouldNotContain "abc"
     labels("val abc = ") shouldNotContain "abc"
     labels("val abc = 1\nselect ") shouldContain "abc"
+
+  test("should not offer a val in its own body in a for-loop"):
+    val head = "for x in [1] {\n  val abc = "
+    complete(s"${head}\n}", head.length).map(_.label) shouldNotContain "abc"
+
+  test("should not offer the placeholder name"):
+    Seq("for ", "def ", "type ", "flow ", "select (", "from ").foreach { q =>
+      labels(q).exists(_.startsWith("wv_completion")) shouldBe false
+    }
+    complete("for  in [1] {\n  from [[1]] as t(x)\n}", 4).exists(
+      _.label.startsWith("wv_completion")
+    ) shouldBe false
+
+  test("should offer columns before existing text"):
+    Seq("where " -> "id > 1", "select " -> "id, name", "select " -> "\nlimit 10").foreach {
+      (head, rest) =>
+        val before = s"${person}${head}"
+        complete(s"${before} ${rest}", before.length).map(_.label).take(2) shouldBe
+          List("id", "name")
+    }
+
+  test("should treat a keyword used as a name as a name"):
+    val t = "from [[1, 2]] as t(flow, type)\n"
+    first(s"${t}where flow = 1\nwh") shouldBe "where"
+    first(s"${t}select flow\nwh") shouldBe "where"
+    first(s"${t}where t.type = 1\nwh") shouldBe "where"
+    first(s"${t}select flow as type\nwh") shouldBe "where"
+    first(s"${t}where t.type = 1 a") shouldBe "and"
 
   test("should not offer columns without a usable name"):
     complete(s"${person}select (", s"${person}select (".length).exists(i =>

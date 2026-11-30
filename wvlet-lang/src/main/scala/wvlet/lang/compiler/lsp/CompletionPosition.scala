@@ -258,6 +258,8 @@ private[lsp] object CompletionPosition:
     def tokenAt(i: Int): Option[WvletToken] = tokens.lift(i).map(_.token)
     val previous                            = tokenAt(last - 1)
     tokens(last).token match
+      case _ if isName(tokens, last) =>
+        afterOperand(text, tokens)
       case SEMICOLON | L_BRACE | CONCAT =>
         Statement
       case FROM | JOIN | INTERSECT | EXCEPT =>
@@ -355,7 +357,7 @@ private[lsp] object CompletionPosition:
         i = MemberReceiver.openerOf(tokens, i)
       else if MemberReceiver.isOpener(t.token) || t.token == SEMICOLON then
         return (None, branches.getOrElse(Set.empty))
-      else if operatorTokens.contains(t.token) then
+      else if operatorTokens.contains(t.token) && !isName(tokens, i) then
         return (Some(t.token), branches.getOrElse(Set.empty))
       else if branches.isEmpty then
         t.token match
@@ -372,6 +374,23 @@ private[lsp] object CompletionPosition:
     (None, branches.getOrElse(Set.empty))
 
   end enclosing
+
+  /**
+    * Whether the keyword at `i` is used as a name, such as a column named `flow`, a member
+    * (`t.type`) or an alias (`as order`)
+    */
+  private def isName(tokens: IndexedSeq[Token], i: Int): Boolean =
+    val token = tokens(i).token
+    i > 0 && token.isKeyword && (
+      tokens(i - 1).token match
+        case DOT | AS =>
+          true
+        case SEMICOLON | PIPE | L_BRACE | RUN =>
+          false
+        case p =>
+          token.isNonReservedKeyword && !MemberReceiver.isCloser(p) &&
+          (p.isOperator || p.isKeyword) && !completeWords.contains(p) && !isName(tokens, i - 1)
+    )
 
   /** After the result of a `then`, a `case` can also have another `when` */
   private def branchesAfterThen(tokens: IndexedSeq[Token], thenIndex: Int): Set[String] =

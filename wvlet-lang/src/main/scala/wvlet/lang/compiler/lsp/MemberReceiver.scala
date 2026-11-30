@@ -107,7 +107,7 @@ private[lsp] object MemberReceiver:
   private val statementHeads: Set[WvletToken] = Set(FROM, MODEL, TYPE, DEF, VAL, FOR, SELECT)
 
   /** The tokens of the text, or Nil when it ends inside a string or has another broken token */
-  def scan(text: String): IndexedSeq[Token] = tryScan(text).getOrElse(IndexedSeq.empty)
+  private def scan(text: String): IndexedSeq[Token] = tryScan(text).getOrElse(IndexedSeq.empty)
 
   /** The tokens of the text, or None when it has a broken token */
   def tryScan(text: String): Option[IndexedSeq[Token]] =
