@@ -107,7 +107,10 @@ private[lsp] object MemberReceiver:
   private val statementHeads: Set[WvletToken] = Set(FROM, MODEL, TYPE, DEF, VAL, FOR, SELECT)
 
   /** The tokens of the text, or Nil when it ends inside a string or has another broken token */
-  def scan(text: String): IndexedSeq[Token] =
+  def scan(text: String): IndexedSeq[Token] = tryScan(text).getOrElse(IndexedSeq.empty)
+
+  /** The tokens of the text, or None when it has a broken token */
+  def tryScan(text: String): Option[IndexedSeq[Token]] =
     // Without error tokens, the scanner never reaches the end of an unclosed interpolated string
     val scanner = WvletScanner(
       SourceFile.fromWvletString(text),
@@ -118,11 +121,11 @@ private[lsp] object MemberReceiver:
     var t          = scanner.nextToken()
     while t.token != EOF do
       if t.token == ERROR || t.offset < lastOffset || t.length == 0 && t.offset == lastOffset then
-        return IndexedSeq.empty
+        return None
       lastOffset = t.offset
       tokens += t
       t = scanner.nextToken()
-    tokens.result()
+    Some(tokens.result())
 
   /** The index of the bracket that the closing bracket at `i` closes, or -1 */
   def openerOf(tokens: IndexedSeq[Token], i: Int): Int =

@@ -641,9 +641,37 @@ class CompletionProviderTest extends UniTest:
     labels("-- comment\n").head shouldBe "from"
     first("m") shouldBe "model"
 
+  test("should start a statement after a complete definition"):
+    first("model mm = {\n  from [[1]] as t(x)\n}\nf") shouldBe "from"
+    first("val v = 1\ns") shouldBe "select"
+    first("/* comment */\nf") shouldBe "from"
+    first("---\ndoc\n---\nf") shouldBe "from"
+    first("from (") shouldBe "from"
+
+  test("should not offer a definition in its own body"):
+    labels("model abc = {\n  from ") shouldNotContain "abc"
+    labels("val abc = ") shouldNotContain "abc"
+    labels("val abc = 1\nselect ") shouldContain "abc"
+
+  test("should not offer columns without a usable name"):
+    complete(s"${person}select (", s"${person}select (".length).exists(i =>
+      i.label.startsWith("<")
+    ) shouldBe false
+    val src = s"${person}select (wv)"
+    complete(src, src.length - 3).exists(_.label.startsWith("<")) shouldBe false
+
+  test("should rank the target of save and describe first"):
+    val model = "model abc = {\n  from [[1]] as t(x)\n}\n;\n"
+    first(s"${person}save t") shouldBe "to"
+    labels(s"${model}from abc\nsave to ").head shouldBe "abc"
+    labels(s"${model}describe ").head shouldBe "abc"
+
   test("should not offer the word being typed as a column"):
     labels(s"${person}select n") shouldNotContain "n"
     labels(s"${person}select name") shouldContain "name"
+    // With the cursor inside the word
+    val src = s"${person}select nope"
+    complete(src, src.length - 2).map(_.label) shouldNotContain "nope"
 
   test("should offer candidates alphabetically after a broken token"):
     val all = labels("select \"abc\nfrom ").map(_.toLowerCase)

@@ -81,6 +81,7 @@ private[lsp] enum CompletionPosition:
         firstOf(
           keyword(CompletionPosition.queryHeads),
           keyword(CompletionPosition.statementHeads),
+          CompletionPosition.isRelation(i),
           isKeyword
         )
       case Relation =>
@@ -216,7 +217,8 @@ private[lsp] object CompletionPosition:
     VAL,
     DEF,
     MODEL,
-    TYPE
+    TYPE,
+    FLOW
   )
 
   /** Keywords that complete a value or an operator by themselves */
@@ -243,60 +245,73 @@ private[lsp] object CompletionPosition:
   /** The position of the word that starts at `offset` */
   def at(content: String, offset: Int): CompletionPosition =
     val text   = content.substring(0, offset)
-    val tokens = MemberReceiver.scan(text)
+    val tokens = MemberReceiver.tryScan(text)
     if tokens.isEmpty then
-      // Broken tokens, or only spaces and comments
-      if isBlankOrComment(text) then
-        Statement
-      else
-        Unknown
+      Unknown
+    else if tokens.exists(_.isEmpty) then
+      Statement
     else
-      val last                                = tokens.size - 1
-      def tokenAt(i: Int): Option[WvletToken] = tokens.lift(i).map(_.token)
-      val previous                            = tokenAt(last - 1)
-      tokens(last).token match
-        case SEMICOLON | L_BRACE | CONCAT =>
-          Statement
-        case FROM | JOIN | INTERSECT | EXCEPT =>
-          Relation
-        case ALL if previous.exists(t => t == INTERSECT || t == EXCEPT) =>
-          Relation
-        case LEFT | RIGHT if previous.contains(TO) =>
-          Value
-        case t if joinHeads.contains(t) || t == ASOF =>
-          Word(words(JOIN))
-        case GROUP | ORDER | PARTITION =>
-          Word(words(BY))
-        case PIVOT =>
-          Word(words(ON))
-        case CASE =>
-          Word(words(WHEN))
-        case IS =>
-          Word(words(NULL, NOT))
-        case AS =>
-          // A new name
-          Unknown
-        case PIPE =>
-          Operator(Set.empty, newLine = true, Set.empty)
-        case EQ if enclosing(tokens, last)._1.contains(MODEL) =>
-          Statement
-        case COMMA =>
-          if enclosing(tokens, last - 1)._1.contains(FROM) then
-            Relation
-          else
-            Value
-        case STAR if previous.exists(t => t == SELECT || t == COMMA || t == DOT || t == L_PAREN) =>
-          afterOperand(text, tokens)
-        case t
-            if t.isIdentifier || t.tokenType == TokenType.Literal || t == UNDERSCORE ||
-              t == R_PAREN || t == R_BRACKET || t == R_BRACE || completeWords.contains(t) =>
-          afterOperand(text, tokens)
-        case _ =>
-          Value
-      end match
-    end if
+      positionAfter(text, tokens.get)
 
-  end at
+  private def positionAfter(text: String, tokens: IndexedSeq[Token]): CompletionPosition =
+    val last                                = tokens.size - 1
+    def tokenAt(i: Int): Option[WvletToken] = tokens.lift(i).map(_.token)
+    val previous                            = tokenAt(last - 1)
+    tokens(last).token match
+      case SEMICOLON | L_BRACE | CONCAT =>
+        Statement
+      case FROM | JOIN | INTERSECT | EXCEPT =>
+        Relation
+      case ALL if previous.exists(t => t == INTERSECT || t == EXCEPT) =>
+        Relation
+      case LEFT | RIGHT if previous.contains(TO) =>
+        Value
+      case t if joinHeads.contains(t) || t == ASOF =>
+        Word(words(JOIN))
+      case DESCRIBE if previous.forall(t => t == SEMICOLON || t == L_BRACE) =>
+        Relation
+      case EXPLAIN =>
+        Statement
+      case SAVE =>
+        Word(words(TO, AS))
+      case APPEND =>
+        Word(words(TO))
+      case TO if previous.exists(t => t == SAVE || t == APPEND) =>
+        Relation
+      case L_PAREN if previous.exists(t => t == FROM || t == JOIN) =>
+        // A query in parentheses
+        Statement
+      case GROUP | ORDER | PARTITION =>
+        Word(words(BY))
+      case PIVOT =>
+        Word(words(ON))
+      case CASE =>
+        Word(words(WHEN))
+      case IS =>
+        Word(words(NULL, NOT))
+      case AS =>
+        // A new name
+        Unknown
+      case PIPE =>
+        Operator(Set.empty, newLine = true, Set.empty)
+      case EQ if enclosing(tokens, last)._1.contains(MODEL) =>
+        Statement
+      case COMMA =>
+        if enclosing(tokens, last - 1)._1.contains(FROM) then
+          Relation
+        else
+          Value
+      case STAR if previous.exists(t => t == SELECT || t == COMMA || t == DOT || t == L_PAREN) =>
+        afterOperand(text, tokens)
+      case t
+          if t.isIdentifier || t.tokenType == TokenType.Literal || t == UNDERSCORE ||
+            t == R_PAREN || t == R_BRACKET || t == R_BRACE || completeWords.contains(t) =>
+        afterOperand(text, tokens)
+      case _ =>
+        Value
+    end match
+
+  end positionAfter
 
   private def afterOperand(text: String, tokens: IndexedSeq[Token]): CompletionPosition =
     val last                 = tokens(tokens.size - 1)
@@ -320,7 +335,12 @@ private[lsp] object CompletionPosition:
           words(AS)
         case _ =>
           branches
-    Operator(continuations, newLine, first)
+    operator match
+      case Some(VAL | DEF | TYPE | MODEL | FLOW) if newLine && branches.isEmpty =>
+        // The definition is complete
+        Statement
+      case _ =>
+        Operator(continuations, newLine, first)
 
   /**
     * The operator that the token at `end` belongs to, unless brackets or braces are opened in
@@ -364,9 +384,5 @@ private[lsp] object CompletionPosition:
       words(WHEN, ELSE)
     else
       words(ELSE)
-
-  private def isBlankOrComment(text: String): Boolean = text
-    .linesIterator
-    .forall(line => line.isBlank || line.trim.startsWith("--"))
 
 end CompletionPosition

@@ -116,13 +116,14 @@ object CompletionProvider:
     * from other top-level statements, so surfacing them would only add noise (and a full-tree walk
     * would also visit every expression node of the parse-only plan).
     */
-  def definitionItems(plan: LogicalPlan): List[CompletionItem] =
+  def definitionItems(plan: LogicalPlan, cursor: Option[Int] = None): List[CompletionItem] =
     val buf                        = List.newBuilder[CompletionItem]
     def loop(p: LogicalPlan): Unit =
       p match
         case pkg: PackageDef =>
           pkg.statements.foreach(loop)
-        case m: ModelDef =>
+        case d @ (_: ModelDef | _: ValDef) if cursor.exists(d.span.containsInclusive) =>
+        case m: ModelDef                                                              =>
           buf += CompletionItem(m.name.fullName, CompletionItemKind.Class, "model")
         case t: TypeDef =>
           val detail =
@@ -205,7 +206,8 @@ object CompletionProvider:
             case _: Throwable =>
               Nil
         fields
-          .filter(f => !f.name.isEmpty && f.name.name != "<NoName>")
+          // A placeholder in parentheses has the name `<empty>`
+          .filter(f => !f.name.isEmpty && !f.name.name.startsWith("<"))
           .map(f => CompletionItem(f.name.name, CompletionItemKind.Field, f.dataType.typeName.name))
           .distinct
 
@@ -318,7 +320,13 @@ object CompletionProvider:
           (content(wordStart - 1).isLetterOrDigit || content(wordStart - 1) == '_')
         do
           wordStart -= 1
-        val word     = content.substring(wordStart, at)
+        // The cursor may be inside the word
+        var wordEnd = at
+        while wordEnd < content.length &&
+          (content(wordEnd).isLetterOrDigit || content(wordEnd) == '_')
+        do
+          wordEnd += 1
+        val word     = content.substring(wordStart, wordEnd)
         val position = CompletionPosition.at(content, wordStart)
         // With no name typed yet, `from ` or `select ` doesn't parse, which would hide the models
         // and columns. Complete as if a name were there
@@ -371,7 +379,8 @@ object CompletionProvider:
     val parseUnit = CompilationUnit.fromWvletString(content)
     try
       parseUnit.unresolvedPlan = ParserPhase.parseOnly(parseUnit)
-      items ++= definitionItems(parseUnit.unresolvedPlan)
+      // Not the definition being written, which can't read itself
+      items ++= definitionItems(parseUnit.unresolvedPlan, Some(offset))
       items ++= loopScopeItems(parseUnit.unresolvedPlan, offset)
     catch
       case _: Throwable =>
