@@ -75,6 +75,24 @@ enum Outcome(val label: String):
       case o =>
         o.label
 
+enum DamagedOutcome(val label: String):
+  case SameRows                     extends DamagedOutcome("same rows")
+  case Empty                        extends DamagedOutcome("same, empty")
+  case BothReject                   extends DamagedOutcome("both reject")
+  case OnlyWvletRejects             extends DamagedOutcome("only Wvlet rejects")
+  case OnlyDuckDBRejects(m: String) extends DamagedOutcome("only DuckDB rejects")
+  case OtherRows(m: String)         extends DamagedOutcome("other rows")
+  case KnownHang                    extends DamagedOutcome("skipped, a known hang")
+  case KnownShape                   extends DamagedOutcome("accepted, a known difference")
+  case TimedOut                     extends DamagedOutcome("timed out")
+
+  def isFailure: Boolean =
+    this match
+      case SameRows | Empty | BothReject | OnlyWvletRejects | KnownShape | KnownHang =>
+        false
+      case _ =>
+        true
+
 /** A way from a generated query to rows */
 enum Route(val label: String):
   case Flow   extends Route("flow")
@@ -337,13 +355,15 @@ class DifferentialRunner(
   private def usesEmpty(q: Query): Boolean =
     def go(s: Source): Boolean =
       s match
+        case Source.Empty =>
+          false
         case Source.Table(n, _) =>
           db.tables(n).isEmpty
         case Source.Derived(x, _) =>
           usesEmpty(x)
         case Source.Join(_, l, r, _) =>
           go(l) || go(r)
-    go(q.from)
+    go(q.from) || q.operands.exists(usesEmpty) || q.exprs.flatMap(_.subqueries).exists(usesEmpty)
 
   def run(q: Query, route: Route, storage: Storage): Ran =
     text(fault(q), route, storage) match
@@ -375,14 +395,14 @@ class DifferentialRunner(
     def once: (Ran, Ran) = (expected(q), run(q, route, storage))
     val first            = once
     val (exp, actual)    =
-      outcome(q, first._1, first._2) match
+      outcome(q, first._1, first._2, Some(route)) match
         case Outcome.TimedOut(_) =>
           // A stall of the machine: alone, the query gets another chance
           oracleRows = None
           once
         case _ =>
           first
-    outcome(q, exp, actual) match
+    outcome(q, exp, actual, Some(route)) match
       case o @ (Outcome.Differs(_) | Outcome.OneSideFails(_, _)) =>
         // The same result of Wvlet, against DuckDB's two
         val unoptimized         = withoutOptimizer(duckdb(oracle(q)))
@@ -399,6 +419,52 @@ class DifferentialRunner(
     DuckDB.execute(conn, "pragma disable_optimizer")
     try body
     finally DuckDB.execute(conn, "pragma enable_optimizer")
+
+  /** The query as SQL over tables that have the same names on DuckDB and on the engine */
+  def sharedText(q: Query): String =
+    db.parquet.foreach((name, path) => engine.catalog.registerParquet(name, path))
+    PlainSql((t, a) => s"${t} as ${a}").print(q)
+
+  /**
+    * Damaged SQL on both: Wvlet must reject what DuckDB rejects, and return DuckDB's rows
+    * otherwise. What only Wvlet rejects is counted, since the parsers' syntax differs
+    */
+  def compareDamaged(sql: String, run: String = ""): DamagedOutcome =
+    val onEngine =
+      if run.isEmpty then
+        sql
+      else
+        run
+    (duckdb(sql), runEngine(CompilationUnit.fromSqlString(onEngine))) match
+      case (Ran.TimedOut, _) | (_, Ran.TimedOut) =>
+        DamagedOutcome.TimedOut
+      case (Ran.Failed(_, _), Ran.Failed(_, _)) =>
+        DamagedOutcome.BothReject
+      case (Ran.Failed(m, _), Ran.Ok(_)) =>
+        DamagedOutcome.OnlyDuckDBRejects(m)
+      case (Ran.Ok(_), Ran.Failed(m, e)) if !e.isInstanceOf[WvletLangException] =>
+        // A crash isn't a rejection
+        DamagedOutcome.OtherRows(s"Wvlet crashes: ${m}")
+      case (Ran.Ok(_), Ran.Failed(_, _)) =>
+        DamagedOutcome.OnlyWvletRejects
+      case (Ran.Ok(e), Ran.Ok(a)) if typesDiffer(e, a).isDefined =>
+        DamagedOutcome.OtherRows(typesDiffer(e, a).getOrElse(""))
+      case (Ran.Ok(Rows(_, Nil)), Ran.Ok(Rows(_, Nil))) =>
+        DamagedOutcome.Empty
+      case (Ran.Ok(e), Ran.Ok(a)) =>
+        val sameRows = ResultCompare.same(
+          a.rows,
+          e.rows,
+          ResultCompareConfig().withAbsTolerance(0.0).withRelTolerance(1e-9)
+        )
+        if sameRows then
+          DamagedOutcome.SameRows
+        else
+          DamagedOutcome.OtherRows(s"expected ${e.rows.take(3)}, but got ${a.rows.take(3)}")
+      case (e, a) =>
+        DamagedOutcome.OtherRows(s"${e}, ${a}")
+
+  end compareDamaged
 
   /** The results of a known difference's query on DuckDB and on the engine, as text */
   def results(e: KnownDifferences.Entry): (String, String) =
@@ -540,7 +606,7 @@ object DifferentialRunner:
         v
     }
 
-  private def typesDiffer(e: Rows, a: Rows): Option[String] =
+  def typesDiffer(e: Rows, a: Rows): Option[String] =
     if e.types.size != a.types.size then
       Some(s"${e.types.size} columns expected, but got ${a.types.size}")
     else
@@ -570,7 +636,7 @@ object DifferentialRunner:
             v
       )
 
-  def outcome(q: Query, expected: Ran, actual: Ran): Outcome =
+  def outcome(q: Query, expected: Ran, actual: Ran, route: Option[Route] = None): Outcome =
     (expected, actual) match
       case (_, Ran.NotExpressible(reason)) =>
         Outcome.Unsupported(reason)
@@ -587,7 +653,9 @@ object DifferentialRunner:
         Outcome.BothFail
       case (Ran.Ok(_), Ran.Failed(_, e: WvletLangException))
           if e.statusCode == StatusCode.NOT_IMPLEMENTED &&
-            unsupported.exists((m, _) => messageOf(e).contains(m)) =>
+            unsupported.exists((routes, m, _) =>
+              route.forall(routes) && messageOf(e).contains(m)
+            ) =>
         Outcome.Unsupported(messageOf(e))
       case (Ran.Ok(_), Ran.Failed(m, _)) =>
         Outcome.OneSideFails("Wvlet", m)
@@ -644,6 +712,17 @@ object DifferentialRunner:
   private val duckdbValueErrors = List("Conversion Error", "Out of Range Error")
 
   /** The NOT_IMPLEMENTED messages that count as unsupported, with the reason */
-  val unsupported: Map[String, String] = Map.empty
+  val unsupported: List[(Set[Route], String, String)] = List(
+    (
+      Set(Route.Flow),
+      "Unsupported correlated subquery shape: Agg",
+      "An aggregate over a correlated filter, written in flow. The SQL form runs"
+    ),
+    (
+      Set(Route.Sql),
+      "Unsupported correlated scalar subquery: only equality correlations",
+      "A correlation other than an equality in a scalar subquery"
+    )
+  )
 
 end DifferentialRunner

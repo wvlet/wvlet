@@ -28,12 +28,16 @@ def git(*args, cwd=TREE, check=True):
     return subprocess.run(["git", *args], cwd=cwd, check=check, capture_output=True, text=True)
 
 
-def sbt(args, log, timeout):
+def sbt(args, log, timeout, extra_env=None):
     """Run one sbt batch; returns its exit code, or None when it timed out"""
     env = dict(os.environ)
     # The cores and heap of a CI runner, so that a busy machine stays usable
     env["JAVA_TOOL_OPTIONS"] = "-XX:ActiveProcessorCount=4"
     env["JVM_OPTS"] = "-Xmx4g"
+    # A caller's seeds would judge each patch on other queries
+    for k in ("WVLET_DIFF_SEED", "WVLET_DIFF_CASES", "WVLET_DIFF_FULL"):
+        env.pop(k, None)
+    env.update(extra_env or {})
     with open(log, "a") as out:
         out.write(f"$ sbt {args}\n")
         out.flush()
@@ -318,6 +322,63 @@ def replay(name, patch, catalog, sha, args):
     return r
 
 
+def run_generated(log, timeout):
+    """The counts of the suite's report on the tree as it is, its exit code, and an example"""
+    out = TREE / "target" / "generated-queries"
+    for f in ("report.txt", "damaged.txt"):
+        (out / f).unlink(missing_ok=True)
+    code = sbt(
+        ["engineJVM/testOnly *GeneratedQueryTest"], log, timeout, {"WVLET_DIFF_FULL": "1"}
+    )
+    texts = [(out / f).read_text() if (out / f).exists() else None for f in ("report.txt", "damaged.txt")]
+    found = {}
+    for label in ("rows differ", "one side fails", "timed out"):
+        n = re.findall(rf"^  \w+/\w+: (\d+) {label}$", texts[0] or "", re.M)
+        found[label] = sum(map(int, n))
+    for label in ("only DuckDB rejects", "other rows"):
+        n = re.findall(rf"^  [\w ]+: (\d+) {label}$", texts[1] or "", re.M)
+        found[f"damaged: {label}"] = sum(map(int, n))
+    example = re.search(r"^seed [\s\S]*?(?=\n\n|\Z)", texts[0] or "", re.M)
+    example = example.group(0)[:3000] if example else (texts[1] or "")[:2000]
+    return found, code, all(t is not None for t in texts), example
+
+
+def replay_generated(name, patch, sha, args):
+    """Run only GeneratedQueryTest on the patched tree. A bug counts as found only by rows that differ
+    from DuckDB's, or by one side failing: not by floors, known differences, or time-outs. The
+    unpatched tree must have none of these"""
+    log = WORK / "logs" / (name.replace("/", "-") + "-generated.log")
+    log.parent.mkdir(parents=True, exist_ok=True)
+    log.write_text("")
+    r = {"id": name, "base": sha}
+    base = WORK / f"baseline-{sha[:9]}-generated.json"
+    if not base.exists():
+        reset()
+        found, code, complete, _ = run_generated(log, args.timeout)
+        if code != 0 or not complete or any(found.values()):
+            sys.exit(f"The suite doesn't pass on the unpatched commit: {found}; see {log}")
+        base.write_text(json.dumps(found))
+    reset()
+    if git("apply", "--check", str(patch), check=False).returncode != 0:
+        r["verdict"] = "doesn't apply"
+        return r
+    git("apply", str(patch))
+    code = sbt(["engineJVM/Test/compile"], log, args.timeout)
+    if code != 0:
+        r["verdict"] = "doesn't build" if code is not None else "timed out"
+        return r
+    r["found"], code, complete, r["example"] = run_generated(log, args.timeout)
+    if any(n for k, n in r["found"].items() if k != "timed out"):
+        r["verdict"] = "found"
+    elif code is None:
+        r["verdict"] = "timed out"
+    elif not complete:
+        r["verdict"] = "incomplete"
+    else:
+        r["verdict"] = "not found" if code == 0 else "not found (another check of the class fails)"
+    return r
+
+
 def inputs_of(name, patch, catalog, sha, args):
     """What a result depends on, for --skip-done"""
     specs = HERE / "own-specs" / f"{patch.stem}.patch"
@@ -333,6 +394,7 @@ def main():
     ap.add_argument("--base", default="HEAD", help="the commit to patch (default: HEAD)")
     ap.add_argument("--gates", help="comma-separated: lang,engine,runner (default: by patched files)")
     ap.add_argument("--first", action="store_true", help="stop at the first gate that detects it")
+    ap.add_argument("--generated", action="store_true", help="run only the generated queries")
     ap.add_argument("--skip-done", action="store_true", help="keep final verdicts of the same commit, patch, and options")
     ap.add_argument("--timeout", type=int, default=2400, help="seconds per sbt run")
     ap.add_argument("--clean", action="store_true", help="remove the scratch worktree and exit")
@@ -353,6 +415,18 @@ def main():
     prepare(sha)
     RESULTS.mkdir(parents=True, exist_ok=True)
     for name in chosen:
+        if args.generated:
+            out = RESULTS / (name.replace("/", "-") + "-generated.json")
+            inputs = inputs_of(name, known[name], catalog, sha, args)
+            if args.skip_done and out.exists():
+                done = json.loads(out.read_text())
+                if done.get("inputs") == inputs and re.match("(not )?found", done["verdict"]):
+                    continue
+            r = replay_generated(name, known[name], sha, args)
+            r["inputs"] = inputs
+            out.write_text(json.dumps(r, indent=1))
+            print(f"{name}: {r['verdict']} {r.get('found', '')}", flush=True)
+            continue
         out = RESULTS / (name.replace("/", "-") + ".json")
         inputs = inputs_of(name, known[name], catalog, sha, args)
         if args.skip_done and out.exists():

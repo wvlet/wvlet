@@ -73,14 +73,35 @@ enum E(val t: T):
   case Between(e: E, lo: E, hi: E)                     extends E(T.Bool)
   case In(e: E, values: List[Lit], negate: Boolean)    extends E(T.Bool)
   case Like(e: E, pattern: String, negate: Boolean)    extends E(T.Bool)
-  case Arith(op: String, l: E, r: E, at: T)            extends E(at)
-  case If(c: E, a: E, b: E)                            extends E(a.t)
-  case Call(fn: String, args: List[E], ft: T)          extends E(ft)
-  case Cast(e: E, to: T)                               extends E(to)
+  case InQuery(e: E, q: Query, negate: Boolean)        extends E(T.Bool)
+  case Exists(q: Query, negate: Boolean)               extends E(T.Bool)
+
+  /** A subquery of one column and at most one row */
+  case Scalar(q: Query, st: T) extends E(st)
+  case TryCast(e: E, to: T)    extends E(to)
+  case Window(
+      fn: String,
+      args: List[E],
+      partition: List[E],
+      order: List[WindowKey],
+      frame: Frame,
+      wt: T
+  ) extends E(wt)
+
+  case Arith(op: String, l: E, r: E, at: T)   extends E(at)
+  case If(c: E, a: E, b: E)                   extends E(a.t)
+  case Call(fn: String, args: List[E], ft: T) extends E(ft)
+  case Cast(e: E, to: T)                      extends E(to)
 
   def children: List[E] =
     this match
-      case Const(_) | Col(_, _, _, _) =>
+      case InQuery(e, _, _) =>
+        List(e)
+      case TryCast(e, _) =>
+        List(e)
+      case Window(_, args, partition, order, _, _) =>
+        args ++ partition ++ order.map(_.e)
+      case Const(_) | Col(_, _, _, _) | Exists(_, _) | Scalar(_, _) =>
         Nil
       case Cmp(_, l, r) =>
         List(l, r)
@@ -109,6 +130,14 @@ enum E(val t: T):
 
   def withChildren(cs: List[E]): E =
     (this, cs) match
+      case (InQuery(_, q, n), List(e)) =>
+        InQuery(e, q, n)
+      case (TryCast(_, to), List(e)) =>
+        TryCast(e, to)
+      case (Window(f, args, partition, order, frame, wt), cs) =>
+        val (a, rest) = cs.splitAt(args.size)
+        val (p, o)    = rest.splitAt(partition.size)
+        Window(f, a, p, order.zip(o).map((k, e) => k.copy(e = e)), frame, wt)
       case (Cmp(op, _, _), List(l, r)) =>
         Cmp(op, l, r)
       case (And(_, _), List(l, r)) =>
@@ -136,6 +165,20 @@ enum E(val t: T):
       case _ =>
         this
 
+  /** The subqueries of this expression, at any depth of its nodes */
+  def subqueries: List[Query] =
+    val mine =
+      this match
+        case InQuery(_, q, _) =>
+          List(q)
+        case Exists(q, _) =>
+          List(q)
+        case Scalar(q, _) =>
+          List(q)
+        case _ =>
+          Nil
+    mine ++ children.flatMap(_.subqueries)
+
   def foreach(f: E => Unit): Unit =
     f(this)
     children.foreach(_.foreach(f))
@@ -148,6 +191,22 @@ enum E(val t: T):
   /** The name of this node in the report's feature counts */
   def feature: String =
     this match
+      case InQuery(_, _, n) =>
+        if n then
+          "not in subquery"
+        else
+          "in subquery"
+      case Exists(_, n) =>
+        if n then
+          "not exists"
+        else
+          "exists"
+      case Scalar(_, _) =>
+        "scalar subquery"
+      case TryCast(_, _) =>
+        "try_cast"
+      case Window(f, _, _, _, frame, _) =>
+        s"${f} over ${frame.label}"
       case Const(_) =>
         "constant"
       case Col(_, _, t, _) =>
@@ -188,6 +247,15 @@ enum E(val t: T):
 
 end E
 
+case class WindowKey(e: E, desc: Boolean, nullsFirst: Boolean)
+
+enum Frame(val label: String):
+  /** RANGE UNBOUNDED PRECEDING AND CURRENT ROW, or everything without an order */
+  case Default extends Frame("default frame")
+
+  /** Bounds as offsets from the current row; None is unbounded. Only under a total order */
+  case Rows(from: Option[Int], to: Option[Int]) extends Frame("rows")
+
 /** An aggregate of one argument, or of none for count(*) */
 case class Agg(fn: String, arg: Option[E], distinct: Boolean, t: T):
   def feature: String =
@@ -206,6 +274,8 @@ enum JoinType(val sql: String):
   case Cross extends JoinType("cross join")
 
 enum Source:
+  /** The source of a set operation */
+  case Empty
   case Table(name: String, alias: String)
   case Derived(q: Query, alias: String)
   case Join(kind: JoinType, l: Source, r: Source, on: Option[E])
@@ -213,6 +283,8 @@ enum Source:
   /** Every column a query over this source can read */
   def columns: List[E.Col] =
     this match
+      case Empty =>
+        Nil
       case Table(name, alias) =>
         EdgeTables.columns.map(c => E.Col(alias, c.name, c.t, c.use))
       case Derived(q, alias) =>
@@ -225,6 +297,9 @@ case class Output(name: String, t: T, use: Use, approximate: Boolean)
 
 enum Body:
   case Select(items: List[(String, E)], distinct: Boolean)
+
+  /** Both sides have columns of the same types. The result's names are those of `l` */
+  case SetOp(op: String, all: Boolean, l: Query, r: Query)
 
   /** `having` refers to the output columns (with no relation name) */
   case Aggregate(keys: List[(String, E)], aggs: List[(String, Agg)], having: Option[E])
@@ -253,14 +328,16 @@ case class Query(
       case (
             Source.Table(_, _),
             None,
-            Body.Select(List((_, E.Cast(_, _) | E.Arith(_, _, _, _))), false)
+            Body.Select((_, E.Cast(_, _) | E.Arith(_, _, _, _)) :: rest, false)
           ) =>
-        order.isEmpty
+        order.isEmpty && rest.forall((_, e) => e.isInstanceOf[E.TryCast])
       case _ =>
         false
 
   def outputs: List[Output] =
     body match
+      case Body.SetOp(_, _, l, _) =>
+        l.outputs
       case Body.Select(items, _) =>
         items.map((n, e) => Output(n, e.t, useOf(e), isApproximate(e)))
       case Body.Aggregate(keys, aggs, _) =>
@@ -283,6 +360,8 @@ case class Query(
   def exprs: List[E] =
     val b =
       body match
+        case Body.SetOp(_, _, _, _) =>
+          Nil
         case Body.Select(items, _) =>
           items.map(_._2)
         case Body.Aggregate(keys, aggs, having) =>
@@ -293,20 +372,36 @@ case class Query(
   def allExprs: List[E] =
     def derived(s: Source): List[E] =
       s match
-        case Source.Table(_, _) =>
+        case Source.Empty | Source.Table(_, _) =>
           Nil
         case Source.Derived(q, _) =>
           q.allExprs
         case Source.Join(_, l, r, _) =>
           derived(l) ++ derived(r)
-    exprs ++ derived(from)
+    exprs ++ exprs.flatMap(_.subqueries).flatMap(_.allExprs) ++ derived(from) ++
+      operands.flatMap(_.allExprs)
+
+  /** An aggregation without keys, which returns one row */
+  def isSingleRow: Boolean =
+    body match
+      case Body.Aggregate(Nil, List(_), _) =>
+        true
+      case _ =>
+        false
+
+  def operands: List[Query] =
+    body match
+      case Body.SetOp(_, _, l, r) =>
+        List(l, r)
+      case _ =>
+        Nil
 
   def features: Set[String] =
     val out                     = Set.newBuilder[String]
     def source(s: Source): Unit =
       s match
-        case Source.Table(_, _)   =>
-        case Source.Derived(q, _) =>
+        case Source.Empty | Source.Table(_, _) =>
+        case Source.Derived(q, _)              =>
           out += "derived table"
           out ++= q.features
         case Source.Join(k, l, r, _) =>
@@ -317,6 +412,15 @@ case class Query(
     if where.nonEmpty then
       out += "where"
     body match
+      case Body.SetOp(op, all, l, r) =>
+        out +=
+          s"${op}${
+              if all then
+                " all"
+              else
+                ""
+            }"
+        out ++= l.features ++= r.features
       case Body.Select(_, d) =>
         if d then
           out += "select distinct"
@@ -334,7 +438,19 @@ case class Query(
       out += "order by"
     if limit.nonEmpty then
       out += "limit"
-    exprs.foreach(_.foreach(e => out += e.feature))
+    exprs.foreach(
+      _.foreach { e =>
+        out += e.feature
+        e match
+          case E.InQuery(_, q, _) =>
+            out ++= q.features
+          case E.Exists(q, _) =>
+            out ++= q.features
+          case E.Scalar(q, _) =>
+            out ++= q.features
+          case _ =>
+      }
+    )
     out.result()
 
   end features
@@ -343,8 +459,10 @@ case class Query(
     * True if every column is in scope and each block can be printed: candidates of the reducer may
     * not
     */
-  def isValid: Boolean =
-    val scope                  = from.columns.map(c => c.rel -> c.name).toSet
+  def isValid: Boolean = isValidIn(Set.empty)
+
+  private def isValidIn(outer: Set[(String, String)]): Boolean =
+    val scope                  = outer ++ from.columns.map(c => c.rel -> c.name)
     val outs                   = outputs.map(_.name)
     def inScope(e: E): Boolean =
       var ok = true
@@ -353,10 +471,10 @@ case class Query(
           ok = false
         case _ =>
       }
-      ok
+      ok && e.subqueries.forall(_.isValidIn(scope))
     def validSource(s: Source): Boolean =
       s match
-        case Source.Table(_, _) =>
+        case Source.Empty | Source.Table(_, _) =>
           true
         case Source.Derived(q, _) =>
           q.isValid
@@ -370,10 +488,13 @@ case class Query(
                 ok = false
               case _ =>
             }
-            ok
+            ok && e.subqueries.forall(_.isValidIn(cols))
           }
     val validBody =
       body match
+        case Body.SetOp(_, _, l, r) =>
+          from == Source.Empty && where.isEmpty && l.isValidIn(outer) && r.isValidIn(outer) &&
+          l.outputs.map(_.t) == r.outputs.map(_.t)
         case Body.Select(items, _) =>
           items.nonEmpty && items.forall((_, e) => inScope(e))
         case Body.Aggregate(keys, aggs, having) =>
@@ -393,7 +514,7 @@ case class Query(
     validSource(from) && where.forall(inScope) && validBody && validLimit &&
     order.forall(k => outs.contains(k.column))
 
-  end isValid
+  end isValidIn
 
 end Query
 

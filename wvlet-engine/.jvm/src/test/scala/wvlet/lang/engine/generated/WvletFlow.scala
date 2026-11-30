@@ -15,7 +15,53 @@ package wvlet.lang.engine.generated
 
 /** Prints a query as Wvlet flow, or None when the language has no form for it */
 class WvletFlow(table: (String, String) => Option[String]):
+  private object NoForm extends RuntimeException("Flow has no form for this", null, false, false)
+
   def print(q: Query): Option[String] =
+    try
+      printQuery(q)
+    catch
+      case NoForm =>
+        None
+
+  private def printQuery(q: Query): Option[String] =
+    q.body match
+      case Body.SetOp(op, all, l, r) =>
+        for
+          a <- printQuery(l)
+          b <- printQuery(r)
+        yield
+          // Braces keep the operand's order and limit inside
+          val left  = s"from { ${a} } as ${alias(l)}"
+          val right = s"{ ${b} }"
+          val set   =
+            op match
+              case "union" =>
+                s"concat ${right}${
+                    if all then
+                      ""
+                    else
+                      "\ndedup"
+                  }"
+              case o =>
+                s"${o}${
+                    if all then
+                      " all"
+                    else
+                      ""
+                  } from ${right}"
+          (s"${left}\n${set}" +: sorted(q)).mkString("\n")
+      case _ =>
+        printBlock(q)
+
+  private var aliases                 = 0
+  private def alias(q: Query): String =
+    aliases += 1
+    s"u${aliases}"
+
+  private def subquery(q: Query): String = printQuery(q).getOrElse(throw NoForm)
+
+  private def printBlock(q: Query): Option[String] =
     for
       from <- source(q.from)
       rest <- operators(q)
@@ -25,6 +71,8 @@ class WvletFlow(table: (String, String) => Option[String]):
     val lines = List.newBuilder[Option[String]]
     q.where.foreach(w => lines += Some(s"where ${expr(w)}"))
     q.body match
+      case Body.SetOp(_, _, _, _) =>
+        throw NoForm
       case Body.Select(items, distinct) =>
         val d =
           if distinct then
@@ -38,6 +86,14 @@ class WvletFlow(table: (String, String) => Option[String]):
           lines += Some(s"group by ${keys.map((n, e) => s"${n} = ${expr(e)}").mkString(", ")}")
         lines += Some(s"agg ${aggs.map((n, a) => s"${agg(a)} as ${n}").mkString(", ")}")
         having.foreach(h => lines += Some(s"where ${expr(h)}"))
+    lines ++= sorted(q).map(Some(_))
+    val all = lines.result()
+    Option.when(all.forall(_.nonEmpty))(all.flatten.mkString("\n"))
+
+  end operators
+
+  private def sorted(q: Query): List[String] =
+    val lines = List.newBuilder[String]
     if q.order.nonEmpty then
       val keys = q
         .order
@@ -54,19 +110,18 @@ class WvletFlow(table: (String, String) => Option[String]):
                 "nulls last"
             }"
         }
-      lines += Some(s"order by ${keys.mkString(", ")}")
-    q.limit.foreach(n => lines += Some(s"limit ${n}"))
-    val all = lines.result()
-    Option.when(all.forall(_.nonEmpty))(all.flatten.mkString("\n"))
-
-  end operators
+      lines += (s"order by ${keys.mkString(", ")}")
+    q.limit.foreach(n => lines += (s"limit ${n}"))
+    lines.result()
 
   private def source(s: Source): Option[String] =
     s match
+      case Source.Empty =>
+        None
       case Source.Table(name, alias) =>
         table(name, alias)
       case Source.Derived(q, alias) =>
-        print(q).map(x => s"{ ${x} } as ${alias}")
+        printQuery(q).map(x => s"{ ${x} } as ${alias}")
       case Source.Join(_, _, _: Source.Join, _) =>
         None
       case Source.Join(k, l, r, on) =>
@@ -177,6 +232,55 @@ class WvletFlow(table: (String, String) => Option[String]):
         s"(if ${expr(c)} then ${expr(a)} else ${expr(b)})"
       case E.Call(f, args, _) =>
         s"${f}(${args.map(expr).mkString(", ")})"
+      case E.InQuery(x, q, neg) =>
+        s"(${expr(x)} ${
+            if neg then
+              "not "
+            else
+              ""
+          }in (${subquery(q)}))"
+      case E.Exists(q, neg) =>
+        if neg then
+          s"(not exists { ${subquery(q)} })"
+        else
+          s"(exists { ${subquery(q)} })"
+      case E.Scalar(q, _) =>
+        s"(${subquery(q)})"
+      case E.TryCast(_, _) =>
+        throw NoForm
+      case E.Window(f, args, partition, order, frame, _) =>
+        val p =
+          Option.when(partition.nonEmpty)(s"partition by ${partition.map(expr).mkString(", ")}")
+        val o =
+          Option.when(order.nonEmpty)(
+            s"order by ${order
+                .map(k =>
+                  s"${expr(k.e)} ${
+                      if k.desc then
+                        "desc"
+                      else
+                        "asc"
+                    } nulls ${
+                      if k.nullsFirst then
+                        "first"
+                      else
+                        "last"
+                    }"
+                )
+                .mkString(", ")}"
+          )
+        val fr =
+          frame match
+            case Frame.Rows(a, b) =>
+              Some(s"rows[${a.map(_.toString).getOrElse("")}, ${b.map(_.toString).getOrElse("")}]")
+            case Frame.Default =>
+              None
+        val a =
+          if args.isEmpty && f == "count" then
+            "*"
+          else
+            args.map(expr).mkString(", ")
+        s"(${f}(${a}) over (${List(p, o, fr).flatten.mkString(" ")}))"
       case E.Cast(x, to) =>
         s"((${expr(x)})::${to.flow})"
 

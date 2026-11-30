@@ -102,6 +102,8 @@ Lane: Standard — a new gate in CI, several PRs, and rules for what counts as a
 - Wrong results still on main land as listed open bugs, with each list approved in its PR.
 - Doubles compare exactly, with named exceptions.
 - Damaged SQL that only Wvlet rejects is reported, and doesn't fail.
+- Fresh damaged SQL that only Wvlet accepts is reported, and fails only on different rows or types, crashes, time-outs, or words added at the end. The fixed seeds stay strict.
+- Heavy runs stay out of the regular PR checks (after #2704 measured 189 s in CI): PRs run a quick subset, and a separate workflow runs everything. This replaces the 3-minute budget and "No new CI job" under Cost.
 
 ## Alternatives and Why Not?
 
@@ -119,3 +121,78 @@ Lane: Standard — a new gate in CI, several PRs, and rules for what counts as a
 - 18 differences on main, with 27 fixed queries and one item each, are in `KnownDifferences`. Wrong rows among them: HAVING without GROUP BY in SQL, -0.0 against 0.0, MIN and MAX with NaN, NaN in lists, COUNT DISTINCT of NaN, AVG of timestamps, and casts to narrow decimals.
 - One bug of DuckDB 2.0.1: `right join ... limit 4` returns 5 rows with its optimizer on. The engine was right. Such queries are counted as "DuckDB disagrees with itself", and the fixed seeds must have none.
 - A review found ways the suite could have claimed evidence it didn't have: a second, different Wvlet run counted as DuckDB's disagreement, any rejected query counted as "both fail" when DuckDB failed, untyped columns matched every type, and the feature floor was derived from what was generated. All are closed, with floors per feature in `FeatureFloors`.
+
+## Results of PR 2
+
+Replay of the suite alone, untuned, on fcae44539 (the code before the review fixes and the rebase), 3,700 fixed seeds. Found means that rows differ, or that one side fails. Every missed patch had zero such cases, so the base was clean. "Another check of the class" failed in the missed runs: one known-difference entry recorded a wrong text at that commit.
+
+- **Bugs: 5 of 25 found**, with the three targets: #2629 (by damaged SQL), #2631 (parsing half; the printing half is missed), and #2640. **Mutants: 15 of 35** (equivalent survivors included in the 35).
+- #2640 is found only through window NULLS FIRST: it has the same 122 cases and first seed as the mutant `key-03`. The mutants of its other parts, `key-01` (function closure keys), `key-04` (IGNORE NULLS), and `key-05` (try_cast), are missed. Read the target as met in part.
+- With the 300 seeds that PRs run, 4 of 25 bugs and 9 of 35 mutants would be found (by the first failing seed; #2629's damaged texts fail at about 20% of seeds). The rest wait for the nightly run.
+- Where a reason is given below, it is from what the generator can't produce; "likely" and "not established" were not investigated.
+- A seeded fault changes the query, a mutant changes the engine: all 22 faults are noticed, but only these mutants.
+
+| Patch | Result | Evidence, or why it is missed | In the PR run |
+|---|---|---|---|
+| 2183-select-folding | missed | not established | |
+| 2314-not-in-empty | found | rows differ 12, damaged: other rows 1 | yes |
+| 2318-in-list-sig | missed | not established; likely needs IN lists that share one printed form | |
+| 2321-shared-cte-filters | missed | no CTEs are generated | |
+| 2335-literals-print-alike | missed | not established; likely needs constants that print alike | |
+| 2339-correlated-null-check | missed | not established | |
+| 2339-or-factoring-names | missed | not established; likely needs OR branches that share a conjunct | |
+| 2371-outer-join-over-aggregation | found | rows differ 4, one side fails 17 | no |
+| 2375-regexp-extract-null | missed | not established | |
+| 2377-to-int-rounds | missed | `to_int` is not generated | |
+| 2408-nanos-row-groups | missed | needs Parquet layouts (PR 3) | |
+| 2466-volatile-sharing | missed | volatile functions are excluded | |
+| 2621-sample-rows-differ-by-reader | missed | sampling is excluded | |
+| 2628-trino-samples | missed | Trino | |
+| 2629-trailing-tokens | found | damaged: only DuckDB rejects 785 | yes |
+| 2630-uuid-scans | missed | needs UUID columns (PR 3) | |
+| 2631-set-operation-parsing | found | rows differ 206, damaged: other rows 9 | yes |
+| 2631-set-operation-printing | missed | not established | |
+| 2636-narrow-integer-casts | missed | no narrow integer casts (PR 3 replays it) | |
+| 2640-expression-identity | found | rows differ 122 | yes |
+| 2643-regexp-options-ignored | missed | regex options are not generated | |
+| 2645-window-folding | missed | not established | |
+| 2647-nested-constants | missed | no nested constants | |
+| 2649-nullable-unique-keys | missed | no declared unique keys | |
+| 2650-named-arguments | missed | named arguments are not generated | |
+| key-01-rowfn-closure-key | missed |  | |
+| key-02-window-frame | found | rows differ 12 | no |
+| key-03-window-nulls-first | found | rows differ 122 | yes |
+| key-04-window-ignore-nulls | missed |  | |
+| key-05-try-cast | missed |  | |
+| key-06-distinct-from-negate | missed |  | |
+| key-07-like-negate | missed |  | |
+| key-08-in-list-negate | missed |  | |
+| key-09-shared-groups-distinct | missed |  | |
+| key-10-const-type | missed |  | |
+| null-01-rejects-null-or | found | rows differ 26 | no |
+| null-02-strict-empty-in-list | missed |  | |
+| null-03-not-in-null-target | found | rows differ 8 | no |
+| null-04-not-in-correlated-null-target | found | rows differ 12 | no |
+| null-05-not-in-correlated-null-value | found | rows differ 40, damaged: other rows 1 | yes |
+| null-06-in-list-null-value | found | rows differ 38 | yes |
+| null-07-outer-counts-nullable-key | missed |  | |
+| null-08-deferred-null-check | found | rows differ 60, damaged: other rows 1 | yes |
+| null-09-self-join-null-value | missed |  | |
+| prune-01-le-bound | found | rows differ 21, damaged: other rows 1 | yes |
+| prune-02-ge-bound | found | rows differ 36 | no |
+| prune-03-negative-zero | missed |  | |
+| prune-04-unsigned-long | missed |  | |
+| prune-05-key-filter-range | missed |  | |
+| prune-06-volatile-conjunct-dedup | missed |  | |
+| residual-01-exists-without-residual | found | rows differ 28 | no |
+| residual-02-unmatched-only | missed |  | |
+| residual-03-outer-to-inner-tree | found | rows differ 160, damaged: other rows 1 | yes |
+| residual-04-exists-correlation | found | rows differ 40, damaged: other rows 1 | yes |
+| residual-05-factor-or-rest | missed |  | |
+| side-01-full-join-pushdown | found | rows differ 108, damaged: other rows 4 | yes |
+| side-02-right-join-preserved-input | found | rows differ 96, damaged: other rows 1 | yes |
+| side-03-full-join-as-semi | missed |  | |
+| side-04-dependent-keys-padded-input | missed |  | |
+| side-05-asof-right-filter | missed |  | |
+
+Fresh damaged SQL: 10,000 fresh seeds gave 25 damaged texts that Wvlet accepts and DuckDB rejects, in shapes not listed (`join` without ON, an empty `group by`, `select` as an operand). 10,000 fresh generated queries gave no unexplained difference.

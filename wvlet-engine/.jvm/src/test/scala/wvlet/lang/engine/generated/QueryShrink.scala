@@ -45,7 +45,7 @@ object QueryShrink:
 
   private def sources(s: Source): LazyList[Source] =
     s match
-      case Source.Table(_, _) =>
+      case Source.Empty | Source.Table(_, _) =>
         LazyList.empty
       case Source.Derived(q, a) =>
         queries(q).filter(_.outputs.nonEmpty).map(Source.Derived(_, a))
@@ -61,6 +61,9 @@ object QueryShrink:
       val outs = x.outputs.map(_.name).toSet
       x.copy(order = x.order.filter(k => outs(k.column)))
     q.body match
+      case Body.SetOp(op, all, l, r) =>
+        LazyList(l, r) #::: queries(l).map(x => withBody(Body.SetOp(op, all, x, r))) #:::
+          queries(r).map(x => withBody(Body.SetOp(op, all, l, x)))
       case Body.Select(items, distinct) =>
         (
           if distinct then
@@ -108,6 +111,14 @@ object QueryShrink:
 
   private def locals(e: E): LazyList[E] =
     e match
+      case E.InQuery(x, q, n) =>
+        queries(q).filter(_.outputs.map(_.t) == q.outputs.map(_.t)).map(E.InQuery(x, _, n))
+      case E.Exists(q, n) =>
+        queries(q).map(E.Exists(_, n))
+      case E.Scalar(q, t) =>
+        queries(q).filter(x => x.isSingleRow && x.outputs.map(_.t) == List(t)).map(E.Scalar(_, t))
+      case E.Window(f, args, partition, order, Frame.Default, t) if partition.nonEmpty =>
+        LazyList(E.Window(f, args, Nil, order, Frame.Default, t))
       case E.In(x, vs, n) if vs.size > 1 =>
         drops(vs).map(E.In(x, _, n))
       case _ =>

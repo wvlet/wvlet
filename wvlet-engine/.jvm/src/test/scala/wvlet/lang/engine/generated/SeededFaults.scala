@@ -18,6 +18,8 @@ object SeededFaults:
   private def mapExprs(q: Query)(f: PartialFunction[E, E]): Query =
     val body =
       q.body match
+        case s: Body.SetOp =>
+          s
         case Body.Select(items, d) =>
           Body.Select(items.map((n, e) => n -> e.transform(f)), d)
         case Body.Aggregate(keys, aggs, having) =>
@@ -112,6 +114,100 @@ object SeededFaults:
             items.map {
               case (n, e) if e.t.isInteger =>
                 n -> E.Cast(e, T.Str)
+              case other =>
+                other
+            },
+            d
+          )
+        )
+      case _ =>
+        q
+
+  def dropAll(q: Query): Query =
+    q.body match
+      case Body.SetOp(op, true, l, r) =>
+        q.copy(body = Body.SetOp(op, false, l, r))
+      case _ =>
+        q
+
+  /** (a op b) op c as a op (b op c), the precedence mistake of set operations */
+  def regroupSetOps(q: Query): Query =
+    q.body match
+      case Body.SetOp(op, all, Query(_, _, Body.SetOp(op2, all2, a, b), Nil, None), c) =>
+        q.copy(body =
+          Body.SetOp(op2, all2, a, Query(Source.Empty, None, Body.SetOp(op, all, b, c)))
+        )
+      case _ =>
+        q
+
+  def windowNulls(q: Query): Query =
+    mapExprs(q) {
+      case E.Window(f, args, p, o, frame, t) if o.nonEmpty =>
+        E.Window(f, args, p, o.map(k => k.copy(nullsFirst = !k.nullsFirst)), frame, t)
+    }
+
+  def windowPartition(q: Query): Query =
+    mapExprs(q) {
+      case E.Window(f, args, p, o, frame, t) if p.nonEmpty =>
+        E.Window(f, args, Nil, o, frame, t)
+    }
+
+  def windowFrame(q: Query): Query =
+    mapExprs(q) { case E.Window(f, args, p, o, Frame.Rows(a, b), t) =>
+      E.Window(f, args, p, o, Frame.Rows(a, b.map(_ + 1)), t)
+    }
+
+  def notExists(q: Query): Query =
+    mapExprs(q) { case E.Exists(s, n) =>
+      E.Exists(s, !n)
+    }
+
+  /** A subquery without the conjuncts that read a column of the outer query */
+  private def uncorrelated(s: Query): Query =
+    val own                      = s.from.columns.map(c => c.rel -> c.name).toSet
+    def conjuncts(e: E): List[E] =
+      e match
+        case E.And(l, r) =>
+          conjuncts(l) ++ conjuncts(r)
+        case x =>
+          List(x)
+    def readsOuter(e: E): Boolean =
+      var found = false
+      e.foreach {
+        case E.Col(rel, n, _, _) if !own((rel, n)) =>
+          found = true
+        case _ =>
+      }
+      found
+    s.copy(where =
+      s.where.flatMap(w => conjuncts(w).filterNot(readsOuter).reduceOption(E.And(_, _)))
+    )
+
+  def dropCorrelation(q: Query): Query =
+    mapExprs(q) {
+      case E.InQuery(e, s, n) =>
+        E.InQuery(e, uncorrelated(s), n)
+      case E.Exists(s, n) =>
+        E.Exists(uncorrelated(s), n)
+      case E.Scalar(s, t) =>
+        E.Scalar(uncorrelated(s), t)
+    }
+
+  /** The second of a near-miss pair evaluated as the first, as when their identities collide */
+  def sharedPair(q: Query): Query =
+    q.body match
+      case Body.Select(items, d) =>
+        val calls = items.collect { case (_, c: E.Call) =>
+          c
+        }
+        q.copy(body =
+          Body.Select(
+            items.map {
+              case (n, E.Call(f, args, t)) =>
+                n ->
+                  calls
+                    .find(c => c.fn == f && c.args.headOption == args.headOption)
+                    .getOrElse(E.Call(f, args, t))
               case other =>
                 other
             },

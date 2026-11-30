@@ -31,6 +31,8 @@ object EdgeTables:
   )
 
   val columns: List[EdgeColumn] = List(
+    // The row number, which makes an order total
+    EdgeColumn("id", T.Int32, Use.Any, Vector(Some("0"))),
     // Few distinct values, safe to add and multiply: keys of joins and groups
     column("k", T.Int32, "0", "1", "-1", "2", "3"),
     column("i", T.Int32, "2147483647", "-2147483648", "0", "1", "-1", "2147483646", "65536"),
@@ -115,8 +117,10 @@ object EdgeTables:
         columns
           .toVector
           .map { c =>
-            if r.nextInt(5) == 0 then
+            if c.name != "id" && r.nextInt(5) == 0 then
               None
+            else if c.name == "id" then
+              Some(i.toString)
             else
               c.values((i + r.nextInt(3)) % c.values.size)
           }

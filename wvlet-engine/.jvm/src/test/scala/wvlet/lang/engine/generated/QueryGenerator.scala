@@ -60,14 +60,72 @@ object QueryGenerator:
     private val tableChoices = Seq.fill(10)("t1") ++ Seq.fill(7)("t2") ++ Seq("one", "none")
 
     def query(depth: Int): Query =
+      if depth > 0 && chance(18) then
+        ordered(setOp(depth, List.fill(1 + r.nextInt(2))(pick(setTypes)), 1 + r.nextInt(3)))
+      else
+        block(depth)
+
+    private val setTypes = List(
+      T.Int32,
+      T.Int32,
+      T.Int64,
+      T.Dec9,
+      T.Dec38,
+      T.Str,
+      T.Str,
+      T.Date,
+      T.Timestamp,
+      T.Bool
+    )
+
+    /** A tree of `n` set operations over selects of these types */
+    private def setOp(depth: Int, types: List[T], n: Int): Query =
+      if n == 0 then
+        val src = Source.Table(pick(tableChoices), fresh("r"))
+        val q   = Query(
+          src,
+          Option.when(chance(30))(bool(src.columns, 1)),
+          Body.Select(
+            types.map { t =>
+              val e = ofType(src.columns, t, 1)
+              fresh("c") -> (
+                if e.t == t then
+                  e
+                else
+                  ofType(src.columns, t, 0)
+              )
+            },
+            distinct = false
+          )
+        )
+        if chance(15) then
+          ordered(q)
+        else
+          q
+      else
+        val left = r.nextInt(n)
+        Query(
+          Source.Empty,
+          None,
+          Body.SetOp(
+            pick(Seq("union", "union", "intersect", "except")),
+            chance(50),
+            setOp(depth, types, left),
+            setOp(depth, types, n - 1 - left)
+          )
+        )
+
+    private def block(depth: Int): Query =
       val src   = source(depth)
       val cols  = src.columns
-      val where = Option.when(chance(45))(bool(cols, 2))
+      val cond  = Option.when(chance(45))(bool(cols, 2))
+      val sub   = Option.when(depth > 0 && chance(22))(subquery(cols, depth - 1))
+      val where = (cond ++ sub).reduceOption(E.And(_, _))
       val body  =
         if chance(45) then
           aggregate(cols)
         else
-          select(cols)
+          select(cols, src)
       ordered(Query(src, where, body))
 
     /** With an ORDER BY, and a LIMIT when the order is of every column */
@@ -148,7 +206,7 @@ object QueryGenerator:
 
     end join
 
-    private def select(cols: List[E.Col]): Body =
+    private def select(cols: List[E.Col], src: Source): Body =
       val distinct = chance(20)
       val items    =
         List.fill(1 + r.nextInt(4)) {
@@ -165,7 +223,349 @@ object QueryGenerator:
                 value(usable, 2)
           (fresh("c"), e)
         }
-      Body.Select(items, distinct && items.forall((_, e) => Query.useOf(e) == Use.Any))
+      val windows =
+        if chance(25) then
+          val w = window(cols, src)
+          val e = w.map(x => fresh("w") -> x)
+          e ++ (
+            if chance(60) then
+              w.flatMap(nearMiss).map(x => fresh("w") -> x)
+            else
+              None
+          )
+        else
+          Nil
+      // An expression next to a copy with one thing changed
+      val pairs =
+        if chance(45) then
+          items.flatMap((_, e) => nearMiss(e)).take(2).map(e => fresh("c") -> e)
+        else
+          Nil
+      val all = items ++ pairs ++ windows
+      Body.Select(
+        all,
+        distinct && all.forall((_, e) => !isWindow(e)) &&
+          all.forall((_, e) => Query.useOf(e) == Use.Any)
+      )
+
+    end select
+
+    private def isWindow(e: E): Boolean =
+      e match
+        case E.Window(_, _, _, _, _, _) =>
+          true
+        case _ =>
+          false
+
+    /** The expression with one thing changed, if it has something to change */
+    private def nearMiss(e: E): Option[E] =
+      val changed =
+        e match
+          case E.Const(Lit(Some(v), t)) =>
+            List(E.Const(Lit(Some(pick(EdgeTables.valuesOf(t)).get), t)))
+          case E.Cmp("=", l, rt) =>
+            List(E.Cmp("<>", l, rt))
+          case E.Cmp(op, l, rt) =>
+            List(E.Cmp("=", l, rt), E.Cmp(pick(cmps), l, rt))
+          case E.IsNull(x, n) =>
+            List(E.IsNull(x, !n))
+          case E.In(x, vs, n) =>
+            List(
+              E.In(x, vs, !n),
+              E.In(x, List(const(x.t)).filterNot(KnownDifferences.inListAvoids) ++ vs.drop(1), n)
+            )
+          case E.Like(x, p, n) =>
+            List(E.Like(x, p, !n), E.Like(x, pick(patterns), n))
+          case E.And(l, rt) =>
+            List(E.Or(l, rt))
+          case E.Or(l, rt) =>
+            List(E.And(l, rt))
+          case E.Arith(op, l, rt, t) if op != "/" =>
+            List(
+              E.Arith(
+                pick(
+                  if t == T.Float64 then
+                    Seq("+", "-")
+                  else
+                    Seq("+", "-", "*")
+                ),
+                l,
+                rt,
+                t
+              )
+            )
+          case E.Cast(x, to) =>
+            List(E.TryCast(x, to))
+          case E.Window(f, args, p, order, frame, t) =>
+            val flips =
+              order.map(k => k.copy(nullsFirst = !k.nullsFirst)) match
+                case k :: rest =>
+                  List(
+                    E.Window(f, args, p, k :: rest, frame, t),
+                    E.Window(
+                      f,
+                      args,
+                      p,
+                      order.updated(0, order.head.copy(desc = !order.head.desc)),
+                      frame,
+                      t
+                    )
+                  )
+                case Nil =>
+                  Nil
+            val others =
+              f match
+                case "rank" =>
+                  List(E.Window("dense_rank", args, p, order, frame, t))
+                case "lag" =>
+                  List(E.Window("lead", args, p, order, frame, t))
+                case "min" =>
+                  List(E.Window("max", args, p, order, frame, t))
+                case _ =>
+                  Nil
+            val frames =
+              frame match
+                case Frame.Rows(a, b) =>
+                  List(
+                    E.Window(f, args, p, order, Frame.Rows(a.map(_ - 1), b), t),
+                    E.Window(f, args, p, order, Frame.Rows(a, None), t)
+                  )
+                case _ =>
+                  Nil
+            val parts =
+              if p.nonEmpty then
+                List(E.Window(f, args, p.drop(1), order, frame, t))
+              else
+                Nil
+            flips ++ others ++ frames ++ parts
+          case _ =>
+            Nil
+      // Constants that choose what a function does stay in its domain
+      val arguments =
+        e match
+          case E.Call(f, args, t) if functionArguments.contains(f) =>
+            val i = args.size - 1
+            List(
+              E.Call(
+                f,
+                args.updated(i, E.Const(Lit(Some(pick(functionArguments(f))), args(i).t))),
+                t
+              )
+            )
+          case E.Call(f, args, t) =>
+            args
+              .zipWithIndex
+              .flatMap((a, i) => nearMiss(a).map(x => E.Call(f, args.updated(i, x), t)))
+          case _ =>
+            Nil
+      val candidates = (changed ++ arguments).filter {
+        case E.In(_, Nil, _) =>
+          false
+        case x =>
+          x != e
+      }
+      Option.when(candidates.nonEmpty)(pick(candidates))
+
+    end nearMiss
+
+    /** The values of the last argument, a constant, of functions that take one */
+    private val functionArguments = Map(
+      "substring"      -> Seq("1", "2", "3"),
+      "repeat"         -> Seq("0", "1", "2"),
+      "round"          -> Seq("0", "1"),
+      "regexp_matches" -> Seq("a", "A", "^a", "b$", ".", "^$"),
+      "regexp_extract" -> Seq("a", "[a-z]+", "^.", "[0-9]+"),
+      "starts_with"    -> Seq("a", "A", "", "i"),
+      "contains"       -> Seq("a", "b", "", "%")
+    )
+
+    private def call(f: String, x: E, lt: T, t: T): E = E.Call(
+      f,
+      List(x, E.Const(Lit(Some(pick(functionArguments(f))), lt))),
+      t
+    )
+
+    private def stringFunction(s: E): E =
+      pick(Seq("repeat", "regexp_extract")) match
+        case f @ "regexp_extract" =>
+          call(f, s, T.Str, T.Str)
+        case f =>
+          call(f, s, T.Int32, T.Str)
+
+    private def tables(s: Source): Option[List[String]] =
+      s match
+        case Source.Table(_, a) =>
+          Some(List(a))
+        case Source.Join(JoinType.Inner | JoinType.Cross, l, rt, _) =>
+          for
+            a <- tables(l)
+            b <- tables(rt)
+          yield a ++ b
+        case _ =>
+          None
+
+    private def window(cols: List[E.Col], src: Source): Option[E] =
+      val usable = cols.filter(comparable)
+      // Without outer joins, the row numbers of the tables make an order total
+      val ids = tables(src).map(_.flatMap(a => cols.filter(c => c.rel == a && c.name == "id")))
+      def key(e: E) = WindowKey(e, r.nextBoolean(), r.nextBoolean())
+      if usable.isEmpty then
+        None
+      else
+        val partition         = List.fill(r.nextInt(2))(pick(usable): E)
+        val order             = List.fill(1 + r.nextInt(2))(key(pick(usable)))
+        val total             = ids.map(is => order ++ is.map(i => key(i)))
+        val numbers           = usable.filter(c => Set("k", "i", "p", "m").contains(c.name))
+        def sumType(c: E.Col) =
+          if c.t == T.Dec9 then
+            T.SumDec9
+          else if c.t == T.Dec18 then
+            T.SumDec18
+          else
+            T.Int64
+        val (frame, keys) =
+          total match
+            case Some(o) if chance(50) =>
+              (
+                Frame.Rows(
+                  pick(Seq(None, Some(-2), Some(-1), Some(0))),
+                  pick(Seq(None, Some(0), Some(1)))
+                ),
+                o
+              )
+            case _ =>
+              (
+                Frame.Default,
+                if chance(20) then
+                  Nil
+                else
+                  order
+              )
+        r.nextInt(6) match
+          case 0 =>
+            Some(
+              E.Window(
+                pick(Seq("rank", "dense_rank")),
+                Nil,
+                partition,
+                order,
+                Frame.Default,
+                T.Int64
+              )
+            )
+          case 1 if total.isDefined =>
+            Some(E.Window("row_number", Nil, partition, total.get, Frame.Default, T.Int64))
+          case 2 if total.isDefined =>
+            val c = pick(usable)
+            Some(
+              E.Window(
+                pick(Seq("lag", "lead")),
+                if chance(50) then
+                  List(c)
+                else
+                  List(c, E.Const(Lit(Some(pick(Seq("0", "1", "2"))), T.Int32)))
+                ,
+                partition,
+                total.get,
+                Frame.Default,
+                c.t
+              )
+            )
+          case 3 if numbers.nonEmpty =>
+            val c = pick(numbers)
+            Some(E.Window("sum", List(c), partition, keys, frame, sumType(c)))
+          case 4 if usable.exists(c => !KnownDifferences.minMaxAvoids(c)) =>
+            val c = pick(usable.filterNot(KnownDifferences.minMaxAvoids))
+            Some(E.Window(pick(Seq("min", "max")), List(c), partition, keys, frame, c.t))
+          case _ =>
+            Some(
+              E.Window(
+                "count",
+                if chance(50) then
+                  Nil
+                else
+                  List(pick(usable))
+                ,
+                partition,
+                keys,
+                frame,
+                T.Int64
+              )
+            )
+        end match
+      end if
+
+    end window
+
+    /** A condition with a subquery, often correlated */
+    private def subquery(cols: List[E.Col], depth: Int): E =
+      val usable                 = cols.filter(comparable)
+      val inner                  = Source.Table(pick(tableChoices), fresh("s"))
+      val ics                    = inner.columns
+      val few                    = Set("k", "f", "p", "s", "b")
+      def correlation: Option[E] =
+        val pairs =
+          for
+            a <- usable
+            b <- ics
+            if a.t == b.t && comparable(b) && (few(b.name) || chance(20))
+          yield (a, b)
+        Option.when(pairs.nonEmpty && chance(60)) {
+          val (a, b) = pick(pairs)
+          E.Cmp(
+            if chance(75) then
+              "="
+            else
+              pick(cmps)
+            ,
+            b,
+            a
+          )
+        }
+      val own          = Option.when(chance(40))(bool(ics, 1))
+      val where        = (correlation ++ own).reduceOption(E.And(_, _))
+      def column(t: T) = ics.filter(c => c.t == t && comparable(c))
+      val c            =
+        if usable.isEmpty then
+          None
+        else
+          Some(pick(usable))
+      (r.nextInt(4), c) match
+        case (0 | 1, Some(x)) if column(x.t).nonEmpty && !KnownDifferences.inQueryAvoids(x) =>
+          val q = Query(
+            inner,
+            where,
+            Body.Select(List(fresh("c") -> pick(column(x.t))), distinct = chance(20))
+          )
+          E.InQuery(x, q, r.nextBoolean())
+        case (2, Some(x)) if column(x.t).exists(y => !KnownDifferences.minMaxAvoids(y)) =>
+          val y = pick(column(x.t).filterNot(KnownDifferences.minMaxAvoids))
+          val f = pick(Seq("min", "max"))
+          val q = Query(
+            inner,
+            where,
+            Body.Aggregate(Nil, List(fresh(f) -> Agg(f, Some(y), distinct = false, y.t)), None)
+          )
+          E.Cmp(pick(cmps), x, E.Scalar(q, y.t))
+        case (3, Some(x)) if x.t == T.Int64 =>
+          val q = Query(
+            inner,
+            where,
+            Body.Aggregate(
+              Nil,
+              List(fresh("n") -> Agg("count", None, distinct = false, T.Int64)),
+              None
+            )
+          )
+          E.Cmp(pick(cmps), x, E.Scalar(q, T.Int64))
+        case _ =>
+          E.Exists(
+            Query(inner, where, Body.Select(List(fresh("c") -> ics.head), distinct = false)),
+            r.nextBoolean()
+          )
+      end match
+
+    end subquery
 
     /** A quotient by a constant other than zero */
     private def divided(cols: List[E.Col]): Option[E] = Option
@@ -307,7 +707,9 @@ object QueryGenerator:
           E.Arith(pick(Seq("+", "-")), f, E.Const(Lit(Some("0.75"), T.Float64)), T.Float64)
         case T.Str =>
           val s = ofType(cols, T.Str, d)
-          r.nextInt(5) match
+          r.nextInt(8) match
+            case 5 | 6 | 7 =>
+              stringFunction(s)
             case 0 =>
               E.Call("upper", List(s), T.Str)
             case 1 =>
@@ -353,7 +755,9 @@ object QueryGenerator:
             compound(usable, c.t, depth)
           else
             c
-        r.nextInt(10) match
+        r.nextInt(11) match
+          case 10 if c.t == T.Str =>
+            E.Like(l, pick(patterns), r.nextBoolean())
           case 0 =>
             E.IsNull(pick(cols), r.nextBoolean())
           case 1 =>
@@ -369,8 +773,10 @@ object QueryGenerator:
                 ),
               r.nextBoolean()
             )
+          case 2 | 3 if c.t == T.Str && depth > 0 && chance(50) =>
+            call(pick(Seq("regexp_matches", "starts_with", "contains")), l, T.Str, T.Bool)
           case 2 if c.t == T.Str =>
-            E.Like(l, pick(Seq("%", "a%", "%b", "_", "%é%", "a_", "", "日%")), r.nextBoolean())
+            E.Like(l, pick(patterns), r.nextBoolean())
           case 3 if c.t != T.Bool =>
             E.Between(l, E.Const(const(c.t)), E.Const(const(c.t)))
           case 4 | 5 =>
@@ -381,13 +787,22 @@ object QueryGenerator:
 
     end bool
 
-    private val cmps = Seq("=", "=", "<>", "<", "<=", ">", ">=")
+    private val patterns = Seq("%", "a%", "%b", "_", "%é%", "a_", "", "日%")
+
+    private val cmps = Seq("=", "=", "<>", "<", "<=", ">", ">=", ">=")
 
     def failing(): Query =
       val src  = Source.Table(pick(Seq("t1", "t2", "one")), fresh("r"))
       val cols = src.columns
       val e    = KnownDifferences.failingItems(cols, pick, chance)
-      Query(src, None, Body.Select(List((fresh("c"), e)), distinct = false))
+      // The twin of a cast gives NULL where the cast fails
+      val twin =
+        e match
+          case E.Cast(x, to) if chance(25) =>
+            List(fresh("c") -> E.TryCast(x, to))
+          case _ =>
+            Nil
+      Query(src, None, Body.Select((fresh("c") -> e) :: twin, distinct = false))
 
   end Builder
 

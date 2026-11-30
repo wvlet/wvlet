@@ -1,0 +1,43 @@
+name: Generated queries
+
+# The full run of GeneratedQueryTest, kept out of pull requests because of its time: every fixed seed
+# with its floors, then fresh seeds. See design/testing.md.
+# To check a branch: gh workflow run generated-queries.yml --ref <branch>
+on:
+  schedule:
+    - cron: '0 19 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  generated_queries:
+    name: Generated queries
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: 'temurin'
+          java-version: '25'
+      - uses: ./.github/actions/sbt-cache
+      - name: Fixed seeds and floors
+        run: ./sbt "engineJVM/testOnly *GeneratedQueryTest"
+        env:
+          WVLET_DIFF_FULL: '1'
+      - name: Keep the report of the fixed seeds
+        if: always()
+        run: if [ -d target/generated-queries ]; then cp -r target/generated-queries target/generated-queries-fixed; fi
+      - name: Fresh seeds
+        if: ${{ !cancelled() }}
+        run: ./sbt "engineJVM/testOnly *GeneratedQueryTest"
+        env:
+          WVLET_DIFF_CASES: '10000'
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: generated-queries
+          path: target/generated-queries*/*.txt
+          if-no-files-found: ignore

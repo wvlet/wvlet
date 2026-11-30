@@ -21,16 +21,23 @@ import scala.collection.mutable
 
 /**
   * Runs generated queries over tables of edge values on the engine and on DuckDB, and compares rows
-  * (plans/2026-11-29-differential-conformance.md). `WVLET_DIFF_CASES=100000` runs longer from a
-  * fresh seed; `WVLET_DIFF_SEED=<n>` replays one case
+  * (plans/2026-11-29-differential-conformance.md). PRs run a few seeds; `WVLET_DIFF_FULL=1` runs
+  * all fixed seeds and checks the floors, `WVLET_DIFF_CASES=100000` runs longer from a fresh seed;
+  * `WVLET_DIFF_SEED=<n>` replays one case
   */
 class GeneratedQueryTest extends UniTest:
   // The typer's warnings about each query would drown the report
   wvlet.uni.log.Logger("wvlet.lang.compiler").setLogLevel(wvlet.uni.log.LogLevel.ERROR)
+  private val QuickSeeds = 300
+
   private val runner = DifferentialRunner()
 
   override def afterAll: Unit = runner.close()
 
+  /**
+    * The full run has a workflow of its own (generated-queries.yml): PRs run the first seeds only
+    */
+  private val full   = sys.env.get("WVLET_DIFF_FULL").contains("1")
   private val replay = sys.env.get("WVLET_DIFF_SEED").map(_.toLong)
   private val cases  = sys.env.get("WVLET_DIFF_CASES").map(_.toInt)
   private val seeds  =
@@ -41,7 +48,12 @@ class GeneratedQueryTest extends UniTest:
         val base = System.nanoTime()
         (0 until n).map(base + _)
       case _ =>
-        (0 until 1500).map(_.toLong)
+        val n =
+          if full then
+            3700
+          else
+            QuickSeeds
+        (0 until n).map(_.toLong)
 
   test("return DuckDB's rows for generated queries") {
     val report = DifferentialReport(runner)
@@ -64,12 +76,96 @@ class GeneratedQueryTest extends UniTest:
     Files.writeString(path.resolveSibling("floors.txt"), report.floors)
     if report.failures.nonEmpty then
       fail(text)
-    if replay.isEmpty && cases.isEmpty then
+    if replay.isEmpty && cases.isEmpty && !full then
+      // Too few for the floors, but not nothing
+      report.count(Outcome.OracleDisagrees) shouldBe 0
+      (report.fewestCompared >= 80) shouldBe true
+    if full && replay.isEmpty && cases.isEmpty then
       // Only go up
       report.belowFloor shouldBe Nil
       report.notBothFailing shouldBe Nil
       report.count(Outcome.OracleDisagrees) shouldBe 0
       (report.fewestCompared >= 900) shouldBe true
+  }
+
+  test("reject damaged SQL, or return DuckDB's rows") {
+    val counts   = mutable.TreeMap.empty[(String, String), Int]
+    val failures = mutable.ArrayBuffer.empty[String]
+    val reported = mutable.ArrayBuffer.empty[String]
+    seeds.foreach { seed =>
+      val sql             = runner.sharedText(QueryGenerator.fromSeed(seed))
+      val (damaged, kind) = DamagedSql(sql, seed)
+      val o               =
+        damagedOutcome(seed, damaged) match
+          case DamagedOutcome.OnlyDuckDBRejects(m)
+              if kind != DamagedSql.AtTheEnd && DamagedSql.knownShape(sql, damaged, m).isDefined =>
+            DamagedOutcome.KnownShape
+          case other =>
+            other
+      counts((kind, o.label)) = counts.getOrElse((kind, o.label), 0) + 1
+      // On fresh seeds, a parser that accepts more than DuckDB's is only reported, unless it accepts
+      // words at the end: the known shapes were collected on the fixed seeds
+      val onlyReported =
+        cases.nonEmpty && kind != DamagedSql.AtTheEnd &&
+          o.isInstanceOf[DamagedOutcome.OnlyDuckDBRejects]
+      if o.isFailure && onlyReported then
+        reported += s"seed ${seed}, ${kind}: ${o}\n  ${damaged}\n  from ${sql}"
+      else if o.isFailure then
+        failures += s"seed ${seed}, ${kind}: ${o}\n  ${damaged}\n  from ${sql}"
+    }
+    val text = counts
+      .map { case ((k, o), n) =>
+        s"  ${k}: ${n} ${o}"
+      }
+      .mkString("\n")
+    val path = Path.of("target/generated-queries/damaged.txt")
+    Files.writeString(
+      path,
+      s"${failures.size} failures, ${reported.size} only reported\n${text}\n${(failures ++ reported)
+          .mkString("\n")}"
+    )
+    // Without damaged text that both run, or that both reject, the check sees nothing
+    if replay.isEmpty && cases.isEmpty then
+      val ran =
+        counts
+          .collect { case ((_, "same rows"), n) =>
+            n
+          }
+          .sum
+      val rejected =
+        counts
+          .collect { case ((_, "both reject"), n) =>
+            n
+          }
+          .sum
+      (ran >= seeds.size / 60) shouldBe true
+      (rejected >= seeds.size / 2) shouldBe true
+    if failures.nonEmpty then
+      fail(s"${failures.size} failures, see ${path}\n${text}\n${failures.take(5).mkString("\n")}")
+  }
+
+  private def damagedOutcome(seed: Long, sql: String): DamagedOutcome =
+    if DamagedSql.hangs(sql) then
+      DamagedOutcome.KnownHang
+    else
+      try
+        runner.compareDamaged(sql)
+      catch
+        case e: IllegalStateException =>
+          // The thread may spin forever, so the other seeds can't run beside it
+          fail(s"seed ${seed}: ${e.getMessage}\n${sql}")
+
+  test("notice a parser that drops the words at the end") {
+    // The undamaged text stands for what such a parser runs
+    val noticed = seeds
+      .iterator
+      .take(300)
+      .count { seed =>
+        val sql             = runner.sharedText(QueryGenerator.fromSeed(seed))
+        val (damaged, kind) = DamagedSql(sql, seed)
+        kind == DamagedSql.AtTheEnd && runner.compareDamaged(damaged, run = sql).isFailure
+      }
+    (replay.nonEmpty || seeds.size < 300 || noticed > 0) shouldBe true
   }
 
   // A known difference that changes or disappears takes its rule in the generator with it
@@ -81,27 +177,35 @@ class GeneratedQueryTest extends UniTest:
 
   // Each fault changes the query Wvlet runs. A suite that can't see one can't see a bug like it
   private val faults = List[(String, Query => Query)](
-    "a dropped filter"             -> SeededFaults.dropWhere,
-    "a left join as an inner join" -> SeededFaults.leftToInner,
-    "a full join as a left join"   -> SeededFaults.fullToLeft,
-    "a dropped DISTINCT"           -> SeededFaults.dropDistinct,
-    "a dropped HAVING"             -> SeededFaults.dropHaving,
-    "NULLS FIRST as NULLS LAST"    -> SeededFaults.nullsLast,
-    "descending as ascending"      -> SeededFaults.ascending,
-    "< as <="                      -> SeededFaults.lessOrEqual,
-    "NOT IN as IN"                 -> SeededFaults.notIn,
-    "= as <>"                      -> SeededFaults.notEqual,
-    "NULL as a value"              -> SeededFaults.nullConstant,
-    "count(x) as count(*)"         -> SeededFaults.countStar,
-    "integers as text"             -> SeededFaults.integersAsText,
-    "a smaller LIMIT"              -> SeededFaults.smallerLimit
+    "a dropped filter"                 -> SeededFaults.dropWhere,
+    "a left join as an inner join"     -> SeededFaults.leftToInner,
+    "a full join as a left join"       -> SeededFaults.fullToLeft,
+    "a dropped DISTINCT"               -> SeededFaults.dropDistinct,
+    "a dropped HAVING"                 -> SeededFaults.dropHaving,
+    "NULLS FIRST as NULLS LAST"        -> SeededFaults.nullsLast,
+    "descending as ascending"          -> SeededFaults.ascending,
+    "< as <="                          -> SeededFaults.lessOrEqual,
+    "NOT IN as IN"                     -> SeededFaults.notIn,
+    "= as <>"                          -> SeededFaults.notEqual,
+    "NULL as a value"                  -> SeededFaults.nullConstant,
+    "count(x) as count(*)"             -> SeededFaults.countStar,
+    "integers as text"                 -> SeededFaults.integersAsText,
+    "a smaller LIMIT"                  -> SeededFaults.smallerLimit,
+    "a dropped ALL"                    -> SeededFaults.dropAll,
+    "regrouped set operations"         -> SeededFaults.regroupSetOps,
+    "window NULLS FIRST as LAST"       -> SeededFaults.windowNulls,
+    "a dropped PARTITION BY"           -> SeededFaults.windowPartition,
+    "a wider window frame"             -> SeededFaults.windowFrame,
+    "NOT EXISTS as EXISTS"             -> SeededFaults.notExists,
+    "a dropped correlation"            -> SeededFaults.dropCorrelation,
+    "a call shared with its near miss" -> SeededFaults.sharedPair
   )
 
   for (name, fault) <- faults do
     test(s"notice ${name}") {
       val faulty = DifferentialRunner(fault = fault)
       try
-        val noticed = (0 until 400)
+        val noticed = (0 until 2000)
           .iterator
           .map(s => QueryGenerator.fromSeed(s.toLong))
           .filter(q => fault(q) != q && fault(q).isValid)
@@ -161,6 +265,7 @@ end GeneratedQueryTest
 /** Counts outcomes per route, storage, and feature, and reduces the first failures */
 class DifferentialReport(runner: DifferentialRunner, maxReduced: Int = 40):
   private val outcomes     = mutable.TreeMap.empty[(String, String), Int]
+  private val unsupported  = mutable.TreeMap.empty[(String, String), Int]
   private val failing      = mutable.Set.empty[(String, String)]
   private val generated    = mutable.Set.empty[String]
   private val features     = mutable.TreeMap.empty[(String, String), Int]
@@ -181,6 +286,11 @@ class DifferentialReport(runner: DifferentialRunner, maxReduced: Int = 40):
       outcomes((via, o.label)) = outcomes.getOrElse((via, o.label), 0) + 1
       if o == Outcome.Compared then
         q.features.foreach(f => features((f, via)) = features.getOrElse((f, via), 0) + 1)
+      o match
+        case Outcome.Unsupported(reason) =>
+          val key = (via, reason.takeWhile(_ != ':'))
+          unsupported(key) = unsupported.getOrElse(key, 0) + 1
+        case _ =>
       if o == Outcome.BothFail then
         q.features.foreach(f => failing += ((f, via)))
       if o.isFailure then
@@ -253,12 +363,19 @@ class DifferentialReport(runner: DifferentialRunner, maxReduced: Int = 40):
       route   <- Route.values
     yield s"${route.label}/${storage.label}"
 
+  /** Flow has no try_cast */
+  private def viasOf(feature: String): Seq[String] =
+    if feature == "try_cast" then
+      vias.filter(_.startsWith("sql"))
+    else
+      vias
+
   /** The features of [[FeatureFloors]] with fewer non-empty comparisons, and those not listed */
   def belowFloor: Seq[String] =
     val low =
       for
         (f, n) <- FeatureFloors.floors.toSeq.sorted
-        via    <- vias
+        via    <- viasOf(f)
         got = features.getOrElse((f, via), 0)
         if got < n
       yield s"${f} on ${via}: ${got} < ${n}"
@@ -277,7 +394,7 @@ class DifferentialReport(runner: DifferentialRunner, maxReduced: Int = 40):
     .toSeq
     .sorted
     .filterNot(alwaysFailing.contains)
-    .map(f => s"${f}\t${vias.map(v => features.getOrElse((f, v), 0)).min}")
+    .map(f => s"${f}\t${viasOf(f).map(v => features.getOrElse((f, v), 0)).min}")
     .mkString("\n")
 
   def count(o: Outcome): Int =
@@ -311,6 +428,11 @@ class DifferentialReport(runner: DifferentialRunner, maxReduced: Int = 40):
       .mkString("\n")
     s"""${failures.size} failures, ${millis} ms
        |${counts}
+       |${unsupported
+        .map { case ((via, r), n) =>
+          s"  unsupported on ${via}: ${n} ${r}"
+        }
+        .mkString("\n")}
        |${reduced.values.mkString("\n\n")}
        |Failing cases: ${failures
         .map((s, r, st, o) => s"${s} ${r.label}/${st.label} ${o.signature}")
