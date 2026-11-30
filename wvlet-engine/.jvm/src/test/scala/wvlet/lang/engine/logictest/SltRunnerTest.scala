@@ -275,6 +275,15 @@ class SltRunnerTest extends UniTest:
           fail(s"Not one query: ${other}")
     flow("SELECT - - a FROM t", "1\n2") shouldBe SltOutcome.Compared
     flow("SELECT CAST(a + b AS INTEGER) FROM t", "11\n22") shouldBe SltOutcome.Compared
+    flow(
+      "SELECT CASE WHEN a = 1 THEN CASE WHEN b = 0 THEN 5 END ELSE 6 END FROM t",
+      "6\nNULL"
+    ) shouldBe SltOutcome.Compared
+    flow("SELECT CASE CASE a WHEN 1 THEN 2 END WHEN 2 THEN 3 ELSE 4 END FROM t", "3\n4") shouldBe
+      SltOutcome.Compared
+    flow("SELECT CASE WHEN a = b THEN 1 ELSE 2 END FROM t GROUP BY a = b, a, b", "2\n2") shouldBe
+      SltOutcome.Compared
+    flow("SELECT COUNT(*) FROM t GROUP BY a = b", "2") shouldBe SltOutcome.Compared
     flow("SELECT a FROM t", "1\n3").label shouldBe "only the file differs"
     // What is lost on the way to the engine
     flow("SELECT a FROM t WHERE a > 1", "2", _.replace(" WHERE a > 1", "")).label shouldBe
