@@ -36,6 +36,8 @@ Relative paths resolve against the working folder. The S3 properties override th
 | `.json`, `.jsonl` | JSON; written as JSON lines | Yes, also `.gz` | Yes |
 | `.ndjson` | JSON lines | Yes | Yes |
 
+Tables of `dataDir` and `tables` may also be `.tsv.gz` or `.ndjson.gz` files.
+
 Options of `save to '<path>' with`:
 
 - `format`: `parquet`, `csv`, `tsv`, or `json`, overriding the extension; `iceberg` for an Iceberg table
@@ -72,7 +74,7 @@ The JVM, Native, and Node.js builds read a single Parquet file on https or S3, i
 | Writing | Local tables with `metadata/vN.metadata.json`, as the Wvlet engine and Hadoop catalogs create them |
 | Catalog-owned tables (pyiceberg, REST catalogs) | Read-only |
 
-- `save to` creates a table in a new or empty folder, or replaces the rows of an existing Iceberg table. It keeps the table's partitioning unless you give `partition_by` or the result drops a partition column. Any other non-empty folder is an error.
+- `save to '<dir>' with format: 'iceberg'` creates a table in a new or empty folder, or replaces the rows of an existing Iceberg table. It keeps the table's partitioning unless you give `partition_by` or the result drops a partition column. Any other non-empty folder is an error.
 - `append to` needs an existing table, matches columns by position, and checks the constraints of a table made by `create table`.
 - Other engines don't see the defaults and constraints of a `create table` declaration, so they can write rows that break them.
 - A table with Iceberg branches or tags other than `main` can't be renamed.

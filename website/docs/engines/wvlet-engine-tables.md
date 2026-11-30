@@ -60,13 +60,13 @@ To write `from orders` instead of a path, point a profile at your data folder:
 wvlet run --profile local "from orders join customer on o_custkey = c_custkey agg _.count"
 ```
 
-Each file and sub-folder of `dataDir` becomes a table: `orders.parquet` is `orders`. `tables` names individual paths. These tables are read-only, so a query can't change your source files.
+Each file and sub-folder of `dataDir` becomes a table: `orders.parquet` is `orders`. `tables` names individual paths. These tables are read-only: writing to them by name is an error. Saving to a file's path still replaces the file.
 
 ## Save results
 
 ### To a file
 
-The extension selects the format: Parquet, CSV, TSV, or JSON lines. This also works for results from Trino and Snowflake.
+The extension selects the format: Parquet, CSV, TSV, or JSON lines. `save to` a file also works for results from Trino and Snowflake.
 
 ```wvlet
 from 'data/orders.parquet'
@@ -106,7 +106,7 @@ where o_totalprice < 100
 delete
 ```
 
-`append to` matches columns by position, or by the names you list as `append to t (c1, c2)`. With `on <key>`, it matches them by name.
+`append to` matches columns by position, or by the names you list as `append to t (c1, c2)`. With `on <key>`, it matches them by name, and rows with a NULL key are always inserted.
 
 ## Keep tables across sessions {#persistent-tables}
 
@@ -123,7 +123,7 @@ Iceberg keeps the data of earlier versions. To limit disk use, set `keepSnapshot
 :::caution
 These operations delete data permanently:
 
-- `drop table` deletes a warehouse table's folder, and `drop schema s with cascade: true` deletes every table in the schema. Dropping a table registered from files leaves the files in place.
+- `drop table` deletes a warehouse table's folder, and `drop schema` the schema's folder, with any other files you put there. A schema that still holds tables is dropped only `with cascade: true`. Dropping a table registered from files leaves the files in place.
 - `keepSnapshots` deletes data files that only older snapshots use.
 - `rename table` keeps only the current snapshot, so you can no longer read earlier ones.
 :::
@@ -188,7 +188,7 @@ from 'lake/events'
 from 'lake/events/metadata/v1.metadata.json'
 ```
 
-`save to` an existing Iceberg table replaces its rows in a new snapshot. The engine also reads Iceberg tables that other tools wrote, but it doesn't write to tables owned by a catalog. See [Iceberg compatibility](wvlet-engine-tables-reference.md#iceberg-compatibility).
+`save to` with `format: 'iceberg'` on an existing Iceberg table replaces its rows in a new snapshot. The engine also reads Iceberg tables that other tools wrote, but it doesn't write to tables owned by a catalog. See [Iceberg compatibility](wvlet-engine-tables-reference.md#iceberg-compatibility).
 
 ## Next
 
