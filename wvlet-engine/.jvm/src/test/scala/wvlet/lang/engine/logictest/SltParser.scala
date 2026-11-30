@@ -211,7 +211,12 @@ object SltParser:
         else
           words match
             case (c @ ("skipif" | "onlyif")) :: db :: _ =>
-              conditions ++= db.split("&&").map(c -> _)
+              conditions ++= (
+                if duckdb then
+                  db.split("&&").toSeq
+                else
+                  Seq(db)
+              ).map(c -> _)
             case _ =>
               words match
                 case "endloop" :: Nil if loop.isDefined =>
@@ -256,6 +261,12 @@ object SltParser:
     ): SltRecord =
       // An unknown record is read to its end, so that its lines aren't read as directives
       def unknown(): SltRecord =
+        if duckdb && words.head != "query" && words.head != "statement" then
+          // One line: what follows is a record
+          Unknown(at, line.take(60))
+        else
+          unknownRecord()
+      def unknownRecord(): SltRecord =
         val sql = body()
         result()
         val inside =
@@ -388,13 +399,13 @@ object SltParser:
             acc ++ Numeric ++ List("bool", "interval", "varchar")
           case "<compression>" =>
             acc ++ Compression
-          case x if x.startsWith("!") && acc.contains(v.drop(1)) =>
+          case x if x.matches("!\\w+") && acc.contains(v.drop(1)) =>
             acc.diff(List(v.drop(1)))
           case _ =>
             acc :+ v
       }
     Option.unless(
-      out.exists(v => v.matches("<\\w+>") || v.startsWith("$") || v.contains("getvar"))
+      out.exists(v => v.matches("!?<\\w+>") || v.startsWith("$") || v.contains("getvar"))
     )(out)
 
 end SltParser

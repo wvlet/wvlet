@@ -462,6 +462,28 @@ class SltRunnerTest extends UniTest:
     DuckDBDialect.ordered("(SELECT a FROM t ORDER BY a DESC LIMIT 3);") shouldBe true
     DuckDBDialect.ordered("SELECT * FROM (SELECT a FROM t ORDER BY a)") shouldBe false
     DuckDBDialect.ordered("SELECT ')' FROM t ORDER BY a") shouldBe true
+    DuckDBDialect.ordered("SELECT a FROM t ORDER BY\"a\"") shouldBe true
+    DuckDBDialect.ordered("SELECT f(x)ORDER BY 1") shouldBe true
+    DuckDBDialect.ordered("SELECT a FROM t WHERE a LIKE'\\' ORDER BY 'x'") shouldBe true
+    DuckDBDialect.isRead("SELECT'a';;") shouldBe true
+    DuckDBDialect.settings(
+      "/* c */ SET default_null_order = 'nulls_last_on_asc_first_on_desc'"
+    ) shouldBe List("default_null_order" -> false)
+    DuckDBDialect.settings("SET TimeZone = 'UTC+8'") shouldBe List("timezone" -> false)
+    DuckDBDialect.settings("SET TimeZone = 'UTC'") shouldBe List("timezone" -> true)
+    // The file differs, and the engine's type too
+    val three = "query I\nSELECT 1\n----\n7\n"
+    duckdb(three).map(_.takeWhile(_ != ':')) shouldBe List("only the file differs")
+    duckdb(three, _.replace("1", "'1'")).map(_.takeWhile(_ != ':')) shouldBe
+      List("same values, other class")
+    duckdb(s"restart\nquery I\nSELECT 1\n----\n1\n").size shouldBe 1
+    duckdb("foreach op = !=\n\nquery I\nSELECT 1 {op} 1\n----\n1\n\nendloop\n").size shouldBe 2
+    duckdb(
+      "loop i 0 3\n\nmode skip\n\nendloop\n\nmode unskip\n\nquery I\nSELECT 1\n----\n1\n"
+    ) shouldBe List("compared: ")
+    // SQLite's files have no modes
+    labels(s"control mode skip\n\nquery I\nSELECT 1\n----\n1\n") shouldBe
+      List("skipped: unknown control mode skip")
     DuckDBDialect.isRead("SELECT 'a; delete from t'") shouldBe true
     DuckDBDialect.isRead("SELECT 1; DELETE FROM t") shouldBe false
     DuckDBDialect.settings("SET threads = 1; SET default_null_order = 'nulls_first'") shouldBe
@@ -472,6 +494,10 @@ class SltRunnerTest extends UniTest:
     def label(fault: String => String) = duckdb(q + rows, fault).map(_.takeWhile(_ != ':'))
     label(identity) shouldBe List("skipped")
     label(_.replace("count(*)", "count(*) + 1")) shouldBe List("rows differ")
+    label(_.replace("count(*)", "cast(count(*) as varchar)")) shouldBe List("rows differ")
+    label(_.replace("list(DATE '2020-01-01')", "max(42)")) shouldBe List("rows differ")
+    duckdb(s"${two}query T\nSELECT b AS current_price FROM t1 WHERE a = 1\n----\nx\n") shouldBe
+      List("compared: ")
     // Beyond the rows that the message shows
     def long(n: Int) = duckdb(
       s"query I\nSELECT a FROM (VALUES (1), (2), (3), (4), (5)) t(a) ORDER BY a\n----\n1\n2\n3\n4\n5\n",

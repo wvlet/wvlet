@@ -101,7 +101,18 @@ object DuckDBDialect extends SltDialect:
       .r
 
   /** The setting a statement changes, and whether it is reset, unless a query means the same */
-  def settings(sql: String): List[(String, Boolean)] = statements(sql).flatMap(setting)
+  def settings(sql: String): List[(String, Boolean)] = statements(sql)
+    .map(s =>
+      Tokens.replaceAllIn(
+        s,
+        m =>
+          if m.group(1) != null then
+            " "
+          else
+            java.util.regex.Matcher.quoteReplacement(m.matched)
+      )
+    )
+    .flatMap(setting)
 
   private def setting(sql: String): Option[(String, Boolean)] = Setting
     .findFirstMatchIn(sql)
@@ -123,23 +134,23 @@ object DuckDBDialect extends SltDialect:
 
   // What the settings are anyway
   private val Default =
-    ("(?i)(calendar\\W+gregorian\\b|timezone\\W+UTC\\b|default_null_order\\W+nulls_last)").r
+    ("(?i)(calendar\\W+gregorian|timezone\\W+UTC|default_null_order\\W+nulls_last)[\'\"\\s]*$").r
 
   // Possessive, since Java's regexes recurse. A doubled quote is two strings side by side
   // In one pass: a comment's start in a string isn't one, nor a quote in a comment
   private val Tokens = (
-    "(?s)(--[^\\n]*|/\\*.*?\\*/)|[eE]'[^'\\\\]*+(?:\\\\.[^'\\\\]*+)*+'|'[^']*+'|" +
+    "(?s)(--[^\\n]*|/\\*.*?\\*/)|(?<!\\w)[eE]'[^'\\\\]*+(?:\\\\.[^'\\\\]*+)*+'|'[^']*+'|" +
       "\"[^\"]*+\"|\\$(\\w*)\\$.*?\\$\\2\\$"
   ).r
 
   /** The text without comments, and with nothing in its strings and quoted names */
-  private def bare(sql: String): String = Tokens.replaceAllIn(
+  def bare(sql: String): String = Tokens.replaceAllIn(
     sql,
     m =>
       if m.group(1) != null then
         " "
       else
-        "x"
+        " x "
   )
 
   private def statements(sql: String): List[String] =
@@ -159,7 +170,7 @@ object DuckDBDialect extends SltDialect:
   def isRead(sql: String): Boolean =
     val b = bare(sql)
     Read.findFirstIn(b).isDefined && Change.findFirstIn(b).isEmpty &&
-    !b.trim.stripSuffix(";").contains(';')
+    !b.replaceAll("[;\\s]+$", "").contains(';')
 
   /** The text with strings and what is in parentheses left out */
   private def outside(sql: String): String =
@@ -170,6 +181,7 @@ object DuckDBDialect extends SltDialect:
         depth += 1
       else if c == ')' then
         depth -= 1
+        sb += ' '
       else if depth == 0 then
         sb += c
     }
@@ -332,18 +344,29 @@ object DuckDBDialect extends SltDialect:
       )
   )
 
-  private val NoText = "INTERVAL|BLOB|UUID|TIME|DATE|BIT|ENUM|VARIANT|JSON|GEOMETRY|UNION|BIGNUM".r
+  private val NoText =
+    "\\b(INTERVAL|BLOB|UUID|TIME\\w*|DATE|BIT|ENUM|VARIANT|JSON|GEOMETRY|UNION|BIGNUM)\\b".r
 
   /** A list or struct of values that JDBC gives as objects without a comparable text */
   def unreadableInside(t: String): Boolean =
     (t.endsWith("]") || t.startsWith("STRUCT") || t.startsWith("MAP") || t.startsWith("TUPLE")) &&
-      NoText.findFirstIn(t).isDefined
+      NoText.findFirstIn(t.replaceAll("\"[^\"]*\"|'[^']*'", "x")).isDefined
 
   /** Queries whose result is of the machine, so that no entry of the list can hold it */
-  val unstable: Map[String, String] = Map(
-    "aggregate/aggregates/test_skewness.test:131" ->
+  private val unstable: Map[String, (String, String)] = Map(
+    "aggregate/aggregates/test_skewness.test:131" -> (
+      "skewness",
       "rounding decides whether it is NaN, other on x64 than on aarch64 (a bug, filed)"
+    )
   )
+
+  /** Only the query that was meant: lines move when the files are updated */
+  def unstableReason(place: String, sql: String): Option[String] = unstable
+    .get(place)
+    .collect {
+      case (text, reason) if sql.contains(text) =>
+        reason
+    }
 
   /** Files that aren't run, with the reason: their queries are skipped */
   val excluded: Map[String, String] = Map(

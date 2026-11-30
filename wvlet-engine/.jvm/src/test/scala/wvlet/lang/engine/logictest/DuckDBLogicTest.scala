@@ -72,6 +72,8 @@ class DuckDBLogicTest extends UniTest:
     SltFloors.below(report.compared, floors) shouldBe Nil
     // What is fixed must leave the list. A whole run must see all of it
     val names = files.names.map(_.stripSuffix(".gz")).toSet
+    if full then
+      DuckDBDialect.excluded.keySet.diff(names) shouldBe Set.empty
     SltKnown.unlike(
       SltKnown.entries.filter(e => full || names(e.file)),
       report.differenceCounts

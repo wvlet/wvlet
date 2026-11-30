@@ -114,12 +114,12 @@ full	subquery/lateral	2
 full	subquery/scalar	34
 full	subquery/table	13
 full	table_function	3
-full	timezone	32
+full	timezone	12
 full	topn	74
 full	transactions	41
 full	trigger	208
 full	types	16
-full	types/alias	11
+full	types/alias	17
 full	types/bignum	22
 full	types/bit	1
 full	types/blob	2
