@@ -65,8 +65,8 @@ bench/run.py wait <name>                                   # fetch runs.tsv and 
 ```
 
 - Each JVM runs four engines, `off`, `off2`, `on`, `on2`, under the host's lock. The cell stays on one host; no number is compared across hosts. `EngineCellBench` runs one JVM.
-- Verdicts are computed (`judge`): an effect needs every JVM in the same direction, more than the A/A gap, and 5%. "path never ran": no counter or plan differs between on and off (`need=<counter>` names one that must be non-zero in an on run instead; `need=none` turns the check off). "unclear: rerun with jvms=4": raise `jvms` in the cell and submit again with the same name.
-- The rows of every run are compared with DuckDB's; a cell in which a run was not compared is FAILED. `match_ties`, `order_unverified`, and `empty` are listed apart. Exit code 0: nothing slower; 1: slower; 2: FAILED (rows, error, out of memory, missing runs, foreign JVM); 3: the driver failed.
+- Verdicts are computed (`judge`): an effect needs every JVM in the same direction, more than the A/A gap, and 5%. "path never ran": no counter or plan differs between on and off (`need=<counter>` names one that must be non-zero in an on run instead; `need=none` turns the check off). "no plans to compare": no counter moved and EXPLAIN failed at the cell's heap, so name a counter (`need`). "unclear: rerun with jvms=4": raise `jvms` in the cell and submit again with the same name.
+- The rows of every run are compared with DuckDB's; a cell in which a run was not compared is FAILED. `match_ties`, `order_unverified`, and `empty` are listed apart. Exit code 0: nothing slower; 1: slower; 2: FAILED (rows, error, out of memory, missing runs, foreign JVM) or no plans to compare; 3: the driver failed.
 - Hosts are in `~/.wvlet-bench/hosts.json` (or `WVLET_BENCH_HOSTS`), outside the repository: `{"gateway": <ssh name of the first host>, "hosts": [{"name", "ssh" (from the first host; empty for itself), "root", "java", "lock", "data": {"tpch-sf100": <folder>}}]}`. The first host is preferred and runs the driver. Parquet folders are `<root>/<suite>-sf<sf>` unless `data` names them.
 
 ## Running tests
