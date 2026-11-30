@@ -917,10 +917,49 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
     */
   private def operand(e: Expression)(using sc: SyntaxContext): Doc =
     e match
-      case _: CaseExpr | _: IfExpr =>
+      // `not regexp_matches(...)` would negate the comparison it is an operand of
+      case _: CaseExpr | _: IfExpr | _: NotRLike =>
         paren(expr(e))
       case _ =>
         expr(e)
+
+  /**
+    * The operand of a sign or of a postfix form (`x::t`, `x.f`, `x[i]`), which bind tighter than
+    * every operator. SQL brackets many of them otherwise (`cast(a + b as t)`), so that the operand
+    * has no parentheses of its own. A sign in parentheses also keeps `--` from starting a comment
+    */
+  private def tightOperand(e: Expression)(using sc: SyntaxContext): Doc =
+    if SqlPrecedence.of(e) < SqlPrecedence.Atom then
+      paren(expr(e))
+    else
+      operand(e)
+
+  /** The operand of `.f` or `[i]`, which the type of a cast before it would take as its own */
+  private def receiver(e: Expression)(using sc: SyntaxContext): Doc =
+    e match
+      case c: Cast if !c.tryCast =>
+        paren(expr(e))
+      case _: GenericLiteral | _: IntervalLiteral =>
+        paren(expr(e))
+      case _ =>
+        tightOperand(e)
+
+  /** Whether `e` is printed as `x = v`, which names v where a name is allowed */
+  private def isAssignment(e: Expression): Boolean =
+    e match
+      case Eq(_: Identifier, right, _) =>
+        !right.isInstanceOf[NullLiteral]
+      case NotDistinctFrom(_: Identifier, right, _) =>
+        !right.isInstanceOf[BooleanLiteral]
+      case _ =>
+        false
+
+  /** A select item or a grouping key, where `x = v` is a column x of v */
+  private def notAssignment(e: Expression)(using sc: SyntaxContext): Doc =
+    if isAssignment(e) then
+      paren(expr(e))
+    else
+      expr(e)
 
   /**
     * An argument of a scalar or aggregate call, where `x = v` names an argument if the function has
@@ -930,8 +969,7 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
     (a.name, a.value) match
       case (Some(n), v) =>
         wl(text(NameExpr.fromString(n.name).toWvletAttributeName), text("=>"), expr(a.withoutName))
-      case (None, Eq(_: Identifier, right, _))
-          if a.paramName.isEmpty && !right.isInstanceOf[NullLiteral] =>
+      case (None, v) if a.paramName.isEmpty && isAssignment(v) =>
         expr(a.copy(value = ParenthesizedExpression(a.value, a.value.span)))
       case _ =>
         expr(a)
@@ -981,7 +1019,7 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
     code(e) {
       e match
         case g: UnresolvedGroupingKey =>
-          expr(g.child)
+          notAssignment(g.child)
         case trim: FunctionApply if sqlTrim(trim) ne trim =>
           expr(sqlTrim(trim))
         case f: FunctionApply =>
@@ -1073,9 +1111,9 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
             case Sign.NoSign =>
               expr(a.child)
             case Sign.Positive =>
-              text("+") + expr(a.child)
+              text("+") + tightOperand(a.child)
             case Sign.Negative =>
-              text("-") + expr(a.child)
+              text("-") + tightOperand(a.child)
         case l: LikeExpression =>
           // Handle LIKE and NOT LIKE with optional ESCAPE clause
           val escapeClause = l.escape.map(e => ws + text("escape") + ws + expr(e)).getOrElse(empty)
@@ -1130,7 +1168,7 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
         case a: Alias =>
           wl(expr(a.expr), "as", expr(a.nameExpr))
         case s: SingleColumn =>
-          val left    = expr(s.expr)
+          val left    = notAssignment(s.expr)
           val leftStr = formatter.render(0, left)
           if s.nameExpr.isEmpty then
             left
@@ -1185,7 +1223,7 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
         case l: ListExpr =>
           cl(l.exprs.map(x => expr(x)))
         case d @ DotRef(qual: Expression, name: NameExpr, _, _) =>
-          operand(qual) + text(".") + expr(name)
+          receiver(qual) + text(".") + expr(name)
         case in: In =>
           val left  = operand(in.a)
           val right = cl(in.list.map(x => expr(x)))
@@ -1219,17 +1257,18 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
         case r: RowConstructor =>
           paren(cl(r.values.map(x => expr(x))))
         case a: ArrayAccess =>
-          operand(a.arrayExpr) + text("[") + expr(a.index) + text("]")
+          receiver(a.arrayExpr) + text("[") + expr(a.index) + text("]")
         case c: CaseExpr =>
           wl(
-            wl("case", c.target.map(expr)),
+            // A case has no end, so one inside would take the branches after it
+            wl("case", c.target.map(operand)),
             c.whenClauses
               .map { w =>
-                nest(newline + wl("when", expr(w.condition), "then", expr(w.result)))
+                nest(newline + wl("when", operand(w.condition), "then", operand(w.result)))
               },
             c.elseClause
               .map { e =>
-                nest(newline + wl("else", expr(e)))
+                nest(newline + wl("else", operand(e)))
               }
           )
         case l: LambdaExpr =>
@@ -1258,12 +1297,12 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
         case b: NotBetween =>
           wl(operand(b.e), "not between", operand(b.a), "and", operand(b.b))
         case c: Cast if c.tryCast =>
-          operand(c.child) + text(".") + text(s"to_${c.castType.typeName}")
+          receiver(c.child) + text(".") + text(s"to_${c.castType.typeName}")
         case c: Cast =>
           // `::` cast keeps type parameters (e.g. decimal[7,2]), which `.to_xxx` cannot express
-          operand(c.child) + text("::") + text(c.castType.wvExpr)
+          tightOperand(c.child) + text("::") + text(c.castType.wvExpr)
         case a: AtTimeZone =>
-          operand(a.expr) + text(".atTimeZone") + paren(expr(a.timezone))
+          receiver(a.expr) + text(".atTimeZone") + paren(expr(a.timezone))
         case n: NativeExpression =>
           expr(ExpressionEvaluator.eval(n))
         case p: PivotKey =>
@@ -1299,7 +1338,7 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
           )
         case e: Extract =>
           // Convert EXTRACT(field FROM expr) to expr.extract(field)
-          expr(e.expr) + text(".extract") + paren(text(s"'${e.interval.toString.toLowerCase}'"))
+          receiver(e.expr) + text(".extract") + paren(text(s"'${e.interval.toString.toLowerCase}'"))
         case r: Rollup =>
           // Print as a function-style grouping key; SQL generators emit it back as ROLLUP(...)
           text("rollup") + paren(cl(r.groupingKeys.map(x => expr(x))))

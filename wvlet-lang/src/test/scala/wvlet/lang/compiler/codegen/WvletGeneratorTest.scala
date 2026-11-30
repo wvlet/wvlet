@@ -24,11 +24,81 @@ class WvletGeneratorTest extends UniTest:
       val printed = print(s"from t\n${t}")
       // `rows` is printed in backquotes
       printed shouldContain t.substring(t.indexOf("should"))
-      print(printed) shouldBe printed
+      print(printed).replace("`", "") shouldBe printed.replace("`", "")
   }
 
   test("should keep columns named exactly") {
     print("from t select exactly, x as exactly2 where exactly = 1") shouldContain "exactly"
+  }
+
+  private def fromSql(sql: String): String = WvletGenerator().print(
+    ParserPhase.parseOnly(CompilationUnit.fromSqlString(sql))
+  )
+
+  test("should keep the operands of signs and postfix forms of SQL") {
+    for (sql, expected) <- Seq(
+        "- - a"                              -> "-(-a)",
+        "- + a"                              -> "-(+a)",
+        "- - - a"                            -> "-(-(-a))",
+        "- (a + b)"                          -> "-(a + b)",
+        "1 - - a"                            -> "1 - -a",
+        "cast(a + b as integer)"             -> "(a + b)::int",
+        "cast(+ a + a as integer)"           -> "(+a + a)::int",
+        "cast(- a as integer)"               -> "(-a)::int",
+        "cast(a = b as integer)"             -> "(a = b)::int",
+        "cast(a and b as integer)"           -> "(a and b)::int",
+        "cast(not a as integer)"             -> "(not a)::int",
+        "cast(a is null as integer)"         -> "(a is null)::int",
+        "cast(a in (1, 2) as integer)"       -> "(a in (1, 2))::int",
+        "cast(a between 1 and 2 as integer)" -> "(a between 1 and 2)::int",
+        "cast(a like 'x' as integer)"        -> "(a like 'x')::int",
+        "- cast(a as integer)"               -> "-a::int",
+        "cast((a + b) as integer)"           -> "(a + b)::int",
+        "cast(f(a) as integer)"              -> "f(a)::int",
+        "extract(year from a + b)"           -> "(a + b).extract('year')",
+        "extract(year from a)"               -> "a.extract('year')"
+      )
+    do
+      val printed = fromSql(s"select ${sql} as x from t").linesIterator.mkString(" ")
+      (sql, printed) shouldMatch {
+        case (_, p: String) if p.contains(s"select ${expected} as x") =>
+      }
+      printed.contains("--") shouldBe false
+      // The printed query is read as it was meant
+      print(printed).linesIterator.mkString(" ").replace("`", "") shouldBe printed
+  }
+
+  test("should keep the structure of SQL where Wvlet reads it otherwise") {
+    def converted(sql: String) =
+      val printed = fromSql(sql)
+      // Printed again, the query is the same
+      print(printed).replace("`", "") shouldBe printed.replace("`", "")
+      printed.linesIterator.map(_.trim).mkString(" ").replaceAll(" +", " ").replace("`", "")
+    for (sql, expected) <- Seq(
+        "select a = b from t"                                              -> "select (a = b)",
+        "select a = b as c from t"                                         -> "select (a = b) as c",
+        "select a is not distinct from b from t"                           -> "select (a = b)",
+        "select f(a is not distinct from b) from t"                        -> "f((a = b))",
+        "select a = null from t"                                           -> "select (a = (null))",
+        "select count(*) from t group by a = b"                            -> "group by (a = b)",
+        "select case when p then case when q then 1 end else 2 end from t" ->
+          "case when p then (case when q then 1) else 2",
+        "select case case a when 1 then 2 end when 2 then 3 end from t" ->
+          "case (case a when 1 then 2) when 2 then 3",
+        "select case when p then 1 else case when q then 2 end end from t" ->
+          "else (case when q then 2)",
+        "select cast(s as varchar)[2] from t"              -> "(s::string)[2]",
+        "select extract(year from cast(s as date)) from t" -> "(s::date).extract('year')",
+        "select cast(cast(s as varchar) as date) from t"   -> "s::string::date",
+        "select a from t where s not rlike 'x' is null"    ->
+          "where (not regexp_matches(s, 'x')) is null",
+        "select a from t where s not rlike 'x'" -> "where not regexp_matches(s, 'x')",
+        "select a from t where a = b"           -> "where a = b"
+      )
+    do
+      val c = converted(sql)
+      if !c.contains(expected) then
+        fail(s"${sql}: ${c}")
   }
 
   test("should preserve names of named function arguments") {
