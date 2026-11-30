@@ -123,4 +123,75 @@ object SeededFaults:
       case _ =>
         q
 
+  def dropAll(q: Query): Query =
+    q.body match
+      case Body.SetOp(op, true, l, r) =>
+        q.copy(body = Body.SetOp(op, false, l, r))
+      case _ =>
+        q
+
+  /** (a op b) op c as a op (b op c), the precedence mistake of set operations */
+  def regroupSetOps(q: Query): Query =
+    q.body match
+      case Body.SetOp(op, all, Query(_, _, Body.SetOp(op2, all2, a, b), Nil, None), c) =>
+        q.copy(body =
+          Body.SetOp(op2, all2, a, Query(Source.Empty, None, Body.SetOp(op, all, b, c)))
+        )
+      case _ =>
+        q
+
+  def windowNulls(q: Query): Query =
+    mapExprs(q) {
+      case E.Window(f, args, p, o, frame, t) if o.nonEmpty =>
+        E.Window(f, args, p, o.map(k => k.copy(nullsFirst = !k.nullsFirst)), frame, t)
+    }
+
+  def windowPartition(q: Query): Query =
+    mapExprs(q) {
+      case E.Window(f, args, p, o, frame, t) if p.nonEmpty =>
+        E.Window(f, args, Nil, o, frame, t)
+    }
+
+  def windowFrame(q: Query): Query =
+    mapExprs(q) { case E.Window(f, args, p, o, Frame.Rows(a, b), t) =>
+      E.Window(f, args, p, o, Frame.Rows(a, b.map(_ + 1)), t)
+    }
+
+  def notExists(q: Query): Query =
+    mapExprs(q) { case E.Exists(s, n) =>
+      E.Exists(s, !n)
+    }
+
+  def dropCorrelation(q: Query): Query =
+    mapExprs(q) {
+      case E.InQuery(e, s, n) =>
+        E.InQuery(e, s.copy(where = None), n)
+      case E.Exists(s, n) =>
+        E.Exists(s.copy(where = None), n)
+    }
+
+  /** The second of a near-miss pair evaluated as the first, as when their identities collide */
+  def sharedPair(q: Query): Query =
+    q.body match
+      case Body.Select(items, d) =>
+        val calls = items.collect { case (_, c: E.Call) =>
+          c
+        }
+        q.copy(body =
+          Body.Select(
+            items.map {
+              case (n, E.Call(f, args, t)) =>
+                n ->
+                  calls
+                    .find(c => c.fn == f && c.args.headOption == args.headOption)
+                    .getOrElse(E.Call(f, args, t))
+              case other =>
+                other
+            },
+            d
+          )
+        )
+      case _ =>
+        q
+
 end SeededFaults

@@ -120,27 +120,35 @@ class GeneratedQueryTest extends UniTest:
 
   // Each fault changes the query Wvlet runs. A suite that can't see one can't see a bug like it
   private val faults = List[(String, Query => Query)](
-    "a dropped filter"             -> SeededFaults.dropWhere,
-    "a left join as an inner join" -> SeededFaults.leftToInner,
-    "a full join as a left join"   -> SeededFaults.fullToLeft,
-    "a dropped DISTINCT"           -> SeededFaults.dropDistinct,
-    "a dropped HAVING"             -> SeededFaults.dropHaving,
-    "NULLS FIRST as NULLS LAST"    -> SeededFaults.nullsLast,
-    "descending as ascending"      -> SeededFaults.ascending,
-    "< as <="                      -> SeededFaults.lessOrEqual,
-    "NOT IN as IN"                 -> SeededFaults.notIn,
-    "= as <>"                      -> SeededFaults.notEqual,
-    "NULL as a value"              -> SeededFaults.nullConstant,
-    "count(x) as count(*)"         -> SeededFaults.countStar,
-    "integers as text"             -> SeededFaults.integersAsText,
-    "a smaller LIMIT"              -> SeededFaults.smallerLimit
+    "a dropped filter"                 -> SeededFaults.dropWhere,
+    "a left join as an inner join"     -> SeededFaults.leftToInner,
+    "a full join as a left join"       -> SeededFaults.fullToLeft,
+    "a dropped DISTINCT"               -> SeededFaults.dropDistinct,
+    "a dropped HAVING"                 -> SeededFaults.dropHaving,
+    "NULLS FIRST as NULLS LAST"        -> SeededFaults.nullsLast,
+    "descending as ascending"          -> SeededFaults.ascending,
+    "< as <="                          -> SeededFaults.lessOrEqual,
+    "NOT IN as IN"                     -> SeededFaults.notIn,
+    "= as <>"                          -> SeededFaults.notEqual,
+    "NULL as a value"                  -> SeededFaults.nullConstant,
+    "count(x) as count(*)"             -> SeededFaults.countStar,
+    "integers as text"                 -> SeededFaults.integersAsText,
+    "a smaller LIMIT"                  -> SeededFaults.smallerLimit,
+    "a dropped ALL"                    -> SeededFaults.dropAll,
+    "regrouped set operations"         -> SeededFaults.regroupSetOps,
+    "window NULLS FIRST as LAST"       -> SeededFaults.windowNulls,
+    "a dropped PARTITION BY"           -> SeededFaults.windowPartition,
+    "a wider window frame"             -> SeededFaults.windowFrame,
+    "NOT EXISTS as EXISTS"             -> SeededFaults.notExists,
+    "a dropped correlation"            -> SeededFaults.dropCorrelation,
+    "a call shared with its near miss" -> SeededFaults.sharedPair
   )
 
   for (name, fault) <- faults do
     test(s"notice ${name}") {
       val faulty = DifferentialRunner(fault = fault)
       try
-        val noticed = (0 until 400)
+        val noticed = (0 until 2000)
           .iterator
           .map(s => QueryGenerator.fromSeed(s.toLong))
           .filter(q => fault(q) != q && fault(q).isValid)

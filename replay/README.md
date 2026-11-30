@@ -11,6 +11,7 @@ Patches that put known wrong-result bugs and small semantic mutants back on main
 replay/run.py --list
 replay/run.py bugs/2408-nanos-row-groups    # one patch, every gate it can affect
 replay/run.py mutants --first               # every mutant, stopping at the first gate that detects it
+replay/run.py --generated bugs              # only the generated queries, judged by their report
 replay/run.py open                          # bugs still on main
 replay/run.py --clean                       # remove the scratch worktree
 ```

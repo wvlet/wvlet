@@ -41,15 +41,16 @@ Run one spec file with `./sbt "runnerJVM/testOnly *RunnerSpecBasic -- spec:basic
 
 `GeneratedQueryTest` (JVM) generates queries over tables of edge values (`generated/`), runs them on the engine and on DuckDB, and compares the rows. The expected rows come from `OracleSql`, which shares no code with Wvlet, so a wrong parse or binding can't hide on both sides. Routes: `flow` and `sql` run text on the engine, inline and over Parquet; `gensql` runs the SQL generated from the flow on DuckDB.
 
-- PRs run 1,500 fixed seeds. `WVLET_DIFF_CASES=20000 ./sbt "engineJVM/testOnly *GeneratedQueryTest"` runs fresh ones, and `WVLET_DIFF_SEED=<n>` replays one. A failure prints the reduced query and rows, both results, and the replay command; the report in `target/generated-queries/` counts every outcome.
+- PRs run 3,700 fixed seeds. `WVLET_DIFF_CASES=20000 ./sbt "engineJVM/testOnly *GeneratedQueryTest"` runs fresh ones, and `WVLET_DIFF_SEED=<n>` replays one. A failure prints the reduced query and rows, both results, and the replay command; the report in `target/generated-queries/` counts every outcome.
 - Only "compared" is evidence. Empty and all-NULL results, queries both reject, forms a language lacks, time-outs, and queries on which DuckDB disagrees with itself when its optimizer is off are counted apart. One side failing, and rows or column types differing, fail the test. Doubles must match exactly, except the results of `avg` and `/`.
 - `KnownDifferences` holds the shapes the generator avoids. Each has fixed queries that must still differ exactly as recorded, so a fix fails the test until its entry and rule are removed. Adding an entry, or accepting a mismatch any other way, needs the maintainer's approval.
+- Damaged SQL: Wvlet must reject what DuckDB rejects, or return its rows. Only Wvlet rejecting is counted, not failed. `DamagedSql` lists the shapes Wvlet is known to accept; they excuse neither differing rows nor words added at the end.
 - `FeatureFloors` holds the fewest non-empty comparisons per feature; they only go up. Only one-item queries over one table without a filter (`mayFail`) may fail on both sides, and only on a value.
 - A new node of the query AST goes into `OracleSql`, `PlainSql`, and `WvletFlow`, and gets a seeded fault in `SeededFaults` when its meaning can be dropped.
 
 ## Bug replay and mutants
 
-`replay/run.py` puts known wrong-result bugs and semantic mutants back on main, one at a time, and reports which tests notice. It is run by hand, not in CI; see [`replay/README.md`](../replay/README.md) for the commands and [the first baseline](../plans/2026-11-29-bug-replay-baseline.md) for the results.
+`replay/run.py` puts known wrong-result bugs and semantic mutants back on main, one at a time, and reports which tests notice. It is run by hand, not in CI; `--generated` runs only the generated queries, and counts only rows that differ or one side failing; see [`replay/README.md`](../replay/README.md) for the commands and [the first baseline](../plans/2026-11-29-bug-replay-baseline.md) for the results.
 
 ## Benchmark cells
 

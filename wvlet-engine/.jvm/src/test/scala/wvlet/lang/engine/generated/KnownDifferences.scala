@@ -340,7 +340,7 @@ object KnownDifferences:
     ),
     Entry(
       "a cast to an unknown type",
-      "unknown-type-accepted",
+      "2026-11-29-wvlet-correctness-unknown-type-accepted",
       Sql,
       """select cast('1' as intege) as x""",
       duckdb = "error: Catalog Error: Type with name intege does not exist!",
@@ -348,7 +348,7 @@ object KnownDifferences:
     ),
     Entry(
       "a literal of an unknown type",
-      "unknown-type-accepted",
+      "2026-11-29-wvlet-correctness-unknown-type-accepted",
       Sql,
       """select dat '1970-01-01' as x""",
       duckdb = "error: Catalog Error: Type with name dat does not exist!",
@@ -356,7 +356,7 @@ object KnownDifferences:
     ),
     Entry(
       "NULLS without FIRST or LAST",
-      "nulls-without-first-or-last",
+      "2026-11-29-wvlet-correctness-nulls-without-first-or-last",
       Sql,
       """select a from (values (1), (2)) as t(a) order by a nulls limit 1""",
       duckdb = "error: Parser Error: syntax error at or near \"limit\"",
@@ -364,7 +364,7 @@ object KnownDifferences:
     ),
     Entry(
       "an IN list without a comma",
-      "in-list-without-comma",
+      "2026-11-29-wvlet-correctness-in-list-without-comma",
       Sql,
       """select a from (values (1), (2)) as t(a) where a in (1 2)""",
       duckdb = "error: Parser Error: syntax error at or near \"2\"",
@@ -372,7 +372,7 @@ object KnownDifferences:
     ),
     Entry(
       "a column beside an aggregate without GROUP BY",
-      "column-beside-aggregate",
+      "2026-11-29-wvlet-correctness-column-beside-aggregate",
       Sql,
       """select a, count(*) as n from (values (1), (2)) as t(a)""",
       duckdb = "error: Binder Error: column \"a\" must appear in the GROUP BY clause ",
@@ -380,7 +380,7 @@ object KnownDifferences:
     ),
     Entry(
       "a SELECT without items",
-      "select-without-items",
+      "2026-11-29-wvlet-correctness-select-without-items",
       Sql,
       """select from (values (1), (2)) as t(a)""",
       duckdb = "error: Parser Error: SELECT clause without selection list",
@@ -388,7 +388,7 @@ object KnownDifferences:
     ),
     Entry(
       "a SELECT as an argument without parentheses",
-      "select-as-argument",
+      "2026-11-29-wvlet-correctness-select-as-argument",
       Sql,
       """select coalesce(a, select 1) as x from (values (1), (2)) as t(a)""",
       duckdb = "error: Parser Error: syntax error at or near \"select\"",
@@ -396,7 +396,7 @@ object KnownDifferences:
     ),
     Entry(
       "a keyword as an alias",
-      "keyword-as-alias",
+      "2026-11-29-wvlet-correctness-keyword-as-alias",
       Sql,
       """select a from (values (1), (2)) as from """,
       duckdb = "error: Parser Error: syntax error at or near \"from\"",
@@ -404,7 +404,7 @@ object KnownDifferences:
     ),
     Entry(
       "LEFT as a function",
-      "left-and-right-functions",
+      "2026-11-29-wvlet-correctness-left-and-right-functions",
       Sql,
       """select left('abc', 2) as x""",
       duckdb = "string: (ab)",
@@ -412,7 +412,7 @@ object KnownDifferences:
     ),
     Entry(
       "RIGHT as a function",
-      "left-and-right-functions",
+      "2026-11-29-wvlet-correctness-left-and-right-functions",
       Sql,
       """select right('abc', 2) as x""",
       duckdb = "string: (bc)",
@@ -420,7 +420,7 @@ object KnownDifferences:
     ),
     Entry(
       "IS with a value",
-      "is-with-a-value",
+      "2026-11-29-wvlet-correctness-is-with-a-value",
       Sql,
       """select a from (values (1), (2)) as t(a) where a is not a""",
       duckdb = "error: Parser Error: syntax error at or near \"a\"",
@@ -428,7 +428,7 @@ object KnownDifferences:
     ),
     Entry(
       "an IN list with an empty item",
-      "in-list-without-comma",
+      "2026-11-29-wvlet-correctness-in-list-without-comma",
       Sql,
       """select a from (values (1), (2)) as t(a) where a in (1, , 2)""",
       duckdb = "error: Parser Error: syntax error at or near \",\"",
@@ -436,7 +436,7 @@ object KnownDifferences:
     ),
     Entry(
       "a column of a grouped expression",
-      "column-beside-aggregate",
+      "2026-11-29-wvlet-correctness-column-beside-aggregate",
       Sql,
       """select a + 1 as b, count(*) as n from (values (1), (2)) as t(a) group by a * 2""",
       duckdb = "error: Binder Error: column \"a\" must appear in the GROUP BY clause ",
@@ -444,10 +444,10 @@ object KnownDifferences:
     ),
     Entry(
       "an unknown column in EXISTS",
-      "unknown-column-in-exists",
+      "2026-11-29-wvlet-correctness-unknown-column-in-exists",
       Sql,
-      """select a from (values (1)) as t(a) where exists (select b from (values (1)) as s(c))""",
-      duckdb = "error: Binder Error: Referenced column \"b\" not found in FROM cla",
+      """with s as (select 1 as c) select a from (values (1)) as t(a) where exists (select b from s where s.c = t.a)""",
+      duckdb = "error: Binder Error: Referenced column \"b\" not found in FROM clause",
       engine = "integer: (1)"
     )
   )
