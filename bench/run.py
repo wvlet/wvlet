@@ -27,6 +27,7 @@ MAIN = "wvlet.lang.engine.EngineCellBench"
 ARMS = ("off", "off2", "on", "on2")
 MIN_EFFECT = 0.05
 HIGH_LOAD = 12
+NO_PLANS = "no plans to compare"
 # Times a JVM is run again because a foreign JVM ran next to it
 FOREIGN_RETRIES = 2
 BUSY = 75  # the agent's exit code when a foreign JVM is on the host
@@ -150,13 +151,38 @@ def judge(runs, jvms):
 
 
 def plan_diff(jdir, query):
+    """The lines that differ between the off and on plans; None when there is nothing to compare"""
     texts = [(jdir / "plans" / f"{query}.{a}.plan") for a in ("off", "on")]
     if not all(t.exists() for t in texts):
-        return []
+        return None
     off, on = (t.read_text().splitlines() for t in texts)
-    if any(x[:1] and x[0].startswith("ERROR ") for x in (off, on)):
-        return []
+    # EXPLAIN can fail at a heap that the runs fit in
+    if any(not x or x[0].startswith("ERROR ") for x in (off, on)):
+        return None
     return list(difflib.unified_diff(off, on, "off", "on", lineterm="", n=1))
+
+
+def path_ran(need, on_runs, moved, diff):
+    """Whether the toggle's path ran: True, False, or None when nothing could tell"""
+    if need == "none":
+        return True
+    if need:
+        return any(counters_of(r).get(need, 0) != 0 for r in on_runs)
+    if moved or diff:
+        return True
+    return None if diff is None else False
+
+
+def decide(fired, timing, screen):
+    """The verdict of a cell without problems"""
+    if fired is None:
+        # A counter or a plan may be missing: a slower cell stays slower
+        return "slower" if timing == "slower" and not screen else NO_PLANS
+    if screen:
+        return "time it" if fired else "skip: path never ran"
+    if not fired:
+        return "slower" if timing == "slower" else "path never ran"
+    return timing
 
 
 def cell_result(cell, cdir, screen=False):
@@ -220,31 +246,19 @@ def cell_result(cell, cdir, screen=False):
             moved = moved_counters(timed)
             row["counters"] = " ".join(f"{k}:{a:g}->{b:g}" for k, (a, b) in moved.items())
             diff = plan_diff(cdir / "jvm-0", q)
-            need = cell.opts["need"]
-            if need == "none":
-                fired = True
-            elif need:
-                fired = any(counters_of(r).get(need, 0) != 0 for r in on)
-            else:
-                fired = bool(moved or diff)
+            fired = path_ran(cell.opts["need"], on, moved, diff)
             verdict, ratio, gap, per_jvm = judge(timed, cell.jvms)
             row.update(ratio=f"{ratio:.3f}", gap=f"{gap:.3f}", per_jvm=" ".join(f"{x:.3f}" for x in per_jvm),
                        on_ms=f"{med(on, 'wall_ms'):.0f}", off_ms=f"{med(off, 'wall_ms'):.0f}",
                        cpu_ratio=f"{med(on, 'cpu_ms') / max(med(off, 'cpu_ms'), 1):.3f}")
             if diff:
                 notes.append(f"plans differ ({len(diff)} lines)")
-            if not all((cdir / "jvm-0" / "plans" / f"{q}.{a}.plan").exists()
-                       and not (cdir / "jvm-0" / "plans" / f"{q}.{a}.plan").read_text().startswith("ERROR ")
-                       for a in ("off", "on")):
+            if diff is None:
                 notes.append("no plans to compare")
-            if not fired and not bad and not screen:
-                # A slower cell stays slower: a counter may be missing
-                notes.append(f"timing {verdict}")
-                row["verdict"] = "slower" if verdict == "slower" else "path never ran"
-            elif not bad:
-                row["verdict"] = verdict
-            if screen and not bad:
-                row["verdict"] = "time it" if fired else "skip: path never ran"
+            if not bad:
+                row["verdict"] = decide(fired, verdict, screen)
+                if not fired and not screen:
+                    notes.append(f"timing {verdict}")
             high = sum(1 for r in timed if float(r["load"] or 0) > HIGH_LOAD)
             if high:
                 notes.append(f"{high} runs started at load over {HIGH_LOAD}")
@@ -289,9 +303,10 @@ def verdict(out):
             if r[k]:
                 print(f"     {k}: {r[k]}")
         if screen:
-            diff = plan_diff(out / "cells" / r["cell"] / "jvm-0", r["query"])
+            diff = plan_diff(out / "cells" / r["cell"] / "jvm-0", r["query"]) or []
             print("\n".join(f"     {l}" for l in diff[:40]))
-    if any(r["verdict"] == "FAILED" for r in rows):
+    # A cell that nothing was read from isn't a pass
+    if any(r["verdict"] in ("FAILED", NO_PLANS) for r in rows):
         return 2
     return 1 if any(r["verdict"] == "slower" for r in rows) else 0
 
@@ -317,6 +332,25 @@ def self_test():
         got = judge(runs(jvms), len(jvms))[0]
         if got != want:
             sys.exit(f"rule self-test failed: {jvms} gave {got}, not {want}")
+    ran = [{"arm": "on", "counters": "A.x=1"}]
+    for want, args in [
+        ("time it", ("", ran, {"A.x": (0, 1)}, None)),  # a counter is enough without plans
+        ("time it", ("", ran, {}, ["-a", "+b"])),
+        ("skip: path never ran", ("", ran, {}, [])),  # the same plans
+        (NO_PLANS, ("", ran, {}, None)),  # EXPLAIN failed: not the same plans
+        ("time it", ("A.x", ran, {}, None)),
+        ("skip: path never ran", ("A.y", ran, {}, None)),
+    ]:
+        got = decide(path_ran(*args), "not distinguishable", screen=True)
+        if got != want:
+            sys.exit(f"path self-test failed: {args} gave {got}, not {want}")
+    for want, fired, timing in [
+        (NO_PLANS, None, "not distinguishable"), (NO_PLANS, None, "faster"), ("slower", None, "slower"),
+        ("path never ran", False, "faster"), ("slower", False, "slower"), ("faster", True, "faster"),
+    ]:
+        got = decide(fired, timing, screen=False)
+        if got != want:
+            sys.exit(f"verdict self-test failed: {fired}, {timing} gave {got}, not {want}")
     moved = moved_counters([{"arm": a, "counters": c} for a, c in
                             zip(ARMS, ("A.x=10 A.same=1", "A.x=9 A.same=2", "A.x=7 A.same=2", "A.x=8 A.new=1 A.same=1"))])
     if list(moved) != ["A.x"]:
