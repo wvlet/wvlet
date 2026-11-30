@@ -118,6 +118,8 @@ class AggContext(
       calls.map(c => Field(c.sig, c.ptype))
   )
 
+end AggContext
+
 object Binder:
   private val templateCache = mutable.HashMap.empty[String, Expression]
 
