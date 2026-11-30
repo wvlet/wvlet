@@ -1,3 +1,4 @@
+-- error: SYNTAX_ERROR Unexpected token: <INTEGER_LITERAL> '1'
 -- syntax error
 from 1
 

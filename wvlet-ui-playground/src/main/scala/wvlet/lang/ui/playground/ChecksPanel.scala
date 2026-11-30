@@ -105,8 +105,6 @@ object ChecksPanel:
         ("passed", "✓")
       case TestStatus.Failed =>
         ("failed", "✗")
-      case TestStatus.Warning =>
-        ("warning", "!")
 
   /** Gutter markers for the checks of a run: one per line, showing the worst outcome */
   def lineMarkers(checks: Seq[Check]): Seq[LineMarker] =

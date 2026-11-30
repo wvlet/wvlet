@@ -1,3 +1,4 @@
+-- error: SYNTAX_ERROR syntax error at or near "1"
 -- Test that single-colon type casting syntax should fail
 -- Single colon is reserved for type annotations, not runtime casting
 -- Use double-colon (::) syntax instead for type casting

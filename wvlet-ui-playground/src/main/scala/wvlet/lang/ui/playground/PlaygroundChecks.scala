@@ -32,8 +32,7 @@ import scala.util.control.NonFatal
 /** The outcome of one `test` assertion */
 enum TestStatus:
   case Passed,
-    Failed,
-    Warning
+    Failed
 
 /**
   * What a `test` or `debug` statement produced in a run, in source order. `line` is the 1-origin
@@ -166,7 +165,7 @@ class PlaygroundChecks(
     )
     last.map(_.result) match
       case None =>
-        result(TestStatus.Warning, "No query result to test")
+        result(TestStatus.Failed, "No query result to test")
       case Some(Left(err)) =>
         result(TestStatus.Failed, s"The tested query failed: ${err}")
       case Some(Right(rows)) =>
@@ -183,7 +182,7 @@ class PlaygroundChecks(
             case f: TestFailure =>
               result(TestStatus.Failed, f.msg)
             case other =>
-              result(TestStatus.Warning, other.toString)
+              result(TestStatus.Failed, other.toString)
         catch
           case NonFatal(e) =>
             result(TestStatus.Failed, PlaygroundChecks.errorMessage(e))

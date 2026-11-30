@@ -1,3 +1,4 @@
+-- error: TEST_FAILED was not equal to
 from 'person.json'
 
 -- row count mismatch needs to be detected

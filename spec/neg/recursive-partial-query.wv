@@ -1,3 +1,4 @@
+-- error: RECURSIVE_PARTIAL_QUERY_REFERENCE rec_pq -> rec_pq
 -- A self-recursive partial query reference must be reported as a user error,
 -- not looping forever
 def rec_pq = where age >= 18 | rec_pq

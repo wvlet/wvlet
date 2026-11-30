@@ -1,3 +1,4 @@
+-- error: RECURSIVE_MODEL_REFERENCE model_self -> model_self
 -- A self-recursive model reference must be reported as a user error,
 -- not a StackOverflowError
 model model_self = {

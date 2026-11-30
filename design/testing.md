@@ -19,6 +19,8 @@ test _.size should be 10
 test _.columns should contain 'user_id'
 ```
 
+A test that can't be evaluated (an unsupported expression, incomparable values, no query result, truncated rows) fails, so a passing test is always a comparison that was made. Each `spec/neg` file starts with `-- error: CODE text`: the status code it must fail with, and a part of the message.
+
 Run one spec file with `./sbt "runnerJVM/testOnly *RunnerSpecBasic -- spec:basic:hello.wv"` (wildcards like `query*.wv` work); parse one with `./sbt "langJVM/testOnly *ParserSpecBasic -- spec:basic:query.sql"` or `*ParserSpecSqlBasic -- spec:sql:basic:query.sql`. TPC-DS runs with `*RunnerSpecTPCDS` (Wvlet) and `*RunnerSpecSqlTPCDS` (SQL, full compile plus DuckDB execution).
 
 ## Ratchets and gates

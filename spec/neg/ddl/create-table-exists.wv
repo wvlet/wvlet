@@ -1,3 +1,4 @@
+-- error: SYNTAX_ERROR Table with name "ddl_neg_dup" already exists
 -- create table follows SQL semantics: creating a table that already exists is an error
 
 table ddl_neg_dup = {

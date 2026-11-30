@@ -1,3 +1,4 @@
+-- error: STAGE_NOT_FOUND Stage 'missing_stage' referenced in the trigger
 -- A stage trigger referencing an undefined stage must be reported as a user error
 flow BrokenTriggerFlow = {
   stage entry = from [[1]] as t(id)

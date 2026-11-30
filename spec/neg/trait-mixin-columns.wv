@@ -1,3 +1,4 @@
+-- error: TYPE_ERROR trait neg_auditable cannot extend 'neg_timestamped'
 -- A trait carries def members only (#2001), so extending a column-bearing declaration
 -- would smuggle storage into the trait: rejected at type composition (#2012)
 
