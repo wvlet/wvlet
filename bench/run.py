@@ -598,11 +598,18 @@ class Driver:
             self.log(f"{host['name']}: waiting for the lock")
             writing = threading.Lock()
 
-            def heartbeat(p=p, writing=writing):
+            answered = threading.Event()
+
+            def heartbeat(p=p, writing=writing, answered=answered):
                 while p.poll() is None:
                     time.sleep(HEARTBEAT)
+                    idle = not answered.is_set() and not self.take(host, claim=False)
                     try:
                         with writing:
+                            if idle:
+                                # The other host took the last job: leave the lock's queue
+                                p.stdin.close()
+                                return
                             p.stdin.write("\n")
                             p.stdin.flush()
                     except (OSError, ValueError):
@@ -610,6 +617,7 @@ class Driver:
 
             threading.Thread(target=heartbeat, daemon=True).start()
             first = p.stdout.readline().split()
+            answered.set()
             if first[:1] == ["READY"] and first[1] != self.digest:
                 self.log(f"{host['name']}: kit {first[1]} is not {self.digest}")
                 hang_up(p, writing)
@@ -617,7 +625,7 @@ class Driver:
             job = self.take(host, claim=True) if first[:1] == ["READY"] else None
             if job is None:
                 hang_up(p, writing)
-                if first[:1] == ["READY"]:
+                if first[:1] == ["READY"] or not self.take(host, claim=False):
                     continue
                 silent = 0 if first else silent + 1
                 foreign += first[:1] == ["FOREIGN"]
