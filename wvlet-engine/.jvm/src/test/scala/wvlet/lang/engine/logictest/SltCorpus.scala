@@ -123,6 +123,12 @@ object SltFloors:
 
   val sqliteSampleAccepted: Map[String, Int] = Map("the file follows another rule" -> 310)
 
+  // Converting to Wvlet loses no query, of the sample or of the whole corpus
+  val sqliteFlow: Map[String, Int]               = sqlite
+  val sqliteFlowAccepted: Map[String, Int]       = sqliteAccepted
+  val sqliteFlowSample: Map[String, Int]         = sqliteSample
+  val sqliteFlowSampleAccepted: Map[String, Int] = sqliteSampleAccepted
+
   // DuckDB's corpus has too many folders for a list here
   private lazy val duckdbFloors: List[List[String]] =
     Files

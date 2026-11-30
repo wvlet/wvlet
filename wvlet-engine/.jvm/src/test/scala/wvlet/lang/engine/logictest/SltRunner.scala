@@ -16,6 +16,8 @@ package wvlet.lang.engine.logictest
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.*
 import wvlet.lang.compiler.codegen.GenSQL
+import wvlet.lang.compiler.codegen.WvletGenerator
+import wvlet.lang.compiler.parser.ParserPhase
 import wvlet.lang.engine.EngineTPCHBench
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.generated.DifferentialRunner
@@ -109,6 +111,9 @@ trait SltDialect:
 
   /** The text of a statement or query, for DuckDB and the engine */
   def rewrite(sql: String): String
+
+  /** What the engine compiles for a query */
+  def engineUnit(sql: String): CompilationUnit = CompilationUnit.fromSqlString(sql)
 
   /** Why a query isn't compared, whatever it returns */
   def skip(q: SltRecord.Query): Option[String]
@@ -553,7 +558,7 @@ class SltRunner(
         if compiles % 2000 == 1999 then
           compiler = newCompiler
         compiles += 1
-        val unit = CompilationUnit.fromSqlString(sql)
+        val unit = dialect.engineUnit(sql)
         val r    = compiler.compileSingleUnit(unit)
         r.failureReport.headOption.foreach((_, e) => throw e)
         given Context = r.context
@@ -1064,13 +1069,28 @@ object SltDialect:
     import wvlet.uni.log.*
     List("wvlet.lang.compiler", "wvlet.lang.runner").foreach(Logger(_).setLogLevel(LogLevel.ERROR))
 
-  def of(name: String): SltDialect = List(SqliteDialect, DuckDBDialect)
+  def of(name: String): SltDialect = List(SqliteDialect, SqliteFlowDialect, DuckDBDialect)
     .find(_.name == name)
     .getOrElse(throw IllegalArgumentException(s"Unknown dialect: ${name}"))
 
 /** The sqllogictest files of SQLite as DataFusion keeps them */
-object SqliteDialect extends SltDialect:
-  def name: String          = "sqlite"
+object SqliteDialect extends SqliteFiles("sqlite")
+
+/**
+  * The same files, with each query converted to Wvlet first. The rows are still the file's, so they
+  * check the converter and the parser and typer of flow queries. DuckDB, the second opinion, gets
+  * the file's SQL
+  */
+object SqliteFlowDialect extends SqliteFiles("sqlite-flow"):
+  override def engineUnit(sql: String): CompilationUnit = CompilationUnit.fromWvletString(
+    toFlow(sql)
+  )
+
+  def toFlow(sql: String): String = WvletGenerator().print(
+    ParserPhase.parseOnly(CompilationUnit.fromSqlString(sql))
+  )
+
+sealed abstract class SqliteFiles(val name: String) extends SltDialect:
   def suffixes: Seq[String] = Seq(".slt")
   def format: SltFormat     = SltFormat.Sqlite
 
@@ -1144,4 +1164,4 @@ object SqliteDialect extends SltDialect:
     else
       d.stripTrailingZeros.toPlainString
 
-end SqliteDialect
+end SqliteFiles

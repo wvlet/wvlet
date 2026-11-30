@@ -23,46 +23,67 @@ import java.nio.file.Path
   * src/test/resources; `WVLET_SLT_FULL=1` downloads the corpus and runs all of it, and
   * `WVLET_SLT_REPLAY=<file>:<line>` runs one query
   */
-class SqliteLogicTest extends UniTest:
+class SqliteLogicTest
+    extends SqliteLogicSuite(
+      SqliteDialect,
+      full = (SltFloors.sqlite, SltFloors.sqliteAccepted),
+      sample = (SltFloors.sqliteSample, SltFloors.sqliteSampleAccepted)
+    )
+
+/** The same files, with each query converted to Wvlet ([[SqliteFlowDialect]]) */
+class SqliteFlowLogicTest
+    extends SqliteLogicSuite(
+      SqliteFlowDialect,
+      full = (SltFloors.sqliteFlow, SltFloors.sqliteFlowAccepted),
+      sample = (SltFloors.sqliteFlowSample, SltFloors.sqliteFlowSampleAccepted)
+    )
+
+/** The floors and the ceilings of the whole corpus and of the sample */
+abstract class SqliteLogicSuite(
+    dialect: SltDialect,
+    full: (Map[String, Int], Map[String, Int]),
+    sample: (Map[String, Int], Map[String, Int])
+) extends UniTest:
   SltDialect.silence()
 
-  private val full   = sys.env.get("WVLET_SLT_FULL").contains("1")
-  private val replay = sys.env.get("WVLET_SLT_REPLAY")
-  private val out    = Path.of("target/logic-tests")
+  private val runsFull = sys.env.get("WVLET_SLT_FULL").contains("1")
+  private val replay   = sys.env.get("WVLET_SLT_REPLAY")
+  private val out      = Path.of("target/logic-tests")
 
   test("return the rows that SQLite's files expect") {
     if replay.isDefined then
       skip("replaying one query")
     val report =
-      if full then
+      if runsFull then
         SltWorker.run(
           SltCorpus.sqlite(),
-          SqliteDialect,
+          dialect,
           sys.env.get("WVLET_SLT_WORKERS").map(_.toInt).getOrElse(4),
-          out.resolve("sqlite")
+          out.resolve(dialect.name)
         )
       else
-        SltFiles(SltCorpus.sqliteSample, SqliteDialect.suffixes).run(SqliteDialect)
+        SltFiles(SltCorpus.sqliteSample, dialect.suffixes).run(dialect)
     val text = report.summary(r =>
       val mode =
-        if full then
+        if runsFull then
           "WVLET_SLT_FULL=1 "
         else
           ""
-      s"""${mode}WVLET_SLT_REPLAY=${r.file}:${r.line} ./sbt "engineJVM/testOnly *SqliteLogicTest""""
+      s"""${mode}WVLET_SLT_REPLAY=${r.file}:${r.line} ./sbt "engineJVM/testOnly *.${getClass
+          .getSimpleName}""""
     )
     Files.createDirectories(out)
-    Files.writeString(out.resolve("sqlite.txt"), text)
+    Files.writeString(out.resolve(s"${dialect.name}.txt"), text)
     info(text.linesIterator.take(30).mkString("\n"))
     // Before the floors, which a missing share would fail with a less useful message
     report.unfinished.toList shouldBe Nil
     if report.failures.nonEmpty then
       fail(text.substring(text.lastIndexOf(s"\n${report.failures.size} failures")))
     val (floors, ceilings) =
-      if full then
-        (SltFloors.sqlite, SltFloors.sqliteAccepted)
+      if runsFull then
+        full
       else
-        (SltFloors.sqliteSample, SltFloors.sqliteSampleAccepted)
+        sample
     // The first only go up, the second only down
     SltFloors.below(report.compared, floors) shouldBe Nil
     SltFloors.above(report.accepted, ceilings) shouldBe Nil
@@ -73,14 +94,14 @@ class SqliteLogicTest extends UniTest:
       case Some(at) =>
         val (file, line) = (at.substring(0, at.lastIndexOf(':')), at.split(":").last.toInt)
         val root         =
-          if full then
+          if runsFull then
             SltCorpus.sqlite()
           else
             SltCorpus.sqliteSample
-        val files = SltFiles(root, SqliteDialect.suffixes)
+        val files = SltFiles(root, dialect.suffixes)
         val name  = files.names.find(_.stripSuffix(".gz") == file).get
         var found = 0
-        SltRunner(SqliteDialect).run(file, files.text(name), Some(line)) { r =>
+        SltRunner(dialect).run(file, files.text(name), Some(line)) { r =>
           found += 1
           println(s"${at}: ${r.outcome.label}: ${r.outcome.detail}\n${r.sql}")
         }
@@ -89,4 +110,4 @@ class SqliteLogicTest extends UniTest:
         skip("WVLET_SLT_REPLAY isn't set")
   }
 
-end SqliteLogicTest
+end SqliteLogicSuite
