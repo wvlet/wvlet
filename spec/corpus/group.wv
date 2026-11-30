@@ -1,0 +1,79 @@
+-- case: group by a key with nulls
+-- sql: select k, count(*) as n, sum(v) as total from t group by k
+from t
+group by k
+agg _.count as n, v.sum as total
+
+-- case: a filter after agg is having
+-- sql: select k, sum(v) as total from t group by k having sum(v) > 8
+from t
+group by k
+agg v.sum as total
+where total > 8
+
+-- case: a filter before group by is where
+-- sql: select k, count(*) as n from t where v > 8 group by k
+from t
+where v > 8
+group by k
+agg _.count as n
+
+-- case: aggregates skip nulls
+-- sql: select count(*) as n, count(v) as c, min(v) as lo, max(v) as hi, count(distinct v) as distinct_v from t
+from t
+agg _.count as n, count(v) as c, v.min as lo, v.max as hi, v.count_distinct as distinct_v
+
+-- case: aggregates over no rows
+-- sql: select count(*) as n, sum(v) as total, max(v) as hi from t where id > 100
+from t
+where id > 100
+agg _.count as n, v.sum as total, v.max as hi
+
+-- case: group by over no rows
+-- sql: select k, count(*) as n from t where id > 100 group by k
+from t
+where id > 100
+group by k
+agg _.count as n
+
+-- case: two keys
+-- sql: select k, p, count(*) as n from t group by k, p
+from t
+group by k, p
+agg _.count as n
+
+-- case: group twice
+-- sql: select n, count(*) as keys from (select k, count(*) as n from t group by k) group by n
+from t
+group by k
+agg _.count as n
+group by n
+agg _.count as keys
+
+-- case: a key that is an expression
+-- sql: select v % 3 as m, count(*) as n from t group by v % 3
+from t
+group by v % 3 as m
+agg _.count as n
+
+-- case: near-miss aggregates stay apart
+-- sql: select k, sum(v) as a, sum(v + 1) as b, sum(v + 2) as c, count(v) as d, count(*) as e from t group by k
+from t
+group by k
+agg v.sum as a, (v + 1).sum as b, (v + 2).sum as c, count(v) as d, _.count as e
+
+-- case: a top n per aggregation
+-- sql: select k, max(v) as m from t group by k order by max(v) desc nulls last, k nulls last limit 2
+from t
+group by k
+agg v.max as m
+order by m desc, k
+limit 2
+
+-- case: pivot
+-- sql: select p, sum(v) filter (where k = 'a') as a, sum(v) filter (where k = 'b') as b from t where p is not null group by p
+from t
+where p is not null
+pivot on k in ('a', 'b')
+group by p
+agg v.sum
