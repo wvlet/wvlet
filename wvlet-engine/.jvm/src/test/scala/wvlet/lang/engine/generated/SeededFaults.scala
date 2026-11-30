@@ -18,6 +18,8 @@ object SeededFaults:
   private def mapExprs(q: Query)(f: PartialFunction[E, E]): Query =
     val body =
       q.body match
+        case s: Body.SetOp =>
+          s
         case Body.Select(items, d) =>
           Body.Select(items.map((n, e) => n -> e.transform(f)), d)
         case Body.Aggregate(keys, aggs, having) =>

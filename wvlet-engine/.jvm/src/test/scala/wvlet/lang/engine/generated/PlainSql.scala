@@ -23,12 +23,44 @@ class PlainSql(table: (String, String) => String):
   private val OrP, AndP, NotP, CmpP, AddP, MulP, UnaryP, PrimaryP = PlainSql.next()
 
   def print(q: Query): String =
+    q.body match
+      case Body.SetOp(op, all, l, r) =>
+        val strength = PlainSql.strength(op)
+        // Set operations are left-associative, and INTERSECT binds tighter
+        def operand(x: Query, min: Int): String =
+          x.body match
+            case Body.SetOp(o, _, _, _)
+                if x.order.isEmpty && x.limit.isEmpty && PlainSql.strength(o) >= min =>
+              print(x)
+            case Body.SetOp(_, _, _, _) =>
+              s"(${print(x)})"
+            case _
+                if x.order.nonEmpty || x.limit.nonEmpty || KnownDifferences.printsAsSelectStar(x) =>
+              s"(${print(x)})"
+            case _ =>
+              print(x)
+        val parts = List(
+          operand(l, strength),
+          s"${op}${
+              if all then
+                " all"
+              else
+                ""
+            }",
+          operand(r, strength + 1)
+        )
+        (parts ++ sorted(q)).mkString(" ")
+      case _ =>
+        printBlock(q)
+
+  private def printBlock(q: Query): String =
     val from =
       q.from match
         case s =>
           source(s)
     val lines = List.newBuilder[String]
     q.body match
+      case Body.SetOp(_, _, _, _)       =>
       case Body.Select(items, distinct) =>
         val d =
           if distinct then
@@ -73,7 +105,7 @@ class PlainSql(table: (String, String) => String):
       case _ =>
         (lines.result() ++ sorted(q)).mkString(" ")
 
-  end print
+  end printBlock
 
   private def sorted(q: Query): List[String] =
     val lines = List.newBuilder[String]
@@ -99,6 +131,8 @@ class PlainSql(table: (String, String) => String):
 
   private def source(s: Source): String =
     s match
+      case Source.Empty =>
+        ""
       case Source.Table(name, alias) =>
         table(name, alias)
       case Source.Derived(q, alias) =>
@@ -219,6 +253,73 @@ class PlainSql(table: (String, String) => String):
         (s"case when ${at(c, OrP)} then ${at(a, OrP)} else ${at(b, OrP)} end", PrimaryP)
       case E.Call(f, args, _) =>
         (s"${f}(${args.map(a => at(a, OrP)).mkString(", ")})", PrimaryP)
+      case E.InQuery(x, q, neg) =>
+        (
+          s"${at(x, AddP)} ${
+              if neg then
+                "not "
+              else
+                ""
+            }in (${print(q)})",
+          CmpP
+        )
+      case E.Exists(q, neg) =>
+        if neg then
+          (s"not exists (${print(q)})", NotP)
+        else
+          (s"exists (${print(q)})", PrimaryP)
+      case E.Scalar(q, _) =>
+        (s"(${print(q)})", PrimaryP)
+      case E.TryCast(x, to) =>
+        (s"try_cast(${at(x, OrP)} as ${to.sql})", PrimaryP)
+      case E.Window(f, args, partition, order, frame, _) =>
+        val p =
+          Option.when(partition.nonEmpty)(
+            s"partition by ${partition.map(at(_, OrP)).mkString(", ")}"
+          )
+        val o =
+          Option.when(order.nonEmpty)(
+            s"order by ${order
+                .map(k =>
+                  s"${at(k.e, OrP)}${
+                      if k.desc then
+                        " desc"
+                      else
+                        ""
+                    } nulls ${
+                      if k.nullsFirst then
+                        "first"
+                      else
+                        "last"
+                    }"
+                )
+                .mkString(", ")}"
+          )
+        def bound(n: Option[Int], unbounded: String) =
+          n match
+            case None =>
+              s"unbounded ${unbounded}"
+            case Some(0) =>
+              "current row"
+            case Some(k) =>
+              s"${k.abs} ${
+                  if k < 0 then
+                    "preceding"
+                  else
+                    "following"
+                }"
+        val fr =
+          frame match
+            case Frame.Rows(a, b) =>
+              Some(s"rows between ${bound(a, "preceding")} and ${bound(b, "following")}")
+            case Frame.Default =>
+              None
+        val a =
+          if args.isEmpty && f == "count" then
+            "*"
+          else
+            args.map(at(_, OrP)).mkString(", ")
+        (s"${f}(${a}) over (${List(p, o, fr).flatten.mkString(" ")})", PrimaryP)
       case E.Cast(x, to) =>
         (s"cast(${at(x, OrP)} as ${to.sql})", PrimaryP)
     end match
@@ -228,6 +329,12 @@ class PlainSql(table: (String, String) => String):
 end PlainSql
 
 object PlainSql:
+  private def strength(op: String): Int =
+    if op == "intersect" then
+      2
+    else
+      1
+
   private var last        = 0
   private def next(): Int =
     last += 1

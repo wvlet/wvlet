@@ -29,6 +29,13 @@ object OracleSql:
             else
               ""
           s"select ${d}${items.map((n, e) => s"${expr(e)} as ${n}").mkString(", ")} ${tail(q)}"
+        case Body.SetOp(op, all, l, r) =>
+          s"(${print(l)}) ${op} ${
+              if all then
+                "all"
+              else
+                "distinct"
+            } (${print(r)})"
         case Body.Aggregate(keys, aggs, having) =>
           val items =
             keys.map((n, e) => s"${expr(e)} as ${n}") ++ aggs.map((n, a) => s"${agg(a)} as ${n}")
@@ -72,6 +79,8 @@ object OracleSql:
 
   private def source(s: Source): String =
     s match
+      case Source.Empty =>
+        ""
       case Source.Table(name, alias) =>
         s"${name} as ${alias}"
       case Source.Derived(q, alias) =>
@@ -152,7 +161,91 @@ object OracleSql:
         s"(case when ${expr(c)} then ${expr(a)} else ${expr(b)} end)"
       case E.Call(f, args, _) =>
         s"${f}(${args.map(expr).mkString(", ")})"
+      case E.InQuery(x, q, neg) =>
+        val in = s"(${expr(x)} in (${print(q)}))"
+        if neg then
+          s"(not ${in})"
+        else
+          in
+      case E.Exists(q, neg) =>
+        val ex = s"(exists (${print(q)}))"
+        if neg then
+          s"(not ${ex})"
+        else
+          ex
+      case E.Scalar(q, _) =>
+        s"(${print(q)})"
+      case E.TryCast(x, to) =>
+        s"try_cast(${expr(x)} as ${to.sql})"
+      case E.Window(f, args, partition, order, frame, t) =>
+        val p =
+          if partition.isEmpty then
+            ""
+          else
+            s"partition by ${partition.map(expr).mkString(", ")} "
+        val o =
+          if order.isEmpty then
+            ""
+          else
+            s"order by ${order
+                .map(k =>
+                  s"${expr(k.e)} ${
+                      if k.desc then
+                        "desc"
+                      else
+                        "asc"
+                    } nulls ${
+                      if k.nullsFirst then
+                        "first"
+                      else
+                        "last"
+                    }"
+                )
+                .mkString(", ")} "
+        val fr =
+          (frame, order) match
+            case (Frame.Rows(a, b), _) =>
+              s"rows between ${bound(a, "preceding")} and ${bound(b, "following")}"
+            case (Frame.Default, Nil) =>
+              "range between unbounded preceding and unbounded following"
+            case (Frame.Default, _) =>
+              "range between unbounded preceding and current row"
+        val ranks = Set("rank", "dense_rank", "row_number", "lag", "lead")
+        val over  =
+          s"over (${p}${o}${
+              if ranks(f) then
+                ""
+              else
+                fr
+            })"
+        val call =
+          s"${f}(${
+              if args.isEmpty && f == "count" then
+                "*"
+              else
+                args.map(expr).mkString(", ")
+            }) ${over}"
+        if f == "sum" && (t.isInteger || t.isDecimal) then
+          s"cast(${call} as ${
+              if t.isInteger then
+                "hugeint"
+              else
+                t.sql
+            })"
+        else
+          call
       case E.Cast(x, to) =>
         s"cast(${expr(x)} as ${to.sql})"
+
+  private def bound(n: Option[Int], unbounded: String): String =
+    n match
+      case None =>
+        s"unbounded ${unbounded}"
+      case Some(0) =>
+        "current row"
+      case Some(k) if k < 0 =>
+        s"${-k} preceding"
+      case Some(k) =>
+        s"${k} following"
 
 end OracleSql

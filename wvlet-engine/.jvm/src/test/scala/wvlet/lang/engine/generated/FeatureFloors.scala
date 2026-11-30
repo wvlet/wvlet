@@ -20,143 +20,173 @@ package wvlet.lang.engine.generated
 object FeatureFloors:
   val floors: Map[String, Int] =
     """
-* Dec18 12
-* Int32 18
-* Int64 10
-+ Dec18 7
-+ Float64 27
-+ Int32 24
-+ Int64 6
-- Dec18 9
-- Float64 33
-- Int32 12
-- Int64 16
-/ Float64 81
-< Bool 16
-< Date 5
-< Dec18 13
-< Dec38 6
-< Dec9 8
-< Float64 17
-< Int32 19
-< Int64 16
-< Str 9
-< Timestamp 8
-<= Bool 14
-<= Date 7
-<= Dec18 8
-<= Dec38 7
-<= Dec9 12
-<= Float64 23
-<= Int32 19
-<= Int64 13
-<= Str 5
-<= Timestamp 11
-<> Bool 14
-<> Date 12
-<> Dec18 10
-<> Dec38 8
-<> Dec9 11
-<> Float64 16
-<> Int32 16
-<> Int64 12
-<> Str 5
-<> Timestamp 8
-= Bool 98
-= Date 30
-= Dec18 39
-= Dec38 41
-= Dec9 100
-= Float64 162
-= Int32 148
-= Int64 56
-= Str 86
-= Timestamp 27
-> Bool 18
-> Date 10
-> Dec18 9
-> Dec38 10
-> Dec9 6
-> Float64 17
-> Int32 21
-> Int64 16
-> Str 7
-> Timestamp 3
->= Bool 12
->= Date 11
->= Dec18 16
->= Dec38 11
->= Dec9 17
->= Float64 22
->= Int32 15
->= Int64 8
->= Str 10
->= Timestamp 8
-aggregate 116
-and 308
-avg 146
-between 113
-cast Bool to Int32 3
-cast Bool to Str 5
-cast Date to Str 2
-cast Date to Timestamp 6
-cast Dec18 to Int64 8
-cast Dec9 to Int32 6
-cast Float64 to Int32 10
+* Dec18 19
+* Int32 76
+* Int64 30
++ Dec18 18
++ Float64 55
++ Int32 73
++ Int64 25
+- Dec18 16
+- Float64 45
+- Int32 64
+- Int64 31
+/ Float64 158
+< Bool 24
+< Date 16
+< Dec18 20
+< Dec38 9
+< Dec9 15
+< Float64 28
+< Int32 61
+< Int64 31
+< Str 19
+< Timestamp 10
+<= Bool 21
+<= Date 22
+<= Dec18 21
+<= Dec38 18
+<= Dec9 25
+<= Float64 31
+<= Int32 60
+<= Int64 35
+<= Str 23
+<= Timestamp 13
+<> Bool 21
+<> Date 19
+<> Dec18 23
+<> Dec38 18
+<> Dec9 24
+<> Float64 40
+<> Int32 81
+<> Int64 31
+<> Str 12
+<> Timestamp 25
+= Bool 180
+= Date 71
+= Dec18 76
+= Dec38 78
+= Dec9 148
+= Float64 235
+= Int32 350
+= Int64 122
+= Str 160
+= Timestamp 57
+> Bool 21
+> Date 20
+> Dec18 24
+> Dec38 22
+> Dec9 19
+> Float64 36
+> Int32 69
+> Int64 34
+> Str 14
+> Timestamp 15
+>= Bool 50
+>= Date 45
+>= Dec18 49
+>= Dec38 37
+>= Dec9 40
+>= Float64 71
+>= Int32 100
+>= Int64 68
+>= Str 30
+>= Timestamp 43
+aggregate 242
+and 615
+avg 219
+between 189
+cast Bool to Int32 4
+cast Bool to Str 13
+cast Date to Str 12
+cast Date to Timestamp 12
+cast Dec18 to Int64 11
+cast Dec9 to Int32 10
+cast Float64 to Int32 17
 cast Int32 to Bool 14
-cast Int32 to Int64 35
-cast Int32 to Str 1
-cast Int64 to Float64 6
-cast Int64 to Str 8
-cast Str to Str 5
-cast Timestamp to Date 7
-cast Timestamp to Str 6
-coalesce 115
-column Bool 231
-column Date 222
-column Dec18 247
-column Dec38 217
-column Dec9 332
-column Float64 464
-column Int32 530
-column Int64 279
-column Str 229
+cast Int32 to Int64 89
+cast Int32 to Str 6
+cast Int64 to Float64 12
+cast Int64 to Str 15
+cast Str to Str 14
+cast Timestamp to Date 10
+cast Timestamp to Str 10
+coalesce 336
+column Bool 479
+column Date 474
+column Dec18 521
+column Dec38 482
+column Dec9 646
+column Float64 831
+column Int32 1245
+column Int64 631
+column Str 573
 column SumDec18 6
-column SumDec9 5
-column Timestamp 210
-concat 8
-constant 568
-count 246
-count distinct 83
-cross join 95
-derived table 228
-full join 85
-group by 330
-having 93
-if 154
-in list 42
-is not null 71
-is null 70
-join 126
-left join 134
-like 6
-limit 146
-lower 10
-max 87
-min 87
-not 151
-not in list 63
-not like 4
-nullif 58
-or 169
-order by 308
-right join 70
-select distinct 117
-substring 5
-sum 120
-sum distinct 29
-upper 7
-where 345
+column SumDec9 10
+column Timestamp 458
+concat 14
+constant 1306
+contains 6
+count 397
+count distinct 147
+count over default frame 66
+count over rows 7
+cross join 158
+dense_rank over default frame 20
+derived table 407
+except 86
+except all 80
+exists 45
+full join 134
+group by 503
+having 150
+if 360
+in list 126
+in subquery 57
+intersect 75
+intersect all 75
+is not null 156
+is null 126
+join 194
+lag over default frame 9
+lead over default frame 15
+left join 229
+like 14
+limit 322
+lower 14
+max 149
+max over default frame 12
+max over rows 2
+min 139
+min over default frame 11
+min over rows 6
+not 298
+not exists 31
+not in list 133
+not in subquery 58
+not like 9
+nullif 162
+or 330
+order by 689
+rank over default frame 22
+regexp_extract 27
+regexp_matches 2
+repeat 25
+right join 132
+row_number over default frame 24
+scalar subquery 22
+select distinct 178
+starts_with 6
+substring 14
+sum 200
+sum distinct 36
+sum over default frame 32
+sum over rows 9
+try_cast 68
+union 186
+union all 182
+upper 24
+where 932
 """.trim
       .linesIterator
       .map { line =>

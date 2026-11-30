@@ -53,6 +53,14 @@ object KnownDifferences:
     }
     keys.isEmpty || conditional
 
+  /** True if PlainSql prints the query's HAVING as a filter above a derived table */
+  def printsAsSelectStar(q: Query): Boolean =
+    q.body match
+      case Body.Aggregate(keys, _, Some(h)) =>
+        printsHavingAsFilter(keys, h)
+      case _ =>
+        false
+
   /** SqlParser rejects GROUP BY `not x` */
   def parenthesizesGroupKey(e: E): Boolean =
     e match
@@ -66,6 +74,9 @@ object KnownDifferences:
 
   /** SqlParser types `timestamp '...'` as a TIMESTAMP WITH TIME ZONE */
   def timestampLiteral(v: String): String = s"cast('${v}' as timestamp)"
+
+  /** As [[inListAvoids]], for the values of a subquery */
+  def inQueryAvoids(c: E.Col): Boolean = c.t == T.Float64 && c.name != "f"
 
   /** The engine counts each NaN as distinct */
   def countDistinctAvoids(c: E.Col): Boolean = c.t == T.Float64 && c.name != "f"
@@ -326,6 +337,118 @@ object KnownDifferences:
       """select case when a = 1 then b else c end as x from (values (1, cast('0.0000000001' as decimal(38,10)), cast('1.00' as decimal(38,2)))) as t(a, b, c)""",
       duckdb = "decimal: (0)",
       engine = "decimal: (0.0000000001)"
+    ),
+    Entry(
+      "a cast to an unknown type",
+      "unknown-type-accepted",
+      Sql,
+      """select cast('1' as intege) as x""",
+      duckdb = "error: Catalog Error: Type with name intege does not exist!",
+      engine = "untyped: (1)"
+    ),
+    Entry(
+      "a literal of an unknown type",
+      "unknown-type-accepted",
+      Sql,
+      """select dat '1970-01-01' as x""",
+      duckdb = "error: Catalog Error: Type with name dat does not exist!",
+      engine = "untyped: (1970-01-01)"
+    ),
+    Entry(
+      "NULLS without FIRST or LAST",
+      "nulls-without-first-or-last",
+      Sql,
+      """select a from (values (1), (2)) as t(a) order by a nulls limit 1""",
+      duckdb = "error: Parser Error: syntax error at or near \"limit\"",
+      engine = "integer: (1)"
+    ),
+    Entry(
+      "an IN list without a comma",
+      "in-list-without-comma",
+      Sql,
+      """select a from (values (1), (2)) as t(a) where a in (1 2)""",
+      duckdb = "error: Parser Error: syntax error at or near \"2\"",
+      engine = "integer: (1) (2)"
+    ),
+    Entry(
+      "a column beside an aggregate without GROUP BY",
+      "column-beside-aggregate",
+      Sql,
+      """select a, count(*) as n from (values (1), (2)) as t(a)""",
+      duckdb = "error: Binder Error: column \"a\" must appear in the GROUP BY clause ",
+      engine = "integer, integer: (1, 2)"
+    ),
+    Entry(
+      "a SELECT without items",
+      "select-without-items",
+      Sql,
+      """select from (values (1), (2)) as t(a)""",
+      duckdb = "error: Parser Error: SELECT clause without selection list",
+      engine = ": () ()"
+    ),
+    Entry(
+      "a SELECT as an argument without parentheses",
+      "select-as-argument",
+      Sql,
+      """select coalesce(a, select 1) as x from (values (1), (2)) as t(a)""",
+      duckdb = "error: Parser Error: syntax error at or near \"select\"",
+      engine = "integer: (1) (2)"
+    ),
+    Entry(
+      "a keyword as an alias",
+      "keyword-as-alias",
+      Sql,
+      """select a from (values (1), (2)) as from """,
+      duckdb = "error: Parser Error: syntax error at or near \"from\"",
+      engine = "error: Column not found: a"
+    ),
+    Entry(
+      "LEFT as a function",
+      "left-and-right-functions",
+      Sql,
+      """select left('abc', 2) as x""",
+      duckdb = "string: (ab)",
+      engine = "error: [SYNTAX_ERROR] Unexpected token: <LEFT> 'left'"
+    ),
+    Entry(
+      "RIGHT as a function",
+      "left-and-right-functions",
+      Sql,
+      """select right('abc', 2) as x""",
+      duckdb = "string: (bc)",
+      engine = "error: [SYNTAX_ERROR] Unexpected token: <RIGHT> 'right'"
+    ),
+    Entry(
+      "IS with a value",
+      "is-with-a-value",
+      Sql,
+      """select a from (values (1), (2)) as t(a) where a is not a""",
+      duckdb = "error: Parser Error: syntax error at or near \"a\"",
+      engine = "integer: "
+    ),
+    Entry(
+      "an IN list with an empty item",
+      "in-list-without-comma",
+      Sql,
+      """select a from (values (1), (2)) as t(a) where a in (1, , 2)""",
+      duckdb = "error: Parser Error: syntax error at or near \",\"",
+      engine = "integer: (1) (2)"
+    ),
+    Entry(
+      "a column of a grouped expression",
+      "column-beside-aggregate",
+      Sql,
+      """select a + 1 as b, count(*) as n from (values (1), (2)) as t(a) group by a * 2""",
+      duckdb = "error: Binder Error: column \"a\" must appear in the GROUP BY clause ",
+      engine = "integer, integer: (2, 1) (3, 1)"
+    ),
+    Entry(
+      "an unknown column in EXISTS",
+      "unknown-column-in-exists",
+      Sql,
+      """select a from (values (1)) as t(a) where exists (select b from (values (1)) as s(c))""",
+      duckdb = "error: Binder Error: Referenced column \"b\" not found in FROM cla",
+      engine = "integer: (1)"
     )
   )
 

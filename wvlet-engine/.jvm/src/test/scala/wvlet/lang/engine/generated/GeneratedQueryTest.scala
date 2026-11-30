@@ -41,7 +41,7 @@ class GeneratedQueryTest extends UniTest:
         val base = System.nanoTime()
         (0 until n).map(base + _)
       case _ =>
-        (0 until 1500).map(_.toLong)
+        (0 until 3700).map(_.toLong)
 
   test("return DuckDB's rows for generated queries") {
     val report = DifferentialReport(runner)
@@ -71,6 +71,45 @@ class GeneratedQueryTest extends UniTest:
       report.count(Outcome.OracleDisagrees) shouldBe 0
       (report.fewestCompared >= 900) shouldBe true
   }
+
+  test("reject damaged SQL, or return DuckDB's rows") {
+    val counts   = mutable.TreeMap.empty[(String, String), Int]
+    val failures = mutable.ArrayBuffer.empty[String]
+    seeds.foreach { seed =>
+      val sql             = runner.sharedText(QueryGenerator.fromSeed(seed))
+      val (damaged, kind) = DamagedSql(sql, seed)
+      val o               =
+        damagedOutcome(seed, damaged) match
+          case DamagedOutcome.OnlyDuckDBRejects(m)
+              if kind != DamagedSql.AtTheEnd && DamagedSql.knownShape(sql, damaged, m).isDefined =>
+            DamagedOutcome.KnownShape
+          case other =>
+            other
+      counts((kind, o.label)) = counts.getOrElse((kind, o.label), 0) + 1
+      if o.isFailure then
+        failures += s"seed ${seed}, ${kind}: ${o}\n  ${damaged}\n  from ${sql}"
+    }
+    val text = counts
+      .map { case ((k, o), n) =>
+        s"  ${k}: ${n} ${o}"
+      }
+      .mkString("\n")
+    val path = Path.of("target/generated-queries/damaged.txt")
+    Files.writeString(path, s"${failures.size} failures\n${text}\n${failures.mkString("\n")}")
+    if failures.nonEmpty then
+      fail(s"${failures.size} failures, see ${path}\n${text}\n${failures.take(5).mkString("\n")}")
+  }
+
+  private def damagedOutcome(seed: Long, sql: String): DamagedOutcome =
+    if DamagedSql.hangs(sql) then
+      DamagedOutcome.KnownHang
+    else
+      try
+        runner.compareDamaged(sql)
+      catch
+        case e: IllegalStateException =>
+          // The thread may spin forever, so the other seeds can't run beside it
+          fail(s"seed ${seed}: ${e.getMessage}\n${sql}")
 
   // A known difference that changes or disappears takes its rule in the generator with it
   for e <- KnownDifferences.all do
@@ -161,6 +200,7 @@ end GeneratedQueryTest
 /** Counts outcomes per route, storage, and feature, and reduces the first failures */
 class DifferentialReport(runner: DifferentialRunner, maxReduced: Int = 40):
   private val outcomes     = mutable.TreeMap.empty[(String, String), Int]
+  private val unsupported  = mutable.TreeMap.empty[(String, String), Int]
   private val failing      = mutable.Set.empty[(String, String)]
   private val generated    = mutable.Set.empty[String]
   private val features     = mutable.TreeMap.empty[(String, String), Int]
@@ -181,6 +221,11 @@ class DifferentialReport(runner: DifferentialRunner, maxReduced: Int = 40):
       outcomes((via, o.label)) = outcomes.getOrElse((via, o.label), 0) + 1
       if o == Outcome.Compared then
         q.features.foreach(f => features((f, via)) = features.getOrElse((f, via), 0) + 1)
+      o match
+        case Outcome.Unsupported(reason) =>
+          val key = (via, reason.takeWhile(_ != ':'))
+          unsupported(key) = unsupported.getOrElse(key, 0) + 1
+        case _ =>
       if o == Outcome.BothFail then
         q.features.foreach(f => failing += ((f, via)))
       if o.isFailure then
@@ -253,12 +298,19 @@ class DifferentialReport(runner: DifferentialRunner, maxReduced: Int = 40):
       route   <- Route.values
     yield s"${route.label}/${storage.label}"
 
+  /** Flow has no try_cast */
+  private def viasOf(feature: String): Seq[String] =
+    if feature == "try_cast" then
+      vias.filter(_.startsWith("sql"))
+    else
+      vias
+
   /** The features of [[FeatureFloors]] with fewer non-empty comparisons, and those not listed */
   def belowFloor: Seq[String] =
     val low =
       for
         (f, n) <- FeatureFloors.floors.toSeq.sorted
-        via    <- vias
+        via    <- viasOf(f)
         got = features.getOrElse((f, via), 0)
         if got < n
       yield s"${f} on ${via}: ${got} < ${n}"
@@ -277,7 +329,7 @@ class DifferentialReport(runner: DifferentialRunner, maxReduced: Int = 40):
     .toSeq
     .sorted
     .filterNot(alwaysFailing.contains)
-    .map(f => s"${f}\t${vias.map(v => features.getOrElse((f, v), 0)).min}")
+    .map(f => s"${f}\t${viasOf(f).map(v => features.getOrElse((f, v), 0)).min}")
     .mkString("\n")
 
   def count(o: Outcome): Int =
@@ -311,6 +363,11 @@ class DifferentialReport(runner: DifferentialRunner, maxReduced: Int = 40):
       .mkString("\n")
     s"""${failures.size} failures, ${millis} ms
        |${counts}
+       |${unsupported
+        .map { case ((via, r), n) =>
+          s"  unsupported on ${via}: ${n} ${r}"
+        }
+        .mkString("\n")}
        |${reduced.values.mkString("\n\n")}
        |Failing cases: ${failures
         .map((s, r, st, o) => s"${s} ${r.label}/${st.label} ${o.signature}")
