@@ -26,6 +26,9 @@ class SltReport:
   val counts   = mutable.TreeMap.empty[(String, String, String), Int]
   val failures = mutable.ArrayBuffer.empty[SltResult]
 
+  // Shares of the corpus without a result: not evidence of anything
+  val unfinished = mutable.ArrayBuffer.empty[String]
+
   // One query per reason, to look at
   private val examples = mutable.TreeMap.empty[(String, String), SltResult]
 
@@ -54,6 +57,7 @@ class SltReport:
         counts(k) = counts.getOrElse(k, 0) + n
       }
     failures ++= other.failures
+    unfinished ++= other.unfinished
     other.examples.foreach((k, r) => examples.getOrElseUpdate(k, r))
 
   def count(label: String): Int =
@@ -93,6 +97,8 @@ class SltReport:
     val sb     = StringBuilder()
     val labels = counts.keys.map(_._2).toSeq.distinct.sorted
     sb ++= s"${total} queries\n"
+    if unfinished.nonEmpty then
+      sb ++= s"INCOMPLETE, shares without a result:\n${unfinished.map(u => s"  ${u}\n").mkString}"
     labels.foreach(l => sb ++= s"  ${count(l)} ${l}\n")
     counts
       .keys
@@ -299,39 +305,59 @@ object SltWorker:
     }
     (urls :+ System.getProperty("java.class.path")).mkString(java.io.File.pathSeparator)
 
-  /** Run a corpus on `workers` JVMs */
+  // Wvlet keeps every name it has seen, about 140 bytes each, in a table that is never emptied: a
+  // JVM that runs too many files fills its heap
+  private val FilesPerJvm = 16
+
+  /** Run a corpus on `workers` JVMs at a time. A share that fails doesn't take the others along */
   def run(root: Path, dialect: SltDialect, workers: Int, dir: Path): SltReport =
     Files.createDirectories(dir)
-    val started = (0 until workers).map { i =>
-      val out = dir.resolve(s"worker-${i}.tsv")
-      Files.deleteIfExists(out)
-      val command = List(
-        Path.of(System.getProperty("java.home"), "bin", "java").toString,
-        "-Xmx2g",
-        "-cp",
-        classPath,
-        "wvlet.lang.engine.logictest.SltWorker",
-        root.toString,
-        dialect.name,
-        out.toString,
-        i.toString,
-        workers.toString
+    val files  = SltFiles(root, dialect.suffixes).names.size
+    val shares = math.max(1, (files + FilesPerJvm - 1) / FilesPerJvm)
+    val next   = java.util.concurrent.atomic.AtomicInteger(0)
+    val report = SltReport()
+    val pool   = (0 until workers).map { _ =>
+      val t = Thread(() =>
+        var i = next.getAndIncrement()
+        while i < shares do
+          val r = share(root, dialect, dir, i, shares)
+          report.synchronized(report.merge(r))
+          i = next.getAndIncrement()
       )
-      val log = dir.resolve(s"worker-${i}.log").toFile
-      (out, ProcessBuilder(command*).redirectErrorStream(true).redirectOutput(log).start())
+      t.start()
+      t
     }
-    try
-      val report = SltReport()
-      started.foreach { (out, p) =>
-        val code = p.waitFor()
-        if code != 0 then
-          throw IllegalStateException(s"A worker failed with ${code}: see ${dir}/*.log")
-        report.merge(SltReport.read(out))
-      }
-      report
-    finally
-      started.foreach((_, p) => p.destroyForcibly())
+    pool.foreach(_.join())
+    report
 
-  end run
+  private def share(root: Path, dialect: SltDialect, dir: Path, i: Int, shares: Int): SltReport =
+    val out = dir.resolve(s"share-${i}.tsv")
+    val log = dir.resolve(s"share-${i}.log")
+    Files.deleteIfExists(out)
+    val command = List(
+      Path.of(System.getProperty("java.home"), "bin", "java").toString,
+      "-Xmx2g",
+      "-cp",
+      classPath,
+      "wvlet.lang.engine.logictest.SltWorker",
+      root.toString,
+      dialect.name,
+      out.toString,
+      i.toString,
+      shares.toString
+    )
+    try
+      val p = ProcessBuilder(command*).redirectErrorStream(true).redirectOutput(log.toFile).start()
+      val code =
+        try p.waitFor()
+        finally p.destroyForcibly()
+      if code != 0 then
+        throw IllegalStateException(s"exit code ${code}")
+      SltReport.read(out)
+    catch
+      case e: Exception =>
+        val r = SltReport()
+        r.unfinished += s"share ${i} of ${shares}: ${e.getMessage}, see ${log}"
+        r
 
 end SltWorker

@@ -275,4 +275,25 @@ class SltRunnerTest extends UniTest:
       java.nio.file.Files.delete(path)
   }
 
+  test("keep the results of other shares when one fails") {
+    val dir = java.nio.file.Files.createTempDirectory("slt-shares")
+    val q   = "query I\nSELECT 1\n----\n1\n"
+    // 17 files are two shares. The second one, with a file that isn't gzipped, fails
+    (0 until 16).foreach(i => java.nio.file.Files.writeString(dir.resolve(f"f${i}%02d.slt"), q))
+    java.nio.file.Files.writeString(dir.resolve("a.slt.gz"), q)
+    try
+      val report = SltWorker.run(dir, SqliteDialect, 2, dir.resolve("out"))
+      report.unfinished.size shouldBe 1
+      report.count("compared") shouldBe 8
+      report.summary(_ => "") shouldContain "INCOMPLETE"
+    finally
+      java
+        .nio
+        .file
+        .Files
+        .walk(dir)
+        .sorted(java.util.Comparator.reverseOrder())
+        .forEach(p => java.nio.file.Files.delete(p))
+  }
+
 end SltRunnerTest

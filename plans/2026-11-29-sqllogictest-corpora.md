@@ -11,7 +11,7 @@
 - SQLite's files are taken from `apache/datafusion-testing` at 64e2529880 (MIT by its `data/sqlite/NOTICE.txt`): 595 files, 5.6M queries, 810 MB. DuckDB's `test/sql` (MIT) is PR 2.
 - They aren't SQLite's word everywhere. DataFusion's maintainers replaced about 56K results by DataFusion's own error messages, retyped the columns of 174K queries, and replaced 2,251 results by another database's. Comments in the files say where.
 - SQLite divides integers as integers. DuckDB 2.0.1 and Wvlet return doubles, so files disagree with both.
-- Compiling on several threads of one JVM isn't safe: names are interned in an unsynchronized map and compared by identity. A run with 4 threads broke one compiler for 1,999 queries. Filed as an item; not fixed here.
+- Compiling on several threads of one JVM isn't safe: names are interned in an unsynchronized map and compared by identity. A run with 4 threads broke one compiler for 1,999 queries. The same table keeps every name for the life of the JVM: on spark2 a worker held 5 million after 11 minutes, about 700 MB, and on x64 three workers of 2 GB ran out of heap. So a worker runs at most 16 files. Filed as an item; not fixed here.
 
 ## Design
 

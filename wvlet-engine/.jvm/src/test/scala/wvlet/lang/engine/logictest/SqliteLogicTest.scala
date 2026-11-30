@@ -54,6 +54,8 @@ class SqliteLogicTest extends UniTest:
     Files.createDirectories(out)
     Files.writeString(out.resolve("sqlite.txt"), text)
     info(text.linesIterator.take(30).mkString("\n"))
+    // Before the floors, which a missing share would fail with a less useful message
+    report.unfinished.toList shouldBe Nil
     if report.failures.nonEmpty then
       fail(text.substring(text.lastIndexOf(s"\n${report.failures.size} failures")))
     val (floors, ceilings) =
