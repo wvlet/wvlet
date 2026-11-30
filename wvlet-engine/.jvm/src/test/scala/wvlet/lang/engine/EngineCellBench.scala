@@ -466,12 +466,14 @@ object EngineCellBench:
     )(using Context): Unit =
       val load    = firstLine("/proc/loadavg").takeWhile(_ != ' ')
       val foreign = foreignJvms()
-      val before  = counters.map(_._2.get())
-      val gc0     = gcMillis()
-      val cpu0    = processCpuNanos()
-      val start   = System.nanoTime()
-      var error   = ""
-      val done    =
+      // A maximum would otherwise be the largest of every earlier run
+      counters.filter((n, _) => isMax(n)).foreach(_._2.set(0))
+      val before = counters.map(_._2.get())
+      val gc0    = gcMillis()
+      val cpu0   = processCpuNanos()
+      val start  = System.nanoTime()
+      var error  = ""
+      val done   =
         try
           Some(plannedRun(engine, q, keepResult = true))
         catch

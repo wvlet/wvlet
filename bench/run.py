@@ -51,6 +51,9 @@ class Cell:
             k, eq, v = w.partition("=")
             if not eq or k not in self.KEYS:
                 sys.exit(f"unknown option {w} in: {line}")
+            # The engine ignores a spill threshold that isn't a number
+            if k not in ("need",) and not re.fullmatch(r"[0-9]+" if k != "spill" else r"[0-9]*", v):
+                sys.exit(f"{k} must be a number: {line}")
             self.opts[k] = v
         if screen:
             self.opts.update(jvms="1", runs="1", warm="0")
@@ -81,6 +84,8 @@ def read_cells(path, screen=False):
 def read_tsv(path):
     lines = path.read_text().removesuffix("\n").split("\n")
     head = lines[0].split("\t")
+    if any(l.count("\t") != lines[0].count("\t") for l in lines):
+        raise ValueError(f"{path} has a cut line")
     return [dict(zip(head, l.split("\t"))) for l in lines[1:]]
 
 
@@ -143,8 +148,10 @@ def judge(runs, jvms):
 def plan_diff(jdir, query):
     texts = [(jdir / "plans" / f"{query}.{a}.plan") for a in ("off", "on")]
     if not all(t.exists() for t in texts):
-        return ["no plans"]
+        return []
     off, on = (t.read_text().splitlines() for t in texts)
+    if any(x[:1] and x[0].startswith("ERROR ") for x in (off, on)):
+        return []
     return list(difflib.unified_diff(off, on, "off", "on", lineterm="", n=1))
 
 
@@ -157,19 +164,22 @@ def cell_result(cell, cdir, screen=False):
         if status is None:
             problems.append(f"jvm {j} has not finished")
             continue
-        kits.add(status["kit"])
+        kits.add((status["kit"], status["setup"]))
         if status["rc"] != 0:
             problems.append(f"jvm {j} exit code {status['rc']}")
         if status["check_rc"] != 0:
             problems.append(f"jvm {j} contents check exit code {status['check_rc']}")
         if status["foreign"]:
             problems.append(f"jvm {j} ran next to {status['foreign']}")
-        if (jdir / "runs.tsv").exists():
-            runs += [dict(r, cell=cell.id, host=status["host"], heap=cell.heap) for r in read_tsv(jdir / "runs.tsv")]
-        if (jdir / "contents.tsv").exists():
-            contents += read_tsv(jdir / "contents.tsv")
+        try:
+            if (jdir / "runs.tsv").exists():
+                runs += [dict(r, cell=cell.id, host=status["host"], heap=cell.heap) for r in read_tsv(jdir / "runs.tsv")]
+            if (jdir / "contents.tsv").exists():
+                contents += read_tsv(jdir / "contents.tsv")
+        except ValueError as e:
+            problems.append(str(e))
     if len(kits) > 1 or len({r["host"] for r in runs}) > 1:
-        problems.append("JVMs of different kits or hosts")
+        problems.append("JVMs of different kits, hosts, or host settings")
     queries = sorted({r["query"] for r in runs} | {c["query"] for c in contents}) or [cell.queries]
     if cell.queries != "all":
         queries = cell.queries.split(",")
@@ -219,7 +229,11 @@ def cell_result(cell, cdir, screen=False):
                        cpu_ratio=f"{med(on, 'cpu_ms') / max(med(off, 'cpu_ms'), 1):.3f}")
             if diff:
                 notes.append(f"plans differ ({len(diff)} lines)")
-            if not fired and not bad:
+            if not all((cdir / "jvm-0" / "plans" / f"{q}.{a}.plan").exists()
+                       and not (cdir / "jvm-0" / "plans" / f"{q}.{a}.plan").read_text().startswith("ERROR ")
+                       for a in ("off", "on")):
+                notes.append("no plans to compare")
+            if not fired and not bad and not screen:
                 # A slower cell stays slower: a counter may be missing
                 notes.append(f"timing {verdict}")
                 row["verdict"] = "slower" if verdict == "slower" else "path never ran"
@@ -387,6 +401,11 @@ def foreign_jvms(own=()):
     return found
 
 
+def setup_of(host):
+    """What else a host's numbers depend on, so that JVMs before and after a change don't mix"""
+    return hashlib.sha256(json.dumps([host["java"], host["root"], host.get("data")]).encode()).hexdigest()[:16]
+
+
 def agent(a):
     """Run under flock: say READY, read one job from stdin, and run it. Ends with the connection"""
     kit, jdk = Path(a.kit), json.loads(a.host)
@@ -423,10 +442,10 @@ def agent(a):
     threading.Thread(target=follow_driver, daemon=True).start()
 
     def java(mode, flags, timeout):
-        env = {k: v for k, v in os.environ.items() if not k.startswith(("WVLET_", "JAVA_TOOL", "JDK_JAVA"))}
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("WVLET_", "JAVA_TOOL", "JDK_JAVA", "_JAVA_OPTIONS"))}
         seen, t0 = set(), time.time()
         with open(jdir / f"{mode}.log", "w") as log:
-            p = subprocess.Popen([jdk["java"], *flags, "-Dwvlet.sbt.testing=true", f"-Djava.io.tmpdir={root}/spill-tmp",
+            p = subprocess.Popen([jdk["java"], *flags, "-Dwvlet.sbt.testing=true", f"-XX:ErrorFile={jdir}/hs_err.log", f"-Djava.io.tmpdir={root}/spill-tmp",
                                   "--enable-native-access=ALL-UNNAMED", "-cp", cp, MAIN, f"mode={mode}", *cell.args(),
                                   f"jvm={job['jvm']}", f"data={data}", f"out={jdir}", f"refs={root}/cell-refs"],
                                  cwd=kit, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
@@ -456,7 +475,7 @@ def agent(a):
     # A job cut off by its driver is not a result
     if not lost.is_set():
         write_json(jdir / "status.json", {"rc": rc, "check_rc": check_rc, "foreign": " ".join(seen), "kit": digest,
-                                          "host": jdk["name"], "line": job["line"], "seconds": time.time() - start})
+                                          "host": jdk["name"], "setup": setup_of(jdk), "line": job["line"], "seconds": time.time() - start})
         print("DONE", flush=True)
     # The thread still reads stdin
     os._exit(0)
@@ -477,6 +496,7 @@ class Driver:
         self.running = set()
         self.retries = {}
         self.spent = 0.0
+        self.failed = False
 
     def log(self, msg):
         with self.mutex:
@@ -512,8 +532,13 @@ class Driver:
 
     def pull(self, host):
         if host.get("ssh"):
-            subprocess.run(["rsync", "-a", "--exclude", "dumps", "--exclude", "host.json",
-                            f"{host['ssh']}:{self.out}/cells/", f"{self.out}/cells/"], check=True)
+            for i in range(5):
+                r = subprocess.run(["rsync", "-a", "--exclude", "dumps", "--exclude", "host.json",
+                                    f"{host['ssh']}:{self.out}/cells/", f"{self.out}/cells/"])
+                if r.returncode == 0:
+                    return
+                time.sleep(30)
+            raise OSError(f"{host['name']}: can't fetch its results")
 
     def prepare(self, host):
         if host.get("ssh"):
@@ -523,10 +548,28 @@ class Driver:
         # JVMs of another build must not join a cell
         for c in self.cells:
             for s in self.cdir(c).glob("jvm-*/status.json"):
-                if read_json(s)["kit"] != self.digest:
+                status = read_json(s)
+                if status["kit"] != self.digest:
                     sys.exit(f"{s.parent} ran with another kit: use a new name")
+                # Left by a driver that gave up, or died before setting it aside
+                if status["foreign"] and status["host"] == host["name"]:
+                    self.set_aside(host, s.parent)
+
+    def set_aside(self, host, jdir):
+        """Moved on both hosts, not deleted. Decided without looking at the times"""
+        move = ["mv", str(jdir), f"{jdir.parent}/set-aside-{jdir.name}-{int(time.time())}"]
+        for h in {None, host.get("ssh") or None}:
+            self.remote({"ssh": h}, move, stderr=subprocess.DEVNULL).wait()
 
     def worker(self, host):
+        try:
+            self.work(host)
+        except Exception as e:
+            self.failed = True
+            self.log(f"{host['name']}: stopped: {e!r}")
+
+    def work(self, host):
+        silent, foreign = 0, 0
         while self.take(host, claim=False):
             err = open(self.out / f"agent-{host['name']}.log", "a")
             p = self.remote(host, ["flock", host["lock"], "python3", "-B", f"{self.kit}/run.py", "agent",
@@ -545,6 +588,10 @@ class Driver:
                 p.wait()
                 if first[:1] == ["READY"]:
                     continue
+                silent = 0 if first else silent + 1
+                foreign += first[:1] == ["FOREIGN"]
+                if silent >= 5 or foreign >= 240:
+                    raise RuntimeError("the agent doesn't answer (agent log)" if silent >= 5 else "foreign JVMs for hours")
                 self.log(f"{host['name']}: {' '.join(first) or 'no answer'}, trying again in a minute")
                 time.sleep(60)
                 continue
@@ -575,18 +622,17 @@ class Driver:
                     # Stays in `running`, so that no one takes it; the verdict reports it as missing
                     continue
             elif again:
-                # Set aside on both hosts, not deleted. Decided without looking at the times
-                move = ["mv", str(jdir), f"{jdir.parent}/set-aside-{jvm}-{int(time.time())}"]
-                for h in {None, host.get("ssh")}:
-                    self.remote({"ssh": h}, move, stderr=subprocess.DEVNULL).wait()
+                self.set_aside(host, jdir)
             with self.mutex:
                 self.running.discard((cell.id, jvm))
 
     def run(self):
         self_test()
         threads = []
-        for i, h in enumerate(self.hosts):
+        # Every host before any thread: nothing may run on when this fails
+        for h in self.hosts:
             self.prepare(h)
+        for i, h in enumerate(self.hosts):
             t = threading.Thread(target=self.worker, args=(h,))
             threads.append(t)
             t.start()
@@ -597,7 +643,8 @@ class Driver:
             t.join()
         if self.spent > self.budget:
             print(f"STOPPED: over {self.budget / 60:.0f} minutes of bench lock")
-        return verdict(self.out)
+        rc = verdict(self.out)
+        return 3 if self.failed and rc == 2 else rc
 
 
 def drive(a):
@@ -661,6 +708,7 @@ def wait(a):
     out = f"{conf['hosts'][0]['root']}/results/cells/{a.name}"
     dest = REPO / "target" / "bench-cells" / a.name
     dest.mkdir(parents=True, exist_ok=True)
+    (dest / "screen").unlink(missing_ok=True)
     idle = 0
     while True:
         # 0: no driver holds the lock, 1: one does, 255: no connection
@@ -673,7 +721,7 @@ def wait(a):
             print(r.stdout)
             print(f"results: {dest}")
             sys.exit(int(done.group(1)) if done else 0)
-        idle = idle + 1 if free == 0 else 0
+        idle = idle + 1 if free == 0 or r.returncode not in (0, 255) else 0
         if idle >= 3:
             print(r.stdout)
             sys.exit("the driver is gone without an exit code: submit again to resume")
