@@ -65,3 +65,49 @@ def adult = where v > 8 | where p
 from t
 | adult
 select id
+
+-- case: a model in exists
+-- sql: select id from t where exists (select 1 from u where u.k = t.k and u.w > 150)
+model heavy = {
+  from u
+  where w > 150
+}
+from t
+where exists { from heavy where heavy.k = t.k }
+select id
+
+-- case: a model in in
+-- sql: select id from t where k in (select k from u where w > 150)
+model heavy_keys = {
+  from u
+  where w > 150
+  select k
+}
+from t
+where k in (from heavy_keys)
+select id
+
+-- case: a model with an argument in not exists
+-- sql: select id from t where not exists (select 1 from u where u.k = t.k and u.w > 150)
+model heavier(x: int) = {
+  from u
+  where w > x
+}
+from t
+where not exists { from heavier(150) as h where h.k = t.k }
+select id
+
+-- case: a model in a scalar subquery
+-- sql: select id, (select max(w) from u where w < 300) as m from t
+model light = {
+  from u
+  where w < 300
+}
+from t
+select id, (from light agg w.max as m) as m
+
+-- case: an aliased table
+-- sql: select z.id, y.w from t z join u y on z.k = y.k
+from t as z
+join u as y on z.k = y.k
+select z.id, y.w
