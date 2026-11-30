@@ -1,0 +1,11 @@
+--- a/wvlet-lang/src/main/scala/wvlet/lang/compiler/parser/WvletParser.scala
++++ b/wvlet-lang/src/main/scala/wvlet/lang/compiler/parser/WvletParser.scala
+@@ -3008,7 +3008,7 @@
+         val isTest          = startsWithIs()
+         val exprOrColumName = expression()
+         exprOrColumName match
+-          case Eq(columnName: Identifier, expr: Expression, span) if !isTest =>
++          case Eq(columnName: Identifier, expr: Expression, span) =>
+             SingleColumn(columnName, expr, spanFrom(t))
+           case _ =>
+             selectItemWithAlias(exprOrColumName)

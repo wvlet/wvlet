@@ -187,5 +187,15 @@
     "own": [
       "ScalarSubqueryEmptyTest: evaluate a volatile"
     ]
+  },
+  "bugs/2714-flow-is-null-item": {
+    "own": [
+      "IsNullItemTest"
+    ]
+  },
+  "bugs/2714-activate-is-null": {
+    "own": [
+      "IsNullItemTest: read `x is null` as a test in an activate"
+    ]
   }
 }

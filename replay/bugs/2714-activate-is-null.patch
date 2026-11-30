@@ -1,0 +1,11 @@
+--- a/wvlet-lang/src/main/scala/wvlet/lang/compiler/parser/WvletParser.scala
++++ b/wvlet-lang/src/main/scala/wvlet/lang/compiler/parser/WvletParser.scala
+@@ -919,7 +919,7 @@
+         consume(WvletToken.COLON)
+         val value = expression()
+         FunctionArg(Some(Name.termName(i.leafName)), value, false, Nil, spanFrom(t))
+-      case Eq(i: Identifier, v: Expression, _) if !isTest =>
++      case Eq(i: Identifier, v: Expression, _) =>
+         FunctionArg(Some(Name.termName(i.leafName)), v, false, Nil, spanFrom(t))
+       case other =>
+         FunctionArg(None, other, false, Nil, spanFrom(t))
