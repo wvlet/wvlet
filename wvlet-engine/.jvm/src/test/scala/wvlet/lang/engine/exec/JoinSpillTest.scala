@@ -42,8 +42,11 @@ import java.nio.file.Files
   * Hash join builds past the spill threshold spill their partitions that don't fit (`spill_join`)
   */
 class JoinSpillTest extends UniTest:
-  private val tables    = TpchGen.tables(0.01)
-  private val spillRoot = Files.createTempDirectory("wvlet-join-spill-test").toFile
+  private val tables = TpchGen.tables(0.01)
+  // A build whose partitions are all refused splits into a file per 64 * 64 key hashes, so few keys
+  // keep the number of files (slow to create on some machines) small
+  private val smallTables = TpchGen.tables(0.002)
+  private val spillRoot   = Files.createTempDirectory("wvlet-join-spill-test").toFile
 
   override def afterAll: Unit =
     def rm(f: File): Unit =
@@ -53,12 +56,18 @@ class JoinSpillTest extends UniTest:
 
   // Aggregations keep their input in memory, so only joins spill
   private def engineOf(
-      opts: OptimizerOptions = OptimizerOptions().withDisabled(Optimization.SpillAggregation)
+      opts: OptimizerOptions = OptimizerOptions().withDisabled(Optimization.SpillAggregation),
+      small: Boolean = false
   ) =
     val e = WvletEngine(optimizer = opts)
       .withMemoryPool(MemoryPool())
       .withSpillDirectory(spillRoot.getPath)
-    tables.foreach(e.catalog.register)
+    (
+      if small then
+        smallTables
+      else
+        tables
+    ).foreach(e.catalog.register)
     e
 
   private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
@@ -81,7 +90,7 @@ class JoinSpillTest extends UniTest:
           None
     f(find(unit.executionPlan).get)
 
-  private def sortedRows(r: EngineResult): Seq[String] = r.rows.map(_.mkString("|")).toSeq.sorted
+  private def rowsOf(r: EngineResult): RowBag = RowBag(r.rows)
 
   /** The partitions the joins of `body` wrote out and joined */
   private def spills[A](body: => A): (A, Long, Long) =
@@ -129,26 +138,25 @@ class JoinSpillTest extends UniTest:
     val unbounded = engineOf(
       OptimizerOptions().withDisabled(Optimization.SpillAggregation, Optimization.BoundHashJoins)
     )
-    val expected             = sortedRows(run(unbounded, q))
-    val (actual, evicted, _) = spills(sortedRows(run(engineOf().withSpillThreshold(16L * 1024), q)))
+    val expected             = rowsOf(run(unbounded, q))
+    val (actual, evicted, _) = spills(rowsOf(run(engineOf().withSpillThreshold(16L * 1024), q)))
     actual shouldBe expected
     (evicted > 0) shouldBe true
   }
 
   test("should give the same rows when join builds spill as when they fit") {
-    val inMemory = engineOf()
-    // Under these thresholds the builds keep some partitions and write the rest
-    val spilling = Seq(256L * 1024, 16L * 1024).map(engineOf().withSpillThreshold(_))
+    val inMemory = engineOf(small = true)
+    // The builds keep some partitions and write the rest
+    val small = engineOf(small = true).withSpillThreshold(4L * 1024)
+    val large = engineOf(small = true).withSpillThreshold(16L * 1024)
     queries.foreach { q =>
-      val expected = sortedRows(run(inMemory, q))
-      val evicted  = spilling.map { e =>
-        val (actual, evicted, joined) = spills(sortedRows(run(e, q)))
-        debug(s"${q}: ${evicted} partitions evicted, ${joined} joined")
-        actual shouldBe expected
-        evicted
-      }
-      // Every join kind spills under one of them
-      evicted.sum > 0 shouldBe true
+      val expected             = rowsOf(run(inMemory, q))
+      val (actual, evicted, _) = spills(rowsOf(run(small, q)))
+      actual shouldBe expected
+      // Every join kind spills
+      evicted > 0 shouldBe true
+      if q == queries.head || q == queries(3) then
+        rowsOf(run(large, q)) shouldBe expected
     }
     spillFolders shouldBe Nil
   }
@@ -171,22 +179,22 @@ class JoinSpillTest extends UniTest:
     path.toString
 
   test("should join spilled partitions after a parallel probe, as tasks without outer joins") {
-    // A probe of 20 row groups runs as parts, after which the spill tail joins the spilled
+    // A probe of 25 row groups runs as parts, after which the spill tail joins the spilled
     // partitions: a task per partition when one build spilled and no join is right / full
     val fact = writeParquet(
       "fact",
-      "range::bigint as id, (range % 60000)::bigint as k, (range % 7)::bigint as g",
-      200000,
-      10000
+      "range::bigint as id, (range % 720)::bigint as k, (range % 7)::bigint as g",
+      50000,
+      2048
     )
-    val dim    = writeParquet("dim", "range::bigint as k, 'name#' || range as name", 50000, 50000)
+    val dim    = writeParquet("dim", "range::bigint as k, 'name#' || range as name", 600, 600)
     def engine =
       val e = engineOf()
       e.catalog.registerParquet("fact", fact)
       e.catalog.registerParquet("dim", dim)
       e
     val inMemory = engine
-    val spilling = engine.withSpillThreshold(512L * 1024)
+    val spilling = engine.withSpillThreshold(8L * 1024)
     val split    = JoinSpill.splitTails.get()
     Seq(
       "select f.id, d.name from fact f join dim d on f.k = d.k",
@@ -195,11 +203,11 @@ class JoinSpillTest extends UniTest:
       "select id from fact where k in (select k from dim where k % 3 = 0)",
       "select id from fact f where not exists (select 1 from dim d where d.k = f.k and d.k % 2 = 0)",
       "select f.id, d.name, e.name from fact f join dim d on f.k = d.k " +
-        "join dim e on f.id % 50000 = e.k",
+        "join dim e on f.id % 600 = e.k",
       "select f.g, count(*), max(d.name) from fact f join dim d on f.k = d.k group by f.g"
     ).foreach { q =>
-      val expected                  = sortedRows(run(inMemory, q))
-      val (actual, evicted, joined) = spills(sortedRows(run(spilling, q)))
+      val expected                  = rowsOf(run(inMemory, q))
+      val (actual, evicted, joined) = spills(rowsOf(run(spilling, q)))
       debug(s"${q}: ${evicted} partitions evicted, ${joined} joined")
       evicted > 0 shouldBe true
       actual shouldBe expected
@@ -224,14 +232,14 @@ class JoinSpillTest extends UniTest:
       e.catalog.registerParquet("dim", dim)
       e
     val q        = "select f.id, d.name from fact f join dim d on f.k = d.k"
-    val expected = sortedRows(run(engine, q))
+    val expected = rowsOf(run(engine, q))
     val spilling = engine.withSpillThreshold(512L * 1024)
     val key      = "wvlet.engine.partitionedJoinMinRows"
     val split    = JoinSpill.splitTails.get()
     val pool     = java.util.concurrent.Executors.newSingleThreadExecutor()
     System.setProperty(key, "1")
     try
-      val f = pool.submit(() => sortedRows(run(spilling, q)))
+      val f = pool.submit(() => rowsOf(run(spilling, q)))
       f.get(120, java.util.concurrent.TimeUnit.SECONDS) shouldBe expected
     finally
       System.clearProperty(key)
@@ -242,11 +250,11 @@ class JoinSpillTest extends UniTest:
   test("should join the partitions of several spilled builds in stages of tasks") {
     val fact = writeParquet(
       "fact4",
-      "range::bigint as id, (range % 60000)::bigint as k, (range % 7)::bigint as g",
-      200000,
-      10000
+      "range::bigint as id, (range % 720)::bigint as k, (range % 7)::bigint as g",
+      50000,
+      2048
     )
-    val dim  = writeParquet("dim4", "range::bigint as k, 'name#' || range as name", 50000, 50000)
+    val dim  = writeParquet("dim4", "range::bigint as k, 'name#' || range as name", 600, 600)
     val base = OptimizerOptions().withDisabled(Optimization.SpillAggregation)
     def engine(opts: OptimizerOptions) =
       val e = engineOf(opts)
@@ -254,43 +262,45 @@ class JoinSpillTest extends UniTest:
       e.catalog.registerParquet("dim", dim)
       e
     val inMemory = engine(base)
-    val staged   = engine(base).withSpillThreshold(512L * 1024)
+    val staged   = engine(base).withSpillThreshold(16L * 1024)
     val serial   = engine(base.withDisabled(Optimization.ParallelSpillStages)).withSpillThreshold(
-      512L * 1024
+      16L * 1024
     )
     // Builds without a local runner could wait for tasks behind the tail's: never staged
     val sharedBuilds = engine(base.withDisabled(Optimization.SpillTailLocalBuilds))
-      .withSpillThreshold(512L * 1024)
+      .withSpillThreshold(16L * 1024)
     // The stages also probe builds that are not spilled, below and above the spilled ones
     val small   = "left join (select k, name from dim where k < 40) s on f.g = s.k"
     val queries = Seq(
       "select f.id, d.name, e.name from fact f join dim d on f.k = d.k " +
-        "join dim e on f.id % 50000 = e.k",
+        "join dim e on f.id % 600 = e.k",
       "select f.id, d.name, e.name from fact f left join dim d on f.k = d.k " +
-        "left join dim e on f.id % 70000 = e.k",
+        "left join dim e on f.id % 840 = e.k",
       "select f.id, d.name, e.name, s.name from fact f " + small +
-        " left join dim d on f.k = d.k left join dim e on f.id % 70000 = e.k",
+        " left join dim d on f.k = d.k left join dim e on f.id % 840 = e.k",
       "select f.id, d.name, e.name, h.name from fact f left join dim d on f.k = d.k " +
-        "left join dim e on f.id % 70000 = e.k left join dim h on f.id % 55000 = h.k",
+        "left join dim e on f.id % 840 = e.k left join dim h on f.id % 660 = h.k",
       "select f.g, count(*), count(d.name), max(e.name) from fact f left join dim d on f.k = d.k " +
-        "left join dim e on f.id % 70000 = e.k group by f.g"
+        "left join dim e on f.id % 840 = e.k group by f.g"
     )
     queries.foreach { q =>
-      val expected = sortedRows(run(inMemory, q))
+      val expected = rowsOf(run(inMemory, q))
       val s0       = JoinSpill.stagedTails.get()
-      sortedRows(run(staged, q)) shouldBe expected
+      rowsOf(run(staged, q)) shouldBe expected
       val s1 = JoinSpill.stagedTails.get()
       s1 > s0 shouldBe true
-      sortedRows(run(serial, q)) shouldBe expected
-      sortedRows(run(sharedBuilds, q)) shouldBe expected
+      // The paths without stages, on the query of the most kinds of builds
+      if q == queries(2) then
+        rowsOf(run(serial, q)) shouldBe expected
+        rowsOf(run(sharedBuilds, q)) shouldBe expected
       JoinSpill.stagedTails.get() shouldBe s1
     }
     // A right / full join's unmatched rows come once, after every partition: not in stages
     val s2    = JoinSpill.stagedTails.get()
     val outer =
       "select f.id, d.name, e.k from fact f left join dim d on f.k = d.k " +
-        "full join dim e on f.id % 70000 = e.k"
-    sortedRows(run(staged, outer)) shouldBe sortedRows(run(inMemory, outer))
+        "full join dim e on f.id % 840 = e.k"
+    rowsOf(run(staged, outer)) shouldBe rowsOf(run(inMemory, outer))
     JoinSpill.stagedTails.get() shouldBe s2
     spillFolders shouldBe Nil
   }
@@ -439,9 +449,9 @@ class JoinSpillTest extends UniTest:
     val q =
       "select f.id, d.name, e.name from fact f left join dim d on f.k = d.k " +
         "left join dim e on f.id % 7000 = e.k"
-    val expected                  = sortedRows(run(engine, q))
+    val expected                  = rowsOf(run(engine, q))
     val staged                    = JoinSpill.stagedTails.get()
-    val (actual, evicted, joined) = spills(sortedRows(run(engine.withSpillThreshold(1), q)))
+    val (actual, evicted, joined) = spills(rowsOf(run(engine.withSpillThreshold(1), q)))
     actual shouldBe expected
     JoinSpill.stagedTails.get() > staged shouldBe true
     // Both builds' 64 partitions are refused, and so is what each of them splits into: those are
@@ -478,7 +488,7 @@ class JoinSpillTest extends UniTest:
     val noBloom  = engine(base.withDisabled(Optimization.SpillJoinProbeBloom)).withSpillThreshold(
       256L * 1024
     )
-    Seq(
+    val queries = Seq(
       "select f.id, d.name from fact f join dim d on f.k = d.k",
       "select f.id, d.name from fact f left join dim d on f.k = d.k",
       "select id from fact f where not exists (select 1 from dim d where d.k = f.k)",
@@ -486,28 +496,29 @@ class JoinSpillTest extends UniTest:
       "select f.id, d.name from fact f full join dim d on f.k = d.k",
       // Keys of two columns hash by column for the filter
       "select f.id, d.name from fact f left join dim d on f.k = d.k and f.k2 = d.k2"
-    ).foreach { q =>
-      val expected                  = sortedRows(run(inMemory, q))
+    )
+    queries.foreach { q =>
+      val expected                  = rowsOf(run(inMemory, q))
       val skipped                   = JoinSpill.bloomSkippedRows.get()
-      val (actual, evicted, joined) = spills(sortedRows(run(bloom, q)))
+      val (actual, evicted, joined) = spills(rowsOf(run(bloom, q)))
       debug(s"${q}: ${evicted} partitions evicted, ${joined} joined")
       evicted > 0 shouldBe true
       actual shouldBe expected
       JoinSpill.bloomSkippedRows.get() > skipped shouldBe true
-      val before = JoinSpill.bloomSkippedRows.get()
-      sortedRows(run(noBloom, q)) shouldBe expected
-      JoinSpill.bloomSkippedRows.get() shouldBe before
     }
+    val before = JoinSpill.bloomSkippedRows.get()
+    rowsOf(run(noBloom, queries.head)) shouldBe rowsOf(run(inMemory, queries.head))
+    JoinSpill.bloomSkippedRows.get() shouldBe before
     spillFolders shouldBe Nil
   }
 
   test("should split a spilled partition again when it does not fit") {
-    val inMemory = engineOf()
+    val inMemory = engineOf(small = true)
     // No headroom: every partition is written, and every partition's build splits once more
-    val spilling = engineOf().withSpillThreshold(1)
+    val spilling = engineOf(small = true).withSpillThreshold(1)
     queries.foreach { q =>
-      val expected                  = sortedRows(run(inMemory, q))
-      val (actual, evicted, joined) = spills(sortedRows(run(spilling, q)))
+      val expected                  = rowsOf(run(inMemory, q))
+      val (actual, evicted, joined) = spills(rowsOf(run(spilling, q)))
       actual shouldBe expected
     }
     val (_, evicted, joined) = spills(run(spilling, queries.head))

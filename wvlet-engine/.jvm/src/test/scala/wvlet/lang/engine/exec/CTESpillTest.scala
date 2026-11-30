@@ -78,7 +78,7 @@ class CTESpillTest extends UniTest:
           None
     engine.execute(find(unit.executionPlan).get)
 
-  private def sortedRows(r: EngineResult): Seq[String] = r.rows.map(_.mkString("|")).toSeq.sorted
+  private def rowsOf(r: EngineResult): RowBag = RowBag(r.rows)
 
   /** The shared results that `body` wrote to spill files */
   private def spills[A](body: => A): (A, Long) =
@@ -116,10 +116,10 @@ class CTESpillTest extends UniTest:
     val inMemory = engineOf()
     val spilling = Seq(1L, 64L * 1024).map(engineOf().withSpillThreshold(_))
     queries.foreach { q =>
-      val expected = sortedRows(run(inMemory, q))
+      val expected = rowsOf(run(inMemory, q))
       expected.nonEmpty shouldBe true
       val spilled = spilling.map { e =>
-        val (actual, n) = spills(sortedRows(run(e, q)))
+        val (actual, n) = spills(rowsOf(run(e, q)))
         debug(s"${q}: ${n} results spilled")
         actual shouldBe expected
         n
@@ -138,8 +138,8 @@ class CTESpillTest extends UniTest:
 
   test("should spill results with release_cte_results off and delete them at query end") {
     val engine     = engineOf(onlyCTEs.withDisabled(Optimization.ReleaseCTEResults))
-    val expected   = sortedRows(run(engineOf(), queries(1)))
-    val (r, count) = spills(sortedRows(run(engine.withSpillThreshold(1), queries(1))))
+    val expected   = rowsOf(run(engineOf(), queries(1)))
+    val (r, count) = spills(rowsOf(run(engine.withSpillThreshold(1), queries(1))))
     count > 0 shouldBe true
     r shouldBe expected
     spillFolders shouldBe Nil

@@ -121,6 +121,7 @@ class AggContext(
 end AggContext
 
 object Binder:
+  // Parsed templates by their text
   private val templateCache = mutable.HashMap.empty[String, Expression]
 
   private val PlaceholderPrefix = "__wv_p"
@@ -210,25 +211,23 @@ object Binder:
             args(name) = e
             sb.append(name)
     }
-    // extract(<field> from x) becomes date_part('<field>', x) so that engine-specific fields (e.g.,
-    // isodow) need no SQL-parser support
-    // INTERVAL (n) unit becomes an engine-internal function for non-literal amounts
-    var sql = IntervalPattern.replaceAllIn(
-      ExtractPattern.replaceAllIn(sb.toString, m => s"date_part('${m.group(1)}', "),
-      m => s"${IntervalFunction}(${m.group(1)}, '${m.group(2)}')"
+    val text   = sb.toString
+    val parsed = templateCache.synchronized(
+      templateCache.getOrElseUpdate(text, parseTemplateText(text))
     )
-    sql = rewriteConcat(sql)
-    val parsed = templateCache.synchronized {
-      templateCache.getOrElseUpdate(
-        sql, {
-          val unit = CompilationUnit.fromSqlString(sql)
-          SqlParser(unit).expression()
-        }
-      )
-    }
     (parsed, args.toMap)
 
   end parseTemplate
+
+  private def parseTemplateText(text: String): Expression =
+    // extract(<field> from x) becomes date_part('<field>', x) so that engine-specific fields (e.g.,
+    // isodow) need no SQL-parser support
+    // INTERVAL (n) unit becomes an engine-internal function for non-literal amounts
+    val sql = IntervalPattern.replaceAllIn(
+      ExtractPattern.replaceAllIn(text, m => s"date_part('${m.group(1)}', "),
+      m => s"${IntervalFunction}(${m.group(1)}, '${m.group(2)}')"
+    )
+    SqlParser(CompilationUnit.fromSqlString(rewriteConcat(sql))).expression()
 
   /**
     * Replace `sql"..."` templates with the parsed SQL expression, arguments substituted. `x in

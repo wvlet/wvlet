@@ -196,14 +196,9 @@ class EngineConformance(
   private[engine] def compareResult(name: String, q: Relation, ordered: Boolean = false)(
       run: => EngineResult
   )(using ctx: Context): ConformanceResult =
-    val mode     = determinism(q)
-    val expected =
-      try
-        val sql = GenSQL.generateSQLFromRelation(q, addHeader = false).sql
-        Right(duckdbResults.getOrElseUpdate(sql, runDuckDB(sql)))
-      catch
-        case e: Throwable =>
-          Left(e)
+    val reference = referenceOf(q)
+    val mode      = reference.mode
+    val expected  = reference.rows
     expected match
       case Left(e) =>
         // Queries DuckDB itself rejects are not conformance targets
@@ -287,6 +282,32 @@ class EngineConformance(
     end match
 
   end compareResult
+
+  /** What a query's rows are compared with: DuckDB's, or the error DuckDB rejects the query with */
+  private case class Reference(
+      ctx: Context,
+      mode: Determinism,
+      rows: Either[Throwable, ExpectedRows]
+  )
+
+  // By identity: a caller that compares one query on several engines passes the same instance
+  private val references = java.util.IdentityHashMap[Relation, Reference]()
+
+  private def referenceOf(q: Relation)(using ctx: Context): Reference =
+    val known = references.get(q)
+    if known != null && (known.ctx eq ctx) then
+      known
+    else
+      val rows =
+        try
+          val sql = GenSQL.generateSQLFromRelation(q, addHeader = false).sql
+          Right(duckdbResults.getOrElseUpdate(sql, runDuckDB(sql)))
+        catch
+          case e: Throwable =>
+            Left(e)
+      val r = Reference(ctx, determinism(q), rows)
+      references.put(q, r)
+      r
 
   /**
     * DuckDB's rows per SQL text: the expected rows do not depend on the engine, so comparing the
