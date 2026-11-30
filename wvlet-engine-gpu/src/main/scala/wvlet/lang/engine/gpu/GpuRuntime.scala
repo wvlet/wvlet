@@ -157,6 +157,12 @@ enum GpuFeature(val featureName: String):
     */
   case AnyValue extends GpuFeature("any_value")
 
+  /**
+    * Run `coalesce`, which the CPU planner's `outer_count_pushdown` puts over the counts it joins
+    * (TPC-H q13's top projection)
+    */
+  case CoalesceNulls extends GpuFeature("coalesce")
+
 end GpuFeature
 
 object GpuFeature:

@@ -109,6 +109,9 @@ object GpuExprs:
           .forall((c, v) =>
             isBool(c) && supports(c) && supports(v) && castable(v.ptype, cw.ptype)
           ) && cw.elseExpr.forall(v => supports(v) && castable(v.ptype, cw.ptype))
+      case c: Coalesce =>
+        summon[GpuConfig].isEnabled(GpuFeature.CoalesceNulls) && dtypeOf(c.ptype).isDefined &&
+        coalesced(c).forall(a => supports(a) && castable(a.ptype, c.ptype))
       case c: CastExpr =>
         !c.tryCast && supports(c.child) && castable(c.child.ptype, c.ptype)
       case f: RowFn =>
@@ -357,6 +360,8 @@ object GpuExprs:
         }
       case cw: CaseWhen =>
         caseWhen(cw, input, rows)
+      case c: Coalesce =>
+        coalesce(c, input, rows)
       case c: CastExpr =>
         evalAs(c.child, c.ptype, input, rows)
       case f: RowFn =>
@@ -625,6 +630,9 @@ object GpuExprs:
           val vs =
             cw.whens.map(w => bound(w._2)) ++
               cw.elseExpr.map(bound).orElse(Some(Some(JBigDecimal.ZERO)))
+          Option.when(vs.forall(_.isDefined))(vs.flatten.reduce((x, y) => x.max(y)))
+        case c: Coalesce =>
+          val vs = coalesced(c).map(bound)
           Option.when(vs.forall(_.isDefined))(vs.flatten.reduce((x, y) => x.max(y)))
         case _ =>
           None
@@ -919,5 +927,51 @@ object GpuExprs:
         acc.close()
 
   end caseWhen
+
+  /** The arguments that can supply a value (NULL literals can't), or one typed NULL without any */
+  private def coalesced(c: Coalesce): Seq[VExpr] =
+    val args = c
+      .args
+      .filter {
+        case Const(null, _) =>
+          false
+        case _ =>
+          true
+      }
+    if args.isEmpty then
+      Seq(Const(null, c.ptype))
+    else
+      args
+
+  /** The first argument that is not NULL: each argument fills the NULLs left by those before it */
+  private def coalesce(c: Coalesce, input: IndexedSeq[ColumnVector], rows: Int)(using
+      Bounds
+  ): Operand =
+    val args = coalesced(c)
+    var acc  = evalColumn(args.head, c.ptype, input, rows)
+    try
+      args
+        .tail
+        .foreach { arg =>
+          if acc.hasNulls then
+            withOperand(evalAs(arg, c.ptype, input, rows)) { o =>
+              val next =
+                o match
+                  case s: LitOperand =>
+                    acc.replaceNulls(s.s)
+                  case v: ColOperand =>
+                    acc.replaceNulls(v.cv)
+              acc.close()
+              acc = next
+            }
+        }
+      val out = acc
+      acc = null
+      col(out)
+    finally
+      if acc != null then
+        acc.close()
+
+  end coalesce
 
 end GpuExprs

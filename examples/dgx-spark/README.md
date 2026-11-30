@@ -48,18 +48,55 @@ Same setup, with [`sirius-sf100.yaml`](sirius-sf100.yaml) (70% of memory for the
 
 ## Wvlet engine with GPU offload (SF10)
 
-[`wvlet-engine-gpu`](../../wvlet-engine-gpu) runs the plan subtrees of Wvlet's own engine that join or aggregate on the GPU through cudf-java, keeping scanned columns in GPU memory across queries; see [the ADR](../../adr/2026-11-24-engine-gpu-executor.md) and its follow-ups on [runtime choices](../../adr/2026-11-24-gpu-executor-runtime-choices.md) and [column properties](../../adr/2026-11-24-gpu-column-properties.md). Same Spark and data, JDK 25, best of 3 hot runs, GPU on and off in one JVM:
+[`wvlet-engine-gpu`](../../wvlet-engine-gpu) runs the plan subtrees of Wvlet's own engine that join or aggregate on the GPU through cudf-java, keeping scanned columns in GPU memory across queries; see [the ADR](../../adr/2026-11-24-engine-gpu-executor.md) and its follow-ups on [runtime choices](../../adr/2026-11-24-gpu-executor-runtime-choices.md) and [column properties](../../adr/2026-11-24-gpu-column-properties.md). Measured on 2026-11-30 at f86bcb4ba (#2717) on a second Spark with the same GPU, driver, kernel, and byte-identical data, JDK 25: the sum of the queries' medians of 7 hot runs, over 3 rounds. Each Wvlet row shares a JVM with its DuckDB run; Sirius and its DuckDB run are from `./run_bench.sh 10 8` (one round; the medians of the 7 hot iterations are computed from its CSV files, as `report.md` shows the best):
+
+| engine | total (s) | DuckDB CPU, same harness (s) | vs DuckDB CPU |
+| --- | ---: | ---: | ---: |
+| Wvlet engine, CPU | 3.95-3.96 | 3.95-3.97 | 1.00x |
+| **Wvlet engine + GPU** | **0.65-0.67** | 3.80-3.85 | **5.7-5.9x** |
+| DuckDB + Sirius, pinned | 0.92 | 3.53 | 3.8x |
+| DuckDB + Sirius, reading Parquet per query | 10.31 | 3.53 | 0.34x |
+
+- The best hot runs add up to 0.81 s for Sirius pinned (0.82 s on 2026-11-24) and 3.29 s for its DuckDB run. With `WVLET_ENGINE_BENCH_AB=gpu_offload` (best of 7), the engine takes 0.61 s with the GPU and 3.37 s without.
+- `coalesce` on the GPU (#2717) brings q13's top projection back to the GPU: q13 takes 0.58-0.61x the time, and the suite 0.93x. With it, `outer_count_pushdown` (#2641), which added the `coalesce`, makes q13 0.73x.
+- All 22 queries offload. With the declared keys, the window parts of q2 and q17 (and a cross join of q2) run on the CPU. Row contents match DuckDB's on all 22 (q11 orders ties differently).
+- Compare the Wvlet and Sirius rows only roughly: the Wvlet rows include reading every result row and their DuckDB run uses the benchmark's settings (footer cache, no insertion order), while the Sirius rows time `execute()` only, against DuckDB's defaults.
+- With the same caveat, Sirius pinned is ahead on q13 (the largest gap), q19, q15, and q12 (by 1 ms):
+
+| query | Wvlet engine + GPU (ms) | DuckDB + Sirius, pinned (ms) |
+| --- | ---: | ---: |
+| q1 | 65 | 67 |
+| q2 | 33 | 34 |
+| q3 | 26 | 26 |
+| q4 | 13 | 24 |
+| q5 | 22 | 42 |
+| q6 | 14 | 15 |
+| q7 | 31 | 56 |
+| q8 | 20 | 52 |
+| q9 | 46 | 92 |
+| q10 | 22 | 41 |
+| q11 | 16 | 25 |
+| q12 | 26 | 25 |
+| q13 | 55 | 20 |
+| q14 | 12 | 18 |
+| q15 | 24 | 19 |
+| q16 | 44 | 55 |
+| q17 | 24 | 24 |
+| q18 | 38 | 93 |
+| q19 | 40 | 30 |
+| q20 | 22 | 46 |
+| q21 | 45 | 88 |
+| q22 | 13 | 27 |
+
+History, best of 3 hot runs on 2026-11-24, against 3.43 s for DuckDB on the CPU in a separate Python process:
 
 | engine | total (s) | vs DuckDB CPU |
 | --- | ---: | ---: |
 | Wvlet engine, CPU | 7.98 | 0.43x |
-| DuckDB CPU | 3.43 | 1.00x |
 | Wvlet engine + GPU, first version (#2363) | 2.63 | 1.30x |
 | Wvlet engine + GPU, #2366 | 0.74-0.79 | 4.3-4.6x |
-| **Wvlet engine + GPU** | **0.66-0.71** | **4.8-5.2x** |
-| DuckDB + Sirius, pinned | 0.82 | 4.18x |
+| Wvlet engine + GPU, #2370 | 0.66-0.71 | 4.8-5.2x |
 
-- All 22 queries run as one GPU subtree. Against Sirius pinned, the Wvlet engine is faster on 14 queries (e.g. q18 45 vs 78 ms, q8 16 vs 45 ms, q21 44 vs 75 ms, q6 12 vs 14 ms) and within 2 ms on q1 (67-70 vs 66 ms), q15, and q17. It is slower on q5, q12, and q19 by 1-8 ms each; q11 varies between 19 and 37 ms across runs (Sirius 24 ms). The largest gap left is q13 (75 vs 18 ms: a left join with a residual, where the LIKE over 15M comments alone takes 24 ms).
 - Since #2366, q1 went from 127 to 67-70 ms. The filter that keeps 59M of 60M rows became a group key instead of a copy, `avg` became an exact sum and count, and its string keys group on dictionary codes. q18 went from 65 to 45 ms with a sorted group-by on `l_orderkey`, and q6 and q12 dropped 4-7 ms each from filter comparisons fused into one cudf AST kernel. The CPU engine's 7.98 s is from the same JVM as this GPU run.
 - The gains over the first version came from DECIMAL64 arithmetic and sums chosen by the data's value bounds, filtering join inputs by the other side's keys, predicates implied by OR filters, pruning unread join columns, and bringing q13, q16, and q22 onto the GPU. The CPU engine's 7.56 s comes from the same JVM as the GPU run and includes later CPU engine changes (#2364, #2365); the earlier 10.99 s came from a separate run.
 - Results match DuckDB on spec/tpch and at SF10 (`WVLET_GPU_TEST_DATA=target/tpch-sf10 ./sbt "engineGpu/testOnly *GpuTPCHTest"`).
