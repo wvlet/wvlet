@@ -77,8 +77,6 @@ class WvletGeneratorTest extends UniTest:
     for (sql, expected) <- Seq(
         "select a = b from t"                                              -> "select (a = b)",
         "select a = b as c from t"                                         -> "select (a = b) as c",
-        "select a is not distinct from b from t"                           -> "select (a = b)",
-        "select f(a is not distinct from b) from t"                        -> "f((a = b))",
         "select a = null from t"                                           -> "select (a = (null))",
         "select count(*) from t group by a = b"                            -> "group by (a = b)",
         "select case when p then case when q then 1 end else 2 end from t" ->
@@ -99,6 +97,45 @@ class WvletGeneratorTest extends UniTest:
       val c = converted(sql)
       if !c.contains(expected) then
         fail(s"${sql}: ${c}")
+  }
+
+  test("should convert SQL that Wvlet has no form of to templates") {
+    for (sql, expected) <- Seq(
+        "select a from t where a is distinct from b" -> "where sql\"${a} is distinct from ${b}\"",
+        "select a from t where a is not distinct from b + 1" ->
+          "where sql\"${a} is not distinct from ${b + 1}\"",
+        "select try_cast(a as decimal(10,2)) from t" ->
+          "select sql\"try_cast(${a} as decimal(10,2))\"",
+        "select try_cast(a as varchar) from t" -> "select sql\"try_cast(${a} as varchar)\"",
+        "select try_cast(a as bigint) from t"  -> "select sql\"try_cast(${a} as bigint)\"",
+        "select a from t join u using (a, b)"  -> "on a, b",
+        "select a from t join u using (a)"     -> "on a"
+      )
+    do
+      val printed = fromSql(sql)
+      printed shouldContain expected
+      print(printed) shouldBe printed
+  }
+
+  test("should read braces inside the holes of templates") {
+    for q <- Seq(
+        "from t\nselect sql\"f(${{ from u }})\" as x, y",
+        "from t\nselect sql\"f(${if a then b else c})\" as x, y",
+        "from t\nselect sql\"f(${sql\"g(${a})\"}, ${b})\" as x, y",
+        "from t\nselect sql\"f(${{a: {b: 1}}})\" as x, y",
+        "from t\nselect sql\"\"\"f(${{a: 1}})\n g\"\"\" as x, y"
+      )
+    do
+      val printed = print(q)
+      printed shouldContain "as x"
+      printed.trim.endsWith("y") shouldBe true
+      print(printed) shouldBe printed
+  }
+
+  test("should not convert a TRY_CAST to a type that has no common name") {
+    intercept[wvlet.lang.api.WvletLangException] {
+      fromSql("select try_cast(a as row(x integer)) from t")
+    }.statusCode shouldBe wvlet.lang.api.StatusCode.NOT_IMPLEMENTED
   }
 
   test("should preserve names of named function arguments") {

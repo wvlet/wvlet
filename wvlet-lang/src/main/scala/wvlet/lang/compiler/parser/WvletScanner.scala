@@ -18,6 +18,7 @@ import wvlet.lang.api.SourceLocation
 import wvlet.lang.api.Span
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
+import wvlet.lang.compiler.parser.Scanner.BeforeHole
 import wvlet.lang.compiler.parser.Scanner.InBackquoteString
 import wvlet.lang.compiler.parser.Scanner.InBraces
 import wvlet.lang.compiler.parser.Scanner.InString
@@ -126,6 +127,13 @@ class WvletScanner(sourceFile: SourceFile, config: ScannerConfig = ScannerConfig
       case '{' =>
         putChar(ch)
         nextChar()
+        currentRegion match
+          case BeforeHole(outer) =>
+            currentRegion = InBraces(outer)
+          case _: InBraces =>
+            // Braces inside ${...}, whose end must not be taken for the end of the hole
+            currentRegion = InBraces(currentRegion)
+          case _ =>
         finishNamedToken()
       case '}' =>
         putChar(ch)
@@ -218,7 +226,7 @@ class WvletScanner(sourceFile: SourceFile, config: ScannerConfig = ScannerConfig
             // Enter the in-string expression state
             flushTokenString()
             current.token = WvletToken.STRING_PART
-            currentRegion = InBraces(currentRegion)
+            currentRegion = BeforeHole(currentRegion)
           case _ =>
             putChar(ch)
             nextChar()
@@ -290,7 +298,7 @@ class WvletScanner(sourceFile: SourceFile, config: ScannerConfig = ScannerConfig
             // Enter the in-string expression state
             flushTokenString()
             current.token = WvletToken.STRING_PART
-            currentRegion = InBraces(currentRegion)
+            currentRegion = BeforeHole(currentRegion)
           case _ =>
             putChar(ch)
             nextChar()
