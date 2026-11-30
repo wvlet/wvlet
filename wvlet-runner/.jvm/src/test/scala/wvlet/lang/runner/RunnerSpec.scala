@@ -122,14 +122,47 @@ class RunnerSpecTPCH extends RunnerSpec("spec/tpch", prepareTPCH = true)
 
 class RunnerSpecTPCDS extends RunnerSpec("spec/tpcds", prepareTPCDS = true)
 
-// Negative tests, expecting some errors
+/**
+  * Negative tests: each file states the error it must fail with in an `-- error: CODE text` line,
+  * where the text is a part of the message
+  */
 class RunnerSpecNeg extends RunnerSpec("spec/neg"):
-  override protected def handleError: Throwable => Unit =
-    case e: WvletLangException if e.statusCode.isUserError =>
-      // Expected error
-      debug(e)
-    case e: Throwable =>
-      throw e
+  override protected def runSpec(unit: CompilationUnit): QueryResult =
+    val actual =
+      try
+        super.runSpec(unit).getError
+      catch
+        case NonFatal(e) =>
+          Some(e)
+    RunnerSpecNeg.mismatch(unit.sourceFile.getContentAsString, actual).foreach(m => fail(m))
+    QueryResult.empty
+
+  // Failures of the expectation aren't errors that the file expects
+  override protected def handleError: Throwable => Unit = e => throw e
+
+object RunnerSpecNeg:
+  private val Expected = """(?m)^\s*-- error: (\w+) (\S.*)$""".r
+
+  /** Why the outcome of running a file isn't the error that its source states */
+  def mismatch(source: String, actual: Option[Throwable]): Option[String] =
+    (Expected.findAllMatchIn(source).toList, actual) match
+      case (List(expected), Some(e: WvletLangException)) =>
+        val (code, text) = (expected.group(1), expected.group(2).trim)
+        Option.when(e.statusCode.name != code || !e.getMessage.contains(text))(
+          s"Expected ${code} with '${text}', but got: ${e.getMessage}"
+        )
+      case (List(_), Some(e)) =>
+        Some(s"Not a Wvlet error: ${e}")
+      case (List(expected), None) =>
+        Some(s"Ran without errors, but expected: ${expected.group(1)}")
+      case (_, other) =>
+        Some(
+          s"The file must have one `-- error: CODE text` line. It ran with: ${other.map(
+              _.getMessage
+            )}"
+        )
+
+end RunnerSpecNeg
 
 class RunnerSpecCDPBehavior
     extends RunnerSpec(

@@ -1,3 +1,4 @@
+-- error: RECURSIVE_FUNCTION_REFERENCE rec_f -> rec_f
 -- A self-recursive function reference must be reported as a user error,
 -- not left unresolved or looping forever
 def rec_f(x: int): int = rec_f(x)

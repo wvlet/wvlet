@@ -1,3 +1,4 @@
+-- error: INVALID_ARGUMENT Missing argument for parameter 'segment: string'
 -- Running a flow without binding a required parameter must be reported at compile time
 flow NeedsParamFlow(segment: string) = {
   stage src = from [[1, 'a']] as t(id, name)

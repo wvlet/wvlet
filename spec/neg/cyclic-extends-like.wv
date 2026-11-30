@@ -1,3 +1,4 @@
+-- error: CYCLIC_SYMBOL_REFERENCE Cyclic reference detected: table cyc_like
 -- A reference cycle closed across `extends` and `like` (#2017): completing cyc_ext
 -- forces cyc_like, whose `like` source is cyc_ext again
 

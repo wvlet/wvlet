@@ -1,3 +1,4 @@
+-- error: SYNTAX_ERROR delete statement can't have AliasedRelation operator
 from [
   [1, "alice", 10],
   [2, "bob", 20],

@@ -1,3 +1,4 @@
+-- error: INVALID_ARGUMENT Unknown parameter 'no_such_param'
 -- Binding an argument that does not match any declared flow parameter must be reported
 flow KnownParamFlow(segment: string = 'a') = {
   stage src = from [[1, 'a']] as t(id, name)

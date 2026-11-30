@@ -54,6 +54,8 @@ test _.rows should be [
 
 `wvlet run`, the REPL, and the server evaluate these tests, and a failing test fails the run. `wvlet compile` ignores them, so the generated SQL contains no tests.
 
+A test that can't be evaluated also fails: an expression that isn't listed below, values that can't be ordered by `<` or `>`, such as a number and a string, or a test without a query before it.
+
 A test inside a `debug { ... }` block checks the result of that block. Like any other test, it fails the run when it fails. The tables that the block shows do not change the result of the query.
 
 ```wvlet
@@ -88,4 +90,4 @@ select name
 | `x` is `y` | Test if the value of `x` is equal to `y`     |
 | `x` != `y` | Test if the value of `x` is not equal to `y` |
 | `x` is not `y` | Test if the value of `x` is not equal to `y` |
-| `x` `(cmp)` `y` | Compare `x` and `y` with `<`, `<=`, `=>`, `>` |
+| `x` `(cmp)` `y` | Compare `x` and `y` with `<`, `<=`, `>=`, `>` |

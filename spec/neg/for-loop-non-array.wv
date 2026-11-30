@@ -1,3 +1,4 @@
+-- error: INVALID_LOOP_ITERABLE must be an array value or a (query), but found: long
 -- A for-loop iterable must be an array value or a (query)
 for x in 1 {
   select x

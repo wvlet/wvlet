@@ -1,3 +1,4 @@
+-- error: CYCLIC_SYMBOL_REFERENCE Cyclic extends chain detected: table cyc_b
 -- A cycle in the `extends` chain must be reported as a compile-time error (#2017),
 -- not silently resolve the mixin columns to empty
 

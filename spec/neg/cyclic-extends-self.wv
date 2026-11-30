@@ -1,3 +1,4 @@
+-- error: CYCLIC_SYMBOL_REFERENCE table cyc_self extends itself
 -- A declaration extending itself is the shortest `extends` cycle (#2017)
 
 table cyc_self extends cyc_self = {

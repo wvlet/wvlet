@@ -133,6 +133,22 @@ object TestEvaluator:
         case _ =>
           l == r
 
+    // A test that can't be evaluated says nothing about the result, so it must fail
+    def unsupported(msg: String): Nothing = throw StatusCode.TEST_FAILED.newException(msg)
+
+    // Without a query result, an empty table would make tests such as `_.size should be 0` pass
+    def table: TableRows =
+      lastResult match
+        case t: TableRows =>
+          t
+        case _ =>
+          unsupported("No query result to test")
+
+    def allRows: TableRows =
+      if table.isTruncated then
+        unsupported("The result has only a part of the rows, so they can't be tested")
+      table
+
     def eval(e: Expression): QueryResult =
       e match
         case ShouldExpr(TestType.ShouldBe, left, right, _) =>
@@ -187,12 +203,12 @@ object TestEvaluator:
               else
                 TestFailure(cmpMsg("did not contain", leftValue, rightValue), e.sourceLocation)
             case (l: List[?], r: Any) =>
-              if l.contains(r) then
+              if l.exists(valueEquals(_, r)) then
                 TestSuccess(cmpMsg("contained", leftValue, rightValue), e.sourceLocation)
               else
                 TestFailure(cmpMsg("did not contain", leftValue, rightValue), e.sourceLocation)
             case _ =>
-              WarningResult(
+              TestFailure(
                 s"`contain` operator is not supported for: ${pp(leftValue)} and ${pp(rightValue)}",
                 e.sourceLocation
               )
@@ -206,12 +222,12 @@ object TestEvaluator:
               else
                 TestSuccess(cmpMsg("did not contain", leftValue, rightValue), e.sourceLocation)
             case (l: List[?], r: Any) =>
-              if l.contains(r) then
+              if l.exists(valueEquals(_, r)) then
                 TestFailure(cmpMsg("contained", leftValue, rightValue), e.sourceLocation)
               else
                 TestSuccess(cmpMsg("did not contain", leftValue, rightValue), e.sourceLocation)
             case _ =>
-              WarningResult(
+              TestFailure(
                 s"`contain` operator is not supported for: ${pp(leftValue)} and ${pp(rightValue)}",
                 e.sourceLocation
               )
@@ -232,10 +248,7 @@ object TestEvaluator:
                 )
             }
             .getOrElse {
-              WarningResult(
-                s"Can't compare ${pp(leftValue)} and ${pp(rightValue)}",
-                e.sourceLocation
-              )
+              TestFailure(s"Can't compare ${pp(leftValue)} and ${pp(rightValue)}", e.sourceLocation)
             }
         case LessThan(left, right, _) =>
           val leftValue  = trim(evalOp(left))
@@ -248,10 +261,7 @@ object TestEvaluator:
                 TestFailure(cmpMsg("was not less than", leftValue, rightValue), e.sourceLocation)
             }
             .getOrElse {
-              WarningResult(
-                s"Can't compare ${pp(leftValue)} and ${pp(rightValue)}",
-                e.sourceLocation
-              )
+              TestFailure(s"Can't compare ${pp(leftValue)} and ${pp(rightValue)}", e.sourceLocation)
             }
         case GreaterThanOrEq(left, right, _) =>
           val leftValue  = trim(evalOp(left))
@@ -270,10 +280,7 @@ object TestEvaluator:
                 )
             }
             .getOrElse {
-              WarningResult(
-                s"Can't compare ${pp(leftValue)} and ${pp(rightValue)}",
-                e.sourceLocation
-              )
+              TestFailure(s"Can't compare ${pp(leftValue)} and ${pp(rightValue)}", e.sourceLocation)
             }
         case GreaterThan(left, right, _) =>
           val leftValue  = trim(evalOp(left))
@@ -286,34 +293,24 @@ object TestEvaluator:
                 TestFailure(cmpMsg("was not greater than", leftValue, rightValue), e.sourceLocation)
             }
             .getOrElse {
-              WarningResult(
-                s"Can't compare ${pp(leftValue)} and ${pp(rightValue)}",
-                e.sourceLocation
-              )
+              TestFailure(s"Can't compare ${pp(leftValue)} and ${pp(rightValue)}", e.sourceLocation)
             }
         case _ =>
-          WarningResult(s"Unsupported test expression: ${e}", e.sourceLocation)
+          TestFailure(s"Unsupported test expression: ${e}", e.sourceLocation)
 
     def cmpAny(l: Any, r: Any): Option[Int] =
       (l, r) match
         case (l: String, r: String) =>
           Some(l.compareTo(r))
-        case (l: Int, r: Int) =>
-          Some(l.compareTo(r))
-        case (l: Int, r: Long) =>
-          Some(l.toLong.compareTo(r))
-        case (l: Long, r: Long) =>
-          Some(l.compareTo(r))
-        case (l: Long, r: Int) =>
-          Some(l.compareTo(r.toLong))
-        case (l: Float, r: Float) =>
-          Some(l.compareTo(r))
-        case (l: Double, r: Double) =>
-          Some(l.compareTo(r))
         case (l: Boolean, r: Boolean) =>
           Some(l.compareTo(r))
-        case (l: BigDecimal, r: BigDecimal) =>
-          Some(l.compareTo(r))
+        case (l: java.lang.Number, r: java.lang.Number) =>
+          try
+            Some(BigDecimal(l.toString).compare(BigDecimal(r.toString)))
+          catch
+            case _: NumberFormatException =>
+              // NaN, Infinity, etc.
+              None
         case _ =>
           None
 
@@ -322,40 +319,22 @@ object TestEvaluator:
         case DotRef(i: Identifier, name, _, _) if i.fullName == "_" =>
           name.leafName match
             case "output" =>
-              lastResult match
-                case t: TableRows =>
-                  t.take(displayRowLimit).toPrettyBox()
-                case other =>
-                  other.toPrettyBox()
+              table.take(displayRowLimit).toPrettyBox()
             case "columns" =>
-              lastResult match
-                case t: TableRows =>
-                  t.schema.fields.map(_.name.name).toList
-                case _ =>
-                  List.empty
+              table.schema.fields.map(_.name.name).toList
             case "size" =>
-              lastResult match
-                case t: TableRows =>
-                  t.totalRows
-                case _ =>
-                  0
+              if table.hasMoreRows then
+                unsupported("The query stopped early, so its number of rows is not known")
+              table.totalRows
             case "json" =>
-              lastResult match
-                case t: TableRows =>
-                  t.toJsonLines
-                case _ =>
-                  ""
+              allRows.toJsonLines
             case "rows" =>
-              lastResult match
-                case t: TableRows =>
-                  // Row maps keep one value of a repeated column name
-                  t.positionalRows match
-                    case Some(rows) =>
-                      rows.map(_.toList).toList
-                    case None =>
-                      t.rows.map(_.values.toList).toList
-                case _ =>
-                  List.empty
+              // Row maps keep one value of a repeated column name
+              allRows.positionalRows match
+                case Some(rows) =>
+                  rows.map(_.toList).toList
+                case None =>
+                  allRows.rows.map(_.values.toList).toList
             case other =>
               throw StatusCode
                 .TEST_FAILED
@@ -375,20 +354,18 @@ object TestEvaluator:
         case n: NullLiteral =>
           null
         case u: ArithmeticUnaryExpr =>
-          // Negative literals in expected values (e.g. -1)
-          val v = evalOp(u.child)
-          if u.sign == Sign.Negative then
-            v match
-              case l: Long =>
-                -l
-              case d: Double =>
-                -d
-              case b: BigDecimal =>
-                -b
-              case other =>
-                other
-          else
-            v
+          // Signed literals in expected values (e.g. -1)
+          (evalOp(u.child), u.sign) match
+            case (l: Long, Sign.Negative) =>
+              -l
+            case (d: Double, Sign.Negative) =>
+              -d
+            case (b: BigDecimal, Sign.Negative) =>
+              -b
+            case (n @ (_: Long | _: Double | _: BigDecimal), _) =>
+              n
+            case (other, _) =>
+              unsupported(s"A sign needs a number: ${pp(other)}")
         case a: ArrayConstructor =>
           a.values.map(evalOp)
         case m: MapValue =>
@@ -398,8 +375,7 @@ object TestEvaluator:
             }
             .toMap
         case other =>
-          workEnv.warn(s"Test expression ${e} is not supported yet.")
-          ()
+          unsupported(s"Unsupported test expression: ${other}")
 
     def trim(v: Any): Any =
       v match
