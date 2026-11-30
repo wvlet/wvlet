@@ -31,7 +31,7 @@ class GeneratedQueryTest extends UniTest:
   private val QuickSeeds   = 300
   private val QuickSharing = 40
   private val FullSharing  = 2000
-  // Correlated scalar subqueries
+  // Of each family of correlated subqueries
   private val QuickCorrelated = 20
   private val FullCorrelated  = 200
 
@@ -65,7 +65,7 @@ class GeneratedQueryTest extends UniTest:
           else
             (QuickSeeds, QuickSharing, QuickCorrelated)
         (0 until base).map(_.toLong) ++ QueryGenerator.sharingSeeds(sharing) ++
-          QueryGenerator.correlatedSeeds(correlated)
+          QueryGenerator.correlatedSeeds(correlated) ++ QueryGenerator.aggregatedSeeds(correlated)
 
   private val damagedSeeds = seeds.filter(QueryGenerator.isBase)
 

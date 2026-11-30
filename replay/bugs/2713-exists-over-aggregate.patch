@@ -1,0 +1,11 @@
+--- a/wvlet-engine/src/main/scala/wvlet/lang/engine/plan/PlannerSubqueries.scala
++++ b/wvlet-engine/src/main/scala/wvlet/lang/engine/plan/PlannerSubqueries.scala
+@@ -354,7 +354,7 @@
+       b.join(p, body, kind, lk, rk, res.reduceOption((x, y) => AndExpr(x, y)), buildLeft)
+     s match
+       case SubqueryConjunct.Exists(sub, negate)
+-          if alwaysExists(sub, items, correlated, outer, innerSchema) =>
++          if false && alwaysExists(sub, items, correlated, outer, innerSchema) =>
+         if negate then
+           b.filter(p, Const(false, PType.Bool))
+         else

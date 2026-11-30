@@ -170,5 +170,22 @@
     "own": [
       "ScalarSubqueryEmptyTest: read a constant"
     ]
+  },
+  "bugs/2713-exists-over-aggregate": {
+    "own": [
+      "ScalarSubqueryEmptyTest: hold EXISTS",
+      "DecorrelateConformanceTest: return the model's rows for EXISTS over an aggregation"
+    ]
+  },
+  "bugs/2713-exists-mark-over-aggregate": {
+    "own": [
+      "ScalarSubqueryEmptyTest: hold EXISTS",
+      "DecorrelateConformanceTest: return the model's rows for EXISTS over an aggregation"
+    ]
+  },
+  "bugs/2713-volatile-value-over-no-rows": {
+    "own": [
+      "ScalarSubqueryEmptyTest: evaluate a volatile"
+    ]
   }
 }

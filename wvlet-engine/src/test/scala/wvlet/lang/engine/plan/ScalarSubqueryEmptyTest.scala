@@ -135,6 +135,105 @@ class ScalarSubqueryEmptyTest extends UniTest:
     ) shouldBe Seq("2")
   }
 
+  test("hold EXISTS over an aggregation for every row") {
+    for item <- Seq(
+        "count(*)",
+        "max(c)",
+        "coalesce(max(c), 5)",
+        "count(*) + 1, 2",
+        "distinct count(*)",
+        "count(*) in (select 0)",
+        "sum(c) filter (where c > 99)",
+        "case when true then 1 else count(*) end",
+        "count(*) + l.a"
+      )
+    do
+      for where <- Seq("r.b = l.a", "r.b < l.a") do
+        val e = s"exists (select ${item} from ${inner} where ${where})"
+        (item, sql(s"select l.a from ${outer} where ${e}")) shouldBe
+          (item, Seq("1", "2", "3", "null"))
+        (item, sql(s"select l.a from ${outer} where not ${e}")) shouldBe (item, Nil)
+      val e = s"exists (select ${item} from ${inner} where r.b = l.a)"
+      (item, sql(s"select l.a from ${outer} where l.a = 5 or ${e}").size) shouldBe (item, 4)
+      (item, sql(s"select l.a, not ${e} as e from ${outer}")) shouldBe
+        (item, Seq("1|false", "2|false", "3|false", "null|false"))
+  }
+
+  test("test the groups of EXISTS over a grouped aggregation") {
+    for item <- Seq("count(*)", "max(c)", "count(*) + 1") do
+      val e = s"exists (select ${item} from ${inner} group by b having b = l.a)"
+      (item, sql(s"select l.a from ${outer} where ${e}")) shouldBe (item, Seq("1", "3"))
+      (item, sql(s"select l.a from ${outer} where not ${e}")) shouldBe (item, Seq("2", "null"))
+      (item, sql(s"select l.a from ${outer} where l.a = 5 or ${e}")) shouldBe (item, Seq("1", "3"))
+  }
+
+  test("reject a condition of EXISTS over an aggregate that could be a HAVING") {
+    for condition <- Seq("having l.a > 1", "where l.a > 1") do
+      for e <- Seq("exists", "not exists", "l.a = 5 or exists") do
+        intercept[Exception] {
+          sql(s"select l.a from ${outer} where ${e} (select count(*) from ${inner} ${condition})")
+        }
+  }
+
+  test("resolve a name that both relations have to the subquery in EXISTS over an aggregate") {
+    sql(
+      "select l.b from (values (1), (2)) as l(b) " +
+        s"where exists (select count(*) from ${inner} where b = l.b)"
+    ) shouldBe Seq("1", "2")
+  }
+
+  test("plan EXISTS without running the subqueries of its items") {
+    sql(s"""select l.a from ${outer} where exists (
+         |  select (select q from (values (1), (2)) as z(q)) from ${inner} where r.b = l.a
+         |)""".stripMargin) shouldBe Seq("1", "3")
+  }
+
+  test("test the rows of EXISTS without an aggregate of its own") {
+    for item <- Seq("1", "*", "c", "(select count(*) from (values (1)) as z(q))") do
+      val e = s"exists (select ${item} from ${inner} where r.b = l.a)"
+      (item, sql(s"select l.a from ${outer} where ${e}")) shouldBe (item, Seq("1", "3"))
+  }
+
+  test("reject unknown columns in EXISTS over an aggregation") {
+    intercept[Exception] {
+      sql(
+        s"select l.a from ${outer} where exists (select count(*) from ${inner} where r.nosuch = l.a)"
+      )
+    }
+  }
+
+  test("reject subqueries of several columns") {
+    for q <- Seq(
+        s"select (select 1, 2) as v",
+        s"select l.a from ${outer} where l.a = (select b, c from ${inner} where r.b = l.a)",
+        s"select l.a, (select max(b), max(c) from ${inner} where r.b = l.a) as v from ${outer}",
+        s"select l.a from ${outer} where l.a in (select b, c from ${inner} where r.b = l.a)",
+        s"select l.a from ${outer} where l.a in (select b, c from ${inner})",
+        s"select l.a from ${outer} where l.a not in (select b, c from ${inner})",
+        s"select l.a from ${outer} where l.a = 9 or l.a in (select b, c from ${inner})"
+      )
+    do
+      debug(q)
+      intercept[Exception](sql(q))
+  }
+
+  test("evaluate a volatile value over no rows per row") {
+    sql(s"""select count(distinct v) as n from (
+         |  select (select count(*) + random() from ${inner} where r.b = l.a) as v
+         |  from (values (20), (30), (40)) as l(a)
+         |) as q""".stripMargin) shouldBe Seq("3")
+  }
+
+  test("evaluate a failing value over no rows only for unmatched rows") {
+    def query(keys: String) =
+      s"""select l.a, (
+         |  select cast(case when count(*) = 0 then 'x' else '1' end as int) from ${inner}
+         |  where r.b = l.a
+         |) as v from (values ${keys}) as l(a)""".stripMargin
+    sql(query("(1), (3)")) shouldBe Seq("1|1", "3|1")
+    intercept[Exception](sql(query("(1), (2)")))
+  }
+
   test("give NULL to unmatched rows in flow queries") {
     val l   = "[[1], [2], [3], [null]] as l(a)"
     val sub = "{ from [[1, 10], [3, null], [null, 7]] as r(b, c) where r.b = l.a select 42 }"

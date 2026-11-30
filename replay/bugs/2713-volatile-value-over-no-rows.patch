@@ -1,0 +1,11 @@
+--- a/wvlet-engine/src/main/scala/wvlet/lang/engine/plan/PlannerSubqueries.scala
++++ b/wvlet-engine/src/main/scala/wvlet/lang/engine/plan/PlannerSubqueries.scala
+@@ -544,7 +544,7 @@
+       value,
+       c => Const(input.columns(c.index).get(0), c.ptype)
+     )
+-    if perRow then
++    if false && perRow then
+       Some(substituted)
+     else
+       try

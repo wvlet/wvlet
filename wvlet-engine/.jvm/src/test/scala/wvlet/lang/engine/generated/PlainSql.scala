@@ -302,6 +302,8 @@ class PlainSql(table: (String, String) => String):
           (s"exists (${query(q)})", PrimaryP)
       case E.Scalar(q, _) =>
         (s"(${query(q)})", PrimaryP)
+      case E.Aggregated(a) =>
+        (agg(a), PrimaryP)
       case E.TryCast(x, to) =>
         (s"try_cast(${at(x, OrP)} as ${to.sql})", PrimaryP)
       case E.Window(f, args, partition, order, frame, _, ignore) =>

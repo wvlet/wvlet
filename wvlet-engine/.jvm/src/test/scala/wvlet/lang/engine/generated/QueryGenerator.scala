@@ -57,8 +57,14 @@ object QueryGenerator:
   /** The first seeds of [[SharingGenerator.correlated]] */
   def correlatedSeeds(n: Int): Seq[Long] = (0 until n).map(i => BaseSeeds + 1 + 20L * i)
 
+  /** Another one in ten has expressions over aggregates ([[SharingGenerator.aggregated]]) */
+  def isAggregated(seed: Long): Boolean = seed >= BaseSeeds && seed % 20 == 11
+
+  /** The first seeds of [[SharingGenerator.aggregated]] */
+  def aggregatedSeeds(n: Int): Seq[Long] = (0 until n).map(i => BaseSeeds + 11 + 20L * i)
+
   /** Whether [[Builder]] alone makes the seed's query */
-  def isBase(seed: Long): Boolean = !isSharing(seed) && !isCorrelated(seed)
+  def isBase(seed: Long): Boolean = !isSharing(seed) && !isCorrelated(seed) && !isAggregated(seed)
 
   def fromSeed(seed: Long): Query =
     // Mix the seed, since the first draws of neighboring Random seeds are close
@@ -68,6 +74,8 @@ object QueryGenerator:
         SharingGenerator.query
       else if isCorrelated(seed) then
         SharingGenerator.correlated
+      else if isAggregated(seed) then
+        SharingGenerator.aggregated
       else if rng.nextInt(8) == 0 then
         failing
       else

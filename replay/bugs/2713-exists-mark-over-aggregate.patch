@@ -1,0 +1,11 @@
+--- a/wvlet-engine/src/main/scala/wvlet/lang/engine/plan/PlannerSubqueries.scala
++++ b/wvlet-engine/src/main/scala/wvlet/lang/engine/plan/PlannerSubqueries.scala
+@@ -651,7 +651,7 @@
+     val outerSchema                = b.op(outer).schema
+     val (inner, correlated, items) = planCorrelated(sub, plan, filtered)
+     val innerSchema                = b.op(inner).schema
+-    if alwaysExists(sub, items, correlated, outerSchema, innerSchema) then
++    if false && alwaysExists(sub, items, correlated, outerSchema, innerSchema) then
+       return alwaysMarked(b, outer)
+     val (pairs, rest) = correlationKeys(correlated, innerSchema, outerSchema)
+     if rest.nonEmpty || pairs.isEmpty then
