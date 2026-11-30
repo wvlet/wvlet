@@ -1495,6 +1495,14 @@ enum Optimization(val name: String):
   case SpilledRoutingRemix extends Optimization("spilled_routing_remix")
 
   /**
+    * A spilled aggregation (`spill_aggregation`) drops the groups that the filter directly above it
+    * drops as it aggregates each file. The pipeline above holds the aggregation's whole output
+    * (`parallel_above_breakers`), which nothing counts: without declared keys, TPC-DS q23 at SF100
+    * held 7.3 GB of groups and ran out of an 8 GB heap. Changes no plan
+    */
+  case FilterSpilledGroups extends Optimization("filter_spilled_groups")
+
+  /**
     * Emit a hash join's pairs once a probe batch has made
     * [[wvlet.lang.engine.exec.HashJoinProbe.OutputRows]] of them (or as many as it has rows, if
     * more), instead of holding all its pairs: with the filters above it not pushed down, TPC-DS q72

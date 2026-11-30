@@ -186,6 +186,18 @@ class PartitionedAggOp(
     remixSpilledRouting = enabled
     this
 
+  /**
+    * The condition of the filter above, over this aggregation's output, that a spilled input's
+    * groups are tested by as each file is aggregated (`filter_spilled_groups`,
+    * [[SpilledGroupFilter]]); null for none
+    */
+  var groupFilter: VExpr = null
+
+  /** Set [[groupFilter]] */
+  def withGroupFilter(cond: VExpr): this.type =
+    groupFilter = cond
+    this
+
   // Routes the input to spill files past the threshold, or null while it fits in memory
   private var spilled: AggSpillRouter = null
 
@@ -276,7 +288,12 @@ class PartitionedAggOp(
       0,
       split,
       (bs, ctx, parallel) =>
-        val out = aggregateInput(bs.toArray, ctx, groups, parallel, top = false).toSeq
+        val all = aggregateInput(bs.toArray, ctx, groups, parallel, top = false).toSeq
+        val out =
+          if groupFilter == null then
+            all
+          else
+            SpilledGroupFilter.keep(groupFilter, all)
         if countRouting then
           out.map(PartitionedAggOp.ownStrings(_, ctx))
         else

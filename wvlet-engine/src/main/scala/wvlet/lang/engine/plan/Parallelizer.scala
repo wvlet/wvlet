@@ -277,7 +277,10 @@ object Parallelizer:
       case u: UnionAllOp if breakers.unionPipelines =>
         unionPipeline(u, runner)
       case f: FilterOp =>
-        pipeline(f.child, runner).map(_.map(x => FilterOp(x, f.cond, f.keep).withSettingsOf(f)))
+        pipeline(f.child, runner).map { p =>
+          SpilledGroupFilter.install(f, p.scan)
+          p.map(x => FilterOp(x, f.cond, f.keep).withSettingsOf(f))
+        }
       case s: PercentageSampleOp =>
         pipeline(s.child, runner).map(_.map(s.withChild).copy(sampled = true))
       case pr: ProjectOp =>

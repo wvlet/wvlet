@@ -250,6 +250,8 @@ trait PhysicalSteps:
       Planner.disableCountAggRouting(physical)
     if !enabled(Optimization.SpilledRoutingRemix) then
       Planner.disableSpilledRoutingRemix(physical)
+    if !enabled(Optimization.FilterSpilledGroups) then
+      Planner.disableFilterSpilledGroups(physical)
     if !enabled(Optimization.SpillSort) || !enabled(Optimization.SpillWindow) then
       Planner.disableSpillSortWindow(
         physical,
@@ -589,6 +591,15 @@ trait PhysicalWalkers:
       case _ =>
     op.children.foreach(disableSpilledRoutingRemix)
     op.sharedInputs.foreach(disableSpilledRoutingRemix)
+
+  /** Make spilled aggregations emit every group, also those the filter above drops */
+  private[engine] def disableFilterSpilledGroups(op: Operator): Unit =
+    op match
+      case a: PartitionedAggOp =>
+        a.withGroupFilter(null)
+      case _ =>
+    op.children.foreach(disableFilterSpilledGroups)
+    op.sharedInputs.foreach(disableFilterSpilledGroups)
 
   /** Make sorts (`sort`) and windows (`window`) hold their whole input past the spill threshold */
   private[engine] def disableSpillSortWindow(op: Operator, sort: Boolean, window: Boolean): Unit =

@@ -15,6 +15,7 @@ The language-wide design principles (left-to-right flow, modularity, composabili
 
 ## Index
 
+- [2026-11-30 — A spilled aggregation drops the groups that the filter above it drops](2026-11-30-engine-filter-spilled-groups.md) — why `filter_spilled_groups` tests the groups of each spilled file with an allow-listed copy of the filter, and leaves the filter in place
 - [2026-11-29 — Complete functions after a dot by compiling a probe query](2026-11-29-completion-probe-query.md) — why completion finds the value before a dot from tokens and types it with a query of its own, instead of recovering the parse
 - [2026-11-29 — Rank completions by the position read from tokens](2026-11-29-completion-ranking.md) — why the list order is the ranking, why candidates are ranked instead of filtered, and why a placeholder name stands in for the one not typed yet
 - [2026-11-29 — The in-process engine types the Parquet files it reads](2026-11-29-engine-file-schemas.md) — why the default catalog answers for a file's schema, why DuckDB stays first where it is available, and why remote files stay untyped

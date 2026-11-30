@@ -225,6 +225,7 @@ class OptimizerOptionsTest extends UniTest:
         "release_input_before_spill",
         "parallel_spill_stages",
         "spilled_routing_remix",
+        "filter_spilled_groups",
         "bound_hash_joins"
       )
   }
