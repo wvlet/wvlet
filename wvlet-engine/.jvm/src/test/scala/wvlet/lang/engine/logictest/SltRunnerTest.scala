@@ -491,6 +491,13 @@ class SltRunnerTest extends UniTest:
     val aborted = "statement error\nSELECT cast(a || 'x' AS INTEGER) FROM t1\n----\n\n"
     last(s"statement ok\nBEGIN\n${q}\n${aborted}${q}") shouldBe
       "skipped: DuckDB doesn't list its tables"
+    // Nor when a query creates one
+    val csv     = "statement ok\nCOPY (SELECT 'x' AS a) TO '{TEST_DIR}/r.csv' (HEADER false)\n"
+    val rejects =
+      "\nquery I\nSELECT a FROM read_csv('{TEST_DIR}/r.csv', columns={'a': 'INTEGER'}, " +
+        "header=false, store_rejects=true, rejects_table='kept_errors')\n----\n"
+    last(s"${csv}${q}${rejects}\nquery I\nSELECT column_name FROM kept_errors\n----\na\n") shouldBe
+      "skipped: a table with types that Parquet lacks"
     last(s"mode skip\n${q}") shouldBe "skipped: mode skip"
     last(s"mode skip\n${q}\nmode unskip\n${q}") shouldBe "compared: "
     last(s"statement ok con1\nBEGIN\n${q}") shouldBe "skipped: unknown directive: connection"

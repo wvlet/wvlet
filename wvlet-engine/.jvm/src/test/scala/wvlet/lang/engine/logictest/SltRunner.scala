@@ -199,7 +199,8 @@ class SltRunner(
     private var changed = true
     private var version = 0
 
-    // DuckDB's answers to queries of its catalog, until a statement or a failure
+    // DuckDB's answers to queries of its catalog, until a statement, a failure, or a query that
+    // creates tables
     private val listings = mutable.Map.empty[String, Seq[String]]
 
     private var valuewise = true
@@ -373,6 +374,7 @@ class SltRunner(
     private def runStatement(sql: String): Ran =
       val st = conn.createStatement()
       try checked(
+          sql,
           DifferentialRunner.timed(math.max(timeoutMillis, 10000))(() => st.cancel()) {
             st.execute(sql)
             Ran.Ok(Rows(Nil, Nil))
@@ -381,13 +383,17 @@ class SltRunner(
       finally st.close()
 
     private def duckdb(sql: String): Ran = checked(
+      sql,
       DifferentialRunner.duckdb(conn, sql, timeoutMillis)
     )
 
-    /** What didn't succeed may have ended a transaction, in which DuckDB lists nothing any more */
-    private def checked(ran: Ran): Ran =
+    /**
+      * What didn't succeed may have ended a transaction, in which DuckDB lists nothing any more. A
+      * query that keeps what a CSV reader rejects creates tables
+      */
+    private def checked(sql: String, ran: Ran): Ran =
       ran match
-        case _: Ran.Ok =>
+        case _: Ran.Ok if Session.Rejects.findFirstIn(sql).isEmpty =>
           ()
         case _ =>
           listings.clear()
@@ -1006,6 +1012,9 @@ class SltRunner(
     val Begin: Regex       = "(?i)^\\s*(begin|start\\s+transaction)\\b".r
     val End: Regex         = "(?i)^\\s*(commit|rollback|abort|end)\\b".r
     val CreateIndex: Regex = "(?i)^\\s*create\\s+(unique\\s+)?index\\b".r
+
+    // The options of read_csv that make it create tables: store_rejects, rejects_table, rejects_scan
+    val Rejects: Regex = "(?i)(store_rejects|rejects_(table|scan))".r
 
     private val Target = (
       "(?i)\\b(?:table|view|into|update|from)\\s+(?:if\\s+(?:not\\s+)?exists\\s+)?" +
