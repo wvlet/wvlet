@@ -1,5 +1,7 @@
 package wvlet.lang.compiler.codegen
 
+import wvlet.lang.compiler.DBType
+import wvlet.lang.api.StatusCode
 import wvlet.lang.api.Span
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.codegen.SyntaxContext.*
@@ -453,6 +455,9 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
               wsOrNL + asof + text("full join")
             case JoinType.CrossJoin =>
               wsOrNL + asof + text("cross join")
+            case JoinType.ImplicitJoin if endsWithKeys(j.left) =>
+              // After `on a`, a comma continues the keys
+              wsOrNL + text("cross join")
             case JoinType.ImplicitJoin =>
               text(",")
 
@@ -936,6 +941,18 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
     else
       operand(e)
 
+  /** Whether a relation is printed with the keys of a join at its end */
+  private def endsWithKeys(r: Relation): Boolean =
+    r match
+      case j: Join =>
+        j.cond match
+          case _: JoinOnTheSameColumns =>
+            true
+          case _ =>
+            false
+      case _ =>
+        false
+
   /** SQL that Wvlet has no form of. An operand is evaluated once, where its hole is */
   private def sqlTemplate(parts: (Doc | String)*): Doc =
     val body = parts.map {
@@ -948,17 +965,51 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
 
   private def hole(e: Expression)(using sc: SyntaxContext): Doc = text("$") + brace(expr(e))
 
-  /** The name of a type in the SQL of a template, which is not translated for the database */
+  /** The name of a type in the SQL of a template, which is not translated for the database later */
   private def sqlTypeName(t: DataType): String =
+    def isTrino = config.sqlDBType == DBType.Trino
     t match
-      case DataType.StringType =>
-        "varchar"
-      case DataType.LongType =>
-        "bigint"
+      case DataType.ByteType =>
+        "tinyint"
+      case DataType.ShortType =>
+        "smallint"
       case DataType.IntType =>
         "integer"
+      case DataType.LongType =>
+        "bigint"
+      case DataType.FloatType | DataType.RealType =>
+        "real"
+      case DataType.StringType if config.sqlDBType == DBType.Hive =>
+        "string"
+      case DataType.StringType =>
+        "varchar"
+      case DataType.BinaryType =>
+        "varbinary"
+      case t: DataType.TimestampType =>
+        // Its own name has no time zone
+        val precision = t.precision.map(p => s"(${p.sqlExpr})").getOrElse("")
+        val zone      =
+          if t.withTimeZone then
+            " with time zone"
+          else
+            ""
+        s"${t.typeName.name}${precision}${zone}"
+      case DataType.ArrayType(e) =>
+        if isTrino then
+          s"array(${sqlTypeName(e)})"
+        else
+          s"${sqlTypeName(e)}[]"
       case other =>
-        other.sqlExpr
+        val name = other.sqlExpr
+        // Nested types are written differently in each database, and quotes would end the template
+        if !name.matches("[A-Za-z_][A-Za-z0-9_]*(\\([0-9, ]*\\))?") then
+          throw StatusCode
+            .NOT_IMPLEMENTED
+            .newException(s"TRY_CAST to ${name} can't be converted to Wvlet")
+        name
+    end match
+
+  end sqlTypeName
 
   /** The operand of `.f` or `[i]`, which the type of a cast before it would take as its own */
   private def receiver(e: Expression)(using sc: SyntaxContext): Doc =

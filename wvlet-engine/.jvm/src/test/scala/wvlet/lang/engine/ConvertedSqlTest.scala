@@ -21,6 +21,7 @@ import wvlet.lang.compiler.parser.ParserPhase
 import wvlet.lang.engine.generated.DifferentialRunner
 import wvlet.lang.engine.generated.DuckDB
 import wvlet.lang.engine.generated.Ran
+import wvlet.lang.engine.generated.Rows
 import wvlet.uni.test.UniTest
 
 /**
@@ -49,34 +50,70 @@ class ConvertedSqlTest extends UniTest:
 
   private case class RelationOf(unit: CompilationUnit, context: Context)
 
-  private def show(rows: Seq[Seq[Any]]): List[String] = rows.map(_.mkString(",")).sorted.toList
+  // The rows with their values' classes, in order only when the query states one, and the types of
+  // the columns, where an untyped column is of any type
+  private def show(r: Rows, ordered: Boolean): (List[Seq[String]], Seq[Option[String]]) =
+    val rows =
+      r.rows
+        .map(
+          _.map {
+            case null =>
+              "NULL"
+            case v =>
+              s"${v} of ${v.getClass.getSimpleName}"
+          }
+        )
+        .toList
+    val shown =
+      if ordered then
+        rows
+      else
+        rows.sortBy(_.mkString("\n"))
+    (shown, r.types)
 
-  private def duckdb(sql: String): List[String] =
+  private def same(
+      expected: (List[Seq[String]], Seq[Option[String]]),
+      actual: (List[Seq[String]], Seq[Option[String]])
+  ): Boolean =
+    expected._1 == actual._1 && expected._2.size == actual._2.size &&
+      expected._2.zip(actual._2).forall((e, a) => a.isEmpty || e.map(integer) == a.map(integer))
+
+  // The engine's sums are of 64 bits
+  private def integer(t: String): String =
+    if t == "hugeint" then
+      "integer"
+    else
+      t
+
+  private def duckdb(sql: String): Rows =
     val conn = DuckDB.connect()
     try
       DifferentialRunner.duckdb(conn, sql, 10000) match
         case Ran.Ok(r) =>
-          show(r.rows)
+          r
         case other =>
           throw IllegalStateException(s"${other}: ${sql}")
     finally conn.close()
 
   private def check(sql0: String): Unit =
     val sql      = sql0.replace("FROM t", s"FROM ${t}").replace("JOIN u", s"JOIN ${u}")
-    val expected = duckdb(sql)
+    val ordered  = sql.contains("ORDER BY")
+    val expected = show(duckdb(sql), ordered)
     val flow     = toFlow(sql)
     val engine   =
       compiled(flow, DBType.Wvlet) { r =>
         given Context = r.context
         val rel       = GenSQL.expand(EngineTPCHBench.queryOf(r.unit).get, r.context)
-        show(DifferentialRunner.engineRows(WvletEngine().execute(rel)).rows)
+        show(DifferentialRunner.engineRows(WvletEngine().execute(rel)), ordered)
       }
-    (sql0, flow, engine) shouldBe (sql0, flow, expected)
+    if !same(expected, engine) then
+      fail(s"engine: ${flow}\n${engine}\nexpected ${expected}")
     val generated =
       compiled(flow, DBType.DuckDB) { r =>
-        duckdb(GenSQL.generateSQL(r.unit)(using r.context))
+        show(duckdb(GenSQL.generateSQL(r.unit)(using r.context)), ordered)
       }
-    (sql0, flow, generated) shouldBe (sql0, flow, expected)
+    if !same(expected, generated) then
+      fail(s"generated: ${flow}\n${generated}\nexpected ${expected}")
 
   private val queries = List(
     "SELECT - - a FROM t",
@@ -121,7 +158,32 @@ class ConvertedSqlTest extends UniTest:
     "SELECT TRY_CAST(sum(d) AS INTEGER) FROM t",
     "SELECT TRY_CAST(s AS INTEGER) IS DISTINCT FROM a FROM t",
     "SELECT - TRY_CAST(s AS INTEGER) + 1 FROM t",
+    // Braces inside a hole
+    "SELECT a FROM t WHERE a IS DISTINCT FROM (SELECT max(w) FROM (values (3)) v(w))",
+    "SELECT TRY_CAST((SELECT max(w) FROM (values ('5')) v(w)) AS INTEGER) FROM t",
+    "SELECT (a IN (SELECT w FROM (values (3)) v(w))) IS DISTINCT FROM p FROM t",
+    "SELECT (EXISTS (SELECT w FROM (values (3)) v(w) WHERE w > 5)) IS DISTINCT FROM p FROM t",
+    "SELECT sql IS DISTINCT FROM 'x' FROM (SELECT s AS sql FROM t) v",
+    // Types
+    "SELECT TRY_CAST(a AS TINYINT) FROM t",
+    "SELECT TRY_CAST(a AS SMALLINT) FROM t",
+    "SELECT TRY_CAST(a AS FLOAT) FROM t",
+    "SELECT TRY_CAST(a AS REAL) FROM t",
+    "SELECT TRY_CAST(a AS BOOLEAN) FROM t",
+    "SELECT TRY_CAST('2024-01-01 00:00:00' AS TIMESTAMP) FROM t",
+    "SELECT TRY_CAST('2024-01-01 00:00:00+09' AS TIMESTAMPTZ) = TIMESTAMPTZ '2023-12-31 15:00:00+00' FROM t",
+    // Other places
+    "SELECT p IS DISTINCT FROM TRUE, p IS NOT DISTINCT FROM FALSE FROM t",
+    "SELECT p, count(*) FROM t GROUP BY p HAVING p IS DISTINCT FROM TRUE",
+    "SELECT p, count(*) FROM t GROUP BY p HAVING sum(a) IS DISTINCT FROM 3",
+    "SELECT a, sum(a) OVER (PARTITION BY a IS DISTINCT FROM b) IS DISTINCT FROM 3 FROM t",
     // USING
+    "SELECT c, w FROM t JOIN u USING (a, b), (values (100), (200)) v(w)",
+    "SELECT c, v.w FROM t JOIN u USING (a), (values (100), (200)) v(w)",
+    "SELECT c, w FROM t JOIN u USING (a, b) CROSS JOIN (values (100), (200)) v(w)",
+    "SELECT c, e FROM t JOIN u USING (a, b) JOIN (values (1, 5), (3, 6)) v(a, e) USING (a)",
+    "WITH v AS (SELECT 1 AS w UNION ALL SELECT 2) SELECT c, w FROM t JOIN u USING (a, b), v",
+    "SELECT a, c FROM t LEFT JOIN (values (1, 10, 7), (3, 3, 9)) u(a, b, c) USING (a, b) ORDER BY a NULLS LAST",
     "SELECT c FROM t JOIN u USING (a)",
     "SELECT c FROM t JOIN u USING (a, b)",
     "SELECT c FROM t JOIN u USING (a, b) WHERE c > 7"
@@ -133,7 +195,10 @@ class ConvertedSqlTest extends UniTest:
       try
         check(q)
       catch
-        case e: (WvletLangException | IllegalStateException | UnsupportedOperationException) =>
+        case e: (
+              WvletLangException | IllegalStateException | UnsupportedOperationException |
+                wvlet.lang.engine.plan.ColumnNotFound
+            ) =>
           fail(e.toString)
     }
   }

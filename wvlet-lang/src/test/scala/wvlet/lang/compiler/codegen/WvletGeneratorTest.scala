@@ -117,6 +117,27 @@ class WvletGeneratorTest extends UniTest:
       print(printed) shouldBe printed
   }
 
+  test("should read braces inside the holes of templates") {
+    for q <- Seq(
+        "from t\nselect sql\"f(${{ from u }})\" as x, y",
+        "from t\nselect sql\"f(${if a then b else c})\" as x, y",
+        "from t\nselect sql\"f(${sql\"g(${a})\"}, ${b})\" as x, y",
+        "from t\nselect sql\"f(${{a: {b: 1}}})\" as x, y",
+        "from t\nselect sql\"\"\"f(${{a: 1}})\n g\"\"\" as x, y"
+      )
+    do
+      val printed = print(q)
+      printed shouldContain "as x"
+      printed.trim.endsWith("y") shouldBe true
+      print(printed) shouldBe printed
+  }
+
+  test("should not convert a TRY_CAST to a type that has no common name") {
+    intercept[wvlet.lang.api.WvletLangException] {
+      fromSql("select try_cast(a as row(x integer)) from t")
+    }.statusCode shouldBe wvlet.lang.api.StatusCode.NOT_IMPLEMENTED
+  }
+
   test("should preserve names of named function arguments") {
     val printed = print("""from t
         |select approx_percentile(price, percentile = 0.95)""".stripMargin)
