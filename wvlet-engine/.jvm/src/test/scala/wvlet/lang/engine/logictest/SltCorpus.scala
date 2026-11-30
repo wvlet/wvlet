@@ -86,7 +86,7 @@ object SltFloors:
     "index/in"             -> 150,
     "index/orderby"        -> 280,
     "index/orderby_nosort" -> 180,
-    "index/random" -> 55,
+    "index/random"         -> 55,
     "index/view"           -> 200,
     "random/aggregates"    -> 574,
     "random/expr"          -> 663,

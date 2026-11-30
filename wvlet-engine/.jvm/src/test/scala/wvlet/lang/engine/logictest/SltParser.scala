@@ -75,7 +75,7 @@ object SltRecord:
       extends SltRecord
 
   /** A directive the runner doesn't know. It may change what the records after it mean */
-  case class Unknown(line: Int, text: String) extends SltRecord
+  case class Unknown(line: Int, text: String, inside: Seq[SltRecord] = Nil) extends SltRecord
 
   /** Replace a loop's variable in a record */
   def substitute(r: SltRecord, variable: String, value: String): SltRecord =
@@ -159,9 +159,8 @@ object SltParser:
                 case "endloop" :: Nil if loop.isDefined =>
                   ended = true
                 case ("loop" | "foreach") :: _ if conditions.nonEmpty =>
-                  out += Unknown(at, s"a loop under ${conditions.head._1}")
-                  // Its body must not run
-                  records(Some(at))
+                  // Its body must not run, but its queries are counted
+                  out += Unknown(at, s"a loop under ${conditions.head._1}", records(Some(at)))
                 case "loop" :: v :: from :: to :: Nil
                     if from.toIntOption.isDefined && to.toIntOption.isDefined =>
                   val values = (from.toInt until to.toInt).map(_.toString)
@@ -188,9 +187,14 @@ object SltParser:
     ): SltRecord =
       // An unknown record is read to its end, so that its lines aren't read as directives
       def unknown(): SltRecord =
-        body()
+        val sql = body()
         result()
-        Unknown(at, line.take(60))
+        val inside =
+          if words.head == "query" then
+            Seq(QueryError(at, sql))
+          else
+            Nil
+        Unknown(at, line.take(60), inside)
       val parsed =
         words match
           case "statement" :: "ok" :: Nil =>
@@ -232,9 +236,9 @@ object SltParser:
                       Expected.Lines(ls)
                 Query(at, words(1), s, rest.drop(1).headOption, sql, expected, conditions, notes)
               case (Some(_), None) =>
-                Unknown(at, "a query without expected rows")
+                Unknown(at, "a query without expected rows", Seq(QueryError(at, sql)))
               case (None, _) =>
-                Unknown(at, line.take(60))
+                Unknown(at, line.take(60), Seq(QueryError(at, sql)))
           case "halt" :: Nil =>
             Halt(at, conditions)
           case "hash-threshold" :: n :: Nil if n.toIntOption.isDefined =>

@@ -159,8 +159,13 @@ class SltRunner(
     // Why the rest of the file can't be run
     private var stopped = Option.empty[String]
 
-    // Why a relation can't be read, by lower-case name
+    // Why a relation can't be read, by lower-case name: the engine can't get what DuckDB has
     private val unreadable = mutable.Map.empty[String, String]
+
+    // Why DuckDB may not have what the file says
+    private val distrusted = mutable.Map.empty[String, String]
+
+    private var inTransaction = false
 
     // A statement may have changed the tables since they were handed to the engine
     private var changed = true
@@ -176,6 +181,8 @@ class SltRunner(
           done(q.line, q.sql, SltOutcome.Skipped(stopped.get))
         case q: QueryError if stopped.isDefined =>
           done(q.line, q.sql, SltOutcome.Skipped(stopped.get))
+        case u: Unknown if stopped.isDefined =>
+          run(u.inside)
         case _ if stopped.isDefined =>
           ()
         case s: Statement =>
@@ -188,7 +195,16 @@ class SltRunner(
                 case Some(reason) =>
                   SltOutcome.Skipped(reason)
                 case None =>
-                  query(q)
+                  try
+                    query(q)
+                  catch
+                    case e: IllegalStateException =>
+                      // Its thread still uses the engine: later results couldn't be trusted
+                      stopped = Some("after a query that doesn't stop")
+                      SltOutcome.TimedOut
+                    case e: java.sql.SQLException =>
+                      stopped = Some("DuckDB doesn't list its tables")
+                      SltOutcome.Skipped(stopped.get)
             done(q.line, q.sql, o)
         case q: QueryError =>
           val reason = excludedBy(q.conditions)
@@ -208,8 +224,9 @@ class SltRunner(
         case HashThreshold(_, _) =>
           // Only writers of files need it: a hash says how many values it is of
           ()
-        case Unknown(_, text) =>
+        case Unknown(_, text, inside) =>
           stopped = Some(s"unknown directive: ${text.takeWhile(_ != ' ')}")
+          run(inside)
     }
 
     private def done(line: Int, sql: String, o: SltOutcome): Unit =
@@ -235,7 +252,15 @@ class SltRunner(
         if Session.CreateIndex.findFirstIn(sql).isEmpty then
           distrust(sql, "a statement with an error of the file's database")
       else
-        val before = relations()
+        val before =
+          try
+            relations()
+          catch
+            case e: java.sql.SQLException =>
+              Set.empty[String]
+        // A statement that fails in a transaction, or ends one, is still of it
+        if Session.Begin.findFirstIn(sql).isDefined then
+          inTransaction = true
         val failed =
           try
             DuckDB.execute(conn, sql)
@@ -254,28 +279,52 @@ class SltRunner(
               None
         // What the tables hold isn't what the file says. Nor is what is written from such a table
         unexpected
-          .orElse((Session.words(sql) & unreadable.keySet).toSeq.sorted.headOption.map(unreadable))
+          .orElse((Session.words(sql) & distrusted.keySet).toSeq.sorted.headOption.map(distrusted))
           .foreach(reason => distrust(sql, reason, before))
+        if Session.End.findFirstIn(sql).isDefined then
+          inTransaction = false
+      end if
 
     end statement
 
-    /** The queries that name a relation of this statement are skipped from here on */
+    /**
+      * The queries that name a relation of this statement, or a view, which may read one, are
+      * skipped from here on. Without such a relation, or in a transaction, anything may have
+      * changed
+      */
     private def distrust(sql: String, reason: String, before: Set[String] = Set.empty): Unit =
-      val named = Session.words(sql) & (before ++ relations())
-      (named ++ Session.targets(sql)).foreach(r => unreadable.getOrElseUpdate(r, reason))
+      try
+        // DuckDB lists nothing in a transaction that failed
+        val named =
+          if inTransaction then
+            Set.empty
+          else
+            (Session.words(sql) & (before ++ relations())) ++ Session.targets(sql)
+        if named.isEmpty then
+          stopped = Some(s"${reason}, which may have changed anything")
+        else
+          (named ++ views()).foreach(r => distrusted.getOrElseUpdate(r, reason))
+      catch
+        case e: java.sql.SQLException =>
+          stopped = Some(s"${reason}, and DuckDB doesn't list its tables")
+
+    private def views(): Set[String] =
+      names("select view_name from duckdb_views() where not internal").map(_.toLowerCase).toSet
 
     private def relations(): Set[String] =
-      names(
-        "select table_name from duckdb_tables() where not internal union all " +
-          "select view_name from duckdb_views() where not internal"
-      ).map(_.toLowerCase).toSet
+      names("select table_name from duckdb_tables() where not internal").map(_.toLowerCase).toSet ++
+        views()
 
     /** Hand DuckDB's tables to the engine */
     private def refresh(): Unit =
       if changed then
         version += 1
         engine.catalog.tableNames.foreach(engine.catalog.drop)
-        names("select table_name from duckdb_tables() where not internal")
+        unreadable.clear()
+        // The engine would read the main schema's table of the same name
+        names("select table_name from duckdb_tables() where not internal and schema_name <> 'main'")
+          .foreach(t => unreadable(t.toLowerCase) = "a table outside the main schema")
+        names("select table_name from duckdb_tables() where not internal and schema_name = 'main'")
           .zipWithIndex
           .foreach { (t, i) =>
             val quoted = s"\"${t.replace("\"", "\"\"")}\""
@@ -292,9 +341,7 @@ class SltRunner(
                 unreadable.getOrElseUpdate(t.toLowerCase, "a table that can't be exported")
           }
         // The engine has no views. Giving it the rows of one would hide the view's body
-        names("select view_name from duckdb_views() where not internal").foreach(v =>
-          unreadable.getOrElseUpdate(v.toLowerCase, "reads a view")
-        )
+        views().foreach(v => unreadable(v) = "reads a view")
         changed = false
 
     private def rowsOf(sql: String): Seq[Seq[String]] =
@@ -331,8 +378,9 @@ class SltRunner(
 
     private def query(q: Query): SltOutcome =
       refresh()
-      val sql = dialect.rewrite(q.sql)
-      Session.words(sql).flatMap(unreadable.get).headOption match
+      val sql   = dialect.rewrite(q.sql)
+      val words = Session.words(sql).toSeq.sorted
+      words.flatMap(w => distrusted.get(w).orElse(unreadable.get(w))).headOption match
         case Some(reason) =>
           SltOutcome.Skipped(reason)
         case None =>
@@ -364,16 +412,19 @@ class SltRunner(
 
     /** A column whose class isn't DuckDB's. An untyped column without values is of any class */
     private def classUnlikeDuckDB(duckdb: Rows, rows: Rows): Option[String] =
-      val types = rows
-        .types
-        .zipWithIndex
-        .map {
-          case (None, i) if rows.rows.forall(_(i) == null) =>
-            duckdb.types.lift(i).flatten
-          case (t, _) =>
-            t
-        }
-      DifferentialRunner.typesDiffer(duckdb, rows.copy(types = types))
+      if duckdb.types.size != rows.types.size then
+        DifferentialRunner.typesDiffer(duckdb, rows)
+      else
+        // Every column that differs: an accepted difference must match all of them
+        val differing =
+          for
+            (t, i) <- rows.types.zipWithIndex
+            if t.isDefined || rows.rows.exists(_(i) != null)
+            if DifferentialRunner
+              .typesDiffer(Rows(Seq(duckdb.types(i)), Nil), Rows(Seq(t), Nil))
+              .isDefined
+          yield s"${duckdb.types(i).getOrElse("untyped")} is ${t.getOrElse("untyped")}"
+        Option.when(differing.nonEmpty)(differing.distinct.mkString(", "))
 
     /** The values are the file's, but a column's type class isn't */
     private def classOpinion(q: Query, sql: String, rows: Rows, m: String): SltOutcome =
@@ -382,6 +433,8 @@ class SltRunner(
           classUnlikeDuckDB(duckdb, rows) match
             case Some(d) =>
               SltOutcome.OtherClass(s"${m}. Unlike DuckDB: ${d}")
+            case None if !sameRows(q, duckdb, rows) =>
+              SltOutcome.Differs(s"${m}; DuckDB has other rows: ${show(duckdb)}")
             case None if classDiffers(q, duckdb).isDefined =>
               SltOutcome.OnlyFileDiffers(s"class: ${m}", ruleOf(q, sql))
             case None =>
@@ -412,16 +465,12 @@ class SltRunner(
           SltOutcome.Differs(s"${m}; DuckDB: ${other}")
 
     private def sameRows(q: Query, duckdb: Rows, rows: Rows): Boolean =
+      val config = ResultCompareConfig().withAbsTolerance(0.0).withRelTolerance(1e-9)
       if q.sort == SortMode.NoSort && Session.OrderBy.findFirstIn(q.sql).isDefined then
-        val (a, b) =
-          (duckdb.rows.flatten.map(dialect.render), rows.rows.flatten.map(dialect.render))
-        a.size == b.size && a.zip(b).forall((x, y) => x == y || Session.close(x, y))
+        rows.rows.size == duckdb.rows.size &&
+        rows.rows.zip(duckdb.rows).forall((a, d) => ResultCompare.same(Seq(a), Seq(d), config))
       else
-        ResultCompare.same(
-          rows.rows,
-          duckdb.rows,
-          ResultCompareConfig().withAbsTolerance(0.0).withRelTolerance(1e-9)
-        )
+        ResultCompare.same(rows.rows, duckdb.rows, config)
 
     /**
       * The rules of the file's database under which DuckDB returns the file's rows and types, as
@@ -497,7 +546,8 @@ class SltRunner(
                 lines.map(_.trim)
               else
                 lines.flatMap(_.trim.split("\\s+"))
-            val numeric = (i: Int) => q.sort != SortMode.ValueSort && q.types(i % width) == 'R'
+            val numeric =
+              (i: Int) => q.sort != SortMode.ValueSort && r.types(i % width).contains("double")
             def same(e: Seq[String], a: Seq[String]) = e
               .indices
               .forall(i => e(i) == a(i) || (numeric(i) && Session.close(e(i), a(i))))
@@ -526,22 +576,29 @@ class SltRunner(
 
   private object Session:
     val OrderBy: Regex = "(?i)\\border\\s+by\\b".r
-    val Word: Regex    = "[A-Za-z_][A-Za-z0-9_$]*".r
+    private val Word   = "[\\p{L}_][\\p{L}\\p{N}_$]*".r
+    private val Quoted = "\"((?:[^\"]|\"\")+)\"".r
 
+    /** The identifiers of a text, in lower case: more than the relations it names */
+    def words(sql: String): Set[String] =
+      (Word.findAllIn(sql) ++ Quoted.findAllMatchIn(sql).map(_.group(1).replace("\"\"", "\"")))
+        .map(_.toLowerCase)
+        .toSet
+
+    val Begin: Regex       = "(?i)^\\s*(begin|start\\s+transaction)\\b".r
+    val End: Regex         = "(?i)^\\s*(commit|rollback|abort|end)\\b".r
     val CreateIndex: Regex = "(?i)^\\s*create\\s+(unique\\s+)?index\\b".r
 
-    private val Target =
-      "(?i)\\b(?:table|view|into|update|from)\\s+(?:if\\s+(?:not\\s+)?exists\\s+)?\"?([A-Za-z_][A-Za-z0-9_$]*)"
-        .r
+    private val Target = (
+      "(?i)\\b(?:table|view|into|update|from)\\s+(?:if\\s+(?:not\\s+)?exists\\s+)?" +
+        "(\"[^\"]+\"|[\\p{L}_][\\p{L}\\p{N}_$]*)"
+    ).r
 
     /** The relations a statement names by the word before them, which may not exist */
     def targets(sql: String): Set[String] =
-      Target.findAllMatchIn(sql).map(_.group(1).toLowerCase).toSet
+      Target.findAllMatchIn(sql).map(_.group(1).replace("\"", "").toLowerCase).toSet
 
     val rowOrder: Ordering[Seq[String]] = scala.math.Ordering.Implicits.seqOrdering[Seq, String]
-
-    /** The identifiers of a text, in lower case: more than the relations it names */
-    def words(sql: String): Set[String] = Word.findAllIn(sql).map(_.toLowerCase).toSet
 
     def close(a: String, b: String): Boolean =
       (a.toDoubleOption, b.toDoubleOption) match

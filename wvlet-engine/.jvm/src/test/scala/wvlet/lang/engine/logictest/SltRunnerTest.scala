@@ -144,6 +144,26 @@ class SltRunnerTest extends UniTest:
     skipped(s"${table}statement error nope\nDELETE FROM t1\n${q}") shouldBe
       "skipped: a statement with an error of the file's database"
     skipped(s"${table}statement error nope\nCREATE INDEX i ON t1(a)\n${q}") shouldBe "compared: "
+    val rejected = "statement ok\nINSERT INTO t1 VALUES (1)\n\n"
+    val anything = "a statement that DuckDB rejects, which may have changed anything"
+    skipped(s"${table}statement ok\nCOMMIT\n${q}") shouldBe s"skipped: ${anything}"
+    skipped(s"${table}statement ok\nBEGIN\n\n${rejected}${q}") shouldBe s"skipped: ${anything}"
+    // Also through a view of before
+    skipped(
+      s"${table}statement ok\nCREATE VIEW v AS SELECT * FROM t1\n\n${rejected}" +
+        s"statement ok\nCREATE TABLE t2 AS SELECT * FROM v\n${q.replace("t1", "t2")}"
+    ) shouldBe "skipped: a statement that DuckDB rejects"
+    skipped(
+      "statement ok\nCREATE TABLE \"my é\"(a INTEGER)\n\n" +
+        "statement ok\nINSERT INTO \"my é\" VALUES (1, 2)\n\n" +
+        "query I\nSELECT a FROM \"my é\"\n----\n1\n"
+    ) shouldBe "skipped: a statement that DuckDB rejects"
+    skipped(
+      s"${table}statement ok\nCREATE SCHEMA s\n\nstatement ok\nCREATE TABLE s.t1(a INTEGER)\n${q}"
+    ) shouldBe "skipped: a table outside the main schema"
+    // Queries that don't run are counted, also in a loop
+    labels(s"skipif postgres\nloop i 0 2\n${q}\nendloop\n\nquery I oddsort\nSELECT 1\n----\n1\n")
+      .size shouldBe 2
     // A failed statement isn't held against relations it doesn't name
     skipped(s"${table}statement ok\nCREATE VIEW v AS SELECT x FROM none\n${q}") shouldBe
       "compared: "
@@ -186,6 +206,17 @@ class SltRunnerTest extends UniTest:
       _.replace("SELECT b", "SELECT cast('Infinity' as double)"),
       "R"
     ) shouldBe "rows differ"
+    // The file's value by chance, where the file divides as integers: DuckDB has 0.5
+    val half = "SELECT a / 2 FROM t1 WHERE a = 1"
+    query(half, "0", _.replace("a / 2", "cast(0 as double)")) shouldBe "rows differ"
+    // Exact values aren't compared with a tolerance
+    run("query R nosort\nSELECT 12345678901.00\n----\n12345678901\n", _.replace("901.00", "902.00"))
+      .map(_.label) shouldBe List("rows differ")
+    run(
+      s"${table}query II nosort\nSELECT 10000000000, a / 2 FROM t1 ORDER BY a\n----\n" +
+        "10000000000\n0\n10000000000\n1\n10000000000\n1\n",
+      _.replace("10000000000", "10000000001")
+    ).map(_.label) shouldBe List("rows differ")
     // All three differ
     query(sql, "7\n8", _.replace(">=", ">")) shouldBe "rows differ"
   }

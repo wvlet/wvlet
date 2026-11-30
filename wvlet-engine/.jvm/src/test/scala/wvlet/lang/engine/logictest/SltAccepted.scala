@@ -25,7 +25,7 @@ object SltAccepted:
     Entry(
       "the file follows another rule",
       "SQLite divides integers as integers, and DataFusion gives NULLIF a common type. DuckDB " +
-        "returns the engine's rows, and the file's under that rule: SltRunner.ruleOf checks both",
+        "returns the engine's rows, and the file's under that rule: SltRunner checks both",
       _.outcome match
         case SltOutcome.OnlyFileDiffers(_, rule) =>
           rule.isDefined
@@ -42,7 +42,7 @@ object SltAccepted:
       "wvlet-correctness-float8-is-an-unknown-type: the values are right, the column is untyped",
       r =>
         otherClass(r) && r.sql.toUpperCase.contains("FLOAT8") &&
-          r.outcome.detail.contains("is of type double, but the engine doesn't type it")
+          r.outcome.detail.endsWith(". Unlike DuckDB: double is untyped")
     ),
     Entry(
       "INT overflow",
