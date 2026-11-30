@@ -194,6 +194,9 @@ class SltRunner(
     private var changed = true
     private var version = 0
 
+    // DuckDB's answers to queries of its catalog, until a statement or a failure
+    private val listings = mutable.Map.empty[String, Seq[String]]
+
     private var valuewise = true
 
     // Settings under which a query means something else, with the reason
@@ -364,12 +367,26 @@ class SltRunner(
 
     private def runStatement(sql: String): Ran =
       val st = conn.createStatement()
-      try
-        DifferentialRunner.timed(math.max(timeoutMillis, 10000))(() => st.cancel()) {
-          st.execute(sql)
-          Ran.Ok(Rows(Nil, Nil))
-        }
+      try checked(
+          DifferentialRunner.timed(math.max(timeoutMillis, 10000))(() => st.cancel()) {
+            st.execute(sql)
+            Ran.Ok(Rows(Nil, Nil))
+          }
+        )
       finally st.close()
+
+    private def duckdb(sql: String): Ran = checked(
+      DifferentialRunner.duckdb(conn, sql, timeoutMillis)
+    )
+
+    /** What didn't succeed may have ended a transaction, in which DuckDB lists nothing any more */
+    private def checked(ran: Ran): Ran =
+      ran match
+        case _: Ran.Ok =>
+          ()
+        case _ =>
+          listings.clear()
+      ran
 
     private def statement(s: Statement): Unit =
       val sql = dialect.rewrite(s.sql)
@@ -389,6 +406,8 @@ class SltRunner(
         // A statement that fails in a transaction, or ends one, is still of it
         if Session.Begin.findFirstIn(sql).isDefined then
           inTransaction = true
+        if Session.Insert.findFirstIn(sql).isEmpty then
+          listings.clear()
         val failed =
           runStatement(sql) match
             case Ran.Failed(m, _) =>
@@ -452,12 +471,16 @@ class SltRunner(
         case e: java.sql.SQLException =>
           stopped = Some(s"${reason}, and DuckDB doesn't list its tables")
 
+    /** What DuckDB lists, asked once until it may list something else */
+    private def listed(sql: String): Seq[String] = listings.getOrElseUpdate(sql, names(sql))
+
     private def views(): Set[String] =
-      names("select view_name from duckdb_views() where not internal").map(_.toLowerCase).toSet
+      listed("select view_name from duckdb_views() where not internal").map(_.toLowerCase).toSet
 
     private def relations(): Set[String] =
-      names("select table_name from duckdb_tables() where not internal").map(_.toLowerCase).toSet ++
-        views()
+      listed("select table_name from duckdb_tables() where not internal")
+        .map(_.toLowerCase)
+        .toSet ++ views()
 
     /** Hand DuckDB's tables that a query may name to the engine */
     private def refresh(words: Set[String]): Unit =
@@ -467,25 +490,25 @@ class SltRunner(
         unreadable.clear()
         handed.clear()
         // The engine would read the main schema's table of the same name
-        names(
+        listed(
           "select table_name from duckdb_tables() where not internal and not (schema_name = " +
             "'main' and database_name in (current_database(), 'temp'))"
         ).foreach(t => unreadable(t.toLowerCase) = "a table outside the main schema")
         // The engine has no views. Giving it the rows of one would hide the view's body
         views().foreach(v => unreadable(v) = "reads a view")
         if dialect.fileIsDuckDBs then
-          names("select function_name from duckdb_functions() where not internal").foreach(f =>
+          listed("select function_name from duckdb_functions() where not internal").foreach(f =>
             unreadable(f.toLowerCase) = "calls a macro"
           )
-          names("select type_name from duckdb_types() where not internal").foreach(t =>
+          listed("select type_name from duckdb_types() where not internal").foreach(t =>
             unreadable(t.toLowerCase) = "names a type of the file"
           )
           // Parquet doesn't keep it, and text would compare otherwise
-          names("select table_name from duckdb_tables() where sql ilike '% collate %'").foreach(t =>
-            unreadable(t.toLowerCase) = "a table with a collation"
+          listed("select table_name from duckdb_tables() where sql ilike '% collate %'").foreach(
+            t => unreadable(t.toLowerCase) = "a table with a collation"
           )
         changed = false
-      names(
+      listed(
         "select table_name from duckdb_tables() where not internal and schema_name = 'main' " +
           "and database_name in (current_database(), 'temp')"
       ).filter(t => words(t.toLowerCase) && !handed(t))
@@ -503,6 +526,7 @@ class SltRunner(
               unreadable.getOrElseUpdate(t.toLowerCase, "a table with types that Parquet lacks")
           catch
             case e: java.sql.SQLException =>
+              listings.clear()
               unreadable.getOrElseUpdate(t.toLowerCase, "a table that can't be exported")
         }
 
@@ -576,7 +600,7 @@ class SltRunner(
     /** A query that DuckDB's file says is rejected, and that DuckDB rejects */
     private def mustFail(sql: String): SltOutcome =
       val reason = notComparable(sql)
-      DifferentialRunner.duckdb(conn, sql, timeoutMillis) match
+      duckdb(sql) match
         case _ if reason.isDefined =>
           SltOutcome.Skipped(reason.get)
         case Ran.Failed(m, _) if m.startsWith("Out of Memory") =>
@@ -617,7 +641,7 @@ class SltRunner(
           case Ran.Ok(_) =>
             val types = rowsOf(s"describe ${table}").map(_(1))
             val text  = rowsOf(s"select cast(columns(*) as varchar) from ${table}")
-            DifferentialRunner.duckdb(conn, s"from ${table}", timeoutMillis) match
+            duckdb(s"from ${table}") match
               case Ran.Ok(duckdb) =>
                 ownOutcome(
                   q,
@@ -747,7 +771,7 @@ class SltRunner(
 
     /** The values are the file's, but a column's type class isn't */
     private def classOpinion(q: Query, sql: String, rows: Rows, m: String): SltOutcome =
-      DifferentialRunner.duckdb(conn, sql, timeoutMillis) match
+      duckdb(sql) match
         case Ran.Ok(duckdb) =>
           classUnlikeDuckDB(duckdb, rows) match
             case _ if !sameRows(q, duckdb, rows) =>
@@ -767,7 +791,7 @@ class SltRunner(
       * it is the file that differs
       */
     private def secondOpinion(q: Query, sql: String, rows: Rows, m: String): SltOutcome =
-      DifferentialRunner.duckdb(conn, sql, timeoutMillis) match
+      duckdb(sql) match
         case Ran.Ok(duckdb) if compare(q, duckdb).isEmpty =>
           SltOutcome.Differs(s"${m}; DuckDB agrees with the file")
         case Ran.Ok(duckdb) if !sameRows(q, duckdb, rows) =>
@@ -829,7 +853,7 @@ class SltRunner(
           settings.foreach((_, on, _) => DuckDB.execute(conn, on))
           val explains =
             try
-              DifferentialRunner.duckdb(conn, sql, timeoutMillis) match
+              duckdb(sql) match
                 case Ran.Ok(rows) =>
                   compare(q, rows).isEmpty &&
                   classDiffers(q, rows, (l, c) => typed.exists(_._2(l, c))).isEmpty
@@ -960,6 +984,9 @@ class SltRunner(
       "(?i)\\b(?:(nextval|currval|random|setseed|uuid|gen_random_uuid|uuidv\\d|now|today)\\s*\\(" +
         "|(current_(?:date|time|timestamp)|localtime|localtimestamp)\\b)"
     ).r
+
+    // One statement that adds rows, and so no table or view
+    val Insert: Regex = "(?i)^\\s*insert\\s+into\\b[^;]*;?\\s*$".r
 
     val OrderBy: Regex = "(?i)\\border\\s+by\\b".r
     private val Word   = "[\\p{L}_][\\p{L}\\p{N}_$]*".r

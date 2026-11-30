@@ -42,13 +42,24 @@ class DuckDBLogicTest extends UniTest:
     val files = SltFiles(root, DuckDBDialect.suffixes)
     // In JVMs of its own, the sample too: what others in this one left of the heap, and the code the
     // JIT compiled for this corpus's many errors (which then have no message), must not matter
-    val workers =
+    val dir    = out.resolve("duckdb")
+    val report =
       if full then
-        sys.env.get("WVLET_SLT_WORKERS").map(_.toInt).getOrElse(4)
+        val workers = sys.env.get("WVLET_SLT_WORKERS").map(_.toInt).getOrElse(4)
+        SltWorker.run(root, DuckDBDialect, workers, dir)
       else
-        2
-    val report = SltWorker.run(root, DuckDBDialect, workers, out.resolve("duckdb"))
-    val text   = report.summary(r =>
+        // Two JVMs that live for seconds: each warms up, and C2 would compile most of that time.
+        // Only C2 drops the messages of errors
+        val perJvm = (files.names.size + 1) / 2
+        SltWorker.run(
+          root,
+          DuckDBDialect,
+          workers = 2,
+          dir,
+          filesPerJvm = perJvm,
+          jvmOptions = List("-XX:TieredStopAtLevel=1")
+        )
+    val text = report.summary(r =>
       val mode =
         if full then
           "WVLET_SLT_FULL=1 "

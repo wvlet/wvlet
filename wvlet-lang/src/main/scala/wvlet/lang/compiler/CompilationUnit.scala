@@ -20,9 +20,12 @@ import wvlet.lang.compiler
 import wvlet.lang.compiler.SourceFile.NoSourceFile
 import wvlet.lang.compiler.analyzer.DependencyDAG
 import wvlet.lang.model.plan.ExecutionPlan
+import wvlet.lang.model.plan.FlowDef
 import wvlet.lang.model.plan.LogicalPlan
+import wvlet.lang.model.plan.ModelDef
 import wvlet.lang.model.plan.NamedRelation
 import wvlet.lang.model.plan.Relation
+import wvlet.lang.model.plan.TypeDef
 import wvlet.lang.stdlib.StdLib
 import wvlet.uni.log.LogSupport
 
@@ -68,6 +71,32 @@ case class CompilationUnit(sourceFile: SourceFile, isPreset: Boolean = false)
         case _ =>
           // The unit is not parsed yet, so do not cache
           ""
+
+  // The last answer of hasDefinitions, with the plan it is of
+  private var cachedDefinitions: Option[(LogicalPlan, Boolean)] = None
+
+  /**
+    * Whether the unit defines a type, a model, or a flow, which other units may use. Every
+    * compilation asks this of every unit, the standard library's too, so the answer is kept until
+    * the unit has another plan
+    */
+  private[compiler] def hasDefinitions: Boolean =
+    val plan = unresolvedPlan
+    cachedDefinitions match
+      case Some((p, found)) if p eq plan =>
+        found
+      case _ =>
+        var found = false
+        plan.traverse {
+          case _: TypeDef | _: ModelDef =>
+            found = true
+          case _: FlowDef =>
+            // Flow definitions must remain compilable so they can be run by name
+            // (run flow <name> statements or the wvlet flow CLI)
+            found = true
+        }
+        cachedDefinitions = Some((plan, found))
+        found
 
   // Fully-typed plan tree
   var resolvedPlan: LogicalPlan        = LogicalPlan.empty
@@ -118,6 +147,7 @@ case class CompilationUnit(sourceFile: SourceFile, isPreset: Boolean = false)
     subscriptionPlans = List.empty
     // The unit will be re-parsed, so the package declaration may change
     cachedPackageName = null
+    cachedDefinitions = None
     this
 
   def text(span: Span): String =

@@ -16,9 +16,6 @@ package wvlet.lang.compiler.analyzer
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.Phase
-import wvlet.lang.model.plan.FlowDef
-import wvlet.lang.model.plan.ModelDef
-import wvlet.lang.model.plan.TypeDef
 
 /**
   * Check unused compilation units and exclude them
@@ -42,24 +39,8 @@ class RemoveUnusedQueries extends Phase("check-unused"):
     true
 
   override def run(unit: CompilationUnit, context: Context): CompilationUnit =
-    if contextUnit.exists(_ eq unit) then
+    if contextUnit.exists(_ eq unit) || unit.hasDefinitions then
       usedUnits = unit :: usedUnits
-    else
-      var hasDef = false
-      unit
-        .unresolvedPlan
-        .traverse {
-          case p: TypeDef =>
-            hasDef = true
-          case m: ModelDef =>
-            hasDef = true
-          case f: FlowDef =>
-            // Flow definitions must remain compilable so they can be run by name
-            // (run flow <name> statements or the wvlet flow CLI)
-            hasDef = true
-        }
-      if hasDef then
-        usedUnits = unit :: usedUnits
     unit
 
   override protected def refineUnits(units: List[CompilationUnit]): List[CompilationUnit] =

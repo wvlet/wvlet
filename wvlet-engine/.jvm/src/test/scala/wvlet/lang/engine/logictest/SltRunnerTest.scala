@@ -434,6 +434,20 @@ class SltRunnerTest extends UniTest:
     last(
       s"statement ok\nCREATE TABLE c(a VARCHAR COLLATE NOCASE)\n${q.replace("t1", "c")}"
     ) shouldBe "skipped: a table with a collation"
+    // The list of tables is kept between queries, but not when DuckDB has another or none
+    val both = s"${q}\nstatement ok\nCREATE TABLE t3 AS SELECT * FROM t1\n${q.replace("t1", "t3")}"
+    duckdb(s"${two}${both}") shouldBe List("compared: ", "compared: ")
+    last(
+      s"${both}\nstatement ok\nCREATE OR REPLACE TABLE t3 AS SELECT 9 AS a\n" +
+        "\nquery I\nSELECT a FROM t3\n----\n9\n"
+    ) shouldBe "compared: "
+    last(
+      s"${q}\nstatement ok\nDROP TABLE t1\n\n" +
+        s"statement ok\nCREATE VIEW t1 AS SELECT 1 AS a\n${q}"
+    ) shouldBe "skipped: reads a view"
+    val aborted = "statement error\nSELECT cast(a || 'x' AS INTEGER) FROM t1\n----\n\n"
+    last(s"statement ok\nBEGIN\n${q}\n${aborted}${q}") shouldBe
+      "skipped: DuckDB doesn't list its tables"
     last(s"mode skip\n${q}") shouldBe "skipped: mode skip"
     last(s"mode skip\n${q}\nmode unskip\n${q}") shouldBe "compared: "
     last(s"statement ok con1\nBEGIN\n${q}") shouldBe "skipped: unknown directive: connection"
