@@ -358,4 +358,42 @@ theorem markFilter_sound (L R : List Col) (disj : ∀ c ∈ R, c ∉ L) (ks : Ke
   | cons x xs ih => by_cases h : f x (existsSql L (andAll (keyConds ks ++ lws)) x rs) == .true <;>
       simp_all [Function.comp_def]
 
+/-! ### EXISTS over an aggregation without GROUP BY -/
+
+/-- The rows of `(from rs where w select agg)` for the outer row `x`: always one, also over no
+rows. -/
+def aggregateRows (L : List Col) (w : Cond) (agg : Rel → Value) (x : Row) (rs : Rel) : List Value :=
+  [agg (rs.filter fun y => w.holds (Row.merge L x y))]
+
+/-- `where [not] exists (from rs where w select agg)`. -/
+def whereExistsAggregate (L : List Col) (w : Cond) (agg : Rel → Value) (neg : Bool) (ls rs : Rel) :
+    Rel :=
+  ls.filter fun x => (! (aggregateRows L w agg x rs).isEmpty) != neg
+
+/-- The plan: every outer row, or none for NOT EXISTS. The body isn't read. -/
+def planExistsAggregate (neg : Bool) (ls : Rel) : Rel := if neg then [] else ls
+
+/-- The mark of such an EXISTS is TRUE for every outer row. -/
+def markAggregate (ls : Rel) : List (Row × Bool) := ls.map fun x => (x, true)
+
+theorem planExistsAggregate_sound (L : List Col) (w : Cond) (agg : Rel → Value) (neg : Bool)
+    (ls rs : Rel) : planExistsAggregate neg ls = whereExistsAggregate L w agg neg ls rs := by
+  cases neg <;>
+    simp [planExistsAggregate, whereExistsAggregate, aggregateRows,
+      List.filter_eq_self.mpr (fun _ _ => rfl : ∀ a ∈ ls, (fun _ : Row => true) a = true)]
+
+theorem markAggregate_sound (L : List Col) (w : Cond) (agg : Rel → Value) (ls rs : Rel) :
+    markAggregate ls = ls.map fun x => (x, ! (aggregateRows L w agg x rs).isEmpty) := by
+  simp [markAggregate, aggregateRows]
+
+/-- Testing the body's rows instead, as for a subquery without an aggregate, drops an outer row
+that matches none. -/
+theorem exists_over_body_unsound :
+    planExists [0] [1] [.eq (.col 1) (.col 0)] false
+        [fun i => if i = 0 then .int 2 else .null] [fun i => if i = 1 then .int 1 else .null] = [] ∧
+      (planExistsAggregate false [fun i => if i = 0 then Value.int 2 else .null]).length = 1 := by
+  constructor
+  · simp [planExists]; decide
+  · rfl
+
 end Wvlet.Decorrelate

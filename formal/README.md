@@ -36,7 +36,8 @@ Machine-checked models of Wvlet behavior where example-based tests sample poorly
 - EXISTS / IN decorrelation (wvlet-engine's `Planner.correlatedJoin` and
   `Planner.decorrelateExists`): the semi and anti joins of correlated `[NOT] EXISTS` and `IN`
   conjuncts, and the EXISTS mark (a left join with the distinct correlation keys) under OR and
-  NOT, return SQL's rows, NULLs and duplicates included.
+  NOT, return SQL's rows, NULLs and duplicates included. Over an aggregation without GROUP BY,
+  which always returns a row, EXISTS keeps every outer row (`planExistsAggregate_sound`).
 - Correlated scalar subqueries (wvlet-engine's `Planner.decorrelateScalar`): the body grouped by
   the correlation keys, left-joined to the outer input, with the value over no rows (`count` = 0)
   for the unmatched outer rows, gives every outer row SQL's value, NULL keys included. A select item

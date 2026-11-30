@@ -758,7 +758,8 @@ class RuntimeBinder(planner: Planner):
     * row passes then)
     */
   private def notInValues(sub: Relation): Option[(Schema, Batch)] =
-    val op     = planner.plan(sub)
+    val op = planner.plan(sub)
+    planner.requireOneColumn(op.schema.size)
     val values = Operator.materialize(op)
     val v      = values.columns(0)
     Option.unless((0 until values.size).exists(v.isNull))((op.schema, values))
@@ -1063,6 +1064,7 @@ class RuntimeBinder(planner: Planner):
         inner: Lowered,
         innerRows: Option[Double] = None
     ): Lowered =
+      planner.requireOneColumn(inner.op.schema.size)
       val target   = Binder(planner, BindScope(p.op.schema)).bind(a)
       val (lk, rk) = inKeys(target, inner.op.schema(0))
       semiJoin(

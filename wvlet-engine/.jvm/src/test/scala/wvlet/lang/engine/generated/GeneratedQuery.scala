@@ -98,6 +98,9 @@ enum E(val t: T):
   case Call(fn: String, args: List[E], ft: T) extends E(ft)
   case Cast(e: E, to: T)                      extends E(to)
 
+  /** An aggregate call in an expression of the only select item of a subquery without GROUP BY */
+  case Aggregated(a: Agg) extends E(a.t)
+
   def children: List[E] =
     this match
       case InQuery(e, _, _) =>
@@ -108,6 +111,8 @@ enum E(val t: T):
         args ++ partition ++ order.map(_.e)
       case Const(_) | Col(_, _, _, _) | Exists(_, _) | Scalar(_, _) =>
         Nil
+      case Aggregated(a) =>
+        a.exprs
       case Cmp(_, l, r) =>
         List(l, r)
       case And(l, r) =>
@@ -143,6 +148,8 @@ enum E(val t: T):
         InQuery(e, q, n)
       case (TryCast(_, to), List(e)) =>
         TryCast(e, to)
+      case (Aggregated(a), cs) =>
+        Aggregated(a.copy(arg = a.arg.map(_ => cs.head), filter = a.filter.map(_ => cs.last)))
       case (Window(f, args, partition, order, frame, wt, ignore), cs) =>
         val (a, rest) = cs.splitAt(args.size)
         val (p, o)    = rest.splitAt(partition.size)
@@ -192,6 +199,24 @@ enum E(val t: T):
           Nil
     mine ++ children.flatMap(_.subqueries)
 
+  /** Whether every column is read by an aggregate call, and there is one */
+  def isAggregated: Boolean =
+    def outside(e: E): Boolean =
+      e match
+        case Col(_, _, _, _) =>
+          true
+        case Aggregated(_) =>
+          false
+        case _ =>
+          e.children.exists(outside)
+    var found = false
+    foreach {
+      case Aggregated(_) =>
+        found = true
+      case _ =>
+    }
+    found && !outside(this)
+
   /** A column of a relation other than `alias` */
   def isOuterColumn(alias: String): Boolean =
     this match
@@ -228,6 +253,8 @@ enum E(val t: T):
             "scalar subquery of a row"
           case _ =>
             "scalar subquery"
+      case Aggregated(_) =>
+        "aggregate in an expression"
       case TryCast(_, _) =>
         "try_cast"
       case Window(f, _, _, _, frame, _, ignore) =>
@@ -502,6 +529,8 @@ case class Query(
         case _ =>
           false
     (from, body) match
+      case (_, Body.Select(List((_, e)), _)) if e.isAggregated =>
+        true
       case (Source.Table(_, a), Body.Select(List(_), _)) =>
         where.exists(equalsId(a, _))
       case _ =>

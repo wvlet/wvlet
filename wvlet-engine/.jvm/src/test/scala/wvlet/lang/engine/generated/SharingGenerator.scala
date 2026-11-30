@@ -32,6 +32,11 @@ object SharingGenerator:
     Sharing(p.rng).correlatedScalars()
   }
 
+  /** Subqueries of expressions over aggregates: see [[Sharing.aggregated]] */
+  val aggregated: Gen[Query] = Gen { p =>
+    Sharing(p.rng).aggregated()
+  }
+
   private class Sharing(random: Random) extends QueryGenerator.Builder(random):
     /** Flow has no FILTER, IS DISTINCT FROM, IGNORE NULLS, or try_cast: most queries do without */
     private val sqlOnly = chance(45)
@@ -962,6 +967,82 @@ object SharingGenerator:
       Query(outer, where, Body.Select((fresh("c") -> column(outer, "id")) :: items, false))
 
     end correlatedScalars
+
+    /**
+      * Correlated subqueries without GROUP BY whose item is an expression over an aggregate, as
+      * scalars and in EXISTS. They return a row also over no rows. A correlation may compare the
+      * outer column with a constant that the item has too
+      */
+    def aggregated(): Query =
+      val outer   = table()
+      val t       = pick(Seq("t1", "t2", "one", "none"))
+      val first   = new Source.Table(t, fresh("s"))
+      val cols    = first.columns
+      val one     = const("1", T.Int32)
+      def item: E =
+        val a = E.Aggregated(aggregateOf(cols).copy(filter = None))
+        val n = E.Aggregated(Agg("count", None, distinct = false, T.Int64))
+        r.nextInt(7) match
+          case 0 =>
+            a
+          case 1 =>
+            E.IsNull(a, r.nextBoolean())
+          case 2 =>
+            E.Call("coalesce", List(a, E.Const(safeConst(a.t))), a.t)
+          case 3 =>
+            E.If(E.IsNull(a, r.nextBoolean()), one, const("2", T.Int32))
+          case 4 =>
+            E.Cmp(pick(Seq("=", ">", "<>")), n, const(pick(Seq("0", "1")), T.Int64))
+          case _ =>
+            E.Arith(pick(Seq("+", "-", "*")), n, const(pick(Seq("1", "1", "2")), T.Int64), T.Int64)
+      val name  = pick(Seq("k", "k", "i", "s"))
+      val key   = E.Cmp("=", column(first, name), column(outer, name))
+      val where =
+        (
+          if chance(30) then
+            List(E.Cmp("=", one, column(outer, "k")))
+          else
+            Nil
+        ) ++ List(key).filter(_ => chance(70)) ++ List(atom(cols)).filter(_ => chance(40))
+      val correlated =
+        if where.exists(E.Cmp("=", one, column(outer, "k")) == _) || where.contains(key) then
+          where
+        else
+          key :: where
+      def subquery(e: E): Query =
+        val s        = new Source.Table(t, fresh("s"))
+        def on(e: E) = e.transform { case E.Col(first.alias, n, ct, use) =>
+          E.Col(s.alias, n, ct, use)
+        }
+        Query(
+          s,
+          Some(correlated.map(on).reduceLeft(E.And(_, _))),
+          Body.Select(List(fresh("c") -> on(e)), false)
+        )
+      val e      = item
+      val values = List(e, item).map(x => E.Scalar(subquery(x), x.t))
+      val exists = E.Exists(subquery(item), r.nextBoolean())
+      val cond   =
+        r.nextInt(4) match
+          case 0 =>
+            Some(exists)
+          case 1 =>
+            Some(E.Or(atom(outer.columns), exists))
+          case 2 =>
+            Some(E.IsNull(values.head, r.nextBoolean()))
+          case _ =>
+            None
+      Query(
+        outer,
+        cond,
+        Body.Select(
+          List(fresh("c") -> column(outer, "id")) ++ values.map(fresh("c") -> _) ++
+            List(fresh("c") -> exists).filter(_ => chance(40)),
+          false
+        )
+      )
+
+    end aggregated
 
     /** One aggregation, in FROM and again in an IN subquery that keeps some of its groups */
     private def sameGroups(): Query =

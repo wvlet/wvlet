@@ -264,6 +264,8 @@ class WvletFlow(table: (String, String) => Option[String]):
             s"(from ${from} where ${expr(q.where.get)}\nselect ${agg(a)} as ${n})"
           case _ =>
             s"(${subquery(q)})"
+      case E.Aggregated(a) =>
+        agg(a)
       case E.TryCast(_, _) =>
         throw NoForm
       case E.LikeEscape(x, p, esc, neg) =>

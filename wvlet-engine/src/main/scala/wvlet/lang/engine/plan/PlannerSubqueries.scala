@@ -22,6 +22,8 @@ import wvlet.lang.engine.vector.*
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
 
+import scala.util.control.NonFatal
+
 /**
   * The filters and subqueries of [[Planner]]: conjunct splitting and OR factoring, IN / EXISTS /
   * scalar subqueries bound at plan time, and their decorrelation into joins ([[correlatedJoin]],
@@ -350,6 +352,14 @@ trait PlannerSubqueries:
           )
       b.join(p, body, kind, lk, rk, res.reduceOption((x, y) => AndExpr(x, y)), buildLeft)
     s match
+      case SubqueryConjunct.Exists(_, negate) if aggregates(items, innerSchema) =>
+        // One row for every outer row, whatever the body has. Bind the conditions to reject unknown
+        // columns
+        residual(innerSchema)
+        if negate then
+          b.filter(p, Const(false, PType.Bool))
+        else
+          p
       case SubqueryConjunct.Exists(_, negate) =>
         val kind =
           if negate then
@@ -374,7 +384,13 @@ trait PlannerSubqueries:
               (proj, innerSchema.size)
             case None =>
               (inner, 0)
-        val vs     = b.op(valued).schema
+        val vs = b.op(valued).schema
+        requireOneColumn(
+          if items.isDefined then
+            vs.size - valueIdx
+          else
+            vs.size
+        )
         val target = lb.bind(a)
         val t      = PType.common(target.ptype, vs(valueIdx).ptype)
         val x      = castExpr(target, t)
@@ -430,7 +446,8 @@ trait PlannerSubqueries:
     val keyNames   = pairs.indices.map(_ => hiddenName("k"))
     val innerKeys  = pairs.map(p => ib.bind(p._1)).toIndexedSeq
     val aggCtx     = AggContext(innerScope, keyNames, innerKeys)
-    val item       = items
+    items.foreach(its => requireOneColumn(its.size))
+    val item = items
       .flatMap(_.headOption)
       .getOrElse {
         throw StatusCode.NOT_IMPLEMENTED.newException("A scalar subquery needs a select item")
@@ -455,7 +472,14 @@ trait PlannerSubqueries:
     val joined = b.join(outer, proj, JoinKind.Left, lk, rk, None, buildLeft = false)
     val empty  =
       if aggCtx.callsAggregate then
-        emptyGroupValue(innerSchema, innerKeys, calls, aggCtx.outputSchema, value)
+        emptyGroupValue(
+          innerSchema,
+          innerKeys,
+          calls,
+          aggCtx.outputSchema,
+          value,
+          perRow = callsVolatile(item)
+        )
       else
         None
     empty match
@@ -485,15 +509,17 @@ trait PlannerSubqueries:
   end decorrelateScalar
 
   /**
-    * The value of an aggregating scalar subquery over a group without rows, computed at plan time:
-    * None when it is NULL
+    * The value of an aggregating scalar subquery over a group without rows: None when it is NULL.
+    * It is a constant computed at plan time, or, with `perRow` (the item calls `random()`) and when
+    * computing it fails (no row may need it), the item over the calls' values, evaluated per row
     */
   private[plan] def emptyGroupValue(
       inputSchema: Schema,
       keys: IndexedSeq[VExpr],
       calls: IndexedSeq[AggCall],
       aggSchema: Schema,
-      value: VExpr
+      value: VExpr,
+      perRow: Boolean
   ): Option[VExpr] =
     val callFields = aggSchema.fields.drop(keys.size)
     val global     = HashAggOp(
@@ -514,16 +540,68 @@ trait PlannerSubqueries:
       } ++ callFields.indices.map(i => ColRef(i, callFields(i).ptype, callFields(i).name)),
       aggSchema
     )
-    val result = Operator.materialize(
-      ProjectOp(row, IndexedSeq(value), Schema(IndexedSeq(Field("v", value.ptype))))
+    val input              = Operator.materialize(row)
+    def substituted: VExpr = VExprs.mapRefs(
+      value,
+      c => Const(input.columns(c.index).get(0), c.ptype)
     )
-    val v = result.columns(0)
-    if result.size == 0 || v.isNull(0) then
-      None
+    if perRow then
+      Some(substituted)
     else
-      Some(Const(v.get(0), value.ptype))
+      try
+        val result = Operator.materialize(
+          ProjectOp(
+            BatchesOp(aggSchema, Seq(input)),
+            IndexedSeq(value),
+            Schema(IndexedSeq(Field("v", value.ptype)))
+          )
+        )
+        val v = result.columns(0)
+        if v.isNull(0) then
+          None
+        else
+          Some(Const(v.get(0), value.ptype))
+      catch
+        case NonFatal(_) =>
+          Some(substituted)
 
   end emptyGroupValue
+
+  /**
+    * Whether a subquery's select items aggregate: without GROUP BY, it then returns one row, also
+    * over no rows
+    */
+  private def aggregates(items: Option[List[Attribute]], input: Schema): Boolean = items.exists(
+    _.exists { item =>
+      val ctx = AggContext(BindScope(input), IndexedSeq.empty, IndexedSeq.empty)
+      try
+        Binder(this, BindScope(Schema.empty), Some(ctx)).bind(item)
+        ctx.callsAggregate
+      catch
+        case NonFatal(_) =>
+          // `*`, or an item that reads an outer column
+          ctx.callsAggregate || Binder.containsAggregate(item)
+    }
+  )
+
+  /** A scalar subquery, or one compared by IN, returns one column */
+  private[engine] def requireOneColumn(n: Int): Unit =
+    if n > 1 then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(s"The subquery returns ${n} columns, where one is expected")
+
+  /** `outer` with a column that is true, for an EXISTS that holds for every row */
+  private def alwaysMarked[P](b: AggPlanBuilder[P], outer: P): (P, String) =
+    val schema   = b.op(outer).schema
+    val markName = hiddenName("exists")
+    val marked   = b.project(
+      outer,
+      schema.fields.indices.map(i => ColRef(i, schema(i).ptype, schema(i).name)) :+
+        Const(true, PType.Bool),
+      Schema(schema.fields :+ Field(markName, PType.Bool))
+    )
+    (marked, markName)
 
   /**
     * A correlated EXISTS as a boolean column: left join `outer` with the distinct correlation keys
@@ -536,10 +614,14 @@ trait PlannerSubqueries:
       plan: Relation => P,
       filtered: Filter => P
   ): (P, String) =
-    val outerSchema            = b.op(outer).schema
-    val (inner, correlated, _) = planCorrelated(sub, plan, filtered)
-    val innerSchema            = b.op(inner).schema
-    val (pairs, rest)          = correlationKeys(correlated, innerSchema, outerSchema)
+    val outerSchema                = b.op(outer).schema
+    val (inner, correlated, items) = planCorrelated(sub, plan, filtered)
+    val innerSchema                = b.op(inner).schema
+    if aggregates(items, innerSchema) then
+      // One row for every outer row
+      correlated.foreach(residualBinder(outerSchema, innerSchema).bind)
+      return alwaysMarked(b, outer)
+    val (pairs, rest) = correlationKeys(correlated, innerSchema, outerSchema)
     if rest.nonEmpty || pairs.isEmpty then
       throw StatusCode
         .NOT_IMPLEMENTED
@@ -585,7 +667,8 @@ trait PlannerSubqueries:
 
   private[plan] def evalScalarSubquery(sub: Relation): VExpr =
     val op = Planner.nested(this).plan(sub)
-    val b  = Operator.materialize(op)
+    requireOneColumn(op.schema.size)
+    val b = Operator.materialize(op)
     if b.size > 1 then
       throw StatusCode.INVALID_ARGUMENT.newException("A scalar subquery returned more than one row")
     val t = op.schema.fields.headOption.map(_.ptype).getOrElse(PType.Null)
@@ -598,7 +681,8 @@ trait PlannerSubqueries:
 
   /** IN (subquery) in a non-filter position: an uncorrelated value set */
   def bindInSubquery(binder: Binder, a: Expression, sub: Relation, negate: Boolean): VExpr =
-    val op     = Planner.nested(this).plan(sub)
+    val op = Planner.nested(this).plan(sub)
+    requireOneColumn(op.schema.size)
     val b      = Operator.materialize(op)
     val target = binder.bind(a)
     val t      = PType.common(target.ptype, op.schema(0).ptype)

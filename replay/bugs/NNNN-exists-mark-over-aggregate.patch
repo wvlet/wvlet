@@ -1,0 +1,11 @@
+--- a/wvlet-engine/src/main/scala/wvlet/lang/engine/plan/PlannerSubqueries.scala
++++ b/wvlet-engine/src/main/scala/wvlet/lang/engine/plan/PlannerSubqueries.scala
+@@ -617,7 +617,7 @@
+     val outerSchema                = b.op(outer).schema
+     val (inner, correlated, items) = planCorrelated(sub, plan, filtered)
+     val innerSchema                = b.op(inner).schema
+-    if aggregates(items, innerSchema) then
++    if false && aggregates(items, innerSchema) then
+       // One row for every outer row
+       correlated.foreach(residualBinder(outerSchema, innerSchema).bind)
+       return alwaysMarked(b, outer)

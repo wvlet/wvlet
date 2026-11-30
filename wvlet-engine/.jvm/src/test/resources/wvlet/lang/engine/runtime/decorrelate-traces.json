@@ -7,6 +7,15 @@
   {"where": "(c = a) and (d = b)", "existsRows": [[4, 5]], "notExistsRows": [[1, 10], [1, 10], [2, null], [null, 30], [3, 40]]},
   {"where": "(c = a) and (not (d = 100))", "existsRows": [[2, null], [4, 5]], "notExistsRows": [[1, 10], [1, 10], [null, 30], [3, 40]]},
   {"where": "((c = a) or (d = b))", "existsRows": [[1, 10], [1, 10], [2, null], [null, 30], [3, 40], [4, 5]], "notExistsRows": []}
+], "existsAggregate": [
+  {"where": "(c = a)", "existsRows": [[1, 10], [1, 10], [2, null], [null, 30], [3, 40], [4, 5]], "notExistsRows": []},
+  {"where": "(c = a) and (b < d)", "existsRows": [[1, 10], [1, 10], [2, null], [null, 30], [3, 40], [4, 5]], "notExistsRows": []},
+  {"where": "(c = a) and (d is not null)", "existsRows": [[1, 10], [1, 10], [2, null], [null, 30], [3, 40], [4, 5]], "notExistsRows": []},
+  {"where": "(b < d)", "existsRows": [[1, 10], [1, 10], [2, null], [null, 30], [3, 40], [4, 5]], "notExistsRows": []},
+  {"where": "(d = b)", "existsRows": [[1, 10], [1, 10], [2, null], [null, 30], [3, 40], [4, 5]], "notExistsRows": []},
+  {"where": "(c = a) and (d = b)", "existsRows": [[1, 10], [1, 10], [2, null], [null, 30], [3, 40], [4, 5]], "notExistsRows": []},
+  {"where": "(c = a) and (not (d = 100))", "existsRows": [[1, 10], [1, 10], [2, null], [null, 30], [3, 40], [4, 5]], "notExistsRows": []},
+  {"where": "((c = a) or (d = b))", "existsRows": [[1, 10], [1, 10], [2, null], [null, 30], [3, 40], [4, 5]], "notExistsRows": []}
 ], "in": [
   {"target": "a", "value": "c", "where": "", "rows": [[1, 10], [1, 10], [2, null], [3, 40], [4, 5]]},
   {"target": "a", "value": "c", "where": "(b < d)", "rows": [[1, 10], [1, 10]]},

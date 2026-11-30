@@ -68,6 +68,12 @@ def existsWheres : List (List Cond) :=
   , [.eq c a, .not (.eq d (int 100))]
   , [.or (.eq c a) (.eq d b)] ]
 
+/-- The rows of an EXISTS over an aggregation with the WHERE, whatever it aggregates. -/
+def jaggregate (ws : List Cond) : String :=
+  jobj [ ("where", jwhere ws)
+       , ("existsRows", jarr ((planExistsAggregate false ls).map jrow))
+       , ("notExistsRows", jarr ((planExistsAggregate true ls).map jrow)) ]
+
 def jexists (ws : List Cond) : String :=
   jobj [ ("where", jwhere ws)
        , ("existsRows", jarr ((planExists L R ws false ls rs).map jrow))
@@ -147,6 +153,7 @@ def fixture : String :=
   jobj [ ("left", jarr (leftRows.map fun r => jarr (r.map jvalue)))
        , ("right", jarr (rightRows.map fun r => jarr (r.map jvalue)))
        , ("exists", "[\n  " ++ ",\n  ".intercalate (existsWheres.map jexists) ++ "\n]")
+       , ("existsAggregate", "[\n  " ++ ",\n  ".intercalate (existsWheres.map jaggregate) ++ "\n]")
        , ("in", "[\n  " ++ ",\n  ".intercalate (inCases.map jin) ++ "\n]")
        , ("marks", "[\n  " ++ ",\n  ".intercalate (markWheres.map jmark) ++ "\n]")
        , ("pushdownLeft", jarr (Pushdown.Traces.leftRows.map fun r => jarr (r.map jvalue)))

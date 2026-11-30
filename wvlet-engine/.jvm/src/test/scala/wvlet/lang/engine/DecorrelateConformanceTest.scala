@@ -195,6 +195,25 @@ class DecorrelateConformanceTest extends UniTest:
       joinKinds(notExists) shouldBe Seq(JoinKind.Anti)
   }
 
+  test("return the model's rows for EXISTS over an aggregation without a join") {
+    val cases = arr(fixture("existsAggregate")).map(obj)
+    cases.size shouldBe 8
+    for
+      c    <- cases
+      item <- Seq("count(*)", "coalesce(max(d), 0)", "sum(d) is null")
+    do
+      val w         = str(c("where"))
+      val e         = s"exists { ${body(w, s" select (${item})")} }"
+      val exists    = s"${outer} where ${e}"
+      val notExists = s"${outer} where not ${e}"
+      check(exists, c("existsRows"))
+      check(notExists, c("notExistsRows"))
+      joinKinds(exists) shouldBe Nil
+      // As a mark: true for every row
+      check(s"${outer} where a = 99 or ${e}", c("existsRows"))
+      checkRows(s"${outer} select a, b, ${e} as e", rows(c("existsRows")).map(_ :+ "true"))
+  }
+
   test("return the model's rows for IN conjuncts as semi joins") {
     val cases = arr(fixture("in")).map(obj)
     cases.size shouldBe 5

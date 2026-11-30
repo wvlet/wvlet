@@ -191,6 +191,8 @@ object OracleSql:
           ex
       case E.Scalar(q, _) =>
         s"(${print(q)})"
+      case E.Aggregated(a) =>
+        agg(a)
       case E.TryCast(x, to) =>
         s"try_cast(${expr(x)} as ${to.sql})"
       case E.Window(f, args, partition, order, frame, t, ignore) =>

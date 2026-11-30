@@ -416,7 +416,12 @@ object Binder:
       case s: InterpolatedString if isSqlTemplate(s) =>
         val (parsed, args) = parseTemplate(s.parts)
         containsAggregate(parsed) || args.values.exists(containsAggregate)
-      case _: SubQueryExpression | _: Exists | _: InRelation | _: NotInRelation =>
+      case in: InRelation =>
+        // Of the compared value, not of the subquery
+        containsAggregate(in.a)
+      case in: NotInRelation =>
+        containsAggregate(in.a)
+      case _: SubQueryExpression | _: Exists =>
         false
       case a: AllColumns =>
         false
