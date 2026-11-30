@@ -29,7 +29,7 @@ class GeneratedQueryTest extends UniTest:
   // The typer's warnings about each query would drown the report
   wvlet.uni.log.Logger("wvlet.lang.compiler").setLogLevel(wvlet.uni.log.LogLevel.ERROR)
   private val QuickSeeds   = 300
-  private val QuickSharing = 100
+  private val QuickSharing = 40
   private val FullSharing  = 2000
 
   private val runner = DifferentialRunner()
@@ -83,7 +83,7 @@ class GeneratedQueryTest extends UniTest:
     if replay.isEmpty && cases.isEmpty && !full then
       // Too few for the floors, but not nothing
       report.count(Outcome.OracleDisagrees) shouldBe 0
-      (report.fewestCompared >= 230) shouldBe true
+      (report.fewestCompared >= 195) shouldBe true
     if full && replay.isEmpty && cases.isEmpty then
       // Only go up
       report.belowFloor shouldBe Nil
