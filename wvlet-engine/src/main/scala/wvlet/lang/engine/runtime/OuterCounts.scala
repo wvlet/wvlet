@@ -61,7 +61,7 @@ private[runtime] object OuterCounts:
           a.keys.forall(_.refs.subsetOf(pIds)) &&
             a.calls.forall(c => isRowCount(c) || countedColumn(c).exists(nCols.contains)) &&
             conds.forall(c => c.refs.subsetOf(nCols.keySet) && Selection.isSafe(c.expr)) &&
-            EagerAggregation.retained(p, options)
+            EqualKeys.mergeable(n.output, nk) && EagerAggregation.retained(p, options)
         if !applies then
           None
         else

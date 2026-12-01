@@ -82,7 +82,7 @@ object SelfJoinAggregate:
           ),
           BExpr(Compare(CmpOp.Ne, ref(minX), ref(maxX)))
         )
-        if inSet && needed.subsetOf(Set(m.leftKey.id)) then
+        if inSet && needed.subsetOf(Set(m.leftKey.id)) && EqualKeys.isExact(k.ptype) then
           // The distinct keys of T ⋉ T are those of the groups, under the left key column
           Project(groups, IndexedSeq(BExpr(ref(key))), IndexedSeq(m.leftKey))
         else

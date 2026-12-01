@@ -14,6 +14,7 @@
 package wvlet.lang.engine.plan
 
 import wvlet.lang.api.Span.NoSpan
+import wvlet.lang.engine.runtime.EqualKeys
 import wvlet.lang.engine.exec.Aggregates
 import wvlet.lang.engine.exec.MemoryContext
 import wvlet.lang.engine.vector.PType
@@ -362,6 +363,11 @@ private[engine] object InSubqueryAggregates extends LogSupport:
     val names       = aggregated.keySet.toSet + key
     val ok          =
       !unsafe && aggregated.nonEmpty && targetIsKey && tableColumns.contains(key) &&
+        // The groups hold one row per key, of which the query may read any expression
+        source
+          .schema
+          .fields
+          .exists(f => f.name.equalsIgnoreCase(key) && EqualKeys.isExact(f.ptype)) &&
         // The table's other columns aren't read, and its column names are unique among the leaves
         plainRefs.forall(c => c == key || !tableColumns.contains(c)) &&
         !names.exists(otherColumns.contains) && !planner.hasSubquery(in.a) &&

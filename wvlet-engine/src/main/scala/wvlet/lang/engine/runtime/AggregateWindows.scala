@@ -248,7 +248,8 @@ object AggregateWindows extends Pass:
   ): Option[RuntimePlan] =
     for
       (agg, bOut) <- peel(b)
-      if agg.keys.nonEmpty && agg.keys.forall(_.expr.isInstanceOf[ColRef])
+      if agg.keys.nonEmpty &&
+        agg.keys.forall(k => k.expr.isInstanceOf[ColRef] && EqualKeys.isExact(k.expr.ptype))
       if agg
         .calls
         .forall(c =>

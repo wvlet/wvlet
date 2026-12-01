@@ -166,7 +166,10 @@ object LateColumns extends Pass:
           else
             val keyCols = at.map(i => cols.find(_._2.pos == i))
             Option.when(
-              keyCols.forall(_.isDefined) && keyCols.forall(c => t.joinKeys.contains(c.get._2))
+              keyCols.forall(_.isDefined) &&
+                keyCols.forall(c =>
+                  t.joinKeys.contains(c.get._2) && EqualKeys.isExact(c.get._1.ptype)
+                )
             )(keyCols.flatten.toIndexedSeq)
         }
         .nextOption()

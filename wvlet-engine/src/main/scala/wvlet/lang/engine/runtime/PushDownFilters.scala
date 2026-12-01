@@ -42,7 +42,7 @@ import scala.util.control.NonFatal
   *
   *   - through a projection, substituting the projected expressions (when they are deterministic),
   *     a sort without a limit, and an aggregation with grouping keys when the conjunct reads only
-  *     the keys;
+  *     the keys and has one value per group ([[EqualKeys]], as for the groupings below);
   *   - into the preserved input of a LEFT or RIGHT join, when the conjunct reads only that input,
   *     and into the left input of a semi or anti join. With `join_key_filters`, a conjunct over
   *     that input's hash join keys also filters the other input, over the matching keys there;
@@ -163,9 +163,11 @@ object PushDownFilters extends Pass:
           moved(conds)
           withChild(s, push(child, conds))
         case a @ Aggregate(child, keys, _, columns) if keys.nonEmpty =>
-          // Group key columns come first
+          // Group key columns come first. Every row of a group must give a conjunct the same value
           val byId      = keys.indices.map(i => columns(i).id -> keys(i).expr).toMap
-          val (in, out) = conds.partition(_.refs.forall(id => byId.get(id).exists(isDeterministic)))
+          val (in, out) = conds.partition(c =>
+            EqualKeys.sameValue(c.expr) && c.refs.forall(id => byId.get(id).exists(isDeterministic))
+          )
           moved(in)
           val pushed = in.map(_.substitute(r => byId(ColumnId(r.index))))
           filter(withChild(a, push(child, pushed)), out)
@@ -265,14 +267,17 @@ object PushDownFilters extends Pass:
           else
             InnerJoins(newInputs, withImplied)
         case Union(_, _) | SetOp(_, _, _, _, _) =>
-          // For INTERSECT and EXCEPT, rows equal under the set comparison give a conjunct the
-          // same value, so filtering both inputs keeps the result. An input narrower than the
+          // For INTERSECT and EXCEPT, rows equal under the set comparison must give a conjunct the
+          // same value, so that filtering both inputs keeps the result. An input narrower than the
           // output keeps the conjuncts above
           val columns   = p.output
           val pos       = columns.indices.map(i => columns(i).id.value -> i).toMap
           val (in, out) =
             if p.children.forall(_.output.size >= columns.size) then
-              conds.partition(_.refs.forall(id => pos.contains(id.value)))
+              conds.partition(c =>
+                c.refs.forall(id => pos.contains(id.value)) &&
+                  (p.isInstanceOf[Union] || EqualKeys.sameValue(c.expr))
+              )
             else
               (Nil, conds)
           moved(in)
@@ -281,13 +286,16 @@ object PushDownFilters extends Pass:
             out
           )
         case d @ Distinct(child) =>
-          moved(conds)
-          withChild(d, push(child, conds))
+          val (in, out) = conds.partition(c => EqualKeys.sameValue(c.expr))
+          moved(in)
+          filter(withChild(d, push(child, in)), out)
         case w @ Window(child, calls, _) =>
           // A conjunct over columns every call partitions by removes whole partitions, so the
           // window values of the other rows stay the same
           val keys = calls.map(_.partitionColumns).reduceOption(_ intersect _).getOrElse(Set.empty)
-          val (in, rest) = conds.partition(_.refs.subsetOf(keys))
+          val (in, rest) = conds.partition(c =>
+            c.refs.subsetOf(keys) && EqualKeys.sameValue(c.expr)
+          )
           moved(in)
           if rest.isEmpty || !windowPartitions then
             filter(withChild(w, push(child, in)), rest)

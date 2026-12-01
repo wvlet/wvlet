@@ -87,7 +87,7 @@ object ReduceWindowKeys extends Pass:
         val cols =
           known
             .collect {
-              case r: ColRef if r.ptype != PType.Float64 =>
+              case r: ColRef if EqualKeys.isExact(r.ptype) =>
                 ColumnId(r.index)
             }
             .toSet
@@ -193,6 +193,6 @@ object ReduceWindowKeys extends Pass:
 
   /** Values equal to k are the same value: not floating-point, whose -0.0 equals 0.0 */
   private def isExact(c: ColRef, k: Const): Boolean =
-    k.value != null && c.ptype == k.ptype && c.ptype != PType.Float64
+    k.value != null && c.ptype == k.ptype && EqualKeys.isExact(c.ptype)
 
 end ReduceWindowKeys
