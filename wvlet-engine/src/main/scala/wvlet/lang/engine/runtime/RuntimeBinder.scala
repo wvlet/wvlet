@@ -768,8 +768,8 @@ class RuntimeBinder(planner: Planner):
     * column `v`, cast to their common type
     */
   private def inKeys(target: VExpr, v: Field): (VExpr, VExpr) =
-    val t = PType.common(target.ptype, v.ptype)
-    (planner.castExpr(target, t), planner.castExpr(ColRef(0, v.ptype, v.name), t))
+    val t = PType.compared(target.ptype, v.ptype)
+    (planner.comparedIn(target, t), planner.comparedIn(ColRef(0, v.ptype, v.name), t))
 
   /**
     * The values of a NOT IN subquery, a constant decided at plan time, or None when one is NULL (no

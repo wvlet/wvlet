@@ -749,6 +749,13 @@ class Binder(
           stackTrace = !planner.enabled(Optimization.PlanningMemo)
         )
 
+  // `e` in the type PType.compared gave: a boolean beside a number is an integer first
+  private def comparedIn(e: VExpr, t: PType): VExpr =
+    if e.ptype == PType.Bool && t.isNumeric then
+      castTo(castTo(e, PType.Int32), t)
+    else
+      castTo(e, t)
+
   private def castTo(e: VExpr, t: PType): VExpr =
     if e.ptype == t then
       e
@@ -1233,8 +1240,8 @@ class Binder(
         fail(t.toDataType.typeName.name)
 
   private def unifyPair(l: VExpr, r: VExpr): (VExpr, VExpr) =
-    val t = PType.common(l.ptype, r.ptype)
-    (castTo(l, t), castTo(r, t))
+    val t = PType.compared(l.ptype, r.ptype)
+    (comparedIn(l, t), comparedIn(r, t))
 
   private def compare(op: CmpOp, left: Expression, right: Expression): VExpr =
     val l = bind(left)
@@ -1246,13 +1253,13 @@ class Binder(
         case (PType.AnyT, _) | (_, PType.AnyT) =>
           PType.AnyT
         case (a, b) =>
-          PType.common(a, b)
+          PType.compared(a, b)
     if t == PType.AnyT then
       Compare(op, l, r)
     else if unwrapCasts then
-      BoundExprSimplifier.unwrapCompare(op, castTo(l, t), castTo(r, t), roundLiterals)
+      BoundExprSimplifier.unwrapCompare(op, comparedIn(l, t), comparedIn(r, t), roundLiterals)
     else
-      Compare(op, castTo(l, t), castTo(r, t))
+      Compare(op, comparedIn(l, t), comparedIn(r, t))
 
   def bindArith(op: BinaryExprType, l: VExpr, r: VExpr): VExpr =
     val aop =
@@ -1467,10 +1474,10 @@ class Binder(
 
   private def bindInItems(target: VExpr, items: List[Expression], negate: Boolean): VExpr =
     val bound = items.map(bindExpr)
-    val t     = bound.map(_.ptype).foldLeft(target.ptype)(PType.common)
-    val tgt   = castTo(target, t)
+    val t     = PType.comparedOf(target.ptype +: bound.map(_.ptype))
+    val tgt   = comparedIn(target, t)
     if bound.forall(_.isInstanceOf[Const]) then
-      val values    = bound.map(b => castTo(b, t).asInstanceOf[Const].value)
+      val values    = bound.map(b => comparedIn(b, t).asInstanceOf[Const].value)
       val hasNull   = values.contains(null)
       val set       = values.filter(_ != null).toSet
       val unwrapped =
@@ -1480,7 +1487,7 @@ class Binder(
           None
       unwrapped.getOrElse(InList(tgt, set, hasNull, negate))
     else
-      InExprs(tgt, bound.map(b => castTo(b, t)), negate)
+      InExprs(tgt, bound.map(b => comparedIn(b, t)), negate)
 
   private def tupleElements(e: Expression): List[Expression] =
     unwrapArg(e) match
