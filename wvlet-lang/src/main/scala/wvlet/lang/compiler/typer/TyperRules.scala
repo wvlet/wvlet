@@ -17,6 +17,7 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.MethodSymbolInfo
 import wvlet.lang.compiler.Symbol
+import wvlet.lang.compiler.ValSymbolInfo
 import wvlet.lang.compiler.analyzer.FunctionInliner
 import wvlet.lang.model.plan.*
 import wvlet.lang.model.expr.*
@@ -126,11 +127,26 @@ object TyperRules:
         .fields
         .find(_.name.name == id.unquotedValue)
         .orElse(ctx.inputType.find(_.name == id.fullName))
+      // GenSQL puts the arguments in place of the names in a model's body before the body is typed
+      // again, so a name left there isn't one of them. A relation stays, as the name of its rows
+      def isModelArgument(sym: Symbol): Boolean =
+        !sym.isCompleting && (
+          sym.symbolInfo match
+            case v: ValSymbolInfo =>
+              v.isModelArgument && !v.dataType.isInstanceOf[RelationType]
+            case _ =>
+              false
+        )
+      // A column of unknown type can't say more than the argument does
+      def hasKnownType(t: DataType): Boolean = t.isResolved && t != DataType.AnyType
       ctx.findSymbolByName(id.toTermName) match
         case Some(sym) =>
           val shadowingColumn =
             if isFunctionDef(sym) then
               inputColumn
+            else if isModelArgument(sym) then
+              // Whatever the parameters of the models that read this one are called
+              inputColumn.filter(c => hasKnownType(c.dataType))
             else
               None
           shadowingColumn match

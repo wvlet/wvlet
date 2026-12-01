@@ -265,6 +265,8 @@ class NameLookupConformanceTest extends UniTest:
         )
       case "value" =>
         ValSymbolInfo(Symbol.NoSymbol, sym, n0, LongType, one, unit)
+      case "argument" =>
+        ValSymbolInfo(Symbol.NoSymbol, sym, n0, LongType, one, unit, isModelArgument = true)
       case "tableValue" =>
         ValSymbolInfo(
           Symbol.NoSymbol,
@@ -320,10 +322,15 @@ class NameLookupConformanceTest extends UniTest:
     identifiers.foreach { c =>
       val scope = Scope.newScope(0)
       val input =
-        if c.bool("column") then
-          List(NamedType(n0, IntType))
-        else
-          Nil
+        c.str("column") match
+          case "typed" =>
+            List(NamedType(n0, IntType))
+          case "untyped" =>
+            List(NamedType(n0, DataType.UnknownType))
+          case "none" =>
+            Nil
+          case other =>
+            fail(s"Unknown column: ${other}")
       val ctx = Context(global = newGlobal, scope = scope).withInputType(
         SchemaType(None, Name.typeName("input"), input)
       )
@@ -336,7 +343,7 @@ class NameLookupConformanceTest extends UniTest:
       clue(s"case ${c}") {
         c.str("result") match
           case "column" =>
-            id.tpe shouldBe IntType
+            id.tpe shouldBe input.head.dataType
             id.symbol shouldBe Symbol.NoSymbol
           case "symbol" =>
             (id.symbol eq sym.get) shouldBe true
@@ -346,6 +353,40 @@ class NameLookupConformanceTest extends UniTest:
             fail(s"Unknown identifier result: ${other}")
       }
     }
+  }
+
+  private def identify(column: DataType, argument: DataType): (Identifier, Symbol) =
+    val scope = Scope.newScope(0)
+    val sym   = Symbol(1, NoSpan)
+    sym.symbolInfo = ValSymbolInfo(
+      Symbol.NoSymbol,
+      sym,
+      n0,
+      argument,
+      one,
+      CompilationUnit.empty,
+      isModelArgument = true
+    )
+    scope.add(n0, sym)
+    val id = UnquotedIdentifier("n0", NoSpan)
+    TyperRules.identifierRules(using
+      Context(global = newGlobal, scope = scope).withInputType(
+        SchemaType(None, Name.typeName("input"), List(NamedType(n0, column)))
+      )
+    )(id)
+    (id, sym)
+
+  // The model leaves relations and the type any out of the arguments and columns it knows
+  test("a relation argument is the name of its rows, also beside a column of that name") {
+    val (id, sym) = identify(IntType, rowSchema)
+    (id.symbol eq sym) shouldBe true
+    id.tpe shouldBe rowSchema
+  }
+
+  test("a column of type any doesn't shadow a model argument") {
+    val (id, sym) = identify(DataType.AnyType, LongType)
+    (id.symbol eq sym) shouldBe true
+    id.tpe shouldBe LongType
   }
 
   test("replay relation names") {
