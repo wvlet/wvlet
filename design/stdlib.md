@@ -1,6 +1,6 @@
 # Standard library and function catalogs
 
-This page owns the stdlib (`wvlet-stdlib/module/standard/*.wv`), the per-engine function catalogs generated from it, and the docs page that lists it. Function naming follows [the stdlib naming ADR](../adr/2026-11-23-stdlib-function-naming.md): the stdlib is Wvlet's engine-neutral function contract, so new functions get stdlib names, not engine-specific ones. In aggregations the grouped column is the receiver (`product.max_by(amount)`): don't add `_.f(column)` overloads, as `_` is the group of rows and takes no column. Naming rules added since the ADR go on this page.
+This page owns the stdlib (`wvlet-stdlib/module/standard/*.wv`), the per-engine function catalogs generated from it, and the docs page that lists it. Function naming follows [the stdlib naming ADR](../adr/2026-11-23-stdlib-function-naming.md): the stdlib is Wvlet's engine-neutral function contract, so new functions get stdlib names, not engine-specific ones. In aggregations the grouped column is the receiver (`product.max_by(amount)`): don't add `_.f(column)` overloads, as `_` is the group of rows and takes no column. The rules and names of later families go on this page, not into the ADR.
 
 ## Freshness gates
 
