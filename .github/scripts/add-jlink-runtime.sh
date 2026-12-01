@@ -51,7 +51,7 @@ fi
 # Fail when a jar needs a JDK module that the runtime leaves out, so that a new dependency breaks
 # this build instead of failing with NoClassDefFoundError on a user's machine
 # jdeps prints "<jar or module> -> <module>" per dependency; a jdeps error fails this assignment
-# (set -e). Modular jars (Arrow) require other jars by module name, so pass them on a module path.
+# (set -e). Modular jars (Caffeine) require other jars by module name, so pass them on a module path.
 # Scala jars (*_3-*.jar) stay off it: "_3" makes an invalid automatic module name, and no module
 # requires them.
 modules_dir="${work}/module-path"
