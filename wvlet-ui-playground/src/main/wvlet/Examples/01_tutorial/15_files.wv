@@ -1,7 +1,7 @@
 -- %% [markdown]
 -- # Files from URLs
 --
--- Read Parquet, JSON, and CSV files on the web by their URL. The playground downloads a file when a query first reads it, and keeps it until you reload the page.
+-- Read Parquet, JSON, and CSV files and Iceberg tables on the web by their URL. The playground downloads a file when a query first reads it, and keeps it until you reload the page.
 -- %% [markdown]
 -- ## Parquet
 --
@@ -69,6 +69,27 @@ agg
   (unlock_fee + per_minute * minutes).sum.round(2) as revenue
 order by revenue desc
 -- %% [markdown]
+-- ## Iceberg tables
+--
+-- An Apache Iceberg table keeps its rows in many files. Give the URL of one of its metadata files, `metadata/*.metadata.json`: the playground reads from it which files the table has, and downloads them. This table has a data file per bike type and quarter, and files that mark rows as deleted.
+-- %%
+from 'https://wvlet.org/wvlet/playground/data/repairs/metadata/v3.metadata.json'
+group by bike_type
+agg
+  _.count as repairs,
+  cost.sum as total_cost
+order by total_cost desc
+-- %% [markdown]
+-- Each change of a table writes a new metadata file, so an older one reads the table as it was. `v3` deleted the `test` rows of `v2`.
+-- %%
+from 'https://wvlet.org/wvlet/playground/data/repairs/metadata/v2.metadata.json' as v2
+where v2.repair_id not in (
+  from 'https://wvlet.org/wvlet/playground/data/repairs/metadata/v3.metadata.json'
+  select repair_id
+)
+group by part
+agg _.count as deleted_rows
+-- %% [markdown]
 -- ## Your own files
 --
--- Replace the URL with any `https://` link that ends with `.parquet`, `.json`, `.jsonl`, `.csv`, or `.tsv`, up to 64 MB. The browser asks the site for permission (CORS): files on GitHub (`raw.githubusercontent.com`), Hugging Face, and jsDelivr allow it, and many other sites don't. The `wvlet` command line has no such limits, and also reads local files and `s3://` paths.
+-- Replace the URL with any `https://` link that ends with `.parquet`, `.json`, `.jsonl`, `.csv`, or `.tsv`, up to 64 MB, or the URL of an Iceberg table's metadata file. The browser asks the site for permission (CORS): files on GitHub (`raw.githubusercontent.com`), Hugging Face, and jsDelivr allow it, and many other sites don't. The `wvlet` command line has no such limits, and also reads local files and `s3://` paths.

@@ -47,6 +47,21 @@ agg _.count as rides
 
 The page downloads the whole file when a query first reads it, and keeps it until you reload. Files can be up to 64 MB. The site must allow web pages to read its files (CORS), as `raw.githubusercontent.com`, Hugging Face, and jsDelivr do, and no credentials are sent. Your browser fetches the file directly. Opening a shared notebook also downloads the files that it reads.
 
+### Iceberg tables
+
+Read an Apache Iceberg table by the URL of one of its metadata files:
+
+```wvlet
+from 'https://wvlet.org/wvlet/playground/data/repairs/metadata/v3.metadata.json'
+group by bike_type
+agg _.count as repairs
+```
+
+- The page reads the table's metadata, then downloads all of its files, up to 64 MB and 1,000 files together, before the query runs. Format versions 1 to 3 are read, with position deletes, equality deletes, and deletion vectors.
+- An older metadata file reads an older version of the table.
+- A table written to a disk or an object store and then copied to a web site works, as files are looked up next to the metadata. Files outside the table's folder are not read.
+- Data files must be Parquet. `s3://` paths, a table's folder, and signed URLs of a metadata file are not read.
+
 ## Keys
 
 | Key | Action |

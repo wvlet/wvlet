@@ -25,7 +25,6 @@ import wvlet.uni.cloud.parquet.ParquetDatasetOptions
 import wvlet.uni.cloud.parquet.ParquetException
 import wvlet.uni.cloud.parquet.ParquetFile
 import wvlet.uni.cloud.storage.ObjectInfo
-import wvlet.uni.cloud.storage.ObjectOutputStream
 import wvlet.uni.cloud.storage.ObjectStore
 import wvlet.uni.cloud.storage.ObjectUri
 import wvlet.uni.cloud.storage.StorageException
@@ -169,7 +168,9 @@ object RemoteFiles:
     slash >= 0 && rest.endsWith(".parquet") && rest.length > slash + 1 &&
     !isGlob(rest.substring(slash))
 
-  private def isGlob(path: String): Boolean = path.exists(c => c == '*' || c == '{' || c == '[')
+  private[catalog] def isGlob(path: String): Boolean = path.exists(c =>
+    c == '*' || c == '{' || c == '['
+  )
 
   /**
     * Check that this process may read the remote `path`, and that the engine can: a single Parquet
@@ -267,23 +268,28 @@ object RemoteFiles:
 
   /**
     * A glob or folder of Parquet files, or an Iceberg or Delta table, on an object store. Its
-    * metadata may name files anywhere, so the store checks every object it is asked for
+    * metadata may name files anywhere, so the store checks every object it is asked for. A URL
+    * opens only as a table that is held ([[HeldTable]])
     */
   private[catalog] def openDataset(
       path: String,
       s3: S3Settings,
       options: ParquetDatasetOptions
   ): ParquetDataset =
-    val loc   = validate(path)
-    val store =
-      loc.scheme match
-        case "s3" =>
-          ObjectStore.s3(RemoteS3.config(s3))
-        case "gs" =>
-          ObjectStore.gcs()
-        case _ =>
-          ObjectStore.azure()
-    Parquet.dataset(GuardedStore(store), path, options)
+    val loc = validate(path)
+    HeldFiles.table(path) match
+      case Some(t) =>
+        Parquet.dataset(t.store, path, options)
+      case None =>
+        val store =
+          loc.scheme match
+            case "s3" =>
+              ObjectStore.s3(RemoteS3.config(s3))
+            case "gs" =>
+              ObjectStore.gcs()
+            case _ =>
+              ObjectStore.azure()
+        Parquet.dataset(GuardedStore(store), path, options)
 
   /**
     * The error of a query for a dataset that can't be read, with nothing a store said. uni wraps
@@ -318,7 +324,7 @@ object RemoteFiles:
       def next(): A        = errors(it.next())
 
   /** A read-only store that checks each object it is asked for against the policy */
-  private[catalog] class GuardedStore(store: ObjectStore) extends ObjectStore:
+  private[catalog] class GuardedStore(store: ObjectStore) extends ReadOnlyStore:
     private def checked(uri: ObjectUri): ObjectUri =
       RemoteAccess.check(uri.toString)
       uri
@@ -337,11 +343,6 @@ object RemoteFiles:
         case e: Throwable =>
           throw RemoteHttp.error(loc, e)
 
-    private def readOnly: Nothing =
-      throw UnsupportedOperationException(
-        s"Writing to remote paths is not supported by the wvlet engine yet"
-      )
-
     override def head(uri: ObjectUri): Option[ObjectInfo] = read(uri)(store.head(uri))
     override def get(uri: ObjectUri): Array[Byte]         = read(uri)(store.get(uri))
     override def getRange(uri: ObjectUri, offset: Long, length: Long): Array[Byte] =
@@ -357,43 +358,6 @@ object RemoteFiles:
 
     override def listAsync(uri: ObjectUri, recursive: Boolean): Rx[Seq[ObjectInfo]] = store
       .listAsync(checked(uri), recursive)
-
-    override def put(uri: ObjectUri, content: Array[Byte], contentType: String): Unit = readOnly
-    override def putAsync(uri: ObjectUri, content: Array[Byte], contentType: String): Rx[Unit] =
-      readOnly
-
-    override def putIfAbsent(
-        uri: ObjectUri,
-        content: Array[Byte],
-        contentType: String
-    ): Option[String] = readOnly
-
-    override def putIfAbsentAsync(
-        uri: ObjectUri,
-        content: Array[Byte],
-        contentType: String
-    ): Rx[Option[String]] = readOnly
-
-    override def putIfMatch(
-        uri: ObjectUri,
-        content: Array[Byte],
-        version: String,
-        contentType: String
-    ): Option[String] = readOnly
-
-    override def putIfMatchAsync(
-        uri: ObjectUri,
-        content: Array[Byte],
-        version: String,
-        contentType: String
-    ): Rx[Option[String]] = readOnly
-
-    override def delete(uri: ObjectUri): Unit                                             = readOnly
-    override def deleteAsync(uri: ObjectUri): Rx[Unit]                                    = readOnly
-    override def newOutputStream(uri: ObjectUri, contentType: String): ObjectOutputStream = readOnly
-
-    override def presign(uri: ObjectUri, method: HttpMethod, expiresSeconds: Long): String =
-      readOnly
 
     override def close(): Unit = store.close()
 

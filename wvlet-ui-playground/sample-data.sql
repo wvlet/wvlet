@@ -1,5 +1,6 @@
 -- Generates the made-up files that the "Files from URLs" example reads from
 -- https://wvlet.org/wvlet/playground/data/. Run from this folder: duckdb < sample-data.sql
+-- PlaygroundTableGenerator (wvlet-engine) writes the Iceberg table, public/data/repairs
 set threads = 1;
 
 copy (

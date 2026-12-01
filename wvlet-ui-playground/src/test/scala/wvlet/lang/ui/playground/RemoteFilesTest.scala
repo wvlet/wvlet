@@ -14,6 +14,10 @@
 package wvlet.lang.ui.playground
 
 import wvlet.lang.engine.catalog.HeldFiles
+import wvlet.lang.engine.catalog.HeldTable
+import wvlet.lang.compiler.remote.RemoteAccess
+import wvlet.lang.compiler.remote.RemoteAccessPolicy
+import wvlet.uni.rx.Rx
 import wvlet.uni.test.UniTest
 
 /** Queries over files that the page downloads before it runs them */
@@ -85,6 +89,68 @@ class RemoteFilesTest extends UniTest:
     HeldFiles.isReadable("https://h/x.txt") shouldBe false
     HeldFiles.isReadable("s3://b/x.parquet") shouldBe false
     HeldFiles.isReadable("x.json") shouldBe false
+  }
+
+  test("should ask for a table by its metadata file only") {
+    val a = url("t/metadata/v1.metadata.json")
+    engine.run(s"from '${a}'").missingFiles shouldBe Seq(a)
+    HeldFiles.fail(a, "its file is not found")
+    engine.run(s"from '${a}'").error.get shouldContain "its file is not found"
+    HeldFiles.release(a)
+    engine.run(s"from '${a}'").missingFiles shouldBe Seq(a)
+    // A signed URL opens one file only, and metadata is never data
+    engine.run(s"from '${a}?token=hush'").error.get.contains("hush") shouldBe false
+    engine.run(s"from '${a}?token=hush'").missingFiles shouldBe Nil
+  }
+
+  test("should download and read the sample table, with its deletes") {
+    val site  = SampleFiles.repairs
+    val table = s"${SampleFiles.baseUrl}/repairs/metadata/v3.metadata.json"
+    def download(u: String, received: Int => Unit): Rx[Array[Byte]] =
+      received(site(u).length)
+      Rx.single(site(u))
+    HeldTable
+      .load(table, download)
+      .map { t =>
+        HeldFiles.hold(t)
+        // 6 data files, 6 of deletes, and the metadata: 1 file, 1 list, and 3 manifests
+        t.numFiles shouldBe 17
+        val q = engine.run(
+          s"from '${table}'\ngroup by part\nagg _.count as n, bike_type.count_distinct as b\norder by part"
+        )
+        q.error shouldBe None
+        q.result.get.rows.map(_.flatten.mkString(",")) shouldBe
+          IndexedSeq("brake,48,3", "chain,48,3", "light,48,3", "tire,48,3")
+      }
+  }
+
+  test("should check each file of a table against the policy") {
+    val site  = SampleFiles.repairs
+    val top   = s"${SampleFiles.baseUrl}/repairs/"
+    val table = s"${top}metadata/v3.metadata.json"
+    val asked = scala.collection.mutable.ArrayBuffer.empty[String]
+    def download(u: String, received: Int => Unit): Rx[Array[Byte]] =
+      asked += u
+      Rx.single(site(u))
+    RemoteAccess.setProcessPolicy(RemoteAccessPolicy.allowPrefixes(Seq(s"${top}metadata/")))
+    HeldTable
+      .load(table, download)
+      .map(_ => "")
+      .recover { case e: Throwable =>
+        e.getMessage
+      }
+      .map { e =>
+        RemoteAccess.setProcessPolicy(RemoteAccessPolicy.Open)
+        e shouldContain "not allowed"
+        asked.nonEmpty shouldBe true
+        asked.forall(_.startsWith(s"${top}metadata/")) shouldBe true
+        // A held table is checked again when it is read
+        val t = HeldTable.of(table, site)
+        HeldFiles.hold(t)
+        RemoteAccess.setProcessPolicy(RemoteAccessPolicy.allowPrefixes(Seq(s"${top}metadata/")))
+        try engine.run(s"from '${table}'").error.get shouldContain "not allowed"
+        finally RemoteAccess.setProcessPolicy(RemoteAccessPolicy.Open)
+      }
   }
 
 end RemoteFilesTest
