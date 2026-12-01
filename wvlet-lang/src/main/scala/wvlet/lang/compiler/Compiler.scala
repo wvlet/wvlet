@@ -103,9 +103,17 @@ case class CompilerOptions(
     dbType: DBType = DBType.DuckDB,
     // When true, type mismatches found by the Typer fail the compilation instead of being
     // reported as warning-level diagnostics
-    failOnTypeErrors: Boolean = false
+    failOnTypeErrors: Boolean = false,
+    // Whether the host can run the query on another engine, so that errors can suggest one
+    hasOtherEngines: Boolean = true
 ):
-  def withDBType(dbType: DBType): CompilerOptions                      = copy(dbType = dbType)
+  def withDBType(dbType: DBType): CompilerOptions = copy(dbType = dbType)
+
+  /** Set to false in a host that has only the wvlet engine, e.g. an editor */
+  def withOtherEngines(hasOtherEngines: Boolean): CompilerOptions = copy(hasOtherEngines =
+    hasOtherEngines
+  )
+
   def withFailOnTypeErrors(failOnTypeErrors: Boolean): CompilerOptions = copy(failOnTypeErrors =
     failOnTypeErrors
   )

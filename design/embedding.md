@@ -22,6 +22,8 @@ This page owns the public API for running Wvlet queries in an application's proc
 - The edited text replaces its saved copy, and a broken file elsewhere fails only the queries that use it.
 - It picks a statement strictly: a cursor on no statement runs nothing, unlike `QuerySelector.selectQuery`, which falls back to the whole file. `QuerySelector.runnableStatements` decides both the editor's Run links and the selection.
 - `BasePlanExecutor.onResult` reports results as they are produced, so those before a failure are shown. Cells are display strings, since JSON numbers lose the digits of large integers.
+- An error links to the file and line that caused it, also inside another file's model or def. Inlining loses a node's file, so a failing bind records its nodes on the error (`TracedError`), and `SourceLocator` looks them up by span, kind, and name in the parsed definitions that the statement reaches. A node that two files have, or that was parsed from SQL text (`isInSqlText`), has no place, and the statement is linked instead. Errors of the compiler use `SourceLocator.locationOf`, so they need a node, not only a span. See [the ADR](../adr/2026-11-30-error-source-locations.md).
+- `CompilerOptions.hasOtherEngines` is false here, so that messages don't suggest running on DuckDB. A new message that suggests another engine checks it (`Planner.otherEngineHint`).
 - The engine runs in a worker thread of a process of its own (`vscode-wvlet/src/runner.ts`), which cancels a query through the `QueryCancel` flag. Only the user's Force Stop ends the process, which drops in-memory tables. `EditorResponse` and `vscode-wvlet/src/protocol.ts` mirror each other.
 
 ## Gates

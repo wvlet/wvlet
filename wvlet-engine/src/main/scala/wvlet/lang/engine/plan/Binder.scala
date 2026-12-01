@@ -16,8 +16,10 @@ package wvlet.lang.engine.plan
 import wvlet.lang.api.Span
 import wvlet.lang.api.Span.NoSpan
 import wvlet.lang.api.StatusCode
+import wvlet.lang.api.TracedError
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.CompilationUnit
+import wvlet.lang.compiler.SourceLocator
 import wvlet.lang.compiler.parser.SqlParser
 import wvlet.lang.engine.exec.*
 import wvlet.lang.engine.expr.*
@@ -75,6 +77,7 @@ case class BindScope(schema: Schema, offset: Int = 0, parent: Option[BindScope] 
   */
 class ColumnNotFound(msg: String, stackTrace: Boolean = true)
     extends Exception(msg, null, true, stackTrace)
+    with TracedError
 
 /**
   * Aggregation context: grouping keys (bound over the input) and the aggregate calls collected
@@ -227,7 +230,7 @@ object Binder:
       ExtractPattern.replaceAllIn(text, m => s"date_part('${m.group(1)}', "),
       m => s"${IntervalFunction}(${m.group(1)}, '${m.group(2)}')"
     )
-    SqlParser(CompilationUnit.fromSqlString(rewriteConcat(sql))).expression()
+    SqlParser(CompilationUnit.fromSqlString(rewriteConcat(sql))).expression().markInSqlText()
 
   /**
     * Replace `sql"..."` templates with the parsed SQL expression, arguments substituted. `x in
@@ -296,16 +299,16 @@ object Binder:
       val items = flattenList(in.list)
       items match
         case List(s: SubQueryExpression) =>
-          InRelation(in.a, s.query, in.span)
+          InRelation(in.a, s.query, in.span).withSqlTextMarkOf(in)
         case _ =>
-          in.copy(list = items)
+          in.copy(list = items).withSqlTextMarkOf(in)
     case in: NotIn =>
       val items = flattenList(in.list)
       items match
         case List(s: SubQueryExpression) =>
-          NotInRelation(in.a, s.query, in.span)
+          NotInRelation(in.a, s.query, in.span).withSqlTextMarkOf(in)
         case _ =>
-          in.copy(list = items)
+          in.copy(list = items).withSqlTextMarkOf(in)
   }
 
   private def substitute(e: Expression, args: Map[String, Expression]): Expression =
@@ -330,16 +333,16 @@ object Binder:
         val items = listItems(in.list)
         subqueryOf(items) match
           case Some(q) =>
-            InRelation(in.a, q, in.span)
+            InRelation(in.a, q, in.span).withSqlTextMarkOf(in)
           case None =>
-            in.copy(list = items)
+            in.copy(list = items).withSqlTextMarkOf(in)
       case in: NotIn =>
         val items = listItems(in.list)
         subqueryOf(items) match
           case Some(q) =>
-            NotInRelation(in.a, q, in.span)
+            NotInRelation(in.a, q, in.span).withSqlTextMarkOf(in)
           case None =>
-            in.copy(list = items)
+            in.copy(list = items).withSqlTextMarkOf(in)
     } match
       case i: Identifier if args.contains(i.leafName) =>
         args(i.leafName)
@@ -580,10 +583,19 @@ class Binder(
   private def error(msg: String, e: Expression): Nothing =
     throw StatusCode.INVALID_ARGUMENT.newException(msg)
 
+  // Record the failing expressions on the error, innermost first, to find its place in the sources
+  private inline def traced[A](e: Expression)(inline body: A): A =
+    try
+      body
+    catch
+      case x: TracedError =>
+        SourceLocator.trace(x, e)
+        throw x
+
   def bind(e: Expression): VExpr =
     agg match
       case Some(a) =>
-        bindInAgg(e, a)
+        traced(e)(bindInAgg(e, a))
       case None =>
         bindExpr(e)
 
@@ -755,7 +767,7 @@ class Binder(
 
   /** Bind an expression, folded by [[BoundExprSimplifier]] when `fold_bound_constants` is on */
   def bindExpr(e: Expression): VExpr =
-    val x = bindPlain(e)
+    val x = traced(e)(bindPlain(e))
     if foldBoundConstants then
       BoundExprSimplifier.fold(x)
     else
@@ -813,7 +825,7 @@ class Binder(
       case s: StringPart =>
         Const(s.value, PType.Str)
       case g: GenericLiteral =>
-        TypeCasts.checkSupported(g.literalType)
+        TypeCasts.checkSupported(g.literalType, planner.otherEngineHint)
         val t = PType.fromDataType(g.literalType)
         Const(ValueOps.cast(g.value.unquotedValue, PType.Str, t), t)
       case t: TimestampLiteral =>
@@ -825,7 +837,7 @@ class Binder(
       case c: Cast =>
         val child = bind(c.expr)
         val range = TypeCasts.integerRange(c.castType)
-        TypeCasts.checkSupported(c.castType)
+        TypeCasts.checkSupported(c.castType, planner.otherEngineHint)
         val t = range.map(_.ptype).getOrElse(PType.fromDataType(c.castType))
         child match
           case _ if range.nonEmpty =>

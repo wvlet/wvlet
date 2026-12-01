@@ -1,0 +1,217 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.compiler
+
+import wvlet.lang.api.ErrorNode
+import wvlet.lang.api.SourceLocation
+import wvlet.lang.api.TracedError
+import wvlet.lang.compiler.ContextUtil.*
+import wvlet.lang.model.SyntaxTreeNode
+import wvlet.lang.model.expr.*
+import wvlet.lang.model.plan.*
+
+import scala.collection.mutable
+
+/**
+  * Finds the file of a node. Inlining the bodies of models and defs mixes nodes of several files,
+  * and a span is an offset without a file, so the node is looked up in the parsed text of the
+  * definitions that the query can reach by name. No place is better than a wrong one: a node found
+  * in two files has none
+  */
+object SourceLocator:
+
+  /** A node as errors record it, or None for a node that is in no file's text */
+  def errorNode(n: SyntaxTreeNode): Option[ErrorNode] =
+    if n.isInSqlText || !n.span.exists then
+      None
+    else
+      val (kind, name) =
+        n match
+          case f: FunctionApply =>
+            "call" -> nameOf(f.base)
+          case q: QualifiedName =>
+            "name" -> q.leafName
+          case t: TableRef =>
+            "table" -> t.name.leafName
+          case t: TableFunctionCall =>
+            "table" -> t.name.leafName
+          case m: ModelScan =>
+            "table" -> m.name.name
+          case t: TableScan =>
+            "table" -> t.name.name
+          // The path of a scan is resolved against the folder
+          case _: FileRef | _: FileScan =>
+            "file" -> ""
+          case _: UnresolvedLimit | _: Limit =>
+            "limit" -> ""
+          case p: PartialQueryApply =>
+            "partial" -> p.partialQueryRef.leafName
+          case other =>
+            other.nodeName -> ""
+      Some(ErrorNode(n.span, kind, name))
+
+  /** Record on the error that it passed through the node */
+  def trace(e: TracedError, n: SyntaxTreeNode): Unit = errorNode(n).foreach(e.addErrorNode)
+
+  /**
+    * The place of the innermost node that exactly one of the files has
+    *
+    * @param nodes
+    *   the nodes of the error, innermost first
+    * @param root
+    *   the statement that failed, in the parsed plan of the unit
+    */
+  def locate(
+      nodes: List[ErrorNode],
+      unit: CompilationUnit,
+      root: LogicalPlan,
+      units: List[CompilationUnit]
+  ): Option[SourceLocation] =
+    if nodes.isEmpty then
+      None
+    else
+      val reachable = reachableFrom(unit, root, units)
+      val found     = mutable.Map.empty[ErrorNode, List[(CompilationUnit, SyntaxTreeNode)]]
+      val wanted    = nodes.toSet
+      reachable.foreach { (u, tree) =>
+        visit(tree) { n =>
+          errorNode(n)
+            .filter(wanted.contains)
+            .foreach(k => found(k) = (u, n) :: found.getOrElse(k, Nil))
+        }
+      }
+      nodes
+        .iterator
+        .flatMap { k =>
+          val places = found.getOrElse(k, Nil)
+          places.map(_._1).distinct match
+            case List(u) if !u.isPreset =>
+              Some(u.sourceFile.sourceLocationAt(startOf(places.head._2)))
+            case _ =>
+              None
+        }
+        .nextOption()
+
+  /**
+    * The place of a node that the context's unit compiles, which can be the body of another file's
+    * definition
+    */
+  def locationOf(node: SyntaxTreeNode)(using ctx: Context): SourceLocation =
+    val unit = ctx.compilationUnit
+    val key  = errorNode(node)
+    val own  = ctx.sourceLocationAt(node.span)
+    locate(key.toList, unit, unit.unresolvedPlan, ctx.global.getAllCompilationUnits) match
+      case Some(loc) if loc.path == own.path =>
+        own
+      case Some(loc) =>
+        loc
+      case None =>
+        // E.g., the name of a quoted column, which is rewritten
+        val text = unit.sourceFile.getContentAsString
+        val name = key.map(_.name).getOrElse("")
+        // A copy of the definition in another file makes the place ambiguous
+        if name.nonEmpty && node.span.exists && node.span.end <= text.length &&
+          text.substring(node.span.start, node.span.end).contains(name)
+        then
+          own
+        else
+          SourceLocation.NoSourceLocation
+
+  private def nameOf(e: Expression): String =
+    e match
+      case n: NameExpr =>
+        n.leafName
+      case _ =>
+        ""
+
+  // The span of a call starts at its arguments
+  private def startOf(n: SyntaxTreeNode): Int =
+    n match
+      case FunctionApply(d: DotRef, _, _, _, _, _) if d.name.span.exists =>
+        d.name.span.start
+      case f: FunctionApply if f.base.span.exists =>
+        f.base.span.start
+      case _ =>
+        n.span.start
+
+  // childNodes covers all fields, unlike `children`, which leaves out the bodies of definitions
+  private def visit(n: SyntaxTreeNode)(f: SyntaxTreeNode => Unit): Unit =
+    f(n)
+    n.childNodes.foreach(visit(_)(f))
+
+  /**
+    * The statement and the definitions it can reach. Names are matched by their last part, so that
+    * this has too many definitions rather than too few
+    */
+  private def reachableFrom(
+      unit: CompilationUnit,
+      root: LogicalPlan,
+      units: List[CompilationUnit]
+  ): List[(CompilationUnit, SyntaxTreeNode)] =
+    val all = (unit :: units).distinct
+    // A unit that isn't parsed in this compilation has an empty plan
+    val defs =
+      all
+        .flatMap(u => definitions(u.unresolvedPlan).map((name, d) => name -> (u, d)))
+        .groupMap(_._1)(_._2)
+    val result = mutable.ListBuffer.empty[(CompilationUnit, SyntaxTreeNode)]
+    val seen   = java.util.IdentityHashMap[SyntaxTreeNode, Unit]()
+    val queue  = mutable.Queue[(CompilationUnit, SyntaxTreeNode)](unit -> root)
+
+    def add(x: (CompilationUnit, SyntaxTreeNode)): Unit =
+      if !seen.containsKey(x._2) then
+        seen.put(x._2, ())
+        queue += x
+
+    while queue.nonEmpty do
+      val x = queue.dequeue()
+      result += x
+      visit(x._2) {
+        case n: NameExpr =>
+          defs.getOrElse(n.leafName, Nil).foreach(add)
+        case f: FileRef if f.filePath.endsWith(".wv") || f.filePath.endsWith(".sql") =>
+          all
+            .filter(u => f.filePath.endsWith(u.sourceFile.fileName))
+            .foreach(u => add(u -> u.unresolvedPlan))
+        case _ =>
+      }
+    result.toList
+
+  end reachableFrom
+
+  private def definitions(plan: LogicalPlan): List[(String, SyntaxTreeNode)] =
+    plan match
+      case p: PackageDef =>
+        p.statements.flatMap(definitions)
+      case m: ModelDef =>
+        List(m.name.name -> m)
+      case v: ValDef =>
+        List(v.name.name -> v)
+      case q: PartialQueryDef =>
+        List(q.name.name -> q)
+      case f: TopLevelFunctionDef =>
+        List(f.functionDef.name.name -> f)
+      case t: TypeDef =>
+        t.elems
+          .collect { case f: FunctionDef =>
+            f.name.name -> f
+          }
+      case other =>
+        val names = List.newBuilder[(String, SyntaxTreeNode)]
+        other.traverse { case s: SelectAsAlias =>
+          names += s.target.leafName -> other
+        }
+        names.result()
+
+end SourceLocator

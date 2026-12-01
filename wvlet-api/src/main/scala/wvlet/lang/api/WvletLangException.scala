@@ -27,3 +27,4 @@ case class WvletLangException(
     sourceLocation: SourceLocation = SourceLocation.NoSourceLocation,
     cause: Throwable = null
 ) extends Exception(message, cause)
+    with TracedError
