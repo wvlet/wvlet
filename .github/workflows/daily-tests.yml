@@ -54,3 +54,23 @@ jobs:
           # As in test.yml
           GC_MAXIMUM_HEAP_SIZE: 2g
         run: ./sbt "engineNative/testOnly *"
+  report:
+    name: Report a failure
+    needs: [jvm_js, native]
+    # A dispatched run has someone watching it. A job that timed out is cancelled, not failed
+    if: ${{ always() && github.event_name == 'schedule' && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Open or update the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WORKFLOW: ${{ github.workflow }}
+          RESULTS: ${{ toJSON(needs) }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: .github/scripts/report-scheduled-failure.sh
