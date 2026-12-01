@@ -631,7 +631,7 @@ lazy val engineGpu = project
 
 // Capability-based Connector traits, the ServiceLoader-based factory registry, and the light
 // built-in connectors (Trino over REST, Slack). Connectors with heavy JDBC drivers live in their
-// own modules (wvlet-connector-duckdb, wvlet-connector-snowflake) so the default CLI pack can
+// own modules (wvlet-connector-duckdb, wvlet-connector-snowflake) so the CLI pack can
 // leave them out. See design/connectors.md
 lazy val connector = project
   .in(file("wvlet-connector"))

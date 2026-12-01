@@ -33,7 +33,17 @@ The [DuckDB](../engines/duckdb.md) and [Snowflake](../engines/snowflake.md) conn
 | DuckDB | `https://repo.wvlet.org/maven2/org/wvlet/lang/wvlet-connector-duckdb_3/(version)/wvlet-connector-duckdb_3-(version).jar` | [`duckdb_jdbc`](https://central.sonatype.com/artifact/org.duckdb/duckdb_jdbc) |
 | Snowflake | `https://repo.wvlet.org/maven2/org/wvlet/lang/wvlet-connector-snowflake_3/(version)/wvlet-connector-snowflake_3-(version).jar` | [`snowflake-jdbc`](https://central.sonatype.com/artifact/net.snowflake/snowflake-jdbc) |
 
-The connector's `.pom` file, next to its jar, names the driver version to use. Homebrew and the platform packages aren't suited for this: their bundled Java runtime leaves out modules that the Snowflake driver needs, and `brew upgrade` replaces the `lib` folder.
+The connector's `.pom` file, next to its jar, names the driver version to use. For example, DuckDB:
+
+```bash
+VERSION="(version)"
+DRIVER="(driver version)"
+cd wvlet-cli-$VERSION/lib
+curl -fO https://repo.wvlet.org/maven2/org/wvlet/lang/wvlet-connector-duckdb_3/$VERSION/wvlet-connector-duckdb_3-$VERSION.jar
+curl -fO https://repo1.maven.org/maven2/org/duckdb/duckdb_jdbc/$DRIVER/duckdb_jdbc-$DRIVER.jar
+```
+
+Homebrew and the platform packages aren't suited for this: their bundled Java runtime leaves out modules that the Snowflake driver needs, and `brew upgrade` replaces the `lib` folder.
 
 ## npm
 
