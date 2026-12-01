@@ -243,6 +243,56 @@ class ModelAndValNamesTest extends UniTest:
         "select id, w from t join u on t.k = u.k"
       ),
       (
+        "a struct field in a def",
+        "val p = {a: 1, v: 2}\ndef f(a: int): int = p.a\nfrom t select f(v) as x",
+        "select 1 from t"
+      ),
+      (
+        "a struct field and the parameter of a def",
+        "val p = {a: 1, v: 2}\ndef f(a: int): int = p.a + a\nfrom t select f(v) as x",
+        "select 1 + v from t"
+      ),
+      (
+        "a struct field in a def called by a model",
+        "val p = {a: 1, v: 2}\ndef f(a: int): int = p.a + a\nmodel m(v: any) = { from t select f(v) as x }\nfrom m(id)",
+        "select 1 + id from t"
+      ),
+      (
+        "a struct field in a def whose argument a val names",
+        "val p = {a: 1, v: 2}\nval v = 100\ndef f(a: int): int = p.a + a\nfrom t select id, f(v) as x",
+        "select id, 101 from t"
+      ),
+      (
+        "a struct field in a partial query",
+        "val p = {a: 1, v: 2}\ndef q(a: any) = where id = p.a | where a > 5\nfrom t | q(v) | select id",
+        "select 1"
+      ),
+      (
+        "a field of a subscript",
+        "val xs = [{a: 1, v: 2}]\nmodel m(a: any) = { from t where id = xs[1].a select id }\nfrom m(v)",
+        "select 1"
+      ),
+      (
+        "a field of a parenthesized struct",
+        "val p = ({a: 1, v: 2})\nmodel m(a: any) = { from t where id = p.a select id }\nfrom m(v)",
+        "select 1"
+      ),
+      (
+        "a field of a parenthesized struct in a struct",
+        "val p = {b: ({a: 1, v: 2})}\nmodel m(a: any) = { from t where id = p.b.a select id }\nfrom m(v)",
+        "select 1"
+      ),
+      (
+        "a field of a parenthesized reference",
+        "val p = {a: 1, v: 2}\nmodel m(a: any) = { from t where id = (p).a select id }\nfrom m(v)",
+        "select 1"
+      ),
+      (
+        "a field of a struct literal",
+        "model m(a: any) = { from t where id = {a: 1, v: 2}.a select id }\nfrom m(v)",
+        "select 1"
+      ),
+      (
         "a struct field named like a parameter",
         "val p = {a: 1}\nmodel m(a: any) = { from t where id = p.a select id }\nfrom m(v)",
         "select 1"
