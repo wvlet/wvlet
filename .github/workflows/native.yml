@@ -52,10 +52,11 @@ jobs:
               - 'flake.nix'
               - 'flake.lock'
               - SCALA_VERSION
-            # Pull requests build the library only for these; the "Scala Native" job in
-            # test.yml already compiles wvc-lib with the rest of projectNative
+            # Pull requests build the library only for these. No other PR job links it: the "Scala
+            # Native" job in test.yml compiles and tests wvc, which has the library's code
             wvc_lib:
               - '.github/workflows/native.yml'
+              - 'wvc/**'
               - 'wvc-lib/**'
               - 'project/**'
               - '**.sbt'

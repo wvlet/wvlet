@@ -13,6 +13,7 @@
  */
 package wvlet.lang.runner
 
+import wvlet.uni.test.TestTag
 import wvlet.uni.test.UniTest
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.Profile
@@ -34,7 +35,8 @@ trait RunnerSpec(
     prepareTPCH: Boolean = false,
     prepareTPCDS: Boolean = false,
     // The profile to run specs on; DuckDB when unset
-    engineProfile: Option[Profile] = None
+    engineProfile: Option[Profile] = None,
+    tags: Seq[TestTag] = Nil
 ) extends UniTest:
   private val workEnv = WorkEnv(path = specPath, logLevel = logger.getLogLevel)
   private val profile = engineProfile.getOrElse(
@@ -74,7 +76,7 @@ trait RunnerSpec(
 
   // Compile all files in the source paths first
   for unit <- compiler.localCompilationUnits do
-    test(unit.sourceFile.relativeFilePath.replaceAll("/", ":")) {
+    test(unit.sourceFile.relativeFilePath.replaceAll("/", ":"), tags*) {
       ignoredSpec.get(unit.sourceFile.fileName).foreach(reason => ignore(reason))
       try
         handleResult(runSpec(unit))

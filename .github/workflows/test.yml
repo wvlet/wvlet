@@ -77,7 +77,8 @@ jobs:
           java-version: '25'
       - uses: ./.github/actions/sbt-cache
       - name: Scala 3.x test
-        run: ./sbt projectJVM/test
+        # daily-tests.yml runs the tests tagged Integration
+        run: ./sbt "projectJVM/testOnly * -- --exclude-tags integration"
       - name: Read the cudf version
         id: cudf
         run: |
@@ -150,7 +151,8 @@ jobs:
           sudo cp /tmp/libduckdb/libduckdb.so /usr/local/lib/
           sudo ldconfig
       - name: Scala.js test
-        run: JVM_OPTS=-Xmx4g ./sbt "projectJS/test"
+        # The engine is tested on the JVM here, and on JS and Native by daily-tests.yml
+        run: JVM_OPTS=-Xmx4g ./sbt "projectJS/testOnly -wvlet.lang.engine.*"
       - name: Packaging wvlet-cli and wvlet-cli-full
         run: JVM_OPTS=-Xmx4g ./sbt "cli/packArchiveTgz" "cliFull/packArchiveTgz"
       - name: Smoke-test wvlet-cli with its jlink'd runtime
@@ -219,7 +221,7 @@ jobs:
           # Finished test programs stay alive while others run, and without a cap each heap may grow
           # to the size of the machine, so together they can exhaust the runner's 16 GB
           GC_MAXIMUM_HEAP_SIZE: 2g
-        run: ./sbt projectNative/test
+        run: ./sbt "projectNative/testOnly -wvlet.lang.engine.*"
       - name: Publish Test Report
         uses: mikepenz/action-junit-report@v6
         if: always() # always run even if the previous step fails

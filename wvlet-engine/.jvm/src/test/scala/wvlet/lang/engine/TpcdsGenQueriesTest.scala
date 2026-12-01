@@ -54,7 +54,7 @@ class TpcdsGenQueriesTest extends UniTest:
     .units
     .foreach { unit =>
       val file = unit.sourceFile.fileName
-      test(s"should return rows for ${file} where dsdgen's tables do") {
+      test(s"should return rows for ${file} where dsdgen's tables do", Integration) {
         dsdgen.queries(unit) { (name, q) =>
           val plan     = GenSQL.expand(q, summon[wvlet.lang.compiler.Context])
           val expected = dsdgen.engine.execute(plan).numRows

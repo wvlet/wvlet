@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.logictest
 
+import wvlet.uni.test.TestTag
 import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
@@ -35,14 +36,16 @@ class SqliteFlowLogicTest
     extends SqliteLogicSuite(
       SqliteFlowDialect,
       full = (SltFloors.sqliteFlow, SltFloors.sqliteFlowAccepted),
-      sample = (SltFloors.sqliteFlowSample, SltFloors.sqliteFlowSampleAccepted)
+      sample = (SltFloors.sqliteFlowSample, SltFloors.sqliteFlowSampleAccepted),
+      tags = Seq(TestTag.Integration)
     )
 
 /** The floors and the ceilings of the whole corpus and of the sample */
 abstract class SqliteLogicSuite(
     dialect: SltDialect,
     full: (Map[String, Int], Map[String, Int]),
-    sample: (Map[String, Int], Map[String, Int])
+    sample: (Map[String, Int], Map[String, Int]),
+    tags: Seq[TestTag] = Nil
 ) extends UniTest:
   SltDialect.silence()
 
@@ -50,7 +53,7 @@ abstract class SqliteLogicSuite(
   private val replay   = sys.env.get("WVLET_SLT_REPLAY")
   private val out      = Path.of("target/logic-tests")
 
-  test("return the rows that SQLite's files expect") {
+  test("return the rows that SQLite's files expect", tags*) {
     if replay.isDefined then
       skip("replaying one query")
     val report =
