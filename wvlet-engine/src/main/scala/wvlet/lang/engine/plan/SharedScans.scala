@@ -113,6 +113,9 @@ private[engine] object SharedScans extends LogSupport:
         // count(*) reads no column
         case f: FunctionApply if isCountStar(f) =>
           (f.base, f.window, f.filter).productIterator.foreach(walk(_, subs))
+        // sql"count(*)", what _.count is inlined to
+        case s: InterpolatedString =>
+          s.parts.filterNot(_.isInstanceOf[Wildcard]).foreach(walk(_, subs))
         case _: AllColumns | _: NaturalJoin =>
           unsafe = true
         case i: Identifier =>

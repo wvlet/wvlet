@@ -159,9 +159,8 @@ class WvletFlow(table: (String, String) => Option[String]):
         "_.count"
       case ("count", Some(e)) if a.distinct =>
         s"${dotted(e)}.count_distinct"
-      // `x.count` is count(*) in the stdlib, whatever x is
       case ("count", Some(e)) =>
-        s"count(${expr(e)})"
+        s"${dotted(e)}.count"
       case (fn, Some(e)) if !a.distinct =>
         s"${dotted(e)}.${fn}"
       case (fn, e) =>

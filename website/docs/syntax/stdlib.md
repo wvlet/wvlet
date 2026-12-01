@@ -210,7 +210,8 @@ aggregation functions apply (see also [Aggregation](index.md#group-by)):
 
 | Function | Description |
 |----------|-------------|
-| `c.count` / `c.count_distinct` | Count rows / distinct values |
+| `_.count` | Count rows |
+| `c.count` / `c.count_distinct` | Count values / distinct values that are not NULL |
 | `c.count_if(cond)` | Count rows matching a condition |
 | `c.count_approx_distinct` | Fast approximate distinct count |
 | `c.min` / `c.max` / `c.sum` / `c.avg` | Basic aggregates |
