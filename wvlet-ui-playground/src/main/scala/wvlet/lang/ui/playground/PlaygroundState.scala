@@ -189,6 +189,7 @@ class PlaygroundState extends LogSupport:
     )
 
   private def showCells(cs: Seq[Cell]): Unit =
+    cancelSwitch()
     cells := cs
     runAll(opened = true)
 
@@ -501,8 +502,7 @@ class PlaygroundState extends LogSupport:
         if focused.get.contains(c.id) then
           c.output.get.foreach(showStatus(c, _))
         openDebugPanel(c, hadDebug)
-      // After the other cells that waited for the same download
-      js.timers.setTimeout(0)(urls.filter(HeldFiles.isFailed).foreach(HeldFiles.release))
+      releaseFailed(urls)
     }
 
   // Cells to run again because a cell above them changed
@@ -644,6 +644,43 @@ class PlaygroundState extends LogSupport:
 
   /** Switch the language; each code cell is converted between Wvlet and SQL when it can be */
   def switchMode(m: InputMode): Unit =
+    val wasWaiting = isSwitching
+    cancelSwitch()
+    if m == InputMode.SQL && mode.get == InputMode.Wvlet then
+      downloadAndConvert(switchRequest)
+    else if m != mode.get then
+      convertTo(m)
+    else if wasWaiting then
+      focusedCell.foreach(c => c.output.get.foreach(showStatus(c, _)))
+
+  // A switch to SQL that waits for files. A later switch or another notebook cancels it
+  private var switchRequest: Int   = 0
+  private var isSwitching: Boolean = false
+
+  private def cancelSwitch(): Unit =
+    switchRequest += 1
+    isSwitching = false
+
+  // The SQL of a query depends on the column types of its files
+  private def downloadAndConvert(request: Int): Unit =
+    val missing = cells.get.filter(_.hasCode).flatMap(c => engine.missingFiles(c.text.get)).distinct
+    isSwitching = missing.nonEmpty
+    if missing.isEmpty then
+      convertTo(InputMode.SQL)
+    else
+      status := "Downloading..."
+      RemoteFileLoader.load(missing) { () =>
+        // The cells may have changed and read other files by now
+        if request == switchRequest then
+          downloadAndConvert(request)
+        releaseFailed(missing)
+      }
+
+  // After the other cells that waited for the same download
+  private def releaseFailed(urls: Seq[String]): Unit =
+    js.timers.setTimeout(0)(urls.filter(HeldFiles.isFailed).foreach(HeldFiles.release))
+
+  private def convertTo(m: InputMode): Unit =
     if m != mode.get then
       cells
         .get

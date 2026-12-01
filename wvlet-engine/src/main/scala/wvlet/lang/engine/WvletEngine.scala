@@ -16,6 +16,7 @@ package wvlet.lang.engine
 import wvlet.lang.engine.runtime.PlanAccelerator
 
 import wvlet.lang.api.StatusCode
+import wvlet.lang.api.UrlRedaction
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Context
@@ -137,8 +138,9 @@ class WvletEngine(
 
   private def sourceOf(path: String): Option[TableSource] =
     val resolved = resolvePath(path)
-    val lower    = path.toLowerCase
-    val name     = path.split("[/\\\\]").last.takeWhile(_ != '.')
+    val file     = RemoteFiles.withoutQuery(path)
+    val lower    = file.toLowerCase
+    val name     = file.split("[/\\\\]").last.takeWhile(_ != '.')
     if lower.endsWith(".parquet") || lower.contains("*.parquet") ||
       lower.endsWith(".metadata.json") || HeldFiles.isHeldTable(path) ||
       SourceIO.isDirectory(resolved)
@@ -181,7 +183,7 @@ class WvletEngine(
         case e: WvletLangException if e.statusCode == StatusCode.QUERY_CANCELLED =>
           throw e
         case NonFatal(e) =>
-          debug(s"Can't read the schema of ${path}: ${e.getMessage}")
+          debug(UrlRedaction.redact(s"Can't read the schema of '${path}': ${e.getMessage}"))
           None
 
   private def parseSqlText(text: String): Relation =

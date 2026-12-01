@@ -20,4 +20,5 @@ Rejected: making the engine's sources asynchronous (every operator would change)
 
 - A Parquet file downloads whole, even when a query reads one column.
 - A file in an unused model of the cells above is downloaded, too.
-- The SQL editor can't read files, as `SqlParser` takes no string after `FROM`.
+- Switching to SQL downloads the files first: the SQL of a query depends on its column types.
+- A URL with a query string is read only as a held file, under its whole URL. Elsewhere it stays rejected ([remote reads](2026-11-29-engine-remote-reads.md)).

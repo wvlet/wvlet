@@ -17,6 +17,7 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.compiler.analyzer.DataFilePath
 import wvlet.lang.compiler.analyzer.DataFilePath.Format
 import wvlet.lang.compiler.remote.RemoteAccess
+import wvlet.lang.compiler.remote.RemoteLocation
 
 import scala.collection.mutable
 
@@ -53,12 +54,13 @@ object HeldFiles:
               RemoteFiles.isSingleFile(path)
             case _ =>
               // The engine chooses a text format by how the path ends
-              f.compression.isEmpty && path.toLowerCase.endsWith(s".${f.format.extension}")
+              f.compression.isEmpty &&
+              RemoteFiles.withoutQuery(path).toLowerCase.endsWith(s".${f.format.extension}")
         }
 
   /** Keep the bytes of the file at `path`, for queries that read it */
   def hold(path: String, bytes: Array[Byte]): Unit = synchronized {
-    val name   = path.split('/').last.takeWhile(_ != '.')
+    val name   = RemoteFiles.withoutQuery(path).split('/').last.takeWhile(_ != '.')
     val source =
       DataFilePath.parse(path).map(_.format) match
         case Some(Format.JSON | Format.JSONL | Format.NDJSON) =>
@@ -131,7 +133,7 @@ object HeldFiles:
   private[catalog] def open(path: String, key: RemoteFile.Key): Option[RemoteFile] = find(path)
     .map { h =>
       RemoteFile(
-        RemoteAccess.check(path),
+        RemoteAccess.check(RemoteLocation.parse(path, allowQuery = true)),
         ObjectVersion(h.bytes.length, Some(s"\"held-${h.version}\""), None),
         key,
         (offset, length) =>

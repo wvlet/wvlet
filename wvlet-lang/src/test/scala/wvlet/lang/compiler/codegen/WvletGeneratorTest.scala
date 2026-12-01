@@ -35,6 +35,30 @@ class WvletGeneratorTest extends UniTest:
     ParserPhase.parseOnly(CompilationUnit.fromSqlString(sql))
   )
 
+  test("should keep the files that SQL reads") {
+    fromSql("select a from 'x.parquet'") shouldContain "from 'x.parquet'"
+    fromSql("select a from 'it''s.json' as t where a > 1") shouldContain "it"
+    fromSql("select * from 'a.csv' a join 'b.csv' b on a.id = b.id") shouldContain "join 'b.csv'"
+    fromSql("select * from t where id in (select id from 'x.json')") shouldContain "'x.json'"
+  }
+
+  test("should keep SQL's unnest") {
+    for (sql, expected) <- Seq(
+        "select x from t cross join unnest(t.xs) as u(x)" -> "unnest(t.xs) as u(x)",
+        "select * from t cross join unnest(t.xs)"         -> "cross join unnest(t.xs)",
+        "select * from unnest(array[1, 2]) as t(x)"       -> "unnest([1, 2]) as t(x)",
+        "select * from unnest(array[1, 2])"               -> "unnest([1, 2])",
+        "select * from a where x in (select y from unnest(array[1, 2]) as t(y))" ->
+          "unnest([1, 2]) as t(y)"
+      )
+    do
+      val wv = fromSql(sql)
+      wv shouldContain expected
+      wv shouldNotContain "Unsupported"
+      // A function name is printed in backquotes
+      print(wv).replace("`", "") shouldContain expected
+  }
+
   test("should keep the operands of signs and postfix forms of SQL") {
     for (sql, expected) <- Seq(
         "- - a"                              -> "-(-a)",

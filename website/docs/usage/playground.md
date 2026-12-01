@@ -45,6 +45,10 @@ group by bike_type
 agg _.count as rides
 ```
 
+A SQL cell takes a file in single quotes the same way: `select * from 'https://…/rides.parquet'`.
+
+The URL may have a query string, such as a presigned URL. It is part of your notebook, so **Share** puts it in the link: don't share a notebook with a signed URL.
+
 The page downloads the whole file when a query first reads it, and keeps it until you reload. Files can be up to 64 MB. The site must allow web pages to read its files (CORS), as `raw.githubusercontent.com`, Hugging Face, and jsDelivr do, and no credentials are sent. Your browser fetches the file directly. Opening a shared notebook also downloads the files that it reads.
 
 ### Iceberg tables
@@ -78,4 +82,4 @@ Edits run automatically after you stop typing. **Share** copies a link that open
 
 - The generated TPC-H tables follow the TPC-H specification's row counts, keys, and value domains, but not the reference `dbgen` values, so query answers differ from the official ones.
 - Only what the Wvlet engine supports runs; `sql"..."` blocks and DuckDB-only functions don't run in the playground.
-- Files are read in Wvlet cells only: the SQL editor doesn't accept a file after `FROM`. The URL must end with the file's extension, without a query string, and compressed text files (`.csv.gz`) are not read.
+- A file's URL must end with the file's extension (before any query string), and compressed text files (`.csv.gz`) are not read.

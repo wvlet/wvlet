@@ -57,11 +57,13 @@ object SampleFiles:
   private lazy val path: String =
     Seq(folder, s"wvlet-ui-playground/${folder}").find(SourceIO.isDirectory).get
 
+  def bytes(file: String): Array[Byte] = SourceIO.readAsBytes(s"${path}/${file}")
+
   /** Hold them, and the sample table, so that a test downloads nothing */
   def hold(): Unit = Seq("rides.parquet", "stations.json", "prices.csv").foreach { f =>
     val url = s"${baseUrl}/${f}"
     if !HeldFiles.isKnown(url) then
-      HeldFiles.hold(url, SourceIO.readAsBytes(s"${path}/${f}"))
+      HeldFiles.hold(url, bytes(f))
     Seq("repairs" -> "v3", "repairs/metadata/v2.metadata.json" -> "v2").foreach { (name, v) =>
       val table = s"${baseUrl}/${name}"
       if !HeldFiles.isKnown(table) then

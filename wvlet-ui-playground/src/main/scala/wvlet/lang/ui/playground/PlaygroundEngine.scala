@@ -395,6 +395,19 @@ class PlaygroundEngine(val scaleFactor: Double = PlaygroundEngine.defaultScaleFa
       case NonFatal(e) =>
         None
 
+  /** The remote files to download before a Wvlet text can run. The text is only compiled */
+  def missingFiles(text: String): Seq[String] =
+    val unit = newUnit(text, InputMode.Wvlet)
+    filesRead.clear()
+    try
+      compilerFor(DBType.Wvlet).compileSingleUnit(unit)
+      filesRead.toSeq.filterNot(HeldFiles.isKnown)
+    catch
+      case NonFatal(e) =>
+        Nil
+    finally
+      compilerFor(DBType.Wvlet).releaseUnit(unit)
+
   /** Convert a SQL query to Wvlet */
   def toWvlet(sql: String): String =
     val unit = CompilationUnit.fromSqlString(sql)
