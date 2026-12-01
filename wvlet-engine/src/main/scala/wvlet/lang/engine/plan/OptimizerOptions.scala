@@ -1461,9 +1461,8 @@ enum Optimization(val name: String):
     * in the end, is an in-memory build again instead of a spilled one (`spill_join`). Builds read
     * at the same time, so a small one can be refused in the few ms in which a large one fills the
     * spill threshold, before that one spills and returns its memory; marked spilled, it lost its
-    * exact filters, and two spilled builds in one pipeline run their spill tail on one thread.
-    * TPC-H q9 at SF100 took 32-50 s instead of 8 s in about half of its runs with -Xmx10g to 16g.
-    * Changes no plan
+    * exact filters. TPC-H q9 at SF100 took 32-50 s instead of 8 s in about half of its runs with
+    * -Xmx10g to 16g. Changes no plan
     */
   case UnspillUnevictedBuild extends Optimization("unspill_unevicted_build")
 
