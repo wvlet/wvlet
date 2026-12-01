@@ -1272,6 +1272,7 @@ class RuntimeBinder(planner: Planner):
                       case other =>
                         other
                   SingleColumn(NameExpr.fromString(planner.nameOf(item)), value, item.span)
+                    .withSqlTextMarkOf(item)
               }
           catch
             case NonFatal(_) =>

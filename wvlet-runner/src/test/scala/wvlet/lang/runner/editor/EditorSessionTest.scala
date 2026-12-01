@@ -246,6 +246,15 @@ class EditorSessionTest extends UniTest:
     }
   }
 
+  test("link a column that has the name of a bound parameter to the definition") {
+    val dep = s"${padding}model m(p: int) = {\n  from [[1]] as t(a)\n  select a as p\n}\n"
+    withFolder("dep.wv" -> dep) { (s, dir) =>
+      // Text of the calling file that has the name at the same offset is no match
+      val text = "-- " + "p" * 150 + "\nfrom m(1)\n"
+      link(s.all(text, s"${dir}/c.wv")) shouldBe ("dep.wv", 5, 15)
+    }
+  }
+
   test("link a syntax error in SQL text to the text") {
     val text = "select sql\"a +* (\" as b"
     withFolder(

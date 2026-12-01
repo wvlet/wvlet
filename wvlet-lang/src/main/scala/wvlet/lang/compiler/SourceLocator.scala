@@ -71,12 +71,15 @@ object SourceLocator:
     *   the nodes of the error, innermost first
     * @param root
     *   the statement that failed, in the parsed plan of the unit
+    * @param columnNotFound
+    *   whether the innermost node is a column that wasn't found, which can be an unbound parameter
     */
   def locate(
       nodes: List[ErrorNode],
       unit: CompilationUnit,
       root: LogicalPlan,
-      units: List[CompilationUnit]
+      units: List[CompilationUnit],
+      columnNotFound: Boolean
   ): Option[SourceLocation] =
     if nodes.isEmpty then
       None
@@ -95,7 +98,7 @@ object SourceLocator:
         .headOption
         .toList
         .flatMap(k => found.getOrElse(k, Nil))
-        .filter(p => isParameter(p.node, p.definition))
+        .filter(p => columnNotFound && isParameter(p.node, p.definition))
         .map(_.definition)
       nodes
         .iterator
@@ -139,16 +142,15 @@ object SourceLocator:
     val unit = ctx.compilationUnit
     val key  = errorNode(node)
     val own  = ctx.sourceLocationAt(node.span)
-    locate(key.toList, unit, unit.unresolvedPlan, ctx.global.getAllCompilationUnits) match
+    locate(key.toList, unit, unit.unresolvedPlan, ctx.global.getAllCompilationUnits, false) match
       case Some(loc) =>
         loc
       case None =>
         // E.g., the name of a quoted column, which is rewritten
-        val text = unit.sourceFile.getContentAsString
         val name = key.map(_.name).getOrElse("")
         // A copy of the definition in another file makes the place ambiguous
-        if name.nonEmpty && node.span.exists && node.span.end <= text.length &&
-          text.substring(node.span.start, node.span.end).contains(name)
+        if name.nonEmpty && node.span.exists &&
+          unit.sourceFile.getContentAsString.startsWith(name, startOf(node))
         then
           own
         else

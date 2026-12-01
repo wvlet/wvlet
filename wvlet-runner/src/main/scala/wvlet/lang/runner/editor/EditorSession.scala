@@ -306,7 +306,13 @@ class EditorSession(baseDir: String, sourceFolder: Option[String]) extends AutoC
         TracedError.nodesOf(e),
         c.unit,
         s.parsed,
-        c.context.global.getAllCompilationUnits
+        c.context.global.getAllCompilationUnits,
+        columnNotFound =
+          e match
+            case w: WvletLangException =>
+              w.statusCode == StatusCode.COLUMN_NOT_FOUND
+            case _ =>
+              false
       )
     catch
       case NonFatal(_) =>

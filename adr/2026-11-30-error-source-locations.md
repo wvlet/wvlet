@@ -12,6 +12,7 @@ Date: 2026-11-30 · PR #2753
 - **An error records the nodes it passes through, innermost first.** The record is on the error itself (`TracedError`), so a saved and rethrown error keeps its own. It is written only when a bind fails.
 - **`SourceLocator` matches a node by span, kind, and own name** in the parsed definitions that the failing statement reaches by name. What inlining rewrites is not compared. The first node that exactly one file has gives the place.
 - **No place is better than a wrong one.** A node of two files or of the standard library has no place, the next one around it is tried, and the statement is linked at the end. Nodes parsed from SQL text are marked, since their offsets can equal those of a real node.
+- **A parameter without an argument is a mistake of the call.** A column that wasn't found and has the name of a parameter of its definition gives no place in that definition.
 
 ## Consequences
 
