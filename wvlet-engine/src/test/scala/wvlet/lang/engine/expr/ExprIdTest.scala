@@ -501,6 +501,13 @@ class ExprIdTest extends UniTest:
         case _: Throwable =>
           None
 
+    def isNow(e: VExpr): Boolean =
+      e match
+        case Const(_, PType.TimestampTz) =>
+          true
+        case _ =>
+          false
+
     val errors    = Seq.newBuilder[String]
     val bound     = collection.mutable.Set.empty[String]
     var calls     = 0
@@ -539,7 +546,9 @@ class ExprIdTest extends UniTest:
         // Bound twice, as the binder does
         bind(name, args(c)) match
           case Some(e2) if e2.id == e.id && e2.id.hashCode == e.id.hashCode =>
-          case other                                                        =>
+          // Reads the clock each time it's bound here. The planner gives a query one time
+          case Some(Const(_, PType.TimestampTz)) if name == "now" && isNow(e) =>
+          case other                                                          =>
             errors += s"bound twice, other id: ${e} / ${other}"
       }
       if !skipped(name) then
