@@ -14,10 +14,19 @@
 package wvlet.lang.ui.playground
 
 import org.scalajs.dom
+import wvlet.lang.api.WvletLangException
+import wvlet.lang.compiler.remote.RemoteLocation
 import wvlet.lang.engine.catalog.HeldFiles
+import wvlet.lang.engine.catalog.HeldTable
+import wvlet.uni.rx.OnCompletion
+import wvlet.uni.rx.OnFailure
+import wvlet.uni.rx.OnNext
+import wvlet.uni.rx.Rx
+import wvlet.uni.rx.RxRunner
 
 import scala.collection.mutable
 import scala.concurrent.Future
+import scala.concurrent.Promise
 import scala.scalajs.concurrent.JSExecutionContext.Implicits.queue
 import scala.scalajs.js
 import scala.scalajs.js.typedarray.Int8Array
@@ -48,10 +57,9 @@ object RemoteFileLoader:
       loading.getOrElseUpdate(
         url, {
           // Promise callbacks run in later tasks, so this removes the entry after it was added
-          download(url)
-            .map(HeldFiles.hold(url, _))
+          fetched(url)
             .recover { case NonFatal(e) =>
-              HeldFiles.fail(url, s"Can't read ${url}: ${reason(e)}")
+              HeldFiles.fail(url, s"Can't read ${what(url)}: ${reason(e)}")
             }
             .map { _ =>
               loading.remove(url)
@@ -59,6 +67,51 @@ object RemoteFileLoader:
             }
         }
       )
+
+  private def what(url: String): String =
+    if HeldFiles.isTable(url) then
+      s"the Iceberg table ${url}"
+    else
+      url
+
+  private def fetched(url: String): Future[Unit] =
+    if HeldFiles.isTable(url) then
+      val loaded = Promise[HeldTable]()
+      RxRunner.runOnce(HeldTable.load(url, tableFile(url))) {
+        case OnNext(t) =>
+          loaded.trySuccess(t.asInstanceOf[HeldTable])
+        case OnFailure(e) =>
+          loaded.tryFailure(e)
+        case OnCompletion =>
+          loaded.tryFailure(DownloadError("the download ended early"))
+      }
+      loaded.future.map(HeldFiles.hold)
+    else
+      val count = counter(maxBytes, tooLarge)
+      download(url, count).map(HeldFiles.hold(url, _))
+
+  // A file of the table, whose error names the file
+  private def tableFile(table: String)(url: String, received: Int => Unit): Rx[Array[Byte]] = Rx
+    .future(
+      download(url, received).recoverWith { case NonFatal(e) =>
+        Future.failed(
+          e match
+            case w: WvletLangException =>
+              w
+            case _ if url == RemoteLocation.parse(table).url =>
+              DownloadError(reason(e))
+            case _ =>
+              DownloadError(s"its file ${url}: ${reason(e)}")
+        )
+      }
+    )
+
+  private def counter(max: Int, error: => Throwable): Int => Unit =
+    var size = 0L
+    n =>
+      size += n
+      if size > max then
+        throw error
 
   private class DownloadError(message: String) extends Exception(message)
 
@@ -75,10 +128,13 @@ object RemoteFileLoader:
       case js.JavaScriptException(_: js.TypeError) =>
         // A browser doesn't tell which one it was
         "the site can't be reached, or it doesn't let web pages read its files (CORS)"
+      case w: WvletLangException =>
+        // Without the status code, as the query's own error has one
+        w.getMessage.replaceFirst("^\\[[A-Z_]+\\] ", "")
       case other =>
         Option(other.getMessage).getOrElse(other.toString)
 
-  private def download(url: String): Future[Array[Byte]] =
+  private def download(url: String, received: Int => Unit): Future[Array[Byte]] =
     val abort = dom.AbortController()
     val timer = js.timers.setTimeout(timeoutMillis)(abort.abort())
     // A shared link runs its queries when it opens: send the site nothing about the reader
@@ -98,13 +154,17 @@ object RemoteFileLoader:
               else
                 s"HTTP ${resp.status}"
             )
-        bytes <- body(resp, abort)
+        bytes <- body(resp, abort, received)
       yield bytes
     result.onComplete(_ => js.timers.clearTimeout(timer))
     result
 
   // The size may be unknown until the bytes arrive, so count them
-  private def body(resp: dom.Response, abort: dom.AbortController): Future[Array[Byte]] =
+  private def body(
+      resp: dom.Response,
+      abort: dom.AbortController,
+      received: Int => Unit
+  ): Future[Array[Byte]] =
     val reader               = resp.body.getReader()
     val chunks               = js.Array[Uint8Array]()
     var size                 = 0
@@ -116,12 +176,14 @@ object RemoteFileLoader:
           Future.unit
         else
           size += chunk.value.length
-          if size > maxBytes then
-            abort.abort()
-            Future.failed(tooLarge)
-          else
-            chunks.push(chunk.value)
-            next()
+          try
+            received(chunk.value.length)
+          catch
+            case NonFatal(e) =>
+              abort.abort()
+              throw e
+          chunks.push(chunk.value)
+          next()
       }
     next().map { _ =>
       val all = Uint8Array(size)
@@ -132,5 +194,7 @@ object RemoteFileLoader:
       }
       Int8Array(all.buffer).toArray
     }
+
+  end body
 
 end RemoteFileLoader

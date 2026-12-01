@@ -16,6 +16,9 @@ package wvlet.lang.ui.playground
 import wvlet.lang.api.LinePosition
 import wvlet.lang.compiler.SourceIO
 import wvlet.lang.engine.catalog.HeldFiles
+import wvlet.lang.engine.catalog.HeldTable
+import wvlet.uni.io.FileSystem
+import wvlet.uni.io.IOPath
 
 /**
   * A code cell of a bundled example, with the text and position the playground runs it with
@@ -54,12 +57,31 @@ object SampleFiles:
   private lazy val path: String =
     Seq(folder, s"wvlet-ui-playground/${folder}").find(SourceIO.isDirectory).get
 
-  /** Hold them, so that a test downloads nothing */
+  /** Hold them, and the sample table, so that a test downloads nothing */
   def hold(): Unit = Seq("rides.parquet", "stations.json", "prices.csv").foreach { f =>
     val url = s"${baseUrl}/${f}"
     if !HeldFiles.isKnown(url) then
       HeldFiles.hold(url, SourceIO.readAsBytes(s"${path}/${f}"))
+    Seq("repairs" -> "v3", "repairs/metadata/v2.metadata.json" -> "v2").foreach { (name, v) =>
+      val table = s"${baseUrl}/${name}"
+      if !HeldFiles.isKnown(table) then
+        HeldFiles.hold(
+          HeldTable.of(table, s"${baseUrl}/repairs/metadata/${v}.metadata.json", repairs)
+        )
+    }
   }
+
+  /** The files of the sample table, by URL */
+  lazy val repairs = filesUnder("repairs")
+
+  private def filesUnder(name: String): Map[String, Array[Byte]] =
+    val p = IOPath.parse(s"${path}/${name}")
+    if FileSystem.isDirectory(p) then
+      FileSystem.list(p).flatMap(c => filesUnder(s"${name}/${c.fileName}")).toMap
+    else
+      Map(s"${baseUrl}/${name}" -> FileSystem.readBytes(p))
+
+end SampleFiles
 
 object ExampleCell:
   /** The code cells of an example, run as PlaygroundState.runCell runs them */

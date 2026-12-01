@@ -166,9 +166,21 @@ class PlaygroundEngine(val scaleFactor: Double = PlaygroundEngine.defaultScaleFa
   // The remote files that the compiled texts read, until a run collects them
   private val filesRead = mutable.LinkedHashSet.empty[String]
 
+  // Whether the compiled texts name a URL that the playground doesn't read
+  private var unreadableUrl = false
+
+  private def errorMessage(e: Throwable): String =
+    val message = PlaygroundChecks.errorMessage(e)
+    if unreadableUrl then
+      s"${message}\n${PlaygroundEngine.readableUrls}"
+    else
+      message
+
   private def fileSchema(path: String) =
     if HeldFiles.isReadable(path) then
       filesRead += path
+    else if path.startsWith("https://") || path.startsWith("http://") then
+      unreadableUrl = true
     engine.fileSchema(path)
 
   // Hovers and completions compile partial text on every request; a compiler of their own keeps
@@ -249,6 +261,7 @@ class PlaygroundEngine(val scaleFactor: Double = PlaygroundEngine.defaultScaleFa
     var out     = RunOutput()
     val unit    = newUnit(text, mode)
     filesRead.clear()
+    unreadableUrl = false
     def missingFiles = filesRead.toSeq.filterNot(HeldFiles.isKnown)
     try
       val r = compilerFor(DBType.Wvlet).compileSingleUnit(unit)
@@ -344,10 +357,10 @@ class PlaygroundEngine(val scaleFactor: Double = PlaygroundEngine.defaultScaleFa
     catch
       // A compile error, or a column the engine can't bind, is a mistake in the query
       case e @ (_: WvletLangException | _: wvlet.lang.engine.plan.ColumnNotFound) =>
-        out.copy(error = Some(PlaygroundChecks.errorMessage(e)), elapsedMillis = elapsed)
+        out.copy(error = Some(errorMessage(e)), elapsedMillis = elapsed)
       case NonFatal(e) =>
         warn(e)
-        out.copy(error = Some(PlaygroundChecks.errorMessage(e)), elapsedMillis = elapsed)
+        out.copy(error = Some(errorMessage(e)), elapsedMillis = elapsed)
     finally
       // Each run compiles a new unit on a long-lived compiler: release it, or the vals it defined
       // stay in the compiler and hide the next run's (`Table not found: holding` on a re-run)
@@ -554,6 +567,10 @@ class PlaygroundEngine(val scaleFactor: Double = PlaygroundEngine.defaultScaleFa
 end PlaygroundEngine
 
 object PlaygroundEngine:
+  /** What a URL in a query may be */
+  val readableUrls: String =
+    "The playground reads URLs of Parquet, JSON, and CSV files, and of an Iceberg table's folder or metadata file (https://…/metadata/….metadata.json)."
+
   /**
     * The leading comment lines of a statement without the notebook's own: cell markers and text
     * cells. A query cell's comments right above its statement stay

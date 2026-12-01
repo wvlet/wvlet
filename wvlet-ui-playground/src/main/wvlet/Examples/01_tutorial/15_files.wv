@@ -1,7 +1,7 @@
 -- %% [markdown]
 -- # Files from URLs
 --
--- Read Parquet, JSON, and CSV files on the web by their URL. The playground downloads a file when a query first reads it, and keeps it until you reload the page.
+-- Read Parquet, JSON, and CSV files and Iceberg tables on the web by their URL. The playground downloads a file when a query first reads it, and keeps it until you reload the page.
 -- %% [markdown]
 -- ## Parquet
 --
@@ -69,6 +69,37 @@ agg
   (unlock_fee + per_minute * minutes).sum.round(2) as revenue
 order by revenue desc
 -- %% [markdown]
+-- ## Iceberg tables
+--
+-- An Apache Iceberg table keeps its rows in many files. Give the URL of the table's folder: the playground finds the table's current version and its files there, and downloads them. This table has a data file per bike type and quarter, and files that mark rows as deleted.
+-- %%
+from 'https://wvlet.org/wvlet/playground/data/repairs'
+group by bike_type
+agg
+  _.count as repairs,
+  cost.sum as total_cost
+order by total_cost desc
+-- %% [markdown]
+-- Join it like any other table, here with the prices above.
+-- %%
+from 'https://wvlet.org/wvlet/playground/data/repairs' as r
+join 'https://wvlet.org/wvlet/playground/data/prices.csv' as p on r.bike_type = p.bike_type
+group by r.bike_type, p.unlock_fee
+agg
+  r.cost.avg.round(2) as avg_cost,
+  (r.cost.sum / p.unlock_fee).round(0) as unlocks_to_pay
+order by unlocks_to_pay desc
+-- %% [markdown]
+-- Each change of a table writes a new metadata file in its `metadata` folder, and the URL of an older one reads the table as it was. These are the rows that the last change deleted.
+-- %%
+from 'https://wvlet.org/wvlet/playground/data/repairs/metadata/v2.metadata.json' as old
+where old.repair_id not in (
+  from 'https://wvlet.org/wvlet/playground/data/repairs'
+  select repair_id
+)
+group by part
+agg _.count as deleted_rows
+-- %% [markdown]
 -- ## Your own files
 --
--- Replace the URL with any `https://` link that ends with `.parquet`, `.json`, `.jsonl`, `.csv`, or `.tsv`, up to 64 MB. The browser asks the site for permission (CORS): files on GitHub (`raw.githubusercontent.com`), Hugging Face, and jsDelivr allow it, and many other sites don't. The `wvlet` command line has no such limits, and also reads local files and `s3://` paths.
+-- Replace the URL with any `https://` link that ends with `.parquet`, `.json`, `.jsonl`, `.csv`, or `.tsv`, up to 64 MB, or the URL of an Iceberg table: of its folder, or of a metadata file if the folder has no `metadata/version-hint.text`. The browser asks the site for permission (CORS): files on GitHub (`raw.githubusercontent.com`), Hugging Face, and jsDelivr allow it, and many other sites don't. The `wvlet` command line reads Parquet files on any site, of any size, and also local files and tables and `s3://` paths.

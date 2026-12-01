@@ -21,19 +21,29 @@ import wvlet.lang.compiler.remote.RemoteAccess
 import scala.collection.mutable
 
 /**
-  * Remote files whose bytes the host of the engine downloaded before a query reads them. A browser
-  * has no synchronous HTTP, so the playground downloads the files of a query first. Nothing else
-  * holds files: other processes read remote files through [[RemoteFiles]].
+  * Remote files and Iceberg tables whose bytes the host of the engine downloaded before a query
+  * reads them. A browser has no synchronous HTTP, so the playground downloads the files of a query
+  * first. Nothing else holds files: other processes read remote files through [[RemoteFiles]].
   */
 object HeldFiles:
   private class Held(val bytes: Array[Byte], val version: Long, val source: Option[TableSource])
 
   private val files       = mutable.Map.empty[String, Held]
+  private val tables      = mutable.Map.empty[String, HeldTable]
   private val failures    = mutable.Map.empty[String, String]
   private var versionSeed = 0L
 
   /** Whether the engine reads a file at this remote path once it is held */
   def isReadable(path: String): Boolean =
+    isTable(path) || !path.takeWhile(_ != '?').endsWith(TableSuffix) && isReadableFile(path)
+
+  // The metadata file of an Iceberg table, never JSON data
+  private val TableSuffix = ".metadata.json"
+
+  /** Whether the remote path names an Iceberg table, which is held as a whole ([[HeldTable]]) */
+  def isTable(path: String): Boolean = HeldTable.isTableUrl(path)
+
+  private def isReadableFile(path: String): Boolean =
     (path.startsWith("https://") || path.startsWith("http://")) &&
       DataFilePath
         .parse(path)
@@ -62,32 +72,57 @@ object HeldFiles:
     files(path) = Held(bytes, versionSeed, source)
   }
 
+  /** Keep a table, for queries that read its URL */
+  def hold(table: HeldTable): Unit = synchronized {
+    failures.remove(table.url)
+    tables(table.url) = table
+  }
+
   /** Queries that read `path` fail with this message, until it is released or held */
   def fail(path: String, message: String): Unit = synchronized {
     files.remove(path)
+    tables.remove(path)
     failures(path) = message
   }
 
   /** Forget what is known of the file at `path` */
   def release(path: String): Unit = synchronized {
     files.remove(path)
+    tables.remove(path)
     failures.remove(path)
   }
 
   /** Whether the file is held, or failed to download */
   def isKnown(path: String): Boolean = synchronized {
-    files.contains(path) || failures.contains(path)
+    files.contains(path) || tables.contains(path) || failures.contains(path)
   }
+
+  /** Whether `path` names a table that is held */
+  private[engine] def isHeldTable(path: String): Boolean = synchronized(tables.contains(path))
 
   /** Whether the download of the file failed */
   def isFailed(path: String): Boolean = synchronized(failures.contains(path))
 
+  private def checkFailure(path: String): Unit = failures
+    .get(path)
+    .foreach(m => throw StatusCode.QUERY_EXECUTION_FAILURE.newException(m))
+
   private def find(path: String): Option[Held] = synchronized {
-    failures.get(path).foreach(m => throw StatusCode.QUERY_EXECUTION_FAILURE.newException(m))
+    checkFailure(path)
     files.get(path)
   }
 
-  private[catalog] def contains(path: String): Boolean = find(path).isDefined
+  /** The held table that `path` names. Each open is checked against the policy */
+  private[catalog] def table(path: String): Option[HeldTable] = synchronized {
+    checkFailure(path)
+    tables.get(path)
+  }.map { t =>
+    RemoteAccess.check(path)
+    t
+  }
+
+  private[catalog] def contains(path: String): Boolean =
+    find(path).isDefined || table(path).isDefined
 
   /** The source of a held text file. Parquet files are read through [[RemoteFiles]] */
   private[engine] def textSource(path: String): Option[TableSource] = find(path).flatMap(_.source)
