@@ -59,7 +59,7 @@ Every known bug and mutant of `replay/`, put back one at a time and judged by ea
 
 - Hosts: both DGX Sparks (aarch64), bugs on one and mutants on the other, 2026-11-30. x64 wasn't replayed.
 - Commits, before the rebase: samples at 8351a654c (`2711-scalar-subquery-constants`, `prune-06`, `residual-*`, and `side-*` at 8869e8e33), whole corpora at 8869e8e33. 8351a654c's results were judged again by 8869e8e33's rule; no verdict changed.
-- **Incomplete: SQLite's whole corpus.** It had run for 9 bugs and 8 mutants, and found none of them, when this was written. “Not run” below is neither found nor missed. DuckDB's whole corpus ran for every patch its sample missed.
+- **Partial: SQLite's whole corpus.** Stopped on purpose after 13 of 32 bugs and 12 of 35 mutants, in name order; it found none of the 25. The rest are marked “not run”: neither found nor missed. A run took up to about 30 minutes, and the weekly workflow runs this corpus on the unpatched code anyway. DuckDB's whole corpus ran for every patch its sample missed.
 - The flow suite of SQLite's files (`sqlite-flow`) wasn't replayed.
 
 | | Patches | Found by any | SQLite sample | DuckDB sample | Only DuckDB's whole corpus |
@@ -104,10 +104,10 @@ Not found by the samples or by DuckDB's whole corpus:
 | bugs/2339-or-factoring-names | not found |  |
 | bugs/2371-outer-join-over-aggregation | not found |  |
 | bugs/2375-regexp-extract-null | not found |  |
-| bugs/2377-to-int-rounds | not run |  |
-| bugs/2408-nanos-row-groups | not run |  |
-| bugs/2466-volatile-sharing | not run |  |
-| bugs/2621-sample-rows-differ-by-reader | not run |  |
+| bugs/2377-to-int-rounds | not found |  |
+| bugs/2408-nanos-row-groups | not found |  |
+| bugs/2466-volatile-sharing | not found |  |
+| bugs/2621-sample-rows-differ-by-reader | not found |  |
 | bugs/2628-trino-samples | not run |  |
 | bugs/2630-uuid-scans | not run |  |
 | bugs/2631-set-operation-printing | not run |  |
@@ -126,9 +126,9 @@ Not found by the samples or by DuckDB's whole corpus:
 | mutants/key-05-try-cast | not found |  |
 | mutants/key-06-distinct-from-negate | not found |  |
 | mutants/key-08-in-list-negate | not found |  |
-| mutants/key-09-shared-groups-distinct | not run |  |
-| mutants/key-10-const-type | not run |  |
-| mutants/null-02-strict-empty-in-list | not run |  |
+| mutants/key-09-shared-groups-distinct | not found |  |
+| mutants/key-10-const-type | not found |  |
+| mutants/null-02-strict-empty-in-list | not found |  |
 | mutants/null-04-not-in-correlated-null-target | not run |  |
 | mutants/null-05-not-in-correlated-null-value | not run |  |
 | mutants/null-07-outer-counts-nullable-key | not run |  |
