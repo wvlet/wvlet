@@ -18,9 +18,9 @@ import wvlet.lang.engine.vector.PType
 
 /**
   * What equal keys say about values. Keys that are equal in a group, a partition, or a join aren't
-  * always the same value: `-0.0` and `0.0` are equal, and `1 / x` tells them apart. A rewrite that
-  * evaluates an expression on one row for all rows with equal keys, or moves it across a grouping,
-  * asks here
+  * always the same value: `-0.0` and `0.0` are equal, and `atan2(x, -1)` tells them apart. A
+  * rewrite that evaluates an expression on one row for all rows with equal keys, or moves it across
+  * a grouping, asks here
   */
 private[engine] object EqualKeys:
   /**

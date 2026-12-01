@@ -27,7 +27,7 @@ final class RowKey(val values: Array[Any]):
           if v == null then
             0
           else
-            v.hashCode()
+            Doubles.boxedKey(v).hashCode()
         )
       i += 1
     h
@@ -35,10 +35,12 @@ final class RowKey(val values: Array[Any]):
   override def equals(o: Any): Boolean =
     o match
       case k: RowKey =>
-        java
-          .util
-          .Arrays
-          .equals(values.asInstanceOf[Array[AnyRef]], k.values.asInstanceOf[Array[AnyRef]])
+        values.length == k.values.length &&
+        values
+          .indices
+          .forall(i =>
+            java.util.Objects.equals(Doubles.boxedKey(values(i)), Doubles.boxedKey(k.values(i)))
+          )
       case _ =>
         false
 
@@ -954,7 +956,7 @@ object GroupTable:
 
   end LongStore
 
-  /** Doubles are equal when their bits are (as java.lang.Double.equals) */
+  /** Doubles are equal as SQL's ([[Doubles]]); a group keeps its first row's value */
   final class DoubleStore extends KeyStore:
     private var values                 = new Array[Double](16)
     protected def capacity: Int        = values.length
@@ -972,13 +974,12 @@ object GroupTable:
       var i  = 0
       while i < n do
         if ns == null || !ns(i) then
-          mixInto(h, i, hashLong(java.lang.Double.doubleToLongBits(x(i))))
+          mixInto(h, i, hashLong(Doubles.keyBits(x(i))))
         i += 1
 
     def equalsAt(g: Int, v: Vec, i: Int): Boolean =
       nullsEqual(g, v, i)(
-        java.lang.Double.doubleToLongBits(values(g)) ==
-          java.lang.Double.doubleToLongBits(v.asInstanceOf[DoubleVec].values(i))
+        Doubles.keyBits(values(g)) == Doubles.keyBits(v.asInstanceOf[DoubleVec].values(i))
       )
 
     protected def addValue(g: Int, v: Vec, i: Int): Unit =
@@ -1185,11 +1186,13 @@ object GroupTable:
       while i < n do
         val x = v.get(i)
         if x != null then
-          mixInto(h, i, x.hashCode)
+          mixInto(h, i, Doubles.boxedKey(x).hashCode)
         i += 1
 
     def equalsAt(g: Int, v: Vec, i: Int): Boolean =
-      nullsEqual(g, v, i)(java.util.Objects.equals(values(g), v.get(i)))
+      nullsEqual(g, v, i)(
+        java.util.Objects.equals(Doubles.boxedKey(values(g)), Doubles.boxedKey(v.get(i)))
+      )
 
     protected def addValue(g: Int, v: Vec, i: Int): Unit = values(g) = v.get(i).asInstanceOf[AnyRef]
     def result(n: Int): Vec                              =
@@ -1202,6 +1205,8 @@ object GroupTable:
           b.add(values(i))
         i += 1
       b.result()
+
+  end ObjStore
 
 end GroupTable
 

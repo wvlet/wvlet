@@ -447,7 +447,7 @@ object SortOp:
                   case x: IntVec =>
                     Integer.compare(x.values(i), x.values(j))
                   case d: DoubleVec =>
-                    java.lang.Double.compare(d.values(i), d.values(j))
+                    Doubles.compare(d.values(i), d.values(j))
                   case s: StrVec =>
                     s.values(i).compareTo(s.values(j))
                   case other =>

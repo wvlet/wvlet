@@ -40,10 +40,9 @@ import scala.collection.mutable
   *   - Decimal comparisons, with the constant as a `java.math.BigDecimal`. uni doesn't skip row
   *     groups by decimal statistics, so [[wvlet.lang.engine.catalog.DecimalStats]] checks them for
   *     single-file scans.
-  *   - Floating-point `<`, `<=` and `=`. The engine orders NaN above every number and -0.0 below
-  *     0.0 (`Double.compare`), while writers leave NaN out of the statistics and uni treats -0.0 as
-  *     0.0. So `>` and `>=`, which NaN rows satisfy, stay out, and `x < 0.0` becomes `x <= 0.0`,
-  *     which keeps row groups holding -0.0.
+  *   - Floating-point `<`, `<=` and `=`. The engine orders NaN above every number, while writers
+  *     leave NaN out of the statistics. So `>` and `>=`, which NaN rows satisfy, stay out. -0.0
+  *     equals 0.0 in both.
   */
 object ScanFilters:
 
@@ -488,7 +487,7 @@ object ScanFilters:
 
   /**
     * A floating-point comparison whose row groups uni may skip without losing rows the engine's
-    * `Double.compare` order would keep (see the object comment)
+    * order would keep (see the object comment)
     */
   private def realCompare(column: String, op: CmpOp, v: Any): Option[ParquetFilter] =
     val d   = ValueOps.toDouble(v)
@@ -499,9 +498,6 @@ object ScanFilters:
       op match
         case CmpOp.Eq =>
           Some(col === d)
-        // -0.0 < 0.0 in the engine, while uni reads a -0.0 minimum as 0.0
-        case CmpOp.Lt if d == 0.0 =>
-          Some(col <= 0.0)
         case CmpOp.Lt =>
           Some(col < d)
         case CmpOp.Le =>

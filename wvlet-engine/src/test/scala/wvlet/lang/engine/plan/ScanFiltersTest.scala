@@ -110,7 +110,7 @@ class ScanFiltersTest extends UniTest:
     ScanFilters.toParquet(Compare(CmpOp.Gt, price, k), _ => Some("price")) shouldBe None
   }
 
-  test("should translate only the floating-point comparisons NaN and -0.0 can't break") {
+  test("should translate only the floating-point comparisons NaN can't break") {
     def f(op: CmpOp, v: Double) = numeric(Compare(op, x, Const(v, PType.Float64)))
     f(CmpOp.Lt, 1.5) shouldBe Some(col("x") < 1.5)
     f(CmpOp.Le, 1.5) shouldBe Some(col("x") <= 1.5)
@@ -119,8 +119,7 @@ class ScanFiltersTest extends UniTest:
     f(CmpOp.Gt, 1.5) shouldBe None
     f(CmpOp.Ge, 1.5) shouldBe None
     f(CmpOp.Lt, Double.NaN) shouldBe None
-    // -0.0 < 0.0 in the engine, and uni reads a -0.0 minimum as 0.0
-    f(CmpOp.Lt, 0.0) shouldBe Some(col("x") <= 0.0)
+    f(CmpOp.Lt, 0.0) shouldBe Some(col("x") < 0.0)
     ScanFilters.toParquet(Compare(CmpOp.Lt, x, Const(1.5, PType.Float64)), _ => Some("x")) shouldBe
       None
   }

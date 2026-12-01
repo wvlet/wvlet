@@ -878,7 +878,7 @@ class WindowOp(
         k += 1
       o
     // The compared values, in exactly one of three layouts. ByKey compares non-NULL keys with
-    // ValueOps.compare: Long / Int keys as Longs, doubles with Double.compare (a total order)
+    // ValueOps.compare: Long / Int keys as Longs, doubles with Doubles.compare (a total order)
     val longs: Array[Long] =
       if isBy then
         v match

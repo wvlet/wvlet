@@ -173,46 +173,6 @@ object KnownDifferences:
       engine = "error: [SYNTAX_ERROR] Unexpected token: <NOT> 'not'"
     ),
     Entry(
-      "-0.0 equals 0.0",
-      "2026-11-29-wvlet-correctness-negative-zero-equality",
-      Sql,
-      """select i, z = cast('0.0' as double) as b from (values (cast('-0.0' as double), 1), (cast('0.0' as double), 2)) as t(z, i)""",
-      duckdb = "integer, boolean: (1, boolean true) (2, boolean true)",
-      engine = "integer, boolean: (1, boolean false) (2, boolean true)"
-    ),
-    Entry(
-      "-0.0 and 0.0 are one group",
-      "2026-11-29-wvlet-correctness-negative-zero-equality",
-      Sql,
-      """select count(*) as n from (select z from (values (cast('-0.0' as double), 1), (cast('0.0' as double), 2)) as t(z, i) group by z) as g""",
-      duckdb = "integer: (1)",
-      engine = "integer: (2)"
-    ),
-    Entry(
-      "-0.0 and 0.0 are one value to DISTINCT",
-      "2026-11-29-wvlet-correctness-negative-zero-equality",
-      Sql,
-      """select count(*) as n from (select distinct z from (values (cast('-0.0' as double), 1), (cast('0.0' as double), 2)) as t(z, i)) as g""",
-      duckdb = "integer: (1)",
-      engine = "integer: (2)"
-    ),
-    Entry(
-      "-0.0 and 0.0 join",
-      "2026-11-29-wvlet-correctness-negative-zero-equality",
-      Sql,
-      """select count(*) as n from (values (cast('-0.0' as double), 1), (cast('0.0' as double), 2)) as t(z, i) join (select z as y from (values (cast('-0.0' as double), 1), (cast('0.0' as double), 2)) as s(z, i)) as u on t.z = u.y""",
-      duckdb = "integer: (4)",
-      engine = "integer: (2)"
-    ),
-    Entry(
-      "-0.0 and 0.0 rank alike",
-      "2026-11-29-wvlet-correctness-negative-zero-equality",
-      Sql,
-      """select i, rank() over (order by z) as r from (values (cast('-0.0' as double), 1), (cast('0.0' as double), 2)) as t(z, i)""",
-      duckdb = "integer, integer: (1, 1) (2, 1)",
-      engine = "integer, integer: (1, 1) (2, 2)"
-    ),
-    Entry(
       "MIN of NaN and others",
       "2026-11-29-wvlet-correctness-nan-min-max",
       Sql,

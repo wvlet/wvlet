@@ -84,10 +84,10 @@ class GroupTableTest extends UniTest:
     t.lookup(Array(IntVec(PType.Int32, Array(20, 30), null)), 2).toSeq shouldBe Seq(1, -1)
   }
 
-  test("should compare doubles by value bits") {
+  test("should compare doubles as SQL does") {
     val t = GroupTable(IndexedSeq(PType.Float64))
     val v = DoubleVec(Array(Double.NaN, Double.NaN, 0.0, -0.0, 1.5), null)
-    t.groupIds(Array(v), 5).toSeq shouldBe Seq(0, 0, 1, 2, 3)
+    t.groupIds(Array(v), 5).toSeq shouldBe Seq(0, 0, 1, 1, 2)
   }
 
   test("should put NULL keys in one group whatever their slots hold") {

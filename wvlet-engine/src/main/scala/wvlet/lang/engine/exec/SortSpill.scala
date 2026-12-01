@@ -362,7 +362,7 @@ object SortSpill:
               case (x: IntVec, y: IntVec) =>
                 Integer.compare(x.values(i), y.values(j))
               case (x: DoubleVec, y: DoubleVec) =>
-                java.lang.Double.compare(x.values(i), y.values(j))
+                Doubles.compare(x.values(i), y.values(j))
               case (x: StrVec, y: StrVec) =>
                 x.values(i).compareTo(y.values(j))
               case _ =>

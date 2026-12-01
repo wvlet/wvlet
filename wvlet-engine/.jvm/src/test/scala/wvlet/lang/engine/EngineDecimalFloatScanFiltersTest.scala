@@ -123,7 +123,7 @@ class EngineDecimalFloatScanFiltersTest extends UniTest:
       "d64 = 0.05",
       "d32 between -0.5 and 0.5",
       "d64 < -102.3 or d128 >= 102.35",
-      // -0.0 (row 16384) is the only value below 0.0 in its row group
+      // -0.0 (row 16384) equals 0.0
       "x < 0.0",
       "x <= -0.0",
       "x = 0.0",
@@ -138,7 +138,7 @@ class EngineDecimalFloatScanFiltersTest extends UniTest:
       val expected = rows(off, query)
       debug(s"${q}: ${expected.size} rows")
       rows(on, query) shouldBe expected
-    rows(on, s"from '${file}' where x < 0.0 select id").map(_.head) shouldContain 16384L
+    rows(on, s"from '${file}' where x = 0.0 select id").map(_.head) shouldContain 16384L
     rows(on, s"from '${file}' where x > 10237.0 select id order by id").map(_.head) shouldBe
       Seq(2048L, 20478L, 20479L)
   }

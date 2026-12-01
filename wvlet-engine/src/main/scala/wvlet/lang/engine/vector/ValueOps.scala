@@ -485,7 +485,7 @@ object ValueOps:
       case (x: Long, y: Long) =>
         java.lang.Long.compare(x, y)
       case (x: Double, y: Double) =>
-        java.lang.Double.compare(x, y)
+        Doubles.compare(x, y)
       case (x: String, y: String) =>
         x.compareTo(y)
       case (x: Boolean, y: Boolean) =>
@@ -498,6 +498,8 @@ object ValueOps:
         java.lang.Long.compare(x, y.toLong)
       case (x, y) if isNumber(x) && isNumber(y) =>
         toBigDecimal(x).compareTo(toBigDecimal(y))
+      case (x: Map[?, ?], y: Map[?, ?]) =>
+        compare(x.toSeq.map((k, v) => Seq(k, v)), y.toSeq.map((k, v) => Seq(k, v)))
       case (x: Seq[?], y: Seq[?]) =>
         val it1 = x.iterator
         val it2 = y.iterator
