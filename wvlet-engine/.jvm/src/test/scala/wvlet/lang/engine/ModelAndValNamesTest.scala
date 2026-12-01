@@ -243,31 +243,6 @@ class ModelAndValNamesTest extends UniTest:
         "select id, w from t join u on t.k = u.k"
       ),
       (
-        "a struct field in a def",
-        "val p = {a: 1, v: 2}\ndef f(a: int): int = p.a\nfrom t select f(v) as x",
-        "select 1 from t"
-      ),
-      (
-        "a struct field and the parameter of a def",
-        "val p = {a: 1, v: 2}\ndef f(a: int): int = p.a + a\nfrom t select f(v) as x",
-        "select 1 + v from t"
-      ),
-      (
-        "a struct field in a def called by a model",
-        "val p = {a: 1, v: 2}\ndef f(a: int): int = p.a + a\nmodel m(v: any) = { from t select f(v) as x }\nfrom m(id)",
-        "select 1 + id from t"
-      ),
-      (
-        "a struct field in a def whose argument a val names",
-        "val p = {a: 1, v: 2}\nval v = 100\ndef f(a: int): int = p.a + a\nfrom t select id, f(v) as x",
-        "select id, 101 from t"
-      ),
-      (
-        "a struct field in a partial query",
-        "val p = {a: 1, v: 2}\ndef q(a: any) = where id = p.a | where a > 5\nfrom t | q(v) | select id",
-        "select 1"
-      ),
-      (
         "a field of a subscript",
         "val xs = [{a: 1, v: 2}]\nmodel m(a: any) = { from t where id = xs[1].a select id }\nfrom m(v)",
         "select 1"
@@ -291,6 +266,16 @@ class ModelAndValNamesTest extends UniTest:
         "a field of a struct literal",
         "model m(a: any) = { from t where id = {a: 1, v: 2}.a select id }\nfrom m(v)",
         "select 1"
+      ),
+      (
+        "a parameter that names a field",
+        "val p = {a: 1, v: 2}\nmodel m(c: any) = { from t where id = p.c select id }\nfrom m(a)",
+        "select 1"
+      ),
+      (
+        "a parameter bound to itself in parentheses",
+        "model m(v: any) = { from t where v > 15 select id }\nfrom m((v))",
+        "select id from t where v > 15"
       ),
       (
         "a struct field named like a parameter",
@@ -419,6 +404,34 @@ class ModelAndValNamesTest extends UniTest:
   test("keep names that are left alone") {
     // u qualifies a column, so it isn't replaced
     engine("from u\nselect u.k as u") shouldBe duckdb(cte + "select k from u")
+  }
+
+  test("end when names are bound to each other") {
+    val rows = "[[1, {x: 1}], [2, {x: 2}]] as s(id, c)"
+    for flow <- List(
+        s"model m(c: any) = { from ${rows} where c.x = 1 select id }\nfrom m((c))",
+        s"model m(c: any, d: any) = { from ${rows} where c.x = 1 select id }\nfrom m((d), (c))"
+      )
+    do
+      // With or without rows, but not with a stack overflow
+      try
+        engine(flow)
+      catch
+        case NonFatal(_) =>
+          ()
+  }
+
+  // Inlining a def puts the argument in the place of the field's name, so which field was meant
+  // isn't known. An error must stay one
+  test("fail on a field whose name a def replaced") {
+    for flow <- List(
+        "val p = {a: 1, v: 2}\nval v = 100\ndef f(a: int): int = p.a + a\nfrom t select id, f(v) as x",
+        "val p = {a: 1, v: 2}\ndef f(a: int): int = p.a + a\nmodel m(v: any) = { from t select f(v) as x }\nfrom m(id)",
+        "val p = {a: 1, v: 2}\ndef q(a: any) = where id = p.a | where a > 5\nfrom t | q(v) | select id"
+      )
+    do
+      for run <- List[String => List[String]](engine, generated) do
+        intercept[Exception](run(flow))
   }
 
 end ModelAndValNamesTest

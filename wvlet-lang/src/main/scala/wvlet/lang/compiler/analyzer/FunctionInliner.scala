@@ -21,7 +21,6 @@ import wvlet.lang.compiler.MultipleSymbolInfo
 import wvlet.lang.compiler.Name
 import wvlet.lang.compiler.PartialQuerySymbolInfo
 import wvlet.lang.compiler.Symbol
-import wvlet.lang.compiler.ValSymbolInfo
 import wvlet.lang.compiler.SymbolInfo
 import wvlet.lang.compiler.TermName
 import wvlet.lang.compiler.TypeName
@@ -506,30 +505,26 @@ object FunctionInliner extends ContextLogSupport:
         case _ =>
           false
 
-    def bind(e: Expression, args: List[(TermName, Expression)]): Expression =
-      val fields = fieldNames(args.map(_._1))
-      e.transformUpExpression(fields.rename)
-        .transformUpExpression {
-          case name if fields.contains(name) =>
-            name
-          case th: This =>
-            base match
-              case DotRef(c: ContextInputRef, _, _, _) if countsThis(e) =>
-                // _.count counts rows, and v.count the values of v that aren't NULL
-                Wildcard(c.span)
-              case d: DotRef =>
-                // Replace ${this} with ${qual} in DotRef(qual, method)
-                d.qualifier
-              case _ =>
-                th
-          case i: Identifier =>
-            // Replace function arguments to the resolved args
-            args.find(_._1 == i.toTermName) match
-              case Some((_, expr)) =>
-                expr
-              case None =>
-                i
-        }
+    def bind(e: Expression, args: List[(TermName, Expression)]): Expression = e
+      .transformUpExpression {
+        case th: This =>
+          base match
+            case DotRef(c: ContextInputRef, _, _, _) if countsThis(e) =>
+              // _.count counts rows, and v.count the values of v that aren't NULL
+              Wildcard(c.span)
+            case d: DotRef =>
+              // Replace ${this} with ${qual} in DotRef(qual, method)
+              d.qualifier
+            case _ =>
+              th
+        case i: Identifier =>
+          // Replace function arguments to the resolved args
+          args.find(_._1 == i.toTermName) match
+            case Some((_, expr)) =>
+              expr
+            case None =>
+              i
+      }
 
     // Parameters without an argument take their default values, which may read `this` and the
     // parameters before them
@@ -863,31 +858,13 @@ object FunctionInliner extends ContextLogSupport:
       }
 
     // Replace identifier references to parameters with their argument values
-    val fields = fieldNames(paramMap.keys.toList)
     body
-      .transformUpExpressions(fields.rename)
       .transformUpExpressions {
-        case i: Identifier if !fields.contains(i) && paramMap.contains(Name.termName(i.leafName)) =>
+        case i: Identifier if paramMap.contains(Name.termName(i.leafName)) =>
           paramMap(Name.termName(i.leafName))
       }
       .asInstanceOf[Relation]
 
   end substituteParams
-
-  /** The names of fields of struct vals, in a body with the parameters */
-  private def fieldNames(params: List[TermName])(using ctx: Context): StructFields.Names =
-    StructFields.Names { i =>
-      if params.contains(i.toTermName) then
-        None
-      else
-        ctx
-          .scope
-          .lookupSymbol(i.toTermName)
-          .orElse(ctx.findTermSymbolByName(i.leafName))
-          .map(_.symbolInfo)
-          .collect { case v: ValSymbolInfo =>
-            v.expr
-          }
-    }
 
 end FunctionInliner
