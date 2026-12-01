@@ -73,7 +73,7 @@ class WvletLiteDistributionTest extends UniTest:
       }
     }
     e.statusCode shouldBe StatusCode.CONNECTOR_NOT_INSTALLED
-    e.message shouldContain "wvlet-cli-full"
+    e.message shouldContain "wvlet-connector-duckdb"
   }
 
 end WvletLiteDistributionTest

@@ -73,7 +73,7 @@ class ConnectorProviderTest extends UniTest:
       Set("duckdb", "generic", "trino", "snowflake", "slack", "wvlet")
   }
 
-  // The lite CLI leaves out the DuckDB and Snowflake modules
+  // The CLI leaves out the DuckDB and Snowflake modules
   private def liteProvider(): ConnectorProvider = ConnectorProvider(
     WorkEnv(),
     factories = Seq(TrinoConnectorFactory, SlackConnectorFactory, WvletEngineConnectorFactory)
@@ -91,7 +91,7 @@ class ConnectorProviderTest extends UniTest:
         }
         exception.statusCode shouldBe StatusCode.CONNECTOR_NOT_INSTALLED
         exception.message shouldContain s"The ${tpe} connector (for 'db') is not installed"
-        exception.message shouldContain "wvlet-cli-full"
+        exception.message shouldContain "wvlet-connector-"
     finally
       provider.close()
   }

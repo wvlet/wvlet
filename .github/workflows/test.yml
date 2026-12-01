@@ -151,8 +151,8 @@ jobs:
       - name: Scala.js test
         # The engine is tested on the JVM here, and on JS and Native by daily-tests.yml
         run: JVM_OPTS=-Xmx4g ./sbt "projectJS/testOnly -wvlet.lang.engine.*"
-      - name: Packaging wvlet-cli and wvlet-cli-full
-        run: JVM_OPTS=-Xmx4g ./sbt "cli/packArchiveTgz" "cliFull/packArchiveTgz"
+      - name: Packaging wvlet-cli
+        run: JVM_OPTS=-Xmx4g ./sbt "cli/packArchiveTgz"
       - name: Smoke-test wvlet-cli with its jlink'd runtime
         # Fails when a new dependency needs a JDK module that the release's platform packages
         # leave out. See design/releasing.md
