@@ -117,7 +117,8 @@ trait RemoteCallCompatImpl extends RemoteCallCompat:
   def request(
       req: Request,
       config: HttpClientConfig,
-      bodyLimit: Response => Option[Int]
+      bodyLimit: Response => Option[Int],
+      onBytes: Int => Unit
   ): Response =
     val done = CountDownLatch(1)
     val body = ByteArrayOutputStream()
@@ -150,7 +151,12 @@ trait RemoteCallCompatImpl extends RemoteCallCompat:
             if body.size.toLong + bytes.length > limit then
               end(RemoteTooLargeException())
             else
-              body.write(bytes, 0, bytes.length)
+              try
+                onBytes(bytes.length)
+                body.write(bytes, 0, bytes.length)
+              catch
+                case e: Throwable =>
+                  end(e)
         case OnError(e) =>
           end(e)
         case OnFailure(e) =>
@@ -170,9 +176,9 @@ trait RemoteCallCompatImpl extends RemoteCallCompat:
 
   end request
 
-  def gunzip(bytes: Array[Byte], max: Int): Array[Byte] =
+  def gunzip(bytes: Array[Byte], max: Int, onBytes: Int => Unit): Array[Byte] =
     def corrupt(): Nothing  = throw java.io.IOException("Corrupt gzip data")
-    val out                 = ByteArrayOutputStream(math.min(max, math.max(32, bytes.length)))
+    val out                 = ByteArrayOutputStream()
     val buffer              = new Array[Byte](64 * 1024)
     var pos                 = 0
     def byteAt(i: Int): Int =
@@ -218,6 +224,7 @@ trait RemoteCallCompatImpl extends RemoteCallCompat:
             corrupt()
           if out.size.toLong + n > max then
             throw RemoteTooLargeException()
+          onBytes(n)
           crc.update(buffer, 0, n)
           size += n
           out.write(buffer, 0, n)

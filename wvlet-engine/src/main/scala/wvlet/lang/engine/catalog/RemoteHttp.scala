@@ -68,7 +68,6 @@ private[catalog] object RemoteHttp:
   /** A server that doesn't say it answers ranges sends files up to this size whole */
   private val MaxWholeFile = 64L * 1024 * 1024
 
-  // A HEAD has no body, and the body of other answers isn't wanted
   private val noBody: Response => Option[Int] = _ => None
 
   lazy val config: HttpClientConfig     = Http.client.noFollowRedirects.noRetry
@@ -115,7 +114,8 @@ private[catalog] object RemoteHttp:
       from: RemoteLocation,
       method: HttpMethod,
       headers: Seq[(String, String)],
-      bodyLimit: Response => Option[Int]
+      bodyLimit: Response => Option[Int],
+      onBytes: Int => Unit = _ => ()
   ): (Response, RemoteLocation) =
     def hop(l: RemoteLocation, redirects: Int): (Response, RemoteLocation) =
       RemoteAccess.check(l)
@@ -123,7 +123,7 @@ private[catalog] object RemoteHttp:
         headers.foldLeft(Request(method, l.url).setHeader("Accept-Encoding", "identity"))((r, h) =>
           r.setHeader(h._1, h._2)
         )
-      val resp = retrying(RemoteCall.request(req, config, bodyLimit))
+      val resp = retrying(RemoteCall.request(req, config, bodyLimit, onBytes))
       resp.statusCode match
         case 301 | 302 | 303 | 307 | 308 =>
           if redirects >= MaxRedirects then
@@ -153,7 +153,13 @@ private[catalog] object RemoteHttp:
 
   /** The current version of `loc`, and where its redirects lead */
   def probe(loc: RemoteLocation): (ObjectVersion, RemoteLocation) =
-    val (head, at)                       = follow(loc, HttpMethod.HEAD, Nil, _ => Some(0))
+    val (head, at) = follow(
+      loc,
+      HttpMethod.HEAD,
+      Nil,
+      // Where a body is encoded, it is opened even if there is none
+      r => Option.when(!isEncoded(r))(0)
+    )
     def version(r: Response, size: Long) = ObjectVersion(
       size,
       r.header("ETag"),
@@ -171,7 +177,13 @@ private[catalog] object RemoteHttp:
         (version(head, n), at)
       // The size is unknown, or HEAD isn't answered (a URL may be good for GET only)
       case _ if head.isSuccessful || Set(400, 401, 403, 405, 501)(head.statusCode) =>
-        val (r, at) = follow(loc, HttpMethod.GET, Seq("Range" -> "bytes=0-0"), noBody)
+        val (r, at) = (
+          try
+            follow(loc, HttpMethod.GET, Seq("Range" -> "bytes=0-0"), noBody)
+          catch
+            case _: RemoteTooLargeException =>
+              throw noRanges(loc)
+        )
         if !r.isSuccessful then
           throw status(loc, r.statusCode)
         contentRange(r) match
@@ -192,8 +204,12 @@ private[catalog] object RemoteHttp:
     * How much of the answer to a ranged GET is read: the range, or the file of a server that
     * ignores ranges, if it is small
     */
-  def rangeLimit(version: ObjectVersion, length: Int)(r: Response): Option[Int] =
-    if r.statusCode == 206 then
+  def rangeLimit(loc: RemoteLocation, version: ObjectVersion, length: Int)(
+      r: Response
+  ): Option[Int] =
+    if r.isSuccessful && version.differsFrom(r) then
+      throw changed(loc)
+    else if r.statusCode == 206 then
       Some(length)
     else if version.size <= math.min(MaxWholeFile, RemoteCall.maxWholeFileBytes.toLong) then
       Some(version.size.toInt)
@@ -210,13 +226,13 @@ private[catalog] object RemoteHttp:
     val headers =
       Seq("Range" -> rangeHeader(offset, length)) ++ version.strongETag.map("If-Match" -> _)
     try
-      follow(from, HttpMethod.GET, headers, rangeLimit(version, length))
+      follow(from, HttpMethod.GET, headers, rangeLimit(from, version, length))
     catch
       case _: RemoteTooLargeException =>
         throw failed(from, s"asked for ${length} bytes at ${offset}, but got more")
 
   /** The whole file at `loc`, which needs no range requests */
-  def download(loc: RemoteLocation, max: Int): Array[Byte] =
+  def download(loc: RemoteLocation, max: Int, onBytes: Int => Unit): Array[Byte] =
     val (r, _) =
       try
         follow(
@@ -230,6 +246,8 @@ private[catalog] object RemoteHttp:
               if r.isSuccessful then
                 throw tooLarge(loc, max)
             Some(max)
+          ,
+          onBytes
         )
       catch
         case _: RemoteTooLargeException =>

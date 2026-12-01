@@ -17,7 +17,6 @@ import wvlet.uni.http.HttpChannel
 import wvlet.uni.http.HttpClientConfig
 import wvlet.uni.http.HttpException
 import wvlet.uni.http.HttpContent
-import wvlet.uni.http.HttpMethod
 import wvlet.uni.http.Http
 import wvlet.uni.http.Request
 import wvlet.uni.http.Response
@@ -52,7 +51,8 @@ trait RemoteCallCompatImpl extends RemoteCallCompat:
   def request(
       req: Request,
       config: HttpClientConfig,
-      bodyLimit: Response => Option[Int]
+      bodyLimit: Response => Option[Int],
+      onBytes: Int => Unit
   ): Response =
     val r =
       try
@@ -67,19 +67,19 @@ trait RemoteCallCompatImpl extends RemoteCallCompat:
       case Some(n) if r.contentAsBytes.exists(_.length > n) =>
         throw RemoteTooLargeException()
       case _ =>
+        r.contentAsBytes.foreach(b => onBytes(b.length))
         r
 
   // Not an import of zlib, which a bundle for the browser would have to resolve
   private def zlib: js.Dynamic = js.Dynamic.global.process.getBuiltinModule("zlib")
 
-  def gunzip(bytes: Array[Byte], max: Int): Array[Byte] =
+  private def asUint8(a: Int8Array): Uint8Array = Uint8Array(a.buffer, a.byteOffset, a.length)
+
+  def gunzip(bytes: Array[Byte], max: Int, onBytes: Int => Unit): Array[Byte] =
     val out =
       try
         zlib
-          .gunzipSync(
-            Uint8Array.from(bytes.toTypedArray.asInstanceOf[js.Iterable[Short]]),
-            js.Dynamic.literal(maxOutputLength = max)
-          )
+          .gunzipSync(asUint8(bytes.toTypedArray), js.Dynamic.literal(maxOutputLength = max))
           .asInstanceOf[Uint8Array]
       catch
         case js.JavaScriptException(e)
@@ -87,6 +87,7 @@ trait RemoteCallCompatImpl extends RemoteCallCompat:
           throw RemoteTooLargeException()
         case js.JavaScriptException(_) =>
           throw java.io.IOException("Corrupt gzip data")
+    onBytes(out.length)
     Int8Array(out.buffer, out.byteOffset, out.length).toArray
 
 end RemoteCallCompatImpl

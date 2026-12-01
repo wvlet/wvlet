@@ -18,6 +18,7 @@ import wvlet.lang.compiler.analyzer.DataFilePath.Compression
 import wvlet.lang.compiler.analyzer.DataFilePath.Format
 import wvlet.lang.compiler.remote.RemoteLocation
 import wvlet.lang.engine.exec.MemoryContext
+import wvlet.lang.engine.exec.QueryToken
 import wvlet.lang.engine.exec.RemoteCall
 import wvlet.lang.engine.exec.RemoteTooLargeException
 import wvlet.lang.engine.vector.Batch
@@ -49,12 +50,16 @@ object RemoteText:
 
   private def nameOf(path: String): String = path.substring(path.lastIndexOf('/') + 1)
 
-  private def download(path: String, s3: S3Settings): Array[Byte] =
+  // A part is held by the buffer it is collected in, which grows by doubling, and once more when it
+  // is copied out
+  private val CopiesOfPart = 3L
+
+  private def download(path: String, s3: S3Settings, held: MemoryContext): Array[Byte] =
     val loc = RemoteFiles.validate(path)
     val max = RemoteCall.maxWholeFileBytes
     if loc.isHttp then
       try
-        RemoteCall.run(RemoteHttp.download(loc, max))
+        RemoteCall.run(RemoteHttp.download(loc, max, n => held.reserve(n * CopiesOfPart)))
       catch
         case e: Throwable =>
           throw RemoteHttp.error(loc, e)
@@ -62,39 +67,108 @@ object RemoteText:
       val f = RemoteFiles.open(path, s3)
       if f.version.size > max then
         throw RemoteHttp.tooLarge(loc, max)
+      held.reserve(f.version.size * CopiesOfPart)
       f.read(0, f.version.size.toInt)
 
-  /** The bytes of the text file at `path`, gunzipped, reserved from `memory` */
-  private def read(path: String, s3: S3Settings, memory: MemoryContext): Array[Byte] =
-    val bytes = download(path, s3)
-    memory.reserve(bytes.length)
+  /** The bytes of the text file at `path`, gunzipped. `held` counts what is held meanwhile */
+  private def read(path: String, s3: S3Settings, held: MemoryContext): Array[Byte] =
+    val bytes = download(path, s3, held)
     if !fileOf(path).exists(_.isGzip) then
       bytes
     else
-      val loc      = RemoteLocation.parse(path)
-      val inflated =
-        try
-          RemoteCall.gunzip(bytes, MaxInflatedBytes)
-        catch
-          case _: RemoteTooLargeException =>
-            throw RemoteHttp.tooLarge(loc, MaxInflatedBytes)
-          case e: java.io.IOException =>
-            throw RemoteHttp.failed(loc, "it is not a valid gzip file")
-      memory.reserve(inflated.length)
-      inflated
+      val loc = RemoteLocation.parse(path)
+      try
+        RemoteCall.gunzip(bytes, MaxInflatedBytes, n => held.reserve(n * CopiesOfPart))
+      catch
+        case _: RemoteTooLargeException =>
+          throw RemoteHttp.tooLarge(loc, MaxInflatedBytes)
+        case e: java.io.IOException =>
+          throw RemoteHttp.failed(loc, "it is not a valid gzip file")
 
-  // Parsing holds the text, and a boxed value, a String, and a map entry per cell
-  private val BytesPerCell = 160L
+  // What parsing holds of a value, a record, or an object: a String, a boxed number, a collection
+  // and its entry
+  private val BytesPerItem = 200L
+
+  // What a row holds of each column while it is built: an entry of its map, its name and value
+  private val BytesPerCell = 100L
+
+  /** The most rows times columns of a file: a few bytes make a row of every column */
+  private val MaxCells = 200L * 1000 * 1000
+
+  /** The deepest nesting of JSON, whose values are converted recursively */
+  private val MaxDepth = 500
 
   private def parsingBytes(bytes: Array[Byte]): Long =
-    var cells = 1L
+    var items = 1L
     var i     = 0
     while i < bytes.length do
-      val b = bytes(i)
-      if b == ',' || b == '\t' || b == '\n' then
-        cells += 1
+      bytes(i) match
+        case ',' | '\t' | '\n' | '\r' | '{' | '[' | ':' =>
+          items += 1
+        case _ =>
       i += 1
-    bytes.length * 2L + cells * BytesPerCell
+    bytes.length * 2L + items * BytesPerItem
+
+  private def checkDepth(loc: RemoteLocation, bytes: Array[Byte]): Unit =
+    var depth    = 0
+    var inString = false
+    var i        = 0
+    while i < bytes.length do
+      bytes(i) match
+        case '\\' if inString =>
+          i += 1
+        case '"' =>
+          inString = !inString
+        case '[' | '{' if !inString =>
+          depth += 1
+          if depth > MaxDepth then
+            throw RemoteHttp.failed(loc, s"its JSON is nested deeper than ${MaxDepth} levels")
+        case ']' | '}' if !inString =>
+          depth -= 1
+        case _ =>
+      i += 1
+
+  /**
+    * The table of the text file at `path`. `memory` counts it, and what is held until it is there
+    */
+  private def load(name: String, path: String, s3: S3Settings, memory: MemoryContext): TableSource =
+    val held = memory.child()
+    try
+      val loc   = RemoteLocation.parse(path)
+      val bytes = read(path, s3, held)
+      val json  = fileOf(path).exists(_.isJson)
+      if json then
+        checkDepth(loc, bytes)
+      QueryToken.check()
+      held.reserve(parsingBytes(bytes))
+      val beforeRows =
+        (rows: Int, columns: Int) =>
+          val cells = rows.toLong * columns
+          if cells > MaxCells then
+            throw RemoteHttp.failed(
+              loc,
+              s"its ${rows} rows of ${columns} columns have more than ${MaxCells} cells"
+            )
+          held.reserve(cells * BytesPerCell)
+      val f =
+        if json then
+          JsonSource(name, nameOf(path), Some(bytes), beforeRows)
+        else
+          // The delimiter is chosen by what is in this name
+          val delimited =
+            if fileOf(path).exists(_.format == Format.TSV) then
+              "file.tsv"
+            else
+              "file.csv"
+          CsvSource(name, delimited, Some(bytes), beforeRows)
+      val batches = f.scan(ScanSpec()).toIndexedSeq
+      batches.foreach(b => memory.reserve(MemoryContext.estimatedBytes(b)))
+      f
+    finally
+      held.release()
+    end try
+
+  end load
 
   /** One text file, read once by each query that names it */
   class Source private[RemoteText] (
@@ -107,7 +181,7 @@ object RemoteText:
     /** This file, read for one query, whose memory holds it */
     def forQuery: Source = Source(name, path, s3, MemoryContext.current, None)
 
-    /** The bytes that `this` reads, under the name of `other` */
+    /** The table that `this` reads, under the name of `other` */
     private[engine] def named(other: Source): Source = Source(
       other.name,
       path,
@@ -116,24 +190,29 @@ object RemoteText:
       Some(this)
     )
 
-    private lazy val bytes: Array[Byte] = sharing.map(_.bytes).getOrElse(read(path, s3, memory))
-
-    private lazy val file: TableSource =
-      val parsing = memory.child()
+    // A failure is kept, too, so that nothing downloads the file again
+    private lazy val loaded: Either[Throwable, TableSource] =
       try
-        parsing.reserve(parsingBytes(bytes))
-        val f =
-          if fileOf(path).exists(_.isJson) then
-            JsonSource(name, nameOf(path), Some(bytes))
-          else
-            CsvSource(name, nameOf(path), Some(bytes))
-        f.scan(ScanSpec()).foreach(b => memory.reserve(MemoryContext.estimatedBytes(b)))
-        f
-      finally
-        parsing.release()
+        Right(load(name, path, s3, memory))
+      catch
+        case e: Exception =>
+          Left(e)
 
-    override def key: Any                     = file.key
-    def schema: Schema                        = file.schema
+    private def file: TableSource =
+      sharing match
+        case Some(s) =>
+          s.file
+        case None =>
+          loaded.fold(e => throw e, identity)
+
+    override def key: Any = file.key
+
+    def schema: Schema =
+      if sharing.isEmpty then
+        file.schema
+      else
+        Schema(file.schema.fields.map(_.withQualifier(name)))
+
     override def estimatedRows: Option[Long]  = file.estimatedRows
     def scan(spec: ScanSpec): Iterator[Batch] = file.scan(spec)
 

@@ -44,10 +44,17 @@ trait RemoteCallCompat:
     * Send `req` and read its body up to a limit, which is decided from the head, before the body is
     * read: None for a body that isn't wanted. The body of an answer that isn't 2xx is never read.
     *
+    * @param onBytes
+    *   called with the size of each part, before it is kept. What it throws ends the request
     * @throws RemoteTooLargeException
     *   when the body is larger
     */
-  def request(req: Request, config: HttpClientConfig, bodyLimit: Response => Option[Int]): Response
+  def request(
+      req: Request,
+      config: HttpClientConfig,
+      bodyLimit: Response => Option[Int],
+      onBytes: Int => Unit = _ => ()
+  ): Response
 
   /**
     * The gunzipped `bytes`, of every member
@@ -55,7 +62,7 @@ trait RemoteCallCompat:
     * @throws RemoteTooLargeException
     *   when they inflate to more than `max` bytes
     */
-  def gunzip(bytes: Array[Byte], max: Int): Array[Byte]
+  def gunzip(bytes: Array[Byte], max: Int, onBytes: Int => Unit = _ => ()): Array[Byte]
 
 end RemoteCallCompat
 

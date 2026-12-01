@@ -23,6 +23,8 @@ import wvlet.lang.engine.catalog.JsonSource
 import wvlet.lang.engine.catalog.RemoteFiles
 import wvlet.lang.engine.catalog.RemoteText
 import wvlet.lang.engine.catalog.S3Settings
+import wvlet.lang.engine.catalog.ScanSpec
+import wvlet.lang.engine.exec.MemoryContext
 import wvlet.lang.engine.exec.MemoryPool
 import wvlet.uni.test.UniTest
 
@@ -272,6 +274,123 @@ class EngineRemoteTextTest extends UniTest:
     pool.reservedBytes shouldBe 0L
     run(q, newEngine.withMemoryPool(pool)) shouldBe Seq(Seq(200000L))
     pool.reservedBytes shouldBe 0L
+  }
+
+  // Small files whose rows and columns multiply, or whose parsing holds far more than their bytes
+  private val amplifying: Seq[(String, String)] = Seq(
+    "wide.csv"     -> ((1 to 300).map(i => s"c${i}").mkString(",") + "\n" + "1\n" * 20000),
+    "keys.jsonl"   -> (1 to 3000).map(i => s"""{"k${i}":1}""").mkString("\n"),
+    "keys.json"    -> (1 to 3000).map(i => s"""{"k${i}":1}""").mkString("[", ",", "]"),
+    "cr.csv"       -> ("a" + "\r" * 400000),
+    "objects.json" -> ("[" + "{}," * 200000 + "{}]"),
+    "nested.json"  -> ("[" + "[[[]]]," * 60000 + "[]]")
+  )
+
+  for (name, text) <- amplifying do
+    test(s"should count what parsing holds before it holds it: ${name}") {
+      fresh()
+      server.put(s"/d/${name}", text.getBytes, None)
+      val pool  = MemoryPool()
+      val start = System.nanoTime()
+      fails(StatusCode.RESOURCE_EXHAUSTED)(
+        run(
+          s"from '${url(name)}' agg _.count as c",
+          newEngine.withMemoryPool(pool).withQueryMemoryLimit(32L * 1024 * 1024)
+        )
+      )
+      // Building the rows took 9 to 20 seconds
+      (System.nanoTime() - start < 5L * 1000 * 1000 * 1000) shouldBe true
+      pool.reservedBytes shouldBe 0L
+    }
+
+  test("should refuse a file whose rows and columns multiply too far") {
+    fresh()
+    val wide = (1 to 20000).map(i => s"c${i}").mkString(",") + "\n" + "1\n" * 20000
+    server.put("/d/wide.csv", wide.getBytes, None)
+    fails(StatusCode.QUERY_EXECUTION_FAILURE)(run(s"from '${url("wide.csv")}'")) shouldContain
+      "cells"
+  }
+
+  test("should refuse JSON that is nested too deep") {
+    fresh()
+    server.put("/d/deep.json", ("[" * 500000 + "]" * 500000).getBytes, None)
+    fails(StatusCode.QUERY_EXECUTION_FAILURE)(run(s"from '${url("deep.json")}'")) shouldContain
+      "nested"
+    // Brackets in a string nest nothing
+    server.put("/d/text.json", s"""[{"s":"\\"${"[" * 5000}"}]""".getBytes, None)
+    run(s"from '${url("text.json")}' agg _.count as c") shouldBe Seq(Seq(1L))
+  }
+
+  test("should hold no more than the limit while it downloads and inflates") {
+    fresh()
+    val big = Array.tabulate[Byte](40 * 1024 * 1024)(i => ('a' + i % 23).toByte)
+    server.put("/d/big.csv", big, None)
+    server.put("/d/zip.csv.gz", gzip(big), None)
+    server.chunked = true
+    Seq("big.csv", "zip.csv.gz").foreach { n =>
+      val memory = MemoryPool().newQuery(10L * 1024 * 1024)
+      try
+        fails(StatusCode.RESOURCE_EXHAUSTED)(
+          MemoryContext.withCurrent(memory)(RemoteText.source("t", url(n), s3).forQuery.schema)
+        )
+        memory.peakBytes < 12L * 1024 * 1024 shouldBe true
+        // Whatever failed is told again, with no second download
+        val s    = RemoteText.source("t", url(n), s3)
+        val held = MemoryContext.withCurrent(memory)(s.forQuery)
+        server.requests.clear()
+        (1 to 2).foreach(_ => intercept[WvletLangException](held.schema))
+        server.count("GET") shouldBe 1
+        // A refused reservation counts until its query closes
+        (memory.reservedBytes < 1024 * 1024) shouldBe true
+      finally
+        memory.close()
+    }
+  }
+
+  test("should parse a file once for all its names") {
+    fresh()
+    val memory = MemoryPool().newQuery()
+    try
+      val first =
+        MemoryContext.withCurrent(memory)(RemoteText.source("t", url("a.csv"), s3).forQuery)
+      first.schema.names shouldBe Vector("id", "name", "x")
+      val held   = memory.reservedBytes
+      val second = first.named(RemoteText.source("u", url("a.csv"), s3))
+      second.schema.fields.map(_.qualifiers).distinct shouldBe Vector(List("u"))
+      second.scan(ScanSpec(columns = Some(Seq("x")))).map(_.size).sum shouldBe 3
+      memory.reservedBytes shouldBe held
+    finally
+      memory.close()
+  }
+
+  test("should count what explain downloads") {
+    fresh()
+    val rows = (1 to 200000).map(i => s"${i},${i}").mkString("a,b\n", "\n", "\n").getBytes
+    server.put("/d/rows.csv", rows, None)
+    val unit           = CompilationUnit.fromWvletString(s"from '${url("rows.csv")}'")
+    val r              = compiler.compileSingleUnit(unit)
+    given ctx: Context = r.context
+    val query          = EngineTPCHBench.queryOf(unit).get
+    val engine         = newEngine.withQueryMemoryLimit(10L * 1024 * 1024)
+    fails(StatusCode.RESOURCE_EXHAUSTED)(engine.explain(query))
+    fails(StatusCode.RESOURCE_EXHAUSTED)(engine.planStages(query))
+  }
+
+  test("should split a .csv file at commas whatever else is in its name") {
+    fresh()
+    server.put("/d/report.tsv.csv", "a,b\n1,2\n".getBytes, None)
+    run(s"from '${url("report.tsv.csv")}'") shouldBe Seq(Seq(1L, 2L))
+  }
+
+  test("should tell a changed file of a server that ignores ranges") {
+    fresh()
+    val parquet = new Array[Byte](1000)
+    server.put("/d/a.parquet", parquet, Some("\"v1\""))
+    server.ignoreRanges = true
+    server.ignoreIfMatch = true
+    server.beforeGet = _ => server.put("/d/a.parquet", new Array[Byte](5000), Some("\"v2\""))
+    fails(StatusCode.QUERY_EXECUTION_FAILURE)(run(s"from '${url("a.parquet")}'")) shouldContain
+      "changed while"
   }
 
   test("should report failures with status codes and no secrets") {
