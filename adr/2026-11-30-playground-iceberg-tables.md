@@ -1,6 +1,6 @@
 # ADR: Download an Iceberg table as a whole for a playground query
 
-Date: 2026-11-30
+Date: 2026-11-30 · PR #2743
 
 ## Context
 
