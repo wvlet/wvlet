@@ -27,7 +27,20 @@ private[catalog] object ParquetTypes:
   /** The type of a field's values: an array of them when the field is repeated */
   def dataTypeOf(f: ParquetField): DataType =
     if f.isRepeated then
-      DataType.ArrayType(valueType(f))
+      DataType.ArrayType(nestedValueType(f))
+    else
+      valueType(f)
+
+  // The elements of nested values stay the signed longs that the reader gives
+  private def nestedType(f: ParquetField): DataType =
+    if f.isRepeated then
+      DataType.ArrayType(nestedValueType(f))
+    else
+      nestedValueType(f)
+
+  private def nestedValueType(f: ParquetField): DataType =
+    if ParquetSource.isUnsignedLong(f) then
+      DataType.LongType
     else
       valueType(f)
 
@@ -39,7 +52,7 @@ private[catalog] object ParquetTypes:
         DataType.MapType(key, value)
       case g: ParquetField.Group =>
         DataType.RecordType(
-          g.children.map(c => DataType.NamedType(Name.termName(c.name), dataTypeOf(c))).toList
+          g.children.map(c => DataType.NamedType(Name.termName(c.name), nestedType(c))).toList
         )
       case p =>
         ParquetSource.ptypeOf(p).toDataType
@@ -56,11 +69,11 @@ private[catalog] object ParquetTypes:
             case Seq(r: ParquetField.Group) if r.isRepeated =>
               r.children match
                 case Seq(elem) if r.name != "array" && r.name != s"${g.name}_tuple" =>
-                  Some(dataTypeOf(elem))
+                  Some(nestedType(elem))
                 case _ =>
-                  Some(valueType(r))
+                  Some(nestedValueType(r))
             case Seq(r) if r.isRepeated =>
-              Some(valueType(r))
+              Some(nestedValueType(r))
             case _ =>
               None
         case _ =>
@@ -72,7 +85,7 @@ private[catalog] object ParquetTypes:
         case g: ParquetField.Group if g.logicalType.contains(LogicalType.Map) =>
           g.children match
             case Seq(entry: ParquetField.Group) if entry.children.size == 2 =>
-              Some((dataTypeOf(entry.children(0)), dataTypeOf(entry.children(1))))
+              Some((nestedType(entry.children(0)), nestedType(entry.children(1))))
             case _ =>
               None
         case _ =>

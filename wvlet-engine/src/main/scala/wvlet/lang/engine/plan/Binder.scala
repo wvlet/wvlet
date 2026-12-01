@@ -1410,6 +1410,9 @@ class Binder(
           PType.decimal(x.precision + y.precision, x.scale + y.scale)
         case ArithOp.Div =>
           PType.Float64
+        // A quotient of unsigned longs may not fit in a long
+        case ArithOp.IntDiv if x == PType.UInt64 && y.scale == 0 =>
+          PType.UInt64
         case ArithOp.IntDiv =>
           PType.Int64
         case ArithOp.Mod =>

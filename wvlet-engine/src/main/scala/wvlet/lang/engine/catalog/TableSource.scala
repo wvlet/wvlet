@@ -1588,7 +1588,7 @@ object ParquetSource:
             PType.AnyT
           // UINT64: a Long can't hold its upper half. DuckDB's UBIGINT, as casts type it
           case (PhysicalType.INT64, Some(LogicalType.Integer(64, false))) =>
-            PType.decimal(20, 0)
+            PType.UInt64
           case (PhysicalType.INT64, _) =>
             PType.Int64
           case (PhysicalType.INT96, _) =>
@@ -1744,15 +1744,17 @@ object ParquetSource:
       d: PType.Decimal,
       nulls: Array[Boolean]
   ): Vec =
-    def isNull(i: Int) = nulls != null && nulls(i)
-    val values         = x.values
-    if x.size == 0 || (0 until x.size).forall(i => isNull(i) || values(i) >= 0) then
+    val values = x.values
+    var i      = 0
+    while i < x.size && (values(i) >= 0 || (nulls != null && nulls(i))) do
+      i += 1
+    if i == x.size then
       LongVec(d, values, nulls)
     else
       val out = new Array[AnyRef](x.size)
-      var i   = 0
+      i = 0
       while i < out.length do
-        if !isNull(i) then
+        if nulls == null || !nulls(i) then
           out(i) = java.math.BigDecimal(java.lang.Long.toUnsignedString(values(i)))
         i += 1
       ObjVec(d, out, nulls)

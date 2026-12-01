@@ -104,6 +104,10 @@ class EngineUnsignedParquetTest extends UniTest:
     }
 
     Seq(
+      "agg u.bit_and as a, u.bit_or as b, u.bit_xor as c" ->
+        s"select bit_and(u), bit_or(u), bit_xor(u) from '${f}'",
+      "where id > 8000 select u % 10 as m, u + 1 as s, id order by id" ->
+        s"select u % 10, u::hugeint + 1, id from '${f}' where id > 8000 order by id",
       "select u, id order by u desc, id limit 20" ->
         s"select u, id from '${f}' order by u desc nulls last, id limit 20",
       "agg u.min as a, u.max as b, u.count as c" -> s"select min(u), max(u), count(u) from '${f}'",
@@ -126,5 +130,30 @@ class EngineUnsignedParquetTest extends UniTest:
     }
 
   end for
+
+  // Wvlet has no integer division operator, SQL does
+  test("divide as DuckDB does") {
+    val sql    = s"select id, u // 10 as q from t where id > 8000 order by id"
+    val engine = WvletEngine()
+    engine.catalog.register(wvlet.lang.engine.catalog.ParquetSource("t", big))
+    val unit           = CompilationUnit.fromSqlString(sql)
+    val compiler       = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
+    val compiled       = compiler.compileSingleUnit(unit)
+    given ctx: Context = compiled.context
+    val rows           =
+      engine
+        .execute(EngineTPCHBench.queryOf(unit).get)
+        .rows
+        .map(_.toSeq.map(v => Option(v).map(_.toString).orNull))
+        .toSeq
+    rows shouldBe duckdb(sql.replace("from t", s"from '${big}'"))
+  }
+
+  test("type nested values as the reader gives them") {
+    val p = dir.resolve("nested.parquet").toString
+    duckdb(s"copy (select [1::ubigint] as xs, {'a': 1::ubigint} as st, 1::ubigint as u) to '${p}'")
+    val types = WvletEngine().fileSchema(p).get.fields.map(_.dataType.typeDescription)
+    types shouldBe List("array(long)", "record(a:long)", "decimal(20,0)")
+  }
 
 end EngineUnsignedParquetTest
