@@ -119,7 +119,7 @@ bench/run.py wait <name>                                   # fetch runs.tsv and 
 
 Where a test runs depends on what only it can find and on what it costs:
 
-- **PR** ("CI passed", also on main): the default, and the only tier for a test that compares the engine's rows with an independent oracle, a ratchet, or a golden plan. The engine is tested on the JVM; on JS and Native its tests are compiled and linked but not run (`testOnly -wvlet.lang.engine.*`), and the runner's, CLI's, and playground's tests run it.
+- **PR** ("CI passed", also on main): the default, and the only tier for a test that compares the engine's rows with an independent oracle, a ratchet, or a golden plan (one exception: the sample of `SqliteFlowLogicTest`, whose queries and rows `SqliteLogicTest` checks on PRs, so only a bug of the conversion or of flow typing waits for the daily run). The engine is tested on the JVM; on JS and Native its tests are compiled and linked but not run (`testOnly -wvlet.lang.engine.*`), and the runner's, CLI's, and playground's tests run it.
 - **Daily** (`daily-tests.yml`): the engine's shared tests on JS and Native, and the JVM tests tagged `Integration` (uni-test's tag, `test("name", Integration)`): suites that take Wvlet or SQL text through the compiler to the engine, and check only that queries run or return rows, that test a test suite, or that repeat a PR test's input by another route. `./sbt "projectJVM/testOnly * -- --tags integration"` runs them. Local `test` and `testOnly` run them too; only the PR job passes `--exclude-tags integration`. A suite's constructor runs even when its tests are excluded.
 - **Nightly or weekly** (`generated-queries.yml`, `logic-tests.yml`, `native.yml`): full corpora, fresh seeds, and all native platforms.
 

@@ -3,7 +3,7 @@ name: Native
 # Runner budget: the wvlet org's Free plan runs at most 20 jobs (5 macOS) at once, shared by
 # every PR and every push to main. So the full platform matrix (mac, linux-arm64, Windows)
 # runs nightly and on manual dispatch, not on each merge; pushes to main build linux-x64 only,
-# and pull requests build linux-x64 only when they touch wvc-lib or the native build setup.
+# and pull requests build linux-x64 only when they touch wvc, wvc-lib, or the native build setup.
 # To check a branch on every platform: gh workflow run native.yml --ref <branch>
 on:
   pull_request:
