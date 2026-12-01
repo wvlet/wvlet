@@ -1,0 +1,26 @@
+<!doctype html>
+<!--
+  Source of public/img/og-card.png, the link preview image. To regenerate, run in this folder:
+  chrome --headless=new --hide-scrollbars --window-size=1280,640 --screenshot=public/img/og-card.png "file://$PWD/og-card.html"
+-->
+<meta charset=utf-8><title>Wvlet Playground card</title><style>
+*{box-sizing:border-box;margin:0}
+body{width:1280px;height:640px;overflow:hidden;background:hsl(190 42% 5%);color:hsl(186 30% 95%);font-family:Inter,"Helvetica Neue",Arial,sans-serif;position:relative}
+body:after{content:"";position:absolute;inset:auto 0 0 0;height:8px;background:linear-gradient(90deg,#00d2e9,#045962)}
+.l{position:absolute;left:72px;top:72px;bottom:72px;width:560px;display:flex;flex-direction:column;justify-content:space-between}
+.b{display:flex;align-items:center;gap:20px;font-size:40px;font-weight:600}.icon{width:92px;height:52px}.b span{color:hsl(186 14% 68%);font-weight:400}
+h1{font-size:76px;line-height:1.06;letter-spacing:-.025em;font-weight:700}
+p{font-size:30px;line-height:1.4;color:hsl(186 14% 72%);margin-top:28px}
+.u{font-size:26px;color:#00d2e9}
+pre{position:absolute;left:680px;right:72px;top:92px;bottom:92px;padding:0 0 0 44px;border-left:2px solid hsl(188 30% 22%);display:flex;flex-direction:column;justify-content:center;font:32px/1.62 Menlo,monospace}
+k{color:#22d8ec}n{color:#f0a774}f{color:#8fc1ff}
+</style><div class=l><div class=b><img class=icon alt="" src="public/img/wvlet-icon.svg#svgView(viewBox(32,130,448,252))">
+<div>Wvlet <span>Playground</span></div></div>
+<div><h1>Queries that read in order</h1><p>Write flow-style queries and run them in your browser.</p></div>
+<div class=u>wvlet.org/wvlet/playground</div></div>
+<pre><div><k>from</k> orders</div>
+<div><k>where</k> o_totalprice &gt; <n>1000</n></div>
+<div><k>group by</k> o_orderstatus</div>
+<div><k>agg</k> _.<f>count</f> <k>as</k> cnt</div>
+<div><k>order by</k> cnt <k>desc</k></div>
+<div><k>limit</k> <n>5</n></div></pre>
