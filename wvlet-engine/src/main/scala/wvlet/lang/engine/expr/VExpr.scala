@@ -103,6 +103,9 @@ case class Const(value: Any, ptype: PType) extends VExpr:
         c.ptype == ptype && (
           if ptype == PType.AnyT then
             c.text == text
+          else if ptype == PType.Float64 then
+            // By bits: 0.0 and -0.0 are equal, but not the same constant
+            java.util.Objects.equals(c.value, value)
           else
             c.value == value
         )
@@ -1604,7 +1607,7 @@ object Kernels:
       case a: DoubleVec if vt == PType.Float64 =>
         val x = a.values
         val y = ValueOps.toDouble(v)
-        cmpLoop(op, n, o, i => java.lang.Double.compare(x(i), y))
+        Doubles.compareScalar(op, x, y, n, o)
         BoolVec(o, a.nulls)
       case a: StrVec if vt == PType.Str =>
         val x     = a.values
@@ -1672,7 +1675,7 @@ object Kernels:
       case (a: DoubleVec, b: DoubleVec) =>
         val x = a.values
         val y = b.values
-        cmpLoop(op, n, o, i => java.lang.Double.compare(x(i), y(i)))
+        Doubles.compareAll(op, x, y, n, o)
       case (a: StrVec, b: StrVec) =>
         val x = a.values
         val y = b.values

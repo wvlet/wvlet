@@ -1,6 +1,6 @@
 # Engine: doubles equal as in SQL (`-0.0`, NaN)
 
-Status: approved 2026-12-01. PR 1 adds the guards.
+Status: approved 2026-12-01. PR 1 (#2765) added the guards. PR 2 makes the zeros equal.
 
 ## Problem
 
