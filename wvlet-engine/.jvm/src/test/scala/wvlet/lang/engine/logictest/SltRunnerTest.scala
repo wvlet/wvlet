@@ -498,6 +498,14 @@ class SltRunnerTest extends UniTest:
         "header=false, store_rejects=true, rejects_table='kept_errors')\n----\n"
     last(s"${csv}${q}${rejects}\nquery I\nSELECT column_name FROM kept_errors\n----\na\n") shouldBe
       "skipped: a table with types that Parquet lacks"
+    // A pivot's type has a name that no query can have, so this macro lists `a` when there is one
+    val types =
+      "statement ok\nCREATE MACRO duckdb_types() AS TABLE SELECT 'a' AS type_name, count(*) = 0 " +
+        "AS internal FROM system.main.duckdb_types() WHERE type_name LIKE '__pivot_enum%'\n"
+    val pivot  = "\nquery II\nPIVOT t1 ON b USING count(*)\n----\n"
+    val insert = "\nstatement ok\nINSERT INTO t1 VALUES (4, 'y')\n"
+    last(s"${types}${q}${insert}${q}") shouldBe "compared: "
+    last(s"${types}${q}${pivot}${insert}${q}") shouldBe "skipped: names a type of the file"
     last(s"mode skip\n${q}") shouldBe "skipped: mode skip"
     last(s"mode skip\n${q}\nmode unskip\n${q}") shouldBe "compared: "
     last(s"statement ok con1\nBEGIN\n${q}") shouldBe "skipped: unknown directive: connection"
