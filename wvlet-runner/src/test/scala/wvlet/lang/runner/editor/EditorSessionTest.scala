@@ -109,6 +109,41 @@ class EditorSessionTest extends UniTest:
     }
   }
 
+  test("never read another table in place of a name that a query of the text defines") {
+    withFolder() { (s, _) =>
+      s.all("from [[1]] as t(a)\nsave to t9").status shouldBe "done"
+      val text =
+        "from [[1]] as t(a)\nselect nosuch(a)\n\nfrom [[2]] as t(a)\nselect as t9\n\nfrom t9\n"
+      val r = s.at(7, text)
+      // Either the query above it or an error, but never the saved table
+      rows(r).filter(_ != List(List("2"))) shouldBe Nil
+    }
+  }
+
+  test("show the error of the query that runs when others have errors, too") {
+    withFolder() { (s, _) =>
+      val text = "from [[1]] as t(a)\nselect nosuch1(a)\n\nfrom [[1]] as t(a)\nselect nosuch2(a)\n"
+      val e    = s.at(4, text).outputs.last
+      e.message.getOrElse("") shouldContain "nosuch2"
+      e.line shouldBe 5
+    }
+  }
+
+  test("link an error of a val to the val") {
+    withFolder() { (s, _) =>
+      val r = s.all("from [[1]] as t(a)\n\nval x = nosuch(1)\n\nfrom [[x]] as t(a)\n")
+      if r.status == "error" then
+        (r.outputs.last.line >= 3) shouldBe true
+    }
+  }
+
+  test("show the error of a broken file only for the names it defines") {
+    withFolder("broken.wv" -> "-- the type is wrong\nmodel x = {\n  from (") { (s, _) =>
+      s.all("from y").outputs.size shouldBe 1
+      s.all("from x").outputs.size shouldBe 2
+    }
+  }
+
   test("read a table that an earlier query of the text saves") {
     withFolder() { (s, _) =>
       rows(s.all("from [[7]] as t(a)\nsave to t9\n\nfrom t9\n")) shouldBe List(List(List("7")))

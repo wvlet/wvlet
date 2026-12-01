@@ -18,6 +18,8 @@ export interface RunRequest {
 
 export interface CancelRequest {
   type: 'cancel';
+  /** The run to cancel. A run that has ended is left alone */
+  id: number;
 }
 
 export type RunnerRequest = RunRequest | CancelRequest;

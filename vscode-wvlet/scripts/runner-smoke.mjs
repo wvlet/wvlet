@@ -98,10 +98,16 @@ const long = run(
   `from [${values}] as a(x)\ncross join [${values}] as b(y)\ncross join [${values}] as c(z)\n` +
     'cross join [[1], [2], [3]] as d(w)\nagg sum(x * y + z * w) as s'
 );
-setTimeout(() => runner.send({ type: 'cancel' }), 2000);
+const longId = nextId - 1;
+setTimeout(() => runner.send({ type: 'cancel', id: longId }), 2000);
 const cancelled = await long;
 check('a running query is cancelled', cancelled.status === 'cancelled', cancelled);
 check('the session survives a cancel', cell(await run('from saved')) === '7', saved);
+
+// A cancel that arrives after its run ended
+runner.send({ type: 'cancel', id: longId });
+const next = await run('from saved');
+check('a late cancel leaves the next run alone', next.status === 'done', next);
 
 clearTimeout(timeout);
 finished = true;

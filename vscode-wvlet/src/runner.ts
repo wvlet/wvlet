@@ -15,6 +15,8 @@ let cancelFlag: Int32Array | undefined;
 // Raises the flag until the run ends: a run clears it when it starts, so a request that arrives
 // while the worker is still loading would be lost
 let cancelTimer: NodeJS.Timeout | undefined;
+// The run in the worker
+let runningId: number | undefined;
 
 worker.on('message', (m) => {
   if (m.cancelBuffer) {
@@ -22,6 +24,7 @@ worker.on('message', (m) => {
   } else {
     clearInterval(cancelTimer);
     cancelTimer = undefined;
+    runningId = undefined;
     process.send!(m);
   }
 });
@@ -33,12 +36,17 @@ worker.on('error', (e) => {
 
 process.on('message', (m: RunnerRequest) => {
   if (m.type === 'cancel') {
+    // The run can end while its cancel is on the way, and the next one must not be cancelled
+    if (m.id !== runningId) {
+      return;
+    }
     cancelTimer ??= setInterval(() => {
       if (cancelFlag) {
         Atomics.store(cancelFlag, REQUESTED_SLOT, 1);
       }
     }, 20);
   } else {
+    runningId = m.id;
     worker.postMessage(m);
   }
 });

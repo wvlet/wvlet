@@ -111,7 +111,7 @@ class QueryController implements vscode.Disposable, vscode.WebviewViewProvider {
     if (!run || run.forceStopTimer) {
       return;
     }
-    this.process?.send({ type: 'cancel' });
+    this.process?.send({ type: 'cancel', id: run.id });
     this.post({ type: 'cancelling', canForceStop: false });
     run.forceStopTimer = setTimeout(
       () => this.post({ type: 'cancelling', canForceStop: true }),
@@ -163,8 +163,11 @@ class QueryController implements vscode.Disposable, vscode.WebviewViewProvider {
       if (this.running) {
         this.finish(this.running, errorResponse(message));
       } else {
-        this.post({ type: 'idle', message });
+        // The view keeps the rows the user may be reading
+        vscode.window.showWarningMessage(message);
       }
+      // An error other than that of starting it leaves the process alive
+      child.kill('SIGKILL');
     };
     child.on('error', (e) => ended(e.message));
     child.on('exit', (code, signal) => ended(signal ?? `exit code ${code}`));

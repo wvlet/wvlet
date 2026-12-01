@@ -15,6 +15,7 @@ package wvlet.lang.runner.editor
 
 import wvlet.lang.api.LinePosition
 import wvlet.lang.api.SourceLocation
+import wvlet.lang.api.Span
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.UrlRedaction
 import wvlet.lang.api.WvletLangException
@@ -104,9 +105,9 @@ class EditorSession(baseDir: String, sourceFolder: Option[String]) extends AutoC
           try
             executor.setRowLimit(maxRows)
             c.statements
-              .foreach { (stmt, pos) =>
-                current = pos
-                executor.execute(ExecutionPlanner.plan(c.unit, stmt)(using c.context), c.context)
+              .foreach { s =>
+                current = Some(s.position)
+                executor.execute(ExecutionPlanner.plan(c.unit, s.plan)(using c.context), c.context)
               }
             EditorResponse(status = "done", outputs = outputs.toList)
           finally
@@ -115,21 +116,32 @@ class EditorSession(baseDir: String, sourceFolder: Option[String]) extends AutoC
       case e: WvletLangException if e.statusCode == StatusCode.QUERY_CANCELLED =>
         EditorResponse(status = "cancelled", outputs = outputs.toList)
       case NonFatal(e) =>
-        val error = withLocation(EditorOutput.error(e), docPath, current.orElse(position))
-        EditorResponse(
-          status = "error",
-          outputs = (outputs.toList :+ error) ++ brokenDefinitions(error, docPath)
-        )
+        val error   = withLocation(EditorOutput.error(e), docPath, current.orElse(position))
+        val results = outputs.toList :+ error
+        // Finding the cause reads the folder again, and must not lose the results
+        val causes =
+          try
+            brokenDefinitions(error, docPath)
+          catch
+            case NonFatal(_) =>
+              Nil
+        EditorResponse(status = "error", outputs = results ++ causes)
+    finally
+      // The session can live long without another run
+      outputs.clear()
     end try
 
   end run
+
+  // A val or a query to run
+  private case class Selected(plan: LogicalPlan, range: Span, position: LinePosition):
+    def isVal: Boolean = plan.isInstanceOf[ValDef]
 
   private class Compiled(
       val unit: CompilationUnit,
       others: List[CompilationUnit],
       val context: Context,
-      // The vals and queries to run, with the positions of the queries
-      val statements: List[(LogicalPlan, Option[LinePosition])]
+      val statements: List[Selected]
   ):
     def release(): Unit = (unit :: others).foreach(compiler.releaseUnit)
 
@@ -143,8 +155,8 @@ class EditorSession(baseDir: String, sourceFolder: Option[String]) extends AutoC
 
   /**
     * Compile the text. A type error in another query of the text must not stop the one at the
-    * cursor, so when the text fails, compile it again without the other queries. They can define
-    * names too (`select as`), so they are left out only then
+    * cursor, so when the text fails, compile it again without the other queries. Those that define
+    * a name (`select as`) stay, or the query would read another table of that name
     */
   private def compiled(
       text: String,
@@ -160,6 +172,8 @@ class EditorSession(baseDir: String, sourceFolder: Option[String]) extends AutoC
             try
               compileText(rest, docPath, position)
             catch
+              case NonFatal(e2) if position.exists(isInQuery(e2, text, docPath, _)) =>
+                throw e2
               case NonFatal(_) =>
                 throw e
           case None =>
@@ -199,7 +213,7 @@ class EditorSession(baseDir: String, sourceFolder: Option[String]) extends AutoC
   private def selectStatements(
       unit: CompilationUnit,
       position: Option[LinePosition]
-  ): Option[List[(LogicalPlan, Option[LinePosition])]] =
+  ): Option[List[Selected]] =
     val src        = unit.sourceFile
     val ranges     = QuerySelector.runnableStatements(unit.unresolvedPlan)
     val statements =
@@ -207,33 +221,35 @@ class EditorSession(baseDir: String, sourceFolder: Option[String]) extends AutoC
         case p: PackageDef =>
           p.statements
             .flatMap {
-              case v: ValDef =>
-                Some(v -> None)
-              case stmt if QuerySelector.isRunnable(stmt) =>
-                ranges
+              case stmt if stmt.isInstanceOf[ValDef] || QuerySelector.isRunnable(stmt) =>
+                val range = ranges
                   .find((s, _) => s.span == stmt.span)
-                  .map { (_, range) =>
-                    stmt -> Some(range)
-                  }
+                  .map(_._2)
+                  .getOrElse(stmt.span)
+                Some(Selected(stmt, range, src.sourceLocationAt(range.start).position))
               case _ =>
                 None
             }
         case _ =>
           Nil
-    val located = statements.map { (stmt, range) =>
-      stmt -> range.map(r => src.sourceLocationAt(r.start).position)
-    }
     position match
       case None =>
-        Some(located)
+        Some(statements)
       case Some(pos) =>
         val offset = src.offsetAt(pos)
-        val i      = statements.indexWhere((_, range) => range.exists(_.containsInclusive(offset)))
+        val i      = statements.indexWhere(s => !s.isVal && s.range.containsInclusive(offset))
         Option.when(i >= 0) {
-          located.take(i).filter((_, pos) => pos.isEmpty) :+ located(i)
+          statements.take(i).filter(_.isVal) :+ statements(i)
         }
 
   end selectStatements
+
+  private def definesName(stmt: LogicalPlan): Boolean =
+    var found = false
+    stmt.traverse { case _: SelectAsAlias =>
+      found = true
+    }
+    found
 
   // The text with the other queries than the one at the position blanked, keeping the positions.
   // None when the text doesn't parse, or the position is on no query
@@ -248,7 +264,7 @@ class EditorSession(baseDir: String, sourceFolder: Option[String]) extends AutoC
           val chars = text.toCharArray
           for
             s <- statements
-            if s ne selected
+            if (s ne selected) && !definesName(s._1)
             i <- s._2.start until s._2.end.min(chars.length)
           do
             if chars(i) != '\n' && chars(i) != '\r' && !selected._2.contains(i) then
@@ -258,6 +274,23 @@ class EditorSession(baseDir: String, sourceFolder: Option[String]) extends AutoC
     catch
       case NonFatal(_) =>
         None
+
+  // Whether the error is in the text of the query at the position
+  private def isInQuery(e: Throwable, text: String, docPath: String, pos: LinePosition): Boolean =
+    e match
+      case w: WvletLangException if w.sourceLocation.path == docPath =>
+        val loc = w.sourceLocation.position
+        val src = SourceFile.fromString(docPath, text)
+        src.ensureLoaded
+        !loc.isEmpty && queryAt(text, pos).exists(_.containsInclusive(src.offsetAt(loc)))
+      case _ =>
+        false
+
+  private def queryAt(text: String, pos: LinePosition): Option[Span] =
+    val unit       = CompilationUnit(SourceFile.fromString("selected.wv", text))
+    val statements = QuerySelector.runnableStatements(ParserPhase.parseOnly(unit))
+    val offset     = unit.sourceFile.offsetAt(pos)
+    statements.map(_._2).find(_.containsInclusive(offset))
 
   // An error without a location (e.g. one of the engine) links to the statement
   private def withLocation(
@@ -280,10 +313,12 @@ class EditorSession(baseDir: String, sourceFolder: Option[String]) extends AutoC
         None
       catch
         case NonFatal(e) =>
-          val defined = EditorSession
-            .definition
-            .findAllMatchIn(unit.sourceFile.getContentAsString)
-            .map(_.group(1))
+          // Line by line, since Scala.js has no multi-line regular expressions by default
+          val defined = unit
+            .sourceFile
+            .getContentAsString
+            .linesIterator
+            .flatMap(EditorSession.definition.findFirstMatchIn(_).map(_.group(1)))
           Option.when(defined.exists(names.contains))(EditorOutput.error(e))
     }
 
@@ -294,7 +329,7 @@ class EditorSession(baseDir: String, sourceFolder: Option[String]) extends AutoC
 end EditorSession
 
 object EditorSession:
-  private val definition = raw"\b(?:model|type|def|val)\s+([A-Za-z0-9_]+)".r
+  private val definition = raw"^\s*(?:model|type|def|val|table|trait|flow)\s+([A-Za-z0-9_]+)".r
 
   private def normalize(path: String): String = path.replace('\\', '/')
 
