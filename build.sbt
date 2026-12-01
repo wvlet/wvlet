@@ -100,7 +100,6 @@ lazy val jvmProjects: Seq[ProjectReference] = Seq(
   client.jvm,
   spec,
   cli,
-  cliFull,
   cliCore.jvm,
   testUtil
 )
@@ -466,34 +465,9 @@ def useBundledRuntime(packDir: File, launchers: Iterable[String]): Unit = launch
       IO.write(script, text.replace(marker, s"\n${bundledRuntimeLauncherSnippet}${marker.drop(1)}"))
 }
 
-// Pack settings shared by the lite (cli) and full (cliFull) JVM CLI distributions
-def cliPackSettings: Seq[Setting[?]] = Seq(
-  // Non-UI pack for faster development iteration
-  packQuick := Def.uncached(pack.value),
-  // Both packs share cli's UI asset build, so packing them together runs pnpm/Vite once
-  pack :=
-    Def.uncached {
-      val dir = pack.dependsOn(LocalProject("cli") / packUiAssets).value
-      useBundledRuntime(dir, packMain.value.keys)
-      dir
-    },
-  packMain :=
-    Map(
-      // Wvlet REPL launcher
-      "wv" -> "wvlet.lang.cli.WvletREPLMain",
-      // wvlet compiler/run/ui server command launcher
-      "wvlet" -> "wvlet.lang.cli.WvletMain"
-    ),
-  packJvmVersionSpecificOpts := {
-    val jvmOpts = Seq("--sun-misc-unsafe-memory-access=allow", "--enable-native-access=ALL-UNNAMED")
-    Map("wv" -> Map(25 -> jvmOpts), "wvlet" -> Map(25 -> jvmOpts))
-  },
-  packResourceDir ++= Map((ThisBuild / baseDirectory).value / "wvlet-ui-main/dist" -> "web")
-)
-
-// The lite JVM CLI (wvlet-cli-<version>.tar.gz): runs on the wvlet engine, Trino, and the other
-// built-in connectors. DuckDB and Snowflake are in the full CLI (cliFull); tests still use them,
-// e.g., DuckDB as the conformance oracle. See design/connectors.md
+// The JVM CLI (wvlet-cli-<version>.tar.gz): runs on the wvlet engine, Trino, and the other built-in
+// connectors. DuckDB and Snowflake are opt-in connector modules used only by tests here, e.g.,
+// DuckDB as the conformance oracle. See design/connectors.md
 lazy val cli = project
   .in(file("wvlet-cli"))
   .enablePlugins(PackPlugin)
@@ -524,17 +498,31 @@ lazy val cli = project
         .Process(List("pnpm", "run", "--silent", "build-ui"), (ThisBuild / baseDirectory).value)
         .!
     },
-    cliPackSettings
+    // Non-UI pack for faster development iteration
+    packQuick := Def.uncached(pack.value),
+    pack      :=
+      Def.uncached {
+        val dir = pack.dependsOn(packUiAssets).value
+        useBundledRuntime(dir, packMain.value.keys)
+        dir
+      },
+    packMain :=
+      Map(
+        // Wvlet REPL launcher
+        "wv" -> "wvlet.lang.cli.WvletREPLMain",
+        // wvlet compiler/run/ui server command launcher
+        "wvlet" -> "wvlet.lang.cli.WvletMain"
+      ),
+    packJvmVersionSpecificOpts := {
+      val jvmOpts = Seq(
+        "--sun-misc-unsafe-memory-access=allow",
+        "--enable-native-access=ALL-UNNAMED"
+      )
+      Map("wv" -> Map(25 -> jvmOpts), "wvlet" -> Map(25 -> jvmOpts))
+    },
+    packResourceDir ++= Map((ThisBuild / baseDirectory).value / "wvlet-ui-main/dist" -> "web")
   )
   .dependsOn(server, cliCore.jvm, connectorDuckDB % Test, connectorSnowflake % Test)
-
-// The full JVM CLI (wvlet-cli-full-<version>.tar.gz): the lite CLI plus the optional DuckDB and
-// Snowflake connector modules, which register themselves through META-INF/services
-lazy val cliFull = project
-  .in(file("wvlet-cli-full"))
-  .enablePlugins(PackPlugin)
-  .settings(buildSettings, noPublish, name := "wvlet-cli-full", cliPackSettings)
-  .dependsOn(cli, connectorDuckDB, connectorSnowflake)
 
 /**
   * Shared test helpers that wrap uni-test (e.g., AirSpec-DI-style `initDesign` + per-test
@@ -643,7 +631,7 @@ lazy val engineGpu = project
 
 // Capability-based Connector traits, the ServiceLoader-based factory registry, and the light
 // built-in connectors (Trino over REST, Slack). Connectors with heavy JDBC drivers live in their
-// own modules (wvlet-connector-duckdb, wvlet-connector-snowflake) so the default CLI pack can
+// own modules (wvlet-connector-duckdb, wvlet-connector-snowflake) so the CLI pack can
 // leave them out. See design/connectors.md
 lazy val connector = project
   .in(file("wvlet-connector"))
@@ -659,7 +647,7 @@ lazy val connector = project
   )
   .dependsOn(lang.jvm)
 
-// DuckDB connector (and the `generic` fallback that runs on DuckDB). Bundled only in cliFull: it
+// DuckDB connector (and the `generic` fallback that runs on DuckDB). Not bundled in the CLI: it
 // registers through META-INF/services, and also enables DuckDB file schema inference in
 // wvlet-lang by putting duckdb_jdbc on the classpath
 lazy val connectorDuckDB = project

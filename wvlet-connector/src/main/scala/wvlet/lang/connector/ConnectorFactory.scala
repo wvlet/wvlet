@@ -113,9 +113,8 @@ object ConnectorFactoryRegistry extends LogSupport:
       .CONNECTOR_NOT_INSTALLED
       .newException(
         s"The ${tpe} connector (for '${connectorName}') is not installed in this wvlet " +
-          s"distribution. Install the full CLI (wvlet-cli-full-<version>.tar.gz from " +
-          s"https://github.com/wvlet/wvlet/releases), or copy the ${module} jar and its " +
-          s"dependencies into the lib folder of the CLI"
+          s"distribution. Copy the ${module} jar and its JDBC driver into the lib folder of " +
+          s"the portable CLI package (wvlet-cli-<version>.tar.gz): https://wvlet.org/wvlet/docs/usage/install#adding-duckdb-or-snowflake"
       )
 
 end ConnectorFactoryRegistry

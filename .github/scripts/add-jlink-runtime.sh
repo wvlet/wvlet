@@ -8,7 +8,7 @@
 # The JDK is taken from JAVA_HOME, or from the java on PATH.
 set -euo pipefail
 
-# JDK modules of the lite CLI. java.desktop is required only by the PostgreSQL driver
+# JDK modules of the CLI. java.desktop is required only by the PostgreSQL driver
 # (java.beans), and jdk.jfr by Netty's JFR events; jdk.charsets and jdk.zipfs are loaded as
 # services, which jdeps does not report.
 MODULES="java.base,java.desktop,java.logging,java.management,java.naming,java.net.http"

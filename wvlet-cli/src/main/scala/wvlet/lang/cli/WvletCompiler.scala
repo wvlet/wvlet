@@ -70,7 +70,7 @@ class WvletCompiler(
         Compiler(options)
     // Set catalog from connector. The in-process wvlet engine needs no catalog setting: its
     // registered tables form the `wvlet` catalog. Without the engine's connector module (e.g.
-    // DuckDB in the lite CLI), compile still generates the engine's SQL, with no catalog
+    // DuckDB in the CLI), compile still generates the engine's SQL, with no catalog
     val defaultEngine = currentProfile.defaultEngine
     WvletEngineSession
       .defaultCatalogName(defaultEngine)

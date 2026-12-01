@@ -24,7 +24,7 @@ import wvlet.lang.runner.engine.WvletEngineConnectorFactory
 import wvlet.uni.control.Control
 import wvlet.uni.test.UniTest
 
-/** The CLI without the optional DuckDB and Snowflake connector modules (the lite distribution) */
+/** The CLI without the optional DuckDB and Snowflake connector modules */
 class WvletLiteDistributionTest extends UniTest:
 
   private def withLiteCompiler[U](opt: WvletCliCompileOption, defaultProfile: Profile)(
@@ -73,7 +73,7 @@ class WvletLiteDistributionTest extends UniTest:
       }
     }
     e.statusCode shouldBe StatusCode.CONNECTOR_NOT_INSTALLED
-    e.message shouldContain "wvlet-cli-full"
+    e.message shouldContain "wvlet-connector-duckdb"
   }
 
 end WvletLiteDistributionTest

@@ -23,7 +23,27 @@ Without Homebrew, for example on Windows, download a package from the [release p
 
 - `wvlet-cli-(version)-(platform).tar.gz` for `macos-arm64`, `macos-x64`, `linux-x64`, and `linux-arm64`: bundles a Java runtime, so no JDK is needed.
 - `wvlet-cli-(version).tar.gz`: the same command without a runtime; it needs JDK 17 or later in `JAVA_HOME`.
-- `wvlet-cli-full-(version).tar.gz`: adds the [DuckDB](../engines/duckdb.md) and [Snowflake](../engines/snowflake.md) connectors; it needs JDK 17 or later.
+
+### Adding DuckDB or Snowflake
+
+The [DuckDB](../engines/duckdb.md) and [Snowflake](../engines/snowflake.md) connectors are opt-in. Download the portable package `wvlet-cli-(version).tar.gz`, which runs on your own JDK (17 or later), and copy two jars into its `lib` folder: the connector of the same version as your `wvlet`, and its JDBC driver.
+
+| Connector | Connector jar | JDBC driver |
+| --- | --- | --- |
+| DuckDB | `https://repo.wvlet.org/maven2/org/wvlet/lang/wvlet-connector-duckdb_3/(version)/wvlet-connector-duckdb_3-(version).jar` | [`duckdb_jdbc`](https://central.sonatype.com/artifact/org.duckdb/duckdb_jdbc) |
+| Snowflake | `https://repo.wvlet.org/maven2/org/wvlet/lang/wvlet-connector-snowflake_3/(version)/wvlet-connector-snowflake_3-(version).jar` | [`snowflake-jdbc`](https://central.sonatype.com/artifact/net.snowflake/snowflake-jdbc) |
+
+The connector's `.pom` file, next to its jar, names the driver version to use. For example, DuckDB:
+
+```bash
+VERSION="(version)"
+DRIVER="(driver version)"
+cd wvlet-cli-$VERSION/lib
+curl -fO https://repo.wvlet.org/maven2/org/wvlet/lang/wvlet-connector-duckdb_3/$VERSION/wvlet-connector-duckdb_3-$VERSION.jar
+curl -fO https://repo1.maven.org/maven2/org/duckdb/duckdb_jdbc/$DRIVER/duckdb_jdbc-$DRIVER.jar
+```
+
+Homebrew and the platform packages aren't suited for this: their bundled Java runtime leaves out modules that the Snowflake driver needs, and `brew upgrade` replaces the `lib` folder.
 
 ## npm
 
