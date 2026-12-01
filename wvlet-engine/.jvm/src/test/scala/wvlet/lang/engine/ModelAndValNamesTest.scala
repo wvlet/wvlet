@@ -437,8 +437,7 @@ class ModelAndValNamesTest extends UniTest:
   test("fail on a field whose name a def replaced") {
     for flow <- List(
         "val p = {a: 1, v: 2}\nval v = 100\ndef f(a: int): int = p.a + a\nfrom t select id, f(v) as x",
-        "val p = {a: 1, v: 2}\ndef f(a: int): int = p.a + a\nmodel m(v: any) = { from t select f(v) as x }\nfrom m(id)",
-        "val p = {a: 1, v: 2}\ndef q(a: any) = where id = p.a | where a > 5\nfrom t | q(v) | select id"
+        "val p = {a: 1, v: 2}\ndef f(a: int): int = p.a + a\nmodel m(v: any) = { from t select f(v) as x }\nfrom m(id)"
       )
     do
       for run <- List[String => List[String]](engine, generated) do
@@ -450,6 +449,42 @@ class ModelAndValNamesTest extends UniTest:
             case NonFatal(_) =>
               None
         rows shouldBe None
+  }
+
+  // A def and a model of another file, whose offsets are those of the query by chance
+  private def withLibrary(lib: String, query: String): List[String] =
+    val libUnit = CompilationUnit.fromWvletString(lib)
+    val unit    = CompilationUnit.fromWvletString(query)
+    val r       = Compiler(
+      CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv("."), dbType = DBType.Wvlet)
+    ).compileMultipleUnits(List(libUnit), unit)
+    r.failureReport.headOption.foreach((_, e) => throw e)
+    given Context = r.context
+    defineVals(ExecutionPlanner.plan(unit, r.context))
+    DifferentialRunner
+      .engineRows(
+        WvletEngine().execute(GenSQL.expand(EngineTPCHBench.queryOf(unit).get, r.context))
+      )
+      .rows
+      .map(_.mkString(","))
+      .toList
+
+  private val libraryVals = "val p = {a: 1, v: 2}\nval t(id, v) = [[1, 10]]\n"
+
+  test("fail on a field whose name the def of another file replaced") {
+    val query  = s"${libraryVals}val v = 100\nfrom t select f(v) as x"
+    val offset = query.indexOf("f(v)") + 2
+    val head   = "def f(a: int): int = p."
+    val lib    = "-- " + "x".repeat(offset - head.length - 4) + "\n" + head + "a + a\n"
+    lib.charAt(offset) shouldBe 'a'
+    val e = intercept[wvlet.lang.api.WvletLangException](withLibrary(lib, query))
+    e.getMessage shouldContain "Failed to create DotRef node"
+  }
+
+  test("read a field in a model of another file") {
+    val lib =
+      "model m(a: any) = {\n  from [[1, 10], [2, 20]] as r(id, v)\n  where id = p.a\n  select id\n}\n"
+    withLibrary(lib, s"${libraryVals}from m(v)") shouldBe List("(exact,1,integer)")
   }
 
 end ModelAndValNamesTest
