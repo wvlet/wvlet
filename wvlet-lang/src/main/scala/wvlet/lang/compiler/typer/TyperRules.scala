@@ -137,8 +137,21 @@ object TyperRules:
             case _ =>
               false
         )
-      // A column of unknown type can't say more than the argument does
-      def hasKnownType(t: DataType): Boolean = t.isResolved && t != DataType.AnyType
+      // Only types of values: a null, any, or an unbound A says no more than the argument does
+      def hasKnownType(t: DataType): Boolean =
+        t match
+          case AnyType | NullType =>
+            false
+          case _: PrimitiveType | _: DecimalType | _: TimestampType =>
+            t.isResolved
+          case ArrayType(elemType) =>
+            hasKnownType(elemType)
+          case FixedSizeArrayType(elemType, _) =>
+            hasKnownType(elemType)
+          case MapType(keyType, valueType) =>
+            hasKnownType(keyType) && hasKnownType(valueType)
+          case _ =>
+            false
       ctx.findSymbolByName(id.toTermName) match
         case Some(sym) =>
           val shadowingColumn =

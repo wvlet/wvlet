@@ -23,6 +23,7 @@ Lane: Standard. The item's fix contradicts its own constraint, so the direction 
 - Approved by the user: when an inlined body is typed again, a name that is a column of the input takes the column's type if that type is known. Names bound to values were substituted before, so what is left of that name is the column. Else as on main.
   - Built narrower than the prototype: only a model argument gives way, marked on its symbol where GenSQL binds it. A flag on the typing pass would also let columns shadow lambda parameters, aliases, and vals.
   - It is the identifier rule, so the Lean name-lookup model is updated first.
+  - Known types are listed, so a type that is missing there stays as on main: built-in value types and arrays and maps of them, but not `any`, `null`, or an unbound `A`.
   - Remaining: a column of unknown type still takes the parameter's type, as on main.
 - Measured on the rows and SQL of 1680 cases with such names: no right row changes. With a known schema, all of the 10,080 comparisons with a renamed parameter agree (6132 of the controls compile). With an unknown one, results are those of main. Types and SQL of spec/ are those of main, but for three generated ULIDs (10 of 1634 queries fail in both).
 - Tests: schemas, rows, and SQL per target, each failing on main; the cases above that the item's fix breaks; the Lean conformance test.

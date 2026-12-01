@@ -383,11 +383,37 @@ class NameLookupConformanceTest extends UniTest:
     id.tpe shouldBe rowSchema
   }
 
-  test("a column of type any doesn't shadow a model argument") {
-    val (id, sym) = identify(DataType.AnyType, LongType)
-    (id.symbol eq sym) shouldBe true
-    id.tpe shouldBe LongType
-  }
+  for t <- List(
+      DataType.AnyType,
+      DataType.NullType,
+      DataType.GenericType(Name.typeName("A")),
+      DataType.ArrayType(DataType.AnyType),
+      DataType.ArrayType(DataType.NullType),
+      DataType.FixedSizeArrayType(DataType.AnyType, 2),
+      DataType.MapType(DataType.AnyType, LongType),
+      DataType.MapType(LongType, DataType.NullType)
+    )
+  do
+    test(s"a column of type ${t} doesn't shadow a model argument") {
+      val (id, sym) = identify(t, LongType)
+      (id.symbol eq sym) shouldBe true
+      id.tpe shouldBe LongType
+    }
+
+  for t <- List(
+      DataType.StringType,
+      DataType.DecimalType.of(10, 2),
+      DataType.TimestampType(DataType.TimestampField.TIMESTAMP, false),
+      DataType.ArrayType(DataType.StringType),
+      DataType.FixedSizeArrayType(LongType, 2),
+      DataType.MapType(DataType.StringType, LongType)
+    )
+  do
+    test(s"a column of type ${t} shadows a model argument") {
+      val (id, _) = identify(t, IntType)
+      id.symbol shouldBe Symbol.NoSymbol
+      id.tpe shouldBe t
+    }
 
   test("replay relation names") {
     val relations = cases("relations")

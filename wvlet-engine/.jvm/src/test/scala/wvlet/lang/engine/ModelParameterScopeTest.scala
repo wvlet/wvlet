@@ -699,6 +699,35 @@ class ModelParameterScopeTest extends UniTest:
       ) shouldBe duckdb("select timestamp '1970-01-01 00:00:07.5'")
     }
 
+    test(s"an aggregate of unknown type takes the type of the caller's parameter: ${route}") {
+      orFail(
+        run(
+          "",
+          """model q0 = {
+            |  from [[1, 7.5]] as t(id, d0)
+            |  group by id
+            |  agg sql"d0".max as d
+            |}
+            |""".stripMargin + doubleMethod
+        )
+      ) shouldBe duckdb("select timestamp '1970-01-01 00:00:07.5'")
+    }
+
+    test(s"an array of any takes the type of the caller's parameter: ${route}") {
+      orFail(
+        run(
+          "",
+          """model b(c: any) = {
+            |  from [[1]] as t(id)
+            |  select id, [1, 2].transform(e -> e + 1) as d
+            |  select id, c[1].from_unixtime as x
+            |}
+            |model m(c: any, d: any) = { from b(c) where id < 9 select x }
+            |from m(d, [1])""".stripMargin
+        )
+      ) shouldBe duckdb("select timestamp '1970-01-01 00:00:02'")
+    }
+
     test(s"a lambda parameter named like a column and the caller's parameter: ${route}") {
       orFail(
         run(
@@ -723,6 +752,11 @@ class ModelParameterScopeTest extends UniTest:
     }
 
   end for
+
+  test("a null takes the type of the caller's parameter") {
+    orFail(engine("", "model q0 = { from [[1, null]] as t(id, d) }\n" + doubleMethod)) shouldBe
+      duckdb("select null")
+  }
 
   test("a column of a table missing from the catalog takes the type of the caller's parameter") {
     def sql(db: DBType) =
