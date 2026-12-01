@@ -26,10 +26,20 @@ import wvlet.lang.compiler.codegen.GenSQL
 class GroupedRowMethodTest extends UniTest:
   private val rows = "from [['a', 4, 'x', [1, 2], '2024-01-04'::date]] as ev(k, n, s, xs, d)\n"
 
+  // Compiling the standard library takes most of the time, so the queries of a target share a
+  // compiler. Each query is released before the next one, which must not see its definitions
+  private val compilers = scala.collection.mutable.Map.empty[DBType, Compiler]
+  private var release   = () => ()
+
   private def compile(wv: String, dbType: DBType) =
-    val compiler = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = dbType))
-    val unit     = CompilationUnit.fromWvletString(wv)
-    val result   = compiler.compileSingleUnit(unit)
+    release()
+    val compiler = compilers.getOrElseUpdate(
+      dbType,
+      Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = dbType))
+    )
+    val unit = CompilationUnit.fromWvletString(wv)
+    release = () => compiler.releaseUnit(unit)
+    val result = compiler.compileSingleUnit(unit)
     (unit, result)
 
   private def sql(query: String, dbType: DBType = DBType.DuckDB): String =

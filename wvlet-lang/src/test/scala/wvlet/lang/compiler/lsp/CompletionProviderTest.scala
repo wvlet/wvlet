@@ -23,8 +23,12 @@ class CompletionProviderTest extends UniTest:
 
   private def newCompiler: Compiler = Compiler(CompilerOptions(workEnv = WorkEnv(path = ".")))
 
+  // Compiling the standard library takes most of a request, so the tests share a compiler, as the
+  // requests of an editor do: each one releases its document
+  private lazy val sharedCompiler = newCompiler
+
   private def complete(content: String, offset: Int): List[CompletionItem] = CompletionProvider
-    .complete(content, offset, newCompiler)
+    .complete(content, offset, sharedCompiler)
 
   test("should always offer keyword candidates"):
     val items  = complete("", 0)
@@ -340,9 +344,9 @@ class CompletionProviderTest extends UniTest:
     strings shouldNotContain "sum"
 
   test("should offer only functions of the target engine"):
-    def signatures(dbType: DBType, member: String): Set[String] =
-      val src      = s"${typedInput}select name."
-      val compiler = Compiler(CompilerOptions(workEnv = WorkEnv(path = "."), dbType = dbType))
+    val compiler = Compiler(CompilerOptions(workEnv = WorkEnv(path = "."), dbType = DBType.Trino))
+    def signatures(member: String): Set[String] =
+      val src = s"${typedInput}select name."
       CompletionProvider
         .complete(src, src.length, compiler)
         .filter(_.label == member)
@@ -353,8 +357,8 @@ class CompletionProviderTest extends UniTest:
       .groupBy(_.name)
       .filter((_, ds) => ds.forall(d => d.dialects.nonEmpty && !d.dialects.contains("trino")))
       .keys
-      .foreach(name => signatures(DBType.Trino, name) shouldBe Set.empty)
-    signatures(DBType.Trino, "upper").nonEmpty shouldBe true
+      .foreach(name => signatures(name) shouldBe Set.empty)
+    signatures("upper").nonEmpty shouldBe true
 
   test("should not offer an any member hidden by the type's own one"):
     val src   = s"${typedInput}select id."
