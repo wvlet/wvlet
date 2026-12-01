@@ -182,13 +182,11 @@ class EditorSessionTest extends UniTest:
   }
 
   test("link a mistake in the edited file to its line") {
-    mistakes
-      .filterNot(_._1.contains("nosuch(a) as"))
-      .foreach { (body, line, column) =>
-        withFolder() { (s, _) =>
-          link(s.all(s"${padding}${body}\n")) shouldBe ("untitled.wv", line + 2, column)
-        }
+    mistakes.foreach { (body, line, column) =>
+      withFolder() { (s, _) =>
+        link(s.all(s"${padding}${body}\n")) shouldBe ("untitled.wv", line + 2, column)
       }
+    }
   }
 
   test("link a mistake in another file's def, whose parameter is replaced by the argument") {
@@ -230,6 +228,39 @@ class EditorSessionTest extends UniTest:
     }
   }
 
+  test("link a call without arguments to its name, not to the next token") {
+    val dep =
+      s"${padding}model m = {\n  from [['a']] as t(a)\n  select a.substring()\n}\n\nfrom [[1]] as t(b)\n"
+    withFolder("dep.wv" -> dep) { (s, _) =>
+      link(s.all("from m\n")) shouldBe ("dep.wv", 5, 12)
+    }
+  }
+
+  test("never link a parameter without an argument into the definition") {
+    val dep =
+      s"${padding}model m(p: int) = {\n  from [[1]] as t(a)\n  where a = p\n}\n" +
+        "def f(x: int): int = x + 1\n"
+    withFolder("dep.wv" -> dep) { (s, dir) =>
+      link(s.all("from m\n", s"${dir}/c.wv"))._1 shouldBe "c.wv"
+      link(s.all("from [[1]] as t(a)\nselect f() as b\n", s"${dir}/c.wv"))._1 shouldBe "c.wv"
+    }
+  }
+
+  test("link a syntax error in SQL text to the text") {
+    val text = "select sql\"a +* (\" as b"
+    withFolder(
+      "dep.wv" ->
+        s"${padding}model m1 = {\n  from [[1]] as t(a)\n  ${text}\n}\nmodel m2 = {\n  from sql\"select * frm t where\"\n}\n"
+    ) { (s, dir) =>
+      Seq("from m1" -> 5, "from m2" -> 8).foreach { (q, line) =>
+        val r            = s.all(s"${q}\n", s"${dir}/c.wv")
+        val (file, l, _) = link(r)
+        (file, l) shouldBe ("dep.wv", line)
+        r.outputs.last.message.getOrElse("").contains(".sql:") shouldBe false
+      }
+    }
+  }
+
   test("link an error of the data to the statement") {
     withFolder() { (s, _) =>
       link(s.all("\nfrom [['x']] as t(a)\nselect a.to_int as b\n")) shouldBe ("untitled.wv", 2, 1)
@@ -240,7 +271,7 @@ class EditorSessionTest extends UniTest:
     val queries = Seq(
       "from [[1]] as t(a)\nselect nosuch(a)"    -> "standard library function",
       "with r as {\n  from r\n}\nfrom r"        -> "recursive CTEs",
-      "from [[1]] as t(a)\nsave as view v"      -> "Views are not supported",
+      "from [[1]] as t(a)\nsave as view v"      -> "save to v to keep",
       "from [[1]] as t(a)\nselect a::time as b" -> "does not support TIME"
     )
     withFolder() { (s, _) =>

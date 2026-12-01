@@ -230,7 +230,21 @@ object Binder:
       ExtractPattern.replaceAllIn(text, m => s"date_part('${m.group(1)}', "),
       m => s"${IntervalFunction}(${m.group(1)}, '${m.group(2)}')"
     )
-    SqlParser(CompilationUnit.fromSqlString(rewriteConcat(sql))).expression().markInSqlText()
+    parsingSqlText {
+      SqlParser(CompilationUnit.fromSqlString(rewriteConcat(sql))).expression().markInSqlText()
+    }
+
+  /**
+    * Parse SQL text of a query. A syntax error has no file: the location of the text's own unit is
+    * dropped, and the error is at the node that holds the text
+    */
+  def parsingSqlText[A](body: => A): A =
+    try
+      body
+    catch
+      case e: WvletLangException if !e.sourceLocation.position.isEmpty =>
+        val msg = e.getMessage.replace(s" (${e.sourceLocation.locationString})", "")
+        throw e.statusCode.newException(msg, e)
 
   /**
     * Replace `sql"..."` templates with the parsed SQL expression, arguments substituted. `x in

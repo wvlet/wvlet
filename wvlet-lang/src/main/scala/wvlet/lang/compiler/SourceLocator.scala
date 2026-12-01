@@ -81,27 +81,55 @@ object SourceLocator:
     if nodes.isEmpty then
       None
     else
-      val reachable = reachableFrom(unit, root, units)
-      val found     = mutable.Map.empty[ErrorNode, List[(CompilationUnit, SyntaxTreeNode)]]
-      val wanted    = nodes.toSet
-      reachable.foreach { (u, tree) =>
-        visit(tree) { n =>
+      val wanted = nodes.toSet
+      val found  = mutable.Map.empty[ErrorNode, List[Place]]
+      reachableFrom(unit, root, units).foreach { (u, definition) =>
+        visit(definition) { n =>
           errorNode(n)
             .filter(wanted.contains)
-            .foreach(k => found(k) = (u, n) :: found.getOrElse(k, Nil))
+            .foreach(k => found(k) = Place(u, definition, n) :: found.getOrElse(k, Nil))
         }
       }
+      // A parameter that isn't bound is a mistake of the call, not of the definition that reads it
+      val unbound = nodes
+        .headOption
+        .toList
+        .flatMap(k => found.getOrElse(k, Nil))
+        .filter(p => isParameter(p.node, p.definition))
+        .map(_.definition)
       nodes
         .iterator
         .flatMap { k =>
           val places = found.getOrElse(k, Nil)
-          places.map(_._1).distinct match
-            case List(u) if !u.isPreset =>
-              Some(u.sourceFile.sourceLocationAt(startOf(places.head._2)))
+          places.map(_.unit).distinct match
+            case List(u) if !u.isPreset && !places.exists(p => unbound.exists(_ eq p.definition)) =>
+              Some(u.sourceFile.sourceLocationAt(startOf(places.head.node)))
             case _ =>
               None
         }
         .nextOption()
+  end locate
+
+  private case class Place(unit: CompilationUnit, definition: SyntaxTreeNode, node: SyntaxTreeNode)
+
+  private def isParameter(n: SyntaxTreeNode, definition: SyntaxTreeNode): Boolean =
+    val params =
+      definition match
+        case m: ModelDef =>
+          m.params
+        case q: PartialQueryDef =>
+          q.params
+        case f: TopLevelFunctionDef =>
+          f.functionDef.args
+        case f: FunctionDef =>
+          f.args
+        case _ =>
+          Nil
+    n match
+      case i: Identifier =>
+        params.exists(_.name.name == i.leafName)
+      case _ =>
+        false
 
   /**
     * The place of a node that the context's unit compiles, which can be the body of another file's
@@ -112,8 +140,6 @@ object SourceLocator:
     val key  = errorNode(node)
     val own  = ctx.sourceLocationAt(node.span)
     locate(key.toList, unit, unit.unresolvedPlan, ctx.global.getAllCompilationUnits) match
-      case Some(loc) if loc.path == own.path =>
-        own
       case Some(loc) =>
         loc
       case None =>
@@ -135,13 +161,19 @@ object SourceLocator:
       case _ =>
         ""
 
-  // The span of a call starts at its arguments
+  // The span of a method call starts at its arguments, and that of a column of one without arguments
+  // after them, so a call is at its name
+  @annotation.tailrec
   private def startOf(n: SyntaxTreeNode): Int =
     n match
       case FunctionApply(d: DotRef, _, _, _, _, _) if d.name.span.exists =>
         d.name.span.start
       case f: FunctionApply if f.base.span.exists =>
-        f.base.span.start
+        startOf(f.base)
+      case a: Alias =>
+        startOf(a.expr)
+      case s: SingleColumn if s.expr.span.exists =>
+        startOf(s.expr)
       case _ =>
         n.span.start
 
