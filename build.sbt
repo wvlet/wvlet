@@ -126,8 +126,9 @@ lazy val nativeProjects: Seq[ProjectReference] = Seq(
   engine.native,
   runner.native,
   cliCore.native,
-  wvc,
-  wvcLib
+  // Without wvcLib: it has no Scala sources, but its test task would link the whole library.
+  // native.yml builds it
+  wvc
 )
 
 val noPublish = Seq(

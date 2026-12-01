@@ -53,7 +53,8 @@ class RunnerSpecWvletEngineTPCHGen
 class RunnerSpecWvletEngineTPCDSGen
     extends RunnerSpec(
       "spec/tpcds",
-      engineProfile = Some(WvletEngineProfiles.of(Map("prepareTPCDS" -> true)))
+      engineProfile = Some(WvletEngineProfiles.of(Map("prepareTPCDS" -> true))),
+      tags = Seq(wvlet.uni.test.TestTag.Integration)
     )
 
 /** spec/basic on the wvlet engine, except for specs using features the engine lacks */

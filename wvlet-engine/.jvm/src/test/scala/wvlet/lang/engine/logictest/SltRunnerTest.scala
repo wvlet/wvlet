@@ -37,7 +37,7 @@ class SltRunnerTest extends UniTest:
       |
       |""".stripMargin
 
-  test("read records, conditions, and hashes") {
+  test("read records, conditions, and hashes", Integration) {
     val records = SltParser.parse("""hash-threshold 8
         |control resultmode valuewise
         |
@@ -81,7 +81,7 @@ class SltRunnerTest extends UniTest:
       )
   }
 
-  test("run loops, also nested ones") {
+  test("run loops, also nested ones", Integration) {
     labels("""loop i 0 2
         |
         |foreach j 5 6
@@ -98,7 +98,7 @@ class SltRunnerTest extends UniTest:
       List("compared") ++ List.fill(3)("only the file differs")
   }
 
-  test("compare rows, hashes, orders, and type classes") {
+  test("compare rows, hashes, orders, and type classes", Integration) {
     def query(header: String, sql: String, rows: String) =
       labels(s"${table}query ${header}\n${sql}\n----\n${rows}\n")
         .map(l => l.takeWhile(_ != ':'))
@@ -124,7 +124,7 @@ class SltRunnerTest extends UniTest:
     query("R rowsort", "SELECT a FROM t1 WHERE a = 1", "1") shouldBe "only the file differs"
   }
 
-  test("skip what isn't what the file says, and say why") {
+  test("skip what isn't what the file says, and say why", Integration) {
     val q                     = "\nquery I\nSELECT a FROM t1 WHERE a = 1\n----\n1\n"
     def skipped(text: String) = labels(text).last
     skipped(s"${table}${q}") shouldBe "compared: "
@@ -179,7 +179,7 @@ class SltRunnerTest extends UniTest:
       List("compared", "only the file differs")
   }
 
-  test("tell the engine's wrong rows from the file's") {
+  test("tell the engine's wrong rows from the file's", Integration) {
     def query(sql: String, rows: String, fault: String => String, types: String = "I") =
       run(s"${table}query ${types} rowsort\n${sql}\n----\n${rows}\n", fault)
         .map(o => o.label)
@@ -223,7 +223,7 @@ class SltRunnerTest extends UniTest:
     query(sql, "7\n8", _.replace(">=", ">")) shouldBe "rows differ"
   }
 
-  test("name the rule of the file's database that explains a difference") {
+  test("name the rule of the file's database that explains a difference", Integration) {
     def query(sql: String, rows: String) =
       run(s"${table}query I rowsort\n${sql}\n----\n${rows}\n")
         .map {
@@ -247,7 +247,7 @@ class SltRunnerTest extends UniTest:
     query("SELECT a / 2 FROM t1", "0\n1\n5") shouldBe "none"
   }
 
-  test("run the queries as Wvlet, against the file's rows") {
+  test("run the queries as Wvlet, against the file's rows", Integration) {
     SqliteFlowDialect.toFlow("SELECT a FROM t WHERE a > 1").linesIterator.toList shouldBe
       List("from t", "where a > 1", "select a")
     val unit = SqliteFlowDialect.engineUnit("SELECT a FROM t")
@@ -290,7 +290,7 @@ class SltRunnerTest extends UniTest:
       "rows differ"
   }
 
-  test("notice every wrong value in the sample") {
+  test("notice every wrong value in the sample", Integration) {
     // Any value of a file replaced: not one query may count as evidence
     val files    = SltFiles(SltCorpus.sqliteSample, SqliteDialect.suffixes)
     val name     = files.names.find(_.startsWith("select1")).get
@@ -304,7 +304,7 @@ class SltRunnerTest extends UniTest:
     outcomes.count(_ == SltOutcome.Compared) shouldBe 0
   }
 
-  test("accept a pinned difference only as it was seen") {
+  test("accept a pinned difference only as it was seen", Integration) {
     def accepted(line: String, o: SltOutcome) =
       SltAccepted
         .reasonOf(SltResult(line.takeWhile(_ != ':'), line.split(":").last.toInt, "", o))
@@ -323,7 +323,7 @@ class SltRunnerTest extends UniTest:
     accepted(zero, SltOutcome.OnlyFileDiffers(z)) shouldBe false
   }
 
-  test("hand reports between JVMs without loss") {
+  test("hand reports between JVMs without loss", Integration) {
     val report = SltReport()
     val o      = SltOutcome.Rejected("a\tb\\n\n")
     report.add(SltResult("random/expr/f.slt", 3, "select 1\n  + '\\t'", o))
@@ -339,7 +339,7 @@ class SltRunnerTest extends UniTest:
       java.nio.file.Files.delete(path)
   }
 
-  test("keep the results of other shares when one fails") {
+  test("keep the results of other shares when one fails", Integration) {
     val dir = java.nio.file.Files.createTempDirectory("slt-shares")
     val q   = "query I\nSELECT 1\n----\n1\n"
     // 17 files are two shares. The first one, with a file that isn't gzipped, fails
@@ -390,7 +390,7 @@ class SltRunnerTest extends UniTest:
       |
       |""".stripMargin
 
-  test("read DuckDB's files as its own runner does") {
+  test("read DuckDB's files as its own runner does", Integration) {
     def query(header: String, sql: String, rows: String) =
       duckdb(s"${two}query ${header}\n${sql}\n----\n${rows}\n").map(_.takeWhile(_ != ':')).mkString
     val b = "SELECT a, b FROM t1 ORDER BY a"
@@ -430,7 +430,7 @@ class SltRunnerTest extends UniTest:
     ) shouldBe List("compared", "only the file differs")
   }
 
-  test("notice wrong rows, types, and orders of DuckDB's files") {
+  test("notice wrong rows, types, and orders of DuckDB's files", Integration) {
     def query(sql: String, rows: String, fault: String => String) =
       duckdb(s"${two}query I\n${sql}\n----\n${rows}\n", fault).map(_.takeWhile(_ != ':')).mkString
     val sql = "SELECT a FROM t1 ORDER BY a"
@@ -453,7 +453,7 @@ class SltRunnerTest extends UniTest:
     query("SELECT [1, 2]", "[1, 2]", identity) shouldBe "compared"
   }
 
-  test("tell what must fail on DuckDB, and what isn't comparable") {
+  test("tell what must fail on DuckDB, and what isn't comparable", Integration) {
     def last(text: String, fault: String => String = identity) =
       duckdb(s"${two}${text}", fault).last
     val q     = "\nquery I\nSELECT a FROM t1 WHERE a = 1\n----\n1\n"
@@ -527,7 +527,7 @@ class SltRunnerTest extends UniTest:
       false
   }
 
-  test("apply a file's time limit to the file's statements only") {
+  test("apply a file's time limit to the file's statements only", Integration) {
     // The runner asks for the types, and gets this macro: far slower than the limit
     val slow =
       """statement ok
@@ -565,7 +565,7 @@ class SltRunnerTest extends UniTest:
     ).takeRight(2) shouldBe List("both fail: ", "compared: ")
   }
 
-  test("not be fooled by strings, parentheses, or columns that can't be compared") {
+  test("not be fooled by strings, parentheses, or columns that can't be compared", Integration) {
     DuckDBDialect.ordered("SELECT a FROM t WHERE b <> '--' ORDER BY a") shouldBe true
     DuckDBDialect.ordered("SELECT a FROM t -- ORDER BY a") shouldBe false
     DuckDBDialect.ordered("SELECT a FROM t WHERE b = 'ORDER BY'") shouldBe false
@@ -627,7 +627,7 @@ class SltRunnerTest extends UniTest:
     ) shouldBe 0
   }
 
-  test("see every entry of the list that a run doesn't") {
+  test("see every entry of the list that a run doesn't", Integration) {
     val a = SltKnown.Entry("c", "f.test", 1, "rows differ", "k1", 4)
     val b = SltKnown.Entry("c", "f.test", 2, "rows differ", "k2", 1)
     SltKnown.unlike(List(a, b), Map(a.place -> 4, b.place -> 1)) shouldBe Nil
@@ -637,7 +637,7 @@ class SltRunnerTest extends UniTest:
     SltKnown.unlike(Nil, Map(a.place -> 1)).size shouldBe 1
   }
 
-  test("find in a run what the test fails on") {
+  test("find in a run what the test fails on", Integration) {
     val differs = SltResult("a/f.test", 1, "select 1", SltOutcome.Differs("x"))
     val gone    = SltKnown.Entry("c", "a/f.test", 2, "rows differ", "k", 1)
     val more    = SltKnown.Entry("c", "a/f.test", 1, "rows differ", SltKnown.key(differs), 1)
@@ -688,7 +688,7 @@ class SltRunnerTest extends UniTest:
       java.nio.file.Files.delete(file)
   }
 
-  test("know a difference of DuckDB's files only as it was seen") {
+  test("know a difference of DuckDB's files only as it was seen", Integration) {
     val r    = SltResult("f.test", 3, "select 1", SltOutcome.Differs("x"))
     val path = java.nio.file.Files.createTempFile("known", ".tsv")
     try

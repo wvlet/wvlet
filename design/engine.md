@@ -219,7 +219,7 @@ This page owns how `wvlet-engine` plans and executes Wvlet relations, and the ga
 
 - `EngineBasicSpecTest` runs spec/basic with `PlanValidator` on.
 - Engine tests check rows against DuckDB through generated SQL (`EngineConformance.compare`), by value and class (integers of any width are one class, except inside lists, maps, and structs), with fixed rows where DuckDB evaluates a form differently (for example `sample`, `describe`).
-- Shared engine tests also run on `engineJS`; Scala.js prints `-0.0` as `0`.
+- Shared engine tests also run on `engineJS` and `engineNative`, daily rather than on PRs ([test tiers](testing.md#test-tiers)), so run them locally after changing or adding them, the engine's `.js`, `.native`, or `jvm-native` sources, or number and text formatting; Scala.js prints `-0.0` as `0`.
 
 ## Golden plans
 

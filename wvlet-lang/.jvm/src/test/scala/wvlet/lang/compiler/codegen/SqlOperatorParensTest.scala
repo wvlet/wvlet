@@ -24,6 +24,8 @@ import scala.util.Using
   * by hand and runs on DuckDB
   */
 class SqlOperatorParensTest extends UniTest:
+  // The driver isn't registered by itself in sbt's JVM, where these tests run
+  Class.forName("org.duckdb.DuckDBDriver")
   private val duckdb = DriverManager.getConnection("jdbc:duckdb:")
 
   override def afterAll: Unit = duckdb.close()

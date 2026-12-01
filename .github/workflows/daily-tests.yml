@@ -1,0 +1,56 @@
+name: Daily tests
+
+# What pull requests skip: the tests tagged Integration, and the engine's tests on JS and Native.
+# See design/testing.md.
+# To check a branch: gh workflow run daily-tests.yml --ref <branch>
+on:
+  schedule:
+    - cron: '0 20 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  jvm_js:
+    name: JVM and Scala.js
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: 'temurin'
+          java-version: '25'
+      - uses: ./.github/actions/sbt-cache
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: pnpm
+          cache-dependency-path: ./pnpm-lock.yaml
+      - name: Install pnpm dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Integration tests
+        run: ./sbt "projectJVM/testOnly * -- --tags integration"
+      - name: Engine tests on Scala.js
+        if: ${{ !cancelled() }}
+        run: JVM_OPTS=-Xmx4g ./sbt "engineJS/testOnly *"
+  native:
+    name: Scala Native
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: 'temurin'
+          java-version: '25'
+      - uses: ./.github/actions/sbt-cache
+      - name: Install native dependencies
+        run: sudo apt-get update && sudo apt-get install -y libcurl4-openssl-dev
+      - name: Engine tests on Scala Native
+        env:
+          # As in test.yml
+          GC_MAXIMUM_HEAP_SIZE: 2g
+        run: ./sbt "engineNative/testOnly *"
