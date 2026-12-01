@@ -1225,11 +1225,6 @@ avg and sum of dates and timestamps	aggregate/aggregates/test_avg_timestamp_infi
 avg and sum of dates and timestamps	aggregate/aggregates/test_avg_timestamp_infinity.test	43	rows differ	4ee9a336e261	1
 avg and sum of dates and timestamps	aggregate/aggregates/test_avg_timestamp_infinity.test	48	same values, other class	4200762bfade	1
 avg and sum of dates and timestamps	aggregate/aggregates/test_avg_timestamp_infinity.test	73	rows differ	c8449464ffbe	1
-booleans compared with numbers	cast/boolean_autocast.test	16	rows differ	1edb2f401e93	1
-booleans compared with numbers	cast/boolean_autocast.test	26	rows differ	a838a30ed43d	1
-booleans compared with numbers	cast/boolean_autocast.test	36	rows differ	c2de43154216	1
-booleans compared with numbers	cast/boolean_autocast.test	6	rows differ	d16239dd8d3e	1
-booleans compared with numbers	copy/parquet/parquet_1588.test	17	rows differ	cef34ca61b37	1
 booleans compared with numbers	copy/parquet/parquet_1588.test	22	rows differ	c7e1b45f73e7	1
 booleans compared with numbers	function/generic/test_boolean_test.test	20	rows differ	3adfc8f4066a	1
 booleans compared with numbers	function/generic/test_boolean_test.test	45	rows differ	c38f0b70fc43	1
@@ -1516,8 +1511,8 @@ casts to narrow and unsigned integers are not checked	types/uhugeint/test_uhugei
 casts to narrow and unsigned integers are not checked	types/uhugeint/uhugeint_try_cast.test	10	the engine accepts what must fail	1735b0e5fd39	1
 casts to narrow and unsigned integers are not checked	types/uhugeint/uhugeint_try_cast.test	20	rows differ	16d82985981b	1
 casts to narrow and unsigned integers are not checked	types/uhugeint/uhugeint_try_cast.test	25	rows differ	43b54589eff6	1
-chained comparisons are accepted	function/operator/test_comparison.test	18	the engine accepts what must fail	a3e65ef03b52	1
-chained comparisons are accepted	function/operator/test_comparison.test	23	the engine accepts what must fail	e116954b9849	1
+chained comparisons are accepted	function/operator/test_comparison.test	18	the engine accepts what must fail	f072cb813ae6	1
+chained comparisons are accepted	function/operator/test_comparison.test	23	the engine accepts what must fail	cf22b9075cea	1
 chained comparisons are accepted	function/operator/test_comparison.test	28	the engine accepts what must fail	76a9a889a97a	1
 chained comparisons are accepted	peg_parser/transformer/is_predicate_operators.test	85	the engine accepts what must fail	a3b24a669995	1
 chained comparisons are accepted	peg_parser/transformer/is_predicate_operators.test	90	the engine accepts what must fail	7d46be4db56b	1

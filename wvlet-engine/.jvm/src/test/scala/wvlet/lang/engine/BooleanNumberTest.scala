@@ -124,6 +124,13 @@ class BooleanNumberTest extends UniTest:
             )
       } ++
       Seq(
+        "select count(*) as c, count(a.p) as l, count(b.i) as r from (select * from t where id < 60) a right join (select * from t where id < 90) b on a.p = b.i",
+        "select count(*) as c, count(a.p) as l, count(b.i) as r from (select * from t where id < 60) a full join (select * from t where id < 90) b on a.p = b.i",
+        "select count(*) as c from (select * from t where id < 60) a join (select * from t where id < 60) b on a.p < b.i",
+        "select count(*) as c, count(b.id) as r from (select * from t where id < 60) a left join (select * from t where id < 60) b on a.id = b.id and a.p >= b.i",
+        "select count(*) as c from (select p as k from t where id < 60) a join (select i as k from t where id < 60) b using (k)",
+        "select a.id, b.id as bid from (select * from t where id < 60) a asof join (select * from t where id < 60) b on a.p = b.i and a.id >= b.id",
+        "select id, case p when 1 then 'a' when 0 then 'b' else 'c' end as x from t",
         "select id from t where i in (true, false)",
         "select id from t where i not in (true)",
         "select id from t where i = true",
