@@ -3429,7 +3429,9 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
           val t2 = scanner.lookAhead()
 
           t2.token match
-            case id if id.isIdentifier || id == SqlToken.DOUBLE_QUOTE_STRING =>
+            case id
+                if id.isIdentifier || id == SqlToken.DOUBLE_QUOTE_STRING ||
+                  id == SqlToken.SINGLE_QUOTE_STRING =>
               // Single level parenthesized relation: (table alias LEFT JOIN ...)
               val r = relationRest(relation())
               consume(SqlToken.R_PAREN)

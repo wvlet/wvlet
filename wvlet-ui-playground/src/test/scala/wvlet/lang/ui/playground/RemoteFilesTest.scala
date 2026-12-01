@@ -108,6 +108,7 @@ class RemoteFilesTest extends UniTest:
     count.result.get.rows shouldBe IndexedSeq(IndexedSeq(Some("20000")))
     count.physicalPlan shouldNotContain "SECRET"
     count.boundPlan shouldNotContain "SECRET"
+    count.logicalPlan shouldNotContain "SECRET"
     engine.missingFiles(s"from '${a}'") shouldBe Nil
     engine.missingFiles(s"from '${url("none.json?x")}'") shouldBe Seq(url("none.json?x"))
     engine.run(s"from '${b}'").error.isDefined shouldBe true

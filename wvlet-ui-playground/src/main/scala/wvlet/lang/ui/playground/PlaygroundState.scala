@@ -662,8 +662,14 @@ class PlaygroundState extends LogSupport:
     isSwitching = false
 
   // The SQL of a query depends on the column types of its files
-  private def downloadAndConvert(request: Int): Unit =
-    val missing = cells.get.filter(_.hasCode).flatMap(c => engine.missingFiles(c.text.get)).distinct
+  private def downloadAndConvert(request: Int, tried: Set[String] = Set.empty): Unit =
+    // A failed file may have been released for another cell. It isn't tried again
+    val missing = cells
+      .get
+      .filter(_.hasCode)
+      .flatMap(c => engine.missingFiles(c.text.get))
+      .distinct
+      .filterNot(tried)
     isSwitching = missing.nonEmpty
     if missing.isEmpty then
       convertTo(InputMode.SQL)
@@ -672,7 +678,7 @@ class PlaygroundState extends LogSupport:
       RemoteFileLoader.load(missing) { () =>
         // The cells may have changed and read other files by now
         if request == switchRequest then
-          downloadAndConvert(request)
+          downloadAndConvert(request, tried ++ missing)
         releaseFailed(missing)
       }
 

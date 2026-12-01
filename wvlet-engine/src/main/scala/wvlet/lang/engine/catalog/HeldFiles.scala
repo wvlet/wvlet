@@ -36,7 +36,7 @@ object HeldFiles:
 
   /** Whether the engine reads a file at this remote path once it is held */
   def isReadable(path: String): Boolean =
-    isTable(path) || !path.takeWhile(_ != '?').endsWith(TableSuffix) && isReadableFile(path)
+    isTable(path) || !RemoteFiles.withoutQuery(path).endsWith(TableSuffix) && isReadableFile(path)
 
   // The metadata file of an Iceberg table, never JSON data
   private val TableSuffix = ".metadata.json"
