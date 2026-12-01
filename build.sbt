@@ -7,7 +7,7 @@ import scala.scalanative.build.NativeConfig
 import scala.language.implicitConversions
 import WvletBuildKeys.*
 
-val UNI_VERSION = "2026.3.19"
+val UNI_VERSION = "2026.4.1"
 
 val TRINO_VERSION          = "484"
 val AWS_SDK_VERSION        = "2.20.146"
@@ -910,7 +910,6 @@ lazy val ui = project
     libraryDependencies ++=
       Seq(
         "org.wvlet.uni" %% "uni"         % UNI_VERSION,
-        "org.wvlet.uni" %% "uni-ui"      % UNI_VERSION,
         "org.scala-js"  %% "scalajs-dom" % SCALAJS_DOM_VERSION
       )
   )
@@ -918,7 +917,7 @@ lazy val ui = project
 
 // The web UI app `wvlet server` serves from web/ (see the cli pack settings)
 lazy val uiMain = project
-  // UniPlugin copies uni-ui.css out of the uni-ui jar to target/uni-ui.css after every compile
+  // UniPlugin copies uni-ui.css out of the uni jar to uniUiCssFile after every compile
   .enablePlugins(ScalaJSPlugin, UniPlugin)
   .in(file("wvlet-ui-main"))
   .settings(
@@ -931,7 +930,7 @@ lazy val uiMain = project
   .dependsOn(ui)
 
 lazy val playground = project
-  // UniPlugin copies uni-ui.css out of the uni-ui jar to target/uni-ui.css after every compile
+  // UniPlugin copies uni-ui.css out of the uni jar to uniUiCssFile after every compile
   .enablePlugins(ScalaJSPlugin, UniPlugin)
   .in(file("wvlet-ui-playground"))
   .settings(
@@ -949,9 +948,7 @@ lazy val playground = project
       IO.write(targetFile, body)
       Seq(targetFile)
     },
-    Compile / sourceGenerators += sampleQueryGen.taskValue,
-    // uni-ui supplies the resizable panes, tree, tabs, and data table of the playground
-    libraryDependencies += "org.wvlet.uni" %% "uni-ui" % UNI_VERSION
+    Compile / sourceGenerators += sampleQueryGen.taskValue
   )
   // Queries run on the in-process columnar engine, in the browser
   .dependsOn(ui, lang.js, engine.js, runner.js)
@@ -967,6 +964,8 @@ def uiSettings: Seq[Setting[?]] =
     Seq(
       Test / jsEnv                    := Def.uncached(new org.scalajs.jsenv.nodejs.NodeJSEnv()),
       scalaJSUseMainModuleInitializer := true,
+      // main.js of the Vite apps imports this path
+      uniUiCssFile := baseDirectory.value / "target" / "uni-ui.css",
       scalaJSLinkerConfig ~= {
         linkerConfig(_)
       }

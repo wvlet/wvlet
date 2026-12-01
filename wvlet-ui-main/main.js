@@ -12,7 +12,7 @@
  * limitations under the License.
  */
 
-// uni-ui's component styles (copied from the uni-ui jar by sbt-uni after each compile), then the
+// uni-ui's component styles (copied from the uni jar by sbt-uni after each compile), then the
 // server UI's own layout
 import './target/uni-ui.css'
 import './index.css'
