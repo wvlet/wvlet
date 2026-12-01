@@ -6,7 +6,7 @@ BIGNUM is an unknown type	types/bignum/test_bignum_boundaries.test	44	rows diffe
 BIGNUM is an unknown type	types/bignum/test_bignum_boundaries.test	49	rows differ	c0ce2e5cc158	1
 BIGNUM is an unknown type	types/bignum/test_bignum_boundaries.test	65	rows differ	128bd2141e5b	1
 BIGNUM is an unknown type	types/bignum/test_bignum_boundaries.test	70	rows differ	21e3868c0ce8	1
-BIGNUM is an unknown type	types/bignum/test_bignum_double.test	58	the engine accepts what must fail	e342f3c198ca	1
+BIGNUM is an unknown type	types/bignum/test_bignum_double.test	58	the engine accepts what must fail	523968207a51	1
 BIGNUM is an unknown type	types/bignum/test_bignum_float_string_cast.test	11	rows differ	a3d1597a094d	1
 BIGNUM is an unknown type	types/bignum/test_bignum_float_string_cast.test	16	rows differ	8e57c8c5d8ad	1
 BIGNUM is an unknown type	types/bignum/test_bignum_float_string_cast.test	21	rows differ	4bd451c1f843	1
@@ -168,6 +168,9 @@ BIT is an unknown type	types/bit/test_hex_to_bit.test	27	rows differ	42f75b97f78
 BIT is an unknown type	types/bit/test_hex_to_bit.test	52	the engine accepts what must fail	377a6fef7abf	1
 BIT is an unknown type	types/bit/test_hex_to_bit.test	57	the engine accepts what must fail	c3b0490e7f26	1
 BLOB is kept as text	cast/cast_error_location.test	95	the engine accepts what must fail	9f6dd853406f	1
+BLOB is kept as text	copy/parquet/parquet_metadata_blob.test	16	rows differ	3f3797466cc8	1
+BLOB is kept as text	copy/parquet/parquet_metadata_blob.test	26	rows differ	d3cea2a9858c	1
+BLOB is kept as text	copy/parquet/parquet_metadata_blob.test	49	rows differ	033235e6dab3	1
 BLOB is kept as text	copy/parquet/union_by_name_varchar_blob.test	59	rows differ	f494ecf16db1	1
 BLOB is kept as text	error/missing_type.test	5	the engine accepts what must fail	38cf016a0eec	1
 BLOB is kept as text	filter/test_dynamic_filter_nullable.test	13	rows differ	4fedc0e0bb9a	1
@@ -551,6 +554,7 @@ TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	c
 TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	cast/timestamp_casts.test	69	the engine accepts what must fail	e582993f02ab	1
 TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	cast/timestamp_casts.test	74	the engine accepts what must fail	37eb03089506	1
 TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	cast/timestamp_casts.test	9	rows differ	d88bced219bd	1
+TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	copy/parquet/writer/parquet_write_timestamp.test	68	same values, other class	f93a94291177	1
 TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	function/timestamp/date_trunc_fixed_overflow.test	7	the engine accepts what must fail	0b0b28a85efd	1
 TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	function/timestamp/date_trunc_fixed_overflow.test	7	the engine accepts what must fail	3094ae50753d	1
 TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	function/timestamp/date_trunc_fixed_overflow.test	7	the engine accepts what must fail	61eabec82a3a	1
@@ -1082,6 +1086,8 @@ a cast to a narrow DECIMAL is not checked	types/unsigned/test_unsigned_auto_cast
 a duplicate CTE name is accepted	cte/test_cte.test	43	the engine accepts what must fail	bf63b50a8e45	1
 a duplicate CTE name is accepted	cte/test_cte_in_cte.test	32	the engine accepts what must fail	bf63b50a8e45	1
 a duplicate CTE name is accepted	pivot/pivot_in_cte.test	43	the engine accepts what must fail	966080f8ab91	1
+a glob's files may lack columns	copy/parquet/parquet_schema_evolution.test	32	the engine accepts what must fail	3c0fe8538bb0	2
+a glob's files may lack columns	copy/parquet/parquet_schema_evolution.test	36	the engine accepts what must fail	6ca7b109d18b	2
 a keyword as a bare alias is accepted	parser/bare_column_alias.test	115	the engine accepts what must fail	df82a6818d7e	1
 a keyword as a bare alias is accepted	parser/bare_column_alias.test	120	the engine accepts what must fail	4dc91aedd4c8	1
 a keyword as a bare alias is accepted	parser/bare_column_alias.test	125	the engine accepts what must fail	011a87b37393	1
@@ -1168,6 +1174,7 @@ a keyword as a bare alias is accepted	parser/bare_column_alias_keywords.test	8	t
 a list, struct or map cast to text prints as Scala does	aggregate/aggregates/test_histogram.test	176	rows differ	f3df54bb7689	1
 a list, struct or map cast to text prints as Scala does	cast/nested_union_variant_to_varchar_quoting.test	26	rows differ	00a53b01492a	1
 a list, struct or map cast to text prints as Scala does	cast/nested_union_variant_to_varchar_quoting.test	5	rows differ	1f1fe63c0af0	1
+a list, struct or map cast to text prints as Scala does	copy/parquet/parquet_shredding_unsupported_types.test	41	rows differ	73ef0c87183b	1
 a list, struct or map cast to text prints as Scala does	json/scalar/json_nested_casts.test	115	rows differ	4a30cc1a8c9b	1
 a list, struct or map cast to text prints as Scala does	json/scalar/json_nested_casts.test	125	rows differ	4087dca5ae15	1
 a list, struct or map cast to text prints as Scala does	json/test_json_cast.test	220	rows differ	64ed9b95da68	1
@@ -1332,7 +1339,7 @@ casts of text to wide and unsigned integers keep the text	cast/test_string_cast.
 casts of text to wide and unsigned integers keep the text	types/uhugeint/test_uhugeint_conversion.test	35	the engine accepts what must fail	5186beaab713	1
 casts of text to wide and unsigned integers keep the text	types/uhugeint/test_uhugeint_conversion.test	53	the engine accepts what must fail	5186beaab713	1
 casts of text to wide and unsigned integers keep the text	types/uhugeint/test_uhugeint_conversion.test	64	rows differ	960b376a63a8	1
-casts of text to wide and unsigned integers keep the text	types/uhugeint/test_uhugeint_conversion.test	78	the engine accepts what must fail	2cda89e85067	1
+casts of text to wide and unsigned integers keep the text	types/uhugeint/test_uhugeint_conversion.test	78	the engine accepts what must fail	1b7e779d4761	1
 casts of text to wide and unsigned integers keep the text	types/uhugeint/test_uhugeint_conversion.test	82	rows differ	ffd29b7cf0c6	1
 casts of text to wide and unsigned integers keep the text	types/uhugeint/test_uhugeint_exponent.test	10	rows differ	4da241740ed6	1
 casts of text to wide and unsigned integers keep the text	types/uhugeint/test_uhugeint_exponent.test	26	the engine accepts what must fail	d3e36cc62a66	1
@@ -1546,6 +1553,7 @@ column types of nested elements	function/string/test_array_extract.test	37	same 
 column types of nested elements	function/string/test_array_extract.test	45	same values, other class	39b94ee7eba3	1
 column types of nested elements	function/string/test_array_extract.test	53	same values, other class	f916d0972763	1
 column types of nested elements	function/struct/struct_extract_null_struct.test	20	same values, other class	5154259d0ba7	1
+column types of nested elements	join/left_outer/test_left_join_on_true.test	20	same values, other class	dc901eed81b4	1
 column types of nested elements	json/scalar/json_nested_casts.test	77	same values, other class	3ee654d2f3ea	1
 column types of nested elements	json/scalar/json_nested_casts.test	83	same values, other class	8b2ceffa95fb	1
 column types of nested elements	optimizer/pushdown_extract_multiple_filters.test	12	same values, other class	0b601cc0bb74	1
@@ -1554,6 +1562,7 @@ column types of nested elements	optimizer/pushdown_extract_multiple_filters.test
 column types of nested elements	optimizer/pushdown_extract_multiple_filters.test	56	same values, other class	65fab15bc081	1
 column types of nested elements	optimizer/pushdown_extract_multiple_filters.test	61	same values, other class	c459b30b6556	1
 column types of nested elements	optimizer/pushdown_extract_multiple_filters.test	66	same values, other class	0d7cfa3955ab	1
+column types of nested elements	optimizer/pushdown_extract_reapplied.test	106	same values, other class	80d7b7b07ec3	1
 column types of nested elements	optimizer/pushdown_extract_reapplied.test	17	same values, other class	cbef814eba60	1
 column types of nested elements	optimizer/pushdown_extract_reapplied.test	24	same values, other class	95da3d8c9a8c	1
 column types of nested elements	optimizer/pushdown_extract_reapplied.test	36	same values, other class	3b6ca73952f4	1
@@ -1561,6 +1570,7 @@ column types of nested elements	optimizer/pushdown_extract_reapplied.test	73	sam
 column types of nested elements	order/test_order_unnest.test	25	same values, other class	d0ca3f8b7a89	1
 column types of nested elements	parser/indirection.test	12	same values, other class	5e651b288e34	1
 column types of nested elements	parser/indirection.test	17	same values, other class	4e847b0511dc	1
+column types of nested elements	table_function/postgres_setof_compatibility.test	121	same values, other class	71a29bc630e0	1
 column types of nested elements	types/list/list_indexing.test	19	same values, other class	6f32ea6ba2c4	1
 column types of nested elements	types/list/list_stats.test	112	same values, other class	2991e5845a74	1
 column types of nested elements	types/list/list_stats.test	129	same values, other class	2991e5845a74	1
@@ -1569,6 +1579,9 @@ column types of nested elements	types/list/list_stats.test	97	same values, other
 column types of nested elements	types/list/nested_list_extract.test	107	same values, other class	dc98ce9bf77a	1
 column types of nested elements	types/list/nested_list_extract.test	27	same values, other class	3a357a0563bf	1
 column types of nested elements	types/list/nested_list_extract.test	55	same values, other class	2ac1577b4052	1
+column types of nested elements	types/list/unnest_null_empty.test	104	same values, other class	e67bf369a944	1
+column types of nested elements	types/list/unnest_null_empty.test	114	same values, other class	785cde4a8b4c	1
+column types of nested elements	types/list/unnest_null_empty.test	84	same values, other class	be548401e6af	1
 column types of nested elements	types/list/unnest_types.test	36	same values, other class	6ec2e8fd9769	4
 column types of nested elements	types/nested/array/array_cast.test	20	same values, other class	dd3355c68be1	1
 column types of nested elements	types/nested/list/test_list_extract.test	108	same values, other class	769d10722ccf	1
@@ -2160,6 +2173,18 @@ typeof prints other names	binder/integer_literal_binding.test	27	rows differ	871
 typeof prints other names	binder/integer_literal_binding.test	33	rows differ	b6ffe9a7df80	1
 typeof prints other names	binder/integer_literal_binding.test	38	rows differ	95bbde895e5b	1
 typeof prints other names	collate/collate_distinct_aggregate.test	62	rows differ	528216157206	1
+typeof prints other names	copy/parquet/writer/parquet_write_booleans.test	28	rows differ	b06459668d5f	1
+typeof prints other names	copy/parquet/writer/parquet_write_date.test	24	rows differ	8cbc480788ce	1
+typeof prints other names	copy/parquet/writer/parquet_write_signed.test	67	rows differ	194df394479d	1
+typeof prints other names	copy/parquet/writer/parquet_write_signed.test	67	rows differ	50da0ecd407a	1
+typeof prints other names	copy/parquet/writer/parquet_write_signed.test	67	rows differ	58bde0d54cb7	1
+typeof prints other names	copy/parquet/writer/parquet_write_signed.test	67	rows differ	f49ba7b0162d	1
+typeof prints other names	copy/parquet/writer/parquet_write_timestamp.test	35	rows differ	6eb69d709bc9	1
+typeof prints other names	copy/parquet/writer/parquet_write_timestamp.test	73	rows differ	ae29628b8179	1
+typeof prints other names	copy/parquet/writer/parquet_write_unsigned.test	67	rows differ	14a277f647ef	1
+typeof prints other names	copy/parquet/writer/parquet_write_unsigned.test	67	rows differ	80061f731dc8	1
+typeof prints other names	copy/parquet/writer/parquet_write_unsigned.test	67	rows differ	97ce31cdfa09	1
+typeof prints other names	copy/parquet/writer/parquet_write_unsigned.test	67	rows differ	e94246087795	1
 typeof prints other names	create/create_table_with_arraybounds.test	52	rows differ	ffa0fa1066a5	1
 typeof prints other names	function/blob/test_concat_blob.test	22	rows differ	fc00db3d675e	1
 typeof prints other names	function/generic/null_constant_return_type.test	147	rows differ	0059de0df883	1
