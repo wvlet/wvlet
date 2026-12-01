@@ -211,6 +211,13 @@ class SltRunner(
     // Sections between `mode skip` and `mode unskip`
     private var skipping = 0
 
+    // How to put back the time limit that the file set. It holds for the file's statements only:
+    // the runner's own queries would fail depending on the machine
+    private var limit = Option.empty[String]
+
+    // Whether the file may have set another limit than that
+    private var limitUnread = false
+
     // Tables handed to the engine since the last change
     private val handed = mutable.Set.empty[String]
 
@@ -375,12 +382,59 @@ class SltRunner(
       val st = conn.createStatement()
       try checked(
           sql,
-          DifferentialRunner.timed(math.max(timeoutMillis, 10000))(() => st.cancel()) {
-            st.execute(sql)
-            Ran.Ok(Rows(Nil, Nil))
+          underLimit(sql) {
+            DifferentialRunner.timed(math.max(timeoutMillis, 10000))(() => st.cancel()) {
+              st.execute(sql)
+              Ran.Ok(Rows(Nil, Nil))
+            }
           }
         )
       finally st.close()
+
+    /** Run a statement of the file, with the time limit that the file set */
+    private def underLimit(sql: String)(body: => Ran): Ran =
+      val asSet = limit.forall(setLimit)
+      // If it doesn't end, the connection can't be used any more
+      val ran = body
+      if Session.Limit.findFirstIn(sql).isDefined && dialect.fileIsDuckDBs then
+        limitUnread = true
+      if asSet && limitUnread then
+        // A transaction that failed answers nothing: DuckDB keeps the limit, and is asked later
+        val read = unlessLimited(
+          rowsOf("select value, scope from duckdb_settings() where name = 'max_execution_time'")
+            .head
+        )
+        limitUnread = read.isEmpty
+        limit = read
+          .filter(_.head != "0")
+          .map {
+            case Seq(value, "LOCAL") =>
+              s"set session max_execution_time = ${value}"
+            case _ =>
+              "reset session max_execution_time"
+          }
+      if limit.isDefined then
+        setLimit("set session max_execution_time = 0")
+      ran
+
+    private def setLimit(sql: String): Boolean = unlessLimited(DuckDB.execute(conn, sql)).isDefined
+
+    /** These take no time, but are still under the limit, which may be short */
+    @scala.annotation.tailrec
+    private def unlessLimited[A](body: => A, tries: Int = 10): Option[A] =
+      val result =
+        try
+          Right(body)
+        catch
+          case e: java.sql.SQLException =>
+            Left(e)
+      result match
+        case Right(a) =>
+          Some(a)
+        case Left(e) if tries > 1 && e.getMessage.contains("maximum execution time") =>
+          unlessLimited(body, tries - 1)
+        case _ =>
+          None
 
     private def duckdb(sql: String): Ran = checked(
       sql,
@@ -611,7 +665,7 @@ class SltRunner(
     /** A query that DuckDB's file says is rejected, and that DuckDB rejects */
     private def mustFail(sql: String): SltOutcome =
       val reason = notComparable(sql)
-      duckdb(sql) match
+      underLimit(sql)(duckdb(sql)) match
         case _ if reason.isDefined =>
           SltOutcome.Skipped(reason.get)
         case Ran.Failed(m, _) if m.startsWith("Out of Memory") =>
@@ -1015,6 +1069,8 @@ class SltRunner(
 
     // Queries that create tables (options of read_csv) or types (a pivot's enum)
     val Creates: Regex = "(?i)(store_rejects|rejects_(table|scan)|pivot)".r
+
+    val Limit: Regex = "(?i)max_execution_time".r
 
     private val Target = (
       "(?i)\\b(?:table|view|into|update|from)\\s+(?:if\\s+(?:not\\s+)?exists\\s+)?" +

@@ -519,6 +519,44 @@ class SltRunnerTest extends UniTest:
       false
   }
 
+  test("apply a file's time limit to the file's statements only") {
+    // The runner asks for the types, and gets this macro: far slower than the limit
+    val slow =
+      """statement ok
+        |CREATE MACRO duckdb_types() AS TABLE
+        |SELECT 'x' AS type_name, sum(hash(i)) < 0 AS internal FROM range(50000000) t(i)
+        |
+        |""".stripMargin
+    val missing                = "statement error\nSELECT * FROM missing\n----\nCatalog Error\n\n"
+    def statement(sql: String) = s"statement ok\n${sql}\n\n"
+    def is(value: Int)         =
+      statement(
+        "CREATE OR REPLACE TABLE s AS SELECT current_setting('max_execution_time')::INT AS v"
+      ) + s"query I\nSELECT v FROM s\n----\n${value}\n\n"
+    val limit = statement("SET max_execution_time=50")
+    duckdb(slow + limit + missing) shouldBe List("both fail: ")
+    duckdb(slow + statement("SET GLOBAL max_execution_time=50") + missing) shouldBe
+      List("both fail: ")
+    // The file's own statements are still under it
+    duckdb(
+      limit + "statement error\nSELECT sum(hash(i)) FROM range(20000000000) t(i)\n----\nlimit"
+    ) shouldBe List("both fail: ")
+    // The file sees the values it set. They are long: these statements must not reach them
+    val long = statement("SET max_execution_time=7000")
+    duckdb(
+      is(0) + long + missing + is(7000) + statement("RESET max_execution_time") + is(0) +
+        statement("SET GLOBAL max_execution_time=5000") + missing + is(5000) +
+        statement("SET max_execution_time=9000") + missing + is(9000) +
+        statement("RESET max_execution_time") + missing + is(5000) +
+        statement("SET GLOBAL max_execution_time=0") + is(0)
+    ).distinct shouldBe List("compared: ", "both fail: ")
+    // Nothing can be set in a transaction that failed
+    duckdb(
+      long + statement("BEGIN") + "statement error\nSELECT error('x')\n----\nx\n\n" +
+        statement("ROLLBACK") + missing + is(7000)
+    ).takeRight(2) shouldBe List("both fail: ", "compared: ")
+  }
+
   test("not be fooled by strings, parentheses, or columns that can't be compared") {
     DuckDBDialect.ordered("SELECT a FROM t WHERE b <> '--' ORDER BY a") shouldBe true
     DuckDBDialect.ordered("SELECT a FROM t -- ORDER BY a") shouldBe false
