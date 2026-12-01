@@ -1,6 +1,6 @@
 # ADR: Download files before a playground query reads them
 
-Date: 2026-11-30 · PR #PRNUM
+Date: 2026-11-30 · PR #2741
 
 ## Context
 
