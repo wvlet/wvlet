@@ -14,6 +14,7 @@
 package wvlet.lang.compiler.analyzer
 
 import wvlet.lang.api.StatusCode
+import wvlet.lang.compiler.SourceLocator
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.ContextLogSupport
 import wvlet.lang.compiler.MethodSymbolInfo
@@ -403,7 +404,7 @@ object AggregationResolver extends ContextLogSupport:
                   .SYNTAX_ERROR
                   .newException(
                     s"Invalid grouping key index: ${attr.nameExpr}",
-                    ctx.sourceLocationAt(attr.span)
+                    SourceLocator.locationOf(attr)
                   )
 
               val referencedGroupingKey = agg.groupingKeys(index)

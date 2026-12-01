@@ -17,6 +17,7 @@ import wvlet.lang.api.LinePosition
 import wvlet.lang.api.SourceLocation
 import wvlet.lang.api.Span
 import wvlet.lang.api.StatusCode
+import wvlet.lang.api.TracedError
 import wvlet.lang.api.UrlRedaction
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.ConnectorConfig
@@ -27,6 +28,7 @@ import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.SourceFile
+import wvlet.lang.compiler.SourceLocator
 import wvlet.lang.compiler.Symbol
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.parser.ParserPhase
@@ -59,7 +61,10 @@ class EditorSession(baseDir: String, sourceFolder: Option[String]) extends AutoC
 
   // The units of the workspace are listed per run, so the compiler itself has only the stdlib
   private val compiler =
-    val c = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = workEnv, dbType = DBType.Wvlet))
+    val c = Compiler(
+      CompilerOptions(sourceFolders = Nil, workEnv = workEnv, dbType = DBType.Wvlet)
+        .withOtherEngines(false)
+    )
     c.setDefaultCatalog(session.catalog)
     c.setDefaultSchema("main")
     c
@@ -97,6 +102,8 @@ class EditorSession(baseDir: String, sourceFolder: Option[String]) extends AutoC
     val docPath = EditorSession.normalize(path)
     // The statement being run, where an error without a location links to
     var current: Option[LinePosition] = None
+    // The place in the sources of an error without a location
+    var located: Option[SourceLocation] = None
     try
       compiled(text, docPath, position) match
         case None =>
@@ -107,7 +114,16 @@ class EditorSession(baseDir: String, sourceFolder: Option[String]) extends AutoC
             c.statements
               .foreach { s =>
                 current = Some(s.position)
-                executor.execute(ExecutionPlanner.plan(c.unit, s.plan)(using c.context), c.context)
+                try
+                  executor.execute(
+                    ExecutionPlanner.plan(c.unit, s.plan)(using c.context),
+                    c.context
+                  )
+                catch
+                  // While the units are in the compiler
+                  case NonFatal(e) if EditorOutput.error(e).path.isEmpty =>
+                    located = placeOf(e, c, s)
+                    throw e
               }
             EditorResponse(status = "done", outputs = outputs.toList)
           finally
@@ -116,7 +132,11 @@ class EditorSession(baseDir: String, sourceFolder: Option[String]) extends AutoC
       case e: WvletLangException if e.statusCode == StatusCode.QUERY_CANCELLED =>
         EditorResponse(status = "cancelled", outputs = outputs.toList)
       case NonFatal(e) =>
-        val error   = withLocation(EditorOutput.error(e), docPath, current.orElse(position))
+        val error = withLocation(
+          located.foldLeft(EditorOutput.error(e))(_ at _),
+          docPath,
+          current.orElse(position.map(p => startOfQueryAt(text, p).getOrElse(p)))
+        )
         val results = outputs.toList :+ error
         // Finding the cause reads the folder again, and must not lose the results
         val causes =
@@ -134,7 +154,12 @@ class EditorSession(baseDir: String, sourceFolder: Option[String]) extends AutoC
   end run
 
   // A val or a query to run
-  private case class Selected(plan: LogicalPlan, range: Span, position: LinePosition):
+  private case class Selected(
+      plan: LogicalPlan,
+      parsed: LogicalPlan,
+      range: Span,
+      position: LinePosition
+  ):
     def isVal: Boolean = plan.isInstanceOf[ValDef]
 
   private class Compiled(
@@ -222,11 +247,10 @@ class EditorSession(baseDir: String, sourceFolder: Option[String]) extends AutoC
           p.statements
             .flatMap {
               case stmt if stmt.isInstanceOf[ValDef] || QuerySelector.isRunnable(stmt) =>
-                val range = ranges
+                val (parsed, range) = ranges
                   .find((s, _) => s.span == stmt.span)
-                  .map(_._2)
-                  .getOrElse(stmt.span)
-                Some(Selected(stmt, range, src.sourceLocationAt(range.start).position))
+                  .getOrElse(unit.unresolvedPlan -> stmt.span)
+                Some(Selected(stmt, parsed, range, src.sourceLocationAt(range.start).position))
               case _ =>
                 None
             }
@@ -275,16 +299,48 @@ class EditorSession(baseDir: String, sourceFolder: Option[String]) extends AutoC
       case NonFatal(_) =>
         None
 
-  // Whether the error is in the text of the query at the position
+  // Where an error of the engine is, which can be in another file's definition
+  private def placeOf(e: Throwable, c: Compiled, s: Selected): Option[SourceLocation] =
+    try
+      SourceLocator.locate(
+        TracedError.nodesOf(e),
+        c.unit,
+        s.parsed,
+        c.context.global.getAllCompilationUnits,
+        columnNotFound =
+          e match
+            case w: WvletLangException =>
+              w.statusCode == StatusCode.COLUMN_NOT_FOUND
+            case _ =>
+              false
+      )
+    catch
+      case NonFatal(_) =>
+        None
+
+  // Whether the error is of the query at the position: in its text, or in no known place or another
+  // file, as the text had no other queries when it was compiled
   private def isInQuery(e: Throwable, text: String, docPath: String, pos: LinePosition): Boolean =
     e match
-      case w: WvletLangException if w.sourceLocation.path == docPath =>
+      case w: WvletLangException
+          if w.sourceLocation.path == docPath && !w.sourceLocation.position.isEmpty =>
         val loc = w.sourceLocation.position
         val src = SourceFile.fromString(docPath, text)
         src.ensureLoaded
-        !loc.isEmpty && queryAt(text, pos).exists(_.containsInclusive(src.offsetAt(loc)))
+        queryAt(text, pos).exists(_.containsInclusive(src.offsetAt(loc)))
+      case w: WvletLangException =>
+        true
       case _ =>
         false
+
+  private def startOfQueryAt(text: String, pos: LinePosition): Option[LinePosition] =
+    try
+      val src = SourceFile.fromString("selected.wv", text)
+      src.ensureLoaded
+      queryAt(text, pos).map(q => src.sourceLocationAt(q.start).position)
+    catch
+      case NonFatal(_) =>
+        None
 
   private def queryAt(text: String, pos: LinePosition): Option[Span] =
     val unit       = CompilationUnit(SourceFile.fromString("selected.wv", text))

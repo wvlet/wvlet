@@ -20,6 +20,7 @@ import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.Phase
 import wvlet.lang.compiler.WvletEngineFunctionNames
+import wvlet.lang.compiler.SourceLocator
 import wvlet.lang.compiler.parser.ParserPhase
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
@@ -79,14 +80,20 @@ object EngineFunctionValidator extends Phase("engine-function-validator"):
           case Some(alt) =>
             s"Use the standard library function ${alt} instead"
           case None =>
-            "Use a standard library function, or run the query on the DuckDB connector " +
-              "(a profile with type: duckdb)"
+            "Use a standard library function" + (
+              if context.global.compilerOptions.hasOtherEngines then
+                ", or run the query on the DuckDB connector (a profile with type: duckdb)"
+              else
+                ""
+            )
       throw StatusCode
         .FUNCTION_NOT_FOUND
         .newException(
           s"Function ${name} is not supported by the wvlet engine. ${hint}",
-          context.sourceLocationAt(f.span)
+          SourceLocator.locationOf(f)
         )
+
+  end checkCall
 
   private def isEngineFunction(name: String): Boolean = WvletEngineFunctionNames
     .names

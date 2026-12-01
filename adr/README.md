@@ -16,6 +16,7 @@ The language-wide design principles (left-to-right flow, modularity, composabili
 ## Index
 
 - [2026-11-30 — A spilled aggregation drops the groups that the filter above it drops](2026-11-30-engine-filter-spilled-groups.md) — why `filter_spilled_groups` tests the groups of each spilled file with an allow-listed copy of the filter, and leaves the filter in place
+- [2026-11-30 — Find the file of an error by looking its nodes up in the parsed files](2026-11-30-error-source-locations.md) — why spans and nodes carry no file, and why an ambiguous place falls back to the statement
 - [2026-11-30 — Download an Iceberg table as a whole for a playground query](2026-11-30-playground-iceberg-tables.md) — why a table is held as one unit, and only from its own folder
 - [2026-11-30 — Download files before a playground query reads them](2026-11-30-playground-url-files.md) — why a run names the files it misses and runs again once the page has them, instead of reading them from the engine
 - [2026-11-30 — The VS Code extension runs queries in its own engine process](2026-11-30-vscode-query-runner.md) — why queries run neither in the language server nor through the REPL's runner, and why a retry keeps the queries with `select as`

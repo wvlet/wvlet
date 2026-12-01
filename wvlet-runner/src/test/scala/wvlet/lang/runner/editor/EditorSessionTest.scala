@@ -80,12 +80,12 @@ class EditorSessionTest extends UniTest:
     }
   }
 
-  test("link an error without a location to its statement") {
+  test("link an unknown column to its line") {
     withFolder() { (s, _) =>
       val e =
         s.at(3, "from [[1]] as t(a)\n\nfrom [[1]] as t(a)\nselect no_such_column").outputs.last
       e.kind shouldBe "error"
-      e.line shouldBe 3
+      e.line shouldBe 4
     }
   }
 
@@ -94,9 +94,9 @@ class EditorSessionTest extends UniTest:
       val text = "from [[1]] as t(a)\n\nfrom [[1]] as t(a)\nselect no_such_column\n"
       val r    = s.all(text)
       rows(r) shouldBe List(List(List("1")))
-      r.outputs.last.line shouldBe 3
+      r.outputs.last.line shouldBe 4
       // With the cursor below the first line, too
-      s.at(4, text).outputs.last.line shouldBe 3
+      s.at(4, text).outputs.last.line shouldBe 4
     }
   }
 
@@ -141,6 +141,154 @@ class EditorSessionTest extends UniTest:
     withFolder("broken.wv" -> "-- the type is wrong\nmodel x = {\n  from (") { (s, _) =>
       s.all("from y").outputs.size shouldBe 1
       s.all("from x").outputs.size shouldBe 2
+    }
+  }
+
+  private val padding = "-- so that the offsets are beyond those of the calling file\n\n"
+
+  // The body of each has a mistake, at the line and column in the body
+  private val mistakes = Seq(
+    ("from [[1]] as t(a)\n  select nosuch(a) as b", 2, 10),
+    ("from [[1]] as t(a)\n  select nocol", 2, 10),
+    ("from [[1]] as t(a)\n  where nocol > 1", 2, 9),
+    ("from [[1]] as t(a)\n  group by a\n  agg nosuch(a) as c", 3, 7),
+    ("from [[1]] as t(a)\n  join [[1]] as u(b) on t.a = u.nocol", 2, 32),
+    ("from [[1]] as t(a)\n  order by nocol", 2, 12),
+    ("from [[1]] as t(a)\n  select upper() as b", 2, 10),
+    ("from [[1]] as t(a)\n  select sql\"nosuch(a)\" as b", 2, 10),
+    ("from [[1]] as t(a)\n  limit -1", 2, 3),
+    ("from no_table", 1, 6),
+    ("from 'no_file.csv'", 1, 6)
+  )
+
+  private def link(r: EditorResponse) =
+    val e = r.outputs.filter(_.kind == "error").head
+    (e.path.map(_.split('/').last).getOrElse(""), e.line, e.column)
+
+  test("link a mistake in another file's model to that file") {
+    mistakes.foreach { (body, line, column) =>
+      withFolder("dep.wv" -> s"${padding}model m = {\n  ${body}\n}\n") { (s, dir) =>
+        val col =
+          if line == 1 then
+            column + 2
+          else
+            column
+        link(s.all("from m\n", s"${dir}/c.wv")) shouldBe ("dep.wv", line + 3, col)
+        // Through another model
+        val text = "model n = {\n  from m\n}\n\nfrom n\nselect *\n"
+        link(s.all(text, s"${dir}/c.wv")) shouldBe ("dep.wv", line + 3, col)
+      }
+    }
+  }
+
+  test("link a mistake in the edited file to its line") {
+    mistakes.foreach { (body, line, column) =>
+      withFolder() { (s, _) =>
+        link(s.all(s"${padding}${body}\n")) shouldBe ("untitled.wv", line + 2, column)
+      }
+    }
+  }
+
+  test("link a mistake in another file's def, whose parameter is replaced by the argument") {
+    withFolder("defs.wv" -> s"${padding}def f(x: int): int = nosuch(x)\n") { (s, _) =>
+      link(s.all("from [[1]] as t(a)\nselect f(a) as b\n")) shouldBe ("defs.wv", 3, 22)
+    }
+  }
+
+  test("link a mistake in a model with arguments to the model") {
+    val dep = s"${padding}model m(p: int) = {\n  from [[1]] as t(a)\n  where nocol = p\n}\n"
+    withFolder("dep.wv" -> dep) { (s, _) =>
+      link(s.all("from m(5)\n")) shouldBe ("dep.wv", 5, 9)
+    }
+  }
+
+  test("link to the part of the query that uses it when two files can have the mistake") {
+    // The same definitions at the same offsets, both reached by name
+    val a = "model m1 = {\n  from [[1]] as t(a)\n  select nocol\n}\n"
+    val b = "model m2 = {\n  from [[1]] as t(a)\n  select nocol\n}\n"
+    withFolder("a.wv" -> a, "b.wv" -> b) { (s, dir) =>
+      link(s.all("\nfrom m1\njoin m2 on true\n", s"${dir}/c.wv")) shouldBe ("c.wv", 3, 1)
+      // A copy that the query doesn't use is no candidate
+      link(s.all("\nfrom m1\n", s"${dir}/c.wv")) shouldBe ("a.wv", 3, 10)
+    }
+  }
+
+  test("never link the offsets of SQL text") {
+    // `t` is at offset 5 in the SQL text and in the query
+    withFolder() { (s, _) =>
+      s.all("from [[1]] as t(a)\nsave to t").status shouldBe "done"
+      link(s.all("from t\nselect sql\"sqrt(t)\" as b\n")) shouldBe ("untitled.wv", 2, 8)
+    }
+  }
+
+  test("show the error of another file that the query at the cursor uses") {
+    withFolder("defs.wv" -> s"${padding}def f(x: int): int = nosuch2(x)\n") { (s, dir) =>
+      val text = "from [[1]] as t(a)\nselect nosuch1(a)\n\nfrom [[1]] as t(a)\nselect f(a)\n"
+      link(s.run(text, s"${dir}/c.wv", Some(LinePosition(5, 1)), 100)) shouldBe ("defs.wv", 3, 22)
+    }
+  }
+
+  test("link a call without arguments to its name, not to the next token") {
+    val dep =
+      s"${padding}model m = {\n  from [['a']] as t(a)\n  select a.substring()\n}\n\nfrom [[1]] as t(b)\n"
+    withFolder("dep.wv" -> dep) { (s, _) =>
+      link(s.all("from m\n")) shouldBe ("dep.wv", 5, 12)
+    }
+  }
+
+  test("never link a parameter without an argument into the definition") {
+    val dep =
+      s"${padding}model m(p: int) = {\n  from [[1]] as t(a)\n  where a = p\n}\n" +
+        "def f(x: int): int = x + 1\n"
+    withFolder("dep.wv" -> dep) { (s, dir) =>
+      link(s.all("from m\n", s"${dir}/c.wv"))._1 shouldBe "c.wv"
+      link(s.all("from [[1]] as t(a)\nselect f() as b\n", s"${dir}/c.wv"))._1 shouldBe "c.wv"
+    }
+  }
+
+  test("link a column that has the name of a bound parameter to the definition") {
+    val dep = s"${padding}model m(p: int) = {\n  from [[1]] as t(a)\n  select a as p\n}\n"
+    withFolder("dep.wv" -> dep) { (s, dir) =>
+      // Text of the calling file that has the name at the same offset is no match
+      val text = "-- " + "p" * 150 + "\nfrom m(1)\n"
+      link(s.all(text, s"${dir}/c.wv")) shouldBe ("dep.wv", 5, 15)
+    }
+  }
+
+  test("link a syntax error in SQL text to the text") {
+    val text = "select sql\"a +* (\" as b"
+    withFolder(
+      "dep.wv" ->
+        s"${padding}model m1 = {\n  from [[1]] as t(a)\n  ${text}\n}\nmodel m2 = {\n  from sql\"select * frm t where\"\n}\n"
+    ) { (s, dir) =>
+      Seq("from m1" -> 5, "from m2" -> 8).foreach { (q, line) =>
+        val r            = s.all(s"${q}\n", s"${dir}/c.wv")
+        val (file, l, _) = link(r)
+        (file, l) shouldBe ("dep.wv", line)
+        r.outputs.last.message.getOrElse("").contains(".sql:") shouldBe false
+      }
+    }
+  }
+
+  test("link an error of the data to the statement") {
+    withFolder() { (s, _) =>
+      link(s.all("\nfrom [['x']] as t(a)\nselect a.to_int as b\n")) shouldBe ("untitled.wv", 2, 1)
+    }
+  }
+
+  test("suggest no other engine") {
+    val queries = Seq(
+      "from [[1]] as t(a)\nselect nosuch(a)"    -> "standard library function",
+      "with r as {\n  from r\n}\nfrom r"        -> "recursive CTEs",
+      "from [[1]] as t(a)\nsave as view v"      -> "save to v to keep",
+      "from [[1]] as t(a)\nselect a::time as b" -> "does not support TIME"
+    )
+    withFolder() { (s, _) =>
+      queries.foreach { (q, message) =>
+        val m = s.all(q).outputs.last.message.getOrElse("")
+        m shouldContain message
+        m.toLowerCase.contains("duckdb") shouldBe false
+      }
     }
   }
 

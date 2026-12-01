@@ -411,8 +411,12 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
           throw StatusCode
             .NOT_IMPLEMENTED
             .newException(
-              s"Views are not supported by the wvlet engine yet (${v.targetName}): use " +
-                "materialized: 'table', or run on a SQL engine (e.g. -t duckdb)"
+              s"Views are not supported by the wvlet engine yet (${v.targetName}): use " + (
+                if ctx.global.compilerOptions.hasOtherEngines then
+                  "materialized: 'table', or run on a SQL engine (e.g. -t duckdb)"
+                else
+                  s"save to ${v.targetName} to keep the rows as a table"
+              )
             )
         case other =>
           throw StatusCode

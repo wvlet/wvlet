@@ -186,7 +186,7 @@ class WvletEngine(
 
   private def parseSqlText(text: String): Relation =
     val unit                = CompilationUnit.fromSqlString(text)
-    val plan                = SqlParser(unit).parse()
+    val plan                = Binder.parsingSqlText(SqlParser(unit).parse().markInSqlText())
     var q: Option[Relation] = None
     plan.traverseOnce { case r: Relation =>
       if q.isEmpty then

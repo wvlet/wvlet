@@ -18,6 +18,7 @@ import wvlet.lang.api.Span.NoSpan
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.Context
+import wvlet.lang.compiler.SourceLocator
 import wvlet.lang.compiler.codegen.CodeFormatterConfig
 import wvlet.lang.compiler.codegen.SqlGenerator
 import wvlet.lang.compiler.DBType
@@ -58,6 +59,13 @@ class Planner(
     with PlannerJoins
     with PlannerSortKeys
     with PlannerSubqueries:
+
+  /** The part of an error's message that suggests another engine, when the host has one */
+  private[engine] def otherEngineHint(hint: String): String =
+    if ctx.global.compilerOptions.hasOtherEngines then
+      hint
+    else
+      ""
 
   private[engine] def enabled(o: Optimization): Boolean = options.isEnabled(o)
 
@@ -968,7 +976,9 @@ class Planner(
       .map { c =>
         val i = schema.names.indexWhere(_.equalsIgnoreCase(c.leafName))
         if i < 0 then
-          throw ColumnNotFound(s"Column not found: ${c.leafName}")
+          val e = ColumnNotFound(s"Column not found: ${c.leafName}")
+          SourceLocator.trace(e, c)
+          throw e
         i
       }
     val others    = schema.fields.indices.filterNot(targets.contains)

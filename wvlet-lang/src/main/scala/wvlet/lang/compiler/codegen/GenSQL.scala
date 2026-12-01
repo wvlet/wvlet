@@ -31,6 +31,7 @@ import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.Name
 import wvlet.lang.compiler.Phase
 import wvlet.lang.compiler.SourceIO
+import wvlet.lang.compiler.SourceLocator
 import wvlet.lang.compiler.Symbol
 import wvlet.lang.compiler.TermName
 import wvlet.lang.compiler.ValSymbolInfo
@@ -769,7 +770,7 @@ object GenSQL extends Phase("generate-sql"):
         .INVALID_ARGUMENT
         .newException(
           s"limit requires a constant non-negative integer, but ${reason}",
-          ctx.sourceLocationAt(l.span)
+          SourceLocator.locationOf(l)
         )
 
     def eval(e: Expression): Long =
@@ -871,7 +872,7 @@ object GenSQL extends Phase("generate-sql"):
                   .newException(
                     s"Column name '${i
                         .leafName}' is also the name of a val or a model parameter. Use another name for one of them",
-                    ctx.sourceLocationAt(n.span)
+                    SourceLocator.locationOf(n)
                   )
               case _ =>
             }
@@ -959,7 +960,7 @@ object GenSQL extends Phase("generate-sql"):
         .RECURSIVE_MODEL_REFERENCE
         .newException(
           s"Recursive model reference detected: ${cyclePath}",
-          ctx.sourceLocationAt(m.span)
+          SourceLocator.locationOf(m)
         )
     if activeModels.size >= maxModelExpansionDepth then
       // A safety net distinct from RECURSIVE_MODEL_REFERENCE: the eq-based check above already
@@ -968,7 +969,7 @@ object GenSQL extends Phase("generate-sql"):
         .MODEL_EXPANSION_LIMIT_EXCEEDED
         .newException(
           s"Model expansion for ${modelName} exceeded the maximum depth ${maxModelExpansionDepth}",
-          ctx.sourceLocationAt(m.span)
+          SourceLocator.locationOf(m)
         )
 
     // Force a pending lazy completion so that sym.tree is the typed model definition, with
@@ -983,7 +984,7 @@ object GenSQL extends Phase("generate-sql"):
               s"Model ${modelName} takes ${md.params.size} arguments, but ${m
                   .modelArgs
                   .size} were given",
-              ctx.sourceLocationAt(m.span)
+              SourceLocator.locationOf(m)
             )
         // The body reads its own parameters and what is bound around the models, but not the
         // parameters of the models that read it. The outer contexts stay, as the expansion stack

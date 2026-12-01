@@ -15,6 +15,7 @@ package wvlet.lang.compiler.analyzer
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.Span
+import wvlet.lang.compiler.SourceLocator
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.ContextLogSupport
 import wvlet.lang.compiler.MethodSymbolInfo
@@ -481,7 +482,7 @@ object FunctionInliner extends ContextLogSupport:
         .RECURSIVE_FUNCTION_REFERENCE
         .newException(
           s"Recursive function reference detected: ${cyclePath}",
-          context.sourceLocationAt(base.span)
+          SourceLocator.locationOf(base)
         )
     if activeFunctions.size >= maxInlineExpansionDepth then
       // A safety net distinct from RECURSIVE_FUNCTION_REFERENCE: the eq-based check above already
@@ -490,7 +491,7 @@ object FunctionInliner extends ContextLogSupport:
         .INLINE_EXPANSION_LIMIT_EXCEEDED
         .newException(
           s"Function inlining for ${m.name} exceeded the maximum depth ${maxInlineExpansionDepth}",
-          context.sourceLocationAt(base.span)
+          SourceLocator.locationOf(base)
         )
 
     // sql"count(${this})", other than a definition that uses `this` in another way
@@ -689,7 +690,7 @@ object FunctionInliner extends ContextLogSupport:
                 .RECURSIVE_PARTIAL_QUERY_REFERENCE
                 .newException(
                   s"Recursive partial query reference detected: ${cyclePath}",
-                  context.sourceLocationAt(p.span)
+                  SourceLocator.locationOf(p)
                 )
             if activeQueries.size >= maxInlineExpansionDepth then
               // A safety net distinct from RECURSIVE_PARTIAL_QUERY_REFERENCE: the eq-based check
@@ -699,7 +700,7 @@ object FunctionInliner extends ContextLogSupport:
                 .INLINE_EXPANSION_LIMIT_EXCEEDED
                 .newException(
                   s"Partial query inlining for ${partialQueryName} exceeded the maximum depth ${maxInlineExpansionDepth}",
-                  context.sourceLocationAt(p.span)
+                  SourceLocator.locationOf(p)
                 )
 
             // Check for argument count mismatch
@@ -710,7 +711,7 @@ object FunctionInliner extends ContextLogSupport:
                   s"Partial query '${partialQueryName}' expects ${pqInfo
                       .params
                       .length} arguments, but ${p.args.length} were provided",
-                  context.sourceLocationAt(p.span)
+                  SourceLocator.locationOf(p)
                 )
 
             // Inline the partial query body
@@ -739,7 +740,7 @@ object FunctionInliner extends ContextLogSupport:
               .PARTIAL_QUERY_NOT_FOUND
               .newException(
                 s"'${partialQueryName}' is not a partial query definition${aliasHint(p)}",
-                context.sourceLocationAt(p.span)
+                SourceLocator.locationOf(p)
               )
       case None =>
         val hint =
@@ -752,7 +753,7 @@ object FunctionInliner extends ContextLogSupport:
           .PARTIAL_QUERY_NOT_FOUND
           .newException(
             s"Partial query '${partialQueryName}' is not found${hint}",
-            context.sourceLocationAt(p.span)
+            SourceLocator.locationOf(p)
           )
     end match
   end resolvePartialQuery
@@ -797,7 +798,7 @@ object FunctionInliner extends ContextLogSupport:
       varArgs: Set[TermName] = Set.empty
   )(using context: Context): List[(TermName, List[FunctionArg])] =
     def fail(message: String, arg: FunctionArg): Nothing =
-      throw StatusCode.SYNTAX_ERROR.newException(message, context.sourceLocationAt(arg.span))
+      throw StatusCode.SYNTAX_ERROR.newException(message, SourceLocator.locationOf(arg))
 
     @annotation.tailrec
     def loop(

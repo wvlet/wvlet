@@ -38,6 +38,24 @@ trait SyntaxTreeNode extends TreeNode with Product with LogSupport:
   private var _comment: List[TokenData[?]]     = Nil
   private var _postComment: List[TokenData[?]] = Nil
 
+  private var _inSqlText: Boolean = false
+
+  /**
+    * Whether the node was parsed from a `sql"..."` text, whose offsets are in the text and not in a
+    * source file
+    */
+  def isInSqlText: Boolean = _inSqlText
+
+  /** Mark this node and the nodes under it as parsed from a `sql"..."` text */
+  def markInSqlText(): this.type =
+    collectAllNodes.foreach(_._inSqlText = true)
+    this
+
+  /** Mark this node alone, as one that replaces a node of a `sql"..."` text */
+  def withSqlTextMarkOf(n: SyntaxTreeNode): this.type =
+    _inSqlText ||= n._inSqlText
+    this
+
   def linePosition(using ctx: Context): LinePosition = ctx.sourceLocationAt(span).position
 
   def endLinePosition(using ctx: Context): LinePosition =
@@ -82,6 +100,7 @@ trait SyntaxTreeNode extends TreeNode with Product with LogSupport:
     _tpe = t._tpe
     _comment = t._comment
     _postComment = t._postComment
+    _inSqlText ||= t._inSqlText
     if (_symbol ne Symbol.NoSymbol) && (_symbol.tree eq t) then
       _symbol.tree = this
 

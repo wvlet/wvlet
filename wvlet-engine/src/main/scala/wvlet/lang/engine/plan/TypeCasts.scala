@@ -86,20 +86,20 @@ private[plan] object TypeCasts:
         ranges.get(other.typeName.name.toLowerCase)
 
   /** Report the types whose casts would keep a value of another type */
-  def checkSupported(t: DataType): Unit =
+  def checkSupported(t: DataType, otherEngineHint: String => String): Unit =
     t match
       case ts: DataType.TimestampType if ts.field == TimestampField.TIME =>
-        notSupported("TIME")
+        notSupported("TIME", otherEngineHint)
       case other if other.typeName.name.equalsIgnoreCase("time") =>
-        notSupported("TIME")
+        notSupported("TIME", otherEngineHint)
       case _ =>
 
-  private def notSupported(name: String): Nothing =
+  private def notSupported(name: String, otherEngineHint: String => String): Nothing =
     throw StatusCode
       .NOT_IMPLEMENTED
       .newException(
-        s"The wvlet engine does not support ${name} values yet. Run the query on a SQL engine " +
-          "(e.g. -t duckdb)"
+        s"The wvlet engine does not support ${name} values yet." +
+          otherEngineHint(" Run the query on a SQL engine (e.g. -t duckdb)")
       )
 
 end TypeCasts

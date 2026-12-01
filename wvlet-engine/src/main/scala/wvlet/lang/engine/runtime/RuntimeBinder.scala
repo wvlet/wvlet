@@ -13,6 +13,8 @@
  */
 package wvlet.lang.engine.runtime
 
+import wvlet.lang.api.TracedError
+import wvlet.lang.compiler.SourceLocator
 import wvlet.lang.api.Span.NoSpan
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
@@ -79,6 +81,22 @@ class RuntimeBinder(planner: Planner):
   private def columnsOf(s: Schema): IndexedSeq[Column] = s.fields.map(newColumn)
 
   def bind(r: Relation): RuntimePlan =
+    try
+      bindRelation(r)
+    catch
+      case x: TracedError =>
+        r match
+          case _: RawSQL =>
+            // The nodes of its text are in no file
+            x.clearErrorNodes()
+          case _ =>
+        SourceLocator.trace(x, r)
+        throw x
+      case NonFatal(x) if r.isInstanceOf[FileRef] || r.isInstanceOf[FileScan] =>
+        // E.g., a missing file
+        throw SourceLocator.errorNode(r).map(TracedError.attach(x, _)).getOrElse(x)
+
+  private def bindRelation(r: Relation): RuntimePlan =
     // The case order decides which path a relation takes (e.g., Count over an aggregation input)
     r match
       case q: Query =>
@@ -217,7 +235,7 @@ class RuntimeBinder(planner: Planner):
           .NOT_IMPLEMENTED
           .newException(s"Unsupported relation in the engine: ${other.nodeName}")
 
-  end bind
+  end bindRelation
 
   /**
     * A row count or a percentage as a [[RuntimePlan.Sample]]; a row count means rows, and a
@@ -337,8 +355,8 @@ class RuntimeBinder(planner: Planner):
           .NOT_IMPLEMENTED
           .newException(
             s"The CTE ${name} reads itself, and recursive CTEs are not supported by the wvlet " +
-              "engine. To read a table or an outer CTE of the same name, rename this CTE. To run " +
-              "a recursive CTE, use a SQL engine (e.g. -t duckdb)"
+              "engine. To read a table or an outer CTE of the same name, rename this CTE." +
+              planner.otherEngineHint(" To run a recursive CTE, use a SQL engine (e.g. -t duckdb)")
           )
       case Some(d) =>
         openCTEs = d :: openCTEs
@@ -1254,6 +1272,7 @@ class RuntimeBinder(planner: Planner):
                       case other =>
                         other
                   SingleColumn(NameExpr.fromString(planner.nameOf(item)), value, item.span)
+                    .withSqlTextMarkOf(item)
               }
           catch
             case NonFatal(_) =>

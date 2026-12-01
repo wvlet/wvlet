@@ -108,7 +108,9 @@ enum StatusCode(statusType: StatusType):
     // The line may quote a presigned URL
     val line = UrlRedaction.redact(sourceLocation.codeLineAt)
     val err  =
-      if line.isEmpty then
+      if locString.isEmpty then
+        baseMsg
+      else if line.isEmpty then
         s"${baseMsg} (${locString})"
       else
         var pos = 0
