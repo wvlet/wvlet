@@ -67,6 +67,17 @@ class ExactTestFormsTest extends UniTest:
       f.size shouldBe 1
       f.head shouldContain message
 
+    test(s"read a field of a for-loop row that a val or a parameter names: ${name}") {
+      failures(
+        profile,
+        "val amount = 100\nfor p in (from [[1, 2]] as r(id, amount)) {\n  from [[2], [100]] as t(v)\n  where v = p.amount\n  test _.rows should be exactly [[2]]\n}"
+      ) shouldBe Nil
+      failures(
+        profile,
+        "model m(a: any) = { from [[1, 5], [2, 6]] as t(id, v) where id = p.a select a }\nval p = {a: 1, v: 2}\nfrom m(v)\ntest _.rows should be exactly [[5]]"
+      ) shouldBe Nil
+    }
+
     test(s"fail on other values: ${name}") {
       fails("from [['1']] as t(a)\ntest _.rows should be exactly [[1]]")("was not exactly")
       fails("from [['true']] as t(a)\ntest _.rows should be exactly [[true]]")("was not exactly")

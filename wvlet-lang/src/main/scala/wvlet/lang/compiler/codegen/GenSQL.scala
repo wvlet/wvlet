@@ -13,6 +13,7 @@
  */
 package wvlet.lang.compiler.codegen
 
+import wvlet.lang.compiler.analyzer.StructFields
 import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.BuildInfo
 import wvlet.lang.api.SourceLocation
@@ -913,7 +914,25 @@ object GenSQL extends Phase("generate-sql"):
     }
     givenNames.result().foreach(checkName)
 
-    r.transformUpExpressions(contextBindingRule(tableRefQualifiers.toSet)).asInstanceOf[Relation]
+    val fields = StructFields.Names {
+      case i if tableRefQualifiers.contains(i.leafName) =>
+        None
+      case i =>
+        ctx
+          .scope
+          .lookupSymbol(Name.termName(i.leafName))
+          .map(_.symbolInfo)
+          .collect { case v: ValSymbolInfo =>
+            v.expr
+          }
+    }
+    val bind = contextBindingRule(tableRefQualifiers.toSet)
+    r.transformUpExpressions(fields.rename)
+      .transformUpExpressions {
+        case e: Expression if !fields.contains(e) && bind.isDefinedAt(e) =>
+          bind(e)
+      }
+      .asInstanceOf[Relation]
   end substituteContextBindings
 
   /**

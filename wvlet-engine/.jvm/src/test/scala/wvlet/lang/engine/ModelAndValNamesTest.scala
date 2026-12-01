@@ -243,6 +243,86 @@ class ModelAndValNamesTest extends UniTest:
         "select id, w from t join u on t.k = u.k"
       ),
       (
+        "a field of a subscript",
+        "val xs = [{a: 1, v: 2}]\nmodel m(a: any) = { from t where id = xs[1].a select id }\nfrom m(v)",
+        "select 1"
+      ),
+      (
+        "a field of a parenthesized struct",
+        "val p = ({a: 1, v: 2})\nmodel m(a: any) = { from t where id = p.a select id }\nfrom m(v)",
+        "select 1"
+      ),
+      (
+        "a field of a parenthesized struct in a struct",
+        "val p = {b: ({a: 1, v: 2})}\nmodel m(a: any) = { from t where id = p.b.a select id }\nfrom m(v)",
+        "select 1"
+      ),
+      (
+        "a field of a parenthesized reference",
+        "val p = {a: 1, v: 2}\nmodel m(a: any) = { from t where id = (p).a select id }\nfrom m(v)",
+        "select 1"
+      ),
+      (
+        "a field of a struct literal",
+        "model m(a: any) = { from t where id = {a: 1, v: 2}.a select id }\nfrom m(v)",
+        "select 1"
+      ),
+      (
+        "a parameter that names a field",
+        "val p = {a: 1, v: 2}\nmodel m(c: any) = { from t where id = p.c select id }\nfrom m(a)",
+        "select 1"
+      ),
+      (
+        "a parameter bound to itself in parentheses",
+        "model m(v: any) = { from t where v > 15 select id }\nfrom m((v))",
+        "select id from t where v > 15"
+      ),
+      (
+        "a struct field named like a parameter",
+        "val p = {a: 1}\nmodel m(a: any) = { from t where id = p.a select id }\nfrom m(v)",
+        "select 1"
+      ),
+      (
+        "a struct field beside one named like the argument",
+        "val p = {a: 1, v: 2}\nmodel m(a: any) = { from t where id = p.a select id }\nfrom m(v)",
+        "select 1"
+      ),
+      (
+        "a struct field and its parameter",
+        "val p = {a: 1}\nmodel m(a: any) = { from t where id = p.a select a }\nfrom m(v)",
+        "select 10"
+      ),
+      (
+        "a field of a struct in a struct",
+        "val p = {b: {a: 1}}\nmodel m(a: any) = { from t where id = p.b.a select id }\nfrom m(v)",
+        "select 1"
+      ),
+      (
+        "a struct field in a subquery",
+        "val p = {a: 1}\nmodel m(a: any) = { from t where k in (from u where w = p.a select k) select id }\nfrom m(v)",
+        "select 1"
+      ),
+      (
+        "a struct field in an aggregate",
+        "val p = {a: 1}\nmodel m(a: any) = { from t agg (id + p.a).sum as s }\nfrom m(v)",
+        "select 14"
+      ),
+      (
+        "a struct field named like a parameter with a value",
+        "val p = {a: 1}\nmodel m(a: int) = { from t where id = p.a and v < a select id }\nfrom m(15)",
+        "select 1"
+      ),
+      (
+        "a struct field named like a val",
+        "val p = {n: 1}\nfrom t where id = p.n select id",
+        "select 1"
+      ),
+      (
+        "a column of a relation named like a parameter",
+        "model m(c: any) = { from t select t.c }\nfrom m(v)",
+        "select v from t"
+      ),
+      (
         "a field of a struct val",
         "val p = {a: 5}\nfrom t\nselect id, p.a as x",
         "select id, 5 from t"
@@ -324,6 +404,92 @@ class ModelAndValNamesTest extends UniTest:
   test("keep names that are left alone") {
     // u qualifies a column, so it isn't replaced
     engine("from u\nselect u.k as u") shouldBe duckdb(cte + "select k from u")
+  }
+
+  test("end when names are bound to each other") {
+    val rows = "[[1, {x: 1}], [2, {x: 2}]] as s(id, c)"
+    for flow <- List(
+        s"model m(c: any) = { from ${rows} where c.x = 1 select id }\nfrom m((c))",
+        s"model m(c: any, d: any) = { from ${rows} where c.x = 1 select id }\nfrom m((d), (c))"
+      )
+    do
+      // With or without rows, but not with a stack overflow
+      try
+        engine(flow)
+      catch
+        case NonFatal(_) =>
+          ()
+        case e: StackOverflowError =>
+          // It is fatal, and would end the class
+          fail("stack overflow")
+  }
+
+  test("read the names of an argument where it was written") {
+    // e is a column of the rows, not the parameter e of the model
+    val m =
+      "model m(c: any, e: any, x: any) = { from [[1, {x: 1, v: 9}]] as s(id, e) select c.x as y }\n"
+    for flow <- List(s"${m}from m((e), {x: 1}, v)", s"${m}from m(e, {x: 1}, v)") do
+      engine(flow) shouldBe List("(exact,9,integer)")
+  }
+
+  // Inlining a def puts the argument in the place of the field's name, so which field was meant
+  // isn't known. An error must stay one
+  test("fail on a field whose name a def replaced") {
+    val inVal =
+      "val p = {a: 1, v: 2}\nval v = 100\ndef f(a: int): int = p.a + a\nfrom t select id, f(v) as x"
+    val inModel =
+      "val p = {a: 1, v: 2}\ndef f(a: int): int = p.a + a\nmodel m(v: any) = { from t select f(v) as x }\nfrom m(id)"
+    for (run, flow, error) <- List[(String => List[String], String, String)](
+        (engine, inVal, "Failed to create DotRef node"),
+        (generated, inVal, "Failed to create DotRef node"),
+        (engine, inModel, "Unsupported arithmetic"),
+        (generated, inModel, "Could not find key")
+      )
+    do
+      // Not intercept[Exception], which would also catch its own failure
+      val result =
+        try
+          s"returned ${run(flow)}"
+        catch
+          case NonFatal(e) =>
+            e.getMessage
+      result shouldContain error
+  }
+
+  // A def and a model of another file, whose offsets are those of the query by chance
+  private def withLibrary(lib: String, query: String): List[String] =
+    val libUnit = CompilationUnit.fromWvletString(lib)
+    val unit    = CompilationUnit.fromWvletString(query)
+    val r       = Compiler(
+      CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv("."), dbType = DBType.Wvlet)
+    ).compileMultipleUnits(List(libUnit), unit)
+    r.failureReport.headOption.foreach((_, e) => throw e)
+    given Context = r.context
+    defineVals(ExecutionPlanner.plan(unit, r.context))
+    DifferentialRunner
+      .engineRows(
+        WvletEngine().execute(GenSQL.expand(EngineTPCHBench.queryOf(unit).get, r.context))
+      )
+      .rows
+      .map(_.mkString(","))
+      .toList
+
+  private val libraryVals = "val p = {a: 1, v: 2}\nval t(id, v) = [[1, 10]]\n"
+
+  test("fail on a field whose name the def of another file replaced") {
+    val query  = s"${libraryVals}val v = 100\nfrom t select f(v) as x"
+    val offset = query.indexOf("f(v)") + 2
+    val head   = "def f(a: int): int = p."
+    val lib    = "-- " + "x".repeat(offset - head.length - 4) + "\n" + head + "a + a\n"
+    lib.charAt(offset) shouldBe 'a'
+    val e = intercept[wvlet.lang.api.WvletLangException](withLibrary(lib, query))
+    e.getMessage shouldContain "Failed to create DotRef node"
+  }
+
+  test("read a field in a model of another file") {
+    val lib =
+      "model m(a: any) = {\n  from [[1, 10], [2, 20]] as r(id, v)\n  where id = p.a\n  select id\n}\n"
+    withLibrary(lib, s"${libraryVals}from m(v)") shouldBe List("(exact,1,integer)")
   }
 
 end ModelAndValNamesTest
