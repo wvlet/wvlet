@@ -139,7 +139,10 @@ private[runtime] object WindowPartitions:
     "year"
   )
 
-  /** Whether each bucket of `fine` lies in one bucket of `coarse` */
+  /**
+    * Whether each bucket of `fine` lies in one bucket of `coarse`. A week can span two months,
+    * quarters, or years
+    */
   private def nests(fine: String, coarse: String): Boolean =
     fine == coarse || (
       unitOrder.contains(fine) && unitOrder.contains(coarse) && fine != "week" &&

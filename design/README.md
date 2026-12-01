@@ -6,6 +6,7 @@ Area contracts and the gates that guard them. Start with [`ARCHITECTURE.md`](../
 | --- | --- |
 | [Formal verification](formal-verification.md) | Lean models, conformance fixtures, which code change regenerates which fixture |
 | [Engine](engine.md) | Runtime IR, optimizer toggles, conformance against DuckDB, golden plans, coverage ratchets, benchmarks |
+| [Engine optimizer](engine-optimizer.md) | Binding and expression identity, what a rewrite must preserve, estimates, shared CTE planning |
 | [Engine memory and spilling](engine-memory.md) | What operators count, release, and spill; cancellation and failure of a query's tasks |
 | [Stdlib](stdlib.md) | Standard functions, per-engine catalogs, freshness gates |
 | [Testing](testing.md) | Spec-driven tests, typer coverage ratchet, npm DuckDB pins, test-run pitfalls |

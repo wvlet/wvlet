@@ -247,7 +247,7 @@ object Stats:
     * What the declared unique keys say about `keys` over p (`key_join_estimates`): columns traced,
     * as [[distinct]] traces them, to one scan of a table that declares unique keys either cover one
     * of them or none. A key that is no column, or columns of several scans, are
-    * [[KeyCoverage.Unknown]]
+    * [[KeyCoverage.Unknown]]. Not traced through groups, as grouping makes keys unique
     */
   def keyCoverage(p: RuntimePlan, keys: Seq[VExpr]): KeyCoverage =
     val traced = keys.map {
