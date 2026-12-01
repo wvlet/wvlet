@@ -374,6 +374,8 @@ object RelationRefResolver extends ContextLogSupport:
     DataFilePath.parse(f.filePath) match
       case Some(dataFile) if isTableMetadata(f.filePath) =>
         asWritten.orElse(analyzeDataFile(f, dataFile))
+      case Some(dataFile) if DataFilePath.isRemote(f.filePath) =>
+        asWritten.orElse(analyzeDataFile(f, dataFile))
       case Some(dataFile) =>
         analyzeDataFile(f, dataFile) match
           case Some(a) if a.schema == EmptyRelationType =>
@@ -395,18 +397,15 @@ object RelationRefResolver extends ContextLogSupport:
   /**
     * The path is kept as asked, so that the engine that told its schema also looks it up again. The
     * schema is not kept in the FileSchemaCache: it depends on the catalog, and the engine keeps
-    * footers on its own. Remote paths are left unresolved: compiling doesn't open them
+    * footers on its own. Compiling opens no remote path: a catalog tells the schema only of a
+    * remote file that its host already downloaded
     */
   private def scanOfCatalogFile(path: String, span: Span)(using
       context: Context
-  ): Option[FileScan] =
-    if DataFilePath.isRemote(path) then
-      None
-    else
-      context
-        .catalog
-        .findFileSchema(path)
-        .map(s => FileScan(SingleQuoteString(path, span), s, s.fields, span))
+  ): Option[FileScan] = context
+    .catalog
+    .findFileSchema(path)
+    .map(s => FileScan(SingleQuoteString(path, span), s, s.fields, span))
 
   private def analyzeDataFile(f: FileRef, dataFile: DataFilePath)(using
       context: Context

@@ -20,7 +20,7 @@ The middle of the page is a notebook, like Jupyter's: **text cells** (markdown) 
 
 ## What it shows
 
-- **Examples**: the left panel lists tutorial pages, each a notebook of short explanations and runnable queries on one topic, so you can scroll down a page instead of clicking from example to example. **Tutorial** goes from the basics (including sampling by rate and by key) through columns, expressions, aggregation, joins, set operations, window functions, composing queries, nested data, functions, strings (cleaning, splitting, patterns, padding, interpolation, and `string_agg`), and dates and times (recording in UTC and converting to local time only for display, truncating, formatting, time ranges, and time zones over an event log), and ends with a step-by-step sales analysis; **Pipelines & Testing** covers dbt-style models and testing and debugging; **Coming from SQL** shows SQL queries next to their Wvlet translation. Search filters the pages by title, description, or a word in a query.
+- **Examples**: the left panel lists tutorial pages, each a notebook of short explanations and runnable queries on one topic, so you can scroll down a page instead of clicking from example to example. **Tutorial** goes from the basics (including sampling by rate and by key) through columns, expressions, aggregation, joins, set operations, window functions, composing queries, nested data, functions, strings (cleaning, splitting, patterns, padding, interpolation, and `string_agg`), and dates and times (recording in UTC and converting to local time only for display, truncating, formatting, time ranges, and time zones over an event log), then a step-by-step sales analysis, and ends with reading [files from URLs](#files-from-urls); **Pipelines & Testing** covers dbt-style models and testing and debugging; **Coming from SQL** shows SQL queries next to their Wvlet translation. Search filters the pages by title, description, or a word in a query.
 - **Functions** (left panel): the standard library by category, with a search box. Click a category to open one page with all of its functions: their names, then each function's signature, description, and its examples as query cells, each with its result computed in your browser. Click an example to see its SQL and plans, and edit it to run your own version. Click a function, in the panel or at the top of the page, to jump to it, and the category to return to the top; opening a category folds the others, and the arrow only folds or unfolds it. `#functions=date-time` links to a category and `#function=...` to a function, and opening one shows this list at it; **Show all in the Docs panel** lists them all on the right.
 - **Docs** (right panel): every [standard library function](../syntax/stdlib-reference.md) by category (text, pattern matching, numeric, date and time, aggregate, window, array, ...), with a search box. Pick a function to open its category's page at that function: its signature and description, links to the bundled examples that call it, and its examples with their results. In a text cell, a `[link](#docs)` opens this panel, and `#docs=date` opens it with the search set to `date`.
 - **Editor help**: hover a function in the editor to see its signature, description, and example, or a column to see its type; type `.` after a value to list the functions you can call on it, and press Ctrl + Space for keywords and columns.
@@ -34,6 +34,18 @@ The middle of the page is a notebook, like Jupyter's: **text cells** (markdown) 
 - **Debug**: the rows of every `debug { ... }` block in the file, in source order. The editor marks each debug line with ◆ (✗ if the block failed); click the marker to see the block's rows here. Opening a file with debug blocks shows this panel beside the ones you opened, and opening one without takes it away again unless you opened it yourself. Click a block's line to select it in the editor.
 - **Result** (below each query cell): the row count and run time, then the rows in a table you can sort by clicking a column header (each header shows the column's name and type). It shows the first 10 rows; **+N more rows** shows more, and a wide result scrolls sideways. **Copy** copies the rows as tab-separated text, and ▾ in the gutter folds the result. Doubles are rounded to 6 decimal places.
 - **Tests** (below each query cell): the outcome of the cell's [`test`](../syntax/test-syntax.md) assertions, the way `wvlet test` reports them; a failed test shows the actual and the expected value. The editor marks each test line with ✓ or ✗, and the status bar says how many failed. Try it with the **Test and debug** page.
+
+## Files from URLs
+
+Read a Parquet, JSON (`.json`, `.jsonl`, `.ndjson`), CSV, or TSV file on the web by its URL:
+
+```wvlet
+from 'https://wvlet.org/wvlet/playground/data/rides.parquet'
+group by bike_type
+agg _.count as rides
+```
+
+The page downloads the whole file when a query first reads it, and keeps it until you reload. Files can be up to 64 MB. The site must allow web pages to read its files (CORS), as `raw.githubusercontent.com`, Hugging Face, and jsDelivr do, and no credentials are sent. Your browser fetches the file directly. Opening a shared notebook also downloads the files that it reads.
 
 ## Keys
 
@@ -49,3 +61,4 @@ Edits run automatically after you stop typing. **Share** copies a link that open
 
 - The generated TPC-H tables follow the TPC-H specification's row counts, keys, and value domains, but not the reference `dbgen` values, so query answers differ from the official ones.
 - Only what the Wvlet engine supports runs; `sql"..."` blocks and DuckDB-only functions don't run in the playground.
+- Files are read in Wvlet cells only: the SQL editor doesn't accept a file after `FROM`. The URL must end with the file's extension, without a query string, and compressed text files (`.csv.gz`) are not read.

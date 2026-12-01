@@ -131,6 +131,11 @@ class WvletEngine(
   private def engineFileSource(path: String): Option[TableSource] =
     if RemoteAccess.isRemote(path) then
       RemoteFiles.validate(path)
+      HeldFiles.textSource(path).orElse(sourceOf(path))
+    else
+      sourceOf(path)
+
+  private def sourceOf(path: String): Option[TableSource] =
     val resolved = resolvePath(path)
     val lower    = path.toLowerCase
     val name     = path.split("[/\\\\]").last.takeWhile(_ != '.')
@@ -151,20 +156,25 @@ class WvletEngine(
 
   /**
     * The schema of the local Parquet file, folder, or glob, or Iceberg table that a query's `path`
-    * reads, from footers and table metadata only. None for other formats, remote paths, and what
-    * can't be read, which fails when a query scans it
+    * reads, from footers and table metadata only, or that of a held file ([[HeldFiles]]). None for
+    * other formats, other remote paths, and what can't be read, which fails when a query scans it
     */
   def fileSchema(path: String): Option[SchemaType] =
-    if RemoteAccess.isRemote(path) then
+    def schemaType(columns: Seq[(String, wvlet.lang.model.DataType)]): SchemaType = SchemaType(
+      None,
+      Name.typeName(RelationType.newRelationTypeName),
+      columns.map((name, t) => NamedType(Name.termName(name), t)).toList
+    )
+    val isRemote = RemoteAccess.isRemote(path)
+    if isRemote && (!HeldFiles.isKnown(path) || HeldFiles.isFailed(path)) then
       None
     else
       try
-        engineFileSource(path).collect { case p: ParquetSource =>
-          SchemaType(
-            None,
-            Name.typeName(RelationType.newRelationTypeName),
-            p.columnDataTypes.map((name, t) => NamedType(Name.termName(name), t)).toList
-          )
+        engineFileSource(path).collect {
+          case p: ParquetSource =>
+            schemaType(p.columnDataTypes)
+          case s if isRemote =>
+            schemaType(s.schema.fields.map(f => f.name -> f.ptype.toDataType))
         }
       catch
         case e: WvletLangException if e.statusCode == StatusCode.QUERY_CANCELLED =>

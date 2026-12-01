@@ -184,6 +184,8 @@ object RemoteFiles:
     val lower    = loc.path.toLowerCase
     val isSingle = isSingleFile(path)
     loc.scheme match
+      case _ if HeldFiles.contains(path) =>
+        ()
       case "http" | "https" =>
         if isGlob(loc.path) then
           unsupported("a glob on https is")
@@ -208,8 +210,11 @@ object RemoteFiles:
     * older than [[ParquetSource.VersionRecheckNanos]]
     */
   def open(path: String, s3: S3Settings): RemoteFile =
-    val loc   = validate(path)
-    val key   = RemoteFile.Key(loc.display, Option.when(!loc.isHttp)(s3))
+    val loc = validate(path)
+    val key = RemoteFile.Key(loc.display, Option.when(!loc.isHttp)(s3))
+    HeldFiles.open(path, key).getOrElse(openRemote(loc, s3, key))
+
+  private def openRemote(loc: RemoteLocation, s3: S3Settings, key: RemoteFile.Key): RemoteFile =
     val now   = VersionClock.nanoTime()
     val known = heads.synchronized(Option(heads.get(key)))
     known.filter(h => now - h.readAt < ParquetSource.VersionRecheckNanos) match

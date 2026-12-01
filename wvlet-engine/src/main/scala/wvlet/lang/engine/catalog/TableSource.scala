@@ -1948,10 +1948,11 @@ object EngineCatalog:
     */
   def toCompileCatalog(
       tables: Seq[TableSource],
-      dbType: wvlet.lang.compiler.DBType = wvlet.lang.compiler.DBType.Wvlet
+      dbType: wvlet.lang.compiler.DBType = wvlet.lang.compiler.DBType.Wvlet,
+      fileSchema: String => Option[DataType.SchemaType] = _ => None
   ): wvlet.lang.catalog.InMemoryCatalog =
     import wvlet.lang.catalog.Catalog
-    val c = compileCatalog(CatalogName, dbType)
+    val c = compileCatalog(CatalogName, dbType, fileSchema)
     c.createSchema(
       Catalog.TableSchema(Some(CatalogName), SchemaName),
       Catalog.CreateMode.CREATE_IF_NOT_EXISTS

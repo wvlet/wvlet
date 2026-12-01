@@ -17,6 +17,7 @@ import org.scalajs.dom
 import wvlet.lang.api.LinePosition
 import wvlet.lang.api.v1.query.QuerySelection
 import wvlet.lang.compiler.lsp.StdLibReference
+import wvlet.lang.engine.catalog.HeldFiles
 import wvlet.lang.engine.plan.Optimization
 import wvlet.uni.dom.SizeRange
 import wvlet.uni.dom.Storage
@@ -375,12 +376,15 @@ class PlaygroundState extends LogSupport:
     val hadDebug = c.hadDebugBlocks
     execute(c, position, selection).foreach { out =>
       show(c, out)
-      // An edit that adds a cell's first debug block opens the Debug panel
-      if c.hadDebugBlocks && !hadDebug then
-        outputOpen := true
-        updatePanels(_.withDebugBlocks(true))
-        scrollToPanel(OutputTab.Debug)
+      openDebugPanel(c, hadDebug)
     }
+
+  // A run that shows a cell's first debug block opens the Debug panel
+  private def openDebugPanel(c: Cell, hadDebug: Boolean): Unit =
+    if c.hadDebugBlocks && !hadDebug then
+      outputOpen := true
+      updatePanels(_.withDebugBlocks(true))
+      scrollToPanel(OutputTab.Debug)
 
   // Show a cell's run in the right panel and the status bar
   private def show(c: Cell, out: RunOutput): Unit =
@@ -401,7 +405,9 @@ class PlaygroundState extends LogSupport:
         case n =>
           s" · ${n} checks failed"
     status := (
-      if out.hasError then
+      if out.isLoading then
+        "Downloading..."
+      else if out.hasError then
         "Error"
       else
         out.result.map(r => f"${r.totalRows}%,d rows").getOrElse("Done") + failed
@@ -444,27 +450,32 @@ class PlaygroundState extends LogSupport:
         PlaygroundEngine.defaultRowLimit,
         disabledOptimizations.get
       )
-      // While an edit doesn't compile, keep the last checks: the markers would otherwise blink
-      // out on every half-typed line
+      // While an edit doesn't compile, or its files download, keep the last checks: the markers
+      // would otherwise blink out on every half-typed line
       val out =
-        if !opened && ran.hasError && ran.checks.isEmpty then
+        if !opened && (ran.hasError || ran.isLoading) && ran.checks.isEmpty then
           ran.copy(checks = c.output.get.map(_.checks).getOrElse(Nil))
         else
           ran
       c.lastRunText = c.text.get
       c.output := Some(out)
-      c.runCount.update(_ + 1)
-      if opened || !out.hasError then
+      if !ran.isLoading then
+        c.runCount.update(_ + 1)
+      if !ran.isLoading && (opened || !out.hasError) then
         c.hadDebugBlocks = c.checksOf(out).exists(_.isInstanceOf[Check.Debug])
       stale -= c.id
-      val defs =
-        if ran.compiled && mode.get == InputMode.Wvlet then
+      // A run that waits for its files hasn't failed to compile
+      val compiled = ran.compiled || ran.isLoading
+      val defs     =
+        if compiled && mode.get == InputMode.Wvlet then
           engine.definitions(c.text.get)
         else
           None
       val before      = c.definitions
       val wasCompiled = c.compiled
-      c.compiled = ran.compiled
+      c.compiled = compiled
+      if ran.isLoading then
+        downloadFor(c, ran.missingFiles)
       defs.foreach { d =>
         c.definitions = d
         if !opened then
@@ -476,6 +487,23 @@ class PlaygroundState extends LogSupport:
     }
 
   end execute
+
+  // Run the cell again when the files it reads are downloaded, unless it changed or left by then:
+  // an edit runs by itself. A failed download is told by that run, and forgotten after it, so that
+  // the next run tries again
+  private def downloadFor(c: Cell, urls: Seq[String]): Unit =
+    val text = c.text.get
+    RemoteFileLoader.load(urls) { () =>
+      if cells.get.exists(_.id == c.id) && c.text.get == text && c.output.get.exists(_.isLoading)
+      then
+        val hadDebug = c.hadDebugBlocks
+        repeat(c)
+        if focused.get.contains(c.id) then
+          c.output.get.foreach(showStatus(c, _))
+        openDebugPanel(c, hadDebug)
+      // After the other cells that waited for the same download
+      js.timers.setTimeout(0)(urls.filter(HeldFiles.isFailed).foreach(HeldFiles.release))
+    }
 
   // Cells to run again because a cell above them changed
   private var stale: Set[Int]                                = Set.empty

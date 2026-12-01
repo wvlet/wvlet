@@ -104,7 +104,14 @@ end DuckDBApi
 private[duckdb] object DuckDBApi:
 
   /** Cached load attempt — populated lazily on first access. */
-  private lazy val cached: Option[DuckDBApi] = tryLoad()
+  private lazy val cached: Option[DuckDBApi] =
+    if isNode then
+      tryLoad()
+    else
+      None
+
+  // A browser loads no native library, and has no `process`
+  private def isNode: Boolean = js.typeOf(js.Dynamic.global.process) != "undefined"
 
   /** Real [[DuckDBApi]] if libduckdb is loadable on this Node runtime, otherwise `None`. */
   def instance: Option[DuckDBApi] = cached

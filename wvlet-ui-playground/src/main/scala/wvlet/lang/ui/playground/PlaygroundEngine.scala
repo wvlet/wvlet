@@ -38,6 +38,7 @@ import wvlet.lang.compiler.transform.ExpressionEvaluator
 import wvlet.lang.engine.EngineResult
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.catalog.EngineCatalog
+import wvlet.lang.engine.catalog.HeldFiles
 import wvlet.lang.engine.catalog.MemTable
 import wvlet.lang.engine.catalog.TpchGen
 import wvlet.lang.engine.plan.Optimization
@@ -100,8 +101,12 @@ case class RunOutput(
     // How the file's tables, seeds, models, and queries read each other
     lineage: ModelLineage = ModelLineage(),
     // The results of the file's `test` and `debug` statements, in execution order
-    checks: Seq[Check] = Nil
+    checks: Seq[Check] = Nil,
+    // Remote files to download before the text can run. Nothing ran when there are any
+    missingFiles: Seq[String] = Nil
 ):
+  def isLoading: Boolean = missingFiles.nonEmpty
+
   def hasError: Boolean = error.nonEmpty
 
   /** Whether the query compiled, even if it failed to run */
@@ -154,9 +159,17 @@ class PlaygroundEngine(val scaleFactor: Double = PlaygroundEngine.defaultScaleFa
         dbType = dbType
       )
     )
-    c.setDefaultCatalog(EngineCatalog.toCompileCatalog(tables, dbType))
+    c.setDefaultCatalog(EngineCatalog.toCompileCatalog(tables, dbType, fileSchema))
     c.setDefaultSchema(EngineCatalog.SchemaName)
     c
+
+  // The remote files that the compiled texts read, until a run collects them
+  private val filesRead = mutable.LinkedHashSet.empty[String]
+
+  private def fileSchema(path: String) =
+    if HeldFiles.isReadable(path) then
+      filesRead += path
+    engine.fileSchema(path)
 
   // Hovers and completions compile partial text on every request; a compiler of their own keeps
   // those units out of the one that runs queries
@@ -235,15 +248,19 @@ class PlaygroundEngine(val scaleFactor: Double = PlaygroundEngine.defaultScaleFa
     def elapsed = (System.nanoTime() - start) / 1e6
     var out     = RunOutput()
     val unit    = newUnit(text, mode)
+    filesRead.clear()
+    def missingFiles = filesRead.toSeq.filterNot(HeldFiles.isKnown)
     try
       val r = compilerFor(DBType.Wvlet).compileSingleUnit(unit)
-      if r.hasFailures then
+      if r.hasFailures && missingFiles.isEmpty then
         throw r.failureException
       given ctx: Context = r
         .context
         .withCompilationUnit(unit)
         .withDebugRun(false)
         .newContext(Symbol.NoSymbol)
+      if missingFiles.nonEmpty then
+        return RunOutput(missingFiles = missingFiles)
       val selected = QuerySelector.selectQuery(unit, position, selection)
       out = out.copy(
         statement = statementText(unit, selected),
