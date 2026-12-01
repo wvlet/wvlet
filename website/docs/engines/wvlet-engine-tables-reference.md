@@ -54,13 +54,14 @@ Options of `save to '<path>' with`:
 
 ## Remote files
 
-The JVM, Native, and Node.js builds read a single Parquet file on https or S3, in queries and in `tables`, fetching only the parts a query needs. The server must support range requests.
+The JVM, Native, and Node.js builds read a single Parquet, CSV, or JSON file on https or S3, in queries and in `tables`. Of a Parquet file they fetch only the parts a query needs, so the server must support range requests.
 
 - Credentials are never read from a Wvlet profile. S3 uses those the AWS CLI would use.
 - Plain `http://` is read only from localhost, and URLs with a query string (such as presigned URLs) aren't supported.
 - A query fails rather than mixing two versions of a file that changes while it runs, if the server sends a strong ETag, as S3 does. Otherwise, some changes can go unnoticed.
 - Globs (`s3://bucket/dir/*.parquet`) and Iceberg `metadata.json` files are readable on S3, but slower than single files, and without the check for files that change.
-- JSON and CSV files are read from local paths only.
+- CSV and JSON files (`.csv`, `.tsv`, `.json`, `.jsonl`, `.ndjson`, also with `.gz`) are downloaded whole, once per query, and need no range requests. A file may have 64 MB (15 MB on Node.js), and 256 MB after gunzip.
+- The columns of a remote file have no types at compile time: cast one to call its methods (`select (x::double).sqrt`).
 - A [server](../usage/remote-server.md#remote-files) reads remote files only where its operator allows them.
 
 ## Iceberg compatibility

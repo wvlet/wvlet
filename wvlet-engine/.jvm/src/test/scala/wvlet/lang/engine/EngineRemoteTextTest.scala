@@ -1,0 +1,339 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.engine
+
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
+import wvlet.lang.compiler.*
+import wvlet.lang.compiler.remote.RemoteAccess
+import wvlet.lang.compiler.remote.RemoteAccessPolicy
+import wvlet.lang.engine.catalog.CsvSource
+import wvlet.lang.engine.catalog.JsonSource
+import wvlet.lang.engine.catalog.RemoteFiles
+import wvlet.lang.engine.catalog.RemoteText
+import wvlet.lang.engine.catalog.S3Settings
+import wvlet.lang.engine.exec.MemoryPool
+import wvlet.uni.test.UniTest
+
+import java.io.ByteArrayOutputStream
+import java.nio.file.Files
+import java.util.zip.GZIPOutputStream
+
+class EngineRemoteTextTest extends UniTest:
+  private val dir    = Files.createTempDirectory("wvlet-remote-text")
+  private val server = RangeServer()
+  private val s3     = S3Settings
+    .default
+    .withEndpoint(server.url)
+    .withRegion("us-east-1")
+    .withPathStyle(true)
+    .withAnonymous(true)
+
+  private val compiler = Compiler(
+    CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(dir.toString))
+  )
+
+  private def newEngine = WvletEngine(baseDir = dir.toString, s3 = s3)
+
+  override def afterAll: Unit = server.close()
+
+  private def gzip(b: Array[Byte]): Array[Byte] =
+    val out = ByteArrayOutputStream()
+    val gz  = GZIPOutputStream(out)
+    gz.write(b)
+    gz.close()
+    out.toByteArray
+
+  private val csv   = "id,name,x\n1,\"a, b\",0.5\n2,é日本,\n3,c,2.5\n"
+  private val tsv   = csv.replace("\"a, b\"", "a").replace(',', '\t')
+  private val jsonl =
+    """{"id":1,"name":"a","n":{"k":[1,2]}}
+                        |{"id":2,"name":null,"x":1.5}
+                        |""".stripMargin
+
+  private val json = """[{"id":1,"name":"a"},{"id":2,"x":true}]"""
+
+  private val files: Map[String, Array[Byte]] =
+    val plain = Map(
+      "a.csv"    -> csv,
+      "a.tsv"    -> tsv,
+      "a.json"   -> json,
+      "a.jsonl"  -> jsonl,
+      "a.ndjson" -> jsonl
+    ).map((n, t) => n -> t.getBytes("UTF-8"))
+    plain ++ Seq("a.csv", "a.json", "a.jsonl").map(n => s"${n}.gz" -> gzip(plain(n)))
+
+  files.foreach((n, b) => Files.write(dir.resolve(n), b))
+
+  private def fresh(): Unit =
+    server.reset()
+    server.objects.clear()
+    RemoteFiles.clear()
+    files.foreach { (n, b) =>
+      server.put(s"/d/${n}", b, Some("\"v1\""))
+      server.put(s"/bucket/d/${n}", b, Some("\"v1\""))
+    }
+
+  private def run(q: String, engine: WvletEngine = newEngine): Seq[Seq[Any]] =
+    val unit           = CompilationUnit.fromWvletString(q)
+    val r              = compiler.compileSingleUnit(unit)
+    given ctx: Context = r.context
+    val query          = EngineTPCHBench
+      .queryOf(unit)
+      .getOrElse(throw r.failureReport.values.headOption.getOrElse(Exception("No query")))
+    engine.execute(query).rows.map(_.toSeq).toSeq
+
+  private def fails(code: StatusCode)(body: => Any): String =
+    val e = intercept[WvletLangException](body)
+    if e.statusCode != code then
+      fail(s"Expected ${code}, but got ${e.statusCode}: ${e.getMessage}")
+    Seq("secret", "Signature").foreach(s => e.getMessage.contains(s) shouldBe false)
+    e.getMessage
+
+  // The rows of the local file, read as a table: a file reference to JSON is found by the compiler
+  private def local(name: String): Seq[Seq[Any]] =
+    val e    = newEngine
+    val path = dir.resolve(name).toString
+    e.catalog
+      .register(
+        if name.contains(".csv") || name.contains(".tsv") then
+          CsvSource("l", path)
+        else
+          JsonSource("l", path)
+      )
+    run("from l", e)
+
+  private def url(name: String) = s"${server.url}/d/${name}"
+
+  for
+    name <- files.keys.toSeq.sorted
+    p    <- Seq(url(name), s"s3://bucket/d/${name}")
+  do
+    test(s"should return the rows of the local file: ${p}") {
+      fresh()
+      run(s"from '${p}'") shouldBe local(name)
+    }
+
+  for n <- Seq("a.csv", "a.json.gz") do
+    test(s"should read from a server without ranges, lengths, or HEAD: ${n}") {
+      fresh()
+      server.chunked = true
+      server.ignoreRanges = true
+      server.acceptRanges = Some("none")
+      server.rejectHead = true
+      run(s"from '${url(n)}'") shouldBe local(n)
+    }
+
+  test("should read an empty file and one with only a header") {
+    fresh()
+    server.put("/d/empty.csv", Array.emptyByteArray, None)
+    server.put("/d/header.csv", "a,b\n".getBytes, None)
+    run(s"from '${url("empty.csv")}'") shouldBe Nil
+    run(s"from '${url("header.csv")}'") shouldBe Nil
+  }
+
+  test("should choose the format by the file's name only") {
+    fresh()
+    server.put("/x.tsv/d.csv", "a,b\n1,2\n".getBytes, None)
+    run(s"from '${server.url}/x.tsv/d.csv'") shouldBe Seq(Seq(1L, 2L))
+  }
+
+  test("should read every member of a gzip file") {
+    fresh()
+    server.put("/d/m.csv.gz", gzip("a\n1\n".getBytes) ++ gzip("2\n".getBytes), None)
+    run(s"from '${url("m.csv.gz")}'") shouldBe Seq(Seq(1L), Seq(2L))
+  }
+
+  test("should download a file once per query, and again for the next one") {
+    fresh()
+    val q =
+      s"""from '${url("a.csv")}' as l join '${url("a.csv")}' as r on l.id = r.id
+               |where l.id in (from '${url("a.csv")}' select id) agg _.count as c""".stripMargin
+    run(q) shouldBe Seq(Seq(3L))
+    server.count("GET") shouldBe 1
+    server.put("/d/a.csv", "id\n1\n".getBytes, Some("\"v2\""))
+    run(q) shouldBe Seq(Seq(1L))
+    server.count("GET") shouldBe 2
+  }
+
+  test("should read a registered table once per query, and its file of now") {
+    fresh()
+    val e = newEngine
+    e.catalog.register(RemoteText.source("t", url("a.csv"), s3))
+    run("from t as a join t as b on a.id = b.id agg _.count as c", e) shouldBe Seq(Seq(3L))
+    server.count("GET") shouldBe 1
+    server.put("/d/a.csv", "id\n1\n".getBytes, Some("\"v2\""))
+    run("from t agg _.count as c", e) shouldBe Seq(Seq(1L))
+  }
+
+  test("should join text files with each other under their own names") {
+    fresh()
+    run(
+      s"from '${url(
+          "a.csv"
+        )}' as l join 's3://bucket/d/a.jsonl' as r on l.id = r.id select l.id as i, r.name as n order by i"
+    ) shouldBe Seq(Seq(1L, "a"), Seq(2L, null))
+  }
+
+  for status <- Seq(200, 206, 302, 404, 403) do
+    test(s"should stop reading a body that never ends: ${status}") {
+      fresh()
+      server.endless = Some(status)
+      intercept[WvletLangException](run(s"from '${url("a.csv")}'"))
+      Thread.sleep(200)
+      // Far below what the server would send. What the sockets buffer is on top of the limit
+      (server.endlessBytes.get < 100L * 1024 * 1024) shouldBe true
+    }
+
+  for status <- Seq(200, 206, 302, 404) do
+    test(s"should stop reading a body of a Parquet file that never ends: ${status}") {
+      fresh()
+      server.put("/d/a.parquet", new Array[Byte](1000), Some("\"v1\""))
+      server.endless = Some(status)
+      server.rangeHeader = Some("bytes 0-9/1000")
+      intercept[WvletLangException](run(s"from '${url("a.parquet")}'"))
+      Thread.sleep(200)
+      (server.endlessBytes.get < 32L * 1024 * 1024) shouldBe true
+    }
+
+  test("should refuse a file that is too large") {
+    fresh()
+    server.put("/d/large.csv", new Array[Byte](65 * 1024 * 1024), Some("\"v\""))
+    server.put("/bucket/d/large.csv", new Array[Byte](65 * 1024 * 1024), Some("\"v\""))
+    Seq(url("large.csv"), "s3://bucket/d/large.csv").foreach { p =>
+      fails(StatusCode.QUERY_EXECUTION_FAILURE)(run(s"from '${p}'")) shouldContain
+        "larger than 64 MB"
+    }
+    server.chunked = true
+    fails(StatusCode.QUERY_EXECUTION_FAILURE)(run(s"from '${url("large.csv")}'")) shouldContain
+      "larger than 64 MB"
+  }
+
+  test("should stop inflating a gzip bomb") {
+    fresh()
+    val out  = ByteArrayOutputStream()
+    val gz   = GZIPOutputStream(out)
+    val part = new Array[Byte](1024 * 1024)
+    (0 until 257).foreach(_ => gz.write(part))
+    gz.close()
+    server.put("/d/bomb.csv.gz", out.toByteArray, None)
+    fails(StatusCode.QUERY_EXECUTION_FAILURE)(run(s"from '${url("bomb.csv.gz")}'")) shouldContain
+      "larger than 256 MB"
+  }
+
+  test("should refuse gzip files that are broken") {
+    fresh()
+    val good = gzip(csv.getBytes("UTF-8"))
+    val bad  = good.clone
+    bad(good.length - 6) = (bad(good.length - 6) ^ 1).toByte
+    Seq(
+      csv.getBytes,
+      good.dropRight(1),
+      good.take(5),
+      bad,
+      good ++ "x".getBytes,
+      Array.emptyByteArray
+    ).foreach { b =>
+      server.put("/d/bad.csv.gz", b, None)
+      fails(StatusCode.QUERY_EXECUTION_FAILURE)(run(s"from '${url("bad.csv.gz")}'")) shouldContain
+        "gzip"
+    }
+  }
+
+  for e <- Seq("gzip", "br") do
+    test(s"should refuse a body that the server compresses: ${e}") {
+      fresh()
+      server.contentEncoding = Some(e)
+      fails(StatusCode.QUERY_EXECUTION_FAILURE)(run(s"from '${url("a.csv")}'")) shouldContain
+        "Content-Encoding"
+    }
+
+  test("should count what it holds against the query's memory") {
+    fresh()
+    val rows = (1 to 200000).map(i => s"${i},${i}").mkString("a,b\n", "\n", "\n").getBytes
+    server.put("/d/rows.csv", rows, None)
+    val q = s"from '${url("rows.csv")}' agg _.count as c"
+    run(q) shouldBe Seq(Seq(200000L))
+    val pool = MemoryPool()
+    fails(StatusCode.RESOURCE_EXHAUSTED)(
+      run(q, newEngine.withMemoryPool(pool).withQueryMemoryLimit(10L * 1024 * 1024))
+    )
+    pool.reservedBytes shouldBe 0L
+    run(q, newEngine.withMemoryPool(pool)) shouldBe Seq(Seq(200000L))
+    pool.reservedBytes shouldBe 0L
+  }
+
+  test("should report failures with status codes and no secrets") {
+    fresh()
+    fails(StatusCode.FILE_NOT_FOUND)(run(s"from '${url("none.csv")}'"))
+    fails(StatusCode.FILE_NOT_FOUND)(run("from 's3://bucket/d/none.json'"))
+    server.failures.set(1)
+    server.failureStatus = 403
+    fails(StatusCode.PERMISSION_DENIED)(run(s"from '${url("a.csv")}'"))
+    fails(StatusCode.INVALID_ARGUMENT)(run(s"from '${url("a.csv")}?X-Amz-Signature=secret'"))
+    server.failures.set(2)
+    server.failureStatus = 503
+    run(s"from '${url("a.csv")}' agg _.count as c") shouldBe Seq(Seq(3L))
+  }
+
+  test("should follow redirects only where the policy allows them") {
+    fresh()
+    server.redirects.put("/open/r.csv", "/d/a.csv?X-Amz-Signature=secret")
+    run(s"from '${server.url}/open/r.csv' agg _.count as c") shouldBe Seq(Seq(3L))
+    server.requests.clear()
+    val prev = RemoteAccess.policy
+    RemoteAccess.setProcessPolicy(RemoteAccessPolicy.allowPrefixes(Seq(s"${server.url}/open/")))
+    try
+      fails(StatusCode.PERMISSION_DENIED)(run(s"from '${server.url}/open/r.csv'"))
+      server.requests.size shouldBe 1
+      fails(StatusCode.PERMISSION_DENIED)(run(s"from '${url("a.csv")}'"))
+      fails(StatusCode.PERMISSION_DENIED)(run("from 's3://bucket/d/a.csv'"))
+      val e = newEngine
+      e.catalog.register(RemoteText.source("t", url("a.csv"), s3))
+      fails(StatusCode.PERMISSION_DENIED)(run("from t", e))
+      server.requests.size shouldBe 1
+    finally
+      RemoteAccess.setProcessPolicy(prev)
+  }
+
+  for n <- Seq("a.csv", "a.json") do
+    test(s"should stop a query that waits for the rest of a body: ${n}") {
+      fresh()
+      server.stallBody = true
+      var error = Option.empty[Throwable]
+      val t     =
+        new Thread:
+          override def run(): Unit =
+            try
+              EngineRemoteTextTest.this.run(s"from '${url(n)}'")
+            catch
+              case e: Throwable =>
+                error = Some(e)
+      t.setDaemon(true)
+      t.start()
+      while !server.stalled && t.isAlive do
+        Thread.sleep(5)
+      Thread.sleep(100)
+      t.interrupt()
+      t.join(5000)
+      val alive = t.isAlive
+      server.stallBody = false
+      server.stalled = false
+      alive shouldBe false
+      error.collect { case e: WvletLangException =>
+        e.statusCode
+      } shouldBe Some(StatusCode.QUERY_CANCELLED)
+    }
+
+end EngineRemoteTextTest

@@ -81,6 +81,20 @@ class RangeServer extends AutoCloseable:
   @volatile
   var unknownTotal = false
 
+  // Send bodies with no Content-Length
+  @volatile
+  var chunked = false
+
+  // The status of every GET, whose body never ends
+  @volatile
+  var endless = Option.empty[Int]
+
+  // How many bytes of endless bodies were sent
+  val endlessBytes = java.util.concurrent.atomic.AtomicLong(0)
+
+  @volatile
+  var contentEncoding = Option.empty[String]
+
   // Called before each GET is answered
   @volatile
   var beforeGet: Int => Unit = _ => ()
@@ -130,6 +144,10 @@ class RangeServer extends AutoCloseable:
     stallBody = false
     rangeHeader = None
     unknownTotal = false
+    chunked = false
+    endless = None
+    endlessBytes.set(0)
+    contentEncoding = None
     ignoreRanges = false
     ignoreIfMatch = false
     acceptRanges = Some("bytes")
@@ -154,7 +172,17 @@ class RangeServer extends AutoCloseable:
       while stalled do
         Thread.sleep(10)
     def send(status: Int, body: Array[Byte] = Array.emptyByteArray): Unit =
-      if head || body.isEmpty then
+      if endless.isDefined && !head then
+        x.sendResponseHeaders(endless.get, 0)
+        val part = Array.fill[Byte](64 * 1024)('a')
+        // Ends with an IOException when the client gives up
+        while endlessBytes.get < RangeServer.EndlessBytes do
+          x.getResponseBody.write(part)
+          endlessBytes.addAndGet(part.length)
+      else if chunked && !head && body.nonEmpty then
+        x.sendResponseHeaders(status, 0)
+        x.getResponseBody.write(body)
+      else if head || body.isEmpty then
         x.sendResponseHeaders(status, -1)
       else
         x.sendResponseHeaders(status, body.length)
@@ -181,6 +209,7 @@ class RangeServer extends AutoCloseable:
     else if query.contains("list-type=2") then
       send(200, listing(path.stripPrefix("/"), query).getBytes("UTF-8"))
     else
+      contentEncoding.foreach(out.set("Content-Encoding", _))
       Option(objects.get(path)) match
         case None =>
           send(404)
@@ -215,6 +244,7 @@ class RangeServer extends AutoCloseable:
                 send(416)
               case None =>
                 send(200, bytes)
+      end match
     end if
 
   end answer
@@ -243,3 +273,7 @@ class RangeServer extends AutoCloseable:
     pool.shutdownNow()
 
 end RangeServer
+
+object RangeServer:
+  /** Where a body that never ends does, so that a test of a client that reads it all does, too */
+  val EndlessBytes: Long = 512L * 1024 * 1024

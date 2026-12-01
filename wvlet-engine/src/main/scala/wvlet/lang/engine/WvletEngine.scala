@@ -132,7 +132,14 @@ class WvletEngine(
   private def engineFileSource(path: String): Option[TableSource] =
     if RemoteAccess.isRemote(path) then
       RemoteFiles.validate(path)
-      HeldFiles.textSource(path).orElse(sourceOf(path))
+      HeldFiles
+        .textSource(path)
+        .orElse(
+          if !HeldFiles.isKnown(path) && RemoteText.isTextFile(path) then
+            Some(RemoteText.source(RemoteFiles.baseName(path), path, s3))
+          else
+            sourceOf(path)
+        )
     else
       sourceOf(path)
 
