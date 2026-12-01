@@ -108,7 +108,9 @@ object DependentGroupKeys extends Pass:
             .indices
             .map { i =>
               val src = (no, s.sourcePosition(i))
-              s.columns(i).id -> Traced(Set(src), Some(src))
+              // Equal doubles may differ (-0.0), so one isn't known from an equal one
+              s.columns(i).id ->
+                Traced(Set(src), Option.when(EqualKeys.isExact(s.columns(i).ptype))(src))
             }
             .toMap
         case Filter(child, _, _) =>
@@ -308,6 +310,7 @@ object DependentGroupKeys extends Pass:
           .exists { k =>
             val kp = k.map(c => names.indexOf(c.toLowerCase))
             k.nonEmpty && kp.forall(_ >= 0) && kp.toSet.subsetOf(pos) &&
+            kp.forall(i => EqualKeys.isExact(s.source.schema(i).ptype)) &&
             (nullsMatchNothing || kp.forall(i => s.source.noNulls(s.source.schema(i).name)))
           }
       case Filter(child, _, _) =>

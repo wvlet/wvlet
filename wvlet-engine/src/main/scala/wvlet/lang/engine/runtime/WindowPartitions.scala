@@ -71,7 +71,7 @@ private[runtime] class WindowPartitions(w: RuntimePlan.Window):
     val here =
       e match
         // Floating-point keys group -0.0 with 0.0, which `1 / x` tells apart
-        case _ if e.ptype == PType.Float64 =>
+        case _ if !EqualKeys.isExact(e.ptype) =>
           false
         case r: ColRef =>
           ks.exists(k => injectiveIn(k).contains(r.index))

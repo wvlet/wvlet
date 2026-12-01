@@ -359,7 +359,8 @@ object EagerAggregation extends Pass:
     val reduces = partialGroups.exists(e =>
       e * MinReduction <= inRows && outer.forall(_ * MinReduction >= e)
     )
-    if groups.isEmpty || !reduces then
+    // A partial group holds rows with equal columns: what reads them must not tell them apart
+    if groups.isEmpty || !reduces || !EqualKeys.mergeable(groups, a.keys ++ exprs) then
       None
     else
       val keyCols     = groups.map(c => Column(newId(), c.name, c.ptype, c.qualifiers))

@@ -12,7 +12,9 @@ groups of `T group by k having min(x) <> max(x)`, NULL keys left out (`having`).
 replaces the join with a semi join on k alone over the aggregation (`semiJoin_eq`), and, where only
 the distinct keys of the join matter and the left rows are all of T's (`Covers`), with the
 aggregation's keys (`keys_eq`). The engine applies it only when the left side is a whole scan of T,
-where the aggregation pays off; `semiJoin_eq` also covers a filtered left side.
+where the aggregation pays off; `semiJoin_eq` also covers a filtered left side. Equal values are the
+same value here, which `keys_eq` needs: the engine applies it only to keys of which that is true
+(`EqualKeys.isExact`).
 
 Why it holds: a row with a NULL x never satisfies `<>`, and when the left row's x is not NULL its
 own row of T is in its key's group, so some row of the group differs from it exactly when the group
