@@ -58,7 +58,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/sbt-cache
       - name: scalafmt
-        run: ./sbt scalafmtCheckAll
+        run: ./sbt "scalafmtCheckAll; scalafmtSbtCheck"
   test_scala_3:
     name: Scala 3
     needs: changes
