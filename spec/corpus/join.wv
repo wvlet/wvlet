@@ -1,0 +1,97 @@
+-- case: an inner join drops null keys and repeats matches
+-- sql: select t.id, u.w from t join u on t.k = u.k
+from t
+join u on t.k = u.k
+select t.id, u.w
+
+-- case: a left join keeps unmatched rows
+-- sql: select t.id, u.w from t left join u on t.k = u.k
+from t
+left join u on t.k = u.k
+select t.id, u.w
+
+-- case: a left join's condition isn't a filter
+-- sql: select t.id, u.w from t left join u on t.k = u.k and u.w > 100
+from t
+left join u on t.k = u.k and u.w > 100
+select t.id, u.w
+
+-- case: a filter after a left join is one
+-- sql: select t.id, u.w from t left join u on t.k = u.k where u.w > 100
+from t
+left join u on t.k = u.k
+where u.w > 100
+select t.id, u.w
+
+-- case: unmatched rows by is null
+-- sql: select t.id from t left join u on t.k = u.k where u.k is null
+from t
+left join u on t.k = u.k
+where u.k is null
+select t.id
+
+-- case: a right join
+-- sql: select t.id, u.w from t right join u on t.k = u.k
+from t
+right join u on t.k = u.k
+select t.id, u.w
+
+-- case: a full join
+-- sql: select t.id, u.w from t full join u on t.k = u.k and t.v > 8
+from t
+full join u on t.k = u.k and t.v > 8
+select t.id, u.w
+
+-- case: a join of an aggregation
+-- sql: select t.id, g.total from t left join (select k, sum(w) as total from u group by k) g on t.k = g.k
+with g as {
+  from u
+  group by k
+  agg w.sum as total
+}
+from t
+left join g on t.k = g.k
+select t.id, g.total
+
+-- case: concat keeps duplicates
+-- sql: select k from t union all select k from u
+from t
+select k
+concat { from u select k }
+
+-- case: in a subquery
+-- sql: select id from t where k in (select k from u where k is not null)
+from t
+where k in (from u where k is not null select k)
+select id
+
+-- case: not in a subquery with a null
+-- sql: select id from t where k not in (select k from u)
+from t
+where k not in (from u select k)
+select id
+
+-- case: not in an empty subquery
+-- sql: select id from t where k not in (select k from u where w > 1000)
+from t
+where k not in (from u where w > 1000 select k)
+select id
+
+-- case: exists
+-- sql: select id from t where exists (select 1 from u where u.k = t.k and u.w > 150)
+from t
+where exists { from u where u.k = t.k and u.w > 150 }
+select id
+
+-- case: not exists
+-- sql: select id from t where not exists (select 1 from u where u.k = t.k)
+from t
+where not exists { from u where u.k = t.k }
+select id
+
+-- case: the same exists with another literal
+-- sql: select id, exists (select 1 from u where u.k = t.k and u.w > 150) as a, exists (select 1 from u where u.k = t.k and u.w > 250) as b from t
+from t
+select id,
+  exists { from u where u.k = t.k and u.w > 150 } as a,
+  exists { from u where u.k = t.k and u.w > 250 } as b

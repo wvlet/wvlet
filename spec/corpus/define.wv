@@ -1,0 +1,113 @@
+-- case: a model
+-- sql: select id, v from t where v > 8
+model big = {
+  from t
+  where v > 8
+  select id, v
+}
+from big
+
+-- case: a model with an argument, used twice
+-- sql: select a.id, b.id as other from (select id from t where v > 8) a left join (select id from t where v > 15) b on a.id = b.id
+model above(x: int) = {
+  from t
+  where v > x
+  select id
+}
+from above(8) as a
+left join above(15) as b on a.id = b.id
+select a.id, b.id as other
+
+-- case: an argument that is an expression keeps its parentheses
+-- sql: select id, v * (1 + 2) as y from t
+model scaled(n: int) = {
+  from t
+  select id, v * n as y
+}
+from scaled(1 + 2)
+
+-- case: a val in a filter
+-- sql: select id from t where v >= 10
+val threshold = 10
+from t
+where v >= threshold
+select id
+
+-- case: a val that is an expression
+-- sql: select id, v * (2 + 3) as y from t
+val factor = 2 + 3
+from t
+select id, v * factor as y
+
+-- case: a with query read twice
+-- sql: with c as (select id, v from t where v > 5) select a.id, b.v from c a join c b on a.id = b.id where a.v < 20
+with c as {
+  from t
+  where v > 5
+  select id, v
+}
+from c as a
+join c as b on a.id = b.id
+where a.v < 20
+select a.id, b.v
+
+-- case: two with queries that differ by a literal
+-- sql: select (select count(*) from t where v > 5) as a, (select count(*) from t where v > 9) as b
+with x as { from t where v > 5 agg _.count as a }
+with y as { from t where v > 9 agg _.count as b }
+from x
+cross join y
+select x.a, y.b
+
+-- case: a partial query
+-- sql: select id from t where v > 8 and p
+def adult = where v > 8 | where p
+from t
+| adult
+select id
+
+-- case: a model in exists
+-- sql: select id from t where exists (select 1 from u where u.k = t.k and u.w > 150)
+model heavy = {
+  from u
+  where w > 150
+}
+from t
+where exists { from heavy where heavy.k = t.k }
+select id
+
+-- case: a model in in
+-- sql: select id from t where k in (select k from u where w > 150)
+model heavy_keys = {
+  from u
+  where w > 150
+  select k
+}
+from t
+where k in (from heavy_keys)
+select id
+
+-- case: a model with an argument in not exists
+-- sql: select id from t where not exists (select 1 from u where u.k = t.k and u.w > 150)
+model heavier(x: int) = {
+  from u
+  where w > x
+}
+from t
+where not exists { from heavier(150) as h where h.k = t.k }
+select id
+
+-- case: a model in a scalar subquery
+-- sql: select id, (select max(w) from u where w < 300) as m from t
+model light = {
+  from u
+  where w < 300
+}
+from t
+select id, (from light agg w.max as m) as m
+
+-- case: an aliased table
+-- sql: select z.id, y.w from t z join u y on z.k = y.k
+from t as z
+join u as y on z.k = y.k
+select z.id, y.w

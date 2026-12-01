@@ -52,6 +52,16 @@ Run one spec file with `./sbt "runnerJVM/testOnly *RunnerSpecBasic -- spec:basic
 - Four families of queries: seeds below 3,700 are of `QueryGenerator` alone and keep their queries, and from there on every even seed is of `SharingGenerator`. It puts an expression and near misses of it (one thing changed, at any depth) where an engine may merge them: aggregates and FILTER, group keys, windows, OR branches, readers of one CTE, subqueries over one table. A new place where the engine matches expressions gets its shape there. One in ten of the odd seeds from there on is of `SharingGenerator.correlated`: correlated scalar subqueries of at most one row, where an item without an aggregate is NULL over no rows and an aggregate has its value over none. A scalar subquery needs `Query.isAtMostOneRow`, also while a failure is reduced: several rows are an error. Another one in ten is of `SharingGenerator.aggregated`: scalar subqueries and EXISTS whose item is an expression over an aggregate, some correlated by a constant. Damaged SQL is of the first family only.
 - A new node of the query AST goes into `OracleSql`, `PlainSql`, and `WvletFlow`, and gets a seeded fault in `SeededFaults` when its meaning can be dropped.
 
+## Wvlet corpus
+
+`WvletCorpusTest` (JVM) runs the cases of `spec/corpus`: forms that SQL files can't express, such as pipe order, `where` after `agg`, models, and stdlib methods. A case is a query after a `-- case: name` line and `-- sql:` lines, whose SQL says which rows it must return.
+
+- The SQL is written by hand, never converted from the query or copied from what Wvlet prints. DuckDB runs it over `tables.sql`, so the expected rows don't pass through Wvlet. `tables.wv` has the same rows.
+- The query runs on the engine over inline values and over Parquet, and as generated SQL on a DuckDB without the tables. Rows, type classes (not widths or precisions), and the order of a final ORDER BY must be the same. Column names and the outcomes of `test` statements aren't compared.
+- A case has one query, names everything it defines, and returns rows, unless the empty result is its point and `empties` names it.
+- A case must be able to fail: check that the rows differ from those of the mistake it is about.
+- A difference is fixed or filed, and the case stays out until then. Don't change the SQL to what Wvlet returns.
+
 ## sqllogictest corpora
 
 `SqliteLogicTest` (JVM, `logictest/`) runs the sqllogictest files of SQLite that DataFusion keeps, at a pinned commit: queries and expected rows written by others, so the rows pass neither through our parser nor through DuckDB. DuckDB runs the statements and writes the tables to Parquet, and the engine runs the queries as SQL.

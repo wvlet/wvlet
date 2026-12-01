@@ -1,0 +1,14 @@
+val t(id, k, v, s, d, p) = [
+  [1, 'a', 10, 'Apple', 1.5, true],
+  [2, 'a', 20, 'banana', 2.5, false],
+  [3, 'b', null, 'cherry', null, true],
+  [4, 'b', 5, null, 0.5, null],
+  [5, null, 7, 'apple pie', -1.25, false],
+  [6, 'c', 10, '', 3.0, true],
+  [7, 'a', 10, 'Apple', 1.5, true],
+  [8, null, null, null, null, null],
+  [9, 'b', null, 'Zed', -2.5, false],
+  [10, null, -7, 'apple', null, null],
+  [11, 'c', 20, 'x', 0.0, null],
+]
+val u(k, w) = [['a', 100], ['a', 200], ['b', null], ['d', 400], [null, 500], [null, 600], ['a', 100]]

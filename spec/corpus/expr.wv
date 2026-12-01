@@ -1,0 +1,99 @@
+-- case: three-valued logic
+-- sql: select id, p and v > 8 as a, p or v > 8 as o, not p as n from t
+from t
+select id, p and v > 8 as a, p or v > 8 as o, not p as n
+
+-- case: is null, and not
+-- sql: select id, v is null as a, v is not null as b from t
+from t
+select id, v is null as a, v is not null as b
+
+-- case: if without a match
+-- sql: select id, case when v > 8 then 'big' else 'small' end as x from t
+from t
+select id, if v > 8 then 'big' else 'small' as x
+
+-- case: case without an else
+-- sql: select id, case k when 'a' then 1 when 'b' then 2 end as x from t
+from t
+select id, case k when 'a' then 1 when 'b' then 2 as x
+
+-- case: in lists with nulls
+-- sql: select id, k in ('a', null) as a, k not in ('a', null) as b from t
+from t
+select id, k in ('a', null) as a, k not in ('a', null) as b
+
+-- case: like and between
+-- sql: select id, s like 'A%' as a, s not like '%e%' as b, v between 7 and 10 as c from t
+from t
+select id, s like 'A%' as a, s not like '%e%' as b, v between 7 and 10 as c
+
+-- case: string methods
+-- sql: select id, upper(s) as a, lower(s) as b, length(s) as c, substring(s, 1, 2) as d from t
+from t
+select id, s.upper as a, s.lower as b, s.length as c, s.substring(1, 2) as d
+
+-- case: a chain of methods
+-- sql: select id, trim(replace(lower(s), 'apple', '')) as x from t
+from t
+select id, s.lower.replace('apple', '').trim as x
+
+-- case: casts
+-- sql: select id, cast(v as varchar) as a, cast(d as double) as b, cast(d as integer) as c from t
+from t
+select id, v::string as a, d::double as b, d::int as c
+
+-- case: to_int truncates
+-- sql: select id, cast(trunc(d) as bigint) as x from t
+from t
+select id, d.to_int as x
+
+-- case: arithmetic with nulls and negatives
+-- sql: select id, v - 2 * -d as a, -v as b, -(-v) as c, v / 4 as e, v % 4 as f from t
+from t
+select id, v - 2 * -d as a, -v as b, -(-v) as c, v / 4 as e, v % 4 as f
+
+-- case: coalesce
+-- sql: select id, coalesce(v, 0) as a, coalesce(s, k, '?') as b from t
+from t
+select id, coalesce(v, 0) as a, coalesce(s, k, '?') as b
+
+-- case: null-safe comparison
+-- sql: select id from t where k is distinct from 'a'
+from t
+where sql"${k} is distinct from ${'a'}"
+select id
+
+-- case: a window over a key with nulls
+-- sql: select id, sum(v) over (partition by k) as total, row_number() over (partition by k order by id) as n from t
+from t
+select id, v.sum over (partition by k) as total, row_number() over (partition by k order by id) as n
+
+-- case: a running sum
+-- sql: select id, sum(v) over (order by id rows between unbounded preceding and current row) as total from t
+from t
+select id, v.sum over (order by id rows[,0]) as total
+
+-- case: near-miss windows stay apart
+-- sql: select id, sum(v) over (partition by k order by id rows between 1 preceding and current row) as a, sum(v) over (partition by k order by id rows between 2 preceding and current row) as b, sum(v) over (partition by p order by id rows between 1 preceding and current row) as c from t
+from t
+select id,
+  v.sum over (partition by k order by id rows[-1,0]) as a,
+  v.sum over (partition by k order by id rows[-2,0]) as b,
+  v.sum over (partition by p order by id rows[-1,0]) as c
+
+-- case: a filter on a window
+-- sql: select * from (select id, row_number() over (partition by k order by id desc) as n from t) where n = 1
+from t
+select id, row_number() over (partition by k order by id desc) as n
+where n = 1
+
+-- case: tests in the middle don't change the rows
+-- sql: select id from t where v > 8 and p
+from t
+test _.size should be 11
+where v > 8
+test _.size should be 5
+where p
+select id
+test _.size should be 3

@@ -1,0 +1,109 @@
+-- case: the tables are the same for SQL and Wvlet
+-- sql: select * from t
+from t
+
+-- case: the other table is, too
+-- sql: select * from u
+from u
+
+-- case: a filter after a projection reads the new column
+-- sql: select * from (select id, v * 2 as v from t) where v > 15
+from t
+select id, v * 2 as v
+where v > 15
+
+-- case: a filter before a projection reads the old column
+-- sql: select id, v * 2 as v from t where v > 15
+from t
+where v > 15
+select id, v * 2 as v
+
+-- case: two filters are a conjunction
+-- sql: select id from t where v >= 7 and p
+from t
+where v >= 7
+where p
+select id
+
+-- case: limit before a filter
+-- sql: select * from (select id, v from t order by id limit 4) where v < 15
+from t
+select id, v
+order by id
+limit 4
+where v < 15
+
+-- case: limit after a filter
+-- sql: select id, v from t where v < 15 order by id limit 2
+from t
+where v < 15
+select id, v
+order by id
+limit 2
+
+-- case: an added column can be used by the next operators
+-- sql: select id, v + 1 as a, (v + 1) * 2 as b from t where (v + 1) * 2 > 20
+from t
+add v + 1 as a
+add a * 2 as b
+where b > 20
+select id, a, b
+
+-- case: exclude and rename
+-- sql: select id, v as amount from t where v > 5
+from t
+exclude k, s, d, p
+rename v as amount
+where amount > 5
+
+-- case: shift moves columns to the left
+-- sql: select v, id, k, s, d, p from t
+from t
+shift v
+
+-- case: order by twice keeps the last order
+-- sql: select id from t order by id desc
+from t
+order by v
+select id
+order by id desc
+
+-- case: nulls are last in ascending order
+-- sql: select id, v from t order by v asc nulls last, id
+from t
+select id, v
+order by v, id
+
+-- case: nulls are last in descending order
+-- sql: select id, v from t order by v desc nulls last, id
+from t
+select id, v
+order by v desc, id
+
+-- case: count after a filter
+-- sql: select count(*) from t where v is not null
+from t
+where v is not null
+count
+
+-- case: dedup of a projection
+-- sql: select distinct k, v from t
+from t
+select k, v
+dedup
+
+-- case: select distinct keeps one null
+-- sql: select distinct k from t
+from t
+select distinct k
+
+-- case: select with name = value
+-- sql: select id, v + 1 as next from t
+from t
+select id, next = v + 1
+
+-- case: a column shadows one of the input
+-- sql: select k, id as v from t where id > 5
+from t
+select k, v = id
+where v > 5
