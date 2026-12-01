@@ -47,7 +47,86 @@
         "scopeName": "source.wvlet",
         "path": "./syntaxes/wvlet.tmLanguage.json"
       }
-    ]
+    ],
+    "commands": [
+      {
+        "command": "wvlet.runStatement",
+        "title": "Run Statement at Cursor",
+        "category": "Wvlet",
+        "icon": "$(play)"
+      },
+      {
+        "command": "wvlet.runAll",
+        "title": "Run All",
+        "category": "Wvlet",
+        "icon": "$(run-all)"
+      },
+      {
+        "command": "wvlet.cancelQuery",
+        "title": "Cancel Query",
+        "category": "Wvlet",
+        "enablement": "wvlet.running"
+      },
+      {
+        "command": "wvlet.restartSession",
+        "title": "Restart Query Session",
+        "category": "Wvlet",
+        "enablement": "isWorkspaceTrusted"
+      }
+    ],
+    "menus": {
+      "editor/title/run": [
+        {
+          "command": "wvlet.runStatement",
+          "when": "resourceLangId == wvlet && isWorkspaceTrusted",
+          "group": "navigation@1"
+        },
+        {
+          "command": "wvlet.runAll",
+          "when": "resourceLangId == wvlet && isWorkspaceTrusted",
+          "group": "navigation@2"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "wvlet.runStatement",
+        "key": "ctrl+enter",
+        "mac": "cmd+enter",
+        "when": "editorTextFocus && editorLangId == wvlet && !suggestWidgetVisible"
+      }
+    ],
+    "viewsContainers": {
+      "panel": [
+        {
+          "id": "wvlet-panel",
+          "title": "Wvlet Results",
+          "icon": "$(table)"
+        }
+      ]
+    },
+    "views": {
+      "wvlet-panel": [
+        {
+          "id": "wvlet.results",
+          "name": "Wvlet Results",
+          "type": "webview",
+          "icon": "$(table)"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Wvlet",
+      "properties": {
+        "wvlet.maxRows": {
+          "type": "integer",
+          "default": 1000,
+          "minimum": 1,
+          "maximum": 100000,
+          "markdownDescription": "The number of rows a query shows in the Wvlet Results view."
+        }
+      }
+    }
   },
   "dependencies": {
     "vscode-languageclient": "^11.0.0",
@@ -66,5 +145,15 @@
     "package": "pnpm run compile && vsce package --no-dependencies"
   },
   "author": "Wvlet Team",
-  "license": "Apache-2.0"
+  "license": "Apache-2.0",
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "Running queries is disabled, since a query can read and write files and reach the network."
+    },
+    "virtualWorkspaces": {
+      "supported": "limited",
+      "description": "Running queries needs files on this machine."
+    }
+  }
 }

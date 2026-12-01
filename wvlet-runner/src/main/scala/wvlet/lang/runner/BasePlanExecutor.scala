@@ -71,6 +71,15 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
   protected def executeFlow(flow: FlowDef)(using Context): QueryResult =
     throw notSupported("flow execution")
 
+  /**
+    * Called for each result as it is produced, in execution order and including those of debug
+    * blocks, so that a caller sees the results before a statement that fails
+    */
+  protected def onResult(result: QueryResult): Unit = ()
+
+  /** Show the text of a command that prints instead of returning a result (`explain`, `show`) */
+  protected def printOutput(text: String): Unit = println(text)
+
   protected def notSupported(what: String): Exception = StatusCode
     .NOT_IMPLEMENTED
     .newException(s"${what} are not supported by this runner; use the JVM wvlet CLI instead")
@@ -241,6 +250,7 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
     def report(r: QueryResult): QueryResult =
       if !r.isEmpty then
         results += r
+        onResult(r)
         // Update the last result only when there is no error
         if r.isSuccessfulQueryResult then
           // TODO Add a unique name to the last result
@@ -432,7 +442,7 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
             }
           }
         val logicalPlanString = plan.pp
-        println(s"\n${logicalPlanString}")
+        printOutput(s"\n${logicalPlanString}")
         QueryResult.empty
       case s: ShowQuery =>
         context.findTermSymbolByName(s.name.fullName) match
@@ -450,7 +460,7 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
                       .mkString("\n")
 
                     // TODO Report query in the provided output
-                    println(query)
+                    printOutput(query)
                   case _ =>
               // TODO Support SelectAsAlias, already resolved models, etc.
               case _ =>

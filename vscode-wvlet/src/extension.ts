@@ -1,11 +1,12 @@
 import * as path from 'path';
-import { ExtensionContext } from 'vscode';
+import { ExtensionContext, workspace } from 'vscode';
 import {
   LanguageClient,
   LanguageClientOptions,
   ServerOptions,
   TransportKind,
 } from 'vscode-languageclient/node';
+import { registerQueryRunner } from './query';
 
 let client: LanguageClient | undefined;
 
@@ -22,7 +23,15 @@ export function activate(context: ExtensionContext): void {
   };
 
   const clientOptions: LanguageClientOptions = {
-    documentSelector: [{ scheme: 'file', language: 'wvlet' }],
+    documentSelector: [
+      { scheme: 'file', language: 'wvlet' },
+      { scheme: 'untitled', language: 'wvlet' },
+    ],
+    middleware: {
+      // Queries don't run in Restricted Mode, so there is nothing to offer
+      provideCodeLenses: (document, token, next) =>
+        workspace.isTrusted ? next(document, token) : [],
+    },
   };
 
   client = new LanguageClient(
@@ -33,6 +42,7 @@ export function activate(context: ExtensionContext): void {
   );
 
   client.start();
+  registerQueryRunner(context);
 }
 
 export function deactivate(): Thenable<void> | undefined {

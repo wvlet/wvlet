@@ -35,7 +35,7 @@ flowchart LR
 | `wvlet-server`, `wvlet-http-server`, `wvlet-client` | JVM (+JS, Native client) | HTTP API server and client |
 | `wvlet-ui`, `wvlet-ui-main`, `wvlet-ui-playground` | JS | Scala.js + uni-dom/uni-ui: the server web UI's screens and shared Monaco facade, the Vite app `wvlet server` serves, and the playground |
 | `sdks/` | Node, Python, TS | npm CLI (`@wvlet/cli`), Python and TypeScript SDKs |
-| `vscode-wvlet`, `prismjs-wvlet`, `highlightjs-wvlet`, `website` | JS | Editor extension, syntax highlighters, docs site |
+| `vscode-wvlet`, `prismjs-wvlet`, `highlightjs-wvlet`, `website` | JS | Editor extension (language server and query runner), syntax highlighters, docs site |
 | `wvlet-stdlib` | `.wv` | Standard function library ([design](design/stdlib.md)) |
 | `spec/`, `wvlet-spec` | — | Spec-driven test cases and their runners ([design](design/testing.md)) |
 | `formal/` | Lean 4 | Machine-checked models replayed by conformance tests ([design](design/formal-verification.md)) |

@@ -14,6 +14,15 @@ const compilerBundle = path.resolve(
   __dirname,
   '../sdks/typescript/lib/main.js'
 );
+// The query runner (src/worker.ts) likewise needs the engine's bundle
+const runnerBundle = path.resolve(__dirname, 'lib/main.js');
+if (!fs.existsSync(runnerBundle)) {
+  console.error(
+    `ERROR: Scala.js query runner bundle not found: ${runnerBundle}\n` +
+      'Build it first with: ./sbt "vscodeRunner/fullLinkJS" (from the repository root)'
+  );
+  process.exit(1);
+}
 if (!fs.existsSync(compilerBundle)) {
   console.error(
     `ERROR: Scala.js compiler bundle not found: ${compilerBundle}\n` +
@@ -25,7 +34,8 @@ if (!fs.existsSync(compilerBundle)) {
 
 // The Scala.js compiler bundle (sdks/typescript/lib/main.js) statically imports
 // `koffi`, the native FFI used only by the DuckDB query connector. The language
-// server never executes queries, so that binding is never referenced. Bundling
+// server never executes queries, and the query runner executes only on the
+// in-process engine, so that binding is never referenced. Bundling
 // koffi as CJS breaks it (its `createRequire(import.meta.url)` resolves to
 // undefined, and its native `.node` addons cannot be inlined). Replace koffi
 // with an empty stub so the bundle stays self-contained and side-effect free.
@@ -67,16 +77,30 @@ const serverConfig = {
   plugins: [stubKoffiPlugin],
 };
 
+// The query runner's process and its worker thread, which loads the engine
+/** @type {import('esbuild').BuildOptions} */
+const runnerConfig = {
+  entryPoints: ['src/runner.ts', 'src/worker.ts'],
+  bundle: true,
+  outdir: 'out',
+  format: 'cjs',
+  platform: 'node',
+  target: 'node22',
+  plugins: [stubKoffiPlugin],
+};
+
 async function build() {
   if (isWatch) {
     const extCtx = await esbuild.context(extensionConfig);
     const srvCtx = await esbuild.context(serverConfig);
-    await Promise.all([extCtx.watch(), srvCtx.watch()]);
+    const runCtx = await esbuild.context(runnerConfig);
+    await Promise.all([extCtx.watch(), srvCtx.watch(), runCtx.watch()]);
     console.log('Watching for changes...');
   } else {
     await Promise.all([
       esbuild.build(extensionConfig),
       esbuild.build(serverConfig),
+      esbuild.build(runnerConfig),
     ]);
     console.log('Build complete.');
   }

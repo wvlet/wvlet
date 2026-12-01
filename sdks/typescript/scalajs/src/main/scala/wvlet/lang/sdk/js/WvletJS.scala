@@ -21,6 +21,7 @@ import wvlet.lang.compiler.lsp.CompletionItem
 import wvlet.lang.compiler.lsp.CompletionProvider
 import wvlet.lang.compiler.lsp.DefinitionProvider
 import wvlet.lang.compiler.lsp.HoverProvider
+import wvlet.lang.compiler.query.QuerySelector
 import wvlet.lang.compiler.typer.TyperError
 import wvlet.lang.model.plan.*
 import wvlet.uni.weaver.Weaver
@@ -319,6 +320,38 @@ object WvletJS:
     summon[Weaver[List[LspSymbol]]].toJson(symbols.toList)
 
   end getDocumentSymbols
+
+  /**
+    * List the statements an editor can run. Uses parse-only mode for speed.
+    * @param content
+    *   The Wvlet source code
+    * @return
+    *   JSON array of 1-based ranges [{name, kind, startLine, startColumn, endLine, endColumn}], or
+    *   the JSON literal `null` when the source doesn't parse
+    */
+  @JSExport
+  def getRunnableStatements(content: String): String =
+    val unit = CompilationUnit.fromWvletString(content)
+    try
+      val plan       = ParserPhase.parseOnly(unit)
+      val src        = unit.sourceFile
+      val statements = QuerySelector
+        .runnableStatements(plan)
+        .map { (s, span) =>
+          LspSymbol(
+            name = s.nodeName,
+            kind = LspSymbolKind.Function,
+            startLine = src.offsetToLine(span.start) + 1,
+            startColumn = src.offsetToColumn(span.start),
+            endLine = src.offsetToLine(span.end) + 1,
+            endColumn = src.offsetToColumn(span.end)
+          )
+        }
+      given Weaver[LspSymbol] = Weaver.of[LspSymbol]
+      summon[Weaver[List[LspSymbol]]].toJson(statements)
+    catch
+      case _: Throwable =>
+        "null"
 
   /**
     * Compute code completion candidates for the given source at the given cursor position.
