@@ -118,6 +118,8 @@ class HeldTableTest extends UniTest:
     .recover { case e: Throwable =>
       e.getMessage
     }
+    // uni passes an error on below a lock, where a thread must not start another load
+    .flatMap(m => Rx.delay(1, java.util.concurrent.TimeUnit.MILLISECONDS).map(_ => m))
 
   Seq("position deletes" -> v2, "deletion vectors" -> v3).foreach { (label, properties) =>
     test(s"should read a table of several files with ${label}") {

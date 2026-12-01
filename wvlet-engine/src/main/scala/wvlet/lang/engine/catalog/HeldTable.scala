@@ -28,6 +28,7 @@ import wvlet.uni.rx.Rx
 import wvlet.uni.rx.RxParallel
 
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.TimeUnit
 import scala.collection.mutable
 import scala.util.control.NonFatal
 
@@ -72,6 +73,10 @@ object HeldTable:
 
   /** The most files of a table, those of the metadata included */
   val MaxFiles: Int = 1000
+
+  // RxParallel holds a lock while it passes its end on. Continue in another task, as a
+  // parallel step that starts below the lock of an earlier one can deadlock where there are threads
+  private def hop: Rx[Any] = Rx.delay(0, TimeUnit.MILLISECONDS)
 
   // Data files downloaded at a time
   private val Concurrency = 6
@@ -288,9 +293,14 @@ object HeldTable:
           checkCount(asked + data.size)
           // What the manifests say; the bytes that arrive are counted, too
           checkSize(received + data.map(f => math.max(0L, f.size)).sum)
-          RxParallel
-            .parSequenceN(Concurrency)(data.map(f => fetch(ObjectUri.parse(f.path), isData = true)))
-            .map(_ => HeldTable(tableUrl, url, synchronized(files.toMap)))
+          hop.flatMap(_ =>
+            RxParallel
+              .parSequenceN(Concurrency)(
+                data.map(f => fetch(ObjectUri.parse(f.path), isData = true))
+              )
+              .flatMap(_ => hop)
+              .map(_ => HeldTable(tableUrl, url, synchronized(files.toMap)))
+          )
         }
 
   end Loading
