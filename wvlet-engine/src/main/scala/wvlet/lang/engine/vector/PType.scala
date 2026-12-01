@@ -203,6 +203,29 @@ object PType:
       case _ =>
         AnyT
 
+  /**
+    * The type that values are compared in: their common type, with a boolean beside a number read
+    * as the integer 0 or 1, as in DuckDB. For results that only say whether values match. A column
+    * that holds the values keeps [[common]]
+    */
+  def compared(a: PType, b: PType): PType = comparedOf(Seq(a, b))
+
+  def comparedOf(types: Seq[PType]): PType =
+    val isFlags =
+      types.contains(Bool) && types.exists(_.isNumeric) &&
+        types.forall(t => t == Bool || t == Null || t.isNumeric)
+    if isFlags then
+      types
+        .map {
+          case Bool =>
+            Int32
+          case t =>
+            t
+        }
+        .reduce(common)
+    else
+      types.reduce(common)
+
   /** The smallest decimal holding every value of both decimals */
   def decimalUnion(x: Decimal, y: Decimal): Decimal =
     val scale = math.max(x.scale, y.scale)

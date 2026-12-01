@@ -508,10 +508,10 @@ trait PlannerAggregations:
         computed.flatMap { (rows, b, bt) =>
           val g = SharedGroups(key, canonKeys, canonCall, gSchema, rows)
           // The subquery's values in a type both sides compare in, as `bindInSubquery` does
-          val vt     = PType.common(tType, bt)
-          val col    = Kernels.castTo(b.columns(0), vt)
+          val vt     = PType.compared(tType, bt)
+          val col    = Kernels.comparedIn(b.columns(0), vt)
           val set    = (0 until b.size).map(col.get).filter(_ != null).toSet
-          val target = castExpr(ColRef(t, tType, gSchema(t).name), vt)
+          val target = comparedIn(ColRef(t, tType, gSchema(t).name), vt)
           SharedGroups
             .merge(g, baseKeys, calls, ids)
             .filter(_ => vt != PType.Float64)

@@ -294,10 +294,17 @@ trait PlannerSubqueries:
     val bound = pairs.map { (l, r) =>
       val le = lb.bind(l)
       val re = rb.bind(r)
-      val t  = PType.common(le.ptype, re.ptype)
-      (castExpr(le, t), castExpr(re, t))
+      val t  = PType.compared(le.ptype, re.ptype)
+      (comparedIn(le, t), comparedIn(re, t))
     }
     (bound.map(_._1).toIndexedSeq, bound.map(_._2).toIndexedSeq)
+
+  /** `e` in the type [[PType.compared]] gave: a boolean beside a number is an integer first */
+  private[engine] def comparedIn(e: VExpr, t: PType): VExpr =
+    if e.ptype == PType.Bool && t.isNumeric then
+      castExpr(castExpr(e, PType.Int32), t)
+    else
+      castExpr(e, t)
 
   private[engine] def castExpr(e: VExpr, t: PType): VExpr =
     if e.ptype == t then
@@ -391,14 +398,17 @@ trait PlannerSubqueries:
             vs.size
         )
         val target = lb.bind(a)
-        val t      = PType.common(target.ptype, vs(valueIdx).ptype)
-        val x      = castExpr(target, t)
+        val t      = PType.compared(target.ptype, vs(valueIdx).ptype)
+        val x      = comparedIn(target, t)
         if !negate then
-          val y = castExpr(ColRef(valueIdx, vs(valueIdx).ptype, vs(valueIdx).name), t)
+          val y = comparedIn(ColRef(valueIdx, vs(valueIdx).ptype, vs(valueIdx).name), t)
           join(valued, JoinKind.Semi, x +: lk, y +: rk, residual(vs))
         else
           // The value over p ++ body, as the residual reads it
-          val y = castExpr(ColRef(outer.size + valueIdx, vs(valueIdx).ptype, vs(valueIdx).name), t)
+          val y = comparedIn(
+            ColRef(outer.size + valueIdx, vs(valueIdx).ptype, vs(valueIdx).name),
+            t
+          )
           val same = OrExpr(
             OrExpr(Compare(CmpOp.Eq, x, y), IsNullExpr(x, negate = false)),
             IsNullExpr(y, negate = false)
@@ -464,10 +474,12 @@ trait PlannerSubqueries:
       )
     )
     val outerKeys = pairs.map(p => ob.bind(p._2)).toIndexedSeq
-    val lk = outerKeys.zip(innerKeys).map((o, i) => castExpr(o, PType.common(o.ptype, i.ptype)))
+    val lk = outerKeys.zip(innerKeys).map((o, i) => comparedIn(o, PType.compared(o.ptype, i.ptype)))
     val rk = innerKeys
       .indices
-      .map(i => castExpr(aggCtx.keyRef(i), PType.common(outerKeys(i).ptype, innerKeys(i).ptype)))
+      .map(i =>
+        comparedIn(aggCtx.keyRef(i), PType.compared(outerKeys(i).ptype, innerKeys(i).ptype))
+      )
     val joined = b.join(outer, proj, JoinKind.Left, lk, rk, None, buildLeft = false)
     val empty  =
       if aggCtx.callsAggregate then
@@ -718,10 +730,10 @@ trait PlannerSubqueries:
     requireOneColumn(op.schema.size)
     val b      = Operator.materialize(op)
     val target = binder.bind(a)
-    val t      = PType.common(target.ptype, op.schema(0).ptype)
-    val col    = Kernels.castTo(b.columns(0), t)
+    val t      = PType.compared(target.ptype, op.schema(0).ptype)
+    val col    = Kernels.comparedIn(b.columns(0), t)
     val values = (0 until b.size).map(col.get)
-    InList(castExpr(target, t), values.filter(_ != null).toSet, values.contains(null), negate)
+    InList(comparedIn(target, t), values.filter(_ != null).toSet, values.contains(null), negate)
 
   /** (a, b) [NOT] IN (subquery) over an uncorrelated subquery, with SQL NULL semantics */
   def bindTupleInSubquery(
@@ -737,8 +749,8 @@ trait PlannerSubqueries:
         .newException(s"Tuple size mismatch: ${tuple.size} vs ${op.schema.size} subquery columns")
     val b       = Operator.materialize(op)
     val targets = tuple.map(binder.bind)
-    val types   = targets.indices.map(i => PType.common(targets(i).ptype, op.schema(i).ptype))
-    val cols    = types.indices.map(i => Kernels.castTo(b.columns(i), types(i)))
+    val types   = targets.indices.map(i => PType.compared(targets(i).ptype, op.schema(i).ptype))
+    val cols    = types.indices.map(i => Kernels.comparedIn(b.columns(i), types(i)))
     val rows    = (0 until b.size).map(r => cols.map(_.get(r)))
     val exact   = rows.filter(_.forall(_ != null)).toSet
     // The subquery's text, as bindings of it may read other rows (random(), a limit)
@@ -749,7 +761,7 @@ trait PlannerSubqueries:
       else
         "tuple_in"
       ,
-      targets.indices.map(i => castExpr(targets(i), types(i))),
+      targets.indices.map(i => comparedIn(targets(i), types(i))),
       PType.Bool,
       KeyedFn.ofSubquery(key) { a =>
         val t       = a.toIndexedSeq

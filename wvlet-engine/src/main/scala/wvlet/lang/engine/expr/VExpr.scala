@@ -1176,6 +1176,13 @@ object Kernels:
       k += 1
     o
 
+  /** `v` in the type [[PType.compared]] gave: a boolean beside a number is an integer first */
+  def comparedIn(v: Vec, to: PType): Vec =
+    if v.ptype == PType.Bool && to.isNumeric then
+      castTo(castTo(v, PType.Int32), to)
+    else
+      castTo(v, to)
+
   def castTo(v: Vec, to: PType): Vec =
     if v.ptype == to then
       v
