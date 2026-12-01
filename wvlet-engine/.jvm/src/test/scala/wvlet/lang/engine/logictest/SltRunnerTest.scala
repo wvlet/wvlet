@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.logictest
 
+import wvlet.lang.engine.generated.DifferentialRunner
 import wvlet.uni.test.UniTest
 
 /** The suite itself: what it reads, what it skips, and that it can fail */
@@ -704,6 +705,18 @@ class SltRunnerTest extends UniTest:
     SltKnown.key(r.copy(sql = "select 2")) == SltKnown.key(r) shouldBe false
     SltKnown.key(r.copy(outcome = SltOutcome.Differs("y"))) == SltKnown.key(r) shouldBe false
     SltKnown.causeOf(r) shouldBe None
+  }
+
+  test("tell an error the same way however long its paths are") {
+    def told(folder: String) = SltRunner.normalized(
+      DifferentialRunner.messageOf(
+        Exception(
+          s"Failed to read file \"/${folder}/a.parquet\": schema mismatch in glob: a column"
+        )
+      )
+    )
+    told("tmp") shouldContain "schema mismatch in glob: a column"
+    told("x" * 190) shouldBe told("tmp")
   }
 
 end SltRunnerTest

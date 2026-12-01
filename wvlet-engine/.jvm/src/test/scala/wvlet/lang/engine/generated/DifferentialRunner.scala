@@ -573,7 +573,8 @@ object DifferentialRunner:
     .linesIterator
     .take(1)
     .mkString
-    .take(200)
+    // Not shorter: the paths in a message differ in length by machine
+    .take(2000)
 
   private def duckdbClass(name: String): Option[String] =
     name.takeWhile(_ != '(').toUpperCase match
