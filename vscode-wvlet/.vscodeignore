@@ -11,3 +11,12 @@ package-lock.json
 tsconfig.json
 esbuild.js
 ../**
+
+lib/
+scalajs/
+scripts/
+
+test.wv
+test-syntax.wv
+BUILD.md
+DEVELOPMENT.md

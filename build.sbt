@@ -115,6 +115,7 @@ lazy val jsProjects: Seq[ProjectReference] = Seq(
   uiMain,
   playground,
   sdkJs,
+  vscodeRunner,
   cliCore.js
 )
 
@@ -801,6 +802,27 @@ lazy val sdkJs = project
       }
   )
   .dependsOn(lang.js)
+
+// The VS Code extension's query runner: the in-process engine in a worker, linked apart from sdkJs
+// so that the language server doesn't load the engine
+lazy val vscodeRunner = project
+  .in(file("vscode-wvlet/scalajs"))
+  .enablePlugins(ScalaJSPlugin)
+  .settings(
+    buildSettings,
+    noPublish,
+    ideSkipProject := false,
+    name           := "wvlet-vscode-runner",
+    libraryDependencies += scalajsJavaSecureRandom,
+    scalaJSLinkerConfig ~= {
+      _.withModuleKind(ModuleKind.ESModule)
+    },
+    Compile / fastLinkJS / scalaJSLinkerOutputDirectory :=
+      (ThisBuild / baseDirectory).value / "vscode-wvlet" / "lib",
+    Compile / fullLinkJS / scalaJSLinkerOutputDirectory :=
+      (ThisBuild / baseDirectory).value / "vscode-wvlet" / "lib"
+  )
+  .dependsOn(runner.js)
 
 // Cross-platform wvlet CLI surface. Same `version` / `compile` / `to_wvlet` / `run` commands
 // across JVM, Node.js, and Scala Native. Depends on wvlet-runner's SHARED sources only

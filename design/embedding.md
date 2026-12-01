@@ -16,7 +16,17 @@ This page owns the public API for running Wvlet queries in an application's proc
 - `TableRows.positionalRows` carries rows by position when column names repeat, since its name-keyed maps keep only one value per name. The session fills it only then.
 - `WvletEmbedResult.toJson` is the document the C and SDK bindings return; change its shape only with a version bump of every binding.
 
+## Editor sessions
+
+- `EditorSession` (`wvlet.lang.runner.editor`) runs an editor's text for the VS Code extension (`vscode-wvlet/scalajs`). It keeps the engine session between runs, but compiles fresh units and releases them after each one, so edited definitions take effect; a unit left in the compiler would hide them.
+- The edited text replaces its saved copy, and a broken file elsewhere fails only the queries that use it.
+- It picks a statement strictly: a cursor on no statement runs nothing, unlike `QuerySelector.selectQuery`, which falls back to the whole file. `QuerySelector.runnableStatements` decides both the editor's Run links and the selection.
+- `BasePlanExecutor.onResult` reports results as they are produced, so those before a failure are shown. Cells are display strings, since JSON numbers lose the digits of large integers.
+- The engine runs in a worker thread of a process of its own (`vscode-wvlet/src/runner.ts`), which cancels a query through the `QueryCancel` flag. Only the user's Force Stop ends the process, which drops in-memory tables. `EditorResponse` and `vscode-wvlet/src/protocol.ts` mirror each other.
+
 ## Gates
+
+- `./sbt "runnerJVM/testOnly *EditorSessionTest"` and `runnerJS/testOnly *EditorSessionTest`, and `node vscode-wvlet/scripts/runner-smoke.mjs vscode-wvlet/out/runner.js` after building the extension.
 
 - `./sbt "runnerJVM/testOnly wvlet.lang.embedded.*"`: the API cases, the Java usage (`.jvm/src/test/java`, mirrored in the bindings page), and DuckDB conformance over spec/tpch queries on `spec/tpch/data`.
 - A change to shared runner code compiles on `runnerJS/compile` and `runnerNative/compile`.

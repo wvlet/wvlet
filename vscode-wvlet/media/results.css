@@ -1,0 +1,127 @@
+body {
+  padding: 0 12px 12px;
+  color: var(--vscode-foreground);
+  font-family: var(--vscode-font-family);
+  font-size: var(--vscode-font-size);
+}
+header {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  padding: 6px 0;
+  background: var(--vscode-panel-background);
+}
+header:empty {
+  display: none;
+}
+.state {
+  font-weight: 600;
+}
+.state.failed,
+.failed .label {
+  color: var(--vscode-errorForeground);
+}
+.detail,
+.footer,
+.type,
+td.null,
+.index {
+  color: var(--vscode-descriptionForeground);
+}
+button {
+  padding: 2px 10px;
+  border: none;
+  border-radius: 2px;
+  color: var(--vscode-button-foreground);
+  background: var(--vscode-button-background);
+  font: inherit;
+  cursor: pointer;
+}
+button:hover {
+  background: var(--vscode-button-hoverBackground);
+}
+button:focus-visible,
+a:focus-visible {
+  outline: 1px solid var(--vscode-focusBorder);
+}
+section.table {
+  margin-bottom: 12px;
+}
+.scroll {
+  overflow: auto;
+  max-height: calc(100vh - 70px);
+  width: fit-content;
+  max-width: 100%;
+}
+table {
+  border-collapse: separate;
+  border-spacing: 0;
+  font-family: var(--vscode-editor-font-family);
+  font-size: var(--vscode-editor-font-size);
+}
+th,
+td {
+  padding: 2px 10px;
+  max-width: 480px;
+  overflow: hidden;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: pre;
+  border-bottom: 1px solid var(--vscode-panel-border);
+}
+th {
+  position: sticky;
+  top: 0;
+  background: var(--vscode-panel-background);
+}
+th .type {
+  font-size: 0.85em;
+  font-weight: normal;
+}
+.numeric {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+td.null {
+  font-style: italic;
+}
+.index {
+  text-align: right;
+  user-select: none;
+}
+tbody tr:hover td {
+  background: var(--vscode-list-hoverBackground);
+}
+.footer {
+  padding: 4px 0;
+}
+.message {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  padding: 4px 0;
+}
+.message .label {
+  font-weight: 600;
+}
+.message .text {
+  white-space: pre-wrap;
+  font-family: var(--vscode-editor-font-family);
+}
+.passed .label {
+  color: var(--vscode-testing-iconPassed);
+}
+.warning .label {
+  color: var(--vscode-editorWarning-foreground);
+}
+a {
+  color: var(--vscode-textLink-foreground);
+}
+pre {
+  white-space: pre-wrap;
+  font-family: var(--vscode-editor-font-family);
+}

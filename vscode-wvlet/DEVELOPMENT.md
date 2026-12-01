@@ -21,9 +21,14 @@ Example:
 ## Build and Test
 
 ```bash
+# Build the language server's and the query runner's Scala.js bundles
+./sbt "sdkJs/fastLinkJS; vscodeRunner/fullLinkJS"
+
 # Package the extension
 pnpm --filter wvlet run package
 ```
+
+Try it with `code --extensionDevelopmentPath=$PWD/vscode-wvlet <folder>`, and run the packaged query runner's checks with `node vscode-wvlet/scripts/runner-smoke.mjs vscode-wvlet/out/runner.js`.
 
 ## LSP Corpus Smoke Test
 

@@ -13,7 +13,8 @@ Pushing a tag `vX.Y.Z` publishes all artifacts, including the npm packages and t
 - The tag version must equal `vscode-wvlet/package.json`. Bump it, plus its CHANGELOG, in the release commit, or the publish job fails.
 - A suffixed tag (e.g. `v2026.4.0-rc1`) publishes the extension as a Marketplace pre-release; plain tags publish stable.
 - Versions already on the Marketplace are skipped, so re-running a tag pipeline is safe.
-- Every build smoke-tests the packaged vsix over LSP stdio (`vscode-wvlet/scripts/lsp-smoke.mjs`) before it can be published. Never bypass this gate.
+- The vsix holds two Scala.js bundles: the language server's compiler (`sdkJs/fastLinkJS`) and the query runner's engine (`vscodeRunner/fullLinkJS`). They are separate so that the language server doesn't load the engine.
+- Every build smoke-tests the packaged vsix before it can be published: the language server over LSP stdio (`vscode-wvlet/scripts/lsp-smoke.mjs`), and the query runner by running queries (`vscode-wvlet/scripts/runner-smoke.mjs`). Never bypass these gates.
 - Out-of-band extension releases run the "VS Code" workflow dispatch with `publish=true`; a patch other than 0 publishes as a pre-release.
 
 The Python wheels (`.github/workflows/python-publish.yml`) package the newest `wvc-lib` artifact from a full-matrix `native.yml` run on main, which runs nightly or on dispatch (see [CI runner budget](testing.md#ci-runner-budget)). If `wvc-lib` or its dependencies changed since the last nightly run, run `gh workflow run native.yml --ref main` and wait for it to pass before pushing the tag.

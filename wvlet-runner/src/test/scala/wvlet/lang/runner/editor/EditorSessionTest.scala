@@ -1,0 +1,178 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.runner.editor
+
+import wvlet.lang.api.LinePosition
+import wvlet.lang.compiler.SourceIO
+import wvlet.uni.io.FileSystem
+import wvlet.uni.io.IOPath
+import wvlet.uni.test.UniTest
+import wvlet.uni.util.ULID
+
+class EditorSessionTest extends UniTest:
+
+  private def withFolder[A](files: (String, String)*)(body: (EditorSession, String) => A): A =
+    val dir = s"target/editor-test/${ULID.newULIDString}"
+    FileSystem.createDirectoryIfNotExists(IOPath.parse(dir))
+    files.foreach((name, text) => SourceIO.writeString(s"${dir}/${name}", text))
+    val session = EditorSession(dir, Some(dir))
+    try body(session, dir)
+    finally session.close()
+
+  private def rows(r: EditorResponse) = r
+    .outputs
+    .filter(_.kind == "table")
+    .map(_.rows.map(_.flatten))
+
+  extension (s: EditorSession)
+    private def all(text: String, path: String = "untitled.wv", maxRows: Int = 100) = s.run(
+      text,
+      path,
+      None,
+      maxRows
+    )
+
+    private def at(line: Int, text: String) = s.run(
+      text,
+      "untitled.wv",
+      Some(LinePosition(line, 1)),
+      100
+    )
+
+  test("run only the statement at the cursor, with the vals above it") {
+    withFolder() { (s, _) =>
+      val text = "val x = 5\n\nselect x as a\n\nfrom [[2]] as t(b)\n"
+      val r1   = s.at(3, text)
+      r1.status shouldBe "done"
+      rows(r1) shouldBe List(List(List("5")))
+      rows(s.at(5, text)) shouldBe List(List(List("2")))
+    }
+  }
+
+  test("run nothing when the cursor is on no statement or on a definition") {
+    withFolder() { (s, _) =>
+      val text = "-- a comment\n\n\nmodel m = {\n  select 1 as a\n}\n\n\nfrom m\nsave to t1\n"
+      Seq(1, 2, 4).foreach { line =>
+        s.at(line, text).status shouldBe "empty"
+      }
+      // Nothing was saved
+      s.all("from t1").status shouldBe "error"
+    }
+  }
+
+  test("run a save with the cursor on any of its lines") {
+    withFolder() { (s, _) =>
+      Seq(1, 2, 3).foreach { line =>
+        s.at(line, s"from [[${line}]] as t(a)\nselect a\nsave to t1\n").status shouldBe "done"
+        rows(s.all("from t1")) shouldBe List(List(List(line.toString)))
+      }
+    }
+  }
+
+  test("link an error without a location to its statement") {
+    withFolder() { (s, _) =>
+      val e =
+        s.at(3, "from [[1]] as t(a)\n\nfrom [[1]] as t(a)\nselect no_such_column").outputs.last
+      e.kind shouldBe "error"
+      e.line shouldBe 3
+    }
+  }
+
+  test("see edited definitions on the next run, and keep saved tables") {
+    withFolder() { (s, _) =>
+      rows(s.all("val x = 1\nselect x as a")) shouldBe List(List(List("1")))
+      rows(s.all("val x = 2\nselect x as a")) shouldBe List(List(List("2")))
+      rows(s.all("model m = {\n  select 1 as a\n}\nfrom m")) shouldBe List(List(List("1")))
+      rows(s.all("model m = {\n  select 2 as a\n}\nfrom m")) shouldBe List(List(List("2")))
+      s.all("select 7 as a\nsave to t1").status shouldBe "done"
+      rows(s.all("from t1")) shouldBe List(List(List("7")))
+    }
+  }
+
+  test("run the edited text in place of its saved copy") {
+    withFolder(
+      "a.wv" -> "model m = {\n  select 1 as a\n}\n",
+      "b.wv" -> "model n = {\n  select 10 as a\n}\n"
+    ) { (s, dir) =>
+      val edited = "model m = {\n  select 2 as a\n}\nfrom m"
+      rows(s.all(edited, s"${dir}/a.wv")) shouldBe List(List(List("2")))
+      rows(s.all("from n", s"${dir}/a.wv")) shouldBe List(List(List("10")))
+      // A change of another file takes effect, too
+      SourceIO.writeString(s"${dir}/b.wv", "model n = {\n  select 20 as a\n}\n")
+      rows(s.all("from n", s"${dir}/a.wv")) shouldBe List(List(List("20")))
+    }
+  }
+
+  test("ignore a broken file that the query doesn't use") {
+    withFolder(
+      "ok.wv"     -> "model m = {\n  select 1 as a\n}\n",
+      "broken.wv" -> "model x = {\n  from ("
+    ) { (s, _) =>
+      rows(s.all("from m")) shouldBe List(List(List("1")))
+      val r = s.all("from x")
+      r.status shouldBe "error"
+      r.brokenFiles.mkString shouldContain "broken.wv"
+    }
+  }
+
+  test("read a file relative to the base folder") {
+    withFolder("data.csv" -> "id,name\n1,a\n2,b\n") { (s, _) =>
+      rows(s.all("from 'data.csv'\nwhere id = 2\nselect name")) shouldBe List(List(List("b")))
+    }
+  }
+
+  test("return tests, debug tables, and the results before an error in order") {
+    withFolder() { (s, _) =>
+      val r = s.all("select 1 as a\ntest _.size should be 1\ntest _.size should be 2\n")
+      r.outputs.map(o => (o.kind, o.passed)) shouldBe
+        List("table" -> false, "test" -> true, "test" -> false)
+      r.outputs.last.line shouldBe 3
+
+      val e = s.all("select 1 as a\n\nfrom 'no_such_file.csv'\n")
+      e.status shouldBe "error"
+      e.outputs.last.kind shouldBe "error"
+    }
+  }
+
+  test("report the location of a syntax error") {
+    withFolder() { (s, _) =>
+      val r = s.all("select 1 as a\nwhere (\n", "/w/q.wv")
+      r.status shouldBe "error"
+      r.outputs.last.path shouldBe Some("/w/q.wv")
+      (r.outputs.last.line > 0) shouldBe true
+    }
+  }
+
+  test("cut rows at the limit") {
+    withFolder() { (s, _) =>
+      val t = s.all("from [[1], [2], [3]] as t(a)", maxRows = 2).outputs.head
+      t.rows.size shouldBe 2
+      t.truncated shouldBe true
+    }
+  }
+
+  test("keep every digit of a long, and NULL apart from text") {
+    withFolder() { (s, _) =>
+      val r = s.all("select 9007199254740993 as a, null as b, 'null' as c").outputs.head
+      r.rows shouldBe List(List(Some("9007199254740993"), None, Some("null")))
+    }
+  }
+
+  test("return the text of a command that prints") {
+    withFolder() { (s, _) =>
+      s.all("explain from [[1]] as t(a)").outputs.map(_.kind) shouldBe List("text")
+    }
+  }
+
+end EditorSessionTest

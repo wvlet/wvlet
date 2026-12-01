@@ -1,12 +1,51 @@
 package wvlet.lang.compiler.query
 
 import wvlet.lang.api.LinePosition
+import wvlet.lang.api.Span
 import wvlet.lang.api.v1.query.QuerySelection
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.model.expr.NameExpr
 import wvlet.lang.model.plan.*
 
 object QuerySelector:
+
+  /** Whether running a statement does something by itself, unlike a definition */
+  def isRunnable(stmt: LogicalPlan): Boolean =
+    stmt match
+      case _: ForLoop =>
+        true
+      case _: LanguageStatement =>
+        false
+      case _: TopLevelStatement =>
+        true
+      case _ =>
+        false
+
+  /**
+    * The statements of a parsed unit that an editor offers to run, in source order, each with the
+    * range of its text. The statement's own span can be shorter: that of a save starts at `save`
+    *
+    * @param plan
+    *   the unresolved plan, since a resolved one can hold spans of other files
+    */
+  def runnableStatements(plan: LogicalPlan): List[(LogicalPlan, Span)] =
+    plan match
+      case p: PackageDef =>
+        p.statements
+          .filter(s => isRunnable(s) && s.span.exists)
+          .map { s =>
+            var range = s.span
+            s.traverse {
+              case child if child.span.exists =>
+                range = Span.within(
+                  range.start.min(child.span.start),
+                  range.end.max(child.span.end)
+                )
+            }
+            s -> range
+          }
+      case other =>
+        Nil
 
   def selectQuery(
       unit: CompilationUnit,

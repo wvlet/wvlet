@@ -11,6 +11,7 @@ import {
   SymbolKind,
   Range,
   Position,
+  CodeLens,
   CompletionItem,
   CompletionItemKind,
   Hover,
@@ -100,6 +101,7 @@ connection.onInitialize((params: InitializeParams): InitializeResult => {
       },
       hoverProvider: true,
       definitionProvider: true,
+      codeLensProvider: {},
     },
   };
 });
@@ -207,6 +209,45 @@ connection.onDocumentSymbol(async (params) => {
     );
     return [];
   }
+});
+
+// The last lenses of each document. They stay while the text doesn't parse, so that the lines
+// don't jump as the user types
+const lastLenses = new Map<string, CodeLens[]>();
+
+connection.onCodeLens(async (params): Promise<CodeLens[]> => {
+  const uri = params.textDocument.uri;
+  const document = documents.get(uri);
+  const module = await getWvletJS();
+  if (!document || !module) {
+    return [];
+  }
+  try {
+    const statements: LspSymbol[] | null = JSON.parse(
+      module.WvletJS.getRunnableStatements(document.getText())
+    );
+    if (statements) {
+      lastLenses.set(
+        uri,
+        statements.map((s) => {
+          const position = Position.create(s.startLine - 1, s.startColumn - 1);
+          return {
+            range: Range.create(position, position),
+            command: {
+              title: '$(play) Run',
+              command: 'wvlet.runStatement',
+              arguments: [uri, position.line, position.character],
+            },
+          };
+        })
+      );
+    }
+  } catch (e) {
+    connection.console.error(
+      `Code lens error: ${e instanceof Error ? e.message : String(e)}`
+    );
+  }
+  return lastLenses.get(uri) ?? [];
 });
 
 connection.onCompletion(async (params): Promise<CompletionItem[]> => {
@@ -377,6 +418,7 @@ documents.onDidClose((event) => {
     clearTimeout(timer);
     validationTimers.delete(event.document.uri);
   }
+  lastLenses.delete(event.document.uri);
   connection.sendDiagnostics({ uri: event.document.uri, diagnostics: [] });
 });
 

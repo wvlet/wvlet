@@ -44,6 +44,13 @@ export interface WvletJSType {
   getDocumentSymbols(content: string): string;
 
   /**
+   * List the statements an editor can run
+   * @param content The Wvlet source code
+   * @returns JSON array of 1-based ranges ({name, kind, startLine, startColumn, endLine, endColumn}), or the literal `null` when the source doesn't parse
+   */
+  getRunnableStatements(content: string): string;
+
+  /**
    * Compute code completion candidates for a Wvlet source at the given cursor position as JSON
    * @param content The Wvlet source code
    * @param line 1-based line number of the cursor

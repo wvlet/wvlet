@@ -5,7 +5,7 @@ sidebar_position: 8
 
 # VS Code Extension
 
-The Wvlet extension provides syntax highlighting and language support for `.wv` files in Visual Studio Code.
+The Wvlet extension provides syntax highlighting, language support, and query execution for `.wv` files in Visual Studio Code.
 
 ## Installation
 
@@ -22,7 +22,35 @@ Install from the [VS Code Marketplace](https://marketplace.visualstudio.com/item
 - **Document Outline**: Models, types, vals, and flows appear in the outline view
 - **Code Completion**: Context-aware suggestions as you type
 - **Hover Information**: Type and schema details when you hover over models and columns
+- **Run Queries**: Run a query and see its rows below the editor, with nothing else to install
 - **Go to Definition**: Jump from a model or type reference to its definition, also across workspace files
+
+## Running Queries
+
+The extension includes the [Wvlet engine](../engines/wvlet-engine.md), so it runs queries over local Parquet, CSV, JSON, and Iceberg data without the `wvlet` command, a database, or a server. Run a query in any of these ways:
+
+- Click **Run** above the query.
+- Press `Cmd+Enter` (macOS) or `Ctrl+Enter` with the cursor in the query, or click ▶ in the editor title.
+- Choose **Run All** from the menu next to ▶ to run every statement of the file.
+
+```wvlet
+from 'sales.csv'
+group by item
+agg qty.sum as total_qty
+order by total_qty desc
+```
+
+The **Wvlet Results** view below the editor shows the rows with their column types, the results of `test` statements, and errors with a link to the line.
+
+- The text in the editor runs, including unsaved edits. Models of other `.wv` files in the workspace can be used as they are saved on disk.
+- Relative paths start at the workspace folder (the first one in a multi-root workspace), or at the file's own folder when no folder is open.
+- Tables written with `save to <table>` stay in memory for later queries until the window is closed. **Wvlet: Restart Query Session** in the Command Palette drops them.
+- **Cancel** stops a running query and keeps the session. If the query doesn't stop, **Force Stop** ends it and drops the tables in memory.
+- The view shows the first 1,000 rows of a result. Change this with the `wvlet.maxRows` setting.
+
+A query has the same access as `wvlet run`: it can read and write your files, read URLs, and read S3 with the AWS credentials of your environment. Queries run only when you run them, and not in an untrusted workspace (Restricted Mode).
+
+Queries run on the Wvlet engine. To run them on DuckDB, Trino, or Snowflake, use the [`wvlet` command](./cli.md).
 
 ## Code Completion
 
