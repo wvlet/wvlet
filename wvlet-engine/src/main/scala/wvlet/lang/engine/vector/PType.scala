@@ -118,6 +118,9 @@ object PType:
     math.max(0, scale)
   )
 
+  /** The type of unsigned 64-bit integers (UBIGINT) */
+  val UInt64: Decimal = Decimal(20, 0)
+
   /** Map a compiler DataType to the engine's physical type */
   def fromDataType(dt: DataType): PType =
     dt match

@@ -242,7 +242,7 @@ object Aggregates:
         PType.Int64
       case "bit_and" | "bit_or" | "bit_xor" =>
         argTypes.headOption match
-          case Some(t @ (PType.Int32 | PType.Int64)) =>
+          case Some(t @ (PType.Int32 | PType.Int64 | PType.UInt64)) =>
             t
           case Some(PType.Null) | None =>
             PType.Int64
@@ -1411,7 +1411,11 @@ object Aggregates:
       val v = args(0)
       if v.ptype == PType.Null then
         return
-      val a = Kernels.asLongs(v)
+      val a =
+        if ptype == PType.UInt64 then
+          unsignedBits(v, size)
+        else
+          Kernels.asLongs(v)
       var i = 0
       while i < size do
         if !v.isNull(i) then
@@ -1439,10 +1443,27 @@ object Aggregates:
           b.add(null)
         else if ptype == PType.Int32 then
           b.add(bits(g).toInt)
+        else if ptype == PType.UInt64 then
+          b.add(JBigDecimal(java.lang.Long.toUnsignedString(bits(g))))
         else
           b.add(bits(g))
         g += 1
       b.result()
+
+    // The 64 bits of each value. Other decimals than unsigned longs have none
+    private def unsignedBits(v: Vec, size: Int): Array[Long] =
+      val o = new Array[Long](size)
+      var i = 0
+      while i < size do
+        if !v.isNull(i) then
+          val x = ValueOps.toBigDecimal(v.get(i)).toBigInteger
+          if x.signum < 0 || x.bitLength > 64 then
+            throw StatusCode
+              .INVALID_ARGUMENT
+              .newException(s"${x} is out of the range of an unsigned 64-bit integer")
+          o(i) = x.longValue
+        i += 1
+      o
 
   end BitAgg
 
