@@ -92,9 +92,9 @@ object PushDownFilters extends Pass:
 
   /**
     * Rows of p for which the conditions are true: pushed down p as far as they go, or a filter over
-    * p when the pass is disabled. With `throughFilters`, they also move below the filters directly
-    * over aggregations in p (HAVING), along with those filters' own conjuncts (for a plan already
-    * optimized, such as a shared CTE body), instead of staying above them
+    * p when the pass is disabled. With `throughFilters`, those that can't throw also move below the
+    * filters directly over aggregations in p (HAVING), along with those filters' own conjuncts (for
+    * a plan already optimized, such as a shared CTE body), instead of staying above them
     */
   def filter(
       p: RuntimePlan,
@@ -129,17 +129,14 @@ object PushDownFilters extends Pass:
             val own = conjuncts(cond.expr).map(Conjunct(_, counts))
             if !own.forall(c => isDeterministic(c.expr)) then
               filter(f.copy(child = push(child, Nil)), conds)
-            else if throughFilters && conds.nonEmpty && child.isInstanceOf[Aggregate] then
-              // A HAVING filter: the conditions read the grouping keys, which every input row of
-              // a group shares, so they can't fail on rows the filter would have dropped
-              moved(conds)
-              push(child, own ++ conds)
-            else if throughFilters && conds.nonEmpty && throughOwnFilters &&
+            else if throughFilters &&
+              (child.isInstanceOf[Aggregate] || throughOwnFilters) &&
               conds.exists(c => Selection.isSafe(c.expr))
             then
               // A conjunct that can't throw has the same value wherever it is evaluated, so it
               // keeps the same rows below the filter. One that can stays above, where the filter
-              // drops the rows it would fail on (`x <> 0` before `y / x > 1`)
+              // (also a HAVING, which drops whole groups) drops the rows it would fail on
+              // (`x <> 0` before `y / x > 1`)
               val (safe, unsafe) = conds.partition(c => Selection.isSafe(c.expr))
               moved(safe)
               filter(push(child, own ++ safe), unsafe)
