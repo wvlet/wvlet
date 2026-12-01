@@ -674,7 +674,7 @@ class SltRunner(
           runEngine(fault(sql)) match
             case Ran.Ok(rows) =>
               SltOutcome.Accepted(
-                s"${Session.normalized(m)}; the engine has ${shownWhole(sql, rows)}"
+                s"${SltRunner.normalized(m)}; the engine has ${shownWhole(sql, rows)}"
               )
             case Ran.TimedOut =>
               SltOutcome.TimedOut
@@ -702,7 +702,7 @@ class SltRunner(
           case _ if reason.isDefined =>
             SltOutcome.Skipped(reason.get)
           case Ran.Failed(m, _) =>
-            SltOutcome.Skipped(s"DuckDB rejects what its file runs: ${Session.normalized(m)}")
+            SltOutcome.Skipped(s"DuckDB rejects what its file runs: ${SltRunner.normalized(m)}")
           case Ran.Ok(_) =>
             val types = rowsOf(s"describe ${table}").map(_(1))
             val text  = rowsOf(s"select cast(columns(*) as varchar) from ${table}")
@@ -739,9 +739,9 @@ class SltRunner(
         case Ran.TimedOut =>
           SltOutcome.TimedOut
         case Ran.Failed(m, _: WvletLangException) =>
-          SltOutcome.Rejected(Session.normalized(m))
+          SltOutcome.Rejected(SltRunner.normalized(m))
         case Ran.Failed(m, e) =>
-          SltOutcome.Crashed(Session.normalized(s"${e.getClass.getSimpleName}: ${m}"))
+          SltOutcome.Crashed(SltRunner.normalized(s"${e.getClass.getSimpleName}: ${m}"))
         case Ran.NotExpressible(m) =>
           SltOutcome.Crashed(m)
         case Ran.Ok(result) =>
@@ -795,9 +795,9 @@ class SltRunner(
             case Ran.TimedOut =>
               SltOutcome.TimedOut
             case Ran.Failed(m, _: WvletLangException) =>
-              SltOutcome.Rejected(Session.normalized(m))
+              SltOutcome.Rejected(SltRunner.normalized(m))
             case Ran.Failed(m, e) =>
-              SltOutcome.Crashed(Session.normalized(s"${e.getClass.getSimpleName}: ${m}"))
+              SltOutcome.Crashed(SltRunner.normalized(s"${e.getClass.getSimpleName}: ${m}"))
             case Ran.Ok(rows) =>
               compare(q, rows) match
                 case None =>
@@ -1088,17 +1088,17 @@ class SltRunner(
         case _ =>
           false
 
-    /** Messages that differ only in names and numbers count together */
-    def normalized(m: String): String = m
-      .replaceAll("'[^']*'|\"[^\"]*\"|`[^`]*`", "#")
-      .replaceAll("-?[0-9]+", "N")
-      .take(80)
-
   end Session
 
 end SltRunner
 
 object SltRunner:
+  /** Messages that differ only in names and numbers count together */
+  private[logictest] def normalized(m: String): String = m
+    .replaceAll("'[^']*'|\"[^\"]*\"|`[^`]*`", "#")
+    .replaceAll("-?[0-9]+", "N")
+    .take(80)
+
   /** Lines and texts of the queries of records that aren't run */
   def queries(records: Seq[SltRecord]): Seq[(Int, String)] = records.flatMap {
     case q: SltRecord.Query =>

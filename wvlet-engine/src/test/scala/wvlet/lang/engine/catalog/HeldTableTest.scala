@@ -368,6 +368,7 @@ class HeldTableTest extends UniTest:
     HeldFiles.isTable("t/metadata/v1.metadata.json") shouldBe false
     HeldFiles.isReadable("https://h/t/metadata/v1.metadata.json") shouldBe true
     HeldFiles.isReadable("https://h/t/metadata/v1.metadata.json?sig=1") shouldBe false
+    HeldFiles.isReadable("https://h/t/metadata/v1.metadata.json#x") shouldBe false
     failure(Site(mutable.Map.empty), "https://metadata/v1.metadata.json").map(
       _.nonEmpty shouldBe true
     )

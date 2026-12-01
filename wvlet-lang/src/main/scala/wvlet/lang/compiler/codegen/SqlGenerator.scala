@@ -1054,6 +1054,8 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       case t: TableInput =>
         checkRemoteAccess(t)
         selectAll(expr(t.sqlExpr), block)
+      case u: Unnest =>
+        selectAll(unnest(u), block)
       case v: Values =>
         // VALUES in FROM clause needs parentheses
         v.relationType match
@@ -1074,6 +1076,8 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           case t: TableInput =>
             checkRemoteAccess(t)
             selectAll(group(wl(expr(t.sqlExpr), "as", tableAlias)), block)
+          case u: Unnest =>
+            selectAll(group(wl(unnest(u), "as", tableAlias)), block)
           case v: Values =>
             // VALUES with alias needs parentheses
             selectAll(group(wl(paren(values(v)), "as", tableAlias)), block)
@@ -1939,6 +1943,13 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         RemoteAccess.checkReference(r.name.leafName)
         RemoteAccess.checkReference(r.name.fullName)
       case _ =>
+
+  private def unnest(u: Unnest)(using sc: SyntaxContext): Doc =
+    val call = text("unnest") + paren(cl(u.columns.map(c => expr(c))))
+    if u.withOrdinality then
+      wl(call, "with ordinality")
+    else
+      call
 
   private def selectAll(fromStmt: Doc, block: SQLBlock)(using sc: SyntaxContext): Doc =
     def renderSelect(input: Doc): Doc =

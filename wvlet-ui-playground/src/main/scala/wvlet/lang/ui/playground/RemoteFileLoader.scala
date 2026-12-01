@@ -14,6 +14,7 @@
 package wvlet.lang.ui.playground
 
 import org.scalajs.dom
+import wvlet.lang.api.UrlRedaction
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.remote.RemoteLocation
 import wvlet.lang.engine.catalog.HeldFiles
@@ -70,9 +71,9 @@ object RemoteFileLoader:
 
   private def what(url: String): String =
     if HeldFiles.isTable(url) then
-      s"the Iceberg table ${url}"
+      s"the Iceberg table ${UrlRedaction.redactUrl(url)}"
     else
-      url
+      UrlRedaction.redactUrl(url)
 
   private def fetched(url: String): Future[Unit] =
     if HeldFiles.isTable(url) then
@@ -101,7 +102,7 @@ object RemoteFileLoader:
             case _ if url == RemoteLocation.parse(table).url =>
               DownloadError(reason(e))
             case _ =>
-              DownloadError(s"its file ${url}: ${reason(e)}")
+              DownloadError(s"its file ${UrlRedaction.redactUrl(url)}: ${reason(e)}")
         )
       }
     )

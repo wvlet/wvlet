@@ -65,6 +65,56 @@ class RemoteFilesTest extends UniTest:
     r.columns.map(_.name) shouldBe Seq("x", "z")
   }
 
+  test("should read a downloaded file in a SQL query") {
+    val a   = hold("sql.csv", "x\n1\n2\n")
+    val out = engine.run(s"select sum(t.x) as s from '${a}' as t", InputMode.SQL)
+    out.error shouldBe None
+    out.result.get.rows shouldBe IndexedSeq(IndexedSeq(Some("3")))
+    out.sql shouldContain a
+    out.wvlet shouldContain s"'${a}'"
+    val b = url("sql_missing.json")
+    val q = s"select * from region where r_regionkey in (select k from '${b}')"
+    engine.run(q, InputMode.SQL).missingFiles shouldBe Seq(b)
+  }
+
+  ExampleCell
+    .all
+    .filter(_.example.path.endsWith("_files.wv"))
+    .foreach { c =>
+      test(s"should run the SQL of files page cell ${c.number}") {
+        val wv = c.run(engine)
+        val r  = engine.run(wv.sql, InputMode.SQL)
+        if r.error.isDefined then
+          fail(s"${wv.sql}\n${r.error.get}")
+        r.result.get.rows shouldBe wv.result.get.rows
+      }
+    }
+
+  test("should tell files apart by their query strings") {
+    val a = hold("q.json?v=1", "[{\"x\": 1}]")
+    val b = hold("q.json?v=2&u=a/b.csv", "[{\"x\": 2}]")
+    engine.run(s"from '${a}'").result.get.rows shouldBe IndexedSeq(IndexedSeq(Some("1")))
+    val out = engine.run(s"from '${a}' as a cross join '${b}' as b select a.x as p, b.x as q")
+    out.error shouldBe None
+    out.result.get.rows shouldBe IndexedSeq(IndexedSeq(Some("1"), Some("2")))
+  }
+
+  test("should read Parquet files that differ in their query strings only") {
+    val (a, b) = (url("p.parquet?sig=x/SECRET"), url("p.parquet?sig=2"))
+    HeldFiles.hold(a, SampleFiles.bytes("rides.parquet"))
+    HeldFiles.hold(b, "PAR1 broken".getBytes("UTF-8"))
+    def count = engine.run(s"from '${a}' select _.count as n")
+    count.error shouldBe None
+    count.result.get.rows shouldBe IndexedSeq(IndexedSeq(Some("20000")))
+    count.physicalPlan shouldNotContain "SECRET"
+    count.boundPlan shouldNotContain "SECRET"
+    count.logicalPlan shouldNotContain "SECRET"
+    engine.missingFiles(s"from '${a}'") shouldBe Nil
+    engine.missingFiles(s"from '${url("none.json?x")}'") shouldBe Seq(url("none.json?x"))
+    engine.run(s"from '${b}'").error.isDefined shouldBe true
+    count.error shouldBe None
+  }
+
   test("should show why a download failed, only for a query that reads the file") {
     val a = url("failed.json")
     HeldFiles.fail(a, "no such file")
@@ -83,7 +133,9 @@ class RemoteFilesTest extends UniTest:
 
   test("should not ask for what the engine can't read") {
     HeldFiles.isReadable("https://h/x.parquet") shouldBe true
-    HeldFiles.isReadable("https://h/x.parquet?sig=1") shouldBe false
+    HeldFiles.isReadable("https://h/x.parquet?sig=1") shouldBe true
+    HeldFiles.isReadable("https://h/x.json?a=/b.txt#c") shouldBe true
+    HeldFiles.isReadable("https://h/x?f=x.parquet") shouldBe false
     HeldFiles.isReadable("https://h/*.parquet") shouldBe false
     HeldFiles.isReadable("https://h/x.json.gz") shouldBe false
     HeldFiles.isReadable("https://h/x.txt") shouldBe false

@@ -152,7 +152,16 @@ class PlaygroundUI(state: PlaygroundState) extends RxElement:
         span("Wvlet"),
         span(cls -> "pg-brand__sub", "Playground")
       ),
-      div(cls -> "pg-header__mode", modeTabs),
+      div(
+        cls -> "pg-header__mode",
+        // A click on the current language, which is no change, cancels a switch that waits for files
+        onclick -> { (e: dom.MouseEvent) =>
+          val tab = e.target.asInstanceOf[dom.Element].closest("[role=tab]")
+          if tab != null && tab.textContent == state.mode.get.label then
+            state.switchMode(state.mode.get)
+        },
+        modeTabs
+      ),
       Button("+ New")
         .withSize(ButtonSize.Small)
         .withVariant(ButtonVariant.Ghost)

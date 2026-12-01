@@ -3413,6 +3413,10 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
         case SqlToken.DOUBLE_QUOTE_STRING =>
           val name = qualifiedName()
           TableRef(name, spanFrom(t))
+        case SqlToken.SINGLE_QUOTE_STRING =>
+          // A data file, as in DuckDB: from 'data.parquet'
+          consume(SqlToken.SINGLE_QUOTE_STRING)
+          FileRef(SingleQuoteString(t.str, spanFrom(t)), spanFrom(t))
         case SqlToken.LATERAL =>
           consume(SqlToken.LATERAL)
           // TODO Support LATERAL TABLE ...
@@ -3425,7 +3429,9 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
           val t2 = scanner.lookAhead()
 
           t2.token match
-            case id if id.isIdentifier || id == SqlToken.DOUBLE_QUOTE_STRING =>
+            case id
+                if id.isIdentifier || id == SqlToken.DOUBLE_QUOTE_STRING ||
+                  id == SqlToken.SINGLE_QUOTE_STRING =>
               // Single level parenthesized relation: (table alias LEFT JOIN ...)
               val r = relationRest(relation())
               consume(SqlToken.R_PAREN)

@@ -397,6 +397,14 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
           else
             group(text("from") + block(tableInput(t)))
         }
+      // Wvlet has no `with ordinality`
+      case u: Unnest if !u.withOrdinality =>
+        code(u) {
+          if sc.inFromClause then
+            unnest(u)
+          else
+            group(text("from") + block(unnest(u)))
+        }
       case a: AddColumnsToRelation =>
         unary(a, "add", a.newColumns)
       case p: PrependColumnsToRelation =>
@@ -414,6 +422,10 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
         code(a) {
           val tableAlias: Doc = tableAliasOf(a)
           a.child match
+            case u: Unnest if sc.inFromClause && !u.withOrdinality =>
+              group(unnest(u) + wsOrNL + "as" + ws + tableAlias)
+            case u: Unnest if !sc.isNested && !u.withOrdinality =>
+              group(wl("from", unnest(u)) + wsOrNL + "as" + ws + tableAlias)
             case t: TableInput if sc.inFromClause =>
               group(tableInput(t) + wsOrNL + "as" + ws + tableAlias)
             case t: TableInput if !sc.isNested =>
@@ -1435,6 +1447,9 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
         expr(b)
       case other =>
         text(e.toWvletAttributeName)
+
+  private def unnest(u: Unnest)(using sc: SyntaxContext): Doc =
+    text("unnest") + paren(cl(u.columns.map(c => expr(c))))
 
   private def tableInput(e: TableInput)(using sc: SyntaxContext): Doc =
     e match

@@ -14,6 +14,7 @@
 package wvlet.lang.ui.playground
 
 import wvlet.lang.api.LinePosition
+import wvlet.lang.api.UrlRedaction
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.api.v1.query.QuerySelection
 import wvlet.lang.compiler.CompilationUnit
@@ -279,7 +280,8 @@ class PlaygroundEngine(val scaleFactor: Double = PlaygroundEngine.defaultScaleFa
         statement = statementText(unit, selected),
         statementLine = statementLine(unit, selected),
         lineage = lineageOf(unit),
-        logicalPlan = LogicalPlanPrinter.print(selected),
+        // A shared plan must not carry the signature of a URL
+        logicalPlan = UrlRedaction.redact(LogicalPlanPrinter.print(selected)),
         wvlet =
           if mode == InputMode.SQL then
             toWvlet(text)
@@ -394,6 +396,19 @@ class PlaygroundEngine(val scaleFactor: Double = PlaygroundEngine.defaultScaleFa
     catch
       case NonFatal(e) =>
         None
+
+  /** The remote files to download before a Wvlet text can run. The text is only compiled */
+  def missingFiles(text: String): Seq[String] =
+    val unit = newUnit(text, InputMode.Wvlet)
+    filesRead.clear()
+    try
+      compilerFor(DBType.Wvlet).compileSingleUnit(unit)
+      filesRead.toSeq.filterNot(HeldFiles.isKnown)
+    catch
+      case NonFatal(e) =>
+        Nil
+    finally
+      compilerFor(DBType.Wvlet).releaseUnit(unit)
 
   /** Convert a SQL query to Wvlet */
   def toWvlet(sql: String): String =

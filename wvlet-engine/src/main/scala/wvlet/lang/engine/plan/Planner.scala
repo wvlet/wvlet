@@ -1137,6 +1137,13 @@ class Planner(
 
   // --- unnest ---------------------------------------------------------------------------
 
+  // The call that Wvlet's unnest parses to, for SQL's
+  private def unnestOf(u: Unnest): TableFunctionCall = TableFunctionCall(
+    NameExpr.fromString("unnest", u.span),
+    u.columns.map(c => FunctionArg(value = c, span = c.span)).toList,
+    u.span
+  )
+
   private def isUnnest(name: NameExpr): Boolean = name.leafName.equalsIgnoreCase("unnest")
 
   /** unnest(...) as a relation, with its alias */
@@ -1144,6 +1151,10 @@ class Planner(
       r: Relation
   ): Option[(TableFunctionCall, Option[AliasedRelation])] =
     r match
+      case u: Unnest if !u.withOrdinality =>
+        Some((unnestOf(u), None))
+      case a @ AliasedRelation(u: Unnest, _, _, _) if !u.withOrdinality =>
+        Some((unnestOf(u), Some(a)))
       case t: TableFunctionCall if isUnnest(t.name) =>
         Some((t, None))
       case a @ AliasedRelation(t: TableFunctionCall, _, _, _) if isUnnest(t.name) =>

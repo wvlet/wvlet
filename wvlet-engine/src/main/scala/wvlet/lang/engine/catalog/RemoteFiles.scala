@@ -163,10 +163,24 @@ object RemoteFiles:
     * for checking a path and for opening it
     */
   def isSingleFile(path: String): Boolean =
-    val rest  = path.substring(path.indexOf("://") + 3)
+    val rest  = withoutQuery(path).substring(path.indexOf("://") + 3)
     val slash = rest.indexOf('/')
     slash >= 0 && rest.endsWith(".parquet") && rest.length > slash + 1 &&
     !isGlob(rest.substring(slash))
+
+  /** The http(s) `path` without its query string and fragment. Other paths are kept */
+  private[engine] def withoutQuery(path: String): String =
+    if path.startsWith("https://") || path.startsWith("http://") then
+      path.takeWhile(c => c != '?' && c != '#')
+    else
+      path
+
+  // Only the bytes of a held file are read, so nothing is sent to a URL with a query string
+  private def checked(path: String): RemoteLocation =
+    if HeldFiles.contains(path) then
+      RemoteAccess.check(RemoteLocation.parse(path, allowQuery = true))
+    else
+      RemoteAccess.check(path)
 
   private[catalog] def isGlob(path: String): Boolean = path.exists(c =>
     c == '*' || c == '{' || c == '['
@@ -177,7 +191,7 @@ object RemoteFiles:
     * file on https or S3, or what uni's dataset reader reads of an object store
     */
   def validate(path: String): RemoteLocation =
-    val loc                                = RemoteAccess.check(path)
+    val loc                                = checked(path)
     def unsupported(what: String): Nothing =
       throw StatusCode
         .NOT_IMPLEMENTED

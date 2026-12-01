@@ -14,6 +14,7 @@
 package wvlet.lang.ui.playground
 
 import org.scalajs.dom
+import wvlet.lang.api.UrlRedaction
 import wvlet.lang.api.v1.query.QuerySelection
 import wvlet.uni.dom.RxElement
 import wvlet.uni.dom.all.{*, given}
@@ -249,7 +250,10 @@ class CodeCellView(state: PlaygroundState, c: Cell) extends RxElement:
         case Some(err) =>
           div(cls -> "pg-result__error", role -> "alert", pre(err))
         case None if out.isLoading =>
-          div(cls -> "pg-result__empty", s"Downloading ${out.missingFiles.mkString(", ")}")
+          div(
+            cls -> "pg-result__empty",
+            s"Downloading ${out.missingFiles.map(UrlRedaction.redactUrl).mkString(", ")}"
+          )
         case None =>
           result match
             case Some(r) =>
