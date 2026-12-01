@@ -16,7 +16,7 @@ The engine compares doubles with `Double.compare` and groups them by their bits,
 
 ## Decision
 
-Equality and order are DuckDB's: `-0.0 = 0.0`, NaN equals NaN and is above every number. The two zeros stay different values: `1 / x`, a cast to text, and `should be exactly` tell them apart.
+Equality and order are DuckDB's: `-0.0 = 0.0`, NaN equals NaN and is above every number. The two zeros stay different values: `atan2(x, -1)`, a cast to text, and `should be exactly` tell them apart.
 
 - One definition, `Doubles` (in `vector/`), replaces every `Double.compare` and bit comparison: `compare` by `<`, `>`, and `==`, with NaN last; `keyBits(x) = doubleToLongBits(x + 0.0)`, which maps `-0.0` to `0.0` and every NaN to one, for hashing and grouping.
 - A group shows the value of its first row, as it does for any key now. Which of the two zeros that is isn't specified.
@@ -34,7 +34,7 @@ Equality and order are DuckDB's: `-0.0 = 0.0`, NaN equals NaN and is above every
 
 ## The risk: rewrites that assume equal keys are equal values
 
-Today equal keys have equal bits, so some rewrites are sound that won't be afterwards. `where 1 / x > 0` above `group by x` must not move below it once the group holds both zeros. Guards exist in `WindowPartitions`, `WindowSemiJoins`, `ReduceWindowKeys`, and key inference in `PushDownFilters`. They are missing in:
+Today equal keys have equal bits, so some rewrites are sound that won't be afterwards. `where atan2(x, -1) > 0` above `group by x` must not move below it once the group holds both zeros. Guards exist in `WindowPartitions`, `WindowSemiJoins`, `ReduceWindowKeys`, and key inference in `PushDownFilters`. They are missing in:
 
 - `PushDownFilters`: conjuncts moved below `Window` (plain partition columns), `Distinct`, and `Aggregate`
 - `WindowPartitions.determines`, through declared keys

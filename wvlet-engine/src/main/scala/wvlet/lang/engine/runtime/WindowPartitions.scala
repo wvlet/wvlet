@@ -70,7 +70,7 @@ private[runtime] class WindowPartitions(w: RuntimePlan.Window):
   private def covered(e: VExpr, ks: Seq[VExpr]): Boolean =
     val here =
       e match
-        // Floating-point keys group -0.0 with 0.0, which `1 / x` tells apart
+        // Floating-point keys group -0.0 with 0.0, which `atan2(x, -1)` tells apart
         case _ if !EqualKeys.isExact(e.ptype) =>
           false
         case r: ColRef =>
