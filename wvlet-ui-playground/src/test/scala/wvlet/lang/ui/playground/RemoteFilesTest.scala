@@ -103,6 +103,11 @@ class RemoteFilesTest extends UniTest:
     engine.run(s"from '${a}?token=hush'").missingFiles shouldBe Nil
   }
 
+  test("should say what a URL may be, for a table's folder") {
+    engine.run(s"from '${url("repairs")}'").error.get shouldContain "metadata file"
+    engine.run("from no_such_table").error.get.contains("metadata file") shouldBe false
+  }
+
   test("should download and read the sample table, with its deletes") {
     val site  = SampleFiles.repairs
     val table = s"${SampleFiles.baseUrl}/repairs/metadata/v3.metadata.json"

@@ -308,6 +308,7 @@ body {
 }
 
 .pg-result__error {
+    overflow-wrap: anywhere;
     overflow: auto;
     padding: 12px;
     background: var(--uni-danger-soft);

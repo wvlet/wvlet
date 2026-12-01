@@ -212,20 +212,26 @@ object HeldTable:
 
   /** Whether the location recorded in a metadata file is a URL. Compressed metadata has none */
   private def recordsUrls(metadata: Array[Byte]): Boolean =
-    try
-      JSON.parse(String(metadata, StandardCharsets.UTF_8)) match
+    val isGzip = metadata.length >= 2 && metadata(0) == 0x1f && metadata(1) == 0x8b.toByte
+    !isGzip && {
+      val json =
+        try
+          JSON.parse(String(metadata, StandardCharsets.UTF_8))
+        catch
+          case NonFatal(_) =>
+            notMetadata
+      json match
         case o: JSONObject =>
           o.get("location") match
             case Some(JSONString(l)) =>
               l.startsWith("https://") || l.startsWith("http://")
             case _ =>
-              false
+              notMetadata
         case _ =>
-          false
-    catch
-      case NonFatal(_) =>
-        // uni tells what is wrong with it
-        false
+          notMetadata
+    }
+
+  private def notMetadata: Nothing = error("the file is not the metadata of an Iceberg table")
 
   private val unreserved = "-._~!$&'()*+,;=:@/".toSet
 

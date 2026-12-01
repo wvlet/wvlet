@@ -244,9 +244,13 @@ class HeldTableTest extends UniTest:
   }
 
   test("should refuse what is not an Iceberg table's metadata") {
-    val v    = s"${newUrl()}/metadata/v1.metadata.json"
-    val site = Site(mutable.Map(v -> "{\"a\": 1}".getBytes(StandardCharsets.UTF_8)))
-    failure(site, v).map(_ shouldContain "location")
+    val v = s"${newUrl()}/metadata/v1.metadata.json"
+    Seq("{\"a\": 1}", "[]", "<html>").foldLeft(Rx.single(()): Rx[Unit]) { (done, text) =>
+      done.flatMap { _ =>
+        val site = Site(mutable.Map(v -> text.getBytes(StandardCharsets.UTF_8)))
+        failure(site, v).map(_ shouldContain "not the metadata of an Iceberg table")
+      }
+    }
   }
 
   test("should refuse a table that is too large, whatever its metadata says") {
