@@ -44,7 +44,7 @@
 - Avoid mocks; they break when internals change.
 - Cover new features and bug fixes. Add `.wv` cases under `spec/` when a behavior is easier to show as a query; SQL specs use `VALUES` instead of tables that do not exist.
 - Use `shouldContain "(keyword)"` to check a string fragment.
-- Requirements: JDK 17+ (JDK 25+ for Trino connector tests), Node.js 22+, sbt from `project/build.properties`.
+- Requirements: JDK 17+ (JDK 25+ for server and Trino connector tests), Node.js 22+, sbt from `project/build.properties`.
 
 ## Docs
 

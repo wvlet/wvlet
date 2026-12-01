@@ -71,7 +71,9 @@ end WvletMain
 class WvletMain(opts: WvletCliGlobalOption) extends WvletCliCommands:
 
   @command(description = "Start the wvlet server and its web UI")
-  def server(serverConfig: WvletServerConfig): Unit = WvletServer.startServer(serverConfig)
+  def server(serverConfig: WvletServerConfig): Unit =
+    handleError(WvletServer.requireJdk())
+    WvletServer.startServer(serverConfig)
 
   private def handleError[U](body: => U): U =
     try

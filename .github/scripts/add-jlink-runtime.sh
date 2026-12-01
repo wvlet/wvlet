@@ -9,10 +9,9 @@
 set -euo pipefail
 
 # JDK modules of the CLI. java.desktop is required only by the PostgreSQL driver
-# (java.beans), and jdk.jfr by Netty's JFR events; jdk.charsets and jdk.zipfs are loaded as
-# services, which jdeps does not report.
+# (java.beans); jdk.charsets and jdk.zipfs are loaded as services, which jdeps does not report.
 MODULES="java.base,java.desktop,java.logging,java.management,java.naming,java.net.http"
-MODULES="${MODULES},java.security.jgss,java.sql,java.transaction.xa,java.xml,jdk.jfr"
+MODULES="${MODULES},java.security.jgss,java.sql,java.transaction.xa,java.xml"
 MODULES="${MODULES},jdk.unsupported,jdk.charsets,jdk.zipfs"
 
 if [ $# -ne 2 ]; then
