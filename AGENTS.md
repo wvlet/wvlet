@@ -7,7 +7,7 @@
 ## Commands
 
 - `./sbt` opens the sbt shell. `./sbt compile`, `./sbt test`.
-- Format: `./sbt scalafmtAll` (CI runs `scalafmtCheck`). `scalafmtOnly` needs an absolute path, one file per call.
+- Format: `./sbt scalafmtAll`, and `./sbt scalafmtSbt` for `*.sbt` files (CI runs `scalafmtCheckAll` and `scalafmtSbtCheck`). `scalafmtOnly` needs an absolute path, one file per call.
 - Compile one platform: `./sbt "projectJVM/Test/compile"`, `projectJS/...`, `projectNative/...`.
 - Module tests: `./sbt "langJVM/test"`, `"runnerJVM/test"`, `"engineJVM/test"`, `"langJS/test"`. One class: `./sbt "langJVM/testOnly *SqlParserTest"` (keep the quotes so the shell does not glob `*`).
 - Spec files: `./sbt "runnerJVM/testOnly *RunnerSpecBasic -- spec:basic:hello.wv"` (wildcards like `query*.wv` work). More runners are in [testing](design/testing.md).

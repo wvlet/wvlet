@@ -144,9 +144,9 @@ val noPublish = Seq(
 
 Global / excludeLintKeys += ideSkipProject
 
-lazy val projectJVM    = project.settings(noPublish).aggregate(jvmProjects *)
-lazy val projectJS     = project.settings(noPublish).aggregate(jsProjects *)
-lazy val projectNative = project.settings(noPublish).aggregate(nativeProjects *)
+lazy val projectJVM    = project.settings(noPublish).aggregate(jvmProjects*)
+lazy val projectJS     = project.settings(noPublish).aggregate(jsProjects*)
+lazy val projectNative = project.settings(noPublish).aggregate(nativeProjects*)
 
 // The library modules published to repo.wvlet.org on every v* tag (JVM only). The Release workflow
 // runs `projectPublish/publishSigned`, so only the modules listed here are ever published.
@@ -161,7 +161,7 @@ lazy val publishedProjects: Seq[ProjectReference] = Seq(
   connectorSnowflake
 )
 
-lazy val projectPublish = project.settings(noPublish).aggregate(publishedProjects *)
+lazy val projectPublish = project.settings(noPublish).aggregate(publishedProjects*)
 
 // Applications and examples that are distributed as packages (or not at all), never as Maven
 // artifacts. Unlike noPublish, this keeps the project importable in IDEs.
@@ -191,7 +191,7 @@ def generateWvletLib(
     packageName: String,
     className: String,
     extensions: Seq[String] = Seq("wv")
-): String = {
+): String =
   val srcDir = path
   val files  = extensions.flatMap(ext => (srcDir ** s"*.${ext}").get())
   val keys   = Seq.newBuilder[(String, String)]
@@ -208,7 +208,7 @@ def generateWvletLib(
           key.replace(".", "_")
       val methodName = stem.replace("/", "__").replaceAll("-", "_")
       keys += (key -> methodName)
-      val content = IO
+      val content    = IO
         .read(f)
         .replaceAll("""\$""", """\$\$""")
         .replaceAll("""\"\"\"""", """\${"\\"\\"\\""}""")
@@ -217,13 +217,12 @@ def generateWvletLib(
     }
     .mkString("\n")
 
-  def allFiles: String = {
+  def allFiles: String =
     val all = keys.result().sortBy(_._1)
     s"""  def allFiles: ListMap[String, String] = ListMap(
        |    ${all.map((k, m) => s""""${k}"-> _${m}""").mkString(",\n    ")}
        |  )
        |""".stripMargin
-  }
 
   def body =
     s"""package ${packageName}
@@ -236,13 +235,14 @@ def generateWvletLib(
        |""".stripMargin
 
   body
-}
+
+end generateWvletLib
 
 /**
   * Embed the Markdown files of the bundled AI-agent skill as Scala strings, so that `wvlet skill`
   * prints the copy that matches the compiler on every platform (JVM, Scala.js, Native).
   */
-def generateSkillBundle(skillDir: File, packageName: String, className: String): String = {
+def generateSkillBundle(skillDir: File, packageName: String, className: String): String =
   val mdFiles = (skillDir ** "*.md").get().sortBy(_.relativeTo(skillDir).get.getPath)
   val q3      = "\"\"\""
   val entries = mdFiles.map { f =>
@@ -268,7 +268,6 @@ def generateSkillBundle(skillDir: File, packageName: String, className: String):
      |  val files: ListMap[String, String] = ListMap(
      |""".stripMargin
   header + entries.mkString(",\n") + s"\n  )\nend ${className}\n"
-}
 
 lazy val lang = crossProject(JVMPlatform, JSPlatform, NativePlatform)
   .crossType(CrossType.Pure)
@@ -278,10 +277,7 @@ lazy val lang = crossProject(JVMPlatform, JSPlatform, NativePlatform)
     name := "wvlet-lang",
     // Embed the standard library in the jar
     Compile / unmanagedResourceDirectories += (ThisBuild / baseDirectory).value / "wvlet-stdlib",
-    libraryDependencies ++=
-      Seq(
-        "org.wvlet.uni" %% "uni" % UNI_VERSION
-      ),
+    libraryDependencies ++= Seq("org.wvlet.uni" %% "uni" % UNI_VERSION),
     stdlibGen := {
       val libDir     = (ThisBuild / baseDirectory).value / "wvlet-stdlib" / "module"
       val targetFile = (Compile / sourceManaged).value / "stdlib.scala"
@@ -370,12 +366,11 @@ lazy val wvcLib = project
         .withCompileOptions(c.compileOptions :+ "-DSCALANATIVE_NO_DYLIB_CTOR")
       // Allow overriding target triple via environment variable for cross-compilation
       val targetConfig =
-        sys.env.get("SCALANATIVE_TARGET_TRIPLE") match {
+        sys.env.get("SCALANATIVE_TARGET_TRIPLE") match
           case Some(triple) =>
             baseConfig.withTargetTriple(triple)
           case None =>
             baseConfig
-        }
       // Scala Native 0.5.13 still compiles javalib's zlib glue (z.c) but, unlike 0.5.12, leaves
       // zlib out of wvc-lib's Windows link libraries. A Windows DLL must resolve every symbol at
       // link time, so link zlib explicitly there (zlib.lib, prepared by native.yml)
@@ -383,7 +378,7 @@ lazy val wvcLib = project
         .targetTriple
         .map(_.contains("windows"))
         .getOrElse(sys.props.getOrElse("os.name", "").startsWith("Windows"))
-      if (windowsTarget)
+      if windowsTarget then
         targetConfig.withLinkingOptions(targetConfig.linkingOptions :+ "-lzlib")
       else
         targetConfig
@@ -416,7 +411,7 @@ def nativeCrossProject(
     llvmTriple: String,
     compileOptions: Seq[String] = Seq.empty,
     linkerOptions: Seq[String] = Seq.empty
-) = {
+) =
   val id = s"wvc-${name}"
   Project(id = id, file(s"wvlet-native-cli"))
     .enablePlugins(ScalaNativePlugin)
@@ -431,7 +426,6 @@ def nativeCrossProject(
       }
     )
     .dependsOn(wvcLib)
-}
 
 // Cross compile for different platforms
 // Native libraries (include headers in C) will be necessary for nativeLink,
@@ -475,12 +469,13 @@ def cliPackSettings: Seq[Setting[?]] = Seq(
   // Non-UI pack for faster development iteration
   packQuick := Def.uncached(pack.value),
   // Both packs share cli's UI asset build, so packing them together runs pnpm/Vite once
-  pack := Def.uncached {
-    val dir = pack.dependsOn(LocalProject("cli") / packUiAssets).value
-    useBundledRuntime(dir, packMain.value.keys)
-    dir
-  },
-  packMain  :=
+  pack :=
+    Def.uncached {
+      val dir = pack.dependsOn(LocalProject("cli") / packUiAssets).value
+      useBundledRuntime(dir, packMain.value.keys)
+      dir
+    },
+  packMain :=
     Map(
       // Wvlet REPL launcher
       "wv" -> "wvlet.lang.cli.WvletREPLMain",
@@ -578,7 +573,9 @@ lazy val engine = crossProject(JVMPlatform, JSPlatform, NativePlatform)
     // it, the JVM default (a quarter of RAM) applies. Uncached: sbt's task cache doesn't see
     // environment variables
     Test / javaOptions ++=
-      Def.uncached(sys.env.get("WVLET_ENGINE_TEST_HEAP").filter(_.nonEmpty).map(h => s"-Xmx${h}").toSeq),
+      Def.uncached(
+        sys.env.get("WVLET_ENGINE_TEST_HEAP").filter(_.nonEmpty).map(h => s"-Xmx${h}").toSeq
+      ),
     libraryDependencies ++=
       Seq(
         // uni decodes Snappy pages with snappy-java's native library when it is on the classpath
@@ -614,18 +611,16 @@ lazy val engineGpu = project
     skipPublish,
     name        := "wvlet-engine-gpu",
     description := "Example GPU executor for the wvlet engine (cudf)",
-    libraryDependencies ++=
-      Seq("org.duckdb" % "duckdb_jdbc" % DUCKDB_JDBC_VERSION % Test) ++
-        (
-          if (CUDF_JAR.isEmpty)
-            Seq(
-              ("ai.rapids" % "cudf" % CUDF_VERSION).classifier(
-                sys.env.getOrElse("CUDF_CLASSIFIER", "cuda13-arm64")
-              )
-            )
-          else
-            Seq("org.slf4j" % "slf4j-api" % "1.7.30") // As cudf depends on
-        ),
+    libraryDependencies ++= Seq("org.duckdb" % "duckdb_jdbc" % DUCKDB_JDBC_VERSION % Test) ++ (
+      if CUDF_JAR.isEmpty then
+        Seq(
+          ("ai.rapids" % "cudf" % CUDF_VERSION).classifier(
+            sys.env.getOrElse("CUDF_CLASSIFIER", "cuda13-arm64")
+          )
+        )
+      else
+        Seq("org.slf4j" % "slf4j-api" % "1.7.30") // As cudf depends on
+    ),
     Compile / unmanagedJars ++=
       Def.uncached {
         val converter = fileConverter.value
@@ -765,12 +760,11 @@ lazy val spec = project
 // copied back into lib/ after each link. The .link-mode marker records whether the
 // current bundle is the fast (dev) or full (optimized) output, so the npm packaging
 // guard can refuse to publish a dev bundle (#1894)
-def copySdkTypeDeclarations(baseDir: File, linkMode: String): Unit = {
+def copySdkTypeDeclarations(baseDir: File, linkMode: String): Unit =
   val sdkDir = baseDir / "sdks" / "typescript"
   IO.copyFile(sdkDir / "types" / "main.d.ts", sdkDir / "lib" / "main.d.ts")
   IO.copyFile(sdkDir / "types" / "README.md", sdkDir / "lib" / "README.md")
   IO.write(sdkDir / "lib" / ".link-mode", linkMode)
-}
 
 // Scala.js facade of the compiler for the TypeScript SDK. Lives inside sdks/typescript so the
 // whole SDK — Scala.js facade, hand-written .d.ts, TypeScript wrapper, tests, and npm packaging —
@@ -943,7 +937,12 @@ lazy val playground = project
       val libDir     = baseDirectory.value / "src/main/wvlet/Examples"
       val targetFile = (Compile / sourceManaged).value /
         "wvlet/lang/ui/playground/SampleQuery.scala"
-      val body = generateWvletLib(libDir, "wvlet.lang.ui.playground", "SampleQuery", Seq("wv", "sql"))
+      val body = generateWvletLib(
+        libDir,
+        "wvlet.lang.ui.playground",
+        "SampleQuery",
+        Seq("wv", "sql")
+      )
       state.value.log.debug(s"Generating SampleQuery.scala:\n${body}")
       IO.write(targetFile, body)
       Seq(targetFile)
@@ -971,14 +970,12 @@ def uiSettings: Seq[Setting[?]] =
       }
     )
 
-def linkerConfig(config: StandardConfig): StandardConfig = {
-  config
-    // Check IR works properly since Scala.js 1.23.0 https://github.com/scala-js/scala-js/pull/4867
-    .withCheckIR(true)
-    .withSourceMap(true)
-    .withModuleKind(ModuleKind.ESModule)
-    .withModuleSplitStyle(ModuleSplitStyle.SmallModulesFor(List("wvlet.lang.ui")))
-}
+def linkerConfig(config: StandardConfig): StandardConfig = config
+  // Check IR works properly since Scala.js 1.23.0 https://github.com/scala-js/scala-js/pull/4867
+  .withCheckIR(true)
+  .withSourceMap(true)
+  .withModuleKind(ModuleKind.ESModule)
+  .withModuleSplitStyle(ModuleSplitStyle.SmallModulesFor(List("wvlet.lang.ui")))
 
 // For experimental projects
 lazy val labs = project
