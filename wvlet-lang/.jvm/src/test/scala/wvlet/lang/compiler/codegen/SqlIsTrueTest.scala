@@ -27,6 +27,8 @@ import scala.util.Using
   * oracle, so the results are compared with SQL that DuckDB reads as written
   */
 class SqlIsTrueTest extends UniTest:
+  // The driver isn't registered by itself in sbt's JVM, where these tests run
+  Class.forName("org.duckdb.DuckDBDriver")
   private val duckdb = DriverManager.getConnection("jdbc:duckdb:")
 
   override def afterAll: Unit = duckdb.close()
