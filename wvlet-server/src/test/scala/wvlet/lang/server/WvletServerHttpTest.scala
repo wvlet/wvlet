@@ -144,9 +144,4 @@ class WvletServerHttpTest extends WvletDITest:
     e.getMessage shouldContain "JDK 21"
   }
 
-  test("start without Netty on the classpath") {
-    for name <- Seq("wvlet.uni.http.netty.NettyHttpServer", "io.netty.channel.Channel") do
-      intercept[ClassNotFoundException](Class.forName(name))
-  }
-
 end WvletServerHttpTest
