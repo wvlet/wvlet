@@ -21,7 +21,7 @@ agg _.count as n
 -- case: aggregates skip nulls
 -- sql: select count(*) as n, count(v) as c, min(v) as lo, max(v) as hi, count(distinct v) as distinct_v from t
 from t
-agg _.count as n, count(v) as c, v.min as lo, v.max as hi, v.count_distinct as distinct_v
+agg _.count as n, v.count as c, v.min as lo, v.max as hi, v.count_distinct as distinct_v
 
 -- case: aggregates over no rows
 -- sql: select count(*) as n, sum(v) as total, max(v) as hi from t where id > 100
@@ -60,7 +60,7 @@ agg _.count as n
 -- sql: select k, sum(v) as a, sum(v + 1) as b, sum(v + 2) as c, count(v) as d, count(*) as e from t group by k
 from t
 group by k
-agg v.sum as a, (v + 1).sum as b, (v + 2).sum as c, count(v) as d, _.count as e
+agg v.sum as a, (v + 1).sum as b, (v + 2).sum as c, v.count as d, _.count as e
 
 -- case: a top n per aggregation
 -- sql: select k, max(v) as m from t group by k order by max(v) desc nulls last, k nulls last limit 3
@@ -77,3 +77,10 @@ where p is not null
 pivot on k in ('a', 'b')
 group by p
 agg id.sum
+
+-- case: a column's count beside the count of rows, after a left join
+-- sql: select t.id, count(u.w) as n, count(*) as m from t left join u on t.k = u.k group by t.id
+from t
+left join u on t.k = u.k
+group by t.id
+agg u.w.count as n, _.count as m
