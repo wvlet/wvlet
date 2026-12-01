@@ -33,10 +33,10 @@ import wvlet.uni.log.LogLevel
 import wvlet.uni.test.UniTest
 
 /**
-  * The in-process engine types the Parquet files that a query reads, so that methods on their
-  * columns resolve. On Node.js and Native without libduckdb, and for folders, globs, and Iceberg
-  * tables everywhere, nothing else does. Checks values: a column typed `any` may give NULL without
-  * an error.
+  * The in-process engine types the Parquet and CSV files that a query reads, so that methods on
+  * their columns resolve. On Node.js and Native without libduckdb, and for folders, globs, and
+  * Iceberg tables everywhere, nothing else does. Checks values: a column typed `any` may give NULL
+  * without an error.
   */
 class EngineFileSchemaTest extends UniTest:
   private given QueryProgressMonitor = QueryProgressMonitor.noOp
@@ -106,6 +106,28 @@ class EngineFileSchemaTest extends UniTest:
       "from [['cd']] as t(n)\nsave to 'd/x.parquet'",
       "from 'd'\nselect n.upper as a\ntest _.rows should be [['CD']]"
     )
+  }
+
+  test("resolve methods on the columns of CSV and TSV files") {
+    val dir = newFolder()
+    IO.writeString(IO.path(s"${dir}/c.csv"), "n,s\n16,ab\n")
+    IO.writeString(IO.path(s"${dir}/t.tsv"), "n\ts\n16\tab\n")
+    run(dir, methodsOf("c.csv"), methodsOf(s"${dir}/c.csv"), methodsOf("t.tsv"))
+  }
+
+  test("type CSV files from the engine") {
+    val dir = newFolder()
+    IO.writeString(IO.path(s"${dir}/c.csv"), "n,s,d,b,m\n16,ab,1.5,true,1\n,,,,false\n")
+    val engine = WvletEngine(baseDir = dir)
+    engine
+      .fileSchema("c.csv")
+      .get
+      .fields
+      .map(f => f.name.name -> f.dataType.typeDescription) shouldBe
+      List("n" -> "long", "s" -> "string", "d" -> "double", "b" -> "boolean", "m" -> "any")
+    // A rewrite within the resolution of the modified time
+    IO.writeString(IO.path(s"${dir}/c.csv"), "n,s,d,b,m\nxx,ab,1.5,true,1\n,,,,false\n")
+    engine.fileSchema("c.csv").get.fields.head.dataType.typeDescription shouldBe "string"
   }
 
   test("report a missing file when the query runs") {
@@ -192,7 +214,8 @@ class EngineFileSchemaTest extends UniTest:
   test("know no schema of remote paths, other formats, and unreadable files") {
     val dir = newFolder()
     IO.writeString(IO.path(s"${dir}/bad.parquet"), "not a Parquet file")
-    IO.writeString(IO.path(s"${dir}/c.csv"), "a,b\n1,2\n")
+    IO.writeString(IO.path(s"${dir}/empty.csv"), "")
+    IO.writeString(IO.path(s"${dir}/j.json"), """[{"a": 1}]""")
     val engine = WvletEngine(baseDir = dir)
     for p <- Seq(
         "https://localhost:1/x.parquet",
@@ -200,7 +223,11 @@ class EngineFileSchemaTest extends UniTest:
         "s3://bucket/*.parquet",
         "bad.parquet",
         "missing.parquet",
-        "c.csv"
+        "missing.csv",
+        "empty.csv",
+        "https://localhost:1/x.csv",
+        "s3://bucket/x.csv",
+        "j.json"
       )
     do
       engine.fileSchema(p) shouldBe None
