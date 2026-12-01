@@ -21,48 +21,31 @@ import wvlet.lang.model.expr.*
   */
 private[compiler] object StructFields:
 
-  // Vals and parameters may name each other
-  private val MaxDepth = 16
+  // What a name is bound to was written where the val or the argument was, so that names in it
+  // aren't those of the query
+  private val nothing: Identifier => Option[Expression] = _ => None
 
-  /** The value that an expression is bound to, if it is known */
-  private def valueOf(
-      e: Expression,
-      bound: Identifier => Option[Expression],
-      depth: Int = 0
-  ): Option[Expression] =
-    def next(x: Expression): Option[Expression] =
-      if depth >= MaxDepth then
-        None
-      else
-        valueOf(x, bound, depth + 1)
+  /** The struct or array that an expression is bound to, if it is known */
+  private def valueOf(e: Expression, bound: Identifier => Option[Expression]): Option[Expression] =
     e match
       case p: ParenthesizedExpression =>
-        next(p.child)
-      case s: StructValue =>
-        Some(s)
-      case a: ArrayConstructor =>
-        Some(a)
+        valueOf(p.child, bound)
+      case _: (StructValue | ArrayConstructor) =>
+        Some(e)
       case i: Identifier =>
-        bound(i).flatMap {
-          case value: (StructValue | ArrayConstructor | ParenthesizedExpression) =>
-            next(value)
-          case _ =>
-            None
-        }
+        bound(i).flatMap(valueOf(_, nothing))
       case DotRef(q, name, _, _) =>
-        next(q).flatMap(fieldOf(_, name)).flatMap(next)
+        valueOf(q, bound).flatMap(fieldOf(_, name)).flatMap(valueOf(_, nothing))
       case a: ArrayAccess =>
         // Every element has the fields of the first
-        next(a.arrayExpr).flatMap {
+        valueOf(a.arrayExpr, bound).flatMap {
           case c: ArrayConstructor =>
-            c.values.headOption.flatMap(next)
+            c.values.headOption.flatMap(valueOf(_, nothing))
           case _ =>
             None
         }
       case _ =>
         None
-
-  end valueOf
 
   private def fieldOf(value: Expression, name: NameExpr): Option[Expression] =
     value match
@@ -72,12 +55,13 @@ private[compiler] object StructFields:
         None
 
   /**
-    * The name of a field that is written after its struct. One that inlining a def put there isn't:
-    * it took the place of the name, so which field was meant isn't known any more
+    * Whether the name of a field is written right after its dot, where the span of the reference
+    * starts. One that inlining a def put there isn't: it took the place of the name, so which field
+    * was meant isn't known any more
     */
   private def isWritten(d: DotRef): Boolean =
-    d.span.exists && d.name.span.exists && d.span.start <= d.name.span.start &&
-      d.name.span.end <= d.span.end
+    d.span.exists && d.name.span.exists && d.name.span.start == d.span.start + 1 &&
+      d.name.span.end == d.span.end
 
   /** Give each name of a field a node of its own, as names may be shared, and remember it */
   class Names(bound: Identifier => Option[Expression]):

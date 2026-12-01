@@ -419,6 +419,17 @@ class ModelAndValNamesTest extends UniTest:
       catch
         case NonFatal(_) =>
           ()
+        case e: StackOverflowError =>
+          // It is fatal, and would end the class
+          fail("stack overflow")
+  }
+
+  test("read the names of an argument where it was written") {
+    // e is a column of the rows, not the parameter e of the model
+    val m =
+      "model m(c: any, e: any, x: any) = { from [[1, {x: 1, v: 9}]] as s(id, e) select c.x as y }\n"
+    for flow <- List(s"${m}from m((e), {x: 1}, v)", s"${m}from m(e, {x: 1}, v)") do
+      engine(flow) shouldBe List("(exact,9,integer)")
   }
 
   // Inlining a def puts the argument in the place of the field's name, so which field was meant
@@ -431,7 +442,14 @@ class ModelAndValNamesTest extends UniTest:
       )
     do
       for run <- List[String => List[String]](engine, generated) do
-        intercept[Exception](run(flow))
+        // Not intercept[Exception], which would also catch its own failure
+        val rows =
+          try
+            Some(run(flow))
+          catch
+            case NonFatal(_) =>
+              None
+        rows shouldBe None
   }
 
 end ModelAndValNamesTest
