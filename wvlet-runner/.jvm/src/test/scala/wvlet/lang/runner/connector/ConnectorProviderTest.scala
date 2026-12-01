@@ -85,13 +85,18 @@ class ConnectorProviderTest extends UniTest:
       provider.isAvailable("duckdb") shouldBe false
       provider.isAvailable("hive") shouldBe false
       provider.isAvailable("wvlet") shouldBe true
-      for tpe <- Seq("duckdb", "generic", "snowflake") do
+      for (tpe, module) <- Seq(
+          "duckdb"    -> "wvlet-connector-duckdb",
+          "generic"   -> "wvlet-connector-duckdb",
+          "snowflake" -> "wvlet-connector-snowflake"
+        )
+      do
         val exception = intercept[WvletLangException] {
           provider.getConnector(ConnectorConfig(name = "db", `type` = tpe))
         }
         exception.statusCode shouldBe StatusCode.CONNECTOR_NOT_INSTALLED
         exception.message shouldContain s"The ${tpe} connector (for 'db') is not installed"
-        exception.message shouldContain "wvlet-connector-"
+        exception.message shouldContain s"${module} jar"
     finally
       provider.close()
   }

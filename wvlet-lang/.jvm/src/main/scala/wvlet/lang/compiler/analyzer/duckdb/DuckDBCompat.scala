@@ -37,7 +37,8 @@ trait DuckDBCompat:
   /** Why DuckDB is unavailable */
   def notAvailableMessage: String =
     "DuckDB is not available: the DuckDB JDBC driver is not on the classpath. Copy " +
-      "wvlet-connector-duckdb and duckdb_jdbc into the lib folder of the CLI"
+      "wvlet-connector-duckdb and duckdb_jdbc into the lib folder of the portable CLI " +
+      "package: https://wvlet.org/wvlet/docs/usage/install#adding-duckdb-or-snowflake"
 
   def schemaOf(path: String): RelationType =
     if !File(path).isFile then
