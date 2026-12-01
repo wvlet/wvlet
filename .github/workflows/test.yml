@@ -20,6 +20,7 @@ jobs:
       pull-requests: read
     outputs:
       src: ${{ steps.filter.outputs.src }}
+      highlighters: ${{ steps.filter.outputs.highlighters }}
     steps:
       - uses: actions/checkout@v7
       - uses: dorny/paths-filter@v4
@@ -49,6 +50,10 @@ jobs:
               # AdrIndexTest checks the ADR index order and completeness
               - 'adr/**'
               - 'website/docs/for-ai-agents.md'
+            highlighters:
+              - '.github/workflows/test.yml'
+              - 'highlightjs-wvlet/**'
+              - 'prismjs-wvlet/**'
   code_format:
     name: Code format
     needs: changes
@@ -223,6 +228,38 @@ jobs:
           check_name: Test Report Scala Native
           annotate_only: true
           detailed_summary: true
+  # One job for both packages: each takes seconds to test, so a second runner costs more than it saves
+  highlighters:
+    name: Syntax highlighters
+    needs: changes
+    if: ${{ needs.changes.outputs.highlighters == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          check-latest: true
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+      - name: Install dependencies of the two packages
+        run: pnpm install --frozen-lockfile --filter @wvlet/highlightjs-wvlet --filter @wvlet/prismjs-wvlet
+      - name: Build and test highlight.js
+        working-directory: highlightjs-wvlet
+        run: |
+          pnpm run build
+          pnpm test
+          pnpm run mocha
+          ls dist/wvlet.js dist/wvlet.min.js
+      - name: Build and test Prism.js
+        # Runs after a highlight.js failure too, so that one run reports both
+        if: ${{ !cancelled() }}
+        working-directory: prismjs-wvlet
+        run: |
+          pnpm run build
+          pnpm test
+          ls dist/prism-wvlet.js dist/prism-wvlet.min.js
   # Workflows that also run on their own (dispatch, release tags) are called here, so their jobs
   # report to "CI passed" below. Each one applies its own path filter.
   doc:
@@ -234,18 +271,6 @@ jobs:
   vscode:
     name: VS Code
     uses: ./.github/workflows/vscode-extension.yml
-    permissions:
-      contents: read
-      pull-requests: read
-  highlightjs:
-    name: highlight.js
-    uses: ./.github/workflows/highlightjs.yml
-    permissions:
-      contents: read
-      pull-requests: read
-  prismjs:
-    name: Prism.js
-    uses: ./.github/workflows/prismjs.yml
     permissions:
       contents: read
       pull-requests: read
@@ -263,8 +288,7 @@ jobs:
       - test_native
       - doc
       - vscode
-      - highlightjs
-      - prismjs
+      - highlighters
     runs-on: ubuntu-latest
     steps:
       - name: Check job results
