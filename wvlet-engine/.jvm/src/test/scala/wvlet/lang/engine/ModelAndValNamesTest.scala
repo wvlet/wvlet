@@ -243,6 +243,51 @@ class ModelAndValNamesTest extends UniTest:
         "select id, w from t join u on t.k = u.k"
       ),
       (
+        "a struct field named like a parameter",
+        "val p = {a: 1}\nmodel m(a: any) = { from t where id = p.a select id }\nfrom m(v)",
+        "select 1"
+      ),
+      (
+        "a struct field beside one named like the argument",
+        "val p = {a: 1, v: 2}\nmodel m(a: any) = { from t where id = p.a select id }\nfrom m(v)",
+        "select 1"
+      ),
+      (
+        "a struct field and its parameter",
+        "val p = {a: 1}\nmodel m(a: any) = { from t where id = p.a select a }\nfrom m(v)",
+        "select 10"
+      ),
+      (
+        "a field of a struct in a struct",
+        "val p = {b: {a: 1}}\nmodel m(a: any) = { from t where id = p.b.a select id }\nfrom m(v)",
+        "select 1"
+      ),
+      (
+        "a struct field in a subquery",
+        "val p = {a: 1}\nmodel m(a: any) = { from t where k in (from u where w = p.a select k) select id }\nfrom m(v)",
+        "select 1"
+      ),
+      (
+        "a struct field in an aggregate",
+        "val p = {a: 1}\nmodel m(a: any) = { from t agg (id + p.a).sum as s }\nfrom m(v)",
+        "select 14"
+      ),
+      (
+        "a struct field named like a parameter with a value",
+        "val p = {a: 1}\nmodel m(a: int) = { from t where id = p.a and v < a select id }\nfrom m(15)",
+        "select 1"
+      ),
+      (
+        "a struct field named like a val",
+        "val p = {n: 1}\nfrom t where id = p.n select id",
+        "select 1"
+      ),
+      (
+        "a column of a relation named like a parameter",
+        "model m(c: any) = { from t select t.c }\nfrom m(v)",
+        "select v from t"
+      ),
+      (
         "a field of a struct val",
         "val p = {a: 5}\nfrom t\nselect id, p.a as x",
         "select id, 5 from t"

@@ -846,6 +846,48 @@ object GenSQL extends Phase("generate-sql"):
           i
 
   /**
+    * The names of fields of bound structs (`p.a`), by identity. They aren't references, even when a
+    * val or a model parameter has the name: the field would be looked up by what replaced it
+    */
+  private def structFieldNames(r: Relation, excludedNames: Set[String])(using
+      ctx: Context
+  ): java.util.IdentityHashMap[Expression, Expression] =
+    val names = java.util.IdentityHashMap[Expression, Expression]()
+
+    // The struct that an expression is bound to
+    def structOf(e: Expression): Option[StructValue] =
+      e match
+        case p: ParenthesizedExpression =>
+          structOf(p.child)
+        case i: Identifier if !excludedNames.contains(i.leafName) =>
+          ctx.scope.lookupSymbol(Name.termName(i.leafName)).map(_.symbolInfo) match
+            case Some(ValSymbolInfo(_, _, _, _, s: StructValue, _)) =>
+              Some(s)
+            case _ =>
+              None
+        case DotRef(q, name, _, _) =>
+          structOf(q).flatMap(
+            _.fields
+              .find(_.name == name.leafName)
+              .map(_.value)
+              .collect { case s: StructValue =>
+                s
+              }
+          )
+        case _ =>
+          None
+
+    // As a traversal: this one also visits the expressions of nested subqueries
+    r.transformUpExpressions { case d: DotRef =>
+      if structOf(d.qualifier).isDefined then
+        names.put(d.name, d.name)
+      d
+    }
+    names
+
+  end structFieldNames
+
+  /**
     * Replace identifiers bound to val symbols in the current context with their expressions, and
     * evaluate backquote interpolations
     */
@@ -913,7 +955,13 @@ object GenSQL extends Phase("generate-sql"):
     }
     givenNames.result().foreach(checkName)
 
-    r.transformUpExpressions(contextBindingRule(tableRefQualifiers.toSet)).asInstanceOf[Relation]
+    val fieldNames = structFieldNames(r, tableRefQualifiers.toSet)
+    val bind       = contextBindingRule(tableRefQualifiers.toSet)
+    r.transformUpExpressions {
+        case e: Expression if !fieldNames.containsKey(e) && bind.isDefinedAt(e) =>
+          bind(e)
+      }
+      .asInstanceOf[Relation]
   end substituteContextBindings
 
   /**
