@@ -62,10 +62,12 @@ object SampleFiles:
     val url = s"${baseUrl}/${f}"
     if !HeldFiles.isKnown(url) then
       HeldFiles.hold(url, SourceIO.readAsBytes(s"${path}/${f}"))
-    Seq("v2", "v3").foreach { v =>
-      val table = s"${baseUrl}/repairs/metadata/${v}.metadata.json"
+    Seq("repairs" -> "v3", "repairs/metadata/v2.metadata.json" -> "v2").foreach { (name, v) =>
+      val table = s"${baseUrl}/${name}"
       if !HeldFiles.isKnown(table) then
-        HeldFiles.hold(HeldTable.of(table, repairs))
+        HeldFiles.hold(
+          HeldTable.of(table, s"${baseUrl}/repairs/metadata/${v}.metadata.json", repairs)
+        )
     }
   }
 
@@ -78,6 +80,8 @@ object SampleFiles:
       FileSystem.list(p).flatMap(c => filesUnder(s"${name}/${c.fileName}")).toMap
     else
       Map(s"${baseUrl}/${name}" -> FileSystem.readBytes(p))
+
+end SampleFiles
 
 object ExampleCell:
   /** The code cells of an example, run as PlaygroundState.runCell runs them */

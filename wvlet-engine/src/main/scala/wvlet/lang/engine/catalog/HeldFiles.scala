@@ -72,7 +72,7 @@ object HeldFiles:
     files(path) = Held(bytes, versionSeed, source)
   }
 
-  /** Keep a table, for queries that read its metadata file's URL */
+  /** Keep a table, for queries that read its URL */
   def hold(table: HeldTable): Unit = synchronized {
     failures.remove(table.url)
     tables(table.url) = table
@@ -97,6 +97,9 @@ object HeldFiles:
     files.contains(path) || tables.contains(path) || failures.contains(path)
   }
 
+  /** Whether `path` names a table that is held */
+  private[engine] def isHeldTable(path: String): Boolean = synchronized(tables.contains(path))
+
   /** Whether the download of the file failed */
   def isFailed(path: String): Boolean = synchronized(failures.contains(path))
 
@@ -109,7 +112,7 @@ object HeldFiles:
     files.get(path)
   }
 
-  /** The held table whose metadata file is at `path`. Each open is checked against the policy */
+  /** The held table that `path` names. Each open is checked against the policy */
   private[catalog] def table(path: String): Option[HeldTable] = synchronized {
     checkFailure(path)
     tables.get(path)

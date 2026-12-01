@@ -39,7 +39,8 @@ class HeldTableTest extends UniTest:
     val asked = mutable.ArrayBuffer.empty[String]
 
     def download(url: String, received: Int => Unit): Rx[Array[Byte]] =
-      asked += url
+      // Several files download at a time
+      synchronized(asked += url)
       files.get(url) match
         case Some(b) =>
           Rx.single(b)
@@ -68,8 +69,13 @@ class HeldTableTest extends UniTest:
       if FileSystem.isDirectory(p) then
         FileSystem.list(p).foreach(c => add(c, names :+ c.fileName))
       else
-        files(s"${url}/${names.mkString("/").replace("%", "%25").replace(" ", "%20")}") = FileSystem
-          .readBytes(p)
+        files(
+          s"${url}/${names
+              .mkString("/")
+              .replace("%", "%25")
+              .replace(" ", "%20")
+              .replace("+", "%2B")}"
+        ) = FileSystem.readBytes(p)
     add(folder, Nil)
     Site(files)
 
@@ -83,7 +89,7 @@ class HeldTableTest extends UniTest:
       .default
       .withTableFormat(ParquetTableFormat.Iceberg)
       .withPartitionBy("place")
-    val places          = Seq("Port", "New York", "50%")
+    val places          = Seq("Port", "New York", "50% A+")
     def rows(from: Int) = (from until from + 30).map(i => HeldRow(i, places(i % 3)))
     Parquet.writeDataset(root.path, rows(0), options.withTableProperties(properties))
     Parquet.writeDataset(root.path, rows(30), options.withMode(ParquetWriteMode.Append))
@@ -138,6 +144,54 @@ class HeldTableTest extends UniTest:
     val site = serve(newTable("versions", v2), url)
     val v    = s"${url}/metadata/v1.metadata.json"
     held(site, v).map(_ => rows(v).size shouldBe 30)
+  }
+
+  test("should read the version that a folder's hint names") {
+    val url                                    = newUrl()
+    val site                                   = serve(newTable("folder", v2), url)
+    val hint                                   = s"${url}/metadata/version-hint.text"
+    val folder                                 = s"${url}/"
+    def hold(text: String, u: String): Rx[Int] =
+      site.files(hint) = text.getBytes(StandardCharsets.UTF_8)
+      held(site, u).map { _ =>
+        WvletEngine().fileSchema(u).get.fields.map(_.name.name) shouldBe Seq("id", "place")
+        rows(u).size
+      }
+    val v1 = s"${url}/metadata/v1.metadata.json"
+    for
+      n3 <- hold("3\n", url)
+      n2 <- hold("2", folder)
+      n1 <- hold("v1.metadata.json", folder)
+      // A compressed metadata file has another name, and here the content of the plain one
+      _ = site.files(v1.replace("v1.", "v1.gz.")) = site.files.remove(v1).get
+      gz <- hold("1", folder)
+    yield (n3, n2, n1, gz) shouldBe (55, 60, 30, 30)
+  }
+
+  test("should tell how to read a folder without a usable hint") {
+    val url   = newUrl()
+    val site  = serve(newTable("nohint", v2), url)
+    val hint  = s"${url}/metadata/version-hint.text"
+    val hints = Seq("", "../../x.metadata.json", "a?token=hush.metadata.json", "<html>" * 500)
+    hints
+      .foldLeft(Rx.single(()): Rx[Unit]) { (done, text) =>
+        done.flatMap { _ =>
+          site.files(hint) = text.getBytes(StandardCharsets.UTF_8)
+          site.asked.clear()
+          failure(site, url).map { e =>
+            e shouldContain "version-hint.text"
+            site.asked.toSeq shouldBe Seq(hint)
+          }
+        }
+      }
+      .flatMap { _ =>
+        site.files(hint) = "9".getBytes(StandardCharsets.UTF_8)
+        failure(site, url).map(_ shouldContain "v9.metadata.json")
+      }
+      .flatMap { _ =>
+        site.files.remove(hint)
+        failure(site, url).map(_ shouldContain "give the URL of a metadata file")
+      }
   }
 
   test("should read equality deletes of a table written elsewhere") {
@@ -243,6 +297,37 @@ class HeldTableTest extends UniTest:
     failure(site, v).map(_ shouldContain "not a valid Parquet file")
   }
 
+  test("should download a few files at a time, and none after one that fails") {
+    val url     = newUrl()
+    val root    = base.resolve("many")
+    val options = ParquetDatasetWriteOptions
+      .default
+      .withTableFormat(ParquetTableFormat.Iceberg)
+      .withMaxRowsPerFile(1)
+    Parquet.writeDataset(root.path, (0 until 30).map(i => HeldRow(i, "a")), options)
+    val site    = serve(root, url)
+    val v       = s"${url}/metadata/v1.metadata.json"
+    val running = java.util.concurrent.atomic.AtomicInteger(0)
+    val most    = java.util.concurrent.atomic.AtomicInteger(0)
+    def slow(u: String, received: Int => Unit): Rx[Array[Byte]] =
+      most.accumulateAndGet(running.incrementAndGet(), math.max(_, _))
+      Rx.delay(2, java.util.concurrent.TimeUnit.MILLISECONDS)
+        .flatMap { _ =>
+          running.decrementAndGet()
+          site.download(u, received)
+        }
+    HeldTable
+      .load(v, slow)
+      .flatMap { t =>
+        t.numFiles shouldBe 33
+        (most.get > 1) shouldBe true
+        (most.get <= 6) shouldBe true
+        site.asked.clear()
+        site.files.keys.filter(_.endsWith(".parquet")).toSeq.foreach(site.files.remove)
+        failure(site, v).map(_ => (site.asked.size < 20) shouldBe true)
+      }
+  }
+
   test("should refuse what is not an Iceberg table's metadata") {
     val v = s"${newUrl()}/metadata/v1.metadata.json"
     Seq("{\"a\": 1}", "[]", "<html>").foldLeft(Rx.single(()): Rx[Unit]) { (done, text) =>
@@ -263,10 +348,20 @@ class HeldTableTest extends UniTest:
     failure(site, v).map(_ shouldContain "larger than 64 MB")
   }
 
-  test("should take only the URL of a metadata file as a table") {
+  test("should take the URL of a metadata file or a folder as a table") {
     HeldFiles.isTable("https://h/t/metadata/v1.metadata.json") shouldBe true
     HeldFiles.isTable("https://h/t/metadata/v1.metadata.json?sig=1") shouldBe false
     HeldFiles.isTable("https://h/t/metadata/*.metadata.json") shouldBe false
+    HeldFiles.isTable("https://h/t") shouldBe true
+    HeldFiles.isTable("https://h/my.db/t") shouldBe true
+    HeldFiles.isTable("https://h/t.v1/") shouldBe true
+    HeldFiles.isTable("https://h/t.v1") shouldBe false
+    HeldFiles.isTable("https://h/x.csv.gz") shouldBe false
+    HeldFiles.isTable("https://h/t?sig=1") shouldBe false
+    HeldFiles.isTable("https://h/*") shouldBe false
+    HeldFiles.isTable("https://h") shouldBe false
+    HeldFiles.isTable("https://h/") shouldBe false
+    HeldFiles.isTable("s3://b/t") shouldBe false
     HeldFiles.isTable("s3://b/t/metadata/v1.metadata.json") shouldBe false
     HeldFiles.isTable("t/metadata/v1.metadata.json") shouldBe false
     HeldFiles.isReadable("https://h/t/metadata/v1.metadata.json") shouldBe true

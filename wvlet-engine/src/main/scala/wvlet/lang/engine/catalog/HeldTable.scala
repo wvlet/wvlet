@@ -36,11 +36,17 @@ import scala.util.control.NonFatal
   * the table's folder are in it: the folder above `metadata/`, or that of the metadata file.
   *
   * @param url
-  *   the URL of the table's metadata file
+  *   the URL that names the table: its folder's, or a metadata file's
+  * @param metadataUrl
+  *   the URL of the metadata file of the version
   * @param files
   *   the files, by the names that uni resolves from the metadata
   */
-final class HeldTable private (val url: String, files: Map[String, HeldTable.File]):
+final class HeldTable private (
+    val url: String,
+    private[catalog] val metadataUrl: String,
+    files: Map[String, HeldTable.File]
+):
   /** The number of files, those of the metadata included */
   def numFiles: Int = files.size
 
@@ -84,9 +90,16 @@ object HeldTable:
     *   the table, or a WvletLangException that says why it can't be read
     */
   def load(url: String, download: (String, Int => Unit) => Rx[Array[Byte]]): Rx[HeldTable] = Rx
-    .single(Loading(url, download))
-    .flatMap(_.run)
-    .recoverWith {
+    .single(url)
+    .flatMap { u =>
+      if isMetadataUrl(u) then
+        Loading(u, u, download).run
+      else if isFolderUrl(u) then
+        loadFolder(u, download)
+      else
+        error("it is not the URL of an Iceberg table")
+    }
+    .recoverWith[HeldTable] {
       case e: WvletLangException =>
         Rx.exception(e)
       case NonFatal(e) =>
@@ -99,17 +112,87 @@ object HeldTable:
         )
     }
 
+  private val MaxHintBytes = 1024
+
+  // A web site doesn't list a folder, so the current version is the one that the folder's version
+  // hint names
+  private def loadFolder(
+      url: String,
+      download: (String, Int => Unit) => Rx[Array[Byte]]
+  ): Rx[HeldTable] =
+    val metadata = s"${url.stripSuffix("/")}/metadata"
+    var size     = 0
+    download(
+      RemoteAccess.check(s"${metadata}/version-hint.text").url,
+      n =>
+        size += n
+        if size > MaxHintBytes then
+          error("its metadata/version-hint.text is not a version hint")
+    ).recoverWith[Array[Byte]] { case NonFatal(e) =>
+        Rx.exception(
+          StatusCode
+            .QUERY_EXECUTION_FAILURE
+            .newException(
+              UrlRedaction.redact(
+                s"${message(
+                    e
+                  )}. A table's folder is read by its metadata/version-hint.text. If it has none, give the URL of a metadata file (${metadata}/….metadata.json)"
+              )
+            )
+        )
+      }
+      .flatMap { bytes =>
+        val names = metadataNames(String(bytes, StandardCharsets.UTF_8).trim).map(n =>
+          s"${metadata}/${n}"
+        )
+        if names.isEmpty then
+          error("its metadata/version-hint.text doesn't name a version")
+        // A writer may have compressed the metadata file, which changes its name
+        def attempt(candidates: List[String]): Rx[HeldTable] =
+          val loading = Loading(url, candidates.head, download)
+          loading
+            .run
+            .recoverWith[HeldTable] {
+              case NonFatal(e) if !loading.hasMetadata && candidates.tail.nonEmpty =>
+                // When no name is there, tell the error of the first one
+                attempt(candidates.tail).recoverWith[HeldTable] { case NonFatal(_) =>
+                  Rx.exception(e)
+                }
+            }
+        attempt(names)
+      }
+
+  end loadFolder
+
+  /** The names that the metadata file of a version hint may have */
+  private def metadataNames(hint: String): List[String] =
+    if hint.nonEmpty && hint.forall(c => c >= '0' && c <= '9') then
+      List(s"v${hint}.metadata.json", s"v${hint}.gz.metadata.json", s"v${hint}.metadata.json.gz")
+    else if hint.endsWith(".metadata.json") && !hint.exists(c => c == '/' || c == '?' || c == '#')
+    then
+      List(hint)
+    else
+      Nil
+
+  /** What a failed download said, without a status code, which the query's own error has */
+  private def message(e: Throwable): String = Option(e.getMessage)
+    .getOrElse(e.getClass.getSimpleName)
+    .replaceFirst("^\\[[A-Z_]+\\] ", "")
+
   /** A table of files that are all there, by URL, for a test that can't wait for [[load]] */
-  private[lang] def of(url: String, files: Map[String, Array[Byte]]): HeldTable = HeldTable(
-    url,
-    files.map((name, bytes) => name -> File(name, bytes))
-  )
+  private[lang] def of(
+      url: String,
+      metadataUrl: String,
+      files: Map[String, Array[Byte]]
+  ): HeldTable = HeldTable(url, metadataUrl, files.map((name, bytes) => name -> File(name, bytes)))
 
   /** The files of one table as they arrive */
-  private class Loading(url: String, download: (String, Int => Unit) => Rx[Array[Byte]]):
+  private class Loading(
+      tableUrl: String,
+      url: String,
+      download: (String, Int => Unit) => Rx[Array[Byte]]
+  ):
     RemoteAccess.check(url)
-    if !isTableUrl(url) then
-      error("it is not the URL of an Iceberg table's metadata file")
 
     private val root: String =
       val folder = url.substring(0, url.lastIndexOf('/') + 1)
@@ -125,6 +208,9 @@ object HeldTable:
     private var asked    = 0
     // Whether the names of the metadata are URLs, percent-encoded already
     private var encodedNames = false
+
+    /** Whether the metadata file was downloaded */
+    def hasMetadata: Boolean = synchronized(files.contains(url))
 
     private def checkSize(bytes: Long): Unit =
       if bytes > MaxBytes then
@@ -150,19 +236,24 @@ object HeldTable:
       else
         s"${root}${percentEncode(name.substring(root.length))}"
 
-    private def fetch(uri: ObjectUri, isData: Boolean): Rx[Array[Byte]] =
+    // Asks for the file when it is subscribed to, so that only some files download at a time
+    private def fetch(uri: ObjectUri, isData: Boolean): Rx[Array[Byte]] = Rx
+      .single(uri)
+      .flatMap(fetchNow(_, isData))
+
+    private def fetchNow(uri: ObjectUri, isData: Boolean): Rx[Array[Byte]] =
       val name = uri.toString
       synchronized(files.get(name)) match
         case Some(f) =>
           Rx.single(f.bytes)
         case None =>
-          val at = urlOf(name)
-          RemoteAccess.check(at)
+          val at  = urlOf(name)
+          val loc = RemoteAccess.check(at)
           synchronized {
             asked += 1
             checkCount(asked)
           }
-          download(at, receive).map { bytes =>
+          download(loc.url, receive).map { bytes =>
             if name == url then
               encodedNames = recordsUrls(bytes)
             // A table is held only when its files open, so that a broken one downloads again
@@ -181,7 +272,7 @@ object HeldTable:
             bytes
           }
 
-    end fetch
+    end fetchNow
 
     private def checkCount(n: Int): Unit =
       if n > MaxFiles then
@@ -199,16 +290,28 @@ object HeldTable:
           checkSize(received + data.map(f => math.max(0L, f.size)).sum)
           RxParallel
             .parSequenceN(Concurrency)(data.map(f => fetch(ObjectUri.parse(f.path), isData = true)))
-            .map(_ => HeldTable(url, synchronized(files.toMap)))
+            .map(_ => HeldTable(tableUrl, url, synchronized(files.toMap)))
         }
 
   end Loading
 
-  /** Whether `path` is the URL of an Iceberg metadata file. A signed URL is of one file only */
-  private[engine] def isTableUrl(path: String): Boolean =
+  /** Whether `path` is the URL of an Iceberg table: of a metadata file, or of its folder */
+  private[engine] def isTableUrl(path: String): Boolean = isMetadataUrl(path) || isFolderUrl(path)
+
+  // A signed URL is of one file only
+  private def isPlainUrl(path: String): Boolean =
     (path.startsWith("https://") || path.startsWith("http://")) &&
-      path.endsWith(".metadata.json") && !path.exists(c => c == '?' || c == '#') &&
-      !RemoteFiles.isGlob(path)
+      !path.exists(c => c == '?' || c == '#') && !RemoteFiles.isGlob(path)
+
+  private def isMetadataUrl(path: String): Boolean =
+    isPlainUrl(path) && path.endsWith(".metadata.json")
+
+  // A name with a dot is a file's, unless a slash follows it
+  private def isFolderUrl(path: String): Boolean =
+    isPlainUrl(path) && {
+      val names = path.substring(path.indexOf("://") + 3).split("/", -1)
+      names.length > 1 && names(1).nonEmpty && !names.last.contains('.')
+    }
 
   /** Whether the location recorded in a metadata file is a URL. Compressed metadata has none */
   private def recordsUrls(metadata: Array[Byte]): Boolean =
@@ -233,9 +336,9 @@ object HeldTable:
 
   private def notMetadata: Nothing = error("the file is not the metadata of an Iceberg table")
 
-  private val unreserved = "-._~!$&'()*+,;=:@/".toSet
+  private val unreserved = "-._~!$&'()*,;=:@/".toSet
 
-  /** The path of a URL for a file name, whose `%` isn't an escape */
+  /** The path of a URL for a file name, whose `%` isn't an escape. S3 reads a `+` as a space */
   private def percentEncode(name: String): String =
     val b = StringBuilder()
     name

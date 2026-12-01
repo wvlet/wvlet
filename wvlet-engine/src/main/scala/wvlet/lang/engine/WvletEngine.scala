@@ -140,7 +140,8 @@ class WvletEngine(
     val lower    = path.toLowerCase
     val name     = path.split("[/\\\\]").last.takeWhile(_ != '.')
     if lower.endsWith(".parquet") || lower.contains("*.parquet") ||
-      lower.endsWith(".metadata.json") || SourceIO.isDirectory(resolved)
+      lower.endsWith(".metadata.json") || HeldFiles.isHeldTable(path) ||
+      SourceIO.isDirectory(resolved)
     then
       Some(
         ParquetSource(name, resolved, optimizer.isEnabled(Optimization.ParquetFooterCache), s3 = s3)

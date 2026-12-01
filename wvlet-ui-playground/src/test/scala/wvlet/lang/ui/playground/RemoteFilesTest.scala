@@ -103,14 +103,15 @@ class RemoteFilesTest extends UniTest:
     engine.run(s"from '${a}?token=hush'").missingFiles shouldBe Nil
   }
 
-  test("should say what a URL may be, for a table's folder") {
-    engine.run(s"from '${url("repairs")}'").error.get shouldContain "metadata file"
+  test("should ask for a table's folder, and say what else a URL may be") {
+    engine.run(s"from '${url("repairs")}'").missingFiles shouldBe Seq(url("repairs"))
+    engine.run(s"from '${url("repairs.txt")}'").error.get shouldContain "metadata file"
     engine.run("from no_such_table").error.get.contains("metadata file") shouldBe false
   }
 
   test("should download and read the sample table, with its deletes") {
     val site  = SampleFiles.repairs
-    val table = s"${SampleFiles.baseUrl}/repairs/metadata/v3.metadata.json"
+    val table = s"${SampleFiles.baseUrl}/repairs"
     def download(u: String, received: Int => Unit): Rx[Array[Byte]] =
       received(site(u).length)
       Rx.single(site(u))
@@ -150,7 +151,7 @@ class RemoteFilesTest extends UniTest:
         asked.nonEmpty shouldBe true
         asked.forall(_.startsWith(s"${top}metadata/")) shouldBe true
         // A held table is checked again when it is read
-        val t = HeldTable.of(table, site)
+        val t = HeldTable.of(table, table, site)
         HeldFiles.hold(t)
         RemoteAccess.setProcessPolicy(RemoteAccessPolicy.allowPrefixes(Seq(s"${top}metadata/")))
         try engine.run(s"from '${table}'").error.get shouldContain "not allowed"

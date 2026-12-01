@@ -15,6 +15,7 @@ package wvlet.lang.ui.playground
 
 import org.scalajs.dom
 import wvlet.lang.api.WvletLangException
+import wvlet.lang.compiler.remote.RemoteLocation
 import wvlet.lang.engine.catalog.HeldFiles
 import wvlet.lang.engine.catalog.HeldTable
 import wvlet.uni.rx.OnCompletion
@@ -97,7 +98,7 @@ object RemoteFileLoader:
           e match
             case w: WvletLangException =>
               w
-            case _ if url == table =>
+            case _ if url == RemoteLocation.parse(table).url =>
               DownloadError(reason(e))
             case _ =>
               DownloadError(s"its file ${url}: ${reason(e)}")

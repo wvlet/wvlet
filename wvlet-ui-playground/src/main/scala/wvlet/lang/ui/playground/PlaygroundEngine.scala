@@ -573,7 +573,7 @@ end PlaygroundEngine
 object PlaygroundEngine:
   /** What a URL in a query may be */
   val readableUrls: String =
-    "The playground reads URLs of Parquet, JSON, and CSV files, and of an Iceberg table's metadata file (https://…/metadata/….metadata.json)."
+    "The playground reads URLs of Parquet, JSON, and CSV files, and of an Iceberg table's folder or metadata file (https://…/metadata/….metadata.json)."
 
   /**
     * The leading comment lines of a statement without the notebook's own: cell markers and text

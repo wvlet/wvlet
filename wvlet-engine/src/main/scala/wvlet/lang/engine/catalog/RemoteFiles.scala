@@ -279,7 +279,7 @@ object RemoteFiles:
     val loc = validate(path)
     HeldFiles.table(path) match
       case Some(t) =>
-        Parquet.dataset(t.store, path, options)
+        Parquet.dataset(t.store, t.metadataUrl, options)
       case None =>
         val store =
           loc.scheme match
@@ -298,7 +298,9 @@ object RemoteFiles:
   private[catalog] def datasetError(path: String, e: Throwable): Throwable =
     val loc = RemoteLocation.parse(path)
     e match
-      case p: ParquetException if loc.path.endsWith(".metadata.json") && p.getCause == null =>
+      case p: ParquetException
+          if (loc.path.endsWith(".metadata.json") || HeldFiles.isTable(path)) &&
+            p.getCause == null =>
         StatusCode
           .NOT_IMPLEMENTED
           .newException(
