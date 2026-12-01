@@ -1,0 +1,31 @@
+-- The body of a model doesn't read the parameters of the model that reads it
+model mps_rows = {
+  from [[1, 10], [2, 20], [3, 30]] as mps_t(id, amount)
+  where amount > 15
+}
+
+model mps_below(amount: int) = {
+  from mps_rows
+  where id < amount
+  select id
+}
+
+from mps_below(100)
+order by id
+test _.rows should be [[2], [3]]
+;
+
+model mps_in(amount: int) = {
+  from [[1], [2], [3]] as mps_u(uid)
+  where uid < amount and uid in (from mps_rows select id)
+}
+
+from mps_in(3)
+test _.rows should be [[2]]
+;
+
+-- Models called with a for-loop variable
+for mps_n in [3] {
+  from mps_below(mps_n)
+  test _.rows should be [[2]]
+}

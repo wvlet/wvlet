@@ -936,6 +936,15 @@ object GenSQL extends Phase("generate-sql"):
   end substituteContextBindings
 
   /**
+    * The nearest context that isn't of a model's body: that of the query, where vals and for-loop
+    * variables are bound, but no parameters of models
+    */
+  private def contextOutsideModels(using ctx: Context): Context = ctx
+    .outersIterator
+    .find(!_.owner.isModelDef)
+    .getOrElse(ctx)
+
+  /**
     * Inline the body of the model referenced by the given ModelScan, binding the model arguments in
     * a new child context
     */
@@ -976,7 +985,9 @@ object GenSQL extends Phase("generate-sql"):
                   .size} were given",
               ctx.sourceLocationAt(m.span)
             )
-        val newCtx = ctx.newContext(sym)
+        // The body reads its own parameters and what is bound around the models, but not the
+        // parameters of the models that read it. The outer contexts stay, as the expansion stack
+        val newCtx = ctx.newContext(sym).copy(scope = contextOutsideModels.scope.newChildScope)
         m.modelArgs
           .zipWithIndex
           .foreach { (arg, index) =>

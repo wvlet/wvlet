@@ -27,7 +27,7 @@ To persist models as tables or views and build them in dependency order, add a `
 
 ### Model Parameters
 
-A model can take parameters, which work like function arguments. Pass them by name or by position when you reference the model:
+A model can take parameters, which work like function arguments. Pass them by name or by position when you reference the model. A parameter is visible only in the model that declares it, so pass it on as an argument to use it in another model:
 
 ```wvlet
 model customers_in(nation: long) = {
