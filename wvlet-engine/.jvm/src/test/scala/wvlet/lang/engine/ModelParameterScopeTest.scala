@@ -129,10 +129,10 @@ class ModelParameterScopeTest extends UniTest:
       ),
       (
         "three levels, with a parameter on each",
-        """model a(id: int) = { from r select id as i, v }
+        """model a(id: int) = { from r select s.length as i, v }
           |model b(s: int) = { from a(1) where v > s }
           |model c(v: int) = { from b(25) where i < v select i }
-          |from c(100)""".stripMargin.replace("select id as i", "select s.length as i"),
+          |from c(100)""".stripMargin,
         "select length(s) from t where v > 25"
       ),
       (
@@ -464,13 +464,17 @@ class ModelParameterScopeTest extends UniTest:
           s"returned ${run(
               "",
               defs +
-                "model a(p: int) = { from r0 where v > p }\nmodel m(p: int) = { from a where id < p select id }\nfrom m(15)"
+                "model a(q0: int) = { from r0 where v > q0 }\nmodel m(q0: int) = { from a where id < q0 select id }\nfrom m(15)"
             )}"
         catch
           case NonFatal(e) =>
             e.getMessage
-      result shouldNotContain "returned"
-      result shouldContain "p"
+      val error =
+        if route == "engine" then
+          "Column not found: q0"
+        else
+          "Referenced column \"q0\" not found"
+      result shouldContain error
     }
 
   end for
