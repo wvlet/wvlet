@@ -691,19 +691,6 @@ UBIGINT is read as a signed number	types/numeric/tinyint_try_cast.test	202	rows 
 UBIGINT is read as a signed number	types/numeric/tinyint_try_cast.test	209	rows differ	20dc4508ac6e	1
 UBIGINT is read as a signed number	types/numeric/tinyint_try_cast.test	216	rows differ	0bfee220ecf2	1
 UBIGINT is read as a signed number	types/numeric/tinyint_try_cast.test	223	rows differ	ce03f3f54e39	1
-UBIGINT is read as a signed number	types/numeric/ubigint_try_cast.test	101	rows differ	dc80a9648141	1
-UBIGINT is read as a signed number	types/numeric/ubigint_try_cast.test	108	rows differ	c78132ce1cf5	1
-UBIGINT is read as a signed number	types/numeric/ubigint_try_cast.test	41	the engine accepts what must fail	512ba7b1d67f	1
-UBIGINT is read as a signed number	types/numeric/ubigint_try_cast.test	45	rows differ	fceee7a92fed	1
-UBIGINT is read as a signed number	types/numeric/ubigint_try_cast.test	51	the engine accepts what must fail	8871bbe1ae8f	1
-UBIGINT is read as a signed number	types/numeric/ubigint_try_cast.test	55	rows differ	8db3390c4f86	1
-UBIGINT is read as a signed number	types/numeric/ubigint_try_cast.test	61	the engine accepts what must fail	ee12f2ca277d	1
-UBIGINT is read as a signed number	types/numeric/ubigint_try_cast.test	65	rows differ	1c5b8f8b15ed	1
-UBIGINT is read as a signed number	types/numeric/ubigint_try_cast.test	71	the engine accepts what must fail	e60cb18a60ba	1
-UBIGINT is read as a signed number	types/numeric/ubigint_try_cast.test	75	rows differ	72e4473465be	1
-UBIGINT is read as a signed number	types/numeric/ubigint_try_cast.test	81	rows differ	d6449c2b1021	1
-UBIGINT is read as a signed number	types/numeric/ubigint_try_cast.test	88	rows differ	bdbfb6bcdfd5	1
-UBIGINT is read as a signed number	types/numeric/ubigint_try_cast.test	94	rows differ	9b53147eb695	1
 UBIGINT is read as a signed number	types/numeric/uhugeint_try_cast.test	142	the engine accepts what must fail	3c2d67aae320	1
 UBIGINT is read as a signed number	types/numeric/uhugeint_try_cast.test	147	rows differ	539b0c01d709	1
 UBIGINT is read as a signed number	types/uhugeint/test_uhugeint_conversion.test	29	the engine accepts what must fail	85dd07b474a9	1
@@ -1056,6 +1043,14 @@ a cast to a narrow DECIMAL is not checked	types/numeric/smallint_try_cast.test	2
 a cast to a narrow DECIMAL is not checked	types/numeric/smallint_try_cast.test	208	rows differ	d7e313ffd51b	1
 a cast to a narrow DECIMAL is not checked	types/numeric/smallint_try_cast.test	215	rows differ	32355fed9b46	1
 a cast to a narrow DECIMAL is not checked	types/numeric/smallint_try_cast.test	222	rows differ	d67ae29ae609	1
+a cast to a narrow DECIMAL is not checked	types/numeric/ubigint_try_cast.test	135	the engine accepts what must fail	5d5fd389469d	1
+a cast to a narrow DECIMAL is not checked	types/numeric/ubigint_try_cast.test	139	the engine accepts what must fail	241ca763fd13	1
+a cast to a narrow DECIMAL is not checked	types/numeric/ubigint_try_cast.test	143	the engine accepts what must fail	c52d1a373006	1
+a cast to a narrow DECIMAL is not checked	types/numeric/ubigint_try_cast.test	153	the engine accepts what must fail	29f587afef84	1
+a cast to a narrow DECIMAL is not checked	types/numeric/ubigint_try_cast.test	157	rows differ	371adfdeb3fd	1
+a cast to a narrow DECIMAL is not checked	types/numeric/ubigint_try_cast.test	163	rows differ	2558e993b5c9	1
+a cast to a narrow DECIMAL is not checked	types/numeric/ubigint_try_cast.test	169	rows differ	fa7e8010a03d	1
+a cast to a narrow DECIMAL is not checked	types/numeric/ubigint_try_cast.test	175	rows differ	2b226e8d6360	1
 a cast to a narrow DECIMAL is not checked	types/numeric/uinteger_try_cast.test	127	the engine accepts what must fail	cc6a788d861f	1
 a cast to a narrow DECIMAL is not checked	types/numeric/uinteger_try_cast.test	131	the engine accepts what must fail	befcf07845f1	1
 a cast to a narrow DECIMAL is not checked	types/numeric/uinteger_try_cast.test	147	the engine accepts what must fail	71692ee46894	1
@@ -1490,9 +1485,7 @@ casts to narrow and unsigned integers are not checked	types/numeric/float_precis
 casts to narrow and unsigned integers are not checked	types/numeric/hugeint_try_cast.test	154	rows differ	6e4db71a3ddd	1
 casts to narrow and unsigned integers are not checked	types/numeric/integer_try_cast.test	127	rows differ	6c63bb54e490	1
 casts to narrow and unsigned integers are not checked	types/numeric/smallint_try_cast.test	125	rows differ	38e59b3ae59a	1
-casts to narrow and unsigned integers are not checked	types/numeric/ubigint_try_cast.test	14	rows differ	92602b7d74ff	1
-casts to narrow and unsigned integers are not checked	types/numeric/ubigint_try_cast.test	24	rows differ	acacf536cde8	1
-casts to narrow and unsigned integers are not checked	types/numeric/ubigint_try_cast.test	34	rows differ	ad83c79494f7	1
+casts to narrow and unsigned integers are not checked	types/numeric/ubigint_try_cast.test	101	rows differ	ce64850ff352	1
 casts to narrow and unsigned integers are not checked	types/numeric/uinteger_try_cast.test	93	rows differ	ab5a61b8dd1d	1
 casts to narrow and unsigned integers are not checked	types/numeric/usmallint_try_cast.test	85	rows differ	d5fcef39c812	1
 casts to narrow and unsigned integers are not checked	types/numeric/utinyint_try_cast.test	76	rows differ	16d39290f02b	1
@@ -1661,7 +1654,6 @@ concat, concat_ws and repeat print a list as Scala does	function/string/test_con
 concat, concat_ws and repeat print a list as Scala does	function/string/test_concat_ws.test	70	the engine accepts what must fail	447f817f14bd	1
 concat, concat_ws and repeat print a list as Scala does	types/list/list_concat_null.test	21	rows differ	af1770d91534	1
 concat, concat_ws and repeat print a list as Scala does	types/list/list_concat_null.test	26	rows differ	7e828b4d3a25	1
-dates and timestamps: limits, infinity and BC	aggregate/group/group_by_limits.test	140	rows differ	92280c418360	1
 dates and timestamps: limits, infinity and BC	function/date/date_part_stats.test	143	rows differ	2e790206b045	1
 dates and timestamps: limits, infinity and BC	function/date/date_part_stats.test	143	rows differ	ba7d33db15db	1
 dates and timestamps: limits, infinity and BC	function/date/date_part_stats.test	155	rows differ	2e188511d2fa	1
@@ -1670,7 +1662,6 @@ dates and timestamps: limits, infinity and BC	function/date/date_part_stats.test
 dates and timestamps: limits, infinity and BC	function/date/strftime_iso_year_range.test	15	rows differ	05e397d2e48f	1
 dates and timestamps: limits, infinity and BC	function/timestamp/test_timestamp_lower_bound.test	21	the engine accepts what must fail	b00bea704171	1
 dates and timestamps: limits, infinity and BC	function/timestamp/test_timestamp_lower_bound.test	31	rows differ	b8e6270a06dd	1
-dates and timestamps: limits, infinity and BC	join/inner/equality_join_limits.test	218	rows differ	64113acb5cfd	1
 dates and timestamps: limits, infinity and BC	optimizer/expression/test_negation_limits.test	15	the engine accepts what must fail	43b573b1f58a	1
 dates and timestamps: limits, infinity and BC	optimizer/expression/test_negation_limits.test	15	the engine accepts what must fail	d44ba198532c	1
 dates and timestamps: limits, infinity and BC	optimizer/expression/test_negation_limits.test	15	the engine accepts what must fail	f922e70f3fd7	1
@@ -1745,11 +1736,11 @@ division by zero is NULL	function/operator/test_division_by_zero.test	23	the eng
 division by zero is NULL	function/operator/test_division_by_zero.test	23	the engine accepts what must fail	127eb32b14ae	1
 division by zero is NULL	function/operator/test_division_by_zero.test	23	the engine accepts what must fail	2119fbb0562c	1
 division by zero is NULL	function/operator/test_division_by_zero.test	23	the engine accepts what must fail	29790d2bb6ed	1
-division by zero is NULL	function/operator/test_division_by_zero.test	23	the engine accepts what must fail	3210bd9e463d	1
 division by zero is NULL	function/operator/test_division_by_zero.test	23	the engine accepts what must fail	404cf7b21778	1
 division by zero is NULL	function/operator/test_division_by_zero.test	23	the engine accepts what must fail	4323e0498ebf	1
 division by zero is NULL	function/operator/test_division_by_zero.test	23	the engine accepts what must fail	602028914571	1
 division by zero is NULL	function/operator/test_division_by_zero.test	23	the engine accepts what must fail	6bb7c51453ef	1
+division by zero is NULL	function/operator/test_division_by_zero.test	23	the engine accepts what must fail	7793635313b7	1
 division by zero is NULL	function/operator/test_division_by_zero.test	23	the engine accepts what must fail	85a6d4f411ae	1
 division by zero is NULL	function/operator/test_division_by_zero.test	23	the engine accepts what must fail	bde007b6856d	1
 division by zero is NULL	function/operator/test_division_by_zero.test	23	the engine accepts what must fail	cafa97829d27	1
@@ -1769,11 +1760,11 @@ division by zero is NULL	function/operator/test_division_by_zero.test	28	the eng
 division by zero is NULL	function/operator/test_division_by_zero.test	28	the engine accepts what must fail	f7d93c70e73a	1
 division by zero is NULL	function/operator/test_division_by_zero.test	34	the engine accepts what must fail	4d6436305999	1
 division by zero is NULL	function/operator/test_division_by_zero.test	34	the engine accepts what must fail	5ac10ec8f6da	1
-division by zero is NULL	function/operator/test_division_by_zero.test	34	the engine accepts what must fail	731edbee3f6e	1
 division by zero is NULL	function/operator/test_division_by_zero.test	34	the engine accepts what must fail	75a3b4a83466	1
 division by zero is NULL	function/operator/test_division_by_zero.test	34	the engine accepts what must fail	762280319979	1
 division by zero is NULL	function/operator/test_division_by_zero.test	34	the engine accepts what must fail	8b084cbe5211	1
 division by zero is NULL	function/operator/test_division_by_zero.test	34	the engine accepts what must fail	aa4180c830bd	1
+division by zero is NULL	function/operator/test_division_by_zero.test	34	the engine accepts what must fail	bb30b71127d1	1
 division by zero is NULL	function/operator/test_division_by_zero.test	34	the engine accepts what must fail	c3098c4a5adf	1
 division by zero is NULL	function/operator/test_division_by_zero.test	34	the engine accepts what must fail	ce52f6f893c1	1
 division by zero is NULL	function/operator/test_division_by_zero.test	34	the engine accepts what must fail	d451bcb4495b	1
@@ -2031,7 +2022,6 @@ other	cast/double_to_varchar_shortest.test	39	rows differ	9d430041f5b5	1
 other	cast/double_to_varchar_shortest.test	70	rows differ	ca56eba3ef4a	1
 other	cast/test_string_cast.test	246	rows differ	6f0ea44e93fe	1
 other	cast/test_string_cast.test	246	rows differ	c86c3bef6ef6	1
-other	optimizer/plan/dense_or_filter_pushdown.test	94	rows differ	72f8396d5acf	1
 other	parser/digit_separators.test	23	rows differ	2ee474564f7d	1
 s[i] of a string is NULL	binder/old_implicit_cast.test	13	the engine accepts what must fail	208bed87e293	1
 s[i] of a string is NULL	binder/old_implicit_cast.test	18	the engine accepts what must fail	50edb3774e85	1
