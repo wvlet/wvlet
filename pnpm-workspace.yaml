@@ -28,6 +28,7 @@ overrides:
   http-proxy-middleware: ^2.0.10
   undici: ^7.29.1
   webpack-dev-server: ^5.2.6
+  webpack-dev-middleware: ^7.4.6
   form-data: ^4.0.6
   launch-editor: ^2.14.2
   'ws@7': ^7.5.11
