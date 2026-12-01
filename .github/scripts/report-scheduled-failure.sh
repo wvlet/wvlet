@@ -17,9 +17,12 @@ body="The scheduled run of ${SHA} failed: ${RUN_URL}
 
 ${jobs}"
 
-# Listed rather than searched, since the search index lags. Only issues of the workflow's own token
-issue=$(gh issue list --repo "$REPO" --app github-actions --state open --limit 200 --json number,title |
-  jq -r --arg title "$title" 'map(select(.title == $title)) | map(.number) | min // empty')
+# Only issues of the workflow's own token. Not `gh issue list --app github-actions`, which doesn't
+# find them, nor a search, whose index lags
+issue=$(gh api --method GET --paginate "repos/${REPO}/issues" \
+  -f creator='github-actions[bot]' -f state=open -F per_page=100 |
+  jq -rs --arg title "$title" \
+    'add | map(select(.title == $title and (has("pull_request") | not)) | .number) | min // empty')
 if [ -n "$issue" ]; then
   gh issue comment "$issue" --repo "$REPO" --body "$body"
 else
