@@ -317,15 +317,6 @@ object KnownDifferences:
       engine = "double: (1.709208E15)"
     ),
     Entry(
-      "x.count counts NULLs",
-      "2026-11-29-wvlet-correctness-flow-column-count",
-      Flow,
-      """from [[1], [null]] as t(a) agg a.count as n""",
-      duckdb = "integer: (1)",
-      engine = "integer: (2)",
-      oracle = Some("""select count(a) as n from (values (1), (null)) as t(a)""")
-    ),
-    Entry(
       "negative zero as text",
       "2026-11-29-wvlet-correctness-negative-zero-as-text",
       Sql,

@@ -53,7 +53,7 @@ class GroupedRowMethodTest extends UniTest:
     grouped("n.abs.sqrt.sum.round(1)") shouldContain "round(sum(sqrt(abs(n))),1) as a"
     grouped("(n + 1).abs.sum") shouldContain "sum(abs((n + 1))) as a"
     grouped("(n + n.abs).sqrt.sum") shouldContain "sum(sqrt((n + abs(n)))) as a"
-    grouped("n.abs.sum / n.count") shouldContain "sum(abs(n)) / count(*) as a"
+    grouped("n.abs.sum / n.count") shouldContain "sum(abs(n)) / count(n) as a"
   }
 
   test("resolve methods in the arguments of an aggregation") {
