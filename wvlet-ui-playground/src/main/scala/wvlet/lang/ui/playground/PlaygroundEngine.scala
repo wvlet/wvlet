@@ -13,7 +13,6 @@
  */
 package wvlet.lang.ui.playground
 
-import wvlet.lang.api.StatusCode
 import wvlet.lang.api.LinePosition
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.api.v1.query.QuerySelection
@@ -36,6 +35,7 @@ import wvlet.lang.compiler.planner.ExecutionPlanner
 import wvlet.lang.compiler.query.QuerySelector
 import wvlet.lang.compiler.transform.ExpressionEvaluator
 import wvlet.lang.engine.EngineResult
+import wvlet.lang.engine.NumberOutOfRange
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.catalog.EngineCatalog
 import wvlet.lang.engine.catalog.HeldFiles
@@ -315,11 +315,7 @@ class PlaygroundEngine(val scaleFactor: Double = PlaygroundEngine.defaultScaleFa
             catch
               // Planning throws this as it is, and execution as the error below
               case e: ArithmeticException =>
-                Left(
-                  StatusCode
-                    .INVALID_ARGUMENT
-                    .newException(s"A number is out of the range of its type: ${e.getMessage}", e)
-                )
+                Left(NumberOutOfRange(e))
               case NonFatal(e) =>
                 Left(e)
           val execMillis = (System.nanoTime() - execStart) / 1e6

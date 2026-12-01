@@ -298,7 +298,7 @@ object KnownDifferences:
       Sql,
       """select sum(a) as x from (values (cast('9223372036854775807' as bigint)), (cast('1' as bigint))) as t(a)""",
       duckdb = "hugeint: (9223372036854775808)",
-      engine = "error: A number is out of the range of its type: long overflow"
+      engine = "error: A number is out of the range of its type"
     ),
     Entry(
       "SUM of dates",

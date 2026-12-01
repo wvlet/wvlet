@@ -460,7 +460,9 @@ class DifferentialRunner(
         val ts = types.map(_.getOrElse("untyped")).mkString(", ")
         s"${ts}: ${rows.map(_.map(showValue).mkString("(", ", ", ")")).sorted.mkString(" ")}"
       case Ran.Failed(m, _) =>
-        s"error: ${m.takeWhile(_ != '(').trim.take(60)}"
+        // The JVM leaves the detail out once it has thrown many overflows
+        val stable = m.stripSuffix(": long overflow")
+        s"error: ${stable.takeWhile(_ != '(').trim.take(60)}"
       case other =>
         other.toString
 
