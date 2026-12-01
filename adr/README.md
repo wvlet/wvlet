@@ -6,13 +6,14 @@ The language-wide design principles (left-to-right flow, modularity, composabili
 
 ## Where a reason goes
 
-Most PRs need no ADR. Keep each reason in one place:
+Most PRs need no ADR and no new comment. Keep each reason in one place:
 
 | Reason | Home |
 | --- | --- |
-| Why this line, constant, or fallback | A comment at that code |
+| A constraint that a name, type, or test can carry | That name, type, or test |
+| A trap they can't carry, where an editor would make a specific mistake | A one- or two-line comment at that code |
 | A contract or gate of an area | [`design/<area>.md`](../design/README.md) |
-| Alternatives, measurements, and rollout | The PR description, which the squash commit keeps |
+| Other reasons, alternatives, measurements, and rollout | The PR description, which the squash commit keeps |
 | A decision that passes the test below | An ADR |
 
 Write an ADR only when all three hold:

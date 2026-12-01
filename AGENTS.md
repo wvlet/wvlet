@@ -23,7 +23,7 @@
 - **PRs:** `gh pr create` following `.github/pull_request_template.md`, with linked issues (`Fixes #123`) and screenshots for UI changes. Fix format, compile, and test failures that CI reports. Read review comments with `gh api repos/wvlet/wvlet/pulls/<n>/comments` and check status with `gh pr checks <n>`. After merging, update the related issues, then switch to main and pull.
 - **Never merge a PR or enable auto-merge without the user's explicit approval.** Ask after CI passes and reviews are addressed.
 - **Before committing:** compilation passes for src/main, src/test, and Scala.js, and the code is formatted.
-- **Plans** go in `plans/YYYY-MM-DD-(topic).md`. **ADRs:** none by default. Put a local reason in a comment at the code, a contract in `design/`, and alternatives and measurements in the PR description. Write an ADR only for a decision that passes the test in [`adr/README.md`](adr/README.md), and don't edit it after merge.
+- **Plans** go in `plans/YYYY-MM-DD-(topic).md`. **ADRs and comments:** none by default. Reasons, alternatives, and measurements go in the PR description, and contracts in `design/`. Add a one- or two-line comment only when an editor would otherwise make a specific mistake that a name, type, or test can't prevent. Write an ADR only for a decision that passes the test in [`adr/README.md`](adr/README.md), and don't edit it after merge.
 - Temporary files go under `target/`, which git ignores.
 - Do not commit credentials. Reference environment variables in `profile.yml` as `${VAR_NAME}`.
 
