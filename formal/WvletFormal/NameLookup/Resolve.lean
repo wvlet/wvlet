@@ -6,7 +6,8 @@ Name resolution in the Typer:
 - `findSymbol` is `Context.findSymbolByName`: the scope, then the visible top-level definitions, then
   (after an import of the bare name) a definition in any package.
 - `identify` is `TyperRules.identifierRules`: a bare identifier denotes the symbol `findSymbol`
-  returns, except that an input column shadows a function definition that is not completing.
+  returns, except that an input column shadows a function definition that is not completing, and an
+  input column of known type a model argument.
 - `resolveRelation` is `RelationRefResolver.resolveTableRef` behind the CTE and flow-stage names of
   `Typer.prepare`: what `from x` denotes.
 -/
@@ -101,6 +102,7 @@ theorem findSymbol_anywhere (env : Env) (n : Name) (b : Binding) (hb : b ∈ fin
 inductive Kind where
   | function   -- MethodSymbolInfo
   | value      -- ValSymbolInfo of a non-relation value
+  | argument   -- ValSymbolInfo of a model argument that isn't a relation, bound by GenSQL
   | tableValue -- ValSymbolInfo of a table value constant (`val t(a, b) = [[...]]`)
   | model      -- ModelSymbolInfo
   | alias      -- RelationAliasSymbolInfo (`... as name`)
@@ -116,6 +118,26 @@ deriving Repr, DecidableEq
 /-- `isFunctionDef` in `identifierRules`. -/
 def Info.isLiveFunction (i : Info) : Bool := i.kind == .function && !i.completing
 
+/--
+`isModelArgument` in `identifierRules`. GenSQL puts the arguments in place of the names in a model's
+body before the body is typed again, so a name left there isn't one of them.
+-/
+def Info.isArgument (i : Info) : Bool := i.kind == .argument && !i.completing
+
+/-- The input relation's column of the name. -/
+inductive Column where
+  | none
+  | untyped -- a column whose type isn't resolved
+  | typed
+deriving Repr, DecidableEq
+
+/-- The symbols that the column shadows. -/
+def Column.shadows (c : Column) (i : Info) : Bool :=
+  match c with
+  | .none => false
+  | .untyped => i.isLiveFunction
+  | .typed => i.isLiveFunction || i.isArgument
+
 inductive IdentResult (α : Type) where
   | column
   | symbol (b : α)
@@ -123,46 +145,63 @@ inductive IdentResult (α : Type) where
 deriving Repr, DecidableEq
 
 /-- `identifierRules` for an `Identifier`, given what `findSymbolByName` returned. -/
-def identify {α : Type} (found : Option α) (info : α → Info) (column : Bool) : IdentResult α :=
+def identify {α : Type} (found : Option α) (info : α → Info) (column : Column) : IdentResult α :=
   match found with
-  | some b => if (info b).isLiveFunction && column then .column else .symbol b
-  | none => if column then .column else .unresolved
+  | some b => if column.shadows (info b) then .column else .symbol b
+  | none => if column = .none then .unresolved else .column
 
 /--
 The precedence of a bare identifier: the column wins exactly when the input relation has it and
-the lookup found nothing or a function definition that is not completing.
+the lookup found nothing, a function definition that is not completing, or, for a column of known
+type, a model argument.
 -/
-theorem identify_column_iff {α : Type} (found : Option α) (info : α → Info) (column : Bool) :
+theorem identify_column_iff {α : Type} (found : Option α) (info : α → Info) (column : Column) :
     identify found info column = .column ↔
-      column = true ∧ ∀ b, found = some b → (info b).isLiveFunction = true := by
+      column ≠ .none ∧ ∀ b, found = some b →
+        (info b).isLiveFunction = true ∨ (column = .typed ∧ (info b).isArgument = true) := by
   cases found with
   | none => cases column <;> simp [identify]
   | some b =>
     simp only [identify]
-    cases h : (info b).isLiveFunction <;> cases column <;> simp [h]
+    cases column <;> cases hf : (info b).isLiveFunction <;> cases ha : (info b).isArgument <;>
+      simp [Column.shadows, hf, ha]
 
 /-- Any other symbol the lookup finds wins over a same-named column. -/
-theorem identify_symbol {α : Type} (b : α) (info : α → Info) (column : Bool)
-    (h : (info b).isLiveFunction = false) : identify (some b) info column = .symbol b := by
-  simp [identify, h]
+theorem identify_symbol {α : Type} (b : α) (info : α → Info) (column : Column)
+    (h : (info b).isLiveFunction = false) (ha : (info b).isArgument = false) :
+    identify (some b) info column = .symbol b := by
+  cases column <;> simp [identify, Column.shadows, h, ha]
+
+/--
+A model argument decides what a name denotes only when the input has no column of known type of
+that name: the type of a column doesn't depend on the name of a parameter of the model.
+-/
+theorem identify_argument_column {α : Type} (b : α) (info : α → Info)
+    (h : (info b).isArgument = true) : identify (some b) info .typed = .column := by
+  simp [identify, Column.shadows, h]
+
+/-- A column of unknown type leaves the argument as the symbol. -/
+theorem identify_argument_untyped {α : Type} (b : α) (info : α → Info)
+    (h : (info b).isArgument = true) : identify (some b) info .untyped = .symbol b := by
+  have hf : (info b).isLiveFunction = false := by
+    simp [Info.isArgument] at h; simp [Info.isLiveFunction, h.1]
+  simp [identify, Column.shadows, hf]
 
 /-- An identifier is unresolved exactly when the lookup and the input relation both miss. -/
-theorem identify_unresolved_iff {α : Type} (found : Option α) (info : α → Info) (column : Bool) :
-    identify found info column = .unresolved ↔ found = none ∧ column = false := by
+theorem identify_unresolved_iff {α : Type} (found : Option α) (info : α → Info) (column : Column) :
+    identify found info column = .unresolved ↔ found = none ∧ column = .none := by
   cases found with
   | none => cases column <;> simp [identify]
-  | some b =>
-    simp only [identify]
-    cases (info b).isLiveFunction <;> cases column <;> simp
+  | some b => simp only [identify]; split <;> simp
 
 /--
 Multi-pass consistency for identifiers: after a pass adds a local binding `x`, the identifier
-denotes `x`, unless `x` is a function definition that a same-named column shadows.
+denotes `x`, unless a same-named column shadows `x`.
 -/
 theorem identify_after_add (env : Env) (n : Name) (x : Sym) (info : Binding → Info)
-    (column : Bool) :
+    (column : Column) :
     identify (findSymbol { env with scope := env.scope.add n x } n).head? info column =
-      if (info (.local x)).isLiveFunction && column then .column else .symbol (.local x) := by
+      if column.shadows (info (.local x)) then .column else .symbol (.local x) := by
   rw [findSymbol_add]; rfl
 
 /--
@@ -172,13 +211,13 @@ parameter wins over a same-named input column, an outer local binding, and every
 definition or import.
 -/
 theorem identify_lambda_param (env : Env) (n : Name) (x : Sym) (info : Binding → Info)
-    (column : Bool) (hv : (info (.local x)).kind = .value) :
+    (column : Column) (hv : (info (.local x)).kind = .value) :
     identify (findSymbol { env with scope := env.scope.child.add n x } n).head? info column =
       .symbol (.local x) := by
   have h : findSymbol { env with scope := env.scope.child.add n x } n = [.local x] :=
     findSymbol_local _ _ _ (Scope.lookup_add_self _ _ _)
   rw [h]
-  simp [identify, Info.isLiveFunction, hv]
+  cases column <;> simp [identify, Column.shadows, Info.isLiveFunction, Info.isArgument, hv]
 
 /-! ## Relation names -/
 
@@ -201,7 +240,7 @@ def resolveRelation (isLocal : Bool) (found : Option Info) : RelResult :=
     match i.kind with
     | .model => .modelScan
     | .tableValue => .values
-    | .value => .keep
+    | .value | .argument => .keep
     | .alias => .aliasRelation
     | .function | .other => .table
 

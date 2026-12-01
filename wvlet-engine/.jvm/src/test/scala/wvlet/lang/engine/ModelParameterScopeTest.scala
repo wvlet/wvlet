@@ -502,4 +502,270 @@ class ModelParameterScopeTest extends UniTest:
     duckdb(sql.split(";").find(_.contains("select")).get) shouldBe duckdb("select unnest([2, 3])")
   }
 
+  // An error that a test throws would end the class
+  private def orFail[A](body: => A): A =
+    try
+      body
+    catch
+      case NonFatal(e) =>
+        fail(s"${e.getClass.getSimpleName}: ${e.getMessage}")
+
+  // The types of a model's columns are those of its rows, as if the parameters of the models that
+  // read it had other names
+
+  private def schema(flow: String): String =
+    compiled("", defs + flow, DBType.DuckDB) { (unit, context) =>
+      GenSQL
+        .expand(EngineTPCHBench.queryOf(unit).get, context)
+        .relationType
+        .fields
+        .map(f => s"${f.name.name}:${f.dataType}")
+        .mkString(", ")
+    }
+
+  for (name, flow, expected) <- List(
+      (
+        "a column argument that the caller has a parameter of the name of",
+        """model b(c: any) = { from r0 select id, c as y }
+          |model m(c: any, s: int) = { from b(c) where id < s }
+          |from m(s, 3)""".stripMargin,
+        "id:long, y:string"
+      ),
+      (
+        "a column argument, three levels down",
+        """model a(c: any) = { from r0 select id, c as y }
+          |model b(c: any) = { from a(c) }
+          |model m(c: any, s: int) = { from b(c) where id < s }
+          |from m(s, 3)""".stripMargin,
+        "id:long, y:string"
+      ),
+      (
+        "an integer column argument when the parameter is a string",
+        """model b(c: any) = { from r0 select id, c as y }
+          |model m(c: any, v: string) = { from b(c) select id, y, v as z }
+          |from m(v, 'q')""".stripMargin,
+        "id:long, y:long, z:string"
+      ),
+      (
+        "a column argument of a model in a join",
+        """model b(c: any) = { from r0 select id, c as y }
+          |model m(c: any, s: int) = { from b(c) as x join r0 as z on x.id = z.id where x.id < s select x.id as id, x.y as y }
+          |from m(s, 3)""".stripMargin,
+        "id:long, y:string"
+      ),
+      (
+        "a column of an interpolated model",
+        """model m_0 = { from r0 }
+          |model a(k: int) = { from s`m_${k}` select id, s as y }
+          |model m(s: int) = { from a(0) where id < s }
+          |from m(3)""".stripMargin,
+        "id:long, y:string"
+      ),
+      (
+        "a parameter of the model itself",
+        """model b(c: any, w: any) = { from r0 select id, c as y, w as x }
+          |model m(s: int) = { from b(s, v) select id, y, x }
+          |from m(3)""".stripMargin,
+        "id:long, y:long, x:long"
+      ),
+      (
+        "a val that the model reads",
+        """val n = 'a'
+          |model b(c: any) = { from r0 select id, n as y, c as x }
+          |model m(c: any, s: int) = { from b(c) where id < s }
+          |from m(s, 3)""".stripMargin,
+        "id:long, y:string, x:string"
+      )
+    )
+  do
+    test(s"the type of ${name}") {
+      orFail(schema(flow)) shouldBe expected
+    }
+
+  end for
+
+  // p stands for the parameter of the caller
+  for (name, flow, param) <- List(
+      (
+        "a method of a double column",
+        "model b(c: any) = { from q0 select id, c.from_unixtime as x }\nmodel m(c: any, p: int) = { from b(c) where id < p select x }\nfrom m(d, 3)",
+        "d"
+      ),
+      (
+        "a method of a double column in the caller",
+        "model b(c: any) = { from q0 select id, c as y }\nmodel m(c: any, p: int) = { from b(c) where id < p select y.from_unixtime as x }\nfrom m(d, 3)",
+        "d"
+      ),
+      (
+        "a method of a double column, of an interpolated model",
+        "model m_0 = { from q0 }\nmodel a(k: int) = { from s`m_${k}` select id, d.from_unixtime as x }\nmodel m(p: int) = { from a(0) where id < p select x }\nfrom m(3)",
+        "d"
+      ),
+      (
+        "a method of an integer column when the parameter is a string",
+        "model b(c: any) = { from q0 select id, c as y }\nmodel m(c: any, p: string) = { from b(c) select y.from_unixtime as x }\nfrom m(v, 'q')",
+        "v"
+      ),
+      (
+        "a method that a string doesn't have",
+        "model b(c: any) = { from q0 select id, c as y }\nmodel m(c: any, p: string) = { from b(c) select y.truncate as x }\nfrom m(d, 'q')",
+        "d"
+      )
+    )
+  do
+    val lib = "model q0 = {\n  from [[1, 7.5, 10], [2, 8.5, 20], [3, 9.5, 30]] as t(id, d, v)\n}\n"
+    val clash     = lib + flow.replaceAll("\\bp\\b", param)
+    val expected  = lib + flow.replaceAll("\\bp\\b", "other")
+    val inSQLName = name.contains("interpolated")
+
+    test(s"the rows of ${name}: engine") {
+      val rows = orFail(engine("", clash))
+      rows shouldBe orFail(engine("", expected))
+      rows.exists(_.nonEmpty) shouldBe true
+    }
+
+    test(s"the rows of ${name}: generated SQL") {
+      if inSQLName then
+        ignore("An interpolated name of a model isn't expanded in generated SQL")
+      val rows = orFail(generated("", clash))
+      rows shouldBe orFail(generated("", expected))
+      rows.exists(_.nonEmpty) shouldBe true
+    }
+
+    for db <- List(DBType.DuckDB, DBType.Trino, DBType.Hive, DBType.Snowflake, DBType.BigQuery) do
+      test(s"the SQL of ${name}: ${db}") {
+        def sql(flow: String) = compiled("", flow, db)((u, c) => GenSQL.generateSQL(u)(using c))
+          .linesIterator
+          .filterNot(_.startsWith("--"))
+          .mkString("\n")
+        orFail(sql(clash)) shouldBe orFail(sql(expected))
+      }
+
+  end for
+
+  test("the rows of a method of a double column are those of its values") {
+    val flow =
+      """model q0 = {
+        |  from [[1, 7.5], [2, 8.5]] as t(id, d)
+        |}
+        |model b(c: any) = { from q0 select id, c.from_unixtime as x }
+        |model m(c: any, d: int) = { from b(c) where id < d select x }
+        |from m(d, 2)""".stripMargin
+    val expected = duckdb("select timestamp '1970-01-01 00:00:07.5'")
+    orFail(engine("", flow)) shouldBe expected
+    orFail(generated("", flow)) shouldBe expected
+  }
+
+  // What the parameter of the caller hid before stays hidden, and what the Typer can't know stays
+  // as the parameter says
+
+  private val q0 = "model q0 = {\n  from [[1, 7.5], [2, 8.5]] as t(id, d)\n}\n"
+
+  // The method of a double column, read through a model that has a parameter d of type double
+  private val doubleMethod =
+    """model b(c: any) = { from q0 select id, c.from_unixtime as x }
+      |model m(c: any, d: double) = { from b(c) where id < d select x }
+      |from m(d, 1.5)""".stripMargin
+
+  for
+    (route, run)    <- routes
+    (name, lib, dm) <- List(
+      ("val of another file", "val d = 1\n", doubleMethod),
+      ("string val of another file", "val d = 'x'\n", doubleMethod),
+      ("val after the query", "", s"${doubleMethod}\nval d = 1"),
+      ("model of another file", "model d = { from [[1]] as t(a) }\n", doubleMethod),
+      ("model after the query", "", s"${doubleMethod}\nmodel d = { from [[1]] as t(a) }"),
+      ("flow of another file", "flow d = {\n  stage a = from [[1]] as t(x)\n}\n", doubleMethod)
+    )
+  do
+    test(s"a ${name}, named like the column and the caller's parameter: ${route}") {
+      // The test defines every val before the query that the engine runs
+      if route == "engine" && name.startsWith("val after") then
+        ignore("The val is defined before the query here")
+      orFail(run(lib, q0 + dm)) shouldBe duckdb("select timestamp '1970-01-01 00:00:07.5'")
+    }
+
+  for (route, run) <- routes do
+    test(s"a column of unknown type takes the type of the caller's parameter: ${route}") {
+      orFail(
+        run(
+          "",
+          """model q0 = {
+          |  from [[1, 7.5], [2, 8.5]] as t(id, d0)
+          |  select id, sql"d0" as d
+          |}
+          |""".stripMargin + doubleMethod
+        )
+      ) shouldBe duckdb("select timestamp '1970-01-01 00:00:07.5'")
+    }
+
+    test(s"an aggregate of unknown type takes the type of the caller's parameter: ${route}") {
+      orFail(
+        run(
+          "",
+          """model q0 = {
+            |  from [[1, 7.5]] as t(id, d0)
+            |  group by id
+            |  agg sql"d0".max as d
+            |}
+            |""".stripMargin + doubleMethod
+        )
+      ) shouldBe duckdb("select timestamp '1970-01-01 00:00:07.5'")
+    }
+
+    test(s"an array of any takes the type of the caller's parameter: ${route}") {
+      orFail(
+        run(
+          "",
+          """model b(c: any) = {
+            |  from [[1]] as t(id)
+            |  select id, [1, 2].transform(e -> e + 1) as d
+            |  select id, c[1].from_unixtime as x
+            |}
+            |model m(c: any, d: any) = { from b(c) where id < 9 select x }
+            |from m(d, [1])""".stripMargin
+        )
+      ) shouldBe duckdb("select timestamp '1970-01-01 00:00:02'")
+    }
+
+    test(s"a lambda parameter named like a column and the caller's parameter: ${route}") {
+      orFail(
+        run(
+          "",
+          q0 +
+            """model b(c: any) = { from q0 select id, [10, 20].transform(d -> d + 1) as x, c as y }
+            |model m(c: any, d: double) = { from b(c) where id < d select x }
+            |from m(d, 1.5)""".stripMargin
+        )
+      ) shouldBe duckdb("select [11, 21]")
+    }
+
+    test(s"an alias named like a column and the caller's parameter: ${route}") {
+      orFail(
+        run(
+          "",
+          q0 + """model b(c: any) = { from q0 as d select d.id as id, d.d as x }
+            |model m(c: any, d: double) = { from b(c) where id < d select x }
+            |from m(id, 1.5)""".stripMargin
+        )
+      ) shouldBe duckdb("select 7.5")
+    }
+
+  end for
+
+  test("a null takes the type of the caller's parameter") {
+    orFail(engine("", "model q0 = { from [[1, null]] as t(id, d) }\n" + doubleMethod)) shouldBe
+      duckdb("select null")
+  }
+
+  test("a column of a table missing from the catalog takes the type of the caller's parameter") {
+    def sql(db: DBType) =
+      compiled("", "model q0 = { from no_such_table }\n" + doubleMethod, db)((u, c) =>
+        GenSQL.generateSQL(u)(using c)
+      )
+    orFail(sql(DBType.DuckDB)) shouldContain "make_timestamp(cast(d * 1000000 as bigint))"
+    orFail(sql(DBType.Trino)) shouldContain
+      "cast(from_unixtime(d) AT TIME ZONE 'UTC' as timestamp(6))"
+  }
+
 end ModelParameterScopeTest

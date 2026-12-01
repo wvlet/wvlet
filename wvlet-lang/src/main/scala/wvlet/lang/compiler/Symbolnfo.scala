@@ -206,13 +206,21 @@ case class FlowSymbolInfo(
 ) extends SymbolInfo(SymbolType.FlowDef, owner, symbol, name, DataType.UnknownType):
   override def toString: String = s"flow ${owner}.${name}"
 
+/**
+  * A name bound to an expression: a val, a for-loop variable, a lambda parameter, or an argument of
+  * a model
+  *
+  * @param isModelArgument
+  *   True for an argument in the context where GenSQL expands a model's body
+  */
 case class ValSymbolInfo(
     override val owner: Symbol,
     override val symbol: Symbol,
     override val name: Name,
     override val tpe: DataType,
     expr: Expression,
-    override val compilationUnit: CompilationUnit
+    override val compilationUnit: CompilationUnit,
+    isModelArgument: Boolean = false
 ) extends SymbolInfo(SymbolType.ValDef, owner, symbol, name, tpe):
   override def toString: String =
     tpe match

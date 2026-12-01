@@ -111,12 +111,13 @@ def globalCases : List String :=
 def kindStr : Kind → String
   | .function => "function"
   | .value => "value"
+  | .argument => "argument"
   | .tableValue => "tableValue"
   | .model => "model"
   | .alias => "alias"
   | .other => "other"
 
-def kinds : List Kind := [.function, .value, .tableValue, .model, .alias, .other]
+def kinds : List Kind := [.function, .value, .argument, .tableValue, .model, .alias, .other]
 
 def infos : List (Option Info) :=
   none :: kinds.flatMap fun kind => [false, true].map fun completing => some { kind, completing }
@@ -130,9 +131,14 @@ def identStr : IdentResult Info → String
   | .symbol _ => jstr "symbol"
   | .unresolved => jstr "unresolved"
 
+def columnStr : Column → String
+  | .none => "none"
+  | .untyped => "untyped"
+  | .typed => "typed"
+
 def identifierCases : List String :=
-  infos.flatMap fun found => [false, true].map fun column =>
-    jobj (infoFields found ++ [("column", jbool column),
+  infos.flatMap fun found => [Column.none, .untyped, .typed].map fun column =>
+    jobj (infoFields found ++ [("column", jstr (columnStr column)),
       ("result", identStr (identify found id column))])
 
 def relStr : RelResult → String

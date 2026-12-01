@@ -1005,7 +1005,8 @@ object GenSQL extends Phase("generate-sql"):
               name = argName,
               tpe = argValue.dataType,
               expr = argValue,
-              compilationUnit = ctx.compilationUnit
+              compilationUnit = ctx.compilationUnit,
+              isModelArgument = true
             )
             newCtx.scope.add(argName, argSym)
           }
