@@ -18,6 +18,7 @@ import wvlet.lang.engine.exec.QueryToken
 import wvlet.lang.engine.vector.PType
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.FileType
+import wvlet.uni.io.IOPath
 
 import scala.collection.mutable
 
@@ -27,16 +28,33 @@ import scala.collection.mutable
   */
 object CsvTypes:
   private val ChunkSize = 1 << 20
+  private val MaxLinks  = 16
 
   /**
-    * The columns of the local file at `path`, kept while the file doesn't change. None for a pipe,
-    * which can be read only once, by the query
+    * The columns of the local file at `path`, kept while the file doesn't change. None for a pipe
+    * or a link to it, which can be read only once, by the query
     */
   def ofFile(path: String): Seq[(String, PType)] =
-    if FileSystem.info(path).fileType == FileType.Other then
-      Nil
-    else
+    if isRegularFile(IOPath.parse(path), MaxLinks) then
       CsvTypesCache.getOrElseUpdate(path)(read(path))
+    else
+      Nil
+
+  // FileSystem.info describes a link itself, not its target
+  private def isRegularFile(path: IOPath, maxLinks: Int): Boolean =
+    FileSystem.info(path).fileType match
+      case FileType.File =>
+        true
+      case FileType.SymbolicLink if maxLinks > 0 =>
+        val target   = FileSystem.readSymlink(path)
+        val resolved =
+          if target.isAbsolute then
+            target
+          else
+            path.parent.map(_.resolve(target)).getOrElse(target)
+        isRegularFile(resolved, maxLinks - 1)
+      case _ =>
+        false
 
   private def read(path: String): Seq[(String, PType)] =
     val scan = CsvTypes(CsvSource.delimiterOf(path))
@@ -77,6 +95,9 @@ private[catalog] class CsvTypes(delimiter: Char):
   private var buf    = Array.ofDim[Byte](256)
   private var len    = 0
   private var column = 0
+  // Where quotes were dropped from `buf` after a non-ASCII byte. The bytes around a quote are never
+  // of one character, as the run decodes the file before it drops quotes
+  private val breaks = mutable.ArrayBuffer.empty[Int]
   // Whether the bytes of the cell matter. If not, only whether there are any
   private var keep = true
 
@@ -92,6 +113,7 @@ private[catalog] class CsvTypes(delimiter: Char):
       if inQuote && !afterQuote then
         if b == Quote then
           afterQuote = true
+          dropQuote()
         else
           append(b)
       else if afterQuote && b == Quote then
@@ -107,6 +129,7 @@ private[catalog] class CsvTypes(delimiter: Char):
           ()
         else if b == Quote then
           inQuote = true
+          dropQuote()
         else if b == Delim then
           endCell()
         else if b == '\n' || b == '\r' then
@@ -115,6 +138,7 @@ private[catalog] class CsvTypes(delimiter: Char):
         else
           append(b)
       i += 1
+    end while
 
   end add
 
@@ -145,6 +169,10 @@ private[catalog] class CsvTypes(delimiter: Char):
     else
       len = 1
 
+  private def dropQuote(): Unit =
+    if keep && len > 0 && buf(len - 1) < 0 then
+      breaks += len
+
   private def endCell(): Unit =
     if header == null then
       headerCells += text
@@ -156,6 +184,8 @@ private[catalog] class CsvTypes(delimiter: Char):
 
   private def startCell(): Unit =
     len = 0
+    if breaks.nonEmpty then
+      breaks.clear()
     keep = header == null || (column < types.length && types(column) != PType.Str)
 
   private def endRecord(): Unit =
@@ -166,7 +196,9 @@ private[catalog] class CsvTypes(delimiter: Char):
     column = 0
     startCell()
 
-  private def text: String = String(buf, 0, len, "UTF-8")
+  private def text: String =
+    val ends = breaks :+ len
+    (0 +: breaks).zip(ends).map((from, to) => String(buf, from, to - from, "UTF-8")).mkString
 
   // Whether the cell is the ASCII `word` in either case
   private def isWord(word: String): Boolean =
@@ -220,16 +252,16 @@ private[catalog] object CsvTypesCache:
     val cached  = entries.synchronized {
       entries.remove(path).filter(e => version.contains(e.version))
     }
-    val columns = cached.map(_.columns).getOrElse(infer)
-    version
-      .filterNot(v => ParquetFooterCache.isRecentWrite(v._2))
-      .foreach { v =>
-        entries.synchronized {
-          entries(path) = Entry(v, columns)
-          if entries.size > MaxEntries then
-            entries.remove(entries.head._1)
-        }
+    // Decided before the scan, which may take long enough to age a recent write
+    val keptVersion = version.filterNot(v => ParquetFooterCache.isRecentWrite(v._2))
+    val columns     = cached.map(_.columns).getOrElse(infer)
+    keptVersion.foreach { v =>
+      entries.synchronized {
+        entries(path) = Entry(v, columns)
+        if entries.size > MaxEntries then
+          entries.remove(entries.head._1)
       }
+    }
     columns
 
   /** Whether `path` has cached columns (for tests) */

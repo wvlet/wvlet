@@ -76,6 +76,10 @@ class CsvTypesTest extends UniTest:
       "﻿a,あ\n1,い\n"
     ).foreach(check(_))
     check(Array[Byte]('a', '\n', 0xe3.toByte, '\n', '1', '\n', 0xff.toByte, ',', '2'))
+    // A quote inside a multi-byte character, which the run decodes before it drops the quote
+    for text <- Seq("\u00e3\"\u0081\u0082\"\n1\n", "a\nfals\u00c5\"\u00bf\"e\n") do
+      check(text.getBytes("ISO-8859-1"))
+    check("\"\u3042\"\u3044\n\"fal\u017f\"e\n".getBytes("UTF-8"))
     check("a,b\tc\n1\t2\n".getBytes("UTF-8"), '\t')
   }
 
