@@ -435,20 +435,25 @@ class ModelAndValNamesTest extends UniTest:
   // Inlining a def puts the argument in the place of the field's name, so which field was meant
   // isn't known. An error must stay one
   test("fail on a field whose name a def replaced") {
-    for flow <- List(
-        "val p = {a: 1, v: 2}\nval v = 100\ndef f(a: int): int = p.a + a\nfrom t select id, f(v) as x",
-        "val p = {a: 1, v: 2}\ndef f(a: int): int = p.a + a\nmodel m(v: any) = { from t select f(v) as x }\nfrom m(id)"
+    val inVal =
+      "val p = {a: 1, v: 2}\nval v = 100\ndef f(a: int): int = p.a + a\nfrom t select id, f(v) as x"
+    val inModel =
+      "val p = {a: 1, v: 2}\ndef f(a: int): int = p.a + a\nmodel m(v: any) = { from t select f(v) as x }\nfrom m(id)"
+    for (run, flow, error) <- List[(String => List[String], String, String)](
+        (engine, inVal, "Failed to create DotRef node"),
+        (generated, inVal, "Failed to create DotRef node"),
+        (engine, inModel, "Unsupported arithmetic"),
+        (generated, inModel, "Could not find key")
       )
     do
-      for run <- List[String => List[String]](engine, generated) do
-        // Not intercept[Exception], which would also catch its own failure
-        val rows =
-          try
-            Some(run(flow))
-          catch
-            case NonFatal(_) =>
-              None
-        rows shouldBe None
+      // Not intercept[Exception], which would also catch its own failure
+      val result =
+        try
+          s"returned ${run(flow)}"
+        catch
+          case NonFatal(e) =>
+            e.getMessage
+      result shouldContain error
   }
 
   // A def and a model of another file, whose offsets are those of the query by chance

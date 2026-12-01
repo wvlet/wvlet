@@ -526,18 +526,8 @@ object FunctionInliner extends ContextLogSupport:
             case None =>
               i
         case d: DotRef if args.exists((_, arg) => arg eq d.name) =>
-          // The argument took the place of a field's name. It isn't written there: StructFields
-          val name =
-            d.name match
-              case u: UnquotedIdentifier =>
-                u.copy(span = Span.NoSpan)
-              case b: BackQuotedIdentifier =>
-                b.copy(span = Span.NoSpan)
-              case other =>
-                other
-          val marked = d.copy(name = name)
-          marked.copyMetadataFrom(d)
-          marked
+          // The argument took the place of a field's name
+          StructFields.markReplaced(d)
       }
 
     // Parameters without an argument take their default values, which may read `this` and the
