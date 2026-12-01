@@ -180,15 +180,17 @@ object JsonRows:
 end JsonRows
 
 /** JSON array, JSON object, or JSON Lines file (optionally gzipped) */
-class JsonSource(val name: String, path: String) extends TableSource:
-  override def key: Any = ("json", path)
+class JsonSource(val name: String, path: String, held: Option[Array[Byte]] = None)
+    extends TableSource:
+  override def key: Any = ("json", path, held.map(System.identityHashCode))
 
   private lazy val loaded: (Schema, Batch) =
-    val bytes =
+    val bytes = held.getOrElse {
       if path.endsWith(".gz") then
         SourceIO.readGzipAsBytes(path)
       else
         SourceIO.readAsBytes(path)
+    }
     val text                   = String(bytes, "UTF-8").trim
     val values: Seq[JSONValue] =
       if text.startsWith("[") then
@@ -221,8 +223,9 @@ class JsonSource(val name: String, path: String) extends TableSource:
 end JsonSource
 
 /** CSV / TSV file with a header row; column types are inferred from the values */
-class CsvSource(val name: String, path: String) extends TableSource:
-  override def key: Any = ("csv", path)
+class CsvSource(val name: String, path: String, held: Option[Array[Byte]] = None)
+    extends TableSource:
+  override def key: Any = ("csv", path, held.map(System.identityHashCode))
 
   private val delimiter: Char =
     if path.toLowerCase.contains(".tsv") then
@@ -231,11 +234,12 @@ class CsvSource(val name: String, path: String) extends TableSource:
       ','
 
   private lazy val loaded: (Schema, Batch) =
-    val bytes =
+    val bytes = held.getOrElse {
       if path.endsWith(".gz") then
         SourceIO.readGzipAsBytes(path)
       else
         SourceIO.readAsBytes(path)
+    }
     val records = CsvSource.parse(String(bytes, "UTF-8"), delimiter)
     if records.isEmpty then
       (Schema.empty, Batch.ofRows(0))

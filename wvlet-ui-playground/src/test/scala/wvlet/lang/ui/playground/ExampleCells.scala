@@ -14,6 +14,8 @@
 package wvlet.lang.ui.playground
 
 import wvlet.lang.api.LinePosition
+import wvlet.lang.compiler.SourceIO
+import wvlet.lang.engine.catalog.HeldFiles
 
 /**
   * A code cell of a bundled example, with the text and position the playground runs it with
@@ -37,10 +39,27 @@ case class ExampleCell(
     c.lineOffset = offset
     c
 
-  def run(engine: PlaygroundEngine): RunOutput = engine.run(text, example.mode, position = position)
+  def run(engine: PlaygroundEngine): RunOutput =
+    SampleFiles.hold()
+    engine.run(text, example.mode, position = position)
 
   /** The checks of a run that the playground shows for this cell */
   def checksOf(out: RunOutput): Seq[Check] = cell.checksOf(out)
+
+/** The files of the bundled examples, which the site serves from `public/data` */
+object SampleFiles:
+  val baseUrl        = "https://wvlet.org/wvlet/playground/data"
+  private val folder = "public/data"
+
+  private lazy val path: String =
+    Seq(folder, s"wvlet-ui-playground/${folder}").find(SourceIO.isDirectory).get
+
+  /** Hold them, so that a test downloads nothing */
+  def hold(): Unit = Seq("rides.parquet", "stations.json", "prices.csv").foreach { f =>
+    val url = s"${baseUrl}/${f}"
+    if !HeldFiles.isKnown(url) then
+      HeldFiles.hold(url, SourceIO.readAsBytes(s"${path}/${f}"))
+  }
 
 object ExampleCell:
   /** The code cells of an example, run as PlaygroundState.runCell runs them */

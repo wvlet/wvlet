@@ -1,0 +1,74 @@
+-- %% [markdown]
+-- # Files from URLs
+--
+-- Read Parquet, JSON, and CSV files on the web by their URL. The playground downloads a file when a query first reads it, and keeps it until you reload the page.
+-- %% [markdown]
+-- ## Parquet
+--
+-- Give the URL where a table name goes. A Parquet file knows its column types, so there is nothing to declare.
+-- %%
+from 'https://wvlet.org/wvlet/playground/data/rides.parquet'
+limit 5
+-- %% [markdown]
+-- The rest of the query is the same as with a table. Open the **Engine** panel to see that the scan reads only the columns the query uses.
+-- %%
+from 'https://wvlet.org/wvlet/playground/data/rides.parquet'
+where distance_km > 5
+group by bike_type
+agg
+  _.count as rides,
+  minutes.avg as avg_minutes,
+  distance_km.max as longest_km
+order by rides desc
+-- %% [markdown]
+-- ## JSON
+--
+-- A `.json` file holds an array of objects, or one object; a `.jsonl` or `.ndjson` file holds an object per line. Each key becomes a column, and nested objects and arrays stay nested.
+-- %%
+from 'https://wvlet.org/wvlet/playground/data/stations.json'
+-- %% [markdown]
+-- Read a field of a nested object with a dot, and expand an array into rows with `unnest`.
+-- %%
+from 'https://wvlet.org/wvlet/playground/data/stations.json' as s
+cross join unnest(s.tags) as t(tag)
+group by tag
+agg
+  _.count as stations,
+  s.location.city.to_array as cities
+order by stations desc, tag
+-- %% [markdown]
+-- ## CSV
+--
+-- The first line of a `.csv` or `.tsv` file names the columns, and their types are inferred from the values.
+-- %%
+from 'https://wvlet.org/wvlet/playground/data/prices.csv'
+-- %% [markdown]
+-- ## Join files
+--
+-- Name each file once as a model, then join them across formats.
+-- %%
+model rides = {
+  from 'https://wvlet.org/wvlet/playground/data/rides.parquet'
+}
+
+model stations = {
+  from 'https://wvlet.org/wvlet/playground/data/stations.json'
+  select id, name as station, location.city as city
+}
+
+model prices = {
+  from 'https://wvlet.org/wvlet/playground/data/prices.csv'
+}
+
+from rides
+join stations on rides.station_id = stations.id
+join prices on rides.bike_type = prices.bike_type
+group by city, station
+agg
+  _.count as rides,
+  (unlock_fee + per_minute * minutes).sum.round(2) as revenue
+order by revenue desc
+-- %% [markdown]
+-- ## Your own files
+--
+-- Replace the URL with any `https://` link that ends with `.parquet`, `.json`, `.jsonl`, `.csv`, or `.tsv`, up to 64 MB. The browser asks the site for permission (CORS): files on GitHub (`raw.githubusercontent.com`), Hugging Face, and jsDelivr allow it, and many other sites don't. The `wvlet` command line has no such limits, and also reads local files and `s3://` paths.

@@ -248,6 +248,8 @@ class CodeCellView(state: PlaygroundState, c: Cell) extends RxElement:
       out.error match
         case Some(err) =>
           div(cls -> "pg-result__error", role -> "alert", pre(err))
+        case None if out.isLoading =>
+          div(cls -> "pg-result__empty", s"Downloading ${out.missingFiles.mkString(", ")}")
         case None =>
           result match
             case Some(r) =>

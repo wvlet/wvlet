@@ -17,6 +17,7 @@ import org.scalajs.dom
 import wvlet.lang.api.LinePosition
 import wvlet.lang.api.v1.query.QuerySelection
 import wvlet.lang.compiler.lsp.StdLibReference
+import wvlet.lang.engine.catalog.HeldFiles
 import wvlet.lang.engine.plan.Optimization
 import wvlet.uni.dom.SizeRange
 import wvlet.uni.dom.Storage
@@ -401,7 +402,9 @@ class PlaygroundState extends LogSupport:
         case n =>
           s" · ${n} checks failed"
     status := (
-      if out.hasError then
+      if out.isLoading then
+        "Downloading..."
+      else if out.hasError then
         "Error"
       else
         out.result.map(r => f"${r.totalRows}%,d rows").getOrElse("Done") + failed
@@ -453,18 +456,21 @@ class PlaygroundState extends LogSupport:
           ran
       c.lastRunText = c.text.get
       c.output := Some(out)
-      c.runCount.update(_ + 1)
+      if !ran.isLoading then
+        c.runCount.update(_ + 1)
       if opened || !out.hasError then
         c.hadDebugBlocks = c.checksOf(out).exists(_.isInstanceOf[Check.Debug])
       stale -= c.id
       val defs =
-        if ran.compiled && mode.get == InputMode.Wvlet then
+        if c.compiled && mode.get == InputMode.Wvlet then
           engine.definitions(c.text.get)
         else
           None
       val before      = c.definitions
       val wasCompiled = c.compiled
-      c.compiled = ran.compiled
+      c.compiled = ran.compiled || ran.isLoading
+      if ran.isLoading then
+        downloadFor(c, ran.missingFiles)
       defs.foreach { d =>
         c.definitions = d
         if !opened then
@@ -476,6 +482,21 @@ class PlaygroundState extends LogSupport:
     }
 
   end execute
+
+  // Run the cell again when the files it reads are downloaded, unless it changed or left by then:
+  // an edit runs by itself. A failed download is told by that run, and forgotten after it, so that
+  // the next run tries again
+  private def downloadFor(c: Cell, urls: Seq[String]): Unit =
+    val text = c.text.get
+    RemoteFileLoader.load(urls) { () =>
+      if cells.get.exists(_.id == c.id) && c.text.get == text && c.output.get.exists(_.isLoading)
+      then
+        repeat(c)
+        if focused.get.contains(c.id) then
+          c.output.get.foreach(showStatus(c, _))
+      // After the other cells that waited for the same download
+      js.timers.setTimeout(0)(urls.filter(HeldFiles.isFailed).foreach(HeldFiles.release))
+    }
 
   // Cells to run again because a cell above them changed
   private var stale: Set[Int]                                = Set.empty

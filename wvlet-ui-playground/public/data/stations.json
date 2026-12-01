@@ -1,0 +1,7 @@
+[
+	{"id":1,"name":"Harbor","location":{"city":"Seattle","zone":"A"},"tags":["ferry","cafe"]},
+	{"id":2,"name":"Market","location":{"city":"Seattle","zone":"B"},"tags":["food","shops","cafe"]},
+	{"id":3,"name":"Museum","location":{"city":"Seattle","zone":"A"},"tags":["art"]},
+	{"id":4,"name":"Campus","location":{"city":"Bellevue","zone":"C"},"tags":["library","cafe"]},
+	{"id":5,"name":"Lakeside","location":{"city":"Bellevue","zone":"C"},"tags":["park","beach"]}
+]

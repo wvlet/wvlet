@@ -1,0 +1,4 @@
+bike_type,unlock_fee,per_minute
+classic,1.00,0.10
+electric,1.50,0.25
+cargo,3.00,0.40
