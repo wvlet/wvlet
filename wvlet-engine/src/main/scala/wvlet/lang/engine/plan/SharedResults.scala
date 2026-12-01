@@ -218,13 +218,13 @@ trait SharedResults:
 
     override def readerSchema: Schema = Schema(body.schema.fields.take(visibleColumns))
 
+    private def columns(p: RuntimePlan): Seq[(String, PType)] = p.output.map(c => (c.name, c.ptype))
+
     /**
       * The body position of a long key that determines the string key at body `position`, added to
       * the body for joins of its readers ([[CTEJoinKeys]]), if the body can carry one. Only before
       * the body is lowered or computed
       */
-    private def columns(p: RuntimePlan): Seq[(String, PType)] = p.output.map(c => (c.name, c.ptype))
-
     def extendKey(position: Int): Option[Int] = extendedKeys.getOrElseUpdate(
       position,
       // Positions are the optimized body's: the bound body must output the same columns

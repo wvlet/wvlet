@@ -216,6 +216,8 @@ class EngineWindowRewritesTest extends UniTest:
   test("keep filters that would split partitions") {
     // A year doesn't determine its week, and the calls must agree on the partitions
     stays(partition)(yearly("date_trunc('week', o_orderdate) = '1996-01-01':date"))
+    // Nor does a week, which can span two years
+    stays(partition)(yearly("year(o_orderdate) = 1996", "date_trunc('week', o_orderdate)"))
     stays(partition)(yearly("o_orderdate >= '1996-02-15':date", "month(o_orderdate)"))
     stays(partition)(yearly("o_orderdate != '1996-02-15':date"))
     stays(partition)(yearly("o_custkey % 2 = 0", "o_custkey % 4 "))
