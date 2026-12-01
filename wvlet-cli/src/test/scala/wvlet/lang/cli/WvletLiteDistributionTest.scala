@@ -76,4 +76,9 @@ class WvletLiteDistributionTest extends UniTest:
     e.message shouldContain "wvlet-connector-duckdb"
   }
 
+  test("ship no Netty, so that the server runs on uni's built-in HTTP server") {
+    for name <- Seq("wvlet.uni.http.netty.NettyHttpServer", "io.netty.channel.Channel") do
+      intercept[ClassNotFoundException](Class.forName(name))
+  }
+
 end WvletLiteDistributionTest

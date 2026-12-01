@@ -22,11 +22,11 @@ This installs the `wvlet` command and its `wv` alias (`wvlet repl`). Homebrew se
 Without Homebrew, for example on Windows, download a package from the [release page](https://github.com/wvlet/wvlet/releases) and add its `bin` folder to your `PATH`:
 
 - `wvlet-cli-(version)-(platform).tar.gz` for `macos-arm64`, `macos-x64`, `linux-x64`, and `linux-arm64`: bundles a Java runtime, so no JDK is needed.
-- `wvlet-cli-(version).tar.gz`: the same command without a runtime; it needs JDK 17 or later in `JAVA_HOME`.
+- `wvlet-cli-(version).tar.gz`: the same command without a runtime; it needs JDK 17 or later in `JAVA_HOME`, and JDK 25 or later for `wvlet server`.
 
 ### Adding DuckDB or Snowflake
 
-The [DuckDB](../engines/duckdb.md) and [Snowflake](../engines/snowflake.md) connectors are opt-in. Download the portable package `wvlet-cli-(version).tar.gz`, which runs on your own JDK (17 or later), and copy two jars into its `lib` folder: the connector of the same version as your `wvlet`, and its JDBC driver.
+The [DuckDB](../engines/duckdb.md) and [Snowflake](../engines/snowflake.md) connectors are opt-in. Download the portable package `wvlet-cli-(version).tar.gz`, which runs on your own JDK (17 or later; 25 or later for `wvlet server`), and copy two jars into its `lib` folder: the connector of the same version as your `wvlet`, and its JDBC driver.
 
 | Connector | Connector jar | JDBC driver |
 | --- | --- | --- |

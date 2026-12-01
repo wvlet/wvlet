@@ -2,6 +2,11 @@
 
 `wvlet-server` runs queries for the UI, the `wvlet` CLI's server client, and SDKs over the HTTP API. See the [system map](../ARCHITECTURE.md) for where it sits.
 
+## HTTP server
+
+- [`WvletServer`](../wvlet-server/src/main/scala/wvlet/lang/server/WvletServer.scala) runs on uni's built-in HTTP server (`Http.server`), with one virtual thread per connection. A handler may block, and concurrent handlers have no cap: only queries are bounded, by admission. uni picks another backend if one is on the classpath, so don't add `uni-netty`.
+- It listens only on 127.0.0.1 and answers only loopback `Host` names. Bodies are read and decompressed before the bearer token is checked, so both sizes are capped (`MaxRequestBodyBytes`). `WvletServerHttpTest` is the gate of this exposure: `./sbt "server/testOnly *WvletServerHttpTest *WvletServerAuthTest"`.
+
 ## Query lifecycle
 
 - [`QueryService`](../wvlet-server/src/main/scala/wvlet/lang/server/QueryService.scala) admits queries QUEUED → RUNNING → FINISHED / FAILED / CANCELED ([`QueryStatus`](../wvlet-api/src/main/scala/wvlet/lang/api/v1/query/QueryStatus.scala)). Clients poll `fetchNext` by id.

@@ -17,7 +17,7 @@ import wvlet.lang.runner.ErrorResult
 import wvlet.lang.runner.TableRows
 import wvlet.lang.runner.connector.WvletServerClient
 import wvlet.lang.test.WvletDITest
-import wvlet.uni.http.netty.NettyHttpServer
+import wvlet.uni.http.HttpServer
 
 /**
   * End-to-end tests for [[WvletServerClient]] — the remote wvlet-server execution backend used by
@@ -29,7 +29,7 @@ class WvletServerClientTest extends WvletDITest:
     _.add(WvletServer.testDesign)
 
   private def withClient[U](body: WvletServerClient => U): U =
-    val server = dep[NettyHttpServer]
+    val server = dep[HttpServer]
     val client = WvletServerClient(s"http://localhost:${server.localPort}")
     try body(client)
     finally client.close()

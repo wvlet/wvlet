@@ -192,7 +192,7 @@ wvlet build -s stg_orders+
 
 ### `wvlet server`
 
-*JVM CLI.* Start the wvlet server: it runs queries for remote clients and serves the [web UI](./ui.md).
+*JVM CLI.* Start the wvlet server: it runs queries for remote clients and serves the [web UI](./ui.md). It needs JDK 25 or later, which Homebrew and the platform packages bundle.
 
 ```bash
 wvlet server [options]

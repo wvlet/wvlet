@@ -18,7 +18,7 @@ import wvlet.uni.test.UniTest
 
 /**
   * Smoke test for the static-content helper. Exercises the StaticContent helper directly via
-  * classpath lookup; Netty-backed integration is covered by uni-netty.
+  * classpath lookup, without an HTTP server.
   */
 class StaticContentTest extends UniTest:
 

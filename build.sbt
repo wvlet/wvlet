@@ -855,16 +855,14 @@ lazy val cliCore = crossProject(JVMPlatform, JSPlatform, NativePlatform)
   .dependsOn(lang, runner)
 
 // JVM-only host for HTTP server bits that wvlet maintains. Hosts the few pieces uni doesn't
-// ship (e.g. StaticContent) and re-exports uni-netty as a transitive runtime for downstream
-// modules.
+// ship (e.g. StaticContent).
 lazy val httpServer = project
   .in(file("wvlet-http-server"))
   .settings(
     buildSettings,
     skipPublish,
-    name := "wvlet-http-server",
-    libraryDependencies ++=
-      Seq("org.wvlet.uni" %% "uni" % UNI_VERSION, "org.wvlet.uni" %% "uni-netty" % UNI_VERSION)
+    name                                   := "wvlet-http-server",
+    libraryDependencies += "org.wvlet.uni" %% "uni" % UNI_VERSION
   )
 
 lazy val server = project

@@ -34,7 +34,7 @@
 
         # Development dependencies (includes JDK and SBT)
         devDeps = with pkgs; [
-          jdk21
+          jdk25
           sbt
           git
         ];

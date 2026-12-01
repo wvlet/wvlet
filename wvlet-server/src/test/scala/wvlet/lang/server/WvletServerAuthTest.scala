@@ -16,7 +16,7 @@ package wvlet.lang.server
 import wvlet.lang.runner.TableRows
 import wvlet.lang.runner.connector.WvletServerClient
 import wvlet.lang.test.WvletDITest
-import wvlet.uni.http.netty.NettyHttpServer
+import wvlet.uni.http.HttpServer
 
 /**
   * End-to-end tests for bearer-token authentication on the wvlet server: RPC requests must carry
@@ -31,7 +31,7 @@ class WvletServerAuthTest extends WvletDITest:
     _.add(WvletServer.testDesign(WvletServerConfig(authToken = Some(serverToken))))
 
   private def withClient[U](token: Option[String])(body: WvletServerClient => U): U =
-    val server = dep[NettyHttpServer]
+    val server = dep[HttpServer]
     val client = WvletServerClient(s"http://localhost:${server.localPort}", token = token)
     try body(client)
     finally client.close()
@@ -66,7 +66,7 @@ class WvletServerAuthTest extends WvletDITest:
   }
 
   test("pass non-RPC paths to the static web UI without a token") {
-    val server                 = dep[NettyHttpServer]
+    val server                 = dep[HttpServer]
     val http                   = java.net.http.HttpClient.newHttpClient()
     def get(path: String): Int = http
       .send(

@@ -1,6 +1,6 @@
 package wvlet.lang.server
 
-import wvlet.lang.api.UrlRedaction
+import wvlet.lang.api.{StatusCode, UrlRedaction}
 import wvlet.lang.compiler.remote.{RemoteAccess, RemoteAccessPolicy}
 import wvlet.lang.api.v1.flow.FlowApi
 import wvlet.lang.api.v1.frontend.{FileApi, FrontendApi, FrontendRPC}
@@ -17,12 +17,13 @@ import wvlet.uni.cli.launcher.option
 import wvlet.uni.control.Control.withResource
 import wvlet.uni.io.IO
 import wvlet.uni.design.{Design, Session}
-import wvlet.uni.http.netty.{NettyHttpServer, NettyServerConfig}
 import wvlet.uni.http.rpc.{RPCRoute, RPCRouter}
 import wvlet.uni.http.{
   Http,
   HttpHeader,
   HttpMethod,
+  HttpServer,
+  HttpServerConfig,
   HttpStatus,
   JVMHttpChannelFactory,
   Request,
@@ -134,10 +135,13 @@ object WvletServer extends LogSupport:
   /** How often the task queue resolves attempts whose worker stopped heartbeating */
   val LeaseSweepIntervalMillis: Long = 5_000L
 
+  /** The largest request body the server reads, as sent and decompressed */
+  val MaxRequestBodyBytes: Int = 64 * 1024
+
   /**
-    * Multi-service RPC dispatcher. uni-netty's `RPCHandler` only takes a single `RPCRouter`, so
-    * this wraps multiple routers into one `RxHttpHandler` by building a path-keyed lookup. Mirrors
-    * uni-netty `RPCHandler`'s wire format exactly: POST request, JSON `{"request": {...}}` body,
+    * Multi-service RPC dispatcher. uni's `RPCHandler` only takes a single `RPCRouter`, so this
+    * wraps multiple routers into one `RxHttpHandler` by building a path-keyed lookup. Mirrors uni
+    * `RPCHandler`'s wire format exactly: POST request, JSON `{"request": {...}}` body,
     * Weaver-encoded JSON response with `ServiceStatus` header.
     */
   private class MultiRpcHandler(routers: Seq[RPCRouter]) extends RxHttpHandler with LogSupport:
@@ -245,22 +249,47 @@ object WvletServer extends LogSupport:
             Rx.single(resp)
         }
 
-  def startServer(config: WvletServerConfig): Unit = design(config)
-    .withProductionMode
-    .build[NettyHttpServer] { server =>
-      info(s"- log file path: ${config.workEnv.logFile}")
-      info(s"- error file path: ${config.workEnv.errorFile}")
-      info(s"- query event log folder: ${config.queryEventLogFolder}")
-      info(s"Wvlet server started. Web UI: http://localhost:${server.localPort}")
-      info(s"Press ctrl+c to stop the server")
+  /** The oldest JDK the server runs on: uni's built-in HTTP server needs virtual threads (24+) */
+  val MinJdkVersion: Int = 25
 
-      if config.quitImmediately then
-        warn(s"--quit-immediately is set. The server will quit immediately after starting.")
-      else
-        if OS.isMacOS && config.openBrowser then
-          IO.run(s"open http://localhost:${server.localPort}")
-        server.awaitTermination()
-    }
+  /** Fail on a JDK that can't run the server, before anything is opened */
+  def requireJdk(feature: Int = Runtime.version().feature()): Unit =
+    if feature < MinJdkVersion then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          s"wvlet server needs JDK ${MinJdkVersion} or later, but is running on JDK ${feature}. " +
+            "Set JAVA_HOME to a newer JDK, or install a wvlet package that bundles a Java runtime"
+        )
+
+  /** The settings of the HTTP server, which listens only on the loopback address */
+  private[server] def httpServerConfig(port: Int, handler: RxHttpHandler): HttpServerConfig = Http
+    .server
+    .withName("wvlet-ui")
+    .withPort(port)
+    .withRxHandler(handler)
+    // Bodies are read and decompressed before the token is checked, so both sizes are capped
+    .withMaxContentLength(MaxRequestBodyBytes)
+    .withMaxDecompressedRequestSize(MaxRequestBodyBytes)
+
+  def startServer(config: WvletServerConfig): Unit =
+    requireJdk()
+    design(config)
+      .withProductionMode
+      .build[HttpServer] { server =>
+        info(s"- log file path: ${config.workEnv.logFile}")
+        info(s"- error file path: ${config.workEnv.errorFile}")
+        info(s"- query event log folder: ${config.queryEventLogFolder}")
+        info(s"Wvlet server started. Web UI: http://localhost:${server.localPort}")
+        info(s"Press ctrl+c to stop the server")
+
+        if config.quitImmediately then
+          warn(s"--quit-immediately is set. The server will quit immediately after starting.")
+        else
+          if OS.isMacOS && config.openBrowser then
+            IO.run(s"open http://localhost:${server.localPort}")
+          server.awaitTermination()
+      }
 
   private def unusedPortFrom(start: Int, counter: Int = 0): Int =
     def isPortAvailable(port: Int): Boolean =
@@ -307,7 +336,7 @@ object WvletServer extends LogSupport:
     if config.allowRemote.nonEmpty then
       info(s"Queries may read remote files under: ${config.remoteAccessPolicy}")
     // Bind the actual port that was acquired so downstream consumers of
-    // WvletServerConfig observe the same port the Netty server is listening on.
+    // WvletServerConfig observe the same port the HTTP server is listening on.
     val port         = unusedPortFrom(config.port)
     val resolvedConf = config.copy(port = port)
     val queryConfig  = resolvedConf.queryManagerConfig
@@ -380,7 +409,7 @@ object WvletServer extends LogSupport:
         queue.store.close()
       }
       .bindSingleton[StaticContentApi]
-      .bindProvider[Session, NettyHttpServer] { (session: Session) =>
+      .bindProvider[Session, HttpServer] { (session: Session) =>
         val frontendApi = session.build[FrontendApi]
         val fileApi     = session.build[FileApi]
         val flowApi     = session.build[FlowApi]
@@ -402,11 +431,8 @@ object WvletServer extends LogSupport:
           }
           .getOrElse(rpc)
         val handler = withStaticFallback(guardedRpc, staticApi)
-        NettyHttpServer(
-          NettyServerConfig().withName("wvlet-ui").withPort(port).withRxHandler(handler)
-        )
+        httpServerConfig(port, handler).start()
       }
-      .onStart(_.start())
       .onShutdown(_.stop())
 
   end design
@@ -416,7 +442,7 @@ object WvletServer extends LogSupport:
   def testDesign: Design = testDesign(WvletServerConfig(port = 0))
 
   def testDesign(config: WvletServerConfig): Design = design(config.copy(port = 0)).bindProvider {
-    (server: NettyHttpServer) =>
+    (server: HttpServer) =>
       // Force the JVM HTTP channel factory before constructing the client.
       // HttpCompat (which auto-registers the factory) is package-private, so we
       // can't trigger its static init from outside wvlet.uni.http. Calling
