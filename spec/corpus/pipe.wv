@@ -50,10 +50,11 @@ where b > 20
 select id, a, b
 
 -- case: exclude and rename
--- sql: select id, v as amount from t
+-- sql: select id, v as amount from t where v > 5
 from t
 exclude k, s, d, p
 rename v as amount
+where amount > 5
 
 -- case: shift moves columns to the left
 -- sql: select v, id, k, s, d, p from t
@@ -67,7 +68,13 @@ order by v
 select id
 order by id desc
 
--- case: nulls are last in both directions
+-- case: nulls are last in ascending order
+-- sql: select id, v from t order by v asc nulls last, id
+from t
+select id, v
+order by v, id
+
+-- case: nulls are last in descending order
 -- sql: select id, v from t order by v desc nulls last, id
 from t
 select id, v

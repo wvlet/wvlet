@@ -5,11 +5,11 @@ group by k
 agg _.count as n, v.sum as total
 
 -- case: a filter after agg is having
--- sql: select k, sum(v) as total from t group by k having sum(v) > 8
+-- sql: select k, sum(v) as total from t group by k having sum(v) > 25
 from t
 group by k
 agg v.sum as total
-where total > 8
+where total > 25
 
 -- case: a filter before group by is where
 -- sql: select k, count(*) as n from t where v > 8 group by k
@@ -63,17 +63,17 @@ group by k
 agg v.sum as a, (v + 1).sum as b, (v + 2).sum as c, count(v) as d, _.count as e
 
 -- case: a top n per aggregation
--- sql: select k, max(v) as m from t group by k order by max(v) desc nulls last, k nulls last limit 2
+-- sql: select k, max(v) as m from t group by k order by max(v) desc nulls last, k nulls last limit 3
 from t
 group by k
 agg v.max as m
 order by m desc, k
-limit 2
+limit 3
 
 -- case: pivot
--- sql: select p, sum(v) filter (where k = 'a') as a, sum(v) filter (where k = 'b') as b from t where p is not null group by p
+-- sql: select p, sum(id) filter (where k = 'a') as a, sum(id) filter (where k = 'b') as b from t where p is not null group by p
 from t
 where p is not null
 pivot on k in ('a', 'b')
 group by p
-agg v.sum
+agg id.sum

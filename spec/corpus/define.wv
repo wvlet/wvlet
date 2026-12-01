@@ -8,14 +8,14 @@ model big = {
 from big
 
 -- case: a model with an argument, used twice
--- sql: select a.id, b.id as other from (select id from t where v > 8) a join (select id from t where v > 15) b on a.id = b.id
+-- sql: select a.id, b.id as other from (select id from t where v > 8) a left join (select id from t where v > 15) b on a.id = b.id
 model above(x: int) = {
   from t
   where v > x
   select id
 }
 from above(8) as a
-join above(15) as b on a.id = b.id
+left join above(15) as b on a.id = b.id
 select a.id, b.id as other
 
 -- case: an argument that is an expression keeps its parentheses

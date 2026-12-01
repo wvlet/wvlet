@@ -57,8 +57,9 @@ Run one spec file with `./sbt "runnerJVM/testOnly *RunnerSpecBasic -- spec:basic
 `WvletCorpusTest` (JVM) runs the cases of `spec/corpus`: forms that SQL files can't express, such as pipe order, `where` after `agg`, models, and stdlib methods. A case is a query after a `-- case: name` line and `-- sql:` lines, whose SQL says which rows it must return.
 
 - The SQL is written by hand, never converted from the query or copied from what Wvlet prints. DuckDB runs it over `tables.sql`, so the expected rows don't pass through Wvlet. `tables.wv` has the same rows.
-- The query runs on the engine over inline values and over Parquet, and as generated SQL on a DuckDB without the tables. Rows, types, and the order of a final ORDER BY must be the same.
+- The query runs on the engine over inline values and over Parquet, and as generated SQL on a DuckDB without the tables. Rows, type classes (not widths or precisions), and the order of a final ORDER BY must be the same. Column names and the outcomes of `test` statements aren't compared.
 - A case has one query, names everything it defines, and returns rows, unless the empty result is its point and `empties` names it.
+- A case must be able to fail: check that the rows differ from those of the mistake it is about.
 - A difference is fixed or filed, and the case stays out until then. Don't change the SQL to what Wvlet returns.
 
 ## sqllogictest corpora

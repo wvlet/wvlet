@@ -37,15 +37,39 @@ case class CorpusCase(file: String, line: Int, name: String, sql: String, flow: 
 object CorpusCase:
   val dir: Path = Path.of("spec/corpus")
 
+  private val CaseLine = "-- case: (\\S.*)".r
+  private val SqlLine  = "-- sql: (\\S.*)".r
+
+  // Anything that looks like a marker has to be one, or a case would be lost as a comment
+  private val LikeMarker = "(?i)\\s*--\\s*(case|sql)\\b.*".r
+
   def parse(file: String, text: String): List[CorpusCase] =
-    val lines  = text.linesIterator.toVector
-    val starts = lines.indices.filter(lines(_).startsWith("-- case: ")).toList
+    val lines                                = text.linesIterator.toVector
+    def reject(i: Int, why: String): Nothing =
+      throw IllegalArgumentException(s"${file}:${i + 1}: ${why}")
+
+    lines
+      .zipWithIndex
+      .foreach { (l, i) =>
+        if LikeMarker.matches(l) && !CaseLine.matches(l) && !SqlLine.matches(l) then
+          reject(i, s"not a marker: ${l}")
+      }
+    val starts = lines.indices.filter(i => CaseLine.matches(lines(i))).toList
+    lines
+      .take(starts.headOption.getOrElse(lines.size))
+      .zipWithIndex
+      .find(!_._1.isBlank)
+      .foreach((_, i) => reject(i, "text before the first case"))
     starts
       .zipAll(starts.drop(1), -1, lines.size)
       .map { (from, until) =>
-        val (header, flow) = lines.slice(from + 1, until).span(_.startsWith("-- sql: "))
-        if header.isEmpty || flow.forall(_.isBlank) then
-          throw IllegalArgumentException(s"${file}:${from + 1}: a case needs -- sql: and a query")
+        val (header, flow) = lines.slice(from + 1, until).span(SqlLine.matches(_))
+        if header.isEmpty then
+          reject(from, "a case needs -- sql: lines after its name")
+        if flow.exists(SqlLine.matches(_)) then
+          reject(from, "-- sql: lines come before the query")
+        if flow.forall(l => l.isBlank || l.trim.startsWith("--")) then
+          reject(from, "a case needs a query")
         CorpusCase(
           file,
           from + 1,
@@ -55,14 +79,32 @@ object CorpusCase:
         )
       }
 
-  lazy val all: List[CorpusCase] = Files
-    .list(dir)
-    .iterator
-    .asScala
-    .toList
-    .sorted
-    .filter(p => p.toString.endsWith(".wv") && p.getFileName.toString != "tables.wv")
-    .flatMap(p => parse(p.getFileName.toString, Files.readString(p)))
+  end parse
+
+  /** Whether the SQL orders its result: an ORDER BY outside of every parenthesis */
+  def isOrdered(sql: String): Boolean =
+    val inner = "\\([^()]*\\)"
+    val outer =
+      Iterator
+        .iterate(sql)(_.replaceAll(inner, ""))
+        .sliding(2)
+        .collectFirst {
+          case Seq(a, b) if a == b =>
+            a
+        }
+        .get
+    "(?is)\\border\\s+by\\b".r.findFirstIn(outer).isDefined
+
+  lazy val all: List[CorpusCase] =
+    val files = Files.list(dir)
+    try files
+        .iterator
+        .asScala
+        .toList
+        .sorted
+        .filter(p => p.toString.endsWith(".wv") && p.getFileName.toString != "tables.wv")
+        .flatMap(p => parse(p.getFileName.toString, Files.readString(p)))
+    finally files.close()
 
 end CorpusCase
 
@@ -79,23 +121,29 @@ class WvletCorpusTest extends UniTest:
 
   // Without the tables, so that generated SQL can't read one in place of what the query defines
   private var empty: Connection = null
-  private var tables            = Path.of(".")
+  // Set only to a folder that this class made, which is deleted at the end
+  private var tables = Option.empty[Path]
 
   override def beforeAll: Unit =
     conn = DuckDB.connect()
     empty = DuckDB.connect()
     DuckDB.execute(conn, Files.readString(CorpusCase.dir.resolve("tables.sql")))
-    tables = Files.createTempDirectory(Files.createDirectories(Path.of("target/corpus")), "t")
+    val dir = Files.createTempDirectory(Files.createDirectories(Path.of("target/corpus")), "t")
+    tables = Some(dir)
     List("t", "u").foreach { name =>
-      val path = tables.resolve(s"${name}.parquet").toString
+      val path = dir.resolve(s"${name}.parquet").toString
       DuckDB.execute(conn, s"copy ${name} to '${path}' (format parquet)")
       stored.catalog.registerParquet(name, path)
     }
 
   override def afterAll: Unit =
-    conn.close()
-    empty.close()
-    Files.walk(tables).sorted(java.util.Comparator.reverseOrder()).forEach(p => Files.delete(p))
+    try List(conn, empty).filter(_ != null).foreach(_.close())
+    finally
+      // The files by name: nothing else is deleted, whatever the folder is
+      tables.foreach { dir =>
+        List("t", "u").foreach(name => Files.deleteIfExists(dir.resolve(s"${name}.parquet")))
+        Files.deleteIfExists(dir)
+      }
 
   private def compiled[A](text: String, db: DBType, engine: Option[WvletEngine] = None)(
       body: (CompilationUnit, Context) => A
@@ -168,7 +216,7 @@ class WvletCorpusTest extends UniTest:
     .all
     .foreach { c =>
       test(s"${c.file}: ${c.name}") {
-        val ordered  = "(?is)order by [^)]*$".r.findFirstIn(c.sql).isDefined
+        val ordered  = CorpusCase.isOrdered(c.sql)
         val expected = onDuckDB(c.sql, conn)
         val problems = routes(c).flatMap { (route, run) =>
           try
@@ -193,10 +241,18 @@ class WvletCorpusTest extends UniTest:
     }
 
   // Empty results say little: each is here because the empty result is the point
-  private val empties = Set("group by over no rows", "not in a subquery with a null")
+  private val empties = Set(
+    "group.wv" -> "group by over no rows",
+    "join.wv"  -> "not in a subquery with a null"
+  )
 
   test("compare rows, not empty results") {
-    val found = CorpusCase.all.filter(c => onDuckDB(c.sql, conn).rows.isEmpty).map(_.name).toSet
+    val found =
+      CorpusCase
+        .all
+        .filter(c => onDuckDB(c.sql, conn).rows.isEmpty)
+        .map(c => (c.file, c.name))
+        .toSet
     found shouldBe empties
   }
 
@@ -214,8 +270,24 @@ class WvletCorpusTest extends UniTest:
           )
           wrong.foreach(w => (c.name, shown(w, false) == shown(r, false)) shouldBe (c.name, false))
       }
-    val r = onDuckDB("select id from t order by id", conn)
-    shown(r, true) == shown(r.copy(rows = r.rows.reverse), true) shouldBe false
+    val sorted = CorpusCase.all.filter(c => CorpusCase.isOrdered(c.sql))
+    (sorted.size >= 5) shouldBe true
+    sorted.foreach { c =>
+      val r = onDuckDB(c.sql, conn)
+      (c.name, shown(r, true) == shown(r.copy(rows = r.rows.reverse), true)) shouldBe
+        (c.name, false)
+    }
+  }
+
+  test("tell an order of the result from one inside it") {
+    for (sql, ordered) <- List(
+        "select a from t order by a"                                             -> true,
+        "select max(v) from t group by k order by max(v) desc, coalesce(k, 'z')" -> true,
+        "select sum(v) over (order by id) from t"                                -> false,
+        "select * from (select id from t order by id limit 4)"                   -> false
+      )
+    do
+      (sql, CorpusCase.isOrdered(sql)) shouldBe (sql, ordered)
   }
 
   test("have cases of different names") {
@@ -224,9 +296,40 @@ class WvletCorpusTest extends UniTest:
     (names.size >= 60) shouldBe true
   }
 
-  test("reject a case without SQL or a query") {
-    for text <- List("-- case: a\nfrom t", "-- case: a\n-- sql: select 1", "-- case: a") do
+  test("reject files with lost or incomplete cases") {
+    val good = "-- case: a\n-- sql: select 1\nfrom t"
+    CorpusCase.parse("x.wv", good).size shouldBe 1
+    for text <- List(
+        "-- case: a\nfrom t",
+        "-- case: a\n-- sql: select 1",
+        "-- case: a\n-- sql: select 1\n-- only a comment",
+        "-- case: a",
+        "-- case: a\n-- sql: \nfrom t",
+        s"from t\n${good}",
+        s"${good}\n-- sql: select 2",
+        s"${good}\n-- case:b\n-- sql: select 1\nfrom t",
+        s"${good}\n--case: b\n-- sql: select 1\nfrom t",
+        s"${good}\n-- Case: b\n-- sql: select 1\nfrom t",
+        "from t"
+      )
+    do
       intercept[IllegalArgumentException](CorpusCase.parse("x.wv", text))
+  }
+
+  test("have one query per case") {
+    CorpusCase
+      .all
+      .foreach { c =>
+        val n =
+          compiled(s"${inline}\n${c.flow}", DBType.Wvlet) { (unit, _) =>
+            unit.resolvedPlan match
+              case p: PackageDef =>
+                p.statements.count(_.isInstanceOf[Query])
+              case _ =>
+                0
+          }
+        (c.file, c.name, n) shouldBe (c.file, c.name, 1)
+      }
   }
 
 end WvletCorpusTest

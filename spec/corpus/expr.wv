@@ -91,9 +91,9 @@ where n = 1
 -- case: tests in the middle don't change the rows
 -- sql: select id from t where v > 8 and p
 from t
-test _.size should be 7
+test _.size should be 11
 where v > 8
-test _.rows should be exactly {[1, 'a', 10, 'Apple', 1.5, true], [2, 'a', 20, 'banana', 2.5, false], [6, 'c', 10, '', 3.0, true], [7, 'a', 10, 'Apple', 1.5, true]}
+test _.size should be 5
 where p
 select id
-test _.rows should be exactly {[1], [6], [7]}
+test _.size should be 3
