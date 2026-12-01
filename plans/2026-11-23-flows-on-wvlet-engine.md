@@ -52,7 +52,7 @@ Lane: Standard. This changes which engine runs user flows and builds, and it is 
 
 - This PR waits for Step 2 to merge. Then it lets `ActivationRequest` carry the engine, which enables activations and notifications, and moves `QueryExecutor`'s embedded flows to the engine.
 - `wvlet build` and the flow commands default to `Profile.defaultWvletProfile`. `ModelBuildLauncher.plan` defaults to `DBType.Wvlet`. `-t duckdb` keeps working.
-- That PR also updates the ADR 2026-11-23-wvlet-engine-default, `syntax/flow.md`, `model-pipelines.md`, `for-ai-agents.md`, and the bundled skill.
+- That PR also updates the ADR of #2316, `syntax/flow.md`, `model-pipelines.md`, `for-ai-agents.md`, and the bundled skill.
 
 ## Alternatives and Why Not?
 

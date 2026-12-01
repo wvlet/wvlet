@@ -1,6 +1,6 @@
 # Standard library and function catalogs
 
-This page owns the stdlib (`wvlet-stdlib/module/standard/*.wv`), the per-engine function catalogs generated from it, and the docs page that lists it. Function naming follows [the stdlib naming ADR](../adr/2026-11-23-stdlib-function-naming.md): the stdlib is Wvlet's engine-neutral function contract, so new functions get stdlib names, not engine-specific ones.
+This page owns the stdlib (`wvlet-stdlib/module/standard/*.wv`), the per-engine function catalogs generated from it, and the docs page that lists it. Function naming follows [the stdlib naming ADR](../adr/2026-11-23-stdlib-function-naming.md): the stdlib is Wvlet's engine-neutral function contract, so new functions get stdlib names, not engine-specific ones. In aggregations the grouped column is the receiver (`product.max_by(amount)`): don't add `_.f(column)` overloads, as `_` is the group of rows and takes no column. The rules and names of later families go on this page, not into the ADR.
 
 ## Freshness gates
 
@@ -18,11 +18,11 @@ The stdlib is freshness-gated in CI. After changing `wvlet-stdlib/module/standar
 
 - The [reference page](../website/docs/syntax/stdlib-reference.md) and the playground's Reference tab are built from one model, `StdLibReference` (wvlet-lang): entries by category, one entry per function name and arity, merged across receiver types (`T.abs: T` with T: int, long, ...) and dialect variants.
 - `StdLibCategories` assigns categories by receiver type, with name overrides (`regexp_*` → Pattern Matching, `sum` on arrays → Aggregate). A new function always gets a category; add a name override when the type default is wrong.
-- A `-- @example <expr or query>` line in a definition's doc comment adds an example. `StdLibExamples` (wvlet-engine) runs it on the engine; the page shows that result and the playground computes it live, so results are never written by hand. Generating the page fails when an example fails, so `StdLibDocFreshnessTest` gates both. Keep examples deterministic (no `uuid`, `current_date`), on inline values, and without backslashes (the stdlib is embedded as a Scala string literal).
+- A `-- @example <expr or query>` line in a definition's doc comment adds an example. `StdLibExamples` (wvlet-engine) runs it on the engine; the page shows that result and the playground computes it live, so results are never written by hand. Generating the page fails when an example fails, so `StdLibDocFreshnessTest` gates both. Keep examples deterministic (no `uuid`, `current_date`), on inline values, without `val` or model definitions (a playground page compiles each example alone), and without backslashes (the stdlib is embedded as a Scala string literal).
 
 ## Snowflake variants
 
-CI has no Snowflake account ([ADR](../adr/2026-11-25-snowflake-local-verification.md)), so Snowflake SQL is checked in two steps:
+CI has no Snowflake account and the repository no credentials. Emulators don't replace it: fakesnow translates to DuckDB, so it can't tell whether Snowflake accepts the SQL. So Snowflake SQL is checked in two steps:
 
 - In CI, `SnowflakeSqlGoldenTest` pins the Snowflake SQL generated for `spec/basic/stdlib_*.wv` in `spec/snowflake-sql/`, so every change to it shows in the PR diff. A function with no `in snowflake` variant falls back to another engine's variant on Snowflake (`dialectCompatible`), and the golden SQL shows which one.
 - Before adding or changing an `in snowflake` variant, run the stdlib specs on Snowflake with your own account and note the result in the PR: `SNOWFLAKE_ACCOUNT=... SNOWFLAKE_USER=... SNOWFLAKE_DATABASE=... SNOWFLAKE_PRIVATE_KEY_FILE=... ./sbt "runnerJVM/testOnly *SnowflakeStdLibSpec"`. Snowflake no longer accepts a password alone (MFA for people, no passwords for service users), so use a key pair (`SNOWFLAKE_PRIVATE_KEY_FILE`) or a programmatic access token (`SNOWFLAKE_TOKEN`); the variables are listed in `SnowflakeTestEnv`. Without them it is skipped. The specs query literal tables only.

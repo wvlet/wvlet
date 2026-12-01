@@ -6,7 +6,7 @@ Give the in-process engine (`type: wvlet`) a built-in TPC-H data source, as Duck
 
 ## Non-goals
 
-- Matching the reference `dbgen` values. `TpchGen`'s values differ (see [the playground ADR](../adr/2026-11-25-playground-engine-tpch-gen.md)), so answers differ from the official answer sets. The engine benchmarks (`EngineTPCHBench`), golden plans (`spec/engine-plans/`), and DuckDB-oracle tests keep reading `dbgen` Parquet.
+- Matching the reference `dbgen` values. `TpchGen`'s values differ (see #2435), so answers differ from the official answer sets. The engine benchmarks (`EngineTPCHBench`), golden plans (`spec/engine-plans/`), and DuckDB-oracle tests keep reading `dbgen` Parquet.
 - TPC-DS. It gets its own plan once this lands (see [TPC-DS later](#tpc-ds-later)).
 
 ## Current state

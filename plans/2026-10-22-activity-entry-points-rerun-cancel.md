@@ -5,7 +5,7 @@
 - Every way of starting a flow handles activity stages the same way. Today only server-resumed runs get the server's `TaskQueue`. A `run flow` statement on the server and every CLI or REPL run fall back to an in-memory item store with no queue.
 - Retrying a stage, or resuming a run, can re-run failed activity items when the flow opts in. Today stage `retries:` reuses terminal items, so the retry fails the same way again.
 - Cancelling a run cancels its activity batch cleanly: admission stops, queued items are cancelled, running items get a cancel request, and the API shows which cancellations are only requested and which are confirmed.
-- Keep the ADR invariants (adr/2026-10-23-activity-attempt-recovery.md): uncertain items never re-run without `retry_uncertain`, an attempt that may still be running never gets a replacement, and `reportResult` stays fenced by `attemptId`.
+- Keep the ADR invariants (the ADR of #2133): uncertain items never re-run without `retry_uncertain`, an attempt that may still be running never gets a replacement, and `reportResult` stays fenced by `attemptId`.
 
 ## Background
 

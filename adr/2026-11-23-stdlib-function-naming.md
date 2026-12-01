@@ -6,7 +6,7 @@ Date: 2026-11-23 · PR #2322
 
 - The `wvlet` engine is becoming the default local engine, and it lacks many functions users reach for: `sha1`, base64, `corr`, hyperbolic math, timestamp parsing, JSON builders, and more (`EngineStdlibCoverageCheck`, `EngineFunctionCoverageCheck`, PR #2320).
 - Function names are hard to change once queries depend on them. Wvlet already has an engine-neutral standard: the stdlib's dot-syntax functions (`name.upper`, `price.round(2)`, `s.sha256`), which compile to each engine's SQL through `in duckdb` / `in trino` / ... variants (`wvlet-stdlib/module/standard/*.wv`).
-- The engine follows the DuckDB dialect (`DBType.dialectContextName`, ADR 2026-11-21-wvlet-engine-connector). That made it tempting to port DuckDB's catalog (786 functions) by name. Doing so would make DuckDB's names, aliases, and quirks de facto Wvlet API: `argmax`/`arg_max`/`max_by` for one aggregate, `list_*`/`array_*` duplicates, `date_sub` that returns a difference, `to_days(n)` that builds an interval, and `array_unique` that returns a count.
+- The engine follows the DuckDB dialect (`DBType.dialectContextName`, ADR of #2202). That made it tempting to port DuckDB's catalog (786 functions) by name. Doing so would make DuckDB's names, aliases, and quirks de facto Wvlet API: `argmax`/`arg_max`/`max_by` for one aggregate, `list_*`/`array_*` duplicates, `date_sub` that returns a difference, `to_days(n)` that builds an interval, and `array_unique` that returns a count.
 - Engines disagree on names and on meaning. The comparison over ANSI, DuckDB, Trino, PostgreSQL, Spark SQL, Snowflake, and BigQuery is in `plans/2026-11-23-function-name-comparison.md`. Examples:
   - Parsing a timestamp is `strptime`, `date_parse`, or `to_timestamp`, with three format dialects.
   - `cast(2.5e0 as bigint)` is 2 on DuckDB/PostgreSQL (half even) and Spark (truncation), but 3 on Trino/Snowflake/BigQuery.
@@ -15,7 +15,7 @@ Date: 2026-11-23 · PR #2322
 ## Decision
 
 ### The contract
-- The public function surface is the stdlib: receiver-first methods (`x.f(args)`) in snake_case, one name per capability, no aliases. Aggregations keep the column as the receiver (ADR 2026-10-27).
+- The public function surface is the stdlib: receiver-first methods (`x.f(args)`) in snake_case, one name per capability, no aliases. Aggregations keep the column as the receiver (ADR of #2145).
 - A bare SQL function call (`select corr(a, b)`, `sql"..."`, `.sql` files) is engine SQL, not part of the contract. It works where that engine has the function.
 
 ### Choosing a name
@@ -40,7 +40,7 @@ Apply these rules in order:
   - `diff_*` counts unit boundaries crossed, as the DuckDB, Snowflake, and BigQuery `DATE_DIFF` variants do today. Hive's `months_between`-based variants truncate to complete months and are a follow-up.
   - `url_encode` encodes a space as `%20`. Trino and Spark encode it as `+`, so their variants wrap it.
   - Hex output is lowercase: digests (`md5`, `sha1`, `sha256`) and `to_hex`. `from_hex` accepts either case. Encoding functions work on a string's UTF-8 bytes, and decoders return a string (PR #2325).
-  - NULL in gives NULL out unless the doc says otherwise. String concatenation is the existing exception (ADR 2026-11-18-string-concat-null).
+  - NULL in gives NULL out unless the doc says otherwise. String concatenation is the existing exception (ADR of #2184).
   - Stdlib timestamps are UTC wall-clock times: `from_unixtime` reads epoch seconds in UTC, and `to_unixtime` floors to a whole second on every engine (DuckDB and Trino used to round half even).
   - Format patterns for parsing and formatting dates use strftime `%` codes. Variants for engines with Java- or Oracle-style patterns translate them. Today's `date.format(pattern)` passes the pattern through unchanged and is the first follow-up.
 - Engine-only capabilities with no shared name (`mad`, `kahan_sum`, `damerau_levenshtein`, `list_grade_up`, `json_merge_patch`, ...) are added only on request, through the same rules.

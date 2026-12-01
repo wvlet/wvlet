@@ -31,4 +31,6 @@ Write an ADR only when all three hold:
 
 ## Older records
 
-Many records predate this test. Don't migrate them in bulk. When a PR makes one obsolete, move any reason that still holds to its home above and delete the file along with links to it. Git history keeps it.
+Records that predate this test were checked against it on 2026-12-01: those that failed were deleted, with the reasons that still held moved to their homes above. Find one with `git log --diff-filter=D --name-only -- adr/`.
+
+When a PR makes a remaining record obsolete, do the same: move any reason that still holds, and delete the file along with links to it. Git history keeps it.

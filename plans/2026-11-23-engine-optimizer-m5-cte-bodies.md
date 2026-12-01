@@ -2,7 +2,7 @@
 
 ## Goals
 
-- A shared CTE body that joins another shared CTE (e.g. `u` joining `t` twice, with `u` read twice) is ordered when bound, with the inner CTE estimated at 1e6 rows. The re-plan (PRs 1–3, ADR 2026-11-23-engine-replan-materialized-ctes) orders only the root's joins, so re-plan such a body once the inner CTE is computed.
+- A shared CTE body that joins another shared CTE (e.g. `u` joining `t` twice, with `u` read twice) is ordered when bound, with the inner CTE estimated at 1e6 rows. The re-plan (PRs 1–3, ADR of #2300) orders only the root's joins, so re-plan such a body once the inner CTE is computed.
 - Keep it small: bodies only. Placement of IN semi joins, grouping-sets inputs, and per-reader statistics stay follow-ups.
 
 ## Background

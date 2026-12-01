@@ -1,6 +1,6 @@
 # Docs for AI agents and the bundled skill
 
-This page owns the docs that teach AI agents to write Wvlet: the `for-ai-agents` website page and the bundled Agent Skill. Why the skill ships with the compiler is in [the bundled skill ADR](../adr/2026-11-22-bundled-agent-skill.md).
+This page owns the docs that teach AI agents to write Wvlet: the `for-ai-agents` website page and the bundled Agent Skill, which ships with the compiler so that an agent reads the guide of the version it runs.
 
 **When a PR changes query syntax, operators, CLI commands, or options, update both `website/docs/for-ai-agents.md` and the skill in `plugins/wvlet/skills/wvlet/` in the same PR.**
 

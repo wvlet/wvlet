@@ -6,7 +6,7 @@ Turn the web playground into a syntax and function reference that runs: queries 
 
 ## Design
 
-- Data: `TpchGen` in `wvlet-engine` generates TPC-H tables in memory for a scale factor (0.001 to 0.1 in the UI). See [the ADR](../adr/2026-11-25-playground-engine-tpch-gen.md).
+- Data: `TpchGen` in `wvlet-engine` generates TPC-H tables in memory for a scale factor (0.001 to 0.1 in the UI). See #2435.
 - Logic: `PlaygroundEngine` (no DOM) compiles with a typed catalog (`EngineCatalog.toCompileCatalog`), selects the statement at the cursor (`QuerySelector`), defines the file's vals, runs the relation on `WvletEngine`, and returns SQL for a dialect, the Wvlet text of SQL input, the logical plan, the engine plan, and rows as strings.
 - UI (uni-ui): header (Wvlet/SQL tabs, Run, Describe, TPC-H scale factor, theme, Share), resizable foldable sidebar (Examples tree with search, Tables tree), Monaco editor with the example's title and description, a resizable output pane (SQL / Plan / Engine tabs, dialect select), a vertical splitter, a sortable `DataTable` of results, and a status bar. Layout sizes and the theme persist in localStorage; the URL hash names the example or carries the query text.
 - Examples: `src/main/wvlet/Examples/<NN_category>/*.wv|*.sql`, title and description from the leading comments; `PlaygroundEngineTest` runs all of them on Node.js.

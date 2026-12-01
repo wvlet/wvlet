@@ -12,7 +12,7 @@
 - `CompletionProvider` returns an unordered candidate list. Neither client sets `sortText`, so Monaco and VS Code break ties between equally good prefix matches alphabetically: `when` beats `where`, and an aggregate such as `arbitrary` lands among string functions.
 - Both editors score how well the typed prefix matches first and use `sortText` only for ties. Ranking therefore orders the list but cannot lift a worse match over a better one.
 - The provider offers names defined in source files, but never the tables of the compiler's default catalog. The Playground's TPC-H tables exist only there, so `from na` has no table to offer.
-- The text being typed usually doesn't parse, so the position must come from tokens, as `MemberReceiver` already does (adr/2026-11-29-completion-probe-query.md).
+- The text being typed usually doesn't parse, so the position must come from tokens, as `MemberReceiver` already does (the ADR of #2675).
 
 ## Design
 

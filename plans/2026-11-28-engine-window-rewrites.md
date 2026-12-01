@@ -22,7 +22,7 @@
 - `window_top_n_prefix` (Eq 14): the top-N also bounds dense_rank() and windows with running calls. These keep the spilling path instead of the streamed top-N.
 - Tests compare rows with DuckDB and with the unoptimized plan. Lean proves that a filter with one value per partition commutes with any window; which filters qualify, and the derived bounds, are tested against DuckDB only.
 - Already covered: Eq 13 (no PARTITION BY) by `window_top_n`, Eq 4 by the engine's one-aggregate path for whole partitions.
-- Supersedes one point of the [window top-N ADR](../adr/2026-11-24-engine-window-top-n.md), which left dense_rank() and other calls unbounded: a call that reads only up to the row's peers can't see the dropped rows, and dense_rank() is bounded by distinct keys.
+- Supersedes one point of #2385, which left dense_rank() and other calls unbounded: a call that reads only up to the row's peers can't see the dropped rows, and dense_rank() is bounded by distinct keys.
 - Risks, and the rule: Eq 14 has no cost model, and stands on runtime give-ups (the chunk check of the streamed top-N, the dense_rank() work budget) instead of the paper's HyperLogLog threshold; a semi join may now run below a rank bound, where it reads more rows. A rewrite ships on only if its adverse queries (q10–q15 of the window suite) are within A/A noise; otherwise it gets a guard or ships off.
 - Measurement: spark2, SF10, `EngineWindowBench` with 10 runs (A/A, all on/off, each toggle), DuckDB times and row contents, planning time, and TPC-H and TPC-DS all on/off. Results go in the PR and the ADR.
 - Docs: the ADR, `design/engine.md`, and the website's engine page, which still says sorts and windows don't spill.

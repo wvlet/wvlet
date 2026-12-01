@@ -2,7 +2,7 @@
 
 ## Goals
 
-- Semi and anti joins the binder builds itself (uncorrelated IN, EXISTS / NOT EXISTS, correlated IN) pick their build side when bound, while a shared CTE below them is still estimated at 1e6 rows. Once the re-plan (PRs 1–2, ADR 2026-11-23-engine-replan-materialized-ctes) knows the CTE's exact rows, re-decide those build sides.
+- Semi and anti joins the binder builds itself (uncorrelated IN, EXISTS / NOT EXISTS, correlated IN) pick their build side when bound, while a shared CTE below them is still estimated at 1e6 rows. Once the re-plan (PRs 1–2, ADR of #2300) knows the CTE's exact rows, re-decide those build sides.
 - Keep it small: the build side only. Where the binder places an IN semi join (on one input vs. over the ordered tree) stays a follow-up.
 
 ## Background
