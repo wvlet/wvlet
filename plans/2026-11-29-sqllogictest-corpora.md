@@ -52,3 +52,94 @@ Lane: Express — test code and a workflow only; the requirements and merge auth
 - **Give the engine a view's rows as a table.** The view's body would run on DuckDB only, and the query would count as evidence for it.
 - **Take SQLite's results back out of DataFusion's comments.** They have no types; 1% of the queries.
 - **Vendor the corpus.** 91 MB compressed.
+
+## Results of the replay
+
+Every known bug and mutant of `replay/`, put back one at a time and judged by each suite alone (`replay/run.py --logic-tests`). “Sample” is what a PR runs. A patch that a suite's sample finds isn't run on that suite's whole corpus.
+
+- Hosts: both DGX Sparks (aarch64), bugs on one and mutants on the other, 2026-11-30. x64 wasn't replayed.
+- Commits, before the rebase: samples at 8351a654c (`2711-scalar-subquery-constants`, `prune-06`, `residual-*`, and `side-*` at 8869e8e33), whole corpora at 8869e8e33. 8351a654c's results were judged again by 8869e8e33's rule; no verdict changed.
+- **Incomplete: SQLite's whole corpus.** It had run for 9 bugs and 8 mutants, and found none of them, when this was written. “Not run” below is neither found nor missed. DuckDB's whole corpus ran for every patch its sample missed.
+- The flow suite of SQLite's files (`sqlite-flow`) wasn't replayed.
+
+| | Patches | Found by any | SQLite sample | DuckDB sample | Only DuckDB's whole corpus |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| bugs | 32 | 6 | 1 | 3 | 2 |
+| mutants | 35 | 13 | 3 | 5 | 7 |
+
+Found (the first wrong result of each was checked by hand):
+
+| Patch | SQLite sample | DuckDB sample | DuckDB whole |
+| --- | --- | --- | --- |
+| bugs/2629-trailing-tokens | not found | found | not run |
+| bugs/2631-set-operation-parsing | found | not found | found |
+| bugs/2636-narrow-integer-casts | not found | found | not run |
+| bugs/2640-expression-identity | not found | not found | found |
+| bugs/2643-regexp-options-ignored | not found | found | not run |
+| bugs/2711-scalar-subquery-constants | not found | not found | found |
+| mutants/key-01-rowfn-closure-key | not found | not found | found |
+| mutants/key-03-window-nulls-first | not found | not found | found |
+| mutants/key-07-like-negate | not found | not found | found |
+| mutants/null-01-rejects-null-or | not found | not found | found |
+| mutants/null-03-not-in-null-target | not found | not found | found |
+| mutants/null-06-in-list-null-value | not found | found | not run |
+| mutants/null-08-deferred-null-check | not found | not found | found |
+| mutants/prune-01-le-bound | found | found | not run |
+| mutants/prune-02-ge-bound | found | found | not run |
+| mutants/residual-01-exists-without-residual | not found | not found | found |
+| mutants/residual-03-outer-to-inner-tree | not found | found | not run |
+| mutants/residual-04-exists-correlation | found | not found | found |
+| mutants/residual-05-factor-or-rest | not found | found | not run |
+
+Not found by the samples or by DuckDB's whole corpus:
+
+| Patch | SQLite whole | Note |
+| --- | --- | --- |
+| bugs/2183-select-folding | not found |  |
+| bugs/2314-not-in-empty | not found |  |
+| bugs/2318-in-list-sig | not found |  |
+| bugs/2321-shared-cte-filters | not found |  |
+| bugs/2335-literals-print-alike | not found |  |
+| bugs/2339-correlated-null-check | not found |  |
+| bugs/2339-or-factoring-names | not found |  |
+| bugs/2371-outer-join-over-aggregation | not found |  |
+| bugs/2375-regexp-extract-null | not found |  |
+| bugs/2377-to-int-rounds | not run |  |
+| bugs/2408-nanos-row-groups | not run |  |
+| bugs/2466-volatile-sharing | not run |  |
+| bugs/2621-sample-rows-differ-by-reader | not run |  |
+| bugs/2628-trino-samples | not run |  |
+| bugs/2630-uuid-scans | not run |  |
+| bugs/2631-set-operation-printing | not run |  |
+| bugs/2645-window-folding | not run |  |
+| bugs/2647-nested-constants | not run |  |
+| bugs/2649-nullable-unique-keys | not run |  |
+| bugs/2650-named-arguments | not run | fewer queries compared in DuckDB's whole corpus |
+| bugs/2711-constant-correlation-keys | not run |  |
+| bugs/2713-exists-mark-over-aggregate | not run |  |
+| bugs/2713-exists-over-aggregate | not run |  |
+| bugs/2713-volatile-value-over-no-rows | not run |  |
+| bugs/2714-activate-is-null | not run |  |
+| bugs/2714-flow-is-null-item | not run |  |
+| mutants/key-02-window-frame | not found |  |
+| mutants/key-04-window-ignore-nulls | not found |  |
+| mutants/key-05-try-cast | not found |  |
+| mutants/key-06-distinct-from-negate | not found |  |
+| mutants/key-08-in-list-negate | not found |  |
+| mutants/key-09-shared-groups-distinct | not run |  |
+| mutants/key-10-const-type | not run |  |
+| mutants/null-02-strict-empty-in-list | not run |  |
+| mutants/null-04-not-in-correlated-null-target | not run |  |
+| mutants/null-05-not-in-correlated-null-value | not run |  |
+| mutants/null-07-outer-counts-nullable-key | not run |  |
+| mutants/null-09-self-join-null-value | not run |  |
+| mutants/prune-03-negative-zero | not run |  |
+| mutants/prune-04-unsigned-long | not run |  |
+| mutants/prune-05-key-filter-range | not run |  |
+| mutants/prune-06-volatile-conjunct-dedup | not run |  |
+| mutants/residual-02-unmatched-only | not run |  |
+| mutants/side-01-full-join-pushdown | not run |  |
+| mutants/side-02-right-join-preserved-input | not run |  |
+| mutants/side-03-full-join-as-semi | not run |  |
+| mutants/side-04-dependent-keys-padded-input | not run |  |
+| mutants/side-05-asof-right-filter | not run |  |
