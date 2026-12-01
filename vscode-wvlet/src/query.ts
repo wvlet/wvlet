@@ -44,6 +44,12 @@ class QueryController implements vscode.Disposable, vscode.WebviewViewProvider {
 
   async run(document: vscode.TextDocument, position?: vscode.Position): Promise<void> {
     if (!vscode.workspace.isTrusted) {
+      this.post({
+        type: 'idle',
+        message:
+          'Queries are off in Restricted Mode, since they can read and write files. Trust this workspace to run them.',
+      });
+      await this.reveal();
       return;
     }
     if (this.running) {
@@ -93,6 +99,10 @@ class QueryController implements vscode.Disposable, vscode.WebviewViewProvider {
         this.finish(run, errorResponse(`The query runner is not available: ${e.message}`));
       }
     });
+    await this.reveal();
+  }
+
+  private async reveal(): Promise<void> {
     await vscode.commands.executeCommand(`${VIEW_ID}.focus`, { preserveFocus: true });
   }
 
@@ -115,7 +125,10 @@ class QueryController implements vscode.Disposable, vscode.WebviewViewProvider {
     this.process = undefined;
     process?.kill('SIGKILL');
     if (this.running) {
-      this.finish(this.running, errorResponse(message));
+      this.finish(this.running, {
+        status: 'cancelled',
+        outputs: [{ kind: 'text', message }],
+      });
     } else {
       this.post({ type: 'idle', message });
     }
@@ -144,14 +157,13 @@ class QueryController implements vscode.Disposable, vscode.WebviewViewProvider {
         return;
       }
       this.process = undefined;
+      const message =
+        `The query runner stopped (${reason}), and its in-memory tables are lost. ` +
+        'See the "Wvlet Query Runner" output.';
       if (this.running) {
-        this.finish(
-          this.running,
-          errorResponse(
-            `The query runner stopped (${reason}), and its in-memory tables are lost. ` +
-              'See the "Wvlet Query Runner" output.'
-          )
-        );
+        this.finish(this.running, errorResponse(message));
+      } else {
+        this.post({ type: 'idle', message });
       }
     };
     child.on('error', (e) => ended(e.message));

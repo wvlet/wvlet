@@ -89,6 +89,32 @@ class EditorSessionTest extends UniTest:
     }
   }
 
+  test("link an error of a run of all statements to the one that failed") {
+    withFolder() { (s, _) =>
+      val text = "from [[1]] as t(a)\n\nfrom [[1]] as t(a)\nselect no_such_column\n"
+      val r    = s.all(text)
+      rows(r) shouldBe List(List(List("1")))
+      r.outputs.last.line shouldBe 3
+      // With the cursor below the first line, too
+      s.at(4, text).outputs.last.line shouldBe 3
+    }
+  }
+
+  test("run a query though another one in the text has a type error") {
+    withFolder() { (s, _) =>
+      val text = "val x = 5\n\nfrom [[1]] as t(a)\nselect nosuch(a)\n\nfrom [[x]] as t(a)\n"
+      rows(s.at(6, text)) shouldBe List(List(List("5")))
+      s.at(3, text).status shouldBe "error"
+      s.all(text).status shouldBe "error"
+    }
+  }
+
+  test("read a table that an earlier query of the text saves") {
+    withFolder() { (s, _) =>
+      rows(s.all("from [[7]] as t(a)\nsave to t9\n\nfrom t9\n")) shouldBe List(List(List("7")))
+    }
+  }
+
   test("see edited definitions on the next run, and keep saved tables") {
     withFolder() { (s, _) =>
       rows(s.all("val x = 1\nselect x as a")) shouldBe List(List(List("1")))
@@ -122,7 +148,9 @@ class EditorSessionTest extends UniTest:
       rows(s.all("from m")) shouldBe List(List(List("1")))
       val r = s.all("from x")
       r.status shouldBe "error"
-      r.brokenFiles.mkString shouldContain "broken.wv"
+      // Its cause is the broken file, unlike that of an unrelated error
+      r.outputs.flatMap(_.path).mkString shouldContain "broken.wv"
+      s.all("from 'no_such_file.csv'").outputs.size shouldBe 1
     }
   }
 

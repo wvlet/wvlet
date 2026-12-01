@@ -53,15 +53,13 @@
         "command": "wvlet.runStatement",
         "title": "Run Statement at Cursor",
         "category": "Wvlet",
-        "icon": "$(play)",
-        "enablement": "isWorkspaceTrusted"
+        "icon": "$(play)"
       },
       {
         "command": "wvlet.runAll",
         "title": "Run All",
         "category": "Wvlet",
-        "icon": "$(run-all)",
-        "enablement": "isWorkspaceTrusted"
+        "icon": "$(run-all)"
       },
       {
         "command": "wvlet.cancelQuery",
@@ -95,7 +93,7 @@
         "command": "wvlet.runStatement",
         "key": "ctrl+enter",
         "mac": "cmd+enter",
-        "when": "editorTextFocus && editorLangId == wvlet && isWorkspaceTrusted && !suggestWidgetVisible"
+        "when": "editorTextFocus && editorLangId == wvlet && !suggestWidgetVisible"
       }
     ],
     "viewsContainers": {

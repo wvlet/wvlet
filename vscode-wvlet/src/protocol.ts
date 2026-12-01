@@ -32,7 +32,6 @@ export interface RunReply {
 export interface EditorResponse {
   status: 'done' | 'error' | 'cancelled' | 'empty';
   outputs: EditorOutput[];
-  brokenFiles: string[];
 }
 
 export interface EditorOutput {
@@ -49,5 +48,5 @@ export interface EditorOutput {
 }
 
 export function errorResponse(message: string): EditorResponse {
-  return { status: 'error', outputs: [{ kind: 'error', message }], brokenFiles: [] };
+  return { status: 'error', outputs: [{ kind: 'error', message }] };
 }

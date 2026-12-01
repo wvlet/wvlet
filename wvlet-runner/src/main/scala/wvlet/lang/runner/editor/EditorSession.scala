@@ -23,10 +23,12 @@ import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
+import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.SourceFile
 import wvlet.lang.compiler.Symbol
 import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.compiler.parser.ParserPhase
 import wvlet.lang.compiler.planner.ExecutionPlanner
 import wvlet.lang.compiler.query.QuerySelector
 import wvlet.lang.model.plan.*
@@ -92,57 +94,173 @@ class EditorSession(baseDir: String, sourceFolder: Option[String]) extends AutoC
   ): EditorResponse =
     outputs.clear()
     val docPath = EditorSession.normalize(path)
-    val unit    = CompilationUnit(SourceFile.fromString(docPath, text))
-    var others  = List.empty[CompilationUnit]
+    // The statement being run, where an error without a location links to
+    var current: Option[LinePosition] = None
     try
-      others = sourceFolder
-        .toList
-        .flatMap { folder =>
-          CompilationUnit.fromPath(folder) ++ CompilationUnit.fromCatalogPath(s"${folder}/catalog")
-        }
-        .distinctBy(_.sourceFile.file.path)
-        .filterNot(u => EditorSession.samePath(u.sourceFile.file.path, docPath))
-      // Throws only for the errors of the edited text. A query that uses a broken file fails below
-      val result = compiler.compileInternal(
-        (compiler.compilationUnitsInSourcePaths ++ others :+ unit),
-        contextUnit = Some(unit)
-      )
-      val target: Option[LogicalPlan] =
-        position match
-          case None =>
-            Some(unit.resolvedPlan)
-          case Some(pos) =>
-            statementAt(unit, pos)
-      target match
+      compiled(text, docPath, position) match
         case None =>
           EditorResponse(status = "empty")
-        case Some(plan) =>
-          val ctx = result
-            .context
-            .withCompilationUnit(unit)
-            .withDebugRun(true)
-            .newContext(Symbol.NoSymbol)
-          executor.setRowLimit(maxRows)
-          executor.execute(ExecutionPlanner.plan(unit, plan)(using ctx), ctx)
-          EditorResponse(status = "done", outputs = outputs.toList)
+        case Some(c) =>
+          try
+            executor.setRowLimit(maxRows)
+            c.statements
+              .foreach { (stmt, pos) =>
+                current = pos
+                executor.execute(ExecutionPlanner.plan(c.unit, stmt)(using c.context), c.context)
+              }
+            EditorResponse(status = "done", outputs = outputs.toList)
+          finally
+            c.release()
     catch
       case e: WvletLangException if e.statusCode == StatusCode.QUERY_CANCELLED =>
         EditorResponse(status = "cancelled", outputs = outputs.toList)
       case NonFatal(e) =>
-        val broken = others.filter(_.isFailed).map(_.sourceFile.relativeFilePath)
+        val error = withLocation(EditorOutput.error(e), docPath, current.orElse(position))
         EditorResponse(
           status = "error",
-          outputs = outputs.toList :+ withStatement(EditorOutput.error(e), docPath, position),
-          brokenFiles = broken
+          outputs = (outputs.toList :+ error) ++ brokenDefinitions(error, docPath)
         )
-    finally
-      (unit :: others).foreach(compiler.releaseUnit)
     end try
 
   end run
 
+  private class Compiled(
+      val unit: CompilationUnit,
+      others: List[CompilationUnit],
+      val context: Context,
+      // The vals and queries to run, with the positions of the queries
+      val statements: List[(LogicalPlan, Option[LinePosition])]
+  ):
+    def release(): Unit = (unit :: others).foreach(compiler.releaseUnit)
+
+  private def otherUnits(docPath: String): List[CompilationUnit] = sourceFolder
+    .toList
+    .flatMap { folder =>
+      CompilationUnit.fromPath(folder) ++ CompilationUnit.fromCatalogPath(s"${folder}/catalog")
+    }
+    .distinctBy(_.sourceFile.file.path)
+    .filterNot(u => EditorSession.samePath(u.sourceFile.file.path, docPath))
+
+  /**
+    * Compile the text. A type error in another query of the text must not stop the one at the
+    * cursor, so when the text fails, compile it again without the other queries. They can define
+    * names too (`select as`), so they are left out only then
+    */
+  private def compiled(
+      text: String,
+      docPath: String,
+      position: Option[LinePosition]
+  ): Option[Compiled] =
+    try
+      compileText(text, docPath, position)
+    catch
+      case NonFatal(e) =>
+        position.flatMap(withoutOtherQueries(text, _)) match
+          case Some(rest) =>
+            try
+              compileText(rest, docPath, position)
+            catch
+              case NonFatal(_) =>
+                throw e
+          case None =>
+            throw e
+
+  private def compileText(
+      text: String,
+      docPath: String,
+      position: Option[LinePosition]
+  ): Option[Compiled] =
+    val unit   = CompilationUnit(SourceFile.fromString(docPath, text))
+    val others = otherUnits(docPath)
+    var kept   = false
+    try
+      // Throws only for the errors of the edited text. A query that uses a broken file fails later
+      val result = compiler.compileInternal(
+        compiler.compilationUnitsInSourcePaths ++ others :+ unit,
+        contextUnit = Some(unit)
+      )
+      val context = result
+        .context
+        .withCompilationUnit(unit)
+        .withDebugRun(true)
+        .newContext(Symbol.NoSymbol)
+      val selected = selectStatements(unit, position)
+      kept = selected.isDefined
+      selected.map(Compiled(unit, others, context, _))
+    finally
+      if !kept then
+        (unit :: others).foreach(compiler.releaseUnit)
+
+  /**
+    * The statement at the position and the vals above it, or all of them. None when no query is at
+    * the position. The cursor can be anywhere in a statement's text, which only the unresolved plan
+    * knows
+    */
+  private def selectStatements(
+      unit: CompilationUnit,
+      position: Option[LinePosition]
+  ): Option[List[(LogicalPlan, Option[LinePosition])]] =
+    val src        = unit.sourceFile
+    val ranges     = QuerySelector.runnableStatements(unit.unresolvedPlan)
+    val statements =
+      unit.resolvedPlan match
+        case p: PackageDef =>
+          p.statements
+            .flatMap {
+              case v: ValDef =>
+                Some(v -> None)
+              case stmt if QuerySelector.isRunnable(stmt) =>
+                ranges
+                  .find((s, _) => s.span == stmt.span)
+                  .map { (_, range) =>
+                    stmt -> Some(range)
+                  }
+              case _ =>
+                None
+            }
+        case _ =>
+          Nil
+    val located = statements.map { (stmt, range) =>
+      stmt -> range.map(r => src.sourceLocationAt(r.start).position)
+    }
+    position match
+      case None =>
+        Some(located)
+      case Some(pos) =>
+        val offset = src.offsetAt(pos)
+        val i      = statements.indexWhere((_, range) => range.exists(_.containsInclusive(offset)))
+        Option.when(i >= 0) {
+          located.take(i).filter((_, pos) => pos.isEmpty) :+ located(i)
+        }
+
+  end selectStatements
+
+  // The text with the other queries than the one at the position blanked, keeping the positions.
+  // None when the text doesn't parse, or the position is on no query
+  private def withoutOtherQueries(text: String, pos: LinePosition): Option[String] =
+    try
+      val unit       = CompilationUnit(SourceFile.fromString("selected.wv", text))
+      val statements = QuerySelector.runnableStatements(ParserPhase.parseOnly(unit))
+      val offset     = unit.sourceFile.offsetAt(pos)
+      statements
+        .find((_, range) => range.containsInclusive(offset))
+        .map { selected =>
+          val chars = text.toCharArray
+          for
+            s <- statements
+            if s ne selected
+            i <- s._2.start until s._2.end.min(chars.length)
+          do
+            if chars(i) != '\n' && chars(i) != '\r' && !selected._2.contains(i) then
+              chars(i) = ' '
+          String(chars)
+        }
+    catch
+      case NonFatal(_) =>
+        None
+
   // An error without a location (e.g. one of the engine) links to the statement
-  private def withStatement(
+  private def withLocation(
       o: EditorOutput,
       path: String,
       position: Option[LinePosition]
@@ -153,27 +271,21 @@ class EditorSession(baseDir: String, sourceFolder: Option[String]) extends AutoC
       case _ =>
         o
 
-  // The statement at the position, after the vals it can read. None for definitions too. The cursor
-  // can be anywhere in the statement's text, which only the unresolved plan knows
-  private def statementAt(unit: CompilationUnit, pos: LinePosition): Option[LogicalPlan] =
-    val offset = unit.sourceFile.offsetAt(pos)
-    unit.resolvedPlan match
-      case p: PackageDef =>
-        for
-          (found, range) <- QuerySelector
-            .runnableStatements(unit.unresolvedPlan)
-            .find((_, range) => range.containsInclusive(offset))
-          stmt <- p.statements.find(s => QuerySelector.isRunnable(s) && s.span == found.span)
-        yield
-          val vals = p
-            .statements
-            .collect {
-              case v: ValDef if v.span.start < stmt.span.start =>
-                v
-            }
-          p.copy(statements = vals :+ stmt)
-      case _ =>
+  // A query fails to find a name when the file that defines it is broken, so show that error too
+  private def brokenDefinitions(error: EditorOutput, docPath: String): List[EditorOutput] =
+    val names = error.message.getOrElse("").split("[^A-Za-z0-9_]+").toSet
+    otherUnits(docPath).flatMap { unit =>
+      try
+        ParserPhase.parseOnly(unit)
         None
+      catch
+        case NonFatal(e) =>
+          val defined = EditorSession
+            .definition
+            .findAllMatchIn(unit.sourceFile.getContentAsString)
+            .map(_.group(1))
+          Option.when(defined.exists(names.contains))(EditorOutput.error(e))
+    }
 
   override def close(): Unit =
     executor.close()
@@ -182,6 +294,8 @@ class EditorSession(baseDir: String, sourceFolder: Option[String]) extends AutoC
 end EditorSession
 
 object EditorSession:
+  private val definition = raw"\b(?:model|type|def|val)\s+([A-Za-z0-9_]+)".r
+
   private def normalize(path: String): String = path.replace('\\', '/')
 
   // Windows paths are case-insensitive (e.g. the drive letter's case)
@@ -196,16 +310,11 @@ object EditorSession:
   * The response of a run
   *
   * @param status
-  *   `done`, `error` (the last output is the error), `cancelled`, or `empty` when no runnable
-  *   statement is at the cursor
-  * @param brokenFiles
-  *   other files that failed to compile, for a failed run
+  *   `done`, `error` (the error follows the results), `cancelled`, or `empty` when no runnable
+  *   statement is at the cursor. The errors of broken files that define what the query uses follow
+  *   the error
   */
-case class EditorResponse(
-    status: String,
-    outputs: List[EditorOutput] = Nil,
-    brokenFiles: List[String] = Nil
-)
+case class EditorResponse(status: String, outputs: List[EditorOutput] = Nil)
 
 case class EditorColumn(name: String, typeName: String, numeric: Boolean)
 

@@ -89,7 +89,7 @@
       case 'warning':
         return message(o, 'Warning', 'warning');
       case 'error':
-        return message(o, 'Error', 'failed');
+        return message(o, 'Error', 'failed error');
       default:
         return element('pre', '', o.message ?? '');
     }
@@ -123,13 +123,14 @@
     } else if (r.status === 'done' && children.length === 0) {
       children.push(element('p', '', 'The statements ran, with no rows to show.'));
     }
-    if (r.brokenFiles.length > 0) {
-      children.push(
-        element('p', '', `Files that failed to compile: ${r.brokenFiles.join(', ')}`)
-      );
-    }
     outputs.replaceChildren(...children);
-    window.scrollTo(0, 0);
+    // An error after other results would be out of sight
+    const error = r.status === 'error' ? outputs.querySelector('.message.error') : null;
+    if (error) {
+      error.scrollIntoView({ block: 'center' });
+    } else {
+      window.scrollTo(0, 0);
+    }
   }
 
   window.addEventListener('message', (event) => {

@@ -40,11 +40,12 @@ agg qty.sum as total_qty
 order by total_qty desc
 ```
 
-The **Wvlet Results** view below the editor shows the rows with their column types, the results of `test` statements, and errors with a link to the line.
+The **Wvlet Results** view below the editor shows the rows with their column types, the results of `test` statements, and errors with a link to their line or statement.
 
 - The text in the editor runs, including unsaved edits. Models of other `.wv` files in the workspace can be used as they are saved on disk.
 - Relative paths start at the workspace folder (the first one in a multi-root workspace), or at the file's own folder when no folder is open.
-- Tables written with `save to <table>` stay in memory for later queries until the window is closed. **Wvlet: Restart Query Session** in the Command Palette drops them.
+- A syntax error anywhere in the file stops all of its queries. A type error stops only the query that has it, and **Run All**.
+- Tables written with `save to <table>` stay in memory for later queries until the window is closed or the query runner stops. **Wvlet: Restart Query Session** in the Command Palette drops them.
 - **Cancel** stops a running query and keeps the session. If the query doesn't stop, **Force Stop** ends it and drops the tables in memory.
 - The view shows the first 1,000 rows of a result. Change this with the `wvlet.maxRows` setting.
 
