@@ -1911,6 +1911,18 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
   private def tableAliasOf(a: AliasedRelation)(using sc: SyntaxContext): Doc = tableAliasOf(
     a.alias,
     a.columnNames
+      .orElse(
+        // A table val has column names, which its values alone don't
+        a.child match
+          case v: Values =>
+            v.relationType match
+              case s: SchemaType if s.isFullyNamed =>
+                Some(s.columnTypes)
+              case _ =>
+                None
+          case _ =>
+            None
+      )
   )
 
   private def indented(d: Doc): Doc = nest(maybeNewline + d)

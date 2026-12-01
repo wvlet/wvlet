@@ -641,36 +641,62 @@ object GenSQL extends Phase("generate-sql"):
     // unexpanded model bodies are not in the tree yet, while ModelScan.modelArgs are. This
     // resolves model arguments in the caller's context before they are bound in the callee.
     val substituted = substituteContextBindings(relation)
-    val repeated    = repeatedModelScans(substituted)
+    // transformOnce of expandModels doesn't visit the plans in expressions, so expand the models of
+    // subqueries first, the innermost ones before those around them. Inlined bodies come later, and
+    // have theirs expanded in a context of their own
+    val subqueriesExpanded = substituted
+      .transformUpExpressions { case e: Expression =>
+        e.mapPlans {
+          case r: Relation =>
+            expandModels(r)
+          case other =>
+            other
+        }
+      }
+      .asInstanceOf[Relation]
+    expandModels(subqueriesExpanded)
+
+  end expandRelation
+
+  /** Inline the models that a relation reads, other than in the subqueries of its expressions */
+  private def expandModels(substituted: Relation)(using ctx: Context): Relation =
+    val repeated = repeatedModelScans(substituted)
     // Inline model scans. Each expansion enters a new Context via ctx.newContext(modelSymbol).
     // The expansion is top-down, so an aliased model reference (stg_orders as o) is seen before
     // its model scan is replaced, and runs once: inlined bodies are already fully expanded
-    substituted
-      .transformOnce {
-        case a @ AliasedRelation(m: ModelScan, _, _, _) =>
-          // The user's alias replaces the model name as the qualifier, as for an aliased table.
-          // A new node even when m stays, so that the scan isn't tried again as a bare reference
-          a.copy(child = inlineModel(m).getOrElse(m))
-        case m: ModelScan if repeated.exists(_ eq m) =>
-          // The model name is already taken in this join scope (from m join m): leave the
-          // repeated body unnamed, as SQL rejects a duplicate alias
-          inlineModel(m).getOrElse(m)
-        case m: ModelScan =>
-          // Name the inlined body after the model, so that its columns can be qualified by the
-          // model name (stg_orders.customer_id) like the columns of a table
-          inlineModel(m)
-            .map(rel =>
-              AliasedRelation(rel, NameExpr.fromString(m.name.name, m.span), None, m.span)
-            )
-            .getOrElse(m)
-      }
-      // Names in limit expressions are bound now, so fold them into literal limits
-      .transformUp { case l: UnresolvedLimit =>
-        Limit(l.child, constantLimit(l), l.span)
-      }
-      .asInstanceOf[Relation]
+    val inlined = substituted.transformOnce {
+      case a @ AliasedRelation(m: ModelScan, _, _, _) =>
+        // The user's alias replaces the model name as the qualifier, as for an aliased table.
+        // A new node even when m stays, so that the scan isn't tried again as a bare reference
+        a.copy(child = inlineModel(m).getOrElse(m))
+      case m: ModelScan if repeated.exists(_ eq m) =>
+        // The model name is already taken in this join scope (from m join m): leave the
+        // repeated body unnamed, as SQL rejects a duplicate alias
+        inlineModel(m).getOrElse(m)
+      case m: ModelScan =>
+        // Name the inlined body after the model, so that its columns can be qualified by the
+        // model name (stg_orders.customer_id) like the columns of a table
+        inlineModel(m)
+          .map(rel => AliasedRelation(rel, NameExpr.fromString(m.name.name, m.span), None, m.span))
+          .getOrElse(m)
+    }
 
-  end expandRelation
+    // Names in limit expressions are bound now, so fold them into literal limits. The walk rebuilds
+    // expressions, so it's only made when there is one
+    var hasLimit = false
+    inlined.traverse { case _: UnresolvedLimit =>
+      hasLimit = true
+    }
+    val folded =
+      if hasLimit then
+        inlined.transformUp { case l: UnresolvedLimit =>
+          Limit(l.child, constantLimit(l), l.span)
+        }
+      else
+        inlined
+    folded.asInstanceOf[Relation]
+
+  end expandModels
 
   /**
     * Unaliased model scans that must not be named after their model, because the name is already
@@ -828,7 +854,37 @@ object GenSQL extends Phase("generate-sql"):
     // These should not be replaced with their literal values
     val tableRefQualifiers = scala.collection.mutable.Set.empty[String]
 
-    r.traverseExpressions {
+    // A name would be replaced by the value of a val, which can't be a name, and what refers to it
+    // would be the val
+    def checkName(n: NameExpr): Unit =
+      n match
+        case i: Identifier if !tableRefQualifiers.contains(i.leafName) =>
+          ctx
+            .scope
+            .lookupSymbol(Name.termName(i.leafName))
+            .map(_.symbolInfo)
+            .foreach {
+              case v: ValSymbolInfo if !v.expr.isInstanceOf[NameExpr] =>
+                throw StatusCode
+                  .INVALID_ARGUMENT
+                  .newException(
+                    s"Column name '${i
+                        .leafName}' is also the name of a val or a model parameter. Use another name for one of them",
+                    ctx.sourceLocationAt(n.span)
+                  )
+              case _ =>
+            }
+        case _ =>
+
+    val givenNames = List.newBuilder[NameExpr]
+    // As a traversal: this one also visits the expressions of nested subqueries
+    r.transformUpExpressions {
+      case s: SingleColumn =>
+        givenNames += s.nameExpr
+        s
+      case g: UnresolvedGroupingKey =>
+        givenNames += g.name
+        g
       case d: DotRef =>
         d.qualifier match
           case i: Identifier =>
@@ -849,8 +905,13 @@ object GenSQL extends Phase("generate-sql"):
                 case _ =>
             }
           case _ =>
-      case _ =>
+        d
     }
+
+    r.traverse { case a: AliasedRelation =>
+      givenNames += a.alias
+    }
+    givenNames.result().foreach(checkName)
 
     r.transformUpExpressions(contextBindingRule(tableRefQualifiers.toSet)).asInstanceOf[Relation]
   end substituteContextBindings
