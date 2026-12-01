@@ -86,6 +86,15 @@ class ColumnCountTest extends UniTest:
         s"select id, count(*) over (partition by k) from ${sqlT}",
       s"from ${t}\ncount"                           -> s"select count(*) from ${sqlT}",
       s"from ${t}\nwhere id > 10\nagg v.count as n" -> "select 0",
+      s"from ${t}\nagg t.count as n"                -> s"select count(*) from ${sqlT}",
+      s"from ${t}\ngroup by k\nagg t.count as n" -> s"select k, count(*) from ${sqlT} group by k",
+      s"from ${t}\nagg (_).count as n"           -> s"select count(*) from ${sqlT}",
+      "from [[1], [2]] as l(x)\nleft join [[1, 5]] as r(x, y) on l.x = r.x\nagg r.count as n" ->
+        "select 2",
+      s"from ${t}\nwhere id > 1\nagg _.count as n\nadd n + 1 as m" ->
+        s"select count(*), count(*) + 1 from ${sqlT} where id > 1",
+      s"from ${t}\nselect id, (from ${t} where id > 1 agg _.count as n) as a, (from ${t} where id > 2 agg _.count as n) as b" ->
+        s"select id, 3, 2 from ${sqlT}",
       "from [[1], [2]] as l(x)\nleft join [[1, 5]] as r(x, y) on l.x = r.x\ngroup by l.x\nagg r.y.count as n" ->
         "select * from (values (1, 1), (2, 0)) a"
     )

@@ -77,6 +77,55 @@ object AggregationResolver extends ContextLogSupport:
       .map(bindElementType(_, d.qualifier))
 
   /**
+    * `t.count` of a relation t counts its rows, as `_.count` does. A column of the name comes first
+    */
+  private def rowCounts(input: Relation, e: Expression): Expression =
+    def names(p: LogicalPlan): List[String] =
+      p match
+        case a: AliasedRelation =>
+          List(a.alias.leafName)
+        case t: TableRef =>
+          List(t.name.leafName)
+        case t: TableScan =>
+          List(t.name.name)
+        case m: ModelScan =>
+          List(m.name.name)
+        case other =>
+          other.children.flatMap(names)
+    lazy val relations = names(input).toSet
+
+    def unwrap(e: Expression): Expression =
+      e match
+        case p: ParenthesizedExpression =>
+          unwrap(p.child)
+        case other =>
+          other
+
+    e.transformUpExpression {
+      case d @ DotRef(qualifier, name, _, _) if name.leafName == "count" =>
+        unwrap(qualifier) match
+          case c: ContextInputRef if !(c eq qualifier) =>
+            d.copy(qualifier = c)
+          case i: Identifier
+              if relations.contains(i.leafName) && !columnsOf(input).contains(i.leafName) =>
+            d.copy(qualifier = ContextInputRef(input.relationType, i.span))
+          case _ =>
+            d
+    }
+
+  end rowCounts
+
+  /** The columns that an operator above `input` reads, also those of grouped rows */
+  private def columnsOf(input: Relation): Set[String] =
+    input match
+      case g: GroupBy =>
+        columnsOf(g.child)
+      case f: FilteringRelation =>
+        columnsOf(f.child)
+      case other =>
+        other.relationType.fields.map(_.name.name).toSet
+
+  /**
     * Aggregations declared to return A whose value is fractional even when the input is an integer
     */
   private val fractionalAggregations = Set(
@@ -310,7 +359,7 @@ object AggregationResolver extends ContextLogSupport:
               // rewritten by their own transformUp visit, and test expressions stay as written
               // because TestRelation is not a GeneralSelection
               s.transformChildExpressions { case e: Expression =>
-                  resolveAggregationExpr(aggFunctions, grouped, e)
+                  resolveAggregationExpr(aggFunctions, grouped, rowCounts(s.child, e))
                 }
                 .asInstanceOf[Relation]
             case _ =>
