@@ -13,15 +13,20 @@
 
 ## Design
 
-Lane: Express — a bug fix with a clear diagnosis. The work item gives the design direction and its constraint (the run's types, with a measured cost). No always-gate area.
+Lane: Express — a bug fix with a clear diagnosis. The work item gives the design direction and its constraint (the run's types, with a measured cost). No always-gate area. Merging is held: the user authorized a PR only.
 
 - User flow: nothing to learn or set. Methods on CSV and TSV columns resolve wherever the engine reads the file: run, REPL, `build`, flows, and Node.js.
 - A types-only scan walks the file's bytes and gives exactly the types the run infers. It stops looking at a column's values once the column is a string, and builds no rows or columns.
-- `CsvSource` keeps inferring as it does, so query results can't change. A randomized test holds the two to the same names and types, over quoting, short rows, repeated headers, blank lines, and mixed types.
-- The scan's answer is kept per file by modified time. A small file is scanned on every compile, so a file rewritten twice within the clock's resolution isn't typed from its older contents.
+- `CsvSource` keeps inferring as it does, so query results can't change. A randomized test holds the two to the same names and types, over quoting, short rows, repeated headers, blank lines, mixed types, lone `\r`, and non-ASCII or invalid UTF-8 bytes.
+- The scan reads the file in chunks, so its memory doesn't grow with the file. A `.gz` file is decompressed in memory, as at run time.
+- The scan's answer is kept in a process-wide cache of 256 files, with the rules of `ParquetFooterCache`: valid for the same size and modified time, never kept for symbolic links or files written in the last 10 seconds.
+- A pipe is not scanned, as the scan would consume it.
+- Limit: compiling has no cancel token, so a REPL can't interrupt a scan.
+- No `Optimization` toggle: this changes compile-time types, not the planner. Golden plans must not change.
+- Contracts to update: `design/connectors.md` and `EngineFileSchemaTest`, which says that a CSV has no schema.
 - DuckDB still types a single file where it is available, so the full CLI doesn't change.
 - A column of booleans and numbers stays `any`, as at run time. A file that can't be read, or an empty one, stays untyped and the run reports as today.
-- Measured before the PR: compile cost on the 213 MB file, first and repeated.
+- Measured on the 213 MB file: the scan takes 0.5 s, 2% of the file's run.
 
 ## Alternatives and Why Not?
 

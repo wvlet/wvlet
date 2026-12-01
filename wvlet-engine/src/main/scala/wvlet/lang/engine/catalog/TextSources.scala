@@ -223,15 +223,11 @@ class JsonSource(val name: String, path: String, held: Option[Array[Byte]] = Non
 end JsonSource
 
 /** CSV / TSV file with a header row; column types are inferred from the values */
-class CsvSource(val name: String, path: String, held: Option[Array[Byte]] = None)
+class CsvSource(val name: String, val path: String, held: Option[Array[Byte]] = None)
     extends TableSource:
   override def key: Any = ("csv", path, held.map(System.identityHashCode))
 
-  private val delimiter: Char =
-    if path.toLowerCase.contains(".tsv") then
-      '\t'
-    else
-      ','
+  private val delimiter: Char = CsvSource.delimiterOf(path)
 
   private lazy val loaded: (Schema, Batch) =
     val bytes = held.getOrElse {
@@ -268,6 +264,12 @@ class CsvSource(val name: String, path: String, held: Option[Array[Byte]] = None
 end CsvSource
 
 object CsvSource:
+  private[catalog] def delimiterOf(path: String): Char =
+    if path.toLowerCase.contains(".tsv") then
+      '\t'
+    else
+      ','
+
   /** Interpret an unquoted CSV cell: empty as NULL, then integer, double, boolean, or string */
   def typed(s: String): Any =
     if s == null || s.isEmpty then

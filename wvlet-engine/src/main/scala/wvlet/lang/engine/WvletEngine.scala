@@ -159,8 +159,9 @@ class WvletEngine(
 
   /**
     * The schema of the local Parquet file, folder, or glob, or Iceberg table that a query's `path`
-    * reads, from footers and table metadata only, or that of a held file ([[HeldFiles]]). None for
-    * other formats, other remote paths, and what can't be read, which fails when a query scans it
+    * reads, from footers and table metadata only, that of a local CSV or TSV file, from a scan of
+    * its values ([[CsvTypes]]), or that of a held file ([[HeldFiles]]). None for other formats,
+    * other remote paths, and what can't be read, which fails when a query scans it
     */
   def fileSchema(path: String): Option[SchemaType] =
     def schemaType(columns: Seq[(String, wvlet.lang.model.DataType)]): SchemaType = SchemaType(
@@ -173,12 +174,16 @@ class WvletEngine(
       None
     else
       try
-        engineFileSource(path).collect {
-          case p: ParquetSource =>
-            schemaType(p.columnDataTypes)
-          case s if isRemote =>
-            schemaType(s.schema.fields.map(f => f.name -> f.ptype.toDataType))
-        }
+        engineFileSource(path)
+          .collect {
+            case p: ParquetSource =>
+              schemaType(p.columnDataTypes)
+            case s if isRemote =>
+              schemaType(s.schema.fields.map(f => f.name -> f.ptype.toDataType))
+            case c: CsvSource =>
+              schemaType(CsvTypes.ofFile(c.path).map((name, t) => name -> t.toDataType))
+          }
+          .filter(_.fields.nonEmpty)
       catch
         case e: WvletLangException if e.statusCode == StatusCode.QUERY_CANCELLED =>
           throw e
