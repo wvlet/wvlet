@@ -39,7 +39,7 @@ Lane: Standard. This is a multi-part performance change to an optional example m
 
 ## Status (2026-11-24)
 
-- SF10, best of 3 hot runs: 0.74-0.79 s, against 2.41 s with every new feature off and 0.82 s for DuckDB + Sirius pinned. Results match DuckDB on spec/tpch and at SF10. See [the ADR](../adr/2026-11-24-gpu-executor-runtime-choices.md).
+- SF10, best of 3 hot runs: 0.74-0.79 s, against 2.41 s with every new feature off and 0.82 s for DuckDB + Sirius pinned. Results match DuckDB on spec/tpch and at SF10. See #2366.
 - Landed, each a `GpuFeature` (A/B'd on the Spark; each listed with its main gain):
   - `decimal_sum_split`: q1 478 to 292 ms.
   - `decimal_narrow`: q1 to 168 ms.

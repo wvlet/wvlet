@@ -54,6 +54,7 @@ import scala.util.control.NonFatal
   *   the workspace folder whose other `.wv` files queries can use
   */
 class EditorSession(baseDir: String, sourceFolder: Option[String]) extends AutoCloseable:
+  // No profiles, and only this engine. See adr/2026-11-30-vscode-query-runner.md
   private val config  = ConnectorConfig(name = "wvlet", `type` = "wvlet", default = true)
   private val profile = Profile("editor", List(config))
   private val workEnv = WorkEnv(baseDir, logLevel = LogLevel.OFF)

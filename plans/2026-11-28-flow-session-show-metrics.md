@@ -7,7 +7,7 @@
 ## Background
 
 - The command reads the run store directly and prints one line per stage: name, state, attempts, then the sensor wait and the error if any.
-- Start, finish, and rows are optional. Runs recorded before #2613 have none. A running or retrying stage has a start and no finish. Rows are missing for engines that don't count, failed stages, counts that missed their grace period or were cut short by a cancel, and stages that save to their own target (so every `wvlet build` stage). An empty stage on the Wvlet engine also has none (found while testing; the recording is unchanged here). A missing count is not 0 rows ([ADR](../adr/2026-11-28-flow-stage-row-counts.md)).
+- Start, finish, and rows are optional. Runs recorded before #2613 have none. A running or retrying stage has a start and no finish. Rows are missing for engines that don't count, failed stages, counts that missed their grace period or were cut short by a cancel, and stages that save to their own target (so every `wvlet build` stage). An empty stage on the Wvlet engine also has none (found while testing; the recording is unchanged here). A missing count is not 0 rows (#2613).
 - A stage's time includes retries and `wait until` polling. A stage reused on resume keeps the numbers of the run it came from.
 - A crashed process leaves its stages "running" with no finish; the record is stale once its lease expires.
 - Every caller so far prints to stdout for people; there is no machine-readable form.

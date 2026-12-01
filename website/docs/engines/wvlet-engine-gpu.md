@@ -9,7 +9,7 @@ description: "An experimental example module runs the Wvlet engine's joins and a
 The GPU executor is an example module, `wvlet-engine-gpu`, that you build and run from the repository with sbt. It is not part of the CLI, the release packages, or CI, and its tests skip themselves without a CUDA device.
 :::
 
-The [Wvlet engine](wvlet-engine.md) can hand whole plan subtrees to an accelerator before it plans them for the CPU. The GPU module implements that hook with [cudf-java](https://github.com/rapidsai/cudf), so it translates the engine's plans instead of writing CUDA kernels. See the design in [ADR: GPU executor](https://github.com/wvlet/wvlet/blob/main/adr/2026-11-24-engine-gpu-executor.md) and its follow-ups on [runtime choices](https://github.com/wvlet/wvlet/blob/main/adr/2026-11-24-gpu-executor-runtime-choices.md), [column properties](https://github.com/wvlet/wvlet/blob/main/adr/2026-11-24-gpu-column-properties.md), and [chunked scans](https://github.com/wvlet/wvlet/blob/main/adr/2026-11-24-gpu-chunked-scans.md).
+The [Wvlet engine](wvlet-engine.md) can hand whole plan subtrees to an accelerator before it plans them for the CPU. The GPU module implements that hook with [cudf-java](https://github.com/rapidsai/cudf), so it translates the engine's plans instead of writing CUDA kernels. See the [engine design page](https://github.com/wvlet/wvlet/blob/main/design/engine.md#accelerators-gpu-offload).
 
 ## How it works
 

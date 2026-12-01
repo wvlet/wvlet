@@ -2,7 +2,7 @@
 
 ## Goals
 
-- Once the re-plan (PRs 1–4, ADR 2026-11-23-engine-replan-materialized-ctes) computes a shared CTE, `ReorderJoins` knows its total rows but still guesses everything else about each read: the rows a reader's own filter keeps (0.3 per condition, or 1/ndv with an unknown ndv) and the distinct values of its join keys (unknown, so the smaller side is assumed to hold a unique key).
+- Once the re-plan (PRs 1–4, ADR of #2300) computes a shared CTE, `ReorderJoins` knows its total rows but still guesses everything else about each read: the rows a reader's own filter keeps (0.3 per condition, or 1/ndv with an unknown ndv) and the distinct values of its join keys (unknown, so the smaller side is assumed to hold a unique key).
 - Read both from the computed result instead, so joins over a CTE read with different filters (e.g. TPC-DS `year_total` read six times by sale type and year) are ordered by what each read actually keeps.
 
 ## Background

@@ -7,7 +7,7 @@
 
 ## Background
 
-- A shared CTE is a `SharedCTE` read through `CTERef`s; its body is bound and optimized at the first read and lowered at the end of the outermost `Planner.plan`, keeping the union of the columns its readers read (#2273, ADR 2026-11-22-engine-shared-cte-deferred-pruning).
+- A shared CTE is a `SharedCTE` read through `CTERef`s; its body is bound and optimized at the first read and lowered at the end of the outermost `Planner.plan`, keeping the union of the columns its readers read (#2273, ADR of #2273).
 - Readers come from the binder (`CTERef` on the IR, lowered to a scan of the result), the legacy planner (a scan built directly), and nested runtime plans lowered before the outer plan is optimized. The logical plan never holds every reader, but every reader becomes an operator through one of two calls on the `SharedCTE`.
 - A reader's own filter stays in place, so pushing into the body is valid for any predicate implied by every reader's filter: the body may compute more rows than a reader needs, never fewer.
 

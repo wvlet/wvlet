@@ -48,7 +48,7 @@ Same setup, with [`sirius-sf100.yaml`](sirius-sf100.yaml) (70% of memory for the
 
 ## Wvlet engine with GPU offload (SF10)
 
-[`wvlet-engine-gpu`](../../wvlet-engine-gpu) runs the plan subtrees of Wvlet's own engine that join or aggregate on the GPU through cudf-java, keeping scanned columns in GPU memory across queries; see [the ADR](../../adr/2026-11-24-engine-gpu-executor.md) and its follow-ups on [runtime choices](../../adr/2026-11-24-gpu-executor-runtime-choices.md) and [column properties](../../adr/2026-11-24-gpu-column-properties.md). Measured on 2026-11-30 at f86bcb4ba (#2717) on a second Spark with the same GPU, driver, kernel, and byte-identical data, JDK 25: the sum of the queries' medians of 7 hot runs, over 3 rounds. Each Wvlet row shares a JVM with its DuckDB run; Sirius and its DuckDB run are from `./run_bench.sh 10 8` (one round; the medians of the 7 hot iterations are computed from its CSV files, as `report.md` shows the best):
+[`wvlet-engine-gpu`](../../wvlet-engine-gpu) runs the plan subtrees of Wvlet's own engine that join or aggregate on the GPU through cudf-java, keeping scanned columns in GPU memory across queries; see [the design](../../design/engine.md#accelerators-gpu-offload). Measured on 2026-11-30 at f86bcb4ba (#2717) on a second Spark with the same GPU, driver, kernel, and byte-identical data, JDK 25: the sum of the queries' medians of 7 hot runs, over 3 rounds. Each Wvlet row shares a JVM with its DuckDB run; Sirius and its DuckDB run are from `./run_bench.sh 10 8` (one round; the medians of the 7 hot iterations are computed from its CSV files, as `report.md` shows the best):
 
 | engine | total (s) | DuckDB CPU, same harness (s) | vs DuckDB CPU |
 | --- | ---: | ---: | ---: |
@@ -113,7 +113,7 @@ WVLET_GPU_TEST_HEAP=28g WVLET_ENGINE_BENCH_SF=100 WVLET_ENGINE_BENCH_RUNS=2 \
 ```
 
 - All 22 queries run on the GPU, with row counts matching the CPU engine and no CPU fallback: 9.17 s against 99.3 s on the CPU engine (10.8x), and 5.10 s for DuckDB + Sirius with pinned tables (DuckDB on the CPU: 25.94 s).
-- Faster than Sirius pinned on q2, q18, q20, and q22, and within 10% on q21. The largest gaps are q1 (1.41 vs 0.58 s), q13 (1.18 vs 0.35 s), q19 (0.74 vs 0.13 s), and q12 (0.65 vs 0.14 s): they stream lineitem or orders through the GPU in 32M-row ranges, because their columns don't fit in the pool whole or their strings exceed cudf's 2 GB column limit. See [the chunked scans ADR](../../adr/2026-11-24-gpu-chunked-scans.md).
+- Faster than Sirius pinned on q2, q18, q20, and q22, and within 10% on q21. The largest gaps are q1 (1.41 vs 0.58 s), q13 (1.18 vs 0.35 s), q19 (0.74 vs 0.13 s), and q12 (0.65 vs 0.14 s): they stream lineitem or orders through the GPU in 32M-row ranges, because their columns don't fit in the pool whole or their strings exceed cudf's 2 GB column limit. See [the design](../../design/engine.md#accelerators-gpu-offload).
 - Before chunked scans, q1, q12, q13, and q19 failed on the device and then ran on the CPU (17-37 s each), and q7, q18, and q19 ran out of the CPU engine's 16 GB heap. `WVLET_GPU_TEST_HEAP=28g` sets the test JVM's heap; with the pool at 0.7 of free memory (74 GiB), both fit in the GB10's 128 GB.
 
 | query | Wvlet engine + GPU (ms) | Wvlet engine, CPU (ms) | DuckDB + Sirius, pinned (ms) |

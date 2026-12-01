@@ -37,7 +37,7 @@ Decisions:
 - npm and Native `wvlet`: `ui`, `flow`, and `catalog` exit with the message above. It lives in the shared `WvletCli` launcher path, so the JVM `WvletMain`, which has these commands, is untouched. `--help` doesn't change.
 - `for-ai-agents.md` and the bundled skill: drop "native" from the distributions list; the skill's install bullets lead with npm as the default and name the JVM CLI's role.
 - REPL examples with a `wv>` prompt (`engines/duckdb.md`, `engines/trino.md`) stay: the prompt is the shared REPL's on every distribution.
-- An ADR records the distribution roles (npm default; JVM CLI full package, including Homebrew; no Native distribution for now) and supersedes adr/2026-11-18's "Homebrew and the release tarball remain the way to get the JVM-only commands (`wv` REPL, `wvlet build`, `flow`, `catalog`, `ui`)" for `build` (the REPL part was superseded by adr/2026-11-26-single-wvlet-command.md). The phase 4 line of plans/2026-11-26-cli-unification.md drops "possibly a Native binary for Homebrew".
+- An ADR records the distribution roles (npm default; JVM CLI full package, including Homebrew; no Native distribution for now) and supersedes #2180's "Homebrew and the release tarball remain the way to get the JVM-only commands (`wv` REPL, `wvlet build`, `flow`, `catalog`, `ui`)" for `build` (the REPL part was superseded by the ADR of #2529). The phase 4 line of plans/2026-11-26-cli-unification.md drops "possibly a Native binary for Homebrew".
 - Tests: a shared CLI test that `ui`, `flow`, and `catalog` on `WvletCli` fail with the JVM CLI message; the existing skill snippet and freshness tests gate the docs.
 
 ## Alternatives and Why Not?

@@ -9,9 +9,9 @@
 ## Background
 
 - Three entry points exist today: `wv` (`WvletREPLMain`, JVM), `wvlet` (`WvletMain`, JVM), and `wvlet` (`WvletCli` in `wvlet-cli-core`, shipped on npm, linked into the Native `wvc`).
-- The split came from JLine (JVM-only) and DuckDB being the default executor. Both reasons are gone: the REPL terminal uses uni's `LineReader` (adr/2026-10-31-repl-uni-line-reader.md), and `run` and the REPL default to the cross-built wvlet engine.
+- The split came from JLine (JVM-only) and DuckDB being the default executor. Both reasons are gone: the REPL terminal uses uni's `LineReader` (the ADR of #2158), and `run` and the REPL default to the cross-built wvlet engine.
 - The two `wvlet` implementations drifted: `-p` exists only on npm, `--format`/`--host`/`--https` only on npm, `--strict`/`--catalog`/`--schema` on `compile` and `-L`/`--debug`/`--version` only on the JVM, and npm's `-l` is parsed but ignored.
-- npm is the primary install (adr/2026-11-18-npm-cli-distribution.md), yet its users have no REPL; porting the REPL needs the JVM-only `WvletScriptRunner`/`QueryExecutor` and thread-pool cancellation replaced, which is phase 2.
+- npm is the primary install (the ADR of #2180), yet its users have no REPL; porting the REPL needs the JVM-only `WvletScriptRunner`/`QueryExecutor` and thread-pool cancellation replaced, which is phase 2.
 
 ## Design
 
@@ -39,11 +39,11 @@ Phase 1 decisions:
 - `--version` exits 0 everywhere: the shared mains treat `EXIT_SUCCESSFULLY` as success instead of printing it as an error.
 - Execution engines stay per platform: the JVM keeps `QueryExecutor` with all JDBC connectors; npm/Native keep `SqlConnectorProvider`.
 - Bare `wvlet` (no arguments at all) on an interactive terminal opens the REPL, like `duckdb` or `python`. "Interactive" means `Console.isTerminal()` on JDK 22+ (stdin and stdout are a terminal), or a non-null `System.console()` on older JDKs. Without a terminal (pipes, CI, agents) it prints the version, as today, so scripts don't change. `wvlet -p prod` with flags but no subcommand keeps today's behaviour; `wvlet repl -p prod` is the form with options.
-- On JDK 17–21 the REPL opens without line editing, as `wv` does today (adr/2026-10-31).
+- On JDK 17–21 the REPL opens without line editing, as `wv` does today (#2158).
 - `wvlet repl [-c ...] [-f ...] [-p ...]` is the explicit form. `wv` remains a launcher of the same REPL, and the docs present it as an alias.
 - npm's bare `wvlet` keeps printing the version until phase 2, and npm `wvlet repl` exits with a message that names the JVM CLI instead of "Unknown command".
 - Docs (`usage/cli-reference`, `usage/repl`, `usage/install`, `for-ai-agents.md`), the bundled skill, and AGENTS.md's CLI line describe `wvlet` as the single command and mark `repl` as JVM-only for now. Stale help is fixed on the way: `-t` defaults to `wvlet`, not `duckdb`; `--host` also addresses a wvlet server; `--format` is `box` or `csv` (no `json`).
-- An ADR records the single-command decision, the bare-`wvlet` TTY rule, and `wv` as an alias, and notes the change to adr/2026-11-18's statement that Homebrew is how to get the `wv` REPL.
+- An ADR records the single-command decision, the bare-`wvlet` TTY rule, and `wv` as an alias, and notes the change to #2180's statement that Homebrew is how to get the `wv` REPL.
 - Tests cover the shared option parsing on both surfaces, JVM `run --format csv`, the non-TTY bare `wvlet`, and `wvlet repl -c`.
 
 ## Alternatives and Why Not?

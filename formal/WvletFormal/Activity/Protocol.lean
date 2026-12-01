@@ -4,7 +4,6 @@ Licensed under the Apache License, Version 2.0.
 Model of the dispatch protocol around the item store: new attempts (`TaskQueue.enqueue`,
 `BatchExecutor` submission and reruns), lease expiry (`TaskQueue.expireLeases`), queue restart
 (`TaskQueue.recover`), and batch restart (`BatchExecutor.recoverItems`).
-See adr/2026-10-23-activity-attempt-recovery.md and adr/2026-10-23-activity-rerun-and-cancel.md.
 -/
 import WvletFormal.Activity.Store
 

@@ -5,7 +5,7 @@
 - Users who need DuckDB keep it with one flag or profile setting.
 
 ## Background
-- The `wvlet` connector without a host already runs on the engine (ADR 2026-11-21-wvlet-engine-connector); it passes TPC-H 22/22, TPC-DS 99/99, and all but 6 DuckDB-catalog specs in spec/basic.
+- The `wvlet` connector without a host already runs on the engine (ADR of #2202); it passes TPC-H 22/22, TPC-DS 99/99, and all but 6 DuckDB-catalog specs in spec/basic.
 - Today the fallback is DuckDB in `WvletCli` (npm/native `run`), the JVM `wvlet run` (`WvletCompiler`), the `wv` REPL, and `wvlet build`. On top of that, `QueryExecutor` auto-switches a pure local-file read to a scratch DuckDB even when the profile engine is something else.
 - The engine follows DuckDB function semantics (`DBType.Wvlet` picks DuckDB stdlib variants), so result values do not change for supported queries.
 - Parquet export, the activation sink, and source staging still use DuckDB as a utility; they move in step 2.

@@ -2,7 +2,7 @@
 
 ## Goals
 
-- Extend PR 1's re-plan (ADR 2026-11-23-engine-replan-materialized-ctes) to joins the binder orders while binding: aggregation, pivot, and subquery inputs lowered by `RuntimeBinder.lowered`. When such an input joins a shared CTE, its join order and build sides use the CTE's exact row count instead of 1e6.
+- Extend PR 1's re-plan (ADR of #2300) to joins the binder orders while binding: aggregation, pivot, and subquery inputs lowered by `RuntimeBinder.lowered`. When such an input joins a shared CTE, its join order and build sides use the CTE's exact row count instead of 1e6.
 - Keep the PR small: the bound inputs of the root plan only. CTE bodies that join other shared CTEs and per-reader stats stay follow-ups.
 
 ## Background

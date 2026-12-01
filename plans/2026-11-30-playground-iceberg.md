@@ -8,7 +8,7 @@
 
 ## Background
 
-- A browser has no synchronous HTTP, so a run reports `missingFiles`, the page downloads them into `HeldFiles`, and the cell runs again ([ADR](../adr/2026-11-30-playground-url-files.md)).
+- A browser has no synchronous HTTP, so a run reports `missingFiles`, the page downloads them into `HeldFiles`, and the cell runs again (#2741).
 - A table's files are known only level by level: metadata → manifest list → manifests → data and delete files. uni (2026.4.1) already reads these levels asynchronously over an `ObjectStore` (`Parquet.datasetAsync`), and applies deletes when it reads rows.
 - Metadata names files by where the table was written (`s3://…`, `/warehouse/…`). uni reads a path under the recorded `location` from where the metadata file is now. It refuses other paths, unless they are in the same "bucket", which is the same scheme, host, and port for a URL.
 - `.metadata.json` is taken as a JSON file by `HeldFiles.isReadable` today, so such a query would show the metadata as rows or fail oddly.

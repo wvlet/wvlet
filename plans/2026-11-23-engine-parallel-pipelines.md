@@ -8,7 +8,7 @@
 
 ## Background
 
-- Morsels (adr/2026-11-22-engine-morsel-parallelism.md): `Parallelizer` turns a splittable scan plus the Filter / Project / hash-join probes above it into a `MorselOp`, which runs one copy per part on the fixed `TaskRunner` pool. Everything above a pipeline pulls on the calling thread.
+- Morsels (the ADR of #2210): `Parallelizer` turns a splittable scan plus the Filter / Project / hash-join probes above it into a `MorselOp`, which runs one copy per part on the fixed `TaskRunner` pool. Everything above a pipeline pulls on the calling thread.
 - Invariant: **tasks never wait on tasks**. Join builds and other shared inputs are prepared on the calling thread before parts start, so the fixed pool can't deadlock. Any new concurrency must keep it.
 - Shared CTE results (`SharedResult.batches`, a lazy val that calls `op.drain()`) are computed on whichever thread reads them first: the calling thread. At plan time, `replanCTEBodies` and then `replanJoinedCTEs` materialize joined CTEs one by one (`joined.foreach(_.materialize())`); the rest are computed lazily on first read during execution.
 - `finalizeCTEs` finalizes consumers before the CTEs they read (`finalizeOrder`), so producers come last in that order.
@@ -49,7 +49,7 @@ Lane: Standard — a change to the engine's execution model, split into several 
 
 ### Validation (each PR)
 
-- Amend adr/2026-11-22-engine-morsel-parallelism.md: coordinators (PR 1), and pipelines above breakers, replacing "operators above a pipeline pull on the calling thread" (PR 2).
+- Amend the ADR of #2210: coordinators (PR 1), and pipelines above breakers, replacing "operators above a pipeline pull on the calling thread" (PR 2).
 - TPC-H 22/22, TPC-DS 99/99, spec/basic conformance, golden plans, engineJS / engineNative compile; the new toggles listed in `OptimizerOptionsTest` and covered by `EngineOptimizerToggleTest`.
 - Parallel tests lower thresholds so small data takes the concurrent paths (as `EngineTPCHParallelTest` does).
 - SF1 A/B through the toggle on one build, alternating rounds, with unchanged-plan queries as the noise control; busy cores per query before and after.

@@ -30,6 +30,8 @@ import scala.util.control.NonFatal
   * query without a stop point never traps the user.
   *
   * The helper exits when its stdin pipe closes, so it never outlives wvlet.
+  *
+  * See adr/2026-11-26-npm-repl-ctrl-c-watcher.md
   */
 private[cli] class CtrlCWatcher private (worker: js.Dynamic) extends LogSupport:
   private val atomics = js.Dynamic.global.Atomics

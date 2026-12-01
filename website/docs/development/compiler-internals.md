@@ -324,4 +324,4 @@ Questions or proposals? Open an issue and tag “compiler” or send a PR updati
 - Expand optimization passes (projection/filter pushdown, join key normalization).
 - SQL dialect backends.
 
-If you’re about to change phase ordering, add a short ADR (Architecture Decision Record) and link it here.
+If you’re about to change phase ordering, explain why in the PR description and update this page.

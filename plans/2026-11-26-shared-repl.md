@@ -8,7 +8,7 @@
 
 ## Background
 
-- The terminal layer (`REPLTerminal`, `UniTerminal`, `HeadlessTerminal`) and the REPL loop already use only `wvlet.uni.cli`, but live in the JVM-only `wvlet-cli` module (adr/2026-10-31-repl-uni-line-reader.md).
+- The terminal layer (`REPLTerminal`, `UniTerminal`, `HeadlessTerminal`) and the REPL loop already use only `wvlet.uni.cli`, but live in the JVM-only `wvlet-cli` module (the ADR of #2158).
 - The JVM-only pieces the REPL calls are: `WvletScriptRunner` over `QueryExecutor` (JDBC connectors, flows, item stores), the thread pool that runs each query so Ctrl-C can cancel it, the `less` pager, and `pbcopy` for `clip`.
 - npm and Native already run queries through the cross-platform `PlanExecutor` over `SqlConnectorProvider` (in-process wvlet engine, DuckDB, Trino), and `QuerySelector` and `ExecutionPlanner` are shared, so describe (`ctrl-j ctrl-d`) and subquery runs (`ctrl-j ctrl-t`) can be planned the same way.
 - Every query on Node.js is synchronous: DuckDB through koffi FFI, Trino over sync HTTP, and the in-process engine. While a query runs, the event loop is blocked, so no SIGINT listener or Rx callback can run until it ends.

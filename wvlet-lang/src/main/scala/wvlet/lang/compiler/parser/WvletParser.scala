@@ -2409,6 +2409,8 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
         queryBlock(r)
   }
 
+  // A new operator also goes into CompletionPosition (queryOperators, operatorTokens), and into
+  // MemberReceiver.expressionOperators if its expressions read columns
   def queryBlockSingle(input: Relation): Relation = node {
     val t = scanner.lookAhead()
     t.token match

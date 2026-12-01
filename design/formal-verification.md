@@ -1,6 +1,6 @@
 # Formal verification (Lean)
 
-This page owns the rules that keep the Scala code in sync with the Lean models under `formal/`. What each model proves, its layout, and its known gaps are in [`formal/README.md`](../formal/README.md); why the project uses Lean with trace conformance is in [the ADR](../adr/2026-11-18-lean-formal-verification.md).
+This page owns the rules that keep the Scala code in sync with the Lean models under `formal/`. What each model proves, its layout, and its known gaps are in [`formal/README.md`](../formal/README.md).
 
 ## How it works
 
@@ -21,7 +21,7 @@ For every row: update the Lean model first, regenerate the fixture with `cd form
 | `ModelOrder` (edges through ephemeral models, selectors, `buildOrder`, `findCycle`) | `WvletFormal/ModelBuild/` | `model-build-traces` | `./sbt "langJVM/testOnly *ModelBuildConformanceTest"` |
 | `SQLBlock.accepts`, or which plan node maps to which `FoldOp` in `SqlGenerator.relation` | `WvletFormal/SqlFold/` | `sql-fold-traces` | `./sbt "langJVM/testOnly *SqlFoldConformanceTest"` |
 | A rule in `RewriteExpr` | `WvletFormal/Rewrite/` | `rewrite-expr-traces` | `./sbt "langJVM/testOnly *RewriteExprConformanceTest"` |
-| How a name resolves (`Scope` add/enter, `GlobalSymbolIndex.visibleEntries` or `findFirstAnywhere`, `Context.findSymbolByName`, the identifier rule in `TyperRules`, `RelationRefResolver.resolveTableRef`) | `WvletFormal/NameLookup/` and [the name-lookup ADR](../adr/2026-11-18-name-lookup-precedence.md) | `name-lookup-traces` | `./sbt "langJVM/testOnly *NameLookupConformanceTest"` |
+| How a name resolves (`Scope` add/enter, `GlobalSymbolIndex.visibleEntries` or `findFirstAnywhere`, `Context.findSymbolByName`, the identifier rule in `TyperRules`, `RelationRefResolver.resolveTableRef`) | `WvletFormal/NameLookup/` and the [precedence](#name-lookup-precedence) below | `name-lookup-traces` | `./sbt "langJVM/testOnly *NameLookupConformanceTest"` |
 | Where the engine's `PushDownFilters` moves a conjunct over a join (the `Join` case of its walk), and which LEFT joins it turns into inner joins (`outer_to_inner`, `rejectsNull`, the `Join` and `InnerJoins` cases) | `WvletFormal/Pushdown/` | `pushdown-filter-traces` | `./sbt "engineJVM/testOnly *PushDownFiltersConformanceTest"` |
 | How the engine binds NOT IN (the NOT IN conjunct in `RuntimeBinder`, the null-aware residual in `Planner.correlatedJoin` (`plan/PlannerSubqueries.scala`), `Binder.bindIn` over a subquery, `InList`) | `WvletFormal/NotIn/` | `not-in-traces` | `./sbt "engineJVM/testOnly *NotInConformanceTest"` |
 | When `ReorderJoins` moves a LEFT join above the inner joins of its preserved input (`commute_left_joins`, in `ReorderJoins.order`) | `WvletFormal/LeftJoinCommute/` | `left-join-commute-traces` | `./sbt "engineJVM/testOnly *LeftJoinCommuteConformanceTest"` |
@@ -40,3 +40,18 @@ For every row: update the Lean model first, regenerate the fixture with `cd form
 - Conditions with the same `VExpr.sig` must have the same value; `FactorOr` depends on it.
 - The decorrelate fixture also replays the pushdown model's semi and anti join cases. A change to how `PushDownFilters` moves a conjunct over a semi or anti join also runs `lake exe decorrelate-traces` and `DecorrelateConformanceTest`.
 - New 3VL-sensitive engine rules build their models on `formal/WvletFormal/Algebra/` (bag algebra with SQL three-valued logic).
+
+## Name-lookup precedence
+
+Term names and type names never compete. A bare identifier in an expression resolves to the first of:
+
+1. A binding of the current scope. `Scope.add` shadows; `Scope.enter` binds only an unbound name. A child scope sees a snapshot of its parent.
+2. The visible top-level definition (preset, default package, the unit's own package, an imported package or one of its enclosing packages) whose file basename sorts first. Within a file the newest wins.
+3. After `import x`, a definition named `x` in any package, the first by basename.
+4. A column of the input relation, including virtual columns. In the Typer, a model's parameters are input columns too.
+
+A column shadows a function definition found by 1–3, unless its completion is running. A column of known type (`hasKnownType` in `TyperRules`) also shadows a model argument that isn't a relation: GenSQL has already replaced the arguments in a model's body, so a name left there is the column, and a caller's parameter must not give it its type. The argument still hides the definitions of 2 and 3. Any other definition shadows the column.
+
+`from x` resolves to a CTE or flow stage of the enclosing query (the later one), then the symbol of 1–3 (model, table value constant, or `as` alias), then a table declaration or the catalog. A plain val, or a symbol being completed, leaves `x` unresolved. `a.b` skips the symbol lookup.
+
+Deliberate, not bugs to fix: `val age = 3` changes the type of `select age`; `enter` never shadows, so a model re-declared in a for-loop body is the outer one; packages don't rank definitions (basename alone does, and same-named files fall back to registration order); a later pass that picks the column leaves the symbol an earlier pass attached; `from x` with a plain `val x` doesn't fall through to a table.

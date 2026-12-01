@@ -17,7 +17,7 @@ Machine-checked models of Wvlet behavior where example-based tests sample poorly
 - Name-lookup precedence in the Typer (`Scope`, `GlobalSymbolIndex`, `Context.findSymbolByName`,
   `TyperRules.identifierRules`, `RelationRefResolver.resolveTableRef`): which binding a bare
   identifier or a relation name resolves to. The spec itself is
-  [adr/2026-11-18-name-lookup-precedence.md](../adr/2026-11-18-name-lookup-precedence.md).
+  [design/formal-verification.md](../design/formal-verification.md#name-lookup-precedence).
 - A bag algebra with SQL three-valued logic for the engine's optimizer rules, and the first rule
   on it: where `PushDownFilters` (wvlet-engine) moves a WHERE conjunct over a join, and when a
   NULL-rejecting conjunct turns a LEFT join into an inner join (`outer_to_inner`).
@@ -43,9 +43,8 @@ Machine-checked models of Wvlet behavior where example-based tests sample poorly
   for the unmatched outer rows, gives every outer row SQL's value, NULL keys included. A select item
   without an aggregate call gives unmatched outer rows NULL.
 
-See
-[adr/2026-11-18-lean-formal-verification.md](../adr/2026-11-18-lean-formal-verification.md) for
-the reasoning behind this setup.
+Lean cannot verify Scala directly: a proof covers the code only as far as the replayed
+fixtures agree with it.
 
 ## Setup
 

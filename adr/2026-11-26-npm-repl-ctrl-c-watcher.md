@@ -4,7 +4,7 @@ Date: 2026-11-26 · PR #2540
 
 ## Context
 
-- The [shared REPL](2026-11-26-shared-repl-across-platforms.md) runs every npm query synchronously on Node's main thread: DuckDB through koffi FFI, the in-process engine, and Trino over uni's sync HTTP channel. While a query runs, no SIGINT listener can run, so Ctrl-C exited `wvlet` and lost the session's saved tables.
+- The shared REPL (#2531) runs every npm query synchronously on Node's main thread: DuckDB through koffi FFI, the in-process engine, and Trino over uni's sync HTTP channel. While a query runs, no SIGINT listener can run, so Ctrl-C exited `wvlet` and lost the session's saved tables.
 - Node delivers signals only to the main thread's event loop: `process.on("SIGINT")` in a worker never fires. So whatever notices Ctrl-C during a query must run outside the blocked main thread and outside Node's signal handling.
 - The JVM and Native cancel by interrupting the query thread. Node can't abandon its only thread, so the query itself has to stop, and its session (engine tables, DuckDB connection, compiler, `use`) has to stay usable.
 

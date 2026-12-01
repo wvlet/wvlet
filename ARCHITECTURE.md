@@ -6,7 +6,7 @@ Wvlet is a flow-style query language. The compiler turns `.wv` files (and SQL) i
 
 - **New to the code:** read the module map and the three pipelines below, then the design page for your task.
 - **Changing behavior:** update the owning design page in the same PR. Change this overview only when module boundaries, pipelines, or the reading map change.
-- **Making a non-obvious decision:** add an ADR and link it from the owning design page. Plans in `plans/` describe proposed work, not the current system.
+- **Making a non-obvious decision:** put the reason in the PR description, or write an ADR when it passes the test in [`adr/README.md`](adr/README.md). Plans in `plans/` describe proposed work, not the current system.
 
 ## System overview
 

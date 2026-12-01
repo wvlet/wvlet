@@ -2,7 +2,7 @@
 
 ## Goals
 - Ship the JVM CLI without the 172 MB of optional JDBC drivers (DuckDB 78 MB, Snowflake 94 MB) by default, and keep a full CLI for users who need DuckDB or Snowflake.
-- PR 2 of the optional-connector split ([ADR](../adr/2026-11-23-optional-connector-modules.md)); PR 1 (#2341) added the modules, the ServiceLoader registry, and the install error.
+- PR 2 of the optional-connector split (#2341); PR 1 (#2341) added the modules, the ServiceLoader registry, and the install error.
 
 ## Background
 - `cli.dependsOn(server, connectorDuckDB, connectorSnowflake)` still bundles both modules, so the pack's `lib/` is 228 MB.

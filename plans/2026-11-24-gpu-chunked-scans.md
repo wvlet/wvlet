@@ -43,7 +43,7 @@ Lane: Standard. This changes how the GPU module executes large tables, and the p
 
 ## Status (2026-11-24)
 
-- SF100, best of 2 hot runs: all 22 queries run on the GPU with rows matching the CPU engine and no fallback, 9.17 s against 99.3 s on the CPU engine and 5.10 s for Sirius pinned. SF10 stays at 0.76 s. See [the ADR](../adr/2026-11-24-gpu-chunked-scans.md).
+- SF100, best of 2 hot runs: all 22 queries run on the GPU with rows matching the CPU engine and no fallback, 9.17 s against 99.3 s on the CPU engine and 5.10 s for Sirius pinned. SF10 stays at 0.76 s. See #2373.
 - Landed, each a `GpuFeature`: `chunked_scans`, `string_pieces`, `stream_residual`, `reserve_memory`, and `offload_limits`. The CPU heap is `WVLET_GPU_TEST_HEAP` (28g for SF100).
 - Changed from the design: a large table streams only when it must (long strings, or a whole scan over 0.9 of the pool by a filter- and aggregation-aware estimate). Streaming every scan of lineitem and orders made q5, q7, q8, q9, and q10 slower.
 - Dropped: cudf large strings, because host copies of a sliced large column came back empty.

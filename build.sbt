@@ -493,7 +493,7 @@ def cliPackSettings: Seq[Setting[?]] = Seq(
 
 // The lite JVM CLI (wvlet-cli-<version>.tar.gz): runs on the wvlet engine, Trino, and the other
 // built-in connectors. DuckDB and Snowflake are in the full CLI (cliFull); tests still use them,
-// e.g., DuckDB as the conformance oracle. See adr/2026-11-23-optional-connector-modules.md
+// e.g., DuckDB as the conformance oracle. See design/connectors.md
 lazy val cli = project
   .in(file("wvlet-cli"))
   .enablePlugins(PackPlugin)
@@ -582,8 +582,8 @@ lazy val engine = crossProject(JVMPlatform, JSPlatform, NativePlatform)
       Seq(
         // uni decodes Snappy pages with snappy-java's native library when it is on the classpath
         // (JVM only; -Dwvlet.uni.snappy.useSnappyJava=false keeps uni's own decoder). The runner,
-        // server, and CLI packs get it through this module. See
-        // adr/2026-11-27-snappy-java-on-the-jvm.md
+        // server, and CLI packs get it through this module. It is the engine's only native library:
+        // other codecs, and JS and Native, use uni's Scala decoders
         "org.xerial.snappy" % "snappy-java" % SNAPPY_JAVA_VERSION,
         // DuckDB is the conformance oracle of the engine tests
         "org.duckdb" % "duckdb_jdbc" % DUCKDB_JDBC_VERSION % Test
@@ -644,7 +644,7 @@ lazy val engineGpu = project
 // Capability-based Connector traits, the ServiceLoader-based factory registry, and the light
 // built-in connectors (Trino over REST, Slack). Connectors with heavy JDBC drivers live in their
 // own modules (wvlet-connector-duckdb, wvlet-connector-snowflake) so the default CLI pack can
-// leave them out. See adr/2026-11-23-optional-connector-modules.md
+// leave them out. See design/connectors.md
 lazy val connector = project
   .in(file("wvlet-connector"))
   .settings(

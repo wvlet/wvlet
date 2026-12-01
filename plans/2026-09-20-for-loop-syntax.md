@@ -1,6 +1,6 @@
 # For-loop statement
 
-Status: implemented · PR #2073 · ADR: `adr/2026-09-20-for-loop-runtime-iteration.md`
+Status: implemented · PR #2073 · ADR in #2073
 
 ## Goals
 
