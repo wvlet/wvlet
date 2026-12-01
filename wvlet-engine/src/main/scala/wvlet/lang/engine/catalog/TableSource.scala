@@ -573,18 +573,15 @@ class ParquetSource(
   override def supportsFilter: Boolean = true
 
   /**
-    * UINT64 columns are read as signed Int64 values while Parquet statistics order them unsigned,
-    * so a filter on them could skip row groups holding matching rows. UUID columns are read as
-    * their text while their statistics hold the 16 bytes
+    * UINT64 columns are read as decimals, while uni compares their statistics as signed longs, so a
+    * filter on them could skip row groups holding matching rows. UUID columns are read as their
+    * text while their statistics hold the 16 bytes
     */
   override def canFilterOn(column: String): Boolean = parquetSchema
     .field(column)
     .forall {
       case p: ParquetField.Primitive =>
-        val unsignedLong =
-          p.physicalType == PhysicalType.INT64 &&
-            p.logicalType.contains(LogicalType.Integer(64, false))
-        !unsignedLong && !ParquetSource.isUuid(p)
+        !ParquetSource.isUnsignedLong(p) && !ParquetSource.isUuid(p)
       case _ =>
         true
     }
@@ -1589,6 +1586,9 @@ object ParquetSource:
             PType.Timestamp
           case (PhysicalType.INT64, Some(LogicalType.Time(_, _))) =>
             PType.AnyT
+          // UINT64: a Long can't hold its upper half. DuckDB's UBIGINT, as casts type it
+          case (PhysicalType.INT64, Some(LogicalType.Integer(64, false))) =>
+            PType.decimal(20, 0)
           case (PhysicalType.INT64, _) =>
             PType.Int64
           case (PhysicalType.INT96, _) =>
@@ -1655,6 +1655,8 @@ object ParquetSource:
         LongVec(d, Vec.mapIntToLong(x.values)(_.toLong), nulls)
       case (x: ColumnVector.LongColumn, PType.Int64) =>
         LongVec(PType.Int64, x.values, nulls)
+      case (x: ColumnVector.LongColumn, d: PType.Decimal) if isUnsignedLong(x.field) =>
+        unsignedLongs(x, d, nulls)
       case (x: ColumnVector.LongColumn, d: PType.Decimal) =>
         LongVec(d, x.values, nulls)
       case (x: ColumnVector.LongColumn, t) if t.isTimestamp =>
@@ -1727,6 +1729,33 @@ object ParquetSource:
         p.logicalType.contains(LogicalType.Uuid)
       case _ =>
         false
+
+  /** A UINT64 column, whose values past `Long.MaxValue` are stored as negative longs */
+  private[catalog] def isUnsignedLong(f: ParquetField): Boolean =
+    f match
+      case p: ParquetField.Primitive =>
+        p.physicalType == PhysicalType.INT64 &&
+        p.logicalType.contains(LogicalType.Integer(64, false))
+      case _ =>
+        false
+
+  private def unsignedLongs(
+      x: ColumnVector.LongColumn,
+      d: PType.Decimal,
+      nulls: Array[Boolean]
+  ): Vec =
+    def isNull(i: Int) = nulls != null && nulls(i)
+    val values         = x.values
+    if x.size == 0 || (0 until x.size).forall(i => isNull(i) || values(i) >= 0) then
+      LongVec(d, values, nulls)
+    else
+      val out = new Array[AnyRef](x.size)
+      var i   = 0
+      while i < out.length do
+        if !isNull(i) then
+          out(i) = java.math.BigDecimal(java.lang.Long.toUnsignedString(values(i)))
+        i += 1
+      ObjVec(d, out, nulls)
 
   private def uuidStrings(x: ColumnVector.BinaryColumn, nulls: Array[Boolean]): StrVec =
     val out = new Array[String](x.size)
