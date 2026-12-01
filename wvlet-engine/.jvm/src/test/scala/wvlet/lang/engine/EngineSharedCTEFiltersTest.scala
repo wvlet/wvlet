@@ -135,6 +135,23 @@ class EngineSharedCTEFiltersTest extends UniTest:
     sameRows(query)
   }
 
+  test("keep the readers' filters that can throw above a HAVING of the body") {
+    // The HAVING drops the group of key 0, on which the readers' cast fails
+    def cond(k: String) =
+      s"cast(concat('1', case when ${k} = 0 then 'x' else '' end) as bigint) > 0"
+    val query =
+      s"""with t as (
+         |  select o_orderkey % 3 as k, count(*) as n from orders
+         |  group by o_orderkey % 3
+         |  having sum(o_totalprice) > case when o_orderkey % 3 = 0 then 1e15 else 0 end
+         |)
+         |select a.k, a.n, b.n as n2
+         |from (select * from t where ${cond("k")}) a
+         |join (select * from t where ${cond("k")}) b on a.k = b.k""".stripMargin
+    rows(engine, query).size shouldBe 2
+    sameRows(query)
+  }
+
   // A body whose join condition across its inputs stays a filter over the join
   private val joinCte =
     """with t as (
