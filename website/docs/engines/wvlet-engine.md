@@ -27,7 +27,7 @@ The engine reads Parquet and Iceberg with its own Scala readers, so no platform 
 - All 22 TPC-H and 99 TPC-DS queries, and built-in [TPC-H and TPC-DS catalogs](wvlet-engine-sample-data.md) to try them.
 - Reading Parquet, Iceberg, JSON, and CSV data, including Hive-partitioned Parquet folders, and [single Parquet, CSV, and JSON files on https and S3](wvlet-engine-tables.md#remote-files).
 - CSV and TSV files with a header row, quoted as in RFC 4180. Column types (`long`, `double`, `boolean`, or `string`) come from every value in the file, and a value in a `string` column keeps its text (`007` stays `007`). Malformed quoting reads as text, as in DuckDB: `1"2"3` stays `1"2"3`, and an unclosed quote ends at the line break.
-- `save to`, `append to`, and `delete` on tables, and `save to` / `append to` Parquet, CSV, JSON files and Iceberg tables.
+- `save to`, `append to`, and `delete` on tables, and `save to` / `append to` Parquet, CSV, JSON files and [Iceberg tables](wvlet-engine-tables.md#iceberg-tables), such as `save to 'lake/events' with format: 'iceberg'`.
 - `create table`, `drop table`, `truncate`, `create` / `drop schema`, `reshape` (or SQL `alter table`), and `rename table`.
 - Persistent tables as Iceberg tables in a warehouse folder; see [Tables and Files](wvlet-engine-tables.md).
 
