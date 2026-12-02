@@ -23,6 +23,7 @@ import wvlet.uni.test.UniTest
 
 import java.io.File
 import java.nio.file.Files
+import scala.io.AnsiColor
 
 /**
   * Drives the interactive REPL with replayed keystrokes through `TerminalIO.inMemory`
@@ -105,6 +106,12 @@ class WvletREPLTest extends UniTest:
     val out   = WvletREPL.highlight(input)
     out shouldNotBe input
     DisplayWidth.stripAnsi(out) shouldBe input
+  }
+
+  test("highlight non-reserved keywords like count") {
+    for kw <- Seq("count", "concat") do
+      WvletREPL.highlight(s"from t\n${kw}") shouldContain
+        s"${AnsiColor.CYAN}${kw}${AnsiColor.RESET}"
   }
 
   test("complete local file paths inside quotes") {
