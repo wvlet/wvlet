@@ -62,6 +62,9 @@ jobs:
     needs: changes
     if: needs.changes.outputs.vscode == 'true' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
+    outputs:
+      publish: ${{ steps.release_plan.outputs.publish }}
+      type: ${{ steps.release_version.outputs.type }}
 
     steps:
     - uses: actions/checkout@v7
@@ -152,16 +155,40 @@ jobs:
         echo "publish=$PUBLISH" >> "$GITHUB_OUTPUT"
         echo "Release plan: publish=$PUBLISH type=$TYPE version=$VERSION (already published: $PUBLISHED)"
 
-    # Publishes the vsix the smoke tests ran on, not a fresh build
+  # Publishes the vsix the smoke tests ran on, not a fresh build. Authenticates with Marketplace
+  # trusted publishing (OIDC): the Marketplace policy of publisher wvlet names this workflow file
+  # and the vscode-marketplace environment, which only v* tags and main can deploy to.
+  publish:
+    name: Publish extension
+    needs: build
+    if: needs.build.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    environment: vscode-marketplace
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+    - uses: actions/checkout@v7
+    - uses: pnpm/action-setup@v6
+    - uses: actions/setup-node@v7
+      with:
+        node-version: '24'
+        cache: 'pnpm'
+        cache-dependency-path: pnpm-lock.yaml
+    - name: Install vsce
+      run: pnpm install --frozen-lockfile --filter wvlet
+    - uses: actions/download-artifact@v8
+      with:
+        name: vscode-extension
+        path: vsix
     - name: Publish to VS Code Marketplace
-      if: steps.release_plan.outputs.publish == 'true'
-      run: |
-        VSIX=$(ls vscode-wvlet/*.vsix)
-        cd vscode-wvlet
-        if [ "${{ steps.release_version.outputs.type }}" = "pre-release" ]; then
-          pnpm exec vsce publish --no-dependencies --pre-release --packagePath "../$VSIX"
-        else
-          pnpm exec vsce publish --no-dependencies --packagePath "../$VSIX"
-        fi
       env:
-        VSCE_PAT: ${{ secrets.VSCE_PAT }}
+        TYPE: ${{ needs.build.outputs.type }}
+      run: |
+        VSIX=$(ls "$PWD"/vsix/*.vsix)
+        cd vscode-wvlet
+        if [ "$TYPE" = "pre-release" ]; then
+          pnpm exec vsce publish --oidc --pre-release --packagePath "$VSIX"
+        else
+          pnpm exec vsce publish --oidc --packagePath "$VSIX"
+        fi
