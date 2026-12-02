@@ -38,7 +38,23 @@ wv> help
  col-width  : Set the maximum column width to display (default: 150)
  git        : Run a git command in the shell
  gh         : Run a GitHub command in the shell
+ ! (command): Run a shell command, e.g., ! ls
 ```
+
+### Running Shell Commands
+
+Start a line with `!` to run it in your shell (`sh`, or `cmd` on Windows) without leaving the REPL, e.g., to find a file to query:
+
+```bash
+wv> ! ls data/
+orders.parquet  customers.csv
+wv> from 'data/orders.parquet' count;
+```
+
+- Pipes and globs work, e.g., `! head -3 data/customers.csv | cut -d, -f1`.
+- Ctrl-C stops the command and returns to the `wv>` prompt.
+- Each command runs in a new shell, so `! cd dir` does not change the REPL's folder.
+- Interactive programs, such as editors and pagers, are not supported: the REPL shows the command's output after it finishes.
 
 ## Shortcut Keys
 

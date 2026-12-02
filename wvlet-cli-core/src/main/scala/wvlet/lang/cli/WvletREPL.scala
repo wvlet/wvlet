@@ -13,10 +13,12 @@
  */
 package wvlet.lang.cli
 
+import wvlet.uni.cli.CliEnv
 import wvlet.uni.cli.LineAction
 import wvlet.uni.cli.LineEditor
 import wvlet.uni.cli.LineResult
 import wvlet.uni.io.IO
+import wvlet.uni.io.ProcessConfig
 import wvlet.uni.log.AnsiColorPalette
 import wvlet.uni.rx.Rx
 import wvlet.uni.util.Count
@@ -146,6 +148,27 @@ class WvletREPL(runner: ScriptRunner, terminal: REPLTerminal) extends AutoClosea
       }
 
   private def trimLine(line: String): String = line.trim.stripSuffix(";")
+
+  /**
+    * Run a shell command, e.g., `! ls`, and show its output. Ctrl-C stops the command, not the REPL
+    */
+  private def runShellCommand(command: String): Unit =
+    if command.isEmpty then
+      warn("Usage: ! <shell command>")
+    else
+      queries
+        .run(terminal) {
+          IO.run(shellCommand(command), ProcessConfig.default.withRedirectErrorToOutput(true))
+        }
+        .foreach { result =>
+          if result.stdout.nonEmpty then
+            terminal.write(result.stdout.replace("\r\n", "\n").replace("\n", "\r\n"))
+            if !result.stdout.endsWith("\n") then
+              terminal.write("\r\n")
+            terminal.flush()
+          if !result.isSuccess then
+            warn(s"Exit code ${result.exitCode}: ${command}")
+        }
 
   private def moveToTop = LineAction.Custom("move-to-top", _.moveCursor(0))
 
@@ -285,6 +308,9 @@ class WvletREPL(runner: ScriptRunner, terminal: REPLTerminal) extends AutoClosea
     val cmd         = trimmedLine.split("\\s+").headOption.getOrElse("")
     try
       cmd match
+        case _ if trimmedLine.startsWith("!") =>
+          runShellCommand(trimmedLine.stripPrefix("!").trim)
+          true
         case "exit" | "quit" =>
           false
         case "clear" =>
@@ -294,7 +320,7 @@ class WvletREPL(runner: ScriptRunner, terminal: REPLTerminal) extends AutoClosea
           println(helpMessage)
           true
         case "git" | "gh" =>
-          IO.run(trimmedLine)
+          runShellCommand(trimmedLine)
           true
         case "clip" =>
           lastOutput match
@@ -356,6 +382,13 @@ end WvletREPL
 
 object WvletREPL extends LogSupport:
 
+  /** Run the command line with the platform's shell, so that pipes and globs work */
+  private def shellCommand(command: String): Seq[String] =
+    if CliEnv.isWindows then
+      Seq("cmd", "/c", command)
+    else
+      Seq("sh", "-c", command)
+
   private def knownCommands = Set(
     "exit",
     "quit",
@@ -384,6 +417,7 @@ object WvletREPL extends LogSupport:
       | col-width  : Set the maximum column width to display (default: 150)
       | git        : Run a git command in the shell
       | gh         : Run a GitHub command in the shell
+      | ! (command): Run a shell command, e.g., ! ls
       |""".stripMargin
 
   object Keys:
@@ -416,7 +450,9 @@ object WvletREPL extends LogSupport:
     // Count the number of triple quote `"""` characters to accept incomplete multiline strings
     val needsMoreString = countTripleQuotes(cmd) % 2 == 1
     val needsMoreInput  = cmd.count(_ == '{') > cmd.count(_ == '}')
-    if needsMoreString then
+    if cmd.startsWith("!") then
+      true
+    else if needsMoreString then
       false
     else if cmdName.isEmpty || knownCommands.contains(cmdName) || cmd.endsWith(";") then
       true

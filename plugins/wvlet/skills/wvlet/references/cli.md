@@ -29,7 +29,7 @@
 | `wvlet flow session list`, `wvlet flow session show <run_id>` | List recorded flow runs; show each stage's state, attempts, duration, and row count. A missing value was not recorded: it is unknown, not 0 |
 | `wvlet skill [file]`, `wvlet skill files` | Print this skill (or a reference) as shipped with the installed version |
 | `wvlet skill install [--agent claude,codex,pi] [--global]` | Install or update this skill for coding agents; `list` and `remove --yes` manage it |
-| `wvlet repl`, `wvlet repl -c "<query>"` | REPL, or run one query and exit; `wv` is an alias on the JVM CLI |
+| `wvlet repl`, `wvlet repl -c "<query>"` | REPL, or run one query and exit; `wv` is an alias on the JVM CLI; `! <command>` in the REPL runs a shell command |
 | `wvlet server [--open] [--max-running-queries n] [--max-queued-queries n] [--max-query-memory 2GB] [--memory-pool-size 8GB] [--low-memory-killer-delay 5s] [--allow-remote s3://bucket/dir/]` | Start the server and its web UI (JVM CLI on JDK 25+; `--open` opens a browser; `wvlet ui` was removed); `FrontendApi` `listQueries` / `getQueryDetail` / `getClusterInfo` report queries, plans, memory, and load; past the queue limit, submissions fail with `RESOURCE_EXHAUSTED`; a wvlet-engine query over `--max-query-memory` fails with `RESOURCE_EXHAUSTED`, and queued queries wait while engine queries hold more than `--memory-pool-size` (default 70% of the heap); staying over it for `--low-memory-killer-delay` (default `5s`, or `off`) fails the largest of several running engine queries; queries read remote files (https, s3) only under an `--allow-remote` prefix (repeatable, default none) |
 
 `compile`, `to_wvlet`, `run`, and `repl` share `-p, --profile <name>`, `-t <engine>`,
