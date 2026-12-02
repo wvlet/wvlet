@@ -473,7 +473,7 @@ object WvletREPL extends LogSupport:
             colored(rawString, AnsiColor.BLUE)
           case token if token.isLiteral =>
             colored(rawString, AnsiColor.GREEN)
-          case token if token.isReservedKeyword =>
+          case token if token.isKeyword =>
             colored(rawString, AnsiColor.CYAN)
           case WvletToken.IDENTIFIER =>
             colored(rawString, AnsiColor.WHITE)
