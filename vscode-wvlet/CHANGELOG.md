@@ -4,11 +4,16 @@ All notable changes to the Wvlet extension will be documented in this file.
 
 ## [Unreleased]
 
+## [2026.12.0] - 2026-12-02
+
 ### Added
 - Run queries on the built-in Wvlet engine: click Run above a query or press
   `Cmd+Enter` / `Ctrl+Enter`, and see the rows, test results, and errors in the
   Wvlet Results view. No other installation is needed. Not available in
   Restricted Mode
+- Completion suggestions are ranked by context, so the first suggestion is
+  usually the one wanted
+- Completion for `for`-loop variables
 
 ## [2026.3.0] - 2026-08-28
 
