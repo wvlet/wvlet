@@ -49,7 +49,6 @@ class UniTerminal(workEnv: WorkEnv, io: TerminalIO) extends REPLTerminal:
         KeyMap
           .emacs
           .unbind("^J")
-          // Move between lines of a multi-line query, as the Up and Down keys do
           .bind("^P", LineAction.UpLineOrHistory)
           .bind("^N", LineAction.DownLineOrHistory)
       )
