@@ -15,14 +15,14 @@ brew install wvlet/wvlet/wvlet
 wvlet version
 ```
 
-This installs the `wvlet` command and its `wv` alias (`wvlet repl`). Homebrew sets up the Java runtime it needs, so there is no JDK to install. To upgrade, run `brew upgrade wvlet` (run `brew update` first if the latest version is not picked up). The formula is at https://github.com/wvlet/homebrew-wvlet.
+This installs the `wvlet` command and its `wv` alias (`wvlet repl`) on Apple silicon Macs and on Linux (x64 and arm64). Homebrew sets up the Java runtime it needs, so there is no JDK to install. To upgrade, run `brew upgrade wvlet` (run `brew update` first if the latest version is not picked up). The formula is at https://github.com/wvlet/homebrew-wvlet.
 
 ## Release packages
 
 Without Homebrew, for example on Windows, download a package from the [release page](https://github.com/wvlet/wvlet/releases) and add its `bin` folder to your `PATH`:
 
-- `wvlet-cli-(version)-(platform).tar.gz` for `macos-arm64`, `macos-x64`, `linux-x64`, and `linux-arm64`: bundles a Java runtime, so no JDK is needed.
-- `wvlet-cli-(version).tar.gz`: the same command without a runtime; it needs JDK 17 or later in `JAVA_HOME`, and JDK 25 or later for `wvlet server`.
+- `wvlet-cli-(version)-(platform).tar.gz` for `macos-arm64`, `linux-x64`, and `linux-arm64`: bundles a Java runtime, so no JDK is needed.
+- `wvlet-cli-(version).tar.gz`: the same command without a runtime; it needs JDK 17 or later in `JAVA_HOME`, and JDK 25 or later for `wvlet server`. Use it on Intel Macs, where neither Homebrew nor a package with a bundled runtime is available.
 
 ### Adding DuckDB or Snowflake
 

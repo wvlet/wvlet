@@ -73,8 +73,6 @@ jobs:
         include:
           - platform: macos-arm64
             runner: macos-15
-          - platform: macos-x64
-            runner: macos-15-intel
           - platform: linux-x64
             runner: ubuntu-24.04
           - platform: linux-arm64
