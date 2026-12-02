@@ -23,12 +23,11 @@ import wvlet.uni.io.IOPath
 import scala.collection.mutable
 
 /**
-  * The column names and types of a CSV file, without building its rows. They equal those that
-  * [[CsvSource]] infers when a query reads the file, which a plan typed with them relies on
+  * The column names and types of a CSV file, from the records and the typing that [[CsvSource]]
+  * uses when a query reads the file, without building its rows
   */
 object CsvTypes:
-  private val ChunkSize = 1 << 20
-  private val MaxLinks  = 16
+  private val MaxLinks = 16
 
   /**
     * The columns of the local file at `path`, kept while the file doesn't change. None for a pipe
@@ -36,7 +35,7 @@ object CsvTypes:
     */
   def ofFile(path: String): Seq[(String, PType)] =
     if isRegularFile(IOPath.parse(path), MaxLinks) then
-      CsvTypesCache.getOrElseUpdate(path)(read(path))
+      CsvTypesCache.getOrElseUpdate(path)(CsvSource.withRecords(path, None, path)(typesOf))
     else
       Nil
 
@@ -56,99 +55,24 @@ object CsvTypes:
       case _ =>
         false
 
-  private def read(path: String): Seq[(String, PType)] =
-    val scan = CsvTypes(CsvSource.delimiterOf(path))
-    if path.endsWith(".gz") then
-      val bytes = SourceIO.readGzipAsBytes(path)
-      scan.add(bytes, bytes.length)
-    else
-      val chunks = FileSystem.readChunks(path, ChunkSize)
-      try chunks.foreach { c =>
-          QueryToken.check()
-          scan.add(c, c.length)
-        }
-      finally
-        chunks match
-          case c: AutoCloseable =>
-            c.close()
-          case _ =>
-    scan.result()
-
-  /** The columns of CSV `bytes` */
-  private[catalog] def of(bytes: Array[Byte], delimiter: Char, chunkSize: Int = ChunkSize) =
-    val scan = CsvTypes(delimiter)
-    bytes.grouped(chunkSize).foreach(c => scan.add(c, c.length))
-    scan.result()
-
-end CsvTypes
-
-/** A scan over a file's chunks. Records end as in [[CsvSource.parse]], a change goes to both */
-private[catalog] class CsvTypes(delimiter: Char):
-  private val Quote = '"'.toByte
-  private val Delim = delimiter.toByte
-
-  private var header: IndexedSeq[String] = null
-  private val headerCells                = mutable.ArrayBuffer.empty[String]
-  private var types: Array[PType]        = Array.empty
-
-  // The cell being read: its bytes up to what its type needs
-  private var buf    = Array.ofDim[Byte](256)
-  private var len    = 0
-  private var column = 0
-  // Where quotes were dropped from `buf` after a non-ASCII byte. The bytes around a quote are never
-  // of one character, as the run decodes the file before it drops quotes
-  private val breaks = mutable.ArrayBuffer.empty[Int]
-  // Whether the bytes of the cell matter. If not, only whether there are any
-  private var keep = true
-
-  private var inQuote = false
-  // The last byte was a quote in a quoted part, which ends it unless another quote follows
-  private var afterQuote = false
-  private var afterCR    = false
-
-  def add(chunk: Array[Byte], size: Int): Unit =
-    var i = 0
-    while i < size do
-      val b = chunk(i)
-      if inQuote && !afterQuote then
-        if b == Quote then
-          afterQuote = true
-          dropQuote()
-        else
-          append(b)
-      else if afterQuote && b == Quote then
-        afterQuote = false
-        append(b)
-      else
-        if afterQuote then
-          afterQuote = false
-          inQuote = false
-        val lfOfCrLf = afterCR && b == '\n'
-        afterCR = false
-        if lfOfCrLf then
-          ()
-        else if b == Quote then
-          inQuote = true
-          dropQuote()
-        else if b == Delim then
-          endCell()
-        else if b == '\n' || b == '\r' then
-          endRecord()
-          afterCR = b == '\r'
-        else
-          append(b)
-      i += 1
-    end while
-
-  end add
-
-  /** The columns, after the last chunk */
-  def result(): Seq[(String, PType)] =
-    if len > 0 || column > 0 then
-      endRecord()
-    if header == null then
+  /** The columns of a header record followed by rows. A column of only nulls is a string */
+  def typesOf(records: Iterator[IndexedSeq[String]]): Seq[(String, PType)] =
+    if !records.hasNext then
       Nil
     else
+      val header = records.next()
+      val types  = Array.fill[PType](header.size)(PType.Null)
+      var rows   = 0
+      records.foreach { r =>
+        rows += 1
+        if rows % 4096 == 0 then
+          QueryToken.check()
+        var i = 0
+        while i < types.length && i < r.size do
+          if types(i) != PType.Str && r(i).nonEmpty then
+            types(i) = TypeInference.merge(types(i), TypeInference.typeOf(CsvSource.typed(r(i))))
+          i += 1
+      }
       // A row keeps one value per name, that of the last such column
       header.map { name =>
         val t = types(header.lastIndexOf(name))
@@ -159,79 +83,6 @@ private[catalog] class CsvTypes(delimiter: Char):
             t
         )
       }
-
-  private def append(b: Byte): Unit =
-    if keep then
-      if len == buf.length then
-        buf = java.util.Arrays.copyOf(buf, len * 2)
-      buf(len) = b
-      len += 1
-    else
-      len = 1
-
-  private def dropQuote(): Unit =
-    if keep && len > 0 && buf(len - 1) < 0 then
-      breaks += len
-
-  private def endCell(): Unit =
-    if header == null then
-      headerCells += text
-    else if len > 0 && keep then
-      val t = TypeInference.merge(types(column), typeOfCell)
-      types(column) = t
-    column += 1
-    startCell()
-
-  private def startCell(): Unit =
-    len = 0
-    if breaks.nonEmpty then
-      breaks.clear()
-    keep = header == null || (column < types.length && types(column) != PType.Str)
-
-  private def endRecord(): Unit =
-    endCell()
-    if header == null then
-      header = headerCells.toIndexedSeq
-      types = Array.fill[PType](header.size)(PType.Null)
-    column = 0
-    startCell()
-
-  private def text: String =
-    val ends = breaks :+ len
-    (0 +: breaks).zip(ends).map((from, to) => String(buf, from, to - from, "UTF-8")).mkString
-
-  // Whether the cell is the ASCII `word` in either case
-  private def isWord(word: String): Boolean =
-    len == word.length && {
-      var i = 0
-      while i < len && (buf(i) | 0x20) == word.charAt(i) do
-        i += 1
-      i == len
-    }
-
-  // Common values are told from their bytes, the rest as the run does
-  private def typeOfCell: PType =
-    var i =
-      if buf(0) == '-' then
-        1
-      else
-        0
-    val start  = i
-    var points = 0
-    while i < len && ((buf(i) >= '0' && buf(i) <= '9') || (buf(i) == '.' && points == 0)) do
-      if buf(i) == '.' then
-        points += 1
-      i += 1
-    val digits = i - start - points
-    if i == len && points == 0 && digits >= 1 && digits <= 18 then
-      PType.Int64
-    else if i == len && points == 1 && digits >= 1 && types(column) == PType.Float64 then
-      // Not for the first one: on Scala.js the run takes 5.0 as an integer
-      PType.Float64
-    else if isWord("true") || isWord("false") then
-      PType.Bool
-    else
-      TypeInference.typeOf(CsvSource.typed(text))
 
 end CsvTypes
 

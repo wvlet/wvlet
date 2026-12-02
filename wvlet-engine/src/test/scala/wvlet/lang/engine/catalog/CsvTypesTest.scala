@@ -13,124 +13,117 @@
  */
 package wvlet.lang.engine.catalog
 
+import wvlet.lang.api.WvletLangException
+import wvlet.lang.engine.vector.PType
 import wvlet.uni.io.IO
 import wvlet.uni.test.UniTest
 
 import scala.util.Random
 
-/** The types-only scan of a CSV file and the run's inference must agree on every file */
+/** CSV files read by uni's parser, and the types of their columns */
 class CsvTypesTest extends UniTest:
 
-  private def check(bytes: Array[Byte], delimiter: Char = ','): Unit =
-    val path =
-      if delimiter == '\t' then
-        "x.tsv"
+  private def source(text: String, path: String = "x.csv") = CsvSource(
+    "x",
+    path,
+    Some(text.getBytes("UTF-8"))
+  )
+
+  private def columns(text: String, path: String = "x.csv"): List[(String, PType)] =
+    source(text, path).schema.fields.map(f => f.name -> f.ptype).toList
+
+  private def rows(text: String, path: String = "x.csv"): List[List[Any]] =
+    val s = source(text, path)
+    s.scan(ScanSpec())
+      .toList
+      .flatMap(b =>
+        (0 until b.size).map(i => (0 until b.numColumns).map(c => b.column(c).get(i)).toList)
+      )
+
+  test("infer column types") {
+    columns("n,s,d,b,m,e\n16,ab,1.5,true,1,\n,,-.5,FALSE,false,\n") shouldBe
+      List(
+        "n" -> PType.Int64,
+        "s" -> PType.Str,
+        "d" -> PType.Float64,
+        "b" -> PType.Bool,
+        "m" -> PType.AnyT,
+        "e" -> PType.Str
+      )
+    columns("a\n123456789012345678\n") shouldBe List("a" -> PType.Int64)
+    columns("a\n1234567890123456789\n") shouldBe List("a" -> PType.Str)
+  }
+
+  test("keep the text of a string column's values") {
+    rows("a\n007\n1.50\nTRUE\nx\n") shouldBe
+      List(List("007"), List("1.50"), List("TRUE"), List("x"))
+  }
+
+  test("read quoted values, short rows, and repeated names") {
+    rows("a,b\n\"x,\"\"y\"\"\",\"1\"\n2\n") shouldBe List(List("x,\"y\"", 1L), List("2", null))
+    columns("a,a\n1,x\n") shouldBe List("a" -> PType.Str, "a" -> PType.Str)
+    rows("a\tb\n\"1\t2\"\t3\n", "x.tsv") shouldBe List(List("1\t2", 3L))
+  }
+
+  test("skip blank lines and a byte order mark") {
+    columns("﻿\na,b\n\n1,2\n\n") shouldBe List("a" -> PType.Int64, "b" -> PType.Int64)
+    rows("a\n1\n\n\"\"\n2\n") shouldBe List(List(1L), List(2L))
+  }
+
+  test("report malformed files with the line") {
+    for text <- Seq("a\n1\"2\"3\n", "a\n\"open\n", "a\n\"x\"y\n") do
+      val e = intercept[WvletLangException](source(text).schema)
+      e.getMessage shouldContain "line 2"
+      // A held file is named by its table, as its path only tells the delimiter
+      e.getMessage shouldContain "'x'"
+  }
+
+  test("type cells as the regular expressions do") {
+    def expected(s: String): Any =
+      if s.isEmpty then
+        null
+      else if s.matches("-?\\d{1,18}") then
+        s.toLong
+      else if s.matches("-?(\\d+\\.\\d*|\\.\\d+)([eE][-+]?\\d+)?") then
+        s.toDouble
+      else if s.equalsIgnoreCase("true") then
+        true
+      else if s.equalsIgnoreCase("false") then
+        false
       else
-        "x.csv"
-    val run = CsvSource("x", path, Some(bytes)).schema.fields.map(f => f.name -> f.ptype).toList
-    for chunkSize <- Seq(1, 3, 1024) do
-      val scanned = CsvTypes.of(bytes, delimiter, chunkSize).toList
-      if scanned != run then
-        fail(s"chunks of ${chunkSize}: ${scanned}, run: ${run}, file: ${String(bytes, "UTF-8")}")
-
-  private def check(text: String): Unit = check(text.getBytes("UTF-8"))
-
-  test("agree on edge cases") {
-    Seq(
-      "",
-      "\n",
-      "a",
-      "a\n",
-      "a,b",
-      "a,b\r\n1,2\r\n",
-      "a\r1\r\r2",
-      "a\n\n1\n\"\"\n",
-      "\n1\n",
-      "a,b\n1\n2,x,3\n",
-      "a,a\n1,x\n",
-      "a,a\n1,\n",
-      "a\n\"1\"\"2\"\n",
-      "a\n\"x\ny\",1\n",
-      "a\n1\"2\"3",
-      "a\n\"open",
-      "a\n\"1\"",
-      "a\n\"\"\"\"",
-      "a,b\n,",
-      "a\n\"\"",
-      "a\nfalſe\n",
-      "a\nTRUE\nfalse\n",
-      "a\ntrue\n1\n",
-      "a\n123456789012345678\n",
-      "a\n1234567890123456789\n",
-      "a\n-\n",
-      "a\n.\n",
-      "a\n-.5\n5.\n",
-      "a\n5.\n6.0\n",
-      "a\n5.\ntrue\n1.5\n",
-      "a\n1.5e3\n",
-      "a\n1e3\n",
-      "a\n1.2.3\n",
-      "a\n+1\n",
-      "a\n 1\n",
-      "a\n١\n",
-      "﻿a,あ\n1,い\n"
-    ).foreach(check(_))
-    check(Array[Byte]('a', '\n', 0xe3.toByte, '\n', '1', '\n', 0xff.toByte, ',', '2'))
-    // A quote inside a multi-byte character, which the run decodes before it drops the quote
-    for text <- Seq("\u00e3\"\u0081\u0082\"\n1\n", "a\nfals\u00c5\"\u00bf\"e\n") do
-      check(text.getBytes("ISO-8859-1"))
-    check("\"\u3042\"\u3044\n\"fal\u017f\"e\n".getBytes("UTF-8"))
-    check("a,b\tc\n1\t2\n".getBytes("UTF-8"), '\t')
-  }
-
-  test("agree on random files") {
+        s
     val random = Random(42)
-    val cells  = IndexedSeq(
-      "1",
-      "-20",
-      "1.5",
-      "-.5",
-      "5.",
-      "1.5e3",
-      "true",
-      "False",
-      "",
-      "",
-      "\"\"",
-      "\"7\"",
-      "ab",
-      "\"a,b\"",
-      "\"a\r\nb\"",
-      "\"q\"\"q\"",
-      "falſe",
-      "あ",
-      "1234567890123456789",
+    val parts  = IndexedSeq(
       "-",
-      "\"",
-      "x\"y"
+      "0",
+      "7",
+      "9",
+      ".",
+      "e",
+      "E",
+      "+",
+      "t",
+      "rue",
+      "F",
+      "alse",
+      "ſ",
+      "x",
+      " ",
+      "١"
     )
-    val ends = IndexedSeq("\n", "\r\n", "\r", "\n\n")
-    for _ <- 0 until 3000 do
-      // Few kinds of values in a file, so that a column isn't always a string
-      val kinds   = IndexedSeq.fill(1 + random.nextInt(4))(cells(random.nextInt(cells.size)))
-      val columns = 1 + random.nextInt(4)
-      val header  = Seq.fill(columns)(('a' + random.nextInt(4)).toChar.toString).mkString(",")
-      val rows    =
-        Seq.fill(random.nextInt(8)) {
-          Seq
-            .fill((columns + random.nextInt(3) - 1).max(1))(kinds(random.nextInt(kinds.size)))
-            .mkString(",") + ends(random.nextInt(ends.size))
-        }
-      val text = s"${header}\n${rows.mkString}"
-      check(text.take(text.length - random.nextInt(2)))
+    for _ <- 0 until 100000 do
+      val s = Seq.fill(random.nextInt(8))(parts(random.nextInt(parts.size))).mkString
+      CsvSource.typed(s) shouldBe expected(s)
+    CsvSource.typed("1" * 18) shouldBe expected("1" * 18)
+    CsvSource.typed("1" * 19) shouldBe expected("1" * 19)
   }
 
-  test("read a file larger than a chunk") {
+  test("type a file without building its rows, as the run does") {
     val dir = IO.path(s"target/csv-types-test/${System.nanoTime()}")
     IO.createDirectoryIfNotExists(dir)
     val file = dir.resolve("large.csv").posixPath
-    val rows = Iterator.tabulate(100000)(i => s"${i},name${i}\n").mkString
-    IO.writeString(IO.path(file), s"n,s\n${rows}last,x\n")
+    val body = Iterator.tabulate(100000)(i => s"${i},name${i},${i % 2 == 0}\n").mkString
+    IO.writeString(IO.path(file), s"n,s,b\n${body}last,x,1\n")
     CsvTypes.ofFile(file).toList shouldBe
       CsvSource("large", file).schema.fields.map(f => f.name -> f.ptype).toList
     // Written just now, so its modified time may not tell a rewrite
