@@ -39,7 +39,7 @@ if (section) {
     section[1].trim() === ''
       ? ''
       : `## [${version}] - ${date}\n${section[1]}`;
-  writeFileSync(changelogPath, changelog.replace(unreleased, stamped));
+  writeFileSync(changelogPath, changelog.replace(unreleased, () => stamped));
 }
 
 console.log(`version=${version}`);
