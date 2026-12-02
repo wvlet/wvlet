@@ -26,20 +26,19 @@ Without Homebrew, for example on Windows, download a package from the [release p
 
 ### Adding DuckDB or Snowflake
 
-The [DuckDB](../engines/duckdb.md) and [Snowflake](../engines/snowflake.md) connectors are opt-in. Download the portable package `wvlet-cli-(version).tar.gz`, which runs on your own JDK (17 or later; 25 or later for `wvlet server`), and copy two jars into its `lib` folder: the connector of the same version as your `wvlet`, and its JDBC driver.
+The [DuckDB](../engines/duckdb.md) and [Snowflake](../engines/snowflake.md) connectors are opt-in: they work once their JDBC driver is on the classpath. Download the portable package `wvlet-cli-(version).tar.gz`, which runs on your own JDK (17 or later; 25 or later for `wvlet server`), and copy the driver jar into its `lib` folder.
 
-| Connector | Connector jar | JDBC driver |
-| --- | --- | --- |
-| DuckDB | `https://repo.wvlet.org/maven2/org/wvlet/lang/wvlet-connector-duckdb_3/(version)/wvlet-connector-duckdb_3-(version).jar` | [`duckdb_jdbc`](https://central.sonatype.com/artifact/org.duckdb/duckdb_jdbc) |
-| Snowflake | `https://repo.wvlet.org/maven2/org/wvlet/lang/wvlet-connector-snowflake_3/(version)/wvlet-connector-snowflake_3-(version).jar` | [`snowflake-jdbc`](https://central.sonatype.com/artifact/net.snowflake/snowflake-jdbc) |
+| Connector | JDBC driver |
+| --- | --- |
+| DuckDB | [`org.duckdb:duckdb_jdbc`](https://central.sonatype.com/artifact/org.duckdb/duckdb_jdbc) |
+| Snowflake | [`net.snowflake:snowflake-jdbc`](https://central.sonatype.com/artifact/net.snowflake/snowflake-jdbc) |
 
-The connector's `.pom` file, next to its jar, names the driver version to use. For example, DuckDB:
+Use the driver version that your `wvlet` was tested with: the `wvlet-connector` `.pom` file of the same version names it (`https://repo.wvlet.org/maven2/org/wvlet/lang/wvlet-connector_3/(version)/wvlet-connector_3-(version).pom`). For example, DuckDB:
 
 ```bash
 VERSION="(version)"
 DRIVER="(driver version)"
 cd wvlet-cli-$VERSION/lib
-curl -fO https://repo.wvlet.org/maven2/org/wvlet/lang/wvlet-connector-duckdb_3/$VERSION/wvlet-connector-duckdb_3-$VERSION.jar
 curl -fO https://repo1.maven.org/maven2/org/duckdb/duckdb_jdbc/$DRIVER/duckdb_jdbc-$DRIVER.jar
 ```
 

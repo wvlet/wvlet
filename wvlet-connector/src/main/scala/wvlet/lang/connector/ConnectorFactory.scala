@@ -17,6 +17,7 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.compiler.analyzer.duckdb.DuckDBCompat
 import wvlet.uni.log.LogSupport
 
 import java.util.ServiceConfigurationError
@@ -25,8 +26,9 @@ import scala.jdk.CollectionConverters.*
 
 /**
   * Creates a [[Connector]] from a profile's [[ConnectorConfig]]. Each connector module lists its
-  * factories through a [[ConnectorFactoryProvider]] registered in `META-INF/services`, so optional
-  * modules (DuckDB, Snowflake) join the registry just by being on the classpath.
+  * factories through a [[ConnectorFactoryProvider]] registered in `META-INF/services`. Connectors
+  * whose JDBC driver wvlet does not bundle (DuckDB, Snowflake) register only when their
+  * [[ConnectorDriver]] is on the classpath.
   */
 trait ConnectorFactory:
   /** The `type` value in the connector config this factory handles, e.g. "duckdb" */
@@ -48,17 +50,35 @@ trait ConnectorFactory:
 trait ConnectorFactoryProvider:
   def factories: Seq[ConnectorFactory]
 
+/**
+  * A JDBC driver that a connector needs but wvlet does not bundle. Users add its jar (Maven
+  * `artifact`) to the classpath, e.g., the lib folder of the CLI package.
+  */
+case class ConnectorDriver(artifact: String, className: String):
+  /** Whether the driver class is visible to the class loader that connectors load it from */
+  lazy val isAvailable: Boolean =
+    try
+      Class.forName(className, false, classOf[ConnectorDriver].getClassLoader)
+      true
+    catch
+      case _: ClassNotFoundException | _: LinkageError =>
+        false
+
+object ConnectorDriver:
+  val duckdb    = ConnectorDriver("duckdb_jdbc", DuckDBCompat.driverClassName)
+  val snowflake = ConnectorDriver("snowflake-jdbc", "net.snowflake.client.jdbc.SnowflakeDriver")
+
 /** Connector factories discovered on the classpath, and install hints for missing ones */
 object ConnectorFactoryRegistry extends LogSupport:
 
   /**
-    * Connector types shipped as optional modules, with the module that provides them. Used to tell
-    * users how to install a connector the current distribution leaves out.
+    * Connector types that need a JDBC driver wvlet does not bundle. Used to tell users how to
+    * install a connector whose driver is missing.
     */
-  val optionalConnectorModules: Map[String, String] = Map(
-    "duckdb"    -> "wvlet-connector-duckdb",
-    "generic"   -> "wvlet-connector-duckdb",
-    "snowflake" -> "wvlet-connector-snowflake"
+  val optionalConnectorDrivers: Map[String, ConnectorDriver] = Map(
+    "duckdb"    -> ConnectorDriver.duckdb,
+    "generic"   -> ConnectorDriver.duckdb,
+    "snowflake" -> ConnectorDriver.snowflake
   )
 
   /** All factories registered on the classpath, discovered once */
@@ -97,23 +117,23 @@ object ConnectorFactoryRegistry extends LogSupport:
           warn(s"Skipping a connector module that failed to load: ${e.getMessage}")
     providers.result()
 
-  /** Whether the connector type ships as an optional module */
-  def isOptional(connectorType: String): Boolean = optionalConnectorModules.contains(
+  /** Whether the connector type needs a JDBC driver that wvlet does not bundle */
+  def isOptional(connectorType: String): Boolean = optionalConnectorDrivers.contains(
     connectorType.toLowerCase
   )
 
   /**
-    * Error for an optional connector type (see [[optionalConnectorModules]]) whose module is not on
+    * Error for an optional connector type (see [[optionalConnectorDrivers]]) whose driver is not on
     * the classpath, telling how to install it
     */
   def notInstalled(connectorType: String, connectorName: String): WvletLangException =
     val tpe    = connectorType.toLowerCase
-    val module = optionalConnectorModules.getOrElse(tpe, s"wvlet-connector-${tpe}")
+    val driver = optionalConnectorDrivers.get(tpe).map(_.artifact).getOrElse(s"${tpe} JDBC driver")
     StatusCode
       .CONNECTOR_NOT_INSTALLED
       .newException(
         s"The ${tpe} connector (for '${connectorName}') is not installed in this wvlet " +
-          s"distribution. Copy the ${module} jar and its JDBC driver into the lib folder of " +
+          s"distribution. Copy the ${driver} jar into the lib folder of " +
           s"the portable CLI package (wvlet-cli-<version>.tar.gz): https://wvlet.org/wvlet/docs/usage/install#adding-duckdb-or-snowflake"
       )
 

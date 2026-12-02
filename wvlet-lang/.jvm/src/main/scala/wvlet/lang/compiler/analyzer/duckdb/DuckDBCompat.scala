@@ -18,9 +18,9 @@ import java.sql.ResultSet
 
 /**
   * JVM DuckDB backend over the DuckDB JDBC driver. The driver is optional: wvlet-lang does not
-  * depend on it, and it is on the classpath only when wvlet-connector-duckdb is (added to the CLI
-  * by the user, or in tests). Without it, [[isAvailable]] and [[canExecute]] report `false`, like
-  * Native without libduckdb, and file references are left for the wvlet engine to read.
+  * depend on it, and it is on the classpath only when added (to the CLI's lib folder by the user,
+  * or in tests). Without it, [[isAvailable]] and [[canExecute]] report `false`, like Native without
+  * libduckdb, and file references are left for the wvlet engine to read.
   */
 trait DuckDBCompat:
   private lazy val driverLoaded: Boolean =
@@ -36,8 +36,8 @@ trait DuckDBCompat:
 
   /** Why DuckDB is unavailable */
   def notAvailableMessage: String =
-    "DuckDB is not available: the DuckDB JDBC driver is not on the classpath. Copy " +
-      "wvlet-connector-duckdb and duckdb_jdbc into the lib folder of the portable CLI " +
+    "DuckDB is not available: the DuckDB JDBC driver is not on the classpath. Copy the " +
+      "duckdb_jdbc jar into the lib folder of the portable CLI " +
       "package: https://wvlet.org/wvlet/docs/usage/install#adding-duckdb-or-snowflake"
 
   def schemaOf(path: String): RelationType =
@@ -159,4 +159,5 @@ trait DuckDBCompat:
 end DuckDBCompat
 
 object DuckDBCompat:
-  private val driverClassName = "org.duckdb.DuckDBDriver"
+  /** Class name of the DuckDB JDBC driver */
+  val driverClassName = "org.duckdb.DuckDBDriver"

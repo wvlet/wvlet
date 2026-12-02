@@ -94,8 +94,6 @@ lazy val jvmProjects: Seq[ProjectReference] = Seq(
   lang.jvm,
   engine.jvm,
   connector,
-  connectorDuckDB,
-  connectorSnowflake,
   runner.jvm,
   client.jvm,
   spec,
@@ -157,9 +155,7 @@ lazy val publishedProjects: Seq[ProjectReference] = Seq(
   engine.jvm,
   client.jvm,
   runner.jvm,
-  connector,
-  connectorDuckDB,
-  connectorSnowflake
+  connector
 )
 
 lazy val projectPublish = project.settings(noPublish).aggregate(publishedProjects*)
@@ -309,7 +305,7 @@ lazy val lang = crossProject(JVMPlatform, JSPlatform, NativePlatform)
       Seq(
         "org.scala-lang" %% "scala3-compiler" % SCALA_3 % Test,
         // DuckDB is optional at runtime: when the driver is on the classpath (via
-        // wvlet-connector-duckdb), DuckDBCompat uses it for file schema inference. Tests use it
+        // the CLI lib folder or a dependency), DuckDBCompat uses it for file schema inference. Tests use it
         // as the conformance oracle
         "org.duckdb" % "duckdb_jdbc" % DUCKDB_JDBC_VERSION % Test
       )
@@ -466,7 +462,7 @@ def useBundledRuntime(packDir: File, launchers: Iterable[String]): Unit = launch
 }
 
 // The JVM CLI (wvlet-cli-<version>.tar.gz): runs on the wvlet engine, Trino, and the other built-in
-// connectors. DuckDB and Snowflake are opt-in connector modules used only by tests here, e.g.,
+// connectors. The DuckDB and Snowflake drivers are opt-in and used only by tests here, e.g.,
 // DuckDB as the conformance oracle. See design/connectors.md
 lazy val cli = project
   .in(file("wvlet-cli"))
@@ -475,6 +471,11 @@ lazy val cli = project
     buildSettings,
     skipPublish,
     name := "wvlet-cli",
+    libraryDependencies ++=
+      Seq(
+        "org.duckdb"    % "duckdb_jdbc"    % DUCKDB_JDBC_VERSION    % Test,
+        "net.snowflake" % "snowflake-jdbc" % SNOWFLAKE_JDBC_VERSION % Test
+      ),
     // Need to fork a JVM to avoid DuckDB crash while running runner/cli test simultaneously
     Test / fork          := true,
     Test / baseDirectory := (ThisBuild / baseDirectory).value,
@@ -522,7 +523,7 @@ lazy val cli = project
     },
     packResourceDir ++= Map((ThisBuild / baseDirectory).value / "wvlet-ui-main/dist" -> "web")
   )
-  .dependsOn(server, cliCore.jvm, connectorDuckDB % Test, connectorSnowflake % Test)
+  .dependsOn(server, cliCore.jvm)
 
 /**
   * Shared test helpers that wrap uni-test (e.g., AirSpec-DI-style `initDesign` + per-test
@@ -629,10 +630,10 @@ lazy val engineGpu = project
   )
   .dependsOn(engine.jvm % "compile->compile;test->test")
 
-// Capability-based Connector traits, the ServiceLoader-based factory registry, and the light
-// built-in connectors (Trino over REST, Slack). Connectors with heavy JDBC drivers live in their
-// own modules (wvlet-connector-duckdb, wvlet-connector-snowflake) so the CLI pack can
-// leave them out. See design/connectors.md
+// Capability-based Connector traits, the ServiceLoader-based factory registry, and the built-in
+// connectors (Trino over REST, Slack, DuckDB, Snowflake). The DuckDB and Snowflake JDBC drivers are
+// Provided: their connectors register only when users add the driver jar. See
+// design/connectors.md
 lazy val connector = project
   .in(file("wvlet-connector"))
   .settings(
@@ -642,34 +643,12 @@ lazy val connector = project
     libraryDependencies ++=
       Seq(
         // ConnectorCatalog's table-schema cache
-        "com.github.ben-manes.caffeine" % "caffeine" % CAFFEINE_VERSION
+        "com.github.ben-manes.caffeine" % "caffeine"       % CAFFEINE_VERSION,
+        "org.duckdb"                    % "duckdb_jdbc"    % DUCKDB_JDBC_VERSION    % Provided,
+        "net.snowflake"                 % "snowflake-jdbc" % SNOWFLAKE_JDBC_VERSION % Provided
       )
   )
   .dependsOn(lang.jvm)
-
-// DuckDB connector (and the `generic` fallback that runs on DuckDB). Not bundled in the CLI: it
-// registers through META-INF/services, and also enables DuckDB file schema inference in
-// wvlet-lang by putting duckdb_jdbc on the classpath
-lazy val connectorDuckDB = project
-  .in(file("wvlet-connector-duckdb"))
-  .settings(
-    buildSettings,
-    name                               := "wvlet-connector-duckdb",
-    description                        := "DuckDB connector for wvlet",
-    libraryDependencies += "org.duckdb" % "duckdb_jdbc" % DUCKDB_JDBC_VERSION
-  )
-  .dependsOn(connector)
-
-// Snowflake connector over JDBC. Optional at runtime, registered through META-INF/services
-lazy val connectorSnowflake = project
-  .in(file("wvlet-connector-snowflake"))
-  .settings(
-    buildSettings,
-    name                                  := "wvlet-connector-snowflake",
-    description                           := "Snowflake connector for wvlet",
-    libraryDependencies += "net.snowflake" % "snowflake-jdbc" % SNOWFLAKE_JDBC_VERSION
-  )
-  .dependsOn(connector)
 
 // Cross-platform query runner. Shared sources (wvlet-runner/src) hold the engine-agnostic
 // runtime built on SqlConnector — usable from JVM, Node.js, and Native CLIs. The JVM-only
@@ -703,6 +682,9 @@ lazy val runner = crossProject(JVMPlatform, JSPlatform, NativePlatform)
       Seq(
         // SQLite-backed flow run store (cross-process cancellation and concurrency claims)
         "org.xerial" % "sqlite-jdbc" % "3.54.1.0",
+        // Optional connector drivers: DuckDB is the conformance oracle of the tests
+        "org.duckdb"    % "duckdb_jdbc"    % DUCKDB_JDBC_VERSION    % Test,
+        "net.snowflake" % "snowflake-jdbc" % SNOWFLAKE_JDBC_VERSION % Test,
         // Postgres-backed flow run store (shared across machines: concurrency claims,
         // scheduler catch-up, and the web UI observe runs from any process)
         "org.postgresql" % "postgresql" % "42.7.15",
@@ -735,14 +717,18 @@ lazy val runner = crossProject(JVMPlatform, JSPlatform, NativePlatform)
   .dependsOn(lang, engine, client)
   // The DuckDB and Snowflake connectors are optional at runtime; tests use DuckDB as the
   // conformance oracle
-  .jvmConfigure(
-    _.dependsOn(connector, connectorDuckDB % Test, connectorSnowflake % Test, testUtil % Test)
-  )
+  .jvmConfigure(_.dependsOn(connector, testUtil % Test))
 
 lazy val spec = project
   .in(file("wvlet-spec"))
-  .settings(buildSettings, specRunnerSettings, noPublish, name := "wvlet-spec")
-  .dependsOn(runner.jvm, connectorDuckDB % Test, testUtil % Test)
+  .settings(
+    buildSettings,
+    specRunnerSettings,
+    noPublish,
+    name                               := "wvlet-spec",
+    libraryDependencies += "org.duckdb" % "duckdb_jdbc" % DUCKDB_JDBC_VERSION % Test
+  )
+  .dependsOn(runner.jvm, testUtil % Test)
 
 // The Scala.js linker owns its output directory and deletes unknown files on every link,
 // so the hand-written type declarations of the TypeScript SDK are kept in types/ and
@@ -872,10 +858,14 @@ lazy val server = project
     name := "wvlet-server",
     // Route SLF4J calls (e.g. from JDBC drivers) into java.util.logging so they share the
     // same handler as wvlet.uni.log.
-    libraryDependencies += "org.slf4j" % "slf4j-jdk14" % "2.0.20",
-    uniRestart / baseDirectory        := (ThisBuild / baseDirectory).value
+    libraryDependencies ++=
+      Seq(
+        "org.slf4j"  % "slf4j-jdk14" % "2.0.20",
+        "org.duckdb" % "duckdb_jdbc" % DUCKDB_JDBC_VERSION % Test
+      ),
+    uniRestart / baseDirectory := (ThisBuild / baseDirectory).value
   )
-  .dependsOn(api.jvm, client.jvm, runner.jvm, httpServer, connectorDuckDB % Test, testUtil % Test)
+  .dependsOn(api.jvm, client.jvm, runner.jvm, httpServer, testUtil % Test)
 
 // Hand-written uni-RPC clients live in wvlet-client/src/main/scala. The FrontendRPC shim
 // aggregates the per-service clients so consumers see a single surface. Cross-builds for all

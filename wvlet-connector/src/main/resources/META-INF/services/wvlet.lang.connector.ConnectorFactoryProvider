@@ -1,1 +1,3 @@
 wvlet.lang.connector.BuiltinConnectorFactories
+wvlet.lang.connector.duckdb.DuckDBConnectorFactories
+wvlet.lang.connector.snowflake.SnowflakeConnectorFactories

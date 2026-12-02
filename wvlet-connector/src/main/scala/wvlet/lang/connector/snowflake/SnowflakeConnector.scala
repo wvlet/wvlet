@@ -122,7 +122,7 @@ class SnowflakeConnector(val config: SnowflakeConfig, workEnv: WorkEnv)
     with LogSupport:
 
   // Load Snowflake JDBC driver
-  Class.forName("net.snowflake.client.jdbc.SnowflakeDriver")
+  Class.forName(ConnectorDriver.snowflake.className)
 
   private[connector] override lazy val newConnection: DBConnection =
     // Snowflake JDBC URL format:

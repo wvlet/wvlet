@@ -6,8 +6,8 @@
 - `brew install wvlet/wvlet/wvlet` (recommended; Homebrew sets up the Java runtime) or a release
   package: `wvlet` and its `wv` alias of `wvlet repl`, with `run`, `build` (parallel, with run
   records), `flow`, `catalog`, `server`, and the JDBC connectors. DuckDB (`-t duckdb`) and Snowflake
-  are opt-in there: copy the connector jar and its JDBC driver into the `lib` folder of the
-  portable release package (see the installation page); the CLI reports this when they are selected.
+  are opt-in there: copy the JDBC driver jar (`duckdb_jdbc`, `snowflake-jdbc`) into the `lib`
+  folder of the portable release package (see the installation page); the CLI reports this when they are selected.
 - `npm install -g @wvlet/cli` (Node.js 22+): `wvlet version`, `compile`, `to_wvlet`, `run`,
   `repl`, `build`, `skill`, with no JDK. Its `build` runs one model at a time, doesn't enforce
   `timeout`, and records no runs. `server`, `flow`, and `catalog` there exit with a message naming the

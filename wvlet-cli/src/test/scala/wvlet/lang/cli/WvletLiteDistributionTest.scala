@@ -73,7 +73,7 @@ class WvletLiteDistributionTest extends UniTest:
       }
     }
     e.statusCode shouldBe StatusCode.CONNECTOR_NOT_INSTALLED
-    e.message shouldContain "wvlet-connector-duckdb"
+    e.message shouldContain "duckdb_jdbc"
   }
 
   test("ship no Netty, so that the server runs on uni's built-in HTTP server") {
