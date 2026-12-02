@@ -33,7 +33,7 @@ object CsvTypes:
     */
   def ofFile(path: String): Seq[(String, PType)] =
     if isRegularFile(IOPath.parse(path), MaxLinks) then
-      CsvTypesCache.getOrElseUpdate(path)(CsvSource.withRecords(path, None, path)(typesOf))
+      CsvTypesCache.getOrElseUpdate(path)(CsvSource.withRecords(path, None)(typesOf))
     else
       Nil
 

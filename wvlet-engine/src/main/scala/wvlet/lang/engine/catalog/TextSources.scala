@@ -13,7 +13,6 @@
  */
 package wvlet.lang.engine.catalog
 
-import wvlet.lang.api.StatusCode
 import wvlet.lang.compiler.SourceIO
 import wvlet.lang.engine.exec.QueryToken
 import wvlet.lang.engine.vector.*
@@ -23,7 +22,6 @@ import wvlet.uni.json.JSON.*
 import wvlet.uni.text.csv.CSV
 import wvlet.uni.text.csv.CSVReader
 import wvlet.uni.text.csv.TSV
-import wvlet.uni.text.parser.TextParseException
 
 import scala.collection.immutable.ListMap
 import scala.collection.mutable
@@ -254,9 +252,7 @@ class CsvSource(
   override def key: Any = ("csv", path, held.map(System.identityHashCode))
 
   private lazy val loaded: (Schema, Batch) =
-    // A held file's path only tells its delimiter
-    val label   = held.fold(path)(_ => name)
-    val records = CsvSource.withRecords(path, held, label)(_.toIndexedSeq)
+    val records = CsvSource.withRecords(path, held)(_.toIndexedSeq)
     if records.isEmpty then
       (Schema.empty, Batch.ofRows(0))
     else
@@ -318,10 +314,11 @@ end CsvSource
 object CsvSource:
   /**
     * The header and the rows of the file at `path` (or of its `held` bytes), read by uni's CSV
-    * parser; errors name the file by `label`. TSV is quoted as CSV is, as DuckDB reads it. A short
-    * row has nulls for its missing values, and a row of one empty value is skipped
+    * parser. TSV is quoted as CSV is, as DuckDB reads it. Malformed quoting reads as text (`1"2"3`
+    * is `1"2"3`, and an unclosed quote ends at the line break), a short row has nulls for its
+    * missing values, and a row of one empty value is skipped, so that no file fails to parse
     */
-  def withRecords[A](path: String, held: Option[Array[Byte]], label: String)(
+  def withRecords[A](path: String, held: Option[Array[Byte]])(
       body: Iterator[IndexedSeq[String]] => A
   ): A =
     val format =
@@ -329,13 +326,13 @@ object CsvSource:
         TSV.quoted
       else
         CSV
-    val ragged = format.withRaggedRows()
-    val reader =
+    val lenient = format.withLenient().withRaggedRows()
+    val reader  =
       held.orElse(Option.when(path.endsWith(".gz"))(SourceIO.readGzipAsBytes(path))) match
         case Some(bytes) =>
-          ragged.recordReader(CSVReader.decodeUTF8(Iterator.single(bytes)))
+          lenient.recordReader(CSVReader.decodeUTF8(Iterator.single(bytes)))
         case None =>
-          ragged.readFileRecords(IOPath.parse(path))
+          lenient.readFileRecords(IOPath.parse(path))
     try
       var n = 0
       body(
@@ -346,11 +343,6 @@ object CsvSource:
           !(r.size == 1 && r.head.isEmpty)
         }
       )
-    catch
-      case e: TextParseException =>
-        throw StatusCode
-          .INVALID_ARGUMENT
-          .newException(s"Can't read CSV file '${label}': ${e.getMessage}", e)
     finally
       reader.close()
 

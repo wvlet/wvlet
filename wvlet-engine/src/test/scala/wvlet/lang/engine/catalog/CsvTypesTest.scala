@@ -13,7 +13,6 @@
  */
 package wvlet.lang.engine.catalog
 
-import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.vector.PType
 import wvlet.uni.io.IO
 import wvlet.uni.test.UniTest
@@ -70,12 +69,12 @@ class CsvTypesTest extends UniTest:
     rows("a\n1\n\n\"\"\n2\n") shouldBe List(List(1L), List(2L))
   }
 
-  test("report malformed files with the line") {
-    for text <- Seq("a\n1\"2\"3\n", "a\n\"open\n", "a\n\"x\"y\n") do
-      val e = intercept[WvletLangException](source(text).schema)
-      e.getMessage shouldContain "line 2"
-      // A held file is named by its table, as its path only tells the delimiter
-      e.getMessage shouldContain "'x'"
+  test("read malformed quoting as text, as DuckDB does") {
+    rows("a,b\n1\"2\"3,x\n") shouldBe List(List("1\"2\"3", "x"))
+    rows("a,b\n\"x\"y,1\n") shouldBe List(List("\"x\"y", 1L))
+    // An unclosed quote ends at the line break, and the next line is a row
+    rows("a,b\n\"open,1\n2,3\n") shouldBe List(List("\"open", 1L), List("2", 3L))
+    columns("a,b\n\"open,1\n2,3\n") shouldBe List("a" -> PType.Str, "b" -> PType.Int64)
   }
 
   test("type cells as the regular expressions do") {
