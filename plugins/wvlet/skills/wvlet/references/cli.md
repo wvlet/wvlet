@@ -50,6 +50,10 @@
   with the AWS CLI's credentials; a `wvlet` connector's `s3Region`, `s3Endpoint`, `s3PathStyle`,
   and `s3Anonymous` override the AWS environment. CSV and JSON files (up to 64 MB) are read whole. No presigned URLs or
   remote writes.
+- The wvlet engine writes Iceberg tables to local folders: `save to 'lake/t' with format: 'iceberg'`
+  (`partition_by: 'c'` optional; replaces rows in a new snapshot if the table exists), and
+  `append to 'lake/t'` adds a snapshot. A `wvlet` connector's `"warehouse": "dir"` keeps every
+  named table as an Iceberg table at `<dir>/<schema>/<table>` across sessions.
 - To give the wvlet engine the keys of Parquet files (for join order), write a sidecar
   `<name>.keys.json` next to `<name>.parquet`, or `_keys.json` in a folder, e.g.
   `{"primaryKey": ["l_orderkey", "l_linenumber"], "uniqueKeys": [["l_comment"]]}`. Keys never

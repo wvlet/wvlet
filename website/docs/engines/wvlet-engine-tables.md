@@ -83,6 +83,31 @@ append to 'out/finished_orders.parquet'
 
 See [File formats and options](wvlet-engine-tables-reference.md#file-formats-and-options) for the other options.
 
+### To an Iceberg table {#iceberg-tables}
+
+To turn Parquet files into an [Apache Iceberg](https://iceberg.apache.org/) table, save to a folder with `format: 'iceberg'`. No warehouse, catalog, or profile is needed:
+
+```wvlet
+-- Create a table from a Parquet file or folder, partitioned by country
+from 'data/events.parquet'
+save to 'lake/events' with format: 'iceberg', partition_by: 'country'
+
+-- Add rows in a new snapshot
+from 'data/events_today.parquet'
+append to 'lake/events'
+
+-- Read the latest data, or an earlier version
+from 'lake/events'
+from 'lake/events/metadata/v1.metadata.json'
+```
+
+- `save to` with `format: 'iceberg'` on an existing Iceberg table replaces its rows in a new snapshot.
+- DuckDB, Spark, Trino, and pyiceberg can read the table. The engine also reads Iceberg tables that other tools wrote, but it doesn't write to tables owned by a catalog.
+- The folder must be local: the engine reads Iceberg tables on S3 and https but doesn't write there.
+- To keep named tables as Iceberg tables without writing paths, set a [warehouse](#persistent-tables).
+
+See [Iceberg compatibility](wvlet-engine-tables-reference.md#iceberg-compatibility) for the supported features.
+
 ### To a table
 
 Save to a name to build on a result in later queries, then append, update by key, or delete rows:
@@ -171,26 +196,6 @@ drop table members
 
 - `create table t if not exists` keeps an existing table, and `create or replace table t` starts over.
 - `create schema s` and `save to s.t` group tables under a schema.
-
-## Work with Iceberg tables {#iceberg-tables}
-
-You can also create and append to an Iceberg table by its path, without a warehouse:
-
-```wvlet
--- Create a table, partitioned by country
-from 'data/events.parquet'
-save to 'lake/events' with format: 'iceberg', partition_by: 'country'
-
--- Add rows in a new snapshot
-from 'data/events_today.parquet'
-append to 'lake/events'
-
--- Read the latest data, or an earlier version
-from 'lake/events'
-from 'lake/events/metadata/v1.metadata.json'
-```
-
-`save to` with `format: 'iceberg'` on an existing Iceberg table replaces its rows in a new snapshot. The engine also reads Iceberg tables that other tools wrote, but it doesn't write to tables owned by a catalog. See [Iceberg compatibility](wvlet-engine-tables-reference.md#iceberg-compatibility).
 
 ## Next
 

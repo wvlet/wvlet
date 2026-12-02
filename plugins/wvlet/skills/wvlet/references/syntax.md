@@ -257,6 +257,12 @@ save to daily_orders              -- create or replace a table
 from orders
 save to 'out/orders.parquet'      -- write a file
 
+from 'data/events.parquet'        -- Parquet to an Iceberg table (wvlet engine, local folder)
+save to 'lake/events' with format: 'iceberg', partition_by: 'country'
+
+from 'data/events_today.parquet'
+append to 'lake/events'           -- add an Iceberg snapshot
+
 from new_orders
 append to orders                  -- insert; creates the table if missing
 

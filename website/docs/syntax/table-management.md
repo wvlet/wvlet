@@ -234,6 +234,24 @@ append to events(id, name) {
 }
 ```
 
+### Writing Files and Iceberg Tables
+
+Give `save to` and `append to` a quoted path to write a file instead of a table. The extension picks the format, and `with` sets options. On the [Wvlet engine](../engines/wvlet-engine.md), `format: 'iceberg'` writes an Apache Iceberg table to a folder:
+
+```wvlet
+from 'data/orders.parquet'
+save to 'out/orders.parquet' with compression: 'zstd'
+
+-- Convert Parquet to an Iceberg table, then add a snapshot
+from 'data/events.parquet'
+save to 'lake/events' with format: 'iceberg', partition_by: 'country'
+
+from 'data/events_today.parquet'
+append to 'lake/events'
+```
+
+See [Tables and Files](../engines/wvlet-engine-tables.md#iceberg-tables) for Iceberg tables and [File formats and options](../engines/wvlet-engine-tables-reference.md#file-formats-and-options) for every option.
+
 ### Seeding a Table Once
 
 `save to` replaces the target table by default. Adding `if not exists` makes it a
