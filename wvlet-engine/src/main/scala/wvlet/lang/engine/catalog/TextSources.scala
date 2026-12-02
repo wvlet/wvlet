@@ -271,19 +271,33 @@ class CsvSource(
             // A row keeps one value per name, that of the last such column
             val i = header.lastIndexOf(c)
             val b = VecBuilder(t, rows.size)
+            var n = 0
             rows.foreach { r =>
+              if (n & 4095) == 0 then
+                QueryToken.check()
+              n += 1
               val v = r.lift(i).orNull
               if v == null || v.isEmpty then
                 b.addNull()
-              else if t == PType.Str then
-                b.add(v)
               else
-                b.add(CsvSource.typed(v))
+                // Values of the column's type, which typesOf has checked
+                t match
+                  case PType.Str =>
+                    b.add(v)
+                  case PType.Int64 if CsvSource.isLong(v) =>
+                    b.add(v.toLong)
+                  case PType.Float64 =>
+                    b.add(v.toDouble)
+                  case PType.Bool =>
+                    b.add(v.equalsIgnoreCase("true"))
+                  case _ =>
+                    b.add(CsvSource.typed(v))
             }
             b.result()
           }
           .toArray
       (schema, Batch(columns, rows.size))
+    end if
 
   end loaded
 
@@ -323,7 +337,15 @@ object CsvSource:
         case None =>
           ragged.readFileRecords(IOPath.parse(path))
     try
-      body(reader.filter(r => !(r.size == 1 && r.head.isEmpty)))
+      var n = 0
+      body(
+        reader.filter { r =>
+          if (n & 4095) == 0 then
+            QueryToken.check()
+          n += 1
+          !(r.size == 1 && r.head.isEmpty)
+        }
+      )
     catch
       case e: TextParseException =>
         throw StatusCode
@@ -331,6 +353,8 @@ object CsvSource:
           .newException(s"Can't read CSV file '${label}': ${e.getMessage}", e)
     finally
       reader.close()
+
+  end withRecords
 
   /** Interpret a CSV cell: empty as NULL, then integer, double, boolean, or string */
   def typed(s: String): Any =
@@ -390,7 +414,7 @@ object CsvSource:
   end isDouble
 
   // -?\d{1,18}
-  private def isLong(s: String): Boolean =
+  private[catalog] def isLong(s: String): Boolean =
     val start =
       if s.charAt(0) == '-' then
         1

@@ -13,8 +13,6 @@
  */
 package wvlet.lang.engine.catalog
 
-import wvlet.lang.compiler.SourceIO
-import wvlet.lang.engine.exec.QueryToken
 import wvlet.lang.engine.vector.PType
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.FileType
@@ -62,11 +60,7 @@ object CsvTypes:
     else
       val header = records.next()
       val types  = Array.fill[PType](header.size)(PType.Null)
-      var rows   = 0
       records.foreach { r =>
-        rows += 1
-        if rows % 4096 == 0 then
-          QueryToken.check()
         var i = 0
         while i < types.length && i < r.size do
           if types(i) != PType.Str && r(i).nonEmpty then
