@@ -159,4 +159,5 @@ trait DuckDBCompat:
 end DuckDBCompat
 
 object DuckDBCompat:
-  private val driverClassName = "org.duckdb.DuckDBDriver"
+  /** Class name of the DuckDB JDBC driver */
+  val driverClassName = "org.duckdb.DuckDBDriver"

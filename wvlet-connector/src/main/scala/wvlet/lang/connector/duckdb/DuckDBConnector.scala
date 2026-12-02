@@ -35,6 +35,7 @@ import wvlet.uni.util.ElapsedTime
 import wvlet.uni.weaver.Weaver
 import wvlet.uni.weaver.codec.PrimitiveWeaver.given
 
+import java.lang.reflect.InvocationTargetException
 import java.sql.Connection
 import java.sql.DriverManager
 import java.sql.SQLException
@@ -177,7 +178,11 @@ class DuckDBConnector(
     // concurrent statements can run in parallel while seeing the same tables
     val c = getConnection.jdbcConnection
     // DuckDBConnection.duplicate(), called reflectively so this class loads without the driver
-    DBConnection(c.getClass.getMethod("duplicate").invoke(c).asInstanceOf[Connection])
+    try
+      DBConnection(c.getClass.getMethod("duplicate").invoke(c).asInstanceOf[Connection])
+    catch
+      case e: InvocationTargetException =>
+        throw e.getCause
 
   override def listFunctions(catalog: String): List[SQLFunction] =
     val functionList = List.newBuilder[SQLFunction]

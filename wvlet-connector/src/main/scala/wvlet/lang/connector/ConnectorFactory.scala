@@ -17,6 +17,7 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.compiler.analyzer.duckdb.DuckDBCompat
 import wvlet.uni.log.LogSupport
 
 import java.util.ServiceConfigurationError
@@ -54,23 +55,17 @@ trait ConnectorFactoryProvider:
   * `artifact`) to the classpath, e.g., the lib folder of the CLI package.
   */
 case class ConnectorDriver(artifact: String, className: String):
-  /** Whether the driver class is visible to wvlet's or the context class loader */
-  lazy val isAvailable: Boolean = Seq(
-    Option(classOf[ConnectorDriver].getClassLoader),
-    Option(Thread.currentThread().getContextClassLoader)
-  ).flatten
-    .distinct
-    .exists { cl =>
-      try
-        Class.forName(className, false, cl)
-        true
-      catch
-        case _: ClassNotFoundException | _: LinkageError =>
-          false
-    }
+  /** Whether the driver class is visible to the class loader that connectors load it from */
+  lazy val isAvailable: Boolean =
+    try
+      Class.forName(className, false, classOf[ConnectorDriver].getClassLoader)
+      true
+    catch
+      case _: ClassNotFoundException | _: LinkageError =>
+        false
 
 object ConnectorDriver:
-  val duckdb    = ConnectorDriver("duckdb_jdbc", "org.duckdb.DuckDBDriver")
+  val duckdb    = ConnectorDriver("duckdb_jdbc", DuckDBCompat.driverClassName)
   val snowflake = ConnectorDriver("snowflake-jdbc", "net.snowflake.client.jdbc.SnowflakeDriver")
 
 /** Connector factories discovered on the classpath, and install hints for missing ones */
