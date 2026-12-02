@@ -13,11 +13,17 @@
  */
 package wvlet.lang.engine.catalog
 
+import wvlet.lang.api.StatusCode
 import wvlet.lang.compiler.SourceIO
 import wvlet.lang.engine.exec.QueryToken
 import wvlet.lang.engine.vector.*
+import wvlet.uni.io.IOPath
 import wvlet.uni.json.JSON
 import wvlet.uni.json.JSON.*
+import wvlet.uni.text.csv.CSV
+import wvlet.uni.text.csv.CSVReader
+import wvlet.uni.text.csv.TSV
+import wvlet.uni.text.parser.TextParseException
 
 import scala.collection.immutable.ListMap
 import scala.collection.mutable
@@ -247,30 +253,53 @@ class CsvSource(
 ) extends TableSource:
   override def key: Any = ("csv", path, held.map(System.identityHashCode))
 
-  private val delimiter: Char = CsvSource.delimiterOf(path)
-
   private lazy val loaded: (Schema, Batch) =
-    val bytes = held.getOrElse {
-      if path.endsWith(".gz") then
-        SourceIO.readGzipAsBytes(path)
-      else
-        SourceIO.readAsBytes(path)
-    }
-    val records = CsvSource.parse(String(bytes, "UTF-8"), delimiter)
+    // A held file's path only tells its delimiter
+    val label   = held.fold(path)(_ => name)
+    val records = CsvSource.withRecords(path, held, label)(_.toIndexedSeq)
     if records.isEmpty then
       (Schema.empty, Batch.ofRows(0))
     else
-      val header = records.head.toIndexedSeq
-      val data   = records.tail.filter(r => r.nonEmpty && !(r.size == 1 && r.head.isEmpty))
-      beforeRows(data.size, header.size)
-      var n    = 0
-      val rows = data.map { r =>
-        if (n & 1023) == 0 then
-          QueryToken.check()
-        n += 1
-        ListMap.from(header.indices.map(i => header(i) -> CsvSource.typed(r.lift(i).orNull)))
-      }
-      TypeInference.build(name, rows, header)
+      val header = records.head
+      val rows   = records.tail
+      beforeRows(rows.size, header.size)
+      val types   = CsvTypes.typesOf(records.iterator)
+      val schema  = Schema(types.map((c, t) => Field(c, t, List(name))).toIndexedSeq)
+      val columns =
+        types
+          .map { (c, t) =>
+            // A row keeps one value per name, that of the last such column
+            val i = header.lastIndexOf(c)
+            val b = VecBuilder(t, rows.size)
+            var n = 0
+            rows.foreach { r =>
+              if (n & 4095) == 0 then
+                QueryToken.check()
+              n += 1
+              val v = r.lift(i).orNull
+              if v == null || v.isEmpty then
+                b.addNull()
+              else
+                // Values of the column's type, which typesOf has checked
+                t match
+                  case PType.Str =>
+                    b.add(v)
+                  case PType.Int64 if CsvSource.isLong(v) =>
+                    b.add(v.toLong)
+                  case PType.Float64 =>
+                    b.add(v.toDouble)
+                  case PType.Bool =>
+                    b.add(v.equalsIgnoreCase("true"))
+                  case _ =>
+                    b.add(CsvSource.typed(v))
+            }
+            b.result()
+          }
+          .toArray
+      (schema, Batch(columns, rows.size))
+    end if
+
+  end loaded
 
   def schema: Schema = loaded._1
 
@@ -287,19 +316,55 @@ class CsvSource(
 end CsvSource
 
 object CsvSource:
-  private[catalog] def delimiterOf(path: String): Char =
-    if path.toLowerCase.contains(".tsv") then
-      '\t'
-    else
-      ','
+  /**
+    * The header and the rows of the file at `path` (or of its `held` bytes), read by uni's CSV
+    * parser; errors name the file by `label`. TSV is quoted as CSV is, as DuckDB reads it. A short
+    * row has nulls for its missing values, and a row of one empty value is skipped
+    */
+  def withRecords[A](path: String, held: Option[Array[Byte]], label: String)(
+      body: Iterator[IndexedSeq[String]] => A
+  ): A =
+    val format =
+      if path.toLowerCase.contains(".tsv") then
+        TSV.quoted
+      else
+        CSV
+    val ragged = format.withRaggedRows()
+    val reader =
+      held.orElse(Option.when(path.endsWith(".gz"))(SourceIO.readGzipAsBytes(path))) match
+        case Some(bytes) =>
+          ragged.recordReader(CSVReader.decodeUTF8(Iterator.single(bytes)))
+        case None =>
+          ragged.readFileRecords(IOPath.parse(path))
+    try
+      var n = 0
+      body(
+        reader.filter { r =>
+          if (n & 4095) == 0 then
+            QueryToken.check()
+          n += 1
+          !(r.size == 1 && r.head.isEmpty)
+        }
+      )
+    catch
+      case e: TextParseException =>
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(s"Can't read CSV file '${label}': ${e.getMessage}", e)
+    finally
+      reader.close()
 
-  /** Interpret an unquoted CSV cell: empty as NULL, then integer, double, boolean, or string */
+  end withRecords
+
+  /** Interpret a CSV cell: empty as NULL, then integer, double, boolean, or string */
   def typed(s: String): Any =
     if s == null || s.isEmpty then
       null
-    else if s.matches("-?\\d{1,18}") then
+    else if !mayBeValue(s.charAt(0)) then
+      s
+    else if isLong(s) then
       s.toLong
-    else if s.matches("-?(\\d+\\.\\d*|\\.\\d+)([eE][-+]?\\d+)?") then
+    else if isDouble(s) then
       s.toDouble
     else if s.equalsIgnoreCase("true") then
       true
@@ -308,48 +373,59 @@ object CsvSource:
     else
       s
 
-  /** RFC 4180 records */
-  def parse(text: String, delimiter: Char): Seq[Seq[String]] =
-    val records    = Seq.newBuilder[Seq[String]]
-    var fields     = mutable.ArrayBuffer.empty[String]
-    val cur        = StringBuilder()
-    var inQuote    = false
-    var i          = 0
-    var numRecords = 0
-    while i < text.length do
-      val c = text.charAt(i)
-      if inQuote then
-        if c == '"' then
-          if i + 1 < text.length && text.charAt(i + 1) == '"' then
-            cur.append('"')
-            i += 1
-          else
-            inQuote = false
-        else
-          cur.append(c)
-      else if c == '"' then
-        inQuote = true
-      else if c == delimiter then
-        fields += cur.toString
-        cur.clear()
-      else if c == '\n' || c == '\r' then
-        if c == '\r' && i + 1 < text.length && text.charAt(i + 1) == '\n' then
-          i += 1
-        fields += cur.toString
-        cur.clear()
-        records += fields.toSeq
-        fields = mutable.ArrayBuffer.empty[String]
-        numRecords += 1
-        if (numRecords & 4095) == 0 then
-          QueryToken.check()
-      else
-        cur.append(c)
-      i += 1
-    if cur.nonEmpty || fields.nonEmpty then
-      fields += cur.toString
-      records += fields.toSeq
-    records.result()
+  // Whether a cell starting with `c` can be a number or a boolean
+  private def mayBeValue(c: Char): Boolean =
+    (c >= '0' && c <= '9') || c == '-' || c == '.' || c == 't' || c == 'T' || c == 'f' || c == 'F'
 
-  end parse
+  // -?(\d+\.\d*|\.\d+)([eE][-+]?\d+)?
+  private def isDouble(s: String): Boolean =
+    def digitsFrom(i: Int): Int =
+      var j = i
+      while j < s.length && s.charAt(j) >= '0' && s.charAt(j) <= '9' do
+        j += 1
+      j
+    val start =
+      if s.charAt(0) == '-' then
+        1
+      else
+        0
+    val intEnd = digitsFrom(start)
+    if intEnd >= s.length || s.charAt(intEnd) != '.' then
+      false
+    else
+      val fracEnd = digitsFrom(intEnd + 1)
+      if intEnd == start && fracEnd == intEnd + 1 then
+        false
+      else if fracEnd == s.length then
+        true
+      else if s.charAt(fracEnd) != 'e' && s.charAt(fracEnd) != 'E' then
+        false
+      else
+        val sign =
+          if fracEnd + 1 < s.length &&
+            (s.charAt(fracEnd + 1) == '-' || s.charAt(fracEnd + 1) == '+')
+          then
+            fracEnd + 2
+          else
+            fracEnd + 1
+        val expEnd = digitsFrom(sign)
+        expEnd > sign && expEnd == s.length
+
+  end isDouble
+
+  // -?\d{1,18}
+  private[catalog] def isLong(s: String): Boolean =
+    val start =
+      if s.charAt(0) == '-' then
+        1
+      else
+        0
+    val digits = s.length - start
+    digits >= 1 && digits <= 18 && {
+      var i = start
+      while i < s.length && s.charAt(i) >= '0' && s.charAt(i) <= '9' do
+        i += 1
+      i == s.length
+    }
 
 end CsvSource
