@@ -45,7 +45,13 @@ class UniTerminal(workEnv: WorkEnv, io: TerminalIO) extends REPLTerminal:
         s"  ${WvletREPL.Color.GRAY}│${WvletREPL.Color.RESET} "
       )
       // Ctrl-J accepts the line by default. Free it for the Ctrl-J chords of the REPL
-      .withKeyMap(KeyMap.emacs.unbind("^J"))
+      .withKeyMap(
+        KeyMap
+          .emacs
+          .unbind("^J")
+          .bind("^P", LineAction.UpLineOrHistory)
+          .bind("^N", LineAction.DownLineOrHistory)
+      )
     keyBindings.foldLeft(base) { case (c, (keys, action)) =>
       c.bind(keys, action)
     }
