@@ -271,9 +271,12 @@ jobs:
   vscode:
     name: VS Code
     uses: ./.github/workflows/vscode-extension.yml
+    # The called workflow's publish job requests id-token; it is skipped here and its environment
+    # admits only v* tags and main.
     permissions:
       contents: read
       pull-requests: read
+      id-token: write
   # The only required status check in the main ruleset. It fails when any job above failed or
   # was cancelled; jobs skipped by a path filter count as passing. Add new PR jobs to `needs`.
   ci_passed:
