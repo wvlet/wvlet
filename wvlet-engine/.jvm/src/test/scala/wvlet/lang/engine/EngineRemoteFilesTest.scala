@@ -379,7 +379,6 @@ class EngineRemoteFilesTest extends UniTest:
       "@/d/*.csv",
       "@/d/a.csv.zst",
       "@/d/a.txt",
-      "@/d/v1.metadata.json",
       "@/d/*.parquet",
       "@/d/{a,b}.parquet",
       "@/d/a.PARQUET",

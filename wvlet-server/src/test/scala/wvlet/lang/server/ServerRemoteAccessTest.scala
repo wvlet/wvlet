@@ -145,6 +145,9 @@ class ServerRemoteAccessTest extends UniTest:
     "http://169.254.169.254/latest/x.parquet",
     s"${url}/x.csv",
     s"${url}/x.json",
+    s"${url}/t/metadata/v1.metadata.json",
+    s"${url}/t",
+    "s3://bucket/t",
     "file:///etc/x.parquet"
   )
 
@@ -178,12 +181,21 @@ class ServerRemoteAccessTest extends UniTest:
       WvletServerConfig(allowRemote = Seq(s"${url}/open/", "s3://open/")).remoteAccessPolicy
     )
     requests.set(0)
-    Seq(s"from '${url}/open/x.parquet'", "from 's3://open/x.parquet'").foreach { q =>
+    Seq(
+      s"from '${url}/open/x.parquet'",
+      "from 's3://open/x.parquet'",
+      s"from '${url}/open/t/metadata/v1.metadata.json'"
+    ).foreach { q =>
       run(engine, q)._2.errors.head.statusCode shouldBe StatusCode.FILE_NOT_FOUND
     }
     requests.get > 0 shouldBe true
     requests.set(0)
-    Seq(s"from '${url}/openx/x.parquet'", "from 's3://open2/x.parquet'").foreach { q =>
+    Seq(
+      s"from '${url}/openx/x.parquet'",
+      "from 's3://open2/x.parquet'",
+      s"from '${url}/openx/t'",
+      "from 's3://open2/t'"
+    ).foreach { q =>
       run(engine, q)._2.errors.head.statusCode shouldBe StatusCode.PERMISSION_DENIED
     }
     requests.get shouldBe 0

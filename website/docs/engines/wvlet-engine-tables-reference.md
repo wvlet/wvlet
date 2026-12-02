@@ -54,12 +54,15 @@ Options of `save to '<path>' with`:
 
 ## Remote files
 
-The JVM, Native, and Node.js builds read a single Parquet, CSV, or JSON file on https or S3, in queries and in `tables`. Of a Parquet file they fetch only the parts a query needs, so the server must support range requests.
+The JVM, Native, and Node.js builds read a single Parquet, CSV, or JSON file, or an Iceberg table, on https or S3, in queries and in `tables`. Of a Parquet file they fetch only the parts a query needs, so the server must support range requests.
 
 - Credentials are never read from a Wvlet profile. S3 uses those the AWS CLI would use.
 - Plain `http://` is read only from localhost, and URLs with a query string (such as presigned URLs) aren't supported.
 - A query fails rather than mixing two versions of a file that changes while it runs, if the server sends a strong ETag, as S3 does. Otherwise, some changes can go unnoticed.
-- Globs (`s3://bucket/dir/*.parquet`) and Iceberg `metadata.json` files are readable on S3, but slower than single files, and without the check for files that change.
+- Globs (`s3://bucket/dir/*.parquet`) are readable on S3, but slower than single files, and without the check for files that change.
+- An Iceberg table is read by the URL of a metadata file (`…/table/metadata/v3.metadata.json`), or of its folder. On https, a folder needs `metadata/version-hint.text`, as a web server lists nothing; on S3 (`s3://bucket/table`), any table folder works. A query reads one snapshot of the table, even if it is committed to while the query runs.
+- Of an Iceberg table, only files under its folder are read. Data files are read by ranges; their footers are read for the schema, so a table of many files starts slowly. On https, a table may have 1,000 files, a metadata, manifest, or delete file 64 MB (15 MB on Node.js), and all of these 256 MB.
+- An S3 folder is read as an Iceberg table only: not as a Delta table or a folder of Parquet files. Use a glob for those.
 - CSV and JSON files (`.csv`, `.tsv`, `.json`, `.jsonl`, `.ndjson`, also with `.gz`) are downloaded whole, once per query, and need no range requests. A file may have 64 MB (15 MB on Node.js), and 256 MB after gunzip.
 - The columns of a remote file have no types at compile time: cast one to call its methods (`select (x::double).sqrt`).
 - A [server](../usage/remote-server.md#remote-files) reads remote files only where its operator allows them.

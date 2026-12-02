@@ -212,8 +212,8 @@ object RemoteFiles:
           unsupported("a glob on https is")
         else if !RemoteCall.canRequest && !isSingle then
           unsupported("on https, files other than .parquet are")
-        else if !isSingle && !isText then
-          unsupported("on https, files other than Parquet, CSV, and JSON are")
+        else if !isSingle && !isText && !IcebergUrls.isTableUrl(path) then
+          unsupported("on https, files other than Parquet, CSV, JSON, and Iceberg tables are")
       case "s3" | "gs" | "az" | "azure" =>
         if (isSingle || isText) && loc.scheme != "s3" then
           unsupported(s"single files on ${loc.scheme}:// are")
@@ -238,6 +238,13 @@ object RemoteFiles:
     val loc = validate(path)
     val key = RemoteFile.Key(loc.display, Option.when(!loc.isHttp)(s3))
     HeldFiles.open(path, key).getOrElse(openRemote(loc, s3, key))
+
+  /** A data file of an Iceberg table on https, pinned to its current version */
+  private[catalog] def openTableFile(loc: RemoteLocation): RemoteFile = openRemote(
+    RemoteAccess.check(loc),
+    S3Settings.default,
+    RemoteFile.Key(loc.display, None)
+  )
 
   private def openRemote(loc: RemoteLocation, s3: S3Settings, key: RemoteFile.Key): RemoteFile =
     val now   = VersionClock.nanoTime()
@@ -288,29 +295,17 @@ object RemoteFiles:
       RemoteHttp.rangeBody(loc, version, resp, offset, length)
 
   /**
-    * A glob or folder of Parquet files, or an Iceberg or Delta table, on an object store. Its
-    * metadata may name files anywhere, so the store checks every object it is asked for. A URL
-    * opens only as a table that is held ([[HeldTable]])
+    * A glob of Parquet files on an object store, or an Iceberg table on https or S3, as one query
+    * reads it ([[RemoteTable]]). Its metadata may name files anywhere, so the store checks every
+    * object it is asked for. A table that the host downloaded opens as it is held ([[HeldTable]])
     */
-  private[catalog] def openDataset(
-      path: String,
-      s3: S3Settings,
-      options: ParquetDatasetOptions
-  ): ParquetDataset =
-    val loc = validate(path)
+  private[catalog] def openDataset(path: String, table: => RemoteTable): ParquetDataset =
+    validate(path)
     HeldFiles.table(path) match
       case Some(t) =>
-        Parquet.dataset(t.store, t.metadataUrl, options)
+        Parquet.dataset(t.store, t.metadataUrl, ParquetDatasetOptions.default)
       case None =>
-        val store =
-          loc.scheme match
-            case "s3" =>
-              ObjectStore.s3(RemoteS3.config(s3))
-            case "gs" =>
-              ObjectStore.gcs()
-            case _ =>
-              ObjectStore.azure()
-        Parquet.dataset(GuardedStore(store), path, options)
+        table.open()
 
   /**
     * The error of a query for a dataset that can't be read, with nothing a store said. uni wraps
@@ -320,8 +315,10 @@ object RemoteFiles:
     val loc = RemoteLocation.parse(path)
     e match
       case p: ParquetException
-          if (loc.path.endsWith(".metadata.json") || HeldFiles.isTable(path)) &&
-            p.getCause == null =>
+          if (
+            loc.path.endsWith(".metadata.json") || HeldFiles.isTable(path) ||
+              IcebergUrls.isS3Folder(path)
+          ) && p.getCause == null =>
         StatusCode
           .NOT_IMPLEMENTED
           .newException(

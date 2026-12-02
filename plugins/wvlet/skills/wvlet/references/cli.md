@@ -45,7 +45,8 @@
   TPC-DS tables; values differ from `dbgen` / `dsdgen`'s, so don't compare answers with
   official ones. `wvlet server --tpch` does the same for TPC-H. With no setting, `from tpch.sf1.lineitem`
   or `tpcds.tiny.store_sales` reads them too (schema `tiny` is scale factor 0.01, `sf<n>` is n).
-- The wvlet engine also reads single Parquet, CSV, and JSON files on https and S3 (`from 's3://bucket/x.parquet'`),
+- The wvlet engine also reads single Parquet, CSV, and JSON files and Iceberg tables on https and S3
+  (`from 's3://bucket/x.parquet'`; a table by its `metadata.json` URL or folder, on https only with `metadata/version-hint.text`),
   with the AWS CLI's credentials; a `wvlet` connector's `s3Region`, `s3Endpoint`, `s3PathStyle`,
   and `s3Anonymous` override the AWS environment. CSV and JSON files (up to 64 MB) are read whole. No presigned URLs or
   remote writes.
