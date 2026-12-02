@@ -3,6 +3,7 @@ package wvlet.lang.compiler.analyzer.duckdb
 import wvlet.uni.control.Control.withResource
 import wvlet.lang.api.StatusCode
 import wvlet.lang.compiler.Name
+import wvlet.lang.compiler.connector.JdbcDriver
 import wvlet.lang.compiler.connector.QueryResult
 import wvlet.lang.compiler.connector.QueryResultRow
 import wvlet.lang.model.DataType
@@ -13,32 +14,23 @@ import wvlet.lang.model.RelationType
 
 import java.io.File
 import java.sql.Connection
-import java.sql.DriverManager
 import java.sql.ResultSet
 
 /**
   * JVM DuckDB backend over the DuckDB JDBC driver. The driver is optional: wvlet-lang does not
-  * depend on it, and it is on the classpath only when added (to the CLI's lib folder by the user,
-  * or in tests). Without it, [[isAvailable]] and [[canExecute]] report `false`, like Native without
-  * libduckdb, and file references are left for the wvlet engine to read.
+  * depend on it, and it is available only when added to the classpath (e.g., the CLI's lib folder,
+  * or in tests) or installed by `wvlet install duckdb`. Without it, [[isAvailable]] and
+  * [[canExecute]] report `false`, like Native without libduckdb, and file references are left for
+  * the wvlet engine to read. Typing files never installs the driver.
   */
 trait DuckDBCompat:
-  private lazy val driverLoaded: Boolean =
-    try
-      Class.forName(DuckDBCompat.driverClassName)
-      true
-    catch
-      case _: ClassNotFoundException | _: LinkageError =>
-        false
+  private def driverLoaded: Boolean = JdbcDriver.duckdb.isAvailable
 
   def isAvailable: Boolean = driverLoaded
   def canExecute: Boolean  = driverLoaded
 
   /** Why DuckDB is unavailable */
-  def notAvailableMessage: String =
-    "DuckDB is not available: the DuckDB JDBC driver is not on the classpath. Copy the " +
-      "duckdb_jdbc jar into the lib folder of the portable CLI " +
-      "package: https://wvlet.org/wvlet/docs/usage/install#adding-duckdb-or-snowflake"
+  def notAvailableMessage: String = JdbcDriver.duckdb.notInstalled("DuckDB").getMessage
 
   def schemaOf(path: String): RelationType =
     if !File(path).isFile then
@@ -151,13 +143,8 @@ trait DuckDBCompat:
 
   private def withConnection[U](f: Connection => U): U = withResource(openConnection(None))(f)
 
-  private def openConnection(path: Option[String]): Connection =
-    if !driverLoaded then
-      throw StatusCode.CONNECTOR_NOT_INSTALLED.newException(notAvailableMessage)
-    DriverManager.getConnection(s"jdbc:duckdb:${path.getOrElse("")}")
+  private def openConnection(path: Option[String]): Connection = JdbcDriver
+    .duckdb
+    .connect(s"jdbc:duckdb:${path.getOrElse("")}")
 
 end DuckDBCompat
-
-object DuckDBCompat:
-  /** Class name of the DuckDB JDBC driver */
-  val driverClassName = "org.duckdb.DuckDBDriver"

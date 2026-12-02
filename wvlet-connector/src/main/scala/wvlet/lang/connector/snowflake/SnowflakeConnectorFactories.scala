@@ -13,14 +13,20 @@
  */
 package wvlet.lang.connector.snowflake
 
-import wvlet.lang.connector.ConnectorDriver
+import wvlet.lang.compiler.connector.JdbcDriver
 import wvlet.lang.connector.ConnectorFactory
 import wvlet.lang.connector.ConnectorFactoryProvider
 
-/** Registers the Snowflake connector when the Snowflake JDBC driver is on the classpath */
+/**
+  * Registers the Snowflake connector when the Snowflake JDBC driver is on the classpath or
+  * installed
+  */
 class SnowflakeConnectorFactories extends ConnectorFactoryProvider:
   override def factories: Seq[ConnectorFactory] =
-    if ConnectorDriver.snowflake.isAvailable then
-      Seq(SnowflakeConnectorFactory)
+    if JdbcDriver.snowflake.isAvailable then
+      SnowflakeConnectorFactories.all
     else
       Nil
+
+object SnowflakeConnectorFactories:
+  val all: Seq[ConnectorFactory] = Seq(SnowflakeConnectorFactory)

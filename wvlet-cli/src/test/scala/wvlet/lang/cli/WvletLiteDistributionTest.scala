@@ -33,7 +33,8 @@ class WvletLiteDistributionTest extends UniTest:
     val workEnv  = WorkEnv()
     val provider = ConnectorProvider(
       workEnv,
-      factories = Seq(TrinoConnectorFactory, SlackConnectorFactory, WvletEngineConnectorFactory)
+      factories = Seq(TrinoConnectorFactory, SlackConnectorFactory, WvletEngineConnectorFactory),
+      installDrivers = false
     )
     Control.withResource(
       WvletCompiler(

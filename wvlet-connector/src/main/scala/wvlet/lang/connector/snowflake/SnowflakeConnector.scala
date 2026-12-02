@@ -17,12 +17,12 @@ import wvlet.lang.catalog.SQLFunction
 import wvlet.uni.control.Control
 import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.compiler.connector.JdbcDriver
 import wvlet.lang.model.DataType
 import wvlet.lang.connector.*
 import wvlet.uni.log.LogSupport
 
 import java.sql.Connection
-import java.sql.DriverManager
 import java.util.Properties
 
 /**
@@ -121,9 +121,6 @@ class SnowflakeConnector(val config: SnowflakeConfig, workEnv: WorkEnv)
     extends DBConnector(DBType.Snowflake, workEnv)
     with LogSupport:
 
-  // Load Snowflake JDBC driver
-  Class.forName(ConnectorDriver.snowflake.className)
-
   private[connector] override lazy val newConnection: DBConnection =
     // Snowflake JDBC URL format:
     // jdbc:snowflake://<account>.snowflakecomputing.com/?warehouse=<warehouse>&db=<database>&schema=<schema>
@@ -131,7 +128,7 @@ class SnowflakeConnector(val config: SnowflakeConfig, workEnv: WorkEnv)
 
     trace(s"Connecting to Snowflake: ${jdbcUrl}")
 
-    DBConnection(DriverManager.getConnection(jdbcUrl, config.jdbcProperties))
+    DBConnection(JdbcDriver.snowflake.connect(jdbcUrl, config.jdbcProperties))
 
   override def close(): Unit = Control.closeResources(newConnection)
 

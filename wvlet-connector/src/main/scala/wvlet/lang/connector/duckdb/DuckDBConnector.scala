@@ -23,10 +23,10 @@ import wvlet.lang.model.DataType
 import wvlet.lang.model.DataType.NamedType
 import wvlet.lang.compiler.analyzer.duckdb.DuckDB as DuckDBFacade
 import wvlet.lang.compiler.analyzer.duckdb.DuckDBSqlConnector
+import wvlet.lang.compiler.connector.JdbcDriver
 import wvlet.lang.compiler.connector.QueryHandle
 import wvlet.lang.compiler.connector.SqlConnector
 import wvlet.lang.compiler.query.QueryProgressMonitor
-import wvlet.lang.connector.ConnectorDriver
 import wvlet.lang.connector.ThreadUtil
 import wvlet.lang.connector.DBConnection
 import wvlet.lang.connector.DBConnector
@@ -37,7 +37,6 @@ import wvlet.uni.weaver.codec.PrimitiveWeaver.given
 
 import java.lang.reflect.InvocationTargetException
 import java.sql.Connection
-import java.sql.DriverManager
 import java.sql.SQLException
 import java.util.concurrent.atomic.AtomicBoolean
 import scala.util.Try
@@ -132,8 +131,7 @@ class DuckDBConnector(
 
   override private[connector] def newConnection: DBConnection =
     // For in-memory DuckDB, the connection will be created only once
-    Class.forName(ConnectorDriver.duckdb.className)
-    DBConnection(DriverManager.getConnection("jdbc:duckdb:"))
+    DBConnection(JdbcDriver.duckdb.connect("jdbc:duckdb:"))
 
   // The in-process DuckDB catalog is always named memory
   override def defaultCatalogName: Option[String] = Some("memory")

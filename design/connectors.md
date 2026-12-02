@@ -5,14 +5,17 @@ This page owns how query execution reaches a database.
 ## Modules
 
 - `wvlet-connector` holds the `Connector` interface, the ServiceLoader factory registry, and the Trino, Slack, DuckDB, and Snowflake connectors.
-- `duckdb_jdbc` and `snowflake-jdbc` are `Provided` dependencies of `wvlet-connector`: not on dependents' runtime classpath, not transitive in its POM. Each driver's `ConnectorFactoryProvider` registers its connectors only when `ConnectorDriver.isAvailable` finds the driver class.
-- The JVM CLI ships as one pack, `cli` (`wvlet-cli-<version>.tar.gz`, also the base of the Homebrew formula), without the drivers. Users opt in by copying a driver jar into the pack's `lib/` (the portable pack: the jlink'd runtimes lack `java.rmi` and `jdk.httpserver`, which snowflake-jdbc needs).
+- `duckdb_jdbc` and `snowflake-jdbc` are `Provided` dependencies of `wvlet-connector`: not on dependents' runtime classpath, not transitive in its POM. Each driver's `ConnectorFactoryProvider` registers its connectors only when `JdbcDriver.isAvailable`.
+- The JVM CLI ships as one pack, `cli` (`wvlet-cli-<version>.tar.gz`, also the base of the Homebrew formula), without the drivers. `JdbcDriver` (wvlet-lang JVM) finds a driver on the classpath (e.g., a jar in the pack's `lib/`) or as `~/.wvlet/drivers/<artifact>/<version>/<jar>` (`WVLET_DRIVER_DIR`), loaded in one `URLClassLoader` per driver for the life of the JVM (DuckDB's native library binds to one loader).
+- A connector whose driver is missing installs it on first use: `ConnectorProvider` calls `ConnectorFactoryRegistry.installFactories`, which downloads the pinned version from Maven Central (`WVLET_MAVEN_REPO`) and checks the SHA-256 that build.sbt pins (`DUCKDB_JDBC_SHA256`, `SNOWFLAKE_JDBC_SHA256`, generated into `JdbcDriverVersions`). `WVLET_NO_DRIVER_INSTALL` turns it off; `wvlet server` turns it off unless `--allow-driver-install`. `wvlet install <name>` installs explicitly. Compiling and DuckDB file typing (`DuckDBCompat`) never install.
+- The jlink'd runtimes include `java.rmi`, `jdk.httpserver`, and `jdk.jfr` for the drivers, which jdeps can't see in `lib/`.
 - `type: wvlet` without a host runs the in-process engine (`wvlet-engine`); with a host it is a remote Wvlet server. It is the default for `wvlet run`, the REPL, `wvlet build`, and `wvlet flow`; `wvlet compile` defaults to DuckDB's SQL, since it prints SQL for another engine. A statement the engine can't run fails with its error: nothing is retried on DuckDB. The engine isn't a SQL `DBConnector`, since re-parsing generated SQL into plans loses information: code that runs on both takes a `Connector`, or `FlowStageEngine` for flow stages.
 
 ## Rules
 
 - A new connector module registers a `ConnectorFactoryProvider` class in `META-INF/services/wvlet.lang.connector.ConnectorFactoryProvider`.
-- Code that loads without its driver must not reference driver classes (`DuckDBConnector` calls `DuckDBConnection.duplicate()` reflectively); load drivers by `ConnectorDriver.className`.
+- Code that loads without its driver must not reference driver classes (`DuckDBConnector` calls `DuckDBConnection.duplicate()` reflectively); connect through `JdbcDriver.connect`, not `DriverManager`, which rejects drivers from a loader the caller can't see.
+- Bumping `DUCKDB_JDBC_VERSION` or `SNOWFLAKE_JDBC_VERSION` needs the jar's new SHA-256 in build.sbt; `JdbcDriverTest` fails until it matches.
 - Never bundle an optional driver in the CLI pack; `cli`, `runner`, `spec`, and `server` depend on drivers only in Test scope.
 - Tests that need DuckDB as an oracle depend on `duckdb_jdbc` in Test scope.
 - Trino connector tests need JDK 25+.

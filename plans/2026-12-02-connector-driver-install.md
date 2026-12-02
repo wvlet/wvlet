@@ -15,10 +15,10 @@ DuckDB and Snowflake support should need only their JDBC driver jar, and the JVM
 
 ## PR 2: download drivers on demand (JVM CLI)
 
-- Build-time resource listing each driver's pinned version and SHA-256 (from `DUCKDB_JDBC_VERSION`, `SNOWFLAKE_JDBC_VERSION`).
-- `DriverInstaller` downloads to `~/.wvlet/drivers/<name>/<version>/`, verifies the hash, and exposes one shared `URLClassLoader` (DuckDB's native library can load in only one loader).
+- Generated `JdbcDriverVersions` listing each driver's pinned version and SHA-256 (from `DUCKDB_JDBC_VERSION`, `SNOWFLAKE_JDBC_VERSION`).
+- `JdbcDriver` downloads to `~/.wvlet/drivers/<name>/<version>/`, verifies the hash, and exposes one shared `URLClassLoader` (DuckDB's native library can load in only one loader).
 - Connectors and `DuckDBCompat` open connections with `Driver.connect` from that loader instead of `DriverManager`, which rejects drivers from loaders the caller can't see.
-- `ConnectorFactoryRegistry` installs a missing driver the first time a connector type needs it (profile default, `use connector`, `from <connector>.x`, model `engine`), printing one line with the size. Off switch: profile `autoInstallConnectors: false` and a CLI flag; `wvlet server` is off by default.
-- `wvlet install duckdb|snowflake` (and `--list`) for pre-provisioning images and CI.
-- Add `java.rmi` and `jdk.httpserver` to the jlink runtime so Snowflake works on the Homebrew CLI.
+- `ConnectorFactoryRegistry` installs a missing driver the first time a connector type needs it (profile default, `use connector`, `from <connector>.x`, model `engine`), printing one line with the size. Off switch: the `WVLET_NO_DRIVER_INSTALL` environment variable (one switch for CI and air-gapped machines, instead of a profile option); `wvlet server` is off unless `--allow-driver-install`.
+- `wvlet install duckdb|snowflake` for pre-provisioning images and CI; `wvlet install` with no name lists the drivers.
+- Add `java.rmi`, `jdk.httpserver`, and `jdk.jfr` (jdeps on both drivers) to the jlink runtime so Snowflake works on the Homebrew CLI.
 - Docs: install page, `for-ai-agents.md`, the bundled skill (new CLI command).

@@ -1,6 +1,6 @@
 # Snowflake
 
-Wvlet supports connecting to Snowflake databases via JDBC. On the JVM CLI, the Snowflake connector is opt-in; see [Adding DuckDB or Snowflake](../usage/install.md#adding-duckdb-or-snowflake).
+Wvlet supports connecting to Snowflake databases via JDBC. On the JVM CLI, the Snowflake JDBC driver is downloaded the first time you use Snowflake; see [Adding DuckDB or Snowflake](../usage/install.md#adding-duckdb-or-snowflake).
 
 ## Connecting to Snowflake
 

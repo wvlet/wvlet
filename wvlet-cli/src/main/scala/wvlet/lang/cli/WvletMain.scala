@@ -1,19 +1,24 @@
 package wvlet.lang.cli
 
 import wvlet.uni.cli.launcher.Launcher
+import wvlet.uni.cli.launcher.argument
 import wvlet.uni.cli.launcher.command
 import wvlet.uni.design.Design
 import wvlet.uni.log.LogLevel
+import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.Profile
 import wvlet.lang.cli.WvletMain.isInSbt
 import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.compiler.connector.JdbcDriver
 import wvlet.lang.runner.FlowExecutionResult
 import wvlet.lang.runner.ModelBuildPlan
 import wvlet.lang.runner.QueryResult
 import wvlet.lang.runner.connector.ConnectorProvider
 import wvlet.lang.server.WvletServer
 import wvlet.lang.server.WvletServerConfig
+
+import java.nio.file.Files
 
 object WvletMain:
   private def launcher: Launcher = Launcher
@@ -66,9 +71,44 @@ end WvletMain
 /**
   * The JVM `wvlet` command: the commands shared with the npm and Native distributions
   * ([[WvletCliCommands]]), run with the JVM connectors (`build` runs on the flow executor), plus
-  * the JVM-only `server`, `flow`, and `catalog` commands
+  * the JVM-only `server`, `flow`, `catalog`, and `install` commands
   */
 class WvletMain(opts: WvletCliGlobalOption) extends WvletCliCommands:
+
+  @command(description =
+    "Install the JDBC driver of a connector (duckdb, snowflake), or list the drivers with no name"
+  )
+  def install(
+      @argument(description = "Driver to install: duckdb or snowflake")
+      name: Option[String] = None
+  ): Unit = handleError {
+    name match
+      case None =>
+        JdbcDriver
+          .all
+          .foreach { d =>
+            val jar    = d.installedJar()
+            val status =
+              if Files.isRegularFile(jar) then
+                s"installed: ${jar}"
+              else if d.isAvailable then
+                "on the classpath"
+              else
+                "not installed"
+            println(s"${d.name}\t${d.artifactId} ${d.version}\t${status}")
+          }
+      case Some(n) =>
+        val d = JdbcDriver
+          .find(n)
+          .getOrElse {
+            throw StatusCode
+              .INVALID_ARGUMENT
+              .newException(
+                s"Unknown driver: ${n}. Available: ${JdbcDriver.all.map(_.name).mkString(", ")}"
+              )
+          }
+        println(JdbcDriver.install(d))
+  }
 
   @command(description = "Start the wvlet server and its web UI")
   def server(serverConfig: WvletServerConfig): Unit =
