@@ -55,6 +55,13 @@ class SharedREPLTest extends UniTest:
     }
   }
 
+  test("move between lines of a multi-line query with Ctrl-P and Ctrl-N") {
+    // Ctrl-P, Ctrl-A, Ctrl-K: rewrite the first line, then Ctrl-N, Ctrl-E: go back to the end
+    runRepl("select 1 as x,\r2 as y;\u0010\u0001\u000bselect 7 as x,\u000e\u0005\r").map { r =>
+      r.screen.replace("\r", "") shouldContain "wv> select 7 as x,\n  │ 2 as y;"
+    }
+  }
+
   test("save inputs to the history file") {
     runRepl("select 4 as saved;\r").map { r =>
       val history = IO.path(WorkEnv(path = r.workFolder).cacheFolder, UniTerminal.HistoryFileName)
