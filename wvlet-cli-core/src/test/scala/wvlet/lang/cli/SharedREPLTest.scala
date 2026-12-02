@@ -63,10 +63,12 @@ class SharedREPLTest extends UniTest:
   }
 
   test("run a shell command with !") {
-    runRepl("! echo hello-from-shell\r", "!echo no-space | cat\r").map { r =>
-      r.screen shouldContain "\nhello-from-shell"
-      r.screen shouldContain "\nno-space"
-    }
+    runRepl("! echo hello-from-shell\r", "!echo no-space | cat\r", "! echo keep-semicolon\\;\r")
+      .map { r =>
+        r.screen shouldContain "\nhello-from-shell"
+        r.screen shouldContain "\nno-space"
+        r.screen shouldContain "\nkeep-semicolon;"
+      }
   }
 
   test("save inputs to the history file") {

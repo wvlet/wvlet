@@ -309,7 +309,7 @@ class WvletREPL(runner: ScriptRunner, terminal: REPLTerminal) extends AutoClosea
     try
       cmd match
         case _ if trimmedLine.startsWith("!") =>
-          runShellCommand(trimmedLine.stripPrefix("!").trim)
+          runShellCommand(line.trim.stripPrefix("!").trim)
           true
         case "exit" | "quit" =>
           false
