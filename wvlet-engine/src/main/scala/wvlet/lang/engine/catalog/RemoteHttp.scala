@@ -231,8 +231,18 @@ private[catalog] object RemoteHttp:
       case _: RemoteTooLargeException =>
         throw failed(from, s"asked for ${length} bytes at ${offset}, but got more")
 
-  /** The whole file at `loc`, which needs no range requests */
-  def download(loc: RemoteLocation, max: Int, onBytes: Int => Unit): Array[Byte] =
+  /**
+    * The whole file at `loc`, which needs no range requests
+    *
+    * @param what
+    *   what the file is, for the error of one larger than `max`
+    */
+  def download(
+      loc: RemoteLocation,
+      max: Int,
+      onBytes: Int => Unit,
+      what: String = TextFile
+  ): Array[Byte] =
     val (r, _) =
       try
         follow(
@@ -244,14 +254,14 @@ private[catalog] object RemoteHttp:
               throw failed(loc, "the server compresses it (Content-Encoding)")
             if r.header("Content-Length").flatMap(_.trim.toLongOption).exists(_ > max) then
               if r.isSuccessful then
-                throw tooLarge(loc, max)
+                throw tooLarge(loc, max, what)
             Some(max)
           ,
           onBytes
         )
       catch
         case _: RemoteTooLargeException =>
-          throw tooLarge(loc, max)
+          throw tooLarge(loc, max, what)
     if r.statusCode != 200 then
       throw status(loc, r.statusCode)
     val bytes = r.contentAsBytes.getOrElse(Array.emptyByteArray)
@@ -260,11 +270,18 @@ private[catalog] object RemoteHttp:
       throw failed(loc, "the answer is incomplete")
     bytes
 
-  /** The error of a file that is larger than is read */
-  def tooLarge(loc: RemoteLocation, max: Int): WvletLangException = failed(
-    loc,
-    s"it is larger than ${max / 1024 / 1024} MB, the most that is read of a CSV or JSON file"
-  )
+  end download
+
+  private val TextFile = "a CSV or JSON file"
+
+  /** The error of a file that is larger than is read of `what` */
+  def tooLarge(loc: RemoteLocation, max: Int, what: String = TextFile): WvletLangException =
+    val size =
+      if max >= 1024 * 1024 then
+        s"${max / 1024 / 1024} MB"
+      else
+        s"${max} bytes"
+    failed(loc, s"it is larger than ${size}, the most that is read of ${what}")
 
   /** The bytes `[offset, offset + length)` in `r`, the answer to a ranged GET of `loc` */
   def rangeBody(

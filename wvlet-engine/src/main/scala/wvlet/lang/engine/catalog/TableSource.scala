@@ -262,7 +262,8 @@ class ParquetSource(
     val datasetFiles: Boolean = true,
     val partitionRowFilters: Boolean = true,
     val icebergRowGroups: Boolean = true,
-    val s3: S3Settings = S3Settings.default
+    val s3: S3Settings = S3Settings.default,
+    perQuery: Boolean = false
 ) extends TableSource:
   /** Whether `path` is on https or an object store, read as [[RemoteFiles]] allows */
   val isRemote: Boolean = RemoteAccess.isRemote(path)
@@ -277,9 +278,25 @@ class ParquetSource(
   // The source whose version this one reads, when a query reads one file under several names
   private var pinnedBy: ParquetSource = null
 
+  // The snapshot of a remote dataset that this source reads, for its whole life
+  private lazy val queryTable: RemoteTable =
+    if pinnedBy == null then
+      RemoteTable(path, s3)
+    else
+      pinnedBy.queryTable
+
+  /** The remote dataset, of this query's snapshot when this source is the query's own */
+  private def openRemoteDataset(): ParquetDataset = ParquetSource.openRemoteDataset(
+    path,
+    if perQuery then
+      queryTable
+    else
+      RemoteTable(path, s3)
+  )
+
   /** This source, reading the version that `other` (of the same path) does */
   private[engine] def sharing(other: ParquetSource): ParquetSource =
-    val s = ParquetSource(name, path, other.footerCache, declaredKeys, s3 = s3)
+    val s = ParquetSource(name, path, other.footerCache, declaredKeys, s3 = s3, perQuery = true)
     s.pinnedBy = other
     s
 
@@ -296,12 +313,12 @@ class ParquetSource(
       ("parquet", path)
 
   /**
-    * A source in a catalog outlives a query, and one of a remote file reads one version: a query
-    * reads the file through a source of its own
+    * A source in a catalog outlives a query, and one of a remote file or table reads one version: a
+    * query reads it through a source of its own
     */
   def forQuery(cacheFooters: Boolean): ParquetSource =
-    if isRemote && isSingleFile then
-      ParquetSource(name, path, cacheFooters, declaredKeys, s3 = s3)
+    if isRemote then
+      ParquetSource(name, path, cacheFooters, declaredKeys, s3 = s3, perQuery = true)
     else
       this
 
@@ -469,7 +486,7 @@ class ParquetSource(
 
   /** This source without `folderFiles`: a folder is read through uni's dataset reader */
   lazy val withoutFolderFiles: ParquetSource =
-    if isSingleFile || !folderFiles then
+    if isSingleFile || isRemote || !folderFiles then
       this
     else
       ParquetSource(
@@ -486,7 +503,7 @@ class ParquetSource(
 
   /** This source without `datasetFiles`: an Iceberg table is read through uni's dataset reader */
   lazy val withoutDatasetFiles: ParquetSource =
-    if isSingleFile || !datasetFiles then
+    if isSingleFile || isRemote || !datasetFiles then
       this
     else
       ParquetSource(
@@ -503,7 +520,7 @@ class ParquetSource(
 
   /** This source without `partitionRowFilters`: a partitioned folder takes no row filter */
   lazy val withoutPartitionRowFilters: ParquetSource =
-    if isSingleFile || !folderFiles || !partitionRowFilters then
+    if isSingleFile || isRemote || !folderFiles || !partitionRowFilters then
       this
     else
       ParquetSource(
@@ -523,7 +540,7 @@ class ParquetSource(
     * dataset reader even when its files read as plain files
     */
   lazy val withoutIcebergRowGroups: ParquetSource =
-    if isSingleFile || !icebergRowGroups then
+    if isSingleFile || isRemote || !icebergRowGroups then
       this
     else
       ParquetSource(
@@ -553,7 +570,11 @@ class ParquetSource(
       try f.schema
       finally f.close()
     else
-      val ds = ParquetSource.openDataset(path, s3)
+      val ds =
+        if isRemote then
+          openRemoteDataset()
+        else
+          ParquetSource.openDataset(path)
       try
         ds.schema
       catch
@@ -1118,7 +1139,11 @@ class ParquetSource(
         case Some(it) =>
           it
         case None =>
-          val ds      = ParquetSource.openDataset(path, s3)
+          val ds =
+            if isRemote then
+              openRemoteDataset()
+            else
+              ParquetSource.openDataset(path)
           val batches = ds.readBatches(options).map(batch)
           ParquetSource.closing(
             if isRemote then
@@ -1461,13 +1486,13 @@ object ParquetSource:
     */
   def openDataset(path: String, s3: S3Settings = S3Settings.default): ParquetDataset =
     if RemoteAccess.isRemote(path) then
-      openRemoteDataset(path, s3)
+      openRemoteDataset(path, RemoteTable(path, s3))
     else
       openLocalDataset(path)
 
-  private def openRemoteDataset(path: String, s3: S3Settings): ParquetDataset =
+  private def openRemoteDataset(path: String, table: => RemoteTable): ParquetDataset =
     try
-      RemoteFiles.openDataset(path, s3, ParquetDatasetOptions.default)
+      RemoteFiles.openDataset(path, table)
     catch
       case e: Exception =>
         throw RemoteFiles.datasetError(path, e)

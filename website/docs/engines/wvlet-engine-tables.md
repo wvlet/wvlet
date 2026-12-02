@@ -23,12 +23,13 @@ wvlet run "from tpch.tiny.orders group by o_orderstatus agg _.count"
 
 ### Remote files
 
-Read a Parquet, CSV, or JSON file on https or S3 by its path:
+Read a Parquet, CSV, or JSON file, or an Iceberg table, on https or S3 by its path:
 
 ```wvlet
 from 'https://data.example.com/orders.parquet'
 from 's3://bucket/sales/orders.parquet'
 from 'https://raw.githubusercontent.com/mwaskom/seaborn-data/master/tips.csv'
+from 's3://bucket/warehouse/orders'
 ```
 
 S3 uses your AWS credentials (environment, profile, SSO, or role), so no keys go in a Wvlet profile. See [Remote files](wvlet-engine-tables-reference.md#remote-files) for S3-compatible services and public buckets.

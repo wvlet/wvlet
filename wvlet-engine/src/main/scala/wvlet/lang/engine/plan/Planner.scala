@@ -699,7 +699,7 @@ class Planner(
     }
     names.foreach(n => sharedScanReads.get(n).foreach(k => cteRefCounts(n) = cteRefCounts(n) + k))
 
-  // The source of each remote file of this query, so that all its scans read one version
+  // The source of each remote file or table of this query, so that all its scans read one version
   private val remoteSources = mutable.HashMap.empty[(String, S3Settings), ParquetSource]
 
   private val remoteTexts = mutable.HashMap.empty[(String, S3Settings), RemoteText.Source]
@@ -714,7 +714,7 @@ class Planner(
           else
             first.named(t)
         }
-      case p: ParquetSource if p.isRemote && p.isSingleFile =>
+      case p: ParquetSource if p.isRemote =>
         remoteSources.synchronized {
           val first = remoteSources.getOrElseUpdate(
             (p.path, p.s3),

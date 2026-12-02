@@ -150,7 +150,7 @@ class WvletEngine(
     val name     = file.split("[/\\\\]").last.takeWhile(_ != '.')
     if lower.endsWith(".parquet") || lower.contains("*.parquet") ||
       lower.endsWith(".metadata.json") || HeldFiles.isHeldTable(path) ||
-      SourceIO.isDirectory(resolved)
+      IcebergUrls.isTableUrl(path) || IcebergUrls.isS3Folder(path) || SourceIO.isDirectory(resolved)
     then
       Some(
         ParquetSource(name, resolved, optimizer.isEnabled(Optimization.ParquetFooterCache), s3 = s3)
