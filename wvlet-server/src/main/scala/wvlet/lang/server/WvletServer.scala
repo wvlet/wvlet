@@ -8,6 +8,7 @@ import wvlet.lang.api.v1.task.TaskApi
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.OS
 import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.compiler.connector.JdbcDriver
 import wvlet.lang.engine.exec.MemoryPool
 import wvlet.lang.runner.activity.{ItemStores, TaskQueue}
 import wvlet.lang.runner.connector.ConnectorProvider
@@ -100,7 +101,13 @@ case class WvletServerConfig(
       description =
         "Let queries read remote files under this prefix (e.g. s3://bucket/sales/ or https://data.example.com/). Repeatable. default: none"
     )
-    allowRemote: Seq[String] = Nil
+    allowRemote: Seq[String] = Nil,
+    @option(
+      prefix = "--allow-driver-install",
+      description =
+        "Let queries install a missing JDBC driver (duckdb, snowflake) on first use. default: off"
+    )
+    allowDriverInstall: Boolean = false
 ):
   lazy val workEnv: WorkEnv = WorkEnv(path = workDir)
 
@@ -333,6 +340,7 @@ object WvletServer extends LogSupport:
     // Before anything can run a query or open a connector's tables. A server's queries come from
     // others, so this is never undone for the life of the process
     RemoteAccess.setProcessPolicy(config.remoteAccessPolicy)
+    JdbcDriver.setAutoInstall(config.allowDriverInstall)
     if config.allowRemote.nonEmpty then
       info(s"Queries may read remote files under: ${config.remoteAccessPolicy}")
     // Bind the actual port that was acquired so downstream consumers of

@@ -26,23 +26,28 @@ Without Homebrew, for example on Windows, download a package from the [release p
 
 ### Adding DuckDB or Snowflake
 
-The [DuckDB](../engines/duckdb.md) and [Snowflake](../engines/snowflake.md) connectors are opt-in: they work once their JDBC driver is on the classpath. Download the portable package `wvlet-cli-(version).tar.gz`, which runs on your own JDK (17 or later; 25 or later for `wvlet server`), and copy the driver jar into its `lib` folder.
+The [DuckDB](../engines/duckdb.md) and [Snowflake](../engines/snowflake.md) connectors need a JDBC driver that `wvlet` does not bundle. The first time a query uses one (`-t duckdb`, a profile connector, or `use connector`), `wvlet` downloads its driver from Maven Central, checks it against the SHA-256 that this `wvlet` version pins, and prints one line:
 
-| Connector | JDBC driver |
-| --- | --- |
-| DuckDB | [`org.duckdb:duckdb_jdbc`](https://central.sonatype.com/artifact/org.duckdb/duckdb_jdbc) |
-| Snowflake | [`net.snowflake:snowflake-jdbc`](https://central.sonatype.com/artifact/net.snowflake/snowflake-jdbc) |
-
-Use the driver version that your `wvlet` was tested with: the `wvlet-connector` `.pom` file of the same version names it (`https://repo.wvlet.org/maven2/org/wvlet/lang/wvlet-connector_3/(version)/wvlet-connector_3-(version).pom`). For example, DuckDB:
-
-```bash
-VERSION="(version)"
-DRIVER="(driver version)"
-cd wvlet-cli-$VERSION/lib
-curl -fO https://repo1.maven.org/maven2/org/duckdb/duckdb_jdbc/$DRIVER/duckdb_jdbc-$DRIVER.jar
+```
+Installing the duckdb JDBC driver 2.0.1.0 (78 MB) into ~/.wvlet/drivers/duckdb_jdbc/2.0.1.0
 ```
 
-Homebrew and the platform packages aren't suited for this: their bundled Java runtime leaves out modules that the Snowflake driver needs, and `brew upgrade` replaces the `lib` folder.
+To install a driver ahead of time, for example in a Docker image or on CI, or to see what is installed:
+
+```bash
+wvlet install duckdb      # or snowflake
+wvlet install             # list the drivers and where they are
+```
+
+Drivers are kept per version, so upgrading `wvlet` keeps the ones you have, and a new driver version is downloaded only when `wvlet` moves to it.
+
+| Environment variable | Effect |
+| --- | --- |
+| `WVLET_NO_DRIVER_INSTALL=1` | Don't download on first use: a query that needs a missing driver fails with how to install it. `wvlet install` still works |
+| `WVLET_DRIVER_DIR` | Where drivers are installed (default: `~/.wvlet/drivers`) |
+| `WVLET_MAVEN_REPO` | A Maven Central mirror to download from (default: `https://repo1.maven.org/maven2`) |
+
+Without network access, copy the driver jar of the pinned version (`wvlet install` lists it) into `~/.wvlet/drivers/<artifact>/<version>/`, or into the `lib` folder of the portable package. A `wvlet server` installs no driver on first use unless started with `--allow-driver-install`, since its queries come from others.
 
 ## npm
 

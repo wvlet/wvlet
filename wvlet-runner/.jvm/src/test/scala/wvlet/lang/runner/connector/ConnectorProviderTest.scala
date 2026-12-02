@@ -74,9 +74,10 @@ class ConnectorProviderTest extends UniTest:
   }
 
   // The CLI leaves out the DuckDB and Snowflake drivers
-  private def liteProvider(): ConnectorProvider = ConnectorProvider(
+  private def liteProvider(installDrivers: Boolean = false): ConnectorProvider = ConnectorProvider(
     WorkEnv(),
-    factories = Seq(TrinoConnectorFactory, SlackConnectorFactory, WvletEngineConnectorFactory)
+    factories = Seq(TrinoConnectorFactory, SlackConnectorFactory, WvletEngineConnectorFactory),
+    installDrivers = installDrivers
   )
 
   test("should tell how to install a connector whose driver is missing") {
@@ -85,20 +86,31 @@ class ConnectorProviderTest extends UniTest:
       provider.isAvailable("duckdb") shouldBe false
       provider.isAvailable("hive") shouldBe false
       provider.isAvailable("wvlet") shouldBe true
-      for (tpe, driver) <- Seq(
-          "duckdb"    -> "duckdb_jdbc",
-          "generic"   -> "duckdb_jdbc",
-          "snowflake" -> "snowflake-jdbc"
+      for (tpe, driver, installName) <- Seq(
+          ("duckdb", "duckdb_jdbc", "duckdb"),
+          ("generic", "duckdb_jdbc", "duckdb"),
+          ("snowflake", "snowflake-jdbc", "snowflake")
         )
       do
         val exception = intercept[WvletLangException] {
           provider.getConnector(ConnectorConfig(name = "db", `type` = tpe))
         }
         exception.statusCode shouldBe StatusCode.CONNECTOR_NOT_INSTALLED
-        exception.message shouldContain s"The ${tpe} connector (for 'db') is not installed"
-        exception.message shouldContain s"Copy the ${driver} jar"
+        exception.message shouldContain
+          s"The ${tpe} connector (for 'db') needs the ${driver} JDBC driver"
+        exception.message shouldContain s"Run `wvlet install ${installName}`"
     finally
       provider.close()
+  }
+
+  test("should install a missing driver on first use") {
+    // The driver is on the test classpath, so installing it downloads nothing
+    val provider = liteProvider(installDrivers = true)
+    try
+      provider.getConnector(ConnectorConfig(name = "db", `type` = "duckdb")) shouldMatch {
+        case _: DuckDBConnector =>
+      }
+    finally provider.close()
   }
 
   test("should not fall back to DuckDB for unknown types without the DuckDB driver") {

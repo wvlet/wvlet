@@ -14,9 +14,13 @@ val AWS_SDK_VERSION        = "2.20.146"
 val SCALAJS_DOM_VERSION    = "2.8.1"
 val DUCKDB_JDBC_VERSION    = "2.0.1.0"
 val SNOWFLAKE_JDBC_VERSION = "4.4.1"
-val CAFFEINE_VERSION       = "3.3.1"
-val CUDF_VERSION           = "26.10.2"
-val SNAPPY_JAVA_VERSION    = "1.1.10.12"
+// SHA-256 of the driver jars on Maven Central, checked by `wvlet install`. Update with the
+// versions: JdbcDriverTest fails until they match
+val DUCKDB_JDBC_SHA256    = "3f55cea5cac918c8b4f0519be019f2323fffbdc482dfcd5f73f54189ba9ad5ce"
+val SNOWFLAKE_JDBC_SHA256 = "cb225d78ac10336669797dfef8588cffb7e3dae689f14120935831b1f6ba2709"
+val CAFFEINE_VERSION      = "3.3.1"
+val CUDF_VERSION          = "26.10.2"
+val SNAPPY_JAVA_VERSION   = "1.1.10.12"
 
 val SCALA_3 = IO.read(file("SCALA_VERSION")).trim
 // Uni releases are published to repo.wvlet.org first; Maven Central limits release frequency and size
@@ -304,11 +308,31 @@ lazy val lang = crossProject(JVMPlatform, JSPlatform, NativePlatform)
     libraryDependencies ++=
       Seq(
         "org.scala-lang" %% "scala3-compiler" % SCALA_3 % Test,
-        // DuckDB is optional at runtime: when the driver is on the classpath (via
-        // the CLI lib folder or a dependency), DuckDBCompat uses it for file schema inference. Tests use it
-        // as the conformance oracle
+        // DuckDB is optional at runtime: when the driver is on the classpath or installed by
+        // `wvlet install`, DuckDBCompat uses it for file schema inference. Tests use it as the
+        // conformance oracle
         "org.duckdb" % "duckdb_jdbc" % DUCKDB_JDBC_VERSION % Test
-      )
+      ),
+    // The driver versions and checksums that `wvlet install` downloads
+    Compile / sourceGenerators +=
+      Def
+        .task {
+          val targetFile = (Compile / sourceManaged).value / "JdbcDriverVersions.scala"
+          IO.write(
+            targetFile,
+            s"""package wvlet.lang.compiler.connector
+             |
+             |/** Pinned JDBC driver versions and jar checksums, generated from build.sbt */
+             |object JdbcDriverVersions:
+             |  val duckdbVersion: String    = "${DUCKDB_JDBC_VERSION}"
+             |  val duckdbSha256: String     = "${DUCKDB_JDBC_SHA256}"
+             |  val snowflakeVersion: String = "${SNOWFLAKE_JDBC_VERSION}"
+             |  val snowflakeSha256: String  = "${SNOWFLAKE_JDBC_SHA256}"
+             |""".stripMargin
+          )
+          Seq(targetFile)
+        }
+        .taskValue
   )
   .jsSettings(
     libraryDependencies += scalajsJavaSecureRandom,

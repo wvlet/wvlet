@@ -18,6 +18,7 @@ import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.compiler.connector.JdbcDriver
 import wvlet.lang.connector.Connector
 import wvlet.lang.connector.ConnectorFactory
 import wvlet.lang.connector.ConnectorFactoryRegistry
@@ -31,11 +32,17 @@ import scala.jdk.CollectionConverters.*
   * Resolves [[Connector]] instances from a profile's connector configs through a
   * [[ConnectorFactory]] registry, caching one live connector per distinct [[ConnectorConfig]]. By
   * default the registry holds the factories found on the classpath ([[ConnectorFactoryRegistry]]),
-  * so optional connector modules (DuckDB, Snowflake) are used when installed
+  * so connectors whose JDBC driver wvlet does not bundle (DuckDB, Snowflake) are used when their
+  * driver is available.
+  *
+  * @param installDrivers
+  *   install the driver of such a connector on first use (see [[JdbcDriver.ensure]]) instead of
+  *   failing with how to install it
   */
 class ConnectorProvider(
     workEnv: WorkEnv,
-    factories: Seq[ConnectorFactory] = ConnectorProvider.defaultFactories
+    factories: Seq[ConnectorFactory] = ConnectorProvider.defaultFactories,
+    installDrivers: Boolean = JdbcDriver.autoInstallEnabled
 ) extends LogSupport
     with AutoCloseable:
 
@@ -76,9 +83,15 @@ class ConnectorProvider(
       case Some(factory) =>
         factory.create(config, workEnv)
       case None if ConnectorFactoryRegistry.isOptional(tpe) =>
-        // A known connector whose module this distribution leaves out: tell how to install it
-        // rather than silently running on another engine
-        throw ConnectorFactoryRegistry.notInstalled(tpe, config.name)
+        // A known connector whose driver is missing: install it, or tell how to, rather than
+        // silently running on another engine
+        if !installDrivers then
+          throw ConnectorFactoryRegistry.notInstalled(tpe, config.name)
+        ConnectorFactoryRegistry
+          .installFactories(tpe, config.name)
+          .find(_.connectorType == tpe)
+          .getOrElse(throw ConnectorFactoryRegistry.notInstalled(tpe, config.name))
+          .create(config, workEnv)
       case None =>
         factoryMap.get("generic") match
           case Some(generic) =>
@@ -96,6 +109,9 @@ class ConnectorProvider(
                 s"No connector for type '${config.`type`}' (for '${config
                     .name}'). Available: ${factoryMap.keys.toSeq.sorted.mkString(", ")}"
               )
+    end match
+
+  end createConnector
 
   /** Resolve the profile's default engine as a SQL engine connector */
   def getConnector(profile: Profile): DBConnector = getDBConnector(profile.defaultEngine)

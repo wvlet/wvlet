@@ -5,11 +5,12 @@ import wvlet.lang.api.WvletLangException
 import wvlet.uni.test.UniTest
 
 /**
-  * The npm and Native `wvlet` name the JVM CLI for its commands (`server`, `flow`, `catalog`)
+  * The npm and Native `wvlet` name the JVM CLI for its commands (`server`, `flow`, `catalog`,
+  * `install`)
   */
 class JvmOnlyCommandTest extends UniTest:
 
-  test("should name the JVM CLI for server, flow, and catalog") {
+  test("should name the JVM CLI for server, flow, catalog, and install") {
     WvletCli
       .jvmOnlyCommands
       .foreach { cmd =>

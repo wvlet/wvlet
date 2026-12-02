@@ -10,9 +10,12 @@ set -euo pipefail
 
 # JDK modules of the CLI. java.desktop is required only by the PostgreSQL driver
 # (java.beans); jdk.charsets and jdk.zipfs are loaded as services, which jdeps does not report.
+# java.rmi, jdk.httpserver, and jdk.jfr are for the JDBC drivers that `wvlet install` adds
+# (snowflake-jdbc, duckdb_jdbc), which are not in lib/ for jdeps to see.
 MODULES="java.base,java.desktop,java.logging,java.management,java.naming,java.net.http"
 MODULES="${MODULES},java.security.jgss,java.sql,java.transaction.xa,java.xml"
 MODULES="${MODULES},jdk.unsupported,jdk.charsets,jdk.zipfs"
+MODULES="${MODULES},java.rmi,jdk.httpserver,jdk.jfr"
 
 if [ $# -ne 2 ]; then
   echo "usage: $0 <wvlet-cli-<version>.tar.gz> <output.tar.gz>" >&2

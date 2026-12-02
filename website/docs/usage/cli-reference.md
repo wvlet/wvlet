@@ -116,6 +116,16 @@ wvlet skill list                     # show installs and whether they are curren
 wvlet skill remove -a codex --yes    # remove what wvlet installed (--dry-run to preview)
 ```
 
+### `wvlet install`
+
+*JVM CLI.* Install the JDBC driver of the DuckDB or Snowflake connector, which `wvlet` otherwise downloads the first time a query uses the connector. With no name, list the drivers and whether they are installed. See [Adding DuckDB or Snowflake](./install.md#adding-duckdb-or-snowflake).
+
+```bash
+wvlet install duckdb
+wvlet install snowflake
+wvlet install
+```
+
 ### `wvlet run`
 
 Run Wvlet queries and display results.
@@ -212,6 +222,7 @@ wvlet server [options]
 | `--memory-pool-size <size>` | Memory wvlet-engine queries may hold together before queued queries wait (default: 70% of the heap) |
 | `--low-memory-killer-delay <duration>` | How long wvlet-engine queries may stay over the memory pool size, with more than one running, before the one holding the most memory fails with `RESOURCE_EXHAUSTED`, e.g. `10s` or `off` (default: `5s`) |
 | `--allow-remote <prefix>` | Let queries read remote files under this prefix, e.g. `s3://bucket/sales/` or `https://data.example.com/`. Repeatable (default: nothing remote). See [Remote files](./remote-server.md#remote-files) |
+| `--allow-driver-install` | Let queries install a missing JDBC driver (DuckDB, Snowflake) on first use (default: off). See [Adding DuckDB or Snowflake](./install.md#adding-duckdb-or-snowflake) |
 
 **Examples:**
 
@@ -275,6 +286,9 @@ wvlet run -f query.wv --profile production
 | `WVLET_HOME` | Wvlet home directory (default: ~/.wvlet) |
 | `WVLET_LOG_LEVEL` | Default log level |
 | `WVLET_DB_TYPE` | Default database type |
+| `WVLET_NO_DRIVER_INSTALL` | Set to `1` to stop downloading a missing JDBC driver on first use |
+| `WVLET_DRIVER_DIR` | Where JDBC drivers are installed (default: ~/.wvlet/drivers) |
+| `WVLET_MAVEN_REPO` | Maven Central mirror for JDBC driver downloads |
 
 ## The `wv` alias
 
