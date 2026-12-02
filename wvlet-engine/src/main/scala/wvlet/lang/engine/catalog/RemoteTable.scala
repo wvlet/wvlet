@@ -99,6 +99,7 @@ private[catalog] object RemoteTable:
     private val whole    = mutable.Map.empty[String, Array[Byte]]
     private val files    = mutable.Map.empty[String, RemoteFile]
     private val names    = mutable.Set.empty[String]
+    private val loading  = mutable.Map.empty[String, AnyRef]
     private var received = 0L
 
     /** The metadata file that the table at `path` reads, found once */
@@ -168,24 +169,28 @@ private[catalog] object RemoteTable:
     override def get(uri: ObjectUri): Array[Byte] =
       val name = uri.toString
       val at   = urlOf(name)
-      synchronized(whole.get(name)) match
-        case Some(b) =>
-          b
-        case None =>
-          count(name)
-          val max   = math.min(MaxFileBytes, RemoteCall.maxWholeFileBytes)
-          val bytes =
-            try
-              RemoteCall.run(
-                RemoteHttp.download(at, max, receive, "a metadata, manifest, or delete file")
-              )
-            catch
-              case e: Throwable =>
-                throw RemoteHttp.error(at, e)
-          if name == metadataUrl then
-            encoded = IcebergUrls.recordsUrls(bytes)
-          synchronized(whole(name) = bytes)
-          bytes
+      // One download per file, also when scans ask for it at once
+      val lock = synchronized(loading.getOrElseUpdate(name, new Object))
+      lock.synchronized {
+        synchronized(whole.get(name)) match
+          case Some(b) =>
+            b
+          case None =>
+            count(name)
+            val max   = math.min(MaxFileBytes, RemoteCall.maxWholeFileBytes)
+            val bytes =
+              try
+                RemoteCall.run(
+                  RemoteHttp.download(at, max, receive, "a metadata, manifest, or delete file")
+                )
+              catch
+                case e: Throwable =>
+                  throw RemoteHttp.error(at, e)
+            if name == metadataUrl then
+              encoded = IcebergUrls.recordsUrls(bytes)
+            synchronized(whole(name) = bytes)
+            bytes
+      }
 
     // A data file, pinned to the version first seen
     private def file(name: String): RemoteFile =
@@ -230,8 +235,8 @@ private[catalog] object RemoteTable:
   end WebStore
 
   /**
-    * A store of one query: what is listed and read whole (version hints, metadata, manifests) is
-    * read once, so that every open of the table finds the same snapshot
+    * A store of one query: what is listed, and the files of `metadata/` (version hint, metadata,
+    * manifests), are read once, so that every open of the table finds the same snapshot
     */
   private[catalog] class Snapshot(store: ReadOnlyStore) extends ReadOnlyStore:
     private val listed = mutable.Map.empty[(String, Boolean), Seq[ObjectInfo]]
@@ -239,10 +244,13 @@ private[catalog] object RemoteTable:
 
     override def get(uri: ObjectUri): Array[Byte] =
       RemoteAccess.check(uri.toString)
-      synchronized(whole.get(uri.toString)).getOrElse {
-        val b = store.get(uri)
-        synchronized(whole.getOrElseUpdate(uri.toString, b))
-      }
+      if !uri.key.contains("metadata/") then
+        store.get(uri)
+      else
+        synchronized(whole.get(uri.toString)).getOrElse {
+          val b = store.get(uri)
+          synchronized(whole.getOrElseUpdate(uri.toString, b))
+        }
 
     override def list(uri: ObjectUri, recursive: Boolean): Seq[ObjectInfo] =
       RemoteAccess.check(uri.toString)

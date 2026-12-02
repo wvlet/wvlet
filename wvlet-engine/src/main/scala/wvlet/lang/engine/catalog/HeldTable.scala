@@ -92,9 +92,9 @@ object HeldTable:
   def load(url: String, download: (String, Int => Unit) => Rx[Array[Byte]]): Rx[HeldTable] = Rx
     .single(url)
     .flatMap { u =>
-      if isMetadataUrl(u) then
+      if IcebergUrls.isMetadataUrl(u) then
         Loading(u, u, download).run
-      else if isFolderUrl(u) then
+      else if IcebergUrls.isFolderUrl(u) then
         loadFolder(u, download)
       else
         error("it is not the URL of an Iceberg table")
@@ -254,9 +254,6 @@ object HeldTable:
 
   /** Whether `path` is the URL of an Iceberg table: of a metadata file, or of its folder */
   private[engine] def isTableUrl(path: String): Boolean = IcebergUrls.isTableUrl(path)
-
-  private def isMetadataUrl(path: String): Boolean = IcebergUrls.isMetadataUrl(path)
-  private def isFolderUrl(path: String): Boolean   = IcebergUrls.isFolderUrl(path)
 
   /** The files as an object store: uni reads a table through one */
   private class Store(read: ObjectUri => Array[Byte], readAsync: ObjectUri => Rx[Array[Byte]])
