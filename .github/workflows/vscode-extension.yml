@@ -6,14 +6,19 @@ name: VS Code
 on:
   workflow_call:
   push:
-    # Release tags publish the extension together with the other artifacts (npm, Maven).
-    # The tag must match vscode-wvlet/package.json; a -rc/-pre suffix publishes a pre-release.
+    # Release tags publish the extension together with the other artifacts (npm, Maven), at the
+    # tag's version; a -rc/-pre suffix publishes a pre-release.
     tags:
       - 'v*.*.*'
   workflow_dispatch:
     inputs:
+      version:
+        description: 'Release version, e.g. 2026.12.1 or 2026.12.1-rc1 (empty: build package.json''s version)'
+        required: false
+        default: ''
+        type: string
       publish:
-        description: 'Publish to VS Code Marketplace'
+        description: 'Publish to VS Code Marketplace (requires version)'
         required: false
         default: false
         type: boolean
@@ -88,8 +93,23 @@ jobs:
     - name: Install dependencies
       run: pnpm install --frozen-lockfile
 
+    # Release builds take their version from the tag or the dispatch input; package.json and the
+    # CHANGELOG are rewritten in this checkout only, so a release needs no version-bump commit.
+    - name: Set release version
+      if: startsWith(github.ref, 'refs/tags/v') || inputs.version != '' || inputs.publish
+      id: release_version
+      env:
+        RELEASE_VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || inputs.version }}
+      run: |
+        if [ -z "$RELEASE_VERSION" ]; then
+          echo "::error::Publishing from a dispatch needs the version input."
+          exit 1
+        fi
+        node vscode-wvlet/scripts/release-version.mjs "$RELEASE_VERSION"
+
+    # The Marketplace accepts a pre-release only from a vsix packaged as one
     - name: Package extension
-      run: pnpm run build-vscode-extension
+      run: pnpm --filter wvlet run package ${{ steps.release_version.outputs.type == 'pre-release' && '--pre-release' || '' }}
 
     # Drive the exact packaged artifact over LSP stdio (initialize, go-to-definition,
     # hover). 2026.1.0 shipped with a silently dead language server; this gate makes
@@ -109,36 +129,18 @@ jobs:
         path: vscode-wvlet/*.vsix
         retention-days: 30
 
-    # Two publish paths share the steps below:
-    #   - Release tag vX.Y.Z: publish stable; vX.Y.Z-rc1 etc.: publish pre-release.
-    #     The numeric tag version must equal vscode-wvlet/package.json (fail loudly on
-    #     mismatch rather than publish a stale version). Versions already on the
-    #     Marketplace are skipped, so re-running a tag pipeline is idempotent.
-    #   - Manual dispatch with publish=true: legacy path for out-of-band releases;
-    #     patch != 0 publishes as pre-release (unchanged behavior).
+    # Release tags and dispatches with a version check the Marketplace; only tags and dispatches
+    # with publish=true publish. Versions already on the Marketplace are skipped, so re-running a
+    # tag pipeline is idempotent, and a dispatch without publish is a dry run of the release plan.
     - name: Plan Marketplace release
-      if: github.event.inputs.publish == 'true' || startsWith(github.ref, 'refs/tags/v')
+      if: steps.release_version.outputs.version != ''
       id: release_plan
+      env:
+        VERSION: ${{ steps.release_version.outputs.version }}
+        TYPE: ${{ steps.release_version.outputs.type }}
+        PUBLISH_REQUESTED: ${{ startsWith(github.ref, 'refs/tags/v') || inputs.publish }}
       run: |
-        VERSION=$(node -p "require('./vscode-wvlet/package.json').version")
-        PUBLISH=true
-        TYPE=stable
-        if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-          PATCH=$(echo "$VERSION" | cut -d'.' -f3)
-          if [ "$PATCH" != "0" ]; then
-            TYPE=pre-release
-          fi
-        else
-          TAG="${GITHUB_REF#refs/tags/v}"
-          BASE="${TAG%%-*}"
-          if [ "$BASE" != "$VERSION" ]; then
-            echo "::error::Release tag v${TAG} does not match vscode-wvlet/package.json version ${VERSION}. Bump the extension version in the release commit."
-            exit 1
-          fi
-          if [ "$TAG" != "$BASE" ]; then
-            TYPE=pre-release
-          fi
-        fi
+        PUBLISH=$PUBLISH_REQUESTED
         PUBLISHED=$(curl -sf "https://marketplace.visualstudio.com/_apis/public/gallery/extensionquery" \
           -H "Content-Type: application/json" -H "Accept: application/json;api-version=3.0-preview.1" \
           -d '{"filters":[{"criteria":[{"filterType":7,"value":"wvlet.wvlet"}]}],"flags":1}' \
@@ -148,17 +150,18 @@ jobs:
           PUBLISH=false
         fi
         echo "publish=$PUBLISH" >> "$GITHUB_OUTPUT"
-        echo "type=$TYPE" >> "$GITHUB_OUTPUT"
-        echo "Release plan: publish=$PUBLISH type=$TYPE version=$VERSION"
+        echo "Release plan: publish=$PUBLISH type=$TYPE version=$VERSION (already published: $PUBLISHED)"
 
+    # Publishes the vsix the smoke tests ran on, not a fresh build
     - name: Publish to VS Code Marketplace
       if: steps.release_plan.outputs.publish == 'true'
       run: |
+        VSIX=$(ls vscode-wvlet/*.vsix)
         cd vscode-wvlet
-        if [ "${{ steps.release_plan.outputs.type }}" = "pre-release" ]; then
-          pnpm exec vsce publish --no-dependencies --pre-release --pat ${{ secrets.VSCE_PAT }}
+        if [ "${{ steps.release_version.outputs.type }}" = "pre-release" ]; then
+          pnpm exec vsce publish --no-dependencies --pre-release --packagePath "../$VSIX"
         else
-          pnpm exec vsce publish --no-dependencies --pat ${{ secrets.VSCE_PAT }}
+          pnpm exec vsce publish --no-dependencies --packagePath "../$VSIX"
         fi
       env:
         VSCE_PAT: ${{ secrets.VSCE_PAT }}
