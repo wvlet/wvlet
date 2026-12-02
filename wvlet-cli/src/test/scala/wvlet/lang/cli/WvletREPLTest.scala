@@ -94,6 +94,7 @@ class WvletREPLTest extends UniTest:
   test("detect complete inputs") {
     WvletREPL.isInputComplete("") shouldBe true
     WvletREPL.isInputComplete("help") shouldBe true
+    WvletREPL.isInputComplete("! awk '{print $1' x") shouldBe true
     WvletREPL.isInputComplete("select 1;") shouldBe true
     // A query can have more operators until `;`
     WvletREPL.isInputComplete("select 1") shouldBe false

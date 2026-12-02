@@ -62,6 +62,15 @@ class SharedREPLTest extends UniTest:
     }
   }
 
+  test("run a shell command with !") {
+    runRepl("! echo hello-from-shell\r", "!echo no-space | cat\r", "! echo keep-semicolon\\;\r")
+      .map { r =>
+        r.screen shouldContain "\nhello-from-shell"
+        r.screen shouldContain "\nno-space"
+        r.screen shouldContain "\nkeep-semicolon;"
+      }
+  }
+
   test("save inputs to the history file") {
     runRepl("select 4 as saved;\r").map { r =>
       val history = IO.path(WorkEnv(path = r.workFolder).cacheFolder, UniTerminal.HistoryFileName)
