@@ -13,12 +13,17 @@
  */
 package wvlet.lang.connector.duckdb
 
+import wvlet.lang.connector.ConnectorDriver
 import wvlet.lang.connector.ConnectorFactory
 import wvlet.lang.connector.ConnectorFactoryProvider
 
-/** Registers the DuckDB connector and the `generic` fallback that runs on DuckDB */
+/**
+  * Registers the DuckDB connector and the `generic` fallback that runs on DuckDB, when the DuckDB
+  * JDBC driver is on the classpath
+  */
 class DuckDBConnectorFactories extends ConnectorFactoryProvider:
-  override def factories: Seq[ConnectorFactory] = Seq(
-    DuckDBConnectorFactory,
-    GenericConnectorFactory
-  )
+  override def factories: Seq[ConnectorFactory] =
+    if ConnectorDriver.duckdb.isAvailable then
+      Seq(DuckDBConnectorFactory, GenericConnectorFactory)
+    else
+      Nil

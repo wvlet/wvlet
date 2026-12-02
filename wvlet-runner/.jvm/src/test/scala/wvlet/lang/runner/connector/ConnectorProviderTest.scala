@@ -68,27 +68,27 @@ class ConnectorProviderTest extends UniTest:
       provider.close()
   }
 
-  test("should discover every connector module on the classpath") {
+  test("should discover every connector whose driver is on the classpath") {
     ConnectorFactoryRegistry.factories.map(_.connectorType).toSet shouldBe
       Set("duckdb", "generic", "trino", "snowflake", "slack", "wvlet")
   }
 
-  // The CLI leaves out the DuckDB and Snowflake modules
+  // The CLI leaves out the DuckDB and Snowflake drivers
   private def liteProvider(): ConnectorProvider = ConnectorProvider(
     WorkEnv(),
     factories = Seq(TrinoConnectorFactory, SlackConnectorFactory, WvletEngineConnectorFactory)
   )
 
-  test("should tell how to install a connector whose module is missing") {
+  test("should tell how to install a connector whose driver is missing") {
     val provider = liteProvider()
     try
       provider.isAvailable("duckdb") shouldBe false
       provider.isAvailable("hive") shouldBe false
       provider.isAvailable("wvlet") shouldBe true
-      for (tpe, module) <- Seq(
-          "duckdb"    -> "wvlet-connector-duckdb",
-          "generic"   -> "wvlet-connector-duckdb",
-          "snowflake" -> "wvlet-connector-snowflake"
+      for (tpe, driver) <- Seq(
+          "duckdb"    -> "duckdb_jdbc",
+          "generic"   -> "duckdb_jdbc",
+          "snowflake" -> "snowflake-jdbc"
         )
       do
         val exception = intercept[WvletLangException] {
@@ -96,12 +96,12 @@ class ConnectorProviderTest extends UniTest:
         }
         exception.statusCode shouldBe StatusCode.CONNECTOR_NOT_INSTALLED
         exception.message shouldContain s"The ${tpe} connector (for 'db') is not installed"
-        exception.message shouldContain s"${module} jar"
+        exception.message shouldContain s"Copy the ${driver} jar"
     finally
       provider.close()
   }
 
-  test("should not fall back to DuckDB for unknown types without the DuckDB module") {
+  test("should not fall back to DuckDB for unknown types without the DuckDB driver") {
     val provider = liteProvider()
     try
       val exception = intercept[WvletLangException] {

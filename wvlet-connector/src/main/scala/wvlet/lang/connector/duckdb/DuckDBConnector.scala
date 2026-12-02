@@ -26,10 +26,10 @@ import wvlet.lang.compiler.analyzer.duckdb.DuckDBSqlConnector
 import wvlet.lang.compiler.connector.QueryHandle
 import wvlet.lang.compiler.connector.SqlConnector
 import wvlet.lang.compiler.query.QueryProgressMonitor
+import wvlet.lang.connector.ConnectorDriver
 import wvlet.lang.connector.ThreadUtil
 import wvlet.lang.connector.DBConnection
 import wvlet.lang.connector.DBConnector
-import org.duckdb.DuckDBConnection
 import wvlet.uni.log.LogSupport
 import wvlet.uni.util.ElapsedTime
 import wvlet.uni.weaver.Weaver
@@ -131,12 +131,8 @@ class DuckDBConnector(
 
   override private[connector] def newConnection: DBConnection =
     // For in-memory DuckDB, the connection will be created only once
-    Class.forName("org.duckdb.DuckDBDriver")
-    DriverManager.getConnection("jdbc:duckdb:") match
-      case conn: DuckDBConnection =>
-        DBConnection(conn)
-      case _ =>
-        throw StatusCode.NOT_IMPLEMENTED.newException("duckdb connection is unavailable")
+    Class.forName(ConnectorDriver.duckdb.className)
+    DBConnection(DriverManager.getConnection("jdbc:duckdb:"))
 
   // The in-process DuckDB catalog is always named memory
   override def defaultCatalogName: Option[String] = Some("memory")
@@ -179,11 +175,9 @@ class DuckDBConnector(
   override private[lang] def newSession: DBConnection =
     // duplicate() opens a new session over the same (in-memory) database instance, so that
     // concurrent statements can run in parallel while seeing the same tables
-    getConnection.jdbcConnection match
-      case c: DuckDBConnection =>
-        DBConnection(c.duplicate())
-      case other =>
-        newConnection
+    val c = getConnection.jdbcConnection
+    // DuckDBConnection.duplicate(), called reflectively so this class loads without the driver
+    DBConnection(c.getClass.getMethod("duplicate").invoke(c).asInstanceOf[Connection])
 
   override def listFunctions(catalog: String): List[SQLFunction] =
     val functionList = List.newBuilder[SQLFunction]

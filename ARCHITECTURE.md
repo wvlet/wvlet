@@ -15,7 +15,7 @@ flowchart LR
   Src[".wv / .sql files<br/>wvlet-stdlib"] --> Lang["wvlet-lang<br/>parser, typer, rewrites"]
   Lang -- "typed LogicalPlan" --> Plan["ExecutionPlanner"]
   Plan --> Runner["wvlet-runner<br/>PlanExecutor, flows, activities"]
-  Runner -- "generated SQL" --> Conn["wvlet-connector*<br/>DuckDB, Trino, Snowflake"]
+  Runner -- "generated SQL" --> Conn["wvlet-connector<br/>DuckDB, Trino, Snowflake"]
   Runner -- "typed relations" --> Engine["wvlet-engine<br/>columnar engine"]
   Engine --> Data["Parquet, CSV, JSON,<br/>Iceberg warehouse"]
   CLI["wvlet CLI and REPL<br/>wvlet-server, UI, SDKs"] --> Runner
@@ -28,7 +28,7 @@ flowchart LR
 | `wvlet-api` | JVM, JS, Native | Shared API types, `WvletLangException`, `StatusCode` |
 | `wvlet-lang` | JVM, JS, Native | Compiler: parsers, typer, rewrites, SQL generation, LSP; native DuckDB loader |
 | `wvlet-engine` | JVM, JS, Native | In-process columnar engine over uni's Parquet/Iceberg readers ([design](design/engine.md)) |
-| `wvlet-connector`, `wvlet-connector-duckdb`, `wvlet-connector-snowflake` | JVM | Connector interface and registry, Trino/Slack, optional JDBC connector modules ([design](design/connectors.md)) |
+| `wvlet-connector` | JVM | Connector interface and registry, Trino/Slack, and the DuckDB and Snowflake connectors, whose JDBC drivers are opt-in ([design](design/connectors.md)) |
 | `wvlet-runner` | JVM, JS, Native | Executes compiled plans and `test` assertions; flows and activity items; the in-process `WvletEmbed` API ([embedding](design/embedding.md)) |
 | `wvlet-cli`, `wvlet-cli-core` | JVM (+JS, Native core) | The `wvlet` command: shared commands, options, and the REPL (`WvletREPL`) in `wvlet-cli-core`, JVM-only commands in `WvletMain`; the JVM REPL runs on `WvletScriptRunner` and npm/Native on `PlanScriptRunner`; `wv` (`WvletREPLMain`) is an alias of `wvlet repl` |
 | `wvc`, `wvc-lib` | Native | Standalone native compiler and the C library for C/C++/Rust bindings |
