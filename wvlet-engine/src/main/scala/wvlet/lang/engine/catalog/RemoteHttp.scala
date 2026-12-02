@@ -19,6 +19,7 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.compiler.remote.RemoteLocation
 import wvlet.lang.engine.exec.RemoteCall
+import wvlet.lang.engine.exec.RemoteTooLargeException
 import wvlet.uni.cloud.CloudErrorCode
 import wvlet.uni.cloud.CloudException
 import wvlet.uni.cloud.parquet.ParquetException
@@ -67,6 +68,8 @@ private[catalog] object RemoteHttp:
   /** A server that doesn't say it answers ranges sends files up to this size whole */
   private val MaxWholeFile = 64L * 1024 * 1024
 
+  private val noBody: Response => Option[Int] = _ => None
+
   lazy val config: HttpClientConfig     = Http.client.noFollowRedirects.noRetry
   private lazy val channel: HttpChannel = config.channelFactory.newChannel
 
@@ -74,8 +77,14 @@ private[catalog] object RemoteHttp:
     status == 408 || status == 429 || status == 500 || status == 502 || status == 503 ||
       status == 504
 
-  /** Send `req` once or, after transient failures, up to [[MaxAttempts]] times */
-  def send(req: Request): Response =
+  /**
+    * Send `req` of an S3 store, whose errors are told by their bodies. A body is read whole, so
+    * only the configured endpoint is asked this way
+    */
+  def send(req: Request): Response = retrying(channel.send(req, config))
+
+  /** Send once or, after transient failures, up to [[MaxAttempts]] times */
+  private def retrying(send: => Response): Response =
     def attempt(n: Int): Response =
       def again(): Response =
         RemoteCall.pause(100L << n)
@@ -83,7 +92,7 @@ private[catalog] object RemoteHttp:
       val last   = n + 1 >= MaxAttempts
       val result =
         try
-          Right(channel.send(req, config))
+          Right(send)
         catch
           case e: java.io.IOException =>
             Left(e)
@@ -104,7 +113,9 @@ private[catalog] object RemoteHttp:
   def follow(
       from: RemoteLocation,
       method: HttpMethod,
-      headers: Seq[(String, String)]
+      headers: Seq[(String, String)],
+      bodyLimit: Response => Option[Int],
+      onBytes: Int => Unit = _ => ()
   ): (Response, RemoteLocation) =
     def hop(l: RemoteLocation, redirects: Int): (Response, RemoteLocation) =
       RemoteAccess.check(l)
@@ -112,7 +123,7 @@ private[catalog] object RemoteHttp:
         headers.foldLeft(Request(method, l.url).setHeader("Accept-Encoding", "identity"))((r, h) =>
           r.setHeader(h._1, h._2)
         )
-      val resp = send(req)
+      val resp = retrying(RemoteCall.request(req, config, bodyLimit, onBytes))
       resp.statusCode match
         case 301 | 302 | 303 | 307 | 308 =>
           if redirects >= MaxRedirects then
@@ -142,7 +153,13 @@ private[catalog] object RemoteHttp:
 
   /** The current version of `loc`, and where its redirects lead */
   def probe(loc: RemoteLocation): (ObjectVersion, RemoteLocation) =
-    val (head, at)                       = follow(loc, HttpMethod.HEAD, Nil)
+    val (head, at) = follow(
+      loc,
+      HttpMethod.HEAD,
+      Nil,
+      // Where a body is encoded, it is opened even if there is none
+      r => Option.when(!isEncoded(r))(0)
+    )
     def version(r: Response, size: Long) = ObjectVersion(
       size,
       r.header("ETag"),
@@ -152,16 +169,21 @@ private[catalog] object RemoteHttp:
       .header("Content-Length")
       .flatMap(_.trim.toLongOption)
       .filter(_ => head.isSuccessful)
-    def isEncoded = head.header("Content-Encoding").exists(e => !e.equalsIgnoreCase("identity"))
     size match
-      case Some(n) if !isEncoded =>
+      case Some(n) if !isEncoded(head) =>
         val ranges = head.header("Accept-Ranges").map(_.trim.toLowerCase)
         if ranges.contains("none") || ranges.isEmpty && n > MaxWholeFile then
           throw noRanges(loc)
         (version(head, n), at)
       // The size is unknown, or HEAD isn't answered (a URL may be good for GET only)
       case _ if head.isSuccessful || Set(400, 401, 403, 405, 501)(head.statusCode) =>
-        val (r, at) = follow(loc, HttpMethod.GET, Seq("Range" -> "bytes=0-0"))
+        val (r, at) = (
+          try
+            follow(loc, HttpMethod.GET, Seq("Range" -> "bytes=0-0"), noBody)
+          catch
+            case _: RemoteTooLargeException =>
+              throw noRanges(loc)
+        )
         if !r.isSuccessful then
           throw status(loc, r.statusCode)
         contentRange(r) match
@@ -173,6 +195,76 @@ private[catalog] object RemoteHttp:
         throw status(loc, head.statusCode)
 
   end probe
+
+  private def isEncoded(r: Response): Boolean = r
+    .header("Content-Encoding")
+    .exists(e => !e.equalsIgnoreCase("identity"))
+
+  /**
+    * How much of the answer to a ranged GET is read: the range, or the file of a server that
+    * ignores ranges, if it is small
+    */
+  def rangeLimit(loc: RemoteLocation, version: ObjectVersion, length: Int)(
+      r: Response
+  ): Option[Int] =
+    if r.isSuccessful && version.differsFrom(r) then
+      throw changed(loc)
+    else if r.statusCode == 206 then
+      Some(length)
+    else if version.size <= math.min(MaxWholeFile, RemoteCall.maxWholeFileBytes.toLong) then
+      Some(version.size.toInt)
+    else
+      None
+
+  /** A ranged GET of `version`, following redirects */
+  def range(
+      from: RemoteLocation,
+      version: ObjectVersion,
+      offset: Long,
+      length: Int
+  ): (Response, RemoteLocation) =
+    val headers =
+      Seq("Range" -> rangeHeader(offset, length)) ++ version.strongETag.map("If-Match" -> _)
+    try
+      follow(from, HttpMethod.GET, headers, rangeLimit(from, version, length))
+    catch
+      case _: RemoteTooLargeException =>
+        throw failed(from, s"asked for ${length} bytes at ${offset}, but got more")
+
+  /** The whole file at `loc`, which needs no range requests */
+  def download(loc: RemoteLocation, max: Int, onBytes: Int => Unit): Array[Byte] =
+    val (r, _) =
+      try
+        follow(
+          loc,
+          HttpMethod.GET,
+          Nil,
+          r =>
+            if r.isSuccessful && isEncoded(r) then
+              throw failed(loc, "the server compresses it (Content-Encoding)")
+            if r.header("Content-Length").flatMap(_.trim.toLongOption).exists(_ > max) then
+              if r.isSuccessful then
+                throw tooLarge(loc, max)
+            Some(max)
+          ,
+          onBytes
+        )
+      catch
+        case _: RemoteTooLargeException =>
+          throw tooLarge(loc, max)
+    if r.statusCode != 200 then
+      throw status(loc, r.statusCode)
+    val bytes = r.contentAsBytes.getOrElse(Array.emptyByteArray)
+    // A connection that ended early
+    if r.header("Content-Length").flatMap(_.trim.toLongOption).exists(_ != bytes.length) then
+      throw failed(loc, "the answer is incomplete")
+    bytes
+
+  /** The error of a file that is larger than is read */
+  def tooLarge(loc: RemoteLocation, max: Int): WvletLangException = failed(
+    loc,
+    s"it is larger than ${max / 1024 / 1024} MB, the most that is read of a CSV or JSON file"
+  )
 
   /** The bytes `[offset, offset + length)` in `r`, the answer to a ranged GET of `loc` */
   def rangeBody(

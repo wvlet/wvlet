@@ -51,6 +51,7 @@ import wvlet.lang.engine.catalog.TpcdsSource
 import wvlet.lang.engine.catalog.TpchGen
 import wvlet.lang.engine.catalog.TpchSource
 import wvlet.lang.engine.catalog.Warehouse
+import wvlet.lang.engine.catalog.RemoteText
 import wvlet.lang.model.DataType
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
@@ -853,6 +854,8 @@ object WvletEngineSession:
     def endsWithAny(suffixes: String*): Boolean = suffixes.exists(lower.endsWith)
     if isDirectory || endsWithAny(".parquet", ".metadata.json") || lower.contains("*.parquet") then
       Some(ParquetSource(name, path, s3 = s3))
+    else if RemoteAccess.isRemote(path) && RemoteText.isTextFile(path) then
+      Some(RemoteText.source(name, path, s3))
     else if endsWithAny(".json", ".jsonl", ".ndjson", ".json.gz", ".jsonl.gz", ".ndjson.gz") then
       Some(JsonSource(name, path))
     else if endsWithAny(".csv", ".tsv", ".csv.gz", ".tsv.gz") then

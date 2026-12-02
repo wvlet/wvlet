@@ -702,8 +702,18 @@ class Planner(
   // The source of each remote file of this query, so that all its scans read one version
   private val remoteSources = mutable.HashMap.empty[(String, S3Settings), ParquetSource]
 
+  private val remoteTexts = mutable.HashMap.empty[(String, S3Settings), RemoteText.Source]
+
   private def pinned(s: TableSource): TableSource =
     s match
+      case t: RemoteText.Source =>
+        remoteTexts.synchronized {
+          val first = remoteTexts.getOrElseUpdate((t.path, t.s3), t.forQuery)
+          if first.name == t.name then
+            first
+          else
+            first.named(t)
+        }
       case p: ParquetSource if p.isRemote && p.isSingleFile =>
         remoteSources.synchronized {
           val first = remoteSources.getOrElseUpdate(

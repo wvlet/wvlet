@@ -376,13 +376,17 @@ class EngineRemoteFilesTest extends UniTest:
   }
 
   for p <- Seq(
-      "@/d/a.csv",
-      "@/d/a.json",
+      "@/d/*.csv",
+      "@/d/a.csv.zst",
+      "@/d/a.txt",
+      "@/d/v1.metadata.json",
       "@/d/*.parquet",
       "@/d/{a,b}.parquet",
       "@/d/a.PARQUET",
-      "s3://bucket/d/a.csv",
-      "s3://bucket/d/a.json.gz",
+      "s3://bucket/d/*.csv",
+      "s3://bucket/d/a.csv.zst",
+      "s3://bucket/d/a.csv?x=1",
+      "gs://bucket/a.csv",
       "gs://bucket/a.parquet",
       "az://bucket/a.parquet",
       "hdfs://host/a.parquet",

@@ -28,7 +28,6 @@ import wvlet.uni.cloud.storage.ObjectInfo
 import wvlet.uni.cloud.storage.ObjectStore
 import wvlet.uni.cloud.storage.ObjectUri
 import wvlet.uni.cloud.storage.StorageException
-import wvlet.uni.http.HttpMethod
 import wvlet.uni.rx.Rx
 
 /**
@@ -175,6 +174,12 @@ object RemoteFiles:
     else
       path
 
+  /** The name of the file at `path`, without its extensions */
+  private[engine] def baseName(path: String): String = withoutQuery(path)
+    .split('/')
+    .last
+    .takeWhile(_ != '.')
+
   // Only the bytes of a held file are read, so nothing is sent to a URL with a query string
   private def checked(path: String): RemoteLocation =
     if HeldFiles.contains(path) then
@@ -188,7 +193,7 @@ object RemoteFiles:
 
   /**
     * Check that this process may read the remote `path`, and that the engine can: a single Parquet
-    * file on https or S3, or what uni's dataset reader reads of an object store
+    * or text file on https or S3, or what uni's dataset reader reads of an object store
     */
   def validate(path: String): RemoteLocation =
     val loc                                = checked(path)
@@ -198,27 +203,32 @@ object RemoteFiles:
         .newException(s"The wvlet engine can't read ${loc}: ${what} not supported yet")
     val lower    = loc.path.toLowerCase
     val isSingle = isSingleFile(path)
+    val isText   = RemoteText.isTextFile(path)
     loc.scheme match
       case _ if HeldFiles.contains(path) =>
         ()
       case "http" | "https" =>
         if isGlob(loc.path) then
           unsupported("a glob on https is")
-        else if !isSingle then
+        else if !RemoteCall.canRequest && !isSingle then
           unsupported("on https, files other than .parquet are")
+        else if !isSingle && !isText then
+          unsupported("on https, files other than Parquet, CSV, and JSON are")
       case "s3" | "gs" | "az" | "azure" =>
-        if isSingle && loc.scheme != "s3" then
+        if (isSingle || isText) && loc.scheme != "s3" then
           unsupported(s"single files on ${loc.scheme}:// are")
-        else if isSingle && loc.path.contains('?') then
+        else if (isSingle || isText) && loc.path.contains('?') then
           unsupported("a query string is")
-        else if Seq(".json", ".jsonl", ".ndjson", ".csv", ".tsv", ".gz", ".zst").exists(
-            lower.endsWith
-          ) && !lower.endsWith(".metadata.json")
+        else if !isText &&
+          Seq(".json", ".jsonl", ".ndjson", ".csv", ".tsv", ".gz", ".zst").exists(lower.endsWith) &&
+          !lower.endsWith(".metadata.json")
         then
-          unsupported("remote files other than Parquet are")
+          unsupported("such a file is")
       case other =>
         unsupported(s"${other}:// paths are")
     loc
+
+  end validate
 
   /**
     * The file at `path`, pinned to its current version, which is read again when the one known is
@@ -265,14 +275,11 @@ object RemoteFiles:
     @volatile
     var at = resolved
     (offset, length) =>
-      val headers =
-        Seq("Range" -> RemoteHttp.rangeHeader(offset, length)) ++
-          version.strongETag.map("If-Match" -> _)
-      val (first, _) = RemoteHttp.follow(at, HttpMethod.GET, headers)
+      val (first, _) = RemoteHttp.range(at, version, offset, length)
       val expired    = (at ne loc) && Set(400, 401, 403, 404, 410)(first.statusCode)
       val resp       =
         if expired then
-          val (r, next) = RemoteHttp.follow(loc, HttpMethod.GET, headers)
+          val (r, next) = RemoteHttp.range(loc, version, offset, length)
           if r.isSuccessful then
             at = next
           r

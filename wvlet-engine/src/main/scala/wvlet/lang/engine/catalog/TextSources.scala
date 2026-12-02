@@ -14,6 +14,7 @@
 package wvlet.lang.engine.catalog
 
 import wvlet.lang.compiler.SourceIO
+import wvlet.lang.engine.exec.QueryToken
 import wvlet.lang.engine.vector.*
 import wvlet.uni.json.JSON
 import wvlet.uni.json.JSON.*
@@ -55,6 +56,7 @@ private[catalog] object TypeInference:
 
   def build(name: String, rows: Seq[Map[String, Any]], columns: Seq[String]): (Schema, Batch) =
     val types = columns.map { c =>
+      QueryToken.check()
       val t =
         rows.iterator.map(r => typeOf(r.getOrElse(c, null))).foldLeft(PType.Null: PType)(merge)
       if t == PType.Null then
@@ -69,7 +71,11 @@ private[catalog] object TypeInference:
       .indices
       .map { i =>
         val b = VecBuilder(types(i), rows.size)
+        var n = 0
         rows.foreach { r =>
+          if (n & 4095) == 0 then
+            QueryToken.check()
+          n += 1
           val v = r.getOrElse(columns(i), null)
           if v == null then
             b.addNull()
@@ -179,9 +185,17 @@ object JsonRows:
 
 end JsonRows
 
+private[catalog] object TextSource:
+  /** Called with the numbers of rows and columns before the rows of a file are built */
+  val anySize: (Int, Int) => Unit = (_, _) => ()
+
 /** JSON array, JSON object, or JSON Lines file (optionally gzipped) */
-class JsonSource(val name: String, path: String, held: Option[Array[Byte]] = None)
-    extends TableSource:
+class JsonSource(
+    val name: String,
+    path: String,
+    held: Option[Array[Byte]] = None,
+    beforeRows: (Int, Int) => Unit = TextSource.anySize
+) extends TableSource:
   override def key: Any = ("json", path, held.map(System.identityHashCode))
 
   private lazy val loaded: (Schema, Batch) =
@@ -203,9 +217,11 @@ class JsonSource(val name: String, path: String, held: Option[Array[Byte]] = Non
         Seq(JSON.parse(text))
       else
         text.split("\n").iterator.map(_.trim).filter(_.nonEmpty).map(JSON.parse).toSeq
+    QueryToken.check()
     val rows    = values.map(JsonRows.toRow)
     val columns = mutable.LinkedHashSet.empty[String]
     rows.foreach(r => columns ++= r.keys)
+    beforeRows(rows.size, columns.size)
     TypeInference.build(name, rows, columns.toSeq)
 
   def schema: Schema = loaded._1
@@ -223,8 +239,12 @@ class JsonSource(val name: String, path: String, held: Option[Array[Byte]] = Non
 end JsonSource
 
 /** CSV / TSV file with a header row; column types are inferred from the values */
-class CsvSource(val name: String, val path: String, held: Option[Array[Byte]] = None)
-    extends TableSource:
+class CsvSource(
+    val name: String,
+    val path: String,
+    held: Option[Array[Byte]] = None,
+    beforeRows: (Int, Int) => Unit = TextSource.anySize
+) extends TableSource:
   override def key: Any = ("csv", path, held.map(System.identityHashCode))
 
   private val delimiter: Char = CsvSource.delimiterOf(path)
@@ -241,12 +261,15 @@ class CsvSource(val name: String, val path: String, held: Option[Array[Byte]] = 
       (Schema.empty, Batch.ofRows(0))
     else
       val header = records.head.toIndexedSeq
-      val rows   = records
-        .tail
-        .filter(r => r.nonEmpty && !(r.size == 1 && r.head.isEmpty))
-        .map { r =>
-          ListMap.from(header.indices.map(i => header(i) -> CsvSource.typed(r.lift(i).orNull)))
-        }
+      val data   = records.tail.filter(r => r.nonEmpty && !(r.size == 1 && r.head.isEmpty))
+      beforeRows(data.size, header.size)
+      var n    = 0
+      val rows = data.map { r =>
+        if (n & 1023) == 0 then
+          QueryToken.check()
+        n += 1
+        ListMap.from(header.indices.map(i => header(i) -> CsvSource.typed(r.lift(i).orNull)))
+      }
       TypeInference.build(name, rows, header)
 
   def schema: Schema = loaded._1
@@ -287,11 +310,12 @@ object CsvSource:
 
   /** RFC 4180 records */
   def parse(text: String, delimiter: Char): Seq[Seq[String]] =
-    val records = Seq.newBuilder[Seq[String]]
-    var fields  = mutable.ArrayBuffer.empty[String]
-    val cur     = StringBuilder()
-    var inQuote = false
-    var i       = 0
+    val records    = Seq.newBuilder[Seq[String]]
+    var fields     = mutable.ArrayBuffer.empty[String]
+    val cur        = StringBuilder()
+    var inQuote    = false
+    var i          = 0
+    var numRecords = 0
     while i < text.length do
       val c = text.charAt(i)
       if inQuote then
@@ -315,6 +339,9 @@ object CsvSource:
         cur.clear()
         records += fields.toSeq
         fields = mutable.ArrayBuffer.empty[String]
+        numRecords += 1
+        if (numRecords & 4095) == 0 then
+          QueryToken.check()
       else
         cur.append(c)
       i += 1

@@ -13,6 +13,13 @@
  */
 package wvlet.lang.engine.exec
 
+import wvlet.uni.http.HttpClientConfig
+import wvlet.uni.http.Request
+import wvlet.uni.http.Response
+
+/** A body, or what it inflates to, is larger than the limit given */
+class RemoteTooLargeException extends Exception("The response is larger than its limit")
+
 /** Runs the network requests of a query so that a cancel doesn't wait for them */
 trait RemoteCallCompat:
   /**
@@ -26,5 +33,37 @@ trait RemoteCallCompat:
 
   /** Up to how many bytes one request may return */
   def maxResponseBytes: Int
+
+  /** Up to how many bytes a file that is read whole may have */
+  def maxWholeFileBytes: Int
+
+  /** Whether the platform has HTTP that a query can wait for, which a browser doesn't */
+  def canRequest: Boolean
+
+  /**
+    * Send `req` and read its body up to a limit, which is decided from the head, before the body is
+    * read: None for a body that isn't wanted. The body of an answer that isn't 2xx is never read.
+    *
+    * @param onBytes
+    *   called with the size of each part, before it is kept. What it throws ends the request
+    * @throws RemoteTooLargeException
+    *   when the body is larger
+    */
+  def request(
+      req: Request,
+      config: HttpClientConfig,
+      bodyLimit: Response => Option[Int],
+      onBytes: Int => Unit = _ => ()
+  ): Response
+
+  /**
+    * The gunzipped `bytes`, of every member
+    *
+    * @throws RemoteTooLargeException
+    *   when they inflate to more than `max` bytes
+    */
+  def gunzip(bytes: Array[Byte], max: Int, onBytes: Int => Unit = _ => ()): Array[Byte]
+
+end RemoteCallCompat
 
 object RemoteCall extends RemoteCallCompatImpl

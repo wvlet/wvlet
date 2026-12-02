@@ -132,7 +132,14 @@ class WvletEngine(
   private def engineFileSource(path: String): Option[TableSource] =
     if RemoteAccess.isRemote(path) then
       RemoteFiles.validate(path)
-      HeldFiles.textSource(path).orElse(sourceOf(path))
+      HeldFiles
+        .textSource(path)
+        .orElse(
+          if !HeldFiles.isKnown(path) && RemoteText.isTextFile(path) then
+            Some(RemoteText.source(RemoteFiles.baseName(path), path, s3))
+          else
+            sourceOf(path)
+        )
     else
       sourceOf(path)
 
@@ -456,8 +463,14 @@ class WvletEngine(
     else
       body
 
+  // Planning reads remote text files
+  private def withPlanningMemory[A](body: => A): A =
+    val memory = newQueryMemory()
+    try MemoryContext.withCurrent(memory)(body)
+    finally memory.close()
+
   def explain(r: Relation)(using ctx: Context): String = asQuery {
-    physicalPlan(GenSQL.expand(r, ctx)).explain()
+    withPlanningMemory(physicalPlan(GenSQL.expand(r, ctx)).explain())
   }
 
   /**
@@ -466,14 +479,16 @@ class WvletEngine(
     * operators are not run; [[EnginePlanStages.close]] releases them.
     */
   def planStages(r: Relation)(using ctx: Context): EnginePlanStages = asQuery {
-    val planner = Planner(catalog, DefaultResolver(), optimizer, accelerator)
-    val op      = planner.plan(lowerShow(GenSQL.expand(r, ctx)))
-    EnginePlanStages(
-      bound = planner.rootPlans.map(_.bound),
-      optimized = planner.rootPlans.map(_.optimized),
-      firedRules = planner.firedRules,
-      physical = op
-    )
+    withPlanningMemory {
+      val planner = Planner(catalog, DefaultResolver(), optimizer, accelerator)
+      val op      = planner.plan(lowerShow(GenSQL.expand(r, ctx)))
+      EnginePlanStages(
+        bound = planner.rootPlans.map(_.bound),
+        optimized = planner.rootPlans.map(_.optimized),
+        firedRules = planner.firedRules,
+        physical = op
+      )
+    }
   }
 
 end WvletEngine
