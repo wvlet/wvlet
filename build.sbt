@@ -674,7 +674,7 @@ lazy val connectorSnowflake = project
 // Cross-platform query runner. Shared sources (wvlet-runner/src) hold the engine-agnostic
 // runtime built on SqlConnector — usable from JVM, Node.js, and Native CLIs. The JVM-only
 // runtime (QueryExecutor, flows, scheduler, run stores, JDBC connectors via wvlet-connector,
-// arrow) lives in wvlet-runner/.jvm/src.
+// SQLite and PostgreSQL) lives in wvlet-runner/.jvm/src.
 lazy val runner = crossProject(JVMPlatform, JSPlatform, NativePlatform)
   .crossType(CrossType.Pure)
   .in(file("wvlet-runner"))
@@ -701,7 +701,6 @@ lazy val runner = crossProject(JVMPlatform, JSPlatform, NativePlatform)
       ),
     libraryDependencies ++=
       Seq(
-        "org.apache.arrow" % "arrow-vector" % "20.0.0",
         // SQLite-backed flow run store (cross-process cancellation and concurrency claims)
         "org.xerial" % "sqlite-jdbc" % "3.54.1.0",
         // Postgres-backed flow run store (shared across machines: concurrency claims,

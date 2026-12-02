@@ -13,7 +13,6 @@
  */
 package wvlet.lang.runner
 
-import org.apache.arrow.flatbuf.TimeUnit
 import wvlet.uni.util.ULID
 
 import java.util.concurrent
@@ -28,7 +27,7 @@ class ThreadManager() extends AutoCloseable:
   override def close(): Unit =
     executor.shutdownNow()
     while !executor.awaitTermination(10, concurrent.TimeUnit.MILLISECONDS) do
-      Thread.sleep(10, TimeUnit.MILLISECOND)
+      Thread.sleep(10)
 
   def runBackgroundTask(f: () => Unit): Future[?] = executor.submit(
     new Runnable:
