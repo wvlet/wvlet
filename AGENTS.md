@@ -64,5 +64,5 @@ Read the matching page before changing these areas.
 | Testing | [`design/testing.md`](design/testing.md) | `TyperCoverageCheck` thresholds only go up; bump the npm CLI's DuckDB bindings with duckdb_jdbc |
 | Platforms | [`design/platforms.md`](design/platforms.md) | Shared tests that need DuckDB skip themselves on Native; run `langNative/testOnly *DuckDB*` locally after changing native bindings |
 | Connectors | [`design/connectors.md`](design/connectors.md) | Register new connectors through `ConnectorFactoryProvider`; main code never references a connector module's classes |
-| Releasing | [`design/releasing.md`](design/releasing.md) | Tag version equals `vscode-wvlet/package.json`; bump `UNI_VERSION` and `SCALA_VERSION` together |
+| Releasing | [`design/releasing.md`](design/releasing.md) | A `vX.Y.Z` tag alone sets every artifact's version, the VS Code extension's too (no bump commit); bump `UNI_VERSION` and `SCALA_VERSION` together |
 | Bundled skill | [`design/agent-docs.md`](design/agent-docs.md) | Syntax and CLI changes update `for-ai-agents.md` and the skill; `SkillSnippetTest` and `SkillFreshnessTest` gate them |

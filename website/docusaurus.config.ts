@@ -1,12 +1,26 @@
 import type {PrismTheme} from 'prism-react-renderer';
 import type {Config} from '@docusaurus/types';
 import type * as Preset from '@docusaurus/preset-classic';
+import {execSync} from 'node:child_process';
 import vscodePackage from '../vscode-wvlet/package.json';
 import sidebars from './sidebars';
 
-// The VS Code extension version is bumped in every release commit (see design/releasing.md), so it
-// doubles as the current Wvlet release version for structured data.
-const wvletVersion: string = vscodePackage.version;
+// The current Wvlet release for structured data: the latest stable release tag. Releases are cut by
+// tags alone (see design/releasing.md), so package.json's version is only a fallback for checkouts
+// without tags.
+function latestReleaseVersion(): string {
+  try {
+    return execSync("git describe --tags --abbrev=0 --match 'v[0-9]*' --exclude 'v*-*'", {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    })
+      .trim()
+      .replace(/^v/, '');
+  } catch {
+    return vscodePackage.version;
+  }
+}
+const wvletVersion: string = latestReleaseVersion();
 const siteDescription =
   'Wvlet is a flow-style query language that compiles to SQL for DuckDB, Trino, Snowflake, and Hive. ' +
   'Queries read top-to-bottom in data-processing order, so humans and AI agents can add a step without rewriting nested SQL.';

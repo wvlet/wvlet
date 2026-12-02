@@ -8,14 +8,17 @@ Wvlet uses semi-calendar versioning: `YYYY.(milestone month).(patch)`, e.g. `202
 
 ## Unified release cycle
 
-Pushing a tag `vX.Y.Z` publishes all artifacts, including the npm packages and the VS Code extension. For the extension:
+Pushing a tag `vX.Y.Z` publishes all artifacts, including the npm packages and the VS Code extension, at the tag's version; no commit bumps a version. For the extension:
 
-- The tag version must equal `vscode-wvlet/package.json`. Bump it, plus its CHANGELOG, in the release commit, or the publish job fails.
-- A suffixed tag (e.g. `v2026.4.0-rc1`) publishes the extension as a Marketplace pre-release; plain tags publish stable.
+- `vscode-wvlet/scripts/release-version.mjs` sets `package.json`'s version from the tag before packaging, in the CI checkout only. The committed version is not bumped per release and only names local builds.
+- A suffixed tag (e.g. `v2026.4.0-rc1`) publishes the extension as a Marketplace pre-release; plain tags publish stable. The Marketplace takes only `X.Y.Z`, so the pre-release takes the base number, and a later stable tag of the same number is skipped as already published; cut the stable release as the next patch.
 - Versions already on the Marketplace are skipped, so re-running a tag pipeline is safe.
+- The published vsix is the packaged and smoke-tested one (`vsce publish --packagePath`), not a rebuild.
+- CHANGELOG entries go under `## [Unreleased]`. The release build renames that heading to the version and date in the packaged copy, and drops it when empty. The next PR that edits `vscode-wvlet/CHANGELOG.md` moves the released entries under that dated heading; otherwise the next release relabels them.
 - The vsix holds two Scala.js bundles: the language server's compiler (`sdkJs/fastLinkJS`) and the query runner's engine (`vscodeRunner/fullLinkJS`). They are separate so that the language server doesn't load the engine.
 - Every build smoke-tests the packaged vsix before it can be published: the language server over LSP stdio (`vscode-wvlet/scripts/lsp-smoke.mjs`), and the query runner by running queries (`vscode-wvlet/scripts/runner-smoke.mjs`). Never bypass these gates.
-- Out-of-band extension releases run the "VS Code" workflow dispatch with `publish=true`; a patch other than 0 publishes as a pre-release.
+- Out-of-band extension releases run the "VS Code" workflow dispatch with a `version` (same form as a tag, e.g. `2026.12.1` or `2026.12.1-rc1`) and `publish=true`; `publish=true` without a `version` fails. A dispatch with a `version` and without `publish` is a dry run: it packages, smoke-tests, and prints the release plan.
+- The website's structured data (JSON-LD, llms.txt) reads the release version from the latest stable `v*` tag at build time (`website/docusaurus.config.ts`), so it updates on the next site deploy from main after a release.
 
 The Python wheels (`.github/workflows/python-publish.yml`) package the newest `wvc-lib` artifact from a full-matrix `native.yml` run on main, which runs nightly or on dispatch (see [CI runner budget](testing.md#ci-runner-budget)). If `wvc-lib` or its dependencies changed since the last nightly run, run `gh workflow run native.yml --ref main` and wait for it to pass before pushing the tag.
 
