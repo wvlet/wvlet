@@ -18,8 +18,9 @@ accepted ones to `log/<seq>`. A follower replays that record without validating
   one, each validated against the state its predecessors left.
 - `record_valid`: every transaction of the record passes validation against the state its
   predecessors in the record left, so a follower re-validating would accept them all.
-- `appends_commute`: two transactions of appends only are accepted in either order or rejected in
-  either order, and give the same tables and, per table, the same files.
+- `appends_commute`: of two transactions of appends only, each is accepted after the other exactly
+  when it is accepted alone, and both orders give the same tables and the same number of files per
+  table (file ids follow the order).
 - `catalog_read_replay`: the versioned rows of a log of records, read at N, give the catalog after
   replaying records 1..N (the visibility theorem `read_replay`, for both relations).
 -/
@@ -177,14 +178,16 @@ theorem validTx_append (c : Cat) (seq tx ord : Nat) (ops : Tx) (h : appendOnly o
     | _ => simp [appendOnly, isAppend] at h
 
 /--
-Two transactions of appends only commute: each is accepted, in either order, exactly when its
-tables are visible, and both orders give the same tables and the same files per table.
+Two transactions of appends only commute: each is accepted after the other exactly when it is
+accepted alone, and both orders give the same tables and the same number of files per table.
 -/
 theorem appends_commute (c : Cat) (seq n : Nat) (a b : Tx) (ha : appendOnly a = true)
     (hb : appendOnly b = true) :
     let ab := serial c seq n [a, b]
     let ba := serial c seq n [b, a]
-    ab.tables = ba.tables ∧ (ab.files.map Prod.snd).Perm (ba.files.map Prod.snd) := by
+    validTx (applyTx c seq n 0 a) seq (n + 1) 0 b = validTx c seq n 0 b ∧
+      validTx (applyTx c seq n 0 b) seq (n + 1) 0 a = validTx c seq n 0 a ∧
+      ab.tables = ba.tables ∧ (ab.files.map Prod.snd).Perm (ba.files.map Prod.snd) := by
   have vis : ∀ c' : Cat, c'.tables = c.tables → c'.visible = c.visible := fun c' h => by
     funext t
     simp [Cat.visible, h]
@@ -196,6 +199,7 @@ theorem appends_commute (c : Cat) (seq n : Nat) (a b : Tx) (ha : appendOnly a = 
   have tb (c' : Cat) (m : Nat) := applyTx_append c' seq m 0 b hb
   have hab := vb _ (ta c n).1 (n + 1)
   have hba := va _ (tb c n).1 (n + 1)
+  refine ⟨hab, hba, ?_⟩
   simp only [serial, hab, hba]
   cases hva : validTx c seq n 0 a <;> cases hvb : validTx c seq n 0 b <;>
     simp only [Bool.false_eq_true, ↓reduceIte]

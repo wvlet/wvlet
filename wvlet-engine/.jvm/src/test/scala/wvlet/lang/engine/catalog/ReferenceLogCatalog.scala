@@ -78,7 +78,7 @@ class ReferenceLogCatalog:
   /** Commits one batch at the next seq and returns whether each transaction was accepted */
   def commit(txs: Seq[Seq[LogOp]]): Seq[Boolean] =
     val seq      = headSeq + 1
-    val overlay  = Overlay(read(headSeq))
+    val overlay  = Overlay(read(headSeq).tables.toMap)
     val accepted = mutable.ArrayBuffer.empty[Seq[LogOp]]
     val flags    = txs.map { tx =>
       val trial = overlay.copy()
@@ -120,14 +120,8 @@ class ReferenceLogCatalog:
   end replay
 
   /** The head state with the batch's accepted operations applied: validation reads this */
-  private class Overlay(initial: CatalogRead):
-    private var names: Map[LogId, String] = initial.tables.toMap
-
-    def copy(): Overlay =
-      val o = Overlay(CatalogRead(Nil, Nil))
-      o.names = names
-      o
-
+  private class Overlay(private var names: Map[LogId, String]):
+    def copy(): Overlay             = Overlay(names)
     def adopt(other: Overlay): Unit = names = other.names
 
     private def visible(t: LogId): Boolean  = names.contains(t)
