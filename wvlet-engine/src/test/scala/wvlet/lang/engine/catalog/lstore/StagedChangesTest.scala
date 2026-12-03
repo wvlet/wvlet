@@ -108,7 +108,9 @@ class StagedChangesTest extends UniTest:
     // The overlay shows staged writes; the catalog doesn't
     paths(tx.overlay, "t") shouldBe Seq("data/t1.parquet")
     tx.tableRef("daily") shouldBe Some(LogId.created(i))
-    tx.append(tx.tableRef("daily").get, 1, Seq(file("data/d.parquet")))
+    // A provisional id read from the overlay is staged as a reference too
+    tx.append(tx.overlay.tableId("daily").get, 1, Seq(file("data/d.parquet")))
+    tx.operations.last shouldBe AddFiles(LogId.created(i), 1, Seq(file("data/d.parquet")))
     paths(c.latest, "t") shouldBe Seq("data/t0.parquet")
     c.latest.tableId("daily") shouldBe None
     val audited = Seq("t", "daily").map(paths(tx.overlay, _))
@@ -193,6 +195,7 @@ class StagedChangesTest extends UniTest:
     tx.discard()
     StagedChanges.pending(c) shouldBe Seq.empty
     intercept[WvletLangException](tx.commit()).statusCode shouldBe StatusCode.UNEXPECTED_STATE
+    tx.discard()
     intercept[IllegalStateException] {
       c.stage() { s =>
         s.append(t, 1, Seq(file("data/y.parquet")))

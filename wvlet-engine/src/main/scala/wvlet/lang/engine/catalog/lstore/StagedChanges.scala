@@ -40,7 +40,7 @@ class StagedChanges private (
     val base: Long,
     val author: String
 ):
-  private val overlayState       = Overlay(catalog.at(base))
+  private var overlayState       = Overlay(catalog.at(base))
   private var ops                = Vector.empty[CatalogOp]
   private var conditions         = Vector.empty[CatalogCondition]
   private var closed             = false
@@ -74,20 +74,51 @@ class StagedChanges private (
     */
   def stage(newOps: Seq[CatalogOp], newConditions: Seq[CatalogCondition] = Seq.empty): Int =
     checkOpen()
-    val from  = ops.size
-    val trial = overlayState.fork()
-    CatalogSemantics.applyOps(trial, provisionalSeq, 0, newOps, from) match
+    val from   = ops.size
+    val staged = newOps.map(refs)
+    val trial  = overlayState.fork()
+    CatalogSemantics.applyOps(trial, provisionalSeq, 0, staged, from) match
       case Some(reason) =>
         throw StatusCode.INVALID_ARGUMENT.newException(s"Can't stage: ${reason}")
       case None =>
-        // The trial passed, so applying to the overlay itself passes too
-        CatalogSemantics.applyOps(overlayState, provisionalSeq, 0, newOps, from)
-        ops ++= newOps
-        conditions = (conditions ++ newConditions.filterNot(isRelative)).distinct
-        persist()
+        val nextOps   = ops ++ staged
+        val nextConds = (conditions ++ newConditions.map(refs).filterNot(isRelative)).distinct
+        // Staged only once it is durable
+        persist(nextOps, nextConds)
+        ops = nextOps
+        conditions = nextConds
+        overlayState = trial
         from
 
   /** Adds files: an `append to`, which survives every concurrent change but a drop */
+  private def refs(op: CatalogOp): CatalogOp =
+    op match
+      case CreateTable(_, _) =>
+        op
+      case DropTable(t) =>
+        DropTable(ref(t))
+      case RenameTable(t, name) =>
+        RenameTable(ref(t), name)
+      case SetSchema(t, v, cols) =>
+        SetSchema(ref(t), v, cols)
+      case AddFiles(t, v, files) =>
+        AddFiles(ref(t), v, files)
+      case RetireFiles(t, files) =>
+        RetireFiles(ref(t), files.map(ref))
+      case RetireAll(t) =>
+        RetireAll(ref(t))
+      case CreateSnapshot(name, t, seq) =>
+        CreateSnapshot(name, t.map(ref), seq)
+      case CloneTable(name, parent, forkSeq) =>
+        CloneTable(name, ref(parent), forkSeq)
+
+  private def refs(c: CatalogCondition): CatalogCondition =
+    c match
+      case NoFileChangeSince(t, b) =>
+        NoFileChangeSince(ref(t), b)
+      case NoMatchingFileSince(t, b, p) =>
+        NoMatchingFileSince(ref(t), b, p)
+
   def append(table: LogId, schemaVersion: Int, files: Seq[DataFile]): Unit = stage(
     Seq(AddFiles(table, schemaVersion, files))
   )
@@ -109,12 +140,15 @@ class StagedChanges private (
       files: Seq[DataFile],
       predicate: Seq[ColumnRange]
   ): Unit = stage(
-    Seq(RetireFiles(table, retire.map(ref)), AddFiles(table, schemaVersion, files)),
+    Seq(RetireFiles(table, retire), AddFiles(table, schemaVersion, files)),
     Seq(NoMatchingFileSince(table, base, predicate))
   )
 
   /** The transaction [[commit]] submits */
-  def toTransaction: LogTransaction = catalog.transaction(ops, conditions, author, txId)
+  def toTransaction: LogTransaction = transactionOf(ops, conditions)
+
+  private def transactionOf(o: Seq[CatalogOp], c: Seq[CatalogCondition]): LogTransaction = catalog
+    .transaction(o, c, author, txId)
 
   /**
     * Commits the changeset at one version. A lost race is retried by the committer; a real conflict
@@ -130,6 +164,13 @@ class StagedChanges private (
         catalog.commitAll(Seq(toTransaction)).head match
           case CommitResult.Conflict(reason) =>
             committedSeq.map(CommitResult.Committed(_)).getOrElse(CommitResult.Conflict(reason))
+          case u: CommitResult.Unknown =>
+            // The batch may have landed though its write timed out
+            try
+              committedSeq.map(CommitResult.Committed(_)).getOrElse(u)
+            catch
+              case _: java.io.IOException =>
+                u
           case other =>
             other
       }
@@ -140,10 +181,10 @@ class StagedChanges private (
         close()
     result
 
-  /** Drops the changeset. Its data files become orphans */
+  /** Drops the changeset, if still open. Its data files become orphans */
   def discard(): Unit =
-    checkOpen()
-    close()
+    if !closed then
+      close()
 
   private def restore(staged: Seq[CatalogOp], conds: Seq[CatalogCondition]): Unit =
     CatalogSemantics
@@ -173,9 +214,9 @@ class StagedChanges private (
 
   // The staged changeset as a one-transaction batch: the batch id holds the branch, and its time
   // the base version
-  private def persist(): Unit = catalog
+  private def persist(o: Seq[CatalogOp], c: Seq[CatalogCondition]): Unit = catalog
     .storage
-    .put(stagingPath, LogBatchCodec.encode(LogBatch(branch, txId, base, Seq(toTransaction))))
+    .put(stagingPath, LogBatchCodec.encode(LogBatch(branch, txId, base, Seq(transactionOf(o, c)))))
 
 end StagedChanges
 
