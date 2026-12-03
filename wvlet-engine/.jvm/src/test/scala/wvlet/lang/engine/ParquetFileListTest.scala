@@ -199,6 +199,20 @@ class ParquetFileListTest extends UniTest:
     rows(on, "from listed select count(*), max(id)") shouldBe Seq("12288,20479")
   }
 
+  test("type a listed file's partition keys as a folder's") {
+    val d = root.resolve("partitioned")
+    clean(d)
+    write(d.resolve("p=1/a.parquet"), 0, 2048)
+    write(d.resolve("p=2/b.parquet"), 2048, 2048)
+    val src = ParquetSource.ofFiles(
+      "t",
+      d.toString,
+      IndexedSeq(d.resolve("p=1/a.parquet").toString, d.resolve("p=2/b.parquet").toString)
+    )
+    src.schema shouldBe ParquetSource("t", d.toString).schema
+    src.columnRange("p") shouldBe Some((1L, 2L))
+  }
+
   test("refuse an empty or remote file list") {
     intercept[WvletLangException] {
       ParquetSource.ofFiles("t", dir.toString, IndexedSeq.empty)

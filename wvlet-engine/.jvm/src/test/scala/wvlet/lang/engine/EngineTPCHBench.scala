@@ -303,29 +303,31 @@ object EngineTPCHBench extends LogSupport:
             .toIndexedSeq
             .sorted
         finally s.close()
-      def newEngine(fileLists: Boolean = opts.fileListAB): WvletEngine =
+      // The tables, a folder read as its file list with fileLists (file_list_sources)
+      def registerTables(c: catalog.EngineCatalog, fileLists: Boolean): Unit = tables.foreach { t =>
+        val path                                   = folder(t).getOrElse(s"${dataDir}/${t}.parquet")
+        val keys                                   = BenchmarkKeys.of(label, t)
+        def register(keys: Seq[Seq[String]]): Unit =
+          if fileLists && folder(t).isDefined then
+            c.register(catalog.ParquetSource.ofFiles(t, path, filesOf(path), declaredKeys = keys))
+          else
+            c.registerParquet(t, path, keys)
+        opts.keys match
+          case BenchKeys.Declared =>
+            register(keys)
+          case BenchKeys.PrimaryOnly =>
+            register(keys.take(1))
+          case BenchKeys.NoKeys if folder(t).isEmpty =>
+            // Not even the keys of a sidecar file next to the data
+            c.register(UnkeyedParquetSource(t, path))
+          case BenchKeys.NoKeys =>
+            throw IllegalArgumentException(
+              s"WVLET_ENGINE_BENCH_KEYS=none reads single files only, but ${t} is a folder"
+            )
+      }
+      def newEngine(): WvletEngine =
         val e = WvletEngine(baseDir = specPath, accelerator = accelerator)
-        tables.foreach { t =>
-          val path = folder(t).getOrElse(s"${dataDir}/${t}.parquet")
-          val keys = BenchmarkKeys.of(label, t)
-          opts.keys match
-            case BenchKeys.Declared if fileLists && folder(t).isDefined =>
-              e.catalog
-                .register(
-                  catalog.ParquetSource.ofFiles(t, path, filesOf(path), declaredKeys = keys)
-                )
-            case BenchKeys.Declared =>
-              e.catalog.registerParquet(t, path, keys)
-            case BenchKeys.PrimaryOnly =>
-              e.catalog.registerParquet(t, path, keys.take(1))
-            case BenchKeys.NoKeys if folder(t).isEmpty =>
-              // Not even the keys of a sidecar file next to the data
-              e.catalog.register(UnkeyedParquetSource(t, path))
-            case BenchKeys.NoKeys =>
-              throw IllegalArgumentException(
-                s"WVLET_ENGINE_BENCH_KEYS=none reads single files only, but ${t} is a folder"
-              )
-        }
+        registerTables(e.catalog, opts.fileListAB)
         e
       val engine = newEngine()
       // In cold mode, each run plans over freshly registered tables, with no cached footers or
@@ -346,7 +348,9 @@ object EngineTPCHBench extends LogSupport:
           // file_list_sources: the off engine reads the folders as folders
           val offCatalog =
             if opts.fileListAB then
-              newEngine(fileLists = false).catalog
+              val c = catalog.EngineCatalog()
+              registerTables(c, fileLists = false)
+              c
             else
               engine.catalog
           WvletEngine(offCatalog, specPath, off, offAccelerator.orElse(accelerator))

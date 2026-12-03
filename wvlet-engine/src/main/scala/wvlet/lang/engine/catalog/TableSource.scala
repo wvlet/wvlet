@@ -1543,8 +1543,18 @@ object ParquetSource:
       case None =>
         ParquetSource(name, path, footerCache, declaredKeys, files = Some(files))
 
-  /** The local Parquet files `files` as one dataset */
-  private[catalog] def openFiles(files: Seq[String]): ParquetDataset = Parquet.dataset(files)
+  /**
+    * The local Parquet files `files` as one dataset, with Hive partition keys typed as a folder's
+    * are ([[typedPartitions]])
+    */
+  private[catalog] def openFiles(files: Seq[String]): ParquetDataset =
+    val ds    = Parquet.dataset(files)
+    val types = stringKeyTypes(ds)
+    if types.isEmpty then
+      ds
+    else
+      ds.close()
+      Parquet.dataset(files, partitionOptions(types))
 
   /**
     * A Parquet dataset (a folder of Parquet files, a Delta table, or an Iceberg table). What uni
@@ -1614,18 +1624,10 @@ object ParquetSource:
       known: Seq[(String, ParquetType.Primitive)] = Nil
   ): ParquetDataset =
     val types =
-      if ds.partitionColumns.isEmpty || ds.tableProperties.nonEmpty ||
-        !ParquetFolder.mayBePlain(path)
-      then
+      if !ParquetFolder.mayBePlain(path) then
         Nil
       else
-        ds.partitionColumns
-          .filter(_.physicalType == format.PhysicalType.BYTE_ARRAY)
-          .flatMap(c =>
-            ParquetFolder
-              .partitionType(ds.files.map(_.partitions.getOrElse(c.name, null)))
-              .map(c.name -> _)
-          )
+        stringKeyTypes(ds)
     if types.isEmpty then
       ds
     else
@@ -1633,6 +1635,19 @@ object ParquetSource:
       val all = known ++ types
       partitionTypeCache.synchronized(partitionTypeCache.put(path, all))
       Parquet.dataset(path, partitionOptions(all))
+
+  /** The types of `ds`'s Hive partition keys read as strings, inferred from their values */
+  private def stringKeyTypes(ds: ParquetDataset): Seq[(String, ParquetType.Primitive)] =
+    if ds.partitionColumns.isEmpty || ds.tableProperties.nonEmpty then
+      Nil
+    else
+      ds.partitionColumns
+        .filter(_.physicalType == format.PhysicalType.BYTE_ARRAY)
+        .flatMap(c =>
+          ParquetFolder
+            .partitionType(ds.files.map(_.partitions.getOrElse(c.name, null)))
+            .map(c.name -> _)
+        )
 
   private def openUntyped(path: String): ParquetDataset =
     try
