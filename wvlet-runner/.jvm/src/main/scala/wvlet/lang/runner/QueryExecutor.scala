@@ -116,7 +116,7 @@ class QueryExecutor(
 
   // The in-process engine session when the active connector is a `wvlet` engine, which runs
   // typed plans directly instead of SQL
-  private def activeEngineSession: Option[WvletEngineSession] =
+  override protected def activeEngineSession: Option[WvletEngineSession] =
     if WvletEngineSession.isInProcess(activeEngine) then
       dbConnectorProvider.getConnector(activeEngine) match
         case w: WvletEngineConnector =>
@@ -156,7 +156,7 @@ class QueryExecutor(
     * plan and execute on the selected connector, and its catalog drives name resolution and the SQL
     * dialect
     */
-  private def switchConnector(parts: List[String])(using context: Context): QueryResult =
+  override protected def switchConnector(parts: List[String])(using context: Context): QueryResult =
     val connectorName = parts.head
     val config        = defaultProfile
       .connectors
@@ -344,46 +344,9 @@ class QueryExecutor(
         flowExecutor.execute(flow)
       }
 
-  override protected def executeUseConnector(u: UseConnector)(using context: Context): QueryResult =
-    switchConnector(u.connector.fullName.split("\\.").toList)(using context)
-
-  override protected def executeUseSchema(u: UseSchema)(using context: Context): QueryResult =
-    // Update the global context with the new schema/catalog. Connector names of the active
-    // profile shadow schema names, so `use td` switches the connector when `td` is one.
-    val schemaName = u.schema
-    val fullName   = schemaName.fullName
-    val parts      = fullName.split("\\.").toList
-    parts match
-      case device :: Nil if WvletEngineSession.isDevice(device) && activeEngineSession.isDefined =>
-        // Switch before logging: info doesn't evaluate its message below the INFO level
-        val switched = activeEngineSession.get.useDevice(device)
-        workEnv.info(switched)
-        QueryResult.empty
-      // Then an imported database (`import '<path>' as name`)
-      case name :: Nil if activeEngineSession.exists(_.useDatabase(name)) =>
-        workEnv.info(s"Switched to database: ${name}")
-        QueryResult.empty
-      case name :: rest if defaultProfile.connectors.exists(_.name == name) =>
-        switchConnector(parts)(using context)
-      case schema :: Nil =>
-        // use schema <schema_name>
-        context.global.defaultSchema = schema
-        workEnv.info(s"Switched to schema: ${schema}")
-        QueryResult.empty
-      case catalogName :: schema :: Nil =>
-        // use schema <catalog_name>.<schema_name>
-        // For now, we only update the schema since catalog switching requires more complex handling
-        context.global.defaultSchema = schema
-        workEnv.info(s"Switched to schema: ${schema}")
-        QueryResult.empty
-      case _ =>
-        throw StatusCode
-          .SYNTAX_ERROR
-          .newException(
-            s"Invalid schema name: ${fullName}. Expected format: <schema_name> or <catalog_name>.<schema_name>"
-          )
-
-  end executeUseSchema
+  override protected def isProfileConnector(name: String): Boolean = defaultProfile
+    .connectors
+    .exists(_.name == name)
 
   override protected def executeSave(save: Save)(using context: Context): QueryResult =
     trace(s"Executing save:\n${UrlRedaction.redact(save.pp)}")

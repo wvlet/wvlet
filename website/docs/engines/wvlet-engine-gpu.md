@@ -62,12 +62,13 @@ wvlet install              # lists it, with the cudf build installed
 From then on, `wvlet run` and `wv` offload queries on the Wvlet engine to the GPU. Switch within a script or REPL session:
 
 ```wvlet skip
-use cpu       -- the following queries run on the CPU
-use gpu       -- and on the GPU again
+use device cpu   -- the following queries run on the CPU
+use device gpu   -- and on the GPU again
 ```
 
-- `use gpu` fails with the reason when the GPU can't run, for example with no CUDA device. A query never fails because of the GPU: when an installed plugin can't run, queries run on the CPU, with one warning.
-- `use gpu` and `use cpu` switch devices only on the Wvlet engine. Reach a schema named `gpu` with `use schema gpu`.
+- `use gpu` and `use cpu` are the short forms. When a profile connector is also named `gpu` or `cpu`, the short form is an error: write `use device gpu` or `use connector gpu`.
+- `use device gpu` fails with the reason when the GPU can't run, for example with no CUDA device. A query never fails because of the GPU: when an installed plugin can't run, queries run on the CPU, with one warning.
+- Devices switch only on the Wvlet engine: on other engines `use device gpu` is an error, and `use gpu` uses a connector or schema named `gpu`. Reach a schema named `gpu` with `use schema gpu`.
 - A connector setting `gpu: false` in a [profile](../usage/connectors.md) starts its sessions on the CPU, and `gpu: true` on the GPU.
 - `wvlet server` uses the GPU only for connectors with `gpu: true`, since it holds GPU memory for as long as it runs.
 - `WVLET_GPU=off` keeps the plugin from loading at all for one run. Remove `~/.wvlet/plugins/gpu` to uninstall it. `WVLET_PLUGIN_DIR` moves `~/.wvlet/plugins`, and `WVLET_MAVEN_REPO` downloads cudf from a Maven Central mirror.

@@ -945,8 +945,14 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
             nest(linebreak + lines(f.stages.map(s => relation(s)))) + linebreak + "}"
         case t: ShowQuery =>
           group(wl("show", "query", expr(t.name)))
+        case u: UseSchema if u.explicit =>
+          group(wl("use", "schema", expr(u.schema)))
         case u: UseSchema =>
           group(wl("use", expr(u.schema)))
+        case u: UseDatabase =>
+          group(wl("use", "database", expr(u.name)))
+        case u: UseDevice =>
+          group(wl("use", "device", expr(u.device)))
         case u: UseConnector =>
           group(wl("use", "connector", expr(u.connector)))
         case e: ExplainPlan =>

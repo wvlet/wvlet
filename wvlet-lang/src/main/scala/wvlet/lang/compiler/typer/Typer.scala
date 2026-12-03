@@ -315,6 +315,12 @@ object Typer extends Phase("typer") with LogSupport:
       case u: UseConnector =>
         markNamespaceRef(u.connector)
         typeNode(u)
+      case u: UseDatabase =>
+        markNamespaceRef(u.name)
+        typeNode(u)
+      case u: UseDevice =>
+        markNamespaceRef(u.device)
+        typeNode(u)
       // `create table <name>` action (Wvlet sources only): the columns come from the `table`
       // declaration in scope. SQL sources may legitimately have column-less CREATE TABLE forms
       // (e.g. Trino's CREATE TABLE ... WITH (properties)), which are left as parsed

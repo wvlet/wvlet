@@ -69,9 +69,14 @@ use connector td        -- explicit form, for when a name collides with a schema
 use td.sample_datasets  -- switch connector and schema in one statement
 ```
 
-Bare names are resolved connector-first: `use analytics` switches to a connector named
-`analytics` when the profile defines one, and otherwise behaves like `use schema analytics`
-(see [CLI reference](cli-reference.md) for the schema forms).
+Each kind of name has an explicit form: `use connector td`, `use schema analytics`, and on the
+[Wvlet engine](../engines/wvlet-engine.md) `use database prod` (an [imported
+database](../engines/wvlet-engine-tables.md)), `use device gpu` / `use device cpu`, and `use branch
+exp`. A bare `use <name>` is a shorthand: it switches to the device, imported database, or
+connector of that name, and otherwise behaves like `use schema <name>` (see [CLI
+reference](cli-reference.md) for the schema forms). When the name is more than one of a device,
+an imported database, and a connector, the shorthand is an error that lists the explicit forms to
+choose from. `use schema <name>` always switches the schema, even when a connector has that name.
 
 The switch is scoped to your session: in the web UI each browser page is its own session, so
 `use` statements of one client never change the engine, catalog, or schema of another.

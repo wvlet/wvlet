@@ -100,6 +100,14 @@ object GenSQL extends Phase("generate-sql"):
             case ExecuteExpr(e, _) =>
               val sql = generateExecute(e)(using ctx)
               statements += sql
+            // Imported L-Store databases and devices exist only on the wvlet engine
+            case u @ (_: UseDatabase | _: UseDevice) =>
+              throw StatusCode
+                .NOT_IMPLEMENTED
+                .newException(
+                  s"${u.nodeName} is supported only by the wvlet engine, not ${ctx.dbType}",
+                  u.sourceLocation
+                )
             case _ =>
               warn(s"Unsupported command: ${cmd}")
         case ExecuteDDL(ddl) =>
