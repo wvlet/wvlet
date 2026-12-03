@@ -187,6 +187,11 @@ lazy val api = crossProject(JVMPlatform, JSPlatform, NativePlatform)
   .jsSettings(libraryDependencies += scalajsJavaSecureRandom)
   .nativeSettings(uniNativeCurlLinking)
 
+// L-Store code shared by the JVM and Native, which have threads
+lazy val lstoreJvmNativeSources =
+  Compile / unmanagedSourceDirectories +=
+    (ThisBuild / baseDirectory).value / "wvlet-lstore" / "jvm-native" / "src" / "main" / "scala"
+
 // L-Store: the log-oriented store under the log-structured catalog. It must not depend on
 // wvlet-lang, so it can move to uni as a package rename (plans/2026-12-01-log-structured-catalog.md)
 lazy val lstore = crossProject(JVMPlatform, JSPlatform, NativePlatform)
@@ -194,9 +199,9 @@ lazy val lstore = crossProject(JVMPlatform, JSPlatform, NativePlatform)
   .in(file("wvlet-lstore"))
   .settings(buildSettings, name := "wvlet-lstore", description := "Log-oriented store")
   // LocalLogStorageTest starts other JVMs from the test classpath
-  .jvmSettings(Test / fork := true)
+  .jvmSettings(Test / fork := true, lstoreJvmNativeSources)
   .jsSettings(libraryDependencies += scalajsJavaSecureRandom)
-  .nativeSettings(uniNativeCurlLinking)
+  .nativeSettings(uniNativeCurlLinking, lstoreJvmNativeSources)
   .dependsOn(api)
 
 /**

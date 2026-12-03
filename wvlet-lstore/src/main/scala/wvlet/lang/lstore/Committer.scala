@@ -13,8 +13,9 @@
  */
 package wvlet.lang.lstore
 
+import wvlet.uni.util.ULID
+
 import java.io.IOException
-import java.util.UUID
 import scala.collection.mutable
 
 /** The outcome of a submitted transaction */
@@ -59,7 +60,7 @@ class Committer(
     storage: LogStorage,
     follower: Follower,
     rules: CommitRules,
-    val committerId: String = UUID.randomUUID().toString,
+    val committerId: String = ULID.newULIDString,
     maxBatch: Int = 256,
     maxTries: Int = 10,
     clock: () => Long = () => System.currentTimeMillis()
@@ -70,8 +71,13 @@ class Committer(
     private var result: CommitResult = null
 
     def complete(r: CommitResult): Unit =
-      if result == null then
-        result = r
+      val first = synchronized {
+        val unset = result == null
+        if unset then
+          result = r
+        unset
+      }
+      if first then
         signal.fire()
 
     def await(): CommitResult =
@@ -92,22 +98,27 @@ class Committer(
   /** How many times another committer took the seq this one tried */
   def lostRaces: Long = races
 
-  /** Blocks until the transaction is committed, rejected, or unknown */
+  /**
+    * Blocks until the transaction is committed, rejected, or unknown. Must not be called from this
+    * committer's rules, applier, or storage: the caller may be the one writing the batch it waits
+    * for
+    */
   def submit(tx: LogTransaction): CommitResult = submitAll(Seq(tx)).head
 
   /** Submits several transactions at once, so they can share a batch; results are in order */
   def submitAll(txs: Seq[LogTransaction]): Seq[CommitResult] =
     val pending = txs.map(Pending(_))
-    val lead    = synchronized {
+    // (stopped, lead): a stopped committer takes nothing; the first caller of an idle one drains
+    val (stopped, lead) = synchronized {
       if failure != null then
-        false
+        (true, false)
       else
         queue.enqueueAll(pending)
         val idle = !draining
         draining = true
-        idle
+        (false, idle)
     }
-    if failure != null then
+    if stopped then
       pending.foreach(p => p.complete(CommitResult.Unknown(p.tx.txId)))
     if lead then
       drain()
@@ -158,20 +169,20 @@ class Committer(
           live.foreach(p => p.complete(CommitResult.Unknown(p.tx.txId)))
           live = Seq.empty
       else
-        val accepted = Seq.newBuilder[Pending]
-        val txs      = Seq.newBuilder[LogTransaction]
+        var accepted = Vector.empty[Pending]
+        var txs      = Vector.empty[LogTransaction]
         live.foreach { p =>
-          rules.validate(base, txs.result(), p.tx) match
+          rules.validate(base, txs, p.tx) match
             case None =>
-              accepted += p
-              txs += p.tx
+              accepted :+= p
+              txs :+= p.tx
             case Some(reason) =>
               p.complete(CommitResult.Conflict(reason))
         }
-        live = accepted.result()
+        live = accepted
         if live.nonEmpty then
           val seq   = base + 1
-          val batch = LogBatch(UUID.randomUUID().toString, committerId, clock(), txs.result())
+          val batch = LogBatch(ULID.newULIDString, committerId, clock(), txs)
           put(seq, batch) match
             case PutOutcome.Won =>
               follower.state.applyNext(batch, seq)
