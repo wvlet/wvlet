@@ -22,21 +22,23 @@ The [Wvlet engine](wvlet-engine.md) can hand whole plan subtrees to an accelerat
 
 ## Results
 
-On one DGX Spark at scale factor 10, the Wvlet engine is on par with DuckDB on the CPU, and the GPU makes it 5.7–5.9x faster than DuckDB.
+On one DGX Spark at scale factor 10, the Wvlet engine is on par with DuckDB on the CPU, and the GPU makes it 5.7–6.0x faster than DuckDB once the columns are in GPU memory.
 
-TPC-H at scale factor 10 on one NVIDIA DGX Spark (GB10, 128 GB of memory shared by CPU and GPU, CUDA 13), JDK 25, DuckDB 2.0.1, 2026-11-30. Each total adds up the 22 queries' median of 7 hot runs; a range covers 3 rounds. Each speedup is over the DuckDB run of the same row:
+TPC-H at scale factor 10 on one NVIDIA DGX Spark (GB10, 128 GB of memory shared by CPU and GPU, CUDA 13), JDK 25, DuckDB 2.0.1, 2026-12-03. Hot runs add up the 22 queries' median of 7 runs; first runs add up each query's first run, which for the GPU includes loading its columns into GPU memory. A range covers 3 rounds:
 
-| Engine | Total (s) | DuckDB on the CPU, same harness (s) | Speedup over DuckDB |
+| Engine | Hot runs (s) | First runs (s) | Speedup over DuckDB, hot |
 | --- | ---: | ---: | ---: |
-| Wvlet engine, CPU | 3.95–3.96 | 3.95–3.97 | 1.00x |
-| Wvlet engine + GPU | 0.65–0.67 | 3.80–3.85 | 5.7–5.9x |
-| DuckDB + [Sirius](https://github.com/sirius-db/sirius), tables pinned in GPU memory | 0.92 | 3.53 | 3.8x |
+| DuckDB, CPU | 3.79–3.99 | 3.76–4.06 | 1.00x |
+| Wvlet engine, CPU | 3.96–4.04 | 6.90–7.34 | 0.99–1.00x |
+| Wvlet engine + GPU, `parquet` scans (default) | 0.66–0.67 | 9.60–9.93 | 5.7–5.9x |
+| Wvlet engine + GPU, `arrow` scans | 0.63–0.66 | 6.45–7.07 | 5.8–6.0x |
+| DuckDB + [Sirius](https://github.com/sirius-db/sirius), tables pinned in GPU memory | 0.92 | — | 3.8x |
 
-- The Wvlet engine runs all 22 queries. On the CPU, its geometric mean is 1.02–1.04x of DuckDB's time; with the GPU, it is faster than DuckDB on every query.
+- Each Wvlet row shares a JVM with its own DuckDB run, and its speedup is over that run; the DuckDB row spans those runs. Wvlet uses the DuckDB settings and declared keys of the [performance page](wvlet-engine-performance.md#how-it-is-measured), and every run includes reading every result row.
+- The Wvlet engine runs all 22 queries. With the GPU, it is faster than DuckDB on every query once the columns are in GPU memory.
 - All 22 queries offload joins and aggregations to the GPU; the window parts of q2 and q17, and a cross join in q2, stay on the CPU.
-- Each Wvlet row shares a JVM with its DuckDB run, uses the DuckDB settings and declared keys of the [performance page](wvlet-engine-performance.md#how-it-is-measured), and includes reading every result row.
-- The Sirius row is one round from Python with DuckDB's default settings and excludes fetching the rows, so compare it only roughly.
-- These are hot runs: the first query that reads a column pays the Parquet decode and the copy to the device. The first runs of the 22 queries take 8.8–8.9 s in total, against 3.9–4.0 s for DuckDB's.
+- The scan format (`WVLET_GPU_SCAN_FORMAT`) only changes how columns reach the GPU, so hot runs are the same within noise. With `arrow`, the CPU decodes Parquet and hands the columns to cudf, which fills GPU memory faster for most tables but not for the largest one, lineitem: q1's first run is slower (3.4–3.7 s against 3.1–3.4 s). It also takes CPU time that cudf's reader leaves free, which is why the default stays `parquet`.
+- The Sirius row is from 2026-11-30, one round from Python with DuckDB's default settings against 3.53 s for its own DuckDB run, and excludes fetching the rows, so compare it only roughly.
 - See [examples/dgx-spark](https://github.com/wvlet/wvlet/tree/main/examples/dgx-spark) for per-query times, SF100 results, and how each optimization changed them.
 
 ## Limits
