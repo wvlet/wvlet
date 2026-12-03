@@ -57,3 +57,14 @@ class TrinoCastTypeTest extends UniTest:
       generate(CompilationUnit.fromSqlString(q), DBType.Trino).replaceAll("\\s+", " ")
     trino shouldContain "row(string bigint,s varchar)"
   }
+
+  test("should convert string only in type positions") {
+    SqlGenerator.stringToVarchar("array(string)") shouldBe "array(varchar)"
+    SqlGenerator.stringToVarchar("map(string,string)") shouldBe "map(varchar,varchar)"
+    SqlGenerator.stringToVarchar("row(s string)") shouldBe "row(s varchar)"
+    SqlGenerator.stringToVarchar("row(string bigint)") shouldBe "row(string bigint)"
+    SqlGenerator.stringToVarchar("row(\"string\" string)") shouldBe "row(\"string\" varchar)"
+    SqlGenerator.stringToVarchar("row(my_string bigint, string_x string)") shouldBe
+      "row(my_string bigint, string_x varchar)"
+    SqlGenerator.stringToVarchar("bigint") shouldBe "bigint"
+  }
