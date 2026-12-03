@@ -37,8 +37,18 @@ TPC-H at scale factor 10 on one NVIDIA DGX Spark (GB10, 128 GB of memory shared 
 - Each Wvlet row shares a JVM with its DuckDB run, uses the DuckDB settings and declared keys of the [performance page](wvlet-engine-performance.md#how-it-is-measured), and includes reading every result row.
 - The Sirius row is one round from Python with DuckDB's default settings and excludes fetching the rows, so compare it only roughly.
 - These are hot runs: the first query that reads a column pays the Parquet decode and the copy to the device. The first runs of the 22 queries take 8.8–8.9 s in total, against 3.9–4.0 s for DuckDB's.
-- With `WVLET_GPU_SCAN_FORMAT=arrow`, first runs take 6.6–6.7 s against 9.7–9.9 s for the default in the same rounds (2026-12-03), because the CPU decodes the smaller tables' columns faster than cudf's reader; hot runs don't change. The CPU does that decoding, and the largest table, lineitem, loads no faster, so q1's first run is slower (3.6–3.8 s against 3.2–3.3 s). That is why the default stays `parquet`.
 - See [examples/dgx-spark](https://github.com/wvlet/wvlet/tree/main/examples/dgx-spark) for per-query times, SF100 results, and how each optimization changed them.
+
+Pinning `WVLET_GPU_SCAN_FORMAT=arrow` makes the CPU decode Parquet and hand columns to cudf. It fills the cache faster for most tables, but not for the largest one, lineitem. Same harness and data, 2 rounds on 2026-12-03:
+
+| | `parquet` (default) | `arrow` |
+| --- | ---: | ---: |
+| First runs of the 22 queries (s) | 9.7–9.9 | 6.6–6.7 |
+| Hot runs, total of medians (s) | 0.71–0.72 | 0.70 |
+| q1 first run (s) | 3.2–3.3 | 3.6–3.8 |
+
+- Hot runs don't change: by then every column is in the cache.
+- q1 reads most of lineitem's columns, so its first run is slower with Arrow. Arrow also spends CPU time that cudf's reader leaves free, which is why the default stays `parquet`.
 
 ## Limits
 
