@@ -317,6 +317,15 @@ class QueryExecutor(
         case e: SQLException =>
           throw StatusCode.SYNTAX_ERROR.newException(s"${e.getMessage}\n[sql]\n${sql}", e)
 
+  override protected def executeTransaction(
+      block: TransactionBlock
+  )(body: () => Boolean)(using context: Context): Unit =
+    activeEngineSession match
+      case Some(session) =>
+        session.transaction(block.rollback)(body())
+      case None =>
+        super.executeTransaction(block)(body)
+
   override protected def executeFlow(flow: FlowDef)(using context: Context): QueryResult =
     scala
       .util

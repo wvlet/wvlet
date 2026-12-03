@@ -222,7 +222,11 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
       case SqlToken.EOF =>
         Nil
       case _ =>
-        val stmt = statement()
+        val stmt =
+          if isWord(t, "begin") then
+            transactionBlock()
+          else
+            statement()
         scanner.lookAhead().token match
           case SqlToken.SEMICOLON =>
             consume(SqlToken.SEMICOLON)
@@ -237,6 +241,52 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
           case _ =>
             // Ignoring the rest would run a different query, e.g., without a misspelled WHERE
             unexpected(scanner.lookAhead())
+
+  private def isWord(t: TokenData[SqlToken], word: String): Boolean =
+    t.token.isIdentifier && t.str.equalsIgnoreCase(word)
+
+  // An optional TRANSACTION or WORK after BEGIN, COMMIT, or ROLLBACK
+  private def transactionNoise(): Unit =
+    val t = scanner.lookAhead()
+    if isWord(t, "transaction") || isWord(t, "work") then
+      consume(t.token)
+
+  /**
+    * `BEGIN [TRANSACTION]; <statements>; COMMIT | ROLLBACK [TRANSACTION]`: the statements run as
+    * one transaction, committed or rolled back at the end
+    */
+  def transactionBlock(): TransactionBlock =
+    val t = scanner.lookAhead()
+    consume(t.token)
+    transactionNoise()
+    consume(SqlToken.SEMICOLON)
+    val body            = List.newBuilder[LogicalPlan]
+    def loop(): Boolean =
+      val n = scanner.lookAhead()
+      n.token match
+        case _ if isWord(n, "commit") || isWord(n, "rollback") =>
+          consume(n.token)
+          transactionNoise()
+          isWord(n, "rollback")
+        case SqlToken.EOF =>
+          throw StatusCode
+            .SYNTAX_ERROR
+            .newException("BEGIN without COMMIT or ROLLBACK", t.sourceLocation)
+        case SqlToken.SEMICOLON =>
+          consume(SqlToken.SEMICOLON)
+          loop()
+        case _ if isWord(n, "begin") =>
+          throw StatusCode.SYNTAX_ERROR.newException("Transactions don't nest", n.sourceLocation)
+        case _ =>
+          body += statement()
+          val end = scanner.lookAhead()
+          if end.token != SqlToken.SEMICOLON then
+            unexpected(end)
+          loop()
+    val rollback = loop()
+    TransactionBlock(body.result(), rollback, spanFrom(t))
+
+  end transactionBlock
 
   def statement(): LogicalPlan =
     // Reset parameter counter for each statement

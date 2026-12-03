@@ -123,6 +123,15 @@ class PlanExecutor(
       case None =>
         super.executeDDL(ddl)
 
+  override protected def executeTransaction(
+      block: TransactionBlock
+  )(body: () => Boolean)(using context: Context): Unit =
+    engineSessionOf(activeConfig) match
+      case Some(session) =>
+        session.transaction(block.rollback)(body())
+      case None =>
+        super.executeTransaction(block)(body)
+
   override protected def runStatements(sqls: List[String])(using context: Context): Unit =
     if WvletEngineSession.isInProcess(activeConfig) then
       throw WvletEngineSession.sqlNotSupported(sqls)

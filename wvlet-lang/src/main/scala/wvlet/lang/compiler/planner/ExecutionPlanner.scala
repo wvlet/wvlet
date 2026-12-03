@@ -132,6 +132,9 @@ object ExecutionPlanner extends Phase("execution-plan"):
           // Each body statement is a top-level statement of its iteration
           val bodyPlans = f.body.map(stmt => plan(stmt, evalQuery = true)).filter(!_.isEmpty)
           ExecuteFor(f, ExecutionPlan(bodyPlans))
+        case t: TransactionBlock =>
+          val bodyPlans = t.body.map(stmt => plan(stmt, evalQuery = true)).filter(!_.isEmpty)
+          ExecuteTransaction(t, ExecutionPlan(bodyPlans))
         case f: FlowDef if f eq targetPlan =>
           // A flow runs only when its definition is the directly selected target statement.
           // Flow definitions embedded in a compilation unit are declarations and do not run on

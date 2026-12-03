@@ -49,6 +49,8 @@ sealed trait ExecutionPlan extends TreeNode with Product:
             s"- ${header} ${t.test.testExpr.pp}"
           case f: ExecuteFor =>
             s"- ${header} ${f.loop.variable} in ${f.loop.iterable.pp}:\n${iter(f.body, level + 1)}"
+          case t: ExecuteTransaction =>
+            s"- ${header}:\n${iter(t.body, level + 1)}"
           case t: ExecuteDebug =>
             s"- ${header}:\n${indent(t.debugExecutionPlan.pp, level + 1)}"
           case other =>
@@ -140,6 +142,9 @@ case class ExecuteValDef(v: ValDef)                                      extends
   * child context for each iteration
   */
 case class ExecuteFor(loop: ForLoop, body: ExecutionPlan) extends ExecutionPlan
+
+/** Run the body plan as one transaction, committed at its end (see [[TransactionBlock]]) */
+case class ExecuteTransaction(block: TransactionBlock, body: ExecutionPlan) extends ExecutionPlan
 
 /**
   * Execute a flow definition by running its stages with the stage execution model (state machine

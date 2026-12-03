@@ -104,6 +104,24 @@ object GenSQL extends Phase("generate-sql"):
               warn(s"Unsupported command: ${cmd}")
         case ExecuteDDL(ddl) =>
           statements ++= generateDDLSQL(ddl, ctx)
+        case ExecuteTransaction(t, body) =>
+          if ctx.dbType != DBType.DuckDB && ctx.dbType != DBType.Snowflake then
+            throw StatusCode
+              .NOT_IMPLEMENTED
+              .newException(
+                s"transaction { ... } is not supported on ${ctx.dbType}: it compiles to " +
+                  "BEGIN TRANSACTION ... COMMIT on DuckDB and Snowflake, and runs on the wvlet " +
+                  "engine with an L-Store database",
+                t.sourceLocation
+              )
+          statements += "BEGIN TRANSACTION"
+          loop(body)
+          statements += (
+            if t.rollback then
+              "ROLLBACK"
+            else
+              "COMMIT"
+          )
         case ExecuteNothing =>
         // ok
         case other =>

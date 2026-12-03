@@ -194,6 +194,33 @@ save to dev.main.labeled_orders
 
 `at version` works in SQL files as `FOR VERSION AS OF 120`, which Trino also reads. Snapshots, clones, and attached databases run on the wvlet engine only.
 
+### Commit several tables at once {#transactions}
+
+A `transaction { … }` block makes all of its writes visible together, at one version of the database:
+
+```wvlet
+transaction {
+  from 'raw/orders.parquet'
+  save to orders
+
+  from orders
+  group by order_date
+  agg _.count as n
+  save to daily_orders
+
+  -- an audit: it reads the block's own writes, and a failure publishes nothing
+  from daily_orders
+  test _.size should not be 0
+}
+```
+
+- Statements in the block read the database as of the version the block started on, plus the block's own writes. Other sessions see none of them until the block ends.
+- A failed `test` or an error discards every write of the block. This is the write-audit-publish pattern: put the checks at the end of the block.
+- If another session commits a conflicting change first, for example a `save to` of the same table, the block runs again on the new version, up to 3 times, before it reports `COMMIT_CONFLICT`. An `append to` conflicts only with a dropped table.
+- A block writes to one L-Store database, and blocks don't nest. `use '<path>' as x`, `create database`, `use x at version`, and `create snapshot` can't run inside a block.
+- In SQL files, write `BEGIN; … COMMIT;`, or end with `ROLLBACK;` to discard the writes.
+- Compiled for DuckDB or Snowflake, the block becomes `BEGIN TRANSACTION; … COMMIT;`. Other SQL targets reject it, and `wvlet run` runs it only on the wvlet engine.
+
 ## Define and change tables
 
 Declare columns, defaults, and constraints, and every write to the table checks them:

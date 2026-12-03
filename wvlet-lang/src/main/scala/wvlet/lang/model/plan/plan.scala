@@ -171,6 +171,16 @@ case class ForLoop(variable: TermName, iterable: Expression, body: List[LogicalP
   override def children: List[LogicalPlan] = body
 
 /**
+  * A multi-table commit: `transaction { <statements> }`, or `BEGIN; <statements>; COMMIT;` in SQL.
+  * The writes of the body are staged and become visible together at the end of the block; an error
+  * or a failed `test` in the body discards them. `rollback` (SQL `ROLLBACK`) always discards them.
+  */
+case class TransactionBlock(body: List[LogicalPlan], rollback: Boolean, span: Span)
+    extends LanguageStatement:
+  override def isEmpty: Boolean            = body.isEmpty
+  override def children: List[LogicalPlan] = body
+
+/**
   * A partial query definition that can be applied to relations via pipe. Unlike ModelDef which
   * defines a complete query starting with 'from', PartialQueryDef defines a query fragment starting
   * with an operator (where, select, etc.) that can be composed with any relation.

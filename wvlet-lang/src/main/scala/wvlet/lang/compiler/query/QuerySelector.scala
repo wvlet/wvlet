@@ -12,7 +12,7 @@ object QuerySelector:
   /** Whether running a statement does something by itself, unlike a definition */
   def isRunnable(stmt: LogicalPlan): Boolean =
     stmt match
-      case _: ForLoop =>
+      case _: ForLoop | _: TransactionBlock =>
         true
       case _: LanguageStatement =>
         false

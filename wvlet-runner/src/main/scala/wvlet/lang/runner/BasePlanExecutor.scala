@@ -72,6 +72,22 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
     throw notSupported("flow execution")
 
   /**
+    * Run `body` as one transaction (`transaction { … }`): it returns whether to commit, false when
+    * a test in the block failed. An error in `body` discards the transaction
+    */
+  protected def executeTransaction(block: TransactionBlock)(body: () => Boolean)(using
+      Context
+  ): Unit =
+    // SQL connectors run each statement on a connection of its own, which can't hold a transaction
+    throw StatusCode
+      .NOT_IMPLEMENTED
+      .newException(
+        "transaction { ... } runs on the wvlet engine with an L-Store database: for DuckDB or " +
+          "Snowflake, compile it to SQL (BEGIN TRANSACTION ... COMMIT)",
+        block.sourceLocation
+      )
+
+  /**
     * Called for each result as it is produced, in execution order and including those of debug
     * blocks, so that a caller sees the results before a statement that fails
     */
@@ -130,6 +146,8 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
         lastQuery(q)
       case ExecuteFor(_, body) =>
         lastQuery(body)
+      case ExecuteTransaction(_, body) =>
+        lastQuery(body)
       case ExecuteTasks(tasks) =>
         tasks.reverseIterator.flatMap(lastQuery).nextOption()
       case _ =>
@@ -154,6 +172,8 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
         case ExecuteSave(_, q) =>
           iter(q)
         case ExecuteFor(_, body) =>
+          iter(body)
+        case ExecuteTransaction(_, body) =>
           iter(body)
         case ExecuteTasks(tasks) =>
           tasks.foreach(iter)
@@ -182,6 +202,10 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
           last = None
           iter(body)
           last = None
+        case ExecuteTransaction(_, body) =>
+          last = None
+          iter(body)
+          last = None
         case ExecuteTasks(tasks) =>
           tasks.foreach(iter)
         case ExecuteSave(_, q) =>
@@ -193,6 +217,8 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
           last = None
     iter(e)
     found.result()
+
+  end expectedToFail
 
   // The last error of a sent query that a test may expect
   private var dataError: Option[Throwable] = None
@@ -220,6 +246,8 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
         readsRowCount(q)
       case ExecuteFor(_, body) =>
         readsRowCount(body)
+      case ExecuteTransaction(_, body) =>
+        readsRowCount(body)
       case ExecuteTasks(tasks) =>
         tasks.exists(readsRowCount)
       case _ =>
@@ -243,8 +271,10 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
   private def executePlan(executionPlan: ExecutionPlan, context: Context): QueryResult =
     var lastResult: QueryResult = QueryResult.empty
     val results                 = List.newBuilder[QueryResult]
-    val tested                  = testedQueries(executionPlan)
-    val failing                 = expectedToFail(executionPlan)
+    // Failed tests so far, which make a transaction block discard its writes
+    var failedTests = 0
+    val tested      = testedQueries(executionPlan)
+    val failing     = expectedToFail(executionPlan)
 
     // TODO: Use an external reporting object to collect the results
     def report(r: QueryResult): QueryResult =
@@ -266,6 +296,7 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
             else
               workEnv.debug(s"Test passed: ${t.msg} (${t.loc.locationString})")
           case t: TestFailure =>
+            failedTests += 1
             if isMultiline(t.msg) then
               workEnv.error(s"Test failed: (${t.loc.locationString})\n${t.msg}")
             else
@@ -276,6 +307,7 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
           case _ =>
 
       r
+    end report
 
     def processQuery(q: ExecuteQuery)(using Context): QueryResult =
       val plan = q.plan
@@ -318,7 +350,9 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
           val debugInput = lastResult
           // The block's tables are only logged, but its failed tests fail the statement. They are
           // logged already, so add them without reporting them again
-          results ++= testFailures(executeDebug(d))
+          val failures = testFailures(executeDebug(d))
+          failedTests += failures.size
+          results ++= failures
           debugInput
         case ExecuteTest(test) =>
           trace(s"run test: ${test.testExpr}")
@@ -346,6 +380,16 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
             ctx.compilationUnit
           )
           ctx.enter(v.symbol)
+          QueryResult.empty
+        case ExecuteTransaction(block, body) =>
+          executeTransaction(block) { () =>
+            val failedBefore = failedTests
+            process(body)
+            val passed = failedTests == failedBefore
+            if !passed && !block.rollback then
+              workEnv.warn("A test in the transaction block failed, so its writes were discarded")
+            passed
+          }
           QueryResult.empty
         case ExecuteFor(loop, body) =>
           val results = loopValues(loop).map { value =>

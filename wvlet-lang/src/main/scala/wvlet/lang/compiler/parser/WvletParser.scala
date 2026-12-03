@@ -1032,6 +1032,10 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
         traitDef()
       case WvletToken.IDENTIFIER if t.str == "reshape" =>
         reshapeStatement()
+      case WvletToken.IDENTIFIER
+          if t.str == "transaction" &&
+            scanner.peekAhead(2).lift(1).exists(_.token == WvletToken.L_BRACE) =>
+        transactionBlock()
       case _ =>
         unexpected(t)
     end match
@@ -2055,6 +2059,33 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
       finally statementBlockDepth -= 1
     consume(WvletToken.R_BRACE)
     ForLoop(Name.termName(name.leafName), iterable, body, spanFrom(t))
+  }
+
+  // Whether the parser is inside a `transaction { … }` block, which doesn't nest
+  private var inTransactionBlock = false
+
+  /**
+    * A multi-table commit, whose writes become visible together at the end of the block:
+    * {{{
+    *   transaction { <statements> }
+    * }}}
+    * `transaction` is a soft keyword, matched only at statement head before `{`.
+    */
+  def transactionBlock(): TransactionBlock = node {
+    val t = consume(WvletToken.IDENTIFIER) // the `transaction` soft keyword
+    if inTransactionBlock then
+      throw StatusCode.SYNTAX_ERROR.newException("transaction blocks don't nest", t.sourceLocation)
+    consume(WvletToken.L_BRACE)
+    statementBlockDepth += 1
+    inTransactionBlock = true
+    val body =
+      try
+        statements()
+      finally
+        statementBlockDepth -= 1
+        inTransactionBlock = false
+    consume(WvletToken.R_BRACE)
+    TransactionBlock(body, rollback = false, spanFrom(t))
   }
 
   def valDef(): ValDef = node {
