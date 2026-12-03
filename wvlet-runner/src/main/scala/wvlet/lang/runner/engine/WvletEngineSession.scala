@@ -549,19 +549,25 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
     * without this session's catalog) at the table of that version, `t@120`, keeping `t` as the name
     * its columns are qualified with
     */
-  private def pinReads[P <: LogicalPlan](plan: P): P = plan
-    .transformUp {
-      case t: TableRef if t.pin.nonEmpty =>
-        val key = tableKey(t.name.fullName)
-        val w   = requireLog(key, s"${t.name.fullName} ${t.pin.get.wvlet}")
-        AliasedRelation(
-          TableRef(DoubleQuotedIdentifier(s"${key}@${w.seqOf(t.pin.get)}", t.span), t.span),
-          NameExpr.fromString(t.name.leafName, t.span),
-          None,
-          t.span
-        )
-    }
-    .asInstanceOf[P]
+  private def pinReads[P <: LogicalPlan](plan: P): P =
+    def atVersion(fullName: String, leaf: String, pin: TablePin, span: Span): Relation =
+      val key = tableKey(fullName)
+      val w   = requireLog(key, s"${fullName} ${pin.wvlet}")
+      AliasedRelation(
+        TableRef(DoubleQuotedIdentifier(s"${key}@${w.seqOf(pin)}", span), span),
+        NameExpr.fromString(leaf, span),
+        None,
+        span
+      )
+    plan
+      .transformUp {
+        case t: TableRef if t.pin.nonEmpty =>
+          atVersion(t.name.fullName, t.name.leafName, t.pin.get, t.span)
+        // Typed by a catalog that has no versions: its latest shape, still named `t`
+        case t: TableScan if t.pin.nonEmpty && !t.name.name.contains('@') =>
+          atVersion(t.name.fullName, t.name.name, t.pin.get, t.span)
+      }
+      .asInstanceOf[P]
 
   private def databaseRoot(path: StringLiteral): String =
     val root = resolvePath(path.unquotedValue)
@@ -576,12 +582,8 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
     attached(alias) = w
     w.tables.foreach(register)
 
-  private def attachAt(
-      root: String,
-      alias: String,
-      catalog: LogCatalog,
-      pin: Option[TablePin]
-  ): Unit =
+  // An alias must name no other catalog and no attached database
+  private def checkAlias(alias: String): Unit =
     val name = alias.toLowerCase
     if name == catalogName.toLowerCase || name == "system" || name == "tpch" || name == "tpcds" then
       throw StatusCode
@@ -593,6 +595,15 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
         .newException(
           s"Database ${alias} is attached already; pin it with use ${alias} at version <n>"
         )
+
+  private def attachAt(
+      root: String,
+      alias: String,
+      catalog: LogCatalog,
+      pin: Option[TablePin]
+  ): Unit =
+    checkAlias(alias)
+    val name   = alias.toLowerCase
     val shared = synchronized(openCatalogs.getOrElseUpdate(catalog.id, catalog))
     val latest = new LogWarehouse(root, shared, "main", Some(name))
     install(
@@ -655,6 +666,9 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
             "its source's files",
           c.sourceLocation
         )
+    if engine.catalog.find(key).isDefined then
+      throw StatusCode.TABLE_ALREADY_EXISTS.newException(s"Table ${key} already exists")
+    writer.forgetSpec(key)
     register(w.cloneTable(key, source, c.pin.map(w.seqOf)))
 
   /** Names of the registered tables */
@@ -837,6 +851,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
         attach(a)
       case c: CreateDatabase =>
         val root = databaseRoot(c.path)
+        checkAlias(c.alias.leafName)
         attachAt(root, c.alias.leafName, LogWarehouse.create(root), None)
       case p: PinDatabase =>
         pinDatabase(p)

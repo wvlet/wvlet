@@ -25,6 +25,7 @@ import wvlet.lang.compiler.Symbol
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.planner.ExecutionPlanner
 import wvlet.lang.embedded.WvletEmbed
+import wvlet.lang.engine.catalog.lstore.LogWarehouse
 import wvlet.lang.runner.connector.SqlConnectorProvider
 import wvlet.uni.log.LogLevel
 import wvlet.uni.test.UniTest
@@ -153,6 +154,12 @@ class LogDatabaseTest extends UniTest:
       intercept[WvletLangException] {
         e.query(s"use '${path}' as prod")
       }.getMessage shouldContain "attached already"
+      // A taken alias fails before the new database is made
+      val other = newWarehouse()
+      intercept[WvletLangException] {
+        e.query(s"create database '${other}' as prod")
+      }.getMessage shouldContain "attached already"
+      LogWarehouse.exists(other) shouldBe false
       intercept[WvletLangException] {
         e.query("from [[1]] as t(id)\nsave to nowhere.main.t")
       }.statusCode shouldBe StatusCode.CATALOG_NOT_FOUND
