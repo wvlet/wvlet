@@ -288,11 +288,11 @@ from orders at snapshot month_close
 create table orders_test clone orders at version 120  -- no data copied
 from system.commits                        -- also system.tables, columns, partitions, snapshots
 
-use 'data/prod' as prod                    -- attach a database by path
-use 'data/prod' as before at version 120   -- read-only at a version
+import 'data/prod' as prod                 -- name a database by path
 create database 'scratch' as dev           -- a new database
 from prod.main.orders
 save to dev.main.orders_copy
+use prod                                   -- prod is now current: `orders` = prod.main.orders
 
 create branch exp                          -- fork the database, no copy (at version N too)
 use branch exp                             -- writes now stay off main
@@ -300,6 +300,8 @@ from orders at branch main                 -- read another branch
 show branches
 drop branch exp
 ```
+
+`import` gives something a new name (a module, `import 'path' as x` for a database); `use` switches the current connector, schema, branch, or imported database. Versions go on reads (`from t at version n`), never on `import` or `use`.
 
 Commit writes to several tables at one version, after an audit:
 

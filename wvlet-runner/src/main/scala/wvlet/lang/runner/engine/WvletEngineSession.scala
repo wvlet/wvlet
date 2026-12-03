@@ -353,10 +353,18 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
     * the compile-time catalog. Drop it with [[dropTemporary]] when the query finishes. Holds the
     * session lock, so stages staging in parallel can register their tables
     */
-  def registerTemporary(table: MemTable): Unit = synchronized(engine.catalog.register(table))
+  def registerTemporary(table: MemTable): Unit = synchronized {
+    temporaries += table.name.toLowerCase
+    engine.catalog.register(table)
+  }
 
   /** Drop a table registered with [[registerTemporary]]; a missing table is ignored */
-  def dropTemporary(name: String): Unit = writer.dropTable(name, ifExists = true)
+  def dropTemporary(name: String): Unit =
+    synchronized(temporaries -= name.toLowerCase)
+    writer.dropTable(name, ifExists = true)
+
+  // Session tables (tool summaries, staged sources) keep their names under `use <alias>`
+  private val temporaries = mutable.Set.empty[String]
 
   // A table whose schema can't be read stays queryable (the engine reports the error at scan
   // time) but untyped at compile time
@@ -457,9 +465,8 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
       transactionDb = None
       val publish =
         try
-          // Every database reads the version the block starts on, plus what the block stages.
-          // Pinned ones are read-only, so they stay at their version
-          logWarehouses.filter(_.fixedSeq.isEmpty).foreach(_.beginTransaction())
+          // Every database reads the version the block starts on, plus what the block stages
+          logWarehouses.foreach(_.beginTransaction())
           body && !rollback
         catch
           case e: Throwable =>
@@ -606,8 +613,8 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
     throw StatusCode
       .NOT_IMPLEMENTED
       .newException(
-        s"${what} needs an L-Store database: set the connector's lstore property, or attach one " +
-          "with use '<path>' as <alias>"
+        s"${what} needs an L-Store database: set the connector's lstore property, or import one " +
+          "with import '<path>' as <alias>"
       )
   )
 
@@ -627,7 +634,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
       Field("id", PType.Str),
       Field("path", PType.Str),
       Field("version", PType.Int64),
-      Field("mode", PType.Str)
+      Field("current", PType.Bool)
     )
   )
 
@@ -638,10 +645,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
       w.catalog.id,
       w.root,
       w.pinnedSeq,
-      if w.fixedSeq.isDefined then
-        "read_only"
-      else
-        "read_write"
+      currentDb.getOrElse(catalogName) == alias
     )
     val own = warehouse.collect { case l: LogWarehouse =>
       row(catalogName, l)
@@ -661,7 +665,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
 
   // `show branches` / `system.branches`: the branches of the connector's database, main first
   private def branchesTable(name: String): MemTable =
-    val w    = requireLog(name, "show branches")
+    val w    = currentLog("show branches")
     val main = w.catalog.onBranch(LogBranches.Main)
     val rows =
       Seq[Any](LogBranches.Main, null, null, main.head, w.branch == LogBranches.Main) +:
@@ -720,6 +724,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
   // Types `from t at version 120` (as table `t@120`) and the catalog relations at compile time
   private object compileTables extends EngineCatalog.CompileTables:
     override def isAttached(name: String): Boolean = attached.contains(name.toLowerCase)
+    override def current: Option[String]           = currentDb
 
     override def find(
         name: Catalog.TableName,
@@ -798,29 +803,53 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
       throw StatusCode
         .INVALID_ARGUMENT
         .newException(s"${alias} can't be a database alias: it names another catalog")
+    // `use gpu` / `use cpu` switch the device, so a database can't take those names
+    if WvletEngineSession.isDevice(name) then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(s"${alias} can't be a database alias: use ${alias} switches the device")
     if attached.contains(name) then
       throw StatusCode
         .INVALID_ARGUMENT
         .newException(
-          s"Database ${alias} is attached already; pin it with use ${alias} at version <n>"
+          s"Database ${alias} is imported already: read a table of it at a version with " +
+            s"from ${alias}.main.<table> at version <n>"
         )
 
-  private def attachAt(
-      root: String,
-      alias: String,
-      catalog: LogCatalog,
-      pin: Option[TablePin]
-  ): Unit =
+  private def attachAt(root: String, alias: String, catalog: LogCatalog): Unit =
     checkAlias(alias)
     val name   = alias.toLowerCase
     val shared = synchronized(openCatalogs.getOrElseUpdate(catalog.id, catalog))
-    val latest = new LogWarehouse(root, shared, "main", Some(name))
-    install(
-      name,
-      pin.fold(latest)(p =>
-        new LogWarehouse(root, shared, "main", Some(name), Some(latest.seqOf(p)))
-      )
-    )
+    install(name, new LogWarehouse(root, shared, "main", Some(name)))
+
+  // The database that names without a catalog part resolve in: one imported, after `use <alias>`
+  @volatile
+  private var currentDb: Option[String] = None
+
+  /**
+    * `use <name>`: makes imported database `name` the current one, so `t` and `main.t` name its
+    * tables, or with the connector's own catalog name, returns to the connector's database. False
+    * when `name` is neither, leaving it to the connector and schema forms of `use`
+    */
+  def useDatabase(name: String): Boolean = synchronized {
+    val n = name.toLowerCase
+    if attached.contains(n) then
+      outsideTransaction(s"use ${name}")
+      currentDb = Some(n)
+      true
+    else if currentDb.nonEmpty && n == catalogName.toLowerCase then
+      outsideTransaction(s"use ${name}")
+      currentDb = None
+      true
+    else
+      false
+  }
+
+  // The L-Store database of the current database, for statements that name no table
+  private def currentLog(what: String): LogWarehouse = requireLog(
+    currentDb.fold("t")(d => s"${d}.main.t"),
+    what
+  )
 
   private def attach(a: AttachDatabase)(using Context): Unit =
     if a.options.nonEmpty then
@@ -835,33 +864,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
           s"The wvlet engine attaches L-Store database folders, not files: ${root}",
           a.sourceLocation
         )
-    attachAt(root, a.alias.leafName, LogWarehouse.open(root), a.pin)
-
-  // `use x at version N`: re-registers the alias's tables at that version, read-only
-  private def pinDatabase(p: PinDatabase)(using Context): Unit =
-    val name = p.alias.fullName.toLowerCase
-    val w    = attached.getOrElse(
-      name,
-      throw StatusCode
-        .CATALOG_NOT_FOUND
-        .newException(
-          s"Unknown database ${p.alias.fullName}: attach it with use '<path>' as ${p
-              .alias
-              .fullName}",
-          p.sourceLocation
-        )
-    )
-    val seq = w.seqOf(p.pin)
-    attached.remove(name)
-    engine
-      .catalog
-      .tableNames
-      .filter(_.toLowerCase.startsWith(s"${name}."))
-      .foreach { t =>
-        engine.catalog.drop(t)
-        writer.forgetSpec(t)
-      }
-    install(name, new LogWarehouse(w.root, w.catalog, "main", Some(name), Some(seq)))
+    attachAt(root, a.alias.leafName, LogWarehouse.open(root))
 
   private def cloneTable(c: CloneTable)(using Context): Unit =
     val key    = tableKey(c.table.fullName)
@@ -891,7 +894,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
 
   // `use branch b`: registers the tables of branch b in place of the current branch's
   private def useBranch(u: UseBranch): Unit =
-    val w      = requireLog(u.name.leafName, "use branch")
+    val w      = currentLog("use branch")
     val before = w.useBranch(branchName(u.name))
     before.foreach { t =>
       engine.catalog.drop(t)
@@ -900,7 +903,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
     w.tables.foreach(register)
 
   private def dropBranch(d: DropBranch)(using Context): Unit =
-    val w    = requireLog(d.name.leafName, "drop branch")
+    val w    = currentLog("drop branch")
     val name = branchName(d.name)
     if name == w.branch then
       throw StatusCode
@@ -919,7 +922,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
     * Other databases write as they go
     */
   def beginBuild(): Unit = synchronized {
-    val logs = logWarehouses.filter(_.fixedSeq.isEmpty)
+    val logs = logWarehouses
     try
       logs.foreach(_.beginTransaction())
     catch
@@ -1097,10 +1100,20 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
           s :: rest
         case other =>
           other
-    relative match
-      case s :: t :: Nil if s.equalsIgnoreCase(schemaName) =>
+    (relative, currentDb) match
+      // Names without a catalog part resolve in the current database (`use <alias>`)
+      case (t :: Nil, Some(db)) if parts.size == 1 && !synchronized(temporaries(t.toLowerCase)) =>
+        s"${db}.main.${t}"
+      case (s :: t :: Nil, Some(db)) if parts.size == 2 && s.equalsIgnoreCase("main") =>
+        s"${db}.main.${t}"
+      // The current database's own relations; catalogs and branches are the session's
+      case (s :: rel :: Nil, Some(db))
+          if parts.size == 2 && s.equalsIgnoreCase("system") &&
+            !Set("catalogs", "branches")(rel.toLowerCase) =>
+        s"${db}.system.${rel}"
+      case (s :: t :: Nil, _) if s.equalsIgnoreCase(schemaName) =>
         t
-      case other =>
+      case (other, _) =>
         other.mkString(".")
 
   // A schema name relative to this session's catalog: `wvlet.s` and `s` are the same schema
@@ -1118,24 +1131,21 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
   def ddl(statement: TopLevelStatement)(using ctx: Context): Unit = guarded {
     statement match
       case a: AttachDatabase =>
-        outsideTransaction("use '<path>' as <alias>")
+        outsideTransaction("import '<path>' as <alias>")
         attach(a)
       case c: CreateDatabase =>
         outsideTransaction("create database")
         val root = databaseRoot(c.path)
         checkAlias(c.alias.leafName)
-        attachAt(root, c.alias.leafName, LogWarehouse.create(root), None)
-      case p: PinDatabase =>
-        outsideTransaction("use <alias> at version")
-        pinDatabase(p)
+        attachAt(root, c.alias.leafName, LogWarehouse.create(root))
       case c: CreateSnapshot =>
         // A snapshot names a committed version, which a block doesn't have until it ends
         outsideTransaction("create snapshot")
-        requireLog(c.name.leafName, "create snapshot").createSnapshot(c.name.leafName)
+        currentLog("create snapshot").createSnapshot(c.name.leafName)
       case c: CloneTable =>
         cloneTable(c)
       case c: CreateBranch =>
-        val w = requireLog(c.name.leafName, "create branch")
+        val w = currentLog("create branch")
         w.catalog.createBranch(branchName(c.name), c.pin.map(w.seqOf))
       case u: UseBranch =>
         useBranch(u)

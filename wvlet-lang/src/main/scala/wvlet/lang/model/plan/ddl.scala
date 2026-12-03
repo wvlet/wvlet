@@ -78,24 +78,19 @@ case class CreateTable(
 case class DropTable(table: NameExpr, ifExists: Boolean, span: Span) extends DDL
 
 /**
-  * Attach an external database under an alias: `use 'file.duckdb' as archive [with read_only:
-  * true]`. The path is self-describing (file extension or URI scheme selects the engine type);
-  * engine-specific modifiers ride in the trailing `with` options
+  * Import an external database under an alias: `import 'file.duckdb' as archive [with read_only:
+  * true]` (also spelled `use '...' as archive`). The path is self-describing (file extension or URI
+  * scheme selects the engine type); engine-specific modifiers ride in the trailing `with` options
   */
 case class AttachDatabase(
     path: StringLiteral,
     alias: NameExpr,
     options: List[SaveOption],
-    span: Span,
-    // `use '<path>' as x at version 120`: the alias reads that version and can't be written
-    pin: Option[TablePin] = None
+    span: Span
 ) extends DDL
 
-/** Create an L-Store database at a path and attach it: `create database '<path>' as x` */
+/** Create an L-Store database at a path and import it: `create database '<path>' as x` */
 case class CreateDatabase(path: StringLiteral, alias: NameExpr, span: Span) extends DDL
-
-/** Pin an attached database for the session: `use x at version 120`. A pinned alias is read-only */
-case class PinDatabase(alias: NameExpr, pin: TablePin, span: Span) extends DDL
 
 /** Name the current version of the current database: `create snapshot month_close` */
 case class CreateSnapshot(name: NameExpr, span: Span) extends DDL

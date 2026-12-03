@@ -68,8 +68,7 @@ class LogPart(name: String, path: String) extends ParquetSource(name, path) with
   * Tables read the catalog at the version pinned by [[refresh]] before each statement. The catalog
   * has no schemas, so every table is in the default schema.
   *
-  * A database attached by `alias` keys its tables `<alias>.<defaultSchema>.<table>`. With
-  * `fixedSeq`, it reads that version only and refuses writes (`use x at version 120`).
+  * A database imported under `alias` keys its tables `<alias>.<defaultSchema>.<table>`.
   *
   * Between [[beginTransaction]] and [[endTransaction]] (a `transaction { … }` block or a build),
   * writes stage into one changeset instead of committing, and reads see the pinned version plus the
@@ -81,8 +80,7 @@ class LogWarehouse(
     val root: String,
     opened: LogCatalog,
     val defaultSchema: String = "main",
-    val alias: Option[String] = None,
-    val fixedSeq: Option[Long] = None
+    val alias: Option[String] = None
 ) extends Warehouse:
   private var onBranch: LogCatalog = opened
 
@@ -90,7 +88,7 @@ class LogWarehouse(
   def catalog: LogCatalog = synchronized(onBranch)
 
   // The catalog version the registered tables read
-  private var pinned: Long = fixedSeq.getOrElse(opened.appliedSeq)
+  private var pinned: Long = opened.appliedSeq
 
   /** The catalog version that reads of this statement see */
   def pinnedSeq: Long = synchronized(pinned)
@@ -102,10 +100,8 @@ class LogWarehouse(
   private var staged: Option[StagedChanges] = None
   private var touched                       = Set.empty[String]
 
-  // The staged changes over their base, the latest version, or the fixed one
-  private def current: CatalogReader = synchronized(staged)
-    .map(_.overlay)
-    .getOrElse(fixedSeq.fold(catalog.latest)(catalog.at))
+  // The staged changes over their base, or the latest version
+  private def current: CatalogReader = synchronized(staged).map(_.overlay).getOrElse(catalog.latest)
 
   // The version each table's parts were listed at, the base of a copy-on-write rewrite
   private val listedAt = mutable.HashMap.empty[String, Long]
@@ -264,11 +260,6 @@ class LogWarehouse(
     * branch, which the caller unregisters before registering [[tables]]
     */
   def useBranch(name: String): Seq[String] = synchronized {
-    fixedSeq.foreach { seq =>
-      throw StatusCode
-        .INVALID_ARGUMENT
-        .newException(s"${alias.getOrElse(root)} is pinned at version ${seq}: it has no branches")
-    }
     if staged.isDefined then
       throw StatusCode
         .INVALID_ARGUMENT
@@ -377,14 +368,6 @@ class LogWarehouse(
     * them. Inside a transaction block they stay staged, and the overlay is returned
     */
   private def commit(key: String)(body: (StagedChanges, CatalogReader) => Unit): CatalogReader =
-    fixedSeq.foreach { seq =>
-      throw StatusCode
-        .INVALID_ARGUMENT
-        .newException(
-          s"Cannot change ${key}: ${alias.getOrElse(root)} is pinned at version ${seq}, " +
-            "so it is read-only"
-        )
-    }
     synchronized(staged) match
       case Some(tx) =>
         // An error discards the whole block, so a partly staged statement needs no undo
@@ -655,7 +638,7 @@ class LogWarehouse(
     * transaction block, and those dropped. Inside a block, the registered tables stay as staged.
     */
   override def refresh(): (Seq[WarehouseTable], Seq[String]) = synchronized {
-    val head = fixedSeq.getOrElse(catalog.head)
+    val head = catalog.head
     if staged.isDefined || (head <= pinned && touched.isEmpty) then
       (Nil, Nil)
     else

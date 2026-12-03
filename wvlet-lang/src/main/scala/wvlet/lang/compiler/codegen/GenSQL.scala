@@ -186,27 +186,20 @@ object GenSQL extends Phase("generate-sql"):
         throw StatusCode
           .NOT_IMPLEMENTED
           .newException(
-            s"use '...' as ${a.alias.fullName} (database attachment) is not supported on ${context
-                .dbType}",
+            s"import '...' as ${a
+                .alias
+                .fullName} (database attachment) is not supported on ${context.dbType}",
             a.sourceLocation
           )
       // L-Store databases, versions, and snapshots exist only on the wvlet engine
       case d @ (
-            _: CreateDatabase | _: PinDatabase | _: CreateSnapshot | _: CreateBranch |
-            _: UseBranch | _: DropBranch
+            _: CreateDatabase | _: CreateSnapshot | _: CreateBranch | _: UseBranch | _: DropBranch
           ) =>
         throw StatusCode
           .NOT_IMPLEMENTED
           .newException(
             s"${d.nodeName} is supported only by the wvlet engine, not ${context.dbType}",
             d.sourceLocation
-          )
-      case a: AttachDatabase if a.pin.nonEmpty =>
-        throw StatusCode
-          .NOT_IMPLEMENTED
-          .newException(
-            s"use '...' as ${a.alias.fullName} at ... is supported only by the wvlet engine",
-            a.sourceLocation
           )
       case c: CloneTable if c.pin.nonEmpty || context.dbType != DBType.Snowflake =>
         throw StatusCode

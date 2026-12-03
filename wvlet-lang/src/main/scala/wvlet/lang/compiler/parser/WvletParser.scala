@@ -973,6 +973,9 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
   def statement(): LogicalPlan = node {
     val t = scanner.lookAhead()
     t.token match
+      case WvletToken.IMPORT if scanner.peekAhead(2).lift(1).exists(_.token.isStringLiteral) =>
+        // import '<path>' as <alias>: a database, not a module
+        attachDatabase(consume(WvletToken.IMPORT))
       case WvletToken.IMPORT =>
         importStatement()
       case WvletToken.FROM | WvletToken.SELECT | WvletToken.L_BRACE | WvletToken.WITH =>
@@ -1510,15 +1513,14 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
   def use(): TopLevelStatement = node {
     val t = consume(WvletToken.USE)
     // Support:
-    // - use <name>                  (a connector name from the profile, or a schema)
+    // - use <name>                  (an imported database, a connector name from the profile, or a
+    //                               schema)
     // - use schema <schema_name>    (explicit schema form)
     // - use connector <name>        (explicit connector form)
-    // - use 'file.duckdb' as name   (attach an external database under an alias)
-    // Bare names are disambiguated at execution time: connector names of the active profile
-    // shadow schema names.
-    // - use 'path' as name at version N | at snapshot S   (a read-only alias at that version)
-    // - use name at version N | at snapshot S             (pin an attached database)
-    // - use branch name                                   (work on a branch of the database)
+    // - use branch name             (work on a branch of the database)
+    // - use 'file.duckdb' as name   (the old spelling of import 'file.duckdb' as name)
+    // Bare names are disambiguated at execution time: imported databases come first, then
+    // connector names of the active profile, then schema names.
     val nextToken = scanner.lookAhead()
     val isBranch  =
       nextToken.token == WvletToken.IDENTIFIER && nextToken.str == "branch" && {
@@ -1527,15 +1529,11 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
           .lift(i)
           .filter(_.token == WvletToken.IDENTIFIER)
           .map(_.str)
-        // `use branch at version 1` pins a database named branch
+        // `use branch at version 1` is a schema named branch with a version, which is rejected
         word(1).nonEmpty && !(word(1).contains("at") && word(2).exists(Set("version", "snapshot")))
       }
     if nextToken.token.isStringLiteral then
-      val path = stringLiteral()
-      consume(WvletToken.AS)
-      val alias = identifierSingle()
-      val pin   = tablePin()
-      AttachDatabase(path, alias, saveOptions(), spanFrom(t), pin = pin)
+      attachDatabase(t)
     else if isBranch then
       // `branch` followed by a name; `use branch` alone uses a schema named branch
       consume(WvletToken.IDENTIFIER)
@@ -1548,12 +1546,29 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
       if nextToken.token == WvletToken.IDENTIFIER && nextToken.str == "schema" then
         consume(WvletToken.IDENTIFIER) // consume optional "schema" keyword
       val schema = qualifiedId()
-      tablePin() match
-        case Some(pin) =>
-          PinDatabase(schema, pin, spanFrom(t))
-        case None =>
-          UseSchema(schema, spanFrom(t))
+      rejectPin(s"use ${schema.fullName}")
+      UseSchema(schema, spanFrom(t))
   }
+
+  /** `'<path>' as <alias> [with ...]` after `import` or `use`: a database under an alias */
+  private def attachDatabase(t: TokenData[WvletToken]): AttachDatabase =
+    val path = stringLiteral()
+    consume(WvletToken.AS)
+    val alias = identifierSingle()
+    rejectPin(s"import '${path.unquotedValue}' as ${alias.leafName}")
+    AttachDatabase(path, alias, saveOptions(), spanFrom(t))
+
+  // A database never pins a version: reads do, with `from t at version <n>`
+  private def rejectPin(statement: String): Unit =
+    val at = scanner.lookAhead()
+    tablePin().foreach { p =>
+      throw StatusCode
+        .SYNTAX_ERROR
+        .newException(
+          s"${statement} takes no version: read a table at a version with from <table> ${p.wvlet}",
+          at.sourceLocation
+        )
+    }
 
   /**
     * The soft keywords `at version <n>` or `at snapshot <name>` after a table reference or a `use`,

@@ -31,9 +31,9 @@ import wvlet.uni.log.LogLevel
 import wvlet.uni.test.UniTest
 
 /**
-  * L-Store databases through the syntax: `create database` / `use '<path>' as x`, reads
-  * `at version` and `at snapshot`, `use x at version n`, `create snapshot`,
-  * `create table ... clone`, and the `system.*` relations
+  * L-Store databases through the syntax: `create database` / `import '<path>' as x`, `use x`, reads
+  * `at version` and `at snapshot`, `create snapshot`, `create table ... clone`, and the `system.*`
+  * relations
   */
 class LogDatabaseTest extends UniTest:
   private def newWarehouse(): String =
@@ -121,29 +121,45 @@ class LogDatabaseTest extends UniTest:
     }
   }
 
-  test("attach a database twice, once pinned and read-only") {
+  test("import a database and use it as the current one") {
     val (prod, _) = withEngine(prodAndDev)
     withEngine { e =>
-      e.query(s"use '${prod}' as prod")
-      e.query(s"use '${prod}' as before at version 1")
-      rows(e, "from before.main.orders\nagg _.count as n") shouldBe Seq(Seq(2L))
+      e.query(s"import '${prod}' as prod")
+      e.query(s"import '${prod}' as before")
+      rows(e, "from before.main.orders at version 1\nagg _.count as n") shouldBe Seq(Seq(2L))
       rows(e, "from prod.main.orders\nagg _.count as n") shouldBe Seq(Seq(3L))
-      rows(e, "from system.catalogs\norder by alias\nselect alias, version, mode") shouldBe
-        Seq(Seq("before", 1L, "read_only"), Seq("prod", 2L, "read_write"))
-      val err = intercept[WvletLangException] {
-        e.query("from [[9, 'z']] as t(id, name)\nappend to before.main.orders")
+      // `use` switches the current database: names without a catalog part resolve in it
+      e.query("use prod")
+      rows(e, "from orders\nagg _.count as n") shouldBe Seq(Seq(3L))
+      rows(e, "from main.orders at version 1\nagg _.count as n") shouldBe Seq(Seq(2L))
+      e.query("from [[4, 'd']] as t(id, name)\nappend to orders")
+      rows(e, "from prod.main.orders\nagg _.count as n") shouldBe Seq(Seq(4L))
+      rows(e, "from system.catalogs\norder by alias\nselect alias, current") shouldBe
+        Seq(Seq("before", false), Seq("prod", true))
+      // Snapshots, branches, and catalog relations act on the current database
+      e.query("create snapshot month_close")
+      rows(e, "from system.snapshots\nselect name") shouldBe Seq(Seq("month_close"))
+      e.query("create branch exp")
+      rows(e, "show branches\norder by name\nselect name") shouldBe Seq(Seq("exp"), Seq("main"))
+      // The connector's own catalog name returns to its database
+      e.query("use wvlet")
+      intercept[WvletLangException] {
+        e.query("from orders")
       }
-      err.getMessage shouldContain "read-only"
-      // Pin the other alias for the rest of the session
-      e.query("use prod at version 1")
-      rows(e, "from prod.main.orders\nagg _.count as n") shouldBe Seq(Seq(2L))
+      // A database takes no version: reads do
+      intercept[WvletLangException] {
+        e.query(s"import '${prod}' as old at version 1")
+      }.getMessage shouldContain "from <table> at version 1"
+      intercept[WvletLangException] {
+        e.query("use prod at version 1")
+      }.getMessage shouldContain "takes no version"
     }
   }
 
   test("refuse a missing database, a taken alias, and an unknown catalog in a write") {
     withEngine { e =>
       val missing = intercept[WvletLangException] {
-        e.query(s"use '${newWarehouse()}' as nothing")
+        e.query(s"import '${newWarehouse()}' as nothing")
       }
       missing.statusCode shouldBe StatusCode.CATALOG_NOT_FOUND
       val path = newWarehouse()
@@ -152,13 +168,13 @@ class LogDatabaseTest extends UniTest:
         e.query(s"create database '${path}' as again")
       }.getMessage shouldContain "exists"
       intercept[WvletLangException] {
-        e.query(s"use '${path}' as prod")
-      }.getMessage shouldContain "attached already"
+        e.query(s"import '${path}' as prod")
+      }.getMessage shouldContain "imported already"
       // A taken alias fails before the new database is made
       val other = newWarehouse()
       intercept[WvletLangException] {
         e.query(s"create database '${other}' as prod")
-      }.getMessage shouldContain "attached already"
+      }.getMessage shouldContain "imported already"
       LogWarehouse.exists(other) shouldBe false
       intercept[WvletLangException] {
         e.query("from [[1]] as t(id)\nsave to nowhere.main.t")

@@ -153,7 +153,7 @@ reshape users {
 }
 create schema staging if not exists
 drop view active_users if exists
-use 'archive.duckdb' as archive    -- attach an external database (DuckDB)
+import 'archive.duckdb' as archive -- attach an external database (DuckDB)
 ```
 
 `save to t` creates or replaces `t`; `append to t` creates `t` if missing (with the declared

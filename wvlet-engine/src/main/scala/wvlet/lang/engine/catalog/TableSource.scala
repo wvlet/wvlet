@@ -2091,6 +2091,10 @@ object EngineCatalog:
             // Registered tables come first, as in EngineCatalog.lookup. The default lookup
             // ignores the catalog part, so another catalog's name reaches it only after the
             // benchmarks
+            // The current database (`use <alias>`) holds names without a catalog part
+            case None
+                if extra.current.nonEmpty && tableName.schema.forall(_.equalsIgnoreCase("main")) =>
+              super.findTable(s"${extra.current.get}.main", tableName.name)
             case None =>
               super.findTable(tableName, defaultSchema)
             case Some(c) if c.equalsIgnoreCase(this.catalogName) =>
@@ -2116,6 +2120,9 @@ object EngineCatalog:
   trait CompileTables:
     /** Whether catalog `name` is a database attached by alias, whose names never fall back */
     def isAttached(name: String): Boolean
+
+    /** The imported database that names without a catalog part resolve in, if any */
+    def current: Option[String] = None
 
     /**
       * A table at a pinned version, or a relation computed for each statement such as
