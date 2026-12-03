@@ -17,6 +17,8 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.lstore.CommitResult
 import wvlet.lang.lstore.Committer
 import wvlet.lang.lstore.Follower
+import wvlet.lang.lstore.LogBranch
+import wvlet.lang.lstore.LogBranches
 import wvlet.lang.lstore.LogState
 import wvlet.lang.lstore.LogStorage
 import wvlet.lang.lstore.LogTransaction
@@ -27,6 +29,7 @@ import wvlet.uni.json.JSON.JSONString
 import wvlet.uni.util.ULID
 
 import java.nio.charset.StandardCharsets
+import scala.collection.mutable
 
 /**
   * A catalog stored in an L-Store log: tables, their schemas and data files, snapshots, and
@@ -35,13 +38,26 @@ import java.nio.charset.StandardCharsets
   *
   * Several processes may open one catalog: each follows the log, and put-if-absent orders their
   * commits.
+  *
+  * A catalog is one branch of its database ([[LogBranches]]): `main`, or a branch that reads its
+  * parent's log up to its fork version and has its own log after it. `database` is the storage of
+  * the whole database, and `storage` that of this branch.
   */
 class LogCatalog private (
-    val storage: LogStorage,
+    val database: LogStorage,
+    val branch: String,
     val id: String,
     committerId: String,
-    maxBatch: Int
+    maxBatch: Int,
+    // The opened catalogs of the database's branches, shared by all of them
+    family: mutable.Map[String, LogCatalog]
 ):
+  /** The storage of this branch: its log, and the database's other files */
+  val storage: LogStorage = LogBranches.storage(database, branch)
+
+  // Tells a branch from a dropped one of the same name; empty for main
+  private val branchId: String = LogBranches.read(database, branch).fold("")(_.id)
+
   private val relations = CatalogRelations()
   private val state     = LogState(CatalogApplier(relations))
   private val follower  = Follower(storage, state)
@@ -96,7 +112,11 @@ class LogCatalog private (
   def commitAll(txs: Seq[LogTransaction]): Seq[CommitResult] = committer.submitAll(txs)
 
   /** New staged changes on the latest version, committed by [[StagedChanges.commit]] */
-  def begin(author: String = "wvlet"): StagedChanges = StagedChanges.begin(this, author = author)
+  def begin(author: String = "wvlet"): StagedChanges = StagedChanges.begin(
+    this,
+    branch,
+    author = author
+  )
 
   /**
     * Runs `body` on new staged changes and commits them when it returns; an exception discards them
@@ -115,6 +135,49 @@ class LogCatalog private (
   /** How many times another process took the seq this catalog tried */
   def lostRaces: Long = committer.lostRaces
 
+  // ---- Branches ----
+
+  /** The branches of the database, `main` excluded */
+  def branches: Seq[LogBranch] = LogBranches.list(database)
+
+  /**
+    * Creates branch `name` from this branch at version `forkSeq` (the latest by default); nothing
+    * is copied
+    */
+  def createBranch(name: String, forkSeq: Option[Long] = None): LogBranch =
+    val headSeq = head
+    val at      = forkSeq.getOrElse(headSeq)
+    if at < 0 || at > headSeq then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(s"Version ${at} of branch ${branch} doesn't exist (the latest is ${headSeq})")
+    LogBranches.create(database, name, branch, at)
+
+  /** Drops branch `name` of the database; the data files and logs stay for now */
+  def dropBranch(name: String): Unit = LogBranches.drop(database, name)
+
+  /** Branch `name` of the same database, caught up to its latest version */
+  def onBranch(name: String): LogCatalog =
+    val id =
+      if name == LogBranches.Main then
+        ""
+      else
+        LogBranches
+          .read(database, name)
+          .getOrElse(throw StatusCode.INVALID_ARGUMENT.newException(s"Branch not found: ${name}"))
+          .id
+    val c = family.synchronized {
+      family.get(name) match
+        case Some(c) if c.branchId == id =>
+          c
+        case _ =>
+          val c = LogCatalog(database, name, this.id, committerId, maxBatch, family)
+          family(name) = c
+          c
+    }
+    c.head
+    c
+
 end LogCatalog
 
 object LogCatalog:
@@ -132,11 +195,12 @@ object LogCatalog:
   /** Whether `storage` holds a catalog */
   def exists(storage: LogStorage): Boolean = storage.read(metadataPath).isDefined
 
-  /** Opens the catalog in `storage` and replays its log */
+  /** Opens branch `branch` of the catalog in `storage` and replays its log */
   def open(
       storage: LogStorage,
       committerId: String = ULID.newULIDString,
-      maxBatch: Int = 256
+      maxBatch: Int = 256,
+      branch: String = LogBranches.Main
   ): LogCatalog =
     val bytes = storage
       .read(metadataPath)
@@ -158,8 +222,12 @@ object LogCatalog:
       throw StatusCode
         .UNSUPPORTED_LOG_FORMAT
         .newException(s"Catalog format ${format} isn't supported (expected ${formatVersion})")
-    val catalog = LogCatalog(storage, id, committerId, maxBatch)
+    val family  = mutable.HashMap.empty[String, LogCatalog]
+    val catalog = LogCatalog(storage, branch, id, committerId, maxBatch, family)
+    family(branch) = catalog
     catalog.head
     catalog
+
+  end open
 
 end LogCatalog

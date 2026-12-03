@@ -22,7 +22,8 @@ import wvlet.uni.test.UniTest
 
 /**
   * The L-Store statement forms: `use '<path>' as x [at ...]`, `create database`, `use x at ...`,
-  * `create snapshot`, `create table ... clone`, and reads `at version` / `at snapshot`
+  * `create snapshot`, `create table ... clone`, branches, and reads `at version` / `at snapshot` /
+  * `at branch`
   */
 class TablePinSyntaxTest extends UniTest:
   private def parse(wv: String): LogicalPlan = ParserPhase.parseOnly(
@@ -58,7 +59,12 @@ class TablePinSyntaxTest extends UniTest:
         "create database 'scratch' as dev",
         "create snapshot month_close",
         "create table orders_test clone orders",
-        "create table orders_test clone orders at version 120"
+        "create table orders_test clone orders at version 120",
+        "create branch exp",
+        "create branch exp at version 120",
+        "use branch exp",
+        "drop branch exp",
+        "from orders at branch exp"
       )
     do
       print(s).trim shouldBe s
@@ -80,6 +86,43 @@ class TablePinSyntaxTest extends UniTest:
     print("from version\nselect at, version, snapshot, database").replace("`", "") shouldContain
       "select at, version, snapshot, database"
     print("from snapshot at version 3") shouldContain "from snapshot at version 3"
+  }
+
+  test("should parse branch statements and reads at a branch") {
+    statements("create branch exp at version 3\nuse branch exp\ndrop branch exp") shouldMatch {
+      case List(c: CreateBranch, u: UseBranch, d: DropBranch) =>
+        c.name.leafName shouldBe "exp"
+        c.pin shouldBe Some(TablePin.AtVersion(3))
+        u.name.leafName shouldBe "exp"
+        d.name.leafName shouldBe "exp"
+    }
+    pinsOf(parse("from orders at branch exp")) shouldBe List(Some(TablePin.AtBranch("exp")))
+    // A branch pins only a table reference, and starts at a version
+    intercept[WvletLangException] {
+      parse("use prod at branch exp")
+    }
+    intercept[WvletLangException] {
+      parse("create branch exp at snapshot s")
+    }
+    // Branches exist only in L-Store databases
+    intercept[WvletLangException] {
+      sql("from orders at branch exp", DBType.Trino)
+    }
+  }
+
+  test("should keep branch usable as a name") {
+    statements("use branch") shouldMatch { case List(_: UseSchema) =>
+    }
+    statements("use branch at version 3") shouldMatch { case List(p: PinDatabase) =>
+      p.alias.fullName shouldBe "branch"
+    }
+    statements("from branch at branch b") shouldMatch { case List(Query(t: TableRef, _)) =>
+      t.name.fullName shouldBe "branch"
+      t.pin shouldBe Some(TablePin.AtBranch("b"))
+    }
+    statements("from branch") shouldMatch { case List(Query(t: TableRef, _)) =>
+      t.pin shouldBe None
+    }
   }
 
   test("should reject a version that isn't a number") {

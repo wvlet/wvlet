@@ -285,6 +285,18 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
         code(c) {
           group(wl("create table", expr(c.table), "clone", expr(c.source)) + pinDoc(c.pin))
         }
+      case c: CreateBranch =>
+        code(c) {
+          group(wl("create branch", expr(c.name)) + pinDoc(c.pin))
+        }
+      case u: UseBranch =>
+        code(u) {
+          group(wl("use branch", expr(u.name)))
+        }
+      case d: DropBranch =>
+        code(d) {
+          group(wl("drop branch", expr(d.name)))
+        }
       // reshape and rename have no IF EXISTS form, so ALTER TABLE IF EXISTS stays SQL
       case a: AlterTable if !a.ifExists && a.operations.forall(isReshapeOp) =>
         a.operations match

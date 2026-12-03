@@ -191,12 +191,13 @@ trait TableInput extends Relation with LeafPlan:
   // def columnNames: Option[Seq[NamedType]]
 
 /**
-  * A version of a table or database that a read pins: `at version 120` (a catalog version) or `at
-  * snapshot month_close` (a named version)
+  * A version of a table or database that a read pins: `at version 120` (a catalog version), `at
+  * snapshot month_close` (a named version), or `at branch exp` (the latest version of a branch)
   */
 enum TablePin:
   case AtVersion(version: Long)
   case AtSnapshot(name: String)
+  case AtBranch(name: String)
 
   /** The Wvlet spelling, e.g. `at version 120` */
   def wvlet: String =
@@ -205,6 +206,8 @@ enum TablePin:
         s"at version ${v}"
       case AtSnapshot(n) =>
         s"at snapshot ${n}"
+      case AtBranch(n) =>
+        s"at branch ${n}"
 
 /**
   * Reference to a table structured data (tables or other query results)
@@ -1352,6 +1355,18 @@ case class Show(showType: ShowType, inExpr: NameExpr, likePattern: Option[Expres
           columnTypes = List[NamedType](
             NamedType(Name.termName("name"), DataType.StringType),
             NamedType(Name.termName("description"), DataType.StringType)
+          )
+        )
+      case ShowType.branches =>
+        SchemaType(
+          parent = None,
+          typeName = Name.typeName("branch"),
+          columnTypes = List[NamedType](
+            NamedType(Name.termName("name"), DataType.StringType),
+            NamedType(Name.termName("parent"), DataType.StringType),
+            NamedType(Name.termName("fork_version"), DataType.LongType),
+            NamedType(Name.termName("version"), DataType.LongType),
+            NamedType(Name.termName("current"), DataType.BooleanType)
           )
         )
       case ShowType.createView =>

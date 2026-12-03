@@ -192,7 +192,33 @@ save to dev.main.labeled_orders
 - A write never spans two databases, and a clone stays in its source's database.
 - Saving to an alias that isn't attached is an error.
 
-`at version` works in SQL files as `FOR VERSION AS OF 120`, which Trino also reads. Snapshots, clones, and attached databases run on the wvlet engine only.
+### Branches {#lstore-branches}
+
+A branch is a writable copy of the connector's database that costs nothing to make: it shares the data files and the history up to the version it starts from, and its own commits stay off `main`. Use it as a sandbox, for example for an agent, and drop it when you are done. Branches aren't merged back.
+
+```wvlet
+create branch exp                  -- from the current branch at its latest version
+create branch old at version 120   -- or from an older version
+use branch exp                     -- reads and writes now go to exp
+
+from 'raw/orders.parquet'
+save to orders                     -- main doesn't see this
+
+from orders at branch main         -- read main without switching
+use branch main
+show branches                      -- name, parent, fork_version, version, current
+drop branch exp
+```
+
+- Versions keep counting on a branch: one started at version 120 commits 121, 122, and so on, independent of `main`'s.
+- `drop branch` refuses `main`, the branch the session uses, and a branch that other branches start from.
+- `from system.tables at branch exp` reads a branch's catalog.
+
+### Builds commit at one version {#lstore-builds}
+
+`wvlet build` on an L-Store database commits all the models it builds together, at one version, when the build ends. If a model fails, none of them is published, and readers keep seeing the previous build.
+
+`at version` works in SQL files as `FOR VERSION AS OF 120`, which Trino also reads. Snapshots, clones, branches, and attached databases run on the wvlet engine only.
 
 ### Commit several tables at once {#transactions}
 

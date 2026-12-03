@@ -1360,6 +1360,18 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
         CreateDatabase(path, identifierSingle(), spanFrom(t))
       case "snapshot" if !replace =>
         CreateSnapshot(identifierSingle(), spanFrom(t))
+      case "branch" if !replace =>
+        // create branch <name> [at version N]
+        val name = identifierSingle()
+        val pin  = tablePin()
+        pin.foreach {
+          case _: TablePin.AtVersion =>
+          case p                     =>
+            throw StatusCode
+              .SYNTAX_ERROR
+              .newException(s"A branch starts at a version: ${p.wvlet}", t.sourceLocation)
+        }
+        CreateBranch(name, pin, spanFrom(t))
       case "table" =>
         val name = qualifiedId()
         val next = scanner.lookAhead()
@@ -1383,7 +1395,8 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
         throw StatusCode
           .SYNTAX_ERROR
           .newException(
-            s"Unknown create target '${other}'. Expected 'schema', 'table', 'database', or 'snapshot'",
+            s"Unknown create target '${other}'. Expected 'schema', 'table', 'database', " +
+              "'snapshot', or 'branch'",
             t.sourceLocation
           )
     end match
@@ -1428,11 +1441,13 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
       case "view" =>
         val name = qualifiedId()
         DropView(name, ifExistsModifier(), spanFrom(t))
+      case "branch" =>
+        DropBranch(identifierSingle(), spanFrom(t))
       case other =>
         throw StatusCode
           .SYNTAX_ERROR
           .newException(
-            s"Unknown drop target '${other}'. Expected 'schema', 'table', or 'view'",
+            s"Unknown drop target '${other}'. Expected 'schema', 'table', 'view', or 'branch'",
             t.sourceLocation
           )
     end match
@@ -1503,13 +1518,28 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
     // shadow schema names.
     // - use 'path' as name at version N | at snapshot S   (a read-only alias at that version)
     // - use name at version N | at snapshot S             (pin an attached database)
+    // - use branch name                                   (work on a branch of the database)
     val nextToken = scanner.lookAhead()
+    val isBranch  =
+      nextToken.token == WvletToken.IDENTIFIER && nextToken.str == "branch" && {
+        val ahead                        = scanner.peekAhead(3)
+        def word(i: Int): Option[String] = ahead
+          .lift(i)
+          .filter(_.token == WvletToken.IDENTIFIER)
+          .map(_.str)
+        // `use branch at version 1` pins a database named branch
+        word(1).nonEmpty && !(word(1).contains("at") && word(2).exists(Set("version", "snapshot")))
+      }
     if nextToken.token.isStringLiteral then
       val path = stringLiteral()
       consume(WvletToken.AS)
       val alias = identifierSingle()
       val pin   = tablePin()
       AttachDatabase(path, alias, saveOptions(), spanFrom(t), pin = pin)
+    else if isBranch then
+      // `branch` followed by a name; `use branch` alone uses a schema named branch
+      consume(WvletToken.IDENTIFIER)
+      UseBranch(identifierSingle(), spanFrom(t))
     else if nextToken.token == WvletToken.IDENTIFIER && nextToken.str == "connector" then
       consume(WvletToken.IDENTIFIER) // consume the "connector" soft keyword
       val connector = qualifiedId()
@@ -1526,17 +1556,21 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
   }
 
   /**
-    * The soft keywords `at version <n>` or `at snapshot <name>` after a table reference or a `use`.
-    * `at` alone stays a name
+    * The soft keywords `at version <n>` or `at snapshot <name>` after a table reference or a `use`,
+    * and `at branch <name>` after a table reference (`branches`). `at` alone stays a name
     */
-  private def tablePin(): Option[TablePin] =
+  private def tablePin(branches: Boolean = false): Option[TablePin] =
     // peekAhead starts at the pending lookahead token, so read one first
     scanner.lookAhead()
     val next                                    = scanner.peekAhead(2)
     def isWord(i: Int, words: String*): Boolean = next
       .lift(i)
       .exists(t => t.token == WvletToken.IDENTIFIER && words.contains(t.str))
-    if isWord(0, "at") && isWord(1, "version", "snapshot") then
+    if isWord(0, "at") && branches && isWord(1, "branch") then
+      consume(WvletToken.IDENTIFIER)
+      consume(WvletToken.IDENTIFIER)
+      Some(TablePin.AtBranch(identifierSingle().leafName))
+    else if isWord(0, "at") && isWord(1, "version", "snapshot") then
       consume(WvletToken.IDENTIFIER)
       val kind = consume(WvletToken.IDENTIFIER)
       if kind.str == "version" then
@@ -1558,6 +1592,8 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
         Some(TablePin.AtSnapshot(identifierSingle().leafName))
     else
       None
+
+  end tablePin
 
   def showExpr(): LogicalPlan = node {
     val t    = consume(WvletToken.SHOW)
@@ -3370,7 +3406,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
             consume(WvletToken.R_PAREN)
             TableFunctionCall(tableOrFunctionName, args, spanFrom(t.span))
           case _ =>
-            val pin = tablePin()
+            val pin = tablePin(branches = true)
             TableRef(tableOrFunctionName, spanFrom(t.span), pin)
       case WvletToken.SELECT | WvletToken.FROM | WvletToken.L_BRACE =>
         querySingle()

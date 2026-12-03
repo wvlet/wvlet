@@ -46,7 +46,10 @@ object ModelBuildLauncher extends LogSupport:
   def checkUpstreamsBuilt(plan: BuildPlan, connectorFor: BuildModel => Connector): Unit = plan
     .checkUpstreamsBuilt(m => FlowStageEngine.of(connectorFor(m)).tableExists(m.targetName))
 
-  /** Execute a build plan, after checking that unselected upstream models are built */
+  /**
+    * Execute a build plan, after checking that unselected upstream models are built. The models
+    * written to an L-Store database commit together at the end, so a failed build publishes none
+    */
   def execute(
       plan: BuildPlan,
       profile: Profile,
@@ -72,7 +75,8 @@ object ModelBuildLauncher extends LogSupport:
       plan.compileResult,
       profile,
       workEnv,
-      store
+      store,
+      oneTransaction = true
     )
 
 end ModelBuildLauncher

@@ -71,19 +71,26 @@ class LogPart(name: String, path: String) extends ParquetSource(name, path) with
   * A database attached by `alias` keys its tables `<alias>.<defaultSchema>.<table>`. With
   * `fixedSeq`, it reads that version only and refuses writes (`use x at version 120`).
   *
-  * Between [[beginTransaction]] and [[endTransaction]] (a `transaction { … }` block), writes stage
-  * into one changeset instead of committing, and reads see the pinned version plus the staged
-  * changes.
+  * Between [[beginTransaction]] and [[endTransaction]] (a `transaction { … }` block or a build),
+  * writes stage into one changeset instead of committing, and reads see the pinned version plus the
+  * staged changes.
+  *
+  * The warehouse works on one branch of the database, `main` at first ([[useBranch]]).
   */
 class LogWarehouse(
     val root: String,
-    val catalog: LogCatalog,
+    opened: LogCatalog,
     val defaultSchema: String = "main",
     val alias: Option[String] = None,
     val fixedSeq: Option[Long] = None
 ) extends Warehouse:
+  private var onBranch: LogCatalog = opened
+
+  /** The catalog of the branch this warehouse reads and writes */
+  def catalog: LogCatalog = synchronized(onBranch)
+
   // The catalog version the registered tables read
-  private var pinned: Long = fixedSeq.getOrElse(catalog.appliedSeq)
+  private var pinned: Long = fixedSeq.getOrElse(opened.appliedSeq)
 
   /** The catalog version that reads of this statement see */
   def pinnedSeq: Long = synchronized(pinned)
@@ -217,14 +224,62 @@ class LogWarehouse(
               .INVALID_ARGUMENT
               .newException(s"Snapshot not found in ${root}: ${name}")
           )
+      case TablePin.AtBranch(name) =>
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(s"at branch ${name} names a branch, not a version")
 
   /** Table `key` as of version `seq`, named `as` in the engine catalog */
-  def tableAtVersion(key: String, seq: Long, as: String): WarehouseTable =
-    val view      = catalog.at(seq)
+  def tableAtVersion(key: String, seq: Long, as: String): WarehouseTable = tableIn(
+    catalog.at(seq),
+    key,
+    as,
+    s"at version ${seq}"
+  )
+
+  /** Table `key` at the latest version of branch `branch`, named `as` in the engine catalog */
+  def tableOnBranch(key: String, branch: String, as: String): WarehouseTable = tableIn(
+    branchView(branch),
+    key,
+    as,
+    s"on branch ${branch}"
+  )
+
+  private def tableIn(view: CatalogView, key: String, as: String, where: String): WarehouseTable =
     val (id, row) = lookup(view, key).getOrElse(
-      throw StatusCode.TABLE_NOT_FOUND.newException(s"Table not found at version ${seq}: ${key}")
+      throw StatusCode.TABLE_NOT_FOUND.newException(s"Table not found ${where}: ${key}")
     )
     tableAt(view, id, row, Some(as))
+
+  // ---- Branches ----
+
+  /** The branch this warehouse reads and writes */
+  def branch: String = catalog.branch
+
+  /** The latest version of branch `name` of this database */
+  def branchView(name: String): CatalogView = catalog.onBranch(name).latest
+
+  /**
+    * Reads and writes branch `name` from now on. Returns the keys of the tables of the previous
+    * branch, which the caller unregisters before registering [[tables]]
+    */
+  def useBranch(name: String): Seq[String] = synchronized {
+    fixedSeq.foreach { seq =>
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(s"${alias.getOrElse(root)} is pinned at version ${seq}: it has no branches")
+    }
+    if staged.isDefined then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(s"Cannot switch to branch ${name} while changes are staged")
+    val before = tables.map(_.name)
+    onBranch = onBranch.onBranch(name)
+    pinned = onBranch.appliedSeq
+    listedAt.clear()
+    touched = Set.empty
+    before
+  }
 
   /** Names the pinned version `name`, so `at snapshot <name>` reads it */
   def createSnapshot(name: String): Long =
@@ -258,6 +313,10 @@ class LogWarehouse(
     catalog.at(seq),
     as
   )
+
+  /** The relation `system.<name>` at the latest version of `branch` */
+  def systemTableOnBranch(name: String, branch: String, as: String): Option[MemTable] =
+    LogSystemTables.table(name, branchView(branch), as)
 
   // ---- Writes: each is one transaction ----
 
