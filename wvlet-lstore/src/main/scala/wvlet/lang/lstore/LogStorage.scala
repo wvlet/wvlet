@@ -47,16 +47,25 @@ object LogStorage:
 
   /** The seq of a path made by [[logPath]] */
   def seqOf(logPath: String): Long =
-    if !logPath.startsWith("log/") then
+    val digits = logPath.stripPrefix("log/")
+    if !logPath.startsWith("log/") || digits.isEmpty || !digits.forall(_.isDigit) then
       throw StatusCode.INVALID_ARGUMENT.newException(s"Not a log path: ${logPath}")
-    logPath.stripPrefix("log/").toLong
+    digits.toLong
 
-  /** Rejects paths that could leave the store's root */
+  /**
+    * Rejects paths that could leave the store's root, and names starting with `.`, which local
+    * storage reserves for its temporary files
+    */
   def checkPath(path: String): Unit =
     val bad =
       path.isEmpty || path.startsWith("/") || path.endsWith("/") || path.contains('\\') ||
-        path.split('/').exists(p => p.isEmpty || p == "." || p == "..")
+        path.split('/').exists(p => p.isEmpty || p.startsWith("."))
     if bad then
       throw StatusCode.INVALID_ARGUMENT.newException(s"Invalid log storage path: '${path}'")
+
+  /** Rejects list prefixes that could leave the store's root */
+  def checkPrefix(prefix: String): Unit =
+    if prefix.nonEmpty then
+      checkPath(prefix.stripSuffix("/") + "/x")
 
 end LogStorage

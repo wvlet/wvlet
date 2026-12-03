@@ -35,6 +35,7 @@ class MemoryLogStorage extends LogStorage:
     }
 
   override def list(prefix: String, after: Option[String], limit: Int): Seq[String] =
+    LogStorage.checkPrefix(prefix)
     val snapshot = synchronized(entries)
     val from     = after.filter(_ >= prefix).getOrElse(prefix)
     snapshot

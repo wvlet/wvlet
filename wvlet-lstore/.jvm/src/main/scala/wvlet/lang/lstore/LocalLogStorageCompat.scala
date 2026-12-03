@@ -50,7 +50,7 @@ class JvmLocalLogStorage(val root: Path) extends LogStorage:
     val target = resolve(path)
     val tmp    = writeTemp(bytes)
     try
-      Files.createDirectories(target.getParent)
+      makeFolder(target.getParent)
       val created =
         try
           Files.createLink(target, tmp)
@@ -58,8 +58,9 @@ class JvmLocalLogStorage(val root: Path) extends LogStorage:
         catch
           case _: FileAlreadyExistsException =>
             false
-      if created then
-        syncFolder(target.getParent)
+      // Also when another process took the name: it may have crashed before syncing, and the
+      // caller acts on what is there
+      syncFolder(target.getParent)
       created
     finally
       Files.deleteIfExists(tmp)
@@ -69,13 +70,14 @@ class JvmLocalLogStorage(val root: Path) extends LogStorage:
     val target = resolve(path)
     val tmp    = writeTemp(bytes)
     try
-      Files.createDirectories(target.getParent)
+      makeFolder(target.getParent)
       Files.move(tmp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
       syncFolder(target.getParent)
     finally
       Files.deleteIfExists(tmp)
 
   override def list(prefix: String, after: Option[String], limit: Int): Seq[String] =
+    LogStorage.checkPrefix(prefix)
     val slash = prefix.lastIndexOf('/')
     val dir   =
       if slash < 0 then
@@ -94,7 +96,7 @@ class JvmLocalLogStorage(val root: Path) extends LogStorage:
               FileVisitResult.CONTINUE
 
           override def visitFile(f: Path, attrs: BasicFileAttributes): FileVisitResult =
-            if attrs.isRegularFile then
+            if attrs.isRegularFile && !f.getFileName.toString.startsWith(".") then
               val p = root.relativize(f).iterator().asScala.mkString("/")
               if p.startsWith(prefix) && after.forall(p > _) then
                 found += p
@@ -117,14 +119,31 @@ class JvmLocalLogStorage(val root: Path) extends LogStorage:
   private def writeTemp(bytes: Array[Byte]): Path =
     Files.createDirectories(tmpDir)
     val tmp = tmpDir.resolve(UUID.randomUUID().toString)
-    Using.resource(FileChannel.open(tmp, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
-      ch =>
+    try
+      Using.resource(
+        FileChannel.open(tmp, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)
+      ) { ch =>
         val buf = ByteBuffer.wrap(bytes)
         while buf.hasRemaining do
           ch.write(buf)
         ch.force(true)
-    }
-    tmp
+      }
+      tmp
+    catch
+      case e: Throwable =>
+        Files.deleteIfExists(tmp)
+        throw e
+
+  /** Creates `dir` and its missing parents, syncing the parent of each folder it creates */
+  private def makeFolder(dir: Path): Unit =
+    if !Files.isDirectory(dir) then
+      makeFolder(dir.getParent)
+      try
+        Files.createDirectory(dir)
+        syncFolder(dir.getParent)
+      catch
+        case _: FileAlreadyExistsException =>
+          ()
 
   // A new name is durable only after its folder is synced. Windows can't open a folder as a file
   private def syncFolder(dir: Path): Unit =

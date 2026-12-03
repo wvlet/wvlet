@@ -21,4 +21,5 @@ package wvlet.lang.lstore
   * Only the JVM implements it for now; JS and Native throw NOT_IMPLEMENTED.
   */
 object LocalLogStorage:
+  /** The storage in folder `root`, which is created on the first write */
   def apply(root: String): LogStorage = LocalLogStorageCompat.open(root)

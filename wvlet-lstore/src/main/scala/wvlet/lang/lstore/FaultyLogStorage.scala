@@ -16,6 +16,7 @@ package wvlet.lang.lstore
 import java.io.IOException
 import scala.collection.mutable
 import scala.util.Random
+import scala.util.control.NonFatal
 
 /** A storage call that a [[FaultPlan]] can fail */
 enum StorageCall:
@@ -144,7 +145,7 @@ class FaultyLogStorage(underlying: LogStorage, plan: FaultPlan) extends LogStora
   /** Lands every held write, as the network eventually delivers them */
   def releaseHeld(): Unit =
     val writes = synchronized(held.dequeueAll(_ => true))
-    writes.foreach(_())
+    writes.foreach(landHeld)
 
   override def read(path: String): Option[Array[Byte]] =
     beforeCall(StorageCall.Read, path)
@@ -200,6 +201,14 @@ class FaultyLogStorage(underlying: LogStorage, plan: FaultPlan) extends LogStora
           throw SimulatedCrash(call, path)
         case _ =>
           run()
-    finally before.foreach(_())
+    finally before.foreach(landHeld)
+
+  // A held write's result is never seen: its caller already got an error or a result
+  private def landHeld(w: () => Unit): Unit =
+    try
+      w()
+    catch
+      case NonFatal(_) =>
+        ()
 
 end FaultyLogStorage

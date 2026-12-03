@@ -29,10 +29,14 @@ import wvlet.uni.msgpack.spi.ValueType
   * the log format. Golden-bytes tests fix it.
   */
 object LogBatchCodec:
-  val magic: Array[Byte]  = "WVLG".getBytes("US-ASCII")
+  /** The first bytes of every log record */
+  val magic: Array[Byte] = "WVLG".getBytes("US-ASCII")
+
+  /** The format this build writes; it reads only this one */
   val formatVersion: Int  = 1
   private val trailerSize = 4
 
+  /** The bytes of `batch`, the same on every platform */
   def encode(batch: LogBatch): Array[Byte] =
     val p = MessagePack.newPacker()
     p.packInt(formatVersion)

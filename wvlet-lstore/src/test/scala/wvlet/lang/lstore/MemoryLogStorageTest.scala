@@ -55,9 +55,15 @@ class MemoryLogStorageTest extends UniTest:
 
   test("should reject paths that leave the root") {
     val s = MemoryLogStorage()
-    for p <- Seq("", "/abs", "a/../b", "./a", "a//b", "a/", "a\\b") do
+    for p <- Seq("", "/abs", "a/../b", "./a", "a//b", "a/", "a\\b", ".tmp/x", "log/.DS_Store") do
       val e = intercept[WvletLangException](s.putIfAbsent(p, Array.empty))
       e.statusCode shouldBe StatusCode.INVALID_ARGUMENT
+    for prefix <- Seq("../", "/", "a/../") do
+      val e = intercept[WvletLangException](s.list(prefix))
+      e.statusCode shouldBe StatusCode.INVALID_ARGUMENT
+    for p <- Seq("log/", "log/x", "log/.DS_Store") do
+      intercept[WvletLangException](LogStorage.seqOf(p)).statusCode shouldBe
+        StatusCode.INVALID_ARGUMENT
   }
 
 end MemoryLogStorageTest
