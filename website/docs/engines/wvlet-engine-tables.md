@@ -159,6 +159,41 @@ To keep tables in an L-Store database instead, set `"lstore": "<folder>"` in pla
 
 `wvlet build` and `wvlet flow run` keep their tables in `target/warehouse` unless you set a `warehouse`. The browser playground keeps tables in memory.
 
+## Versions and other databases {#lstore-databases}
+
+An L-Store database numbers its commits 1, 2, 3, and so on, across all of its tables, and every version stays readable. Read a table as it was at a version, or at a version you named with a snapshot:
+
+```wvlet
+from orders at version 120         -- the rows of version 120
+
+create snapshot month_close        -- name the current version
+from orders at snapshot month_close
+
+create table orders_test clone orders at version 120   -- a new table with those rows, no data copied
+```
+
+`from system.tables`, `system.columns`, `system.partitions` (data files), `system.snapshots`, and `system.commits` read the database's own catalog, and take `at version` too.
+
+A session can open more databases by path, each under an alias. `create database` makes a new one, and `use` attaches one that exists:
+
+```wvlet
+use 'data/prod' as prod
+use 'data/prod' as before at version 120   -- read-only, fixed at version 120
+create database 'scratch' as dev
+
+from prod.main.orders as o
+join dev.main.labels as l on o.id = l.id
+save to dev.main.labeled_orders
+```
+
+- Name an attached database's tables `<alias>.main.<table>`; one- and two-part names stay in the connector's own tables.
+- `use prod at version 120` fixes an attached database at a version for the rest of the session. A database fixed at a version is read-only.
+- `from system.catalogs` lists the attached databases with their path, version, and mode.
+- A write never spans two databases, and a clone stays in its source's database.
+- Saving to an alias that isn't attached is an error.
+
+`at version` works in SQL files as `FOR VERSION AS OF 120`, which Trino also reads. Snapshots, clones, and attached databases run on the wvlet engine only.
+
 ## Define and change tables
 
 Declare columns, defaults, and constraints, and every write to the table checks them:

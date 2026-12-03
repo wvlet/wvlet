@@ -1517,7 +1517,7 @@ class FlowExecutor(
     val stagedTables = scala.collection.mutable.Map.empty[(String, String), String]
     val rewritten    = body
       .transformUp {
-        case t @ TableScan(_, _, _, _, Some(sourceName)) if sourceName != engineName =>
+        case t @ TableScan(_, _, _, _, Some(sourceName), _) if sourceName != engineName =>
           if engine.dbType != DBType.DuckDB && engine.dbType != DBType.Wvlet then
             throw StatusCode
               .NOT_IMPLEMENTED

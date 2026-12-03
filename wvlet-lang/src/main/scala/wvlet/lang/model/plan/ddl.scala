@@ -86,8 +86,26 @@ case class AttachDatabase(
     path: StringLiteral,
     alias: NameExpr,
     options: List[SaveOption],
-    span: Span
+    span: Span,
+    // `use '<path>' as x at version 120`: the alias reads that version and can't be written
+    pin: Option[TablePin] = None
 ) extends DDL
+
+/** Create an L-Store database at a path and attach it: `create database '<path>' as x` */
+case class CreateDatabase(path: StringLiteral, alias: NameExpr, span: Span) extends DDL
+
+/** Pin an attached database for the session: `use x at version 120`. A pinned alias is read-only */
+case class PinDatabase(alias: NameExpr, pin: TablePin, span: Span) extends DDL
+
+/** Name the current version of the current database: `create snapshot month_close` */
+case class CreateSnapshot(name: NameExpr, span: Span) extends DDL
+
+/**
+  * A table whose rows are another table's, without copying data: `create table a clone b [at
+  * version 120]`. Later changes to either are not visible in the other
+  */
+case class CloneTable(table: NameExpr, source: NameExpr, pin: Option[TablePin], span: Span)
+    extends DDL
 
 // Unified ALTER TABLE structure. A `reshape t { ... }` block carries multiple operations;
 // SQL emits one ALTER TABLE statement per operation

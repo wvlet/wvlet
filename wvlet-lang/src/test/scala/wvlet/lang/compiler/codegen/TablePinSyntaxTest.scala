@@ -1,0 +1,114 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.compiler.codegen
+
+import wvlet.lang.api.WvletLangException
+import wvlet.lang.compiler.CompilationUnit
+import wvlet.lang.compiler.DBType
+import wvlet.lang.compiler.parser.ParserPhase
+import wvlet.lang.model.plan.*
+import wvlet.uni.test.UniTest
+
+/**
+  * The L-Store statement forms: `use '<path>' as x [at ...]`, `create database`, `use x at ...`,
+  * `create snapshot`, `create table ... clone`, and reads `at version` / `at snapshot`
+  */
+class TablePinSyntaxTest extends UniTest:
+  private def parse(wv: String): LogicalPlan = ParserPhase.parseOnly(
+    CompilationUnit.fromWvletString(wv)
+  )
+
+  private def print(wv: String): String = WvletGenerator().print(parse(wv))
+
+  private def statements(wv: String): List[LogicalPlan] =
+    parse(wv) match
+      case p: PackageDef =>
+        p.statements
+      case other =>
+        List(other)
+
+  private def pinsOf(plan: LogicalPlan): List[Option[TablePin]] =
+    val pins = List.newBuilder[Option[TablePin]]
+    plan.traverse { case t: TableRef =>
+      pins += t.pin
+    }
+    pins.result()
+
+  private def sql(text: String, dbType: DBType): String = SqlGenerator(
+    CodeFormatterConfig(sqlDBType = dbType)
+  ).print(parse(text))
+
+  test("should round-trip each statement form") {
+    for s <- Seq(
+        "use 'data/prod' as prod",
+        "use 'data/prod' as before at version 120",
+        "use prod at version 120",
+        "use prod at snapshot month_close",
+        "create database 'scratch' as dev",
+        "create snapshot month_close",
+        "create table orders_test clone orders",
+        "create table orders_test clone orders at version 120"
+      )
+    do
+      print(s).trim shouldBe s
+  }
+
+  test("should parse reads at a version or a snapshot") {
+    pinsOf(parse("from orders at version 120\nfrom prod.main.orders at snapshot s")) shouldBe
+      List(Some(TablePin.AtVersion(120)), Some(TablePin.AtSnapshot("s")))
+    print("from orders at version 120 as o\njoin items on o.id = items.id") shouldContain
+      "orders at version 120"
+  }
+
+  test("should keep at, version, snapshot, and database usable as names") {
+    statements("from at") shouldMatch { case List(Query(_: TableRef, _)) =>
+    }
+    statements("use at") shouldMatch { case List(_: UseSchema) =>
+    }
+    // The printer quotes some of them, which reads back the same
+    print("from version\nselect at, version, snapshot, database").replace("`", "") shouldContain
+      "select at, version, snapshot, database"
+    print("from snapshot at version 3") shouldContain "from snapshot at version 3"
+  }
+
+  test("should reject a version that isn't a number") {
+    intercept[WvletLangException] {
+      parse("from orders at version x")
+    }.getMessage shouldContain "version number"
+  }
+
+  test("should parse the SQL forms") {
+    def sqlPlan(text: String): LogicalPlan = ParserPhase.parseOnly(
+      CompilationUnit.fromSqlString(text)
+    )
+    pinsOf(sqlPlan("select * from orders for version as of 120")) shouldBe
+      List(Some(TablePin.AtVersion(120)))
+    sqlPlan("create table a clone b") shouldMatch { case PackageDef(_, List(c: CloneTable), _, _) =>
+      c.table.fullName shouldBe "a"
+      c.source.fullName shouldBe "b"
+    }
+  }
+
+  test("should generate FOR VERSION AS OF only for Trino") {
+    sql("from orders at version 120", DBType.Trino) shouldContain "orders FOR VERSION AS OF 120"
+    intercept[WvletLangException] {
+      sql("from orders at version 120", DBType.DuckDB)
+    }
+    intercept[WvletLangException] {
+      sql("from orders at snapshot s", DBType.Trino)
+    }
+    sql("create table a clone b", DBType.Snowflake) shouldContain "create table a clone b"
+  }
+
+end TablePinSyntaxTest

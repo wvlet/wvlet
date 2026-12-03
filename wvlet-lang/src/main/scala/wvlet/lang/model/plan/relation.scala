@@ -191,14 +191,39 @@ trait TableInput extends Relation with LeafPlan:
   // def columnNames: Option[Seq[NamedType]]
 
 /**
+  * A version of a table or database that a read pins: `at version 120` (a catalog version) or `at
+  * snapshot month_close` (a named version)
+  */
+enum TablePin:
+  case AtVersion(version: Long)
+  case AtSnapshot(name: String)
+
+  /** The Wvlet spelling, e.g. `at version 120` */
+  def wvlet: String =
+    this match
+      case AtVersion(v) =>
+        s"at version ${v}"
+      case AtSnapshot(n) =>
+        s"at snapshot ${n}"
+
+/**
   * Reference to a table structured data (tables or other query results)
   * @param name
   * @param nodeLocation
+  * @param pin
+  *   the version to read (`from t at version 120`); None reads the latest
   */
-case class TableRef(name: QualifiedName, span: Span) extends TableInput:
+case class TableRef(name: QualifiedName, span: Span, pin: Option[TablePin] = None)
+    extends TableInput:
   override def sqlExpr: Expression = name
   // TODO Fix to generate a correct Wvlet expression for double-quoted or dot-separated table names
-  override def toString: String           = s"TableRef(${name})"
+  override def toString: String =
+    pin match
+      case Some(p) =>
+        s"TableRef(${name} ${p.wvlet})"
+      case None =>
+        s"TableRef(${name})"
+
   override def relationType: RelationType =
     // A reference to a locally-scoped relation (e.g. a CTE alias or a flow stage) keeps its
     // TableRef node and carries the referenced relation type in the tpe field
@@ -1125,7 +1150,9 @@ case class TableScan(
     span: Span,
     // Set when the reference was resolved through a profile connector name
     // (`from <connector>.<table>`), so the executor can verify the query runs on that engine
-    connectorName: Option[String] = None
+    connectorName: Option[String] = None,
+    // The version to read (`from t at version 120`); None reads the latest
+    pin: Option[TablePin] = None
 ) extends TableInput
     with HasTableName:
 

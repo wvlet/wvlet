@@ -850,6 +850,9 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           )
       case d: DeallocateStatement =>
         group(wl("deallocate", expr(d.name)))
+      // Snowflake's zero-copy clone; a pinned clone (AT ...) has no portable spelling
+      case c: CloneTable if c.pin.isEmpty =>
+        group(wl("create", "table", expr(c.table), "clone", expr(c.source)))
 
       case _ =>
         unsupportedNode(s"DDL ${d.nodeName}", d.span)
@@ -1053,7 +1056,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         selectExpr(expr(r.sqlExpr))
       case t: TableInput =>
         checkRemoteAccess(t)
-        selectAll(expr(t.sqlExpr), block)
+        selectAll(tableInput(t), block)
       case u: Unnest =>
         selectAll(unnest(u), block)
       case v: Values =>
@@ -1075,7 +1078,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         a.child match
           case t: TableInput =>
             checkRemoteAccess(t)
-            selectAll(group(wl(expr(t.sqlExpr), "as", tableAlias)), block)
+            selectAll(group(wl(tableInput(t), "as", tableAlias)), block)
           case u: Unnest =>
             selectAll(group(wl(unnest(u), "as", tableAlias)), block)
           case v: Values =>
@@ -1943,6 +1946,25 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         RemoteAccess.checkReference(r.name.leafName)
         RemoteAccess.checkReference(r.name.fullName)
       case _ =>
+
+  // A pinned read (`from t at version 120`) is Trino's FOR VERSION AS OF; other engines have no
+  // catalog versions
+  private def tableInput(t: TableInput)(using sc: SyntaxContext): Doc =
+    val pin =
+      t match
+        case r: TableRef =>
+          r.pin
+        case s: TableScan =>
+          s.pin
+        case _ =>
+          None
+    pin match
+      case None =>
+        expr(t.sqlExpr)
+      case Some(TablePin.AtVersion(v)) if dbType == DBType.Trino || dbType == DBType.Generic =>
+        wl(expr(t.sqlExpr), "FOR VERSION AS OF", v.toString)
+      case Some(p) =>
+        notSupported(s"Reading a table ${p.wvlet}")
 
   private def unnest(u: Unnest)(using sc: SyntaxContext): Doc =
     val call = text("unnest") + paren(cl(u.columns.map(c => expr(c))))

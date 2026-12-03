@@ -45,7 +45,10 @@ import scala.collection.mutable
   * `append to` (plain and keyed), and `delete`. Tables backed by files are read-only: writes to
   * them fail instead of silently replacing the files' rows with an in-memory copy
   */
-class TableWriter(engine: WvletEngine, warehouse: Option[Warehouse] = None) extends LogSupport:
+class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse]) extends LogSupport:
+
+  def this(engine: WvletEngine, warehouse: Option[Warehouse] = None) = this(engine, _ => warehouse)
+
   import TableWriter.*
 
   private def catalog = engine.catalog
@@ -95,9 +98,9 @@ class TableWriter(engine: WvletEngine, warehouse: Option[Warehouse] = None) exte
     * Where a new table goes: the warehouse when there is one, so it outlives the session, or an
     * in-memory table
     */
-  private def persistent: Boolean = warehouse.isDefined
+  private def persistent(name: String): Boolean = warehouseOf(name).isDefined
 
-  private def wh: Warehouse = warehouse.get
+  private def wh(name: String): Warehouse = warehouseOf(name).get
 
   private def defaultsOf(name: String, schema: Schema): IndexedSeq[Any] =
     specOf(name) match
@@ -126,8 +129,13 @@ class TableWriter(engine: WvletEngine, warehouse: Option[Warehouse] = None) exte
         existing.foreach(t => writable(t, "replace"))
         // The spec is kept only once the table exists, so a failed create leaves no stale spec
         val created =
-          if persistent then
-            wh.create(name, spec.schema, specProperties(Some(spec)), replace = existing.isDefined)
+          if persistent(name) then
+            wh(name).create(
+              name,
+              spec.schema,
+              specProperties(Some(spec)),
+              replace = existing.isDefined
+            )
           else
             MemTable(name, spec.schema, Nil)
         setSpec(name, Some(spec))
@@ -145,7 +153,7 @@ class TableWriter(engine: WvletEngine, warehouse: Option[Warehouse] = None) exte
         // the files are left as they are
         t match
           case _: WarehouseTable =>
-            wh.drop(name)
+            wh(name).drop(name)
           case _ =>
         catalog.drop(name)
         specs.synchronized(specs.remove(name.toLowerCase))
@@ -155,7 +163,7 @@ class TableWriter(engine: WvletEngine, warehouse: Option[Warehouse] = None) exte
   def truncate(name: String): TableSource =
     writable(catalog.get(name), "truncate") match
       case m: WarehouseTable =>
-        register(wh.replace(name, unqualified(m.schema), Nil))
+        register(wh(name).replace(name, unqualified(m.schema), Nil))
       case table =>
         register(MemTable(table.name, table.schema, Nil))
 
@@ -245,18 +253,18 @@ class TableWriter(engine: WvletEngine, warehouse: Option[Warehouse] = None) exte
     val existing = catalog.find(name)
     // Only the warehouse's own tables are replaced there; a table registered from files stays
     // read-only rather than gaining a warehouse table of the same name
-    existing.filter(_ => persistent).foreach(t => writable(t, "save to"))
+    existing.filter(_ => persistent(name)).foreach(t => writable(t, "save to"))
     val result = engine.execute(query)
     // A replaced table takes the query's shape, without the declared defaults and constraints
     val hadSpec = specOf(name).isDefined
     setSpec(name, None)
-    if persistent then
+    if persistent(name) then
       val props =
         if hadSpec then
           specProperties(None)
         else
           Map.empty[String, String]
-      register(wh.replace(name, unqualified(result.schema), result.batches, props))
+      register(wh(name).replace(name, unqualified(result.schema), result.batches, props))
     else
       register(MemTable(name, unqualified(result.schema), result.batches))
 
@@ -275,8 +283,8 @@ class TableWriter(engine: WvletEngine, warehouse: Option[Warehouse] = None) exte
   ): TableSource =
     val result = engine.execute(query)
     catalog.find(name) match
-      case None if persistent =>
-        register(wh.replace(name, unqualified(result.schema), result.batches))
+      case None if persistent(name) =>
+        register(wh(name).replace(name, unqualified(result.schema), result.batches))
       case None =>
         register(MemTable(name, unqualified(result.schema), result.batches))
       case Some(target) =>
@@ -318,7 +326,7 @@ class TableWriter(engine: WvletEngine, warehouse: Option[Warehouse] = None) exte
     val (scan, conds) = deleteInput(input)
     table match
       case m: WarehouseTable if conds.isEmpty =>
-        register(wh.replace(name, unqualified(m.schema), Nil))
+        register(wh(name).replace(name, unqualified(m.schema), Nil))
       case m: WarehouseTable =>
         deleteFromWarehouse(name, m, scan, conds.reduce((a, b) => And(a, b, NoSpan)))
       case _ =>
@@ -501,7 +509,7 @@ class TableWriter(engine: WvletEngine, warehouse: Option[Warehouse] = None) exte
               if rewrite then
                 val batches = rows()
                 checkConstraints(name, schema, batches, notNullOf = batches)
-                register(wh.replace(name, schema, batches, specProperties(spec)))
+                register(wh(name).replace(name, schema, batches, specProperties(spec)))
               else
                 if columns.exists(c =>
                     c.notNull &&
@@ -513,7 +521,7 @@ class TableWriter(engine: WvletEngine, warehouse: Option[Warehouse] = None) exte
                   val batches = rows()
                   checkConstraints(name, schema, batches, notNullOf = batches)
                 register(
-                  wh.alter(
+                  wh(name).alter(
                     name,
                     changes.result() :+
                       TableAlteration.SetProperty(SpecProperty, spec.map(specToJson).getOrElse("")),
@@ -540,7 +548,7 @@ class TableWriter(engine: WvletEngine, warehouse: Option[Warehouse] = None) exte
       case _: WarehouseTable =>
         // The spec property moves with the table's metadata
         val spec    = specOf(name)
-        val renamed = wh.rename(name, to)
+        val renamed = wh(name).rename(name, to)
         catalog.drop(name)
         specs.synchronized(specs.remove(name.toLowerCase))
         setSpec(to, spec)
@@ -577,7 +585,7 @@ class TableWriter(engine: WvletEngine, warehouse: Option[Warehouse] = None) exte
       cond: Expression
   )(using Context): TableSource =
     val schema         = unqualified(table.schema)
-    val (parts, close) = wh.parts(name, schema)
+    val (parts, close) = wh(name).parts(name, schema)
     try
       val touched = parts.flatMap { part =>
         val onPart = engine.withCatalog(catalog.overlay(part))
@@ -593,7 +601,7 @@ class TableWriter(engine: WvletEngine, warehouse: Option[Warehouse] = None) exte
         table
       else
         register(
-          wh.replaceFiles(
+          wh(name).replaceFiles(
             name,
             schema,
             touched.map(_._1),
@@ -629,10 +637,10 @@ class TableWriter(engine: WvletEngine, warehouse: Option[Warehouse] = None) exte
       val added = result.batches.map(b => castBatch(b, result.schema, schema, sourceOf, defaults))
       val existing = existingForKeys(specOf(name), table)
       checkConstraints(name, schema, existing ++ added, notNullOf = added)
-      register(wh.append(name, schema, added))
+      register(wh(name).append(name, schema, added))
     else
       val m              = mergeInput(name, schema, result, columns, keys, defaults)
-      val (parts, close) = wh.parts(name, schema)
+      val (parts, close) = wh(name).parts(name, schema)
       try
         val keyNames = m.keyIdx.map(schema(_).name)
         val incoming = m.incoming.flatMap(r => m.keyOf(r).map(_ -> r))
@@ -678,9 +686,9 @@ class TableWriter(engine: WvletEngine, warehouse: Option[Warehouse] = None) exte
         if touched.isEmpty && inserted.isEmpty then
           table
         else if touched.isEmpty then
-          register(wh.append(name, schema, written))
+          register(wh(name).append(name, schema, written))
         else
-          register(wh.replaceFiles(name, schema, touched.map(_._1), written))
+          register(wh(name).replaceFiles(name, schema, touched.map(_._1), written))
       finally
         close()
       end try

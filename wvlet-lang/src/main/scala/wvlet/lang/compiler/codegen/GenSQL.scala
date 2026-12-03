@@ -172,6 +172,28 @@ object GenSQL extends Phase("generate-sql"):
                 .dbType}",
             a.sourceLocation
           )
+      // L-Store databases, versions, and snapshots exist only on the wvlet engine
+      case d @ (_: CreateDatabase | _: PinDatabase | _: CreateSnapshot) =>
+        throw StatusCode
+          .NOT_IMPLEMENTED
+          .newException(
+            s"${d.nodeName} is supported only by the wvlet engine, not ${context.dbType}",
+            d.sourceLocation
+          )
+      case a: AttachDatabase if a.pin.nonEmpty =>
+        throw StatusCode
+          .NOT_IMPLEMENTED
+          .newException(
+            s"use '...' as ${a.alias.fullName} at ... is supported only by the wvlet engine",
+            a.sourceLocation
+          )
+      case c: CloneTable if c.pin.nonEmpty || context.dbType != DBType.Snowflake =>
+        throw StatusCode
+          .NOT_IMPLEMENTED
+          .newException(
+            s"create table ... clone is not supported on ${context.dbType}",
+            c.sourceLocation
+          )
       // Schema locations and properties render as Trino's WITH (...) clause; engines without
       // schema properties (e.g. DuckDB) reject them loudly instead of dropping the semantics.
       // Generic stays dialect-neutral and prints the Trino spelling

@@ -1,0 +1,225 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.runner
+
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
+import wvlet.lang.catalog.ConnectorConfig
+import wvlet.lang.catalog.Profile
+import wvlet.lang.compiler.CompilationUnit
+import wvlet.lang.compiler.Compiler
+import wvlet.lang.compiler.CompilerOptions
+import wvlet.lang.compiler.DBType
+import wvlet.lang.compiler.Symbol
+import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.compiler.planner.ExecutionPlanner
+import wvlet.lang.embedded.WvletEmbed
+import wvlet.lang.runner.connector.SqlConnectorProvider
+import wvlet.uni.log.LogLevel
+import wvlet.uni.test.UniTest
+
+/**
+  * L-Store databases through the syntax: `create database` / `use '<path>' as x`, reads
+  * `at version` and `at snapshot`, `use x at version n`, `create snapshot`,
+  * `create table ... clone`, and the `system.*` relations
+  */
+class LogDatabaseTest extends UniTest:
+  private def newWarehouse(): String =
+    s"target/engine-warehouse/${System.nanoTime()}-${scala.util.Random.nextInt(1000000)}"
+
+  // Runs a whole script in a new session of a connector whose tables live in L-Store database
+  // `w`. The script compiles before it runs, without the session's catalog
+  private def run(w: String, query: String): Unit =
+    val config = ConnectorConfig(
+      name = "wvlet",
+      `type` = "wvlet",
+      default = true,
+      properties = Map("lstore" -> w)
+    )
+    val profile  = Profile("test", List(config))
+    val workEnv  = WorkEnv(".", logLevel = LogLevel.WARN)
+    val compiler = Compiler(
+      CompilerOptions(sourceFolders = List("."), workEnv = workEnv, dbType = DBType.Wvlet)
+    )
+    val unit   = CompilationUnit.fromWvletString(query)
+    val result = compiler.compileSingleUnit(unit)
+    result.reportAllErrors
+    val ctx = result
+      .context
+      .withCompilationUnit(unit)
+      .withDebugRun(true)
+      .newContext(Symbol.NoSymbol)
+    val provider = SqlConnectorProvider(profile)
+    try PlanExecutor(provider, profile, workEnv)
+        .execute(ExecutionPlanner.plan(unit, ctx), ctx)
+        .getError
+        .foreach(e => throw e)
+    finally provider.close()
+
+  // Each query of an embedded engine compiles against the session's catalog, after the earlier
+  // statements ran, so attached tables and pinned reads are typed at compile time
+  private def withEngine[A](body: WvletEmbed => A): A =
+    val e = WvletEmbed.open(".")
+    try body(e)
+    finally e.close()
+
+  private def rows(e: WvletEmbed, q: String): Seq[Seq[Any]] = e.query(q).rows
+
+  private def prodAndDev(e: WvletEmbed): (String, String) =
+    val prod = newWarehouse()
+    val dev  = newWarehouse()
+    e.query(s"create database '${prod}' as prod")
+    e.query(s"create database '${dev}' as dev")
+    e.query("from [[1, 'a'], [2, 'b']] as t(id, name)\nsave to prod.main.orders")
+    e.query("from [[1, 'x']] as t(id, label)\nsave to dev.main.labels")
+    e.query("from [[3, 'c']] as t(id, name)\nappend to prod.main.orders")
+    (prod, dev)
+
+  test("join tables of two databases") {
+    withEngine { e =>
+      prodAndDev(e)
+      rows(
+        e,
+        """from prod.main.orders as o
+          |join dev.main.labels as l on o.id = l.id
+          |select o.name, l.label""".stripMargin
+      ) shouldBe Seq(Seq("a", "x"))
+    }
+  }
+
+  test("read a table at a version next to the latest") {
+    withEngine { e =>
+      prodAndDev(e)
+      rows(e, "from prod.main.orders at version 1\norder by id\nselect id") shouldBe
+        Seq(Seq(1L), Seq(2L))
+      rows(
+        e,
+        """from prod.main.orders as cur
+          |join prod.main.orders at version 1 as old on cur.id = old.id
+          |agg _.count as n""".stripMargin
+      ) shouldBe Seq(Seq(2L))
+      rows(e, "from prod.main.orders\nagg _.count as n") shouldBe Seq(Seq(3L))
+      // Column references qualified by the table name still resolve
+      rows(e, "from prod.main.orders at version 1\nwhere orders.id = 2\nselect name") shouldBe
+        Seq(Seq("b"))
+      val err = intercept[WvletLangException] {
+        e.query("from prod.main.orders at version 9")
+      }
+      err.getMessage shouldContain "Version 9"
+    }
+  }
+
+  test("attach a database twice, once pinned and read-only") {
+    val (prod, _) = withEngine(prodAndDev)
+    withEngine { e =>
+      e.query(s"use '${prod}' as prod")
+      e.query(s"use '${prod}' as before at version 1")
+      rows(e, "from before.main.orders\nagg _.count as n") shouldBe Seq(Seq(2L))
+      rows(e, "from prod.main.orders\nagg _.count as n") shouldBe Seq(Seq(3L))
+      rows(e, "from system.catalogs\norder by alias\nselect alias, version, mode") shouldBe
+        Seq(Seq("before", 1L, "read_only"), Seq("prod", 2L, "read_write"))
+      val err = intercept[WvletLangException] {
+        e.query("from [[9, 'z']] as t(id, name)\nappend to before.main.orders")
+      }
+      err.getMessage shouldContain "read-only"
+      // Pin the other alias for the rest of the session
+      e.query("use prod at version 1")
+      rows(e, "from prod.main.orders\nagg _.count as n") shouldBe Seq(Seq(2L))
+    }
+  }
+
+  test("refuse a missing database, a taken alias, and an unknown catalog in a write") {
+    withEngine { e =>
+      val missing = intercept[WvletLangException] {
+        e.query(s"use '${newWarehouse()}' as nothing")
+      }
+      missing.statusCode shouldBe StatusCode.CATALOG_NOT_FOUND
+      val path = newWarehouse()
+      e.query(s"create database '${path}' as prod")
+      intercept[WvletLangException] {
+        e.query(s"create database '${path}' as again")
+      }.getMessage shouldContain "exists"
+      intercept[WvletLangException] {
+        e.query(s"use '${path}' as prod")
+      }.getMessage shouldContain "attached already"
+      intercept[WvletLangException] {
+        e.query("from [[1]] as t(id)\nsave to nowhere.main.t")
+      }.statusCode shouldBe StatusCode.CATALOG_NOT_FOUND
+    }
+  }
+
+  test("name versions with snapshots, clone tables, and query the catalog's relations") {
+    val w = newWarehouse()
+    run(
+      w,
+      """from [[1]] as t(id)
+        |save to s
+        |
+        |create snapshot first
+        |
+        |from [[2]] as t(id)
+        |append to s
+        |
+        |from s at snapshot first
+        |test _.rows should be [[1]]
+        |
+        |create table s2 clone s at version 1
+        |from [[5]] as t(id)
+        |append to s2
+        |
+        |from s2
+        |order by id
+        |test _.rows should be [[1], [5]]
+        |
+        |from s
+        |order by id
+        |test _.rows should be [[1], [2]]
+        |
+        |from system.snapshots
+        |select name, version
+        |test _.rows should be [['first', 1]]
+        |
+        |from system.tables
+        |order by name
+        |select name
+        |test _.rows should be [['s'], ['s2']]
+        |
+        |from system.tables at version 1
+        |select name
+        |test _.rows should be [['s']]
+        |""".stripMargin
+    )
+    // Snapshots last across sessions
+    run(w, "from s at snapshot first\ntest _.rows should be [[1]]")
+  }
+
+  test("keep at, version, snapshot, and database usable as names") {
+    val w = newWarehouse()
+    run(
+      w,
+      """from [[1, 2, 3, 4]] as t(at, version, snapshot, database)
+        |save to version
+        |
+        |from version
+        |select at, version, snapshot, database
+        |test _.rows should be [[1, 2, 3, 4]]
+        |
+        |from version at version 1
+        |select version
+        |test _.rows should be [[2]]
+        |""".stripMargin
+    )
+  }
+
+end LogDatabaseTest

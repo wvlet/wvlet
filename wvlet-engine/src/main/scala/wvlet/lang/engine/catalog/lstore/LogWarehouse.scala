@@ -27,6 +27,7 @@ import wvlet.lang.engine.catalog.lstore.CatalogOp.*
 import wvlet.lang.engine.vector.*
 import wvlet.lang.lstore.CommitResult
 import wvlet.lang.lstore.LocalLogStorage
+import wvlet.lang.model.plan.TablePin
 import wvlet.uni.io.FileSystem
 
 import scala.collection.mutable
@@ -66,11 +67,28 @@ class LogPart(name: String, path: String) extends ParquetSource(name, path) with
   *
   * Tables read the catalog at the version pinned by [[refresh]] before each statement. The catalog
   * has no schemas, so every table is in the default schema.
+  *
+  * A database attached by `alias` keys its tables `<alias>.<defaultSchema>.<table>`. With
+  * `fixedSeq`, it reads that version only and refuses writes (`use x at version 120`).
   */
-class LogWarehouse(val root: String, val catalog: LogCatalog, val defaultSchema: String = "main")
-    extends Warehouse:
+class LogWarehouse(
+    val root: String,
+    val catalog: LogCatalog,
+    val defaultSchema: String = "main",
+    val alias: Option[String] = None,
+    val fixedSeq: Option[Long] = None
+) extends Warehouse:
   // The catalog version the registered tables read
-  private var pinned: Long = catalog.appliedSeq
+  private var pinned: Long = fixedSeq.getOrElse(catalog.appliedSeq)
+
+  /** The catalog version that reads of this statement see */
+  def pinnedSeq: Long = synchronized(pinned)
+
+  /** The engine table key of catalog table `name` */
+  def keyOf(name: String): String = alias.fold(name)(a => s"${a}.${defaultSchema}.${name}")
+
+  // The latest version, or the fixed one
+  private def current: CatalogView = fixedSeq.fold(catalog.latest)(catalog.at)
 
   // The version each table's parts were listed at, the base of a copy-on-write rewrite
   private val listedAt = mutable.HashMap.empty[String, Long]
@@ -81,10 +99,13 @@ class LogWarehouse(val root: String, val catalog: LogCatalog, val defaultSchema:
 
   /** The catalog's table name of a table key */
   private def nameOf(key: String): String =
-    key.split("\\.").toList match
-      case t :: Nil =>
+    (alias, key.split("\\.").toList) match
+      case (None, t :: Nil) =>
         t
-      case s :: t :: Nil if s.equalsIgnoreCase(defaultSchema) =>
+      case (None, s :: t :: Nil) if s.equalsIgnoreCase(defaultSchema) =>
+        t
+      case (Some(a), c :: s :: t :: Nil)
+          if c.equalsIgnoreCase(a) && s.equalsIgnoreCase(defaultSchema) =>
         t
       case _ =>
         throw StatusCode
@@ -98,7 +119,13 @@ class LogWarehouse(val root: String, val catalog: LogCatalog, val defaultSchema:
   private def require(view: CatalogView, key: String): (LogId, TableRow) = lookup(view, key)
     .getOrElse(throw StatusCode.TABLE_NOT_FOUND.newException(s"Table not found: ${key}"))
 
-  private def tableAt(view: CatalogView, id: LogId, row: TableRow): WarehouseTable =
+  private def tableAt(
+      view: CatalogView,
+      id: LogId,
+      row: TableRow,
+      key: Option[String] = None
+  ): WarehouseTable =
+    val name   = key.getOrElse(keyOf(row.name))
     val schema = Schema(
       view.schema(id).map((_, c) => Field(c.name, LogWarehouse.ptypeOf(c.dataType))).toIndexedSeq
     )
@@ -115,9 +142,9 @@ class LogWarehouse(val root: String, val catalog: LogCatalog, val defaultSchema:
           Nil
     val files = view.files(id).map((_, p) => absolute(p.file.path)).toIndexedSeq
     if files.isEmpty then
-      EmptyLogTable(row.name, location(id), schema, keys, row.properties)
+      EmptyLogTable(name, location(id), schema, keys, row.properties)
     else
-      LogTable(row.name, location(id), files, keys, row.properties)
+      LogTable(name, location(id), files, keys, row.properties)
 
   override def schemas: Seq[String] = Seq(defaultSchema)
 
@@ -137,12 +164,76 @@ class LogWarehouse(val root: String, val catalog: LogCatalog, val defaultSchema:
     val view = catalog.at(synchronized(pinned))
     view.tables.map((id, row) => tableAt(view, id, row)).toSeq
 
-  override def exists(key: String): Boolean = lookup(catalog.latest, key).isDefined
+  override def exists(key: String): Boolean = lookup(current, key).isDefined
 
   override def table(key: String): WarehouseTable =
-    val view      = catalog.latest
+    val view      = current
     val (id, row) = require(view, key)
     tableAt(view, id, row)
+
+  // ---- Versions ----
+
+  /** The version a pin names: a version number up to the latest, or a named snapshot */
+  def seqOf(pin: TablePin): Long =
+    pin match
+      case TablePin.AtVersion(v) =>
+        val head = catalog.head
+        if v < 0 || v > head then
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(s"Version ${v} of ${root} doesn't exist (the latest is ${head})")
+        v
+      case TablePin.AtSnapshot(name) =>
+        catalog
+          .latest
+          .snapshot(name)
+          .map(_.seq)
+          .getOrElse(
+            throw StatusCode
+              .INVALID_ARGUMENT
+              .newException(s"Snapshot not found in ${root}: ${name}")
+          )
+
+  /** Table `key` as of version `seq`, named `as` in the engine catalog */
+  def tableAtVersion(key: String, seq: Long, as: String): WarehouseTable =
+    val view      = catalog.at(seq)
+    val (id, row) = lookup(view, key).getOrElse(
+      throw StatusCode.TABLE_NOT_FOUND.newException(s"Table not found at version ${seq}: ${key}")
+    )
+    tableAt(view, id, row, Some(as))
+
+  /** Names the pinned version `name`, so `at snapshot <name>` reads it */
+  def createSnapshot(name: String): Long =
+    val seq = pinnedSeq
+    if catalog.latest.snapshot(name).isDefined then
+      throw StatusCode.INVALID_ARGUMENT.newException(s"Snapshot ${name} already exists in ${root}")
+    commit(name) { (tx, _) =>
+      tx.stage(Seq(CreateSnapshot(name, None, seq)))
+    }
+    seq
+
+  /**
+    * A new table `key` whose rows are those of table `source` at version `seq` (the pinned one by
+    * default), without copying data files
+    */
+  def cloneTable(key: String, source: String, seq: Option[Long]): WarehouseTable =
+    val name = nameOf(key)
+    val at   = seq.getOrElse(pinnedSeq)
+    if lookup(catalog.latest, key).isDefined then
+      throw StatusCode.TABLE_ALREADY_EXISTS.newException(s"Table ${key} already exists")
+    val (parent, _) = lookup(catalog.at(at), source).getOrElse(
+      throw StatusCode.TABLE_NOT_FOUND.newException(s"Table not found at version ${at}: ${source}")
+    )
+    committed(key) { (tx, _) =>
+      tx.stage(Seq(CloneTable(name, tx.ref(parent), at)))
+    }
+
+  /** The relation `system.<name>` at version `seq`, named `as` in the engine catalog */
+  def systemTable(name: String, seq: Long, as: String): Option[MemTable] = LogSystemTables.table(
+    name,
+    catalog.at(seq),
+    as
+  )
 
   // ---- Writes: each is one transaction ----
 
@@ -200,6 +291,14 @@ class LogWarehouse(val root: String, val catalog: LogCatalog, val defaultSchema:
 
   /** Stages the changes `body` makes and commits them at one version */
   private def commit(key: String)(body: (StagedChanges, CatalogView) => Unit): Long =
+    fixedSeq.foreach { seq =>
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          s"Cannot change ${key}: ${alias.getOrElse(root)} is pinned at version ${seq}, " +
+            "so it is read-only"
+        )
+    }
     val tx = catalog.begin()
     try
       body(tx, catalog.at(tx.base))
@@ -226,6 +325,8 @@ class LogWarehouse(val root: String, val catalog: LogCatalog, val defaultSchema:
             s"The commit of table ${key} (transaction ${txId}) may not have landed; " +
               "read the table to see whether it did"
           )
+
+  end commit
 
   private def committed(key: String)(body: (StagedChanges, CatalogView) => Unit): WarehouseTable =
     val view      = catalog.at(commit(key)(body))
@@ -382,7 +483,7 @@ class LogWarehouse(val root: String, val catalog: LogCatalog, val defaultSchema:
   end alter
 
   override def rename(key: String, to: String): WarehouseTable =
-    if lookup(catalog.latest, to).isDefined then
+    if lookup(current, to).isDefined then
       throw StatusCode.TABLE_ALREADY_EXISTS.newException(s"Table ${to} already exists")
     val name = nameOf(to)
     val seq  =
@@ -401,7 +502,7 @@ class LogWarehouse(val root: String, val catalog: LogCatalog, val defaultSchema:
 
   /** Pins the latest version: the tables changed since the last pinned one, and those dropped */
   override def refresh(): (Seq[WarehouseTable], Seq[String]) = synchronized {
-    val head = catalog.head
+    val head = fixedSeq.getOrElse(catalog.head)
     if head <= pinned then
       (Nil, Nil)
     else
@@ -414,7 +515,8 @@ class LogWarehouse(val root: String, val catalog: LogCatalog, val defaultSchema:
           .map((id, row) => tableAt(now, id, row))
           .toSeq
       val names   = now.tables.map(_._2.name.toLowerCase).toSet
-      val dropped = before.tables.map(_._2.name).filterNot(n => names.contains(n.toLowerCase)).toSeq
+      val dropped =
+        before.tables.map(_._2.name).filterNot(n => names.contains(n.toLowerCase)).map(keyOf).toSeq
       pinned = head
       (changed, dropped)
   }
@@ -436,6 +538,30 @@ object LogWarehouse:
           case NonFatal(_) if LogCatalog.exists(storage) =>
             LogCatalog.open(storage)
     new LogWarehouse(root, catalog, defaultSchema)
+
+  /** Whether the local folder `root` holds an L-Store database */
+  def exists(root: String): Boolean = LogCatalog.exists(LocalLogStorage(root))
+
+  /** The L-Store database in the local folder `root`; a folder without one is an error */
+  def open(root: String): LogCatalog =
+    val storage = LocalLogStorage(root)
+    if !LogCatalog.exists(storage) then
+      throw StatusCode
+        .CATALOG_NOT_FOUND
+        .newException(
+          s"No L-Store database at ${root}: create one with create database '<path>' as <alias>"
+        )
+    LogCatalog.open(storage)
+
+  /** A new L-Store database in the local folder `root`; a folder that holds one is an error */
+  def create(root: String): LogCatalog =
+    val storage = LocalLogStorage(root)
+    if LogCatalog.exists(storage) then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(s"An L-Store database exists at ${root} already: attach it with use '<path>'")
+    FileSystem.createDirectoryIfNotExists(wvlet.uni.io.IOPath.parse(root))
+    LogCatalog.create(storage)
 
   private val DecimalType = """decimal\((\d+),(\d+)\)""".r
 

@@ -60,6 +60,16 @@ trait Catalog extends LogSupport:
   )
 
   /**
+    * The table a reference names at a pinned version (`from t at version 120`). By default, the
+    * latest shape: a catalog that keeps versions overrides this
+    */
+  def findTableAt(
+      tableName: TableName,
+      defaultSchema: String,
+      pin: wvlet.lang.model.plan.TablePin
+  ): Option[Catalog.TableDef] = findTable(tableName, defaultSchema)
+
+  /**
     * The schema of the data file, folder, or glob that `from '<path>'` names, when the engine of
     * this catalog reads it itself and can tell its columns without reading its rows. The default
     * knows none
