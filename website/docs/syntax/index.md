@@ -238,6 +238,7 @@ Native statements for schemas, tables, and views — see
 | `rename table a to b` / `rename schema a to b` | Rename catalog objects |
 | `drop view v [if exists]` | Remove a view |
 | `import 'file.duckdb' as name` | Attach an external database under an alias (`use '...' as name` is the older spelling) |
+| `use connector c` / `use schema s` / `use database name` / `use device gpu` | Switch the current connector, schema, imported database, or device (the last two on the [Wvlet engine](../engines/wvlet-engine-tables.md)); bare `use x` is a shorthand, an error when x names more than one of a device, an imported database, and a connector |
 
 ## Inspection Commands
 

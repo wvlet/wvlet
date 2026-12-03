@@ -142,46 +142,15 @@ class PlanExecutor(
       activeConnector.execute(sql)
     }
 
-  override protected def executeUseConnector(u: UseConnector)(using context: Context): QueryResult =
-    switchConnector(u.connector.fullName.split("\\.").toList)
+  override protected def activeEngineSession: Option[WvletEngineSession] = engineSessionOf(
+    activeConfig
+  )
 
-  override protected def executeUseSchema(u: UseSchema)(using context: Context): QueryResult =
-    // Connector names of the active profile shadow schema names, so `use td` switches the
-    // connector when `td` is one (same rule as the JVM QueryExecutor)
-    val parts = u.schema.fullName.split("\\.").toList
-    parts match
-      case device :: Nil
-          if WvletEngineSession.isDevice(device) && engineSessionOf(activeConfig).isDefined =>
-        // Switch before logging: info doesn't evaluate its message below the INFO level
-        val switched = engineSessionOf(activeConfig).get.useDevice(device)
-        workEnv.info(switched)
-        QueryResult.empty
-      // Then an imported database (`import '<path>' as name`)
-      case name :: Nil if engineSessionOf(activeConfig).exists(_.useDatabase(name)) =>
-        workEnv.info(s"Switched to database: ${name}")
-        QueryResult.empty
-      case name :: _ if defaultProfile.connectors.exists(_.name == name) =>
-        switchConnector(parts)
-      case schema :: Nil =>
-        context.global.defaultSchema = schema
-        workEnv.info(s"Switched to schema: ${schema}")
-        QueryResult.empty
-      case catalogName :: schema :: Nil =>
-        context.global.defaultSchema = schema
-        workEnv.info(s"Switched to schema: ${schema}")
-        QueryResult.empty
-      case _ =>
-        throw StatusCode
-          .SYNTAX_ERROR
-          .newException(
-            s"Invalid schema name: ${u
-                .schema
-                .fullName}. Expected format: <schema_name> or <catalog_name>.<schema_name>"
-          )
+  override protected def isProfileConnector(name: String): Boolean = defaultProfile
+    .connectors
+    .exists(_.name == name)
 
-  end executeUseSchema
-
-  private def switchConnector(parts: List[String])(using context: Context): QueryResult =
+  override protected def switchConnector(parts: List[String])(using context: Context): QueryResult =
     val connectorName = parts.head
     val config        = defaultProfile
       .connectors

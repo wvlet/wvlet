@@ -15,7 +15,10 @@ package wvlet.lang.compiler.codegen
 
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.CompilationUnit
+import wvlet.lang.compiler.Compiler
+import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.DBType
+import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.parser.ParserPhase
 import wvlet.lang.model.plan.*
 import wvlet.uni.test.UniTest
@@ -54,6 +57,10 @@ class TablePinSyntaxTest extends UniTest:
     for s <- Seq(
         "import 'data/prod' as prod",
         "use prod",
+        "use database prod",
+        "use schema s",
+        "use device gpu",
+        "use device cpu",
         "create database 'scratch' as dev",
         "create snapshot month_close",
         "create table orders_test clone orders",
@@ -134,12 +141,42 @@ class TablePinSyntaxTest extends UniTest:
         "use 'data/prod' as prod at snapshot s",
         "use prod at version 120",
         "use prod at snapshot month_close",
-        "use branch at version 3"
+        "use branch at version 3",
+        "use database prod at version 3"
       )
     do
       intercept[WvletLangException] {
         parse(s)
       }.getMessage shouldContain "takes no version"
+  }
+
+  test("should parse the explicit kinds of use") {
+    statements("use database prod\nuse device gpu\nuse schema s\nuse s") shouldMatch {
+      case List(d: UseDatabase, g: UseDevice, s: UseSchema, b: UseSchema) =>
+        d.name.leafName shouldBe "prod"
+        g.device.leafName shouldBe "gpu"
+        s.explicit shouldBe true
+        b.explicit shouldBe false
+    }
+  }
+
+  test("should keep database and device usable as schema names") {
+    statements("use database\nuse device") shouldMatch { case List(d: UseSchema, g: UseSchema) =>
+      d.schema.fullName shouldBe "database"
+      g.schema.fullName shouldBe "device"
+    }
+  }
+
+  test("should reject use database and use device off the wvlet engine") {
+    def compileToSQL(query: String): String =
+      val unit     = CompilationUnit.fromWvletString(query)
+      val compiler = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = DBType.DuckDB))
+      val result   = compiler.compileSingleUnit(unit)
+      GenSQL.generateSQL(unit)(using result.context)
+    for s <- Seq("use database prod", "use device gpu") do
+      intercept[WvletLangException] {
+        compileToSQL(s)
+      }.getMessage shouldContain "supported only by the wvlet engine"
   }
 
   test("should reject a version that isn't a number") {

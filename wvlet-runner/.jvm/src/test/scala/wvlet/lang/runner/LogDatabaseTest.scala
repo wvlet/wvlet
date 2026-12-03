@@ -41,14 +41,14 @@ class LogDatabaseTest extends UniTest:
 
   // Runs a whole script in a new session of a connector whose tables live in L-Store database
   // `w`. The script compiles before it runs, without the session's catalog
-  private def run(w: String, query: String): Unit =
+  private def run(w: String, query: String, others: List[ConnectorConfig] = Nil): Unit =
     val config = ConnectorConfig(
       name = "wvlet",
       `type` = "wvlet",
       default = true,
       properties = Map("lstore" -> w)
     )
-    val profile  = Profile("test", List(config))
+    val profile  = Profile("test", config :: others)
     val workEnv  = WorkEnv(".", logLevel = LogLevel.WARN)
     val compiler = Compiler(
       CompilerOptions(sourceFolders = List("."), workEnv = workEnv, dbType = DBType.Wvlet)
@@ -146,6 +146,19 @@ class LogDatabaseTest extends UniTest:
       intercept[WvletLangException] {
         e.query("from orders")
       }
+      // The explicit form names the kind
+      e.query("use database prod")
+      rows(e, "from orders\nagg _.count as n") shouldBe Seq(Seq(4L))
+      e.query("use database wvlet")
+      e.query("use database wvlet")
+      intercept[WvletLangException] {
+        e.query("from orders")
+      }
+      val missing = intercept[WvletLangException] {
+        e.query("use database nope")
+      }
+      missing.statusCode shouldBe StatusCode.CATALOG_NOT_FOUND
+      missing.getMessage shouldContain "import '<path>' as nope"
       // A database takes no version: reads do
       intercept[WvletLangException] {
         e.query(s"import '${prod}' as old at version 1")
@@ -154,6 +167,30 @@ class LogDatabaseTest extends UniTest:
         e.query("use prod at version 1")
       }.getMessage shouldContain "takes no version"
     }
+  }
+
+  test("reject a bare use naming both an imported database and a connector") {
+    val w        = newWarehouse()
+    val prod     = newWarehouse()
+    val prodConn = ConnectorConfig(name = "prod", `type` = "wvlet")
+    val e        = intercept[WvletLangException] {
+      run(w, s"create database '${prod}' as prod\nuse prod", List(prodConn))
+    }
+    e.statusCode shouldBe StatusCode.INVALID_ARGUMENT
+    e.getMessage shouldContain "use database prod"
+    e.getMessage shouldContain "use connector prod"
+    // Each explicit form picks one
+    run(
+      w,
+      s"""import '${prod}' as prod
+         |use database prod
+         |from [[1]] as t(id)
+         |save to orders
+         |from prod.main.orders
+         |test _.size should be 1""".stripMargin,
+      List(prodConn)
+    )
+    run(w, "use connector prod\nfrom [[1]] as t(id)\ntest _.size should be 1", List(prodConn))
   }
 
   test("refuse a missing database, a taken alias, and an unknown catalog in a write") {

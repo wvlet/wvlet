@@ -292,7 +292,7 @@ import 'data/prod' as prod                 -- name a database by path
 create database 'scratch' as dev           -- a new database
 from prod.main.orders
 save to dev.main.orders_copy
-use prod                                   -- prod is now current: `orders` = prod.main.orders
+use database prod                          -- prod is now current: `orders` = prod.main.orders
 
 create branch exp                          -- fork the database, no copy (at version N too)
 use branch exp                             -- writes now stay off main
@@ -301,7 +301,7 @@ show branches
 drop branch exp
 ```
 
-`import` gives something a new name (a module, `import 'path' as x` for a database); `use` switches the current connector, schema, branch, or imported database. Versions go on reads (`from t at version n`), never on `import` or `use`.
+`import` gives something a new name (a module, `import 'path' as x` for a database); `use` switches the current context, with an explicit kind: `use connector c`, `use schema s`, `use database prod`, `use branch b`, `use device gpu|cpu`. Bare `use x` is a shorthand, and an error when x is more than one of a device, an imported database, and a profile connector. Versions go on reads (`from t at version n`), never on `import` or `use`.
 
 Commit writes to several tables at one version, after an audit:
 
@@ -322,7 +322,7 @@ Statements in the block read its own writes. A conflicting concurrent commit re-
 (up to 3 times). One database per block; blocks don't nest. SQL: `BEGIN; ... COMMIT;` or
 `ROLLBACK;`. On DuckDB and Snowflake it compiles to `BEGIN TRANSACTION; ... COMMIT;`.
 
-`at`, `version`, `snapshot`, `database`, `branch`, and `transaction` stay usable as column and
+`at`, `version`, `snapshot`, `database`, `device`, `branch`, and `transaction` stay usable as column and
 table names. SQL files read a version with `FOR VERSION AS OF 120`. `wvlet build` commits all
 models at one version, and a failed build publishes none.
 

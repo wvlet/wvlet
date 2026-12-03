@@ -13,6 +13,7 @@
  */
 package wvlet.lang.runner
 
+import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
@@ -74,6 +75,36 @@ class PlanExecutorWvletEngineTest extends UniTest:
   test("should run the queries after use cpu on the CPU") {
     val rows = tables(run("use cpu\nfrom [[1], [2]] as t(x) select x * 2 as y")).flatMap(_.rows)
     rows.map(_("y").toString) shouldBe List("2", "4")
+  }
+
+  test("should run the queries after use device cpu on the CPU") {
+    val rows = tables(run("use device cpu\nfrom [[1], [2]] as t(x) select x * 2 as y")).flatMap(
+      _.rows
+    )
+    rows.map(_("y").toString) shouldBe List("2", "4")
+  }
+
+  test("should reject an unknown device") {
+    intercept[WvletLangException] {
+      run("use device tpu")
+    }.statusCode shouldBe StatusCode.INVALID_ARGUMENT
+  }
+
+  test("should reject a bare use naming both a device and a connector") {
+    val withGpuConnector = Profile(
+      "test",
+      List(engineConfig, engineConfig.withName("gpu").withDefault(false))
+    )
+    val e = intercept[WvletLangException] {
+      run("use gpu", withGpuConnector)
+    }
+    e.statusCode shouldBe StatusCode.INVALID_ARGUMENT
+    e.getMessage shouldContain "use device gpu"
+    e.getMessage shouldContain "use connector gpu"
+    // The explicit form picks one
+    tables(run("use device cpu\nfrom [[1]] as t(x)", withGpuConnector))
+      .flatMap(_.rows)
+      .size shouldBe 1
   }
 
   test("should say why use gpu can't run without the GPU plugin") {

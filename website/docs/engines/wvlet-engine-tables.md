@@ -184,12 +184,12 @@ from prod.main.orders as o
 join dev.main.labels as l on o.id = l.id
 save to dev.main.labeled_orders
 
-use prod                           -- prod is now the current database
+use database prod                  -- prod is now the current database (or just: use prod)
 from orders at version 120         -- prod.main.orders as of version 120
 ```
 
-- `import` gives a database a name, and `use` switches to a name that exists: the connector, a schema, a branch, or an imported database.
-- Name an imported database's tables `<alias>.main.<table>`. After `use prod`, `orders` and `main.orders` name `prod.main.orders`; `use <connector catalog>` (`use wvlet` by default) returns to the connector's own tables.
+- `import` gives a database a name, and `use` switches to a name that exists: `use database prod`, `use connector c`, `use schema s`, `use branch b`, or `use device gpu`. The short form `use prod` works too, but is an error when `prod` also names a connector of the profile: then write `use database prod` or `use connector prod`.
+- Name an imported database's tables `<alias>.main.<table>`. After `use database prod`, `orders` and `main.orders` name `prod.main.orders`; `use database <connector catalog>` (`use database wvlet` by default) returns to the connector's own tables. `use database nope` fails with `CATALOG_NOT_FOUND` when no database is imported as `nope`.
 - A database has no version of its own: read a table of it at a version with `from prod.main.orders at version 120`.
 - `from system.catalogs` lists the imported databases with their path, version, and whether each is current.
 - A write never spans two databases, and a clone stays in its source's database.
@@ -246,7 +246,7 @@ transaction {
 - Statements in the block read the database as of the version the block started on, plus the block's own writes. Other sessions see none of them until the block ends.
 - A failed `test` or an error discards every write of the block. This is the write-audit-publish pattern: put the checks at the end of the block.
 - If another session commits a conflicting change first, for example a `save to` of the same table, the block runs again on the new version, up to 3 times, before it reports `COMMIT_CONFLICT`. An `append to` conflicts only with a dropped table.
-- A block writes to one L-Store database, and blocks don't nest. `import '<path>' as x`, `create database`, `use x`, and `create snapshot` can't run inside a block.
+- A block writes to one L-Store database, and blocks don't nest. `import '<path>' as x`, `create database`, `use database x` (or `use x`), and `create snapshot` can't run inside a block.
 - In SQL files, write `BEGIN; … COMMIT;`, or end with `ROLLBACK;` to discard the writes.
 - Compiled for DuckDB or Snowflake, the block becomes `BEGIN TRANSACTION; … COMMIT;`. Other SQL targets reject it, and `wvlet run` runs it only on the wvlet engine.
 

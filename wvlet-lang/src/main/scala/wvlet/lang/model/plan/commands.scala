@@ -27,7 +27,22 @@ case class ExplainPlan(
     span: Span
 ) extends Command
 
-case class UseSchema(schema: QualifiedName, span: Span) extends Command
+/**
+  * `use <name>` (a shorthand resolved at execution time) or `use schema <name>` (`explicit`, always
+  * a schema)
+  */
+case class UseSchema(schema: QualifiedName, span: Span, explicit: Boolean = false) extends Command
+
+/**
+  * `use database <name>`: make a database imported with `import '<path>' as <name>` the current
+  * one, or with the connector's own catalog name, return to the connector's database
+  */
+case class UseDatabase(name: NameExpr, span: Span) extends Command
+
+/**
+  * `use device gpu` or `use device cpu`: run later queries on the wvlet engine with or without GPU
+  */
+case class UseDevice(device: NameExpr, span: Span) extends Command
 
 /**
   * Explicit `use connector <name>` form: switch the active connector (execution engine and default

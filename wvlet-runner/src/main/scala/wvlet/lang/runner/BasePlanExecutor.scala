@@ -29,6 +29,7 @@ import wvlet.lang.model.expr.Expression
 import wvlet.lang.model.expr.Identifier
 import wvlet.lang.model.expr.SubQueryExpression
 import wvlet.lang.model.plan.*
+import wvlet.lang.runner.engine.WvletEngineSession
 import wvlet.uni.log.LogSupport
 
 /**
@@ -53,11 +54,118 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
   /** Run side-effecting SQL statements (DDL, execute commands) on the active engine. */
   protected def runStatements(sqls: List[String])(using Context): Unit
 
-  /** Handle `use <connector>[.<catalog>].<schema>`. */
-  protected def executeUseConnector(u: UseConnector)(using Context): QueryResult
+  /** The in-process wvlet engine session, when the active connector is the wvlet engine */
+  protected def activeEngineSession: Option[WvletEngineSession]
 
-  /** Handle `use [schema] <name>` (a leading connector name switches the connector). */
-  protected def executeUseSchema(u: UseSchema)(using Context): QueryResult
+  /** Whether the active profile defines a connector named `name` */
+  protected def isProfileConnector(name: String): Boolean
+
+  /** Switch to the profile connector `parts.head`, then to its `[catalog.]schema` in the rest */
+  protected def switchConnector(parts: List[String])(using Context): QueryResult
+
+  /** Handle `use connector <connector>[.<catalog>].<schema>`. */
+  protected def executeUseConnector(u: UseConnector)(using Context): QueryResult = switchConnector(
+    u.connector.fullName.split("\\.").toList
+  )
+
+  /**
+    * Handle `use schema <name>`, and the shorthand `use <name>`: a device (`gpu`, `cpu`) on the
+    * wvlet engine, an imported database, a profile connector, or else a schema. A shorthand naming
+    * more than one of the first three is an error listing the explicit forms
+    */
+  protected def executeUseSchema(u: UseSchema)(using context: Context): QueryResult =
+    val fullName  = u.schema.fullName
+    val parts     = fullName.split("\\.").toList
+    val name      = parts.head
+    val single    = parts.size == 1
+    val session   = activeEngineSession
+    val device    = !u.explicit && single && session.isDefined && WvletEngineSession.isDevice(name)
+    val database  = !u.explicit && single && session.exists(_.isImported(name))
+    val connector = !u.explicit && isProfileConnector(name)
+    val forms     = List(
+      device    -> s"use device ${name}",
+      database  -> s"use database ${name}",
+      connector -> s"use connector ${fullName}"
+    ).collect { case (true, form) =>
+      form
+    }
+    if forms.size > 1 then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          s"use ${fullName} is ambiguous: write ${forms.mkString(", ")}, or use schema ${fullName}",
+          u.sourceLocation
+        )
+    if device then
+      switchDevice(name)
+    else if !u.explicit && single && session.exists(_.useDatabase(name)) then
+      workEnv.info(s"Switched to database: ${name}")
+      QueryResult.empty
+    else if connector then
+      switchConnector(parts)
+    else
+      parts match
+        case schema :: Nil =>
+          context.global.defaultSchema = schema
+        case catalog :: schema :: Nil =>
+          // Only the schema switches: switching the catalog needs more handling
+          context.global.defaultSchema = schema
+        case _ =>
+          throw StatusCode
+            .SYNTAX_ERROR
+            .newException(
+              s"Invalid schema name: ${fullName}. Expected format: <schema_name> or <catalog_name>.<schema_name>",
+              u.sourceLocation
+            )
+      workEnv.info(s"Switched to schema: ${context.global.defaultSchema}")
+      QueryResult.empty
+
+  end executeUseSchema
+
+  /** Handle `use database <name>`: an imported database, or the connector's own */
+  protected def executeUseDatabase(u: UseDatabase)(using Context): QueryResult =
+    val name = u.name.leafName
+    activeEngineSession match
+      case None =>
+        throw StatusCode
+          .NOT_IMPLEMENTED
+          .newException(
+            s"use database ${name} runs only on the wvlet engine, with a database imported by " +
+              s"import '<path>' as ${name}",
+            u.sourceLocation
+          )
+      case Some(s) if s.useDatabase(name, explicit = true) =>
+        workEnv.info(s"Switched to database: ${name}")
+        QueryResult.empty
+      case Some(_) =>
+        throw StatusCode
+          .CATALOG_NOT_FOUND
+          .newException(
+            s"Database ${name} is not imported: import it first with import '<path>' as ${name}",
+            u.sourceLocation
+          )
+
+  /** Handle `use device gpu` or `use device cpu` */
+  protected def executeUseDevice(u: UseDevice)(using Context): QueryResult =
+    val device = u.device.leafName.toLowerCase
+    if !WvletEngineSession.isDevice(device) then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          s"Unknown device ${u.device.leafName}: write use device gpu or use device cpu",
+          u.sourceLocation
+        )
+    if activeEngineSession.isEmpty then
+      throw StatusCode
+        .NOT_IMPLEMENTED
+        .newException(s"use device ${device} runs only on the wvlet engine", u.sourceLocation)
+    switchDevice(device)
+
+  private def switchDevice(device: String): QueryResult =
+    // Switch before logging: info doesn't evaluate its message below the INFO level
+    val switched = activeEngineSession.get.useDevice(device)
+    workEnv.info(switched)
+    QueryResult.empty
 
   protected def executeSave(save: Save)(using Context): QueryResult =
     throw notSupported("save statements")
@@ -515,6 +623,10 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
         executeUseConnector(u)
       case u: UseSchema =>
         executeUseSchema(u)
+      case u: UseDatabase =>
+        executeUseDatabase(u)
+      case u: UseDevice =>
+        executeUseDevice(u)
       case d: DescribeInput =>
         // For now, just return empty result since DESCRIBE INPUT is mainly for parsing validation
         // In a full implementation, this would query the prepared statement input metadata

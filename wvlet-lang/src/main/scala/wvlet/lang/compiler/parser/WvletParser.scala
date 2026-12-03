@@ -1513,41 +1513,51 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
   def use(): TopLevelStatement = node {
     val t = consume(WvletToken.USE)
     // Support:
-    // - use <name>                  (an imported database, a connector name from the profile, or a
-    //                               schema)
+    // - use <name>                  (shorthand: a device, an imported database, a connector name
+    //                               from the profile, or a schema)
     // - use schema <schema_name>    (explicit schema form)
     // - use connector <name>        (explicit connector form)
+    // - use database <name>         (explicit form for an imported database)
+    // - use device gpu|cpu          (explicit device form)
     // - use branch name             (work on a branch of the database)
     // - use 'file.duckdb' as name   (the old spelling of import 'file.duckdb' as name)
-    // Bare names are disambiguated at execution time: imported databases come first, then
-    // connector names of the active profile, then schema names.
+    // Bare names are resolved at execution time, and fail when they name more than one kind.
     val nextToken = scanner.lookAhead()
-    val isBranch  =
-      nextToken.token == WvletToken.IDENTIFIER && nextToken.str == "branch" && {
+    // A soft keyword followed by a name; `use branch` (or database, device) alone uses a schema
+    // of that name, and `use branch at version 1` is such a schema with a version, rejected below
+    def isKind(kind: String): Boolean =
+      nextToken.token == WvletToken.IDENTIFIER && nextToken.str == kind && {
         val ahead                        = scanner.peekAhead(3)
         def word(i: Int): Option[String] = ahead
           .lift(i)
           .filter(_.token == WvletToken.IDENTIFIER)
           .map(_.str)
-        // `use branch at version 1` is a schema named branch with a version, which is rejected
         word(1).nonEmpty && !(word(1).contains("at") && word(2).exists(Set("version", "snapshot")))
       }
     if nextToken.token.isStringLiteral then
       attachDatabase(t)
-    else if isBranch then
-      // `branch` followed by a name; `use branch` alone uses a schema named branch
+    else if isKind("branch") then
       consume(WvletToken.IDENTIFIER)
       UseBranch(identifierSingle(), spanFrom(t))
+    else if isKind("database") then
+      consume(WvletToken.IDENTIFIER)
+      val name = identifierSingle()
+      rejectPin(s"use database ${name.leafName}")
+      UseDatabase(name, spanFrom(t))
+    else if isKind("device") then
+      consume(WvletToken.IDENTIFIER)
+      UseDevice(identifierSingle(), spanFrom(t))
     else if nextToken.token == WvletToken.IDENTIFIER && nextToken.str == "connector" then
       consume(WvletToken.IDENTIFIER) // consume the "connector" soft keyword
       val connector = qualifiedId()
       UseConnector(connector, spanFrom(t))
     else
-      if nextToken.token == WvletToken.IDENTIFIER && nextToken.str == "schema" then
+      val explicit = nextToken.token == WvletToken.IDENTIFIER && nextToken.str == "schema"
+      if explicit then
         consume(WvletToken.IDENTIFIER) // consume optional "schema" keyword
       val schema = qualifiedId()
       rejectPin(s"use ${schema.fullName}")
-      UseSchema(schema, spanFrom(t))
+      UseSchema(schema, spanFrom(t), explicit)
   }
 
   /** `'<path>' as <alias> [with ...]` after `import` or `use`: a database under an alias */

@@ -10,7 +10,7 @@
   installs it ahead of time, and `WVLET_NO_DRIVER_INSTALL=1` turns the download off.
 - GPU (JVM CLI, Linux with an NVIDIA GPU): `wvlet install gpu` downloads cudf for the machine
   (`--classifier cuda12|cuda13|cuda12-arm64|cuda13-arm64` to pick one); then `run` and `repl`
-  offload wvlet-engine joins and aggregations. `use cpu` / `use gpu` switch the following queries,
+  offload wvlet-engine joins and aggregations. `use device cpu` / `use device gpu` (short: `use cpu` / `use gpu`) switch the following queries,
   a connector's `gpu: false|true` sets the default (`wvlet server` needs `gpu: true`), and
   `WVLET_GPU=off` skips the plugin.
 - `npm install -g @wvlet/cli` (Node.js 22+): `wvlet version`, `compile`, `to_wvlet`, `run`,

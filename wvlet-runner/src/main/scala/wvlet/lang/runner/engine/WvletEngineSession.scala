@@ -826,18 +826,22 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
   @volatile
   private var currentDb: Option[String] = None
 
+  /** Whether `name` is a database imported with `import '<path>' as name` */
+  def isImported(name: String): Boolean = synchronized(attached.contains(name.toLowerCase))
+
   /**
-    * `use <name>`: makes imported database `name` the current one, so `t` and `main.t` name its
-    * tables, or with the connector's own catalog name, returns to the connector's database. False
-    * when `name` is neither, leaving it to the connector and schema forms of `use`
+    * `use [database] <name>`: makes imported database `name` the current one, so `t` and `main.t`
+    * name its tables, or with the connector's own catalog name, returns to the connector's database
+    * (for the shorthand `use <name>`, only when another database is current). False when `name` is
+    * neither, leaving it to the connector and schema forms of `use`
     */
-  def useDatabase(name: String): Boolean = synchronized {
+  def useDatabase(name: String, explicit: Boolean = false): Boolean = synchronized {
     val n = name.toLowerCase
     if attached.contains(n) then
       outsideTransaction(s"use ${name}")
       currentDb = Some(n)
       true
-    else if currentDb.nonEmpty && n == catalogName.toLowerCase then
+    else if (explicit || currentDb.nonEmpty) && n == catalogName.toLowerCase then
       outsideTransaction(s"use ${name}")
       currentDb = None
       true
