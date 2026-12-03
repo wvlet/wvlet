@@ -174,23 +174,26 @@ create table orders_test clone orders at version 120   -- a new table with those
 
 `from system.tables`, `system.columns`, `system.partitions` (data files), `system.snapshots`, and `system.commits` read the database's own catalog, and take `at version` too.
 
-A session can open more databases by path, each under an alias. `create database` makes a new one, and `use` attaches one that exists:
+A session can open more databases by path, each under an alias. `import` brings one that exists into scope, and `create database` makes a new one:
 
 ```wvlet
-use 'data/prod' as prod
-use 'data/prod' as before at version 120   -- read-only, fixed at version 120
+import 'data/prod' as prod
 create database 'scratch' as dev
 
 from prod.main.orders as o
 join dev.main.labels as l on o.id = l.id
 save to dev.main.labeled_orders
+
+use prod                           -- prod is now the current database
+from orders at version 120         -- prod.main.orders as of version 120
 ```
 
-- Name an attached database's tables `<alias>.main.<table>`; one- and two-part names stay in the connector's own tables.
-- `use prod at version 120` fixes an attached database at a version for the rest of the session. A database fixed at a version is read-only.
-- `from system.catalogs` lists the attached databases with their path, version, and mode.
+- `import` gives a database a name, and `use` switches to a name that exists: the connector, a schema, a branch, or an imported database.
+- Name an imported database's tables `<alias>.main.<table>`. After `use prod`, `orders` and `main.orders` name `prod.main.orders`; `use <connector catalog>` (`use wvlet` by default) returns to the connector's own tables.
+- A database has no version of its own: read a table of it at a version with `from prod.main.orders at version 120`.
+- `from system.catalogs` lists the imported databases with their path, version, and whether each is current.
 - A write never spans two databases, and a clone stays in its source's database.
-- Saving to an alias that isn't attached is an error.
+- Saving to an alias that isn't imported is an error.
 
 ### Branches {#lstore-branches}
 
@@ -218,7 +221,7 @@ drop branch exp
 
 `wvlet build` on an L-Store database commits all the models it builds together, at one version, when the build ends. If a model fails, none of them is published, and readers keep seeing the previous build.
 
-`at version` works in SQL files as `FOR VERSION AS OF 120`, which Trino also reads. Snapshots, clones, branches, and attached databases run on the wvlet engine only.
+`at version` works in SQL files as `FOR VERSION AS OF 120`, which Trino also reads. Snapshots, clones, branches, and imported L-Store databases run on the wvlet engine only.
 
 ### Commit several tables at once {#transactions}
 
@@ -243,7 +246,7 @@ transaction {
 - Statements in the block read the database as of the version the block started on, plus the block's own writes. Other sessions see none of them until the block ends.
 - A failed `test` or an error discards every write of the block. This is the write-audit-publish pattern: put the checks at the end of the block.
 - If another session commits a conflicting change first, for example a `save to` of the same table, the block runs again on the new version, up to 3 times, before it reports `COMMIT_CONFLICT`. An `append to` conflicts only with a dropped table.
-- A block writes to one L-Store database, and blocks don't nest. `use '<path>' as x`, `create database`, `use x at version`, and `create snapshot` can't run inside a block.
+- A block writes to one L-Store database, and blocks don't nest. `import '<path>' as x`, `create database`, `use x`, and `create snapshot` can't run inside a block.
 - In SQL files, write `BEGIN; … COMMIT;`, or end with `ROLLBACK;` to discard the writes.
 - Compiled for DuckDB or Snowflake, the block becomes `BEGIN TRANSACTION; … COMMIT;`. Other SQL targets reject it, and `wvlet run` runs it only on the wvlet engine.
 

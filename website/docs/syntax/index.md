@@ -237,7 +237,7 @@ Native statements for schemas, tables, and views — see
 | `reshape t { add c: type / rename a as b / exclude c / set or drop c not null / set c = value / drop c default }` | Evolve a table's columns |
 | `rename table a to b` / `rename schema a to b` | Rename catalog objects |
 | `drop view v [if exists]` | Remove a view |
-| `use 'file.duckdb' as name` | Attach an external database under an alias |
+| `import 'file.duckdb' as name` | Attach an external database under an alias (`use '...' as name` is the older spelling) |
 
 ## Inspection Commands
 

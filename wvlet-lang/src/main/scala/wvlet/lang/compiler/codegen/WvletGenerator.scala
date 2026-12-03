@@ -267,15 +267,11 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
               None
             else
               Some(ws + "with" + nest(wsOrNL + cl(a.options.map(o => expr(o)))))
-          group(wl("use", expr(a.path), "as", expr(a.alias)) + pinDoc(a.pin) + opts)
+          group(wl("import", expr(a.path), "as", expr(a.alias)) + opts)
         }
       case c: CreateDatabase =>
         code(c) {
           group(wl("create database", expr(c.path), "as", expr(c.alias)))
-        }
-      case p: PinDatabase =>
-        code(p) {
-          group(wl("use", expr(p.alias)) + pinDoc(Some(p.pin)))
         }
       case c: CreateSnapshot =>
         code(c) {

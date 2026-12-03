@@ -21,9 +21,9 @@ import wvlet.lang.model.plan.*
 import wvlet.uni.test.UniTest
 
 /**
-  * The L-Store statement forms: `use '<path>' as x [at ...]`, `create database`, `use x at ...`,
-  * `create snapshot`, `create table ... clone`, branches, and reads `at version` / `at snapshot` /
-  * `at branch`
+  * The L-Store statement forms: `import '<path>' as x`, `create database`, `use x`, `create
+  * snapshot`, `create table ... clone`, branches, and reads `at version` / `at snapshot` / `at
+  * branch`
   */
 class TablePinSyntaxTest extends UniTest:
   private def parse(wv: String): LogicalPlan = ParserPhase.parseOnly(
@@ -52,10 +52,8 @@ class TablePinSyntaxTest extends UniTest:
 
   test("should round-trip each statement form") {
     for s <- Seq(
-        "use 'data/prod' as prod",
-        "use 'data/prod' as before at version 120",
-        "use prod at version 120",
-        "use prod at snapshot month_close",
+        "import 'data/prod' as prod",
+        "use prod",
         "create database 'scratch' as dev",
         "create snapshot month_close",
         "create table orders_test clone orders",
@@ -113,9 +111,6 @@ class TablePinSyntaxTest extends UniTest:
   test("should keep branch usable as a name") {
     statements("use branch") shouldMatch { case List(_: UseSchema) =>
     }
-    statements("use branch at version 3") shouldMatch { case List(p: PinDatabase) =>
-      p.alias.fullName shouldBe "branch"
-    }
     statements("from branch at branch b") shouldMatch { case List(Query(t: TableRef, _)) =>
       t.name.fullName shouldBe "branch"
       t.pin shouldBe Some(TablePin.AtBranch("b"))
@@ -123,6 +118,28 @@ class TablePinSyntaxTest extends UniTest:
     statements("from branch") shouldMatch { case List(Query(t: TableRef, _)) =>
       t.pin shouldBe None
     }
+  }
+
+  test("should keep import of a module apart from import of a database") {
+    statements("import a.b as x\nimport 'data/prod' as prod\nuse 'x.duckdb' as x") shouldMatch {
+      case List(_: Import, d: AttachDatabase, u: AttachDatabase) =>
+        d.alias.leafName shouldBe "prod"
+        u.alias.leafName shouldBe "x"
+    }
+  }
+
+  test("should reject a version on a database") {
+    for s <- Seq(
+        "import 'data/prod' as prod at version 120",
+        "use 'data/prod' as prod at snapshot s",
+        "use prod at version 120",
+        "use prod at snapshot month_close",
+        "use branch at version 3"
+      )
+    do
+      intercept[WvletLangException] {
+        parse(s)
+      }.getMessage shouldContain "takes no version"
   }
 
   test("should reject a version that isn't a number") {

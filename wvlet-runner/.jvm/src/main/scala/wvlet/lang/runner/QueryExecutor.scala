@@ -359,6 +359,10 @@ class QueryExecutor(
         val switched = activeEngineSession.get.useDevice(device)
         workEnv.info(switched)
         QueryResult.empty
+      // Then an imported database (`import '<path>' as name`)
+      case name :: Nil if activeEngineSession.exists(_.useDatabase(name)) =>
+        workEnv.info(s"Switched to database: ${name}")
+        QueryResult.empty
       case name :: rest if defaultProfile.connectors.exists(_.name == name) =>
         switchConnector(parts)(using context)
       case schema :: Nil =>

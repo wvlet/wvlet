@@ -156,6 +156,10 @@ class PlanExecutor(
         val switched = engineSessionOf(activeConfig).get.useDevice(device)
         workEnv.info(switched)
         QueryResult.empty
+      // Then an imported database (`import '<path>' as name`)
+      case name :: Nil if engineSessionOf(activeConfig).exists(_.useDatabase(name)) =>
+        workEnv.info(s"Switched to database: ${name}")
+        QueryResult.empty
       case name :: _ if defaultProfile.connectors.exists(_.name == name) =>
         switchConnector(parts)
       case schema :: Nil =>
