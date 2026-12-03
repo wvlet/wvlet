@@ -71,6 +71,28 @@ class GpuArrowTest extends UniTest:
       pf.close()
   }
 
+  test("should stream dictionary codes that index each row's string") {
+    val pf = Parquet.open(s"${dataDir}/lineitem.parquet")
+    try Seq("l_shipmode", "l_shipinstruct", "l_returnflag").foreach { name =>
+        val groups = pf.rowGroups.indices
+        GpuArrow.dictionaryStrings(pf, name, groups) shouldBe true
+        val expected =
+          pf.readBatches(ParquetReadOptions.default.withColumns(name).withBinaryAsString(true))
+            .flatMap(b => (0 until b.numRows).map(b.columns(0).getValue))
+            .toSeq
+        val (stream, dict) = GpuArrow.codeStream(pf, name, groups)
+        val in             = Arrow.openStream(stream)
+        try
+          val codes =
+            in.readBatches().flatMap(b => (0 until b.numRows).map(b.columns(0).getValue)).toSeq
+          (name, codes.map(c => dict.entries(c.asInstanceOf[Int]))) shouldBe (name, expected)
+          (dict.entries.size < 10) shouldBe true
+        finally
+          in.close()
+      }
+    finally pf.close()
+  }
+
   test("should parse the scan format names") {
     GpuScanFormat.parse("arrow") shouldBe GpuScanFormat.Arrow
     GpuScanFormat.parse(" Parquet ") shouldBe GpuScanFormat.Parquet
