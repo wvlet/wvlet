@@ -503,6 +503,16 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         case p: PackageDef =>
           val stmts = p.statements.map(stmt => iter(stmt))
           concat(stmts, text(";") + linebreak)
+        case t: TransactionBlock =>
+          val end =
+            if t.rollback then
+              "ROLLBACK"
+            else
+              "COMMIT"
+          concat(
+            (text("BEGIN TRANSACTION") :: t.body.map(iter)) :+ text(end),
+            text(";") + linebreak
+          )
         case other =>
           warn(s"Unsupported logical plan: ${other.nodeName}")
           text(s"-- ${other.nodeName}")
@@ -511,6 +521,8 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
     trace(l.pp)
     debug(sql)
     sql
+
+  end render
 
   private def wrapWithParenIfNecessary(body: Doc)(using sc: SyntaxContext): Doc =
     if sc.isNested then

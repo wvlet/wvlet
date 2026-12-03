@@ -70,6 +70,10 @@ class LogPart(name: String, path: String) extends ParquetSource(name, path) with
   *
   * A database attached by `alias` keys its tables `<alias>.<defaultSchema>.<table>`. With
   * `fixedSeq`, it reads that version only and refuses writes (`use x at version 120`).
+  *
+  * Between [[beginTransaction]] and [[endTransaction]] (a `transaction { … }` block), writes stage
+  * into one changeset instead of committing, and reads see the pinned version plus the staged
+  * changes.
   */
 class LogWarehouse(
     val root: String,
@@ -87,8 +91,14 @@ class LogWarehouse(
   /** The engine table key of catalog table `name` */
   def keyOf(name: String): String = alias.fold(name)(a => s"${a}.${defaultSchema}.${name}")
 
-  // The latest version, or the fixed one
-  private def current: CatalogView = fixedSeq.fold(catalog.latest)(catalog.at)
+  // The changeset of the open transaction block, and the names of the tables it changed
+  private var staged: Option[StagedChanges] = None
+  private var touched                       = Set.empty[String]
+
+  // The staged changes over their base, the latest version, or the fixed one
+  private def current: CatalogReader = synchronized(staged)
+    .map(_.overlay)
+    .getOrElse(fixedSeq.fold(catalog.latest)(catalog.at))
 
   // The version each table's parts were listed at, the base of a copy-on-write rewrite
   private val listedAt = mutable.HashMap.empty[String, Long]
@@ -112,15 +122,29 @@ class LogWarehouse(
           .NOT_IMPLEMENTED
           .newException(s"Table ${key} is outside this L-Store database, which has no schemas")
 
-  private def lookup(view: CatalogView, key: String): Option[(LogId, TableRow)] =
+  private def lookup(view: CatalogReader, key: String): Option[(LogId, TableRow)] =
     val name = nameOf(key)
-    view.tableNamed(name).orElse(view.tables.find(_._2.name.equalsIgnoreCase(name)))
+    view
+      .tableNamed(name)
+      .orElse {
+        // Names match case-insensitively; staged changes list the tables of their base
+        val listed =
+          view match
+            case v: CatalogView =>
+              v
+            case _ =>
+              catalog.at(synchronized(staged).fold(pinned)(_.base))
+        listed
+          .tables
+          .find(_._2.name.equalsIgnoreCase(name))
+          .flatMap((_, row) => view.tableNamed(row.name))
+      }
 
-  private def require(view: CatalogView, key: String): (LogId, TableRow) = lookup(view, key)
+  private def require(view: CatalogReader, key: String): (LogId, TableRow) = lookup(view, key)
     .getOrElse(throw StatusCode.TABLE_NOT_FOUND.newException(s"Table not found: ${key}"))
 
   private def tableAt(
-      view: CatalogView,
+      view: CatalogReader,
       id: LogId,
       row: TableRow,
       key: Option[String] = None
@@ -205,7 +229,7 @@ class LogWarehouse(
   /** Names the pinned version `name`, so `at snapshot <name>` reads it */
   def createSnapshot(name: String): Long =
     val seq = pinnedSeq
-    if catalog.latest.snapshot(name).isDefined then
+    if current.snapshot(name).isDefined then
       throw StatusCode.INVALID_ARGUMENT.newException(s"Snapshot ${name} already exists in ${root}")
     commit(name) { (tx, _) =>
       tx.stage(Seq(CreateSnapshot(name, None, seq)))
@@ -219,7 +243,7 @@ class LogWarehouse(
   def cloneTable(key: String, source: String, seq: Option[Long]): WarehouseTable =
     val name = nameOf(key)
     val at   = seq.getOrElse(pinnedSeq)
-    if lookup(catalog.latest, key).isDefined then
+    if lookup(current, key).isDefined then
       throw StatusCode.TABLE_ALREADY_EXISTS.newException(s"Table ${key} already exists")
     val (parent, _) = lookup(catalog.at(at), source).getOrElse(
       throw StatusCode.TABLE_NOT_FOUND.newException(s"Table not found at version ${at}: ${source}")
@@ -267,7 +291,7 @@ class LogWarehouse(
     * id when its type widens, and the others are new
     */
   private def schemaColumns(
-      view: CatalogView,
+      view: CatalogReader,
       id: LogId,
       row: TableRow,
       schema: Schema
@@ -289,8 +313,11 @@ class LogWarehouse(
         }
     }
 
-  /** Stages the changes `body` makes and commits them at one version */
-  private def commit(key: String)(body: (StagedChanges, CatalogView) => Unit): Long =
+  /**
+    * Stages the changes `body` makes and commits them at one version, returning the catalog with
+    * them. Inside a transaction block they stay staged, and the overlay is returned
+    */
+  private def commit(key: String)(body: (StagedChanges, CatalogReader) => Unit): CatalogReader =
     fixedSeq.foreach { seq =>
       throw StatusCode
         .INVALID_ARGUMENT
@@ -299,39 +326,92 @@ class LogWarehouse(
             "so it is read-only"
         )
     }
-    val tx = catalog.begin()
-    try
-      body(tx, catalog.at(tx.base))
-    catch
-      case e: Throwable =>
-        tx.discard()
-        throw e
-    tx.commit() match
-      case CommitResult.Committed(seq) =>
+    synchronized(staged) match
+      case Some(tx) =>
+        // An error discards the whole block, so a partly staged statement needs no undo
+        body(tx, tx.overlay)
+        tx.overlay
+      case None =>
+        val tx = catalog.begin()
+        try
+          body(tx, catalog.at(tx.base))
+        catch
+          case e: Throwable =>
+            tx.discard()
+            throw e
+        val seq = committedSeq(tx, s"the change of table ${key}")
         synchronized {
           // Nothing else committed since the pinned version, so the registered tables stay current
           if seq == pinned + 1 then
             pinned = seq
         }
+        catalog.at(seq)
+
+  end commit
+
+  // Commits `tx`, returning its version
+  private def committedSeq(tx: StagedChanges, what: String): Long =
+    tx.commit() match
+      case CommitResult.Committed(seq) =>
         seq
       case CommitResult.Conflict(reason) =>
-        throw StatusCode
-          .COMMIT_CONFLICT
-          .newException(s"Cannot commit the change of table ${key}: ${reason}")
+        throw StatusCode.COMMIT_CONFLICT.newException(s"Cannot commit ${what}: ${reason}")
       case CommitResult.Unknown(txId) =>
         throw StatusCode
           .UNEXPECTED_STATE
           .newException(
-            s"The commit of table ${key} (transaction ${txId}) may not have landed; " +
-              "read the table to see whether it did"
+            s"The commit of ${what} (transaction ${txId}) may not have landed; " +
+              "read the tables to see whether it did"
           )
 
-  end commit
+  // Marks table `name` for re-registering when the transaction block ends
+  private def touch(name: String): Unit = synchronized {
+    if staged.isDefined then
+      touched += name.toLowerCase
+  }
 
-  private def committed(key: String)(body: (StagedChanges, CatalogView) => Unit): WarehouseTable =
-    val view      = catalog.at(commit(key)(body))
+  private def committed(key: String)(body: (StagedChanges, CatalogReader) => Unit): WarehouseTable =
+    val view = commit(key)(body)
+    touch(nameOf(key))
     val (id, row) = require(view, key)
     tableAt(view, id, row)
+
+  // ---- Transaction blocks ----
+
+  /** Whether a transaction block stages the writes */
+  def inTransaction: Boolean = synchronized(staged.isDefined)
+
+  /**
+    * Starts staging every write in one changeset on the latest version, until [[endTransaction]]
+    */
+  def beginTransaction(): Unit = synchronized {
+    if staged.isDefined then
+      throw StatusCode
+        .UNEXPECTED_STATE
+        .newException(s"A transaction of ${alias.getOrElse(root)} is open already")
+    staged = Some(catalog.begin())
+    touched = Set.empty
+  }
+
+  /**
+    * Ends the transaction block: commits the staged changes at one version when `publish`, or
+    * discards them. Returns the committed version, or None when there was nothing to commit. A
+    * conflict discards the changes and throws `COMMIT_CONFLICT`. The next [[refresh]] re-registers
+    * the tables the block changed either way.
+    */
+  def endTransaction(publish: Boolean): Option[Long] =
+    val tx = synchronized {
+      val open = staged
+      staged = None
+      open
+    }
+    tx.flatMap { t =>
+      if !publish || t.operations.isEmpty then
+        t.discard()
+        None
+      else
+        Some(committedSeq(t, s"the transaction of ${alias.getOrElse(root)}"))
+    }
 
   override def create(
       key: String,
@@ -398,12 +478,15 @@ class LogWarehouse(
     if files.isEmpty then
       table(key)
     else
-      val base = synchronized(listedAt.getOrElse(key.toLowerCase, pinned))
+      val open = synchronized(staged)
+      val base = synchronized(open.fold(listedAt.getOrElse(key.toLowerCase, pinned))(_.base))
       committed(key) { (tx, view) =>
         val (id, row) = require(view, key)
         val t         = tx.ref(id)
-        val listed    = catalog.at(base).files(id).map((f, p) => absolute(p.file.path) -> f).toMap
-        val retired   = files.map(f =>
+        // Inside a transaction block, the parts were listed from the staged changes
+        val listedView: CatalogReader = open.fold(catalog.at(base))(_ => view)
+        val listed  = listedView.files(id).map((f, p) => absolute(p.file.path) -> f).toMap
+        val retired = files.map(f =>
           listed.getOrElse(
             f,
             throw StatusCode
@@ -422,9 +505,15 @@ class LogWarehouse(
       }
 
   override def parts(key: String, schema: Schema): (Seq[WarehousePart], () => Unit) =
-    val view    = catalog.latest
+    val view: CatalogReader =
+      synchronized(staged) match
+        case Some(tx) =>
+          tx.overlay
+        case None =>
+          val latest = catalog.latest
+          synchronized(listedAt(key.toLowerCase) = latest.seq)
+          latest
     val (id, _) = require(view, key)
-    synchronized(listedAt(key.toLowerCase) = view.seq)
     (view.files(id).map((_, p) => LogPart(key, absolute(p.file.path))), () => ())
 
   /**
@@ -440,7 +529,7 @@ class LogWarehouse(
       k -> v
     }
     val columnChanges = changes.filterNot(_.isInstanceOf[TableAlteration.SetProperty])
-    val base          = synchronized(pinned)
+    val base          = synchronized(staged.fold(pinned)(_.base))
     committed(key) { (tx, view) =>
       val (id, row) = require(view, key)
       val t         = tx.ref(id)
@@ -486,11 +575,12 @@ class LogWarehouse(
     if lookup(current, to).isDefined then
       throw StatusCode.TABLE_ALREADY_EXISTS.newException(s"Table ${to} already exists")
     val name = nameOf(to)
-    val seq  =
+    val view =
       commit(key) { (tx, view) =>
         tx.stage(Seq(RenameTable(tx.ref(require(view, key)._1), name)))
       }
-    val view      = catalog.at(seq)
+    touch(nameOf(key))
+    touch(name)
     val (id, row) = require(view, to)
     tableAt(view, id, row)
 
@@ -499,11 +589,15 @@ class LogWarehouse(
     commit(key) { (tx, view) =>
       tx.stage(Seq(DropTable(tx.ref(require(view, key)._1))))
     }
+    touch(nameOf(key))
 
-  /** Pins the latest version: the tables changed since the last pinned one, and those dropped */
+  /**
+    * Pins the latest version: the tables changed since the last pinned one or by the last
+    * transaction block, and those dropped. Inside a block, the registered tables stay as staged.
+    */
   override def refresh(): (Seq[WarehouseTable], Seq[String]) = synchronized {
     val head = fixedSeq.getOrElse(catalog.head)
-    if head <= pinned then
+    if staged.isDefined || (head <= pinned && touched.isEmpty) then
       (Nil, Nil)
     else
       val before  = catalog.at(pinned)
@@ -511,13 +605,19 @@ class LogWarehouse(
       val changed =
         now
           .tables
-          .filter((id, _) => now.change(id).exists(_.lastChangeSeq > pinned))
+          .filter((id, row) =>
+            touched.contains(row.name.toLowerCase) ||
+              now.change(id).exists(_.lastChangeSeq > pinned)
+          )
           .map((id, row) => tableAt(now, id, row))
           .toSeq
       val names   = now.tables.map(_._2.name.toLowerCase).toSet
-      val dropped =
-        before.tables.map(_._2.name).filterNot(n => names.contains(n.toLowerCase)).map(keyOf).toSeq
+      val dropped = (before.tables.map(_._2.name.toLowerCase).toSet ++ touched)
+        .filterNot(names.contains)
+        .map(keyOf)
+        .toSeq
       pinned = head
+      touched = Set.empty
       (changed, dropped)
   }
 

@@ -295,8 +295,27 @@ from prod.main.orders
 save to dev.main.orders_copy
 ```
 
-`at`, `version`, `snapshot`, and `database` stay usable as column and table names. SQL files
-read a version with `FOR VERSION AS OF 120`.
+Commit writes to several tables at one version, after an audit:
+
+```wvlet
+transaction {
+  from 'raw/orders.parquet'
+  save to orders
+  from orders
+  group by order_date
+  agg _.count as n
+  save to daily_orders
+  from daily_orders
+  test _.size should not be 0   -- a failed test or an error publishes nothing
+}
+```
+
+Statements in the block read its own writes. A conflicting concurrent commit re-runs the block
+(up to 3 times). One database per block; blocks don't nest. SQL: `BEGIN; ... COMMIT;` or
+`ROLLBACK;`. On DuckDB and Snowflake it compiles to `BEGIN TRANSACTION; ... COMMIT;`.
+
+`at`, `version`, `snapshot`, `database`, and `transaction` stay usable as column and table
+names. SQL files read a version with `FOR VERSION AS OF 120`.
 
 ## Reserved keywords
 

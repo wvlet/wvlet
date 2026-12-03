@@ -147,6 +147,12 @@ object SymbolLabeler extends Phase("symbol-labeler"):
               iter(stmt, prevContext)
             }
           ctx
+        case t: TransactionBlock =>
+          // Body statements are top-level ones that commit together
+          t.body
+            .foldLeft(ctx) { (prevContext, stmt) =>
+              iter(stmt, prevContext)
+            }
         case s: Save if s.isForTable =>
           iter(s.child, ctx)
           registerSave(s)(using ctx)

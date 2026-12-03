@@ -74,6 +74,10 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
             group(wl("for", f.variable.name, "in", expr(f.iterable)(using InStatement))) + ws +
               indentedBrace(concatStmts(f.body))
           }
+        case t: TransactionBlock =>
+          code(t) {
+            text("transaction") + ws + indentedBrace(concatStmts(t.body))
+          }
         case d: DDL =>
           ddl(d)(using InStatement)
         case u: Update =>

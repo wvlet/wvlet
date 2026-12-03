@@ -16,6 +16,7 @@ package wvlet.lang.runner.engine
 import wvlet.lang.api.UrlRedaction
 import wvlet.lang.api.Span
 import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.Catalog
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.InMemoryCatalog
@@ -411,11 +412,109 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
     engine.execute(pinReads(r))
   )
 
+  // ---- Transaction blocks ----
+
+  // Whether a transaction block is running, and the L-Store database it writes to once a write
+  // picks one
+  private var inTransaction                       = false
+  private var transactionDb: Option[LogWarehouse] = None
+
+  private def logWarehouses: Seq[LogWarehouse] =
+    warehouse
+      .toSeq
+      .collect { case l: LogWarehouse =>
+        l
+      } ++ attached.values
+
+  // Database `w`, which a write to `key` in the open transaction block stages into
+  private def staging(w: LogWarehouse, key: String): LogWarehouse =
+    transactionDb match
+      case Some(db) if !(db eq w) =>
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(
+            s"A transaction block writes to one database, but ${key} is in another one than " +
+              "the block's earlier writes"
+          )
+      case _ =>
+        transactionDb = Some(w)
+        w
+
+  /**
+    * Run `body` as a transaction block: its writes to one L-Store database are staged, and reads in
+    * it see them. When `body` returns true (no test failed) and `rollback` is false, they commit at
+    * one version; otherwise, or on an error, they are discarded. A conflict with a concurrent
+    * commit re-runs the block against the new version, up to
+    * [[WvletEngineSession.TransactionRetries]] times.
+    */
+  def transaction(rollback: Boolean)(body: => Boolean): Unit =
+    if inTransaction then
+      throw StatusCode.SYNTAX_ERROR.newException("transaction blocks don't nest")
+    def attempt(retries: Int): Unit =
+      refreshWarehouse()
+      inTransaction = true
+      transactionDb = None
+      val publish =
+        try
+          // Every database reads the version the block starts on, plus what the block stages.
+          // Pinned ones are read-only, so they stay at their version
+          logWarehouses.filter(_.fixedSeq.isEmpty).foreach(_.beginTransaction())
+          body && !rollback
+        catch
+          case e: Throwable =>
+            try
+              endTransaction(publish = false)
+            catch
+              case cleanup: Throwable =>
+                e.addSuppressed(cleanup)
+            throw e
+      try
+        endTransaction(publish)
+      catch
+        case e: WvletLangException if e.statusCode == StatusCode.COMMIT_CONFLICT && retries > 0 =>
+          debug(s"Re-running the transaction block after a conflict: ${e.getMessage}")
+          attempt(retries - 1)
+    attempt(WvletEngineSession.TransactionRetries)
+
+  // Commits or discards what the open block staged, then registers the tables as committed
+  private def endTransaction(publish: Boolean): Unit =
+    val db = transactionDb
+    inTransaction = false
+    transactionDb = None
+    try
+      try logWarehouses
+          .filter(w => w.inTransaction && !db.exists(_ eq w))
+          .foreach(_.endTransaction(publish = false))
+      finally db.foreach(_.endTransaction(publish))
+    finally refreshWarehouse()
+
+  // Statements that attach or pin databases, or name a committed version, run outside blocks
+  private def outsideTransaction(what: String): Unit =
+    if inTransaction then
+      throw StatusCode.NOT_IMPLEMENTED.newException(s"${what} can't run inside a transaction block")
+
   // ---- L-Store databases: attach, versions, snapshots, clones ----
 
   // The warehouse a write to table `key` goes to: `<alias>.<schema>.<table>` names an attached
-  // database, and an unknown alias is an error rather than a new in-memory table
+  // database, and an unknown alias is an error rather than a new in-memory table. Inside a
+  // transaction block, it must be the block's L-Store database
   private def writerWarehouse(key: String): Option[Warehouse] =
+    val w = targetWarehouse(key)
+    if inTransaction then
+      w match
+        case Some(l: LogWarehouse) =>
+          Some(staging(l, key))
+        case _ =>
+          throw StatusCode
+            .NOT_IMPLEMENTED
+            .newException(
+              s"A transaction block writes only to L-Store tables, and ${key} isn't one: set " +
+                "the connector's lstore property, or attach a database with use '<path>' as <alias>"
+            )
+    else
+      w
+
+  private def targetWarehouse(key: String): Option[Warehouse] =
     key.split("\\.").toList match
       case a :: _ :: _ :: Nil =>
         Some(
@@ -658,6 +757,8 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
     val key    = tableKey(c.table.fullName)
     val source = tableKey(c.source.fullName)
     val w      = requireLog(key, "create table ... clone")
+    if inTransaction then
+      staging(w, key)
     if !logOf(source).exists(_ eq w) then
       throw StatusCode
         .INVALID_ARGUMENT
@@ -848,14 +949,19 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
   def ddl(statement: TopLevelStatement)(using ctx: Context): Unit = guarded {
     statement match
       case a: AttachDatabase =>
+        outsideTransaction("use '<path>' as <alias>")
         attach(a)
       case c: CreateDatabase =>
+        outsideTransaction("create database")
         val root = databaseRoot(c.path)
         checkAlias(c.alias.leafName)
         attachAt(root, c.alias.leafName, LogWarehouse.create(root), None)
       case p: PinDatabase =>
+        outsideTransaction("use <alias> at version")
         pinDatabase(p)
       case c: CreateSnapshot =>
+        // A snapshot names a committed version, which a block doesn't have until it ends
+        outsideTransaction("create snapshot")
         requireLog(c.name.leafName, "create snapshot").createSnapshot(c.name.leafName)
       case c: CloneTable =>
         cloneTable(c)
@@ -1101,6 +1207,9 @@ object WvletEngineSession:
   val MaxCountedRows: Long = 10000L
 
   val connectorType: String = "wvlet"
+
+  /** How many times a transaction block re-runs after a conflict with a concurrent commit */
+  val TransactionRetries: Int = 3
 
   /**
     * The TPC-H / TPC-DS scale factor of `prepareTPCH` / `prepareTPCDS` without `tpchScaleFactor` /

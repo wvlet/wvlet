@@ -278,6 +278,13 @@ object Typer extends Phase("typer") with LogSupport:
       // Handle ForLoop - types the body once with the loop variable in scope
       case f: ForLoop =>
         typeForLoop(f)
+      // Handle TransactionBlock - types the body as top-level statements
+      case t: TransactionBlock =>
+        t.body.foldLeft(ctx)(preScanStatement)
+        val typed = t.copy(body = typeStatements(t.body, ctx))
+        // A case-class copy does not carry over the mutable symbol/comment fields
+        typed.copyMetadataFrom(t)
+        typed
       // Handle ValDef - resolve native function references in the bound expression so it can be
       // evaluated once at execution time (e.g. val id = ulid_string)
       case v: ValDef =>
