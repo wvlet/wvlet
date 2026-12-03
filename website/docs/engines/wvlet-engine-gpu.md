@@ -16,6 +16,7 @@ The [Wvlet engine](wvlet-engine.md) can hand whole plan subtrees to an accelerat
 - The engine offers each plan subtree to the GPU top-down; the largest subtree the GPU fully supports runs there as one operator, and the plan above it stays on the CPU.
 - Only subtrees that join or aggregate are offloaded. A bare scan or filter returns about as many rows as it reads, and copying them back costs more than scanning on the CPU.
 - Scanned columns stay in GPU memory in an LRU cache, so a second query that reads a column skips Parquet decoding.
+- A column reaches the cache in one of two ways: cudf decodes the Parquet pages on the GPU (the default), or, with `WVLET_GPU_SCAN_FORMAT=arrow`, the engine decodes the row groups on the CPU in parallel and hands them to cudf as [Arrow IPC](https://arrow.apache.org/docs/format/Columnar.html#serialization-and-interprocess-communication-ipc) streams. Both give the same cached columns, so only the time to fill the cache differs.
 - Expressions whose results on cudf would differ from the CPU engine's (decimal division, rounding casts, case-insensitive `LIKE`, most row functions) stay on the CPU.
 - If the device fails at run time, for example out of memory, the subtree runs on the CPU instead, so a query never fails because of the GPU.
 
@@ -54,5 +55,7 @@ On a machine with an NVIDIA GPU and CUDA, with JDK 17+ and the repository checke
 WVLET_ENGINE_BENCH_SF=10 WVLET_ENGINE_BENCH_RUNS=3 WVLET_ENGINE_BENCH_AB=gpu_offload \
   ./sbt "engineGpu/testOnly *GpuTPCHBench"  # GPU on and off in one JVM
 ```
+
+Set `WVLET_GPU_SCAN_FORMAT=arrow` (or `parquet`) on either command to pin how columns reach the GPU, and compare the `engine_first_ms` column of `target/engine-bench/tpch-gpu-sf10.tsv`, which includes filling the cache.
 
 `CUDF_CLASSIFIER` picks the cudf build (default `cuda13-arm64`; `cuda12` for x86_64 with CUDA 12). The [example README](https://github.com/wvlet/wvlet/tree/main/examples/dgx-spark) lists the memory and scan settings.

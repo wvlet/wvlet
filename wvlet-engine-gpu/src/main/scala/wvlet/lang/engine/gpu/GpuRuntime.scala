@@ -24,6 +24,9 @@ import ai.rapids.cudf.DType
 import ai.rapids.cudf.Scalar
 import ai.rapids.cudf.Table
 import wvlet.lang.engine.gpu.GpuPlans.using
+import wvlet.lang.api.StatusCode
+import wvlet.uni.cloud.parquet.Parquet
+import wvlet.uni.cloud.parquet.ParquetFile
 import wvlet.uni.log.LogSupport
 
 import java.io.File
@@ -207,6 +210,9 @@ object GpuFeature:
   * @param stringLimit
   *   string columns of tables over `streamRows` rows with more estimated characters than this are
   *   cached in pieces and never concatenated, a margin below cudf's 2 GB string column limit
+  * @param scanFormat
+  *   how table columns reach the device cache: decoded by cudf's Parquet reader, or decoded by Uni
+  *   on the host and loaded as Arrow IPC streams
   */
 case class GpuConfig(
     poolFraction: Double = 0.8,
@@ -217,7 +223,8 @@ case class GpuConfig(
     streamFraction: Double = 0.9,
     chunkRows: Int = GpuConfig.DefaultChunkRows,
     pieceBytes: Long = GpuConfig.DefaultPieceBytes,
-    stringLimit: Long = GpuConfig.DefaultStringLimit
+    stringLimit: Long = GpuConfig.DefaultStringLimit,
+    scanFormat: GpuScanFormat = GpuScanFormat.Parquet
 ):
   def withPoolFraction(f: Double): GpuConfig       = copy(poolFraction = f)
   def withCacheFraction(f: Double): GpuConfig      = copy(cacheFraction = f)
@@ -229,6 +236,7 @@ case class GpuConfig(
   def withChunkRows(n: Int): GpuConfig             = copy(chunkRows = n)
   def withStringLimit(n: Long): GpuConfig          = copy(stringLimit = n)
   def withPieceBytes(n: Long): GpuConfig           = copy(pieceBytes = n)
+  def withScanFormat(f: GpuScanFormat): GpuConfig  = copy(scanFormat = f)
   def isEnabled(f: GpuFeature): Boolean            = !disabled.contains(f)
 
 object GpuConfig:
@@ -246,7 +254,8 @@ object GpuConfig:
   /**
     * Read `WVLET_GPU_POOL_FRACTION`, `WVLET_GPU_CACHE_FRACTION`, `WVLET_GPU_DISABLE`,
     * `WVLET_GPU_PROFILE`, `WVLET_GPU_STREAM_ROWS`, `WVLET_GPU_STREAM_FRACTION`,
-    * `WVLET_GPU_CHUNK_ROWS`, and `WVLET_GPU_PIECE_BYTES`, with defaults otherwise
+    * `WVLET_GPU_CHUNK_ROWS`, `WVLET_GPU_PIECE_BYTES`, and `WVLET_GPU_SCAN_FORMAT` (`parquet` or
+    * `arrow`), with defaults otherwise
     */
   def fromEnv(): GpuConfig =
     def frac(name: String, default: Double): Double = sys
@@ -270,7 +279,13 @@ object GpuConfig:
       positive("WVLET_GPU_CHUNK_ROWS")
         .map(n => math.min(n, Int.MaxValue).toInt)
         .getOrElse(DefaultChunkRows),
-      positive("WVLET_GPU_PIECE_BYTES").getOrElse(DefaultPieceBytes)
+      positive("WVLET_GPU_PIECE_BYTES").getOrElse(DefaultPieceBytes),
+      scanFormat = sys
+        .env
+        .get("WVLET_GPU_SCAN_FORMAT")
+        .filter(_.trim.nonEmpty)
+        .map(GpuScanFormat.parse)
+        .getOrElse(GpuScanFormat.Parquet)
     )
 
   end fromEnv
@@ -282,6 +297,23 @@ object GpuConfig:
     .filter(_ > 0)
 
 end GpuConfig
+
+/** How table columns reach the device cache ([[GpuConfig.scanFormat]]) */
+enum GpuScanFormat:
+  /** cudf's Parquet reader decodes the pages on the device */
+  case Parquet
+
+  /** Uni decodes the row groups on the host and cudf loads them as Arrow IPC streams */
+  case Arrow
+
+object GpuScanFormat:
+  def parse(name: String): GpuScanFormat = values
+    .find(_.toString.equalsIgnoreCase(name.trim))
+    .getOrElse(
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(s"Unknown WVLET_GPU_SCAN_FORMAT: ${name} (parquet or arrow)")
+    )
 
 /** The CUDA device and its memory pool, initialized once per JVM */
 object GpuRuntime extends LogSupport:
@@ -373,8 +405,11 @@ end CachedColumn
   * read again. A column read with `pieces` (or one too large to read whole) is kept as pieces of
   * about `pieceBytes`.
   */
-class GpuColumnCache(budgetBytes: Long, pieceBytes: Long = GpuConfig.DefaultPieceBytes)
-    extends LogSupport:
+class GpuColumnCache(
+    budgetBytes: Long,
+    pieceBytes: Long = GpuConfig.DefaultPieceBytes,
+    scanFormat: GpuScanFormat = GpuScanFormat.Parquet
+) extends LogSupport:
   private case class Key(path: String, column: String, length: Long, modified: Long)
 
   // Access order: the first entry is the least recently used
@@ -577,7 +612,31 @@ class GpuColumnCache(budgetBytes: Long, pieceBytes: Long = GpuConfig.DefaultPiec
 
   end read
 
+  /**
+    * With [[GpuScanFormat.Arrow]], the open file of a column that loads as an Arrow stream, which
+    * the caller closes
+    */
+  private def arrowFile(f: File, name: String): Option[ParquetFile] =
+    if scanFormat != GpuScanFormat.Arrow then
+      None
+    else
+      val pf = Parquet.open(f.getPath)
+      if pf.numRowGroups > 0 && GpuArrow.arrowField(pf, name).isDefined then
+        Some(pf)
+      else
+        debug(s"${f.getName}.${name} is read by cudf's Parquet reader: no Arrow type for it")
+        pf.close()
+        None
+
   private def readWhole(f: File, name: String): ColumnVector =
+    arrowFile(f, name) match
+      case Some(pf) =>
+        try GpuArrow.readColumn(pf, f.getPath, name, pf.rowGroups.indices)
+        finally pf.close()
+      case None =>
+        readWholeParquet(f, name)
+
+  private def readWholeParquet(f: File, name: String): ColumnVector =
     val opts = ParquetOptions.builder().includeColumn(name).build()
     val t    = Table.readParquet(opts, f)
     try t.getColumn(0).incRefCount()
@@ -585,6 +644,36 @@ class GpuColumnCache(budgetBytes: Long, pieceBytes: Long = GpuConfig.DefaultPiec
 
   /** The column in pieces of about `pieceBytes` (at least one piece) */
   private def readPieces(f: File, name: String): IndexedSeq[ColumnVector] =
+    arrowFile(f, name) match
+      case Some(pf) =>
+        try arrowPieces(pf, f.getPath, name)
+        finally pf.close()
+      case None =>
+        readPiecesParquet(f, name)
+
+  /** Consecutive row groups of about `pieceBytes` of the column's uncompressed data per piece */
+  private def arrowPieces(pf: ParquetFile, path: String, name: String): IndexedSeq[ColumnVector] =
+    val sizes = pf
+      .rowGroups
+      .map(_.columns.find(_.path == Seq(name)).map(_.totalUncompressedSize).getOrElse(0L))
+    val groups = IndexedSeq.newBuilder[IndexedSeq[Int]]
+    var start  = 0
+    var bytes  = 0L
+    sizes
+      .indices
+      .foreach { g =>
+        if g > start && bytes + sizes(g) > pieceBytes then
+          groups += (start until g)
+          start = g
+          bytes = 0L
+        bytes += sizes(g)
+      }
+    if start < sizes.size then
+      groups += (start until sizes.size)
+    val pieces = groups.result()
+    GpuPlans.buildAll(pieces.size)(i => GpuArrow.readColumn(pf, path, name, pieces(i)))
+
+  private def readPiecesParquet(f: File, name: String): IndexedSeq[ColumnVector] =
     val opts = ParquetOptions.builder().includeColumn(name).build()
     val out  = IndexedSeq.newBuilder[ColumnVector]
     var done = List.empty[ColumnVector]
@@ -602,7 +691,7 @@ class GpuColumnCache(budgetBytes: Long, pieceBytes: Long = GpuConfig.DefaultPiec
       finally r.close()
       val all = out.result()
       if all.isEmpty then
-        IndexedSeq(readWhole(f, name))
+        IndexedSeq(readWholeParquet(f, name))
       else
         all
     catch
@@ -610,7 +699,7 @@ class GpuColumnCache(budgetBytes: Long, pieceBytes: Long = GpuConfig.DefaultPiec
         done.foreach(_.close())
         throw e
 
-  end readPieces
+  end readPiecesParquet
 
   private def evict(): Unit =
     while bytes > budgetBytes && entries.size > 1 do
