@@ -1,0 +1,248 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.engine.catalog.lstore
+
+import wvlet.lang.api.StatusCode
+import wvlet.lang.engine.catalog.lstore.CatalogOp.*
+import wvlet.lang.engine.catalog.lstore.CatalogCondition.*
+import wvlet.lang.lstore.LogCondition
+import wvlet.lang.lstore.LogOperation
+import wvlet.lang.lstore.LogValue
+import wvlet.lang.lstore.LogValue.*
+
+/**
+  * The log encoding of catalog operations and conditions. Tags are never reused, and a field list
+  * only grows at its end
+  */
+object CatalogCodec:
+  private object OpTag:
+    val CreateTable    = 1
+    val DropTable      = 2
+    val RenameTable    = 3
+    val SetSchema      = 4
+    val AddFiles       = 5
+    val RetireFiles    = 6
+    val RetireAll      = 7
+    val CreateSnapshot = 8
+    val CloneTable     = 9
+    // 10 is reserved for AttachEntries
+
+  private object CondTag:
+    val NoFileChangeSince   = 1
+    val NoMatchingFileSince = 2
+
+  def encode(op: CatalogOp): LogOperation =
+    op match
+      case CreateTable(name, columns) =>
+        LogOperation(
+          OpTag.CreateTable,
+          Seq(
+            StringValue(name),
+            ArrayValue(
+              columns.map(c => ArrayValue(Seq(StringValue(c.name), StringValue(c.dataType))))
+            )
+          )
+        )
+      case DropTable(t) =>
+        LogOperation(OpTag.DropTable, Seq(id(t)))
+      case RenameTable(t, name) =>
+        LogOperation(OpTag.RenameTable, Seq(id(t), StringValue(name)))
+      case SetSchema(t, baseVersion, columns) =>
+        LogOperation(
+          OpTag.SetSchema,
+          Seq(
+            id(t),
+            LongValue(baseVersion),
+            ArrayValue(
+              columns.map(c =>
+                ArrayValue(
+                  Seq(
+                    c.id.map(i => LongValue(i)).getOrElse(NullValue),
+                    StringValue(c.name),
+                    StringValue(c.dataType)
+                  )
+                )
+              )
+            )
+          )
+        )
+      case AddFiles(t, schemaVersion, files) =>
+        LogOperation(
+          OpTag.AddFiles,
+          Seq(id(t), LongValue(schemaVersion), ArrayValue(files.map(dataFile)))
+        )
+      case RetireFiles(t, files) =>
+        LogOperation(OpTag.RetireFiles, Seq(id(t), ArrayValue(files.map(fileId))))
+      case RetireAll(t) =>
+        LogOperation(OpTag.RetireAll, Seq(id(t)))
+      case CreateSnapshot(name, t, seq) =>
+        LogOperation(
+          OpTag.CreateSnapshot,
+          Seq(StringValue(name), t.map(id).getOrElse(NullValue), LongValue(seq))
+        )
+      case CloneTable(name, parent, forkSeq) =>
+        LogOperation(OpTag.CloneTable, Seq(StringValue(name), id(parent), LongValue(forkSeq)))
+
+  def decode(op: LogOperation): CatalogOp =
+    def bad = unsupported(s"catalog operation ${op}")
+    (op.tag, op.fields) match
+      case (OpTag.CreateTable, Seq(StringValue(name), ArrayValue(cols))) =>
+        CreateTable(
+          name,
+          cols.map {
+            case ArrayValue(Seq(StringValue(n), StringValue(t))) =>
+              ColumnDef(n, t)
+            case _ =>
+              bad
+          }
+        )
+      case (OpTag.DropTable, Seq(t)) =>
+        DropTable(toId(t))
+      case (OpTag.RenameTable, Seq(t, StringValue(name))) =>
+        RenameTable(toId(t), name)
+      case (OpTag.SetSchema, Seq(t, LongValue(base), ArrayValue(cols))) =>
+        SetSchema(
+          toId(t),
+          base.toInt,
+          cols.map {
+            case ArrayValue(Seq(i, StringValue(n), StringValue(tp))) =>
+              SchemaColumn(
+                i match
+                  case NullValue =>
+                    None
+                  case LongValue(v) =>
+                    Some(v.toInt)
+                  case _ =>
+                    bad
+                ,
+                n,
+                tp
+              )
+            case _ =>
+              bad
+          }
+        )
+      case (OpTag.AddFiles, Seq(t, LongValue(v), ArrayValue(files))) =>
+        AddFiles(toId(t), v.toInt, files.map(toDataFile))
+      case (OpTag.RetireFiles, Seq(t, ArrayValue(files))) =>
+        RetireFiles(toId(t), files.map(toFileId))
+      case (OpTag.RetireAll, Seq(t)) =>
+        RetireAll(toId(t))
+      case (OpTag.CreateSnapshot, Seq(StringValue(name), t, LongValue(seq))) =>
+        CreateSnapshot(
+          name,
+          t match
+            case NullValue =>
+              None
+            case other =>
+              Some(toId(other))
+          ,
+          seq
+        )
+      case (OpTag.CloneTable, Seq(StringValue(name), parent, LongValue(forkSeq))) =>
+        CloneTable(name, toId(parent), forkSeq)
+      case _ =>
+        bad
+    end match
+
+  end decode
+
+  def encode(c: CatalogCondition): LogCondition =
+    c match
+      case NoFileChangeSince(t, base) =>
+        LogCondition(CondTag.NoFileChangeSince, Seq(id(t), LongValue(base)))
+      case NoMatchingFileSince(t, base, predicate) =>
+        LogCondition(
+          CondTag.NoMatchingFileSince,
+          Seq(
+            id(t),
+            LongValue(base),
+            ArrayValue(predicate.map(r => ArrayValue(Seq(LongValue(r.columnId), r.lo, r.hi))))
+          )
+        )
+
+  def decode(c: LogCondition): CatalogCondition =
+    (c.tag, c.fields) match
+      case (CondTag.NoFileChangeSince, Seq(t, LongValue(base))) =>
+        NoFileChangeSince(toId(t), base)
+      case (CondTag.NoMatchingFileSince, Seq(t, LongValue(base), ArrayValue(ranges))) =>
+        NoMatchingFileSince(
+          toId(t),
+          base,
+          ranges.map {
+            case ArrayValue(Seq(LongValue(col), lo, hi)) =>
+              ColumnRange(col.toInt, lo, hi)
+            case _ =>
+              unsupported(s"catalog condition ${c}")
+          }
+        )
+      case _ =>
+        unsupported(s"catalog condition ${c}")
+
+  private def unsupported(what: String): Nothing =
+    throw StatusCode.UNSUPPORTED_LOG_FORMAT.newException(s"Unknown ${what}")
+
+  private def id(i: LogId): LogValue = ArrayValue(
+    Seq(LongValue(i.seq), LongValue(i.tx), LongValue(i.ord))
+  )
+
+  private def toId(v: LogValue): LogId =
+    v match
+      case ArrayValue(Seq(LongValue(s), LongValue(t), LongValue(o))) =>
+        LogId(s, t.toInt, o.toInt)
+      case other =>
+        unsupported(s"table id ${other}")
+
+  private def fileId(f: FileId): LogValue = ArrayValue(
+    Seq(LongValue(f.seq), LongValue(f.tx), LongValue(f.op), LongValue(f.n))
+  )
+
+  private def toFileId(v: LogValue): FileId =
+    v match
+      case ArrayValue(Seq(LongValue(s), LongValue(t), LongValue(o), LongValue(n))) =>
+        FileId(s, t.toInt, o.toInt, n.toInt)
+      case other =>
+        unsupported(s"file id ${other}")
+
+  private def dataFile(f: DataFile): LogValue = ArrayValue(
+    Seq(
+      StringValue(f.path),
+      LongValue(f.rows),
+      LongValue(f.bytes),
+      ArrayValue(
+        f.stats.map(s => ArrayValue(Seq(LongValue(s.columnId), s.min, s.max, LongValue(s.nulls))))
+      )
+    )
+  )
+
+  private def toDataFile(v: LogValue): DataFile =
+    v match
+      case ArrayValue(
+            Seq(StringValue(path), LongValue(rows), LongValue(bytes), ArrayValue(stats))
+          ) =>
+        DataFile(
+          path,
+          rows,
+          bytes,
+          stats.map {
+            case ArrayValue(Seq(LongValue(col), min, max, LongValue(nulls))) =>
+              ColumnStats(col.toInt, min, max, nulls)
+            case other =>
+              unsupported(s"column statistics ${other}")
+          }
+        )
+      case other =>
+        unsupported(s"data file ${other}")
+
+end CatalogCodec

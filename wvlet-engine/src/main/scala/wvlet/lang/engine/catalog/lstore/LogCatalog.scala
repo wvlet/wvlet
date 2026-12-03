@@ -1,0 +1,148 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.engine.catalog.lstore
+
+import wvlet.lang.api.StatusCode
+import wvlet.lang.lstore.CommitResult
+import wvlet.lang.lstore.Committer
+import wvlet.lang.lstore.Follower
+import wvlet.lang.lstore.LogState
+import wvlet.lang.lstore.LogStorage
+import wvlet.lang.lstore.LogTransaction
+import wvlet.uni.json.JSON
+import wvlet.uni.json.JSON.JSONLong
+import wvlet.uni.json.JSON.JSONObject
+import wvlet.uni.json.JSON.JSONString
+import wvlet.uni.util.ULID
+
+import java.nio.charset.StandardCharsets
+
+/**
+  * A catalog stored in an L-Store log: tables, their schemas and data files, snapshots, and
+  * commits, as relations replayed from the log. Any version still in the log can be read with
+  * [[at]], and every commit is one log append through a group committer.
+  *
+  * Several processes may open one catalog: each follows the log, and put-if-absent orders their
+  * commits.
+  */
+class LogCatalog private (
+    val storage: LogStorage,
+    val id: String,
+    committerId: String,
+    maxBatch: Int
+):
+  private val relations = CatalogRelations()
+  private val state     = LogState(CatalogApplier(relations))
+  private val follower  = Follower(storage, state)
+  private val committer = Committer(
+    storage,
+    follower,
+    CatalogRules(relations),
+    committerId,
+    maxBatch = maxBatch
+  )
+
+  /** The last applied seq, without reading the log */
+  def appliedSeq: Long = state.appliedSeq
+
+  /** Applies every batch in the log now and returns the latest seq */
+  def head: Long = follower.catchUp()
+
+  /** Waits for nothing: catches up and tells whether `seq` is applied, to read one's own writes */
+  def catchUpTo(seq: Long): Boolean = follower.catchUpTo(seq)
+
+  /** The catalog as of `seq`, which must be committed */
+  def at(seq: Long): CatalogView =
+    if seq < 0 || !catchUpTo(seq) then
+      throw StatusCode.INVALID_ARGUMENT.newException(s"Version ${seq} of the catalog doesn't exist")
+    CatalogView(relations, seq)
+
+  /** The catalog at its latest seq */
+  def latest: CatalogView = CatalogView(relations, head)
+
+  /** A transaction of `ops`, which [[commit]] or [[commitAll]] submit */
+  def transaction(
+      ops: Seq[CatalogOp],
+      conditions: Seq[CatalogCondition] = Seq.empty,
+      author: String = "wvlet",
+      txId: String = ULID.newULIDString
+  ): LogTransaction = LogTransaction(
+    txId,
+    author,
+    Map.empty,
+    conditions.map(CatalogCodec.encode),
+    ops.map(CatalogCodec.encode)
+  )
+
+  /** Commits `ops` at one version, or not at all */
+  def commit(
+      ops: Seq[CatalogOp],
+      conditions: Seq[CatalogCondition] = Seq.empty,
+      author: String = "wvlet"
+  ): CommitResult = committer.submit(transaction(ops, conditions, author))
+
+  /** Submits several transactions together, so they can share a batch; results are in order */
+  def commitAll(txs: Seq[LogTransaction]): Seq[CommitResult] = committer.submitAll(txs)
+
+  /** How many times another process took the seq this catalog tried */
+  def lostRaces: Long = committer.lostRaces
+
+end LogCatalog
+
+object LogCatalog:
+  val formatVersion = 1
+  val metadataPath  = "catalog.json"
+
+  /** Creates a catalog in empty `storage`; fails when one is there */
+  def create(storage: LogStorage, committerId: String = ULID.newULIDString): LogCatalog =
+    val id   = ULID.newULIDString
+    val json = s"""{"id":"${id}","format":${formatVersion}}"""
+    if !storage.putIfAbsent(metadataPath, json.getBytes(StandardCharsets.UTF_8)) then
+      throw StatusCode.INVALID_ARGUMENT.newException("A catalog exists at this location already")
+    open(storage, committerId)
+
+  /** Whether `storage` holds a catalog */
+  def exists(storage: LogStorage): Boolean = storage.read(metadataPath).isDefined
+
+  /** Opens the catalog in `storage` and replays its log */
+  def open(
+      storage: LogStorage,
+      committerId: String = ULID.newULIDString,
+      maxBatch: Int = 256
+  ): LogCatalog =
+    val bytes = storage
+      .read(metadataPath)
+      .getOrElse(throw StatusCode.CATALOG_NOT_FOUND.newException("No catalog at this location"))
+    val (id, format) =
+      JSON.parse(String(bytes, StandardCharsets.UTF_8)) match
+        case JSONObject(entries) =>
+          val m = entries.toMap
+          (m.get("id"), m.get("format")) match
+            case (Some(JSONString(i)), Some(JSONLong(f))) =>
+              (i, f)
+            case _ =>
+              throw StatusCode
+                .UNSUPPORTED_LOG_FORMAT
+                .newException(s"Invalid ${metadataPath}: ${String(bytes, StandardCharsets.UTF_8)}")
+        case _ =>
+          throw StatusCode.UNSUPPORTED_LOG_FORMAT.newException(s"Invalid ${metadataPath}")
+    if format != formatVersion then
+      throw StatusCode
+        .UNSUPPORTED_LOG_FORMAT
+        .newException(s"Catalog format ${format} isn't supported (expected ${formatVersion})")
+    val catalog = LogCatalog(storage, id, committerId, maxBatch)
+    catalog.head
+    catalog
+
+end LogCatalog

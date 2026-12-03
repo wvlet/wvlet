@@ -630,7 +630,7 @@ lazy val engine = crossProject(JVMPlatform, JSPlatform, NativePlatform)
     }
   )
   .nativeSettings(uniNativeCurlLinking, engineJvmNativeSources)
-  .dependsOn(lang)
+  .dependsOn(lang, lstore)
 
 // Example GPU executor for the in-process engine: runs the plan subtrees it supports on an NVIDIA
 // GPU through cudf-java. JVM only and optional (not in the CLI pack). cudf ships its native
