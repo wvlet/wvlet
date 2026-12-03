@@ -126,8 +126,11 @@ class CatalogView(relations: CatalogRelations, val seq: Long) extends CatalogRea
     .at(seq)
     .lookup(name)
 
-  override def committed(txId: String): Boolean = relations.commits.at(seq).lookup(txId).isDefined
-  override def past(s: Long): CatalogView       = CatalogView(relations, s)
+  override def committed(txId: String): Boolean = commit(txId).isDefined
+
+  /** The `system.commits` row of transaction `txId` */
+  def commit(txId: String): Option[CommitRow] = relations.commits.at(seq).lookup(txId)
+  override def past(s: Long): CatalogView     = CatalogView(relations, s)
 
   /** `system.tables`: every visible table */
   def tables: Iterator[(LogId, TableRow)] = relations.tables.at(seq).scan()

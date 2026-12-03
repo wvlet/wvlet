@@ -48,6 +48,15 @@ class MemoryLogStorageTest extends UniTest:
     s.list("missing/") shouldBe Seq.empty
   }
 
+  test("should delete a path, and ignore a missing one") {
+    val s = MemoryLogStorage()
+    s.put("staging/tx", Array[Byte](1))
+    s.delete("staging/tx")
+    s.read("staging/tx") shouldBe None
+    s.list("staging/") shouldBe Seq.empty
+    s.delete("staging/tx")
+  }
+
   test("should name logs with a fixed width") {
     LogStorage.logPath(42) shouldBe "log/00000000000000000042"
     LogStorage.seqOf(LogStorage.logPath(Long.MaxValue)) shouldBe Long.MaxValue

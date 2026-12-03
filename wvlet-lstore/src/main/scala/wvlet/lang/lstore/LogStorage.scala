@@ -37,6 +37,9 @@ trait LogStorage:
   /** Writes `path`, replacing it. For segments and entry files only, never for `log/` or `root/` */
   def put(path: String, bytes: Array[Byte]): Unit
 
+  /** Removes `path` when it exists. Like [[put]], never for `log/` or `root/` */
+  def delete(path: String): Unit
+
 end LogStorage
 
 object LogStorage:

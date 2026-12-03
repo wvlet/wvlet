@@ -76,6 +76,12 @@ class JvmLocalLogStorage(val root: Path) extends LogStorage:
     finally
       Files.deleteIfExists(tmp)
 
+  override def delete(path: String): Unit =
+    LogStorage.checkPath(path)
+    val target = resolve(path)
+    if Files.deleteIfExists(target) then
+      syncFolder(target.getParent)
+
   override def list(prefix: String, after: Option[String], limit: Int): Seq[String] =
     LogStorage.checkPrefix(prefix)
     val slash = prefix.lastIndexOf('/')

@@ -163,6 +163,13 @@ class FaultyLogStorage(underlying: LogStorage, plan: FaultPlan) extends LogStora
     val copy = bytes.clone()
     write(StorageCall.Put, path, () => underlying.put(path, copy))
 
+  /** Faults as a [[put]] does */
+  override def delete(path: String): Unit = write(
+    StorageCall.Put,
+    path,
+    () => underlying.delete(path)
+  )
+
   private def beforeCall(call: StorageCall, path: String): Option[StorageFault] =
     if isCrashed then
       throw SimulatedCrash(call, path)

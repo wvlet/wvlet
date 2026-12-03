@@ -1,0 +1,209 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.engine.catalog.lstore
+
+import wvlet.lang.api.StatusCode
+import wvlet.lang.engine.catalog.lstore.CatalogCondition.*
+import wvlet.lang.engine.catalog.lstore.CatalogOp.*
+import wvlet.lang.lstore.CommitResult
+import wvlet.lang.lstore.LogBatch
+import wvlet.lang.lstore.LogBatchCodec
+import wvlet.lang.lstore.LogTransaction
+import wvlet.uni.util.ULID
+
+/**
+  * Catalog changes staged on top of version `base` and committed together at one version, or not at
+  * all (plan: "Multi-table commits: stage, then commit").
+  *
+  * Each [[stage]] validates its operations against the [[overlay]] (the base plus what is staged)
+  * and rewrites `staging/<txId>`, so another process can [[StagedChanges.resume]] the changeset.
+  * Nothing in the log points at staged changes, so readers never see them before [[commit]].
+  *
+  * Tables a changeset creates have no id until it commits: the overlay shows them with a
+  * provisional id, and [[ref]] turns that into the reference staged operations use.
+  */
+class StagedChanges private (
+    catalog: LogCatalog,
+    val txId: String,
+    val branch: String,
+    val base: Long,
+    val author: String
+):
+  private val overlayState       = Overlay(catalog.at(base))
+  private var ops                = Vector.empty[CatalogOp]
+  private var conditions         = Vector.empty[CatalogCondition]
+  private var closed             = false
+  private def provisionalSeq     = base + 1
+  private def stagingPath        = StagedChanges.stagingPath(txId)
+  def operations: Seq[CatalogOp] = ops
+
+  /** The base version plus the staged operations: reads and audits inside the changeset see this */
+  def overlay: CatalogReader = overlayState
+
+  /** The reference staged operations use for a table or file id read from the overlay */
+  def ref(id: LogId): LogId =
+    if id.seq == provisionalSeq then
+      LogId.created(id.ord)
+    else
+      id
+
+  def ref(file: FileId): FileId =
+    if file.seq == provisionalSeq then
+      FileId(0, 0, file.op, file.n)
+    else
+      file
+
+  /** The table named `name` in the overlay, as a reference for staged operations */
+  def tableRef(name: String): Option[LogId] = overlayState.tableId(name).map(ref)
+
+  /**
+    * Validates `newOps` against the overlay and stages them with their conditions, then persists
+    * the changeset. Returns the index of the first new operation, which [[LogId.created]] refers
+    * to. A failing operation stages nothing and throws.
+    */
+  def stage(newOps: Seq[CatalogOp], newConditions: Seq[CatalogCondition] = Seq.empty): Int =
+    checkOpen()
+    val from  = ops.size
+    val trial = overlayState.fork()
+    CatalogSemantics.applyOps(trial, provisionalSeq, 0, newOps, from) match
+      case Some(reason) =>
+        throw StatusCode.INVALID_ARGUMENT.newException(s"Can't stage: ${reason}")
+      case None =>
+        // The trial passed, so applying to the overlay itself passes too
+        CatalogSemantics.applyOps(overlayState, provisionalSeq, 0, newOps, from)
+        ops ++= newOps
+        conditions = (conditions ++ newConditions.filterNot(isRelative)).distinct
+        persist()
+        from
+
+  /** Adds files: an `append to`, which survives every concurrent change but a drop */
+  def append(table: LogId, schemaVersion: Int, files: Seq[DataFile]): Unit = stage(
+    Seq(AddFiles(table, schemaVersion, files))
+  )
+
+  /** Replaces every file: a `save to`, which fails if the table's files changed after `base` */
+  def replace(table: LogId, schemaVersion: Int, files: Seq[DataFile]): Unit = stage(
+    Seq(RetireAll(table), AddFiles(table, schemaVersion, files)),
+    Seq(NoFileChangeSince(table, base))
+  )
+
+  /**
+    * Replaces some files: a copy-on-write `delete` or update of the rows in `predicate`. It fails
+    * only if a file added after `base` can hold such a row
+    */
+  def rewrite(
+      table: LogId,
+      retire: Seq[FileId],
+      schemaVersion: Int,
+      files: Seq[DataFile],
+      predicate: Seq[ColumnRange]
+  ): Unit = stage(
+    Seq(RetireFiles(table, retire.map(ref)), AddFiles(table, schemaVersion, files)),
+    Seq(NoMatchingFileSince(table, base, predicate))
+  )
+
+  /** The transaction [[commit]] submits */
+  def toTransaction: LogTransaction = catalog.transaction(ops, conditions, author, txId)
+
+  /**
+    * Commits the changeset at one version. A lost race is retried by the committer; a real conflict
+    * returns Conflict. The changeset commits at most once: if it is already in the log, as after a
+    * crash between the commit and removing `staging/<txId>`, this returns its version. Unknown
+    * keeps the staged file, so a later [[StagedChanges.resume]] can finish.
+    */
+  def commit(): CommitResult =
+    checkOpen()
+    val result = committedSeq
+      .map(CommitResult.Committed(_))
+      .getOrElse {
+        catalog.commitAll(Seq(toTransaction)).head match
+          case CommitResult.Conflict(reason) =>
+            committedSeq.map(CommitResult.Committed(_)).getOrElse(CommitResult.Conflict(reason))
+          case other =>
+            other
+      }
+    result match
+      case _: CommitResult.Unknown =>
+        ()
+      case _ =>
+        close()
+    result
+
+  /** Drops the changeset. Its data files become orphans */
+  def discard(): Unit =
+    checkOpen()
+    close()
+
+  private def restore(staged: Seq[CatalogOp], conds: Seq[CatalogCondition]): Unit =
+    CatalogSemantics
+      .applyOps(overlayState, provisionalSeq, 0, staged, 0)
+      .foreach(reason =>
+        throw StatusCode.UNEXPECTED_STATE.newException(s"Staged changes ${txId} fail: ${reason}")
+      )
+    ops = staged.toVector
+    conditions = conds.toVector
+
+  private def committedSeq: Option[Long] = catalog.latest.commit(txId).map(_.seq)
+
+  private def close(): Unit =
+    closed = true
+    catalog.storage.delete(stagingPath)
+
+  private def checkOpen(): Unit =
+    if closed then
+      throw StatusCode.UNEXPECTED_STATE.newException(s"Staged changes ${txId} are closed")
+
+  private def isRelative(c: CatalogCondition): Boolean =
+    c match
+      case NoFileChangeSince(t, _) =>
+        t.isRelative
+      case NoMatchingFileSince(t, _, _) =>
+        t.isRelative
+
+  // The staged changeset as a one-transaction batch: the batch id holds the branch, and its time
+  // the base version
+  private def persist(): Unit = catalog
+    .storage
+    .put(stagingPath, LogBatchCodec.encode(LogBatch(branch, txId, base, Seq(toTransaction))))
+
+end StagedChanges
+
+object StagedChanges:
+  def stagingPath(txId: String): String = s"staging/${txId}"
+
+  /** New staged changes on the latest version of `branch` */
+  def begin(catalog: LogCatalog, branch: String = "main", author: String = "wvlet"): StagedChanges =
+    if branch != "main" then
+      throw StatusCode.NOT_IMPLEMENTED.newException(s"Branch ${branch} isn't supported yet")
+    StagedChanges(catalog, ULID.newULIDString, branch, catalog.head, author)
+
+  /** The transaction ids of changesets staged and neither committed nor discarded */
+  def pending(catalog: LogCatalog): Seq[String] = catalog
+    .storage
+    .list("staging/", limit = Int.MaxValue)
+    .map(_.stripPrefix("staging/"))
+
+  /** Re-opens the changeset `txId` staged by this or another process */
+  def resume(catalog: LogCatalog, txId: String): StagedChanges =
+    val bytes = catalog
+      .storage
+      .read(stagingPath(txId))
+      .getOrElse(throw StatusCode.INVALID_ARGUMENT.newException(s"No staged changes ${txId}"))
+    val batch = LogBatchCodec.decode(bytes)
+    val tx    = batch.transactions.head
+    val s     = StagedChanges(catalog, txId, batch.batchId, batch.timeMillis, tx.author)
+    s.restore(tx.operations.map(CatalogCodec.decode), tx.conditions.map(CatalogCodec.decode))
+    s
+
+end StagedChanges

@@ -95,6 +95,23 @@ class LogCatalog private (
   /** Submits several transactions together, so they can share a batch; results are in order */
   def commitAll(txs: Seq[LogTransaction]): Seq[CommitResult] = committer.submitAll(txs)
 
+  /** New staged changes on the latest version, committed by [[StagedChanges.commit]] */
+  def begin(author: String = "wvlet"): StagedChanges = StagedChanges.begin(this, author = author)
+
+  /**
+    * Runs `body` on new staged changes and commits them when it returns; an exception discards them
+    * and propagates
+    */
+  def stage(author: String = "wvlet")(body: StagedChanges => Unit): CommitResult =
+    val staged = begin(author)
+    try
+      body(staged)
+    catch
+      case e: Throwable =>
+        staged.discard()
+        throw e
+    staged.commit()
+
   /** How many times another process took the seq this catalog tried */
   def lostRaces: Long = committer.lostRaces
 

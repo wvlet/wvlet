@@ -30,6 +30,7 @@ class RacingStorage(underlying: LogStorage) extends LogStorage:
     .list(prefix, after, limit)
 
   override def put(path: String, bytes: Array[Byte]): Unit = underlying.put(path, bytes)
+  override def delete(path: String): Unit                  = underlying.delete(path)
 
   override def putIfAbsent(path: String, bytes: Array[Byte]): Boolean =
     if path.startsWith("log/") then

@@ -180,15 +180,26 @@ object CatalogSemantics:
       tx: LogTransaction,
       timeMillis: Long
   ): Option[String] =
-    val ops    = tx.operations.map(CatalogCodec.decode)
-    val failed = ops
-      .zipWithIndex
-      .iterator
-      .flatMap((op, ord) => applyOp(store, seq, txIndex, ord, op).map(r => s"${op.opName}: ${r}"))
-      .nextOption()
+    val failed = applyOps(store, seq, txIndex, tx.operations.map(CatalogCodec.decode), 0)
     if failed.isEmpty then
       store.addCommit(tx.txId, CommitRow(seq, tx.author, kind(tx), timeMillis))
     failed
+
+  /**
+    * Applies `ops` as operations `from`, `from + 1`, ... of transaction `txIndex`, stopping at the
+    * first that fails
+    */
+  def applyOps(
+      store: CatalogStore,
+      seq: Long,
+      txIndex: Int,
+      ops: Seq[CatalogOp],
+      from: Int
+  ): Option[String] = ops
+    .zipWithIndex
+    .iterator
+    .flatMap((op, i) => applyOp(store, seq, txIndex, from + i, op).map(r => s"${op.opName}: ${r}"))
+    .nextOption()
 
   /** Why a condition of `tx` fails on `store`, the state just before the transaction */
   def checkConditions(store: CatalogReader, tx: LogTransaction): Option[String] =
