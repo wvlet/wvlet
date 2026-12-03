@@ -20,6 +20,7 @@ import wvlet.lang.compiler.SourceIO
 import wvlet.lang.engine.catalog.CsvSource
 import wvlet.lang.engine.catalog.DataFileFormat
 import wvlet.lang.engine.catalog.DataFileWriter
+import wvlet.lang.engine.catalog.IcebergWarehouse
 import wvlet.lang.engine.catalog.IcebergWriter
 import wvlet.lang.engine.catalog.JsonSource
 import wvlet.lang.engine.catalog.ManagedTable
@@ -384,7 +385,8 @@ class TableWriter(engine: WvletEngine, warehouse: Option[Warehouse] = None) exte
               if c.default != null || c.notNull then
                 rewrite = true
               else
-                changes += IcebergTableChange.AddColumn(Warehouse.columnOf(Field(c.name, c.ptype)))
+                changes +=
+                  IcebergTableChange.AddColumn(IcebergWarehouse.columnOf(Field(c.name, c.ptype)))
           case AlterOp.DropColumn(c, ifExists) =>
             val i = find(c)
             if i < 0 then
@@ -438,7 +440,7 @@ class TableWriter(engine: WvletEngine, warehouse: Option[Warehouse] = None) exte
                 changes +=
                   IcebergTableChange.WidenColumn(
                     columns(i).name,
-                    Warehouse
+                    IcebergWarehouse
                       .columnOf(Field(columns(i).name, ptype))
                       .tpe
                       .asInstanceOf[wvlet.uni.cloud.parquet.ParquetType.Primitive]
