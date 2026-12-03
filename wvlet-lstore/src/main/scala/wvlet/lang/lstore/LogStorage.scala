@@ -1,0 +1,62 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.lstore
+
+import wvlet.lang.api.StatusCode
+
+/**
+  * Where a log lives: a local folder or an object prefix. Paths are relative to the store's root
+  * and use `/` as the separator.
+  *
+  * Implementations must be safe to call from several threads.
+  */
+trait LogStorage:
+  /** The bytes at `path`, or None when nothing is there */
+  def read(path: String): Option[Array[Byte]]
+
+  /**
+    * Creates `path` with `bytes` unless it exists; true when this call created it. When it returns,
+    * the bytes are durable, and a reader sees either all of them or no file.
+    */
+  def putIfAbsent(path: String, bytes: Array[Byte]): Boolean
+
+  /** Paths starting with `prefix`, sorted, after `after` when given, at most `limit` of them */
+  def list(prefix: String, after: Option[String] = None, limit: Int = 1000): Seq[String]
+
+  /** Writes `path`, replacing it. For segments and entry files only, never for `log/` or `root/` */
+  def put(path: String, bytes: Array[Byte]): Unit
+
+end LogStorage
+
+object LogStorage:
+  /** Log names are fixed width so that listing order is seq order */
+  def logPath(seq: Long): String =
+    require(seq >= 0, s"seq must not be negative: ${seq}")
+    f"log/${seq}%020d"
+
+  /** The seq of a path made by [[logPath]] */
+  def seqOf(logPath: String): Long =
+    if !logPath.startsWith("log/") then
+      throw StatusCode.INVALID_ARGUMENT.newException(s"Not a log path: ${logPath}")
+    logPath.stripPrefix("log/").toLong
+
+  /** Rejects paths that could leave the store's root */
+  def checkPath(path: String): Unit =
+    val bad =
+      path.isEmpty || path.startsWith("/") || path.endsWith("/") || path.contains('\\') ||
+        path.split('/').exists(p => p.isEmpty || p == "." || p == "..")
+    if bad then
+      throw StatusCode.INVALID_ARGUMENT.newException(s"Invalid log storage path: '${path}'")
+
+end LogStorage

@@ -93,6 +93,7 @@ val uniNativeCurlLinking =
 
 lazy val jvmProjects: Seq[ProjectReference] = Seq(
   api.jvm,
+  lstore.jvm,
   httpServer,
   server,
   lang.jvm,
@@ -108,6 +109,7 @@ lazy val jvmProjects: Seq[ProjectReference] = Seq(
 
 lazy val jsProjects: Seq[ProjectReference] = Seq(
   api.js,
+  lstore.js,
   client.js,
   lang.js,
   engine.js,
@@ -122,6 +124,7 @@ lazy val jsProjects: Seq[ProjectReference] = Seq(
 
 lazy val nativeProjects: Seq[ProjectReference] = Seq(
   api.native,
+  lstore.native,
   client.native,
   lang.native,
   engine.native,
@@ -155,6 +158,7 @@ lazy val projectNative = project.settings(noPublish).aggregate(nativeProjects*)
 // runs `projectPublish/publishSigned`, so only the modules listed here are ever published.
 lazy val publishedProjects: Seq[ProjectReference] = Seq(
   api.jvm,
+  lstore.jvm,
   lang.jvm,
   engine.jvm,
   client.jvm,
@@ -182,6 +186,18 @@ lazy val api = crossProject(JVMPlatform, JSPlatform, NativePlatform)
   )
   .jsSettings(libraryDependencies += scalajsJavaSecureRandom)
   .nativeSettings(uniNativeCurlLinking)
+
+// L-Store: the log-oriented store under the log-structured catalog. It must not depend on
+// wvlet-lang, so it can move to uni as a package rename (plans/2026-12-01-log-structured-catalog.md)
+lazy val lstore = crossProject(JVMPlatform, JSPlatform, NativePlatform)
+  .crossType(CrossType.Pure)
+  .in(file("wvlet-lstore"))
+  .settings(buildSettings, name := "wvlet-lstore", description := "Log-oriented store")
+  // LocalLogStorageTest starts other JVMs from the test classpath
+  .jvmSettings(Test / fork := true)
+  .jsSettings(libraryDependencies += scalajsJavaSecureRandom)
+  .nativeSettings(uniNativeCurlLinking)
+  .dependsOn(api)
 
 /**
   * Embed the query files under `path` (`.wv`, or the given extensions) as Scala strings in

@@ -26,6 +26,7 @@ flowchart LR
 | Module | Platforms | Responsibility |
 | --- | --- | --- |
 | `wvlet-api` | JVM, JS, Native | Shared API types, `WvletLangException`, `StatusCode` |
+| `wvlet-lstore` | JVM, JS, Native | L-Store, the log-oriented store under the log-structured catalog: log storage (memory, local folder) and the batch codec; depends only on `wvlet-api` and uni ([plan](plans/2026-12-01-log-structured-catalog.md)) |
 | `wvlet-lang` | JVM, JS, Native | Compiler: parsers, typer, rewrites, SQL generation, LSP; native DuckDB loader |
 | `wvlet-engine` | JVM, JS, Native | In-process columnar engine over uni's Parquet/Iceberg readers ([design](design/engine.md)) |
 | `wvlet-connector` | JVM | Connector interface and registry, Trino/Slack, and the DuckDB and Snowflake connectors, whose JDBC drivers are opt-in ([design](design/connectors.md)) |
