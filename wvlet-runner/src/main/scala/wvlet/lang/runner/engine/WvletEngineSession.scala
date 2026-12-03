@@ -54,6 +54,7 @@ import wvlet.lang.engine.catalog.TpchSource
 import wvlet.lang.engine.catalog.Warehouse
 import wvlet.lang.engine.catalog.WarehouseTable
 import wvlet.lang.engine.catalog.lstore.LogCatalog
+import wvlet.lang.lstore.LogBranches
 import wvlet.lang.engine.catalog.lstore.LogSystemTables
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
 import wvlet.lang.engine.vector.Field
@@ -585,29 +586,71 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
     val rows = own.toSeq ++ attached.map((a, w) => row(a, w))
     MemTable(name, catalogsSchema, Seq(LogSystemTables.batchOf(catalogsSchema, rows)), Nil)
 
+  private val branchesSchema = Schema(
+    IndexedSeq(
+      Field("name", PType.Str),
+      Field("parent", PType.Str),
+      Field("fork_version", PType.Int64),
+      Field("version", PType.Int64),
+      Field("current", PType.Bool)
+    )
+  )
+
+  // `show branches` / `system.branches`: the branches of the connector's database, main first
+  private def branchesTable(name: String): MemTable =
+    val w    = requireLog(name, "show branches")
+    val main = w.catalog.onBranch(LogBranches.Main)
+    val rows =
+      Seq[Any](LogBranches.Main, null, null, main.head, w.branch == LogBranches.Main) +:
+        main
+          .branches
+          .sortBy(_.name)
+          .map(b =>
+            Seq[Any](b.name, b.parent, b.forkSeq, main.onBranch(b.name).head, w.branch == b.name)
+          )
+    MemTable(name, branchesSchema, Seq(LogSystemTables.batchOf(branchesSchema, rows)), Nil)
+
   /**
-    * Tables made on demand, never registered: `<key>@<version>` (a table at a catalog version, as
-    * the compile-time catalog names `from t at version 120`) and the catalog relations
-    * `system.<name>`, at the statement's pinned version
+    * The suffix of a pinned read's table key: the version a pin names, or the name of a branch,
+    * which never starts with a digit
+    */
+  private def pinKey(w: LogWarehouse, pin: TablePin): String =
+    pin match
+      case TablePin.AtBranch(b) =>
+        val name = b.toLowerCase
+        LogBranches.checkName(name)
+        name
+      case other =>
+        w.seqOf(other).toString
+
+  /**
+    * Tables made on demand, never registered: `<key>@<version>` or `<key>@<branch>` (a table at a
+    * catalog version or a branch's latest, as the compile-time catalog names `from t at version
+    * 120`) and the catalog relations `system.<name>`, at the statement's pinned version
     */
   private def onDemand(key: String): Option[TableSource] =
-    val (base, version) =
+    val (base, pin) =
       key.lastIndexOf('@') match
         case -1 =>
           (key, None)
         case i =>
-          (key.substring(0, i), key.substring(i + 1).toLongOption)
+          (key.substring(0, i), Some(key.substring(i + 1)))
     if base.equalsIgnoreCase("system.catalogs") then
       Some(catalogsTable(key))
+    else if base.equalsIgnoreCase("system.branches") then
+      Some(branchesTable(key))
     else
       logOf(base).flatMap { w =>
-        val seq = version.getOrElse(w.pinnedSeq)
-        systemRelation(base) match
-          case Some(rel) =>
-            w.systemTable(rel, seq, key)
-          case None if version.isDefined =>
+        (systemRelation(base), pin.map(p => p.toLongOption.toLeft(p))) match
+          case (Some(rel), Some(Right(branch))) =>
+            w.systemTableOnBranch(rel, branch, key)
+          case (Some(rel), version) =>
+            w.systemTable(rel, version.flatMap(_.left.toOption).getOrElse(w.pinnedSeq), key)
+          case (None, Some(Left(seq))) =>
             Some(w.tableAtVersion(base, seq, key))
-          case None =>
+          case (None, Some(Right(branch))) =>
+            Some(w.tableOnBranch(base, branch, key))
+          case (None, None) =>
             None
       }
 
@@ -625,9 +668,11 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
         pin match
           case Some(p) =>
             val w = requireLog(key, s"${name.fullName} ${p.wvlet}")
-            onDemand(s"${key}@${w.seqOf(p)}")
+            onDemand(s"${key}@${pinKey(w, p)}")
           case None if key.equalsIgnoreCase("system.catalogs") =>
             Some(catalogsTable(key))
+          case None if key.equalsIgnoreCase("system.branches") =>
+            Some(MemTable(key, branchesSchema, Nil, Nil))
           case None =>
             systemRelation(key).flatMap(rel =>
               logOf(key)
@@ -646,14 +691,14 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
   /**
     * Point the pinned reads that the typer left unresolved (`from t at version 120`, compiled
     * without this session's catalog) at the table of that version, `t@120`, keeping `t` as the name
-    * its columns are qualified with
+    * its columns are qualified with. `show branches` reads `system.branches`
     */
   private def pinReads[P <: LogicalPlan](plan: P): P =
     def atVersion(fullName: String, leaf: String, pin: TablePin, span: Span): Relation =
       val key = tableKey(fullName)
       val w   = requireLog(key, s"${fullName} ${pin.wvlet}")
       AliasedRelation(
-        TableRef(DoubleQuotedIdentifier(s"${key}@${w.seqOf(pin)}", span), span),
+        TableRef(DoubleQuotedIdentifier(s"${key}@${pinKey(w, pin)}", span), span),
         NameExpr.fromString(leaf, span),
         None,
         span
@@ -665,6 +710,8 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
         // Typed by a catalog that has no versions: its latest shape, still named `t`
         case t: TableScan if t.pin.nonEmpty && !t.name.name.contains('@') =>
           atVersion(t.name.fullName, t.name.name, t.pin.get, t.span)
+        case s: Show if s.showType == ShowType.branches && s.inExpr.isEmpty =>
+          TableRef(DoubleQuotedIdentifier("system.branches", s.span), s.span)
       }
       .asInstanceOf[P]
 
@@ -771,6 +818,65 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
       throw StatusCode.TABLE_ALREADY_EXISTS.newException(s"Table ${key} already exists")
     writer.forgetSpec(key)
     register(w.cloneTable(key, source, c.pin.map(w.seqOf)))
+
+  // ---- Branches of the connector's database ----
+
+  private def branchName(name: NameExpr): String =
+    val b = name.leafName.toLowerCase
+    LogBranches.checkName(b)
+    b
+
+  // `use branch b`: registers the tables of branch b in place of the current branch's
+  private def useBranch(u: UseBranch): Unit =
+    val w      = requireLog(u.name.leafName, "use branch")
+    val before = w.useBranch(branchName(u.name))
+    before.foreach { t =>
+      engine.catalog.drop(t)
+      writer.forgetSpec(t)
+    }
+    w.tables.foreach(register)
+
+  private def dropBranch(d: DropBranch)(using Context): Unit =
+    val w    = requireLog(d.name.leafName, "drop branch")
+    val name = branchName(d.name)
+    if name == w.branch then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          s"Branch ${name} is in use: switch to another one with use branch <name> first",
+          d.sourceLocation
+        )
+    w.catalog.dropBranch(name)
+
+  // ---- Builds: all models at one version per database ----
+
+  /**
+    * Stages the writes to every writable L-Store database of the session, as a transaction block
+    * does but over any number of databases, until [[finishBuild]]. Reads see the staged writes.
+    * Other databases write as they go
+    */
+  def beginBuild(): Unit = synchronized {
+    val logs = logWarehouses.filter(_.fixedSeq.isEmpty)
+    try
+      logs.foreach(_.beginTransaction())
+    catch
+      case e: Throwable =>
+        logs.filter(_.inTransaction).foreach(_.endTransaction(publish = false))
+        throw e
+  }
+
+  /**
+    * Commits the staged writes at one version per database when `publish`, otherwise discards them,
+    * and registers the tables as committed. A database that fails to commit discards the ones after
+    * it
+    */
+  def finishBuild(publish: Boolean): Unit = synchronized {
+    val logs = logWarehouses.filter(_.inTransaction)
+    try
+      try logs.foreach(_.endTransaction(publish))
+      finally logs.filter(_.inTransaction).foreach(_.endTransaction(publish = false))
+    finally refreshWarehouse()
+  }
 
   /** Names of the registered tables */
   def tableNames: Seq[String] = engine.catalog.tableNames
@@ -965,6 +1071,13 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
         requireLog(c.name.leafName, "create snapshot").createSnapshot(c.name.leafName)
       case c: CloneTable =>
         cloneTable(c)
+      case c: CreateBranch =>
+        val w = requireLog(c.name.leafName, "create branch")
+        w.catalog.createBranch(branchName(c.name), c.pin.map(w.seqOf))
+      case u: UseBranch =>
+        useBranch(u)
+      case d: DropBranch =>
+        dropBranch(d)
       case c: CreateTable =>
         c.tableElems
           .collectFirst {
@@ -1203,6 +1316,25 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
 end WvletEngineSession
 
 object WvletEngineSession:
+
+  /**
+    * Ends the builds of `sessions` ([[WvletEngineSession.finishBuild]]). A failed commit discards
+    * the builds not finished yet, then propagates
+    */
+  def finishBuilds(sessions: Seq[WvletEngineSession], publish: Boolean): Unit =
+    try
+      sessions.foreach(_.finishBuild(publish))
+    catch
+      case e: Throwable =>
+        sessions.foreach(s =>
+          try
+            s.finishBuild(publish = false)
+          catch
+            case cleanup: Throwable =>
+              e.addSuppressed(cleanup)
+        )
+        throw e
+
   /** The rows a displayed result is counted up to; past them, its total is a lower bound */
   val MaxCountedRows: Long = 10000L
 

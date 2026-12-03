@@ -101,6 +101,18 @@ case class PinDatabase(alias: NameExpr, pin: TablePin, span: Span) extends DDL
 case class CreateSnapshot(name: NameExpr, span: Span) extends DDL
 
 /**
+  * A branch of the current database, from its current branch at a version (the latest by default):
+  * `create branch exp [at version 120]`
+  */
+case class CreateBranch(name: NameExpr, pin: Option[TablePin], span: Span) extends DDL
+
+/** Read and write branch `name` of the current database for the session: `use branch exp` */
+case class UseBranch(name: NameExpr, span: Span) extends DDL
+
+/** Drop a branch of the current database: `drop branch exp` */
+case class DropBranch(name: NameExpr, span: Span) extends DDL
+
+/**
   * A table whose rows are another table's, without copying data: `create table a clone b [at
   * version 120]`. Later changes to either are not visible in the other
   */

@@ -26,10 +26,14 @@ import wvlet.lang.compiler.Symbol
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.model.expr.FunctionArg
 import wvlet.lang.model.plan.FlowDef
+import wvlet.lang.connector.Connector
 import wvlet.lang.runner.connector.ConnectorProvider
+import wvlet.lang.runner.engine.WvletEngineConnector
 import wvlet.lang.runner.engine.WvletEngineSession
 import wvlet.uni.control.Control
 import wvlet.uni.log.LogSupport
+
+import scala.collection.mutable
 
 /**
   * Compiles the flows of a work folder and executes (or resumes) them with profile-selected
@@ -125,18 +129,31 @@ object FlowRunLauncher extends LogSupport:
       resumeFrom: Option[FlowRunRecord] = None,
       args: List[FunctionArg] = Nil,
       taskQueue: Option[TaskQueue] = None,
-      itemStore: Option[ItemStore] = None
+      itemStore: Option[ItemStore] = None,
+      oneTransaction: Boolean = false
   ): FlowExecutionResult =
     Control.withResource(ConnectorProvider(workEnv)) { dbConnectorProvider =>
+      // With oneTransaction, the wvlet engine sessions the stages use stage their L-Store writes
+      // and commit them when every stage succeeded
+      val sessions                        = mutable.LinkedHashSet.empty[WvletEngineSession]
+      def staged(c: Connector): Connector =
+        c match
+          case w: WvletEngineConnector if oneTransaction =>
+            sessions.synchronized {
+              if sessions.add(w.session) then
+                w.session.beginBuild()
+            }
+          case _ =>
+        c
       // A SQL connector, or the in-process wvlet engine, which runs stages as plans
-      val connector = dbConnectorProvider.getConnector(profile.defaultEngine)
+      val connector = staged(dbConnectorProvider.getConnector(profile.defaultEngine))
 
       given ctx: Context = compileResult
         .context
         .withCompilationUnit(unit)
         .newContext(Symbol.NoSymbol)
 
-      FlowExecutor(
+      val executor = FlowExecutor(
         connector,
         workEnv,
         registry = Some(store),
@@ -144,7 +161,7 @@ object FlowRunLauncher extends LogSupport:
           profile
             .connectors
             .find(_.name == name)
-            .map(dbConnectorProvider.getConnector)
+            .map(c => staged(dbConnectorProvider.getConnector(c)))
             .getOrElse(
               throw StatusCode
                 .INVALID_ARGUMENT
@@ -159,7 +176,17 @@ object FlowRunLauncher extends LogSupport:
               .map(c => ConnectorActivationSink(c.name, () => dbConnectorProvider.getConnector(c))),
         taskQueue = taskQueue,
         itemStore = itemStore
-      ).execute(flow, resumeFrom, args)
+      )
+      val result =
+        try
+          executor.execute(flow, resumeFrom, args)
+        catch
+          case e: Throwable =>
+            WvletEngineSession.finishBuilds(sessions.toSeq, publish = false)
+            throw e
+      // A failed build publishes none of its models
+      WvletEngineSession.finishBuilds(sessions.toSeq, publish = !result.hasError)
+      result
     }
 
   end executeFlowDef

@@ -51,9 +51,16 @@ class ModelBuilder(profile: Profile, workEnv: WorkEnv) extends AutoCloseable wit
   // One in-process engine session per wvlet connector, so a model reads the tables built before it
   private val engineSessions = mutable.Map.empty[ConnectorConfig, WvletEngineSession]
 
+  // Sessions whose L-Store writes are staged until the build ends
+  private val staged   = mutable.LinkedHashSet.empty[WvletEngineSession]
+  private var building = false
+
   private def engineSessionOf(config: ConnectorConfig): Option[WvletEngineSession] =
     if WvletEngineSession.isInProcess(config) then
-      Some(engineSessions.getOrElseUpdate(config, WvletEngineSession(config, workEnv.path)))
+      val session = engineSessions.getOrElseUpdate(config, WvletEngineSession(config, workEnv.path))
+      if building && staged.add(session) then
+        session.beginBuild()
+      Some(session)
     else
       None
 
@@ -156,12 +163,33 @@ class ModelBuilder(profile: Profile, workEnv: WorkEnv) extends AutoCloseable wit
 
   /**
     * Build the selected models of the plan in build order. Fails before building anything when an
-    * unselected upstream model is not built yet. A failed model skips the models that read it
+    * unselected upstream model is not built yet. A failed model skips the models that read it. The
+    * models written to an L-Store database commit together at the end, so a failed build publishes
+    * none of them
     */
   def build(plan: ModelBuildPlan): FlowExecutionResult =
     given ctx: Context = plan.context
     checkSameEngineReads(plan)
     plan.checkUpstreamsBuilt(isBuilt)
+    building = true
+    engineSessions.keys.toSeq.foreach(engineSessionOf)
+    val result =
+      try
+        buildModels(plan)
+      catch
+        case e: Throwable =>
+          finishBuild(commit = false)
+          throw e
+    finishBuild(commit = !result.hasError)
+    result
+
+  private def finishBuild(commit: Boolean): Unit =
+    building = false
+    val sessions = staged.toSeq
+    staged.clear()
+    WvletEngineSession.finishBuilds(sessions, commit)
+
+  private def buildModels(plan: ModelBuildPlan)(using Context): FlowExecutionResult =
     val runId = ULID.newULIDString
     workEnv.info(s"Building ${plan.selected.size} models (run: ${runId})")
     val notBuilt = mutable.Set.empty[String]

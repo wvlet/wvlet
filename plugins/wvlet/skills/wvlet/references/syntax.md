@@ -293,6 +293,12 @@ use 'data/prod' as before at version 120   -- read-only at a version
 create database 'scratch' as dev           -- a new database
 from prod.main.orders
 save to dev.main.orders_copy
+
+create branch exp                          -- fork the database, no copy (at version N too)
+use branch exp                             -- writes now stay off main
+from orders at branch main                 -- read another branch
+show branches
+drop branch exp
 ```
 
 Commit writes to several tables at one version, after an audit:
@@ -314,8 +320,9 @@ Statements in the block read its own writes. A conflicting concurrent commit re-
 (up to 3 times). One database per block; blocks don't nest. SQL: `BEGIN; ... COMMIT;` or
 `ROLLBACK;`. On DuckDB and Snowflake it compiles to `BEGIN TRANSACTION; ... COMMIT;`.
 
-`at`, `version`, `snapshot`, `database`, and `transaction` stay usable as column and table
-names. SQL files read a version with `FOR VERSION AS OF 120`.
+`at`, `version`, `snapshot`, `database`, `branch`, and `transaction` stay usable as column and
+table names. SQL files read a version with `FOR VERSION AS OF 120`. `wvlet build` commits all
+models at one version, and a failed build publishes none.
 
 ## Reserved keywords
 

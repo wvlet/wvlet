@@ -225,10 +225,12 @@ end StagedChanges
 object StagedChanges:
   def stagingPath(txId: String): String = s"staging/${txId}"
 
-  /** New staged changes on the latest version of `branch` */
-  def begin(catalog: LogCatalog, branch: String = "main", author: String = "wvlet"): StagedChanges =
-    if branch != "main" then
-      throw StatusCode.NOT_IMPLEMENTED.newException(s"Branch ${branch} isn't supported yet")
+  /** New staged changes on the latest version of `branch`, the catalog's own */
+  def begin(catalog: LogCatalog, branch: String, author: String = "wvlet"): StagedChanges =
+    if branch != catalog.branch then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(s"Stage changes of branch ${branch} on that branch, not ${catalog.branch}")
     StagedChanges(catalog, ULID.newULIDString, branch, catalog.head, author)
 
   /** The transaction ids of changesets staged and neither committed nor discarded */
@@ -244,8 +246,14 @@ object StagedChanges:
       .read(stagingPath(txId))
       .getOrElse(throw StatusCode.INVALID_ARGUMENT.newException(s"No staged changes ${txId}"))
     val batch = LogBatchCodec.decode(bytes)
-    val tx    = batch.transactions.head
-    val s     = StagedChanges(catalog, txId, batch.batchId, batch.timeMillis, tx.author)
+    if batch.batchId != catalog.branch then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          s"Staged changes ${txId} are for branch ${batch.batchId}; resume them on that branch"
+        )
+    val tx = batch.transactions.head
+    val s  = StagedChanges(catalog, txId, batch.batchId, batch.timeMillis, tx.author)
     s.restore(tx.operations.map(CatalogCodec.decode), tx.conditions.map(CatalogCodec.decode))
     s
 
