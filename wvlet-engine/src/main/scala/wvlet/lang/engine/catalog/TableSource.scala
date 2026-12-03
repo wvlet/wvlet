@@ -251,7 +251,8 @@ end MemTable
   * uni's dataset reader ([[DatasetFiles]], `dataset_file_scans`), and a folder's files may lack
   * some of its columns (schema evolution), read as NULLs. With `partitionRowFilters`, a folder of
   * Hive partitions read as its files takes a row filter, its partition-key conjuncts decided by
-  * each file's values (`partition_row_filters`)
+  * each file's values (`partition_row_filters`). With `files` ([[ParquetSource.ofFiles]]), the
+  * source reads that fixed list of local files instead of what `path` lists
   */
 class ParquetSource(
     val name: String,
@@ -263,7 +264,8 @@ class ParquetSource(
     val partitionRowFilters: Boolean = true,
     val icebergRowGroups: Boolean = true,
     val s3: S3Settings = S3Settings.default,
-    perQuery: Boolean = false
+    perQuery: Boolean = false,
+    val files: Option[IndexedSeq[String]] = None
 ) extends TableSource:
   /** Whether `path` is on https or an object store, read as [[RemoteFiles]] allows */
   val isRemote: Boolean = RemoteAccess.isRemote(path)
@@ -309,6 +311,8 @@ class ParquetSource(
       ("parquet", remoteFile.cacheKey, remoteFile.version)
     else if isRemote then
       ("parquet", path, s3)
+    else if files.isDefined then
+      ("parquet", path, files.get)
     else
       ("parquet", path)
 
@@ -336,7 +340,9 @@ class ParquetSource(
 
   /** Whether `path` names one Parquet file, rather than a folder or a glob */
   val isSingleFile: Boolean =
-    if isRemote then
+    if files.isDefined then
+      false
+    else if isRemote then
       RemoteFiles.isSingleFile(path)
     else
       path.endsWith(".parquet") && !path.exists(c => c == '*' || c == '{')
@@ -358,7 +364,9 @@ class ParquetSource(
     * when the listing changed
     */
   private[catalog] def folder: Option[FolderFiles] =
-    if !mayReadAsFiles then
+    if files.isDefined then
+      listedFiles
+    else if !mayReadAsFiles then
       None
     else
       val now     = VersionClock.nanoTime()
@@ -411,6 +419,35 @@ class ParquetSource(
         )
         current
       end if
+
+  // A fixed file list is listed and its files opened once, as a folder is
+  private lazy val listedFiles: Option[FolderFiles] =
+    if !folderFiles then
+      None
+    else
+      try
+        val (l, ds) = ParquetFolder.listing(openLocalDataset())
+        val f       =
+          try
+            ParquetFolder.open(name, l, ds, footerCache, schema, columnTypes, datasetFiles)
+          catch
+            case e: Throwable =>
+              ds.close()
+              throw e
+        if f.isEmpty then
+          ds.close()
+        f
+      catch
+        case _: Exception =>
+          None
+
+  /** The local dataset of the file list, or of what `path` lists */
+  private def openLocalDataset(): ParquetDataset =
+    files match
+      case Some(fs) =>
+        ParquetSource.openFiles(fs)
+      case None =>
+        ParquetSource.openDataset(path)
 
   // Whether `path` may be a folder or table read file by file, decided without listing it
   private lazy val mayReadAsFiles: Boolean =
@@ -498,7 +535,8 @@ class ParquetSource(
         datasetFiles,
         partitionRowFilters,
         icebergRowGroups,
-        s3
+        s3,
+        files = files
       )
 
   /** This source without `datasetFiles`: an Iceberg table is read through uni's dataset reader */
@@ -515,7 +553,8 @@ class ParquetSource(
         datasetFiles = false,
         partitionRowFilters,
         icebergRowGroups,
-        s3
+        s3,
+        files = files
       )
 
   /** This source without `partitionRowFilters`: a partitioned folder takes no row filter */
@@ -532,7 +571,8 @@ class ParquetSource(
         datasetFiles,
         partitionRowFilters = false,
         icebergRowGroups,
-        s3
+        s3,
+        files = files
       )
 
   /**
@@ -540,7 +580,7 @@ class ParquetSource(
     * dataset reader even when its files read as plain files
     */
   lazy val withoutIcebergRowGroups: ParquetSource =
-    if isSingleFile || isRemote || !icebergRowGroups then
+    if isSingleFile || isRemote || files.isDefined || !icebergRowGroups then
       this
     else
       ParquetSource(
@@ -552,7 +592,8 @@ class ParquetSource(
         datasetFiles,
         partitionRowFilters,
         icebergRowGroups = false,
-        s3
+        s3,
+        files = files
       )
 
   /** Open the single file, through the footer cache when `cached` */
@@ -574,7 +615,7 @@ class ParquetSource(
         if isRemote then
           openRemoteDataset()
         else
-          ParquetSource.openDataset(path)
+          openLocalDataset()
       try
         ds.schema
       catch
@@ -1143,7 +1184,7 @@ class ParquetSource(
             if isRemote then
               openRemoteDataset()
             else
-              ParquetSource.openDataset(path)
+              openLocalDataset()
           val batches = ds.readBatches(options).map(batch)
           ParquetSource.closing(
             if isRemote then
@@ -1478,6 +1519,32 @@ object ParquetSource:
       if strings.nonEmpty then
         options = options.withDictionaryCodesOnly(strings*)
     (cols, types, options)
+
+  /**
+    * A table of the local Parquet files `files`, read as a folder of them is: split into every
+    * file's row groups, with source row filters and the files' statistics, and a file's missing
+    * columns read as NULLs. Unlike a folder, the list is never listed again: a new list is a new
+    * source. `path` names the table (its key, and where a sidecar key file is looked up)
+    */
+  def ofFiles(
+      name: String,
+      path: String,
+      files: IndexedSeq[String],
+      footerCache: Boolean = false,
+      declaredKeys: Seq[Seq[String]] = Nil
+  ): ParquetSource =
+    if files.isEmpty then
+      throw StatusCode.INVALID_ARGUMENT.newException(s"No data file is given for ${name}")
+    (path +: files).find(RemoteAccess.isRemote) match
+      case Some(p) =>
+        throw StatusCode
+          .NOT_IMPLEMENTED
+          .newException(s"A list of data files must be local: ${RemoteFiles.display(p)}")
+      case None =>
+        ParquetSource(name, path, footerCache, declaredKeys, files = Some(files))
+
+  /** The local Parquet files `files` as one dataset */
+  private[catalog] def openFiles(files: Seq[String]): ParquetDataset = Parquet.dataset(files)
 
   /**
     * A Parquet dataset (a folder of Parquet files, a Delta table, or an Iceberg table). What uni

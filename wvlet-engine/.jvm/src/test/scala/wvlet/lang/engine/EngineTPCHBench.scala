@@ -33,6 +33,7 @@ import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
+import scala.jdk.CollectionConverters.*
 
 /**
   * Opt-in benchmark of the columnar engine against DuckDB on the TPC-H queries in spec/tpch, both
@@ -85,7 +86,9 @@ import java.util.concurrent.TimeoutException
   *     each per query and for the suite, and writes `target/engine-bench/<suite>-sf<sf>-ab.tsv`.
   *     Both suites at SF1 take about a minute; trust the suite totals first, since single short
   *     queries still move by 10-20% between runs. For example
-  *     `WVLET_ENGINE_BENCH_SF=1 WVLET_ENGINE_BENCH_RUNS=5 WVLET_ENGINE_BENCH_AB=join_direct_index`
+  *     `WVLET_ENGINE_BENCH_SF=1 WVLET_ENGINE_BENCH_RUNS=5 WVLET_ENGINE_BENCH_AB=join_direct_index`.
+  *     The name `file_list_sources` is the bench's own: "on" reads each `<table>/` folder as the
+  *     explicit list of its files ([[catalog.ParquetSource.ofFiles]]), "off" as the folder
   *   - `WVLET_ENGINE_BENCH_CONTENTS`: set 1 to compare the rows of every engine run (warm-up
   *     included, both sides of an A/B) with DuckDB's, see [[BenchContents]]. Without it, only row
   *     counts are compared, which says nothing about the values. Rows go to
@@ -143,7 +146,8 @@ object EngineTPCHBench extends LogSupport:
       keys: BenchKeys = BenchKeys.Declared,
       cold: Boolean = false,
       engineOnly: Boolean = false,
-      contents: Boolean = false
+      contents: Boolean = false,
+      fileListAB: Boolean = false
   ):
     require(
       !(engineOnly && contents),
@@ -173,6 +177,14 @@ object EngineTPCHBench extends LogSupport:
   private def flag(name: String): Boolean = sys.env.get(name).exists(v => v == "1" || v == "true")
 
   object BenchOptions:
+    /** The bench's own A/B name: folder tables read as their file lists (on) or as folders (off) */
+    val FileListAB = "file_list_sources"
+
+    private def abNames: Option[Seq[String]] = sys
+      .env
+      .get("WVLET_ENGINE_BENCH_AB")
+      .map(_.split(",").map(_.trim).filter(_.nonEmpty).toSeq)
+
     def fromEnv(): Option[BenchOptions] = sys
       .env
       .get("WVLET_ENGINE_BENCH_SF")
@@ -199,15 +211,19 @@ object EngineTPCHBench extends LogSupport:
           cold = flag("WVLET_ENGINE_BENCH_COLD"),
           engineOnly = flag("WVLET_ENGINE_BENCH_ENGINE_ONLY"),
           contents = flag("WVLET_ENGINE_BENCH_CONTENTS"),
-          abOff = sys
-            .env
-            .get("WVLET_ENGINE_BENCH_AB")
-            .filter(_.trim.nonEmpty)
+          abOff = abNames
+            .filter(_.nonEmpty)
             .map(names =>
               OptimizerOptions
                 .fromSystem()
-                .withDisabled(OptimizerOptions.parse(names).disabled.toSeq*)
-            )
+                .withDisabled(
+                  OptimizerOptions
+                    .parse(names.filterNot(_ == FileListAB).mkString(","))
+                    .disabled
+                    .toSeq*
+                )
+            ),
+          fileListAB = abNames.exists(_.contains(FileListAB))
         )
       }
 
@@ -276,12 +292,28 @@ object EngineTPCHBench extends LogSupport:
           .getOrElse(s"'${dataDir}/${t}.parquet'")
         execute(conn, s"create view ${t} as select * from ${from}")
       }
-      def newEngine(): WvletEngine =
+      // A folder's Parquet files, nested ones too, as a file-list source is given them
+      def filesOf(dir: String): IndexedSeq[String] =
+        val s = Files.walk(Paths.get(dir))
+        try
+          s.iterator()
+            .asScala
+            .filter(p => Files.isRegularFile(p) && p.toString.endsWith(".parquet"))
+            .map(_.toString)
+            .toIndexedSeq
+            .sorted
+        finally s.close()
+      def newEngine(fileLists: Boolean = opts.fileListAB): WvletEngine =
         val e = WvletEngine(baseDir = specPath, accelerator = accelerator)
         tables.foreach { t =>
           val path = folder(t).getOrElse(s"${dataDir}/${t}.parquet")
           val keys = BenchmarkKeys.of(label, t)
           opts.keys match
+            case BenchKeys.Declared if fileLists && folder(t).isDefined =>
+              e.catalog
+                .register(
+                  catalog.ParquetSource.ofFiles(t, path, filesOf(path), declaredKeys = keys)
+                )
             case BenchKeys.Declared =>
               e.catalog.registerParquet(t, path, keys)
             case BenchKeys.PrimaryOnly =>
@@ -310,7 +342,15 @@ object EngineTPCHBench extends LogSupport:
       // offAccelerator, when given, replaces the accelerator there (to A/B accelerator settings)
       val offEngine = opts
         .abOff
-        .map(off => WvletEngine(engine.catalog, specPath, off, offAccelerator.orElse(accelerator)))
+        .map { off =>
+          // file_list_sources: the off engine reads the folders as folders
+          val offCatalog =
+            if opts.fileListAB then
+              newEngine(fileLists = false).catalog
+            else
+              engine.catalog
+          WvletEngine(offCatalog, specPath, off, offAccelerator.orElse(accelerator))
+        }
       val abResults = Seq.newBuilder[ABTiming]
       val abFailed  = Seq.newBuilder[String]
 
