@@ -200,18 +200,18 @@ The log's operations are changes to a fixed set of relations. Each relation is s
 Paths are locations, the id in `catalog.json` is the identity, and an alias is a name in one session.
 
 ```wvlet
-use 'data/prod' as prod with read_only: true
-use 'data/prod' as before with as_of: 120
-use 'scratch' as dev with create_if_missing: true
+use 'data/prod' as prod
+use 'data/prod' as before at version 120
+create database 'scratch' as dev
 
 from prod.main.orders
 join dev.main.labels on id
 save to dev.main.labeled_orders
 ```
 
-- **Attach.** `use '<path>' as <alias>` parses today and the engine rejects it. The engine attaches a path that holds `catalog.json`; other paths keep their meaning. Options: `read_only`, `as_of` (a `seq`), `snapshot` (a name; excludes `as_of`), and `create_if_missing`. Without the last one a missing catalog is an error, so a typo does not create one. `as_of` and `snapshot` imply `read_only`.
+- **Attach.** `use '<path>' as <alias>` parses today and the engine rejects it. The engine attaches a path that holds `catalog.json`; other paths keep their meaning. A missing database is an error, so a typo doesn't create one; `create database '<path>' as <alias>` creates one. `at version N` or `at snapshot <name>` pins the alias, and a pinned alias is read-only. See [Syntax](#syntax).
 - **Profiles.** Connector property `catalogs: {prod: <path>, dev: <path>}` attaches at session start. These open on first use, so a catalog that can't be reached fails only the statements that name it. A profile may also set the default catalog, which can be the Iceberg warehouse.
-- **One instance per id.** Two aliases, or two paths, of one catalog share one log follower and one set of relations. An alias adds only a view: the pinned `seq` and whether it can write. Attaching one catalog twice with different `as_of` compares two points in time.
+- **One instance per id.** Two aliases, or two paths, of one catalog share one log follower and one set of relations. An alias adds only a view: the pinned `seq` and whether it can write. Attaching one catalog twice at different versions compares two points in time.
 - **Attach does not list tables.** It reads the latest root and the log after it.
 - **Names.** `alias.schema.table`; the relations are `alias.system.tables` and so on. One- and two-part names are in the current catalog and never search other aliases, so attaching a catalog can't change what an existing query reads. An alias equal to a connector's benchmark catalog (`tpch`, `tpcds`), the default catalog, or another alias is an error. `system.catalogs` lists the session's aliases with their id, path, pinned `seq`, and mode.
 - **Keys.** Anything cached for a table is keyed by (catalog id, table id, `seq`), never by its name or alias.
@@ -220,7 +220,7 @@ save to dev.main.labeled_orders
 **Reads pin a vector.** A statement pins a `seq` for each catalog it names, before planning. There is no global order between catalogs, so a reader could see table B in `dev`, derived from `prod` at 10, next to `prod` at 9.
 
 - Each commit records the pins its statement read in other catalogs: `reads: {catalog id: seq}`. The state keeps the largest per catalog.
-- When pinning, a reader that also names a recorded catalog advances its pin to at least that `seq`, and repeats until nothing changes. A fixed `as_of` can't advance: it is read as asked, with a warning.
+- When pinning, a reader that also names a recorded catalog advances its pin to at least that `seq`, and repeats until nothing changes. A pinned `at version` can't advance: it is read as asked, with a warning.
 - This gives causal consistency between the catalogs a statement names, not one serializable order. It also records lineage for derived tables.
 - Pins are by id, so a catalog at a new path still matches. A copied folder has the same id and then diverges: see risks.
 
@@ -240,7 +240,54 @@ save to dev.main.labeled_orders
 - A `Warehouse` trait is extracted, with the Iceberg folder and this catalog as implementations. A session holds several, by alias, and `TableWriter` gets the one its target names.
 - A table source over an explicit file list, which keeps row-group parallelism and row filters, resolved per statement at the pinned `seq`.
 - Pruning sits behind an `Optimization` toggle listed in `OptimizerOptionsTest`.
-- Snapshot and clone are a Scala API and a CLI command first. Syntax (`t@snapshot`, `create table ... clone`) is a separate change.
+- Snapshot and clone are a Scala API first; their statements are in [Syntax](#syntax).
+
+### Syntax
+
+Versions, branches and multi-table commits are everyday operations, so each one has its own statement form instead of a `with` option. The forms reuse `use … as`, `create` / `drop` / `show`, and blocks.
+
+| Operation | Wvlet | SQL files |
+| --- | --- | --- |
+| Attach a database | `use 'data/prod' as prod` (parses today) | — |
+| Create a database | `create database 'scratch' as dev` | — |
+| Read a table at a version | `from orders at version 120` | `FOR VERSION AS OF 120` |
+| Read at a named snapshot | `from orders at snapshot month_close` | — |
+| Pin a database for the session | `use prod at version 120`, `use 'data/prod' as before at version 120` | — |
+| Name the current version | `create snapshot month_close` | — |
+| Clone a table | `create table orders_test clone orders [at version 120]` | `CREATE TABLE … CLONE …` |
+| Create a branch | `create branch exp [at version 120]` | — |
+| Work on a branch | `use branch exp`; for one read, `from orders at branch exp` | — |
+| Drop or list branches | `drop branch exp`, `show branches` | — |
+| Commit several writes at once | `transaction { … }` | `BEGIN; … COMMIT;` / `ROLLBACK` |
+
+```wvlet
+use 'data/prod' as prod
+create branch exp
+use branch exp
+
+transaction {
+  from 'raw/orders.parquet'
+  save to orders
+
+  from orders
+  group by order_date
+  agg _.count as n
+  save to daily_orders
+
+  -- audit: runs on the staged overlay; a failure publishes nothing
+  test daily_orders.count > 0
+}
+
+from orders at branch main      -- unchanged
+from orders at version 120      -- time travel
+```
+
+- `at`, `version`, `snapshot`, `branch`, `database` and `transaction` are soft keywords, as `table` is. They stay usable as table and column names, which matters because `version` and `transaction` are common column names.
+- `at …` is accepted only right after a table reference, or after `use <alias>` / `use '<path>' as <alias>`.
+- An alias or table pinned with `at` is read-only.
+- `transaction { … }` commits at the end of the block, at one version. An error or a failed `test` discards everything staged in it. A lost race is retried without the user noticing, and a real conflict re-runs the block up to 3 times. There is no separate prepare-and-commit step: write-audit-publish is the `test` statements in the block. Blocks don't nest, and a block writes to one database.
+- On DuckDB and Snowflake, `transaction { … }` compiles to `BEGIN TRANSACTION; … COMMIT;`. Targets without transactions reject it at compile time.
+- Each form lands with the PR that implements it, together with `website/docs`, `for-ai-agents.md` and the bundled skill (`SkillSnippetTest`).
 
 ## Implementation design
 
@@ -375,11 +422,11 @@ flowchart LR
 **1. Stage.**
 - Each write statement uploads its data files and entry files and records its catalog operations in a **staged changeset**. The data files go under `data/<table_id>/<tx_id>-<n>.parquet`.
 - The changeset holds: the transaction id, the base version it was staged on, the target branch, the operations, and their conditions.
-- The changeset is kept durably at `staging/<tx_id>`, rewritten after each statement. So a long build can resume after a crash, another process can commit it, and someone can inspect it before it is published.
+- The changeset is kept durably at `staging/<tx_id>`, rewritten after each statement, so a long build can resume after a crash and its commit happens at most once. Staging has no syntax of its own: a `transaction { … }` block or a build stages, and commits at its end.
 - Nothing in the log points at staged files, so readers never see them.
 
 **2. Audit (optional).**
-- The overlay (the base version plus the staged operations) is queryable like a version: `use 'data/prod' as preview with staged: '<tx_id>'`. Tests, row counts and an agent's own checks run on exactly what would be published.
+- Statements inside the transaction read the overlay (the base version plus the staged operations). `test` statements in a `transaction { … }` block run on exactly what would be published, and a failed test discards the changeset.
 - This is the write-audit-publish pattern that Iceberg implements with branches. L-Store branches don't merge, so staging is where audit happens.
 
 **3. Commit.**
@@ -421,7 +468,7 @@ object StagedChanges:
 - **A lost race is not an abort.** The committer is also a follower, so it applies the batch that won `log/<seq>` anyway, re-validates against it, and tries `seq + 1`. The client sees nothing.
 - **Re-validation is incremental.** Each table keeps the version of its last change (`last_change_seq`, and the last file-set change). Validation looks only at the changeset's tables and the batches since `base`, never at the whole log.
 - **One failing transaction leaves the batch.** In a group commit each transaction is validated on its own, so one that fails is dropped from the batch and the others still commit.
-- **A real conflict reaches the client** as `Conflict(table, operation, winning seq)`. A `transaction { … }` block may re-run itself against the new head, up to `retries` times (default 0), as optimistic retry. Its staged files from the failed attempt become orphans.
+- **A real conflict reaches the client** as `Conflict(table, operation, winning seq)`. A `transaction { … }` block re-runs itself against the new head up to 3 times before reporting it (optimistic retry; no syntax). Its staged files from a failed attempt become orphans.
 - **Fewer races.** One preferred committer per database avoids most lost races. The spike measured about 2.3 lost races per success with four competing processes and no group commit.
 
 **Who stages and commits**
@@ -431,8 +478,7 @@ object StagedChanges:
 | One write statement outside a transaction | the statement | right after it (auto-commit) | Day 2 |
 | Scala API | `catalog.stage(branch) { tx => ... }` | on return; discarded on an exception | Day 1 |
 | `wvlet build` / flow run | each model as it is built | once at the end, so a failed build publishes nothing. One changeset per database written; with two databases, each commits on its own | Day 2 |
-| CLI | the statements of a script | `wvlet catalog commit <tx_id>` / `discard <tx_id>`, `staged` to list | Day 3, if time allows |
-| Syntax | `transaction { … }` (a soft keyword, as `table` is) and `begin; … commit;` in SQL. `test` statements in the block audit the staged overlay; a failed test or an error discards it | the end of the block; `transaction with commit: false { … }` leaves it staged and prints its `tx_id` | Needs the user's approval first. Syntax changes also update `website/docs`, `for-ai-agents.md` and the bundled skill. DuckDB and Snowflake get `BEGIN TRANSACTION; … COMMIT;` |
+| Syntax | `transaction { … }`; `begin; … commit;` in SQL. `test` statements in the block audit the staged overlay; a failed test or an error discards it | the end of the block | With the [Syntax](#syntax) PR |
 
 ### Engine integration
 
@@ -442,7 +488,7 @@ object StagedChanges:
 - **Reads:** a `LogTableSource` resolves the file list at the statement's pinned `seq` and feeds it to the `ParquetFolder` path, which keeps row-group splits and source row filters. This needs `ParquetFolder` to accept an explicit file list. That's the "file-list source" risk; check it on day 2 with an A/B on a folder table.
 - **`system.*`** relations become `TableSource`s over `RelationView.scan()` at the pinned `seq`. They are typed for the compiler through `EngineCatalog.compileCatalog`.
 - **Pinning:** `Planner.pinned` already pins one version per source per query. The statement takes one `seq` per attached catalog before planning, and every `LogTableSource` reads at it.
-- **`use '<path>' as x`:** the `NOT_IMPLEMENTED` branch in `WvletEngineSession` attaches a `LogCatalog` when the path holds `catalog.json`. The options are `read_only`, `as_of`, `snapshot` and `create_if_missing`; it can't be `create`, which is a keyword.
+- **`use '<path>' as x`:** the `NOT_IMPLEMENTED` branch in `WvletEngineSession` attaches a `LogCatalog` when the path holds `catalog.json`. The other forms in [Syntax](#syntax) (`at version`, `create database`, branches, snapshots, clones, `transaction`) come with the PRs that implement them.
 - **Pruning** sits behind an `Optimization` toggle, `log_catalog_pruning`, listed in `OptimizerOptionsTest`. With it off, every visible file is read.
 
 ### Lean models (before code)
@@ -475,7 +521,7 @@ object StagedChanges:
 | --- | --- |
 | 0 (before) | Settle the decisions above; write the Lean visibility and commit models and their fixtures; land the `Warehouse` trait refactor |
 | 1 | `wvlet-lstore`: storage (memory, local JVM, faulty), codec, committer, follower, relations; `LogStoreModelTest`, `LogCommitFaultTest`, the conformance test; snapshots and clones as operations; `StagedChanges` (stage, overlay, commit, discard) through the Scala API |
-| 2 | `LogWarehouse`, `LogTableSource` over an explicit file list, `use … as` with `as_of`, `system.*` sources, branches (create, commit, read through the parent up to `fork_seq`), `wvlet build` committing all models at once; `LogWarehouseTest` and `StagedChangesTest` pass |
+| 2 | `LogWarehouse`, `LogTableSource` over an explicit file list, `use … as` with `at version`, `system.*` sources, branches (create, commit, read through the parent up to `fork_seq`), `wvlet build` committing all models at once; `LogWarehouseTest` and `StagedChangesTest` pass |
 | 3 | Entry files and pruning behind the toggle, then roots and segments if time allows; record the scale run (1M tables, 1M files) and S3 put latency; demo: an agent branches the catalog, writes tables on the branch while `main` stays unchanged, then queries `system.commits` on both |
 
 ## Spike results
