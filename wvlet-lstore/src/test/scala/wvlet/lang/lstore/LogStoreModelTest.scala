@@ -1,0 +1,209 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.lstore
+
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
+import wvlet.lang.lstore.CommitResult.*
+import wvlet.lang.lstore.KeyValueLog.*
+import wvlet.uni.test.UniTest
+
+import scala.util.Random
+
+/** A storage that runs the next of `beforeLogPuts` before each put of a log record */
+class RacingStorage(underlying: LogStorage) extends LogStorage:
+  val beforeLogPuts = scala.collection.mutable.Queue.empty[() => Unit]
+
+  override def read(path: String): Option[Array[Byte]] = underlying.read(path)
+  override def list(prefix: String, after: Option[String], limit: Int): Seq[String] = underlying
+    .list(prefix, after, limit)
+
+  override def put(path: String, bytes: Array[Byte]): Unit = underlying.put(path, bytes)
+
+  override def putIfAbsent(path: String, bytes: Array[Byte]): Boolean =
+    if path.startsWith("log/") then
+      if beforeLogPuts.nonEmpty then
+        beforeLogPuts.dequeue()()
+    underlying.putIfAbsent(path, bytes)
+
+class LogStoreModelTest extends UniTest:
+
+  test("should match a naive store at every seq under random transactions and races") {
+    for seed <- 1 to 5 do
+      val rand    = Random(seed)
+      val mem     = MemoryLogStorage()
+      val racing  = RacingStorage(mem)
+      val a       = Node(racing, "a")
+      val b       = Node(mem, "b")
+      val keys    = (0 until 8).map(i => s"k${i}")
+      var txId    = 0
+      val results = Seq.newBuilder[(LogTransaction, CommitResult)]
+
+      def randomTx(node: Node): LogTransaction =
+        txId += 1
+        val ops = (0 until rand.between(1, 4)).map { _ =>
+          val k = keys(rand.nextInt(keys.size))
+          if rand.nextInt(4) == 0 then
+            delete(k)
+          else
+            put(k, rand.nextInt(100).toLong)
+        }
+        val conds =
+          if rand.nextBoolean() then
+            Seq.empty
+          else
+            val k    = keys(rand.nextInt(keys.size))
+            val seen = node.relation.at(node.state.appliedSeq).lookup(k)
+            // Sometimes a stale or wrong guess, so that some transactions conflict
+            val guess =
+              if rand.nextInt(3) == 0 then
+                Some(rand.nextInt(100).toLong)
+              else
+                seen
+            Seq(expect(k, guess))
+        tx(s"tx${txId}", ops, conds)
+
+      for _ <- 0 until 60 do
+        val group = (0 until rand.between(1, 6)).map(_ => randomTx(a))
+        if rand.nextInt(3) == 0 then
+          // b commits first, so a loses the race for the seq it read and must replay b's batch
+          val other = (0 until rand.between(1, 3)).map(_ => randomTx(b))
+          racing.beforeLogPuts += (() => results ++= other.zip(b.committer.submitAll(other)))
+        results ++= group.zip(a.committer.submitAll(group))
+
+      val log    = readLog(mem)
+      val states = naiveStates(log)
+      val last   = log.size.toLong
+      a.follower.catchUp() shouldBe last
+      b.follower.catchUp() shouldBe last
+      val replayed = Node(mem, "replay")
+      replayed.follower.catchUp() shouldBe last
+      for
+        seq  <- 0L to last;
+        node <- Seq(a, b, replayed)
+      do
+        node.at(seq) shouldBe states(seq.toInt)
+
+      val placed = log.flatMap((seq, batch) => batch.transactions.map(_.txId -> seq))
+      placed.map(_._1).distinct.size shouldBe placed.size
+      val seqOf = placed.toMap
+      for (t, r) <- results.result() do
+        r match
+          case Committed(seq) =>
+            seqOf.get(t.txId) shouldBe Some(seq)
+          case Conflict(_) =>
+            seqOf.get(t.txId) shouldBe None
+          case Unknown(_) =>
+            fail(s"No fault was injected, but ${t.txId} is unknown")
+      a.committer.lostRaces > 0 shouldBe true
+      results.result().exists(_._2.isInstanceOf[Conflict]) shouldBe true
+  }
+
+  test("should validate a transaction against the earlier ones of its batch") {
+    val n = Node(MemoryLogStorage())
+    val r = n
+      .committer
+      .submitAll(
+        Seq(
+          tx("t1", Seq(put("x", 1))),
+          tx("t2", Seq(put("x", 2)), Seq(expect("x", None))),
+          tx("t3", Seq(put("y", 3)), Seq(expect("x", Some(1))))
+        )
+      )
+    r(0) shouldBe Committed(1)
+    r(1) shouldMatch { case Conflict(_) =>
+    }
+    r(2) shouldBe Committed(1)
+    n.at(1) shouldBe Map("x" -> 1L, "y" -> 3L)
+  }
+
+  test("should keep every version of a dropped and recreated key") {
+    val n = Node(MemoryLogStorage())
+    n.committer.submit(tx("t1", Seq(put("x", 1))))
+    n.committer.submit(tx("t2", Seq(delete("x"))))
+    n.committer.submit(tx("t3", Seq(put("x", 3))))
+    n.committer.submit(tx("t4", Seq(put("x", 4), delete("x"), put("x", 5))))
+    (0L to 4L).map(n.relation.at(_).lookup("x")) shouldBe
+      Seq(None, Some(1L), None, Some(3L), Some(5L))
+    n.relation.versions("x").map(v => (v.addedSeq, v.removedSeq)) shouldBe
+      Seq((1L, 2L), (3L, 4L), (4L, 4L), (4L, Long.MaxValue))
+  }
+
+  test("should stop replay at an unknown operation tag") {
+    val mem = MemoryLogStorage()
+    mem.putIfAbsent(
+      LogStorage.logPath(1),
+      LogBatchCodec.encode(LogBatch("b", "c", 0, Seq(tx("t", Seq(LogOperation(99, Seq.empty))))))
+    )
+    val n = Node(mem)
+    val e = intercept[WvletLangException](n.follower.catchUp())
+    e.statusCode shouldBe StatusCode.UNSUPPORTED_LOG_FORMAT
+    n.state.appliedSeq shouldBe 0L
+    intercept[WvletLangException](n.follower.catchUp()).statusCode shouldBe
+      StatusCode.UNEXPECTED_STATE
+  }
+
+  test("should resolve a dropped ack by reading the log") {
+    val mem = MemoryLogStorage()
+    val n   = Node(FaultyLogStorage(mem, FaultPlan.scripted(None, Some(StorageFault.DropAck))))
+    n.committer.submit(tx("t1", Seq(put("x", 1)))) shouldBe Committed(1)
+    readLog(mem).map(_._2.transactions.map(_.txId)) shouldBe Seq(Seq("t1"))
+  }
+
+  test("should put the same bytes again when a delayed put has not landed") {
+    val mem    = MemoryLogStorage()
+    val faulty = FaultyLogStorage(mem, FaultPlan.scripted(None, Some(StorageFault.Delay)))
+    val n      = Node(faulty)
+    n.committer.submit(tx("t1", Seq(put("x", 1)))) shouldBe Committed(1)
+    faulty.releaseHeld()
+    readLog(mem).map(_._2.transactions.map(_.txId)) shouldBe Seq(Seq("t1"))
+  }
+
+  test("should take its own delayed put that landed for a lost race") {
+    val mem    = MemoryLogStorage()
+    val faulty = FaultyLogStorage(mem, FaultPlan.scripted(None, Some(StorageFault.Delay)))
+    val racing = RacingStorage(faulty)
+    val n      = Node(racing)
+    // The delayed put lands right before the retry, which then finds log/1 taken
+    racing.beforeLogPuts ++= Seq(() => (), () => faulty.releaseHeld())
+    n.committer.submit(tx("t1", Seq(put("x", 1)))) shouldBe Committed(1)
+    n.committer.lostRaces shouldBe 0L
+    readLog(mem).map(_._2.transactions.map(_.txId)) shouldBe Seq(Seq("t1"))
+  }
+
+  test("should report unknown when the log can't be reached, and land at most once") {
+    val mem    = MemoryLogStorage()
+    val faulty = FaultyLogStorage(
+      mem,
+      FaultPlan.scripted(
+        None +: Some(StorageFault.Delay) +: Seq.fill(9)(Some(StorageFault.FailBefore))*
+      )
+    )
+    val n = Node(faulty)
+    n.committer.submit(tx("t1", Seq(put("x", 1)))) shouldBe Unknown("t1")
+    faulty.releaseHeld()
+    readLog(mem).map(_._2.transactions.map(_.txId)) shouldBe Seq(Seq("t1"))
+    n.committer.submit(tx("t2", Seq(put("x", 2)))) shouldBe Committed(2)
+  }
+
+  test("should stop after a crash and report every later transaction unknown") {
+    val mem = MemoryLogStorage()
+    val n   = Node(FaultyLogStorage(mem, FaultPlan.scripted(None, Some(StorageFault.CrashAfter))))
+    n.committer.submit(tx("t1", Seq(put("x", 1)))) shouldBe Unknown("t1")
+    n.committer.stoppedBy.isDefined shouldBe true
+    n.committer.submit(tx("t2", Seq(put("x", 2)))) shouldBe Unknown("t2")
+    readLog(mem).map(_._2.transactions.map(_.txId)) shouldBe Seq(Seq("t1"))
+  }
+
+end LogStoreModelTest
