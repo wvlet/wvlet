@@ -36,8 +36,8 @@ object CatalogCodec:
     val RetireAll      = 7
     val CreateSnapshot = 8
     val CloneTable     = 9
-    val SetProperties  = 10
     // 10 is reserved for AttachEntries
+    val SetProperties = 11
 
   private object CondTag:
     val NoFileChangeSince   = 1

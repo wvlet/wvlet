@@ -79,6 +79,9 @@ class TableWriter(engine: WvletEngine, warehouse: Option[Warehouse] = None) exte
     else
       Nil
 
+  /** Forgets the cached declared shape of a table that another writer may have changed */
+  def forgetSpec(name: String): Unit = specs.synchronized(specs.remove(name.toLowerCase))
+
   private def setSpec(name: String, spec: Option[TableSpec]): Unit = specs.synchronized(
     specs(name.toLowerCase) = spec
   )

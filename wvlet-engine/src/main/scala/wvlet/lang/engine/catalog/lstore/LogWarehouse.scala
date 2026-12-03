@@ -61,8 +61,8 @@ class LogPart(name: String, path: String) extends ParquetSource(name, path) with
 /**
   * Persistent tables in an L-Store catalog at the local folder `root`, behind the connector
   * property `lstore`. Each write is one transaction staged through [[StagedChanges]] and committed
-  * at one catalog version; data files go under `data/<table_id>/<tx_id>-<n>.parquet` (a table the
-  * transaction creates uses its transaction id as the folder).
+  * at one catalog version; data files go under `data/<table_id>/<tx_id>-<n>.parquet`, or under
+  * `data/<tx_id>.<op>/` for a table the same transaction creates, whose id isn't known yet.
   *
   * Tables read the catalog at the version pinned by [[refresh]] before each statement. The catalog
   * has no schemas, so every table is in the default schema.
@@ -237,19 +237,27 @@ class LogWarehouse(val root: String, val catalog: LogCatalog, val defaultSchema:
       schema: Schema,
       properties: Map[String, String],
       replace: Boolean
-  ): WarehouseTable =
-    if !replace && exists(key) then
-      throw StatusCode.TABLE_ALREADY_EXISTS.newException(s"Table ${key} already exists")
-    this.replace(key, schema, Nil, properties)
+  ): WarehouseTable = write(key, schema, Nil, properties, mustBeNew = !replace)
 
   override def replace(
       key: String,
       schema: Schema,
       batches: Seq[Batch],
       properties: Map[String, String]
+  ): WarehouseTable = write(key, schema, batches, properties, mustBeNew = false)
+
+  // Checks for an existing table inside the transaction, so a concurrent create isn't overwritten
+  private def write(
+      key: String,
+      schema: Schema,
+      batches: Seq[Batch],
+      properties: Map[String, String],
+      mustBeNew: Boolean
   ): WarehouseTable =
     committed(key) { (tx, view) =>
       lookup(view, key) match
+        case Some(_) if mustBeNew =>
+          throw StatusCode.TABLE_ALREADY_EXISTS.newException(s"Table ${key} already exists")
         case None =>
           val t = LogId.created(tx.stage(Seq(CreateTable(nameOf(key), columnDefs(schema)))))
           if properties.nonEmpty then

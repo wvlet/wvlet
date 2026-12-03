@@ -373,8 +373,14 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
   // Registers the warehouse tables that other writers changed since the last statement
   private def refreshWarehouse(): Unit = warehouse.foreach { w =>
     val (changed, dropped) = w.refresh()
-    dropped.foreach(engine.catalog.drop)
-    changed.foreach(register)
+    dropped.foreach { name =>
+      engine.catalog.drop(name)
+      writer.forgetSpec(name)
+    }
+    changed.foreach { t =>
+      writer.forgetSpec(t.name)
+      register(t)
+    }
   }
 
   // Report engine-internal binding errors as user errors with a status code
