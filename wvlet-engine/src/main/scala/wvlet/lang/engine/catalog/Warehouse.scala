@@ -27,7 +27,10 @@ trait Warehouse:
   /** The schemas, the default schema included */
   def schemas: Seq[String]
 
+  /** Whether the schema exists; the default schema always does */
   def hasSchema(name: String): Boolean
+
+  /** Creates the schema unless it exists */
   def createSchema(name: String): Unit
 
   /** Removes a schema that holds no tables */
@@ -36,10 +39,13 @@ trait Warehouse:
   /** Every table of the warehouse, by key */
   def tables: Seq[ManagedTable]
 
+  /** Whether table `key` exists */
   def exists(key: String): Boolean
+
+  /** Table `key`, whether or not it exists */
   def table(key: String): ManagedTable
 
-  /** A new table with no rows, or (with `replace`) a snapshot that empties an existing one */
+  /** A new table with no rows, or (with `replace`) one that replaces an existing table */
   def create(
       key: String,
       schema: Schema,
@@ -81,14 +87,11 @@ trait Warehouse:
   /** Moves table `key` to `to`, both keys of this warehouse */
   def rename(key: String, to: String): ManagedTable
 
+  /** Deletes table `key` and its data */
   def drop(key: String): Unit
 
 end Warehouse
 
 object Warehouse:
   /** A warehouse of Apache Iceberg tables in the folder `root` */
-  def apply(
-      root: String,
-      defaultSchema: String = "main",
-      keepSnapshots: Option[Int] = None
-  ): Warehouse = IcebergWarehouse(root, defaultSchema, keepSnapshots)
+  def apply(root: String): Warehouse = IcebergWarehouse(root)
