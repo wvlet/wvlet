@@ -29,3 +29,10 @@ Lane: Standard (a new data path), started on the user's direction; merge is held
 - **Arrow only, dropping cuDF's Parquet reader.** No way to compare, and cuDF's device decode may stay faster for some columns.
 - **Arrow C data interface instead of IPC bytes.** Skips serialization, but needs native Arrow structures on the JVM; Uni's Arrow is pure Scala bytes.
 - **Send engine CPU batches (not Parquet) as Arrow.** A different goal (GPU subtrees over CPU operators); not chosen for this PR.
+
+## Results (2026-12-03, DGX Spark, TPC-H SF10)
+
+- Column cache loads, every column of every table, fresh cache per load: cudf's Parquet reader 7.6 s, Arrow 3.0 s. Parallel row-group slices were the step that made Arrow win (serial Arrow took 13.3 s); decimal32/64 at their stored width brought lineitem to parity (1.65 s vs 1.69 s).
+- GPU TPC-H bench, 4 rounds each: first runs 9.6–10.2 s with Parquet, 7.1–7.3 s with Arrow; hot medians unchanged (0.67–0.76 s both).
+- Arrow loses on dictionary-encoded low-cardinality strings (q19's `l_shipinstruct`, `l_shipmode`: first run 0.20 s vs 0.10 s): Uni expands the dictionary on the host while cudf decodes it on the device.
+- Host profile of the Arrow path, serial: Parquet decode 73% (mostly native Snappy), Arrow encode 18% (per-value writes and boxing in Uni's encoder; being fixed in Uni before the release), copies 9% (no measurable change after removing one).

@@ -208,7 +208,7 @@ object GpuArrow:
     * The Arrow stream of column `name` of `pf` over the row groups `groups`: the schema, then one
     * record batch per row group, decoded and encoded only when the previous one has been read
     */
-  def stream(pf: ParquetFile, name: String, groups: IndexedSeq[Int]): InputStream =
+  def stream(pf: ParquetFile, name: String, groups: IndexedSeq[Int]): RowGroupStream =
     val arrow = arrowField(pf, name).getOrElse(
       throw IllegalArgumentException(s"Column ${name} is not readable as an Arrow stream")
     )
@@ -219,22 +219,24 @@ object GpuArrow:
       groups
     )
 
-  private class RowGroupStream(
+  /** The encoded stream, buffered one row group at a time in one reused array */
+  class RowGroupStream private[GpuArrow] (
       pf: ParquetFile,
       schema: ArrowSchema,
       options: ParquetReadOptions,
       groups: IndexedSeq[Int]
   ) extends InputStream:
-    private val queue    = scala.collection.mutable.Queue.empty[Array[Byte]]
-    private var head     = 0
-    private var buffered = 0L
-    private val sink     =
+    private var buf  = new Array[Byte](1 << 16)
+    private var rpos = 0
+    private var wpos = 0
+    private val sink =
       new OutputStream:
         override def write(b: Int): Unit                             = write(Array(b.toByte), 0, 1)
         override def write(b: Array[Byte], off: Int, len: Int): Unit =
-          if len > 0 then
-            queue.enqueue(java.util.Arrays.copyOfRange(b, off, off + len))
-            buffered += len
+          if wpos + len > buf.length then
+            buf = java.util.Arrays.copyOf(buf, math.max(wpos + len, 2 * buf.length))
+          System.arraycopy(b, off, buf, wpos, len)
+          wpos += len
 
     // Writes the schema message
     private val writer = Arrow.newStreamWriter(sink, schema, writeOptions)
@@ -243,6 +245,8 @@ object GpuArrow:
 
     /** Encode the next row group, or the end of the stream after the last one */
     private def fill(): Unit =
+      rpos = 0
+      wpos = 0
       if next < groups.size then
         val b = pf.readRowGroup(groups(next), options)
         next += 1
@@ -251,6 +255,21 @@ object GpuArrow:
         done = true
         writer.close()
 
+    /**
+      * Pass up to `max` buffered bytes to `to(bytes, offset, length)`, encoding the next row group
+      * first when none are buffered; -1 at the end of the stream
+      */
+    def drain(max: Long, to: (Array[Byte], Int, Int) => Unit): Int =
+      while rpos == wpos && !done do
+        fill()
+      if rpos == wpos then
+        -1
+      else
+        val n = math.min((wpos - rpos).toLong, max).toInt
+        to(buf, rpos, n)
+        rpos += n
+        n
+
     override def read(): Int =
       val one = new Array[Byte](1)
       if read(one, 0, 1) < 0 then
@@ -258,24 +277,10 @@ object GpuArrow:
       else
         one(0) & 0xff
 
-    override def read(dst: Array[Byte], off: Int, len: Int): Int =
-      while buffered == 0 && !done do
-        fill()
-      if buffered == 0 then
-        -1
-      else
-        var copied = 0
-        while copied < len && queue.nonEmpty do
-          val a = queue.head
-          val n = math.min(a.length - head, len - copied)
-          System.arraycopy(a, head, dst, off + copied, n)
-          copied += n
-          head += n
-          if head == a.length then
-            queue.dequeue()
-            head = 0
-        buffered -= copied
-        copied
+    override def read(dst: Array[Byte], off: Int, len: Int): Int = drain(
+      len,
+      (b, from, n) => System.arraycopy(b, from, dst, off, n)
+    )
 
     override def close(): Unit =
       if !done then
@@ -284,19 +289,17 @@ object GpuArrow:
 
   end RowGroupStream
 
-  /** Hands an input stream to cudf's Arrow reader */
-  private class StreamProvider(in: InputStream) extends HostBufferProvider:
-    private val scratch = new Array[Byte](1 << 20)
-
+  /** Hands the stream to cudf's Arrow reader, copying straight into cudf's host buffers */
+  private class StreamProvider(in: RowGroupStream) extends HostBufferProvider:
     override def readInto(buffer: HostMemoryBuffer, len: Long): Long =
       var copied = 0L
       var eof    = false
       while copied < len && !eof do
-        val n = in.read(scratch, 0, math.min(scratch.length.toLong, len - copied).toInt)
+        val at = copied
+        val n  = in.drain(len - copied, (b, from, k) => buffer.setBytes(at, b, from, k))
         if n < 0 then
           eof = true
         else
-          buffer.setBytes(copied, scratch, 0, n)
           copied += n
       copied
 
