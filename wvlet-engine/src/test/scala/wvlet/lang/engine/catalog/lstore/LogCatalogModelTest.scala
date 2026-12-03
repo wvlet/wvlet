@@ -77,7 +77,7 @@ object LogCatalogModelTest:
 
   /** What a read sees, in a form both the catalog and the model produce */
   case class Observed(
-      tables: Map[LogId, (String, Int)],
+      tables: Map[LogId, (String, Int, Map[String, String])],
       schemas: Map[LogId, Seq[(Int, ColumnRow)]],
       files: Map[LogId, Set[(FileId, String)]],
       snapshots: Map[String, SnapshotRow],
@@ -87,7 +87,7 @@ object LogCatalogModelTest:
   def observe(v: CatalogView): Observed =
     val tables = v.tables.toMap
     Observed(
-      tables.map((id, t) => id -> (t.name, t.schemaVersion)),
+      tables.map((id, t) => id -> (t.name, t.schemaVersion, t.properties)),
       tables.map((id, _) => id -> v.schema(id)),
       tables.map((id, _) => id -> v.files(id).map((f, p) => f -> p.file.path).toSet),
       v.snapshots.toMap,
@@ -112,7 +112,7 @@ object LogCatalogModelTest:
       else
         Some(tables(rnd.nextInt(tables.size)))
     def name = names(rnd.nextInt(names.size))
-    rnd.nextInt(13) match
+    rnd.nextInt(14) match
       case 11 =>
         // save to: replace every file, unless the files changed since the base
         pick match
@@ -182,6 +182,10 @@ object LogCatalogModelTest:
           .toSeq
       case 8 =>
         Seq(CreateSnapshot(s"s${rnd.nextInt(6)}", pick.map(_._1), view.seq))
+      case 13 =>
+        pick
+          .map((id, _) => SetProperties(id, Map(s"k${rnd.nextInt(3)}" -> s"v${rnd.nextInt(3)}")))
+          .toSeq
       case 9 =>
         if view.seq == 0 then
           Seq.empty
@@ -202,7 +206,7 @@ object LogCatalogModelTest:
   ):
     def inherited(id: LogId, history: Vector[NState]): Map[FileId, PartitionRow] =
       tables(id) match
-        case TableRow(_, _, _, Some(p), Some(fork), _) =>
+        case TableRow(_, _, _, Some(p), Some(fork), _, _) =>
           history(fork.toInt).liveFiles(p, history).filterNot((f, _) => tombs((id, f)))
         case _ =>
           Map.empty
@@ -216,13 +220,13 @@ object LogCatalogModelTest:
           cs
         case None =>
           tables(id) match
-            case TableRow(_, _, _, Some(p), Some(fork), _) =>
+            case TableRow(_, _, _, Some(p), Some(fork), _, _) =>
               history(fork.toInt).schemaOf(p, version, history)
             case _ =>
               Seq.empty
 
     def observed(history: Vector[NState]): Observed = Observed(
-      tables.map((id, t) => id -> (t.name, t.schemaVersion)),
+      tables.map((id, t) => id -> (t.name, t.schemaVersion, t.properties)),
       tables.map((id, t) => id -> schemaOf(id, t.schemaVersion, history).sortBy(_._1)),
       tables.map((id, _) => id -> liveFiles(id, history).map((f, p) => f -> p.file.path).toSet),
       snapshots,
@@ -352,7 +356,8 @@ object LogCatalogModelTest:
                         r.nextColumnId,
                         Some(parent),
                         Some(fork),
-                        r.depth + 1
+                        r.depth + 1,
+                        r.properties
                       )
                   ),
                 columns =
@@ -362,6 +367,10 @@ object LogCatalogModelTest:
                   )
               ).touched(id, seq)
             }
+        case SetProperties(t, props) =>
+          live(t).map((id, row) =>
+            copy(tables = tables + (id -> row.copy(properties = row.properties ++ props)))
+          )
       end match
 
     end applyOp

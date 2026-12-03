@@ -155,6 +155,8 @@ These operations delete data permanently:
 - `rename table` keeps only the current snapshot, so you can no longer read earlier ones.
 :::
 
+To keep tables in an L-Store database instead, set `"lstore": "<folder>"` in place of `warehouse`. Each write commits at one database version, and a write that conflicts with another writer's change, such as a `delete` after another session appended to the table, fails instead of losing rows. The database has no schemas, so every table is in `main`. `drop table` removes a table from the database but keeps its files for earlier versions. L-Store databases work in the JVM `wvlet` CLI; the npm package and the browser playground don't open them yet.
+
 `wvlet build` and `wvlet flow run` keep their tables in `target/warehouse` unless you set a `warehouse`. The browser playground keeps tables in memory.
 
 ## Define and change tables

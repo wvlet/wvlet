@@ -111,6 +111,8 @@ class StagedChanges private (
         CreateSnapshot(name, t.map(ref), seq)
       case CloneTable(name, parent, forkSeq) =>
         CloneTable(name, ref(parent), forkSeq)
+      case SetProperties(t, props) =>
+        SetProperties(ref(t), props)
 
   private def refs(c: CatalogCondition): CatalogCondition =
     c match

@@ -503,12 +503,18 @@ object CatalogSemantics:
                   p.nextColumnId,
                   Some(parent),
                   Some(forkSeq),
-                  p.depth + 1
+                  p.depth + 1,
+                  p.properties
                 )
               )
             )
             store.setColumns(id, p.schemaVersion, store.past(forkSeq).schema(parent))
             touch(id, files = true)
+        case SetProperties(t, props) =>
+          live(t).map { (id, row) =>
+            store.setTable(id, Some(row.copy(properties = row.properties ++ props)))
+            touch(id, files = false)
+          }
     result.left.toOption
 
   end applyOp

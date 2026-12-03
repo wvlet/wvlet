@@ -36,6 +36,7 @@ object CatalogCodec:
     val RetireAll      = 7
     val CreateSnapshot = 8
     val CloneTable     = 9
+    val SetProperties  = 10
     // 10 is reserved for AttachEntries
 
   private object CondTag:
@@ -93,6 +94,19 @@ object CatalogCodec:
         )
       case CloneTable(name, parent, forkSeq) =>
         LogOperation(OpTag.CloneTable, Seq(StringValue(name), id(parent), LongValue(forkSeq)))
+      case SetProperties(t, props) =>
+        LogOperation(
+          OpTag.SetProperties,
+          Seq(
+            id(t),
+            ArrayValue(
+              props
+                .toSeq
+                .sortBy(_._1)
+                .map((k, v) => ArrayValue(Seq(StringValue(k), StringValue(v))))
+            )
+          )
+        )
 
   def decode(op: LogOperation): CatalogOp =
     def bad = unsupported(s"catalog operation ${op}")
@@ -152,6 +166,18 @@ object CatalogCodec:
         )
       case (OpTag.CloneTable, Seq(StringValue(name), parent, LongValue(forkSeq))) =>
         CloneTable(name, toId(parent), forkSeq)
+      case (OpTag.SetProperties, Seq(t, ArrayValue(props))) =>
+        SetProperties(
+          toId(t),
+          props
+            .map {
+              case ArrayValue(Seq(StringValue(k), StringValue(v))) =>
+                k -> v
+              case _ =>
+                bad
+            }
+            .toMap
+        )
       case _ =>
         bad
     end match

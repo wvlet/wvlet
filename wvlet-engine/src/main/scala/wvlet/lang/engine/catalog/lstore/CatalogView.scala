@@ -65,7 +65,7 @@ trait CatalogReader:
       own
     else
       table(id) match
-        case Some(TableRow(_, _, _, Some(parent), Some(forkSeq), _)) =>
+        case Some(TableRow(_, _, _, Some(parent), Some(forkSeq), _, _)) =>
           past(forkSeq).columns(parent, version)
         case _ =>
           Seq.empty
@@ -78,7 +78,7 @@ trait CatalogReader:
   /** Files a clone inherits and hasn't retired */
   def inheritedFiles(id: LogId): Seq[(FileId, PartitionRow)] =
     table(id) match
-      case Some(TableRow(_, _, _, Some(parent), Some(forkSeq), _)) =>
+      case Some(TableRow(_, _, _, Some(parent), Some(forkSeq), _, _)) =>
         past(forkSeq).files(parent).filterNot((f, _) => tombstoned(id, f))
       case _ =>
         Seq.empty

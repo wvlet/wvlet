@@ -14,7 +14,6 @@
 package wvlet.lang.engine.catalog
 
 import wvlet.lang.engine.vector.*
-import wvlet.uni.cloud.iceberg.IcebergTableChange
 
 /**
   * Persistent tables that outlive an engine session, which `create table`, `save to`, `append to`,
@@ -37,13 +36,13 @@ trait Warehouse:
   def dropSchema(name: String): Unit
 
   /** Every table of the warehouse, by key */
-  def tables: Seq[ManagedTable]
+  def tables: Seq[WarehouseTable]
 
   /** Whether table `key` exists */
   def exists(key: String): Boolean
 
   /** Table `key`, whether or not it exists */
-  def table(key: String): ManagedTable
+  def table(key: String): WarehouseTable
 
   /** A new table with no rows, or (with `replace`) one that replaces an existing table */
   def create(
@@ -51,7 +50,7 @@ trait Warehouse:
       schema: Schema,
       properties: Map[String, String],
       replace: Boolean
-  ): ManagedTable
+  ): WarehouseTable
 
   /** Replaces every row (creating the table when there is none) */
   def replace(
@@ -59,10 +58,10 @@ trait Warehouse:
       schema: Schema,
       batches: Seq[Batch],
       properties: Map[String, String] = Map.empty
-  ): ManagedTable
+  ): WarehouseTable
 
   /** Adds rows already cast to the table schema */
-  def append(key: String, schema: Schema, batches: Seq[Batch]): ManagedTable
+  def append(key: String, schema: Schema, batches: Seq[Batch]): WarehouseTable
 
   /**
     * Replaces only `files` (from [[parts]]) with `batches`, already cast to the table schema, in
@@ -73,25 +72,62 @@ trait Warehouse:
       schema: Schema,
       files: Seq[String],
       batches: Seq[Batch]
-  ): ManagedTable
+  ): WarehouseTable
 
   /**
     * The table's data files as parts that read with the table's schema, and a function that closes
     * them
     */
-  def parts(key: String, schema: Schema): (Seq[DataFilePart], () => Unit)
+  def parts(key: String, schema: Schema): (Seq[WarehousePart], () => Unit)
 
-  /** Metadata-only changes: schema changes and table properties */
-  def alter(key: String, changes: Seq[IcebergTableChange]): ManagedTable
+  /**
+    * Schema changes that keep each column's values, and table properties. `rows` gives the table's
+    * rows in the altered shape, for a warehouse that rewrites the data on a column change
+    */
+  def alter(key: String, changes: Seq[TableAlteration], rows: () => Seq[Batch]): WarehouseTable
 
   /** Moves table `key` to `to`, both keys of this warehouse */
-  def rename(key: String, to: String): ManagedTable
+  def rename(key: String, to: String): WarehouseTable
 
   /** Deletes table `key` and its data */
   def drop(key: String): Unit
+
+  /**
+    * Called before each statement: the tables that other writers changed since the last call, to
+    * register again, and the keys of the tables they dropped. A warehouse whose tables re-read
+    * their files on their own returns nothing
+    */
+  def refresh(): (Seq[WarehouseTable], Seq[String]) = (Nil, Nil)
 
 end Warehouse
 
 object Warehouse:
   /** A warehouse of Apache Iceberg tables in the folder `root` */
   def apply(root: String): Warehouse = IcebergWarehouse(root)
+
+/** A table of a [[Warehouse]] */
+trait WarehouseTable extends TableSource:
+  /** Where the table is stored, for messages */
+  def path: String
+
+  /** The table properties */
+  def properties: Map[String, String]
+
+  /** Whether the table has no data files, so no rows, from metadata only */
+  def hasNoFiles: Boolean
+
+/** One data file of a warehouse table, read with the table's columns */
+trait WarehousePart extends TableSource:
+  /** The file, as [[Warehouse.replaceFiles]] takes it */
+  def filePath: String
+
+/** A change of a warehouse table's columns or properties that [[Warehouse.alter]] applies */
+enum TableAlteration:
+  /** A nullable column at the end */
+  case AddColumn(field: Field)
+  case DropColumn(name: String)
+  case RenameColumn(from: String, to: String)
+
+  /** A type change that keeps every value: int to long, or an integer or float to double */
+  case WidenColumn(name: String, ptype: PType)
+  case SetProperty(key: String, value: String)

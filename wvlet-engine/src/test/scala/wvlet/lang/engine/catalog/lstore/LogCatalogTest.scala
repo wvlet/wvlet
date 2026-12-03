@@ -280,6 +280,21 @@ class LogCatalogTest extends UniTest:
       StatusCode.INVALID_ARGUMENT
   }
 
+  test("should merge table properties and give a clone its parent's") {
+    val (c, t) = withTable()
+    val first  = committed(c.commit(Seq(SetProperties(t, Map("a" -> "1", "b" -> "2")))))
+    committed(c.commit(Seq(SetProperties(t, Map("b" -> "3")))))
+    c.latest.table(t).get.properties shouldBe Map("a" -> "1", "b" -> "3")
+    committed(c.commit(Seq(CloneTable("t2", t, c.head))))
+    val t2 = c.latest.tableId("t2").get
+    committed(c.commit(Seq(SetProperties(t2, Map("a" -> "9")))))
+    c.latest.table(t2).get.properties shouldBe Map("a" -> "9", "b" -> "3")
+    c.latest.table(t).get.properties shouldBe Map("a" -> "1", "b" -> "3")
+    c.at(first).table(t).get.properties shouldBe Map("a" -> "1", "b" -> "2")
+    conflict(c.commit(Seq(DropTable(t), SetProperties(t, Map("x" -> "y"))))) shouldContain
+      "doesn't exist"
+  }
+
   test("should encode every operation and condition losslessly") {
     val t   = LogId(3, 1, 2)
     val fid = FileId(4, 0, 1, 2)
@@ -304,7 +319,8 @@ class LogCatalogTest extends UniTest:
       RetireAll(t),
       CreateSnapshot("s", Some(t), 5),
       CreateSnapshot("all", None, 5),
-      CloneTable("c", t, 6)
+      CloneTable("c", t, 6),
+      SetProperties(t, Map("k" -> "v", "e" -> ""))
     )
     ops.foreach(op => CatalogCodec.decode(CatalogCodec.encode(op)) shouldBe op)
     val conds = Seq(
