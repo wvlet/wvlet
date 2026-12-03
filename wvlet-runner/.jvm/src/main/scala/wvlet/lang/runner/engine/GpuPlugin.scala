@@ -24,10 +24,12 @@ import java.net.URLClassLoader
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.Paths
+import java.util.ServiceConfigurationError
 import java.util.ServiceLoader
 import scala.jdk.CollectionConverters.*
 import scala.sys.process.*
 import scala.util.Using
+import scala.util.control.NonFatal
 
 /**
   * The GPU accelerator plugin of the JVM CLI. The CLI package ships the `wvlet-engine-gpu` jar in
@@ -232,6 +234,15 @@ object GpuPlugin extends LogSupport:
     * cudf jar, or, without a CLI package (e.g. sbt), from a provider on the classpath
     */
   lazy val load: Either[String, PlanAccelerator] =
+    try
+      loadAccelerator()
+    catch
+      case e: Throwable
+          if NonFatal(e) || e.isInstanceOf[LinkageError] ||
+            e.isInstanceOf[ServiceConfigurationError] =>
+        Left(s"the GPU plugin failed to load: ${e}")
+
+  private def loadAccelerator(): Either[String, PlanAccelerator] =
     if disabledByEnv then
       Left("WVLET_GPU is off")
     else
@@ -261,11 +272,7 @@ object GpuPlugin extends LogSupport:
           case None =>
             Left("the GPU plugin registers no accelerator")
           case Some(p) =>
-            try
-              p.create()
-            catch
-              case e: LinkageError =>
-                Left(s"cudf failed to load: ${e}")
+            p.create()
       }
 
   private def providersIn(cl: ClassLoader): Seq[PlanAcceleratorProvider] =

@@ -496,14 +496,16 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
 
   // ---- GPU offload: the `gpu` connector property, `use gpu`, and `use cpu` ----
 
-  // Whether queries offload to the GPU plugin. An installed plugin is on by default (off in a
-  // server), unless the connector sets `gpu`; it loads at the first query, not here
   @volatile
   private var gpuOn: Boolean =
-    property("gpu", "true or false")(_.toBooleanOption).getOrElse(Accelerators.enabledByDefault) &&
-      Accelerators.isGpuInstalled && !Accelerators.isGpuDisabled
+    val requested = property("gpu", "true or false")(_.toBooleanOption)
+    if requested.contains(true) && !Accelerators.isGpuInstalled && !Accelerators.isGpuDisabled then
+      warn(
+        "The connector sets gpu: true, but the GPU plugin is not installed: run `wvlet install gpu`"
+      )
+    requested.getOrElse(Accelerators.enabledByDefault) && Accelerators.isGpuInstalled &&
+    !Accelerators.isGpuDisabled
 
-  // The engine with the GPU accelerator, sharing the catalog of `engine`
   @volatile
   private var gpuEngine: Option[WvletEngine] = None
 

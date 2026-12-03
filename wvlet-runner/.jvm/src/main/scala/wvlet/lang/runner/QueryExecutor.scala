@@ -354,7 +354,6 @@ class QueryExecutor(
     val fullName   = schemaName.fullName
     val parts      = fullName.split("\\.").toList
     parts match
-      // `use gpu` / `use cpu` on the wvlet engine switch the device, before connector names
       case device :: Nil if WvletEngineSession.isDevice(device) && activeEngineSession.isDefined =>
         // Switch before logging: info doesn't evaluate its message below the INFO level
         val switched = activeEngineSession.get.useDevice(device)

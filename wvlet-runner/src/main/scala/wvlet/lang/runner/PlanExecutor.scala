@@ -150,7 +150,6 @@ class PlanExecutor(
     // connector when `td` is one (same rule as the JVM QueryExecutor)
     val parts = u.schema.fullName.split("\\.").toList
     parts match
-      // `use gpu` / `use cpu` on the wvlet engine switch the device, before connector names
       case device :: Nil
           if WvletEngineSession.isDevice(device) && engineSessionOf(activeConfig).isDefined =>
         // Switch before logging: info doesn't evaluate its message below the INFO level

@@ -31,6 +31,7 @@ jobs:
               - '.github/workflows/test.yml'
               # The Scala.js job smoke-tests the CLI package built by this script
               - '.github/scripts/add-jlink-runtime.sh'
+              - '.github/scripts/cudf-classes.sh'
               - 'project/**'
               - '**.scala'
               - '**.sbt'
@@ -88,9 +89,8 @@ jobs:
         uses: actions/cache@v6
         with:
           path: target/cudf-classes.jar
-          key: cudf-classes-cuda13-v1-${{ steps.cudf.outputs.version }}
+          key: cudf-classes-cuda13-${{ steps.cudf.outputs.version }}-${{ hashFiles('.github/scripts/cudf-classes.sh') }}
       - name: Download cudf and drop its native libraries
-        # After changing .github/scripts/cudf-classes.sh, bump the v1 in the cache key
         if: steps.cudf-cache.outputs.cache-hit != 'true'
         run: .github/scripts/cudf-classes.sh target/cudf-classes.jar
       - name: GPU module test

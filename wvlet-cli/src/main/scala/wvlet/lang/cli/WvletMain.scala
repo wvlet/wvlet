@@ -77,44 +77,45 @@ end WvletMain
 class WvletMain(opts: WvletCliGlobalOption) extends WvletCliCommands:
 
   override protected def installComponent(name: Option[String], classifier: Option[String]): Unit =
-    handleError {
-      name.map(_.toLowerCase) match
-        case None =>
-          JdbcDriver
-            .all
-            .foreach { d =>
-              val jar    = d.installedJar()
-              val status =
-                if Files.isRegularFile(jar) then
-                  s"installed: ${jar}"
-                else if d.isAvailable then
-                  "on the classpath"
-                else
-                  "not installed"
-              println(s"${d.name}\t${d.artifactId} ${d.version}\t${status}")
-            }
-          println(s"${GpuPlugin.name}\t${GpuPlugin.status}")
-        case Some(GpuPlugin.name) =>
-          val jar = GpuPlugin.install(classifier)
-          println(jar)
-        case Some(n) =>
-          if classifier.isDefined then
+    if classifier.isDefined && !name.exists(_.equalsIgnoreCase(GpuPlugin.name)) then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException("--classifier applies only to `wvlet install gpu`")
+    name.map(_.toLowerCase) match
+      case None =>
+        JdbcDriver
+          .all
+          .foreach { d =>
+            val jar    = d.installedJar()
+            val status =
+              if Files.isRegularFile(jar) then
+                s"installed: ${jar}"
+              else if d.isAvailable then
+                "on the classpath"
+              else
+                "not installed"
+            println(s"${d.name}\t${d.artifactId} ${d.version}\t${status}")
+          }
+        println(s"${GpuPlugin.name}\t${GpuPlugin.status}")
+      case Some(GpuPlugin.name) =>
+        val jar = GpuPlugin.install(classifier)
+        println(jar)
+      case Some(n) =>
+        val d = JdbcDriver
+          .find(n)
+          .getOrElse {
             throw StatusCode
               .INVALID_ARGUMENT
-              .newException(s"--classifier applies only to `wvlet install gpu`")
-          val d = JdbcDriver
-            .find(n)
-            .getOrElse {
-              throw StatusCode
-                .INVALID_ARGUMENT
-                .newException(
-                  s"Unknown install target: ${n}. Available: ${(
-                      JdbcDriver.all.map(_.name) :+ GpuPlugin.name
-                    ).mkString(", ")}"
-                )
-            }
-          println(JdbcDriver.install(d))
-    }
+              .newException(
+                s"Unknown install target: ${n}. Available: ${(
+                    JdbcDriver.all.map(_.name) :+ GpuPlugin.name
+                  ).mkString(", ")}"
+              )
+          }
+        println(JdbcDriver.install(d))
+    end match
+
+  end installComponent
 
   @command(description = "Start the wvlet server and its web UI")
   def server(serverConfig: WvletServerConfig): Unit =
