@@ -21,9 +21,13 @@ import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.WorkEnv
 
 class TrinoCastTypeTest extends UniTest:
-  private def generateSQL(wv: String, dbType: DBType): String =
+  private def generateSQL(wv: String, dbType: DBType): String = generate(
+    CompilationUnit.fromWvletString(wv),
+    dbType
+  )
+
+  private def generate(unit: CompilationUnit, dbType: DBType): String =
     val compiler = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = dbType))
-    val unit     = CompilationUnit.fromWvletString(wv)
     val result   = compiler.compileSingleUnit(unit)
     GenSQL.generateSQL(unit)(using result.context)
 
@@ -45,4 +49,11 @@ class TrinoCastTypeTest extends UniTest:
         |select a = [x]::array[string]
         |""".stripMargin
     generateSQL(q, DBType.DuckDB).replaceAll("\\s+", " ") shouldContain "as string[])"
+  }
+
+  test("should keep a row field named string on Trino") {
+    val q = "select cast(row(1, 'a') as row(string bigint, s string))"
+    val trino =
+      generate(CompilationUnit.fromSqlString(q), DBType.Trino).replaceAll("\\s+", " ")
+    trino shouldContain "row(string bigint,s varchar)"
   }

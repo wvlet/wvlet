@@ -2685,7 +2685,8 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
                   rowToStruct
             case DBType.Trino =>
               // Trino has no string type, also inside array(...), map(...), and row(...)
-              generic.replaceAll("(?i)\\bstring\\b", "varchar")
+              // Skip a row field name: a quoted name, or a word followed by another word (the field type)
+              generic.replaceAll("(?i)(?<![\\w\"])string\\b(?![\"\\w]|\\s*[\\w\"])", "varchar")
             case _ =>
               generic
 
