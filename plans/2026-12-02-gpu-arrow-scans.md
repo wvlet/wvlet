@@ -16,7 +16,7 @@
 
 Lane: Standard (a new data path), started on the user's direction; merge is held until Uni releases uni#1282 and uni#1284.
 
-- `GpuConfig.scanFormat` (`WVLET_GPU_SCAN_FORMAT=parquet|arrow`) pins the format. The default stays `parquet` until the measurements say otherwise.
+- `GpuConfig.scanFormat` (`WVLET_GPU_SCAN_FORMAT=parquet|arrow`) pins the format. The default stays `parquet`: Arrow conversion costs host CPU that the device-side reader does not, so Arrow is opt-in.
 - With `arrow`, a cache miss streams the column to cuDF one row group per Arrow record batch, decoded lazily as cuDF pulls bytes, so the host holds about one row group at a time.
 - Cached columns have the same device types in both formats: decimals are cast to the width cuDF's Parquet reader gives (DECIMAL32/64/128 by physical type), so plans and cache bounds don't change.
 - Pieces for long string columns are consecutive row groups of about `pieceBytes`, as with the chunked Parquet reader.
