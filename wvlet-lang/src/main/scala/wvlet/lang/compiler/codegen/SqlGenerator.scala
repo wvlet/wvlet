@@ -33,6 +33,53 @@ import scala.collection.immutable.ListMap
 
 object SqlGenerator:
   /**
+    * Replace the `string` type name with `varchar` in a type expression for Trino, which has no
+    * string type. Scans tokens instead of using regex lookaround, which RE2 on Scala Native
+    * rejects. A row field name is kept: a quoted name, or a word followed by another word (the
+    * field type).
+    */
+  private[codegen] def stringToVarchar(typeExpr: String): String =
+    def isWordChar(c: Char): Boolean = c.isLetterOrDigit || c == '_'
+    val sb                           = new StringBuilder
+    val n                            = typeExpr.length
+    var i                            = 0
+    while i < n do
+      val c = typeExpr.charAt(i)
+      if c == '"' then
+        // Copy a quoted identifier verbatim, including escaped quotes ("")
+        var j      = i + 1
+        var closed = false
+        while j < n && !closed do
+          if typeExpr.charAt(j) == '"' then
+            if j + 1 < n && typeExpr.charAt(j + 1) == '"' then
+              j += 2
+            else
+              j += 1
+              closed = true
+          else
+            j += 1
+        sb.append(typeExpr.substring(i, j))
+        i = j
+      else if isWordChar(c) then
+        var j = i
+        while j < n && isWordChar(typeExpr.charAt(j)) do
+          j += 1
+        val word = typeExpr.substring(i, j)
+        var k    = j
+        while k < n && typeExpr.charAt(k).isWhitespace do
+          k += 1
+        val isFieldName = k < n && (isWordChar(typeExpr.charAt(k)) || typeExpr.charAt(k) == '"')
+        if word.equalsIgnoreCase("string") && !isFieldName then
+          sb.append("varchar")
+        else
+          sb.append(word)
+        i = j
+      else
+        sb.append(c)
+        i += 1
+    sb.result()
+
+  /**
     * Stdlib member methods that lower to SQL operators (`x.like(p)` -> `x like p`) when the call
     * reaches codegen un-inlined. Kept in sync with the operator-shaped defs in
     * wvlet-stdlib/module/standard
@@ -2685,8 +2732,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
                   rowToStruct
             case DBType.Trino =>
               // Trino has no string type, also inside array(...), map(...), and row(...)
-              // Skip a row field name: a quoted name, or a word followed by another word (the field type)
-              generic.replaceAll("(?i)(?<![\\w\"])string\\b(?![\"\\w]|\\s*[\\w\"])", "varchar")
+              SqlGenerator.stringToVarchar(generic)
             case _ =>
               generic
 
