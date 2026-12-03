@@ -2614,8 +2614,11 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
             val sqlType = DataType.toSQLType(f.value.dataType, dbType)
             group(text(f.name) + ws + sqlType)
           }
-        text("cast") + paren(cl(fields)) + wsOrNL + text("as") + ws + text("row") +
-          paren(cl(schema))
+        text("cast") +
+          paren(
+            text("row") + paren(cl(fields)) + wsOrNL + text("as") + ws + text("row") +
+              paren(cl(schema))
+          )
       case s: StructValue =>
         val fields = s
           .fields
