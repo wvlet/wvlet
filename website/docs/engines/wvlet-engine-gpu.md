@@ -36,19 +36,20 @@ TPC-H at scale factor 10 on one NVIDIA DGX Spark (GB10, 128 GB of memory shared 
 - All 22 queries offload joins and aggregations to the GPU; the window parts of q2 and q17, and a cross join in q2, stay on the CPU.
 - Each Wvlet row shares a JVM with its DuckDB run, uses the DuckDB settings and declared keys of the [performance page](wvlet-engine-performance.md#how-it-is-measured), and includes reading every result row.
 - The Sirius row is one round from Python with DuckDB's default settings and excludes fetching the rows, so compare it only roughly.
-- These are hot runs: the first query that reads a column pays the Parquet decode and the copy to the device. The first runs of the 22 queries take 8.8–8.9 s in total, against 3.9–4.0 s for DuckDB's.
+- These are hot runs: the first query that reads a column pays the Parquet decode and the copy to the device. See [first runs](#first-runs) below.
 - See [examples/dgx-spark](https://github.com/wvlet/wvlet/tree/main/examples/dgx-spark) for per-query times, SF100 results, and how each optimization changed them.
 
-Pinning `WVLET_GPU_SCAN_FORMAT=arrow` makes the CPU decode Parquet and hand columns to cudf. It fills the cache faster for most tables, but not for the largest one, lineitem. Same harness and data, 2 rounds on 2026-12-03:
+### First runs
 
-| | `parquet` (default) | `arrow` |
-| --- | ---: | ---: |
-| First runs of the 22 queries (s) | 9.7–9.9 | 6.6–6.7 |
-| Hot runs, total of medians (s) | 0.71–0.72 | 0.70 |
-| q1 first run (s) | 3.2–3.3 | 3.6–3.8 |
+A first run fills the GPU column cache, so its time depends on how columns reach the GPU (`WVLET_GPU_SCAN_FORMAT`). Same harness as above, 2 rounds on 2026-12-03, each first-run total adding up the 22 queries' first run. Hot runs here are medians of 3 runs rather than 7, so they differ slightly from the table above:
 
-- Hot runs don't change: by then every column is in the cache.
-- q1 reads most of lineitem's columns, so its first run is slower with Arrow. Arrow also spends CPU time that cudf's reader leaves free, which is why the default stays `parquet`.
+| Wvlet engine + GPU, scan format | First runs (s) | DuckDB first runs, same harness (s) | Hot runs (s) |
+| --- | ---: | ---: | ---: |
+| `parquet` (default): cudf decodes on the GPU | 9.7–9.9 | 3.9–4.0 | 0.71–0.72 |
+| `arrow`: the CPU decodes, cudf loads Arrow | 6.6–6.7 | 4.0 | 0.70 |
+
+- First runs are slower than DuckDB's with either format, because filling the cache costs more than one CPU scan; from the second run on, the GPU is faster.
+- Arrow fills the cache faster for most tables but not for the largest one, lineitem, so q1's first run is slower with it (3.6–3.8 s against 3.2–3.3 s). It also spends CPU time that cudf's reader leaves free, which is why the default stays `parquet`.
 
 ## Limits
 
