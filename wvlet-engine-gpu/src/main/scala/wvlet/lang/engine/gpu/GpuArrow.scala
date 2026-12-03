@@ -58,6 +58,17 @@ object GpuArrow:
             .fromParquet(pf.schema, binaryAsString = true)
             .field(name)
             .filter(a => supported(a.tpe))
+            .map(a =>
+              // Decimals keep their stored width (decimal32/64), as cudf's Parquet reader does,
+              // rather than widening to decimal128 and casting back on the device
+              (a.tpe, p.physicalType) match
+                case (ArrowType.Decimal(precision, scale, _), PhysicalType.INT32) =>
+                  a.copy(tpe = ArrowType.Decimal(precision, scale, 32))
+                case (ArrowType.Decimal(precision, scale, _), PhysicalType.INT64) =>
+                  a.copy(tpe = ArrowType.Decimal(precision, scale, 64))
+                case _ =>
+                  a
+            )
         catch
           case _: Exception =>
             None
