@@ -24,6 +24,7 @@ import wvlet.uni.cloud.arrow.ArrowField
 import wvlet.uni.cloud.arrow.ArrowSchema
 import wvlet.uni.cloud.arrow.ArrowType
 import wvlet.uni.cloud.arrow.ArrowWriteOptions
+import wvlet.uni.cloud.parquet.Parquet
 import wvlet.uni.cloud.parquet.ParquetField
 import wvlet.uni.cloud.parquet.ParquetFile
 import wvlet.uni.cloud.parquet.ParquetReadOptions
@@ -102,7 +103,63 @@ object GpuArrow:
     * The column `name` of the open file `pf`, from the row groups `groups`, as one device column
     * (concatenated when cudf returns several tables). The caller closes it.
     */
-  def readColumn(pf: ParquetFile, name: String, groups: IndexedSeq[Int]): ColumnVector =
+  def readColumn(
+      pf: ParquetFile,
+      path: String,
+      name: String,
+      groups: IndexedSeq[Int]
+  ): ColumnVector =
+    // Uni decodes on the host, so contiguous slices of the row groups stream to cudf in parallel,
+    // each slice from its own file handle and thread
+    val k      = math.min(parallelism, groups.size)
+    val slices = (0 until k).map(i => groups.slice(i * groups.size / k, (i + 1) * groups.size / k))
+    val tables =
+      if k <= 1 then
+        readTables(pf, name, groups)
+      else
+        val futures = slices.map { slice =>
+          pool.submit(() =>
+            val f = Parquet.open(path)
+            try readTables(f, name, slice)
+            finally f.close()
+          )
+        }
+        val done = ArrayBuffer.empty[Table]
+        var err  = Option.empty[Throwable]
+        futures.foreach { fu =>
+          try
+            done ++= fu.get()
+          catch
+            case e: java.util.concurrent.ExecutionException =>
+              err = err.orElse(Some(e.getCause))
+        }
+        err.foreach { e =>
+          done.foreach(_.close())
+          throw e
+        }
+        done.toSeq
+    try
+      val cv =
+        tables.size match
+          case 0 =>
+            throw IllegalStateException(s"No rows read from column ${name}")
+          case 1 =>
+            tables.head.getColumn(0).incRefCount()
+          case _ =>
+            ColumnVector.concatenate(tables.map(_.getColumn(0))*)
+      parquetDecimalType(pf, name) match
+        case Some(d) if cv.getType != d =>
+          try cv.castTo(d)
+          finally cv.close()
+        case _ =>
+          cv
+    finally
+      tables.foreach(_.close())
+
+  end readColumn
+
+  /** The tables cudf reads from the Arrow stream of `groups`, which the caller closes */
+  private def readTables(pf: ParquetFile, name: String, groups: IndexedSeq[Int]): Seq[Table] =
     val tables = ArrayBuffer.empty[Table]
     val source = StreamProvider(stream(pf, name, groups))
     try
@@ -114,25 +171,27 @@ object GpuArrow:
           t = reader.getNextIfAvailable()
       finally
         reader.close()
-      val cv =
-        tables.size match
-          case 0 =>
-            throw IllegalStateException(s"No rows read from column ${name}")
-          case 1 =>
-            tables.head.getColumn(0).incRefCount()
-          case _ =>
-            ColumnVector.concatenate(tables.map(_.getColumn(0)).toSeq*)
-      parquetDecimalType(pf, name) match
-        case Some(d) if cv.getType != d =>
-          try cv.castTo(d)
-          finally cv.close()
-        case _ =>
-          cv
+      tables.toSeq
+    catch
+      case e: Throwable =>
+        tables.foreach(_.close())
+        throw e
     finally
-      tables.foreach(_.close())
       source.close()
 
-  end readColumn
+  private val parallelism = Runtime.getRuntime.availableProcessors()
+
+  private lazy val pool = java
+    .util
+    .concurrent
+    .Executors
+    .newFixedThreadPool(
+      parallelism,
+      r =>
+        val t = Thread(r, "gpu-arrow-scan")
+        t.setDaemon(true)
+        t
+    )
 
   /**
     * The Arrow stream of column `name` of `pf` over the row groups `groups`: the schema, then one

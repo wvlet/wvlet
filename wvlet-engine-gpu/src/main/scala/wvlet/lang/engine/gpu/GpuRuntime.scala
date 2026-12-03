@@ -631,7 +631,7 @@ class GpuColumnCache(
   private def readWhole(f: File, name: String): ColumnVector =
     arrowFile(f, name) match
       case Some(pf) =>
-        try GpuArrow.readColumn(pf, name, pf.rowGroups.indices)
+        try GpuArrow.readColumn(pf, f.getPath, name, pf.rowGroups.indices)
         finally pf.close()
       case None =>
         readWholeParquet(f, name)
@@ -646,13 +646,13 @@ class GpuColumnCache(
   private def readPieces(f: File, name: String): IndexedSeq[ColumnVector] =
     arrowFile(f, name) match
       case Some(pf) =>
-        try arrowPieces(pf, name)
+        try arrowPieces(pf, f.getPath, name)
         finally pf.close()
       case None =>
         readPiecesParquet(f, name)
 
   /** Consecutive row groups of about `pieceBytes` of the column's uncompressed data per piece */
-  private def arrowPieces(pf: ParquetFile, name: String): IndexedSeq[ColumnVector] =
+  private def arrowPieces(pf: ParquetFile, path: String, name: String): IndexedSeq[ColumnVector] =
     val sizes = pf
       .rowGroups
       .map(_.columns.find(_.path == Seq(name)).map(_.totalUncompressedSize).getOrElse(0L))
@@ -671,7 +671,7 @@ class GpuColumnCache(
     if start < sizes.size then
       groups += (start until sizes.size)
     val pieces = groups.result()
-    GpuPlans.buildAll(pieces.size)(i => GpuArrow.readColumn(pf, name, pieces(i)))
+    GpuPlans.buildAll(pieces.size)(i => GpuArrow.readColumn(pf, path, name, pieces(i)))
 
   private def readPiecesParquet(f: File, name: String): IndexedSeq[ColumnVector] =
     val opts = ParquetOptions.builder().includeColumn(name).build()

@@ -58,10 +58,14 @@ class GpuScanFormatTest extends UniTest:
         finally pf.close()
       var tp = 0.0
       var ta = 0.0
+      var th = 0.0
       names.foreach { name =>
+        // Read the file once first, so neither format pays for cold file reads
+        drain(path, name)
         // A fresh cache per read: each load decodes the column
         val (p, msP) = timed(cache(GpuScanFormat.Parquet).column(path, name))
         val (a, msA) = timed(cache(GpuScanFormat.Arrow).column(path, name))
+        val (_, msH) = timed(drain(path, name))
         try
           (t, name, a.getType) shouldBe (t, name, p.getType)
           a.getRowCount shouldBe p.getRowCount
@@ -74,16 +78,37 @@ class GpuScanFormatTest extends UniTest:
         finally
           a.close()
           p.close()
-        debug(f"${t}.${name}: parquet ${msP}%.1f ms, arrow ${msA}%.1f ms")
+        info(
+          f"${t}.${name}: parquet ${msP}%.1f ms, arrow ${msA}%.1f ms (host decode and encode ${msH}%.1f ms)"
+        )
         tp += msP
         ta += msA
+        th += msH
       }
-      info(f"${t}: parquet ${tp}%.0f ms, arrow ${ta}%.0f ms (${names.size} columns)")
+      info(
+        f"${t}: parquet ${tp}%.0f ms, arrow ${ta}%.0f ms (host ${th}%.0f ms, ${names.size} columns)"
+      )
       parquetMs += tp
       arrowMs += ta
     }
     info(f"All columns: parquet ${parquetMs}%.0f ms, arrow ${arrowMs}%.0f ms")
   }
+
+  /** The Arrow stream of a column, read on the host only */
+  private def drain(path: String, name: String): Long =
+    val pf = Parquet.open(path)
+    try
+      val in  = GpuArrow.stream(pf, name, pf.rowGroups.indices)
+      val buf = new Array[Byte](1 << 20)
+      var n   = 0L
+      var k   = in.read(buf)
+      while k >= 0 do
+        n += k
+        k = in.read(buf)
+      in.close()
+      n
+    finally
+      pf.close()
 
   private def using[A <: AutoCloseable, B](a: A)(f: A => B): B =
     try f(a)
