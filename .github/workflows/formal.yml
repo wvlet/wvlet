@@ -34,6 +34,7 @@ on:
       - 'wvlet-engine/src/main/scala/wvlet/lang/engine/plan/Planner.scala'
       - 'wvlet-engine/.jvm/src/test/resources/wvlet/lang/engine/runtime/**'
       - 'wvlet-engine/.jvm/src/test/resources/wvlet/lang/engine/join-key-filter-traces.json'
+      - 'wvlet-engine/.jvm/src/test/resources/wvlet/lang/engine/catalog/log-catalog-traces.json'
   push:
     branches:
       - main
@@ -48,6 +49,7 @@ on:
       - 'wvlet-lang/.jvm/src/test/resources/wvlet/lang/compiler/lookup/**'
       - 'wvlet-engine/.jvm/src/test/resources/wvlet/lang/engine/runtime/**'
       - 'wvlet-engine/.jvm/src/test/resources/wvlet/lang/engine/join-key-filter-traces.json'
+      - 'wvlet-engine/.jvm/src/test/resources/wvlet/lang/engine/catalog/log-catalog-traces.json'
   workflow_dispatch:
 
 jobs:
@@ -158,3 +160,8 @@ jobs:
           lake exe aggregate-windows-traces
           git diff --exit-code -- ../wvlet-engine/.jvm/src/test/resources/wvlet/lang/engine/runtime/aggregate-windows-traces.json \
             || (echo "::error::The aggregate windows conformance fixture is stale. Run 'cd formal && lake exe aggregate-windows-traces' and commit the result." && exit 1)
+      - name: Check L-Store catalog conformance fixture freshness
+        run: |
+          lake exe log-catalog-traces
+          git diff --exit-code -- ../wvlet-engine/.jvm/src/test/resources/wvlet/lang/engine/catalog/log-catalog-traces.json \
+            || (echo "::error::The L-Store catalog conformance fixture is stale. Run 'cd formal && lake exe log-catalog-traces' and commit the result." && exit 1)

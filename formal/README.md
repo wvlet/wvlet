@@ -42,6 +42,10 @@ Machine-checked models of Wvlet behavior where example-based tests sample poorly
   the correlation keys, left-joined to the outer input, with the value over no rows (`count` = 0)
   for the unmatched outer rows, gives every outer row SQL's value, NULL keys included. A select item
   without an aggregate call gives unmatched outer rows NULL.
+- L-Store's log catalog (the plan `plans/2026-12-01-log-structured-catalog.md`, code to come in
+  `wvlet-lstore`): a read at N of rows kept with `added_seq` / `removed_seq` equals replaying
+  batches 1..N, under create, drop, rename, and recreate of a name; the group committer's record,
+  replayed without validation, equals committing its transactions one by one; appends commute.
 
 Lean cannot verify Scala directly: a proof covers the code only as far as the replayed
 fixtures agree with it.
@@ -67,6 +71,7 @@ lake exe pushdown-filter-traces # regenerate the filter pushdown conformance fix
 lake exe not-in-traces      # regenerate the NOT IN conformance fixture
 lake exe join-key-filter-traces # regenerate the join-key filter conformance fixture
 lake exe factor-or-traces   # regenerate the OR factoring conformance fixture
+lake exe log-catalog-traces # regenerate the L-Store catalog conformance fixture
 ```
 
 ## Layout
@@ -135,6 +140,9 @@ lake exe factor-or-traces   # regenerate the OR factoring conformance fixture
 | `WvletFormal/WindowFilter/Rule.lean` | `part`: a window partition; `window`: each row with a value of its partition; `Determined`: one value per partition key | `push`: a determined filter commutes with the window; `pushImplied`: a determined filter implied by another may run below; `split_changes`: one that splits a partition can't |
 | `WvletFormal/SemiAntiProbe/Rule.lean` | `fused`: the left rows with a right row satisfying the EXISTS's condition `m` and none satisfying the NOT EXISTS's `e`, in one pass over the right rows | `anti_semi_eq`: an anti join over a semi join of the same right rows, each filtered by a condition over the right columns (`q`, `p`), keeps the rows `fused` keeps with `q and on₁` and `p and on₂`, in order, duplicates included; `semi_anti_eq`: so does the other nesting. Gap: the engine's plan matching (the same source and keys, column ids across the two scans, the union of their columns and row-group filters) is not modeled |
 | `WvletFormal/SemiAntiProbe/Traces.lean`, `SemiAntiProbeTraces.lean` | — | exports the one-probe EXISTS / NOT EXISTS conformance fixture |
+| `WvletFormal/LogCatalog/Visibility.lean` | `Row`: a version with `added` / `removed` seq; `RelOp`: `put`, `del` (every live version of a key), `upd` (replace a live key's value); `applyV`: an operation at a seq on the versions; `read`: the versions visible at N; `Snap` / `applyS`: the snapshot reference | `read_replay`: the versioned rows of any log, read at N, equal the snapshot after replaying batches 1..N, including operations that cancel each other in one batch, removals of keys that are not live, and keys put twice; `live_applyV`: the versions not removed follow the snapshot; `read_applyV`: an operation at a later seq never changes a read |
+| `WvletFormal/LogCatalog/Commit.lean` | the catalog's tables and files; `create`, `drop`, `rename`, `append` with their conditions; ids `(seq, transaction, ordinal)` over accepted transactions; `validateBatch`: the committer's record; `replayRecord`: a follower; `serial`: one transaction at a time | `commit_eq_serial`: replaying the record equals committing its transactions one by one; `record_valid`: every transaction of the record passes against its predecessors in the record; `appends_commute`: two append-only transactions are accepted alike in either order and give the same tables and files per table; `catalog_read_replay`: the versioned catalog of a log of records, read at N, is the catalog after records 1..N |
+| `WvletFormal/LogCatalog/Traces.lean`, `LogCatalogTraces.lean` | — | exports the L-Store catalog conformance fixture |
 
 ## Keeping the model and the code in sync
 
@@ -282,6 +290,16 @@ behavior as traces:
   window) and over i's group. `AggregateWindowsConformanceTest` (engineJVM) runs each query with
   `aggregate_windows` on and off, compares rows with the model and DuckDB, and checks that the rule
   turned min, max, and avg into windows and left the sum, whose two values differ.
+- `lake exe log-catalog-traces` writes
+  `wvlet-engine/.jvm/src/test/resources/wvlet/lang/engine/catalog/log-catalog-traces.json`: 13
+  scenarios (recreate of a dropped name, rename then reuse of the old name, one name created twice
+  in a batch, a create and a drop in one transaction, a transaction rejected as a whole, appends in
+  one batch, a name swap in one transaction, drops of unknown tables) and every choice of three
+  single-op transactions over two batches, with which transactions the committer accepts and the
+  tables and files a read at every seq sees. `LogCatalogConformanceTest` (engineJVM) commits each
+  case on a reference catalog kept in the test sources, compares acceptance and every read (rows
+  sorted by id), and checks that a follower replaying the records reads the same. The real
+  committer and relations replace the reference when `wvlet-lstore` lands.
 - The `Formal` workflow checks the proofs and fails when a committed fixture is stale.
 
 When you change an activity state transition, a coercion rule in `TypeInference`, an operator
@@ -452,3 +470,10 @@ The model proves today's behavior. These are left for follow-ups:
   `ScalarSubqueryEmptyTest` checks it.
 - The local/correlated split of the subquery's WHERE is `Decorrelate.holds_split`'s; the model
   starts from the key pairs and the local conjuncts.
+
+## Known gaps of the L-Store catalog model
+
+- Root adoption (a base of Parquet segments at S plus recent rows with `seq > S` reads like full replay) is not modeled yet.
+- The commit protocol below the record is out of scope: put-if-absent races, lost races replayed and re-validated at `seq + 1`, and `Unknown` results are `LogCommitFaultTest`'s, not the model's.
+- Schemas, `SetSchema`, `RetireFiles` / `RetireAll`, entry files, snapshots, clones, and branches are not modeled; a drop removes the table's row and leaves its files' rows, which the plan does not change either.
+- Transactions refer to tables by id, so a transaction cannot append to a table it creates, and read conditions beyond each operation's own (`save to`'s "no file changed since base") are not modeled.

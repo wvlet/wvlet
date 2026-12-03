@@ -58,3 +58,6 @@ import WvletFormal.SemiAntiProbe.Traces
 import WvletFormal.AggregateWindows.Rule
 import WvletFormal.AggregateWindows.Traces
 import WvletFormal.WindowFilter.Rule
+import WvletFormal.LogCatalog.Visibility
+import WvletFormal.LogCatalog.Commit
+import WvletFormal.LogCatalog.Traces
