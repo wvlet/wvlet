@@ -52,4 +52,10 @@ class MemoryLogStorage extends LogStorage:
       entries = entries.updated(path, copy)
     }
 
+  override def delete(path: String): Unit =
+    LogStorage.checkPath(path)
+    synchronized {
+      entries = entries - path
+    }
+
 end MemoryLogStorage

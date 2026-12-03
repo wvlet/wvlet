@@ -57,6 +57,15 @@ class LocalLogStorageTest extends UniTest:
     }
   }
 
+  test("should delete a path, and ignore a missing one") {
+    withStorage { (_, s) =>
+      s.put("staging/tx", Array[Byte](1))
+      s.delete("staging/tx")
+      s.read("staging/tx") shouldBe None
+      s.delete("staging/tx")
+    }
+  }
+
   test("should list by prefix in order, skipping temporary files") {
     withStorage { (_, s) =>
       for seq <- Seq(3L, 1L, 12L, 2L) do
