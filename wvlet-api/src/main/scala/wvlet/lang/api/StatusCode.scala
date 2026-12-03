@@ -80,11 +80,16 @@ enum StatusCode(statusType: StatusType):
   case QUERY_CANCELLED extends StatusCode(StatusType.UserError)
 
   case TEST_FAILED extends StatusCode(StatusType.UserError)
+  // A log record written by a newer format version, or with an operation tag this build doesn't
+  // know; replay stops rather than skipping it
+  case UNSUPPORTED_LOG_FORMAT extends StatusCode(StatusType.UserError)
 
   case INTERNAL_ERROR extends StatusCode(StatusType.InternalError)
   // A flow activation sink failed to deliver the stage output (e.g. a webhook returned an
   // error status); the stage attempt is retried per its retry policy
   case ACTIVATION_FAILED extends StatusCode(StatusType.InternalError)
+  // A log record failed its checksum or is truncated
+  case CORRUPTED_LOG_RECORD extends StatusCode(StatusType.InternalError)
 
   case RESOURCE_EXHAUSTED extends StatusCode(StatusType.ResourceExhausted)
 
