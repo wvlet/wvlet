@@ -1,0 +1,80 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.engine.gpu
+
+import wvlet.uni.cloud.arrow.Arrow
+import wvlet.uni.cloud.parquet.Parquet
+import wvlet.uni.cloud.parquet.ParquetReadOptions
+import wvlet.uni.test.UniTest
+
+/**
+  * The Arrow streams of Parquet columns that the Arrow scan format loads, checked without a device
+  */
+class GpuArrowTest extends UniTest:
+  private val dataDir = "spec/tpch/data"
+  private val tables  = Seq(
+    "customer",
+    "lineitem",
+    "nation",
+    "orders",
+    "part",
+    "partsupp",
+    "region",
+    "supplier"
+  )
+
+  test("should stream every TPC-H column with the values Parquet holds") {
+    tables.foreach { t =>
+      val pf = Parquet.open(s"${dataDir}/${t}.parquet")
+      try pf
+          .schema
+          .fields
+          .foreach { f =>
+            GpuArrow.arrowField(pf, f.name).isDefined shouldBe true
+            val expected =
+              pf.readBatches(
+                  ParquetReadOptions.default.withColumns(f.name).withBinaryAsString(true)
+                )
+                .flatMap(b => (0 until b.numRows).map(b.columns(0).getValue))
+                .toSeq
+            val in = Arrow.openStream(GpuArrow.stream(pf, f.name, pf.rowGroups.indices))
+            try
+              val actual =
+                in.readBatches().flatMap(b => (0 until b.numRows).map(b.columns(0).getValue)).toSeq
+              in.sawEndOfStream shouldBe true
+              (t, f.name, actual) shouldBe (t, f.name, expected)
+            finally
+              in.close()
+          }
+      finally pf.close()
+    }
+  }
+
+  test("should stream only the given row groups") {
+    val pf = Parquet.open(s"${dataDir}/lineitem.parquet")
+    try
+      val in = Arrow.openStream(GpuArrow.stream(pf, "l_orderkey", IndexedSeq.empty))
+      try in.readBatches().size shouldBe 0
+      finally in.close()
+    finally
+      pf.close()
+  }
+
+  test("should parse the scan format names") {
+    GpuScanFormat.parse("arrow") shouldBe GpuScanFormat.Arrow
+    GpuScanFormat.parse(" Parquet ") shouldBe GpuScanFormat.Parquet
+    intercept[Exception](GpuScanFormat.parse("orc"))
+  }
+
+end GpuArrowTest

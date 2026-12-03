@@ -117,7 +117,11 @@ object GpuAccelerator:
   private[gpu] def sharedCache(config: GpuConfig): GpuColumnCache = synchronized {
     if cache == null then
       val pool = GpuRuntime.init(config)
-      cache = GpuColumnCache((pool * config.cacheFraction).toLong, config.pieceBytes)
+      cache = GpuColumnCache(
+        (pool * config.cacheFraction).toLong,
+        config.pieceBytes,
+        config.scanFormat
+      )
     cache
   }
 
