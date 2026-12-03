@@ -30,6 +30,9 @@ trait RelationView[K, R]:
   /** Visible rows in key order */
   def scan(): Iterator[(K, R)]
 
+  /** Visible rows with a key at or after `key`, in key order */
+  def scanFrom(key: K): Iterator[(K, R)]
+
 /**
   * A relation of the log store: rows with a key, each version carrying the seq that added it and
   * the seq that removed it, so a read at any applied seq sees the rows as of that seq.
@@ -54,16 +57,20 @@ class LogRelation[K, R](val name: String)(using ord: Ordering[K]):
         .iterator
         .flatMap((k, vs) => versionAt(vs, seq).map(v => k -> v.row))
 
+      override def scanFrom(key: K): Iterator[(K, R)] = snapshot
+        .iteratorFrom(key)
+        .flatMap((k, vs) => versionAt(vs, seq).map(v => k -> v.row))
+
   /** Every version of `key`, oldest first */
   def versions(key: K): Seq[RowVersion[R]] = rows.getOrElse(key, Vector.empty)
 
-  /** Replaces the row of `key` from `seq` on */
-  private[lstore] def upsert(key: K, row: R, seq: Long): Unit =
+  /** Replaces the row of `key` from `seq` on. Only the log's applier writes a relation */
+  def upsert(key: K, row: R, seq: Long): Unit =
     val closed = close(rows.getOrElse(key, Vector.empty), seq)
     rows = rows.updated(key, closed :+ RowVersion(seq, Long.MaxValue, row))
 
   /** Removes the row of `key` from `seq` on; a no-op when there is none */
-  private[lstore] def remove(key: K, seq: Long): Unit = rows
+  def remove(key: K, seq: Long): Unit = rows
     .get(key)
     .foreach(vs => rows = rows.updated(key, close(vs, seq)))
 

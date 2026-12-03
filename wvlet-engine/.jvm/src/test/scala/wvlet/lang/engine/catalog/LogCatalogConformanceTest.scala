@@ -13,6 +13,13 @@
  */
 package wvlet.lang.engine.catalog
 
+import wvlet.lang.engine.catalog.lstore.CatalogOp
+import wvlet.lang.engine.catalog.lstore.ColumnDef
+import wvlet.lang.engine.catalog.lstore.DataFile
+import wvlet.lang.engine.catalog.lstore.LogCatalog
+import wvlet.lang.engine.catalog.lstore.LogId
+import wvlet.lang.lstore.CommitResult
+import wvlet.lang.lstore.MemoryLogStorage
 import wvlet.uni.json.JSON
 import wvlet.uni.json.JSON.JSONArray
 import wvlet.uni.json.JSON.JSONBoolean
@@ -25,6 +32,16 @@ import wvlet.uni.test.UniTest
 import scala.io.Source
 import scala.util.Using
 
+/** A catalog operation of the Lean model */
+enum LogOp:
+  case Create(name: String)
+  case Drop(table: LogId)
+  case Rename(table: LogId, name: String)
+  case Append(table: LogId)
+
+/** The tables and files a read at one seq sees, as the model lists them */
+case class CatalogRead(tables: Seq[(LogId, String)], files: Seq[(LogId, LogId)])
+
 /**
   * Replays the traces of the Lean model of the L-Store catalog (formal/, exported by `lake exe
   * log-catalog-traces`). The model proves that a read at N of the versioned rows equals replaying
@@ -32,6 +49,11 @@ import scala.util.Using
   * committing its transactions one by one. For each traced case this test commits the batches,
   * compares which transactions are accepted and what a read at every seq sees, and checks that a
   * follower replaying the records reads the same.
+  *
+  * The model's operations map to [[LogCatalog]]'s: an append adds one file, whose id `(seq, tx, op,
+  * 0)` is the model's `(seq, tx, op)`. The model gives a batch whose transactions all fail a seq
+  * with an empty record; the catalog writes no batch then, so each batch here ends with an empty
+  * transaction, which is always accepted and comes after the others.
   */
 class LogCatalogConformanceTest extends UniTest:
 
@@ -129,25 +151,62 @@ class LogCatalogConformanceTest extends UniTest:
     cases.map(c => str(c("name"))) shouldContain "recreate a dropped name"
   }
 
+  private def toCatalogOp(op: LogOp): CatalogOp =
+    op match
+      case LogOp.Create(name) =>
+        CatalogOp.CreateTable(name, Seq(ColumnDef("id", "long")))
+      case LogOp.Drop(t) =>
+        CatalogOp.DropTable(t)
+      case LogOp.Rename(t, name) =>
+        CatalogOp.RenameTable(t, name)
+      case LogOp.Append(t) =>
+        CatalogOp.AddFiles(t, 1, Seq(DataFile("data/f.parquet", 1, 1)))
+
+  private def read(catalog: LogCatalog, seq: Long): CatalogRead =
+    val view = catalog.at(seq)
+    CatalogRead(
+      view.tables.map((id, row) => id -> row.name).toSeq,
+      view
+        .partitions
+        .map { case ((t, f), _) =>
+          LogId(f.seq, f.tx, f.op) -> t
+        }
+        .toSeq
+    )
+
   test("should commit and read every traced case as the model does") {
     for (c, index) <- cases.zipWithIndex do
       val label    = s"case ${index} (${str(c("name"))})"
       val batches  = arr(c("batches")).map(b => arr(b).map(tx => arr(tx).map(op)))
-      val catalog  = ReferenceLogCatalog()
-      val accepted = batches.map(catalog.commit)
+      val storage  = MemoryLogStorage()
+      val catalog  = LogCatalog.create(storage)
+      val accepted = batches.map { b =>
+        val txs     = b.map(ops => catalog.transaction(ops.map(toCatalogOp)))
+        val results = catalog.commitAll(txs :+ catalog.transaction(Seq.empty))
+        results
+          .init
+          .map {
+            case CommitResult.Committed(_) =>
+              true
+            case CommitResult.Conflict(_) =>
+              false
+            case other =>
+              fail(s"${label}: unexpected ${other}")
+          }
+      }
       val expected = arr(c("accepted")).map(b => arr(b).map(bool))
       if accepted != expected then
         fail(s"${label}: accepted ${accepted}, but the model accepts ${expected}")
 
-      val follower = ReferenceLogCatalog()
-      catalog.log.foreach(follower.replay)
+      val follower = LogCatalog.open(storage)
+      follower.head shouldBe catalog.head
 
       for r <- arr(c("reads")) do
         val (seq, want) = expectedRead(r)
-        val got         = sorted(catalog.read(seq))
+        val got         = sorted(read(catalog, seq))
         if got != sorted(want) then
           fail(s"${label}: the read at ${seq} is ${got}, but the model reads ${sorted(want)}")
-        sorted(follower.read(seq)) shouldBe got
+        sorted(read(follower, seq)) shouldBe got
   }
 
 end LogCatalogConformanceTest

@@ -1,0 +1,590 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.engine.catalog.lstore
+
+import wvlet.lang.api.StatusCode
+import wvlet.lang.engine.catalog.lstore.CatalogCondition.*
+import wvlet.lang.engine.catalog.lstore.CatalogOp.*
+import wvlet.lang.lstore.CommitRules
+import wvlet.lang.lstore.LogApplier
+import wvlet.lang.lstore.LogBatch
+import wvlet.lang.lstore.LogTransaction
+import wvlet.lang.lstore.LogValue
+import wvlet.lang.lstore.LogValue.*
+
+/** A catalog state that operations write: the relations at a seq, or a commit's overlay */
+private[lstore] trait CatalogStore extends CatalogReader:
+  def setName(name: String, id: Option[LogId]): Unit
+  def setTable(id: LogId, row: Option[TableRow]): Unit
+  def setColumns(id: LogId, version: Int, columns: Seq[(Int, ColumnRow)]): Unit
+  def setChange(id: LogId, change: TableChange): Unit
+  def setFile(id: LogId, file: FileId, row: Option[PartitionRow]): Unit
+  def addTombstone(id: LogId, file: FileId): Unit
+  def setSnapshot(name: String, row: SnapshotRow): Unit
+  def addCommit(txId: String, row: CommitRow): Unit
+
+/** Writes the relations at `seq` while the applier replays its batch; reads see those writes */
+private class RelationStore(relations: CatalogRelations, seq: Long)
+    extends CatalogView(relations, seq)
+    with CatalogStore:
+  override def setName(name: String, id: Option[LogId]): Unit =
+    id match
+      case Some(i) =>
+        relations.names.upsert(name, i, seq)
+      case None =>
+        relations.names.remove(name, seq)
+
+  override def setTable(id: LogId, row: Option[TableRow]): Unit =
+    row match
+      case Some(r) =>
+        relations.tables.upsert(id, r, seq)
+      case None =>
+        relations.tables.remove(id, seq)
+
+  override def setColumns(id: LogId, version: Int, columns: Seq[(Int, ColumnRow)]): Unit = columns
+    .foreach((c, row) => relations.columns.upsert((id, version, c), row, seq))
+
+  override def setChange(id: LogId, change: TableChange): Unit = relations
+    .changes
+    .upsert(id, change, seq)
+
+  override def setFile(id: LogId, file: FileId, row: Option[PartitionRow]): Unit =
+    row match
+      case Some(r) =>
+        relations.partitions.upsert((id, file), r, seq)
+      case None =>
+        relations.partitions.remove((id, file), seq)
+
+  override def addTombstone(id: LogId, file: FileId): Unit = relations
+    .tombstones
+    .upsert((id, file), true, seq)
+
+  override def setSnapshot(name: String, row: SnapshotRow): Unit = relations
+    .snapshots
+    .upsert(name, row, seq)
+
+  override def addCommit(txId: String, row: CommitRow): Unit = relations
+    .commits
+    .upsert(txId, row, seq)
+
+end RelationStore
+
+/**
+  * The state a commit validates against: a view at the base seq plus the changes of the
+  * transactions accepted before, kept as small immutable deltas so that a trial is cheap to fork
+  */
+private class Overlay(base: CatalogView) extends CatalogStore:
+  private var names     = Map.empty[String, Option[LogId]]
+  private var tables    = Map.empty[LogId, Option[TableRow]]
+  private var columns   = Map.empty[(LogId, Int), Seq[(Int, ColumnRow)]]
+  private var changes   = Map.empty[LogId, TableChange]
+  private var files     = Map.empty[LogId, Map[FileId, Option[PartitionRow]]]
+  private var tombs     = Set.empty[(LogId, FileId)]
+  private var snapshots = Map.empty[String, SnapshotRow]
+  private var txIds     = Set.empty[String]
+
+  def fork(): Overlay =
+    val o = Overlay(base)
+    o.names = names
+    o.tables = tables
+    o.columns = columns
+    o.changes = changes
+    o.files = files
+    o.tombs = tombs
+    o.snapshots = snapshots
+    o.txIds = txIds
+    o
+
+  override def tableId(name: String): Option[LogId] = names.getOrElse(name, base.tableId(name))
+  override def table(id: LogId): Option[TableRow]   = tables.getOrElse(id, base.table(id))
+
+  override def ownColumns(id: LogId, version: Int): Seq[(Int, ColumnRow)] = columns.getOrElse(
+    (id, version),
+    base.ownColumns(id, version)
+  )
+
+  override def change(id: LogId): Option[TableChange] = changes.get(id).orElse(base.change(id))
+
+  override def ownFiles(id: LogId, from: FileId): Iterator[(FileId, PartitionRow)] =
+    files.get(id) match
+      case None =>
+        base.ownFiles(id, from)
+      case Some(delta) =>
+        val kept  = base.ownFiles(id, from).filterNot((f, _) => delta.contains(f))
+        val added = delta
+          .iterator
+          .collect {
+            case (f, Some(p)) if summon[Ordering[FileId]].gteq(f, from) =>
+              f -> p
+          }
+        kept ++ added.toSeq.sortBy(_._1)
+
+  override def tombstoned(id: LogId, file: FileId): Boolean =
+    tombs.contains((id, file)) || base.tombstoned(id, file)
+
+  override def snapshot(name: String): Option[SnapshotRow] = snapshots
+    .get(name)
+    .orElse(base.snapshot(name))
+
+  override def committed(txId: String): Boolean = txIds.contains(txId) || base.committed(txId)
+  override def past(seq: Long): CatalogView     = base.past(seq)
+
+  override def setName(name: String, id: Option[LogId]): Unit    = names += name     -> id
+  override def setTable(id: LogId, row: Option[TableRow]): Unit  = tables += id      -> row
+  override def setChange(id: LogId, change: TableChange): Unit   = changes += id     -> change
+  override def addTombstone(id: LogId, file: FileId): Unit       = tombs += ((id, file))
+  override def setSnapshot(name: String, row: SnapshotRow): Unit = snapshots += name -> row
+  override def addCommit(txId: String, row: CommitRow): Unit     = txIds += txId
+  override def setColumns(id: LogId, v: Int, cs: Seq[(Int, ColumnRow)]) = columns += (id, v) -> cs
+
+  override def setFile(id: LogId, file: FileId, row: Option[PartitionRow]): Unit =
+    files += id -> (files.getOrElse(id, Map.empty) + (file -> row))
+
+end Overlay
+
+/**
+  * What catalog operations and conditions mean. Commit-time validation and replay run the same
+  * code, on an [[Overlay]] and on the relations, so a follower's state equals the committer's.
+  */
+object CatalogSemantics:
+  /** The deepest chain of clones; a deeper clone has to copy its ancestor's files */
+  val maxCloneDepth = 8
+
+  /** The `commits` kind of a transaction: its operations' names, in order and without repeats */
+  def kind(tx: LogTransaction): String = tx
+    .operations
+    .map(op => CatalogCodec.decode(op).opName)
+    .distinct
+    .mkString(",")
+
+  /**
+    * Applies transaction `txIndex` of the batch at `seq` to `store` operation by operation, each
+    * validated against the state the earlier ones left. Returns why it can't commit; `store` may
+    * then hold part of it.
+    */
+  def applyTx(
+      store: CatalogStore,
+      seq: Long,
+      txIndex: Int,
+      tx: LogTransaction,
+      timeMillis: Long
+  ): Option[String] =
+    val ops    = tx.operations.map(CatalogCodec.decode)
+    val failed = ops
+      .zipWithIndex
+      .iterator
+      .flatMap((op, ord) => applyOp(store, seq, txIndex, ord, op).map(r => s"${op.opName}: ${r}"))
+      .nextOption()
+    if failed.isEmpty then
+      store.addCommit(tx.txId, CommitRow(seq, tx.author, kind(tx), timeMillis))
+    failed
+
+  /** Why a condition of `tx` fails on `store`, the state just before the transaction */
+  def checkConditions(store: CatalogReader, tx: LogTransaction): Option[String] =
+    if store.committed(tx.txId) then
+      Some(s"transaction ${tx.txId} is already committed")
+    else
+      tx.conditions.map(CatalogCodec.decode).iterator.flatMap(check(store, _)).nextOption()
+
+  private def check(store: CatalogReader, c: CatalogCondition): Option[String] =
+    c match
+      case NoFileChangeSince(t, base) =>
+        lost(store, t).orElse(
+          fileChangeSince(store, t, base).map(s =>
+            s"the files of table ${t} changed at seq ${s}, after its base ${base}"
+          )
+        )
+      case NoMatchingFileSince(t, base, predicate) =>
+        lost(store, t).orElse(
+          fileChangeSince(store, t, base).flatMap { _ =>
+            store
+              .ownFiles(t, FileId.after(base))
+              .find((_, p) => mayMatch(p.file, predicate))
+              .map((f, _) =>
+                s"file ${f} added to table ${t} at seq ${f.seq}, after its base ${base}, may match"
+              )
+          }
+        )
+
+  private def lost(store: CatalogReader, t: LogId): Option[String] =
+    if t.isRelative || store.table(t).isEmpty then
+      Some(s"table ${t} doesn't exist")
+    else
+      None
+
+  /** The seq of the table's last file change, when it is after `base` */
+  private def fileChangeSince(store: CatalogReader, t: LogId, base: Long): Option[Long] = store
+    .change(t)
+    .map(_.lastFileChangeSeq)
+    .filter(_ > base)
+
+  /** Whether a file can hold a row in every range of `predicate`; unknown statistics can */
+  def mayMatch(file: DataFile, predicate: Seq[ColumnRange]): Boolean = predicate.forall { r =>
+    file.stats.find(_.columnId == r.columnId) match
+      case None =>
+        true
+      case Some(s) if file.rows > 0 && s.nulls >= file.rows =>
+        false
+      case Some(s) =>
+        !(below(s.max, r.lo) || below(r.hi, s.min))
+  }
+
+  // Whether a < b is known; an open or unknown side is never below
+  private def below(a: LogValue, b: LogValue): Boolean =
+    (a, b) match
+      case (LongValue(x), LongValue(y)) =>
+        x < y
+      case (DoubleValue(x), DoubleValue(y)) =>
+        x < y
+      case (LongValue(x), DoubleValue(y)) =>
+        x.toDouble < y
+      case (DoubleValue(x), LongValue(y)) =>
+        x < y.toDouble
+      case (StringValue(x), StringValue(y)) =>
+        x < y
+      case (BoolValue(x), BoolValue(y)) =>
+        !x && y
+      case _ =>
+        false
+
+  private val widenings: Set[(String, String)] = Set(
+    "int"     -> "long",
+    "int"     -> "bigint",
+    "integer" -> "long",
+    "integer" -> "bigint",
+    "int"     -> "double",
+    "integer" -> "double",
+    "long"    -> "double",
+    "bigint"  -> "double",
+    "float"   -> "double",
+    "real"    -> "double"
+  )
+
+  /** Whether a column of type `from` can be read as `to` */
+  def widens(from: String, to: String): Boolean =
+    val (f, t) = (from.toLowerCase, to.toLowerCase)
+    f == t || widenings.contains(f -> t)
+
+  /** Why a data file path can't be in the catalog: it must stay inside the catalog's folder */
+  def checkFilePath(path: String): Option[String] =
+    val segments = path.split('/')
+    if path.isEmpty || path.startsWith("/") || path.contains('\\') || path.contains(':') ||
+      segments.exists(s => s.isEmpty || s == "." || s == "..")
+    then
+      Some(s"invalid data file path '${path}': it must be relative to the catalog")
+    else
+      None
+
+  private def applyOp(
+      store: CatalogStore,
+      seq: Long,
+      tx: Int,
+      ord: Int,
+      op: CatalogOp
+  ): Option[String] =
+    def resolve(t: LogId): Either[String, LogId] =
+      if !t.isRelative then
+        Right(t)
+      else if t.ord < ord then
+        Right(LogId(seq, tx, t.ord))
+      else
+        Left(s"operation ${t.ord} is not before operation ${ord}")
+
+    def live(t: LogId): Either[String, (LogId, TableRow)] = resolve(t).flatMap(id =>
+      store.table(id).map(id -> _).toRight(s"table ${id} doesn't exist")
+    )
+
+    def free(name: String): Either[String, Unit] =
+      if name.isEmpty then
+        Left("the name is empty")
+      else
+        store.tableId(name).map(id => s"table ${id} has the name '${name}'").toLeft(())
+
+    def touch(id: LogId, files: Boolean): Unit =
+      val last = store.change(id).map(_.lastFileChangeSeq).getOrElse(seq)
+      store.setChange(
+        id,
+        TableChange(
+          seq,
+          if files then
+            seq
+          else
+            last
+        )
+      )
+
+    val result: Either[String, Unit] =
+      op match
+        case CreateTable(name, cols) =>
+          for
+            _ <- free(name)
+            _ <- distinctNames(cols.map(_.name))
+          yield
+            val id = LogId(seq, tx, ord)
+            store.setName(name, Some(id))
+            store.setTable(id, Some(TableRow(name, 1, cols.size)))
+            store.setColumns(
+              id,
+              1,
+              cols.zipWithIndex.map((c, i) => i -> ColumnRow(c.name, c.dataType))
+            )
+            touch(id, files = true)
+        case DropTable(t) =>
+          live(t).map { (id, row) =>
+            store.setTable(id, None)
+            store.setName(row.name, None)
+            touch(id, files = false)
+          }
+        case RenameTable(t, name) =>
+          for
+            (id, row) <- live(t)
+            _         <- free(name)
+          yield
+            store.setName(row.name, None)
+            store.setName(name, Some(id))
+            store.setTable(id, Some(row.copy(name = name)))
+            touch(id, files = false)
+        case SetSchema(t, baseVersion, cols) =>
+          for
+            (id, row) <- live(t)
+            _         <- Either.cond(
+              row.schemaVersion == baseVersion,
+              (),
+              s"table ${id} is at schema version ${row.schemaVersion}, not ${baseVersion}"
+            )
+            _       <- distinctNames(cols.map(_.name))
+            columns <-
+              val current = store.columns(id, row.schemaVersion).toMap
+              var next    = row.nextColumnId
+              val out     = cols.map {
+                case SchemaColumn(None, name, tpe) =>
+                  next += 1
+                  Right((next - 1) -> ColumnRow(name, tpe))
+                case SchemaColumn(Some(c), name, tpe) =>
+                  current.get(c) match
+                    case None =>
+                      Left(s"column ${c} isn't in schema version ${row.schemaVersion}")
+                    case Some(old) if !widens(old.dataType, tpe) =>
+                      Left(s"column ${c} can't change from ${old.dataType} to ${tpe}")
+                    case Some(_) =>
+                      Right(c -> ColumnRow(name, tpe))
+              }
+              out
+                .collectFirst { case Left(e) =>
+                  e
+                }
+                .toLeft(
+                  (
+                    out.collect { case Right(c) =>
+                      c
+                    },
+                    next
+                  )
+                )
+          yield
+            val version = row.schemaVersion + 1
+            store.setColumns(id, version, columns._1)
+            store.setTable(id, Some(row.copy(schemaVersion = version, nextColumnId = columns._2)))
+            touch(id, files = false)
+        case AddFiles(t, version, files) =>
+          for
+            (id, row) <- live(t)
+            _         <- Either.cond(
+              version >= 1 && version <= row.schemaVersion,
+              (),
+              s"table ${id} has no schema version ${version}"
+            )
+            _ <- files.iterator.flatMap(f => checkFilePath(f.path)).nextOption().toLeft(())
+            _ <- Either.cond(
+              files.forall(f => f.rows >= 0 && f.bytes >= 0),
+              (),
+              "a file has a negative size"
+            )
+          yield
+            files
+              .zipWithIndex
+              .foreach((f, n) =>
+                store.setFile(id, FileId(seq, tx, ord, n), Some(PartitionRow(f, version)))
+              )
+            touch(id, files = true)
+        case RetireFiles(t, fileIds) =>
+          live(t).flatMap { (id, _) =>
+            lazy val inherited = store.inheritedFiles(id).map(_._1).toSet
+            val own            = store.ownFiles(id).map(_._1).toSet
+            var retired        = Set.empty[FileId]
+            fileIds
+              .iterator
+              .map { f =>
+                val fid =
+                  if f.seq == 0 then
+                    FileId(seq, tx, f.op, f.n)
+                  else
+                    f
+                if retired.contains(fid) then
+                  Left(s"file ${fid} is retired twice")
+                else if own.contains(fid) then
+                  retired += fid
+                  store.setFile(id, fid, None)
+                  Right(())
+                else if inherited.contains(fid) then
+                  retired += fid
+                  store.addTombstone(id, fid)
+                  Right(())
+                else
+                  Left(s"file ${fid} isn't live in table ${id}")
+              }
+              .collectFirst { case Left(e) =>
+                e
+              }
+              .toLeft(touch(id, files = true))
+          }
+        case RetireAll(t) =>
+          live(t).map { (id, _) =>
+            store.inheritedFiles(id).foreach((f, _) => store.addTombstone(id, f))
+            store.ownFiles(id).toSeq.foreach((f, _) => store.setFile(id, f, None))
+            touch(id, files = true)
+          }
+        case CreateSnapshot(name, t, at) =>
+          for
+            _ <- Either.cond(name.nonEmpty, (), "the name is empty")
+            _ <- store.snapshot(name).map(_ => s"snapshot '${name}' exists").toLeft(())
+            _ <- Either.cond(at >= 0 && at < seq, (), s"seq ${at} isn't committed")
+            _ <-
+              t match
+                case Some(id) if id.isRelative || store.past(at).table(id).isEmpty =>
+                  Left(s"table ${id} doesn't exist at seq ${at}")
+                case _ =>
+                  Right(())
+          yield store.setSnapshot(name, SnapshotRow(t, at))
+        case CloneTable(name, parent, forkSeq) =>
+          for
+            _ <- free(name)
+            _ <- Either.cond(forkSeq >= 1 && forkSeq < seq, (), s"seq ${forkSeq} isn't committed")
+            p <- Option
+              .when(!parent.isRelative)(store.past(forkSeq).table(parent))
+              .flatten
+              .toRight(s"table ${parent} doesn't exist at seq ${forkSeq}")
+            _ <- Either.cond(
+              p.depth < maxCloneDepth,
+              (),
+              s"a clone chain is at most ${maxCloneDepth} deep"
+            )
+          yield
+            val id = LogId(seq, tx, ord)
+            store.setName(name, Some(id))
+            store.setTable(
+              id,
+              Some(
+                TableRow(
+                  name,
+                  p.schemaVersion,
+                  p.nextColumnId,
+                  Some(parent),
+                  Some(forkSeq),
+                  p.depth + 1
+                )
+              )
+            )
+            store.setColumns(id, p.schemaVersion, store.past(forkSeq).schema(parent))
+            touch(id, files = true)
+    result.left.toOption
+
+  end applyOp
+
+  private def distinctNames(names: Seq[String]): Either[String, Unit] = names
+    .diff(names.distinct)
+    .headOption
+    .map(n => s"column '${n}' appears twice")
+    .toLeft(())
+
+end CatalogSemantics
+
+/** Replays committed batches into the relations */
+private[lstore] class CatalogApplier(relations: CatalogRelations) extends LogApplier:
+  override def apply(tx: LogTransaction, seq: Long): Unit =
+    throw StatusCode.UNEXPECTED_STATE.newException("The catalog applies whole batches")
+
+  override def applyBatch(batch: LogBatch, seq: Long): Unit =
+    val store = RelationStore(relations, seq)
+    batch
+      .transactions
+      .zipWithIndex
+      .foreach { (tx, i) =>
+        CatalogSemantics
+          .applyTx(store, seq, i, tx, batch.timeMillis)
+          .foreach { reason =>
+            throw StatusCode
+              .UNEXPECTED_STATE
+              .newException(s"Committed transaction ${tx.txId} at seq ${seq} fails: ${reason}")
+          }
+      }
+
+/**
+  * Validates each transaction against the state at the committer's base seq plus the transactions
+  * accepted before it in the batch. The committer calls it with a growing list of earlier
+  * transactions, so it keeps the overlay of the last call and applies only what is new.
+  */
+private[lstore] class CatalogRules(relations: CatalogRelations) extends CommitRules:
+  private var cachedBase = -1L
+  private var cachedTxs  = Vector.empty[LogTransaction]
+  private var cached     = Option.empty[Overlay]
+
+  override def validate(
+      baseSeq: Long,
+      earlier: Seq[LogTransaction],
+      tx: LogTransaction
+  ): Option[String] = synchronized {
+    try
+      val overlay = overlayFor(baseSeq, earlier)
+      CatalogSemantics.checkConditions(overlay, tx) match
+        case Some(reason) =>
+          Some(reason)
+        case None =>
+          val trial = overlay.fork()
+          val r     = CatalogSemantics.applyTx(trial, baseSeq + 1, earlier.size, tx, 0L)
+          if r.isEmpty then
+            remember(baseSeq, earlier.toVector :+ tx, trial)
+          r
+    catch
+      case e: Exception =>
+        Some(s"invalid transaction ${tx.txId}: ${e.getMessage}")
+  }
+
+  private def remember(base: Long, txs: Vector[LogTransaction], o: Overlay): Unit =
+    cachedBase = base
+    cachedTxs = txs
+    cached = Some(o)
+
+  private def overlayFor(baseSeq: Long, earlier: Seq[LogTransaction]): Overlay =
+    val reuse =
+      cached.isDefined && cachedBase == baseSeq && cachedTxs.size <= earlier.size &&
+        cachedTxs.indices.forall(i => cachedTxs(i) eq earlier(i))
+    val (start, overlay) =
+      if reuse then
+        (cachedTxs.size, cached.get.fork())
+      else
+        (0, Overlay(CatalogView(relations, baseSeq)))
+    (start until earlier.size).foreach { i =>
+      CatalogSemantics
+        .applyTx(overlay, baseSeq + 1, i, earlier(i), 0L)
+        .foreach(reason =>
+          throw StatusCode
+            .UNEXPECTED_STATE
+            .newException(s"An accepted transaction fails again: ${reason}")
+        )
+    }
+    remember(baseSeq, earlier.toVector, overlay)
+    overlay
+
+end CatalogRules

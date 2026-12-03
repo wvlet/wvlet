@@ -23,6 +23,12 @@ import wvlet.lang.api.StatusCode
 trait LogApplier:
   def apply(tx: LogTransaction, seq: Long): Unit
 
+  /**
+    * Applies every transaction of the batch at `seq`. Override it when the batch's time or a
+    * transaction's position in the batch matters
+    */
+  def applyBatch(batch: LogBatch, seq: Long): Unit = batch.transactions.foreach(apply(_, seq))
+
 /**
   * The state replayed from a log. Batches are applied in seq order, and `appliedSeq` is published
   * only after every relation has the batch, so a reader that takes `appliedSeq` once and reads at
@@ -59,7 +65,7 @@ class LogState(applier: LogApplier):
         .newException(s"Batch ${seq} applied before batch ${applied + 1}")
     else
       try
-        batch.transactions.foreach(applier.apply(_, seq))
+        applier.applyBatch(batch, seq)
       catch
         case e: Throwable =>
           failure = e
