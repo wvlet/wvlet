@@ -39,6 +39,7 @@ import wvlet.lang.engine.plan.ColumnNotFound
 import wvlet.lang.engine.catalog.CsvSource
 import wvlet.lang.engine.catalog.EngineCatalog
 import wvlet.lang.engine.catalog.JsonSource
+import wvlet.lang.engine.catalog.IcebergWarehouse
 import wvlet.lang.engine.catalog.ManagedTable
 import wvlet.lang.engine.catalog.MemTable
 import wvlet.lang.engine.catalog.ParquetSource
@@ -162,7 +163,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
           .INVALID_ARGUMENT
           .newException(s"warehouse of connector '${config.name}' is not a folder: ${root}")
       wvlet.uni.io.FileSystem.createDirectoryIfNotExists(wvlet.uni.io.IOPath.parse(root))
-      Warehouse(root, schemaName, keepSnapshots)
+      IcebergWarehouse(root, schemaName, keepSnapshots)
     }
 
   registerConfiguredTables()
