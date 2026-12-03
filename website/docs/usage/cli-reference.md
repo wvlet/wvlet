@@ -118,11 +118,13 @@ wvlet skill remove -a codex --yes    # remove what wvlet installed (--dry-run to
 
 ### `wvlet install`
 
-*JVM CLI.* Install the JDBC driver of the DuckDB or Snowflake connector, which `wvlet` otherwise downloads the first time a query uses the connector. With no name, list the drivers and whether they are installed. See [Adding DuckDB or Snowflake](./install.md#adding-duckdb-or-snowflake).
+*JVM CLI.* Install the JDBC driver of the DuckDB or Snowflake connector, which `wvlet` otherwise downloads the first time a query uses the connector, or the GPU accelerator's cudf (Linux with an NVIDIA GPU). With no name, list them and whether they are installed. The npm `wvlet` accepts the command and says it needs the JVM CLI. See [Adding DuckDB or Snowflake](./install.md#adding-duckdb-or-snowflake) and [GPU Executor](../engines/wvlet-engine-gpu.md#running-it).
 
 ```bash
 wvlet install duckdb
 wvlet install snowflake
+wvlet install gpu                        # the cudf build for this machine's CPU and CUDA version
+wvlet install gpu --classifier cuda12    # or cuda13, cuda12-arm64, cuda13-arm64
 wvlet install
 ```
 

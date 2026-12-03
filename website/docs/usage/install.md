@@ -49,6 +49,10 @@ Drivers are kept per version, so upgrading `wvlet` keeps the ones you have, and 
 
 Without network access, copy the driver jar of the pinned version (`wvlet install` lists it) into `~/.wvlet/drivers/<artifact>/<version>/`, or into the `lib` folder of the portable package. A `wvlet server` installs no driver on first use unless started with `--allow-driver-install`, since its queries come from others.
 
+### Adding the GPU accelerator
+
+On Linux with an NVIDIA GPU, the JVM `wvlet` can run the [Wvlet engine](../engines/wvlet-engine.md)'s joins and aggregations on the GPU. The CLI package carries the plugin, and `wvlet install gpu` downloads [cudf](https://github.com/rapidsai/cudf) (300–700 MB) for your CUDA version and CPU; see [GPU Executor](../engines/wvlet-engine-gpu.md#running-it).
+
 ## npm
 
 `wvlet` is also on npm, for machines that have Node.js 22+ but no Homebrew:
