@@ -228,7 +228,7 @@ class QueryExecutor(
   private def stageSourceTables(plan: LogicalPlan): (LogicalPlan, List[String]) =
     val staged    = scala.collection.mutable.Map.empty[(String, String), String]
     val rewritten = plan.transformUp {
-      case t @ TableScan(_, _, _, _, Some(sourceName)) if sourceName != activeEngine.name =>
+      case t @ TableScan(_, _, _, _, Some(sourceName), _) if sourceName != activeEngine.name =>
         val stagingTable = staged.getOrElseUpdate(
           (sourceName, t.name.name), {
             val source = profileEngineResolver(sourceName)

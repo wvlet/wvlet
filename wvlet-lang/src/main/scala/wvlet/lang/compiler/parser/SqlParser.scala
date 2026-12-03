@@ -1086,6 +1086,14 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
               CreateMode.NoOverwrite
           val tbl = qualifiedName()
 
+          val next = scanner.lookAhead()
+          if createMode == CreateMode.NoOverwrite && next.token.isIdentifier &&
+            next.str.equalsIgnoreCase("clone")
+          then
+            // CREATE TABLE a CLONE b
+            consume(next.token)
+            return CloneTable(tbl, qualifiedName(), None, spanFrom(t))
+
           // Parse optional column definitions: (col1 type1, col2 type2, ...)
           val columnDefs =
             if scanner.lookAhead().token == SqlToken.L_PAREN then
@@ -3408,8 +3416,32 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
               val args = functionArgs(isNamed = true)
               consume(SqlToken.R_PAREN)
               TableFunctionCall(name, args, spanFrom(t))
+            case SqlToken.FOR =>
+              // FOR VERSION AS OF <n>
+              consume(SqlToken.FOR)
+              val v = scanner.lookAhead()
+              if !(v.token.isIdentifier && v.str.equalsIgnoreCase("version")) then
+                unexpected(v)
+              consume(v.token)
+              consume(SqlToken.AS)
+              val of = scanner.lookAhead()
+              if !(of.token.isIdentifier && of.str.equalsIgnoreCase("of")) then
+                unexpected(of)
+              consume(of.token)
+              val n = scanner.lookAhead()
+              n.token match
+                case SqlToken.INTEGER_LITERAL | SqlToken.LONG_LITERAL =>
+                  consume(n.token)
+                  TableRef(
+                    name,
+                    spanFrom(t),
+                    Some(TablePin.AtVersion(n.str.stripSuffix("L").stripSuffix("l").toLong))
+                  )
+                case _ =>
+                  unexpected(n)
             case _ =>
               TableRef(name, spanFrom(t))
+          end match
         case SqlToken.DOUBLE_QUOTE_STRING =>
           val name = qualifiedName()
           TableRef(name, spanFrom(t))

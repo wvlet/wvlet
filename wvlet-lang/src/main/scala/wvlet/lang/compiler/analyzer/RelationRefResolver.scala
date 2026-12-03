@@ -64,6 +64,39 @@ object RelationRefResolver extends ContextLogSupport:
       .orElse(resolveConnectorQualifiedRef(ref, context))
       .getOrElse(resolveFromDefaultCatalog(ref, context))
 
+    ref.pin match
+      case Some(pin) =>
+        // A pinned read names a stored table at a version, never a model or a local relation
+        resolveAt(ref, pin, context)
+      case None =>
+        resolveUnpinned(ref, resolveAsTable)
+
+  private def resolveAt(ref: TableRef, pin: TablePin, context: Context): Relation =
+    if nameParts(ref.name).length > 3 then
+      ref
+    else
+      val tableName = TableName.parse(ref.name.fullName)
+      context.catalog.findTableAt(tableName, context.defaultSchema, pin) match
+        case Some(tbl) =>
+          // A catalog may name the version's table on its own (e.g. `t@120`); the reference keeps
+          // its name for column qualifiers
+          val scan = TableScan(
+            tableName.copy(name = tbl.name),
+            tbl.schemaType,
+            tbl.schemaType.fields,
+            ref.span,
+            pin = Some(pin)
+          )
+          if tbl.name == tableName.name then
+            scan
+          else
+            AliasedRelation(scan, NameExpr.fromString(tableName.name, ref.span), None, ref.span)
+        case None =>
+          ref
+
+  private def resolveUnpinned(ref: TableRef, resolveAsTable: => Relation)(using
+      context: Context
+  ): Relation =
     lookup(ref.name, context) match
       case Some(sym) if sym.isCompleting =>
         // A reference to a definition whose lazy completion is in progress, i.e. a recursive
@@ -119,7 +152,7 @@ object RelationRefResolver extends ContextLogSupport:
       case None =>
         resolveAsTable
     end match
-  end resolveTableRef
+  end resolveUnpinned
 
   /**
     * Expand a nominal relation type (e.g. a model's declared type annotation `model m: users`)

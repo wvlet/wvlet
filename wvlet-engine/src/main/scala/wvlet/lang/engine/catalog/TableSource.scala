@@ -1964,6 +1964,7 @@ class EngineCatalog:
 
   def find(name: String): Option[TableSource] = tables
     .synchronized(tables.get(name.toLowerCase))
+    .orElse(fallback.flatMap(_(name)))
     .map {
       // Whoever reads the table (a query, or a statement that rewrites it) reads its version of now
       case p: ParquetSource =>
@@ -1977,6 +1978,17 @@ class EngineCatalog:
   // Maps a (possibly qualified) table reference to its catalog key, when the owner of this
   // catalog names tables by a scheme of its own (e.g. relative to a default schema)
   private var nameKey: Option[String => String] = None
+
+  // Tables made on demand for keys that aren't registered, e.g. a table at a catalog version
+  private var fallback: Option[String => Option[TableSource]] = None
+
+  /**
+    * Resolve keys that aren't registered with `f`, e.g. a table at a catalog version or a catalog's
+    * own relations, which change with every commit and so aren't registered
+    */
+  def withFallback(f: String => Option[TableSource]): EngineCatalog =
+    fallback = Some(f)
+    this
 
   /**
     * Name tables by `key`: a reference resolves to exactly the table `key(fullName)`, with no
@@ -1994,6 +2006,7 @@ class EngineCatalog:
     val c = EngineCatalog()
     tables.synchronized(c.tables ++= tables)
     c.nameKey = nameKey
+    c.fallback = fallback
     c.register(source)
     c
 
@@ -2061,7 +2074,8 @@ object EngineCatalog:
   def compileCatalog(
       catalogName: String,
       dbType: wvlet.lang.compiler.DBType = wvlet.lang.compiler.DBType.Wvlet,
-      fileSchema: String => Option[DataType.SchemaType] = _ => None
+      fileSchema: String => Option[DataType.SchemaType] = _ => None,
+      extra: CompileTables = CompileTables.none
   ): wvlet.lang.catalog.InMemoryCatalog =
     import wvlet.lang.catalog.Catalog
     new wvlet.lang.catalog.InMemoryCatalog(catalogName, Nil, dbType):
@@ -2070,13 +2084,58 @@ object EngineCatalog:
       override def findTable(
           tableName: Catalog.TableName,
           defaultSchema: String
-      ): Option[Catalog.TableDef] =
-        // Registered tables come first, as in EngineCatalog.lookup. The default lookup ignores
-        // the catalog part, so another catalog's name reaches it only after the benchmarks
-        if tableName.catalog.forall(_.equalsIgnoreCase(this.catalogName)) then
-          super.findTable(tableName, defaultSchema)
-        else
-          BenchmarkCatalogs.tableDef(tableName).orElse(super.findTable(tableName, defaultSchema))
+      ): Option[Catalog.TableDef] = extra
+        .find(tableName, defaultSchema, None)
+        .orElse {
+          tableName.catalog match
+            // Registered tables come first, as in EngineCatalog.lookup. The default lookup
+            // ignores the catalog part, so another catalog's name reaches it only after the
+            // benchmarks
+            case None =>
+              super.findTable(tableName, defaultSchema)
+            case Some(c) if c.equalsIgnoreCase(this.catalogName) =>
+              super.findTable(tableName, defaultSchema)
+            // An attached database's tables are registered under schema `<alias>.<schema>`
+            case Some(c) if extra.isAttached(c) =>
+              super.findTable(s"${c}.${tableName.schema.getOrElse(defaultSchema)}", tableName.name)
+            // Another catalog's name never falls back to this catalog's tables
+            case Some(_) =>
+              BenchmarkCatalogs.tableDef(tableName)
+        }
+
+      override def findTableAt(
+          tableName: Catalog.TableName,
+          defaultSchema: String,
+          pin: wvlet.lang.model.plan.TablePin
+      ): Option[Catalog.TableDef] = extra.find(tableName, defaultSchema, Some(pin))
+    end new
+
+  end compileCatalog
+
+  /** Tables that the compile-time catalog resolves besides its registered ones */
+  trait CompileTables:
+    /** Whether catalog `name` is a database attached by alias, whose names never fall back */
+    def isAttached(name: String): Boolean
+
+    /**
+      * A table at a pinned version, or a relation computed for each statement such as
+      * `system.tables`; None leaves the name to the registered tables
+      */
+    def find(
+        name: wvlet.lang.catalog.Catalog.TableName,
+        defaultSchema: String,
+        pin: Option[wvlet.lang.model.plan.TablePin]
+    ): Option[wvlet.lang.catalog.Catalog.TableDef]
+
+  object CompileTables:
+    val none: CompileTables =
+      new CompileTables:
+        override def isAttached(name: String): Boolean = false
+        override def find(
+            name: wvlet.lang.catalog.Catalog.TableName,
+            defaultSchema: String,
+            pin: Option[wvlet.lang.model.plan.TablePin]
+        ): Option[wvlet.lang.catalog.Catalog.TableDef] = None
 
   /**
     * A compile-time catalog with the columns of `tables` in the `main` schema, for the `wvlet`

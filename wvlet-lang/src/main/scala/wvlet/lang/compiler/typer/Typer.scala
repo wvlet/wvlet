@@ -358,6 +358,15 @@ object Typer extends Phase("typer") with LogSupport:
             markNamespaceRef(r.renameTo)
           case a: AttachDatabase =>
             markNamespaceRef(a.alias)
+          case c: CreateDatabase =>
+            markNamespaceRef(c.alias)
+          case p: PinDatabase =>
+            markNamespaceRef(p.alias)
+          case c: CreateSnapshot =>
+            markNamespaceRef(c.name)
+          case c: CloneTable =>
+            markNamespaceRef(c.table)
+            markNamespaceRef(c.source)
           case a: AlterTable =>
             markNamespaceRef(a.table)
             if !a.ifExists then

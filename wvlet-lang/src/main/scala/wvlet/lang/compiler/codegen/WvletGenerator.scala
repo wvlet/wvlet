@@ -263,7 +263,23 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
               None
             else
               Some(ws + "with" + nest(wsOrNL + cl(a.options.map(o => expr(o)))))
-          group(wl("use", expr(a.path), "as", expr(a.alias)) + opts)
+          group(wl("use", expr(a.path), "as", expr(a.alias)) + pinDoc(a.pin) + opts)
+        }
+      case c: CreateDatabase =>
+        code(c) {
+          group(wl("create database", expr(c.path), "as", expr(c.alias)))
+        }
+      case p: PinDatabase =>
+        code(p) {
+          group(wl("use", expr(p.alias)) + pinDoc(Some(p.pin)))
+        }
+      case c: CreateSnapshot =>
+        code(c) {
+          group(wl("create snapshot", expr(c.name)))
+        }
+      case c: CloneTable =>
+        code(c) {
+          group(wl("create table", expr(c.table), "clone", expr(c.source)) + pinDoc(c.pin))
         }
       // reshape and rename have no IF EXISTS form, so ALTER TABLE IF EXISTS stays SQL
       case a: AlterTable if !a.ifExists && a.operations.forall(isReshapeOp) =>
@@ -1454,11 +1470,18 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
   private def tableInput(e: TableInput)(using sc: SyntaxContext): Doc =
     e match
       case t: TableRef =>
-        nameExpr(t.name)
+        nameExpr(t.name) + pinDoc(t.pin)
       case t: TableScan =>
-        nameExpr(t.name.toExpr)
+        nameExpr(t.name.toExpr) + pinDoc(t.pin)
       case other =>
         expr(e.sqlExpr)
+
+  private def pinDoc(pin: Option[TablePin]): Doc =
+    pin match
+      case Some(p) =>
+        ws + text(p.wvlet)
+      case None =>
+        empty
 
   /**
     * Generate code for a list of config items.

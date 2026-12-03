@@ -277,6 +277,27 @@ delete                            -- delete matching rows of the source table
 More write forms (`save as view`, `update`, `create table`, `reshape`, `drop table`) are in
 [models.md](models.md#tables-and-writes).
 
+## Versions and databases (wvlet engine, L-Store)
+
+With a connector's `"lstore": "<folder>"`, every commit is a numbered version of the database:
+
+```wvlet
+from orders at version 120                 -- read a table as of a version
+create snapshot month_close                -- name the current version
+from orders at snapshot month_close
+create table orders_test clone orders at version 120  -- no data copied
+from system.commits                        -- also system.tables, columns, partitions, snapshots
+
+use 'data/prod' as prod                    -- attach a database by path
+use 'data/prod' as before at version 120   -- read-only at a version
+create database 'scratch' as dev           -- a new database
+from prod.main.orders
+save to dev.main.orders_copy
+```
+
+`at`, `version`, `snapshot`, and `database` stay usable as column and table names. SQL files
+read a version with `FOR VERSION AS OF 120`.
+
 ## Reserved keywords
 
 These words cannot be bare column or table names. Quote them with back quotes

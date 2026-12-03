@@ -52,7 +52,11 @@ import wvlet.lang.engine.catalog.TpchGen
 import wvlet.lang.engine.catalog.TpchSource
 import wvlet.lang.engine.catalog.Warehouse
 import wvlet.lang.engine.catalog.WarehouseTable
+import wvlet.lang.engine.catalog.lstore.LogCatalog
+import wvlet.lang.engine.catalog.lstore.LogSystemTables
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
+import wvlet.lang.engine.vector.Field
+import wvlet.lang.engine.vector.Schema
 import wvlet.lang.engine.catalog.RemoteText
 import wvlet.lang.model.DataType
 import wvlet.lang.model.expr.*
@@ -108,8 +112,16 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
   private val catalogName = config.catalog.getOrElse(WvletEngineSession.connectorType)
   private val schemaName  = config.schema.getOrElse("main")
 
-  // Table references resolve with the same naming as writes (see tableKey)
-  engine.catalog.withNameKey(tableKey)
+  // L-Store databases attached by alias (`use '<path>' as x`, `create database '<path>' as x`),
+  // whose tables are keyed `<alias>.main.<table>`
+  private val attached = mutable.LinkedHashMap.empty[String, LogWarehouse]
+
+  // One open catalog per database id, shared by the aliases and paths of one database
+  private val openCatalogs = mutable.HashMap.empty[String, LogCatalog]
+
+  // Table references resolve with the same naming as writes (see tableKey); versions and the
+  // catalog relations resolve on demand
+  engine.catalog.withNameKey(tableKey).withFallback(onDemand)
 
   /**
     * The compile-time catalog: carries the `wvlet` dialect and the schemas of registered tables, so
@@ -118,7 +130,8 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
   val catalog: InMemoryCatalog = EngineCatalog.compileCatalog(
     catalogName,
     DBType.Wvlet,
-    engine.fileSchema
+    engine.fileSchema,
+    compileTables
   )
 
   catalog.createSchema(
@@ -180,7 +193,9 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
       case (Some(root), None) =>
         Some(IcebergWarehouse(root, schemaName, keepSnapshots))
       case (None, Some(root)) =>
-        Some(LogWarehouse(root, schemaName))
+        val w = LogWarehouse(root, schemaName)
+        openCatalogs(w.catalog.id) = w.catalog
+        Some(w)
       case (None, None) =>
         None
 
@@ -368,10 +383,10 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
       case NonFatal(e) =>
         warn(s"Failed to read the schema of table ${source.name}: ${e.getMessage}")
 
-  private val writer = TableWriter(engine, warehouse)
+  private val writer = TableWriter(engine, writerWarehouse)
 
   // Registers the warehouse tables that other writers changed since the last statement
-  private def refreshWarehouse(): Unit = warehouse.foreach { w =>
+  private def refreshWarehouse(): Unit = (warehouse.toSeq ++ attached.values).foreach { w =>
     val (changed, dropped) = w.refresh()
     dropped.foreach { name =>
       engine.catalog.drop(name)
@@ -392,7 +407,269 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
       case e: ColumnNotFound =>
         throw StatusCode.COLUMN_NOT_FOUND.newException(e.getMessage, e)
 
-  private def run(r: Relation)(using ctx: Context): EngineResult = guarded(engine.execute(r))
+  private def run(r: Relation)(using ctx: Context): EngineResult = guarded(
+    engine.execute(pinReads(r))
+  )
+
+  // ---- L-Store databases: attach, versions, snapshots, clones ----
+
+  // The warehouse a write to table `key` goes to: `<alias>.<schema>.<table>` names an attached
+  // database, and an unknown alias is an error rather than a new in-memory table
+  private def writerWarehouse(key: String): Option[Warehouse] =
+    key.split("\\.").toList match
+      case a :: _ :: _ :: Nil =>
+        Some(
+          attached.getOrElse(
+            a.toLowerCase,
+            throw StatusCode
+              .CATALOG_NOT_FOUND
+              .newException(s"Unknown database ${a} in ${key}: attach it with use '<path>' as ${a}")
+          )
+        )
+      case _ =>
+        warehouse
+
+  // The L-Store database that table `key` belongs to
+  private def logOf(key: String): Option[LogWarehouse] =
+    key.split("\\.").toList match
+      case a :: _ :: _ :: Nil =>
+        attached.get(a.toLowerCase)
+      case _ =>
+        warehouse.collect { case l: LogWarehouse =>
+          l
+        }
+
+  private def requireLog(key: String, what: String): LogWarehouse = logOf(key).getOrElse(
+    throw StatusCode
+      .NOT_IMPLEMENTED
+      .newException(
+        s"${what} needs an L-Store database: set the connector's lstore property, or attach one " +
+          "with use '<path>' as <alias>"
+      )
+  )
+
+  // The relation name of `system.<name>` or `<alias>.system.<name>`
+  private def systemRelation(key: String): Option[String] =
+    key.toLowerCase.split("\\.").toList match
+      case "system" :: rel :: Nil =>
+        Some(rel)
+      case a :: "system" :: rel :: Nil if attached.contains(a) =>
+        Some(rel)
+      case _ =>
+        None
+
+  private val catalogsSchema = Schema(
+    IndexedSeq(
+      Field("alias", PType.Str),
+      Field("id", PType.Str),
+      Field("path", PType.Str),
+      Field("version", PType.Int64),
+      Field("mode", PType.Str)
+    )
+  )
+
+  // `system.catalogs`: the session's L-Store databases, the connector's own first
+  private def catalogsTable(name: String): MemTable =
+    def row(alias: String, w: LogWarehouse): Seq[Any] = Seq(
+      alias,
+      w.catalog.id,
+      w.root,
+      w.pinnedSeq,
+      if w.fixedSeq.isDefined then
+        "read_only"
+      else
+        "read_write"
+    )
+    val own = warehouse.collect { case l: LogWarehouse =>
+      row(catalogName, l)
+    }
+    val rows = own.toSeq ++ attached.map((a, w) => row(a, w))
+    MemTable(name, catalogsSchema, Seq(LogSystemTables.batchOf(catalogsSchema, rows)), Nil)
+
+  /**
+    * Tables made on demand, never registered: `<key>@<version>` (a table at a catalog version, as
+    * the compile-time catalog names `from t at version 120`) and the catalog relations
+    * `system.<name>`, at the statement's pinned version
+    */
+  private def onDemand(key: String): Option[TableSource] =
+    val (base, version) =
+      key.lastIndexOf('@') match
+        case -1 =>
+          (key, None)
+        case i =>
+          (key.substring(0, i), key.substring(i + 1).toLongOption)
+    if base.equalsIgnoreCase("system.catalogs") then
+      Some(catalogsTable(key))
+    else
+      logOf(base).flatMap { w =>
+        val seq = version.getOrElse(w.pinnedSeq)
+        systemRelation(base) match
+          case Some(rel) =>
+            w.systemTable(rel, seq, key)
+          case None if version.isDefined =>
+            Some(w.tableAtVersion(base, seq, key))
+          case None =>
+            None
+      }
+
+  // Types `from t at version 120` (as table `t@120`) and the catalog relations at compile time
+  private object compileTables extends EngineCatalog.CompileTables:
+    override def isAttached(name: String): Boolean = attached.contains(name.toLowerCase)
+
+    override def find(
+        name: Catalog.TableName,
+        defaultSchema: String,
+        pin: Option[TablePin]
+    ): Option[Catalog.TableDef] =
+      val key                         = tableKey(name.fullName)
+      val source: Option[TableSource] =
+        pin match
+          case Some(p) =>
+            val w = requireLog(key, s"${name.fullName} ${p.wvlet}")
+            onDemand(s"${key}@${w.seqOf(p)}")
+          case None if key.equalsIgnoreCase("system.catalogs") =>
+            Some(catalogsTable(key))
+          case None =>
+            systemRelation(key).flatMap(rel =>
+              logOf(key)
+                .flatMap(_ => LogSystemTables.schemas.get(rel))
+                .map(schema => MemTable(key, schema, Nil, Nil))
+            )
+      source.map { t =>
+        Catalog.TableDef(
+          Catalog.TableName(None, None, t.name.split("\\.").last),
+          t.schema.fields.map(f => Catalog.TableColumn(f.name, f.ptype.toDataType))
+        )
+      }
+
+  end compileTables
+
+  /**
+    * Point the pinned reads that the typer left unresolved (`from t at version 120`, compiled
+    * without this session's catalog) at the table of that version, `t@120`, keeping `t` as the name
+    * its columns are qualified with
+    */
+  private def pinReads[P <: LogicalPlan](plan: P): P =
+    def atVersion(fullName: String, leaf: String, pin: TablePin, span: Span): Relation =
+      val key = tableKey(fullName)
+      val w   = requireLog(key, s"${fullName} ${pin.wvlet}")
+      AliasedRelation(
+        TableRef(DoubleQuotedIdentifier(s"${key}@${w.seqOf(pin)}", span), span),
+        NameExpr.fromString(leaf, span),
+        None,
+        span
+      )
+    plan
+      .transformUp {
+        case t: TableRef if t.pin.nonEmpty =>
+          atVersion(t.name.fullName, t.name.leafName, t.pin.get, t.span)
+        // Typed by a catalog that has no versions: its latest shape, still named `t`
+        case t: TableScan if t.pin.nonEmpty && !t.name.name.contains('@') =>
+          atVersion(t.name.fullName, t.name.name, t.pin.get, t.span)
+      }
+      .asInstanceOf[P]
+
+  private def databaseRoot(path: StringLiteral): String =
+    val root = resolvePath(path.unquotedValue)
+    if RemoteAccess.isRemote(root) then
+      throw StatusCode
+        .NOT_IMPLEMENTED
+        .newException(s"An L-Store database must be a local folder: ${RemoteFiles.display(root)}")
+    root
+
+  // Registers database `w` under `alias`
+  private def install(alias: String, w: LogWarehouse): Unit =
+    attached(alias) = w
+    w.tables.foreach(register)
+
+  // An alias must name no other catalog and no attached database
+  private def checkAlias(alias: String): Unit =
+    val name = alias.toLowerCase
+    if name == catalogName.toLowerCase || name == "system" || name == "tpch" || name == "tpcds" then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(s"${alias} can't be a database alias: it names another catalog")
+    if attached.contains(name) then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          s"Database ${alias} is attached already; pin it with use ${alias} at version <n>"
+        )
+
+  private def attachAt(
+      root: String,
+      alias: String,
+      catalog: LogCatalog,
+      pin: Option[TablePin]
+  ): Unit =
+    checkAlias(alias)
+    val name   = alias.toLowerCase
+    val shared = synchronized(openCatalogs.getOrElseUpdate(catalog.id, catalog))
+    val latest = new LogWarehouse(root, shared, "main", Some(name))
+    install(
+      name,
+      pin.fold(latest)(p =>
+        new LogWarehouse(root, shared, "main", Some(name), Some(latest.seqOf(p)))
+      )
+    )
+
+  private def attach(a: AttachDatabase)(using Context): Unit =
+    if a.options.nonEmpty then
+      throw StatusCode
+        .NOT_IMPLEMENTED
+        .newException("An L-Store database takes no with options", a.sourceLocation)
+    val root = databaseRoot(a.path)
+    if SourceIO.existsFile(root) && !SourceIO.isDirectory(root) then
+      throw StatusCode
+        .NOT_IMPLEMENTED
+        .newException(
+          s"The wvlet engine attaches L-Store database folders, not files: ${root}",
+          a.sourceLocation
+        )
+    attachAt(root, a.alias.leafName, LogWarehouse.open(root), a.pin)
+
+  // `use x at version N`: re-registers the alias's tables at that version, read-only
+  private def pinDatabase(p: PinDatabase)(using Context): Unit =
+    val name = p.alias.fullName.toLowerCase
+    val w    = attached.getOrElse(
+      name,
+      throw StatusCode
+        .CATALOG_NOT_FOUND
+        .newException(
+          s"Unknown database ${p.alias.fullName}: attach it with use '<path>' as ${p
+              .alias
+              .fullName}",
+          p.sourceLocation
+        )
+    )
+    val seq = w.seqOf(p.pin)
+    attached.remove(name)
+    engine
+      .catalog
+      .tableNames
+      .filter(_.toLowerCase.startsWith(s"${name}."))
+      .foreach { t =>
+        engine.catalog.drop(t)
+        writer.forgetSpec(t)
+      }
+    install(name, new LogWarehouse(w.root, w.catalog, "main", Some(name), Some(seq)))
+
+  private def cloneTable(c: CloneTable)(using Context): Unit =
+    val key    = tableKey(c.table.fullName)
+    val source = tableKey(c.source.fullName)
+    val w      = requireLog(key, "create table ... clone")
+    if !logOf(source).exists(_ eq w) then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          s"${c.source.fullName} and ${c.table.fullName} must be in one database: a clone shares " +
+            "its source's files",
+          c.sourceLocation
+        )
+    if engine.catalog.find(key).isDefined then
+      throw StatusCode.TABLE_ALREADY_EXISTS.newException(s"Table ${key} already exists")
+    writer.forgetSpec(key)
+    register(w.cloneTable(key, source, c.pin.map(w.seqOf)))
 
   /** Names of the registered tables */
   def tableNames: Seq[String] = engine.catalog.tableNames
@@ -409,7 +686,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
         run(r)
       else
         val cap = Option.when(!exactTotal)(WvletEngineSession.MaxCountedRows)
-        guarded(engine.executeHead(r, rowLimit, cap))
+        guarded(engine.executeHead(pinReads(r), rowLimit, cap))
     EngineTableRows.of(result, rowLimit)
 
   /**
@@ -420,7 +697,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
   def save(save: Save)(using ctx: Context): Unit =
     def tableName(s: Save): String = tableKey(s.targetName)
     guarded {
-      GenSQL.bindSaveTarget(save) match
+      GenSQL.bindSaveTarget(pinReads(save)) match
         case s: SaveTo if s.isForFile =>
           writer.saveToFile(ctx.dataFilePath(s.targetName), s.child, saveOptionsOf(s))
         case a: AppendTo if a.isForFile && a.columns.isEmpty && a.keyColumns.isEmpty =>
@@ -499,7 +776,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
 
   /** Create or replace the table with the rows of the query (`create or replace table t as q`) */
   def createTableAs(name: String, query: Relation)(using Context): Unit = guarded {
-    registerSchema(writer.saveTo(tableKey(name), query))
+    registerSchema(writer.saveTo(tableKey(name), pinReads(query)))
   }
 
   /** Drop the table if it exists */
@@ -570,6 +847,18 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
     */
   def ddl(statement: TopLevelStatement)(using ctx: Context): Unit = guarded {
     statement match
+      case a: AttachDatabase =>
+        attach(a)
+      case c: CreateDatabase =>
+        val root = databaseRoot(c.path)
+        checkAlias(c.alias.leafName)
+        attachAt(root, c.alias.leafName, LogWarehouse.create(root), None)
+      case p: PinDatabase =>
+        pinDatabase(p)
+      case c: CreateSnapshot =>
+        requireLog(c.name.leafName, "create snapshot").createSnapshot(c.name.leafName)
+      case c: CloneTable =>
+        cloneTable(c)
       case c: CreateTable =>
         c.tableElems
           .collectFirst {

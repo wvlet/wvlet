@@ -1349,23 +1349,37 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
           location = location,
           options = saveOptions()
         )
+      case "database" if !replace =>
+        // create database '<path>' as <alias>
+        val path = stringLiteral()
+        consume(WvletToken.AS)
+        CreateDatabase(path, identifierSingle(), spanFrom(t))
+      case "snapshot" if !replace =>
+        CreateSnapshot(identifierSingle(), spanFrom(t))
       case "table" =>
         val name = qualifiedId()
-        // tableElems are filled from the `table` declaration in scope at typing time.
-        // SQL semantics: the bare form fails if the table exists; `if not exists` skips silently
-        val ifNotExists = !replace && ifNotExistsModifier()
-        CreateTable(
-          name,
-          ifNotExists = ifNotExists,
-          tableElems = Nil,
-          span = spanFrom(t),
-          replace = replace
-        )
+        val next = scanner.lookAhead()
+        if !replace && next.token == WvletToken.IDENTIFIER && next.str == "clone" then
+          // create table <name> clone <source> [at version N | at snapshot S]
+          consume(WvletToken.IDENTIFIER)
+          val source = qualifiedId()
+          CloneTable(name, source, tablePin(), spanFrom(t))
+        else
+          // tableElems are filled from the `table` declaration in scope at typing time.
+          // SQL semantics: the bare form fails if the table exists; `if not exists` skips silently
+          val ifNotExists = !replace && ifNotExistsModifier()
+          CreateTable(
+            name,
+            ifNotExists = ifNotExists,
+            tableElems = Nil,
+            span = spanFrom(t),
+            replace = replace
+          )
       case other =>
         throw StatusCode
           .SYNTAX_ERROR
           .newException(
-            s"Unknown create target '${other}'. Expected 'schema' or 'table'",
+            s"Unknown create target '${other}'. Expected 'schema', 'table', 'database', or 'snapshot'",
             t.sourceLocation
           )
     end match
@@ -1483,12 +1497,15 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
     // - use 'file.duckdb' as name   (attach an external database under an alias)
     // Bare names are disambiguated at execution time: connector names of the active profile
     // shadow schema names.
+    // - use 'path' as name at version N | at snapshot S   (a read-only alias at that version)
+    // - use name at version N | at snapshot S             (pin an attached database)
     val nextToken = scanner.lookAhead()
     if nextToken.token.isStringLiteral then
       val path = stringLiteral()
       consume(WvletToken.AS)
       val alias = identifierSingle()
-      AttachDatabase(path, alias, saveOptions(), spanFrom(t))
+      val pin   = tablePin()
+      AttachDatabase(path, alias, saveOptions(), spanFrom(t), pin = pin)
     else if nextToken.token == WvletToken.IDENTIFIER && nextToken.str == "connector" then
       consume(WvletToken.IDENTIFIER) // consume the "connector" soft keyword
       val connector = qualifiedId()
@@ -1497,8 +1514,46 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
       if nextToken.token == WvletToken.IDENTIFIER && nextToken.str == "schema" then
         consume(WvletToken.IDENTIFIER) // consume optional "schema" keyword
       val schema = qualifiedId()
-      UseSchema(schema, spanFrom(t))
+      tablePin() match
+        case Some(pin) =>
+          PinDatabase(schema, pin, spanFrom(t))
+        case None =>
+          UseSchema(schema, spanFrom(t))
   }
+
+  /**
+    * The soft keywords `at version <n>` or `at snapshot <name>` after a table reference or a `use`.
+    * `at` alone stays a name
+    */
+  private def tablePin(): Option[TablePin] =
+    // peekAhead starts at the pending lookahead token, so read one first
+    scanner.lookAhead()
+    val next                                    = scanner.peekAhead(2)
+    def isWord(i: Int, words: String*): Boolean = next
+      .lift(i)
+      .exists(t => t.token == WvletToken.IDENTIFIER && words.contains(t.str))
+    if isWord(0, "at") && isWord(1, "version", "snapshot") then
+      consume(WvletToken.IDENTIFIER)
+      val kind = consume(WvletToken.IDENTIFIER)
+      if kind.str == "version" then
+        val v = scanner.lookAhead()
+        v.token match
+          case WvletToken.INTEGER_LITERAL | WvletToken.LONG_LITERAL =>
+            consume(v.token)
+            Some(
+              TablePin.AtVersion(v.str.stripSuffix("L").stripSuffix("l").replace("_", "").toLong)
+            )
+          case _ =>
+            throw StatusCode
+              .SYNTAX_ERROR
+              .newException(
+                s"Expected a version number after 'at version', but found '${v.str}'",
+                v.sourceLocation
+              )
+      else
+        Some(TablePin.AtSnapshot(identifierSingle().leafName))
+    else
+      None
 
   def showExpr(): LogicalPlan = node {
     val t    = consume(WvletToken.SHOW)
@@ -2258,7 +2313,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
     x match
       case f: FilteringRelation =>
         updateTargetOf(f.child, op, t)
-      case TableRef(qname: QualifiedName, _) =>
+      case TableRef(qname: QualifiedName, _, None) =>
         qname
       case f: FileRef =>
         f.path
@@ -3284,7 +3339,8 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
             consume(WvletToken.R_PAREN)
             TableFunctionCall(tableOrFunctionName, args, spanFrom(t.span))
           case _ =>
-            TableRef(tableOrFunctionName, spanFrom(t.span))
+            val pin = tablePin()
+            TableRef(tableOrFunctionName, spanFrom(t.span), pin)
       case WvletToken.SELECT | WvletToken.FROM | WvletToken.L_BRACE =>
         querySingle()
       case s if s.isStringLiteral =>
