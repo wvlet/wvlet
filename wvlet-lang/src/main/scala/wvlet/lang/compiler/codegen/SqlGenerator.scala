@@ -2683,9 +2683,9 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
                   s"${inner}[]"
                 case _ =>
                   rowToStruct
-            case DBType.Trino if t == DataType.StringType =>
-              // Trino has no string type
-              "varchar"
+            case DBType.Trino =>
+              // Trino has no string type, also inside array(...), map(...), and row(...)
+              generic.replaceAll("(?i)\\bstring\\b", "varchar")
             case _ =>
               generic
 
