@@ -8,8 +8,14 @@
   records), `flow`, `catalog`, `server`, `install`, and the JDBC connectors. DuckDB (`-t duckdb`)
   and Snowflake download their JDBC driver on first use; `wvlet install duckdb` (or `snowflake`)
   installs it ahead of time, and `WVLET_NO_DRIVER_INSTALL=1` turns the download off.
+- GPU (JVM CLI, Linux with an NVIDIA GPU): `wvlet install gpu` downloads cudf for the machine
+  (`--classifier cuda12|cuda13|cuda12-arm64|cuda13-arm64` to pick one); then `run` and `repl`
+  offload wvlet-engine joins and aggregations. `use cpu` / `use gpu` switch the following queries,
+  a connector's `gpu: false|true` sets the default (`wvlet server` needs `gpu: true`), and
+  `WVLET_GPU=off` skips the plugin.
 - `npm install -g @wvlet/cli` (Node.js 22+): `wvlet version`, `compile`, `to_wvlet`, `run`,
-  `repl`, `build`, `skill`, with no JDK. Its `build` runs one model at a time, doesn't enforce
+  `repl`, `build`, `skill`, with no JDK; its `install` says it needs the JVM CLI. Its `build`
+  runs one model at a time, doesn't enforce
   `timeout`, and records no runs. `server`, `flow`, and `catalog` there exit with a message naming the
   JVM CLI.
 

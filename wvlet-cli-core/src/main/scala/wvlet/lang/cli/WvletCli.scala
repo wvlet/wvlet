@@ -122,7 +122,7 @@ end WvletCli
 object WvletCli:
 
   /** Commands that only the JVM CLI (`WvletMain`) has */
-  val jvmOnlyCommands: Set[String] = Set("server", "flow", "catalog", "install")
+  val jvmOnlyCommands: Set[String] = Set("server", "flow", "catalog")
 
   // The options of WvletCliGlobalOption that take a value, so their value is not taken for the
   // command name. Update together with WvletCliGlobalOption

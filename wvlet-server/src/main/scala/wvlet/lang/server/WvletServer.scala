@@ -9,6 +9,7 @@ import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.OS
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.connector.JdbcDriver
+import wvlet.lang.runner.engine.Accelerators
 import wvlet.lang.engine.exec.MemoryPool
 import wvlet.lang.runner.activity.{ItemStores, TaskQueue}
 import wvlet.lang.runner.connector.ConnectorProvider
@@ -341,6 +342,8 @@ object WvletServer extends LogSupport:
     // others, so this is never undone for the life of the process
     RemoteAccess.setProcessPolicy(config.remoteAccessPolicy)
     JdbcDriver.setAutoInstall(config.allowDriverInstall)
+    // A server would hold a GPU memory pool for its life: offload only with a connector's `gpu: true`
+    Accelerators.setEnabledByDefault(false)
     if config.allowRemote.nonEmpty then
       info(s"Queries may read remote files under: ${config.remoteAccessPolicy}")
     // Bind the actual port that was acquired so downstream consumers of

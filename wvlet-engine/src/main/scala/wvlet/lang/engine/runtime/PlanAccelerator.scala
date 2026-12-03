@@ -42,3 +42,18 @@ trait PlanAccelerator:
     * the accelerated readers would compute them again
     */
   def recomputesSharedCTEs: Boolean = false
+
+/**
+  * The ServiceLoader entry point of an accelerator module, such as `wvlet-engine-gpu`: the CLI
+  * finds providers in its plugin folders, so main code never names an accelerator class. Register
+  * an implementation in `META-INF/services/wvlet.lang.engine.runtime.PlanAcceleratorProvider`.
+  */
+trait PlanAcceleratorProvider:
+  /** The name users switch it by, e.g. `gpu` for `use gpu` */
+  def name: String
+
+  /**
+    * An accelerator, or why it can't run on this machine (e.g. no CUDA device), for a message to
+    * the user
+    */
+  def create(): Either[String, PlanAccelerator]

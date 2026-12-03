@@ -48,7 +48,12 @@ jobs:
           check-latest: true
           cache: pnpm
           cache-dependency-path: pnpm-lock.yaml
+      - name: Download cudf without its native libraries
+        # For the GPU plugin in plugins/gpu: `wvlet install gpu` downloads the real cudf jar
+        run: .github/scripts/cudf-classes.sh target/cudf-classes.jar
       - name: Build wvlet-cli
+        env:
+          CUDF_JAR: target/cudf-classes.jar
         run: ./sbt cli/packArchiveTgz
       - name: Get the release version name
         run: |

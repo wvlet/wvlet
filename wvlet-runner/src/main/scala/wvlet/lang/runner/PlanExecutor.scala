@@ -150,6 +150,12 @@ class PlanExecutor(
     // connector when `td` is one (same rule as the JVM QueryExecutor)
     val parts = u.schema.fullName.split("\\.").toList
     parts match
+      case device :: Nil
+          if WvletEngineSession.isDevice(device) && engineSessionOf(activeConfig).isDefined =>
+        // Switch before logging: info doesn't evaluate its message below the INFO level
+        val switched = engineSessionOf(activeConfig).get.useDevice(device)
+        workEnv.info(switched)
+        QueryResult.empty
       case name :: _ if defaultProfile.connectors.exists(_.name == name) =>
         switchConnector(parts)
       case schema :: Nil =>
@@ -168,6 +174,8 @@ class PlanExecutor(
                 .schema
                 .fullName}. Expected format: <schema_name> or <catalog_name>.<schema_name>"
           )
+
+  end executeUseSchema
 
   private def switchConnector(parts: List[String])(using context: Context): QueryResult =
     val connectorName = parts.head

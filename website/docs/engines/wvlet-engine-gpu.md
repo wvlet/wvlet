@@ -1,12 +1,12 @@
 ---
 sidebar_label: GPU Executor (experimental)
-description: "An experimental example module runs the Wvlet engine's joins and aggregations on an NVIDIA GPU through cudf, with results on TPC-H SF10 on one DGX Spark."
+description: "An experimental plugin of the JVM wvlet CLI runs the Wvlet engine's joins and aggregations on an NVIDIA GPU through cudf: install it with wvlet install gpu, and switch with use gpu / use cpu. Results on TPC-H SF10 on one DGX Spark."
 ---
 
 # GPU Executor (experimental)
 
 :::warning Experimental example
-The GPU executor is an example module, `wvlet-engine-gpu`, that you build and run from the repository with sbt. It is not part of the CLI, the release packages, or CI, and its tests skip themselves without a CUDA device.
+The GPU executor is an experimental plugin of the JVM `wvlet` CLI (Homebrew and the release packages) for Linux with an NVIDIA GPU. `wvlet install gpu` downloads cudf, which the packages don't bundle.
 :::
 
 The [Wvlet engine](wvlet-engine.md) can hand whole plan subtrees to an accelerator before it plans them for the CPU. The GPU module implements that hook with [cudf-java](https://github.com/rapidsai/cudf), so it translates the engine's plans instead of writing CUDA kernels. See the [engine design page](https://github.com/wvlet/wvlet/blob/main/design/engine.md#accelerators-gpu-offload).
@@ -43,14 +43,40 @@ TPC-H at scale factor 10 on one NVIDIA DGX Spark (GB10, 128 GB of memory shared 
 
 ## Limits
 
-- JVM only. The cudf jar is 300-700 MB per CUDA version and CPU, which is why the module stays out of the CLI.
+- JVM CLI only, on Linux. The cudf jar is 300–700 MB per CUDA version and CPU, so the CLI downloads it only when you run `wvlet install gpu`.
 - Results come back to the host once per GPU subtree, as one batch. Plans whose GPU subtree outputs many rows, or that need CPU-only operators in the middle (window functions, outer joins with residuals, CTE reads), gain little.
 - The column cache and the memory pool share device memory. Spilling and multi-GPU execution are not supported.
 - Tested on TPC-H only.
 
 ## Running it
 
-On a machine with an NVIDIA GPU and CUDA, with JDK 17+ and the repository checked out:
+On Linux with an NVIDIA GPU and its driver, with the JVM `wvlet` (Homebrew or a release package):
+
+```sh
+wvlet install gpu          # downloads cudf for this machine into ~/.wvlet/plugins/gpu
+wvlet install              # lists it, with the cudf build installed
+```
+
+`wvlet install gpu` picks the cudf build from your CPU and the CUDA version that `nvidia-smi` reports. Choose one yourself with `--classifier cuda12`, `cuda13`, `cuda12-arm64`, or `cuda13-arm64`. It checks the download against the SHA-256 that this `wvlet` version pins, as for [JDBC drivers](../usage/install.md#adding-duckdb-or-snowflake).
+
+From then on, `wvlet run` and `wv` offload queries on the Wvlet engine to the GPU. Switch within a script or REPL session:
+
+```wvlet skip
+use cpu       -- the following queries run on the CPU
+use gpu       -- and on the GPU again
+```
+
+- `use gpu` fails with the reason when the GPU can't run, for example with no CUDA device. A query never fails because of the GPU: when an installed plugin can't run, queries run on the CPU, with one warning.
+- `use gpu` and `use cpu` switch devices only on the Wvlet engine. Reach a schema named `gpu` with `use schema gpu`.
+- A connector setting `gpu: false` in a [profile](../usage/connectors.md) starts its sessions on the CPU, and `gpu: true` on the GPU.
+- `wvlet server` uses the GPU only for connectors with `gpu: true`, since it holds GPU memory for as long as it runs.
+- `WVLET_GPU=off` keeps the plugin from loading at all for one run. Remove `~/.wvlet/plugins/gpu` to uninstall it. `WVLET_PLUGIN_DIR` moves `~/.wvlet/plugins`, and `WVLET_MAVEN_REPO` downloads cudf from a Maven Central mirror.
+- After an upgrade that moves to a newer cudf, queries run on the CPU until you run `wvlet install gpu` again.
+- The `WVLET_GPU_*` variables below (for example `WVLET_GPU_SCAN_FORMAT`) work in the CLI too.
+
+### From the repository
+
+With JDK 17+ and the repository checked out, the GPU tests and benchmarks run with sbt:
 
 ```sh
 ./sbt "engineGpu/testOnly *GpuTPCHTest"     # conformance against DuckDB, printing the GPU subtrees per query

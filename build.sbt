@@ -20,7 +20,20 @@ val DUCKDB_JDBC_SHA256    = "3f55cea5cac918c8b4f0519be019f2323fffbdc482dfcd5f73f
 val SNOWFLAKE_JDBC_SHA256 = "cb225d78ac10336669797dfef8588cffb7e3dae689f14120935831b1f6ba2709"
 val CAFFEINE_VERSION      = "3.3.1"
 val CUDF_VERSION          = "26.10.2"
-val SNAPPY_JAVA_VERSION   = "1.1.10.12"
+// A cudf jar to compile wvlet-engine-gpu against instead of the CUDF_CLASSIFIER build, e.g. one
+// without the native libraries (under 1 MB of 320; .github/scripts/cudf-classes.sh), as CI and the
+// release do. The CLI package includes the GPU plugin only when it is set
+val CUDF_JAR = sys.env.get("CUDF_JAR").filter(_.nonEmpty)
+// SHA-256 of each cudf build that `wvlet install gpu` downloads. Maven Central publishes only SHA-1
+// for them: download each jar, check its .sha1, and record its SHA-256 when bumping CUDF_VERSION
+val CUDF_SHA256 = Seq(
+  "cuda12"       -> "2e0cfd5bf57061c08f0b429e550a5d4a6e5149db25711860bd1d4027f94e3ed0",
+  "cuda12-arm64" -> "a64e8fe644a2f905eb7ffdff90ae84c9b3f7e858add029f4d9cadeaa7472b88b",
+  "cuda13"       -> "21e31de22eead0f4177924e985b784f5e3db77521aaa5c7da0f1d416786e8d89",
+  "cuda13-arm64" -> "46ed05ec75fc731cd1e02dea15de8aeb7ad2f92d6177ee91d1bbafa5b0a56a84"
+)
+
+val SNAPPY_JAVA_VERSION = "1.1.10.12"
 
 val SCALA_3 = IO.read(file("SCALA_VERSION")).trim
 // Uni releases are published to repo.wvlet.org first; Maven Central limits release frequency and size
@@ -545,10 +558,30 @@ lazy val cli = project
         .!
     },
     // Non-UI pack for faster development iteration
+    // The GPU accelerator plugin (plugins/gpu, outside lib/): `wvlet install gpu` adds the cudf jar.
+    // Compiling it needs cudf's classes, so the package has it only when CUDF_JAR names a cudf jar
+    // (.github/scripts/cudf-classes.sh makes one without the native libraries)
+    packGpuPlugin :=
+      Def.uncached(
+        Def
+          .taskDyn {
+            if CUDF_JAR.isEmpty then
+              Def.task(Seq.empty[File])
+            else
+              Def.task {
+                val jar = (LocalProject("engineGpu") / Compile / packageBin).value
+                Seq(fileConverter.value.toPath(jar).toFile)
+              }
+          }
+          .value
+      ),
     packQuick := Def.uncached(pack.value),
     pack      :=
       Def.uncached {
-        val dir = pack.dependsOn(packUiAssets).value
+        val dir     = pack.dependsOn(packUiAssets).value
+        val plugins = dir / "plugins" / "gpu"
+        IO.delete(plugins)
+        packGpuPlugin.value.foreach(f => IO.copyFile(f, plugins / "wvlet-engine-gpu.jar"))
         useBundledRuntime(dir, packMain.value.keys)
         dir
       },
@@ -632,13 +665,11 @@ lazy val engine = crossProject(JVMPlatform, JSPlatform, NativePlatform)
   .nativeSettings(uniNativeCurlLinking, engineJvmNativeSources)
   .dependsOn(lang, lstore)
 
-// Example GPU executor for the in-process engine: runs the plan subtrees it supports on an NVIDIA
-// GPU through cudf-java. JVM only and optional (not in the CLI pack). cudf ships its native
+// GPU executor for the in-process engine: runs the plan subtrees it supports on an NVIDIA GPU
+// through cudf-java. JVM only. The CLI package ships its jar as a plugin (plugins/gpu, see
+// packGpuPlugin) without cudf, which `wvlet install gpu` downloads. cudf ships its native
 // libraries per CUDA version and CPU: set CUDF_CLASSIFIER (default cuda13-arm64, e.g. for a DGX
-// Spark; cuda12 for x86_64 with CUDA 12). CI sets CUDF_JAR to a copy without the native libraries
-// (under 1 MB of 320) instead, to compile and run the tests that need no device. See
-// plans/2026-11-24-gpu-engine-executor.md
-val CUDF_JAR = sys.env.get("CUDF_JAR").filter(_.nonEmpty)
+// Spark; cuda12 for x86_64 with CUDA 12), or CUDF_JAR (see its definition)
 
 lazy val engineGpu = project
   .in(file("wvlet-engine-gpu"))
@@ -717,6 +748,27 @@ lazy val runner = crossProject(JVMPlatform, JSPlatform, NativePlatform)
   .nativeSettings(uniNativeCurlLinking)
   .jvmSettings(
     specRunnerSettings,
+    // The cudf version and jar checksums that `wvlet install gpu` downloads
+    Compile / sourceGenerators +=
+      Def
+        .task {
+          val targetFile = (Compile / sourceManaged).value / "CudfVersions.scala"
+          val entries    = CUDF_SHA256.map((c, h) => s"""    "${c}" -> "${h}"""").mkString(",\n")
+          IO.write(
+            targetFile,
+            s"""package wvlet.lang.runner.engine
+             |
+             |/** The cudf version and the SHA-256 of each of its builds, generated from build.sbt */
+             |object CudfVersions:
+             |  val version: String = "${CUDF_VERSION}"
+             |  val sha256: Map[String, String] = Map(
+             |${entries}
+             |  )
+             |""".stripMargin
+          )
+          Seq(targetFile)
+        }
+        .taskValue,
     Test / javaOptions ++=
       Seq(
         "--enable-native-access=ALL-UNNAMED",

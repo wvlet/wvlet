@@ -410,7 +410,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
         throw StatusCode.COLUMN_NOT_FOUND.newException(e.getMessage, e)
 
   private def run(r: Relation)(using ctx: Context): EngineResult = guarded(
-    engine.execute(pinReads(r))
+    queryEngine.execute(pinReads(r))
   )
 
   // ---- Transaction blocks ----
@@ -493,6 +493,69 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
   private def outsideTransaction(what: String): Unit =
     if inTransaction then
       throw StatusCode.NOT_IMPLEMENTED.newException(s"${what} can't run inside a transaction block")
+
+  // ---- GPU offload: the `gpu` connector property, `use gpu`, and `use cpu` ----
+
+  @volatile
+  private var gpuOn: Boolean =
+    val requested = property("gpu", "true or false")(_.toBooleanOption)
+    if requested.contains(true) && !Accelerators.isGpuInstalled && !Accelerators.isGpuDisabled then
+      warn(
+        "The connector sets gpu: true, but the GPU plugin is not installed: run `wvlet install gpu`"
+      )
+    requested.getOrElse(Accelerators.enabledByDefault) && Accelerators.isGpuInstalled &&
+    !Accelerators.isGpuDisabled
+
+  @volatile
+  private var gpuEngine: Option[WvletEngine] = None
+
+  /** Whether queries of this session offload to the GPU */
+  def usesGpu: Boolean = gpuOn
+
+  private def queryEngine: WvletEngine =
+    if !gpuOn then
+      engine
+    else
+      gpuEngine.getOrElse {
+        synchronized {
+          gpuEngine.getOrElse {
+            Accelerators.gpu() match
+              case Right(a) =>
+                val e = engine.withAccelerator(a)
+                gpuEngine = Some(e)
+                e
+              case Left(why) =>
+                Accelerators.warnUnavailable(why, msg => warn(msg))
+                gpuOn = false
+                engine
+          }
+        }
+      }
+
+  /**
+    * `use gpu` or `use cpu`: run the following queries of this session with or without the GPU
+    * accelerator. Fails with the reason when the GPU can't run here. Returns a message for the user
+    */
+  def useDevice(device: String): String =
+    device match
+      case WvletEngineSession.CpuDevice =>
+        gpuOn = false
+        "Switched to the CPU"
+      case _ =>
+        if Accelerators.isGpuDisabled then
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException("Can't use the GPU: WVLET_GPU is off for this process")
+        Accelerators.gpu() match
+          case Right(a) =>
+            synchronized {
+              if gpuEngine.isEmpty then
+                gpuEngine = Some(engine.withAccelerator(a))
+              gpuOn = true
+            }
+            "Switched to the GPU"
+          case Left(why) =>
+            throw StatusCode.INVALID_ARGUMENT.newException(s"Can't use the GPU: ${why}")
 
   // ---- L-Store databases: attach, versions, snapshots, clones ----
 
@@ -893,7 +956,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
         run(r)
       else
         val cap = Option.when(!exactTotal)(WvletEngineSession.MaxCountedRows)
-        guarded(engine.executeHead(pinReads(r), rowLimit, cap))
+        guarded(queryEngine.executeHead(pinReads(r), rowLimit, cap))
     EngineTableRows.of(result, rowLimit)
 
   /**
@@ -1334,6 +1397,12 @@ object WvletEngineSession:
               e.addSuppressed(cleanup)
         )
         throw e
+
+  val GpuDevice: String = "gpu"
+  val CpuDevice: String = "cpu"
+
+  /** Whether `use <name>` on the wvlet engine switches the device (`use gpu`, `use cpu`) */
+  def isDevice(name: String): Boolean = name == GpuDevice || name == CpuDevice
 
   /** The rows a displayed result is counted up to; past them, its total is a lower bound */
   val MaxCountedRows: Long = 10000L

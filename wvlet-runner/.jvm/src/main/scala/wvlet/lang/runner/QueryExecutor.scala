@@ -354,6 +354,11 @@ class QueryExecutor(
     val fullName   = schemaName.fullName
     val parts      = fullName.split("\\.").toList
     parts match
+      case device :: Nil if WvletEngineSession.isDevice(device) && activeEngineSession.isDefined =>
+        // Switch before logging: info doesn't evaluate its message below the INFO level
+        val switched = activeEngineSession.get.useDevice(device)
+        workEnv.info(switched)
+        QueryResult.empty
       case name :: rest if defaultProfile.connectors.exists(_.name == name) =>
         switchConnector(parts)(using context)
       case schema :: Nil =>
@@ -373,6 +378,8 @@ class QueryExecutor(
           .newException(
             s"Invalid schema name: ${fullName}. Expected format: <schema_name> or <catalog_name>.<schema_name>"
           )
+
+  end executeUseSchema
 
   override protected def executeSave(save: Save)(using context: Context): QueryResult =
     trace(s"Executing save:\n${UrlRedaction.redact(save.pp)}")
