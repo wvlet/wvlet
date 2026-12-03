@@ -486,8 +486,12 @@ private[catalog] object ParquetFolder:
     * The files `path` lists now, with their partition values, and the dataset listing them (open,
     * for [[ParquetFolder]] or [[DatasetFiles]] to keep)
     */
-  def listing(path: String): (FolderListing, ParquetDataset) =
-    val ds   = ParquetSource.openDataset(path)
+  def listing(path: String): (FolderListing, ParquetDataset) = listing(
+    ParquetSource.openDataset(path)
+  )
+
+  /** The files `ds` lists, with their partition values, and `ds` */
+  def listing(ds: ParquetDataset): (FolderListing, ParquetDataset) =
     val keys = ds.partitionColumns.map(_.name)
     FolderListing(
       ds.files.map(f => (f.path, f.size)),
