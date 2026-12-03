@@ -40,7 +40,6 @@ import wvlet.lang.engine.catalog.CsvSource
 import wvlet.lang.engine.catalog.EngineCatalog
 import wvlet.lang.engine.catalog.JsonSource
 import wvlet.lang.engine.catalog.IcebergWarehouse
-import wvlet.lang.engine.catalog.ManagedTable
 import wvlet.lang.engine.catalog.MemTable
 import wvlet.lang.engine.catalog.ParquetSource
 import wvlet.lang.engine.catalog.RemoteFiles
@@ -52,6 +51,8 @@ import wvlet.lang.engine.catalog.TpcdsSource
 import wvlet.lang.engine.catalog.TpchGen
 import wvlet.lang.engine.catalog.TpchSource
 import wvlet.lang.engine.catalog.Warehouse
+import wvlet.lang.engine.catalog.WarehouseTable
+import wvlet.lang.engine.catalog.lstore.LogWarehouse
 import wvlet.lang.engine.catalog.RemoteText
 import wvlet.lang.model.DataType
 import wvlet.lang.model.expr.*
@@ -145,26 +146,45 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
         )
     }
 
-  /** The folder of persistent tables, when the connector has a `warehouse` property */
-  val warehouse: Option[Warehouse] = config
-    .properties
-    .get("warehouse")
-    .map { dir =>
-      val root = resolvePath(dir.toString)
-      if RemoteAccess.isRemote(root) then
-        throw StatusCode
-          .NOT_IMPLEMENTED
-          .newException(
-            s"warehouse of connector '${config.name}' must be a local folder: " +
-              RemoteFiles.display(root)
-          )
-      if SourceIO.existsFile(root) && !SourceIO.isDirectory(root) then
+  /**
+    * The persistent tables: Iceberg tables in the folder of the connector's `warehouse` property,
+    * or an L-Store database in the folder of its `lstore` property
+    */
+  val warehouse: Option[Warehouse] =
+    def folder(key: String): Option[String] = config
+      .properties
+      .get(key)
+      .map { dir =>
+        val root = resolvePath(dir.toString)
+        if RemoteAccess.isRemote(root) then
+          throw StatusCode
+            .NOT_IMPLEMENTED
+            .newException(
+              s"${key} of connector '${config.name}' must be a local folder: " +
+                RemoteFiles.display(root)
+            )
+        if SourceIO.existsFile(root) && !SourceIO.isDirectory(root) then
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(s"${key} of connector '${config.name}' is not a folder: ${root}")
+        wvlet.uni.io.FileSystem.createDirectoryIfNotExists(wvlet.uni.io.IOPath.parse(root))
+        root
+      }
+    (folder("warehouse"), folder("lstore")) match
+      case (Some(_), Some(_)) =>
         throw StatusCode
           .INVALID_ARGUMENT
-          .newException(s"warehouse of connector '${config.name}' is not a folder: ${root}")
-      wvlet.uni.io.FileSystem.createDirectoryIfNotExists(wvlet.uni.io.IOPath.parse(root))
-      IcebergWarehouse(root, schemaName, keepSnapshots)
-    }
+          .newException(
+            s"Connector '${config.name}' sets both warehouse and lstore; keep only one of them"
+          )
+      case (Some(root), None) =>
+        Some(IcebergWarehouse(root, schemaName, keepSnapshots))
+      case (None, Some(root)) =>
+        Some(LogWarehouse(root, schemaName))
+      case (None, None) =>
+        None
+
+  end warehouse
 
   registerConfiguredTables()
   registerBenchmarkTables()
@@ -350,8 +370,22 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
 
   private val writer = TableWriter(engine, warehouse)
 
+  // Registers the warehouse tables that other writers changed since the last statement
+  private def refreshWarehouse(): Unit = warehouse.foreach { w =>
+    val (changed, dropped) = w.refresh()
+    dropped.foreach { name =>
+      engine.catalog.drop(name)
+      writer.forgetSpec(name)
+    }
+    changed.foreach { t =>
+      writer.forgetSpec(t.name)
+      register(t)
+    }
+  }
+
   // Report engine-internal binding errors as user errors with a status code
   private def guarded[A](body: => A): A =
+    refreshWarehouse()
     try
       body
     catch
@@ -456,7 +490,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
         .orElse {
           t match
             // An empty table has no files to count
-            case m: ManagedTable if m.hasNoFiles =>
+            case m: WarehouseTable if m.hasNoFiles =>
               Some(0L)
             case _ =>
               None

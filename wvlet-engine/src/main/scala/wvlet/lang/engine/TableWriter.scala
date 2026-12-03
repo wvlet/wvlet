@@ -20,19 +20,19 @@ import wvlet.lang.compiler.SourceIO
 import wvlet.lang.engine.catalog.CsvSource
 import wvlet.lang.engine.catalog.DataFileFormat
 import wvlet.lang.engine.catalog.DataFileWriter
-import wvlet.lang.engine.catalog.IcebergWarehouse
 import wvlet.lang.engine.catalog.IcebergWriter
 import wvlet.lang.engine.catalog.JsonSource
 import wvlet.lang.engine.catalog.ManagedTable
 import wvlet.lang.engine.catalog.MemTable
 import wvlet.lang.engine.catalog.ParquetSource
 import wvlet.lang.engine.catalog.ScanSpec
+import wvlet.lang.engine.catalog.TableAlteration
 import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.catalog.Warehouse
+import wvlet.lang.engine.catalog.WarehouseTable
 import wvlet.lang.engine.plan.ScanFilters
 import wvlet.uni.json.JSON
 import wvlet.uni.json.JSON.*
-import wvlet.uni.cloud.iceberg.IcebergTableChange
 import wvlet.lang.engine.vector.*
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
@@ -58,7 +58,7 @@ class TableWriter(engine: WvletEngine, warehouse: Option[Warehouse] = None) exte
     specs.getOrElseUpdate(
       name.toLowerCase,
       catalog.find(name) match
-        case Some(m: ManagedTable) =>
+        case Some(m: WarehouseTable) =>
           declaredSpec(m)
         case _ =>
           None
@@ -66,7 +66,7 @@ class TableWriter(engine: WvletEngine, warehouse: Option[Warehouse] = None) exte
   )
 
   // The declared shape kept in a warehouse table's properties
-  private def declaredSpec(m: ManagedTable): Option[TableSpec] = m
+  private def declaredSpec(m: WarehouseTable): Option[TableSpec] = m
     .properties
     .get(SpecProperty)
     .filter(_.nonEmpty)
@@ -78,6 +78,9 @@ class TableWriter(engine: WvletEngine, warehouse: Option[Warehouse] = None) exte
       batchesOf(table)
     else
       Nil
+
+  /** Forgets the cached declared shape of a table that another writer may have changed */
+  def forgetSpec(name: String): Unit = specs.synchronized(specs.remove(name.toLowerCase))
 
   private def setSpec(name: String, spec: Option[TableSpec]): Unit = specs.synchronized(
     specs(name.toLowerCase) = spec
@@ -141,7 +144,7 @@ class TableWriter(engine: WvletEngine, warehouse: Option[Warehouse] = None) exte
         // A warehouse table is deleted; dropping a table registered from files unregisters it, and
         // the files are left as they are
         t match
-          case _: ManagedTable =>
+          case _: WarehouseTable =>
             wh.drop(name)
           case _ =>
         catalog.drop(name)
@@ -151,7 +154,7 @@ class TableWriter(engine: WvletEngine, warehouse: Option[Warehouse] = None) exte
   /** `truncate <name>`: remove every row, keeping the table's columns and constraints */
   def truncate(name: String): TableSource =
     writable(catalog.get(name), "truncate") match
-      case m: ManagedTable =>
+      case m: WarehouseTable =>
         register(wh.replace(name, unqualified(m.schema), Nil))
       case table =>
         register(MemTable(table.name, table.schema, Nil))
@@ -278,7 +281,7 @@ class TableWriter(engine: WvletEngine, warehouse: Option[Warehouse] = None) exte
         register(MemTable(name, unqualified(result.schema), result.batches))
       case Some(target) =>
         writable(target, "append to") match
-          case m: ManagedTable =>
+          case m: WarehouseTable =>
             appendToWarehouse(name, m, result, columns, keys)
           case table =>
             appendToMemory(name, table, result, columns, keys)
@@ -314,9 +317,9 @@ class TableWriter(engine: WvletEngine, warehouse: Option[Warehouse] = None) exte
     val table         = writable(catalog.get(name), "delete")
     val (scan, conds) = deleteInput(input)
     table match
-      case m: ManagedTable if conds.isEmpty =>
+      case m: WarehouseTable if conds.isEmpty =>
         register(wh.replace(name, unqualified(m.schema), Nil))
-      case m: ManagedTable =>
+      case m: WarehouseTable =>
         deleteFromWarehouse(name, m, scan, conds.reduce((a, b) => And(a, b, NoSpan)))
       case _ =>
         val kept =
@@ -372,7 +375,7 @@ class TableWriter(engine: WvletEngine, warehouse: Option[Warehouse] = None) exte
           if i < 0 then
             throw StatusCode.COLUMN_NOT_FOUND.newException(s"Column ${c} is not found in ${name}")
           i
-        val changes = List.newBuilder[IcebergTableChange]
+        val changes = List.newBuilder[TableAlteration]
         ops.foreach {
           case AlterOp.AddColumn(c, ifNotExists) =>
             if find(c.name) >= 0 then
@@ -385,8 +388,7 @@ class TableWriter(engine: WvletEngine, warehouse: Option[Warehouse] = None) exte
               if c.default != null || c.notNull then
                 rewrite = true
               else
-                changes +=
-                  IcebergTableChange.AddColumn(IcebergWarehouse.columnOf(Field(c.name, c.ptype)))
+                changes += TableAlteration.AddColumn(Field(c.name, c.ptype))
           case AlterOp.DropColumn(c, ifExists) =>
             val i = find(c)
             if i < 0 then
@@ -401,7 +403,7 @@ class TableWriter(engine: WvletEngine, warehouse: Option[Warehouse] = None) exte
                 throw StatusCode
                   .INVALID_ARGUMENT
                   .newException(s"Cannot drop ${c}: it is in a primary key or unique constraint")
-              changes += IcebergTableChange.DropColumn(columns(i).name)
+              changes += TableAlteration.DropColumn(columns(i).name)
               columns = columns.patch(i, Nil, 1)
           case AlterOp.RenameColumn(from, to, ifExists) =>
             val i = find(from)
@@ -423,7 +425,7 @@ class TableWriter(engine: WvletEngine, warehouse: Option[Warehouse] = None) exte
                     k
                 )
               )
-              changes += IcebergTableChange.RenameColumn(old, to)
+              changes += TableAlteration.RenameColumn(old, to)
           case AlterOp.SetType(c, ptype) =>
             val i    = require(c)
             val from = columns(i).ptype
@@ -437,14 +439,7 @@ class TableWriter(engine: WvletEngine, warehouse: Option[Warehouse] = None) exte
                 )
               )
               if canWiden(from, ptype) then
-                changes +=
-                  IcebergTableChange.WidenColumn(
-                    columns(i).name,
-                    IcebergWarehouse
-                      .columnOf(Field(columns(i).name, ptype))
-                      .tpe
-                      .asInstanceOf[wvlet.uni.cloud.parquet.ParquetType.Primitive]
-                  )
+                changes += TableAlteration.WidenColumn(columns(i).name, ptype)
               else
                 rewrite = true
           case AlterOp.SetNotNull(c) =>
@@ -502,7 +497,7 @@ class TableWriter(engine: WvletEngine, warehouse: Option[Warehouse] = None) exte
         setSpec(name, spec)
         try
           table match
-            case m: ManagedTable =>
+            case m: WarehouseTable =>
               if rewrite then
                 val batches = rows()
                 checkConstraints(name, schema, batches, notNullOf = batches)
@@ -521,10 +516,8 @@ class TableWriter(engine: WvletEngine, warehouse: Option[Warehouse] = None) exte
                   wh.alter(
                     name,
                     changes.result() :+
-                      IcebergTableChange.SetProperty(
-                        SpecProperty,
-                        spec.map(specToJson).getOrElse("")
-                      )
+                      TableAlteration.SetProperty(SpecProperty, spec.map(specToJson).getOrElse("")),
+                    () => rows()
                   )
                 )
             case _ =>
@@ -544,7 +537,7 @@ class TableWriter(engine: WvletEngine, warehouse: Option[Warehouse] = None) exte
     table match
       case _ if catalog.find(to).isDefined =>
         throw StatusCode.TABLE_ALREADY_EXISTS.newException(s"Table ${to} already exists")
-      case _: ManagedTable =>
+      case _: WarehouseTable =>
         // The spec property moves with the table's metadata
         val spec    = specOf(name)
         val renamed = wh.rename(name, to)
@@ -579,7 +572,7 @@ class TableWriter(engine: WvletEngine, warehouse: Option[Warehouse] = None) exte
     */
   private def deleteFromWarehouse(
       name: String,
-      table: ManagedTable,
+      table: WarehouseTable,
       scan: Relation,
       cond: Expression
   )(using Context): TableSource =
@@ -594,7 +587,7 @@ class TableWriter(engine: WvletEngine, warehouse: Option[Warehouse] = None) exte
         if onPart.execute(probe).numRows == 0 then
           None
         else
-          Some(part.file.path -> onPart.execute(Filter(scan, keepRows(cond), NoSpan)).batches)
+          Some(part.filePath -> onPart.execute(Filter(scan, keepRows(cond), NoSpan)).batches)
       }
       if touched.isEmpty then
         table
@@ -624,7 +617,7 @@ class TableWriter(engine: WvletEngine, warehouse: Option[Warehouse] = None) exte
     */
   private def appendToWarehouse(
       name: String,
-      table: ManagedTable,
+      table: WarehouseTable,
       result: EngineResult,
       columns: Seq[String],
       keys: Seq[String]
@@ -669,7 +662,7 @@ class TableWriter(engine: WvletEngine, warehouse: Option[Warehouse] = None) exte
             matched ++= partKeys
             val rows = mutable.ArrayBuffer.empty[Array[Any]]
             batchesOf(part).foreach(b => Iterator.range(0, b.size).foreach(i => rows += b.row(i)))
-            Some(part.file.path -> applyUpdates(rows, m))
+            Some(part.filePath -> applyUpdates(rows, m))
         }
         val inserted = m.incoming.filter(r => m.keyOf(r).forall(k => !matched.contains(k)))
         val written  =
@@ -678,7 +671,7 @@ class TableWriter(engine: WvletEngine, warehouse: Option[Warehouse] = None) exte
         val untouched =
           if specOf(name).exists(_.uniqueKeys.nonEmpty) then
             val replaced = touched.map(_._1).toSet
-            parts.filterNot(p => replaced.contains(p.file.path)).flatMap(batchesOf)
+            parts.filterNot(p => replaced.contains(p.filePath)).flatMap(batchesOf)
           else
             Nil
         checkConstraints(name, schema, untouched ++ written, notNullOf = written)
@@ -705,7 +698,7 @@ class TableWriter(engine: WvletEngine, warehouse: Option[Warehouse] = None) exte
     source match
       case m: MemTable =>
         m
-      case m: ManagedTable =>
+      case m: WarehouseTable =>
         m
       case other =>
         throw StatusCode

@@ -94,6 +94,9 @@ enum CatalogOp:
     */
   case CloneTable(name: String, parent: LogId, forkSeq: Long)
 
+  /** Sets the table's properties named in `properties`, keeping the others */
+  case SetProperties(table: LogId, properties: Map[String, String])
+
   def opName: String =
     this match
       case _: CreateTable =>
@@ -114,6 +117,8 @@ enum CatalogOp:
         "create_snapshot"
       case _: CloneTable =>
         "clone_table"
+      case _: SetProperties =>
+        "set_properties"
 
 end CatalogOp
 
@@ -139,7 +144,8 @@ case class TableRow(
     nextColumnId: Int,
     parent: Option[LogId] = None,
     forkSeq: Option[Long] = None,
-    depth: Int = 0
+    depth: Int = 0,
+    properties: Map[String, String] = Map.empty
 )
 
 /** A row of `system.columns` */

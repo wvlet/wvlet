@@ -1,0 +1,114 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.runner
+
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
+import wvlet.lang.engine.catalog.Warehouse
+import wvlet.lang.engine.catalog.lstore.LogWarehouse
+import wvlet.lang.engine.catalog.ScanSpec
+import wvlet.lang.engine.catalog.TableSource
+import wvlet.lang.engine.vector.*
+
+/**
+  * Tables of a `wvlet` connector with an `lstore` folder persist in an L-Store database: the cases
+  * of [[WarehouseCases]], plus versions, other writers, and conflicts
+  */
+class LogWarehouseTest extends WarehouseCases("lstore"):
+  override protected def openWarehouse(w: String): Warehouse = LogWarehouse(w)
+
+  override protected def dataFiles(w: String, table: String): Set[String] =
+    val wh = LogWarehouse(w)
+    wh.parts(table, wh.table(table).schema)._1.map(_.filePath).toSet
+
+  private val schema = Schema(IndexedSeq(Field("id", PType.Int64)))
+
+  private def rows(ids: Long*): Seq[Batch] = Seq(
+    Batch(Array(Vec.fromValues(PType.Int64, ids)), ids.size)
+  )
+
+  private def ids(w: Warehouse, table: String): Seq[Long] = idsOf(w.table(table))
+
+  private def idsOf(t: TableSource): Seq[Long] =
+    t.scan(ScanSpec())
+      .flatMap(b => (0 until b.size).map(b.column(0).get(_).asInstanceOf[Long]))
+      .toSeq
+      .sorted
+
+  test("commit each write at one catalog version, with files under data/<table_id>") {
+    val w = newWarehouse()
+    run(w, "from [[1], [2]] as t(id)\nsave to v")
+    run(w, "append to v {\n  from [[3]] as t(id)\n}\nfrom v\nwhere id = 1\ndelete")
+    val wh = LogWarehouse(w)
+    // The catalog, then save to, append to, and delete
+    wh.catalog.head shouldBe 3
+    val id = wh.catalog.latest.tableId("v").get
+    dataFiles(w, "v").foreach(_ shouldContain s"/data/")
+    dataFiles(w, "v").size shouldBe 2
+    // Every version is still readable
+    wh.catalog.at(1).files(id).size shouldBe 1
+    wh.catalog.at(2).files(id).size shouldBe 2
+    run(w, "from v\norder by id\ntest _.rows should be [[2], [3]]")
+  }
+
+  test("read another writer's commits from the next statement on") {
+    val w      = newWarehouse()
+    val first  = LogWarehouse(w)
+    val second = LogWarehouse(w)
+    first.replace("t", schema, rows(1, 2))
+    val (changed, dropped) = second.refresh()
+    changed.map(_.name) shouldBe Seq("t")
+    dropped shouldBe Nil
+    ids(second, "t") shouldBe Seq(1L, 2L)
+    second.refresh() shouldBe (Nil, Nil)
+    first.append("t", schema, rows(3))
+    idsOf(second.refresh()._1.head) shouldBe Seq(1L, 2L, 3L)
+    first.drop("t")
+    second.refresh() shouldBe (Nil, Seq("t"))
+  }
+
+  test("fail a copy-on-write rewrite after another writer appends, and keep save to serial") {
+    val w      = newWarehouse()
+    val first  = LogWarehouse(w)
+    val second = LogWarehouse(w)
+    first.replace("t", schema, rows(1, 2))
+    val (parts, _) = second.parts("t", schema)
+    first.append("t", schema, rows(3))
+    val e = intercept[WvletLangException] {
+      second.replaceFiles("t", schema, parts.map(_.filePath), rows(2))
+    }
+    e.statusCode shouldBe StatusCode.COMMIT_CONFLICT
+    ids(first, "t") shouldBe Seq(1L, 2L, 3L)
+    // A save to replaces whatever it sees when it commits
+    second.replace("t", schema, rows(9))
+    ids(first, "t") shouldBe Seq(9L)
+  }
+
+  test("keep every table in the default schema") {
+    val w = newWarehouse()
+    val e = intercept[WvletLangException] {
+      run(w, "create schema sales")
+    }
+    e.getMessage shouldContain "no schemas"
+    run(w, "from [[1]] as t(id)\nsave to main.k\nfrom k\ntest _.rows should be [[1]]")
+  }
+
+  test("refuse a connector with both a warehouse and an lstore folder") {
+    val e = intercept[WvletLangException] {
+      run(newWarehouse(), "from [[1]] as t(id)", Map("warehouse" -> newWarehouse()))
+    }
+    e.getMessage shouldContain "both warehouse and lstore"
+  }
+
+end LogWarehouseTest

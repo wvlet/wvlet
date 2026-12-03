@@ -16,6 +16,7 @@ Set these in the `properties` of a `"type": "wvlet"` connector:
 | `dataDir` | Folder whose data files and sub-folders (Iceberg tables or folders of Parquet files) become read-only tables, named without the extension |
 | `tables` | Object mapping table names to paths |
 | `warehouse` | Folder that keeps tables across sessions; unset, they are in memory |
+| `lstore` | Folder of an L-Store database that keeps tables across sessions, instead of `warehouse` |
 | `keepSnapshots` | Number of newest snapshots to keep per warehouse table; unset, every snapshot is kept |
 | `prepareTPCH`, `tpchScaleFactor` | Register [generated TPC-H tables](wvlet-engine-sample-data.md#unqualified-table-names) |
 | `prepareTPCDS`, `tpcdsScaleFactor` | Register [generated TPC-DS tables](wvlet-engine-sample-data.md#unqualified-table-names) |

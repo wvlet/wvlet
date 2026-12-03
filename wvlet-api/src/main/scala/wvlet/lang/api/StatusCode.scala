@@ -83,6 +83,10 @@ enum StatusCode(statusType: StatusType):
   // A log record written by a newer format version, or with an operation tag this build doesn't
   // know; replay stops rather than skipping it
   case UNSUPPORTED_LOG_FORMAT extends StatusCode(StatusType.UserError)
+  // A commit that a concurrent commit invalidated, such as a copy-on-write `delete` of a table
+  // that another writer appended to after the delete read it; running the statement again may
+  // succeed
+  case COMMIT_CONFLICT extends StatusCode(StatusType.UserError)
 
   case INTERNAL_ERROR extends StatusCode(StatusType.InternalError)
   // A flow activation sink failed to deliver the stage output (e.g. a webhook returned an

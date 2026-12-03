@@ -36,7 +36,8 @@ import scala.util.control.NonFatal
   * Reads go through uni's Iceberg reader as for any [[ParquetSource]]
   */
 class ManagedTable(name: String, path: String)
-    extends ParquetSource(name, path, folderFiles = false):
+    extends ParquetSource(name, path, folderFiles = false)
+    with WarehouseTable:
   /** The table properties */
   lazy val properties: Map[String, String] =
     val ds = ParquetSource.openDataset(path)
@@ -47,7 +48,7 @@ class ManagedTable(name: String, path: String)
     * Whether the table's current snapshot has no data files, from metadata only. Such a table has
     * no [[estimatedRows]], as there are no files to take them from
     */
-  def hasNoFiles: Boolean =
+  override def hasNoFiles: Boolean =
     val ds = ParquetSource.openDataset(path)
     try ds.files.isEmpty
     finally ds.close()
@@ -70,7 +71,9 @@ private[engine] class DataFilePart(
     val schema: Schema,
     dataset: ParquetDataset,
     val file: DatasetFile
-) extends TableSource:
+) extends WarehousePart:
+  override def filePath: String = file.path
+
   // Iceberg has no unsigned integers, so statistics order every column as the engine does
   override def supportsFilter: Boolean = true
 
@@ -261,11 +264,15 @@ class IcebergWarehouse(
     val ds = ParquetSource.openDataset(pathOf(key))
     (ds.files.map(f => DataFilePart(key, schema, ds, f)), () => ds.close())
 
-  /** Metadata-only changes: schema changes and table properties */
-  override def alter(key: String, changes: Seq[IcebergTableChange]): ManagedTable =
+  /** Metadata-only changes: schema changes and table properties; Iceberg keeps the data files */
+  override def alter(
+      key: String,
+      changes: Seq[TableAlteration],
+      rows: () => Seq[Batch]
+  ): ManagedTable =
     if changes.nonEmpty then
       try
-        Iceberg.alterTable(pathOf(key), changes*)
+        Iceberg.alterTable(pathOf(key), changes.map(IcebergWarehouse.icebergChangeOf)*)
       catch
         case e: ParquetException =>
           throw StatusCode
@@ -325,3 +332,21 @@ object IcebergWarehouse:
     DataFileWriter.parquetTypeOf(f),
     Repetition.OPTIONAL
   )
+
+  private def icebergChangeOf(c: TableAlteration): IcebergTableChange =
+    c match
+      case TableAlteration.AddColumn(f) =>
+        IcebergTableChange.AddColumn(columnOf(f))
+      case TableAlteration.DropColumn(name) =>
+        IcebergTableChange.DropColumn(name)
+      case TableAlteration.RenameColumn(from, to) =>
+        IcebergTableChange.RenameColumn(from, to)
+      case TableAlteration.WidenColumn(name, ptype) =>
+        IcebergTableChange.WidenColumn(
+          name,
+          columnOf(Field(name, ptype))
+            .tpe
+            .asInstanceOf[wvlet.uni.cloud.parquet.ParquetType.Primitive]
+        )
+      case TableAlteration.SetProperty(key, value) =>
+        IcebergTableChange.SetProperty(key, value)
