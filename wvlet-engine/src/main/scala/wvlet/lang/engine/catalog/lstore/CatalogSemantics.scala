@@ -278,7 +278,7 @@ object CatalogSemantics:
 
   /** Why a data file path can't be in the catalog: it must stay inside the catalog's folder */
   def checkFilePath(path: String): Option[String] =
-    val segments = path.split('/')
+    val segments = path.split("/", -1)
     if path.isEmpty || path.startsWith("/") || path.contains('\\') || path.contains(':') ||
       segments.exists(s => s.isEmpty || s == "." || s == "..")
     then
@@ -545,8 +545,9 @@ private[lstore] class CatalogRules(relations: CatalogRelations) extends CommitRu
       earlier: Seq[LogTransaction],
       tx: LogTransaction
   ): Option[String] = synchronized {
+    // A failure to re-apply an accepted transaction is a broken invariant: it stops the committer
+    val overlay = overlayFor(baseSeq, earlier)
     try
-      val overlay = overlayFor(baseSeq, earlier)
       CatalogSemantics.checkConditions(overlay, tx) match
         case Some(reason) =>
           Some(reason)

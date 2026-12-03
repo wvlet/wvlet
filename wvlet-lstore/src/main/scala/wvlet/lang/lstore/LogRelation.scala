@@ -65,12 +65,12 @@ class LogRelation[K, R](val name: String)(using ord: Ordering[K]):
   def versions(key: K): Seq[RowVersion[R]] = rows.getOrElse(key, Vector.empty)
 
   /** Replaces the row of `key` from `seq` on. Only the log's applier writes a relation */
-  def upsert(key: K, row: R, seq: Long): Unit =
+  private[lang] def upsert(key: K, row: R, seq: Long): Unit =
     val closed = close(rows.getOrElse(key, Vector.empty), seq)
     rows = rows.updated(key, closed :+ RowVersion(seq, Long.MaxValue, row))
 
   /** Removes the row of `key` from `seq` on; a no-op when there is none */
-  def remove(key: K, seq: Long): Unit = rows
+  private[lang] def remove(key: K, seq: Long): Unit = rows
     .get(key)
     .foreach(vs => rows = rows.updated(key, close(vs, seq)))
 
