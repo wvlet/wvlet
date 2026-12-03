@@ -1,0 +1,219 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.lstore
+
+import java.io.IOException
+import java.util.UUID
+import scala.collection.mutable
+
+/** The outcome of a submitted transaction */
+enum CommitResult:
+  /** In the log at `seq`, exactly once */
+  case Committed(seq: Long)
+
+  /** Rejected by the [[CommitRules]]; not in the log */
+  case Conflict(reason: String)
+
+  /**
+    * The committer couldn't learn whether the batch landed, or died. The transaction is in the log
+    * at most once; reading the log later tells which
+    */
+  case Unknown(txId: String)
+
+/** The consumer's validation: the log store only knows that a transaction passes or fails */
+trait CommitRules:
+  /**
+    * None when `tx` may commit on top of the state at `baseSeq` followed by `earlier`, the
+    * transactions ahead of it in the same batch; otherwise the reason it can't
+    */
+  def validate(baseSeq: Long, earlier: Seq[LogTransaction], tx: LogTransaction): Option[String]
+
+/**
+  * Commits transactions to a log with group commit: transactions submitted while a batch is being
+  * written wait and go out together in the next one. The caller that finds no batch in flight
+  * writes batches until the queue is empty, so no thread of its own is needed and the same code
+  * runs on JS.
+  *
+  * For each batch it catches up the follower, validates each transaction against the state at
+  * `seq - 1` plus the transactions accepted before it, and puts `log/<seq>` if absent:
+  *   - a lost race replays the winner through the follower, validates again, and tries `seq + 1`
+  *   - an I/O error is resolved by reading `log/<seq>`: our batch id means committed, another means
+  *     a lost race, nothing means the same bytes are put again at the same seq. After `maxTries`
+  *     unresolved tries the batch's transactions are reported Unknown
+  *
+  * Any other error (a crash) stops the committer: in-flight and queued transactions are reported
+  * Unknown, and so are later submissions.
+  */
+class Committer(
+    storage: LogStorage,
+    follower: Follower,
+    rules: CommitRules,
+    val committerId: String = UUID.randomUUID().toString,
+    maxBatch: Int = 256,
+    maxTries: Int = 10,
+    clock: () => Long = () => System.currentTimeMillis()
+):
+  private class Pending(val tx: LogTransaction):
+    private val signal = CommitterCompat.newSignal()
+    @volatile
+    private var result: CommitResult = null
+
+    def complete(r: CommitResult): Unit =
+      if result == null then
+        result = r
+        signal.fire()
+
+    def await(): CommitResult =
+      signal.await()
+      result
+
+  private val queue    = mutable.Queue.empty[Pending]
+  private var draining = false
+  @volatile
+  private var failure: Throwable = null
+
+  @volatile
+  private var races = 0L
+
+  /** The error that stopped this committer, if any */
+  def stoppedBy: Option[Throwable] = Option(failure)
+
+  /** How many times another committer took the seq this one tried */
+  def lostRaces: Long = races
+
+  /** Blocks until the transaction is committed, rejected, or unknown */
+  def submit(tx: LogTransaction): CommitResult = submitAll(Seq(tx)).head
+
+  /** Submits several transactions at once, so they can share a batch; results are in order */
+  def submitAll(txs: Seq[LogTransaction]): Seq[CommitResult] =
+    val pending = txs.map(Pending(_))
+    val lead    = synchronized {
+      if failure != null then
+        false
+      else
+        queue.enqueueAll(pending)
+        val idle = !draining
+        draining = true
+        idle
+    }
+    if failure != null then
+      pending.foreach(p => p.complete(CommitResult.Unknown(p.tx.txId)))
+    if lead then
+      drain()
+    pending.map(_.await())
+
+  private def drain(): Unit =
+    var done = false
+    while !done do
+      val group = synchronized {
+        if queue.isEmpty then
+          draining = false
+          done = true
+          Seq.empty
+        else
+          (0 until (maxBatch min queue.size)).map(_ => queue.dequeue())
+      }
+      if group.nonEmpty then
+        try
+          commitGroup(group)
+        catch
+          case e: Throwable =>
+            val rest = synchronized {
+              failure = e
+              draining = false
+              done = true
+              queue.dequeueAll(_ => true)
+            }
+            (group ++ rest).foreach(p => p.complete(CommitResult.Unknown(p.tx.txId)))
+
+  private enum PutOutcome:
+    case Won,
+      Lost,
+      Unresolved
+
+  private def commitGroup(group: Seq[Pending]): Unit =
+    var live  = group
+    var tries = 0
+    while live.nonEmpty do
+      val base =
+        try
+          follower.catchUp()
+        catch
+          case _: IOException =>
+            -1L
+      if base < 0 then
+        tries += 1
+        if tries >= maxTries then
+          live.foreach(p => p.complete(CommitResult.Unknown(p.tx.txId)))
+          live = Seq.empty
+      else
+        val accepted = Seq.newBuilder[Pending]
+        val txs      = Seq.newBuilder[LogTransaction]
+        live.foreach { p =>
+          rules.validate(base, txs.result(), p.tx) match
+            case None =>
+              accepted += p
+              txs += p.tx
+            case Some(reason) =>
+              p.complete(CommitResult.Conflict(reason))
+        }
+        live = accepted.result()
+        if live.nonEmpty then
+          val seq   = base + 1
+          val batch = LogBatch(UUID.randomUUID().toString, committerId, clock(), txs.result())
+          put(seq, batch) match
+            case PutOutcome.Won =>
+              follower.state.applyNext(batch, seq)
+              live.foreach(_.complete(CommitResult.Committed(seq)))
+              live = Seq.empty
+            case PutOutcome.Lost =>
+              races += 1
+            case PutOutcome.Unresolved =>
+              live.foreach(p => p.complete(CommitResult.Unknown(p.tx.txId)))
+              live = Seq.empty
+      end if
+    end while
+
+  end commitGroup
+
+  private def put(seq: Long, batch: LogBatch): PutOutcome =
+    val path    = LogStorage.logPath(seq)
+    val bytes   = LogBatchCodec.encode(batch)
+    var tries   = 0
+    var outcome = Option.empty[PutOutcome]
+    // After an I/O error, read before putting again: the put may have landed
+    var putNext = true
+    while outcome.isEmpty && tries < maxTries do
+      tries += 1
+      try
+        if putNext && storage.putIfAbsent(path, bytes) then
+          outcome = Some(PutOutcome.Won)
+        else
+          // Taken, by another committer or by an earlier put of these bytes that was delayed
+          storage.read(path) match
+            case Some(found) =>
+              outcome = Some(
+                if LogBatchCodec.decode(found).batchId == batch.batchId then
+                  PutOutcome.Won
+                else
+                  PutOutcome.Lost
+              )
+            case None =>
+              putNext = true
+      catch
+        case _: IOException =>
+          putNext = false
+    outcome.getOrElse(PutOutcome.Unresolved)
+
+end Committer
