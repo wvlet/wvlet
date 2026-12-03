@@ -318,14 +318,17 @@ object GpuScanFormat:
 /** The CUDA device and its memory pool, initialized once per JVM */
 object GpuRuntime extends LogSupport:
 
-  /** Whether a CUDA device and the cudf native libraries are usable */
-  lazy val isAvailable: Boolean =
+  /** Why no CUDA device or the cudf native libraries are usable, or None if they are */
+  lazy val unavailableReason: Option[String] =
     try
-      Cuda.getDeviceCount > 0
+      Option.when(Cuda.getDeviceCount <= 0)("no CUDA device found")
     catch
       case e: Throwable if NonFatal(e) || e.isInstanceOf[LinkageError] =>
         debug(s"No usable CUDA device: ${e}")
-        false
+        Some(Option(e.getMessage).filter(_.nonEmpty).getOrElse(e.getClass.getSimpleName))
+
+  /** Whether a CUDA device and the cudf native libraries are usable */
+  def isAvailable: Boolean = unavailableReason.isEmpty
 
   private var poolBytes: Long = 0L
 

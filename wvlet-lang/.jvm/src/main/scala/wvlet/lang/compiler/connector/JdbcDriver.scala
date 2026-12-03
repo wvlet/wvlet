@@ -16,22 +16,15 @@ package wvlet.lang.compiler.connector
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 
-import java.io.IOException
-import java.net.HttpURLConnection
-import java.net.URI
 import java.net.URLClassLoader
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.Paths
-import java.nio.file.StandardCopyOption
-import java.security.MessageDigest
 import java.sql.Connection
 import java.sql.Driver
 import java.sql.SQLException
-import java.util.HexFormat
 import java.util.Properties
 import java.util.concurrent.ConcurrentHashMap
-import scala.util.Using
 
 /**
   * A JDBC driver that wvlet does not bundle. It is used from the classpath (e.g., a jar in the
@@ -227,55 +220,20 @@ object JdbcDriver:
     jar
 
   private def download(d: JdbcDriver, jar: Path, url: String, log: String => Unit): Unit =
-    Files.createDirectories(jar.getParent)
-    val tmp = Files.createTempFile(jar.getParent, d.jarFileName, ".part")
-    try
-      val conn = URI(url).toURL.openConnection()
-      conn.setConnectTimeout(30 * 1000)
-      conn.setReadTimeout(60 * 1000)
-      conn match
-        case http: HttpURLConnection if http.getResponseCode != HttpURLConnection.HTTP_OK =>
-          throw IOException(s"HTTP ${http.getResponseCode} ${http.getResponseMessage}")
-        case _ =>
-      val size     = conn.getContentLengthLong
-      val sizeText =
-        if size > 0 then
-          f" (${size / 1024.0 / 1024.0}%.0f MB)"
-        else
-          ""
-      log(s"Installing the ${d.name} JDBC driver ${d.version}${sizeText} into ${jar.getParent}")
-      val digest = MessageDigest.getInstance("SHA-256")
-      Using.resources(conn.getInputStream, Files.newOutputStream(tmp)) { (in, out) =>
-        val buf = new Array[Byte](64 * 1024)
-        var n   = in.read(buf)
-        while n >= 0 do
-          digest.update(buf, 0, n)
-          out.write(buf, 0, n)
-          n = in.read(buf)
-      }
-      val actual = HexFormat.of().formatHex(digest.digest())
-      if !actual.equalsIgnoreCase(d.sha256) then
-        throw StatusCode
-          .CONNECTOR_NOT_INSTALLED
-          .newException(
-            s"The checksum of ${url} does not match: expected SHA-256 ${d.sha256}, got ${actual}"
-          )
-      Files.move(tmp, jar, StandardCopyOption.ATOMIC_MOVE)
-    catch
-      // Another process may have installed the same verified jar meanwhile
-      case e: IOException if !Files.isRegularFile(jar) =>
-        throw StatusCode
+    VerifiedDownload.fetch(
+      url,
+      jar,
+      d.sha256,
+      size =>
+        log(s"Installing the ${d.name} JDBC driver ${d.version}${size} into ${jar.getParent}"),
+      e =>
+        StatusCode
           .CONNECTOR_NOT_INSTALLED
           .newException(
             s"Failed to download the ${d.name} JDBC driver from ${url}: ${e.getMessage}. " +
               s"Copy ${d.jarFileName} into ${jar.getParent} or the lib folder of the CLI package",
             e
           )
-      case _: IOException =>
-    finally
-      Files.deleteIfExists(tmp)
-    end try
-
-  end download
+    )
 
 end JdbcDriver

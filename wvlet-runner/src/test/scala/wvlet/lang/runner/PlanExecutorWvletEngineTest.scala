@@ -71,6 +71,18 @@ class PlanExecutorWvletEngineTest extends UniTest:
     WvletEngineSession.isInProcess(engineConfig.withType("duckdb")) shouldBe false
   }
 
+  test("should run the queries after use cpu on the CPU") {
+    val rows = tables(run("use cpu\nfrom [[1], [2]] as t(x) select x * 2 as y")).flatMap(_.rows)
+    rows.map(_("y").toString) shouldBe List("2", "4")
+  }
+
+  test("should say why use gpu can't run without the GPU plugin") {
+    val e = intercept[WvletLangException] {
+      run("use gpu")
+    }
+    e.getMessage shouldContain "Can't use the GPU"
+  }
+
   test("report an unknown method of a value instead of returning NULL") {
     Seq(
       "from [['a']] as t(s) select s.nosuch as a"      -> "string",

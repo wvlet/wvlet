@@ -18,15 +18,18 @@ import wvlet.lang.runner.QueryResultList
 import wvlet.lang.runner.TableRows
 import wvlet.lang.runner.connector.WvletServerClient
 import wvlet.lang.skill.SkillOption
+import wvlet.uni.cli.launcher.argument
 import wvlet.uni.cli.launcher.command
+import wvlet.uni.cli.launcher.option
 import wvlet.uni.log.LogLevel
 import wvlet.uni.log.LogSupport
 
 /**
   * The `wvlet` commands shared by every distribution: `version`, `compile`, `to_wvlet`, `skill`,
-  * `run`, `repl`, and `build`. Each distribution implements only the platform hooks: how to
-  * compile, how to run a query locally, which script runner the REPL uses, and how to build models.
-  * The JVM CLI (`WvletMain`) adds its JVM-only commands on top.
+  * `run`, `repl`, `build`, and `install`. Each distribution implements only the platform hooks: how
+  * to compile, how to run a query locally, which script runner the REPL uses, how to build models,
+  * and (JVM only) what `install` installs. The JVM CLI (`WvletMain`) adds its JVM-only commands on
+  * top.
   */
 trait WvletCliCommands extends LogSupport:
 
@@ -84,6 +87,33 @@ trait WvletCliCommands extends LogSupport:
     "Print the AI-agent skill for this wvlet version (SKILL.md, or a reference file), or install it with --install <dir>"
   )
   def skill(opt: SkillOption): Unit = handleCommand(SkillOption.execute(opt))
+
+  /**
+    * Install an optional component of the JVM CLI: a JDBC driver, or the GPU accelerator. npm and
+    * Native have none, so they name the JVM CLI
+    */
+  protected def installComponent(name: Option[String], classifier: Option[String]): Unit =
+    throw StatusCode
+      .INVALID_ARGUMENT
+      .newException(
+        s"${("wvlet install" +: name.toSeq).mkString(" ")} needs the JVM CLI" +
+          ", which runs the JDBC drivers and the GPU accelerator. Install it with Homebrew or a " +
+          "release package: https://wvlet.org/wvlet/docs/usage/install#homebrew-recommended"
+      )
+
+  @command(description =
+    "Install a JDBC driver (duckdb, snowflake) or the GPU accelerator (gpu), or list them with no name"
+  )
+  def install(
+      @argument(description = "What to install: duckdb, snowflake, or gpu")
+      name: Option[String] = None,
+      @option(
+        prefix = "--classifier",
+        description =
+          "gpu: the cudf build (cuda12, cuda13, cuda12-arm64, cuda13-arm64); detected by default"
+      )
+      classifier: Option[String] = None
+  ): Unit = handleCommand(installComponent(name, classifier))
 
   @command(description = "Start the interactive REPL (wv is an alias)")
   def repl(opt: WvletREPLOption): Unit = handleCommand(startREPL(opt))

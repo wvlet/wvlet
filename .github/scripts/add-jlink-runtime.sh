@@ -64,8 +64,13 @@ for jar in "${pack}"/lib/*.jar; do
     *) ln -s "${jar}" "${modules_dir}/" ;;
   esac
 done
+# The GPU plugin (plugins/gpu) loads in the same runtime. Its cudf jar, which `wvlet install gpu`
+# adds, needs java.base and jdk.unsupported only (jdeps on cudf 26.10.2)
+shopt -s nullglob
+plugin_jars=("${pack}"/plugins/*/*.jar)
+shopt -u nullglob
 deps=$("${JAVA_HOME}/bin/jdeps" --ignore-missing-deps --multi-release "${java_feature}" \
-  --module-path "${modules_dir}" -summary -q "${pack}"/lib/*.jar)
+  --module-path "${modules_dir}" -summary -q "${pack}"/lib/*.jar ${plugin_jars[@]+"${plugin_jars[@]}"})
 missing=""
 while read -r source _ module; do
   case "${module}" in java.* | jdk.*) ;; *) continue ;; esac

@@ -90,18 +90,9 @@ jobs:
           path: target/cudf-classes.jar
           key: cudf-classes-cuda13-v1-${{ steps.cudf.outputs.version }}
       - name: Download cudf and drop its native libraries
-        # The 320 MB jar is under 1 MB without them, which neither compiling nor these tests need.
-        # After changing these commands, bump the v1 in the cache key
+        # After changing .github/scripts/cudf-classes.sh, bump the v1 in the cache key
         if: steps.cudf-cache.outputs.cache-hit != 'true'
-        env:
-          VERSION: ${{ steps.cudf.outputs.version }}
-        run: |
-          url="https://repo1.maven.org/maven2/ai/rapids/cudf/${VERSION}/cudf-${VERSION}-cuda13.jar"
-          mkdir -p target
-          curl -sSfL --retry 3 -o "$RUNNER_TEMP/cudf.jar" "$url"
-          echo "$(curl -sSfL --retry 3 "$url.sha1")  $RUNNER_TEMP/cudf.jar" | sha1sum -c -
-          zip -qd "$RUNNER_TEMP/cudf.jar" '*.so' '*.so.*'
-          mv "$RUNNER_TEMP/cudf.jar" target/cudf-classes.jar
+        run: .github/scripts/cudf-classes.sh target/cudf-classes.jar
       - name: GPU module test
         # Without a GPU: compiles the module, and checks that the plans of spec/tpch still offload
         env:
