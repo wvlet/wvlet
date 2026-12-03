@@ -52,7 +52,7 @@ object GpuArrow:
     */
   def arrowField(pf: ParquetFile, name: String): Option[ArrowField] =
     pf.schema.field(name) match
-      case Some(p: ParquetField.Primitive) if !p.isRepeated =>
+      case Some(p: ParquetField.Primitive) if !p.isRepeated && !binaryDecimal(p) =>
         try
           ArrowSchema
             .fromParquet(pf.schema, binaryAsString = true)
@@ -74,6 +74,11 @@ object GpuArrow:
             None
       case _ =>
         None
+
+  // Decimals stored as bytes: cudf's Parquet reader picks their device width itself
+  private def binaryDecimal(p: ParquetField.Primitive): Boolean =
+    p.logicalType.exists(_.isInstanceOf[LogicalType.Decimal]) &&
+      p.physicalType != PhysicalType.INT32 && p.physicalType != PhysicalType.INT64
 
   private def supported(t: ArrowType): Boolean =
     t match
@@ -137,13 +142,23 @@ object GpuArrow:
         }
         val done = ArrayBuffer.empty[Table]
         var err  = Option.empty[Throwable]
+        // Wait for every slice, even after a failure or an interrupt, so that none keeps decoding
+        // and every table it read is closed
         futures.foreach { fu =>
-          try
-            done ++= fu.get()
-          catch
-            case e: java.util.concurrent.ExecutionException =>
-              err = err.orElse(Some(e.getCause))
+          var waiting = true
+          while waiting do
+            try
+              done ++= fu.get()
+              waiting = false
+            catch
+              case e: java.util.concurrent.ExecutionException =>
+                err = err.orElse(Some(e.getCause))
+                waiting = false
+              case e: InterruptedException =>
+                err = err.orElse(Some(e))
         }
+        if err.exists(_.isInstanceOf[InterruptedException]) then
+          Thread.currentThread().interrupt()
         err.foreach { e =>
           done.foreach(_.close())
           throw e

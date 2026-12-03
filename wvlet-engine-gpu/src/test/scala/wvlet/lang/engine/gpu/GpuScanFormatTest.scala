@@ -13,6 +13,8 @@
  */
 package wvlet.lang.engine.gpu
 
+import ai.rapids.cudf.ColumnVector
+import wvlet.lang.engine.gpu.GpuPlans.using
 import wvlet.uni.cloud.parquet.Parquet
 import wvlet.uni.test.UniTest
 
@@ -34,10 +36,11 @@ class GpuScanFormatTest extends UniTest:
     "region"
   )
 
-  private def cache(f: GpuScanFormat): GpuColumnCache = GpuColumnCache(
-    Long.MaxValue,
-    scanFormat = f
-  )
+  /** The column read by a fresh cache, so that the load decodes it; the caller closes it */
+  private def load(f: GpuScanFormat, path: String, name: String): ColumnVector =
+    val c = GpuColumnCache(Long.MaxValue, scanFormat = f)
+    try c.column(path, name)
+    finally c.clear()
 
   private def timed[A](f: => A): (A, Double) =
     val t0 = System.nanoTime()
@@ -62,9 +65,8 @@ class GpuScanFormatTest extends UniTest:
       names.foreach { name =>
         // Read the file once first, so neither format pays for cold file reads
         drain(path, name)
-        // A fresh cache per read: each load decodes the column
-        val (p, msP) = timed(cache(GpuScanFormat.Parquet).column(path, name))
-        val (a, msA) = timed(cache(GpuScanFormat.Arrow).column(path, name))
+        val (p, msP) = timed(load(GpuScanFormat.Parquet, path, name))
+        val (a, msA) = timed(load(GpuScanFormat.Arrow, path, name))
         val (_, msH) = timed(drain(path, name))
         try
           (t, name, a.getType) shouldBe (t, name, p.getType)
@@ -109,9 +111,5 @@ class GpuScanFormatTest extends UniTest:
       n
     finally
       pf.close()
-
-  private def using[A <: AutoCloseable, B](a: A)(f: A => B): B =
-    try f(a)
-    finally a.close()
 
 end GpuScanFormatTest

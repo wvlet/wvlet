@@ -621,7 +621,7 @@ class GpuColumnCache(
       None
     else
       val pf = Parquet.open(f.getPath)
-      if GpuArrow.arrowField(pf, name).isDefined then
+      if pf.numRowGroups > 0 && GpuArrow.arrowField(pf, name).isDefined then
         Some(pf)
       else
         debug(s"${f.getName}.${name} is read by cudf's Parquet reader: no Arrow type for it")
