@@ -221,6 +221,34 @@ class LogDatabaseTest extends UniTest:
     }
   }
 
+  test("create a database if not exists, or import the one in the folder") {
+    val w = newWarehouse()
+    withEngine { e =>
+      e.query(s"create database '${w}' as dev if not exists")
+      e.query("from [[1], [2]] as t(id)\nsave to dev.main.t")
+      // Running the same statement again in the session is a no-op
+      e.query(s"create database '${w}' as dev if not exists")
+      // A taken alias still fails
+      intercept[WvletLangException] {
+        e.query(s"create database '${newWarehouse()}' as dev if not exists")
+      }.getMessage shouldContain "imported already"
+    }
+    // A later run opens the database with its tables
+    withEngine { e =>
+      e.query(s"create database '${w}' as dev if not exists")
+      rows(e, "from dev.main.t\nselect id\norder by id") shouldBe Seq(Seq(1), Seq(2))
+    }
+    LogWarehouse.exists(w) shouldBe true
+    // A path that is a file still fails
+    val file = java.nio.file.Files.createTempFile("wvlet-lstore", ".txt")
+    try withEngine { e =>
+        intercept[WvletLangException] {
+          e.query(s"create database '${file}' as f if not exists")
+        }.getMessage shouldContain "not files"
+      }
+    finally java.nio.file.Files.deleteIfExists(file)
+  }
+
   test("name versions with snapshots, clone tables, and query the catalog's relations") {
     val w = newWarehouse()
     run(

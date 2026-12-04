@@ -271,7 +271,17 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
         }
       case c: CreateDatabase =>
         code(c) {
-          group(wl("create database", expr(c.path), "as", expr(c.alias)))
+          group(
+            wl(
+              "create database",
+              expr(c.path),
+              "as",
+              expr(c.alias),
+              Option.when(c.ifNotExists) {
+                "if not exists"
+              }
+            )
+          )
         }
       case c: CreateSnapshot =>
         code(c) {

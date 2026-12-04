@@ -691,7 +691,8 @@ object LogWarehouse:
       throw StatusCode
         .CATALOG_NOT_FOUND
         .newException(
-          s"No L-Store database at ${root}: create one with create database '<path>' as <alias>"
+          s"No L-Store database at ${root}: create one with create database '<path>' as " +
+            "<alias> [if not exists]"
         )
     LogCatalog.open(storage)
 
@@ -701,7 +702,10 @@ object LogWarehouse:
     if LogCatalog.exists(storage) then
       throw StatusCode
         .INVALID_ARGUMENT
-        .newException(s"An L-Store database exists at ${root} already: attach it with use '<path>'")
+        .newException(
+          s"An L-Store database exists at ${root} already: import it with import '<path>' as " +
+            "<alias>, or add if not exists to create database"
+        )
     FileSystem.createDirectoryIfNotExists(wvlet.uni.io.IOPath.parse(root))
     LogCatalog.create(storage)
 
