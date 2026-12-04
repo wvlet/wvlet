@@ -1,9 +1,9 @@
 {"active": "left", "tables": [
-  {"name": "l", "leaf": "connector", "site": "left", "columns": ["a", "b"], "rows": [[1, 10], [1, 10], [2, null], [null, 30], [3, 40]]},
-  {"name": "r", "leaf": "connector", "site": "right", "columns": ["c", "d"], "rows": [[1, 100], [1, null], [null, 300], [4, 400], [2, 5]]},
-  {"name": "m", "leaf": "unqualified", "site": "left", "columns": ["f"], "rows": [[1], [2], [null]]},
-  {"name": "t", "leaf": "engineLocal", "site": "engine", "columns": ["e"], "rows": [[1], [5], [null]]},
-  {"name": "s", "leaf": "source", "site": "engine", "columns": ["g"], "rows": [[1], [4]]}
+  {"name": "l", "leaf": "connector", "connector": "left", "site": "left", "columns": ["a", "b"], "rows": [[1, 10], [1, 10], [2, null], [null, 30], [3, 40]]},
+  {"name": "r", "leaf": "connector", "connector": "right", "site": "right", "columns": ["c", "d"], "rows": [[1, 100], [1, null], [null, 300], [4, 400], [2, 5]]},
+  {"name": "m", "leaf": "unqualified", "connector": null, "site": "left", "columns": ["f"], "rows": [[1], [2], [null]]},
+  {"name": "t", "leaf": "engineLocal", "connector": null, "site": "engine", "columns": ["e"], "rows": [[1], [5], [null]]},
+  {"name": "s", "leaf": "source", "connector": "slack", "site": "engine", "columns": ["g"], "rows": [[1], [4]]}
 ], "joins": [
   {"kind": "inner", "on": "a = c", "where": "a = 1", "side": "left", "trueConstant": false, "rows": [[1, 10, 1, 100], [1, 10, 1, null], [1, 10, 1, 100], [1, 10, 1, null]]},
   {"kind": "inner", "on": "a = c", "where": "b is null", "side": "left", "trueConstant": false, "rows": [[2, null, 2, 5]]},

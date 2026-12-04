@@ -27,38 +27,8 @@ namespace Wvlet.Federation.Traces
 
 open Wvlet.Algebra
 open Wvlet.Rewrite (Value)
-open Wvlet.Pushdown.Traces (mkRow jvalue leftRows rightRows thirdRows ons conjuncts kindName)
-
-private def jstr (s : String) : String := "\"" ++ s ++ "\""
-
-private def jobj (fields : List (String × String)) : String :=
-  "{" ++ ", ".intercalate (fields.map fun (k, v) => jstr k ++ ": " ++ v) ++ "}"
-
-private def jarr (items : List String) : String := "[" ++ ", ".intercalate items ++ "]"
-
-def colName : Col → String
-  | 0 => "a"
-  | 1 => "b"
-  | 2 => "c"
-  | 3 => "d"
-  | 4 => "e"
-  | 5 => "f"
-  | _ => "g"
-
-def termWv : Term → String
-  | .col c => colName c
-  | .lit v => jvalue v
-
-/-- The condition in Wvlet syntax. -/
-def condWv : Cond → String
-  | .eq a b => s!"{termWv a} = {termWv b}"
-  | .lt a b => s!"{termWv a} < {termWv b}"
-  | .isNull a => s!"{termWv a} is null"
-  | .not (.isNull a) => s!"{termWv a} is not null"
-  | .inList a vs => s!"{termWv a} in ({", ".intercalate (vs.map jvalue)})"
-  | .not p => s!"not ({condWv p})"
-  | .and p q => s!"({condWv p}) and ({condWv q})"
-  | .or p q => s!"({condWv p}) or ({condWv q})"
+open Wvlet.Pushdown.Traces (jstr jobj jarr colName condWv mkRow jvalue leftRows rightRows thirdRows ons
+  conjuncts kindName)
 
 def sideName : Side → String
   | .left => "left"
@@ -122,11 +92,11 @@ def Q.plan : Q → Plan
   | .filter ps q => .filter ps q.plan
   | .join k on l r => .join k l.cols r.cols on l.plan r.plan
 
-/-- The name of a leaf's table in this fixture. -/
+/-- The name of a leaf's table in this fixture; every table has its own leaf. -/
 def tableOf (leaf : Leaf) : String :=
-  match tables.find? (fun t => t.leaf == leaf) with
-  | some t => t.name
-  | none => "?"
+  match tables.filter (fun t => t.leaf == leaf) with
+  | [t] => t.name
+  | _ => panic! "every table of the fixture needs its own leaf"
 
 def jplan : Plan → String
   | .scan leaf _ => jobj [("scan", jstr (tableOf leaf))]
@@ -215,6 +185,9 @@ def jtable (t : Table) : String :=
   let site := leafSite active t.leaf
   jobj [ ("name", jstr t.name)
        , ("leaf", jstr (leafName t.leaf))
+       , ("connector", match t.leaf with
+           | .connector name | .source name => jstr name
+           | _ => "null")
        , ("site", jstr site)
        , ("columns", jarr (t.cols.map fun i => jstr (colName i)))
        , ("rows", jarr (t.rows.map fun r => jarr (r.map jvalue))) ]

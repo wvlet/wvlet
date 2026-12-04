@@ -80,7 +80,6 @@ class FederationPushdownConformanceTest extends UniTest:
     arr(r).size shouldBe width
   }
 
-  /** The tables a plan scans, and whether it has a remote part. */
   private def scans(plan: Map[String, JSONValue]): List[String] =
     if plan.contains("scan") then
       List(plan.s("scan"))
@@ -113,7 +112,7 @@ class FederationPushdownConformanceTest extends UniTest:
         val expected =
           t.s("leaf") match
             case "connector" =>
-              t.s("site")
+              t.s("connector")
             case "unqualified" =>
               active
             case "source" | "engineLocal" =>
@@ -157,7 +156,6 @@ class FederationPushdownConformanceTest extends UniTest:
       val cut  = obj(p("cut"))
       remotes(plan) shouldBe Nil
       remotes(obj(p("pushed"))) shouldBe Nil
-      // Filter movement and the cut keep every scan
       scans(obj(p("pushed"))).sorted shouldBe scans(plan).sorted
       scans(cut).sorted shouldBe scans(plan).sorted
       scans(plan).foreach(t => tables.contains(t) shouldBe true)
