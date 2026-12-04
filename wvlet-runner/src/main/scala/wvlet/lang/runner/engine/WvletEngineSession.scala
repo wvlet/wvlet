@@ -957,23 +957,29 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
     w.tables.foreach(register)
 
   // An alias must name no other catalog and no attached database
+  private val anotherAlias = "Choose another alias with as <alias>"
+
   private def checkAlias(alias: String): Unit =
     val name = alias.toLowerCase
     if name == catalogName.toLowerCase || name == "system" || name == "tpch" || name == "tpcds" then
       throw StatusCode
         .INVALID_ARGUMENT
-        .newException(s"${alias} can't be a database alias: it names another catalog")
+        .newException(
+          s"${alias} can't be a database alias: it names another catalog. ${anotherAlias}"
+        )
     // `use gpu` / `use cpu` switch the device, so a database can't take those names
     if WvletEngineSession.isDevice(name) then
       throw StatusCode
         .INVALID_ARGUMENT
-        .newException(s"${alias} can't be a database alias: use ${alias} switches the device")
+        .newException(
+          s"${alias} can't be a database alias: use ${alias} switches the device. ${anotherAlias}"
+        )
     if attached.contains(name) then
       throw StatusCode
         .INVALID_ARGUMENT
         .newException(
           s"Database ${alias} is imported already: read a table of it at a version with " +
-            s"from ${alias}.main.<table> at version <n>"
+            s"from ${alias}.main.<table> at version <n>, or import another one with as <alias>"
         )
     if name == schemaName.toLowerCase || hasSchema(name) ||
       engine.catalog.tableNames.exists(_.toLowerCase.startsWith(s"${name}."))
@@ -981,8 +987,11 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
       throw StatusCode
         .INVALID_ARGUMENT
         .newException(
-          s"${alias} can't be a database alias: it names a schema of connector ${config.name}"
+          s"${alias} can't be a database alias: it names a schema of connector ${config.name}. " +
+            anotherAlias
         )
+
+  end checkAlias
 
   private def attachAt(root: String, alias: String, catalog: LogCatalog): Unit =
     checkAlias(alias)

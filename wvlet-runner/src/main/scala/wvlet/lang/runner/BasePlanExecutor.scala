@@ -189,7 +189,7 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
           .INVALID_ARGUMENT
           .newException(
             s"${a.leafName} can't be a database alias: it names a connector of the profile, " +
-              "so the database's tables would be unreachable. Pick another alias",
+              "so the database's tables would be unreachable. Choose another alias with as <alias>",
             ddl.sourceLocation
           )
       }

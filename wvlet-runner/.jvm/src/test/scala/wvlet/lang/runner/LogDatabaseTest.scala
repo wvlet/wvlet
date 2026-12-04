@@ -274,6 +274,27 @@ class LogDatabaseTest extends UniTest:
     }
   }
 
+  test("import a database with the database keyword and the alias its folder name gives") {
+    val dir = newWarehouse()
+    withEngine { e =>
+      e.query(s"create database '${dir}/sales' if not exists")
+      e.query("from [[1], [2]] as t(id)\nsave to sales.t")
+      // The default alias collides like a written one, and the error says to choose another
+      val main =
+        intercept[WvletLangException] {
+          e.query(s"create database '${dir}/main'")
+        }.getMessage
+      main shouldContain "names a schema of connector"
+      main shouldContain "as <alias>"
+    }
+    withEngine { e =>
+      e.query(s"import database '${dir}/sales'")
+      rows(e, "from sales.t\nagg _.count as n") shouldBe Seq(Seq(2L))
+      e.query(s"import database '${dir}/sales/' as s2")
+      rows(e, "from s2.t\nagg _.count as n") shouldBe Seq(Seq(2L))
+    }
+  }
+
   test("refuse a database alias and a schema of the same name") {
     withEngine { e =>
       e.query("create schema s1")
