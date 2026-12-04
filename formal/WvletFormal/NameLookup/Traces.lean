@@ -153,6 +153,28 @@ def relStr : RelResult → String
 def relationCases : List String :=
   infos.map fun found => jobj (infoFields found ++ [("result", jstr (relStr (resolveRelation false found)))])
 
+def headStr : Head → String
+  | .connector => "connector"
+  | .imported => "imported"
+  | .none => "none"
+
+def tableStr : TableResult → String
+  | .declared => "declared"
+  | .connector => "connector"
+  | .engine => "engine"
+  | .active => "active"
+  | .unresolved => "unresolved"
+
+def bools : List Bool := [false, true]
+
+/-- Every combination of what a qualified name `<head>.s.t` finds. -/
+def qualifiedCases : List String :=
+  [Head.connector, .imported, .none].flatMap fun head => bools.flatMap fun declared =>
+    bools.flatMap fun inHead => bools.map fun inActive =>
+      let e : TableEnv := { head, declared, inHead, inActive }
+      jobj [("head", jstr (headStr head)), ("declared", jbool declared), ("inHead", jbool inHead),
+        ("inActive", jbool inActive), ("result", jstr (tableStr (resolveQualified e)))]
+
 /-- The fixture document. -/
 def fixture : String :=
   "{\n" ++
@@ -161,7 +183,8 @@ def fixture : String :=
   "  \"scopes\": " ++ jarrayLines (programs.map scopeCase) ++ ",\n" ++
   "  \"globals\": " ++ jarrayLines globalCases ++ ",\n" ++
   "  \"identifiers\": " ++ jarrayLines identifierCases ++ ",\n" ++
-  "  \"relations\": " ++ jarrayLines relationCases ++ "\n" ++
+  "  \"relations\": " ++ jarrayLines relationCases ++ ",\n" ++
+  "  \"qualified\": " ++ jarrayLines qualifiedCases ++ "\n" ++
   "}\n"
 
 end Wvlet.NameLookup.Traces

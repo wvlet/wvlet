@@ -84,6 +84,14 @@ case class GlobalContext(compilerOptions: CompilerOptions):
   // against the connectors activated by the current profile (#1861 Phase 2)
   val connectorCatalogs = scala.collection.mutable.Map.empty[String, ConnectorCatalogEntry]
 
+  /** Register a database imported on the in-process wvlet engine under its alias */
+  def addEngineDatabase(alias: String, catalog: Catalog): Unit =
+    connectorCatalogs(alias.toLowerCase) = ConnectorCatalogEntry(
+      catalog,
+      "main",
+      site = CatalogSite.Engine
+    )
+
   // (catalog, schema) locations bound by `table ... in <catalog>.<schema>` declarations,
   // recorded by SymbolLabeler. A non-empty set means an imported static catalog is active for
   // those locations, so DDL statements can warn on targets the snapshot does not know (#1999)
@@ -204,10 +212,22 @@ case class Context(
   def catalog: Catalog = global.defaultCatalog
   def dbType: DBType   = catalog.dbType
 
-  /** Find a catalog registered under a connector name from the active profile */
+  /**
+    * Find a catalog registered under the first part of a qualified table name: a connector of the
+    * active profile, or a database imported on the in-process wvlet engine
+    */
   def connectorCatalog(connectorName: String): Option[ConnectorCatalogEntry] = global
     .connectorCatalogs
     .get(connectorName)
+    // Database aliases are case-insensitive, as on the engine
+    .orElse(
+      global.connectorCatalogs.get(connectorName.toLowerCase).filter(_.site == CatalogSite.Engine)
+    )
+
+  /** Whether `name` is a database imported on the in-process wvlet engine */
+  def isEngineDatabase(name: String): Boolean = connectorCatalog(name).exists(
+    _.site == CatalogSite.Engine
+  )
 
   def defaultSchema: String = global.defaultSchema
 
@@ -394,6 +414,17 @@ object Context:
     global.init(using rootContext)
     global
 
+/** Where the tables of a [[ConnectorCatalogEntry]] are read */
+enum CatalogSite:
+  /** The profile connector of the entry's name */
+  case Connector
+
+  /**
+    * The in-process wvlet engine: a database imported with `import '<path>' as <alias>`, whichever
+    * connector is active. Its scans carry no connector name
+    */
+  case Engine
+
 /**
   * A catalog exposed under a connector name from the active profile, with the connector's
   * configured default schema for resolving 2-part `<connector>.<table>` references. Engines that
@@ -404,7 +435,8 @@ object Context:
 case class ConnectorCatalogEntry(
     catalog: Catalog,
     defaultSchema: String,
-    catalogProvider: Option[String => Catalog] = None
+    catalogProvider: Option[String => Catalog] = None,
+    site: CatalogSite = CatalogSite.Connector
 ):
   // Non-primary catalogs are cached per name so repeated 4-part resolutions reuse one Catalog
   // instance (and its lazily fetched metadata) instead of rebuilding it on every reference

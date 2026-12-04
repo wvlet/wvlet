@@ -15,6 +15,7 @@ package wvlet.lang.compiler.analyzer
 
 import wvlet.lang.api.Span
 import wvlet.lang.catalog.Catalog.TableName
+import wvlet.lang.compiler.CatalogSite
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.ContextLogSupport
 import wvlet.lang.compiler.ModelSymbolInfo
@@ -255,10 +256,10 @@ object RelationRefResolver extends ContextLogSupport:
   /**
     * Resolve `from <connector>.<table>`, `from <connector>.<schema>.<table>`, or `from
     * <connector>.<catalog>.<schema>.<table>` where the leading identifier names a connector
-    * activated by the current profile. Connector names are checked only after symbol lookup
-    * (models, CTEs, aliases) has failed, and shadow schema names of the default catalog. The 4-part
-    * form addresses engines spanning multiple catalogs (e.g. Trino) and resolves through the
-    * connector entry's catalog provider.
+    * activated by the current profile, or a database imported on the in-process engine. Connector
+    * names are checked only after symbol lookup (models, CTEs, aliases) has failed, and shadow
+    * schema names of the default catalog. The 4-part form addresses engines spanning multiple
+    * catalogs (e.g. Trino) and resolves through the connector entry's catalog provider.
     */
   private def resolveConnectorQualifiedRef(ref: TableRef, context: Context): Option[Relation] =
     // Decompose the DotRef structurally (not by splitting fullName) so quoted identifiers
@@ -289,7 +290,7 @@ object RelationRefResolver extends ContextLogSupport:
                     tbl.schemaType,
                     tbl.schemaType.fields,
                     ref.span,
-                    connectorName = Some(connectorName)
+                    connectorName = Option.when(entry.site == CatalogSite.Connector)(connectorName)
                   )
                 }
             }

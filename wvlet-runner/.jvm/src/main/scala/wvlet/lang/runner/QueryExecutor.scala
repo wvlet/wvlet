@@ -126,9 +126,15 @@ class QueryExecutor(
     else
       None
 
-  // The in-process engine session for local file reads on engines that can't read local files
+  // The profile's in-process engine session (its first in-process wvlet connector, or the default
+  // one): it holds the L-Store databases imported while a SQL connector is active, and reads local
+  // files on engines that can't
   private def localEngineSession: WvletEngineSession =
-    dbConnectorProvider.getConnector(Profile.defaultWvletProfile.defaultEngine) match
+    val config = defaultProfile
+      .connectors
+      .find(WvletEngineSession.isInProcess)
+      .getOrElse(Profile.defaultWvletProfile.defaultEngine)
+    dbConnectorProvider.getConnector(config) match
       case w: WvletEngineConnector =>
         w.session
       case other =>
@@ -305,9 +311,75 @@ class QueryExecutor(
     activeEngineSession match
       case Some(session) =>
         session.ddl(ddl)
+        // Reads under a SQL connector go to localEngineSession, so only its databases are named
+        if session eq localEngineSession then
+          registerEngineDatabase(ddl, session)
+        QueryResult.empty
+      case None if importsOnEngine(ddl) =>
+        val session = localEngineSession
+        session.ddl(ddl)
+        registerEngineDatabase(ddl, session)
+        workEnv.info(s"Opened the L-Store database on the in-process wvlet engine")
         QueryResult.empty
       case None =>
         super.executeDDL(ddl)
+
+  // L-Store databases live on the in-process engine whichever connector is active. DuckDB attaches
+  // `import '<path>' as x` itself, and a remote wvlet server opens databases on its own side
+  private def importsOnEngine(ddl: TopLevelStatement): Boolean =
+    activeEngine.dbType != DBType.Wvlet && (
+      ddl match
+        case _: CreateDatabase =>
+          true
+        case _: AttachDatabase =>
+          activeEngine.dbType != DBType.DuckDB && activeEngine.dbType != DBType.Generic
+        case _ =>
+          false
+    )
+
+  // Name the imported database in the compiler, so `<alias>.<schema>.<table>` resolves to it after
+  // `use <connector>` too
+  private def registerEngineDatabase(ddl: TopLevelStatement, session: WvletEngineSession)(using
+      context: Context
+  ): Unit =
+    val alias =
+      ddl match
+        case a: AttachDatabase =>
+          Some(a.alias.leafName)
+        case c: CreateDatabase =>
+          Some(c.alias.leafName)
+        case _ =>
+          None
+    alias.foreach(a => context.global.addEngineDatabase(a, session.databaseCatalog(a)))
+
+  /**
+    * The databases imported on the engine that `q` reads, and whether it reads anything else that
+    * the active SQL connector would run
+    */
+  private def engineDatabaseReads(q: Relation)(using context: Context): (Set[String], Boolean) =
+    val databases                                             = Set.newBuilder[String]
+    var other                                                 = false
+    def engineDatabaseOf(parts: List[String]): Option[String] = parts
+      .headOption
+      .filter(h => parts.size > 1 && context.isEngineDatabase(h))
+    q.traverse {
+      case t: TableScan =>
+        t.name.catalog.filter(_ => t.connectorName.isEmpty).filter(context.isEngineDatabase) match
+          case Some(db) =>
+            databases += db
+          case None =>
+            other = true
+      case r: TableRef =>
+        // Left unresolved when imported earlier in the same unit
+        engineDatabaseOf(r.name.fullName.split("\\.").toList) match
+          case Some(db) =>
+            databases += db
+          case None =>
+            other = true
+      case _: TableFunctionCall | _: RawSQL | _: ModelScan =>
+        other = true
+    }
+    (databases.result(), other)
 
   override protected def runStatements(sqls: List[String])(using context: Context): Unit =
     if activeEngineSession.isDefined then
@@ -699,6 +771,19 @@ class QueryExecutor(
           session.execute(q, config.rowLimit, exactTotal = needsExactTotal)
         }
       case (q: Relation, None) =>
+        // A query reading databases imported on the wvlet engine runs there
+        val (databases, other) = engineDatabaseReads(q)
+        if databases.nonEmpty then
+          if other then
+            throw StatusCode
+              .NOT_IMPLEMENTED
+              .newException(
+                s"${databases.mkString(", ")} imported on the wvlet engine can't be read with " +
+                  s"tables of '${activeEngine.name}' in one query yet: read them in a query of " +
+                  "their own, or switch to the wvlet engine with use connector <name>"
+              )
+          workEnv.info(s"Reading ${databases.mkString(", ")} on the wvlet engine")
+          return localEngineSession.execute(q, config.rowLimit, exactTotal = needsExactTotal)
         // A query reading only local files runs on the in-process wvlet engine when the active
         // engine (e.g. Trino, Snowflake) can't see local files. DuckDB reads them itself
         def isRemotePath(p: String): Boolean = p.startsWith("s3://") || p.startsWith("https://")

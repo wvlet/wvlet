@@ -56,6 +56,10 @@ connector in the same profile (`wvlet` unless the connector sets `catalog`). Lik
 [imported database](../engines/wvlet-engine-tables.md) can't take a connector's name as its
 alias.
 
+An L-Store database imported with `import '<path>' as x` (or made with `create database`) lives on
+the profile's Wvlet engine whichever connector is active, so `x.main.<table>` resolves while
+Trino or Snowflake is active too, and a query that reads only such tables runs on the engine.
+
 Queries execute on one SQL engine at a time: referencing another *engine* connector reports an
 error suggesting `use <connector>`. Tables of *source* connectors (services without a SQL
 engine, like [Slack](slack.md)) are staged into the active engine automatically, so

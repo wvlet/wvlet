@@ -20,6 +20,7 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.Catalog
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.InMemoryCatalog
+import wvlet.lang.catalog.LazyCatalog
 import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.DBType
@@ -836,6 +837,38 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
   // The database that names without a catalog part resolve in: one imported, after `use <alias>`
   @volatile
   private var currentDb: Option[String] = None
+
+  /**
+    * The compile-time catalog of database `alias`, imported on this session:
+    * `<alias>.<schema>.<table>` names resolve and type through it while another connector is active
+    */
+  def databaseCatalog(alias: String): Catalog =
+    val name = alias.toLowerCase
+    new LazyCatalog(alias, DBType.Wvlet, () => catalog):
+      override def findTable(schemaName: String, tableName: String): Option[Catalog.TableDef] =
+        catalog.findTable(Catalog.TableName(Some(name), Some(schemaName), tableName), schemaName)
+
+      override def findTable(
+          tableName: Catalog.TableName,
+          defaultSchema: String
+      ): Option[Catalog.TableDef] = findTable(
+        tableName.schema.getOrElse(defaultSchema),
+        tableName.name
+      )
+
+      override def listTables(schemaName: String): Seq[Catalog.TableDef] =
+        val schema = s"${name}.${schemaName}"
+        if catalog.schemaExists(schema) then
+          catalog.listTables(schema)
+        else
+          Nil
+
+      override def listTableNames(schemaName: String): Seq[String] = listTables(schemaName).map(
+        _.name
+      )
+
+      override def tableExists(schemaName: String, tableName: String): Boolean =
+        findTable(schemaName, tableName).isDefined
 
   /** Whether `name` is a database imported with `import '<path>' as name` */
   def isImported(name: String): Boolean = synchronized(attached.contains(name.toLowerCase))
