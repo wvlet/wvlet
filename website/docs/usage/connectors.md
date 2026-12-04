@@ -60,21 +60,23 @@ An L-Store database imported with `import '<path>' as x` (or made with `create d
 the profile's Wvlet engine whichever connector is active, so `x.main.<table>` resolves while
 Trino or Snowflake is active too, and a query that reads only such tables runs on the engine.
 
+## Querying several connectors at once
+
 A query reads tables of any connector of the profile, whichever connector is active:
 
-- When every table is on one connector, the query runs there whole, as if you had run `use <connector>` first. `from td.www_access` sends the query to `td` from a wvlet engine session.
-- When the tables are on several connectors, the [Wvlet engine](../engines/wvlet-engine.md) joins them: it reads each connector's tables with a query to that connector and runs the rest itself, also while DuckDB or Trino is active. Filters, the columns the query reads, limits, and joins and aggregations of one connector's tables run on that connector. Each connector's tables are read by one query of their own, so two tables on one connector may see different versions.
-- Tables of *source* connectors (services without a SQL engine, like [Slack](slack.md)) are read by the Wvlet engine, or copied into an active DuckDB when the rest of the query runs there. Under Trino or Snowflake, a query reading them runs on the Wvlet engine.
-- A small input joined with a connector's table is sent to that connector: when one side of a join is a remote table and the other is small and from elsewhere (an imported L-Store table, a local file, `values`), the Wvlet engine reads the small side first and writes its rows into the remote query as `VALUES`, so the join and the aggregation above it run on the connector, and only their result comes back. It applies to inner joins and to LEFT joins whose kept side is the remote one, and only when the small side has at most 1,000 rows and 256 KB of SQL; set `"shipMaxRows"` and `"shipMaxBytes"` in the receiving connector's `properties` to change that (TD's Trino accepts at most 1,000,000 characters of query text). Otherwise the Wvlet engine joins them as before.
-- Sent rows end up in the connector's query text and history, so rows of [source connectors](slack.md) and of other SQL connectors are sent only when that connector's `properties` set `"shipRows": true`. `explain` lists each input that may be sent (`-- ships ... into ...`). Set `WVLET_FEDERATION_DISABLED=federation_ship_small_side` to turn sending off.
-- A query reads at most 1,000,000 rows from a Trino or Snowflake connector into the Wvlet engine, and fails past that with an error naming the connector and its SQL. When the connector estimates more rows than the limit before the query starts, it fails right away, without running any remote query. Set `"maxRemoteRows"` in the connector's `properties` to change the limit (`0` turns it off); it is off for other connectors.
-- Before running a query, Wvlet asks each connector for an estimate of the rows its part returns (Trino `SHOW STATS`, DuckDB `EXPLAIN`), waiting at most 3 seconds, so the engine builds its join tables on the smaller side. A part without an estimate still runs.
-- When the small side of a join isn't sent (it is over the limits, or on a connector without `shipRows`), the Wvlet engine reads it first and sends its join keys to the connector holding the large side, as `where <key> in (…)`, so that connector returns only rows that can match. Integer and date keys become a range past 10,000 keys; string keys (`varchar` columns) are sent only up to 10,000 keys and 256 KB of text.
-- `explain` shows where a query runs, the SQL sent to each connector with its estimated rows, each input that may be sent (`-- ships ... into ...`), and the Wvlet engine's plan for joining them.
-- A [pinned model](../syntax/data-models.md#run-a-model-on-a-connector)'s inputs from elsewhere go to its connector as `VALUES` within the limits above, or else as a temporary table that is dropped when the statement ends (on success, failure, or cancel). DuckDB connectors always take these copies. Trino and Snowflake connectors take them only when their `properties` set `"stagingSchema"` to a schema Wvlet may create and drop tables in (`"memory.staging"`, `"analytics.tmp"`); rows go in as batched `INSERT` statements within the connector's `shipMaxRows`/`shipMaxBytes`. `"copyMaxRows"` caps a copy (1,000,000 rows by default). The same `shipRows` rule decides which rows may be copied.
-- To choose where a part runs, pin raw SQL (`from sql"..." in td`) or a model (`model m in td = { ... }`) to a connector; see [Run a Model on a Connector](../syntax/data-models.md#run-a-model-on-a-connector).
+- When every table is on one connector, the query runs there whole, as if you had run `use <connector>` first. `from td.www_access` sends the query to `td` from a Wvlet engine session.
+- When the tables are on several connectors, the [Wvlet engine](../engines/wvlet-engine.md) joins them: each connector runs a query over its own tables, with the query's filters, columns, limits, and same-connector joins and aggregations, and the engine joins the results.
 
-Inside [flows](../syntax/flow.md), cross-connector references are staged automatically too, and each stage can pick its engine with `stage <name> in <connector>`.
+```wvlet
+from td.www_access as a
+join local.main.labels as l on a.user_id = l.user_id
+group by l.label
+agg _.count as pv
+```
+
+`explain` shows which connector runs each part and the SQL sent to it. See [Federated Queries](federated-queries.md) for what runs where, sending small inputs to a connector (and the `shipRows` data boundary), pinning parts with `in <connector>`, the 1,000,000-row limit on reads from Trino and Snowflake, the connector properties that tune them, and the current limitations.
+
+Inside [flows](../syntax/flow.md), stages read other connectors' tables too, and each stage can pick its engine with `stage <name> in <connector>`.
 
 ## Switching connectors with `use`
 

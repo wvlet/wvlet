@@ -62,6 +62,7 @@ const sidebars: SidebarsConfig = {
         'engines/trino',
         'engines/snowflake',
         'usage/connectors',
+        'usage/federated-queries',
         'usage/remote-server',
         'usage/catalog-import',
       ],

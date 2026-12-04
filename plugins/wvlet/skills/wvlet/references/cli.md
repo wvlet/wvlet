@@ -88,13 +88,25 @@
 
 Use `${ENV_VAR}` for secrets; never write credentials into a profile. Select a profile with
 `--profile dev`. Address a connector's tables with `from td.www_access`, and switch engines in a
-script with `use local`. A query may join tables of several connectors without `use`: the wvlet
-engine reads each connector's tables whole (no pushdown yet) and joins them, up to
-`maxRemoteRows` rows (a connector property, 1,000,000 by default for Trino and Snowflake) per
-connector, failing before any remote query when a connector's estimate is over it; `explain` shows the SQL
-sent to each with its estimated rows. A small join input from elsewhere (at most
-`shipMaxRows`, 1,000 rows) is sent into the remote query as `VALUES` so the join runs there;
-another connector's rows are sent only with its `"shipRows": true`.
+script with `use local`. A query may join tables of several connectors without `use` (a
+federated query, JVM CLI only): tables all on one connector run there whole; otherwise the wvlet
+engine sends each connector a query over its own tables, with the query's filters, columns,
+limits, and same-connector joins and aggregations, and joins the results. `explain` shows the
+SQL sent to each connector with its estimated rows. Connector `properties` tune it:
+
+- `maxRemoteRows`: rows read from the connector (1,000,000 by default for Trino and Snowflake,
+  `0` turns it off); a statement over it fails, before any remote query when estimated.
+- `shipMaxRows` / `shipMaxBytes`: a small join input from elsewhere (default 1,000 rows, 256 KB
+  of SQL) is sent into the receiving connector's query as `VALUES`, so the join runs there.
+  Another connector's rows are sent only with its `"shipRows": true` (they land in the remote's
+  query history).
+- `stagingSchema` / `copyMaxRows`: where Trino and Snowflake take temporary copies of a pinned
+  model's larger inputs (`model m in td = ...`).
+
+`WVLET_FEDERATION_DISABLED=federation_ship_small_side,...` turns steps off by name. Remote
+`timestamp with time zone` columns can be returned but not compared or joined on, and `save to`
+of another connector's tables needs `use <connector>` first. See
+https://wvlet.org/wvlet/docs/usage/federated-queries.
 
 ## Flows
 
