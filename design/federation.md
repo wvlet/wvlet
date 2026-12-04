@@ -48,6 +48,7 @@ A statement may read tables of several connectors of the active profile: the in-
 | `federation_remote_stats` | Each part's connector estimates its rows (see [Estimates](#estimates)). Off, every part is unknown to the engine and the guard counts rows only as they arrive. |
 | `federation_ship_small_side` | Small-side shipping (below): a small join input from another site is inlined into the other input's part as typed `VALUES`. Off, the engine joins it. |
 | `federation_partial_agg` | `FederationAggregation` runs a partial aggregation of one input of a cross-connector join inside its part, when estimates say it shrinks the rows read (see [Partial aggregation](#partial-aggregation)). Off, aggregations over parts of several connectors run whole on the engine. |
+| `federation_parquet_transport` | Not a pass: DuckDB parts are read through temporary Parquet files instead of text rows (see [Transport](#transport)). Off, every part is read as text rows. |
 
 Changing which way a conjunct moves, or when a partial aggregation is pushed, updates the Lean model first; `FederationPushdownConformanceTest` replays the model's single-conjunct sides, filter movement, cut, and eager aggregation cases against the runner.
 
@@ -122,6 +123,22 @@ Everything else stays on the engine: floating-point comparisons (NaN), `char` co
 - The condition only narrows what the connector returns: the engine still tests each row against the build's per-row filter and joins exactly, so a range or a stale key list never changes results.
 - Engine toggles `remote_key_filters` and `remote_string_key_filters` (`Optimization`s, not `FederationOptions` toggles, as the engine decides which scans take keys). `RemoteKeyFilterTest` counts the rows read from a 60K-row probe part joined with a 10-row part on another DuckDB: 6,000 with the toggle, 60,000 without, for integer, date, and string keys (with a quote, a backslash, and non-ASCII text); `FederationConformanceNoRemoteKeyFiltersTest` and `FederationConformanceNoRemoteStringKeyFiltersTest` run the conformance suite with each off.
 - Small-side shipping (PR 7) moves a small engine-side input into the remote's query instead; key filters cover the cases it doesn't, such as a small side that is itself a part on another connector.
+
+## Transport
+
+- Parts arrive as text rows parsed into the compile-time types (`ResultSetBatches`, `StringRows`), except DuckDB parts with `federation_parquet_transport` on: `ParquetPartTransport` has DuckDB run `COPY (<scan query>) TO '<tmp>.parquet'` on a session of its own, and the engine reads the file with `ParquetSource`, deleting it when the scan closes. DuckDB runs in the JVM, so the file stays local; JVM-only, like JDBC.
+- Exactness: a scan takes Parquet only when every column it reads is declared as an integer, `double`, decimal, `boolean`, `date`, `timestamp` without a zone, or a string (`RemoteFragmentSource.parquetColumns`). `real` is widened differently (1.1 reads as 1.100000023841858), and uuid, json, `hugeint`, zoned timestamps, and nested types are written in other layouts, so those scans stay text rows. When the file's types still don't match the declared ones (other than integers and decimals widened as the text path parses them), the scan falls back to text rows, and so do the source's later scans. `ParquetPartTransportTest` compares both paths column by column, edge values and NULLs included.
+- The copy writes the whole part before the engine counts rows, so with a `maxRemoteRows` budget the copy query has `limit <remaining + 1>`, and the scan still fails past the budget. The file needs local disk as large as the part (Snappy-compressed).
+- Measured on spark2 (DGX Spark, 20 cores, idle) on 2026-12-04 with `FederationTransportBench`: TPC-H SF1 lineitem in an in-process DuckDB, median of 5 runs, every value read. CPU is the process's, DuckDB's threads included; allocation is the reading thread's.
+
+| Part | Text rows: wall / CPU / alloc | Parquet: wall / CPU / alloc |
+| --- | --- | --- |
+| Whole table (6M rows, 16 columns) | 16,017 ms / 16,700 ms / 26.0 GB | 1,611 ms / 5,130 ms / 3.2 GB |
+| Selective filter (16K rows) | 50 ms / 130 ms / 70 MB | 16 ms / 100 ms / 9 MB |
+| Four columns (6M rows) | 1,567 ms / 1,640 ms / 8.1 GB | 293 ms / 690 ms / 0.9 GB |
+
+- Uncompressed files were 8–10% faster in wall time but larger on disk and no better in CPU, so the copy uses DuckDB's default (Snappy). Arrow (`arrowExportStream`) wasn't tried: the plan kept it for the case where Parquet loses, and it adds a JVM-only dependency the engine doesn't use. Trino and Snowflake parts stay text rows.
+- `FederationConformanceNoParquetTransportTest` runs the conformance suite with the toggle off.
 
 ## Limits and cancellation
 
