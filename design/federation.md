@@ -26,9 +26,42 @@ A statement may read tables of several connectors of the active profile: the in-
 ## The cut
 
 - `FederationSplit.cut` follows `formal/WvletFormal/Federation/Cut.lean`: bottom-up, a node takes its inputs' common site when that site runs it, else it is mixed; each maximal subtree on a SQL connector's site becomes a remote part. Changes to the labeling or the cut update the Lean model first; `FederationPushdownConformanceTest` replays the model's cut cases (see [formal verification](formal-verification.md)).
-- A SQL connector runs a filter or an inner/LEFT join only when `portable` says so. Until pushdown lands, nothing is portable, so every remote part is one table scan and the engine runs every operator.
+- A SQL connector runs a node of a part when every expression in it is portable to its dialect and reads only columns of the node's input: filters, inner and LEFT joins (`on` conditions), projections, `group by` with `agg`, and `limit`. A grouping is never a part's root without its aggregation. Joins and aggregations of one connector's tables therefore run inside one part.
 - Each part's SQL is `GenSQL.generateFragmentSQL` output in its connector's dialect. A construct may be pushed to a dialect only with generation tests for that dialect (`FragmentSqlTest`).
+- A part joining several tables names their columns uniquely (`<alias>_<column>` for a name two tables share), and `FederationParts` rewrites the references above it to read them from the part. A join runs in a part only when the aliases it qualifies columns by name nothing else in the statement.
 - A part is registered on the engine session as a `RemoteFragmentSource` under a statement-scoped name and dropped after the statement, which closes its open remote queries. An alias over a part stays on the engine.
+
+## Pushdown
+
+`FederationParts.split` runs three passes before and after the cut. Each is a runner-side `FederationOptions` toggle, all on by default, turned off by name in the `wvlet.federation.disabled` system property or the `WVLET_FEDERATION_DISABLED` environment variable (comma-separated), or by `QueryExecutor.setFederationOptions`:
+
+| Toggle | What it does |
+| --- | --- |
+| `federation_filter_pushdown` | `FederationPushdown.pushFilters` moves each conjunct of a filter over a join to the input whose columns it reads, as `formal/WvletFormal/Federation/Split.lean` states: both inputs of an inner join, only the left (preserved) input of a LEFT join, none of a RIGHT, FULL, or asof join. A conjunct reading both inputs, or holding a subquery, stays above. Off, filters stay on the engine. |
+| `federation_column_pruning` | Each part selects only the columns the statement reads (by name, anywhere above the parts), unless every path from it to the root passes its columns on (`select *`, no projection or aggregation). |
+| `federation_limit_pushdown` | A `limit` runs inside the part below it. A `limit` over a cross-connector join, and an `order by` (NULL ordering differs between dialects), stay on the engine. |
+
+Changing which way a conjunct moves updates the Lean model first; `FederationPushdownConformanceTest` replays the model's single-conjunct sides, filter movement, and cut against the runner.
+
+### Portable expressions
+
+`FragmentPortability` (wvlet-lang) is the whitelist, per dialect. A construct joins it for a dialect only with a generation test in `FragmentSqlTest` for DuckDB, Trino, and Snowflake.
+
+| Construct | Pushed to |
+| --- | --- |
+| Column references; `null`, boolean, integer, decimal, and string literals (no backslash in Snowflake strings) | all |
+| `=`, `!=` over numbers, strings, booleans, and dates of one kind | all |
+| `<`, `<=`, `>`, `>=`, `between` over numbers and dates | all |
+| The same over strings | DuckDB, Trino (byte collation) |
+| `and`, `or`, `not`, `is null`, `is not null` | all |
+| `in` over literals; `not in` over literals without NULL | all |
+| `like` and `not like` with a constant pattern without backslashes, over strings | all |
+| `+`, `-`, `*` over integers and decimals | all |
+| A string literal cast to `date` (`'1995-03-15'::date`) | all |
+| `count(*)`, `count(x)`, `count(distinct x)` (no floats), `sum` of integers and decimals, `min`/`max` of numbers and dates | all |
+| `min`/`max` of strings | DuckDB, Trino |
+
+Everything else stays on the engine: floating-point comparisons (NaN), `char` columns (padding), `timestamp with time zone`, `/` and `%`, other casts (`long` has no Trino or Snowflake spelling, and narrowing casts may round differently), `avg` (its result type differs between dialects), `order by`, and every stdlib function call.
 
 ## Limits and cancellation
 
