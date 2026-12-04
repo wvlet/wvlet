@@ -40,6 +40,7 @@ trait PhysicalSteps:
     joinFilters = enabled(Optimization.RuntimeJoinFilters),
     rowJoinFilters = enabled(Optimization.RowJoinFilters),
     buildSideJoinFilters = enabled(Optimization.BuildSideJoinFilters),
+    remoteKeyFilters = enabled(Optimization.RemoteKeyFilters),
     presizeAggs = enabled(Optimization.PresizeAggregates),
     inSet = inSet,
     accelerator = accelerator.filter(_ => enabled(Optimization.GpuOffload)),

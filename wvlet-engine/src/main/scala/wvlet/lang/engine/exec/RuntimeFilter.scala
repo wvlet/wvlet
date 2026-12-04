@@ -47,6 +47,12 @@ final class RuntimeFilter(
   /** The filter, once the build has set it */
   def filter: Option[ParquetFilter] = current
 
+  @volatile
+  private var bounds: Option[(Long, Long)] = None
+
+  /** The [min, max] range of the non-NULL build keys, once the build has set it */
+  def keyRange: Option[(Long, Long)] = bounds
+
   /** Set the filter from the build keys at rows `rows(0 until n)`, which are all non-NULL */
   def set(keys: Vec, rows: Array[Int], n: Int): Unit = RuntimeFilter.setAll(
     Seq(this),
@@ -63,7 +69,9 @@ final class RuntimeFilter(
       perRow.foreach(this.perRow = _)
 
   /** Set the filter from the [min, max] range of the non-NULL build keys */
-  def setRange(bounds: (Long, Long)): Unit = current = range(bounds._1, bounds._2)
+  def setRange(bounds: (Long, Long)): Unit =
+    current = range(bounds._1, bounds._2)
+    this.bounds = Some(bounds)
 
   override def toString: String = column
 
