@@ -1141,15 +1141,18 @@ class QueryExecutor(
 
   /**
     * The plan with model bodies in place of model scans, so that each table a model reads gets the
-    * site of its connector
+    * site of its connector. Inlining would drop a pinned model's `in <connector>`, so a plan with
+    * one is left as it is
     */
   private def withModelsInlined(plan: LogicalPlan)(using context: Context): LogicalPlan =
-    var hasModel = false
-    plan.traverse { case _: ModelScan =>
+    var hasModel  = false
+    var hasPinned = false
+    plan.traverse { case m: ModelScan =>
       hasModel = true
+      hasPinned ||= m.connector.isDefined
     }
     plan match
-      case r: Relation if hasModel =>
+      case r: Relation if hasModel && !hasPinned =>
         GenSQL.expand(r, context)
       case other =>
         other
