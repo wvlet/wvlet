@@ -40,6 +40,7 @@ A statement may read tables of several connectors of the active profile: the in-
 | `federation_filter_pushdown` | `FederationPushdown.pushFilters` moves each conjunct of a filter over a join to the input whose columns it reads, as `formal/WvletFormal/Federation/Split.lean` states: both inputs of an inner join, only the left (preserved) input of a LEFT join, none of a RIGHT, FULL, or asof join. A conjunct reading both inputs, or holding a subquery, stays above. Off, filters stay on the engine. |
 | `federation_column_pruning` | Each part selects only the columns the statement reads (by name, anywhere above the parts), unless every path from it to the root passes its columns on (`select *`, no projection or aggregation). |
 | `federation_limit_pushdown` | A `limit` runs inside the part below it. A `limit` over a cross-connector join, and an `order by` (NULL ordering differs between dialects), stay on the engine. |
+| `federation_remote_stats` | Each part's connector estimates its rows (see [Estimates](#estimates)). Off, every part is unknown to the engine and the guard counts rows only as they arrive. |
 
 Changing which way a conjunct moves updates the Lean model first; `FederationPushdownConformanceTest` replays the model's single-conjunct sides, filter movement, and cut against the runner.
 
@@ -63,11 +64,22 @@ Changing which way a conjunct moves updates the Lean model first; `FederationPus
 
 Everything else stays on the engine: floating-point comparisons (NaN), `char` columns (padding), `timestamp with time zone`, `/` and `%`, other casts (`long` has no Trino or Snowflake spelling, and narrowing casts may round differently), `avg` (its result type differs between dialects), `order by`, and every stdlib function call.
 
+## Estimates
+
+- While a statement is cut, `RemotePartStats` asks each part's connector for an estimate of its result, in the background, so a statement's parts wait for their connectors together. Each (connector, SQL) is fetched once per statement; nothing is cached across statements.
+  - Trino: `SHOW STATS FOR (<part>)`: the summary row's `row_count` and each column's `distinct_values_count`.
+  - DuckDB: the first `Estimated Cardinality` of `EXPLAIN (FORMAT JSON) <part>`, from the root down.
+  - Snowflake and others: none. Snowflake's `EXPLAIN USING JSON` reports partitions and bytes, not rows.
+- A fetch waits at most `RemotePartStats.defaultTimeout` (3 seconds) and is cancelled past it (Trino query closed, JDBC statement cancelled). A timeout or a failure gives an unknown estimate and never fails the statement.
+- A part's source (`SqlFragmentSource`) reports the estimate as `estimatedRows` and `estimatedDistinct` (capped by the rows), so the engine's join order builds on the smaller known side. Unknown parts count as the engine's default for an unknown scan (1M rows). Estimates move build sides; they never change results.
+- Toggle: `federation_remote_stats`. `RemotePartStatsTest` checks the build side with a 10-row and a 60K-row part, the timeout and failure fallbacks, and the plan-time guard.
+
 ## Limits and cancellation
 
 - Rows read into the engine from a connector count against its `maxRemoteRows` property (default 1,000,000 for Trino and Snowflake, off for others; 0 turns it off). Every part of a statement on that connector shares the budget, and reading past it fails with `RESOURCE_EXHAUSTED` naming the connector and the part's SQL.
+- The guard checks estimates first: when the estimated rows of a connector's parts sum past its budget, the statement fails with `RESOURCE_EXHAUSTED` (naming the connector and each estimated part's SQL) before any remote query starts. Parts without an estimate pass this check and are still counted at run time.
 - A remote scan registers with the statement's `QueryToken` (`onCancel`): cancelling the statement cancels the JDBC statement or closes the Trino query, so the engine isn't left waiting on a blocked read.
-- `explain` prints where a statement runs, and for a federated one each part's connector and SQL.
+- `explain` prints where a statement runs, and for a federated one each part's connector, estimate, and SQL, then the engine's physical plan over the parts (`WvletEngineSession.explain`), which shows the build side of each join.
 
 ## Conformance
 

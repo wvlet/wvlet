@@ -303,11 +303,13 @@ class FederatedQueryTest extends UniTest:
 
   /** The parts of a statement's `explain`, by their connector */
   private def parts(q: String): List[(String, String)] = output(s"explain ${q}")
+    .split("\n-- engine plan:")
+    .head
     .split("-- part ")
     .toList
     .drop(1)
     .map { p =>
-      val site = p.takeWhile(_ != ':').split(" on ").last
+      val site = p.takeWhile(_ != '(').split(" on ").last.trim.stripSuffix(":")
       site -> p.dropWhile(_ != '\n').trim
     }
 

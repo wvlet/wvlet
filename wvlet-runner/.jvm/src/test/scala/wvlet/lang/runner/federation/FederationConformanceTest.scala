@@ -358,11 +358,13 @@ abstract class FederationConformanceSuite(
 
   /** The SQL of each part of a federated query's `explain`, by its connector */
   private def partsOf(q: String): Seq[(String, String)] = explain(q)
+    .split("\n-- engine plan:")
+    .head
     .split("-- part ")
     .toSeq
     .drop(1)
     .map { p =>
-      p.takeWhile(_ != ':').split(" on ").last -> p.dropWhile(_ != '\n').trim
+      p.takeWhile(_ != '(').split(" on ").last.trim.stripSuffix(":") -> p.dropWhile(_ != '\n').trim
     }
 
   private def on(o: FederationOption): Boolean = options.isEnabled(o)
@@ -443,6 +445,12 @@ class FederationConformanceNoColumnPruningTest
 class FederationConformanceNoLimitPushdownTest
     extends FederationConformanceSuite(options =
       FederationOptions().withDisabled(FederationOption.LimitPushdown)
+    )
+
+/** The suite with no estimates of remote parts, so the engine orders joins without them */
+class FederationConformanceNoRemoteStatsTest
+    extends FederationConformanceSuite(options =
+      FederationOptions().withDisabled(FederationOption.RemoteStats)
     )
 
 object FederationConformance:

@@ -94,14 +94,16 @@ object RemoteFragmentSource:
 
   /**
     * A source reading the rows of `sql` from a SQL connector, typed by `schemaFields`. Rows count
-    * against `budget` when given
+    * against `budget` when given. `estimate` gives the connector's estimate of the result, read
+    * when the engine plans a scan of it
     */
   def ofSQL(
       source: DBConnector,
       name: String,
       sql: String,
       schemaFields: Seq[NamedType],
-      budget: Option[RemoteRowBudget]
+      budget: Option[RemoteRowBudget],
+      estimate: () => RemoteEstimate = () => RemoteEstimate.unknown
   ): RemoteFragmentSource =
     val declared =
       Option.when(schemaFields.nonEmpty)(
@@ -111,9 +113,9 @@ object RemoteFragmentSource:
       )
     source.sqlConnector match
       case Some(sc) =>
-        TrinoFragmentSource(name, source.name, sql, sc, declared, budget)
+        TrinoFragmentSource(name, source.name, sql, sc, declared, budget, estimate)
       case None =>
-        JdbcFragmentSource(name, source.name, sql, source, declared, budget)
+        JdbcFragmentSource(name, source.name, sql, source, declared, budget, estimate)
 
   private[connector] def quoted(identifier: String): String =
     s"\"${identifier.replace("\"", "\"\"")}\""
@@ -144,8 +146,11 @@ case class OpenedFragment(batches: Iterator[Batch], handle: AutoCloseable, cance
   * A fragment run as SQL on a connector. Scans select the requested columns by name from the
   * fragment, so batches follow `schema` whatever order the connector returns
   */
-abstract class SqlFragmentSource(declared: Option[Schema], budget: Option[RemoteRowBudget])
-    extends RemoteFragmentSource
+abstract class SqlFragmentSource(
+    declared: Option[Schema],
+    budget: Option[RemoteRowBudget],
+    estimate: () => RemoteEstimate
+) extends RemoteFragmentSource
     with LogSupport:
 
   /** Run `query` and return its rows as batches laid out as `schema` */
@@ -155,6 +160,16 @@ abstract class SqlFragmentSource(declared: Option[Schema], budget: Option[Remote
   protected def resultSchema(): Schema
 
   override lazy val schema: Schema = declared.getOrElse(resultSchema())
+
+  override def estimatedRows: Option[Long] = estimate().rows
+
+  override def estimatedDistinct(column: String): Option[Double] =
+    val e = estimate()
+    e.distinct.get(column).map(d => e.rows.fold(d)(r => d.min(r.toDouble)))
+
+  override def explainDetail(indent: Int): Option[String] = Some(
+    s"${" " * indent}remote ${site} (${estimate().describe}): ${fragment}"
+  )
 
   private val handles = ConcurrentHashMap.newKeySet[AutoCloseable]()
 
@@ -236,8 +251,9 @@ class JdbcFragmentSource(
     val fragment: String,
     db: DBConnector,
     declared: Option[Schema] = None,
-    budget: Option[RemoteRowBudget] = None
-) extends SqlFragmentSource(declared, budget):
+    budget: Option[RemoteRowBudget] = None,
+    estimate: () => RemoteEstimate = () => RemoteEstimate.unknown
+) extends SqlFragmentSource(declared, budget, estimate):
 
   override protected def resultSchema(): Schema =
     db.runQuery(s"select * from (${fragment}) as _wv_fragment limit 0")(ResultSetBatches.schemaOf)
@@ -282,8 +298,9 @@ class TrinoFragmentSource(
     val fragment: String,
     sc: SqlConnector,
     declared: Option[Schema] = None,
-    budget: Option[RemoteRowBudget] = None
-) extends SqlFragmentSource(declared, budget):
+    budget: Option[RemoteRowBudget] = None,
+    estimate: () => RemoteEstimate = () => RemoteEstimate.unknown
+) extends SqlFragmentSource(declared, budget, estimate):
 
   private given QueryProgressMonitor = QueryProgressMonitor.noOp
 

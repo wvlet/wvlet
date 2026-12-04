@@ -45,7 +45,10 @@ import wvlet.lang.engine.catalog.DataFileFormat
 import wvlet.lang.runner.connector.SourceTableStaging
 import wvlet.lang.runner.connector.ConnectorCatalogs
 import wvlet.lang.runner.connector.RemoteFragmentSource
+import wvlet.lang.runner.connector.RemoteEstimate
+import wvlet.lang.runner.connector.RemotePartStats
 import wvlet.lang.runner.connector.RemoteRowBudget
+import wvlet.lang.runner.federation.FederationOption
 import wvlet.lang.runner.federation.FederationOptions
 import wvlet.lang.runner.federation.FederationPart
 import wvlet.lang.runner.federation.FederationParts
@@ -699,6 +702,11 @@ class QueryExecutor(
   def setFederationOptions(options: FederationOptions): Unit =
     federationOptionsOverride = Some(options)
 
+  private var remoteStats: RemotePartStats = RemotePartStats(RemotePartStats.defaultTimeout)
+
+  /** Set how estimates of remote parts are fetched, e.g. with another timeout */
+  def setRemoteStats(stats: RemotePartStats): Unit = remoteStats = stats
+
   /**
     * Compiles a statement's unit again for another SQL dialect, returning the new unit and its
     * context. Set by the script runner, which owns the compiler
@@ -1049,34 +1057,47 @@ class QueryExecutor(
           .UNEXPECTED_STATE
           .newException(s"Expected the wvlet engine connector, but got ${other.connectorType}")
 
+  /** A remote part registered on the engine session for one statement */
+  private case class RegisteredPart(
+      part: RemotePart,
+      estimate: () => RemoteEstimate,
+      budget: Option[RemoteRowBudget]
+  )
+
   /**
-    * Run a statement spanning connectors on the wvlet engine: each remote part becomes a table of
-    * the engine session, read from its connector when the engine scans it, and dropped after the
-    * statement
+    * Cut a statement spanning connectors into remote parts, register each on the engine session as
+    * a table read from its connector when the engine scans it, and run `body` over the cut
+    * statement. The parts are dropped afterwards. Each part's estimate is fetched from its
+    * connector while the statement is cut, once per (connector, sql)
     */
-  private def executeFederated(plan: LogicalPlan)(using context: Context): QueryResult =
+  private def withRegisteredParts[A](plan: LogicalPlan)(
+      body: (LogicalPlan, Seq[RegisteredPart]) => A
+  )(using Context): A =
     val budgets    = scala.collection.mutable.Map.empty[String, Option[RemoteRowBudget]]
+    val parts      = List.newBuilder[RegisteredPart]
     val registered = List.newBuilder[String]
+    val stats      = remoteStats.forStatement()
     val session    = engineSession
     try
       val cut =
         cutStatement(plan) { (p, fp) =>
-          val body   = fp.body
-          val config = connectorConfig(p.site).get
-          val name   = s"__wv_part_${p.site}_${wvlet.uni.util.ULID.newULIDString.toLowerCase}"
-          val source = RemoteFragmentSource.ofSQL(
-            dbConnectorProvider.getDBConnector(config),
-            name,
-            p.sql,
-            fp.fields,
-            budgets.getOrElseUpdate(p.site, rowBudgetOf(config))
-          )
+          val body     = fp.body
+          val config   = connectorConfig(p.site).get
+          val db       = dbConnectorProvider.getDBConnector(config)
+          val name     = s"__wv_part_${p.site}_${wvlet.uni.util.ULID.newULIDString.toLowerCase}"
+          val estimate =
+            if federationOptions.isEnabled(FederationOption.RemoteStats) then
+              stats.of(db, p.sql)
+            else
+              () => RemoteEstimate.unknown
+          val budget = budgets.getOrElseUpdate(p.site, rowBudgetOf(config))
+          val source = RemoteFragmentSource.ofSQL(db, name, p.sql, fp.fields, budget, estimate)
           session.registerTemporary(source)
           registered += name
-          workEnv.info(s"Reading from ${p.site}:\n${UrlRedaction.redact(p.sql)}")
+          parts += RegisteredPart(p, estimate, budget)
           TableRef(DoubleQuotedIdentifier(name, body.span), body.span)
         }
-      onSite(FederationSplit.engine)(executeOnActive(cut))
+      body(cut, parts.result())
     finally
       // Dropping a part closes its source, which stops any remote query still open
       registered
@@ -1090,7 +1111,55 @@ class QueryExecutor(
         }
     end try
 
-  end executeFederated
+  end withRegisteredParts
+
+  /**
+    * Fail before any remote query starts when the estimated rows of a connector's parts exceed its
+    * row budget (`maxRemoteRows`). Parts without an estimate pass, and the run-time count still
+    * applies to them
+    */
+  private def checkEstimatedRows(parts: Seq[RegisteredPart]): Unit = parts
+    .groupBy(_.part.site)
+    .foreach { (site, onSite) =>
+      onSite
+        .head
+        .budget
+        .foreach { budget =>
+          val estimated = onSite.map(p => p -> p.estimate().rows)
+          val total     = estimated.flatMap(_._2).sum
+          if total > budget.limit then
+            val sqls = estimated
+              .collect { case (p, Some(rows)) =>
+                s"-- ~${rows} rows\n${UrlRedaction.redact(p.part.sql)}"
+              }
+              .mkString("\n")
+            throw StatusCode
+              .RESOURCE_EXHAUSTED
+              .newException(
+                s"The statement would read about ${total} rows from connector '${site}', more " +
+                  s"than its limit of ${budget.limit}. Add a filter, or raise maxRemoteRows in " +
+                  s"the connector's profile entry\n[sql]\n${sqls}"
+              )
+        }
+    }
+
+  /**
+    * Run a statement spanning connectors on the wvlet engine: each remote part becomes a table of
+    * the engine session, read from its connector when the engine scans it, and dropped after the
+    * statement
+    */
+  private def executeFederated(plan: LogicalPlan)(using context: Context): QueryResult =
+    withRegisteredParts(plan) { (cut, parts) =>
+      checkEstimatedRows(parts)
+      parts.foreach { p =>
+        workEnv.info(
+          s"Reading from ${p.part.site} (${p.estimate().describe}):\n${UrlRedaction.redact(
+              p.part.sql
+            )}"
+        )
+      }
+      onSite(FederationSplit.engine)(executeOnActive(cut))
+    }
 
   /** The `explain` lines of a statement's federation, if it leaves the active connector */
   private def explainFederation(plan0: LogicalPlan)(using Context): Option[String] =
@@ -1101,18 +1170,26 @@ class QueryExecutor(
       case Placement.Whole(site) =>
         Some(s"-- runs whole on ${site}")
       case Placement.Federated =>
-        val parts = List.newBuilder[RemotePart]
-        cutStatement(plan) { (p, fp) =>
-          parts += p
-          fp.body
+        withRegisteredParts(plan) { (cut, parts) =>
+          val lines = parts
+            .zipWithIndex
+            .map { (p, i) =>
+              s"-- part ${i + 1} on ${p.part.site} (${p.estimate().describe}):\n${UrlRedaction
+                  .redact(p.part.sql)}"
+            }
+          val enginePlan =
+            cut match
+              case r: Relation =>
+                Try(onSite(FederationSplit.engine)(engineSession.explain(r)))
+                  .toOption
+                  .map(p => s"-- engine plan:\n${p}")
+              case _ =>
+                None
+          Some(
+            (("-- federated: the wvlet engine joins the parts below" +: lines) ++ enginePlan)
+              .mkString("\n")
+          )
         }
-        val lines = parts
-          .result()
-          .zipWithIndex
-          .map { (p, i) =>
-            s"-- part ${i + 1} on ${p.site}:\n${UrlRedaction.redact(p.sql)}"
-          }
-        Some(("-- federated: the wvlet engine joins the parts below" :: lines).mkString("\n"))
 
   override protected def executeCommand(cmd: Command)(using context: Context): QueryResult =
     cmd match
