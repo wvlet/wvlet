@@ -25,7 +25,7 @@ import wvlet.lang.compiler.QueryCancel
   * @param parent
   *   The query that this one runs inside (e.g. a statement's inner read), or null
   */
-final class QueryToken private (parent: QueryToken):
+final class QueryToken private (private val parent: QueryToken):
   private val owner = Thread.currentThread()
 
   @volatile
@@ -34,16 +34,49 @@ final class QueryToken private (parent: QueryToken):
   @volatile
   private var interrupted = false
 
+  private val cancelHooks = scala.collection.mutable.LinkedHashSet.empty[() => Unit]
+
   /** Stop the query because it was cancelled */
   def cancel(): Unit =
     interrupted = true
     stopped = true
+    runHooks()
+
+  private def runHooks(): Unit =
+    val hooks = cancelHooks.synchronized(cancelHooks.toList)
+    hooks.foreach { h =>
+      try
+        h()
+      catch
+        case _: Throwable =>
+    }
 
   /**
-    * Stop the tasks of a query that failed. Allocates nothing, as it runs right after an
-    * OutOfMemoryError
+    * Run `hook` when this query, or a query it runs inside, is cancelled or fails, at once if it
+    * was already cancelled. A scan blocked on a remote query registers one to stop that query, as a
+    * cancelled query waits for its tasks. Closing the returned handle removes the hook
     */
-  def abandon(): Unit = stopped = true
+  def onCancel(f: () => Unit): AutoCloseable =
+    val ran              = java.util.concurrent.atomic.AtomicBoolean(false)
+    val hook: () => Unit =
+      () =>
+        if ran.compareAndSet(false, true) then
+          f()
+    val tokens = Iterator.iterate(this)(_.parent).takeWhile(_ != null).toList
+    tokens.foreach(t => t.cancelHooks.synchronized(t.cancelHooks += hook))
+    if isCancelled then
+      hook()
+    () => tokens.foreach(t => t.cancelHooks.synchronized(t.cancelHooks -= hook))
+
+  /**
+    * Stop the tasks of a query that failed. Allocates nothing unless hooks are registered, as it
+    * runs right after an OutOfMemoryError
+    */
+  def abandon(): Unit =
+    stopped = true
+    // Tasks blocked on remote queries would keep the failed query's close waiting
+    if cancelHooks.nonEmpty then
+      runHooks()
 
   /** Whether the query, or the one it runs inside, was cancelled */
   def isCancelled: Boolean = interrupted || (parent != null && parent.isCancelled)

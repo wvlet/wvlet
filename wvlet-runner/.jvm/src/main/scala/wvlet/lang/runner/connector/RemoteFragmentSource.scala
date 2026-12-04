@@ -24,6 +24,7 @@ import wvlet.lang.engine.catalog.MemTable
 import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.catalog.StringRows
 import wvlet.lang.engine.catalog.TableSource
+import wvlet.lang.engine.exec.QueryToken
 import wvlet.lang.engine.vector.Batch
 import wvlet.lang.engine.vector.Field
 import wvlet.lang.engine.vector.Schema
@@ -31,6 +32,7 @@ import wvlet.lang.model.DataType.NamedType
 import wvlet.uni.log.LogSupport
 
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import scala.jdk.CollectionConverters.*
 import scala.util.control.NonFatal
 
@@ -90,21 +92,64 @@ object RemoteFragmentSource:
 
   end ofTable
 
+  /**
+    * A source reading the rows of `sql` from a SQL connector, typed by `schemaFields`. Rows count
+    * against `budget` when given
+    */
+  def ofSQL(
+      source: DBConnector,
+      name: String,
+      sql: String,
+      schemaFields: Seq[NamedType],
+      budget: Option[RemoteRowBudget]
+  ): RemoteFragmentSource =
+    val declared =
+      Option.when(schemaFields.nonEmpty)(
+        Schema(
+          schemaFields.map(f => Field(f.name.name, StringRows.ptypeOf(f.dataType))).toIndexedSeq
+        )
+      )
+    source.sqlConnector match
+      case Some(sc) =>
+        TrinoFragmentSource(name, source.name, sql, sc, declared, budget)
+      case None =>
+        JdbcFragmentSource(name, source.name, sql, source, declared, budget)
+
   private[connector] def quoted(identifier: String): String =
     s"\"${identifier.replace("\"", "\"\"")}\""
 
 end RemoteFragmentSource
 
 /**
+  * The rows a statement may read from one connector into the wvlet engine (`maxRemoteRows`). Every
+  * part of the statement on that connector counts against it; reading past it fails the statement
+  */
+class RemoteRowBudget(val site: String, val limit: Long):
+  private val fetched = AtomicLong(0)
+
+  /** Count `rows` read for `fragment`, and fail when the statement read more than the limit */
+  def add(rows: Long, fragment: String): Unit =
+    if fetched.addAndGet(rows) > limit then
+      throw StatusCode
+        .RESOURCE_EXHAUSTED
+        .newException(
+          s"The statement read more than ${limit} rows from connector '${site}'. Add a filter, " +
+            s"or raise maxRemoteRows in the connector's profile entry\n[sql]\n${fragment}"
+        )
+
+/** An open remote query: its batches, how to release it, and how to stop it from another thread */
+case class OpenedFragment(batches: Iterator[Batch], handle: AutoCloseable, cancel: () => Unit)
+
+/**
   * A fragment run as SQL on a connector. Scans select the requested columns by name from the
   * fragment, so batches follow `schema` whatever order the connector returns
   */
-abstract class SqlFragmentSource(declared: Option[Schema])
+abstract class SqlFragmentSource(declared: Option[Schema], budget: Option[RemoteRowBudget])
     extends RemoteFragmentSource
     with LogSupport:
 
-  /** Run `query` and return its rows as batches laid out as `schema`, and the handle to close */
-  protected def open(query: String, schema: Schema): (Iterator[Batch], AutoCloseable)
+  /** Run `query` and return its rows as batches laid out as `schema` */
+  protected def open(query: String, schema: Schema): OpenedFragment
 
   /** The schema of the fragment's result, from the connector */
   protected def resultSchema(): Schema
@@ -124,18 +169,21 @@ abstract class SqlFragmentSource(declared: Option[Schema])
         columns.map(RemoteFragmentSource.quoted).mkString(", ")
     val query = s"select ${selected} from (${fragment}) as _wv_fragment"
     new Iterator[Batch]:
-      private var opened: Option[(Iterator[Batch], AutoCloseable)] = None
-      private var finished                                         = false
+      private var opened: Option[OpenedFragment]  = None
+      private var onCancel: Option[AutoCloseable] = None
+      private var finished                        = false
 
       private def batches: Iterator[Batch] =
         opened
           .getOrElse {
             val o = open(query, scanned)
-            handles.add(o._2)
+            handles.add(o.handle)
             opened = Some(o)
+            // A cancelled statement waits for this scan, which may block on the remote query
+            onCancel = Option(QueryToken.current).map(_.onCancel(o.cancel))
             o
           }
-          ._1
+          .batches
 
       override def hasNext: Boolean =
         !finished && {
@@ -154,11 +202,14 @@ abstract class SqlFragmentSource(declared: Option[Schema])
       override def next(): Batch =
         if !hasNext then
           Iterator.empty.next()
-        batches.next()
+        val b = batches.next()
+        budget.foreach(_.add(b.size, fragment))
+        b
 
       private def finish(): Unit =
         finished = true
-        opened.foreach((_, h) => closeHandle(h))
+        onCancel.foreach(_.close())
+        opened.foreach(o => closeHandle(o.handle))
     end new
 
   end scan
@@ -184,16 +235,20 @@ class JdbcFragmentSource(
     val site: String,
     val fragment: String,
     db: DBConnector,
-    declared: Option[Schema] = None
-) extends SqlFragmentSource(declared):
+    declared: Option[Schema] = None,
+    budget: Option[RemoteRowBudget] = None
+) extends SqlFragmentSource(declared, budget):
 
   override protected def resultSchema(): Schema =
     db.runQuery(s"select * from (${fragment}) as _wv_fragment limit 0")(ResultSetBatches.schemaOf)
 
-  override protected def open(query: String, schema: Schema): (Iterator[Batch], AutoCloseable) =
-    val conn = db.newSession
+  override protected def open(query: String, schema: Schema): OpenedFragment =
+    val conn                           = db.newSession
+    var running: Option[AutoCloseable] = None
     try
       val stmt = conn.createStatement()
+      // JDBC blocks in executeQuery until the first rows, so stop it from there on cancel
+      running = Option(QueryToken.current).map(_.onCancel(() => stmt.cancel()))
       // A hint some drivers ignore or reject; result sets stream either way
       try
         stmt.setFetchSize(ResultSetBatches.batchSize)
@@ -202,13 +257,16 @@ class JdbcFragmentSource(
       val rs                    = stmt.executeQuery(query)
       val handle: AutoCloseable =
         () =>
-          try rs.close()
+          try
+            running.foreach(_.close())
+            rs.close()
           finally
             try stmt.close()
             finally conn.close()
-      (ResultSetBatches.batchesOf(rs, schema), handle)
+      OpenedFragment(ResultSetBatches.batchesOf(rs, schema), handle, () => stmt.cancel())
     catch
       case e: Throwable =>
+        running.foreach(_.close())
         conn.close()
         throw e
 
@@ -223,8 +281,9 @@ class TrinoFragmentSource(
     val site: String,
     val fragment: String,
     sc: SqlConnector,
-    declared: Option[Schema] = None
-) extends SqlFragmentSource(declared):
+    declared: Option[Schema] = None,
+    budget: Option[RemoteRowBudget] = None
+) extends SqlFragmentSource(declared, budget):
 
   private given QueryProgressMonitor = QueryProgressMonitor.noOp
 
@@ -232,13 +291,13 @@ class TrinoFragmentSource(
     val result = sc.execute(s"select * from (${fragment}) as _wv_fragment limit 0")
     StringRows.schemaOf(result.columns.map(c => c.name.name -> c.dataType))
 
-  override protected def open(query: String, schema: Schema): (Iterator[Batch], AutoCloseable) =
+  override protected def open(query: String, schema: Schema): OpenedFragment =
     val handle  = sc.submit(query)
     val batches = handle
       .batches()
       .filter(_.rows.nonEmpty)
       .map(page => StringRows.toBatch(schema, page.rows.map(_.values)))
-    (batches, handle)
+    OpenedFragment(batches, handle, () => handle.close())
 
 end TrinoFragmentSource
 

@@ -210,7 +210,7 @@ case class Context(
 
   // Get the context catalog (the active engine's catalog)
   def catalog: Catalog = global.defaultCatalog
-  def dbType: DBType   = catalog.dbType
+  def dbType: DBType   = compilationUnit.dbTypeOverride.getOrElse(catalog.dbType)
 
   /**
     * Find a catalog registered under the first part of a qualified table name: a connector of the

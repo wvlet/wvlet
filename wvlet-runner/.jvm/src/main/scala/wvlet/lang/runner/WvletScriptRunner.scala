@@ -134,6 +134,29 @@ class WvletScriptRunner(
 
   end compiler
 
+  queryExecutor.setRecompiler { (unit, dbType, context) =>
+    val text    = unit.sourceFile.getContentAsString
+    val newUnit =
+      if unit.isSQL then
+        CompilationUnit.fromSqlString(text)
+      else
+        CompilationUnit.fromWvletString(text)
+    newUnit.dbTypeOverride = Some(dbType)
+    val result = compiler.compileSingleUnit(contextUnit = newUnit)
+    if result.hasFailures then
+      // Another statement of the unit may not compile for the dialect
+      debug(s"Not compiled for ${dbType}: ${result.failureException.getMessage}")
+      None
+    else
+      val newContext = result
+        .context
+        .global
+        .getContextOf(newUnit)
+        .withDebugRun(context.isDebugRun)
+        .withQueryProgressMonitor(context.queryProgressMonitor)
+      Some((newUnit, newContext))
+  }
+
   // Warm up the compiler by pre-compiling files in the source paths while the REPL is starting
   // up. The compiler's symbol table is not thread-safe, so runStatement must join this task
   // before compiling a statement; otherwise the two compilations race and fail with spurious

@@ -1,0 +1,179 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.runner.federation
+
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
+import wvlet.lang.api.v1.query.QueryRequest
+import wvlet.lang.api.v1.query.QuerySelection
+import wvlet.lang.catalog.ConnectorConfig
+import wvlet.lang.catalog.Profile
+import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.compiler.query.QueryProgressMonitor
+import wvlet.lang.runner.QueryExecutor
+import wvlet.lang.runner.QueryResult
+import wvlet.lang.runner.ThreadManager
+import wvlet.lang.runner.WvletScriptRunner
+import wvlet.lang.runner.WvletScriptRunnerConfig
+import wvlet.lang.runner.connector.ConnectorProvider
+import wvlet.uni.log.LogLevel
+import wvlet.uni.test.UniTest
+
+import java.io.ByteArrayOutputStream
+
+/**
+  * Statements over tables of several connectors: the in-process wvlet engine (active, with an
+  * imported L-Store database) and three DuckDB connectors, each its own in-memory database
+  */
+class FederatedQueryTest extends UniTest:
+
+  private val dir = s"target/federation-test/${System.nanoTime()}"
+  java.io.File(dir).mkdirs()
+
+  private val workEnv = WorkEnv(dir, logLevel = LogLevel.WARN)
+
+  private def duckdb(name: String, properties: Map[String, Any] = Map.empty) = ConnectorConfig(
+    name = name,
+    `type` = "duckdb",
+    catalog = Some("memory"),
+    schema = Some("main"),
+    properties = properties
+  )
+
+  private val east   = duckdb("east")
+  private val west   = duckdb("west")
+  private val capped = duckdb("capped", Map("maxRemoteRows" -> 2))
+
+  private val profile = Profile(
+    "federation",
+    Seq(ConnectorConfig(name = "wvlet", `type` = "wvlet", default = true), east, west, capped)
+  )
+
+  private val provider = ConnectorProvider(workEnv)
+  private val executor = QueryExecutor(provider, profile, workEnv)
+  private val threads  = ThreadManager()
+  private val runner   = WvletScriptRunner(
+    workEnv,
+    WvletScriptRunnerConfig(
+      interactive = false,
+      profile = profile,
+      catalog = None,
+      schema = None,
+      precompileSourcePaths = false
+    ),
+    executor,
+    threads
+  )
+
+  provider
+    .getDBConnector(east)
+    .execute(
+      "create table orders as select * from (values (1, 10, 100.25::decimal(10, 2)), " +
+        "(2, 20, 7.50::decimal(10, 2)), (3, 10, 1.00::decimal(10, 2))) t(o_id, c_id, price)"
+    )
+
+  provider
+    .getDBConnector(west)
+    .execute(
+      "create table customers as select * from (values (10, 'alice'), (20, 'bob')) t(c_id, name)"
+    )
+
+  provider.getDBConnector(capped).execute("create table big as select range as id from range(3)")
+
+  override def afterAll: Unit =
+    runner.close()
+    threads.close()
+    provider.close()
+
+  private def run(q: String): QueryResult =
+    val result =
+      runner.runStatement(
+        QueryRequest(query = q, querySelection = QuerySelection.All, isDebugRun = true)
+      )(using QueryProgressMonitor.noOp)
+    result.getError.foreach(e => throw e)
+    result
+
+  private def output(q: String): String =
+    val out = ByteArrayOutputStream()
+    Console.withOut(out)(run(q))
+    out.toString
+
+  test("should run a statement whose tables are on another connector there whole") {
+    run("from east.orders order by o_id").toTSV shouldContain "100.25"
+    output("explain from east.orders") shouldContain "runs whole on east"
+  }
+
+  test("should join tables of two connectors on the wvlet engine") {
+    val tsv =
+      run("""from east.orders as o
+          |join west.customers as c on o.c_id = c.c_id
+          |select c.name as name, o.price as price
+          |group by name
+          |agg _.count as n, price.sum as total
+          |order by name""".stripMargin).toTSV
+    tsv shouldContain "alice\t2\t101.25"
+    tsv shouldContain "bob\t1\t7.50"
+  }
+
+  test("should join a connector's table with an imported database") {
+    run(s"create database '${dir}/labels' as labels")
+    run("from [[10, 'gold'], [20, 'silver']] as t(c_id, tier)\nsave to labels.main.tiers")
+    val tsv =
+      run("""from west.customers as c
+          |join labels.main.tiers as t on c.c_id = t.c_id
+          |select c.name, t.tier
+          |order by name""".stripMargin).toTSV
+    tsv shouldContain "alice\tgold"
+    tsv shouldContain "bob\tsilver"
+  }
+
+  test("should show the SQL of each remote part in explain") {
+    val text = output(
+      "explain from east.orders as o join west.customers as c on o.c_id = c.c_id select o.o_id, c.name"
+    )
+    text shouldContain "federated"
+    text shouldContain "part 1 on east"
+    text shouldContain "part 2 on west"
+    text shouldContain "orders"
+    text shouldContain "customers"
+  }
+
+  test("should fail a statement reading more rows than maxRemoteRows from a connector") {
+    val e = intercept[WvletLangException] {
+      run("from capped.big as b join east.orders as o on b.id = o.o_id select b.id")
+    }
+    e.statusCode shouldBe StatusCode.RESOURCE_EXHAUSTED
+    e.getMessage shouldContain "capped"
+    e.getMessage shouldContain "maxRemoteRows"
+    e.getMessage shouldContain "big"
+  }
+
+  test("should coordinate on the engine while a DuckDB connector is active") {
+    run("use east")
+    try
+      val tsv =
+        run("""from orders as o
+            |join west.customers as c on o.c_id = c.c_id
+            |where o.o_id = 2
+            |select c.name, o.price""".stripMargin).toTSV
+      tsv shouldContain "bob\t7.50"
+      // A part inside a subquery must not be cut again as a table of the active connector
+      run("""from orders as o
+          |where exists { from west.customers as c where c.c_id = o.c_id and c.name = 'bob' }
+          |select o.o_id""".stripMargin).toTSV shouldContain "2"
+    finally
+      run("use wvlet")
+  }
+
+end FederatedQueryTest
