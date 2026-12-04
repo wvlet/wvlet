@@ -924,7 +924,6 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
     val root = folderRoot(a.path)
     attachAt(root, a.alias.leafName, LogWarehouse.open(root))
 
-  // `create database '<path>' as <alias> [if not exists]`
   private def createDatabase(c: CreateDatabase)(using Context): Unit =
     val alias = c.alias.leafName
     if !c.ifNotExists then
@@ -933,7 +932,6 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
       attachAt(root, alias, LogWarehouse.create(root))
     else
       val root = folderRoot(c.path)
-      // Re-running the statement in one session imports nothing new
       val same = synchronized(attached.get(alias.toLowerCase).exists(_.root == root))
       if !same then
         checkAlias(alias)
@@ -944,7 +942,6 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
             LogWarehouse.create(root)
         attachAt(root, alias, catalog)
 
-  // The local folder of an L-Store database: a path that is a file is an error
   private def folderRoot(path: StringLiteral)(using Context): String =
     val root = databaseRoot(path)
     if SourceIO.existsFile(root) && !SourceIO.isDirectory(root) then
