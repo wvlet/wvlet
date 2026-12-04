@@ -78,7 +78,7 @@ A file of up to 1,000 rows is sent into the warehouse query as `VALUES`, so the 
 Keep your own data in an L-Store database on the Wvlet engine, and join it with the warehouse. `import` works whichever connector is active:
 
 ```wvlet
-import 'data/crm' as crm
+import database 'data/crm' as crm
 
 from td.www_access as a
 join crm.main.customers as c on a.user_id = c.user_id

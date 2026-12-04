@@ -431,8 +431,8 @@ enum CatalogSite:
   case Connector
 
   /**
-    * The in-process wvlet engine: a database imported with `import '<path>' as <alias>`, whichever
-    * connector is active. Its scans carry no connector name
+    * The in-process wvlet engine: a database imported with `import database '<path>' as <alias>`,
+    * whichever connector is active. Its scans carry no connector name
     */
   case Engine
 
