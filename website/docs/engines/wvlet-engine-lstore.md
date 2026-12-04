@@ -1,0 +1,204 @@
+---
+sidebar_label: Versioned Tables (L-Store)
+---
+
+# L-Store: versioned tables on the wvlet engine
+
+L-Store keeps the wvlet engine's tables in a database folder where every commit is a numbered version. You can read any table as it was at an earlier version, name versions with snapshots, try changes on a branch, and commit writes to several tables at once, after checks, so readers never see half of an update.
+
+## Create a database
+
+No setup is needed. `create database` makes a database in a folder, and `use` makes it the current one:
+
+```wvlet
+create database 'data/lake' as lake if not exists
+use lake
+
+from 'raw/orders.parquet'
+save to orders                     -- lake.main.orders, at a new version
+
+from orders
+where o_totalprice > 1000
+append to big_orders               -- the next version
+```
+
+With `if not exists`, the same script works on every run: it creates the database on the first run and opens it on later ones. Without it, `create database` fails when the folder already holds a database. To open a database that must already exist, use `import 'data/lake' as lake`, which fails when the folder holds none.
+
+- Each write commits at one database version. A write that conflicts with another writer's change, such as a `delete` after another session appended to the same table, fails instead of losing rows.
+- The database has no schemas: every table is in `main`, so `orders`, `main.orders`, and `lake.main.orders` name the same table after `use lake`.
+- `drop table` removes a table from the database but keeps its files, so earlier versions stay readable.
+
+### Make it the default
+
+To skip `create database` and `use` in every script, set `lstore` to the folder in the `wvlet` connector of your profile (`~/.wvlet/profiles.json`), in place of `warehouse`:
+
+```json
+{
+  "profiles": [
+    {
+      "name": "local",
+      "type": "wvlet",
+      "properties": { "lstore": "data/lake" }
+    }
+  ]
+}
+```
+
+Sessions of this profile then open the database at the start, creating it if the folder is empty, and `wvlet build` saves its models there, committing them at one version (see [Builds](#builds)).
+
+:::note
+L-Store databases work in the JVM `wvlet` CLI, on local folders. The npm package, the native CLI, and the browser playground don't open them yet.
+:::
+
+## Read earlier versions
+
+The database numbers its commits 1, 2, 3, and so on, across all of its tables. Every version stays readable:
+
+```wvlet
+from orders at version 120         -- the rows of version 120
+```
+
+In SQL files, write `FOR VERSION AS OF`:
+
+```sql
+select * from orders FOR VERSION AS OF 120
+```
+
+To find a version, read the database's own catalog. `tables`, `columns`, `partitions`, `snapshots`, and `commits` take `at version` too; `catalogs` and `branches` always show the session's current state:
+
+| Table | Lists |
+| --- | --- |
+| `system.commits` | Commits: `version`, `author`, `kind`, and `time_millis` |
+| `system.tables` | Tables |
+| `system.columns` | Columns of each table |
+| `system.partitions` | Data files of each table |
+| `system.snapshots` | Named snapshots |
+| `system.catalogs` | Imported databases, with their path, version, and whether each is current |
+| `system.branches` | Branches (also `show branches`) |
+
+```wvlet
+from system.commits
+order by version desc
+limit 5
+```
+
+## Snapshots and clones
+
+A snapshot names a version, so you don't have to remember its number:
+
+```wvlet
+create snapshot month_close        -- name the current version
+from orders at snapshot month_close
+```
+
+A clone is a new table with the rows of a table at some version. No data is copied:
+
+```wvlet
+create table orders_test clone orders at version 120
+```
+
+A clone stays in its source table's database.
+
+## Branches
+
+A branch is a writable copy of the connector's database that costs nothing to make: it shares the data files and the history up to the version it starts from, and its own commits stay off `main`. Use it as a sandbox, for example for an agent, and drop it when you are done. Branches aren't merged back.
+
+```wvlet
+create branch exp                  -- from the current branch at its latest version
+create branch old at version 120   -- or from an older version
+use branch exp                     -- reads and writes now go to exp
+
+from 'raw/orders.parquet'
+save to orders                     -- main doesn't see this
+
+from orders at branch main         -- read main without switching
+use branch main
+show branches                      -- name, parent, fork_version, version, current
+drop branch exp
+```
+
+- Versions keep counting on a branch: one started at version 120 commits 121, 122, and so on, independent of `main`'s.
+- `drop branch` refuses `main`, the branch the session uses, and a branch that other branches start from.
+- `from system.tables at branch exp` reads a branch's catalog.
+
+## Commit several tables at once {#transactions}
+
+A `transaction { … }` block makes all of its writes visible together, at one version of the database:
+
+```wvlet
+transaction {
+  from 'raw/orders.parquet'
+  save to orders
+
+  from orders
+  group by order_date
+  agg _.count as n
+  save to daily_orders
+
+  -- an audit: it reads the block's own writes, and a failure publishes nothing
+  from daily_orders
+  test _.size should not be 0
+}
+```
+
+- Statements in the block read the database as of the version the block started on, plus the block's own writes. Other sessions see none of them until the block ends.
+- A failed `test` or an error discards every write of the block. This is the write-audit-publish pattern: put the checks at the end of the block.
+- If another session commits a conflicting change first, for example a `save to` of the same table, the block runs again on the new version, up to 3 times, before it reports `COMMIT_CONFLICT`. An `append to` conflicts only with a dropped table.
+- A block writes to one L-Store database, and blocks don't nest. `import '<path>' as x`, `create database`, `use database x` (or `use x`), and `create snapshot` can't run inside a block.
+
+In SQL files, write `BEGIN; … COMMIT;`, or end with `ROLLBACK;` to discard the writes.
+
+## Builds commit at one version {#builds}
+
+`wvlet build` on an L-Store database commits all the models it builds together, at one version, when the build ends. If a model fails, none of them is published, and readers keep seeing the previous build.
+
+## Other databases: `import` and `use` {#databases}
+
+A session can open more L-Store databases by path, each under an alias. `import` names a database that exists, `create database` makes a new one, and `create database … if not exists` does whichever applies:
+
+```wvlet
+import 'data/prod' as prod
+create database 'scratch' as dev
+
+from prod.main.orders as o
+join dev.main.labels as l on o.id = l.id
+save to dev.main.labeled_orders
+
+use database prod                  -- prod is now the current database (or just: use prod)
+from orders at version 120         -- prod.main.orders as of version 120
+```
+
+The rule: `import` gives a name, `use` switches to a name that exists, and versions go only on reads.
+
+- Name an imported database's tables `<alias>.main.<table>`. After `use database prod`, `orders` and `main.orders` name `prod.main.orders`. `use database <connector catalog>` (`use database wvlet` by default) returns to the connector's tables.
+- `use` takes an explicit kind: `use database prod`, `use connector c`, `use schema s`, `use branch b`, or `use device gpu`. The short form `use prod` works too. `use database nope` fails with `CATALOG_NOT_FOUND` when no database is imported as `nope`.
+- `import` and `use` take no version. A database has no version of its own: read a table of it at a version with `from prod.main.orders at version 120`.
+- An alias can't be a connector name of the profile, a device (`gpu`, `cpu`), or another catalog (`system`, `tpch`, `tpcds`, the connector's own catalog). `import` and `create database` report an error, and you pick another alias.
+- A write goes to one database: a single statement or `transaction` block never writes to two. Saving to an alias that isn't imported is an error.
+
+## Which engine runs what
+
+| Feature | Wvlet engine | DuckDB | Trino | Snowflake |
+| --- | --- | --- | --- | --- |
+| `at version` | Yes | No | Compiles to `FOR VERSION AS OF` | No |
+| Snapshots, branches | Yes | No | No | No |
+| Clones | Yes | No | No | `clone` without `at version` |
+| `transaction { … }` | Yes, one version | Compiles to `BEGIN TRANSACTION; … COMMIT;` | Rejected | Compiles to `BEGIN TRANSACTION; … COMMIT;` |
+| `import '<path>' as x` of an L-Store database | Yes | Attaches a DuckDB file instead | Opens on the profile's wvlet engine | Opens on the profile's wvlet engine |
+
+- While Trino or Snowflake is active, `import` and `create database` open the database on the profile's wvlet engine (its `wvlet` connector, or a default one). A query that reads only `<alias>.main.<table>` runs there, and one that joins those tables with the active connector's tables runs as a [federated query](../usage/federated-queries.md).
+- `use database`, writes, and snapshots of an imported database need the wvlet engine to be the active connector.
+- `wvlet run` runs `transaction` blocks only on the wvlet engine.
+
+## Limits
+
+- JVM CLI only: the npm package, the native CLI, and the browser playground don't open L-Store databases yet.
+- Local folders only, not S3 or https.
+- One database per write and per `transaction` block.
+- Branches aren't merged back into `main`.
+
+## Next
+
+- [Tables and Files](wvlet-engine-tables.md): name, save, and change tables, and keep them as Iceberg tables instead.
+- [Table and File Reference](wvlet-engine-tables-reference.md): connector properties.
+- [Federated Queries](../usage/federated-queries.md): join imported databases with Trino or Snowflake tables.

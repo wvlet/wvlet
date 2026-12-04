@@ -303,7 +303,7 @@ show branches
 drop branch exp
 ```
 
-`import` gives something a new name (a module, `import 'path' as x` for a database); `use` switches the current context, with an explicit kind: `use connector c`, `use schema s`, `use database prod`, `use branch b`, `use device gpu|cpu`. Bare `use x` is a shorthand. Devices, imported databases, and profile connectors never share a name: an import alias can't be a connector name, and connectors can't be named `system`, `tpch`, `tpcds`, `gpu`, or `cpu`. Versions go on reads (`from t at version n`), never on `import` or `use`. An L-Store `import` or `create database` works under any connector: under Trino or Snowflake it opens on the profile's wvlet engine, and a query reading only `prod.main.t` runs there (a join with the active connector's tables isn't supported yet).
+`import` gives something a new name (a module, `import 'path' as x` for a database); `use` switches the current context, with an explicit kind: `use connector c`, `use schema s`, `use database prod`, `use branch b`, `use device gpu|cpu`. Bare `use x` is a shorthand. Devices, imported databases, and profile connectors never share a name: an import alias can't be a connector name, and connectors can't be named `system`, `tpch`, `tpcds`, `gpu`, or `cpu`. Versions go on reads (`from t at version n`), never on `import` or `use`. An L-Store `import` or `create database` works under any connector: under Trino or Snowflake it opens on the profile's wvlet engine, and a query reading only `prod.main.t` runs there, and a join with the active connector's tables runs as a federated query.
 
 Commit writes to several tables at one version, after an audit:
 
@@ -326,7 +326,9 @@ Statements in the block read its own writes. A conflicting concurrent commit re-
 
 `at`, `version`, `snapshot`, `database`, `device`, `branch`, and `transaction` stay usable as column and
 table names. SQL files read a version with `FOR VERSION AS OF 120`. `wvlet build` commits all
-models at one version, and a failed build publishes none.
+models at one version, and a failed build publishes none. `from system.catalogs` lists imported
+databases and `from system.branches` the branches. L-Store runs on the JVM CLI with local folders
+only. Guide: https://wvlet.org/wvlet/docs/engines/wvlet-engine-lstore
 
 ## Reserved keywords
 
