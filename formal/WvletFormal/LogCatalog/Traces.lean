@@ -12,8 +12,14 @@ The cases are hand-written scenarios (recreate of a dropped name, rename then re
 name, a name taken twice in one batch, a drop inside the transaction that created the table, a
 transaction rejected as a whole, appends in one batch), plus every choice of three single-op
 transactions in batches 2 and 3 from six operations, after `create a` in batch 1.
+
+`pruning` lists `mayMatch` of the pruning model (`Pruning.mayMatch`, proved sound by
+`mayMatch_sound`) over a grid of a file's row count, its statistics of column 0 (none, or each
+choice of unknown or known min and max, and of no or all nulls), and predicates on column 0, alone
+or with a range on column 1 that the file's column 1 statistics exclude.
 -/
 import WvletFormal.LogCatalog.Commit
+import WvletFormal.LogCatalog.Pruning
 
 namespace Wvlet.LogCatalog.Traces
 
@@ -104,12 +110,45 @@ def generated : List (String × List (List Tx)) :=
   alphabet.flatMap fun x => alphabet.flatMap fun y => alphabet.map fun z =>
     ("generated", [[[.create "a"]], [[x], [y]], [[z]]])
 
+/-! ### Pruning -/
+
+def jopt : Option Int → String
+  | none => "null"
+  | some x => toString x
+
+def statOptions : List (Option Pruning.Stat) :=
+  none :: ([none, some 2].flatMap fun mn => [none, some 5].flatMap fun mx =>
+    [0, 3].map fun nl => some { col := 0, min := mn, max := mx, nulls := nl })
+
+def rangeOptions : List Pruning.Range :=
+  [none, some 1, some 3, some 6].flatMap fun lo =>
+    [none, some 1, some 4, some 6].map fun hi => { col := 0, lo := lo, hi := hi }
+
+/-- Column 1 holds 1..9, so a range below 1 on it excludes the file. -/
+def col1 : Pruning.Stat := { col := 1, min := some 1, max := some 9, nulls := 0 }
+
+def pruningCases : List (Nat × List Pruning.Stat × List Pruning.Range) :=
+  [0, 3].flatMap fun n => statOptions.flatMap fun st => rangeOptions.flatMap fun r =>
+    let stats := st.toList
+    [(n, stats, [r]), (n, stats ++ [col1], [r, { col := 1, lo := none, hi := some 0 }])]
+
+def pruningJson : Nat × List Pruning.Stat × List Pruning.Range → String
+  | (n, stats, p) =>
+    let f : Pruning.File := { rows := List.replicate n [], stats := stats }
+    jobj [("rows", toString n),
+      ("stats", jarr (stats.map fun s =>
+        jarr [toString s.col, jopt s.min, jopt s.max, toString s.nulls])),
+      ("predicate", jarr (p.map fun r => jarr [toString r.col, jopt r.lo, jopt r.hi])),
+      ("mayMatch", toString (Pruning.mayMatch f p))]
+
 /-- The fixture document. -/
 def fixture : String :=
   let cases := (scenarios ++ generated).map fun (n, b) => caseJson n b
   "{\n" ++
   "  \"generatedBy\": \"formal: lake exe log-catalog-traces (do not edit by hand)\",\n" ++
-  "  \"cases\": [\n" ++ ",\n".intercalate (cases.map ("    " ++ ·)) ++ "\n  ]\n" ++
+  "  \"cases\": [\n" ++ ",\n".intercalate (cases.map ("    " ++ ·)) ++ "\n  ],\n" ++
+  "  \"pruning\": [\n" ++
+    ",\n".intercalate (pruningCases.map fun c => "    " ++ pruningJson c) ++ "\n  ]\n" ++
   "}\n"
 
 end Wvlet.LogCatalog.Traces
