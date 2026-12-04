@@ -15,6 +15,7 @@ package wvlet.lang.runner
 
 import wvlet.lang.api.Span
 import wvlet.lang.api.StatusCode
+import wvlet.lang.api.UrlRedaction
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.api.v1.flow.StageState
 import wvlet.lang.compiler.CompilationUnit
@@ -36,7 +37,17 @@ import wvlet.lang.runner.activity.InMemoryItemStore
 import wvlet.lang.runner.activity.ItemStore
 import wvlet.lang.runner.activity.TaskQueue
 import wvlet.lang.runner.activity.TaskQueueActivityExecutor
+import wvlet.lang.compiler.codegen.FragmentPortability
+import wvlet.lang.compiler.codegen.GenSQL
+import wvlet.lang.connector.DBConnector
+import wvlet.lang.runner.connector.RemoteEstimate
+import wvlet.lang.runner.connector.RemotePartStats
 import wvlet.lang.runner.connector.SourceTableStaging
+import wvlet.lang.runner.federation.FederationOption
+import wvlet.lang.runner.federation.FederationOptions
+import wvlet.lang.runner.federation.FederationParts
+import wvlet.lang.runner.federation.FederationPushdown
+import wvlet.lang.runner.federation.FederationSplit
 import wvlet.uni.log.LogSupport
 import wvlet.uni.util.ULID
 
@@ -1464,28 +1475,34 @@ class FlowExecutor(
 
     // Materialize tables living on other connectors into run-scoped staging tables on this
     // stage's engine, and point the body at them
-    val (staged, stagingTables) = stageForeignTables(
-      executable,
-      engineName,
-      stageEngine,
-      tableFor,
-      ls.name
-    )
-
-    staged match
-      case save: Save =>
-        // A stage whose body persists its result (`save to t`, `save as view v`, as in the
-        // stages `wvlet build` plans for materialized models) writes to its own target instead
-        // of a run-scoped stage table
-        debug(s"Saving stage ${ls.name}")
-        try stageEngine.save(save, hooks)
-        finally dropStagingTables(stageEngine, stagingTables)
-      case _ =>
-        // A regular (non-temp) table: parallel stages materialize on separate sessions, and temp
-        // tables are session-scoped. The registered handle lets the scheduler stop the statement
-        // on a timeout or cancellation while it is executing
-        try stageEngine.createTableAs(tableFor(ls.name), staged, hooks)
-        finally dropStagingTables(stageEngine, stagingTables)
+    val remoteStats   = RemotePartStats(RemotePartStats.defaultTimeout).forStatement()
+    val stagingTables = mutable.ListBuffer.empty[String]
+    try
+      val staged = stageForeignTables(
+        executable,
+        engineName,
+        stageEngine,
+        tableFor,
+        ls.name,
+        stagingTables,
+        remoteStats
+      )
+      staged match
+        case save: Save =>
+          // A stage whose body persists its result (`save to t`, `save as view v`, as in the
+          // stages `wvlet build` plans for materialized models) writes to its own target instead
+          // of a run-scoped stage table
+          debug(s"Saving stage ${ls.name}")
+          stageEngine.save(save, hooks)
+        case _ =>
+          // A regular (non-temp) table: parallel stages materialize on separate sessions, and
+          // temp tables are session-scoped. The registered handle lets the scheduler stop the
+          // statement on a timeout or cancellation while it is executing
+          stageEngine.createTableAs(tableFor(ls.name), staged, hooks)
+    finally
+      remoteStats.close()
+      dropStagingTables(stageEngine, stagingTables.toList)
+    end try
 
   end materializeStage
 
@@ -1501,22 +1518,38 @@ class FlowExecutor(
     }
 
   /**
-    * Replace TableScans that were resolved through a different connector with run-scoped staging
-    * tables materialized on the stage's engine. Rows move engine-independently as JSON lines and
-    * land via DuckDB's read_json_auto, or as an in-memory table on the wvlet engine; staging into
-    * other engines is a follow-up
+    * Point a stage's body at tables of other connectors. On the wvlet engine, the parts of the body
+    * that run on one SQL connector (its tables with their portable filters, the columns the stage
+    * reads, limits, and joins and aggregations of that connector's tables) are cut out as for a
+    * federated statement, and each is read from its connector when the stage scans it. Tables of
+    * source connectors (e.g. Slack), and every foreign table of a stage on DuckDB, are staged whole
+    * into run-scoped staging tables. `stagingTables` collects the tables to drop after the stage
     */
   private def stageForeignTables(
       body: Relation,
       engineName: String,
       engine: FlowStageEngine,
       tableFor: String => String,
-      stageName: String
-  ): (Relation, List[String]) =
-    var stagedCount = 0
+      stageName: String,
+      stagingTables: mutable.ListBuffer[String],
+      remoteStats: RemotePartStats.StatementStats
+  )(using Context): Relation =
+    var stagedCount                = 0
+    def nextStagingTable(): String =
+      stagedCount += 1
+      val staging = tableFor(s"${stageName}__src${stagedCount}")
+      stagingTables += staging
+      staging
+
+    val withParts =
+      if engine.dbType == DBType.Wvlet then
+        readRemoteParts(body, engineName, engine, stageName, remoteStats)(nextStagingTable)
+      else
+        body
+
     // One staging copy per distinct (connector, table), even when referenced multiple times
-    val stagedTables = scala.collection.mutable.Map.empty[(String, String), String]
-    val rewritten    = body
+    val stagedTables = mutable.Map.empty[(String, String), String]
+    withParts
       .transformUp {
         case t @ TableScan(_, _, _, _, Some(sourceName), _) if sourceName != engineName =>
           if engine.dbType != DBType.DuckDB && engine.dbType != DBType.Wvlet then
@@ -1530,10 +1563,8 @@ class FlowExecutor(
               )
           val stagingTable = stagedTables.getOrElseUpdate(
             (sourceName, t.name.fullName), {
-              val source = resolveConnector(sourceName)
-              stagedCount += 1
-              val staging = tableFor(s"${stageName}__src${stagedCount}")
-              materializeForeignTable(source, t, staging, engine, engineName)
+              val staging = nextStagingTable()
+              materializeForeignTable(resolveConnector(sourceName), t, staging, engine, engineName)
               staging
             }
           )
@@ -1546,9 +1577,70 @@ class FlowExecutor(
           )
       }
       .asInstanceOf[Relation]
-    (rewritten, stagedTables.values.toList)
 
   end stageForeignTables
+
+  /**
+    * Cut the parts of a stage's body that run on one SQL connector, as federated statements do
+    * ([[FederationParts]]), and register each on the wvlet engine as a staging table read from its
+    * connector when scanned
+    */
+  private def readRemoteParts(
+      body: Relation,
+      engineName: String,
+      engine: FlowStageEngine,
+      stageName: String,
+      remoteStats: RemotePartStats.StatementStats
+  )(nextStagingTable: () => String)(using Context): Relation =
+    val sqlConnectors = mutable.Map.empty[String, Option[DBConnector]]
+    def sqlConnector(name: String): Option[DBConnector] = sqlConnectors.getOrElseUpdate(
+      name,
+      resolveConnector(name) match
+        case db: DBConnector =>
+          Some(db)
+        case _ =>
+          None
+    )
+    def dialectOf(site: String): DBType = sqlConnector(site).map(_.dbType).getOrElse(DBType.Wvlet)
+
+    val sites = FederationSplit.Sites(
+      leafSite = {
+        case t: TableScan =>
+          t.connectorName
+            .filter(c => c != engineName && sqlConnector(c).isDefined)
+            .getOrElse(FederationSplit.engine)
+        case _ =>
+          FederationSplit.engine
+      },
+      portable =
+        (site, e, input) =>
+          FragmentPortability.expr(dialectOf(site), e, FederationPushdown.typeIn(input)),
+      aggregatable =
+        (site, e, input) =>
+          FragmentPortability.aggregate(dialectOf(site), e, FederationPushdown.typeIn(input)),
+      limits = true
+    )
+    val options = FederationOptions.fromSystem()
+    FederationParts
+      .split(body, sites, options) { part =>
+        val db       = sqlConnector(part.site).get
+        val sql      = GenSQL.generateFragmentSQL(part.body, db.dbType)
+        val staging  = nextStagingTable()
+        val estimate =
+          if options.isEnabled(FederationOption.RemoteStats) then
+            remoteStats.of(db, sql)
+          else
+            () => RemoteEstimate.unknown
+        engine.stageRemotePart(db, staging, sql, part.fields, estimate)
+        workEnv.info(
+          s"Stage ${stageName} reads from ${part.site} as ${staging} when scanned:\n${UrlRedaction
+              .redact(sql)}"
+        )
+        TableRef(DoubleQuotedIdentifier(staging, part.body.span), part.body.span)
+      }
+      .asInstanceOf[Relation]
+
+  end readRemoteParts
 
   // Make a foreign connector's table readable as a staging table on the target engine
   private def materializeForeignTable(

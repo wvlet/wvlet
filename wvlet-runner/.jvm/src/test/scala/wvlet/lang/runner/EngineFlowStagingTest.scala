@@ -84,4 +84,26 @@ class EngineFlowStagingTest extends UniTest:
     summary shouldNotContain "failed"
   }
 
+  test("read a stage's filter and columns from the connector, with no staging copy") {
+    val db = provider.getDBConnector(remote)
+    db.execute("call enable_logging('QueryLog')")
+    val result =
+      try run("""flow engine_pushdown_flow = {
+            |  stage picked = from remote.remote_events | where id = 2 | select tag
+            |  stage checked = from picked | where tag = 'b' | select count(*) as cnt
+            |}
+            |
+            |run flow engine_pushdown_flow""".stripMargin)
+      finally db.execute("call disable_logging()")
+    debug(result.toPrettyBox())
+    result.isSuccess shouldBe true
+    val queries = db.queryJsonRows(
+      "select message from duckdb_logs where type = 'QueryLog' and message like '%remote_events%'"
+    )
+    debug(queries.mkString("\n"))
+    // One part reading only the filtered column, instead of `select *` copied as JSON lines
+    queries.exists(q => q.contains("select tag") && q.contains("where id = 2")) shouldBe true
+    queries.exists(_.contains("select *")) shouldBe false
+  }
+
 end EngineFlowStagingTest
