@@ -158,9 +158,12 @@ object FederationSplit:
       case _ =>
         false
 
+  /** A column name that a part's SQL can return and the engine read: not `<empty>`, no dots */
+  def plainName(n: String): Boolean = n.nonEmpty && !n.contains('.') && !n.startsWith("<")
+
   private def plainNames(r: Relation): Boolean =
     val names = r.relationType.fields.map(_.name.name)
-    names.forall(n => n.nonEmpty && !n.contains('.')) && names.distinct.size == names.size
+    names.forall(plainName) && names.distinct.size == names.size
 
   private def exprOf(a: Attribute): Option[Expression] =
     val e =

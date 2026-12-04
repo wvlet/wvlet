@@ -38,8 +38,8 @@ import java.math.BigDecimal as JBigDecimal
   * TPC-H q1–q22 and a type matrix split across connectors, each compared with the same query on one
   * DuckDB connector (`oracle`) holding every table. `lineitem`, `orders`, and `partsupp` are on the
   * `facts` DuckDB connector, `customer`, `nation`, `part`, and `supplier` on `dims` (another
-  * in-memory database), and `region` in an L-Store database imported on the engine. Every case runs
-  * with the engine active and with `facts` active.
+  * in-memory database, whose rows may ship), and `region` in an L-Store database imported on the
+  * engine. Every case runs with the engine active and with `facts` active.
   *
   * To rerun the suite with a federation toggle off, extend this class passing `options` that turn
   * it off. A `profileOf` may change the profile; `wvlet` and `oracle` must stay its engine and
@@ -424,6 +424,40 @@ abstract class FederationConformanceSuite(
     rowsOf(limited).rows.size shouldBe 5
   }
 
+  test("should ship small inputs into the part they join") {
+    val q =
+      """from facts.lineitem as l
+        |join dims.supplier as s on l.l_suppkey = s.s_suppkey
+        |join tpch_ref.main.region as r on r.r_regionkey = s.s_nationkey - 20
+        |select s.s_name as s_name, l.l_quantity as qty
+        |group by s_name
+        |agg qty.sum as qty
+        |order by s_name""".stripMargin
+    val parts = partsOf(q)
+    if on(FederationOption.ShipSmallSide) then
+      parts.size shouldBe 1
+      parts.head._2 shouldContain "values"
+      parts.head._2 shouldContain "group by"
+      explain(q) shouldContain "-- ships"
+    else
+      parts.size shouldBe 2
+      parts.foreach((_, sql) => sql shouldNotContain "values")
+    eachActive { active =>
+      val rows = assertSameRows(
+        s"shipping (${active} active)",
+        q,
+        """from lineitem as l
+          |join supplier as s on l.l_suppkey = s.s_suppkey
+          |join region as r on r.r_regionkey = s.s_nationkey - 20
+          |select s.s_name as s_name, l.l_quantity as qty
+          |group by s_name
+          |agg qty.sum as qty
+          |order by s_name""".stripMargin
+      )
+      (rows > 0) shouldBe true
+    }
+  }
+
 end FederationConformanceSuite
 
 /** The suite with every federation option at its default */
@@ -439,6 +473,12 @@ class FederationConformanceNoFilterPushdownTest
 class FederationConformanceNoColumnPruningTest
     extends FederationConformanceSuite(options =
       FederationOptions().withDisabled(FederationOption.ColumnPruning)
+    )
+
+/** The suite with small inputs read into the engine instead of shipped */
+class FederationConformanceNoShipSmallSideTest
+    extends FederationConformanceSuite(options =
+      FederationOptions().withDisabled(FederationOption.ShipSmallSide)
     )
 
 /** The suite with limits staying on the engine */
@@ -469,18 +509,20 @@ object FederationConformance:
     "region"   -> lstore
   )
 
-  private def duckdb(name: String) = ConnectorConfig(
+  private def duckdb(name: String, properties: Map[String, Any] = Map.empty) = ConnectorConfig(
     name = name,
     `type` = "duckdb",
     catalog = Some("memory"),
-    schema = Some("main")
+    schema = Some("main"),
+    properties = properties
   )
 
   /** The engine (default), the two connectors holding the split tables, and the oracle */
   val connectors: Seq[ConnectorConfig] = Seq(
     ConnectorConfig(name = "wvlet", `type` = "wvlet", default = true),
     duckdb("facts"),
-    duckdb("dims"),
+    // Small `dims` tables ship into `facts` parts (federation_ship_small_side)
+    duckdb("dims", Map("shipRows" -> true)),
     duckdb("oracle")
   )
 

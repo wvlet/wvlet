@@ -53,7 +53,9 @@ import wvlet.lang.runner.federation.FederationOptions
 import wvlet.lang.runner.federation.FederationPart
 import wvlet.lang.runner.federation.FederationParts
 import wvlet.lang.runner.federation.FederationPushdown
+import wvlet.lang.runner.federation.FederationShipping
 import wvlet.lang.runner.federation.FederationSplit
+import wvlet.lang.runner.federation.InlineRows
 import wvlet.lang.engine.catalog.MemTable
 import wvlet.lang.engine.catalog.StringRows
 import wvlet.lang.runner.engine.WvletEngineConnector
@@ -65,6 +67,7 @@ import wvlet.uni.weaver.Weaver
 import wvlet.uni.weaver.codec.PrimitiveWeaver.given
 
 import java.sql.SQLException
+import java.util.IdentityHashMap
 import scala.collection.immutable.ListMap
 import scala.util.Try
 
@@ -840,8 +843,13 @@ class QueryExecutor(
         case _ =>
   }
 
-  /** A pinned model's inputs must be on its site, as the executor can't deliver others yet */
-  private def checkModelInputs(m: ModelScan, site: String)(using context: Context): Unit =
+  /**
+    * The inputs of a pinned model's body that are on another site than `site`, with their sites, in
+    * the expanded body
+    */
+  private def modelInputs(m: ModelScan, site: String)(using
+      context: Context
+  ): (Relation, List[(Relation, String)]) =
     def inputSite(r: Relation): String =
       r match
         case _: FileScan | _: FileRef =>
@@ -858,36 +866,242 @@ class QueryExecutor(
             .pinnedConnector(other)
             .map(connectorSite(_, sourcesOnActive = false))
             .getOrElse(site)
-    GenSQL
-      .expand(m.copy(connector = None), context)
-      .traverse {
-        case r: Relation
-            if FederationSplit.readsConnector(r) || r.isInstanceOf[FileScan] ||
-              r.isInstanceOf[FileRef] =>
-          val from = inputSite(r)
-          if from != site then
-            val rows = inputRows(r, from)
-              .map { n =>
-                if n > QueryExecutor.countedInputRows then
-                  f" (more than ${QueryExecutor.countedInputRows}%,d rows)"
-                else
-                  f" (${n}%,d rows)"
-              }
-              .getOrElse("")
+    val body   = GenSQL.expand(m.copy(connector = None), context)
+    val inputs = List.newBuilder[(Relation, String)]
+    body.traverse {
+      case r: Relation
+          if FederationSplit.readsConnector(r) || r.isInstanceOf[FileScan] ||
+            r.isInstanceOf[FileRef] =>
+        val from = inputSite(r)
+        if from != site then
+          inputs += r -> from
+    }
+    (body, inputs.result())
+
+  end modelInputs
+
+  /**
+    * A pinned model's inputs on other sites ship into its query as inline `VALUES` (checked for
+    * size when the statement runs), so each must be allowed to leave its site
+    */
+  private def checkModelInputs(m: ModelScan, site: String)(using context: Context): Unit =
+    modelInputs(m, site)
+      ._2
+      .foreach { (r, from) =>
+        if !mayShip(r) then
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(
+              s"model ${m.name.name} runs on ${m.connector.get}, but its input ${inputName(
+                  r
+                )} is on ${from}, whose rows don't leave it: set `shipRows: true` on connector " +
+                s"${shipOwner(r).getOrElse(from)} to send them to ${m.connector.get}, read the " +
+                s"input from ${m.connector.get}, or remove `in ${m.connector.get}` to let the " +
+                "engine join it",
+              m.sourceLocation
+            )
+      }
+
+  /**
+    * A pinned model whose inputs on other sites are inlined into its body as `VALUES`, as raw SQL
+    * on its connector. Fails with the input, its row count, and the limits when an input doesn't
+    * fit
+    */
+  private def shipModelInputs(m: ModelScan)(using context: Context): Relation =
+    val name           = m.connector.get
+    val site           = siteOf(connectorConfig(name).get)
+    val (body, inputs) = modelInputs(m, site)
+    if inputs.isEmpty then
+      m
+    else
+      val (maxRows, maxBytes) = shipLimits(site)
+      val replacements        = IdentityHashMap[LogicalPlan, Relation]()
+      inputs
+        .zipWithIndex
+        .foreach { case ((r, from), i) =>
+          val qualifier =
+            r match
+              case t: TableScan =>
+                t.name.name
+              case _ =>
+                s"_wv_input${i + 1}"
+          if !FederationShipping.shipsTypes(dialectOf(site), r) then
             throw StatusCode
               .NOT_IMPLEMENTED
               .newException(
-                s"model ${m.name.name} runs on ${m.connector.get}, but its input ${inputName(
-                    r
-                  )} is on ${from}${rows}. A pinned model reads only its connector's tables for " +
-                  "now: sending other inputs as inline VALUES or as temporary copies " +
-                  s"(stagingSchema) comes later. Read the input from ${m.connector.get}, or " +
-                  s"remove `in ${m.connector.get}` to let the engine join it",
+                s"model ${m.name.name} runs on ${name}, but its input ${inputName(r)} on ${from} " +
+                  s"has a column type that can't be sent as inline VALUES " +
+                  s"(${r
+                      .relationType
+                      .fields
+                      .map(_.toString)
+                      .mkString(", ")}). Select the columns " +
+                  s"it needs with portable types, or remove `in ${name}` to let the engine join it",
                 m.sourceLocation
               )
+          val rows = inlineRows(site, r).getOrElse {
+            val counted = inputRows(r, from)
+              .map { n =>
+                if n > QueryExecutor.countedInputRows then
+                  f"more than ${QueryExecutor.countedInputRows}%,d rows"
+                else
+                  f"${n}%,d rows"
+              }
+              .getOrElse("rows that couldn't be counted")
+            throw StatusCode
+              .NOT_IMPLEMENTED
+              .newException(
+                s"model ${m.name.name} runs on ${name}, but its input ${inputName(r)} on ${from} " +
+                  f"has ${counted}, over the inline limits of ${name} (shipMaxRows ${maxRows}%,d, " +
+                  f"shipMaxBytes ${maxBytes}%,d). Filter the input, raise the limits, read it " +
+                  s"from ${name}, or remove `in ${name}` to let the engine join it. Temporary " +
+                  s"copies on ${name} (stagingSchema) come later",
+                m.sourceLocation
+              )
+          }
+          workEnv.info(
+            f"Shipping ${rows.rows}%,d rows of ${inputName(r)} into model ${m
+                .name
+                .name} on ${name} (${rows.bytes}%,d bytes)"
+          )
+          replacements.put(
+            r,
+            AliasedRelation(
+              rows,
+              UnquotedIdentifier(qualifier, r.span),
+              Some(FederationShipping.columnNames(r.relationType.fields)),
+              r.span
+            )
+          )
+        }
+      val shipped = body.transformUp {
+        case r: Relation if replacements.containsKey(r) =>
+          replacements.get(r)
+      }
+      val sql = GenSQL.generateFragmentSQL(shipped.asInstanceOf[Relation], dialectOf(site))
+      AliasedRelation(
+        RawSQL(
+          InterpolatedString(
+            UnquotedIdentifier("sql", m.span),
+            List(StringPart(s"(${sql})", m.span)),
+            DataType.UnknownType,
+            false,
+            m.span
+          ),
+          m.span,
+          Some(name)
+        ),
+        UnquotedIdentifier(m.name.name, m.span),
+        None,
+        m.span
+      )
+    end if
+
+  end shipModelInputs
+
+  /** The plan with each pinned model's inputs from other sites inlined into it */
+  private def shipPinnedInputs(plan: LogicalPlan)(using context: Context): LogicalPlan =
+    if !FederationSplit.hasPinned(plan) then
+      plan
+    else
+      plan.transformUp {
+        case m: ModelScan if m.connector.isDefined =>
+          shipModelInputs(m)
       }
 
-  end checkModelInputs
+  /** Whether a connector allows its rows to leave it (`shipRows: true`) */
+  private def shipRowsOf(name: String): Boolean = connectorConfig(name).exists(c =>
+    WvletEngineSession.isInProcess(c) ||
+      c.properties.get("shipRows").exists(v => v.toString.trim.equalsIgnoreCase("true"))
+  )
+
+  /** The connector whose `shipRows` lets a leaf's rows leave their site, if it needs one */
+  private def shipOwner(r: Relation)(using Context): Option[String] =
+    r match
+      case _ if engineDatabaseOf(r).isDefined =>
+        None
+      case _: Values | _: FileScan | _: FileRef =>
+        None
+      case t: TableScan if t.connectorName.isDefined =>
+        t.connectorName
+      case other =>
+        FederationSplit
+          .pinnedConnector(other)
+          .orElse(Option.when(FederationSplit.readsConnector(other))(activeEngine.name))
+          .filter(n => !connectorConfig(n).exists(WvletEngineSession.isInProcess))
+
+  /**
+    * The data boundary of small-side shipping: engine tables, imported databases, files, and
+    * `values` may ship; rows of a source connector or another SQL connector only with that
+    * connector's `shipRows: true`
+    */
+  private def mayShip(input: Relation)(using Context): Boolean =
+    var ok = true
+    input.traverse {
+      case r: Relation if r.children.isEmpty =>
+        r match
+          case _: RunFlow | _: CallTool =>
+            ok = false
+          case _ =>
+            shipOwner(r).foreach(n => ok &&= shipRowsOf(n))
+    }
+    ok
+
+  /** The inline limits of a site: `shipMaxRows` and `shipMaxBytes` of its connector */
+  private def shipLimits(site: String): (Int, Int) =
+    val props = connectorConfig(site).map(_.properties).getOrElse(Map.empty)
+    def limit(key: String, default: Int): Int =
+      props.get(key) match
+        case Some(v) =>
+          Try(v.toString.toDouble.toInt)
+            .toOption
+            .filter(_ >= 0)
+            .getOrElse(
+              throw StatusCode
+                .INVALID_ARGUMENT
+                .newException(s"${key} of connector '${site}' must be a non-negative number: ${v}")
+            )
+        case None =>
+          default
+    (
+      // One more row is read to tell whether an input fits
+      math.min(limit("shipMaxRows", FederationShipping.DefaultMaxRows), Int.MaxValue - 1),
+      limit("shipMaxBytes", FederationShipping.DefaultMaxBytes)
+    )
+
+  /**
+    * The rows of `input`, evaluated on the engine (reading its remote parts, if any), as inline
+    * `VALUES` for `site`; None when a column's type can't be written for the site's dialect or the
+    * rows don't fit its limits
+    */
+  private def inlineRows(site: String, input: Relation)(using Context): Option[InlineRows] =
+    val (maxRows, maxBytes) = shipLimits(site)
+    val dbType              = dialectOf(site)
+    val types               = input.relationType.fields.map(_.dataType)
+    if !FederationShipping.shipsTypes(dbType, input) then
+      None
+    else
+      withRegisteredParts(input, shipper = None) { (plan, _) =>
+        onSite(FederationSplit.engine) {
+          val (staged, tables) = stageSourceTables(plan)
+          try
+            val result = engineSession.head(staged.asInstanceOf[Relation], maxRows + 1)
+            if result.rowCount > maxRows || result.schema.names.size != types.size then
+              None
+            else
+              val rows = result.toExternalRows()
+              FederationShipping
+                .render(dbType, types, rows)
+                .map(sql =>
+                  InlineRows(sql, FederationShipping.schemaOf(input), rows.size, input.span)
+                )
+                .filter(_.bytes <= maxBytes)
+          finally
+            tables.foreach(t => Try(engineSession.dropTemporary(t)))
+        }
+      }
+
+  end inlineRows
 
   private def inputName(r: Relation): String =
     r match
@@ -1038,10 +1252,10 @@ class QueryExecutor(
     * [[FederationOptions]] allow. `part` makes the leaf that reads a part on the engine. Each
     * part's SQL is generated for its connector's dialect
     */
-  private def cutStatement(
-      plan: LogicalPlan
-  )(part: (RemotePart, FederationPart) => Relation)(using Context): LogicalPlan =
-    FederationParts.split(plan, federationSites, federationOptions) { p =>
+  private def cutStatement(plan: LogicalPlan, shipper: Option[FederationShipping.Shipper])(
+      part: (RemotePart, FederationPart) => Relation
+  )(using Context): LogicalPlan =
+    FederationParts.split(plan, federationSites, federationOptions, shipper) { p =>
       val config = connectorConfig(p.site).getOrElse(
         throw StatusCode.UNEXPECTED_STATE.newException(s"Unknown connector: ${p.site}")
       )
@@ -1068,11 +1282,14 @@ class QueryExecutor(
     * Cut a statement spanning connectors into remote parts, register each on the engine session as
     * a table read from its connector when the engine scans it, and run `body` over the cut
     * statement. The parts are dropped afterwards. Each part's estimate is fetched from its
-    * connector while the statement is cut, once per (connector, sql)
+    * connector while the statement is cut, once per (connector, sql), except for parts holding
+    * `explain`'s placeholder rows
     */
-  private def withRegisteredParts[A](plan: LogicalPlan)(
-      body: (LogicalPlan, Seq[RegisteredPart]) => A
-  )(using Context): A =
+  private def withRegisteredParts[A](
+      plan: LogicalPlan,
+      shipper: Option[FederationShipping.Shipper],
+      placeholders: Boolean = false
+  )(body: (LogicalPlan, Seq[RegisteredPart]) => A)(using Context): A =
     val budgets    = scala.collection.mutable.Map.empty[String, Option[RemoteRowBudget]]
     val parts      = List.newBuilder[RegisteredPart]
     val registered = List.newBuilder[String]
@@ -1080,13 +1297,15 @@ class QueryExecutor(
     val session    = engineSession
     try
       val cut =
-        cutStatement(plan) { (p, fp) =>
+        cutStatement(plan, shipper) { (p, fp) =>
           val body     = fp.body
           val config   = connectorConfig(p.site).get
           val db       = dbConnectorProvider.getDBConnector(config)
           val name     = s"__wv_part_${p.site}_${wvlet.uni.util.ULID.newULIDString.toLowerCase}"
           val estimate =
-            if federationOptions.isEnabled(FederationOption.RemoteStats) then
+            if federationOptions.isEnabled(FederationOption.RemoteStats) &&
+              !(placeholders && FederationShipping.hasInlineRows(body))
+            then
               stats.of(db, p.sql)
             else
               () => RemoteEstimate.unknown
@@ -1094,6 +1313,7 @@ class QueryExecutor(
           val source = RemoteFragmentSource.ofSQL(db, name, p.sql, fp.fields, budget, estimate)
           session.registerTemporary(source)
           registered += name
+          remoteQueries += p.site -> p.sql
           parts += RegisteredPart(p, estimate, budget)
           TableRef(DoubleQuotedIdentifier(name, body.span), body.span)
         }
@@ -1144,13 +1364,51 @@ class QueryExecutor(
         }
     }
 
+  /** The name of a shipped input for messages: the tables it reads */
+  private def shippedName(input: Relation): String =
+    val leaves = List.newBuilder[String]
+    input.traverse {
+      case r: Relation if r.children.isEmpty =>
+        leaves += inputName(r)
+    }
+    leaves.result().distinct.mkString(", ")
+
+  /** Small inputs evaluated and inlined into remote parts as the statement runs */
+  private def runShipper(using Context): FederationShipping.Shipper =
+    // shipMaxBytes bounds all rows inlined into one connector's queries of a statement
+    val inlinedBytes = scala.collection.mutable.Map.empty[String, Long].withDefaultValue(0L)
+    FederationShipping.Shipper(
+      mayShip = mayShip(_),
+      inline =
+        (site, input) =>
+          val rows = inlineRows(site, input).filter(r =>
+            inlinedBytes(site) + r.bytes <= shipLimits(site)._2
+          )
+          rows.foreach { r =>
+            inlinedBytes(site) += r.bytes
+            workEnv.info(
+              f"Shipping ${r.rows}%,d rows of ${shippedName(input)} into ${site} (${r
+                  .bytes}%,d bytes)"
+            )
+          }
+          rows
+    )
+
+  private val remoteQueries = scala.collection.mutable.ListBuffer.empty[(String, String)]
+
+  /**
+    * The remote queries (connector, SQL) of the last federated statement, including those that read
+    * inputs to ship
+    */
+  def lastRemoteQueries: List[(String, String)] = remoteQueries.toList
+
   /**
     * Run a statement spanning connectors on the wvlet engine: each remote part becomes a table of
     * the engine session, read from its connector when the engine scans it, and dropped after the
     * statement
     */
   private def executeFederated(plan: LogicalPlan)(using context: Context): QueryResult =
-    withRegisteredParts(plan) { (cut, parts) =>
+    withRegisteredParts(plan, Some(runShipper)) { (cut, parts) =>
       checkEstimatedRows(parts)
       parts.foreach { p =>
         workEnv.info(
@@ -1164,14 +1422,49 @@ class QueryExecutor(
 
   /** The `explain` lines of a statement's federation, if it leaves the active connector */
   private def explainFederation(plan0: LogicalPlan)(using Context): Option[String] =
-    val plan = withModelsInlined(plan0)
-    placementOf(plan) match
+    val plan                                                        = withModelsInlined(plan0)
+    val ships                                                       = List.newBuilder[String]
+    def shipLine(input: String, into: String, site: String): String =
+      val (maxRows, maxBytes) = shipLimits(site)
+      f"-- ships ${input} into ${into} as inline VALUES when it has at most ${maxRows}%,d rows " +
+        f"and ${maxBytes}%,d bytes of SQL"
+    plan.traverse {
+      case m: ModelScan if m.connector.isDefined =>
+        val site = siteOf(connectorConfig(m.connector.get).get)
+        modelInputs(m, site)
+          ._2
+          .foreach { (r, _) =>
+            ships += shipLine(inputName(r), s"model ${m.name.name} on ${m.connector.get}", site)
+          }
+    }
+    val placement                                     = placementOf(plan)
+    def withShips(lines: Seq[String]): Option[String] = Some(
+      (ships.result() ++ lines).mkString("\n")
+    )
+    placement match
       case Placement.Active =>
-        None
+        val s = ships.result()
+        Option.when(s.nonEmpty)(s.mkString("\n"))
       case Placement.Whole(site) =>
-        Some(s"-- runs whole on ${site}")
+        withShips(List(s"-- runs whole on ${site}"))
       case Placement.Federated =>
-        withRegisteredParts(plan) { (cut, parts) =>
+        // Rows are read and inlined only when the statement runs
+        val shipper = FederationShipping.Shipper(
+          mayShip = mayShip(_),
+          inline =
+            (site, input) =>
+              val name = shippedName(input)
+              Option.when(FederationShipping.shipsTypes(dialectOf(site), input)) {
+                ships += shipLine(name, site, site) + "; otherwise the engine joins it"
+                InlineRows(
+                  s"(values /* rows of ${name}, read at run time */)",
+                  FederationShipping.schemaOf(input),
+                  0,
+                  input.span
+                )
+              }
+        )
+        withRegisteredParts(plan, Some(shipper), placeholders = true) { (cut, parts) =>
           val lines = parts
             .zipWithIndex
             .map { (p, i) =>
@@ -1189,11 +1482,9 @@ class QueryExecutor(
                     None
               case _ =>
                 None
-          Some(
-            (("-- federated: the wvlet engine joins the parts below" +: lines) ++ enginePlan)
-              .mkString("\n")
-          )
+          withShips(("-- federated: the wvlet engine joins the parts below" +: lines) ++ enginePlan)
         }
+    end match
 
   end explainFederation
 
@@ -1207,6 +1498,7 @@ class QueryExecutor(
         super.executeCommand(other)
 
   override protected def executeQuery(plan0: LogicalPlan)(using context: Context): QueryResult =
+    remoteQueries.clear()
     val inlined                                                   = withModelsInlined(plan0)
     def inlinedFor(plan: LogicalPlan)(using Context): LogicalPlan =
       if plan eq plan0 then
@@ -1215,14 +1507,16 @@ class QueryExecutor(
         withModelsInlined(plan)
     placementOf(inlined) match
       case Placement.Active =>
-        executeOnActive(plan0)
+        executeOnActive(shipPinnedInputs(plan0))
       case Placement.Whole(site) =>
         val (plan, ctx) = forDialect(plan0, dialectOf(site))
         workEnv.info(s"Running on ${site}, which holds every table of the statement")
-        onSite(site)(executeOnActive(inlinedFor(plan)(using ctx))(using ctx))
+        onSite(site)(
+          executeOnActive(shipPinnedInputs(inlinedFor(plan)(using ctx))(using ctx))(using ctx)
+        )
       case Placement.Federated =>
         val (plan, ctx) = forDialect(plan0, DBType.Wvlet)
-        executeFederated(inlinedFor(plan)(using ctx))(using ctx)
+        executeFederated(shipPinnedInputs(inlinedFor(plan)(using ctx))(using ctx))(using ctx)
 
   /**
     * The plan with model bodies in place of model scans, so that each table a model reads gets the

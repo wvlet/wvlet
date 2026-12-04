@@ -71,6 +71,7 @@ def label : Plan → Label
     | .site s, .site s' => if s = s' ∧ S.joinOk s k on then .site s else .mixed
     | _, _ => .mixed
   | .remote s _ => .site s
+  | .ship s _ => .site s
 
 /-- A subtree whose label is a site: a remote part for a SQL connector, the subtree itself for the
 engine. `inner` is what a mixed subtree becomes. -/
@@ -107,6 +108,7 @@ theorem cut_sound : ∀ t : Plan, (S.cut t).eval = t.eval
     exact S.eval_cutAt _ _ (by simp [Plan.eval, cut_sound l, cut_sound r])
   | .scan .. => by unfold cut; exact S.eval_cutAt _ _ rfl
   | .remote .. => by unfold cut; exact S.eval_cutAt _ _ rfl
+  | .ship .. => by unfold cut; exact S.eval_cutAt _ _ rfl
 
 /-- The federated plan has the rows of the statement. -/
 theorem federate_sound (t : Plan) (wf : t.WF) : (S.federate t).eval = t.eval := by
@@ -146,6 +148,7 @@ theorem label_cut : ∀ t : Plan, S.label (S.cut t) = S.label t
     simpa [label, label_cut l, label_cut r] using h
   | .scan .. => by unfold cut; exact S.label_cutAt _ _ id
   | .remote .. => by unfold cut; exact S.label_cutAt _ _ id
+  | .ship .. => by unfold cut; exact S.label_cutAt _ _ id
 
 /-- The shape of a cut plan: the nodes outside the parts are mixed, so no part can grow into its
 parent; each part is a SQL connector's subtree; and every other leaf is in a subtree with the
@@ -187,6 +190,10 @@ theorem cut_maximal : ∀ t : Plan, t.NoRemote → S.Maximal (S.cut t)
     refine S.maximal_cutAt nr fun h => ?_
     simp [label] at h
   | .remote .., nr => absurd nr id
+  | .ship s c, nr => by
+    unfold cut
+    refine S.maximal_cutAt nr fun h => ?_
+    simp [label] at h
 
 theorem federate_maximal (t : Plan) (nr : t.NoRemote) : S.Maximal (S.federate t) :=
   S.cut_maximal _ (pushdown_noRemote t nr)

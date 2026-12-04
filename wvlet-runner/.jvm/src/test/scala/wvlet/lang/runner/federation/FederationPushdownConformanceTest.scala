@@ -28,6 +28,7 @@ import wvlet.lang.model.expr.Expression
 import wvlet.lang.model.expr.Identifier
 import wvlet.lang.model.expr.JoinOn
 import wvlet.lang.model.expr.UnquotedIdentifier
+import wvlet.lang.model.plan.AliasedRelation
 import wvlet.lang.model.plan.Filter
 import wvlet.lang.model.plan.Join
 import wvlet.lang.model.plan.JoinType
@@ -112,6 +113,8 @@ class FederationPushdownConformanceTest extends UniTest:
       scans(obj(plan("left"))) ++ scans(obj(plan("right")))
     else if plan.contains("remote") then
       scans(obj(plan("fragment")))
+    else if plan.contains("ship") then
+      scans(obj(plan("input")))
     else
       fail(s"Unknown plan node: ${plan.keys.mkString(", ")}")
 
@@ -124,6 +127,8 @@ class FederationPushdownConformanceTest extends UniTest:
       remotes(obj(plan("left"))) ++ remotes(obj(plan("right")))
     else if plan.contains("remote") then
       List(plan.s("remote") -> obj(plan("fragment")))
+    else if plan.contains("ship") then
+      remotes(obj(plan("input")))
     else
       fail(s"Unknown plan node: ${plan.keys.mkString(", ")}")
 
@@ -214,9 +219,20 @@ class FederationPushdownConformanceTest extends UniTest:
 
   // Fixture plans as runner plans: a scan of an engine table is `values`, conditions and conjuncts
   // are parsed expressions, and remote parts are placeholder scans
-  private class Replay:
+  private class Replay(engineAsTables: Boolean = false):
     private val names   = IdentityHashMap[LogicalPlan, String]()
     private val remotes = IdentityHashMap[LogicalPlan, (String, Relation)]()
+    private val shipped = IdentityHashMap[LogicalPlan, (String, Relation)]()
+
+    /** Engine tables read as table scans, which shipping can name */
+    val engineTables = IdentityHashMap[LogicalPlan, Boolean]()
+
+    /** Rows of `input` inlined for `site`, read back as the shipment */
+    def ship(site: String, input: Relation): InlineRows =
+      val rows = InlineRows("", FederationShipping.schemaOf(input), 0, Span.NoSpan)
+      shipped.put(rows, (site, input))
+      rows
+
     // By value: the cut copies the expressions of the nodes it rebuilds
     private val texts = scala.collection.mutable.Map.empty[Expression, String]
 
@@ -231,6 +247,10 @@ class FederationPushdownConformanceTest extends UniTest:
         val t    = tables(name)
         val leaf =
           t.s("leaf") match
+            case "engineLocal" if engineAsTables =>
+              val t = TableScan(TableName(None, None, name), schemaOf(name), Nil, Span.NoSpan)
+              engineTables.put(t, true)
+              t
             case "engineLocal" =>
               Values(Nil, schemaOf(name), Span.NoSpan)
             case "unqualified" =>
@@ -313,6 +333,9 @@ class FederationPushdownConformanceTest extends UniTest:
                 case other =>
                   fail(s"Unexpected join condition: ${other}")
             Map("join" -> kind, "on" -> on, "left" -> toJSON(j.left), "right" -> toJSON(j.right))
+          case a: AliasedRelation if shipped.containsKey(a.child) =>
+            val (site, input) = shipped.get(a.child)
+            Map("ship" -> site, "input" -> toJSON(input))
           case leaf if names.containsKey(leaf) =>
             Map("scan" -> names.get(leaf))
           case other =>
@@ -435,6 +458,77 @@ class FederationPushdownConformanceTest extends UniTest:
       label shouldBe p.s("label")
       val cut = FederationSplit.cut(pushed, sites)(replay.remote)
       replay.toJSON(cut) shouldBe plain(p("cut"))
+    }
+  }
+
+  private def shipStatements = fixture
+    .list("ships")
+    .map(obj)
+    .filterNot(p => hasSemiOrAnti(obj(p("plan"))))
+
+  test("should keep every table of a statement through shipping and the cut") {
+    val statements = fixture.list("ships").map(obj)
+    statements.nonEmpty shouldBe true
+    statements.foreach { p =>
+      val plan = obj(p("plan"))
+      remotes(obj(p("shipped"))) shouldBe Nil
+      scans(obj(p("shipped"))).sorted shouldBe scans(plan).sorted
+      scans(obj(p("cut"))).sorted shouldBe scans(plan).sorted
+      checkRows(p.list("rows"), p.list("columns").size)
+    }
+  }
+
+  test("should ship join inputs and cut each statement as the model does") {
+    val shipRows    = fixture.list("shipRows").map(str).toSet
+    val shipMaxRows = fixture("shipMaxRows").toJSON.toInt
+    val statements  = shipStatements
+    statements.size shouldBe 10
+    statements.foreach { p =>
+      val replay = Replay(engineAsTables = true)
+      val sizes  = p.list("sizes").map(obj).map(s => plain(s("input")) -> s("rows").toJSON.toInt)
+      val rules  = sites.copy(leafSite =
+        r =>
+          if replay.engineTables.containsKey(r) then
+            engine
+          else
+            sites.leafSite(r)
+      )
+      // The fixture's data boundary: engine rows always, a connector's or source's rows only with
+      // shipRows
+      def mayShip(input: Relation): Boolean =
+        var ok = true
+        input.traverse {
+          case t: TableScan if !replay.engineTables.containsKey(t) =>
+            val name  = t.name.name
+            val owner =
+              tables(name).s("leaf") match
+                case "unqualified" =>
+                  fixture.s("active")
+                case _ =>
+                  tables(name).s("connector")
+            ok &&= shipRows.contains(owner)
+        }
+        ok
+      val shipper = FederationShipping.Shipper(
+        mayShip = mayShip,
+        inline =
+          (site, input) =>
+            val rows = sizes
+              .collectFirst {
+                case (plan, n) if plan == replay.toJSON(input) =>
+                  n
+              }
+              .getOrElse(fail(s"No size for ${replay.toJSON(input)} in ${p.s("name")}"))
+            Option.when(rows <= shipMaxRows)(replay.ship(site, input))
+      )
+      val pushed = FederationPushdown.pushFilters(replay.toPlan(obj(p("plan"))))
+      val result = FederationShipping.ship(pushed, rules, shipper)
+      def check(what: String, actual: Any, expected: Any): Unit =
+        if actual != expected then
+          fail(s"${p.s("name")}: ${what}\n  runner: ${actual}\n  model:  ${expected}")
+      check("shipped", replay.toJSON(result.plan), plain(p("shipped")))
+      val cut = FederationSplit.cut(result.plan, result.sites)(replay.remote)
+      check("cut", replay.toJSON(cut), plain(p("cut")))
     }
   }
 

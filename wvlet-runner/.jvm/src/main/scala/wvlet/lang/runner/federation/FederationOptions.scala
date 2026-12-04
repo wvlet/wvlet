@@ -38,6 +38,12 @@ enum FederationOption(val name: String):
     */
   case RemoteStats extends FederationOption("federation_remote_stats")
 
+  /**
+    * Inline a small join input from another site into the remote part of the other input as typed
+    * `VALUES`, so that the join and the operators above it run remotely
+    */
+  case ShipSmallSide extends FederationOption("federation_ship_small_side")
+
 object FederationOption:
   def fromName(name: String): Option[FederationOption] = values.find(_.name == name)
 

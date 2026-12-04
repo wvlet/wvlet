@@ -50,8 +50,10 @@ model customer_totals with { materialized: 'table', schema: 'marts' } = {
 - A dependency cycle among materialized models is an error.
 
 `model <name> in <connector>` runs the body on that connector of the profile as one query,
-compiled for its dialect; `wvlet build` materializes it there. For now the body may read only
-that connector's tables (others fail with an error naming the input):
+compiled for its dialect; `wvlet build` materializes it there. Inputs from elsewhere (L-Store
+tables, files, or a connector with `"shipRows": true`) are sent into its query as `VALUES` when
+they have at most `shipMaxRows` (1,000) rows and `shipMaxBytes` (256 KB) of SQL; a larger input
+fails with an error naming it:
 
 ```wvlet
 model daily_pv in td = {
