@@ -176,4 +176,81 @@ class FederatedQueryTest extends UniTest:
       run("use wvlet")
   }
 
+  test("should join raw SQL sent to a connector with another connector's table") {
+    val tsv =
+      run("""from sql"select c_id, sum(price) as total from orders group by c_id" in east as o
+          |join west.customers as c on o.c_id = c.c_id
+          |select c.name, o.total
+          |order by name""".stripMargin).toTSV
+    tsv shouldContain "alice\t101.25"
+    tsv shouldContain "bob\t7.50"
+  }
+
+  test("should join raw SQL sent to a connector as a join input") {
+    run(s"create database '${dir}/regions' as regions")
+    run("from [[10, 'north'], [20, 'south']] as t(c_id, region)\nsave to regions.main.areas")
+    val tsv =
+      run("""from regions.main.areas as a
+          |join sql"select c_id, name from customers" in west as c on a.c_id = c.c_id
+          |select c.name, a.region
+          |order by name""".stripMargin).toTSV
+    tsv shouldContain "alice\tnorth"
+    tsv shouldContain "bob\tsouth"
+    output("""explain from regions.main.areas as a
+        |join sql"select c_id, name from customers" in west as c on a.c_id = c.c_id
+        |select c.name""".stripMargin) shouldContain "part 1 on west"
+  }
+
+  test("should run raw SQL pinned to a connector there whole") {
+    run("""from sql"select count(*) as n from orders" in east""").toTSV shouldContain "3"
+  }
+
+  test("should apply the row guard to raw SQL pinned to a connector") {
+    val e = intercept[WvletLangException] {
+      run("""from sql"select id from big" in capped as b
+          |join east.orders as o on b.id = o.o_id
+          |select b.id""".stripMargin)
+    }
+    e.statusCode shouldBe StatusCode.RESOURCE_EXHAUSTED
+    e.getMessage shouldContain "capped"
+  }
+
+  test("should run a model pinned to a connector as one part") {
+    val tsv =
+      run("""model east_totals in east = {
+          |  from orders
+          |  group by c_id
+          |  agg price.sum as total
+          |}
+          |from east_totals as t
+          |join west.customers as c on t.c_id = c.c_id
+          |select c.name, t.total
+          |order by name""".stripMargin).toTSV
+    tsv shouldContain "alice\t101.25"
+    tsv shouldContain "bob\t7.50"
+  }
+
+  test("should fail a pinned model reading another connector's table, naming the input") {
+    val e = intercept[WvletLangException] {
+      run("""model joined in east = {
+          |  from orders as o
+          |  join west.customers as c on o.c_id = c.c_id
+          |  select o.o_id, c.name
+          |}
+          |from joined""".stripMargin)
+    }
+    e.statusCode shouldBe StatusCode.NOT_IMPLEMENTED
+    e.getMessage shouldContain "west.customers"
+    e.getMessage shouldContain "2 rows"
+    e.getMessage shouldContain "stagingSchema"
+  }
+
+  test("should reject raw SQL pinned to an unknown connector") {
+    val e = intercept[WvletLangException] {
+      run("""from sql"select 1 as x" in nowhere""")
+    }
+    e.statusCode shouldBe StatusCode.INVALID_ARGUMENT
+    e.getMessage shouldContain "nowhere"
+  }
+
 end FederatedQueryTest

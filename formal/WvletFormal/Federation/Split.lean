@@ -166,7 +166,8 @@ def engine : Site := "engine"
 
 /-- How a leaf names its table. -/
 inductive Leaf where
-  /-- A table qualified with a SQL connector's name (`TableScan.connectorName = some name`). -/
+  /-- A table qualified with a SQL connector's name (`TableScan.connectorName = some name`), or raw
+  SQL or a model pinned to it with `in name`. -/
   | connector (name : Site)
   /-- An unqualified table: it belongs to the active connector. -/
   | unqualified

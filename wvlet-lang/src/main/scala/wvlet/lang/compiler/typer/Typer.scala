@@ -19,6 +19,7 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.Catalog.TableName
 import wvlet.lang.compiler.pipeline.ModelBuildSpec
 import wvlet.lang.compiler.CompilationUnit
+import wvlet.lang.compiler.CatalogSite
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.ModelSymbolInfo
 import wvlet.lang.compiler.Name
@@ -427,7 +428,13 @@ object Typer extends Phase("typer") with LogSupport:
       typeName = Name.typeName(s"${m.name.name}_params"),
       columnTypes = paramTypes
     )
-    val bodyCtx       = modelCtx.withInputType(inputType)
+    // The body of `model m in <connector>` resolves tables and stdlib variants as the connector
+    m.connector.foreach(markNamespaceRef)
+    val pinned = m
+      .connector
+      .flatMap(c => ctx.connectorCatalog(c.fullName))
+      .filter(_.site == CatalogSite.Connector)
+    val bodyCtx       = pinned.foldLeft(modelCtx.withInputType(inputType))(_.withPinnedCatalog(_))
     val typedChild    = typePlan(m.child)(using bodyCtx)
     val typedModelDef =
       typedChild match
@@ -441,6 +448,8 @@ object Typer extends Phase("typer") with LogSupport:
           m
     TyperRules.typeStatement(typedModelDef)
     typedModelDef
+
+  end typeModelDef
 
   private def hasUnresolvedUnderscore(r: Relation): Boolean =
     var found = false
@@ -780,7 +789,7 @@ object Typer extends Phase("typer") with LogSupport:
         // Stage bodies go through the same full resolution path as top-level queries (function
         // inlining, aggregation shorthands like `agg _.count`), with prior stage names in scope
         val newBody = s.body.map(b => resolveRelation(b, stageScope))
-        // The engine name in `stage x on <connector>` is a namespace reference
+        // The engine name in `stage x in <connector>` is a namespace reference
         s.engine.foreach(markNamespaceRef)
         val bodyChanged =
           (newBody, s.body) match

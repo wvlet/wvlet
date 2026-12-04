@@ -67,8 +67,9 @@ A query reads tables of any connector of the profile, whichever connector is act
 - Tables of *source* connectors (services without a SQL engine, like [Slack](slack.md)) are read by the Wvlet engine, or copied into an active DuckDB when the rest of the query runs there. Under Trino or Snowflake, a query reading them runs on the Wvlet engine.
 - A query reads at most 1,000,000 rows from a Trino or Snowflake connector into the Wvlet engine, and fails past that with an error naming the connector and its SQL. Set `"maxRemoteRows"` in the connector's `properties` to change the limit (`0` turns it off); it is off for other connectors.
 - `explain` shows where a query runs, and the SQL sent to each connector.
+- To choose where a part runs, pin raw SQL (`from sql"..." in td`) or a model (`model m in td = { ... }`) to a connector; see [Run a Model on a Connector](../syntax/data-models.md#run-a-model-on-a-connector).
 
-Inside [flows](../syntax/flow.md), cross-connector references are staged automatically too, and each stage can pick its engine with `stage <name> on <connector>`.
+Inside [flows](../syntax/flow.md), cross-connector references are staged automatically too, and each stage can pick its engine with `stage <name> in <connector>`.
 
 ## Switching connectors with `use`
 

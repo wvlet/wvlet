@@ -105,7 +105,8 @@ Each operator, its options, and expressions are in [references/syntax.md](refere
 - Values: `[1, 2]` (1-origin index `a[1]`), `{k: 1}`, `map {'a': 1}`, `'2026-01-01'::date`,
   `'7 days':interval`, `s"id-${id}"`, `x -> x + 1`.
 - Window: `row_number() over (partition by k order by ts desc)`, frames `rows [,0]`.
-- Raw SQL escape hatch: `sql"..."` as an expression, `from sql"select ..."` as a relation.
+- Raw SQL escape hatch: `sql"..."` as an expression, `from sql"select ..."` as a relation,
+  `from sql"..." in td` to send it to connector `td` of the profile.
 
 ## Reusable code
 

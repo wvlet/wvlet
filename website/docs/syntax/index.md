@@ -114,6 +114,7 @@ These operators help you access and explore data sources in your environment.
 | [__from__ `[[...]]`](#from) | Read from inline values | `VALUES (...)` |
 | [__with__ `alias` __as__ { `query` }](#with) | Define reusable subquery | `WITH alias AS (query)` |
 | __from__ sql"..." | Execute raw SQL | - |
+| [__from__ sql"..." __in__ `connector`](data-models.md#run-a-model-on-a-connector) | Send raw SQL to a connector of the profile | - |
 
 ## Filtering & Selection
 

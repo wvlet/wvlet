@@ -185,7 +185,9 @@ case class Context(
     isDebugRun: Boolean = false,
     queryProgressMonitor: QueryProgressMonitor = QueryProgressMonitor.noOp,
     // Typer-specific state (following Scala 3 pattern)
-    typerState: TyperState = TyperState.empty
+    typerState: TyperState = TyperState.empty,
+    // The connector of a `model <name> in <connector>` body: its tables and dialect
+    pinnedCatalog: Option[ConnectorCatalogEntry] = None
 ) extends LogSupport:
   def isGlobalContext: Boolean = compilationUnit.isPreset || owner.isNoSymbol
 
@@ -209,8 +211,16 @@ case class Context(
     .sourceLocationAt(span.start)
 
   // Get the context catalog (the active engine's catalog)
-  def catalog: Catalog = global.defaultCatalog
-  def dbType: DBType   = compilationUnit.dbTypeOverride.getOrElse(catalog.dbType)
+  def catalog: Catalog = pinnedCatalog.map(_.catalog).getOrElse(global.defaultCatalog)
+
+  // A pinned body keeps its connector's dialect when the statement around it is recompiled
+  def dbType: DBType = pinnedCatalog
+    .map(_.catalog.dbType)
+    .orElse(compilationUnit.dbTypeOverride)
+    .getOrElse(catalog.dbType)
+
+  /** A context resolving unqualified tables and functions as the given connector does */
+  def withPinnedCatalog(entry: ConnectorCatalogEntry): Context = copy(pinnedCatalog = Some(entry))
 
   /**
     * Find a catalog registered under the first part of a qualified table name: a connector of the
@@ -229,7 +239,7 @@ case class Context(
     _.site == CatalogSite.Engine
   )
 
-  def defaultSchema: String = global.defaultSchema
+  def defaultSchema: String = pinnedCatalog.map(_.defaultSchema).getOrElse(global.defaultSchema)
 
   def workEnv: WorkEnv = global.workEnv
 
@@ -313,7 +323,8 @@ case class Context(
     importDefs = Nil,
     isDebugRun = isDebugRun,
     queryProgressMonitor = queryProgressMonitor,
-    typerState = typerState
+    typerState = typerState,
+    pinnedCatalog = pinnedCatalog
   )
 
   def findTermSymbolByName(name: String): Option[Symbol] = findSymbolByName(Name.termName(name))

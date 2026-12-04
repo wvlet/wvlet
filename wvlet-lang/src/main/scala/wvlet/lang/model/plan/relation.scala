@@ -271,7 +271,11 @@ case class FileScan(
     else
       ProjectedType(schema.typeName, columns, schema)
 
-case class RawSQL(sql: Expression, span: Span) extends TableInput:
+/**
+  * Raw SQL sent to a connector unparsed: the active connector, or `connector` when pinned with
+  * `sql"..." in <connector>`
+  */
+case class RawSQL(sql: Expression, span: Span, connector: Option[String] = None) extends TableInput:
   override def sqlExpr: Expression        = sql
   override val relationType: RelationType = UnresolvedRelationType(RelationType.newRelationTypeName)
 
@@ -1182,7 +1186,9 @@ case class ModelScan(
     name: TableName,
     modelArgs: List[FunctionArg],
     schema: RelationType,
-    span: Span
+    span: Span,
+    // The connector of `model <name> in <connector>`, which runs the model's body
+    connector: Option[String] = None
 ) extends Relation
     with LeafPlan
     with HasTableName:

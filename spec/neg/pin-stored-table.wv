@@ -1,0 +1,3 @@
+-- error: SYNTAX_ERROR A stored table runs on its own connector
+-- A table belongs to its connector; qualify it instead of pinning it elsewhere
+from person in duckdb

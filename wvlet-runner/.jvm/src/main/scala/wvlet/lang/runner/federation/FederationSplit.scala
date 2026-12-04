@@ -61,18 +61,31 @@ object FederationSplit:
   case class Sites(leafSite: Relation => String, portable: (String, Expression) => Boolean)
 
   /**
-    * The site of a leaf: a table resolved through a profile connector the site of that connector
-    * (`connectorSite`, the engine for source connectors), other tables, raw SQL, and table
-    * functions the active site, and `values` and files the engine
+    * The site of a leaf: raw SQL and models pinned with `in <connector>`, and tables resolved
+    * through a profile connector, the site of that connector (`connectorSite`, the engine for
+    * source connectors); other tables, raw SQL, and table functions the active site; `values` and
+    * files the engine
     */
   def leafSite(activeSite: String, connectorSite: String => String)(r: Relation): String =
     r match
+      case _ if pinnedConnector(r).isDefined =>
+        connectorSite(pinnedConnector(r).get)
       case t: TableScan =>
         t.connectorName.map(connectorSite).getOrElse(activeSite)
       case _ if readsConnector(r) =>
         activeSite
       case _ =>
         engine
+
+  /** The connector of `sql"..." in <connector>` or of a `model <name> in <connector>` scan */
+  def pinnedConnector(r: Relation): Option[String] =
+    r match
+      case s: RawSQL =>
+        s.connector
+      case m: ModelScan =>
+        m.connector
+      case _ =>
+        None
 
   /** Whether a leaf reads a connector's data, rather than `values` or files */
   def readsConnector(r: Relation): Boolean =

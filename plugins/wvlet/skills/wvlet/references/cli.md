@@ -106,7 +106,8 @@ flow my_pipeline = {
 }
 ```
 
-`|` may separate operators on one line. Run with `wvlet flow run my_pipeline`; list with
+`|` may separate operators on one line. `stage s in <connector> = ...` runs a stage on another
+connector of the profile. Run with `wvlet flow run my_pipeline`; list with
 `wvlet flow list`. See https://wvlet.org/wvlet/docs/syntax/flow for triggers and scheduling.
 
 ## More documentation

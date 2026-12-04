@@ -611,7 +611,7 @@ Trino).
 
 ### Per-Stage Engines
 
-A stage can run on a different connector of the active profile with `on <connector>`:
+A stage can run on a different connector of the active profile with `in <connector>`, the same keyword that pins [raw SQL and models](data-models.md#run-a-model-on-a-connector) to a connector. The older `stage <name> on <connector>` form is a syntax error that suggests `in`:
 
 ```sql
 flow daily = {
@@ -619,7 +619,7 @@ flow daily = {
   stage extract = from td.www_access | where time > current_date - interval '1 day'
 
   -- Runs on the local DuckDB connector
-  stage report on local = from extract | select count(*) as pv
+  stage report in local = from extract | select count(*) as pv
 }
 ```
 

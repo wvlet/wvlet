@@ -115,7 +115,8 @@ object RelationRefResolver extends ContextLogSupport:
                   TableName(ref.name.fullName),
                   Nil,
                   resolveNominalRelationType(r, context),
-                  ref.span
+                  ref.span,
+                  connector = modelConnector(sym)
                 )
               case _ =>
                 ref
@@ -373,13 +374,22 @@ object RelationRefResolver extends ContextLogSupport:
               TableName(sym.name.name),
               ref.args,
               resolveNominalRelationType(r, context),
-              ref.span
+              ref.span,
+              connector = modelConnector(sym)
             )
           case _ =>
             ref
       case None =>
         context.logTrace(s"Unresolved model ref: ${ref.name.fullName}")
         ref
+
+  /** The connector of `model <name> in <connector>` */
+  private def modelConnector(sym: Symbol): Option[String] =
+    sym.tree match
+      case md: ModelDef =>
+        md.connector.map(_.fullName)
+      case _ =>
+        None
 
   /**
     * Attach the model schema to an unresolved ModelScan
@@ -390,7 +400,10 @@ object RelationRefResolver extends ContextLogSupport:
         // isModelDef forces the lazy completion, so sym.tree is the typed model definition
         sym.tree match
           case md: ModelDef =>
-            val newModelScan = m.copy(schema = resolveNominalRelationType(md.relationType, context))
+            val newModelScan = m.copy(
+              schema = resolveNominalRelationType(md.relationType, context),
+              connector = md.connector.map(_.fullName)
+            )
             newModelScan.symbol = md.child.symbol
             newModelScan
           case _ =>

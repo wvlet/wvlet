@@ -516,13 +516,22 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
     // Parse optional config block
     val config = parseConfigBlock()
 
-    // Parse optional engine selection: stage <name> on <connector> = ...
+    // Parse optional engine selection: stage <name> in <connector> = ...
     val engine: Option[NameExpr] =
-      if scanner.lookAhead().token == WvletToken.ON then
-        consume(WvletToken.ON)
-        Some(identifier())
-      else
-        None
+      scanner.lookAhead().token match
+        case WvletToken.IN =>
+          consume(WvletToken.IN)
+          Some(identifier())
+        case WvletToken.ON =>
+          val on = scanner.lookAhead()
+          throw StatusCode
+            .SYNTAX_ERROR
+            .newException(
+              s"Use `stage ${name.leafName} in <connector>` to run a stage on a connector",
+              on.sourceLocation
+            )
+        case _ =>
+          None
 
     consume(WvletToken.EQ)
 
@@ -1688,6 +1697,14 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
           Some(identifier())
         case _ =>
           None
+    // Optional connector the model runs on: model m in <connector> = { ... }
+    val connector: Option[NameExpr] =
+      scanner.lookAhead().token match
+        case WvletToken.IN =>
+          consume(WvletToken.IN)
+          Some(identifier())
+        case _ =>
+          None
     // Optional materialization config: model m with { materialized: 'table' } = { ... }
     val config = parseConfigBlock()
     consume(WvletToken.EQ)
@@ -1711,7 +1728,8 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
       tpe.map(x => UnresolvedRelationType(x.fullName, Name.typeName(x.leafName))),
       q,
       spanFrom(t),
-      config
+      config,
+      connector
     )
   }
 
@@ -2539,7 +2557,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
   }
 
   def relation(): Relation = node {
-    val r = relationPrimary()
+    val r = pinnedRelation(relationPrimary())
     scanner.lookAhead().token match
       case WvletToken.AS =>
         consume(WvletToken.AS)
@@ -2547,6 +2565,38 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
       case _ =>
         r
   }
+
+  /**
+    * `sql"..." in <connector>`: raw SQL sent to the named connector. Only raw SQL can be pinned: a
+    * stored table already belongs to its connector, and a Wvlet query is pinned with `model <name>
+    * in <connector>`
+    */
+  private def pinnedRelation(r: Relation): Relation =
+    val t = scanner.lookAhead()
+    if t.token != WvletToken.IN then
+      r
+    else
+      r match
+        case raw: RawSQL =>
+          consume(WvletToken.IN)
+          val connector = identifier()
+          raw.copy(connector = Some(connector.fullName), span = raw.span.extendTo(connector.span))
+        case _: TableRef | _: TableScan | _: TableFunctionCall =>
+          throw StatusCode
+            .SYNTAX_ERROR
+            .newException(
+              "A stored table runs on its own connector and can't be pinned with `in`. Qualify it " +
+                "with its connector (<connector>.<table>), or pin raw SQL (sql\"...\" in <connector>)",
+              t.sourceLocation
+            )
+        case _ =>
+          throw StatusCode
+            .SYNTAX_ERROR
+            .newException(
+              "Only raw SQL can be pinned inline (sql\"...\" in <connector>). To run a Wvlet " +
+                "query on a connector, define it as `model <name> in <connector> = { ... }`",
+              t.sourceLocation
+            )
 
   def queryBlock(input: Relation): Relation = node {
     queryBlockSingle(input) match
