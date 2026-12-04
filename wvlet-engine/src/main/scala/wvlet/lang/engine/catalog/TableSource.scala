@@ -1175,10 +1175,10 @@ class ParquetSource(
       f.close()
 
   /** The single file, opened for a scan with `spec` */
-  private[catalog] def openForScan(spec: ScanSpec): ParquetFile = openFile(spec.footerCache).file
+  def openForScan(spec: ScanSpec): ParquetFile = openFile(spec.footerCache).file
 
   /** Row group `g` of `f` (this single file), read with `spec` */
-  private[catalog] def readRowGroup(f: ParquetFile, g: Int, spec: ScanSpec): Batch =
+  def readRowGroup(f: ParquetFile, g: Int, spec: ScanSpec): Batch =
     val (cols, types, options) = readOptions(spec)
     ParquetSource.toBatch(
       f.readRowGroup(g, options),

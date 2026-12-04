@@ -128,6 +128,18 @@ class ParquetPartTransportTest extends UniTest:
       }
   }
 
+  test("should fall back to text rows for a real column declared as double") {
+    val declared               = Seq(NamedType(Name.termName("f32"), DataType.DoubleType))
+    def read(parquet: Boolean) = RemoteFragmentSource
+      .ofSQL(db, "real_t", "select f32 from typed", declared, None, parquet = parquet)
+      .asInstanceOf[JdbcFragmentSource]
+    val s      = read(parquet = true)
+    val actual = scan(s, Seq("f32"))
+    s.readsParquet shouldBe false
+    actual.map(_.map(_.map(_.toString))) shouldBe
+      scan(read(parquet = false), Seq("f32")).map(_.map(_.map(_.toString)))
+  }
+
   test("should count rows of a scan with no columns") {
     val s = source(exactColumns, parquet = true)
     try s.scan(ScanSpec(columns = Some(Nil))).map(_.size).sum shouldBe 3

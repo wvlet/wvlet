@@ -375,9 +375,8 @@ class JdbcFragmentSource(
 
   override protected def dialect: DBType = db.dbType
 
-  // Set after a scan's Parquet types didn't convert, so later scans don't copy the part again
   @volatile
-  private var textOnly = parquetColumns.isEmpty || !ParquetPartTransport.supports(db)
+  private var textOnly = parquetColumns.isEmpty
 
   /** Whether scans still read the part through Parquet files */
   private[connector] def readsParquet: Boolean = !textOnly

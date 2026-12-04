@@ -24,6 +24,8 @@ import wvlet.lang.engine.vector.Schema
 import wvlet.lang.engine.vector.ValueOps
 import wvlet.lang.engine.vector.Vec
 import wvlet.lang.engine.vector.VecBuilder
+import wvlet.uni.cloud.parquet.ParquetField
+import wvlet.uni.cloud.parquet.format.PhysicalType
 import wvlet.uni.log.LogSupport
 
 import java.nio.file.Files
@@ -50,43 +52,73 @@ object ParquetPartTransport extends LogSupport:
   def open(db: DBConnector, query: String, schema: Schema): Option[OpenedFragment] =
     val file = Files.createTempFile("wvlet-part-", ".parquet")
     try
-      write(db, query, file)
-      val source = ParquetSource("part", file.toString)
-      conversions(source.schema.types, schema.types) match
-        case None =>
-          debug(
-            s"Reading a part as text rows: its Parquet types ${source.schema.types} " +
-              s"don't convert to ${schema.types}"
-          )
-          delete(file)
-          None
-        case Some(convert) =>
-          val (batches, close) =
-            source.scanSplits(ScanSpec()) match
-              case Some(s) =>
-                (s.parts.iterator.flatMap(p => p()), s.close)
-              case None =>
-                (source.scan(ScanSpec()), () => ())
-          val handle: AutoCloseable =
-            () =>
-              try close()
-              finally delete(file)
-          Some(OpenedFragment(batches.map(convert), handle, () => ()))
+      if !written(db, query, file) then
+        delete(file)
+        None
+      else
+        val source = ParquetSource("part", file.toString)
+        val spec   = ScanSpec()
+        val f      = source.openForScan(spec)
+        try
+          val fields = f.schema.fields.toIndexedSeq
+          // FLOAT reads as Float64 like DOUBLE, but widens differently from the text path
+          val floats = fields.exists {
+            case p: ParquetField.Primitive =>
+              p.physicalType == PhysicalType.FLOAT
+            case _ =>
+              false
+          }
+          val types = fields.map(ParquetSource.ptypeOf)
+          conversions(types, schema.types) match
+            case Some(convert) if !floats =>
+              val batches = f
+                .rowGroups
+                .indices
+                .iterator
+                .map(g => convert(source.readRowGroup(f, g, spec)))
+              val handle: AutoCloseable =
+                () =>
+                  try f.close()
+                  finally delete(file)
+              Some(OpenedFragment(batches, handle, () => ()))
+            case _ =>
+              debug(
+                s"Reading a part as text rows: its Parquet types ${types} don't convert to ${schema
+                    .types}"
+              )
+              f.close()
+              delete(file)
+              None
+        catch
+          case e: Throwable =>
+            f.close()
+            throw e
+        end try
     catch
       case e: Throwable =>
         delete(file)
         throw e
+    end try
 
   end open
 
-  private def write(db: DBConnector, query: String, file: Path): Unit =
+  /**
+    * Copy the result of `query` into `file`. False when the copy fails for a reason the text path
+    * may not share (no disk space, external access disabled, a type the writer rejects)
+    */
+  private def written(db: DBConnector, query: String, file: Path): Boolean =
     val conn = db.newSession
     try
-      val stmt = conn.createStatement()
-      // A cancelled statement stops the copy, which holds the scan until the whole part is written
-      val running = Option(QueryToken.current).map(_.onCancel(() => stmt.cancel()))
+      val stmt    = conn.createStatement()
+      val token   = Option(QueryToken.current)
+      val running = token.map(_.onCancel(() => stmt.cancel()))
       try
         stmt.execute(s"copy (${query}) to '${file.toString.replace("'", "''")}' (format parquet)")
+        true
+      catch
+        case NonFatal(e) if !token.exists(_.isCancelled) =>
+          debug(s"Reading a part as text rows: the Parquet copy failed: ${e.getMessage}")
+          false
       finally
         running.foreach(_.close())
         stmt.close()
@@ -121,7 +153,6 @@ object ParquetPartTransport extends LogSupport:
         )
       }
 
-  // Conversions that give the values the text path parses from the connector's text
   private def convertible(from: PType, to: PType): Boolean =
     (from, to) match
       case (f, t) if f == t =>
