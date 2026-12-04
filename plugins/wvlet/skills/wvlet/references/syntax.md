@@ -301,7 +301,7 @@ show branches
 drop branch exp
 ```
 
-`import` gives something a new name (a module, `import 'path' as x` for a database); `use` switches the current context, with an explicit kind: `use connector c`, `use schema s`, `use database prod`, `use branch b`, `use device gpu|cpu`. Bare `use x` is a shorthand, and an error when x is more than one of a device, an imported database, and a profile connector. Versions go on reads (`from t at version n`), never on `import` or `use`.
+`import` gives something a new name (a module, `import 'path' as x` for a database); `use` switches the current context, with an explicit kind: `use connector c`, `use schema s`, `use database prod`, `use branch b`, `use device gpu|cpu`. Bare `use x` is a shorthand. Devices, imported databases, and profile connectors never share a name: an import alias can't be a connector name, and connectors can't be named `system`, `tpch`, `tpcds`, `gpu`, or `cpu`. Versions go on reads (`from t at version n`), never on `import` or `use`.
 
 Commit writes to several tables at one version, after an audit:
 

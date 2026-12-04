@@ -169,24 +169,26 @@ class LogDatabaseTest extends UniTest:
     }
   }
 
-  test("reject a bare use naming both an imported database and a connector") {
+  test("reject a database alias that names a connector of the profile") {
     val w        = newWarehouse()
     val prod     = newWarehouse()
     val prodConn = ConnectorConfig(name = "prod", `type` = "wvlet")
-    val e        = intercept[WvletLangException] {
-      run(w, s"create database '${prod}' as prod\nuse prod", List(prodConn))
+    List(s"create database '${prod}' as prod", s"import '${w}' as prod").foreach { stmt =>
+      val e = intercept[WvletLangException] {
+        run(w, stmt, List(prodConn))
+      }
+      e.statusCode shouldBe StatusCode.INVALID_ARGUMENT
+      e.getMessage shouldContain "names a connector of the profile"
     }
-    e.statusCode shouldBe StatusCode.INVALID_ARGUMENT
-    e.getMessage shouldContain "use database prod"
-    e.getMessage shouldContain "use connector prod"
-    // Each explicit form picks one
+    LogWarehouse.exists(prod) shouldBe false
+    // Another alias works, and the connector stays reachable by its name
     run(
       w,
-      s"""import '${prod}' as prod
-         |use database prod
+      s"""create database '${prod}' as prod_db
+         |use database prod_db
          |from [[1]] as t(id)
          |save to orders
-         |from prod.main.orders
+         |from prod_db.main.orders
          |test _.size should be 1""".stripMargin,
       List(prodConn)
     )
