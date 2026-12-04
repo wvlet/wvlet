@@ -14,5 +14,6 @@ Area contracts and the gates that guard them. Start with [`ARCHITECTURE.md`](../
 | [Embedding](embedding.md) | The in-process `WvletEmbed` API and the result contract of the language bindings |
 | [Server](server.md) | Query lifecycle, sessions, and the planned query manager |
 | [Connectors](connectors.md) | Connector modules, registration, test dependencies |
+| [Federation](federation.md) | Where a statement spanning connectors runs, the cut into remote parts, the remote-row limit, correctness rules |
 | [Releasing](releasing.md) | Versioning, the tag-driven release, VS Code extension publishing, Scala and uni bumps |
 | [Agent docs](agent-docs.md) | `for-ai-agents.md` and the bundled skill, with their snippet and freshness tests |

@@ -43,6 +43,9 @@ import wvlet.lang.runner.connector.LocalFileExport
 import wvlet.lang.engine.catalog.DataFileFormat
 import wvlet.lang.runner.connector.SourceTableStaging
 import wvlet.lang.runner.connector.ConnectorCatalogs
+import wvlet.lang.runner.connector.RemoteFragmentSource
+import wvlet.lang.runner.connector.RemoteRowBudget
+import wvlet.lang.runner.federation.FederationSplit
 import wvlet.lang.engine.catalog.MemTable
 import wvlet.lang.engine.catalog.StringRows
 import wvlet.lang.runner.engine.WvletEngineConnector
@@ -698,35 +701,307 @@ class QueryExecutor(
 
   end writeSummaryTable
 
-  override protected def executeQuery(plan0: LogicalPlan)(using context: Context): QueryResult =
-    // Tables resolved through a profile connector name must live on the engine active when
-    // this query runs (an in-file `use <connector>` earlier in the unit has already switched
-    // activeEngine by now) — except source connectors (Slack etc.), whose tables are staged
-    // into the active engine below
-    val foreignEngines = scala.collection.mutable.Set.empty[String]
-    plan0.traverse { case t: TableScan =>
-      t.connectorName
-        .filter(_ != activeEngine.name)
-        // Classified from the config type: instantiating the connector here would open a
-        // connection just to reject the query
-        .filter(name =>
-          defaultProfile
-            .connectors
-            .find(_.name == name)
-            .forall(c => dbConnectorProvider.isEngineType(c.`type`))
-        )
-        .foreach(foreignEngines += _)
+  // ---- Federated statements: where a statement runs, and its remote parts
+
+  /**
+    * Compiles a statement's unit again for another SQL dialect, returning the new unit and its
+    * context. Set by the script runner, which owns the compiler
+    */
+  private var recompiler: Option[(CompilationUnit, DBType, Context) => (CompilationUnit, Context)] =
+    None
+
+  /** Compile statements again with `f` when they run on a site with another dialect */
+  def setRecompiler(f: (CompilationUnit, DBType, Context) => (CompilationUnit, Context)): Unit =
+    recompiler = Some(f)
+
+  private def connectorConfig(name: String): Option[ConnectorConfig] = defaultProfile
+    .connectors
+    .find(_.name == name)
+
+  // The in-process engine that runs the engine's site: the profile's, or the default one
+  private def engineConfig: ConnectorConfig = defaultProfile
+    .connectors
+    .find(WvletEngineSession.isInProcess)
+    .getOrElse(Profile.defaultWvletProfile.defaultEngine)
+
+  private def siteOf(config: ConnectorConfig): String =
+    if WvletEngineSession.isInProcess(config) then
+      FederationSplit.engine
+    else
+      config.name
+
+  private def activeSite: String = siteOf(activeEngine)
+
+  /**
+    * The site reading the tables of a profile connector. Tables of source connectors (Slack) are
+    * read by the engine, or copied into an active DuckDB when the statement runs there whole
+    */
+  private def connectorSite(name: String, sourcesOnActive: Boolean): String =
+    connectorConfig(name) match
+      case Some(c) if WvletEngineSession.isInProcess(c) =>
+        FederationSplit.engine
+      // Classified from the config type, so that labeling opens no connection
+      case Some(c) if !dbConnectorProvider.isEngineType(c.`type`) =>
+        if sourcesOnActive && activeSite != FederationSplit.engine &&
+          activeEngine.dbType == DBType.DuckDB
+        then
+          activeSite
+        else
+          FederationSplit.engine
+      case _ =>
+        name
+
+  private def dialectOf(site: String): DBType =
+    if site == FederationSplit.engine then
+      DBType.Wvlet
+    else
+      connectorConfig(site).map(_.dbType).getOrElse(DBType.Generic)
+
+  private def readsLocalFiles(site: String): Boolean =
+    site == FederationSplit.engine || {
+      val t =
+        if site == activeSite then
+          activeDBConnector.dbType
+        else
+          dialectOf(site)
+      t == DBType.DuckDB || t == DBType.Generic
     }
-    if foreignEngines.nonEmpty then
-      throw StatusCode
-        .NOT_IMPLEMENTED
-        .newException(
-          s"Query references connector(s) ${foreignEngines.mkString(
-              ", "
-            )} but the active engine is '${activeEngine
-              .name}'. Cross-connector queries are not supported yet; run `use ${foreignEngines
-              .head}` first to execute on that connector"
+
+  /** Where a statement runs */
+  private enum Placement:
+    // On the active connector, as before federation
+    case Active
+    // Whole on another site (R2)
+    case Whole(site: String)
+    // Split into remote parts, joined on the wvlet engine (R3)
+    case Federated
+
+  private def placementOf(plan: LogicalPlan): Placement =
+    val leafSite = FederationSplit.leafSite(activeSite, connectorSite(_, sourcesOnActive = true))
+    val sites    = scala.collection.mutable.LinkedHashSet.empty[String]
+    var files    = false
+    plan.traverse {
+      case _: FileScan | _: FileRef =>
+        files = true
+      case r @ (
+            _: TableScan | _: TableRef | _: RawSQL | _: TableFunctionCall | _: ModelScan |
+            _: RunFlow | _: CallTool
+          ) =>
+        sites += leafSite(r.asInstanceOf[Relation])
+    }
+    // A statement reading only files keeps today's choice of engine (see executeQueryPlan)
+    if sites.isEmpty then
+      Placement.Active
+    else
+      if files && !sites.forall(readsLocalFiles) then
+        sites += FederationSplit.engine
+      sites.toList match
+        case s :: Nil if s == activeSite =>
+          Placement.Active
+        case s :: Nil =>
+          Placement.Whole(s)
+        case _ =>
+          Placement.Federated
+
+  /** The split rules of the statements of the active connector */
+  private def federationSites: FederationSplit.Sites = FederationSplit.Sites(
+    leafSite = FederationSplit.leafSite(activeSite, connectorSite(_, sourcesOnActive = false)),
+    // Each remote part is a table scan for now; pushing filters and joins comes with pushdown
+    portable = (_, _) => false
+  )
+
+  // Run `body` with `site` as the active connector
+  private def onSite[A](site: String)(body: => A): A =
+    val saved = activeEngine
+    activeEngine =
+      if site == FederationSplit.engine then
+        engineConfig
+      else
+        connectorConfig(site).getOrElse(
+          throw StatusCode.UNEXPECTED_STATE.newException(s"Unknown connector: ${site}")
         )
+    try body
+    finally activeEngine = saved
+
+  /**
+    * The statement compiled for `dbType`: stdlib functions are inlined for the dialect that runs
+    * them, so a statement leaving its connector is compiled again
+    */
+  private def forDialect(plan: LogicalPlan, dbType: DBType)(using
+      context: Context
+  ): (LogicalPlan, Context) =
+    val unit = context.compilationUnit
+    if context.dbType == dbType || unit.isEmpty then
+      (plan, context)
+    else
+      recompiler
+        .flatMap { r =>
+          val (newUnit, newContext)             = r(unit, dbType, context)
+          def find(e: Any): Option[LogicalPlan] =
+            e match
+              case ExecuteQuery(p) if p.span == plan.span && p.getClass == plan.getClass =>
+                Some(p)
+              case _: LogicalPlan =>
+                None
+              case e: ExecutionPlan =>
+                e.productIterator.flatMap(find).nextOption()
+              case s: Iterable[?] =>
+                s.iterator.flatMap(find).nextOption()
+              case _ =>
+                None
+          find(ExecutionPlanner.plan(newUnit, newContext)).map(_ -> newContext)
+        }
+        .getOrElse {
+          // Without a recompiler (an executor used without a script runner), run it as compiled
+          debug(s"Running a statement compiled for ${context.dbType} on ${dbType}")
+          (plan, context)
+        }
+
+  end forDialect
+
+  /** The row budget of a statement's remote parts on a connector, from `maxRemoteRows` */
+  private def rowBudgetOf(config: ConnectorConfig): Option[RemoteRowBudget] =
+    val limit: Option[Long] =
+      config.properties.get("maxRemoteRows") match
+        case Some(v) =>
+          Try(v.toString.toDouble.toLong)
+            .toOption
+            .orElse(
+              throw StatusCode
+                .INVALID_ARGUMENT
+                .newException(s"maxRemoteRows of connector '${config.name}' must be a number: ${v}")
+            )
+        case None =>
+          config.dbType match
+            case DBType.Trino | DBType.Snowflake =>
+              Some(QueryExecutor.defaultMaxRemoteRows)
+            case _ =>
+              None
+    limit.filter(_ > 0).map(RemoteRowBudget(config.name, _))
+
+  /** A remote part: the connector it runs on and its SQL */
+  private case class RemotePart(site: String, sql: String)
+
+  /**
+    * Cut a statement into remote parts. `part` makes the leaf that reads a part on the engine. Each
+    * part's SQL is generated for its connector's dialect
+    */
+  private def cutStatement(
+      plan: LogicalPlan
+  )(part: (RemotePart, Relation) => Relation)(using Context): LogicalPlan =
+    FederationSplit.cut(plan, federationSites) { (site, fragment) =>
+      val config = connectorConfig(site).getOrElse(
+        throw StatusCode.UNEXPECTED_STATE.newException(s"Unknown connector: ${site}")
+      )
+      // An alias stays on the engine, where the statement's columns refer to it
+      val (body, wrap) =
+        fragment match
+          case a: AliasedRelation =>
+            (a.child, (r: Relation) => a.copy(child = r))
+          case t: TableScan =>
+            (
+              t,
+              (r: Relation) =>
+                AliasedRelation(r, UnquotedIdentifier(t.name.name, t.span), None, t.span)
+            )
+          case other =>
+            (other, (r: Relation) => r)
+      wrap(part(RemotePart(site, GenSQL.generateFragmentSQL(body, config.dbType)), body))
+    }
+
+  /**
+    * Run a statement spanning connectors on the wvlet engine: each remote part becomes a table of
+    * the engine session, read from its connector when the engine scans it, and dropped after the
+    * statement
+    */
+  private def executeFederated(plan: LogicalPlan)(using context: Context): QueryResult =
+    val budgets    = scala.collection.mutable.Map.empty[String, Option[RemoteRowBudget]]
+    val registered = List.newBuilder[String]
+    val session    =
+      dbConnectorProvider.getConnector(engineConfig) match
+        case w: WvletEngineConnector =>
+          w.session
+        case other =>
+          throw StatusCode
+            .UNEXPECTED_STATE
+            .newException(s"Expected the wvlet engine connector, but got ${other.connectorType}")
+    try
+      val cut =
+        cutStatement(plan) { (p, body) =>
+          val config = connectorConfig(p.site).get
+          val name   = s"__wv_part_${p.site}_${wvlet.uni.util.ULID.newULIDString.toLowerCase}"
+          val source = RemoteFragmentSource.ofSQL(
+            dbConnectorProvider.getDBConnector(config),
+            name,
+            p.sql,
+            body.relationType.fields,
+            budgets.getOrElseUpdate(p.site, rowBudgetOf(config))
+          )
+          session.registerTemporary(source)
+          registered += name
+          workEnv.info(s"Reading from ${p.site}:\n${UrlRedaction.redact(p.sql)}")
+          TableRef(DoubleQuotedIdentifier(name, body.span), body.span)
+        }
+      onSite(FederationSplit.engine)(executeOnActive(cut))
+    finally
+      // Dropping a part closes its source, which stops any remote query still open
+      registered
+        .result()
+        .foreach { name =>
+          try
+            session.dropTemporary(name)
+          catch
+            case scala.util.control.NonFatal(e) =>
+              debug(s"Failed to drop remote part ${name}: ${e.getMessage}")
+        }
+    end try
+
+  end executeFederated
+
+  /** The `explain` lines of a statement's federation, if it leaves the active connector */
+  private def explainFederation(plan: LogicalPlan)(using Context): Option[String] =
+    placementOf(plan) match
+      case Placement.Active =>
+        None
+      case Placement.Whole(site) =>
+        Some(s"-- runs whole on ${site}")
+      case Placement.Federated =>
+        val parts = List.newBuilder[RemotePart]
+        cutStatement(plan) { (p, body) =>
+          parts += p
+          body
+        }
+        val lines = parts
+          .result()
+          .zipWithIndex
+          .map { (p, i) =>
+            s"-- part ${i + 1} on ${p.site}:\n${UrlRedaction.redact(p.sql)}"
+          }
+        Some(("-- federated: the wvlet engine joins the parts below" :: lines).mkString("\n"))
+
+  override protected def executeCommand(cmd: Command)(using context: Context): QueryResult =
+    cmd match
+      case e: ExplainPlan =>
+        val result = super.executeCommand(cmd)
+        explainFederation(e.child).foreach(printOutput)
+        result
+      case other =>
+        super.executeCommand(other)
+
+  override protected def executeQuery(plan0: LogicalPlan)(using context: Context): QueryResult =
+    placementOf(plan0) match
+      case Placement.Active =>
+        executeOnActive(plan0)
+      case Placement.Whole(site) =>
+        val (plan, ctx) = forDialect(plan0, dialectOf(site))
+        workEnv.info(s"Running on ${site}, which holds every table of the statement")
+        onSite(site)(executeOnActive(plan)(using ctx))
+      case Placement.Federated =>
+        val (plan, ctx) = forDialect(plan0, DBType.Wvlet)
+        executeFederated(plan)(using ctx)
+
+  // Run a statement on the active connector, copying source-connector tables into it
+  private def executeOnActive(plan0: LogicalPlan)(using context: Context): QueryResult =
     val (plan, stagedTables) = stageSourceTables(plan0)
     try executeQueryPlan(plan)
     finally
@@ -743,7 +1018,7 @@ class QueryExecutor(
           case scala.util.control.NonFatal(e) =>
             debug(s"Failed to drop staging table ${staging}: ${e.getMessage}")
       }
-  end executeQuery
+  end executeOnActive
 
   override protected def executeQueryAllRows(plan: LogicalPlan)(using
       context: Context
@@ -875,3 +1150,10 @@ class QueryExecutor(
   end executeQueryPlan
 
 end QueryExecutor
+
+object QueryExecutor:
+  /**
+    * Rows a statement may read from a Trino or Snowflake connector into the wvlet engine, unless
+    * the connector's profile entry sets `maxRemoteRows` (0 turns the limit off)
+    */
+  val defaultMaxRemoteRows: Long = 1000000L

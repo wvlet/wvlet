@@ -60,13 +60,15 @@ An L-Store database imported with `import '<path>' as x` (or made with `create d
 the profile's Wvlet engine whichever connector is active, so `x.main.<table>` resolves while
 Trino or Snowflake is active too, and a query that reads only such tables runs on the engine.
 
-Queries execute on one SQL engine at a time: referencing another *engine* connector reports an
-error suggesting `use <connector>`. Tables of *source* connectors (services without a SQL
-engine, like [Slack](slack.md)) are staged into the active engine automatically, so
-`from slack.channels` works from any engine. Inside [flows](../syntax/flow.md),
-cross-connector references are staged automatically too, and each stage can pick its engine
-with `stage <name> on <connector>`. Cross-engine joins in ad-hoc queries are planned as a
-follow-up.
+A query reads tables of any connector of the profile, whichever connector is active:
+
+- When every table is on one connector, the query runs there whole, as if you had run `use <connector>` first. `from td.www_access` sends the query to `td` from a wvlet engine session.
+- When the tables are on several connectors, the [Wvlet engine](../engines/wvlet-engine.md) joins them: it reads each connector's tables with a query to that connector and runs the rest itself, also while DuckDB or Trino is active. In this release each connector's tables are read whole, with no filters pushed into them, so filter a large remote table in its own query first. Each connector's tables are read by one query of their own, so two tables on one connector may see different versions.
+- Tables of *source* connectors (services without a SQL engine, like [Slack](slack.md)) are read by the Wvlet engine, or copied into an active DuckDB when the rest of the query runs there. Under Trino or Snowflake, a query reading them runs on the Wvlet engine.
+- A query reads at most 1,000,000 rows from a Trino or Snowflake connector into the Wvlet engine, and fails past that with an error naming the connector and its SQL. Set `"maxRemoteRows"` in the connector's `properties` to change the limit (`0` turns it off); it is off for other connectors.
+- `explain` shows where a query runs, and the SQL sent to each connector.
+
+Inside [flows](../syntax/flow.md), cross-connector references are staged automatically too, and each stage can pick its engine with `stage <name> on <connector>`.
 
 ## Switching connectors with `use`
 

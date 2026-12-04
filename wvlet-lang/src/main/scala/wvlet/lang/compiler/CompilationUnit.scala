@@ -48,6 +48,12 @@ case class CompilationUnit(sourceFile: SourceFile, isPreset: Boolean = false)
   // Untyped plan tree
   var unresolvedPlan: LogicalPlan = LogicalPlan.empty
 
+  /**
+    * The SQL dialect to compile this unit for instead of the active catalog's, e.g. the wvlet
+    * engine's dialect for a statement that spans connectors. Set before compiling the unit
+    */
+  var dbTypeOverride: Option[DBType] = None
+
   // Cached after parsing; symbol lookup reads this on a hot path
   private var cachedPackageName: String = null
 

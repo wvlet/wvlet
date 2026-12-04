@@ -182,6 +182,14 @@ object GenSQL extends Phase("generate-sql"):
     trace(s"[plan]\n${expanded.pp}\n[SQL]\n${query}")
     GeneratedSQL(query, expanded)
 
+  /**
+    * The SQL of one part of a federated statement, in the dialect of the connector it runs on,
+    * which may differ from the dialect the statement was compiled for
+    */
+  def generateFragmentSQL(q: Relation, dbType: DBType)(using ctx: Context): String =
+    val expanded = expand(q, ctx)
+    sqlGeneratorFor(dbType).print(expanded)
+
   /** Render a side-effecting catalog statement (create/drop schema or table, truncate) as SQL */
   def generateDDLSQL(ddl: TopLevelStatement, context: Context): List[String] =
     given Context = context

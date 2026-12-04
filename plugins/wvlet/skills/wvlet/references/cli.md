@@ -88,7 +88,10 @@
 
 Use `${ENV_VAR}` for secrets; never write credentials into a profile. Select a profile with
 `--profile dev`. Address a connector's tables with `from td.www_access`, and switch engines in a
-script with `use local`.
+script with `use local`. A query may join tables of several connectors without `use`: the wvlet
+engine reads each connector's tables whole (no pushdown yet) and joins them, up to
+`maxRemoteRows` rows (a connector property, 1,000,000 by default for Trino and Snowflake) per
+connector; `explain` shows the SQL sent to each.
 
 ## Flows
 

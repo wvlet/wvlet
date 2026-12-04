@@ -1,0 +1,173 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.runner.federation
+
+import wvlet.lang.model.expr.And
+import wvlet.lang.model.expr.Expression
+import wvlet.lang.model.expr.JoinOn
+import wvlet.lang.model.plan.AliasedRelation
+import wvlet.lang.model.plan.Filter
+import wvlet.lang.model.plan.Join
+import wvlet.lang.model.plan.JoinType
+import wvlet.lang.model.plan.LogicalPlan
+import wvlet.lang.model.plan.CallTool
+import wvlet.lang.model.plan.ModelScan
+import wvlet.lang.model.plan.RawSQL
+import wvlet.lang.model.plan.Relation
+import wvlet.lang.model.plan.RunFlow
+import wvlet.lang.model.plan.TableFunctionCall
+import wvlet.lang.model.plan.TableRef
+import wvlet.lang.model.plan.TableScan
+
+import java.util.IdentityHashMap
+
+/**
+  * Site labeling and the cut of a federated statement, as `formal/WvletFormal/Federation/Cut.lean`
+  * states them. Every leaf gets a site; bottom-up, a node takes its inputs' common site when that
+  * site can run the node, else it is mixed. The engine runs every node. The cut replaces each
+  * maximal subtree whose site is a SQL connector with a remote part; the nodes above the parts run
+  * on the engine.
+  */
+object FederationSplit:
+
+  /** The site of the in-process wvlet engine, which coordinates mixed statements */
+  val engine: String = "engine"
+
+  /** Where a subtree can run whole */
+  enum Label:
+    case Site(site: String)
+    case Mixed
+
+  /**
+    * The rules of one statement's split
+    *
+    * @param leafSite
+    *   the site of a leaf relation
+    * @param portable
+    *   whether a SQL connector's site evaluates a filter conjunct or join condition with the
+    *   engine's meaning
+    */
+  case class Sites(leafSite: Relation => String, portable: (String, Expression) => Boolean)
+
+  /**
+    * The site of a leaf: a table resolved through a profile connector the site of that connector
+    * (`connectorSite`, the engine for source connectors), other tables, raw SQL, and table
+    * functions the active site, and `values` and files the engine
+    */
+  def leafSite(activeSite: String, connectorSite: String => String)(r: Relation): String =
+    r match
+      case t: TableScan =>
+        t.connectorName.map(connectorSite).getOrElse(activeSite)
+      case _: TableRef | _: RawSQL | _: TableFunctionCall | _: ModelScan | _: RunFlow |
+          _: CallTool =>
+        activeSite
+      case _ =>
+        engine
+
+  /** The conjuncts of a predicate */
+  def conjuncts(e: Expression): List[Expression] =
+    e match
+      case And(l, r, _) =>
+        conjuncts(l) ++ conjuncts(r)
+      case other =>
+        List(other)
+
+  /** The plans a node reads: its child plans, and the subqueries in its expressions */
+  private def inputs(p: LogicalPlan): List[LogicalPlan] =
+    val b = List.newBuilder[LogicalPlan]
+    p.mapChildren { c =>
+      b += c
+      c
+    }
+    b.result()
+
+  private def pushableKind(t: JoinType): Boolean =
+    t match
+      case JoinType.InnerJoin | JoinType.LeftOuterJoin =>
+        true
+      case _ =>
+        false
+
+  /** Whether a SQL connector's site `s` runs node `p` once its inputs are there */
+  private def runsOn(p: LogicalPlan, s: String, sites: Sites): Boolean =
+    p match
+      case _: AliasedRelation =>
+        true
+      case f: Filter =>
+        conjuncts(f.filterExpr).forall(sites.portable(s, _))
+      case j: Join =>
+        !j.asof && pushableKind(j.joinType) && (
+          j.cond match
+            case JoinOn(e, _) =>
+              conjuncts(e).forall(sites.portable(s, _))
+            case _ =>
+              false
+        )
+      case _ =>
+        false
+
+  /** Labels of a plan's nodes, computed once per node */
+  private class Labeling(sites: Sites):
+    private val memo = IdentityHashMap[LogicalPlan, Label]()
+
+    def apply(p: LogicalPlan): Label =
+      val known = memo.get(p)
+      if known != null then
+        known
+      else
+        val l = compute(p)
+        memo.put(p, l)
+        l
+
+    private def compute(p: LogicalPlan): Label =
+      inputs(p) match
+        case Nil =>
+          p match
+            case r: Relation =>
+              Label.Site(sites.leafSite(r))
+            case _ =>
+              Label.Site(engine)
+        case ins =>
+          ins.map(apply).distinct match
+            case List(Label.Site(s)) if s == engine || runsOn(p, s, sites) =>
+              Label.Site(s)
+            case _ =>
+              Label.Mixed
+
+  end Labeling
+
+  /** The label of a plan's root */
+  def label(p: LogicalPlan, sites: Sites): Label = Labeling(sites)(p)
+
+  /**
+    * Replace every maximal subtree whose site is a SQL connector with `remote(site, subtree)`. A
+    * subtree on the engine's site stays as it is
+    */
+  def cut(p: LogicalPlan, sites: Sites)(remote: (String, Relation) => Relation): LogicalPlan =
+    val labels                            = Labeling(sites)
+    def loop(t: LogicalPlan): LogicalPlan =
+      labels(t) match
+        case Label.Site(s) if s == engine =>
+          t
+        case Label.Site(s) =>
+          t match
+            case r: Relation =>
+              remote(s, r)
+            case other =>
+              other.mapChildren(loop)
+        case Label.Mixed =>
+          t.mapChildren(loop)
+    loop(p)
+
+end FederationSplit

@@ -25,7 +25,7 @@ import wvlet.lang.compiler.QueryCancel
   * @param parent
   *   The query that this one runs inside (e.g. a statement's inner read), or null
   */
-final class QueryToken private (parent: QueryToken):
+final class QueryToken private (private val parent: QueryToken):
   private val owner = Thread.currentThread()
 
   @volatile
@@ -34,10 +34,32 @@ final class QueryToken private (parent: QueryToken):
   @volatile
   private var interrupted = false
 
+  // Run when this query is cancelled, e.g. to stop the remote queries its scans wait on
+  private val cancelHooks = scala.collection.mutable.LinkedHashSet.empty[() => Unit]
+
   /** Stop the query because it was cancelled */
   def cancel(): Unit =
     interrupted = true
     stopped = true
+    val hooks = cancelHooks.synchronized(cancelHooks.toList)
+    hooks.foreach { h =>
+      try
+        h()
+      catch
+        case scala.util.control.NonFatal(_) =>
+    }
+
+  /**
+    * Run `hook` when this query, or a query it runs inside, is cancelled, at once if it already
+    * was. A scan blocked on a remote query registers one to stop that query, as a cancelled query
+    * waits for its tasks. Closing the returned handle removes the hook
+    */
+  def onCancel(hook: () => Unit): AutoCloseable =
+    val tokens = Iterator.iterate(this)(_.parent).takeWhile(_ != null).toList
+    tokens.foreach(t => t.cancelHooks.synchronized(t.cancelHooks += hook))
+    if isCancelled then
+      hook()
+    () => tokens.foreach(t => t.cancelHooks.synchronized(t.cancelHooks -= hook))
 
   /**
     * Stop the tasks of a query that failed. Allocates nothing, as it runs right after an
