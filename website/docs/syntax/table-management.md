@@ -403,7 +403,7 @@ import database 'postgres://host/mydb' as pg
 import database 'archive.duckdb' as archive with read_only: true
 ```
 
-Without `as`, the alias is the path's last part without its database file extension (`'archive.duckdb'` is `archive`); a URI or name that gives no plain name needs `as`. `import '<path>' as <name>` is the short form, and `use '<path>' as <name>` the older spelling; `wvlet format` prints `import database`. `import` names a database, and `use` switches to one: after the import, `use archive` makes `archive` the current database on the wvlet engine.
+Without `as`, the alias is the path's last part without its database file extension (`'archive.duckdb'` is `archive`); a URI or name that gives no plain name needs `as`. `import '<path>' as <name>` is the short form, and `use '<path>' as <name>` the older spelling; the Wvlet formatter prints `import database`. `import` names a database, and `use` switches to one: after the import, `use archive` makes `archive` the current database on the wvlet engine.
 
 Attachment is currently supported on DuckDB. Options are passed through to the engine
 (`read_only: true` becomes `READ_ONLY`); `engine: '<name>'` overrides the engine type
