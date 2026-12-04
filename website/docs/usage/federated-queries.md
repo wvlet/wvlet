@@ -36,7 +36,7 @@ A statement that leaves the active connector is compiled again for the site that
 
 ## See what runs where with `explain`
 
-`explain` prints where a statement runs, and for a federated one the SQL sent to each connector with its estimated rows, then the Wvlet engine's plan over those parts:
+`explain` prints where a statement runs, and for a federated one the SQL sent to each connector with its estimated rows, then the Wvlet engine's plan over those parts. Here `east` and `west` are two DuckDB connectors of the profile:
 
 ```wvlet
 explain
