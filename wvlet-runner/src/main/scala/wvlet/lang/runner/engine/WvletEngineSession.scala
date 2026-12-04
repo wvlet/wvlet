@@ -643,7 +643,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
       .NOT_IMPLEMENTED
       .newException(
         s"${what} needs an L-Store database: set the connector's lstore property, or import one " +
-          "with import '<path>' as <alias>"
+          "with import database '<path>' [as <alias>]"
       )
   )
 

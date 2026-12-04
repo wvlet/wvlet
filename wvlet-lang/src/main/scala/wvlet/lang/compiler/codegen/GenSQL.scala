@@ -202,7 +202,7 @@ object GenSQL extends Phase("generate-sql"):
         throw StatusCode
           .NOT_IMPLEMENTED
           .newException(
-            s"import '...' as ${a
+            s"import database '...' as ${a
                 .alias
                 .fullName} (database attachment) is not supported on ${context.dbType}",
             a.sourceLocation

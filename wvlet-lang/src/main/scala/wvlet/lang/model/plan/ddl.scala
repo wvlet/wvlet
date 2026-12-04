@@ -78,9 +78,10 @@ case class CreateTable(
 case class DropTable(table: NameExpr, ifExists: Boolean, span: Span) extends DDL
 
 /**
-  * Import an external database under an alias: `import 'file.duckdb' as archive [with read_only:
-  * true]` (also spelled `use '...' as archive`). The path is self-describing (file extension or URI
-  * scheme selects the engine type); engine-specific modifiers ride in the trailing `with` options
+  * Import an external database under an alias: `import database 'file.duckdb' [as archive] [with
+  * read_only: true]` (also spelled `use '...' as archive`). The path is self-describing (file
+  * extension or URI scheme selects the engine type); engine-specific modifiers ride in the trailing
+  * `with` options
   */
 case class AttachDatabase(
     path: StringLiteral,

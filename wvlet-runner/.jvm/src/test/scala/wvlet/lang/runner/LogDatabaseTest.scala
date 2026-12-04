@@ -158,7 +158,7 @@ class LogDatabaseTest extends UniTest:
         e.query("use database nope")
       }
       missing.statusCode shouldBe StatusCode.CATALOG_NOT_FOUND
-      missing.getMessage shouldContain "import '<path>' as nope"
+      missing.getMessage shouldContain "import database '<path>' as nope"
       // A database takes no version: reads do
       intercept[WvletLangException] {
         e.query(s"import '${prod}' as old at version 1")
