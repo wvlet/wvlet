@@ -212,6 +212,45 @@ class FederatedQueryTest extends UniTest:
         |select c.name""".stripMargin) shouldContain "part 1 on west"
   }
 
+  test("should join a file with raw SQL sent to a connector") {
+    val csv = java.io.File(s"${dir}/plans.csv").getAbsolutePath
+    java.nio.file.Files.writeString(java.nio.file.Path.of(csv), "c_id,plan\n10,gold\n20,free\n")
+    val raw                    = "sql\"select c_id, count(*) as n from orders group by 1\" in east"
+    val expected               = Seq("gold\t2", "free\t1")
+    def check(q: String): Unit =
+      val tsv = run(q).toTSV
+      expected.foreach(tsv shouldContain _)
+    check(s"from '${csv}' as p join ${raw} as s on s.c_id = p.c_id select p.plan, s.n")
+    check(s"from ${raw} as s join '${csv}' as p on s.c_id = p.c_id select p.plan, s.n")
+    run("use east")
+    try check(
+        s"from sql\"select c_id, count(*) as n from orders group by 1\" as s join '${csv}' as p on s.c_id = p.c_id select p.plan, s.n"
+      )
+    finally run("use wvlet")
+  }
+
+  test("should name output columns as on one engine") {
+    run(s"create database '${dir}/names' as names")
+    run("from [[10, 'gold'], [20, 'silver']] as t(c_id, tier)\nsave to names.main.tiers")
+    val q =
+      """from names.main.tiers as t
+        |join east.orders as o on o.c_id = t.c_id
+        |group by t.tier
+        |agg _.count as n
+        |order by tier""".stripMargin
+    val tsv = run(q).toTSV
+    tsv.split("\n").head shouldBe "tier\tn"
+    tsv shouldContain "gold\t2"
+    val joined =
+      """from east.orders as o
+        |join east.items as i on i.o_id = o.o_id
+        |join west.customers as c on o.c_id = c.c_id
+        |group by o.c_id
+        |agg _.count as n
+        |order by c_id""".stripMargin
+    run(joined).toTSV.split("\n").head shouldBe "c_id\tn"
+  }
+
   test("should run raw SQL pinned to a connector there whole") {
     run("""from sql"select count(*) as n from orders" in east""").toTSV shouldContain "3"
   }
