@@ -730,6 +730,8 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
               None
         case ShowType.tables =>
           tablesIn(parts).map((c, sc) => ("tables", c, sc))
+        case ShowType.versions =>
+          Some(("versions", tableKey(parts.mkString(".")), ""))
         case _ =>
           None
     target.map((kind, c, sc) => s"${ShowKeyPrefix}${kind}/${c}/${sc}/${like}")
@@ -790,7 +792,9 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
       )
     def matches(name: String): Boolean = like.isEmpty || pattern.matcher(name).matches()
     def str(cols: String*): Schema     = Schema(cols.map(n => Field(n, PType.Str)).toIndexedSeq)
-    val (schema, rows)                 =
+    if kind == "versions" then
+      return requireLog(c, s"show versions in ${c}").versionsTable(c, key)
+    val (schema, rows) =
       kind match
         case "catalogs" =>
           val names = catalogName +: attached.keys.toSeq.sorted

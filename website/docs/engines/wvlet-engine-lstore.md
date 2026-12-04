@@ -54,7 +54,32 @@ L-Store databases work in the JVM `wvlet` CLI, on local folders. The npm package
 
 ## Read earlier versions
 
-The database numbers its commits 1, 2, 3, and so on, across all of its tables. Every version stays readable:
+The database numbers its commits 1, 2, 3, and so on, across all of its tables. `show versions in` lists the versions that changed a table, newest first, so the top row is its current version:
+
+```wvlet
+show versions in orders
+```
+
+After `save to orders`, an `append to orders`, and a `delete`:
+
+```
+┌─────────┬────────────────────────────┬────────┬───────────┬────────┐
+│ version │            time            │ change │ row_count │ author │
+│  long   │         timestamp          │ string │   long    │ string │
+├─────────┼────────────────────────────┼────────┼───────────┼────────┤
+│       3 │ 2026-12-04 23:13:25.408+00 │ update │         2 │ wvlet  │
+│       2 │ 2026-12-04 23:13:25.241+00 │ append │         3 │ wvlet  │
+│       1 │ 2026-12-04 23:13:25.172+00 │ create │         2 │ wvlet  │
+├─────────┴────────────────────────────┴────────┴───────────┴────────┤
+│ 3 rows                                                             │
+└────────────────────────────────────────────────────────────────────┘
+```
+
+- `change` says what the version did to this table: `create`, `append`, `replace` (all rows replaced, as `save to` does), `update` (rows deleted, as `delete` does), `alter` (a schema change, as `reshape` makes), `rename`, or `properties`.
+- `row_count` is the table's row count at that version.
+- History follows the table across a rename. A dropped and re-created name starts a new history, and a clone's history starts at the clone.
+
+Every version stays readable:
 
 ```wvlet
 from orders at version 120         -- the rows of version 120
@@ -71,7 +96,7 @@ To find a version, read the database's own catalog. `tables`, `columns`, `partit
 | Table | Lists |
 | --- | --- |
 | `system.commits` | Commits: `version`, `author`, `kind`, and `time_millis` |
-| `system.tables` | Tables |
+| `system.tables` | Tables, with each one's latest `version` and `row_count` |
 | `system.columns` | Columns of each table |
 | `system.partitions` | Data files of each table |
 | `system.snapshots` | Named snapshots |

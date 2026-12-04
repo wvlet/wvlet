@@ -283,6 +283,7 @@ More write forms (`save as view`, `update`, `create table`, `reshape`, `drop tab
 With a connector's `"lstore": "<folder>"`, every commit is a numbered version of the database:
 
 ```wvlet
+show versions in orders                    -- versions that changed orders, newest first
 from orders at version 120                 -- read a table as of a version
 create snapshot month_close                -- name the current version
 from orders at snapshot month_close
