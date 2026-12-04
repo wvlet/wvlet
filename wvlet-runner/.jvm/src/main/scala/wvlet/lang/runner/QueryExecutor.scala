@@ -1091,7 +1091,8 @@ class QueryExecutor(
   end executeFederated
 
   /** The `explain` lines of a statement's federation, if it leaves the active connector */
-  private def explainFederation(plan: LogicalPlan)(using Context): Option[String] =
+  private def explainFederation(plan0: LogicalPlan)(using Context): Option[String] =
+    val plan = withModelsInlined(plan0)
     placementOf(plan) match
       case Placement.Active =>
         None
@@ -1121,16 +1122,31 @@ class QueryExecutor(
         super.executeCommand(other)
 
   override protected def executeQuery(plan0: LogicalPlan)(using context: Context): QueryResult =
-    placementOf(plan0) match
+    placementOf(withModelsInlined(plan0)) match
       case Placement.Active =>
         executeOnActive(plan0)
       case Placement.Whole(site) =>
         val (plan, ctx) = forDialect(plan0, dialectOf(site))
         workEnv.info(s"Running on ${site}, which holds every table of the statement")
-        onSite(site)(executeOnActive(plan)(using ctx))
+        onSite(site)(executeOnActive(withModelsInlined(plan)(using ctx))(using ctx))
       case Placement.Federated =>
         val (plan, ctx) = forDialect(plan0, DBType.Wvlet)
-        executeFederated(plan)(using ctx)
+        executeFederated(withModelsInlined(plan)(using ctx))(using ctx)
+
+  /**
+    * The plan with model bodies in place of model scans, so that each table a model reads gets the
+    * site of its connector
+    */
+  private def withModelsInlined(plan: LogicalPlan)(using context: Context): LogicalPlan =
+    var hasModel = false
+    plan.traverse { case _: ModelScan =>
+      hasModel = true
+    }
+    plan match
+      case r: Relation if hasModel =>
+        GenSQL.expand(r, context)
+      case other =>
+        other
 
   private def executeOnActive(plan0: LogicalPlan)(using context: Context): QueryResult =
     val (plan, stagedTables) = stageSourceTables(plan0)

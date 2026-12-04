@@ -5,6 +5,7 @@ A statement may read tables of several connectors of the active profile: the in-
 ## Where a statement runs
 
 - Every leaf gets a site (`FederationSplit.leafSite`): a table resolved through a profile connector (`TableScan.connectorName`) that connector, other tables, raw SQL, and table functions the active connector, and `values` and files the engine. The in-process engine connector, source connectors, and databases imported on the engine (`Context.isEngineDatabase`, which carry no connector name) are the engine's site.
+- Model scans are inlined (`GenSQL.expand`) before placement and the cut, so each table a model reads has its own site rather than the active connector's.
 - `QueryExecutor.placementOf` decides from the leaves' sites, ignoring `values`:
   - One site that is the active connector: run as before federation, including the auto-switch to the engine for statements reading only local files.
   - One other site: run there whole (R2), whichever connector is active.
@@ -34,6 +35,11 @@ A statement may read tables of several connectors of the active profile: the in-
 - Rows read into the engine from a connector count against its `maxRemoteRows` property (default 1,000,000 for Trino and Snowflake, off for others; 0 turns it off). Every part of a statement on that connector shares the budget, and reading past it fails with `RESOURCE_EXHAUSTED` naming the connector and the part's SQL.
 - A remote scan registers with the statement's `QueryToken` (`onCancel`): cancelling the statement cancels the JDBC statement or closes the Trino query, so the engine isn't left waiting on a blocked read.
 - `explain` prints where a statement runs, and for a federated one each part's connector and SQL.
+
+## Conformance
+
+- `FederationConformanceTest` (runner JVM) runs TPC-H q1–q22 and a type matrix (decimal(38,10) sums, timestamps, timestamptz as output, NULL keys in joins and `not in`, empty parts, `limit` over a join) split across two DuckDB connectors and an imported L-Store database, with the engine active and with a DuckDB connector active, and compares each with the same query on one DuckDB connector holding every table. It also checks that queries reading several sites federate and one-site queries run whole.
+- A change to placement, the cut, or what a part runs must keep it passing. A new federation toggle adds a subclass of `FederationConformanceSuite` whose profile turns the toggle off, so the suite runs with each one off.
 
 ## Correctness rules
 

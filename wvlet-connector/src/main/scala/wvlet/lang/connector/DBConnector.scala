@@ -114,6 +114,12 @@ trait DBConnector(val dbType: DBType, workEnv: WorkEnv)
     */
   def functionDialect: DBType = dbType
 
+  /**
+    * Whether table lists may be cached in files shared by processes. Not for databases that live in
+    * this process, whose tables another process can't see
+    */
+  def cachesCatalogInFiles: Boolean = true
+
   def withQueryScope(scope: QueryScope): this.type =
     queryScope = scope
     this
