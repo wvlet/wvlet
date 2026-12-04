@@ -48,14 +48,28 @@ object RemoteEstimate:
 
 /** How to stop a running stats query from another thread, set by the query once it starts */
 class StatsCancel:
-  @volatile
   private var hook: () => Unit = () => ()
+  private var cancelled        = false
 
-  def set(f: () => Unit): Unit = hook = f
+  /** Set how to stop the query; runs it at once when the fetch was already cancelled */
+  def set(f: () => Unit): Unit =
+    val run = synchronized {
+      hook = f
+      cancelled
+    }
+    if run then
+      stop(f)
 
   def cancel(): Unit =
+    val f = synchronized {
+      cancelled = true
+      hook
+    }
+    stop(f)
+
+  private def stop(f: () => Unit): Unit =
     try
-      hook()
+      f()
     catch
       case NonFatal(_) =>
 
@@ -75,7 +89,7 @@ class RemotePartStats(
     */
   def forStatement(): RemotePartStats.StatementStats = RemotePartStats.StatementStats(this)
 
-  private[connector] def start(db: DBConnector, sql: String): () => RemoteEstimate =
+  private[connector] def start(db: DBConnector, sql: String): RemotePartStats.PendingEstimate =
     val cancel                         = StatsCancel()
     val started                        = System.nanoTime()
     val future: Future[RemoteEstimate] = RemotePartStats
@@ -102,7 +116,13 @@ class RemotePartStats(
           future.cancel(true)
           Thread.currentThread().interrupt()
           RemoteEstimate.unknown
-    () => result
+    RemotePartStats.PendingEstimate(
+      () => result,
+      () =>
+        if !future.isDone then
+          cancel.cancel()
+          future.cancel(true)
+    )
 
   end start
 
@@ -118,15 +138,19 @@ object RemotePartStats extends LogSupport:
     t
   }
 
+  /** An estimate being fetched: `get` waits for it within the timeout, `cancel` stops the fetch */
+  case class PendingEstimate(get: () => RemoteEstimate, cancel: () => Unit)
+
   /** The estimates of one statement's parts, by (connector, sql) */
-  class StatementStats(stats: RemotePartStats):
-    private val fetches = ConcurrentHashMap[(String, String), () => RemoteEstimate]()
+  class StatementStats(stats: RemotePartStats) extends AutoCloseable:
+    private val fetches = ConcurrentHashMap[(String, String), PendingEstimate]()
+
+    /** Stop the fetches still running, e.g. when the statement failed before reading them */
+    override def close(): Unit = fetches.values().forEach(_.cancel())
 
     /** Start fetching the estimate of `sql` on `db` unless already started; read it with apply() */
-    def of(db: DBConnector, sql: String): () => RemoteEstimate = fetches.computeIfAbsent(
-      (db.name, sql),
-      _ => stats.start(db, sql)
-    )
+    def of(db: DBConnector, sql: String): () => RemoteEstimate =
+      fetches.computeIfAbsent((db.name, sql), _ => stats.start(db, sql)).get
 
   /**
     * Ask the connector: Trino `SHOW STATS FOR (<sql>)` (rows and distinct values per column),
@@ -187,8 +211,8 @@ object RemotePartStats extends LogSupport:
     )
 
   /**
-    * The estimated cardinality of the first node of a DuckDB `EXPLAIN (FORMAT JSON)` plan that has
-    * one, searching from the root
+    * The estimated cardinality of a DuckDB `EXPLAIN (FORMAT JSON)` plan's root. When the root has
+    * none, it's searched below projections only, as other nodes (a limit) may return fewer rows
     */
   def duckdbEstimate(json: String): RemoteEstimate =
     def cardinality(v: JSONValue): Option[Long] =
@@ -203,7 +227,13 @@ object RemotePartStats extends LogSupport:
             .flatMap(_.get("Estimated Cardinality"))
             .flatMap(c => c.toJSON.stripPrefix("\"").stripSuffix("\"").toDoubleOption)
             .map(math.round)
-            .orElse(o.get("children").flatMap(cardinality))
+            .orElse {
+              val keepsRows = o.get("name").exists(_.toJSON.contains("PROJECTION"))
+              if keepsRows then
+                o.get("children").flatMap(cardinality)
+              else
+                None
+            }
         case _ =>
           None
     try

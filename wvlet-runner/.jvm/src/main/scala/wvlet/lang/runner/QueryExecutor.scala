@@ -1099,6 +1099,7 @@ class QueryExecutor(
         }
       body(cut, parts.result())
     finally
+      stats.close()
       // Dropping a part closes its source, which stops any remote query still open
       registered
         .result()
@@ -1180,9 +1181,12 @@ class QueryExecutor(
           val enginePlan =
             cut match
               case r: Relation =>
-                Try(onSite(FederationSplit.engine)(engineSession.explain(r)))
-                  .toOption
-                  .map(p => s"-- engine plan:\n${p}")
+                Try(onSite(FederationSplit.engine)(engineSession.explain(r))) match
+                  case scala.util.Success(p) =>
+                    Some(s"-- engine plan:\n${p}")
+                  case scala.util.Failure(e) =>
+                    debug(s"Failed to plan the federated statement on the engine: ${e.getMessage}")
+                    None
               case _ =>
                 None
           Some(
@@ -1190,6 +1194,8 @@ class QueryExecutor(
               .mkString("\n")
           )
         }
+
+  end explainFederation
 
   override protected def executeCommand(cmd: Command)(using context: Context): QueryResult =
     cmd match

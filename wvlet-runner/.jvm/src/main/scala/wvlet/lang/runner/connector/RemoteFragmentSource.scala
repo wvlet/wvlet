@@ -14,6 +14,7 @@
 package wvlet.lang.runner.connector
 
 import wvlet.lang.api.StatusCode
+import wvlet.lang.api.UrlRedaction
 import wvlet.lang.compiler.connector.SqlConnector
 import wvlet.lang.compiler.query.QueryProgressMonitor
 import wvlet.lang.connector.CatalogProvider
@@ -168,7 +169,7 @@ abstract class SqlFragmentSource(
     e.distinct.get(column).map(d => e.rows.fold(d)(r => d.min(r.toDouble)))
 
   override def explainDetail(indent: Int): Option[String] = Some(
-    s"${" " * indent}remote ${site} (${estimate().describe}): ${fragment}"
+    s"${" " * indent}remote ${site} (${estimate().describe}): ${UrlRedaction.redact(fragment)}"
   )
 
   private val handles = ConcurrentHashMap.newKeySet[AutoCloseable]()

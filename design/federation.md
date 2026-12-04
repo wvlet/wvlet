@@ -72,6 +72,8 @@ Everything else stays on the engine: floating-point comparisons (NaN), `char` co
   - Snowflake and others: none. Snowflake's `EXPLAIN USING JSON` reports partitions and bytes, not rows.
 - A fetch waits at most `RemotePartStats.defaultTimeout` (3 seconds) and is cancelled past it (Trino query closed, JDBC statement cancelled). A timeout or a failure gives an unknown estimate and never fails the statement.
 - A part's source (`SqlFragmentSource`) reports the estimate as `estimatedRows` and `estimatedDistinct` (capped by the rows), so the engine's join order builds on the smaller known side. Unknown parts count as the engine's default for an unknown scan (1M rows). Estimates move build sides; they never change results.
+- `explain` of a federated statement fetches the same estimates, so it contacts each part's connector (no part query runs). The fetches a statement started are cancelled when it ends, read or not.
+- DuckDB: when the root has no estimate, only projections are searched below it, so a part with a pushed `limit` is unknown rather than estimated at its table's rows.
 - Toggle: `federation_remote_stats`. `RemotePartStatsTest` checks the build side with a 10-row and a 60K-row part, the timeout and failure fallbacks, and the plan-time guard.
 
 ## Limits and cancellation

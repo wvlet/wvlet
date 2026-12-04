@@ -217,6 +217,16 @@ class RemotePartStatsTest extends UniTest:
     e.getMessage shouldContain "connector 'guarded'"
     e.getMessage shouldContain "events"
     e.getMessage shouldContain "maxRemoteRows"
+    // Without estimates, the rows are counted as they arrive
+    withOptions(FederationOptions().withDisabled(FederationOption.RemoteStats)) {
+      val e = intercept[WvletLangException] {
+        run("""from guarded.events as e
+            |join small.dims as d on e.k = d.k
+            |select d.name""".stripMargin)
+      }
+      e.statusCode shouldBe StatusCode.RESOURCE_EXHAUSTED
+      e.getMessage shouldContain "read more than 1000 rows from connector 'guarded'"
+    }
     // A filter brings the estimate under the limit
     run("""from guarded.events as e
         |join small.dims as d on e.k = d.k
@@ -253,6 +263,11 @@ class RemotePartStatsTest extends UniTest:
         |  "extra_info": {"Table": "t", "Estimated Cardinality": "42"}, "children": []}],
         |  "extra_info": {"Projections": "k"}}]""".stripMargin
     RemotePartStats.duckdbEstimate(json).rows shouldBe Some(42L)
+    // Below a node without an estimate other than a projection (a limit), the rows are unknown
+    RemotePartStats
+      .duckdbEstimate("""[{"name": "STREAMING_LIMIT", "children": [{"name": "SEQ_SCAN ",
+          |  "extra_info": {"Estimated Cardinality": "5000"}, "children": []}]}]""".stripMargin)
+      .isUnknown shouldBe true
     RemotePartStats.duckdbEstimate("not json").isUnknown shouldBe true
   }
 
