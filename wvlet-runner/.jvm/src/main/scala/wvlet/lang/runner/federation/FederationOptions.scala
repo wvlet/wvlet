@@ -44,6 +44,14 @@ enum FederationOption(val name: String):
     */
   case ShipSmallSide extends FederationOption("federation_ship_small_side")
 
+  /**
+    * Run a partial aggregation of one input of a cross-connector inner join inside its remote part,
+    * when every aggregate reads only that input
+    */
+  case PartialAgg extends FederationOption("federation_partial_agg")
+
+end FederationOption
+
 object FederationOption:
   def fromName(name: String): Option[FederationOption] = values.find(_.name == name)
 

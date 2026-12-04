@@ -79,6 +79,9 @@ object FederationSplit:
     *   whether a `limit` may run inside a remote part (`federation_limit_pushdown`)
     * @param joinable
     *   whether a join may run inside a remote part, beside its condition's portability
+    * @param partialAgg
+    *   whether a partial aggregation of an input is worth running in its remote part
+    *   (`federation_partial_agg`), given the aggregation it runs
     */
   case class Sites(
       leafSite: Relation => String,
@@ -86,7 +89,8 @@ object FederationSplit:
       aggregatable: (String, Expression, Relation) => Boolean = (_, _, _) => false,
       filters: Boolean = true,
       limits: Boolean = false,
-      joinable: Join => Boolean = _ => true
+      joinable: Join => Boolean = _ => true,
+      partialAgg: (FederationAggregation.Eager, Relation) => Boolean = (_, _) => false
   )
 
   /**
@@ -288,6 +292,11 @@ object FederationSplit:
               Label.Mixed
 
   end Labeling
+
+  /** Labels of plans and their subtrees, each node labeled once */
+  def labeler(sites: Sites): LogicalPlan => Label =
+    val labels = Labeling(sites)
+    labels(_)
 
   /** The label of a plan's root */
   def label(p: LogicalPlan, sites: Sites): Label = Labeling(sites)(p)

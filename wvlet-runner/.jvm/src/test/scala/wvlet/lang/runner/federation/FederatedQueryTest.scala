@@ -19,6 +19,7 @@ import wvlet.lang.api.v1.query.QueryRequest
 import wvlet.lang.api.v1.query.QuerySelection
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
+import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.query.QueryProgressMonitor
 import wvlet.lang.runner.QueryExecutor
@@ -462,6 +463,53 @@ class FederatedQueryTest extends UniTest:
       partOn(q, "east") shouldNotContain "limit"
       run(q).toTSV shouldBe expected
     }
+  }
+
+  private val aggregation =
+    """from east.orders as o
+      |join west.customers as c on o.c_id = c.c_id
+      |group by c.name
+      |select c.name, total = o.price.sum, n = _.count
+      |order by name""".stripMargin
+
+  test("should aggregate one input of a join in its part when estimates say it shrinks") {
+    val expected = run(aggregation).toTSV
+    expected shouldContain "alice\t101.25\t2"
+    // DuckDB has no estimates: without one, rows are pulled as they are
+    partOn(aggregation, "east") shouldNotContain "group by"
+    try
+      executor.setPartEstimator((_, _, _) => Some(PartEstimate(rows = 3, groups = 1)))
+      val east = partOn(aggregation, "east")
+      east shouldContain "group by o.c_id"
+      east shouldContain "sum(o.price)"
+      run(aggregation).toTSV shouldBe expected
+      // With no key of orders, a partial would be one row even when no order joins
+      val crossJoin =
+        """from east.orders as o
+          |join west.customers as c on c.c_id = 10
+          |where o.price > 1000
+          |group by c.name
+          |select c.name, total = o.price.sum""".stripMargin
+      partOn(crossJoin, "east") shouldNotContain "group by"
+      run(crossJoin).toTSV.trim shouldBe "name\ttotal"
+      // One group per row isn't worth grouping
+      executor.setPartEstimator((_, _, _) => Some(PartEstimate(rows = 3, groups = 3)))
+      partOn(aggregation, "east") shouldNotContain "group by"
+      executor.setPartEstimator((_, _, _) => Some(PartEstimate(rows = 3, groups = 1)))
+      withOptions(FederationOptions().withDisabled(FederationOption.PartialAgg)) {
+        partOn(aggregation, "east") shouldNotContain "group by"
+        run(aggregation).toTSV shouldBe expected
+      }
+    finally
+      executor.setPartEstimator(PartEstimator.none)
+  }
+
+  test("should push partial aggregations without estimates only to Trino and Snowflake") {
+    FederationAggregation.worthPushing(DBType.DuckDB, None) shouldBe false
+    FederationAggregation.worthPushing(DBType.Trino, None) shouldBe true
+    FederationAggregation.worthPushing(DBType.Snowflake, None) shouldBe true
+    FederationAggregation.worthPushing(DBType.DuckDB, Some(PartEstimate(100, 50))) shouldBe true
+    FederationAggregation.worthPushing(DBType.Trino, Some(PartEstimate(100, 90))) shouldBe false
   }
 
   test("should read disabled federation options by name") {

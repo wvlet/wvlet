@@ -47,6 +47,7 @@ import wvlet.lang.runner.connector.RemoteFragmentSource
 import wvlet.lang.runner.connector.RemoteEstimate
 import wvlet.lang.runner.connector.RemotePartStats
 import wvlet.lang.runner.connector.RemoteRowBudget
+import wvlet.lang.runner.federation.FederationAggregation
 import wvlet.lang.runner.federation.FederationOption
 import wvlet.lang.runner.federation.FederationOptions
 import wvlet.lang.runner.federation.FederationPart
@@ -54,6 +55,7 @@ import wvlet.lang.runner.federation.FederationParts
 import wvlet.lang.runner.federation.FederationShipping
 import wvlet.lang.runner.federation.FederationSplit
 import wvlet.lang.runner.federation.InlineRows
+import wvlet.lang.runner.federation.PartEstimator
 import wvlet.lang.engine.catalog.MemTable
 import wvlet.lang.engine.catalog.StringRows
 import wvlet.lang.runner.engine.WvletEngineConnector
@@ -708,6 +710,11 @@ class QueryExecutor(
   /** Set how estimates of remote parts are fetched, e.g. with another timeout */
   def setRemoteStats(stats: RemotePartStats): Unit = remoteStats = stats
 
+  private var partEstimator: PartEstimator = PartEstimator.none
+
+  /** Set the estimates of remote parts that decide where a partial aggregation runs */
+  def setPartEstimator(estimator: PartEstimator): Unit = partEstimator = estimator
+
   /**
     * Compiles a statement's unit again for another SQL dialect, returning the new unit and its
     * context. Set by the script runner, which owns the compiler
@@ -1142,10 +1149,15 @@ class QueryExecutor(
     }.toOption
 
   /** The split rules of the statements of the active connector */
-  private def federationSites(using Context): FederationSplit.Sites = FederationParts.sitesOf(
-    leafSiteOf(sourcesOnActive = false),
-    dialectOf
-  )
+  private def federationSites(using Context): FederationSplit.Sites = FederationParts
+    .sitesOf(leafSiteOf(sourcesOnActive = false), dialectOf)
+    .copy(partialAgg =
+      (e, _) =>
+        FederationAggregation.worthPushing(
+          dialectOf(e.site),
+          partEstimator.estimate(e.site, e.input, e.keys)
+        )
+    )
 
   // Tables of databases imported on the engine carry no connector name; their first name part
   // names the database

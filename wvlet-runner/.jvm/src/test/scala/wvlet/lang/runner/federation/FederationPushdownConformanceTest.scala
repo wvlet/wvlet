@@ -24,15 +24,22 @@ import wvlet.lang.model.DataType.NamedType
 import wvlet.lang.model.DataType.SchemaType
 import wvlet.lang.model.RelationType
 import wvlet.lang.model.expr.And
+import wvlet.lang.model.expr.ContextInputRef
 import wvlet.lang.model.expr.Expression
 import wvlet.lang.model.expr.Identifier
+import wvlet.lang.model.expr.InterpolatedString
 import wvlet.lang.model.expr.JoinOn
+import wvlet.lang.model.expr.SingleColumn
+import wvlet.lang.model.expr.StringPart
 import wvlet.lang.model.expr.UnquotedIdentifier
+import wvlet.lang.model.expr.UnresolvedGroupingKey
 import wvlet.lang.model.plan.AliasedRelation
 import wvlet.lang.model.plan.Filter
+import wvlet.lang.model.plan.GroupBy
 import wvlet.lang.model.plan.Join
 import wvlet.lang.model.plan.JoinType
 import wvlet.lang.model.plan.LogicalPlan
+import wvlet.lang.model.plan.Project
 import wvlet.lang.model.plan.Relation
 import wvlet.lang.model.plan.TableScan
 import wvlet.lang.model.plan.Values
@@ -173,6 +180,15 @@ class FederationPushdownConformanceTest extends UniTest:
           case _ =>
             4
       checkRows(c.list("rows"), width)
+    }
+  }
+
+  test("should check the eager aggregation cases' shape") {
+    val cases = fixture.list("aggregations").map(obj)
+    cases.foreach { c =>
+      List("left", "right", "none") shouldContain c.s("side")
+      if c.s("side") == "none" then
+        c.list("keys") shouldBe Nil
     }
   }
 
@@ -529,6 +545,99 @@ class FederationPushdownConformanceTest extends UniTest:
       check("shipped", replay.toJSON(result.plan), plain(p("shipped")))
       val cut = FederationSplit.cut(result.plan, result.sites)(replay.remote)
       check("cut", replay.toJSON(cut), plain(p("cut")))
+    }
+  }
+
+  private def aggregateTemplate(text: String): Expression =
+    val (column, fn)    = text.splitAt(text.lastIndexOf('.'))
+    val arg: Expression =
+      if column == "_" then
+        ContextInputRef(DataType.LongType, Span.NoSpan)
+      else
+        UnquotedIdentifier(column, Span.NoSpan)
+    val call =
+      fn.drop(1) match
+        case "count_distinct" =>
+          "count(distinct "
+        case other =>
+          s"${other}("
+    InterpolatedString(
+      UnquotedIdentifier("sql", Span.NoSpan),
+      List(StringPart(call, Span.NoSpan), arg, StringPart(")", Span.NoSpan)),
+      DataType.LongType,
+      isTripleQuote = false,
+      Span.NoSpan
+    )
+
+  test("should aggregate the input the model does first, by its keys") {
+    val cases = fixture.list("aggregations").map(obj)
+    cases.size shouldBe 12
+    val siteOf =
+      (r: Relation) =>
+        FederationSplit.label(r, sites) match
+          case FederationSplit.Label.Site(s) if s != engine =>
+            Some(s)
+          case _ =>
+            None
+    cases.foreach { c =>
+      val replay = Replay()
+      val join   = replay.toPlan(
+        Map(
+          "join"  -> JSONString(c.s("kind")),
+          "on"    -> JSONString(c.s("on")),
+          "left"  -> JSONObject(Seq("scan" -> JSONString("l"))),
+          "right" -> JSONObject(Seq("scan" -> JSONString("r")))
+        )
+      )
+      val keys  = c.list("groupBy").map(str)
+      val items =
+        keys.map(k =>
+          SingleColumn(
+            UnquotedIdentifier(k, Span.NoSpan),
+            UnquotedIdentifier(k, Span.NoSpan),
+            Span.NoSpan
+          )
+        ) ++
+          c.list("aggregates")
+            .map(str)
+            .zipWithIndex
+            .map((a, i) =>
+              SingleColumn(
+                UnquotedIdentifier(s"x${i}", Span.NoSpan),
+                aggregateTemplate(a),
+                Span.NoSpan
+              )
+            )
+      val grouped =
+        if keys.isEmpty then
+          join
+        else
+          GroupBy(
+            join,
+            keys.map(k =>
+              UnresolvedGroupingKey(
+                UnquotedIdentifier(k, Span.NoSpan),
+                UnquotedIdentifier(k, Span.NoSpan),
+                Span.NoSpan
+              )
+            ),
+            Span.NoSpan
+          )
+      val decision = FederationAggregation.plan(Project(grouped, items, Span.NoSpan), siteOf)
+      val side     =
+        decision match
+          case Some(e) if e.input eq join.asInstanceOf[Join].left =>
+            "left"
+          case Some(e) if e.input eq join.asInstanceOf[Join].right =>
+            "right"
+          case Some(e) =>
+            fail(s"${c.s("name")}: aggregates an input that isn't the join's: ${e.input}")
+          case None =>
+            "none"
+      (c.s("name"), side) shouldBe (c.s("name"), c.s("side"))
+      decision.map(_.keys.sorted).getOrElse(Nil) shouldBe c.list("keys").map(str).sorted
+      if side != "none" then
+        plain(c("eager")) shouldBe plain(c("rows"))
     }
   }
 
