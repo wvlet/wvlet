@@ -52,7 +52,9 @@ Machine-checked models of Wvlet behavior where example-based tests sample poorly
   that can run them, cutting each maximal single-connector subtree into a remote part, and
   inlining a small join input into the other input's remote part (small-side shipping) keep the
   statement's rows, NULLs included; a shipped join runs in its part, and only rows allowed to
-  leave their site ship.
+  leave their site ship; and aggregating one input of an inner join first (eager partial
+  aggregation, `FederationAggregation`), grouped by that input's join and grouping keys, keeps
+  every group's `sum`, `count`, `min`, `max`, and `avg`.
 
 Lean cannot verify Scala directly: a proof covers the code only as far as the replayed
 fixtures agree with it.
@@ -154,6 +156,7 @@ lake exe federation-pushdown-traces # regenerate the federated pushdown conforma
 | `WvletFormal/Federation/Split.lean` | `side`: where the federated pass moves a conjunct over a join (an inner join's left or right input, the left input of a LEFT, semi, or anti join when it reads only that input, else above); `Plan`: scans, filters, joins, and remote parts; `pushdown`: merges stacked filters and splits each filter over a join into its inputs, recursively | `inner_right`: a conjunct over the right columns moves into an inner join's right input (the left, LEFT, semi, and anti cases reuse `Pushdown`'s `inner_left`, `left_left`, `semi_left`, `anti_left`); `split_sound`: splitting all conjuncts of a filter keeps the rows, for every pair of inputs and ON condition, NULLs included; `pushdown_sound`: so does the pass over a whole plan whose join inputs have disjoint columns |
 | `WvletFormal/Federation/Cut.lean` | `leafSite`: a qualified table's connector, an unqualified table's active connector, the engine for source-connector tables, imported databases, engine tables, `values`, and files; `label`: a node's site when its inputs share it and the site runs the node (`portable` conditions, inner, LEFT, semi, and anti joins on a SQL connector; anything on the engine), else `mixed`; `cut`: each maximal subtree with a SQL connector's site becomes a remote part; `federate`: `pushdown`, then `cut` | `cut_sound`, `federate_sound`: the federated plan has the statement's rows; `cut_root`: a statement on one SQL connector is sent whole; `cut_maximal`, `federate_maximal`: every node outside the remote parts is mixed, each part is one SQL connector's subtree, and every other leaf is under a subtree with the engine's site |
 | `WvletFormal/Federation/Ship.lean` | `ship`: bottom-up, a join's right input (inner, LEFT, semi, anti), else its left input (inner, semi, anti), becomes `Plan.ship s c` when the other input runs on SQL connector `s`, `s` runs the join, the input runs whole on another site, its rows may leave their sites (`ships`: engine rows always, a source's or connector's only with `shipRows`), and they fit; `federateShipping`: `pushdown`, `ship`, then `cut` | `ship_sound`, `federateShipping_sound`: shipping keeps the rows; `label_shipJoin_left`, `label_shipJoin_right`: a shipped join runs on the receiving site; `federateShipping_maximal`: the cut stays maximal; `ship_allowed`: every shipment holds only rows allowed to leave their sites |
+| `WvletFormal/Federation/Eager.lean` | `Monoid` and `Agg`: a decomposable aggregate as a commutative monoid with a value per row; `partialAgg`: one representative row and folded value per key; `eagerLeft`/`eagerRight`: the partial rows joined with the other input; `eagerSide`: which input to aggregate first and its keys (inner joins with `group by`, decomposable aggregates over one input, a condition reading no other column of it) | `regroup`: folding each row's value as often as its key says equals folding each partial value as often; `eager_left`, `eager_right`: every group's aggregate is kept, NULLs included; `groups_left`, `groups_right`: the eager plan has rows in exactly the join's groups; `eagerSide_left`, `eagerSide_right`: `eagerSide`'s choice meets their conditions |
 | `WvletFormal/Federation/Traces.lean`, `FederationPushdownTraces.lean` | — | exports the federated pushdown conformance fixture |
 
 ## Keeping the model and the code in sync
@@ -322,13 +325,16 @@ behavior as traces:
   fixture's ON conditions and conjuncts) with its side and rows; 12 statements with the plan
   after filter movement, the root's label, the cut plan, and the rows; and 11 shipping statements
   (`right` allows `shipRows`, at most 3 rows fit) with the plan after filter movement and
-  shipping, its cut, the row count of every join input, and the rows.
+  shipping, its cut, the row count of every join input, and the rows; and 12 aggregations over a
+  join of `l` and `r` with the input `eagerSide` aggregates first, its keys, and the rows with and
+  without eager aggregation.
   `FederationPushdownConformanceTest` (runnerJVM) checks the fixture's shape (every scan names a
   table, every remote part reads only its own connector's tables, row widths match the columns),
   replays each single-conjunct case against `FederationPushdown.side`, and replays filter movement
   and the cut of each statement against `FederationPushdown.pushFilters` and `FederationSplit.cut`,
   and shipping and the cut of each shipping statement against `FederationShipping.ship` (the
-  runner has no semi or anti join node, so the 3 statements with one are skipped).
+  runner has no semi or anti join node, so the 3 statements with one are skipped), and the input
+  and keys of each aggregation against `FederationAggregation.plan`.
 - The `Formal` workflow checks the proofs and fails when a committed fixture is stale.
 
 When you change an activity state transition, a coercion rule in `TypeInference`, an operator
@@ -509,7 +515,8 @@ The model proves today's behavior. These are left for follow-ups:
 
 ## Known gaps of the federated pushdown model
 
-- Partial aggregation below a cross-connector join and small-side shipping are not modeled yet; they come with their PRs.
+- Eager aggregation is modeled over one join of two inputs with one aggregate at a time (several aggregates are one product monoid); the runner looks through a tree of inner joins and filters, treating the rest of the tree as the other input, and keeps the conditions above the aggregated input over its keys. Which partial aggregations are worth pushing (estimates) is outside the model.
+- The model's partial row keeps all columns of its representative; the runner's keeps only the keys, which is all the conditions, grouping, and items above read.
 - Which expressions a connector runs with the engine's meaning (`portable`) is a parameter: dialect semantics (NaN, collation, decimal scale, time zones) are the correctness rules' and the cross-engine conformance suite's.
 - Projections, limits, sorts, aggregations, unions, and column pruning inside a part are not modeled; the plan has scans, filters, joins, and remote parts only.
 - A conjunct that reads both inputs of an inner join stays above, and LEFT joins stay LEFT: the engine's `PushDownFilters` (its own model) handles both after the cut.

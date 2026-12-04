@@ -34,7 +34,7 @@ A statement may read tables of several connectors of the active profile: the in-
 
 ## Pushdown
 
-`FederationParts.split` runs three passes before and after the cut. Each is a runner-side `FederationOptions` toggle, all on by default, turned off by name in the `wvlet.federation.disabled` system property or the `WVLET_FEDERATION_DISABLED` environment variable (comma-separated), or by `QueryExecutor.setFederationOptions`:
+`FederationParts.split` runs four passes before and after the cut. Each is a runner-side `FederationOptions` toggle, all on by default, turned off by name in the `wvlet.federation.disabled` system property or the `WVLET_FEDERATION_DISABLED` environment variable (comma-separated), or by `QueryExecutor.setFederationOptions`:
 
 | Toggle | What it does |
 | --- | --- |
@@ -43,8 +43,22 @@ A statement may read tables of several connectors of the active profile: the in-
 | `federation_limit_pushdown` | A `limit` runs inside the part below it. A `limit` over a cross-connector join, and an `order by` (NULL ordering differs between dialects), stay on the engine. |
 | `federation_remote_stats` | Each part's connector estimates its rows (see [Estimates](#estimates)). Off, every part is unknown to the engine and the guard counts rows only as they arrive. |
 | `federation_ship_small_side` | Small-side shipping (below): a small join input from another site is inlined into the other input's part as typed `VALUES`. Off, the engine joins it. |
+| `federation_partial_agg` | `FederationAggregation` runs a partial aggregation of one input of a cross-connector join inside its part, when estimates say it shrinks the rows read (see [Partial aggregation](#partial-aggregation)). Off, aggregations over parts of several connectors run whole on the engine. |
 
-Changing which way a conjunct moves updates the Lean model first; `FederationPushdownConformanceTest` replays the model's single-conjunct sides, filter movement, and cut against the runner.
+Changing which way a conjunct moves, or when a partial aggregation is pushed, updates the Lean model first; `FederationPushdownConformanceTest` replays the model's single-conjunct sides, filter movement, cut, and eager aggregation cases against the runner.
+
+### Partial aggregation
+
+`FederationAggregation` follows `formal/WvletFormal/Federation/Eager.lean` (`eagerSide`, proved by `eager_left`/`eager_right` and `groups_left`/`groups_right`). It runs after small-side shipping and before the cut:
+
+- A join that shipping moved into a part runs there, so no partial aggregation applies below it; when the shipped input turns out not to fit at run time, the engine joins without a partial aggregation.
+
+- It applies to a `group by` with a `select` or `agg` over inner joins and filters whose inputs sit on several sites. It aggregates first the one input that runs whole on a SQL connector and that every aggregate reads, grouped by that input's columns that the join conditions compare with `=` and that the grouping keys and select items read. The engine folds the partial values: sums and partial counts are summed, minimums and maximums kept, and `avg` divides the sum of partial sums by the sum of partial counts as a double, as the engine's `avg` returns.
+- Nothing is pushed for `count(distinct)` or any other function, an aggregate reading another input, only `count(*)`, an outer or asof join between the aggregation and the input, no `group by` or no column of the input to group by (an aggregate without keys has one row even over no rows), a column read through a nested qualifier such as `o.addr.city`, or a condition, outside an `=` between columns, reading a column of the input that isn't a key. A subquery in a condition reads the input only through names its own relations don't have.
+- The partial aggregation must run whole on the input's connector (portable keys, `sum` of exact numbers, and so on, as above). Partial sums of decimal arithmetic are read as `decimal(38, s)` with the scale the connector computes (a product adds its operands' scales), so the text rows are parsed without rounding; anything else is not summed partially.
+- It is pushed when the part's estimate (`PartEstimator`, `QueryExecutor.setPartEstimator`) puts its groups at most half its rows; with no estimate, only on Trino and Snowflake, where every fetched row costs more than grouping it there. The default estimator knows nothing yet: [Estimates](#estimates) gives a part's rows but not the partial's groups, so DuckDB parts aren't aggregated yet; `FederationConformanceSuite` sets an estimator that always pushes.
+- Rewritten select items keep their names, including the expression-text names of unnamed items (q18's `l_quantity.sum`).
+- In TPC-H tiny split across connectors, the rows read from the parts drop from 39,883 to 15,900 in q3, from 17,038 to 8,654 in q10, and from 136,850 to 91,675 in q18 (lineitem is summed per order); the suite asserts the drop.
 
 ### Portable expressions
 
@@ -105,7 +119,7 @@ Everything else stays on the engine: floating-point comparisons (NaN), `char` co
 ## Conformance
 
 - `FederationConformanceTest` (runner JVM) runs TPC-H q1–q22 and a type matrix (decimal(38,10) sums, timestamps, timestamptz as output, NULL keys in joins and `not in`, empty parts, `limit` over a join) split across two DuckDB connectors and an imported L-Store database, with the engine active and with a DuckDB connector active, and compares each with the same query on one DuckDB connector holding every table. Its `dims` connector sets `shipRows: true`, so its small tables ship into `facts` parts. It also checks that queries reading several sites federate and one-site queries run whole.
-- A change to placement, the cut, or what a part runs must keep it passing. A federation toggle has a subclass of `FederationConformanceSuite` passing `options` with it off (`FederationConformanceNo*Test`), so the suite runs with each one off. Its last test checks that TPC-H q3, q5, and q10 parts carry their filters and only the columns read, and that a `limit` under a join runs in its part.
+- A change to placement, the cut, or what a part runs must keep it passing. A federation toggle has a subclass of `FederationConformanceSuite` passing `options` with it off (`FederationConformanceNo*Test`), so the suite runs with each one off. Its pushdown tests check that TPC-H q3, q5, and q10 parts carry their filters and only the columns read, that a `limit` under a join runs in its part, that q3, q10, and q18 read fewer rows with partial aggregation, and that aggregations that don't decompose over one input stay on the engine.
 
 ## Correctness rules
 
@@ -118,7 +132,7 @@ These decide what may be pushed into a part; they bind from the first pushdown c
 | Collation | String `<`, `>`, and `order by` push only to byte-collation sites (DuckDB, Trino). |
 | NULL | `not in` pushes only when NULL can't appear; outer-join filters move only to the preserved side. |
 | NaN | Floating-point comparisons stay on the engine. |
-| Aggregates | `count(distinct)` pushes only when its whole input is one part. |
+| Aggregates | `count(distinct)` pushes only when its whole input is one part. A partial aggregation pushes only decomposable aggregates of one input of inner joins, grouped by every column of it read above. |
 | Snapshot | No shared snapshot: each part is one remote query, and two parts on one connector may see two versions of a table. |
 | Limits | A pushed `limit` without `order by` may return other rows than one engine would. |
 | Identifiers | Part SQL takes table names from catalog metadata, quoted by the target dialect's rules. |

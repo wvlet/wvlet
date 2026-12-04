@@ -61,6 +61,8 @@ abstract class FederationConformanceSuite(
   private val provider = ConnectorProvider(workEnv)
   private val executor = QueryExecutor(provider, profile, workEnv)
   executor.setFederationOptions(options)
+  // DuckDB connectors have no estimates yet: every partial aggregation counts as worth pushing
+  executor.setPartEstimator((_, _, _) => Some(PartEstimate(rows = 2, groups = 1)))
   private val threads = ThreadManager()
   private val runner  = WvletScriptRunner(
     workEnv,
@@ -369,6 +371,10 @@ abstract class FederationConformanceSuite(
 
   private def on(o: FederationOption): Boolean = options.isEnabled(o)
 
+  // A filter left above a join reads columns that a partial aggregation would group away
+  private def partialAgg: Boolean =
+    on(FederationOption.PartialAgg) && on(FederationOption.FilterPushdown)
+
   test("should push filters, columns, and limits of TPC-H queries into their parts") {
     def partsOfQuery(name: String) = partsOf(qualified(tpchQueries.find(_._1 == name).get._2))
     def part(parts: Seq[(String, String)], table: String): String = parts
@@ -406,7 +412,10 @@ abstract class FederationConformanceSuite(
     )
     // With filters on the engine, a part also returns the columns they read
     columns.foreach { (parts, table, select) =>
-      if on(FederationOption.ColumnPruning) then
+      if table == "lineitem" && partialAgg then
+        // q3 sums lineitem's columns per order inside its part
+        part(parts, table) shouldContain "group by lineitem.l_orderkey"
+      else if on(FederationOption.ColumnPruning) then
         part(parts, table) shouldContain select
       else
         part(parts, table) shouldContain "select *"
@@ -458,6 +467,97 @@ abstract class FederationConformanceSuite(
     }
   }
 
+  /** The rows a federated query's parts return, counted on their connectors */
+  private def fetchedRows(q: String): Long =
+    partsOf(q)
+      .map { (site, sql) =>
+        connector(site).runQuery(s"select count(*) from (${sql}) as _wv_rows") { rs =>
+          rs.next()
+          rs.getLong(1)
+        }
+      }
+      .sum
+
+  private def withDisabled[A](option: FederationOption)(body: => A): A =
+    executor.setFederationOptions(options.withDisabled(option))
+    try body
+    finally executor.setFederationOptions(options)
+
+  private def withoutPartialAgg[A](body: => A): A = withDisabled(FederationOption.PartialAgg)(body)
+
+  test("should aggregate TPC-H q3, q10, and q18 partially in their parts") {
+    Seq("q3", "q10", "q18").foreach { name =>
+      val q      = qualified(tpchQueries.find(_._1 == name).get._2)
+      val parts  = partsOf(q)
+      val before = withoutPartialAgg(fetchedRows(q))
+      val after  = fetchedRows(q)
+      // Unnamed aggregate items (q18's l_quantity.sum) keep their column names
+      rowsOf(q).schema.fields.map(_.name.name) shouldBe
+        withoutPartialAgg(rowsOf(q)).schema.fields.map(_.name.name)
+      debug(s"${name}: ${before} -> ${after} rows\n${parts.mkString("\n")}")
+      if partialAgg then
+        parts.exists((_, sql) => sql.contains("group by")) shouldBe true
+        if after >= before then
+          fail(s"${name}: partial aggregation fetched ${after} rows, not fewer than ${before}")
+      else if !on(FederationOption.PartialAgg) then
+        after shouldBe before
+    }
+  }
+
+  test("should keep aggregations that don't decompose over one input on the engine") {
+    // count(distinct), aggregates reading both inputs, an outer join, a condition on an ungrouped
+    // column, and no group by
+    val queries =
+      Seq("o.o_totalprice.count_distinct", "o.o_totalprice.sum, c.c_acctbal.sum").map { aggs =>
+        s"""from facts.orders as o
+         |join dims.customer as c on o.o_custkey = c.c_custkey
+         |group by c.c_mktsegment
+         |select c.c_mktsegment, ${aggs}""".stripMargin
+      } ++
+        Seq(
+          """from dims.customer as c
+        |left join facts.orders as o on o.o_custkey = c.c_custkey
+        |group by c.c_mktsegment
+        |select c.c_mktsegment, o.o_totalprice.sum""".stripMargin,
+          """from facts.orders as o
+        |join dims.customer as c on o.o_custkey = c.c_custkey and o.o_totalprice > c.c_acctbal
+        |group by c.c_mktsegment
+        |select c.c_mktsegment, o.o_totalprice.sum""".stripMargin,
+          """from facts.orders as o
+        |join dims.customer as c on o.o_custkey = c.c_custkey
+        |select total = o.o_totalprice.sum""".stripMargin
+        )
+    queries.foreach { q =>
+      partsOf(q).foreach((_, sql) => sql shouldNotContain "group by")
+      assertSameRows(q, q, q.replace("facts.", "").replace("dims.", ""))
+    }
+  }
+
+  test("should fold partial sums, counts, minimums, maximums, and averages") {
+    // Shipping customer would move the join into the orders part, leaving no join to aggregate below
+    eachActive { _ =>
+      withDisabled(FederationOption.ShipSmallSide) {
+        val q =
+          """from facts.orders as o
+          |join dims.customer as c on o.o_custkey = c.c_custkey
+          |where o.o_orderdate < '1994-01-01'::date
+          |group by c.c_mktsegment
+          |select c.c_mktsegment, s = o.o_totalprice.sum, n = o.o_comment.count, cnt = _.count,
+          |  lo = o.o_orderdate.min, hi = o.o_totalprice.max, mean = o.o_totalprice.avg,
+          |  k = o.o_shippriority.avg
+          |order by c_mktsegment""".stripMargin
+        if partialAgg then
+          partsOf(q).exists((_, sql) => sql.contains("group by")) shouldBe true
+        assertSameRows(
+          "partial aggregates",
+          q,
+          q.replace("facts.", "").replace("dims.", ""),
+          ordered = true
+        )
+      }
+    }
+  }
+
 end FederationConformanceSuite
 
 /** The suite with every federation option at its default */
@@ -491,6 +591,12 @@ class FederationConformanceNoLimitPushdownTest
 class FederationConformanceNoRemoteStatsTest
     extends FederationConformanceSuite(options =
       FederationOptions().withDisabled(FederationOption.RemoteStats)
+    )
+
+/** The suite with aggregations staying on the engine */
+class FederationConformanceNoPartialAggTest
+    extends FederationConformanceSuite(options =
+      FederationOptions().withDisabled(FederationOption.PartialAgg)
     )
 
 object FederationConformance:

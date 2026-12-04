@@ -54,9 +54,9 @@ case class FederationPart(site: String, body: Relation, fields: Seq[NamedType])
 
 /**
   * Splits a federated statement into remote parts and the plan the wvlet engine runs over them:
-  * filter movement ([[FederationPushdown]]), small-side shipping ([[FederationShipping]]), the cut
-  * ([[FederationSplit]]), then column pruning, which makes each part select only the columns the
-  * rest of the statement reads.
+  * filter movement ([[FederationPushdown]]), small-side shipping ([[FederationShipping]]), partial
+  * aggregation ([[FederationAggregation]]), the cut ([[FederationSplit]]), then column pruning,
+  * which makes each part select only the columns the rest of the statement reads.
   *
   * A part of one table (under filters and limits) is read on the engine under that table's alias. A
   * part joining several tables of its connector returns their columns under distinct names, and the
@@ -105,12 +105,14 @@ object FederationParts:
     // A join may run in a part only when the names it qualifies columns by name nothing else in
     // the statement, so that the references above it can be rewritten
     val declared = scala.collection.mutable.Map.empty[String, Int].withDefaultValue(0)
-    moved.traverse {
-      case a: AliasedRelation =>
-        declared(a.alias.leafName) += 1
-      case t: TableScan =>
-        declared(t.name.name) += 1
-    }
+    def countDeclared(p: LogicalPlan): Unit =
+      declared.clear()
+      p.traverse {
+        case a: AliasedRelation =>
+          declared(a.alias.leafName) += 1
+        case t: TableScan =>
+          declared(t.name.name) += 1
+      }
     def joinable(j: Join): Boolean =
       FederationPushdown.sources(j).exists(_.forall((q, _) => declared(q) == 1)) &&
         List(j.left, j.right).forall(joinInput(_).isDefined)
@@ -121,6 +123,7 @@ object FederationParts:
       joinable = j => sites.joinable(j) && joinable(j)
     )
 
+    countDeclared(moved)
     val (shipped, shippedRules) =
       shipper match
         case Some(s) if options.isEnabled(FederationOption.ShipSmallSide) =>
@@ -129,9 +132,28 @@ object FederationParts:
         case _ =>
           (moved, rules)
 
+    val aggregated =
+      if options.isEnabled(FederationOption.PartialAgg) then
+        val label  = FederationSplit.labeler(shippedRules)
+        val pushed =
+          FederationAggregation.pushPartialAggregations(
+            shipped,
+            r =>
+              label(r) match
+                case FederationSplit.Label.Site(s) if s != FederationSplit.engine =>
+                  Some(s)
+                case _ =>
+                  None
+          )(sites.partialAgg)
+        // A partial aggregation declares its input's name again
+        countDeclared(pushed)
+        pushed
+      else
+        shipped
+
     val fragments = IdentityHashMap[LogicalPlan, (String, Relation)]()
     val cut       =
-      FederationSplit.cut(shipped, shippedRules) { (site, fragment) =>
+      FederationSplit.cut(aggregated, shippedRules) { (site, fragment) =>
         val placeholder = Values(Nil, EmptyRelationType, fragment.span)
         fragments.put(placeholder, (site, fragment))
         placeholder
