@@ -91,7 +91,7 @@ In SQL files, write `FOR VERSION AS OF`:
 select * from orders FOR VERSION AS OF 120
 ```
 
-To find a version, read the database's own catalog. `tables`, `columns`, `partitions`, `snapshots`, and `commits` take `at version` too; `catalogs` and `branches` always show the session's current state:
+To find a version, read the database's own catalog. `tables`, `columns`, `partitions`, `partition_stats`, `snapshots`, and `commits` take `at version` too; `catalogs` and `branches` always show the session's current state:
 
 | Table | Lists |
 | --- | --- |
@@ -99,6 +99,7 @@ To find a version, read the database's own catalog. `tables`, `columns`, `partit
 | `system.tables` | Tables, with each one's latest `version` and `row_count` |
 | `system.columns` | Columns of each table |
 | `system.partitions` | Data files of each table |
+| `system.partition_stats` | Min, max, and null count of each column of each data file |
 | `system.snapshots` | Named snapshots |
 | `system.catalogs` | Imported databases, with their path, version, and whether each is current |
 | `system.branches` | Branches (also `show branches`) |
@@ -170,7 +171,7 @@ transaction {
 
 - Statements in the block read the database as of the version the block started on, plus the block's own writes. Other sessions see none of them until the block ends.
 - A failed `test` or an error discards every write of the block. This is the write-audit-publish pattern: put the checks at the end of the block.
-- If another session commits a conflicting change first, for example a `save to` of the same table, the block runs again on the new version, up to 3 times, before it reports `COMMIT_CONFLICT`. An `append to` conflicts only with a dropped table.
+- If another session commits a conflicting change first, for example a `save to` of the same table, the block runs again on the new version, up to 3 times, before it reports `COMMIT_CONFLICT`. An `append to` conflicts only with a dropped table. A `delete` or a keyed `append to` conflicts with a concurrent append only when the appended files can hold rows it changes, by their column statistics.
 - A block writes to one L-Store database, and blocks don't nest. `import database '<path>'`, `create database`, `use database x` (or `use x`), and `create snapshot` can't run inside a block.
 
 In SQL files, write `BEGIN; … COMMIT;`, or end with `ROLLBACK;` to discard the writes.
@@ -218,6 +219,17 @@ The rule: `import` gives a name, `use` switches to a name that exists, and versi
 - While Trino or Snowflake is active, `import` and `create database` open the database on the profile's wvlet engine (its `wvlet` connector, or a default one). A query that reads only `<alias>.main.<table>` runs there, and one that joins those tables with the active connector's tables runs as a [federated query](../usage/federated-queries.md).
 - `use database`, writes, and snapshots of an imported database need the wvlet engine to be the active connector.
 - `wvlet run` runs `transaction` blocks only on the wvlet engine.
+
+## File statistics
+
+The database records the min, max, and null count of each column of every data file it writes. A query with a filter reads only the files whose values can match, without opening the others, and `explain` shows how many it kept (`catalog files: 1 of 3`). To see the statistics:
+
+```wvlet
+from system.partition_stats
+where column_name = 'order_date'
+```
+
+Files written before the database kept statistics are always read.
 
 ## Limits
 
