@@ -1420,7 +1420,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
 
         val sql = wl(body, "order by name")
         selectExpr(sql)
-      case s: Show if s.showType == ShowType.catalogs =>
+      case s: Show if s.showType == ShowType.catalogs || s.showType == ShowType.databases =>
         val baseQuery = List(
           group(wl("select distinct", "catalog_name as name")),
           group(wl("from", "information_schema.schemata"))

@@ -32,8 +32,8 @@ test _.rows should be [['Keyboard'], ['Laptop']]
 
 Column types can be declared: `val users(id: int, name: string, active: boolean) = [...]`.
 
-Catalog discovery: `show tables`, `show tables in sales`, `show schemas`, `show catalogs`,
-`show models`, `describe orders`, `explain from orders`.
+Catalog discovery: `show tables`, `show tables in sales`, `show schemas`, `show catalogs`
+(also `show databases`), `show models`, `describe orders`, `explain from orders`.
 
 ## Filtering and selection
 
@@ -293,7 +293,8 @@ import 'data/prod' as prod                 -- name a database by path
 create database 'scratch' as dev           -- a new database
 create database 'scratch' as dev if not exists  -- create, or open the one there
 from prod.main.orders
-save to dev.main.orders_copy
+save to dev.orders_copy                    -- dev.orders_copy = dev.main.orders_copy
+show tables in prod                        -- also show databases, show schemas
 use database prod                          -- prod is now current: `orders` = prod.main.orders
 
 create branch exp                          -- fork the database, no copy (at version N too)

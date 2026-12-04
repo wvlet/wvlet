@@ -1337,7 +1337,7 @@ case class Show(showType: ShowType, inExpr: NameExpr, likePattern: Option[Expres
             NamedType(Name.termName("name"), DataType.StringType)
           )
         )
-      case ShowType.catalogs =>
+      case ShowType.catalogs | ShowType.databases =>
         SchemaType(
           parent = None,
           typeName = Name.typeName("catalog"),

@@ -249,6 +249,48 @@ class LogDatabaseTest extends UniTest:
     finally java.nio.file.Files.deleteIfExists(file)
   }
 
+  test("name a database's tables <alias>.<table> and list databases with show") {
+    withEngine { e =>
+      e.query(s"create database '${newWarehouse()}' as mydb")
+      e.query("from [[1], [2]] as t(id)\nsave to mydb.lineitem")
+      rows(e, "from system.catalogs\nselect alias, version") shouldBe Seq(Seq("mydb", 1L))
+      rows(e, "from mydb.lineitem\nagg _.count as n") shouldBe Seq(Seq(2L))
+      rows(e, "from mydb.main.lineitem\nagg _.count as n") shouldBe Seq(Seq(2L))
+      e.query("from [[1]] as t(id)\nsave to own")
+
+      rows(e, "show catalogs") shouldBe Seq(Seq("wvlet"), Seq("mydb"))
+      rows(e, "show databases") shouldBe Seq(Seq("wvlet"), Seq("mydb"))
+      rows(e, "show schemas") shouldBe Seq(Seq("wvlet", "main"), Seq("mydb", "main"))
+      rows(e, "show schemas in mydb") shouldBe Seq(Seq("mydb", "main"))
+      rows(e, "show tables in mydb") shouldBe Seq(Seq("lineitem"))
+      rows(e, "show tables in mydb.main") shouldBe Seq(Seq("lineitem"))
+      rows(e, "show tables") shouldBe Seq(Seq("own"))
+      // After `use`, show tables lists the current database
+      e.query("use mydb")
+      rows(e, "show tables") shouldBe Seq(Seq("lineitem"))
+      rows(e, "from mydb.lineitem\nagg _.count as n") shouldBe Seq(Seq(2L))
+      e.query("use database wvlet")
+      rows(e, "show tables in wvlet.main") shouldBe Seq(Seq("own"))
+    }
+  }
+
+  test("refuse a database alias and a schema of the same name") {
+    withEngine { e =>
+      e.query("create schema s1")
+      intercept[WvletLangException] {
+        e.query(s"create database '${newWarehouse()}' as s1")
+      }.getMessage shouldContain "names a schema of connector"
+      // The connector's default schema too, or `main.t` would read the database
+      intercept[WvletLangException] {
+        e.query(s"create database '${newWarehouse()}' as main")
+      }.getMessage shouldContain "names a schema of connector"
+      e.query(s"create database '${newWarehouse()}' as mydb")
+      intercept[WvletLangException] {
+        e.query("create schema mydb")
+      }.getMessage shouldContain "would hide database mydb"
+    }
+  }
+
   test("name versions with snapshots, clone tables, and query the catalog's relations") {
     val w = newWarehouse()
     run(
