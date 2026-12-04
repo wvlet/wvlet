@@ -1064,7 +1064,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           // Wrap with a SELECT statement
           val d = selectAll(r, block)
           d
-      case r: RawSQL if block.isEmpty && sc.isNested =>
+      case r: RawSQL if block.isEmpty && sc.inFromClause =>
         indentedParen(expr(r.sqlExpr))
       case r: RawSQL =>
         selectExpr(expr(r.sqlExpr))

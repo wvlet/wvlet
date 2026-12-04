@@ -199,7 +199,6 @@ object FederationParts:
     else
       replaced
         .transformUpExpressions {
-          // Output columns keep the names they have on one engine, not the part alias
           case c: SingleColumn if c.nameExpr.isEmpty =>
             renamed(c.expr).fold(c)(n => c.copy(nameExpr = UnquotedIdentifier(n, c.span)))
           case k: UnresolvedGroupingKey if k.name.isEmpty =>
