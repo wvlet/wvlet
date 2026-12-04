@@ -24,6 +24,7 @@ import wvlet.lang.connector.duckdb.DuckDBConnector
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.catalog.KeyFilter
 import wvlet.lang.engine.catalog.ScanSpec
+import wvlet.lang.engine.catalog.StringKeyFilter
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.model.DataType
@@ -35,9 +36,9 @@ import wvlet.lang.model.plan.Relation
 import wvlet.uni.test.UniTest
 
 /**
-  * Build keys of engine hash joins sent to remote probe parts (`remote_key_filters`): a 10-row part
-  * on one DuckDB database joins a 60K-row part on another, and the probe part's query lists the
-  * build's keys
+  * Build keys of engine hash joins sent to remote probe parts (`remote_key_filters`, and
+  * `remote_string_key_filters` for string keys): a 10-row part on one DuckDB database joins a
+  * 60K-row part on another, and the probe part's query lists the build's keys
   */
 class RemoteKeyFilterTest extends UniTest:
 
@@ -49,13 +50,13 @@ class RemoteKeyFilterTest extends UniTest:
     factsDb.close()
 
   dimsDb.execute(
-    "create table dims as select range * 7 as k, date '2020-01-01' + range::int as d " +
-      "from range(10)"
+    "create table dims as select range * 7 as k, date '2020-01-01' + range::int as d, " +
+      "'ユーザー''\\' || (range * 7) as s from range(10)"
   )
 
   factsDb.execute(
     "create table facts as select range % 100 as k, date '2020-01-01' + (range % 365)::int as d, " +
-      "range as v from range(60000)"
+      "range as v, 'ユーザー''\\' || (range % 100) as s from range(60000)"
   )
 
   private val compiler = Compiler(
@@ -81,34 +82,44 @@ class RemoteKeyFilterTest extends UniTest:
   )
 
   /**
-    * Run `query` over `dims` and `facts` parts on an engine with `remote_key_filters` on or off,
-    * and return its rows with the rows read from `facts`
+    * Run `query` over `dims` and `facts` parts on an engine with `toggle` on or off, and return its
+    * rows with the rows read from `facts`
     */
-  private def run(query: String, keyFilters: Boolean, dimsRows: Long = 10): (Seq[Seq[Any]], Long) =
+  private def run(
+      query: String,
+      keyFilters: Boolean,
+      dimsRows: Long = 10,
+      toggle: Optimization = Optimization.RemoteKeyFilters
+  ): (Seq[Seq[Any]], Long) =
     val dimsBudget  = RemoteRowBudget("dims", Long.MaxValue)
     val factsBudget = RemoteRowBudget("facts", Long.MaxValue)
     val options     =
       if keyFilters then
         OptimizerOptions()
       else
-        OptimizerOptions().withDisabled(Optimization.RemoteKeyFilters)
+        OptimizerOptions().withDisabled(toggle)
     val engine = WvletEngine().withOptimizer(options)
     val dims   = part(
       dimsDb,
       "dims",
-      "select k, d from dims",
-      Seq(field("k", DataType.LongType), field("d", DataType.DateType)),
+      "select k, d, s from dims",
+      Seq(
+        field("k", DataType.LongType),
+        field("d", DataType.DateType),
+        field("s", DataType.StringType)
+      ),
       dimsRows,
       dimsBudget
     )
     val facts = part(
       factsDb,
       "facts",
-      "select k, d, v from facts",
+      "select k, d, v, s from facts",
       Seq(
         field("k", DataType.LongType),
         field("d", DataType.DateType),
-        field("v", DataType.LongType)
+        field("v", DataType.LongType),
+        field("s", DataType.StringType)
       ),
       60000,
       factsBudget
@@ -164,6 +175,31 @@ class RemoteKeyFilterTest extends UniTest:
     readOn < 60000 shouldBe true
   }
 
+  private val byString =
+    """from dims
+      |join facts on dims.s = facts.s
+      |agg n = _.count, total = facts.v.sum""".stripMargin
+
+  test("should read only the probe rows matching the build's string keys") {
+    val toggle         = Optimization.RemoteStringKeyFilters
+    val (on, readOn)   = run(byString, keyFilters = true, toggle = toggle)
+    val (off, readOff) = run(byString, keyFilters = false, toggle = toggle)
+    on shouldBe off
+    on.head.head shouldBe 6000
+    readOff shouldBe 60000
+    readOn shouldBe 6000
+  }
+
+  test("should send no string keys when the build isn't estimated small") {
+    val (_, read) = run(
+      byString,
+      keyFilters = true,
+      dimsRows = KeyFilter.MaxKeys + 1L,
+      toggle = Optimization.RemoteStringKeyFilters
+    )
+    read shouldBe 60000
+  }
+
   test("should start the probe query without the keys when the build isn't estimated small") {
     val (_, read) = run(byKey, keyFilters = true, dimsRows = KeyFilter.MaxKeys + 1L)
     read shouldBe 60000
@@ -173,11 +209,12 @@ class RemoteKeyFilterTest extends UniTest:
     val facts = part(
       factsDb,
       "facts",
-      "select k, d, v from facts",
+      "select k, d, v, s from facts",
       Seq(
         field("k", DataType.LongType),
         field("d", DataType.DateType),
-        field("v", DataType.LongType)
+        field("v", DataType.LongType),
+        field("s", DataType.StringType)
       ),
       60000,
       RemoteRowBudget("facts", Long.MaxValue)
@@ -185,15 +222,21 @@ class RemoteKeyFilterTest extends UniTest:
     facts.takesKeyFilters shouldBe true
     facts.canRowFilterOn("k") shouldBe true
     facts.canRowFilterOn("d") shouldBe true
+    facts.takesStringKeys("s") shouldBe true
+    facts.takesStringKeys("k") shouldBe false
     val listed = facts.scanQuery(
       "\"v\"",
-      ScanSpec(keyFilters =
-        Seq(KeyFilter("k", 1, 9, Some(IndexedSeq(1L, 5L, 9L))), KeyFilter("d", 18262, 18263, None))
+      ScanSpec(
+        keyFilters = Seq(
+          KeyFilter("k", 1, 9, Some(IndexedSeq(1L, 5L, 9L))),
+          KeyFilter("d", 18262, 18263, None)
+        ),
+        stringKeyFilters = Seq(StringKeyFilter("s", IndexedSeq("a'b", "c")))
       )
     )
     listed shouldBe
-      "select \"v\" from (select k, d, v from facts) as _wv_fragment where \"k\" in (1, 5, 9) and " +
-      "\"d\" between date '2020-01-01' and date '2020-01-02'"
+      "select \"v\" from (select k, d, v, s from facts) as _wv_fragment where \"k\" in (1, 5, 9) " +
+      "and \"d\" between date '2020-01-01' and date '2020-01-02' and \"s\" in ('a''b', 'c')"
     facts.close()
   }
 

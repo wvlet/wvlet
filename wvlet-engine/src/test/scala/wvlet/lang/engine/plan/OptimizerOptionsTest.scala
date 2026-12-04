@@ -144,6 +144,7 @@ class OptimizerOptionsTest extends UniTest:
         "row_join_filters",
         "build_side_join_filters",
         "remote_key_filters",
+        "remote_string_key_filters",
         "scan_join_row_filters",
         "join_row_filters_first",
         "unmatched_left_probe",

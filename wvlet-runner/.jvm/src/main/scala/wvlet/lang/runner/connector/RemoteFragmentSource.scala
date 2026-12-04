@@ -32,6 +32,7 @@ import wvlet.lang.engine.vector.Batch
 import wvlet.lang.engine.vector.Field
 import wvlet.lang.engine.vector.PType
 import wvlet.lang.engine.vector.Schema
+import wvlet.lang.model.DataType
 import wvlet.lang.model.DataType.NamedType
 import wvlet.uni.log.LogSupport
 
@@ -75,14 +76,15 @@ object RemoteFragmentSource:
           schemaFields.map(f => Field(f.name.name, StringRows.ptypeOf(f.dataType))).toIndexedSeq
         )
       )
+    val strings = stringColumns(schemaFields)
     source match
       case db: DBConnector =>
         val sql = s"select * from ${qualifiedName.map(quoted).mkString(".")}"
         db.sqlConnector match
           case Some(sc) =>
-            TrinoFragmentSource(name, db.name, sql, sc, declared)
+            TrinoFragmentSource(name, db.name, sql, sc, declared, stringColumns = strings)
           case None =>
-            JdbcFragmentSource(name, db.name, sql, db, declared)
+            JdbcFragmentSource(name, db.name, sql, db, declared, stringColumns = strings)
       case other =>
         other.catalog match
           case Some(catalog) =>
@@ -115,13 +117,30 @@ object RemoteFragmentSource:
           schemaFields.map(f => Field(f.name.name, StringRows.ptypeOf(f.dataType))).toIndexedSeq
         )
       )
+    val strings = stringColumns(schemaFields)
     source.sqlConnector match
       case Some(sc) =>
-        TrinoFragmentSource(name, source.name, sql, sc, declared, budget, estimate)
+        TrinoFragmentSource(name, source.name, sql, sc, declared, budget, estimate, strings)
       case None =>
-        JdbcFragmentSource(name, source.name, sql, source, declared, budget, estimate)
+        JdbcFragmentSource(name, source.name, sql, source, declared, budget, estimate, strings)
 
   private[connector] def quoted(identifier: String): String = KeyFilterSQL.quoted(identifier)
+
+  /**
+    * The columns declared as strings (varchar, char), which a scan may compare with string keys.
+    * Other types the engine reads as strings (uuid, json, timestamps with zones) are left out, as
+    * comparing them with a string literal may fail or differ on the connector
+    */
+  private def stringColumns(fields: Seq[NamedType]): Set[String] =
+    def isString(t: DataType): Boolean =
+      t match
+        case n: NamedType =>
+          isString(n.dataType)
+        case DataType.StringType | _: DataType.VarcharType | _: DataType.CharType =>
+          true
+        case _ =>
+          false
+    fields.filter(f => isString(f.dataType)).map(_.name.name).toSet
 
 end RemoteFragmentSource
 
@@ -153,12 +172,14 @@ case class OpenedFragment(batches: Iterator[Batch], handle: AutoCloseable, cance
   * fragment, so batches follow `schema` whatever order the connector returns. The build keys of
   * hash joins above ([[ScanSpec.keyFilters]], over integer and date columns) become a `where`
   * condition of the scan's query ([[KeyFilterSQL]]), so the connector returns only rows that may
-  * match
+  * match. So do string build keys ([[ScanSpec.stringKeyFilters]]) over `stringColumns`, the columns
+  * declared as strings
   */
 abstract class SqlFragmentSource(
     declared: Option[Schema],
     budget: Option[RemoteRowBudget],
-    estimate: () => RemoteEstimate
+    estimate: () => RemoteEstimate,
+    stringColumns: Set[String] = Set.empty
 ) extends RemoteFragmentSource
     with LogSupport:
 
@@ -175,6 +196,10 @@ abstract class SqlFragmentSource(
 
   override def canRowFilterOn(column: String): Boolean = keyTypeOf(column).isDefined
 
+  override def takesStringKeys(column: String): Boolean =
+    stringColumns.contains(column) && schema.names.contains(column) &&
+      schema(schema.names.indexOf(column)).ptype == PType.Str
+
   private def keyTypeOf(column: String): Option[KeyFilterSQL.KeyType] =
     schema.names.indexOf(column) match
       case -1 =>
@@ -190,13 +215,18 @@ abstract class SqlFragmentSource(
 
   /** The query of a scan selecting `selected` from the fragment, with the scan's key filters */
   private[connector] def scanQuery(selected: String, spec: ScanSpec): String =
-    val keys = spec
-      .keyFilters
-      .flatMap { k =>
-        keyTypeOf(k.column).flatMap(t =>
-          KeyFilterSQL.condition(k.column, t, k.min, k.max, k.keys, dialect)
-        )
-      }
+    val keys =
+      spec
+        .keyFilters
+        .flatMap { k =>
+          keyTypeOf(k.column).flatMap(t =>
+            KeyFilterSQL.condition(k.column, t, k.min, k.max, k.keys, dialect)
+          )
+        } ++
+        spec
+          .stringKeyFilters
+          .filter(k => takesStringKeys(k.column))
+          .flatMap(k => KeyFilterSQL.stringCondition(k.column, k.keys, dialect))
     val where =
       if keys.isEmpty then
         ""
@@ -297,8 +327,9 @@ class JdbcFragmentSource(
     db: DBConnector,
     declared: Option[Schema] = None,
     budget: Option[RemoteRowBudget] = None,
-    estimate: () => RemoteEstimate = () => RemoteEstimate.unknown
-) extends SqlFragmentSource(declared, budget, estimate):
+    estimate: () => RemoteEstimate = () => RemoteEstimate.unknown,
+    stringColumns: Set[String] = Set.empty
+) extends SqlFragmentSource(declared, budget, estimate, stringColumns):
 
   override protected def dialect: DBType = db.dbType
 
@@ -346,8 +377,9 @@ class TrinoFragmentSource(
     sc: SqlConnector,
     declared: Option[Schema] = None,
     budget: Option[RemoteRowBudget] = None,
-    estimate: () => RemoteEstimate = () => RemoteEstimate.unknown
-) extends SqlFragmentSource(declared, budget, estimate):
+    estimate: () => RemoteEstimate = () => RemoteEstimate.unknown,
+    stringColumns: Set[String] = Set.empty
+) extends SqlFragmentSource(declared, budget, estimate, stringColumns):
 
   private given QueryProgressMonitor = QueryProgressMonitor.noOp
 

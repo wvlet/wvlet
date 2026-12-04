@@ -43,7 +43,8 @@ import scala.collection.mutable
   * are built by row ranges as tasks of their own (`parallel_string_decode`). With
   * `plainStringBytes`, strings without a dictionary are held as their bytes ([[StrVec.ofBytes]]).
   * `keyFilters` are the build keys of hash joins above, given only to a source that
-  * [[TableSource.takesKeyFilters]]: like `filter`, the source may return rows they reject
+  * [[TableSource.takesKeyFilters]]: like `filter`, the source may return rows they reject, as may
+  * it for `stringKeyFilters`, the string build keys over columns it [[TableSource.takesStringKeys]]
   */
 case class ScanSpec(
     columns: Option[Seq[String]] = None,
@@ -56,7 +57,8 @@ case class ScanSpec(
     decodeRunner: Option[TaskRunner] = None,
     parallelStrings: Boolean = false,
     plainStringBytes: Boolean = false,
-    keyFilters: Seq[KeyFilter] = Nil
+    keyFilters: Seq[KeyFilter] = Nil,
+    stringKeyFilters: Seq[StringKeyFilter] = Nil
 )
 
 /**
@@ -70,6 +72,19 @@ case class KeyFilter(column: String, min: Long, max: Long, keys: Option[IndexedS
 object KeyFilter:
   /** Up to how many build keys a remote probe query lists in `in (...)` */
   val MaxKeys: Int = 10000
+
+  /**
+    * Up to how many bytes of UTF-8 text, counting each key's quotes and separator, a remote probe
+    * query lists as string keys: the inline limit of small-side shipping
+    */
+  val MaxStringBytes: Int = 256 * 1024
+
+/**
+  * The distinct non-NULL string build keys of a hash join over a string column of a probe scan, in
+  * ascending order: probe rows with other keys have no match. Only builds with at most
+  * [[KeyFilter.MaxKeys]] keys within [[KeyFilter.MaxStringBytes]] give one
+  */
+case class StringKeyFilter(column: String, keys: IndexedSeq[String])
 
 /** A readable table: its columns and a batch iterator over the requested columns */
 trait TableSource:
@@ -101,6 +116,13 @@ trait TableSource:
     * tests the rows it gets
     */
   def takesKeyFilters: Boolean = false
+
+  /**
+    * Whether `scan` reads fewer rows by [[ScanSpec.stringKeyFilters]] over this string column,
+    * comparing it with each key so that every row equal to a key is returned
+    * (`remote_string_key_filters`). Only for a source that [[takesKeyFilters]]
+    */
+  def takesStringKeys(column: String): Boolean = false
 
   /**
     * Whether `scan` uses `In` conjuncts of `spec.filter` over a set of keys to skip the parts (row

@@ -840,6 +840,15 @@ enum Optimization(val name: String):
   case RemoteKeyFilters extends Optimization("remote_key_filters")
 
   /**
+    * Like `remote_key_filters`, for string join keys: a small build's distinct keys (at most
+    * [[wvlet.lang.engine.catalog.KeyFilter.MaxKeys]] within
+    * [[wvlet.lang.engine.catalog.KeyFilter.MaxStringBytes]]) reach remote probe scans of string
+    * columns ([[wvlet.lang.engine.catalog.TableSource.takesStringKeys]]), which list them in `in
+    * ('...')`. Needs `runtime_join_filters`
+    */
+  case RemoteStringKeyFilters extends Optimization("remote_string_key_filters")
+
+  /**
     * Per-row runtime join filters expected to keep few rows of a single-file Parquet probe scan go
     * into its row filter as `In` conjuncts, so that uni decodes the other columns only for the rows
     * they accept, instead of decoding every row and dropping them after. Needs `row_join_filters`

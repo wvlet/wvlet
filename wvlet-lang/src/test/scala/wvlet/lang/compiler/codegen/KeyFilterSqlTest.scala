@@ -63,6 +63,45 @@ class KeyFilterSqlTest extends UniTest:
     KeyFilterSQL.condition("k", KeyType.Integer, 1, 2, None, DBType.Hive) shouldBe None
   }
 
+  test("should list string keys as quoted literals in each dialect") {
+    dialects.foreach { d =>
+      KeyFilterSQL.stringCondition("user_id", Seq("a", "b c"), d) shouldBe
+        Some("\"user_id\" in ('a', 'b c')")
+    }
+  }
+
+  test("should double single quotes in string keys in each dialect") {
+    dialects.foreach { d =>
+      KeyFilterSQL.stringCondition("k", Seq("it's", "''"), d) shouldBe
+        Some("\"k\" in ('it''s', '''''')")
+    }
+  }
+
+  test("should double backslashes in string keys only for Snowflake") {
+    // Snowflake reads backslash escapes in single-quoted strings; DuckDB and Trino don't
+    KeyFilterSQL.stringCondition("k", Seq("a\\b", "\\'"), DBType.Snowflake) shouldBe
+      Some("\"k\" in ('a\\\\b', '\\\\''')")
+    List(DBType.DuckDB, DBType.Trino).foreach { d =>
+      KeyFilterSQL.stringCondition("k", Seq("a\\b", "\\'"), d) shouldBe
+        Some("\"k\" in ('a\\b', '\\''')")
+    }
+  }
+
+  test("should keep non-ASCII and control characters in string keys") {
+    dialects.foreach { d =>
+      KeyFilterSQL.stringCondition("k", Seq("東京", "café", "😀", "a\nb\tc"), d) shouldBe
+        Some("\"k\" in ('東京', 'café', '😀', 'a\nb\tc')")
+    }
+  }
+
+  test("should add no string condition for no keys, NUL, lone surrogates, or other dialects") {
+    KeyFilterSQL.stringCondition("k", Nil, DBType.DuckDB) shouldBe None
+    KeyFilterSQL.stringCondition("k", Seq("a", "b\u0000"), DBType.Trino) shouldBe None
+    KeyFilterSQL.stringCondition("k", Seq("\ud83d"), DBType.Snowflake) shouldBe None
+    KeyFilterSQL.stringCondition("k", Seq("\ude00x"), DBType.DuckDB) shouldBe None
+    KeyFilterSQL.stringCondition("k", Seq("a"), DBType.Hive) shouldBe None
+  }
+
   test("should print days before and after the epoch") {
     KeyFilterSQL.isoDate(-1) shouldBe "1969-12-31"
     KeyFilterSQL.isoDate(-719528) shouldBe "0000-01-01"
