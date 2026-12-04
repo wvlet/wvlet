@@ -1014,6 +1014,14 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
     EngineTableRows.of(result, rowLimit)
 
   /**
+    * The first `keep` rows of a query as engine values; its `rowCount` counts rows up to `keep`, so
+    * a larger count means the query has more
+    */
+  def head(r: Relation, keep: Int)(using ctx: Context): wvlet.lang.engine.EngineResult = guarded(
+    queryEngine.executeHead(pinReads(r), keep, Some(keep.toLong))
+  )
+
+  /**
     * Run a write statement: `save to <table>`, `append to <table>` (plain and keyed), and `delete`
     * on the session's in-memory tables, which later queries read, and `save to` / `append to` a
     * data file path

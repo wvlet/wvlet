@@ -177,13 +177,15 @@ inductive Leaf where
   | engineLocal
   deriving DecidableEq, Repr
 
-/-- A plan of a federated statement. `remote s f` is a part the cut sends to site `s` whole. A join
-records the columns of its inputs, `L` and `R`. -/
+/-- A plan of a federated statement. `remote s f` is a part the cut sends to site `s` whole, and
+`ship s c` is the input `c`, evaluated first and inlined into site `s`'s query as `VALUES`
+(small-side shipping, `Ship.lean`). A join records the columns of its inputs, `L` and `R`. -/
 inductive Plan where
   | scan (leaf : Leaf) (rows : Rel)
   | filter (ps : List Cond) (c : Plan)
   | join (k : JoinKind) (L R : List Col) (on : Cond) (l r : Plan)
   | remote (s : Site) (f : Plan)
+  | ship (s : Site) (c : Plan)
 
 namespace Plan
 
@@ -194,12 +196,14 @@ def eval : Plan → Rel
   | .filter ps c => filters ps c.eval
   | .join k L _ on l r => Wvlet.Algebra.join k L on l.eval r.eval
   | .remote _ f => f.eval
+  | .ship _ c => c.eval
 
 def size : Plan → Nat
   | .scan .. => 1
   | .filter _ c => c.size + 1
   | .join _ _ _ _ l r => l.size + r.size + 1
   | .remote _ f => f.size + 1
+  | .ship _ c => c.size + 1
 
 /-- Every join's input columns are disjoint, as they are after the typer names each column. -/
 def WF : Plan → Prop
@@ -207,6 +211,7 @@ def WF : Plan → Prop
   | .filter _ c => c.WF
   | .join _ L R _ l r => (∀ c ∈ R, c ∉ L) ∧ l.WF ∧ r.WF
   | .remote _ f => f.WF
+  | .ship _ c => c.WF
 
 /-- The plan has no remote part yet: the input of the pass. -/
 def NoRemote : Plan → Prop
@@ -214,6 +219,7 @@ def NoRemote : Plan → Prop
   | .filter _ c => c.NoRemote
   | .join _ _ _ _ l r => l.NoRemote ∧ r.NoRemote
   | .remote .. => False
+  | .ship _ c => c.NoRemote
 
 end Plan
 
@@ -247,6 +253,7 @@ def pushdown : Plan → Plan
   | .join k L R on l r => .join k L R on (pushdown l) (pushdown r)
   | .remote s f => .remote s (pushdown f)
   | .scan leaf rows => .scan leaf rows
+  | .ship s c => .ship s c
 termination_by t => t.size
 decreasing_by
   all_goals simp only [Plan.size]
@@ -280,6 +287,7 @@ theorem pushdown_sound (t : Plan) (wf : t.WF) : (pushdown t).eval = t.eval := by
     rw [pushdown]
     simp only [Plan.eval, ih wf]
   | case6 leaf rows => rw [pushdown]
+  | case7 s c => rw [pushdown]
 
 theorem pushdown_noRemote (t : Plan) (h : t.NoRemote) : (pushdown t).NoRemote := by
   induction t using pushdown.induct with
@@ -295,6 +303,7 @@ theorem pushdown_noRemote (t : Plan) (h : t.NoRemote) : (pushdown t).NoRemote :=
   | case4 k L R on l r ihl ihr => rw [pushdown]; exact ⟨ihl h.1, ihr h.2⟩
   | case5 s f ih => exact absurd h id
   | case6 leaf rows => rw [pushdown]; trivial
+  | case7 s c => rw [pushdown]; exact h
 
 theorem pushdown_wf (t : Plan) (h : t.WF) : (pushdown t).WF := by
   induction t using pushdown.induct with
@@ -310,5 +319,6 @@ theorem pushdown_wf (t : Plan) (h : t.WF) : (pushdown t).WF := by
   | case4 k L R on l r ihl ihr => rw [pushdown]; exact ⟨h.1, ihl h.2.1, ihr h.2.2⟩
   | case5 s f ih => rw [pushdown]; exact ih h
   | case6 leaf rows => rw [pushdown]; trivial
+  | case7 s c => rw [pushdown]; exact h
 
 end Wvlet.Federation

@@ -19,8 +19,14 @@ conjuncts over those. `plans` gives, for a whole statement, the plan after filte
 (`pushed`), the root's label, the cut plan (`cut`), and its rows (`federate_sound`). Every
 condition here is portable to every connector, as the v1 whitelist makes them; RIGHT and FULL joins
 are not pushable, so they split parts of one connector.
+
+`ships` gives, for a statement under small-side shipping (`Ship.lean`), the plan after filter
+movement and shipping (`shipped`), its cut, and its rows (`federateShipping_sound`). Only the
+connector `right` allows `shipRows`, and an input fits with at most `shipMaxRows` rows. `sizes`
+lists the row count of every input the pass looked at, so that a replay can decide `fits` without
+evaluating conditions.
 -/
-import WvletFormal.Federation.Cut
+import WvletFormal.Federation.Ship
 import WvletFormal.Pushdown.Traces
 
 namespace Wvlet.Federation.Traces
@@ -105,6 +111,7 @@ def jplan : Plan → String
     jobj [("join", jstr (kindName k)), ("on", jstr (condWv on)), ("left", jplan l),
       ("right", jplan r)]
   | .remote s f => jobj [("remote", jstr s), ("fragment", jplan f)]
+  | .ship s c => jobj [("ship", jstr s), ("input", jplan c)]
 
 def jlabel : Label → String
   | .site s => jstr s
@@ -181,6 +188,50 @@ def jstatement (name : String) (q : Q) : String :=
        , ("cut", jplan (sites.federate t))
        , ("rows", jrows q.cols (sites.federate t).eval) ]
 
+/-! ### Small-side shipping -/
+
+def shipMaxRows : Nat := 3
+
+def shipping : Shipping := ⟨fun n => n == "right", fun rows => rows.length ≤ shipMaxRows⟩
+
+def shipPlans : List (String × Q) :=
+  [ ("ships engine values into the part", .join .inner (.eq a e) (.tbl tl) (.tbl tt))
+  , ("ships the null-supplying input of a LEFT join", .join .left (.eq a e) (.tbl tl) (.tbl tt))
+  , ("keeps the preserved engine input of a LEFT join", .join .left (.eq e a) (.tbl tt) (.tbl tl))
+  , ("ships the left input of an inner join", .join .inner (.eq e a) (.tbl tt) (.tbl tl))
+  , ("keeps source rows without shipRows", .join .inner (.eq c g) (.tbl tr) (.tbl tsl))
+  , ("keeps an input over the row limit", .join .inner (.eq a c) (.tbl tl) (.tbl tr))
+  , ("ships a filtered input of a connector with shipRows",
+      .filter [.lt d (int 400)] (.join .inner (.eq a c) (.tbl tl) (.tbl tr)))
+  , ("ships an empty input", .filter [.eq e (int 7)] (.join .inner (.eq a e) (.tbl tl) (.tbl tt)))
+  , ("ships below a join that stays on the engine",
+      .join .inner (.eq a g) (.join .inner (.eq a e) (.tbl tl) (.tbl tt)) (.tbl tsl))
+  , ("ships each small input of nested joins",
+      .filter [.lt d (int 400)]
+        (.join .inner (.eq a e) (.join .inner (.eq a c) (.tbl tl) (.tbl tr)) (.tbl tt)))
+  , ("semi join ships its right input", .join .semi (.eq a e) (.tbl tl) (.tbl tt))
+  ]
+
+/-- The inputs of a plan's joins, including the inputs of shipments. -/
+def inputs : Plan → List Plan
+  | .scan .. => []
+  | .filter _ c => inputs c
+  | .join _ _ _ _ l r => l :: r :: inputs l ++ inputs r
+  | .remote _ f => inputs f
+  | .ship _ c => c :: inputs c
+
+def jship (name : String) (q : Q) : String :=
+  let t := q.plan
+  let shipped := sites.ship shipping (pushdown t)
+  jobj [ ("name", jstr name)
+       , ("columns", jarr (q.cols.map fun i => jstr (colName i)))
+       , ("plan", jplan t)
+       , ("shipped", jplan shipped)
+       , ("cut", jplan (sites.federateShipping shipping t))
+       , ("sizes", jarr ((inputs shipped).map fun p =>
+           jobj [("input", jplan p), ("rows", toString p.eval.length)]))
+       , ("rows", jrows q.cols (sites.federateShipping shipping t).eval) ]
+
 def jtable (t : Table) : String :=
   let site := leafSite active t.leaf
   jobj [ ("name", jstr t.name)
@@ -197,6 +248,10 @@ def fixture : String :=
        , ("tables", "[\n  " ++ ",\n  ".intercalate (tables.map jtable) ++ "\n]")
        , ("joins", "[\n  " ++ ",\n  ".intercalate joinCases ++ "\n]")
        , ("plans", "[\n  " ++ ",\n  ".intercalate (plans.map fun (n, q) => jstatement n q) ++
+           "\n]")
+       , ("shipMaxRows", toString shipMaxRows)
+       , ("shipRows", jarr [jstr "right"])
+       , ("ships", "[\n  " ++ ",\n  ".intercalate (shipPlans.map fun (n, q) => jship n q) ++
            "\n]") ] ++ "\n"
 
 end Wvlet.Federation.Traces

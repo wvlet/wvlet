@@ -52,8 +52,9 @@ case class FederationPart(site: String, body: Relation, fields: Seq[NamedType])
 
 /**
   * Splits a federated statement into remote parts and the plan the wvlet engine runs over them:
-  * filter movement ([[FederationPushdown]]), the cut ([[FederationSplit]]), then column pruning,
-  * which makes each part select only the columns the rest of the statement reads.
+  * filter movement ([[FederationPushdown]]), small-side shipping ([[FederationShipping]]), the cut
+  * ([[FederationSplit]]), then column pruning, which makes each part select only the columns the
+  * rest of the statement reads.
   *
   * A part of one table (under filters and limits) is read on the engine under that table's alias. A
   * part joining several tables of its connector returns their columns under distinct names, and the
@@ -68,10 +69,15 @@ object FederationParts:
     *   the split rules of the statement
     * @param options
     *   the pushdowns that run
+    * @param shipper
+    *   how small join inputs ship into remote parts, when `federation_ship_small_side` is on
     */
-  def split(plan: LogicalPlan, sites: FederationSplit.Sites, options: FederationOptions)(
-      read: FederationPart => Relation
-  ): LogicalPlan =
+  def split(
+      plan: LogicalPlan,
+      sites: FederationSplit.Sites,
+      options: FederationOptions,
+      shipper: Option[FederationShipping.Shipper] = None
+  )(read: FederationPart => Relation): LogicalPlan =
     val moved =
       if options.isEnabled(FederationOption.FilterPushdown) then
         FederationPushdown.pushFilters(plan)
@@ -97,9 +103,17 @@ object FederationParts:
       joinable = j => sites.joinable(j) && joinable(j)
     )
 
+    val (shipped, shippedRules) =
+      shipper match
+        case Some(s) if options.isEnabled(FederationOption.ShipSmallSide) =>
+          val r = FederationShipping.ship(moved, rules, s)
+          (r.plan, r.sites)
+        case _ =>
+          (moved, rules)
+
     val fragments = IdentityHashMap[LogicalPlan, (String, Relation)]()
     val cut       =
-      FederationSplit.cut(moved, rules) { (site, fragment) =>
+      FederationSplit.cut(shipped, shippedRules) { (site, fragment) =>
         val placeholder = Values(Nil, EmptyRelationType, fragment.span)
         fragments.put(placeholder, (site, fragment))
         placeholder

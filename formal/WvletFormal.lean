@@ -63,4 +63,5 @@ import WvletFormal.LogCatalog.Commit
 import WvletFormal.LogCatalog.Traces
 import WvletFormal.Federation.Split
 import WvletFormal.Federation.Cut
+import WvletFormal.Federation.Ship
 import WvletFormal.Federation.Traces

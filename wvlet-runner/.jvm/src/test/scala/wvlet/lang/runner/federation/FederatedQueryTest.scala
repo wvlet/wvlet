@@ -240,7 +240,9 @@ class FederatedQueryTest extends UniTest:
     tsv shouldContain "bob\t7.50"
   }
 
-  test("should fail a pinned model reading another connector's table, naming the input") {
+  test(
+    "should fail a pinned model reading rows of a connector without shipRows, naming the input"
+  ) {
     val e = intercept[WvletLangException] {
       run("""model joined in east = {
           |  from orders as o
@@ -249,10 +251,10 @@ class FederatedQueryTest extends UniTest:
           |}
           |from joined""".stripMargin)
     }
-    e.statusCode shouldBe StatusCode.NOT_IMPLEMENTED
+    // west's rows don't leave it without shipRows
+    e.statusCode shouldBe StatusCode.INVALID_ARGUMENT
     e.getMessage shouldContain "west.customers"
-    e.getMessage shouldContain "2 rows"
-    e.getMessage shouldContain "stagingSchema"
+    e.getMessage shouldContain "shipRows: true"
   }
 
   test("should reject raw SQL pinned to an unknown connector") {

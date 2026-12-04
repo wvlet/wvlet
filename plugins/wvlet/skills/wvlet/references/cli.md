@@ -92,7 +92,9 @@ script with `use local`. A query may join tables of several connectors without `
 engine reads each connector's tables whole (no pushdown yet) and joins them, up to
 `maxRemoteRows` rows (a connector property, 1,000,000 by default for Trino and Snowflake) per
 connector, failing before any remote query when a connector's estimate is over it; `explain` shows the SQL
-sent to each with its estimated rows.
+sent to each with its estimated rows. A small join input from elsewhere (at most
+`shipMaxRows`, 1,000 rows) is sent into the remote query as `VALUES` so the join runs there;
+another connector's rows are sent only with its `"shipRows": true`.
 
 ## Flows
 

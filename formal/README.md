@@ -49,8 +49,10 @@ Machine-checked models of Wvlet behavior where example-based tests sample poorly
 - The split of a federated statement (the plan `plans/2026-12-03-federated-queries.md`, the
   runner's `FederationPushdown` and `FederationSplit`): moving filter conjuncts through inner, LEFT, semi,
   and anti joins to the input whose columns they read, labeling leaves and nodes with the site
-  that can run them, and cutting each maximal single-connector subtree into a remote part keep
-  the statement's rows, NULLs included.
+  that can run them, cutting each maximal single-connector subtree into a remote part, and
+  inlining a small join input into the other input's remote part (small-side shipping) keep the
+  statement's rows, NULLs included; a shipped join runs in its part, and only rows allowed to
+  leave their site ship.
 
 Lean cannot verify Scala directly: a proof covers the code only as far as the replayed
 fixtures agree with it.
@@ -151,6 +153,7 @@ lake exe federation-pushdown-traces # regenerate the federated pushdown conforma
 | `WvletFormal/LogCatalog/Traces.lean`, `LogCatalogTraces.lean` | — | exports the L-Store catalog conformance fixture |
 | `WvletFormal/Federation/Split.lean` | `side`: where the federated pass moves a conjunct over a join (an inner join's left or right input, the left input of a LEFT, semi, or anti join when it reads only that input, else above); `Plan`: scans, filters, joins, and remote parts; `pushdown`: merges stacked filters and splits each filter over a join into its inputs, recursively | `inner_right`: a conjunct over the right columns moves into an inner join's right input (the left, LEFT, semi, and anti cases reuse `Pushdown`'s `inner_left`, `left_left`, `semi_left`, `anti_left`); `split_sound`: splitting all conjuncts of a filter keeps the rows, for every pair of inputs and ON condition, NULLs included; `pushdown_sound`: so does the pass over a whole plan whose join inputs have disjoint columns |
 | `WvletFormal/Federation/Cut.lean` | `leafSite`: a qualified table's connector, an unqualified table's active connector, the engine for source-connector tables, imported databases, engine tables, `values`, and files; `label`: a node's site when its inputs share it and the site runs the node (`portable` conditions, inner, LEFT, semi, and anti joins on a SQL connector; anything on the engine), else `mixed`; `cut`: each maximal subtree with a SQL connector's site becomes a remote part; `federate`: `pushdown`, then `cut` | `cut_sound`, `federate_sound`: the federated plan has the statement's rows; `cut_root`: a statement on one SQL connector is sent whole; `cut_maximal`, `federate_maximal`: every node outside the remote parts is mixed, each part is one SQL connector's subtree, and every other leaf is under a subtree with the engine's site |
+| `WvletFormal/Federation/Ship.lean` | `ship`: bottom-up, a join's right input (inner, LEFT, semi, anti), else its left input (inner, semi, anti), becomes `Plan.ship s c` when the other input runs on SQL connector `s`, `s` runs the join, the input runs whole on another site, its rows may leave their sites (`ships`: engine rows always, a source's or connector's only with `shipRows`), and they fit; `federateShipping`: `pushdown`, `ship`, then `cut` | `ship_sound`, `federateShipping_sound`: shipping keeps the rows; `label_shipJoin_left`, `label_shipJoin_right`: a shipped join runs on the receiving site; `federateShipping_maximal`: the cut stays maximal; `ship_allowed`: every shipment holds only rows allowed to leave their sites |
 | `WvletFormal/Federation/Traces.lean`, `FederationPushdownTraces.lean` | — | exports the federated pushdown conformance fixture |
 
 ## Keeping the model and the code in sync
@@ -316,13 +319,16 @@ behavior as traces:
   the tables `l` and `r` (the pushdown fixture's rows) on the connectors `left` and `right`, an
   unqualified table `m` on the active connector `left`, engine `values` `t`, and a source-connector
   table `s`; one conjunct over inner, LEFT, semi, and anti joins of `l` and `r` (the pushdown
-  fixture's ON conditions and conjuncts) with its side and rows; and 12 statements with the plan
-  after filter movement, the root's label, the cut plan, and the rows.
+  fixture's ON conditions and conjuncts) with its side and rows; 12 statements with the plan
+  after filter movement, the root's label, the cut plan, and the rows; and 11 shipping statements
+  (`right` allows `shipRows`, at most 3 rows fit) with the plan after filter movement and
+  shipping, its cut, the row count of every join input, and the rows.
   `FederationPushdownConformanceTest` (runnerJVM) checks the fixture's shape (every scan names a
   table, every remote part reads only its own connector's tables, row widths match the columns),
   replays each single-conjunct case against `FederationPushdown.side`, and replays filter movement
-  and the cut of each statement against `FederationPushdown.pushFilters` and `FederationSplit.cut`
-  (the runner has no semi or anti join node, so the 2 statements with one are skipped).
+  and the cut of each statement against `FederationPushdown.pushFilters` and `FederationSplit.cut`,
+  and shipping and the cut of each shipping statement against `FederationShipping.ship` (the
+  runner has no semi or anti join node, so the 3 statements with one are skipped).
 - The `Formal` workflow checks the proofs and fails when a committed fixture is stale.
 
 When you change an activity state transition, a coercion rule in `TypeInference`, an operator
