@@ -42,31 +42,38 @@ class ConnectorCatalog(
     .newBuilder()
     .expireAfterWrite(5, TimeUnit.MINUTES)
     .build { (schema: String) =>
-      val cacheFile         = s"${dbType.toString.toLowerCase}/${catalogName}/${schema}.json"
-      val currentTimeMillis = System.currentTimeMillis()
-      val defs: List[Catalog.TableDef] = workEnv
-        .loadCache(cacheFile)
-        .filterNot { cache =>
-          // Expire the file cache after 5 minutes
-          cache.lastUpdatedAt < currentTimeMillis - (5 * 60 * 1000)
-        }
-        .flatMap { cache =>
-          try
-            debug(s"Loading tables in schema ${catalogName}.${schema} from cache ${cache.path}")
-            val json = cache.contentString
-            Some(tableDefCodec.fromJson(json))
-          catch
-            case e: Throwable =>
-              workEnv.logError(e)
-              None
-        }
-        .getOrElse {
-          debug(s"Loading tables in schema ${catalogName}.${schema}")
-          val defs = dbConnector.listTableDefs(catalogName, schema)
-          val json = tableDefCodec.toJson(defs)
-          workEnv.saveToCache(cacheFile, json)
-          defs
-        }
+      // Keyed by connector name: two connectors may name the same catalog (e.g. DuckDB's `memory`)
+      val cacheFile =
+        s"${dbType.toString.toLowerCase}/${dbConnector.name}/${catalogName}/${schema}.json"
+      val currentTimeMillis              = System.currentTimeMillis()
+      def load(): List[Catalog.TableDef] =
+        debug(s"Loading tables in schema ${catalogName}.${schema}")
+        dbConnector.listTableDefs(catalogName, schema)
+      val defs: List[Catalog.TableDef] =
+        if !dbConnector.cachesCatalogInFiles then
+          load()
+        else
+          workEnv
+            .loadCache(cacheFile)
+            .filterNot { cache =>
+              // Expire the file cache after 5 minutes
+              cache.lastUpdatedAt < currentTimeMillis - (5 * 60 * 1000)
+            }
+            .flatMap { cache =>
+              try
+                debug(s"Loading tables in schema ${catalogName}.${schema} from cache ${cache.path}")
+                val json = cache.contentString
+                Some(tableDefCodec.fromJson(json))
+              catch
+                case e: Throwable =>
+                  workEnv.logError(e)
+                  None
+            }
+            .getOrElse {
+              val defs = load()
+              workEnv.saveToCache(cacheFile, tableDefCodec.toJson(defs))
+              defs
+            }
 
       defs
     }

@@ -253,4 +253,42 @@ class FederatedQueryTest extends UniTest:
     e.getMessage shouldContain "nowhere"
   }
 
+  test("should give a model the sites of the tables it reads") {
+    run(s"create database '${dir}/grades' as grades")
+    run("from [[10, 'gold'], [20, 'silver']] as t(c_id, tier)\nsave to grades.main.tiers")
+    val models =
+      """model on_engine = { from grades.main.tiers }
+        |model on_west = { from west.customers }
+        |model on_east = { from orders }
+        |""".stripMargin
+    run("use east")
+    try
+      // A model over an imported table is the engine's, not the active connector's
+      run(s"""${models}from on_engine as m
+          |join grades.main.tiers as t on m.c_id = t.c_id
+          |select t.tier
+          |order by tier""".stripMargin).toTSV shouldContain "gold\nsilver"
+      // A model over another connector's table reads it from that connector
+      val west =
+        s"""${models}from on_west as c
+           |join grades.main.tiers as t on c.c_id = t.c_id
+           |select c.name, t.tier
+           |order by name""".stripMargin
+      val tsv = run(west).toTSV
+      tsv shouldContain "alice\tgold"
+      tsv shouldContain "bob\tsilver"
+      output(west.replace("from on_west", "explain from on_west")) shouldContain "part 1 on west"
+      run(s"""${models}from on_east as o
+          |join grades.main.tiers as t on o.c_id = t.c_id
+          |select o.o_id, t.tier
+          |order by o_id""".stripMargin).toTSV shouldContain "1\tgold\n2\tsilver\n3\tgold"
+      // Table functions run on the active connector
+      run("""from unnest([10, 20]) as u(c_id)
+          |join grades.main.tiers as t on u.c_id = t.c_id
+          |select t.tier
+          |order by tier""".stripMargin).toTSV shouldContain "gold\nsilver"
+    finally
+      run("use wvlet")
+  }
+
 end FederatedQueryTest
