@@ -6,9 +6,37 @@ sidebar_label: Versioned Tables (L-Store)
 
 L-Store keeps the wvlet engine's tables in a database folder where every commit is a numbered version. You can read any table as it was at an earlier version, name versions with snapshots, try changes on a branch, and commit writes to several tables at once, after checks, so readers never see half of an update.
 
-## Turn it on
+## Create a database
 
-Set `lstore` to a folder in the `wvlet` connector of your profile (`~/.wvlet/profiles.json`), in place of `warehouse`:
+No setup is needed. `create database` makes a database in a folder, and `use` makes it the current one:
+
+```wvlet
+create database 'data/lake' as lake
+use lake
+
+from 'raw/orders.parquet'
+save to orders                     -- lake.main.orders, commit 1
+
+from orders
+where o_totalprice > 1000
+append to big_orders               -- commit 2
+```
+
+In a later session, open the same folder with `import` instead, since `create database` fails when the folder already holds a database:
+
+```wvlet
+import 'data/lake' as lake
+use lake
+from orders
+```
+
+- Each write commits at one database version. A write that conflicts with another writer's change, such as a `delete` after another session appended to the same table, fails instead of losing rows.
+- The database has no schemas: every table is in `main`, so `orders`, `main.orders`, and `lake.main.orders` name the same table after `use lake`.
+- `drop table` removes a table from the database but keeps its files, so earlier versions stay readable.
+
+### Make it the default
+
+To skip `import` and `use` in every session, set `lstore` to the folder in the `wvlet` connector of your profile (`~/.wvlet/profiles.json`), in place of `warehouse`:
 
 ```json
 {
@@ -16,27 +44,13 @@ Set `lstore` to a folder in the `wvlet` connector of your profile (`~/.wvlet/pro
     {
       "name": "local",
       "type": "wvlet",
-      "properties": { "lstore": "data/lstore" }
+      "properties": { "lstore": "data/lake" }
     }
   ]
 }
 ```
 
-The folder and its database are created when a session first opens the connector. Tables you save now persist across sessions:
-
-```wvlet
-from 'raw/orders.parquet'
-save to orders
-
-from orders
-where o_totalprice > 1000
-append to big_orders
-```
-
-- Each write commits at one database version. A write that conflicts with another writer's change, such as a `delete` after another session appended to the same table, fails instead of losing rows.
-- The database has no schemas: every table is in `main`.
-- `drop table` removes a table from the database but keeps its files, so earlier versions stay readable.
-- `wvlet build` with this connector commits all of a build's models at one version (see [Builds](#builds)).
+Sessions of this profile then open the database at the start, creating it if the folder is empty, and `wvlet build` saves its models there, committing them at one version (see [Builds](#builds)).
 
 :::note
 L-Store databases work in the JVM `wvlet` CLI, on local folders. The npm package, the native CLI, and the browser playground don't open them yet.
