@@ -98,6 +98,11 @@ class EngineDatabaseImportTest extends UniTest:
     tsv shouldContain "red"
   }
 
+  test("match an imported database's alias ignoring case") {
+    run(s"import '${labelsPath}' as Upper_Labels") shouldBe QueryResult.empty
+    run("from upper_labels.main.tags select name").toTSV shouldContain "red"
+  }
+
   test("create an L-Store database while Trino is active") {
     run(s"create database '${newDatabasePath()}' as scratch") shouldBe QueryResult.empty
   }

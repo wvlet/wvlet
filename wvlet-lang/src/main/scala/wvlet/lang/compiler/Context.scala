@@ -86,7 +86,11 @@ case class GlobalContext(compilerOptions: CompilerOptions):
 
   /** Register a database imported on the in-process wvlet engine under its alias */
   def addEngineDatabase(alias: String, catalog: Catalog): Unit =
-    connectorCatalogs(alias) = ConnectorCatalogEntry(catalog, "main", site = CatalogSite.Engine)
+    connectorCatalogs(alias.toLowerCase) = ConnectorCatalogEntry(
+      catalog,
+      "main",
+      site = CatalogSite.Engine
+    )
 
   // (catalog, schema) locations bound by `table ... in <catalog>.<schema>` declarations,
   // recorded by SymbolLabeler. A non-empty set means an imported static catalog is active for
@@ -215,6 +219,10 @@ case class Context(
   def connectorCatalog(connectorName: String): Option[ConnectorCatalogEntry] = global
     .connectorCatalogs
     .get(connectorName)
+    // Database aliases are case-insensitive, as on the engine
+    .orElse(
+      global.connectorCatalogs.get(connectorName.toLowerCase).filter(_.site == CatalogSite.Engine)
+    )
 
   /** Whether `name` is a database imported on the in-process wvlet engine */
   def isEngineDatabase(name: String): Boolean = connectorCatalog(name).exists(

@@ -311,27 +311,31 @@ class QueryExecutor(
     activeEngineSession match
       case Some(session) =>
         session.ddl(ddl)
-        registerEngineDatabase(ddl, session)
+        // Reads under a SQL connector go to localEngineSession, so only its databases are named
+        if session eq localEngineSession then
+          registerEngineDatabase(ddl, session)
         QueryResult.empty
       case None if importsOnEngine(ddl) =>
         val session = localEngineSession
         session.ddl(ddl)
         registerEngineDatabase(ddl, session)
-        workEnv.info(s"Imported the database on the wvlet engine, as '${activeEngine.name}' can't")
+        workEnv.info(s"Opened the L-Store database on the in-process wvlet engine")
         QueryResult.empty
       case None =>
         super.executeDDL(ddl)
 
   // L-Store databases live on the in-process engine whichever connector is active. DuckDB attaches
-  // `import '<path>' as x` itself
+  // `import '<path>' as x` itself, and a remote wvlet server opens databases on its own side
   private def importsOnEngine(ddl: TopLevelStatement): Boolean =
-    ddl match
-      case _: CreateDatabase =>
-        true
-      case _: AttachDatabase =>
-        activeEngine.dbType != DBType.DuckDB && activeEngine.dbType != DBType.Generic
-      case _ =>
-        false
+    activeEngine.dbType != DBType.Wvlet && (
+      ddl match
+        case _: CreateDatabase =>
+          true
+        case _: AttachDatabase =>
+          activeEngine.dbType != DBType.DuckDB && activeEngine.dbType != DBType.Generic
+        case _ =>
+          false
+    )
 
   // Name the imported database in the compiler, so `<alias>.<schema>.<table>` resolves to it after
   // `use <connector>` too

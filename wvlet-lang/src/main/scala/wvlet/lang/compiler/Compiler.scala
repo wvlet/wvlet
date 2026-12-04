@@ -178,15 +178,6 @@ class Compiler(
       catalogProvider
     )
 
-  /**
-    * Register a database imported on the in-process wvlet engine under its alias, so
-    * `<alias>.<schema>.<table>` resolves to it whichever connector is active
-    */
-  def addEngineDatabase(alias: String, catalog: Catalog): Unit = globalContext.addEngineDatabase(
-    alias,
-    catalog
-  )
-
   def getDefaultCatalog: Catalog = globalContext.defaultCatalog
   def getDefaultSchema: String   = globalContext.defaultSchema
 
