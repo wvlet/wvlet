@@ -144,13 +144,18 @@ object RuntimeFilter:
       i += 1
     Some(seen.toArray.sorted.toIndexedSeq)
 
-  /** The UTF-8 length of `s`, counting a lone surrogate as the 3 bytes of its replacement */
+  /**
+    * The UTF-8 length of `s` as a SQL literal: a lone surrogate counts as the 3 bytes of its
+    * replacement, and `'` and `\` twice, as a dialect may double them
+    */
   private def utf8Length(s: String): Long =
     var len = 0L
     var i   = 0
     while i < s.length do
       val c = s.charAt(i)
-      if c < 0x80 then
+      if c == '\'' || c == '\\' then
+        len += 2
+      else if c < 0x80 then
         len += 1
       else if c < 0x800 then
         len += 2

@@ -69,7 +69,7 @@ object KeyFilterSQL:
     * A single-quoted string literal of `v`. Every dialect doubles single quotes; Snowflake also
     * reads backslash escapes in single-quoted strings, so backslashes are doubled there
     */
-  private[codegen] def stringLiteral(v: String, dbType: DBType): String =
+  def stringLiteral(v: String, dbType: DBType): String =
     val b = StringBuilder(v.length + 2)
     b += '\''
     var i = 0

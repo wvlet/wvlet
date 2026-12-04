@@ -197,8 +197,10 @@ abstract class SqlFragmentSource(
   override def canRowFilterOn(column: String): Boolean = keyTypeOf(column).isDefined
 
   override def takesStringKeys(column: String): Boolean =
-    stringColumns.contains(column) && schema.names.contains(column) &&
-      schema(schema.names.indexOf(column)).ptype == PType.Str
+    stringColumns.contains(column) && {
+      val i = schema.names.indexOf(column)
+      i >= 0 && schema(i).ptype == PType.Str
+    }
 
   private def keyTypeOf(column: String): Option[KeyFilterSQL.KeyType] =
     schema.names.indexOf(column) match
