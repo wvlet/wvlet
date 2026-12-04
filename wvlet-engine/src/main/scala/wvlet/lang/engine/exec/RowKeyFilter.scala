@@ -197,6 +197,34 @@ final class RowKeyFilter private (
 
     override def toString: String = RowKeyFilter.this.toString
 
+  /**
+    * The distinct build keys in ascending order, when the filter holds them exactly (a bitmap, or a
+    * Bloom filter keeping its keys sorted) and there are at most `limit` of them; None otherwise
+    */
+  def keys(limit: Int): Option[Array[Long]] =
+    kind match
+      case Kind.Bitmap =>
+        var count = 0L
+        bits.foreach(w => count += java.lang.Long.bitCount(w))
+        Option.when(count <= limit) {
+          val out = new Array[Long](count.toInt)
+          var k   = 0
+          var w   = 0
+          while w < bits.length do
+            var word = bits(w)
+            while word != 0L do
+              out(k) = lo + w.toLong * 64 + java.lang.Long.numberOfTrailingZeros(word)
+              k += 1
+              word &= word - 1
+            w += 1
+          out
+        }
+      case Kind.Bloom if sorted != null =>
+        val distinct = sorted.distinct
+        Option.when(distinct.length <= limit)(distinct)
+      case _ =>
+        None
+
   /** Probe rows the filter has dropped so far, over every scan applying it */
   def droppedRows: Long = dropped.get()
 

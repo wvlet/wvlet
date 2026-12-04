@@ -41,7 +41,9 @@ import scala.collection.mutable
   * reads a single row group without a row filter decodes its columns as tasks of that runner
   * (`parallel_column_decode`); with `parallelStrings` too, the Strings of its PLAIN string columns
   * are built by row ranges as tasks of their own (`parallel_string_decode`). With
-  * `plainStringBytes`, strings without a dictionary are held as their bytes ([[StrVec.ofBytes]])
+  * `plainStringBytes`, strings without a dictionary are held as their bytes ([[StrVec.ofBytes]]).
+  * `keyFilters` are the build keys of hash joins above, given only to a source that
+  * [[TableSource.takesKeyFilters]]: like `filter`, the source may return rows they reject
   */
 case class ScanSpec(
     columns: Option[Seq[String]] = None,
@@ -53,8 +55,21 @@ case class ScanSpec(
     lazyStrings: Boolean = false,
     decodeRunner: Option[TaskRunner] = None,
     parallelStrings: Boolean = false,
-    plainStringBytes: Boolean = false
+    plainStringBytes: Boolean = false,
+    keyFilters: Seq[KeyFilter] = Nil
 )
+
+/**
+  * The non-NULL build keys of a hash join over an integer or date (epoch days) column of a probe
+  * scan: probe rows with other keys have no match. `keys` holds them in ascending order when the
+  * build has at most [[KeyFilter.MaxKeys]] distinct keys the filter keeps exactly; otherwise only
+  * their [min, max] range is known
+  */
+case class KeyFilter(column: String, min: Long, max: Long, keys: Option[IndexedSeq[Long]])
+
+object KeyFilter:
+  /** Up to how many build keys a remote probe query lists in `in (...)` */
+  val MaxKeys: Int = 10000
 
 /** A readable table: its columns and a batch iterator over the requested columns */
 trait TableSource:
@@ -78,6 +93,14 @@ trait TableSource:
 
   /** Whether `spec.rowFilter` may compare this column, exactly as the engine compares its values */
   def canRowFilterOn(column: String): Boolean = false
+
+  /**
+    * Whether `scan` uses [[ScanSpec.keyFilters]] over the columns [[canRowFilterOn]] accepts to
+    * read fewer rows (a remote query lists the keys in its SQL), so that hash joins above give
+    * their probe scans of this source their build keys (`remote_key_filters`). The engine still
+    * tests the rows it gets
+    */
+  def takesKeyFilters: Boolean = false
 
   /**
     * Whether `scan` uses `In` conjuncts of `spec.filter` over a set of keys to skip the parts (row

@@ -15,6 +15,8 @@ package wvlet.lang.runner.connector
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.UrlRedaction
+import wvlet.lang.compiler.DBType
+import wvlet.lang.compiler.codegen.KeyFilterSQL
 import wvlet.lang.compiler.connector.SqlConnector
 import wvlet.lang.compiler.query.QueryProgressMonitor
 import wvlet.lang.connector.CatalogProvider
@@ -28,6 +30,7 @@ import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.exec.QueryToken
 import wvlet.lang.engine.vector.Batch
 import wvlet.lang.engine.vector.Field
+import wvlet.lang.engine.vector.PType
 import wvlet.lang.engine.vector.Schema
 import wvlet.lang.model.DataType.NamedType
 import wvlet.uni.log.LogSupport
@@ -118,8 +121,7 @@ object RemoteFragmentSource:
       case None =>
         JdbcFragmentSource(name, source.name, sql, source, declared, budget, estimate)
 
-  private[connector] def quoted(identifier: String): String =
-    s"\"${identifier.replace("\"", "\"\"")}\""
+  private[connector] def quoted(identifier: String): String = KeyFilterSQL.quoted(identifier)
 
 end RemoteFragmentSource
 
@@ -129,6 +131,9 @@ end RemoteFragmentSource
   */
 class RemoteRowBudget(val site: String, val limit: Long):
   private val fetched = AtomicLong(0)
+
+  /** The rows read so far */
+  def fetchedRows: Long = fetched.get()
 
   /** Count `rows` read for `fragment`, and fail when the statement read more than the limit */
   def add(rows: Long, fragment: String): Unit =
@@ -145,7 +150,10 @@ case class OpenedFragment(batches: Iterator[Batch], handle: AutoCloseable, cance
 
 /**
   * A fragment run as SQL on a connector. Scans select the requested columns by name from the
-  * fragment, so batches follow `schema` whatever order the connector returns
+  * fragment, so batches follow `schema` whatever order the connector returns. The build keys of
+  * hash joins above ([[ScanSpec.keyFilters]], over integer and date columns) become a `where`
+  * condition of the scan's query ([[KeyFilterSQL]]), so the connector returns only rows that may
+  * match
   */
 abstract class SqlFragmentSource(
     declared: Option[Schema],
@@ -159,6 +167,42 @@ abstract class SqlFragmentSource(
 
   /** The schema of the fragment's result, from the connector */
   protected def resultSchema(): Schema
+
+  /** The SQL dialect of the connector */
+  protected def dialect: DBType
+
+  override def takesKeyFilters: Boolean = true
+
+  override def canRowFilterOn(column: String): Boolean = keyTypeOf(column).isDefined
+
+  private def keyTypeOf(column: String): Option[KeyFilterSQL.KeyType] =
+    schema.names.indexOf(column) match
+      case -1 =>
+        None
+      case i =>
+        schema(i).ptype match
+          case PType.Int32 | PType.Int64 =>
+            Some(KeyFilterSQL.KeyType.Integer)
+          case PType.Date =>
+            Some(KeyFilterSQL.KeyType.Date)
+          case _ =>
+            None
+
+  /** The query of a scan selecting `selected` from the fragment, with the scan's key filters */
+  private[connector] def scanQuery(selected: String, spec: ScanSpec): String =
+    val keys = spec
+      .keyFilters
+      .flatMap { k =>
+        keyTypeOf(k.column).flatMap(t =>
+          KeyFilterSQL.condition(k.column, t, k.min, k.max, k.keys, dialect)
+        )
+      }
+    val where =
+      if keys.isEmpty then
+        ""
+      else
+        s" where ${keys.mkString(" and ")}"
+    s"select ${selected} from (${fragment}) as _wv_fragment${where}"
 
   override lazy val schema: Schema = declared.getOrElse(resultSchema())
 
@@ -183,7 +227,7 @@ abstract class SqlFragmentSource(
         "1"
       else
         columns.map(RemoteFragmentSource.quoted).mkString(", ")
-    val query = s"select ${selected} from (${fragment}) as _wv_fragment"
+    val query = scanQuery(selected, spec)
     new Iterator[Batch]:
       private var opened: Option[OpenedFragment]  = None
       private var onCancel: Option[AutoCloseable] = None
@@ -256,6 +300,8 @@ class JdbcFragmentSource(
     estimate: () => RemoteEstimate = () => RemoteEstimate.unknown
 ) extends SqlFragmentSource(declared, budget, estimate):
 
+  override protected def dialect: DBType = db.dbType
+
   override protected def resultSchema(): Schema =
     db.runQuery(s"select * from (${fragment}) as _wv_fragment limit 0")(ResultSetBatches.schemaOf)
 
@@ -304,6 +350,8 @@ class TrinoFragmentSource(
 ) extends SqlFragmentSource(declared, budget, estimate):
 
   private given QueryProgressMonitor = QueryProgressMonitor.noOp
+
+  override protected def dialect: DBType = DBType.Trino
 
   override protected def resultSchema(): Schema =
     val result = sc.execute(s"select * from (${fragment}) as _wv_fragment limit 0")

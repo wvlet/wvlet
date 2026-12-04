@@ -497,7 +497,10 @@ class EngineOptimizerToggleTest extends UniTest:
     Optimization.BoundHashJoins -> "Changes the size of hash joins' output batches, not the plan",
     // NestedLoopJoinTest checks the output batches with and without the flag
     Optimization.BoundNestedLoops ->
-      "Changes the size of nested-loop joins' output batches, not the plan"
+      "Changes the size of nested-loop joins' output batches, not the plan",
+    // RemoteKeyFilterTest (runner) checks the rows read with and without it
+    Optimization.RemoteKeyFilters ->
+      "Only remote parts of federated statements take build keys; no golden plan has one"
   )
 
   /**

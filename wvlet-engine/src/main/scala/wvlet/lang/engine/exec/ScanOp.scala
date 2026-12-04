@@ -85,8 +85,34 @@ class ScanOp(
       lazyStrings,
       Option(decodeRunner).filter(_ => parallelColumnDecode),
       parallelStringDecode,
-      plainStringBytes
+      plainStringBytes,
+      keyFilters()
     )
+
+  /**
+    * The build keys of the runtime filters set by now, for a source that reads fewer rows by them
+    * ([[TableSource.takesKeyFilters]]): the keys themselves while the build has at most
+    * [[KeyFilter.MaxKeys]] of them, else their range. Rows are still tested by [[narrow]]
+    */
+  private def keyFilters(): Seq[KeyFilter] =
+    if runtimeFilters.isEmpty || !source.takesKeyFilters then
+      return Nil
+    runtimeFilters.flatMap { f =>
+      val typed = schema
+        .fields
+        .indices
+        .find(sourceColumnName(_) == f.column)
+        .exists(i => keyType(schema(i).ptype))
+      for
+        (lo, hi) <- f.keyRange
+        if typed && source.canRowFilterOn(f.column)
+      yield KeyFilter(
+        f.column,
+        lo,
+        hi,
+        Option(f.rowFilter).flatMap(_.keys(KeyFilter.MaxKeys)).map(_.toIndexedSeq)
+      )
+    }
 
   private lazy val it: Iterator[Batch] = source.scan(spec)
 
@@ -380,14 +406,16 @@ class ScanOp(
     * an integer or date column the source's row filter compares as the engine does
     */
   private def sourceTestable(f: RuntimeFilter, pos: Int): Option[RowKeyFilter] =
-    val rf    = f.rowFilter
-    val typed =
-      schema(pos).ptype match
-        case PType.Int32 | PType.Int64 | PType.Date =>
-          true
-        case _ =>
-          false
-    Option(rf).filter(_ => typed && source.canRowFilterOn(f.column))
+    val rf = f.rowFilter
+    Option(rf).filter(_ => keyType(schema(pos).ptype) && source.canRowFilterOn(f.column))
+
+  /** Whether a source's row filter may test runtime filter keys of type t */
+  private def keyType(t: PType): Boolean =
+    t match
+      case PType.Int32 | PType.Int64 | PType.Date =>
+        true
+      case _ =>
+        false
 
   /**
     * Whether the source reads a part with [min, max] of `rf`'s column ([[keySetRowGroupFilters]])

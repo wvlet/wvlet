@@ -38,6 +38,7 @@ import wvlet.lang.engine.EngineResult
 import wvlet.lang.engine.TableWriter
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.plan.ColumnNotFound
+import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.catalog.CsvSource
 import wvlet.lang.engine.catalog.EngineCatalog
 import wvlet.lang.engine.catalog.JsonSource
@@ -531,25 +532,38 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
   @volatile
   private var gpuEngine: Option[WvletEngine] = None
 
+  // The engine running queries on the CPU: `engine`, or a copy with other planner optimizations
+  @volatile
+  private var cpuEngine: WvletEngine = engine
+
+  /**
+    * Run the following queries with only the planner optimizations `o` enables, e.g. to compare a
+    * query with an optimization off
+    */
+  def setOptimizer(o: OptimizerOptions): Unit = synchronized {
+    cpuEngine = engine.withOptimizer(o)
+    gpuEngine = None
+  }
+
   /** Whether queries of this session offload to the GPU */
   def usesGpu: Boolean = gpuOn
 
   private def queryEngine: WvletEngine =
     if !gpuOn then
-      engine
+      cpuEngine
     else
       gpuEngine.getOrElse {
         synchronized {
           gpuEngine.getOrElse {
             Accelerators.gpu() match
               case Right(a) =>
-                val e = engine.withAccelerator(a)
+                val e = cpuEngine.withAccelerator(a)
                 gpuEngine = Some(e)
                 e
               case Left(why) =>
                 Accelerators.warnUnavailable(why, msg => warn(msg))
                 gpuOn = false
-                engine
+                cpuEngine
           }
         }
       }
@@ -572,7 +586,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
           case Right(a) =>
             synchronized {
               if gpuEngine.isEmpty then
-                gpuEngine = Some(engine.withAccelerator(a))
+                gpuEngine = Some(cpuEngine.withAccelerator(a))
               gpuOn = true
             }
             "Switched to the GPU"

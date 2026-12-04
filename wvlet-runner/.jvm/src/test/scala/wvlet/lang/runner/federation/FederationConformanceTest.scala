@@ -19,6 +19,8 @@ import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.query.QueryProgressMonitor
+import wvlet.lang.engine.plan.Optimization
+import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.runner.PlanResult
 import wvlet.lang.runner.QueryExecutor
 import wvlet.lang.runner.QueryResult
@@ -28,6 +30,7 @@ import wvlet.lang.runner.ThreadManager
 import wvlet.lang.runner.WvletScriptRunner
 import wvlet.lang.runner.WvletScriptRunnerConfig
 import wvlet.lang.runner.connector.ConnectorProvider
+import wvlet.lang.runner.engine.WvletEngineConnector
 import wvlet.uni.log.LogLevel
 import wvlet.uni.test.UniTest
 
@@ -42,12 +45,13 @@ import java.math.BigDecimal as JBigDecimal
   * engine. Every case runs with the engine active and with `facts` active.
   *
   * To rerun the suite with a federation toggle off, extend this class passing `options` that turn
-  * it off. A `profileOf` may change the profile; `wvlet` and `oracle` must stay its engine and
-  * oracle connectors
+  * it off, and with an engine optimization off, passing `engine`. A `profileOf` may change the
+  * profile; `wvlet` and `oracle` must stay its engine and oracle connectors
   */
 abstract class FederationConformanceSuite(
     profileOf: Seq[ConnectorConfig] => Profile = FederationConformance.defaultProfile,
-    options: FederationOptions = FederationOptions()
+    options: FederationOptions = FederationOptions(),
+    engine: Option[OptimizerOptions] = None
 ) extends UniTest:
   import FederationConformance.*
 
@@ -63,6 +67,14 @@ abstract class FederationConformanceSuite(
   executor.setFederationOptions(options)
   // DuckDB connectors have no estimates yet: every partial aggregation counts as worth pushing
   executor.setPartEstimator((_, _, _) => Some(PartEstimate(rows = 2, groups = 1)))
+  engine.foreach { o =>
+    provider.getConnector(profile.connectors.find(_.name == "wvlet").get) match
+      case w: WvletEngineConnector =>
+        w.session.setOptimizer(o)
+      case other =>
+        fail(s"Expected the wvlet engine connector: ${other}")
+  }
+
   private val threads = ThreadManager()
   private val runner  = WvletScriptRunner(
     workEnv,
@@ -558,6 +570,29 @@ abstract class FederationConformanceSuite(
     }
   }
 
+  test("should send a small build's keys to the remote probe part") {
+    val q =
+      // A semi join: shipping leaves it on the engine
+      """from facts.orders as o
+        |where o.o_custkey in (
+        |  from dims.customer as c
+        |  where c.c_mktsegment = 'BUILDING' and c.c_nationkey = 1
+        |  select c.c_custkey
+        |)
+        |agg n = _.count""".stripMargin
+    val plan = explain(q).split("\n-- engine plan:").last
+    debug(plan)
+    // Without estimates the build isn't known to be small, so its keys stay on the engine
+    val keyFilters =
+      engine.forall(_.isEnabled(Optimization.RemoteKeyFilters)) && on(FederationOption.RemoteStats)
+    if keyFilters then
+      plan shouldContain "join_filter=o_custkey"
+    else
+      plan shouldNotContain "join_filter"
+    val unqualified = q.replace("dims.", "").replace("facts.", "")
+    assertSameRows("key filters", q, unqualified) shouldBe 1
+  }
+
 end FederationConformanceSuite
 
 /** The suite with every federation option at its default */
@@ -597,6 +632,12 @@ class FederationConformanceNoRemoteStatsTest
 class FederationConformanceNoPartialAggTest
     extends FederationConformanceSuite(options =
       FederationOptions().withDisabled(FederationOption.PartialAgg)
+    )
+
+/** The suite with remote probe parts reading every row, without the build's keys */
+class FederationConformanceNoRemoteKeyFiltersTest
+    extends FederationConformanceSuite(engine =
+      Some(OptimizerOptions.fromSystem().withDisabled(Optimization.RemoteKeyFilters))
     )
 
 object FederationConformance:

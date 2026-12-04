@@ -830,6 +830,16 @@ enum Optimization(val name: String):
   case BuildSideJoinFilters extends Optimization("build_side_join_filters")
 
   /**
+    * Runtime join filters also reach probe scans of sources that read fewer rows by the build keys
+    * ([[wvlet.lang.engine.catalog.TableSource.takesKeyFilters]]): the remote parts of a federated
+    * statement add `in (<keys>)` or a key range to their SQL. Only when the build is estimated at
+    * most [[wvlet.lang.engine.catalog.KeyFilter.MaxKeys]] rows and the probe at least
+    * [[wvlet.lang.engine.runtime.Lowering.RemoteKeyFilterRatio]] times as many, since the probe's
+    * query then waits for the build. Needs `runtime_join_filters`
+    */
+  case RemoteKeyFilters extends Optimization("remote_key_filters")
+
+  /**
     * Per-row runtime join filters expected to keep few rows of a single-file Parquet probe scan go
     * into its row filter as `In` conjuncts, so that uni decodes the other columns only for the rows
     * they accept, instead of decoding every row and dropping them after. Needs `row_join_filters`
