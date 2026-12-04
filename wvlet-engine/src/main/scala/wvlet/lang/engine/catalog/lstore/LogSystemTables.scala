@@ -15,11 +15,17 @@ package wvlet.lang.engine.catalog.lstore
 
 import wvlet.lang.engine.catalog.MemTable
 import wvlet.lang.engine.vector.*
+import wvlet.lang.lstore.LogValue
+import wvlet.lang.lstore.LogValue.*
+
+import java.math.BigDecimal as JBigDecimal
+import java.time.Instant
+import java.time.LocalDate
 
 /**
   * The catalog's own relations, queryable as `system.<name>` (`prod.system.<name>` for an attached
   * database): `tables`, `columns`, `partitions`, `snapshots`, and `commits`, read at one catalog
-  * version
+  * version, and the view `partition_stats` of the column statistics of each data file
   */
 object LogSystemTables:
   private def schemaOf(columns: (String, PType)*): Schema = Schema(
@@ -54,6 +60,16 @@ object LogSystemTables:
         "rows"           -> PType.Int64,
         "bytes"          -> PType.Int64,
         "schema_version" -> PType.Int64
+      ),
+    "partition_stats" ->
+      schemaOf(
+        "table_id"    -> PType.Str,
+        "file_id"     -> PType.Str,
+        "column_id"   -> PType.Int64,
+        "column_name" -> PType.Str,
+        "min"         -> PType.Str,
+        "max"         -> PType.Str,
+        "nulls"       -> PType.Int64
       ),
     "snapshots" -> schemaOf("name" -> PType.Str, "table_id" -> PType.Str, "version" -> PType.Int64),
     "commits"   ->
@@ -108,6 +124,8 @@ object LogSystemTables:
                 )
               }
               .toSeq
+          case "partition_stats" =>
+            partitionStats(view)
           case "snapshots" =>
             view.snapshots.map((n, s) => Seq(n, s.table.map(_.toString).orNull, s.seq)).toSeq
           case _ =>
@@ -182,6 +200,66 @@ object LogSystemTables:
           "replace"
         else
           "update"
+
+  // One row per data file and column with statistics; a column's name and type are those of the
+  // latest schema version holding it
+  private def partitionStats(view: CatalogView): Seq[Seq[Any]] =
+    val columns =
+      view
+        .allColumns
+        .toSeq
+        .sortBy { case ((_, version, _), _) =>
+          version
+        }
+        .map { case ((t, _, id), c) =>
+          (t, id) -> c
+        }
+        .toMap
+    view
+      .partitions
+      .flatMap { case ((t, file), p) =>
+        p.file
+          .stats
+          .map { s =>
+            val c = columns.get((t, s.columnId))
+            Seq(
+              t.toString,
+              file.toString,
+              s.columnId.toLong,
+              c.map(_.name).orNull,
+              display(s.min, c.map(_.dataType)),
+              display(s.max, c.map(_.dataType)),
+              s.nulls
+            )
+          }
+      }
+      .toSeq
+
+  end partitionStats
+
+  // A statistic as text in the column's type: dates and timestamps as such, decimals scaled
+  private def display(v: LogValue, dataType: Option[String]): String =
+    (v, dataType.map(LogWarehouse.ptypeOf)) match
+      case (NullValue, _) =>
+        null
+      case (LongValue(x), Some(PType.Date)) =>
+        LocalDate.ofEpochDay(x).toString
+      case (LongValue(x), Some(PType.Timestamp | PType.TimestampTz)) =>
+        Instant
+          .ofEpochSecond(Math.floorDiv(x, 1000000L), Math.floorMod(x, 1000000L) * 1000L)
+          .toString
+      case (LongValue(x), Some(PType.Decimal(_, scale))) =>
+        JBigDecimal.valueOf(x, scale).toPlainString
+      case (LongValue(x), _) =>
+        x.toString
+      case (DoubleValue(x), _) =>
+        x.toString
+      case (StringValue(x), _) =>
+        x
+      case (BoolValue(x), _) =>
+        x.toString
+      case (other, _) =>
+        other.toString
 
   /** One batch of `rows`, each with a value (or null) per column of `schema` */
   def batchOf(schema: Schema, rows: Seq[Seq[Any]]): Batch = Batch(

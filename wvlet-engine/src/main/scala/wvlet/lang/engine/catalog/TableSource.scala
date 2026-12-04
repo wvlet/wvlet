@@ -669,7 +669,10 @@ class ParquetSource(
       finally
         ds.close()
 
-  lazy val schema: Schema = Schema(
+  lazy val schema: Schema = readSchema
+
+  /** The columns, from the first file's footer */
+  protected def readSchema: Schema = Schema(
     parquetSchema.fields.map(f => Field(f.name, ParquetSource.ptypeOf(f), List(name)))
   )
 

@@ -64,6 +64,13 @@ class StagedChanges private (
     else
       file
 
+  /** The overlay's id of a table that staged operations refer to as `ref` */
+  def overlayId(ref: LogId): LogId =
+    if ref.isRelative then
+      LogId(provisionalSeq, 0, ref.ord)
+    else
+      ref
+
   /** The table named `name` in the overlay, as a reference for staged operations */
   def tableRef(name: String): Option[LogId] = overlayState.tableId(name).map(ref)
 

@@ -122,6 +122,7 @@ class OptimizerOptionsTest extends UniTest:
         "cte_determining_join_keys",
         "parallel_result_stats",
         "push_scan_filters",
+        "log_catalog_pruning",
         "scan_row_filters",
         "selective_scan_row_filters",
         "sparse_key_pass_rates",

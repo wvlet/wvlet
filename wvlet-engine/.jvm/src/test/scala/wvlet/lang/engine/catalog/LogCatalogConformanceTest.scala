@@ -14,16 +14,21 @@
 package wvlet.lang.engine.catalog
 
 import wvlet.lang.engine.catalog.lstore.CatalogOp
+import wvlet.lang.engine.catalog.lstore.CatalogSemantics
+import wvlet.lang.engine.catalog.lstore.ColumnRange
+import wvlet.lang.engine.catalog.lstore.ColumnStats
 import wvlet.lang.engine.catalog.lstore.ColumnDef
 import wvlet.lang.engine.catalog.lstore.DataFile
 import wvlet.lang.engine.catalog.lstore.LogCatalog
 import wvlet.lang.engine.catalog.lstore.LogId
 import wvlet.lang.lstore.CommitResult
+import wvlet.lang.lstore.LogValue
 import wvlet.lang.lstore.MemoryLogStorage
 import wvlet.uni.json.JSON
 import wvlet.uni.json.JSON.JSONArray
 import wvlet.uni.json.JSON.JSONBoolean
 import wvlet.uni.json.JSON.JSONLong
+import wvlet.uni.json.JSON.JSONNull
 import wvlet.uni.json.JSON.JSONObject
 import wvlet.uni.json.JSON.JSONString
 import wvlet.uni.json.JSON.JSONValue
@@ -54,6 +59,9 @@ case class CatalogRead(tables: Seq[(LogId, String)], files: Seq[(LogId, LogId)])
   * 0)` is the model's `(seq, tx, op)`. The model gives a batch whose transactions all fail a seq
   * with an empty record; the catalog writes no batch then, so each batch here ends with an empty
   * transaction, which is always accepted and comes after the others.
+  *
+  * The `pruning` cases replay the model's file pruning (`Pruning.mayMatch`, proved never to drop a
+  * file holding a matching row) against [[CatalogSemantics.mayMatch]].
   */
 class LogCatalogConformanceTest extends UniTest:
 
@@ -65,6 +73,15 @@ class LogCatalogConformanceTest extends UniTest:
         )
       )(_.mkString)
     arr(obj(JSON.parse(text))("cases")).map(obj)
+
+  private val pruning: List[Map[String, JSONValue]] =
+    val text =
+      Using.resource(
+        Source.fromInputStream(
+          getClass.getResourceAsStream("/wvlet/lang/engine/catalog/log-catalog-traces.json")
+        )
+      )(_.mkString)
+    arr(obj(JSON.parse(text))("pruning")).map(obj)
 
   private def obj(v: JSONValue): Map[String, JSONValue] =
     v match
@@ -207,6 +224,37 @@ class LogCatalogConformanceTest extends UniTest:
         if got != sorted(want) then
           fail(s"${label}: the read at ${seq} is ${got}, but the model reads ${sorted(want)}")
         sorted(read(follower, seq)) shouldBe got
+  }
+
+  // A bound of the model: null is unknown or open
+  private def bound(v: JSONValue): LogValue =
+    v match
+      case JSONNull() =>
+        LogValue.NullValue
+      case other =>
+        LogValue.LongValue(num(other))
+
+  test("should prune files by statistics as the model does") {
+    (pruning.size > 200) shouldBe true
+    for (c, index) <- pruning.zipWithIndex do
+      val stats = arr(c("stats")).map { s =>
+        arr(s) match
+          case List(col, min, max, nulls) =>
+            ColumnStats(num(col).toInt, bound(min), bound(max), num(nulls))
+          case other =>
+            fail(s"Expected [col, min, max, nulls]: ${other}")
+      }
+      val predicate = arr(c("predicate")).map { r =>
+        arr(r) match
+          case List(col, lo, hi) =>
+            ColumnRange(num(col).toInt, bound(lo), bound(hi))
+          case other =>
+            fail(s"Expected [col, lo, hi]: ${other}")
+      }
+      val file = DataFile("data/f.parquet", num(c("rows")), 1, stats)
+      val got  = CatalogSemantics.mayMatch(file, predicate)
+      if got != bool(c("mayMatch")) then
+        fail(s"pruning case ${index}: mayMatch is ${got}, but the model gives ${!got}")
   }
 
 end LogCatalogConformanceTest

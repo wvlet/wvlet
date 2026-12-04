@@ -22,6 +22,7 @@ import wvlet.lang.compiler.SourceLocator
 import wvlet.lang.compiler.codegen.CodeFormatterConfig
 import wvlet.lang.compiler.codegen.SqlGenerator
 import wvlet.lang.compiler.DBType
+import wvlet.lang.engine.catalog.lstore.LogTable
 import wvlet.lang.engine.catalog.*
 import wvlet.lang.engine.exec.*
 import wvlet.lang.engine.expr.*
@@ -756,6 +757,8 @@ class Planner(
     */
   private def withFolderFiles(s: TableSource): TableSource =
     pinned(s) match
+      case l: LogTable if l.catalogStats && !enabled(Optimization.LogCatalogPruning) =>
+        withFolderFiles(l.withoutCatalogStats)
       case p: ParquetSource =>
         val folders =
           if enabled(Optimization.FolderFileScans) then

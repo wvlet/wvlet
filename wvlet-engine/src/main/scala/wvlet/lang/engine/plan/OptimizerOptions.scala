@@ -654,6 +654,15 @@ enum Optimization(val name: String):
   case PushScanFilters extends Optimization("push_scan_filters")
 
   /**
+    * An L-Store table's scan reads only the data files whose column statistics in the catalog can
+    * match its row-group filter, without opening the other files' footers, and planning takes the
+    * table's row counts and value ranges from the catalog. A copy-on-write `delete` or keyed
+    * `append to` lists only such files, and conflicts only with a concurrent append whose files can
+    * hold a row it changes. Off, every visible file is read and planned from its footer
+    */
+  case LogCatalogPruning extends Optimization("log_catalog_pruning")
+
+  /**
     * The conjuncts of a filter directly over a single-file Parquet scan that uni's row filter
     * evaluates exactly move into the scan ([[wvlet.lang.engine.catalog.ScanSpec.rowFilter]]), most
     * selective first: uni decodes their columns first and the other columns only for the matching

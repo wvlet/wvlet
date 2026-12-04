@@ -251,8 +251,8 @@ object CatalogSemantics:
         !(below(s.max, r.lo) || below(r.hi, s.min))
   }
 
-  // Whether a < b is known; an open or unknown side is never below
-  private def below(a: LogValue, b: LogValue): Boolean =
+  /** Whether a < b is known; an open or unknown side is never below */
+  def below(a: LogValue, b: LogValue): Boolean =
     (a, b) match
       case (LongValue(x), LongValue(y)) =>
         x < y

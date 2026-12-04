@@ -28,21 +28,11 @@ import wvlet.lang.engine.vector.*
 import wvlet.lang.lstore.CommitResult
 import wvlet.lang.lstore.LocalLogStorage
 import wvlet.lang.model.plan.TablePin
+import wvlet.uni.cloud.parquet.ParquetFilter
 import wvlet.uni.io.FileSystem
 
 import scala.collection.mutable
 import scala.util.control.NonFatal
-
-/** A table of a [[LogWarehouse]] with data files: the fixed file list of one catalog version */
-class LogTable(
-    name: String,
-    location: String,
-    files: IndexedSeq[String],
-    keys: Seq[Seq[String]],
-    val properties: Map[String, String]
-) extends ParquetSource(name, location, declaredKeys = keys, files = Some(files))
-    with WarehouseTable:
-  override def hasNoFiles: Boolean = false
 
 /** A table of a [[LogWarehouse]] without data files at its catalog version */
 class EmptyLogTable(
@@ -167,11 +157,12 @@ class LogWarehouse(
       catch
         case NonFatal(_) =>
           Nil
-    val files = view.files(id).map((_, p) => absolute(p.file.path)).toIndexedSeq
+    val files = view.files(id).map((_, p) => p.file.copy(path = absolute(p.file.path))).toIndexedSeq
     if files.isEmpty then
       EmptyLogTable(name, location(id), schema, keys, row.properties)
     else
-      LogTable(name, location(id), files, keys, row.properties)
+      val columns = view.schema(id).map((i, c) => LogColumn(i, c.name, c.dataType))
+      LogTable(name, location(id), files, columns, keys, row.properties)
 
   override def schemas: Seq[String] = Seq(defaultSchema)
 
@@ -339,10 +330,17 @@ class LogWarehouse(
           s"${tx.txId}.${t.ord}"
         else
           t.toString
-      val rel = s"data/${folder}/${tx.txId}-${tx.operations.size}.parquet"
-      val abs = absolute(rel)
-      DataFileWriter.write(abs, schema, batches.filter(_.size > 0))
-      Seq(DataFile(rel, rows, FileSystem.info(abs).size))
+      val rel     = s"data/${folder}/${tx.txId}-${tx.operations.size}.parquet"
+      val abs     = absolute(rel)
+      val written = batches.filter(_.size > 0)
+      DataFileWriter.write(abs, schema, written)
+      val ids   = columnIds(tx.overlay.schema(tx.overlayId(t)), schema)
+      val stats = ColumnStatistics.of(schema, ids, written)
+      Seq(DataFile(rel, rows, FileSystem.info(abs).size, stats))
+
+  // The catalog column id of each field of `schema`, by name
+  private def columnIds(columns: Seq[(Int, ColumnRow)], schema: Schema): IndexedSeq[Option[Int]] =
+    schema.fields.map(f => columns.find(_._2.name.equalsIgnoreCase(f.name)).map(_._1))
 
   /**
     * The staged columns of a table at `row` becoming `schema`: a column of the same name keeps its
@@ -523,7 +521,8 @@ class LogWarehouse(
       key: String,
       schema: Schema,
       files: Seq[String],
-      batches: Seq[Batch]
+      batches: Seq[Batch],
+      filter: Option[ParquetFilter]
   ): WarehouseTable =
     if files.isEmpty then
       table(key)
@@ -544,17 +543,29 @@ class LogWarehouse(
               .newException(s"Data file ${f} is no longer in table ${key}")
           )
         )
-        // No statistics yet: any file added after the parts were listed conflicts
+        val predicate = filter.toSeq.flatMap(ColumnStatistics.ranges(_, columnOf(view, id)))
         tx.stage(
           Seq(
             RetireFiles(t, retired),
             AddFiles(t, row.schemaVersion, writeFiles(tx, t, schema, batches))
           ),
-          Seq(NoMatchingFileSince(t, base, Nil))
+          Seq(NoMatchingFileSince(t, base, predicate))
         )
       }
 
-  override def parts(key: String, schema: Schema): (Seq[WarehousePart], () => Unit) =
+  // The catalog id and type of a column of the table's current schema, by name
+  private def columnOf(view: CatalogReader, id: LogId): String => Option[(Int, PType)] =
+    val columns = view.schema(id)
+    name =>
+      columns
+        .find(_._2.name.equalsIgnoreCase(name))
+        .map((i, c) => (i, LogWarehouse.ptypeOf(c.dataType)))
+
+  override def parts(
+      key: String,
+      schema: Schema,
+      filter: Option[ParquetFilter]
+  ): (Seq[WarehousePart], () => Unit) =
     val view: CatalogReader =
       synchronized(staged) match
         case Some(tx) =>
@@ -563,8 +574,10 @@ class LogWarehouse(
           val latest = catalog.latest
           synchronized(listedAt(key.toLowerCase) = latest.seq)
           latest
-    val (id, _) = require(view, key)
-    (view.files(id).map((_, p) => LogPart(key, absolute(p.file.path))), () => ())
+    val (id, _)   = require(view, key)
+    val predicate = filter.toSeq.flatMap(ColumnStatistics.ranges(_, columnOf(view, id)))
+    val files     = view.files(id).filter((_, p) => CatalogSemantics.mayMatch(p.file, predicate))
+    (files.map((_, p) => LogPart(key, absolute(p.file.path))), () => ())
 
   /**
     * Applies schema changes by rewriting the table's files with `rows`, so that every file holds
