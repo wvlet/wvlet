@@ -15,6 +15,7 @@ package wvlet.lang.runner.federation
 
 import wvlet.lang.api.Span
 import wvlet.lang.compiler.DBType
+import wvlet.lang.compiler.codegen.KeyFilterSQL
 import wvlet.lang.compiler.Name
 import wvlet.lang.model.DataType
 import wvlet.lang.model.DataType.IntConstant
@@ -230,14 +231,7 @@ object FederationShipping:
         None
 
   /** A string literal escaped by the dialect's rules */
-  def quote(dbType: DBType, s: String): String =
-    val q = s.replace("'", "''")
-    dbType match
-      // Snowflake reads backslash escapes in single-quoted strings
-      case DBType.Snowflake =>
-        s"'${q.replace("\\", "\\\\")}'"
-      case _ =>
-        s"'${q}'"
+  def quote(dbType: DBType, s: String): String = KeyFilterSQL.stringLiteral(s, dbType)
 
   /**
     * A value as a literal of type `t` with the engine's meaning, or None when it can't be written

@@ -593,6 +593,24 @@ abstract class FederationConformanceSuite(
     assertSameRows("key filters", q, unqualified) shouldBe 1
   }
 
+  test("should send a small build's string keys to the remote probe part") {
+    val q =
+      """from facts.labels as l
+        |where l.name in (from dims.label_keys as k select k.name)
+        |agg n = _.count, total = l.v.sum""".stripMargin
+    val plan = explain(q).split("\n-- engine plan:").last
+    debug(plan)
+    val keyFilters =
+      engine.forall(_.isEnabled(Optimization.RemoteStringKeyFilters)) &&
+        on(FederationOption.RemoteStats)
+    if keyFilters then
+      plan shouldContain "join_filter=name"
+    else
+      plan shouldNotContain "join_filter"
+    val unqualified = q.replace("dims.", "").replace("facts.", "")
+    assertSameRows("string key filters", q, unqualified) shouldBe 1
+  }
+
 end FederationConformanceSuite
 
 /** The suite with every federation option at its default */
@@ -638,6 +656,12 @@ class FederationConformanceNoPartialAggTest
 class FederationConformanceNoRemoteKeyFiltersTest
     extends FederationConformanceSuite(engine =
       Some(OptimizerOptions.fromSystem().withDisabled(Optimization.RemoteKeyFilters))
+    )
+
+/** The suite with remote probe parts reading every row, without the build's string keys */
+class FederationConformanceNoRemoteStringKeyFiltersTest
+    extends FederationConformanceSuite(engine =
+      Some(OptimizerOptions.fromSystem().withDisabled(Optimization.RemoteStringKeyFilters))
     )
 
 object FederationConformance:
@@ -697,7 +721,15 @@ object FederationConformance:
     "facts" -> """create table nullable as select * from (values
         |  (1, 1), (2, null), (3, 3), (4, null)
         |) t(id, k)""".stripMargin,
-    "dims"  -> "create table keys as select * from (values (1), (2), (3)) t(k)",
+    "dims" -> "create table keys as select * from (values (1), (2), (3)) t(k)",
+    // String keys with a quote, a backslash, and non-ASCII text, among 100 other rows
+    "facts" -> """create table labels as
+        |select * from (values ('a', 1), ('b''s', 2), ('\', 3), ('東京', 4)) t(name, v)
+        |union all select 'x' || range, range from range(100)""".stripMargin,
+    "dims" -> (
+      "create table label_keys as select * from " +
+        "(values ('b''s'), ('\\'), ('東京'), ('none')) t(name)"
+    ),
     "facts" -> "create table nothing as select * from (values (1)) t(k) where false"
   )
 

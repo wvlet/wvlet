@@ -500,7 +500,10 @@ class EngineOptimizerToggleTest extends UniTest:
       "Changes the size of nested-loop joins' output batches, not the plan",
     // RemoteKeyFilterTest (runner) checks the rows read with and without it
     Optimization.RemoteKeyFilters ->
-      "Only remote parts of federated statements take build keys; no golden plan has one"
+      "Only remote parts of federated statements take build keys; no golden plan has one",
+    // RemoteKeyFilterTest (runner) checks the rows read with and without it
+    Optimization.RemoteStringKeyFilters ->
+      "Only remote parts of federated statements take string build keys; no golden plan has one"
   )
 
   /**

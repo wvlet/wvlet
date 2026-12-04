@@ -86,8 +86,17 @@ class ScanOp(
       Option(decodeRunner).filter(_ => parallelColumnDecode),
       parallelStringDecode,
       plainStringBytes,
-      keyFilters()
+      keyFilters(),
+      stringKeyFilters()
     )
+
+  /** The string build keys of the runtime filters set by now, for the columns the source takes */
+  private def stringKeyFilters(): Seq[StringKeyFilter] =
+    if runtimeFilters.isEmpty || !source.takesKeyFilters then
+      return Nil
+    runtimeFilters.flatMap { f =>
+      f.stringKeys.filter(_ => source.takesStringKeys(f.column)).map(StringKeyFilter(f.column, _))
+    }
 
   /**
     * The build keys of the runtime filters set by now, for a source that reads fewer rows by them
