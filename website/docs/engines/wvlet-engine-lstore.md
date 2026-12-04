@@ -11,21 +11,21 @@ L-Store keeps the wvlet engine's tables in a database folder where every commit 
 No setup is needed. `create database` makes a database in a folder, and `use` makes it the current one:
 
 ```wvlet
-create database 'data/lake' as lake if not exists
-use lake
+create database 'data/mydb' as mydb if not exists
+use mydb
 
 from 'raw/orders.parquet'
-save to orders                     -- lake.main.orders, at a new version
+save to orders                     -- mydb.main.orders, at a new version
 
 from orders
 where o_totalprice > 1000
 append to big_orders               -- the next version
 ```
 
-With `if not exists`, the same script works on every run: it creates the database on the first run and opens it on later ones. Without it, `create database` fails when the folder already holds a database. To open a database that must already exist, use `import 'data/lake' as lake`, which fails when the folder holds none.
+With `if not exists`, the same script works on every run: it creates the database on the first run and opens it on later ones. Without it, `create database` fails when the folder already holds a database. To open a database that must already exist, use `import 'data/mydb' as mydb`, which fails when the folder holds none.
 
 - Each write commits at one database version. A write that conflicts with another writer's change, such as a `delete` after another session appended to the same table, fails instead of losing rows.
-- The database has no schemas: every table is in `main`, so `orders`, `main.orders`, and `lake.main.orders` name the same table after `use lake`.
+- The database has no schemas: every table is in `main`, so `orders`, `main.orders`, and `mydb.main.orders` name the same table after `use mydb`.
 - `drop table` removes a table from the database but keeps its files, so earlier versions stay readable.
 
 ### Make it the default
@@ -38,7 +38,7 @@ To skip `create database` and `use` in every script, set `lstore` to the folder 
     {
       "name": "local",
       "type": "wvlet",
-      "properties": { "lstore": "data/lake" }
+      "properties": { "lstore": "data/mydb" }
     }
   ]
 }
