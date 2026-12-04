@@ -13,16 +13,29 @@
  */
 package wvlet.lang.runner.federation
 
+import wvlet.lang.model.expr.Alias
+import wvlet.lang.model.expr.AllColumns
 import wvlet.lang.model.expr.And
+import wvlet.lang.model.expr.Attribute
+import wvlet.lang.model.expr.ContextInputRef
 import wvlet.lang.model.expr.Expression
+import wvlet.lang.model.expr.InterpolatedString
 import wvlet.lang.model.expr.JoinOn
+import wvlet.lang.model.expr.SingleColumn
+import wvlet.lang.model.expr.StringPart
+import wvlet.lang.model.expr.UnresolvedGroupingKey
+import wvlet.lang.model.expr.Wildcard
+import wvlet.lang.model.plan.Agg
 import wvlet.lang.model.plan.AliasedRelation
 import wvlet.lang.model.plan.Filter
+import wvlet.lang.model.plan.GroupBy
 import wvlet.lang.model.plan.Join
 import wvlet.lang.model.plan.JoinType
+import wvlet.lang.model.plan.Limit
 import wvlet.lang.model.plan.LogicalPlan
 import wvlet.lang.model.plan.CallTool
 import wvlet.lang.model.plan.ModelScan
+import wvlet.lang.model.plan.Project
 import wvlet.lang.model.plan.RawSQL
 import wvlet.lang.model.plan.Relation
 import wvlet.lang.model.plan.RunFlow
@@ -55,10 +68,26 @@ object FederationSplit:
     * @param leafSite
     *   the site of a leaf relation
     * @param portable
-    *   whether a SQL connector's site evaluates a filter conjunct or join condition with the
+    *   whether a SQL connector's site evaluates a filter conjunct, join condition, or projected
+    *   expression over a relation with the engine's meaning
+    * @param aggregatable
+    *   whether a SQL connector's site evaluates an aggregate expression over a relation with the
     *   engine's meaning
+    * @param filters
+    *   whether filters may run inside remote parts (`federation_filter_pushdown`)
+    * @param limits
+    *   whether a `limit` may run inside a remote part (`federation_limit_pushdown`)
+    * @param joinable
+    *   whether a join may run inside a remote part, beside its condition's portability
     */
-  case class Sites(leafSite: Relation => String, portable: (String, Expression) => Boolean)
+  case class Sites(
+      leafSite: Relation => String,
+      portable: (String, Expression, Relation) => Boolean,
+      aggregatable: (String, Expression, Relation) => Boolean = (_, _, _) => false,
+      filters: Boolean = true,
+      limits: Boolean = false,
+      joinable: Join => Boolean = _ => true
+  )
 
   /**
     * The site of a leaf: raw SQL and models pinned with `in <connector>`, and tables resolved
@@ -129,21 +158,98 @@ object FederationSplit:
       case _ =>
         false
 
+  // Output columns with plain, distinct names, so that the part's SQL result has the same names
+  private def plainNames(r: Relation): Boolean =
+    val names = r.relationType.fields.map(_.name.name)
+    names.forall(n => n.nonEmpty && !n.contains('.')) && names.distinct.size == names.size
+
+  private def exprOf(a: Attribute): Option[Expression] =
+    val e =
+      a match
+        case c: SingleColumn =>
+          Some(c.expr)
+        case c: Alias =>
+          Some(c.expr)
+        case _ =>
+          None
+    // An aggregation's key refers to its grouping key
+    e.map {
+      case k: UnresolvedGroupingKey =>
+        k.child
+      case other =>
+        other
+    }
+
+  // The columns an aggregate reads, past `*` and `_`
+  private def aggregateResolves(e: Expression, input: Relation): Boolean =
+    e match
+      case s: InterpolatedString =>
+        s.parts
+          .forall {
+            case _: StringPart | _: Wildcard | _: AllColumns | _: ContextInputRef =>
+              true
+            case x =>
+              FederationPushdown.resolvesIn(x, input)
+          }
+      case other =>
+        FederationPushdown.resolvesIn(other, input)
+
   /** Whether a SQL connector's site `s` runs node `p` once its inputs are there */
   private def runsOn(p: LogicalPlan, s: String, sites: Sites): Boolean =
     p match
       case _: AliasedRelation =>
         true
       case f: Filter =>
-        conjuncts(f.filterExpr).forall(sites.portable(s, _))
+        sites.filters &&
+        conjuncts(f.filterExpr).forall { c =>
+          sites.portable(s, c, f.child) && FederationPushdown.resolvesIn(c, f.child)
+        }
       case j: Join =>
-        !j.asof && pushableKind(j.joinType) && (
+        !j.asof && pushableKind(j.joinType) && sites.joinable(j) && (
           j.cond match
             case JoinOn(e, _) =>
-              conjuncts(e).forall(sites.portable(s, _))
+              conjuncts(e).forall(c =>
+                sites.portable(s, c, j) && FederationPushdown.resolvesIn(c, j)
+              )
             case _ =>
               false
         )
+      case _: Limit =>
+        sites.limits
+      case p: Project =>
+        plainNames(p) &&
+        p.selectItems
+          .forall { a =>
+            exprOf(a).exists(e =>
+              sites.portable(s, e, p.child) && FederationPushdown.resolvesIn(e, p.child)
+            )
+          }
+      case g: GroupBy =>
+        g.groupingKeys
+          .forall {
+            case k: UnresolvedGroupingKey =>
+              sites.portable(s, k.child, g.child) && FederationPushdown.resolvesIn(k.child, g.child)
+            case _ =>
+              false
+          }
+      case a: Agg =>
+        val input =
+          a.child match
+            case g: GroupBy =>
+              g.child
+            case c =>
+              c
+        plainNames(a) &&
+        a.keys
+          .forall { k =>
+            exprOf(k).exists(e =>
+              sites.portable(s, e, input) && FederationPushdown.resolvesIn(e, input)
+            )
+          } &&
+        a.aggExprs
+          .forall { k =>
+            exprOf(k).exists(e => sites.aggregatable(s, e, input) && aggregateResolves(e, input))
+          }
       case _ =>
         false
 
@@ -198,6 +304,9 @@ object FederationSplit:
           t
         case Label.Site(s) =>
           t match
+            // Without its aggregation, a grouping has no SQL of its own
+            case g: GroupBy =>
+              g.mapChildren(loop)
             case r: Relation =>
               val replaced = remote(s, r)
               labels.markEngine(replaced)

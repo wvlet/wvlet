@@ -21,6 +21,7 @@ import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.*
 import wvlet.lang.compiler.codegen.CodeFormatterConfig
+import wvlet.lang.compiler.codegen.FragmentPortability
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.compiler.codegen.SqlGenerator
 import wvlet.lang.compiler.parser.SqlParser
@@ -45,6 +46,10 @@ import wvlet.lang.runner.connector.SourceTableStaging
 import wvlet.lang.runner.connector.ConnectorCatalogs
 import wvlet.lang.runner.connector.RemoteFragmentSource
 import wvlet.lang.runner.connector.RemoteRowBudget
+import wvlet.lang.runner.federation.FederationOptions
+import wvlet.lang.runner.federation.FederationPart
+import wvlet.lang.runner.federation.FederationParts
+import wvlet.lang.runner.federation.FederationPushdown
 import wvlet.lang.runner.federation.FederationSplit
 import wvlet.lang.engine.catalog.MemTable
 import wvlet.lang.engine.catalog.StringRows
@@ -681,6 +686,20 @@ class QueryExecutor(
   end writeSummaryTable
 
   /**
+    * The pushdowns into remote parts; from `wvlet.federation.disabled` /
+    * `WVLET_FEDERATION_DISABLED` unless set
+    */
+  private var federationOptionsOverride: Option[FederationOptions] = None
+
+  private def federationOptions: FederationOptions = federationOptionsOverride.getOrElse(
+    FederationOptions.fromSystem()
+  )
+
+  /** Set which pushdowns into remote parts run, instead of reading them from the system */
+  def setFederationOptions(options: FederationOptions): Unit =
+    federationOptionsOverride = Some(options)
+
+  /**
     * Compiles a statement's unit again for another SQL dialect, returning the new unit and its
     * context. Set by the script runner, which owns the compiler
     */
@@ -905,8 +924,13 @@ class QueryExecutor(
   /** The split rules of the statements of the active connector */
   private def federationSites(using Context): FederationSplit.Sites = FederationSplit.Sites(
     leafSite = leafSiteOf(sourcesOnActive = false),
-    // Each remote part is a table scan for now; pushing filters and joins comes with pushdown
-    portable = (_, _) => false
+    portable =
+      (site, e, input) =>
+        FragmentPortability.expr(dialectOf(site), e, FederationPushdown.typeIn(input)),
+    aggregatable =
+      (site, e, input) =>
+        FragmentPortability.aggregate(dialectOf(site), e, FederationPushdown.typeIn(input)),
+    limits = true
   )
 
   // Tables of databases imported on the engine carry no connector name; their first name part
@@ -1002,36 +1026,18 @@ class QueryExecutor(
   private case class RemotePart(site: String, sql: String)
 
   /**
-    * Cut a statement into remote parts. `part` makes the leaf that reads a part on the engine. Each
+    * Cut a statement into remote parts, pushing filters, columns, and limits into them as
+    * [[FederationOptions]] allow. `part` makes the leaf that reads a part on the engine. Each
     * part's SQL is generated for its connector's dialect
     */
   private def cutStatement(
       plan: LogicalPlan
-  )(part: (RemotePart, Relation) => Relation)(using Context): LogicalPlan =
-    FederationSplit.cut(plan, federationSites) { (site, fragment) =>
-      val config = connectorConfig(site).getOrElse(
-        throw StatusCode.UNEXPECTED_STATE.newException(s"Unknown connector: ${site}")
+  )(part: (RemotePart, FederationPart) => Relation)(using Context): LogicalPlan =
+    FederationParts.split(plan, federationSites, federationOptions) { p =>
+      val config = connectorConfig(p.site).getOrElse(
+        throw StatusCode.UNEXPECTED_STATE.newException(s"Unknown connector: ${p.site}")
       )
-      // An alias stays on the engine, where the statement's columns refer to it
-      val (body, wrap) =
-        fragment match
-          case a: AliasedRelation =>
-            (a.child, (r: Relation) => a.copy(child = r))
-          case t: TableScan =>
-            (
-              t,
-              (r: Relation) =>
-                AliasedRelation(r, UnquotedIdentifier(t.name.name, t.span), None, t.span)
-            )
-          case m: ModelScan =>
-            (
-              m,
-              (r: Relation) =>
-                AliasedRelation(r, UnquotedIdentifier(m.name.name, m.span), None, m.span)
-            )
-          case other =>
-            (other, (r: Relation) => r)
-      wrap(part(RemotePart(site, GenSQL.generateFragmentSQL(body, config.dbType)), body))
+      part(RemotePart(p.site, GenSQL.generateFragmentSQL(p.body, config.dbType)), p)
     }
 
   private def engineSession: WvletEngineSession =
@@ -1054,19 +1060,15 @@ class QueryExecutor(
     val session    = engineSession
     try
       val cut =
-        cutStatement(plan) { (p, body) =>
+        cutStatement(plan) { (p, fp) =>
+          val body   = fp.body
           val config = connectorConfig(p.site).get
           val name   = s"__wv_part_${p.site}_${wvlet.uni.util.ULID.newULIDString.toLowerCase}"
           val source = RemoteFragmentSource.ofSQL(
             dbConnectorProvider.getDBConnector(config),
             name,
             p.sql,
-            // A pinned part's columns are what its connector returns
-            if FederationSplit.hasPinned(body) then
-              Nil
-            else
-              body.relationType.fields
-            ,
+            fp.fields,
             budgets.getOrElseUpdate(p.site, rowBudgetOf(config))
           )
           session.registerTemporary(source)
@@ -1100,9 +1102,9 @@ class QueryExecutor(
         Some(s"-- runs whole on ${site}")
       case Placement.Federated =>
         val parts = List.newBuilder[RemotePart]
-        cutStatement(plan) { (p, body) =>
+        cutStatement(plan) { (p, fp) =>
           parts += p
-          body
+          fp.body
         }
         val lines = parts
           .result()
