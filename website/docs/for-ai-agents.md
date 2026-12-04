@@ -70,7 +70,7 @@ Keywords are lower-case. Each operator takes the output of the previous line as 
 | Operator | What it does | Example |
 |----------|--------------|---------|
 | `from` | Read a table, a file, or inline values | `from orders`, `from 'data.parquet'` |
-| `import` / `use` | `import` names a module or a database by path; `use` switches the current connector, schema, imported database, branch, or device, with an explicit kind (`use connector c`, `use schema s`, `use database prod`, `use branch b`, `use device gpu`); bare `use x` is a shorthand, an error when x is more than one of a device, an imported database, and a connector | `import lib.models`, `import 'data/prod' as prod`, `use database prod` |
+| `import` / `use` | `import` names a module or a database by path; `use` switches the current connector, schema, imported database, branch, or device, with an explicit kind (`use connector c`, `use schema s`, `use database prod`, `use branch b`, `use device gpu`); bare `use x` is a shorthand; connectors, imported databases, and devices never share a name (a profile can't name a connector `system`, `tpch`, `tpcds`, `gpu`, or `cpu`, and an import alias can't be a connector name) | `import lib.models`, `import 'data/prod' as prod`, `use database prod` |
 | `where` | Filter rows; repeat it as often as needed | `where status = 'paid'` |
 | `select` | Choose output columns (optional) | `select id, amount` |
 | `select distinct` | Unique rows of the selected columns | `select distinct status` |

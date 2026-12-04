@@ -85,6 +85,39 @@ case class Profile(name: String, connectors: Seq[ConnectorConfig]):
       throw StatusCode.INVALID_ARGUMENT.newException(s"Profile '${name}' has no connectors")
     )
 
+  /**
+    * Reject connector names that would collide with other catalog names in qualified table names
+    * (`<name>.<schema>.<table>`): the built-in catalogs, the devices of `use gpu` / `use cpu`, and
+    * the catalog of another in-process wvlet engine connector of this profile. Returns this profile
+    */
+  def checkConnectorNames(): Profile =
+    val engineCatalogs = connectors
+      .filter(c => c.`type`.equalsIgnoreCase(Profile.wvletType) && c.host.isEmpty)
+      .map(c => c.name -> c.catalog.getOrElse(Profile.wvletType).toLowerCase)
+    connectors.foreach { c =>
+      val n = c.name.toLowerCase
+      if Profile.reservedConnectorNames.contains(n) then
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(
+            s"Connector '${c.name}' of profile '${name}' uses a reserved name (" +
+              s"${Profile.reservedConnectorNames.mkString(", ")}): rename the connector"
+          )
+      engineCatalogs
+        .find((engine, catalog) => engine != c.name && catalog == n)
+        .foreach { (engine, _) =>
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(
+              s"Connector '${c.name}' of profile '${name}' has the catalog name of wvlet engine " +
+                s"connector '${engine}': rename the connector"
+            )
+        }
+    }
+    this
+
+  end checkConnectorNames
+
   def withName(name: String): Profile                           = copy(name = name)
   def withConnectors(connectors: Seq[ConnectorConfig]): Profile = copy(connectors = connectors)
 
@@ -139,6 +172,14 @@ case class Profile(name: String, connectors: Seq[ConnectorConfig]):
 end Profile
 
 object Profile extends LogSupport:
+
+  private val wvletType = "wvlet"
+
+  /**
+    * Names a connector can't take: the built-in catalogs `system`, `tpch`, and `tpcds`, and the
+    * devices of `use gpu` / `use cpu`
+    */
+  val reservedConnectorNames: List[String] = List("system", "tpch", "tpcds", "gpu", "cpu")
 
   // Matches both $VAR and ${VAR} forms anywhere in the file text.
   // Groups: 1 = bare $VAR; 2 = ${VAR}.
@@ -205,7 +246,8 @@ object Profile extends LogSupport:
         default
       }
 
-    currentProfile.withEngineOverrides(catalog, schema)
+    // --catalog can give the engine a catalog name that another connector has
+    currentProfile.withEngineOverrides(catalog, schema).checkConnectorNames()
 
   end getProfile
 
@@ -218,7 +260,7 @@ object Profile extends LogSupport:
   def getProfile(profile: String, configDir: String): Option[Profile] =
     resolveConfigPath(configDir) match
       case Some(configPath) =>
-        readProfileConfig(configPath).profiles.find(_.name == profile)
+        readProfileConfig(configPath).profiles.find(_.name == profile).map(_.checkConnectorNames())
       case None =>
         None
 

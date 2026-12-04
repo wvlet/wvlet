@@ -188,7 +188,8 @@ use database prod                  -- prod is now the current database (or just:
 from orders at version 120         -- prod.main.orders as of version 120
 ```
 
-- `import` gives a database a name, and `use` switches to a name that exists: `use database prod`, `use connector c`, `use schema s`, `use branch b`, or `use device gpu`. The short form `use prod` works too, but is an error when `prod` also names a connector of the profile: then write `use database prod` or `use connector prod`.
+- `import` gives a database a name, and `use` switches to a name that exists: `use database prod`, `use connector c`, `use schema s`, `use branch b`, or `use device gpu`. The short form `use prod` works too.
+- An alias can't be a connector name of the profile, a device (`gpu`, `cpu`), or another catalog (`system`, `tpch`, `tpcds`, the connector's own catalog): the first part of `<alias>.main.<table>` would be ambiguous, so `import` and `create database` report an error and you pick another alias.
 - Name an imported database's tables `<alias>.main.<table>`. After `use database prod`, `orders` and `main.orders` name `prod.main.orders`; `use database <connector catalog>` (`use database wvlet` by default) returns to the connector's own tables. `use database nope` fails with `CATALOG_NOT_FOUND` when no database is imported as `nope`.
 - A database has no version of its own: read a table of it at a version with `from prod.main.orders at version 120`.
 - `from system.catalogs` lists the imported databases with their path, version, and whether each is current.

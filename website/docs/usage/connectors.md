@@ -49,6 +49,13 @@ Models, CTEs, and query aliases take precedence over connector names, and connec
 precedence over schema names of the default catalog. Since you choose connector names yourself,
 rename the connector if it collides with a schema you need to address.
 
+Connector names share the first part of qualified names with the other catalogs of a session, so
+some names are taken: a profile fails to load when a connector is named `system`, `tpch`,
+`tpcds`, `gpu`, or `cpu`, or after the catalog of a [Wvlet engine](../engines/wvlet-engine.md)
+connector in the same profile (`wvlet` unless the connector sets `catalog`). Likewise, an
+[imported database](../engines/wvlet-engine-tables.md) can't take a connector's name as its
+alias.
+
 Queries execute on one SQL engine at a time: referencing another *engine* connector reports an
 error suggesting `use <connector>`. Tables of *source* connectors (services without a SQL
 engine, like [Slack](slack.md)) are staged into the active engine automatically, so
@@ -74,9 +81,9 @@ Each kind of name has an explicit form: `use connector td`, `use schema analytic
 database](../engines/wvlet-engine-tables.md)), `use device gpu` / `use device cpu`, and `use branch
 exp`. A bare `use <name>` is a shorthand: it switches to the device, imported database, or
 connector of that name, and otherwise behaves like `use schema <name>` (see [CLI
-reference](cli-reference.md) for the schema forms). When the name is more than one of a device,
-an imported database, and a connector, the shorthand is an error that lists the explicit forms to
-choose from. `use schema <name>` always switches the schema, even when a connector has that name.
+reference](cli-reference.md) for the schema forms). Devices, imported databases, and connectors
+never share a name, since profiles and `import` reject the overlaps. `use schema <name>` always
+switches the schema, even when a connector has that name.
 
 The switch is scoped to your session: in the web UI each browser page is its own session, so
 `use` statements of one client never change the engine, catalog, or schema of another.

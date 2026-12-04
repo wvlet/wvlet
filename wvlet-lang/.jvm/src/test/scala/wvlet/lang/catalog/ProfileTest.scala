@@ -407,4 +407,64 @@ class ProfileTest extends UniTest:
     exception.message shouldContain "no connectors"
   }
 
+  test("should reject a profile whose connector uses a reserved catalog name") {
+    val profileContent =
+      """{
+        |  "profiles": [
+        |    {
+        |      "name": "test",
+        |      "connectors": [
+        |        { "name": "local", "type": "wvlet", "default": true },
+        |        { "name": "tpch", "type": "trino", "host": "localhost" }
+        |      ]
+        |    }
+        |  ]
+        |}""".stripMargin
+
+    withMockHome("profiles.json", profileContent) { _ =>
+      val exception = intercept[WvletLangException] {
+        Profile.getProfile("test")
+      }
+      exception.statusCode shouldBe StatusCode.INVALID_ARGUMENT
+      exception.message shouldContain "Connector 'tpch'"
+      exception.message shouldContain "reserved name"
+    }
+  }
+
+  test("should reject the device names gpu and cpu as connector names") {
+    List("gpu", "CPU").foreach { n =>
+      val profile = Profile("test", Seq(ConnectorConfig(name = n, `type` = "duckdb")))
+      val e       = intercept[WvletLangException](profile.checkConnectorNames())
+      e.statusCode shouldBe StatusCode.INVALID_ARGUMENT
+    }
+  }
+
+  test("should reject a connector named after a wvlet engine connector's catalog") {
+    val profile = Profile(
+      "test",
+      Seq(
+        ConnectorConfig(name = "local", `type` = "wvlet", default = true),
+        ConnectorConfig(name = "wvlet", `type` = "duckdb")
+      )
+    )
+    val e = intercept[WvletLangException](profile.checkConnectorNames())
+    e.message shouldContain "catalog name of wvlet engine connector 'local'"
+  }
+
+  test("should accept a connector named after a remote wvlet server's catalog") {
+    val profile = Profile(
+      "test",
+      Seq(
+        ConnectorConfig(name = "remote", `type` = "wvlet", host = Some("localhost")),
+        ConnectorConfig(name = "wvlet", `type` = "duckdb")
+      )
+    )
+    profile.checkConnectorNames() shouldBe profile
+  }
+
+  test("should accept an engine connector named after its own catalog") {
+    val profile = Profile.defaultWvletProfile
+    profile.checkConnectorNames() shouldBe profile
+  }
+
 end ProfileTest

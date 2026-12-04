@@ -60,6 +60,9 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
   /** Whether the active profile defines a connector named `name` */
   protected def isProfileConnector(name: String): Boolean
 
+  /** The connector names of the active profile */
+  protected def profileConnectorNames: Seq[String]
+
   /** Switch to the profile connector `parts.head`, then to its `[catalog.]schema` in the rest */
   protected def switchConnector(parts: List[String])(using Context): QueryResult
 
@@ -169,6 +172,27 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
 
   protected def executeSave(save: Save)(using Context): QueryResult =
     throw notSupported("save statements")
+
+  private def checkDatabaseAlias(ddl: TopLevelStatement)(using Context): Unit =
+    val alias =
+      ddl match
+        case a: AttachDatabase =>
+          Some(a.alias)
+        case c: CreateDatabase =>
+          Some(c.alias)
+        case _ =>
+          None
+    alias
+      .filter(a => profileConnectorNames.exists(_.equalsIgnoreCase(a.leafName)))
+      .foreach { a =>
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(
+            s"${a.leafName} can't be a database alias: it names a connector of the profile, " +
+              "so the database's tables would be unreachable. Pick another alias",
+            ddl.sourceLocation
+          )
+      }
 
   /** Run a catalog statement (create/drop schema or table, truncate) as SQL on the engine */
   protected def executeDDL(ddl: TopLevelStatement)(using ctx: Context): QueryResult =
@@ -474,6 +498,7 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
           // Command produces no QueryResult other than errors
           report(executeCommand(e))
         case ExecuteDDL(ddl) =>
+          checkDatabaseAlias(ddl)
           report(executeDDL(ddl))
         case ExecuteFlow(flow) =>
           report(executeFlow(flow))
