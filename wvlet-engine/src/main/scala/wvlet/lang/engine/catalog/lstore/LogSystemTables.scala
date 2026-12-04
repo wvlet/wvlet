@@ -139,38 +139,46 @@ object LogSystemTables:
       .flatMap { seq =>
         val after = view.past(seq)
         after
-          .change(id)
-          .filter(c => c.lastChangeSeq == seq && after.table(id).isDefined)
-          .map { _ =>
+          .table(id)
+          .filter(_ => after.change(id).exists(_.lastChangeSeq == seq))
+          .map { row =>
             val commits = bySeq(seq)
+            val files   = after.files(id)
+            val ops     = commits.flatMap(_.kind.split(",")).toSet
             Seq(
               seq,
               commits.map(_.timeMillis).max * 1000L,
-              changeOf(view.past(seq - 1), after, id),
-              rowsOf(after, id),
+              changeOf(view.past(seq - 1), id, row, files.map(_._1).toSet, ops),
+              files.map(_._2.file.rows).sum,
               commits.map(_.author).distinct.mkString(",")
             )
           }
       }
     MemTable(as, versionsSchema, Seq(batchOf(versionsSchema, rows)), Nil)
 
-  private def changeOf(before: CatalogView, after: CatalogView, id: LogId): String =
+  // `ops` are the op names of every commit at the version, which may touch other tables too
+  private def changeOf(
+      before: CatalogView,
+      id: LogId,
+      row: TableRow,
+      next: Set[FileId],
+      ops: Set[String]
+  ): String =
     before.table(id) match
       case None =>
         "create"
+      case Some(old) if old.schemaVersion != row.schemaVersion =>
+        "alter"
       case Some(old) =>
         val prev = before.files(id).map(_._1).toSet
-        val next = after.files(id).map(_._1).toSet
         if prev == next then
-          if after.table(id).exists(_.schemaVersion != old.schemaVersion) then
-            "alter"
-          else if after.table(id).exists(_.name != old.name) then
+          if old.name != row.name then
             "rename"
           else
-            "update"
+            "properties"
         else if prev.subsetOf(next) then
           "append"
-        else if prev.intersect(next).isEmpty then
+        else if prev.intersect(next).isEmpty && !ops("retire_files") then
           "replace"
         else
           "update"

@@ -96,7 +96,7 @@ Keywords are lower-case. Each operator takes the output of the previous line as 
 | `val` | Define a constant or an inline table | `val t(id, name) = [[1, 'a'], [2, 'b']]` |
 | `save to` / `append to` | Write a table, a file, or an Iceberg folder | `save to daily`, `save to 'out.parquet'`, `save to 'lake/t' with format: 'iceberg'` |
 | `test` | Assert on the result | `test _.size should be 10` |
-| `show versions in` | List the versions that changed a table of an L-Store database, newest first: `version`, `time`, `change` (create, append, replace, update, alter, rename), `row_count`, `author` (wvlet engine) | `show versions in orders` |
+| `show versions in` | List the versions that changed a table of an L-Store database, newest first: `version`, `time`, `change` (create, append, replace, update, alter, rename, properties), `row_count`, `author` (wvlet engine) | `show versions in orders` |
 | `at version` / `at snapshot` | Read a table of an L-Store database as of a version (wvlet engine) | `from orders at version 120`, `from orders at snapshot month_close` |
 | `transaction { … }` | Commit the block's writes to one L-Store database at one version; a failed `test` or an error in it publishes nothing (SQL: `BEGIN; … COMMIT;`) | `transaction { from a save to t1; from t1 test _.size should not be 0 }` |
 | `create branch` / `use branch` / `at branch` | Work on a branch of an L-Store database, whose writes stay off `main` (wvlet engine) | `create branch exp`, `use branch exp`, `from orders at branch main`, `show branches`, `drop branch exp` |

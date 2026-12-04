@@ -395,6 +395,22 @@ class LogDatabaseTest extends UniTest:
     )
     // Later sessions see the same history
     run(w, "show versions in s\nselect version\ntest _.rows should be [[5], [4], [3], [1]]")
+    // A delete that rewrites every file is still an update; schema changes and renames are named
+    run(
+      w,
+      """from [[1], [2]] as t(id)
+        |save to u
+        |from u
+        |where id = 1
+        |delete
+        |reshape u { add c: int }
+        |rename table u to u2
+        |
+        |show versions in u2
+        |select change, row_count
+        |test _.rows should be [['rename', 1], ['alter', 1], ['update', 1], ['create', 2]]
+        |""".stripMargin
+    )
     intercept[WvletLangException] {
       run(w, "show versions in missing")
     }.getMessage shouldContain "missing"

@@ -75,7 +75,7 @@ After `save to orders`, an `append to orders`, and a `delete`:
 └────────────────────────────────────────────────────────────────────┘
 ```
 
-- `change` says what the version did to this table: `create`, `append`, `replace` (all rows replaced, as `save to` does), `update` (some rows deleted or rewritten), `alter` (schema only), or `rename`.
+- `change` says what the version did to this table: `create`, `append`, `replace` (all rows replaced, as `save to` does), `update` (rows deleted, as `delete` does), `alter` (a schema change, as `reshape` makes), `rename`, or `properties`.
 - `row_count` is the table's row count at that version.
 - History follows the table across a rename. A dropped and re-created name starts a new history, and a clone's history starts at the clone.
 
