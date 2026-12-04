@@ -60,6 +60,9 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
   /** Whether the active profile defines a connector named `name` */
   protected def isProfileConnector(name: String): Boolean
 
+  /** The connector names of the active profile */
+  protected def profileConnectorNames: Seq[String]
+
   /** Switch to the profile connector `parts.head`, then to its `[catalog.]schema` in the rest */
   protected def switchConnector(parts: List[String])(using Context): QueryResult
 
@@ -170,11 +173,6 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
   protected def executeSave(save: Save)(using Context): QueryResult =
     throw notSupported("save statements")
 
-  /**
-    * Reject `import '<path>' as x` and `create database '<path>' as x` when `x` names a connector
-    * of the profile: connectors and database aliases share the first part of qualified table names,
-    * so the database's tables would be unreachable
-    */
   private def checkDatabaseAlias(ddl: TopLevelStatement)(using Context): Unit =
     val alias =
       ddl match
@@ -185,7 +183,7 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
         case _ =>
           None
     alias
-      .filter(a => isProfileConnector(a.leafName))
+      .filter(a => profileConnectorNames.exists(_.equalsIgnoreCase(a.leafName)))
       .foreach { a =>
         throw StatusCode
           .INVALID_ARGUMENT

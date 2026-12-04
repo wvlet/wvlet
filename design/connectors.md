@@ -14,6 +14,7 @@ This page owns how query execution reaches a database.
 ## Rules
 
 - A new connector module registers a `ConnectorFactoryProvider` class in `META-INF/services/wvlet.lang.connector.ConnectorFactoryProvider`.
+- The first part of a qualified table name is one namespace: profile connector names, database aliases (`import`/`create database … as x`), the built-in catalogs `system`, `tpch`, `tpcds`, the devices `gpu`/`cpu`, and in-process wvlet engine catalogs. Collisions are rejected where the second name is created, not ranked: `Profile.checkConnectorNames` (on load and after `--catalog`) and `BasePlanExecutor.checkDatabaseAlias` (case-insensitive). Federated queries (`plans/2026-12-03-federated-queries.md`) rely on every first part naming one catalog.
 - Code that loads without its driver must not reference driver classes (`DuckDBConnector` calls `DuckDBConnection.duplicate()` reflectively); connect through `JdbcDriver.connect`, not `DriverManager`, which rejects drivers from a loader the caller can't see.
 - Bumping `DUCKDB_JDBC_VERSION` or `SNOWFLAKE_JDBC_VERSION` needs the jar's new SHA-256 in build.sbt; `JdbcDriverTest` fails until it matches.
 - Never bundle an optional driver in the CLI pack; `cli`, `runner`, `spec`, and `server` depend on drivers only in Test scope.

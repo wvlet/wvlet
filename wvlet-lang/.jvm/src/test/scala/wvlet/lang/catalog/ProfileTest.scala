@@ -451,6 +451,17 @@ class ProfileTest extends UniTest:
     e.message shouldContain "catalog name of wvlet engine connector 'local'"
   }
 
+  test("should accept a connector named after a remote wvlet server's catalog") {
+    val profile = Profile(
+      "test",
+      Seq(
+        ConnectorConfig(name = "remote", `type` = "wvlet", host = Some("localhost")),
+        ConnectorConfig(name = "wvlet", `type` = "duckdb")
+      )
+    )
+    profile.checkConnectorNames() shouldBe profile
+  }
+
   test("should accept an engine connector named after its own catalog") {
     val profile = Profile.defaultWvletProfile
     profile.checkConnectorNames() shouldBe profile

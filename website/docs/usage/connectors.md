@@ -82,7 +82,8 @@ database](../engines/wvlet-engine-tables.md)), `use device gpu` / `use device cp
 exp`. A bare `use <name>` is a shorthand: it switches to the device, imported database, or
 connector of that name, and otherwise behaves like `use schema <name>` (see [CLI
 reference](cli-reference.md) for the schema forms). Devices, imported databases, and connectors
-never share a name, since profiles and `import` reject the overlaps. `use schema <name>` always switches the schema, even when a connector has that name.
+never share a name, since profiles and `import` reject the overlaps. `use schema <name>` always
+switches the schema, even when a connector has that name.
 
 The switch is scoped to your session: in the web UI each browser page is its own session, so
 `use` statements of one client never change the engine, catalog, or schema of another.

@@ -173,7 +173,7 @@ class LogDatabaseTest extends UniTest:
     val w        = newWarehouse()
     val prod     = newWarehouse()
     val prodConn = ConnectorConfig(name = "prod", `type` = "wvlet")
-    List(s"create database '${prod}' as prod", s"import '${w}' as prod").foreach { stmt =>
+    List(s"create database '${prod}' as prod", s"import '${w}' as PROD").foreach { stmt =>
       val e = intercept[WvletLangException] {
         run(w, stmt, List(prodConn))
       }

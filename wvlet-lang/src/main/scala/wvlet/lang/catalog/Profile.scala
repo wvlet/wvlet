@@ -88,11 +88,11 @@ case class Profile(name: String, connectors: Seq[ConnectorConfig]):
   /**
     * Reject connector names that would collide with other catalog names in qualified table names
     * (`<name>.<schema>.<table>`): the built-in catalogs, the devices of `use gpu` / `use cpu`, and
-    * the catalog of another wvlet engine connector of this profile. Returns this profile
+    * the catalog of another in-process wvlet engine connector of this profile. Returns this profile
     */
   def checkConnectorNames(): Profile =
     val engineCatalogs = connectors
-      .filter(_.`type`.equalsIgnoreCase(Profile.wvletType))
+      .filter(c => c.`type`.equalsIgnoreCase(Profile.wvletType) && c.host.isEmpty)
       .map(c => c.name -> c.catalog.getOrElse(Profile.wvletType).toLowerCase)
     connectors.foreach { c =>
       val n = c.name.toLowerCase
@@ -246,7 +246,8 @@ object Profile extends LogSupport:
         default
       }
 
-    currentProfile.withEngineOverrides(catalog, schema)
+    // --catalog can give the engine a catalog name that another connector has
+    currentProfile.withEngineOverrides(catalog, schema).checkConnectorNames()
 
   end getProfile
 

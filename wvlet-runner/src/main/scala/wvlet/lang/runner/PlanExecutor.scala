@@ -146,6 +146,8 @@ class PlanExecutor(
     activeConfig
   )
 
+  override protected def profileConnectorNames: Seq[String] = defaultProfile.connectors.map(_.name)
+
   override protected def isProfileConnector(name: String): Boolean = defaultProfile
     .connectors
     .exists(_.name == name)
