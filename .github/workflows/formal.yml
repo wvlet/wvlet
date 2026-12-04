@@ -8,6 +8,7 @@ on:
       - 'wvlet-runner/src/main/scala/wvlet/lang/runner/activity/**'
       - 'wvlet-runner/.jvm/src/main/scala/wvlet/lang/runner/activity/**'
       - 'wvlet-runner/.jvm/src/test/resources/wvlet/lang/runner/activity/**'
+      - 'wvlet-runner/.jvm/src/test/resources/wvlet/lang/runner/federation/**'
       - 'wvlet-lang/src/main/scala/wvlet/lang/compiler/typer/TypeInference.scala'
       - 'wvlet-lang/src/main/scala/wvlet/lang/compiler/typer/TyperRules.scala'
       - 'wvlet-lang/.jvm/src/test/resources/wvlet/lang/compiler/typer/**'
@@ -42,6 +43,7 @@ on:
       - '.github/workflows/formal.yml'
       - 'formal/**'
       - 'wvlet-runner/.jvm/src/test/resources/wvlet/lang/runner/activity/**'
+      - 'wvlet-runner/.jvm/src/test/resources/wvlet/lang/runner/federation/**'
       - 'wvlet-lang/.jvm/src/test/resources/wvlet/lang/compiler/typer/**'
       - 'wvlet-lang/.jvm/src/test/resources/wvlet/lang/compiler/pipeline/**'
       - 'wvlet-lang/.jvm/src/test/resources/wvlet/lang/compiler/codegen/sql-fold-traces.json'
@@ -165,3 +167,8 @@ jobs:
           lake exe log-catalog-traces
           git diff --exit-code -- ../wvlet-engine/.jvm/src/test/resources/wvlet/lang/engine/catalog/log-catalog-traces.json \
             || (echo "::error::The L-Store catalog conformance fixture is stale. Run 'cd formal && lake exe log-catalog-traces' and commit the result." && exit 1)
+      - name: Check federated pushdown conformance fixture freshness
+        run: |
+          lake exe federation-pushdown-traces
+          git diff --exit-code -- ../wvlet-runner/.jvm/src/test/resources/wvlet/lang/runner/federation/ \
+            || (echo "::error::The federated pushdown conformance fixture is stale. Run 'cd formal && lake exe federation-pushdown-traces' and commit the result." && exit 1)

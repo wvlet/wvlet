@@ -46,6 +46,11 @@ Machine-checked models of Wvlet behavior where example-based tests sample poorly
   `wvlet-lstore`): a read at N of rows kept with `added_seq` / `removed_seq` equals replaying
   batches 1..N, under create, drop, rename, and recreate of a name; the group committer's record,
   replayed without validation, equals committing its transactions one by one; appends commute.
+- The split of a federated statement (the plan `plans/2026-12-03-federated-queries.md`, code to
+  come in the runner's `FederationPushdown`): moving filter conjuncts through inner, LEFT, semi,
+  and anti joins to the input whose columns they read, labeling leaves and nodes with the site
+  that can run them, and cutting each maximal single-connector subtree into a remote part keep
+  the statement's rows, NULLs included.
 
 Lean cannot verify Scala directly: a proof covers the code only as far as the replayed
 fixtures agree with it.
@@ -72,6 +77,7 @@ lake exe not-in-traces      # regenerate the NOT IN conformance fixture
 lake exe join-key-filter-traces # regenerate the join-key filter conformance fixture
 lake exe factor-or-traces   # regenerate the OR factoring conformance fixture
 lake exe log-catalog-traces # regenerate the L-Store catalog conformance fixture
+lake exe federation-pushdown-traces # regenerate the federated pushdown conformance fixture
 ```
 
 ## Layout
@@ -143,6 +149,9 @@ lake exe log-catalog-traces # regenerate the L-Store catalog conformance fixture
 | `WvletFormal/LogCatalog/Visibility.lean` | `Row`: a version with `added` / `removed` seq; `RelOp`: `put`, `del` (every live version of a key), `upd` (replace a live key's value); `applyV`: an operation at a seq on the versions; `read`: the versions visible at N; `Snap` / `applyS`: the snapshot reference | `read_replay`: the versioned rows of any log, read at N, equal the snapshot after replaying batches 1..N, including operations that cancel each other in one batch, removals of keys that are not live, and keys put twice; `live_applyV`: the versions not removed follow the snapshot; `read_applyV`: an operation at a later seq never changes a read |
 | `WvletFormal/LogCatalog/Commit.lean` | the catalog's tables and files; `create`, `drop`, `rename`, `append` with their conditions; ids `(seq, transaction, ordinal)` over accepted transactions; `validateBatch`: the committer's record; `replayRecord`: a follower; `serial`: one transaction at a time | `commit_eq_serial`: replaying the record equals committing its transactions one by one; `record_valid`: every transaction of the record passes against its predecessors in the record; `appends_commute`: an append-only transaction is accepted after another exactly when it is accepted alone, and both orders give the same tables and the same number of files per table; `catalog_read_replay`: the versioned catalog of a log of records, read at N, is the catalog after records 1..N |
 | `WvletFormal/LogCatalog/Traces.lean`, `LogCatalogTraces.lean` | — | exports the L-Store catalog conformance fixture |
+| `WvletFormal/Federation/Split.lean` | `side`: where the federated pass moves a conjunct over a join (an inner join's left or right input, the left input of a LEFT, semi, or anti join when it reads only that input, else above); `Plan`: scans, filters, joins, and remote parts; `pushdown`: merges stacked filters and splits each filter over a join into its inputs, recursively | `inner_right`: a conjunct over the right columns moves into an inner join's right input (the left, LEFT, semi, and anti cases reuse `Pushdown`'s `inner_left`, `left_left`, `semi_left`, `anti_left`); `split_sound`: splitting all conjuncts of a filter keeps the rows, for every pair of inputs and ON condition, NULLs included; `pushdown_sound`: so does the pass over a whole plan whose join inputs have disjoint columns |
+| `WvletFormal/Federation/Cut.lean` | `leafSite`: a qualified table's connector, an unqualified table's active connector, the engine for source-connector tables, imported databases, engine tables, `values`, and files; `label`: a node's site when its inputs share it and the site runs the node (`portable` conditions, inner, LEFT, semi, and anti joins on a SQL connector; anything on the engine), else `mixed`; `cut`: each maximal subtree with a SQL connector's site becomes a remote part; `federate`: `pushdown`, then `cut` | `cut_sound`, `federate_sound`: the federated plan has the statement's rows; `cut_root`: a statement on one SQL connector is sent whole; `cut_maximal`, `federate_maximal`: every node outside the remote parts is mixed, each part is one SQL connector's subtree, and every other leaf is under a subtree with the engine's site |
+| `WvletFormal/Federation/Traces.lean`, `FederationPushdownTraces.lean` | — | exports the federated pushdown conformance fixture |
 
 ## Keeping the model and the code in sync
 
@@ -300,13 +309,23 @@ behavior as traces:
   case on a reference catalog kept in the test sources, compares acceptance and every read (rows
   sorted by id), and checks that a follower replaying the records reads the same. The real
   committer and relations replace the reference when `wvlet-lstore` lands.
+- `lake exe federation-pushdown-traces` writes
+  `wvlet-runner/.jvm/src/test/resources/wvlet/lang/runner/federation/federation-pushdown-traces.json`:
+  the tables `l` and `r` (the pushdown fixture's rows) on the connectors `left` and `right`, an
+  unqualified table `m` on the active connector `left`, engine `values` `t`, and a source-connector
+  table `s`; one conjunct over inner, LEFT, semi, and anti joins of `l` and `r` (the pushdown
+  fixture's ON conditions and conjuncts) with its side and rows; and 12 statements with the plan
+  after filter movement, the root's label, the cut plan, and the rows.
+  `FederationPushdownConformanceTest` (runnerJVM) checks the fixture's shape for now (every scan
+  names a table, every remote part reads only its own connector's tables, row widths match the
+  columns); replaying the plans against `FederationPushdown` comes with the pass.
 - The `Formal` workflow checks the proofs and fails when a committed fixture is stale.
 
 When you change an activity state transition, a coercion rule in `TypeInference`, an operator
 typing rule in `TyperRules`, the build
 ordering in `ModelOrder`, a folding rule in `SQLBlock.accepts`, a rule in `RewriteExpr`, a name-lookup rule, where `PushDownFilters` moves a conjunct over a join, how the engine binds NOT IN, how
-`FactorOr` factors an `or` (or a `sig` it compares conjuncts by), or how the engine decorrelates
-EXISTS, IN, and scalar subqueries, update the model first, fix the proofs, regenerate the fixture, and then change the Scala code until the
+`FactorOr` factors an `or` (or a `sig` it compares conjuncts by), how the engine decorrelates
+EXISTS, IN, and scalar subqueries, or how a federated statement is split, update the model first, fix the proofs, regenerate the fixture, and then change the Scala code until the
 conformance test passes.
 
 ## Known gaps of the typer model
@@ -477,3 +496,11 @@ The model proves today's behavior. These are left for follow-ups:
 - The commit protocol below the record is out of scope: put-if-absent races, lost races replayed and re-validated at `seq + 1`, and `Unknown` results are `LogCommitFaultTest`'s, not the model's.
 - Schemas, `SetSchema`, `RetireFiles` / `RetireAll`, entry files, snapshots, clones, and branches are not modeled; a drop removes the table's row and leaves its files' rows, which the plan does not change either.
 - Transactions refer to tables by id, so one that uses a table created in the same batch relies on the id `(seq, transaction, ordinal)` it predicts, which shifts when another transaction is accepted before it; read conditions beyond each operation's own (`save to`'s "no file changed since base") are not modeled.
+
+## Known gaps of the federated pushdown model
+
+- Partial aggregation below a cross-connector join and small-side shipping are not modeled yet; they come with their PRs.
+- Which expressions a connector runs with the engine's meaning (`portable`) is a parameter: dialect semantics (NaN, collation, decimal scale, time zones) are the correctness rules' and the cross-engine conformance suite's.
+- Projections, limits, sorts, aggregations, unions, and column pruning inside a part are not modeled; the plan has scans, filters, joins, and remote parts only.
+- A conjunct that reads both inputs of an inner join stays above, and LEFT joins stay LEFT: the engine's `PushDownFilters` (its own model) handles both after the cut.
+- Local files staying on DuckDB in a DuckDB-only statement is not modeled; every file is on the engine.
