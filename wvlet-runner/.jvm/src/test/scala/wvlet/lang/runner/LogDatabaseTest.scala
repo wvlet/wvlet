@@ -357,6 +357,57 @@ class LogDatabaseTest extends UniTest:
     run(w, "from s at snapshot first\ntest _.rows should be [[1]]")
   }
 
+  test("list the versions that changed a table with show versions") {
+    val w = newWarehouse()
+    run(
+      w,
+      """from [[1], [2]] as t(id)
+        |save to s
+        |from [[9]] as t(id)
+        |save to other
+        |from [[3]] as t(id)
+        |append to s
+        |from s
+        |where id = 1
+        |delete
+        |from [[4]] as t(id)
+        |save to s
+        |
+        |show versions in s
+        |select version, change, row_count, author is not null
+        |test _.rows should be [
+        |  [5, 'replace', 1, true],
+        |  [4, 'update', 2, true],
+        |  [3, 'append', 3, true],
+        |  [1, 'create', 2, true]
+        |]
+        |
+        |create table s2 clone s at version 3
+        |show versions in s2
+        |select version, change, row_count
+        |test _.rows should be [[6, 'create', 3]]
+        |
+        |from system.tables
+        |order by name
+        |select name, version, row_count
+        |test _.rows should be [['other', 2, 1], ['s', 5, 1], ['s2', 6, 3]]
+        |""".stripMargin
+    )
+    // Later sessions see the same history
+    run(w, "show versions in s\nselect version\ntest _.rows should be [[5], [4], [3], [1]]")
+    intercept[WvletLangException] {
+      run(w, "show versions in missing")
+    }.getMessage shouldContain "missing"
+  }
+
+  test("describe a table right after another query") {
+    withEngine { e =>
+      e.query(s"create database '${newWarehouse()}' as db\nuse db")
+      e.query("from [[1, 'a']] as t(id, name)\nsave to s")
+      rows(e, "show tables\ndescribe s").map(_.head) shouldBe Seq("id", "name")
+    }
+  }
+
   test("keep at, version, snapshot, and database usable as names") {
     val w = newWarehouse()
     run(

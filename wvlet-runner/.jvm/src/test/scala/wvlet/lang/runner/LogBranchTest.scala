@@ -93,6 +93,10 @@ class LogBranchTest extends UniTest:
         |order by id
         |test _.rows should be [[1], [2]]
         |
+        |show versions in s
+        |select version, change, row_count
+        |test _.rows should be [[2, 'append', 2], [1, 'create', 1]]
+        |
         |from s at branch main
         |test _.rows should be [[1]]
         |
@@ -100,6 +104,10 @@ class LogBranchTest extends UniTest:
         |
         |from s
         |test _.rows should be [[1]]
+        |
+        |show versions in s
+        |select version, change
+        |test _.rows should be [[1, 'create']]
         |
         |from s at branch exp
         |order by id

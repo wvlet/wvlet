@@ -1302,6 +1302,7 @@ enum ShowType:
   case grants
   case stats
   case branches
+  case versions
   case currentRoles
   case roleGrants
   case session
@@ -1373,6 +1374,21 @@ case class Show(showType: ShowType, inExpr: NameExpr, likePattern: Option[Expres
             NamedType(Name.termName("fork_version"), DataType.LongType),
             NamedType(Name.termName("version"), DataType.LongType),
             NamedType(Name.termName("current"), DataType.BooleanType)
+          )
+        )
+      case ShowType.versions =>
+        SchemaType(
+          parent = None,
+          typeName = Name.typeName("version"),
+          columnTypes = List[NamedType](
+            NamedType(Name.termName("version"), DataType.LongType),
+            NamedType(
+              Name.termName("time"),
+              DataType.TimestampType(DataType.TimestampField.TIMESTAMP, withTimeZone = true)
+            ),
+            NamedType(Name.termName("change"), DataType.StringType),
+            NamedType(Name.termName("row_count"), DataType.LongType),
+            NamedType(Name.termName("author"), DataType.StringType)
           )
         )
       case ShowType.createView =>

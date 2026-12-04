@@ -30,12 +30,13 @@ object LogSystemTables:
   val schemas: Map[String, Schema] = Map(
     "tables" ->
       schemaOf(
-        "table_id"        -> PType.Str,
-        "name"            -> PType.Str,
-        "schema_version"  -> PType.Int64,
-        "parent_id"       -> PType.Str,
-        "fork_version"    -> PType.Int64,
-        "last_change_seq" -> PType.Int64
+        "table_id"       -> PType.Str,
+        "name"           -> PType.Str,
+        "schema_version" -> PType.Int64,
+        "parent_id"      -> PType.Str,
+        "fork_version"   -> PType.Int64,
+        "version"        -> PType.Int64,
+        "row_count"      -> PType.Int64
       ),
     "columns" ->
       schemaOf(
@@ -81,7 +82,8 @@ object LogSystemTables:
                   t.schemaVersion.toLong,
                   t.parent.map(_.toString).orNull,
                   t.forkSeq.getOrElse(null),
-                  view.change(id).map(_.lastChangeSeq).getOrElse(null)
+                  view.change(id).map(_.lastChangeSeq).getOrElse(null),
+                  rowsOf(view, id)
                 )
               }
               .toSeq
@@ -112,6 +114,71 @@ object LogSystemTables:
             view.commits.map((tx, c) => Seq(tx, c.seq, c.author, c.kind, c.timeMillis)).toSeq
       MemTable(as, schema, Seq(batchOf(schema, rows)), Nil)
     }
+
+  private def rowsOf(view: CatalogReader, id: LogId): Long = view.files(id).map(_._2.file.rows).sum
+
+  /** The columns of `show versions in <table>` */
+  val versionsSchema: Schema = schemaOf(
+    "version"   -> PType.Int64,
+    "time"      -> PType.TimestampTz,
+    "change"    -> PType.Str,
+    "row_count" -> PType.Int64,
+    "author"    -> PType.Str
+  )
+
+  /**
+    * The versions of `view` that changed table `id`, newest first. A version can hold several
+    * commits, so its change is read from the table before and after it, not from the commits' kinds
+    */
+  def versions(view: CatalogView, id: LogId, as: String): MemTable =
+    val bySeq = view.commits.map(_._2).toSeq.groupBy(_.seq)
+    val rows  = bySeq
+      .keys
+      .toSeq
+      .sorted(using Ordering[Long].reverse)
+      .flatMap { seq =>
+        val after = view.past(seq)
+        after
+          .change(id)
+          .filter(c => c.lastChangeSeq == seq && after.table(id).isDefined)
+          .map { c =>
+            val commits = bySeq(seq)
+            Seq(
+              seq,
+              commits.map(_.timeMillis).max * 1000L,
+              changeOf(view.past(seq - 1), after, id, c.lastFileChangeSeq == seq),
+              rowsOf(after, id),
+              commits.map(_.author).distinct.mkString(",")
+            )
+          }
+      }
+    MemTable(as, versionsSchema, Seq(batchOf(versionsSchema, rows)), Nil)
+
+  // How table `id` changed from `before` to `after`
+  private def changeOf(
+      before: CatalogView,
+      after: CatalogView,
+      id: LogId,
+      filesChanged: Boolean
+  ): String =
+    before.table(id) match
+      case None =>
+        "create"
+      case Some(old) =>
+        val prev = before.files(id).map(_._1).toSet
+        val next = after.files(id).map(_._1).toSet
+        if filesChanged && prev.subsetOf(next) then
+          "append"
+        else if filesChanged && prev.intersect(next).isEmpty then
+          "replace"
+        else if filesChanged then
+          "update"
+        else if after.table(id).exists(_.schemaVersion != old.schemaVersion) then
+          "alter"
+        else if after.table(id).exists(_.name != old.name) then
+          "rename"
+        else
+          "update"
 
   /** One batch of `rows`, each with a value (or null) per column of `schema` */
   def batchOf(schema: Schema, rows: Seq[Seq[Any]]): Batch = Batch(

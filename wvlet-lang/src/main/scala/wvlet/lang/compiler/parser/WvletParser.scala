@@ -1679,12 +1679,19 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
     try
       ShowType.valueOf(name.leafName) match
         case ShowType.models | ShowType.tables | ShowType.schemas | ShowType.databases | ShowType
-              .columns =>
+              .columns | ShowType.versions =>
           val inExpr: NameExpr =
             scanner.lookAhead().token match
               case WvletToken.IN =>
                 consume(WvletToken.IN)
                 qualifiedId()
+              case _ if name.leafName == "versions" =>
+                throw StatusCode
+                  .SYNTAX_ERROR
+                  .newException(
+                    "show versions needs a table: show versions in <table>",
+                    t.sourceLocation
+                  )
               case _ =>
                 EmptyName
 
@@ -2692,7 +2699,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
         orderExpr(input)
       case WvletToken.TEST =>
         testExpr(input)
-      case WvletToken.DESCRIBE =>
+      case WvletToken.DESCRIBE if !scanner.peekAhead(2).lift(1).exists(_.token.isIdentifier) =>
         consume(WvletToken.DESCRIBE)
         Describe(input, spanFrom(t))
       case WvletToken.SAMPLE =>

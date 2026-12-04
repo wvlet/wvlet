@@ -305,6 +305,14 @@ class LogWarehouse(
     as
   )
 
+  /** `show versions in <key>`: the versions that changed the table, as of this statement */
+  def versionsTable(key: String, as: String): MemTable =
+    val view    = catalog.at(pinnedSeq)
+    val (id, _) = lookup(view, key).getOrElse(
+      throw StatusCode.TABLE_NOT_FOUND.newException(s"Table not found: ${key}")
+    )
+    LogSystemTables.versions(view, id, as)
+
   /** The relation `system.<name>` at the latest version of `branch` */
   def systemTableOnBranch(name: String, branch: String, as: String): Option[MemTable] =
     LogSystemTables.table(name, branchView(branch), as)
