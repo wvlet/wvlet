@@ -13,7 +13,7 @@ Rules, limits, and settings of [federated queries](federated-queries.md), for wh
 - Engine tables, [imported databases](../engines/wvlet-engine-lstore.md#databases), and `values` belong to the Wvlet engine.
 - Local files belong to no connector: a query reading files and one connector's tables runs on that connector when it reads files itself (DuckDB, the Wvlet engine), and on the Wvlet engine otherwise.
 - Tables of [source connectors](slack.md) like Slack, which have no SQL engine, are read by the Wvlet engine, or copied into an active DuckDB when the rest of the query runs there.
-- An L-Store database opened with `import '<path>' as x` lives on the profile's Wvlet engine whichever connector is active, and an import alias can't take a connector's name.
+- An L-Store database opened with `import database '<path>' as x` lives on the profile's Wvlet engine whichever connector is active, and an import alias can't take a connector's name.
 
 A query that leaves the active connector is compiled again for the site that runs it, so standard library functions use that site's variants. A function that only has an `in trino` variant can't run on the Wvlet engine, so it fails in a query that federates; pin that part with [`in <connector>`](federated-queries.md#run-part-of-a-query-in-a-warehouse-as-written) instead.
 

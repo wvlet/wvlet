@@ -55,7 +55,7 @@ class TablePinSyntaxTest extends UniTest:
 
   test("should round-trip each statement form") {
     for s <- Seq(
-        "import 'data/prod' as prod",
+        "import database 'data/prod' as prod",
         "use prod",
         "use database prod",
         "use schema s",
@@ -171,7 +171,7 @@ class TablePinSyntaxTest extends UniTest:
         d.ifNotExists shouldBe true
     }
     // The printer writes the alias out
-    print("import 'data/mydb'").trim shouldBe "import 'data/mydb' as mydb"
+    print("import 'data/mydb'").trim shouldBe "import database 'data/mydb' as mydb"
   }
 
   test("should ask for as when the path gives no plain name") {

@@ -267,7 +267,7 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
               None
             else
               Some(ws + "with" + nest(wsOrNL + cl(a.options.map(o => expr(o)))))
-          group(wl("import", expr(a.path), "as", expr(a.alias)) + opts)
+          group(wl("import database", expr(a.path), "as", expr(a.alias)) + opts)
         }
       case c: CreateDatabase =>
         code(c) {

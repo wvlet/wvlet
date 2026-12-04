@@ -134,7 +134,7 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
           .NOT_IMPLEMENTED
           .newException(
             s"use database ${name} runs only on the wvlet engine, with a database imported by " +
-              s"import '<path>' as ${name}",
+              s"import database '<path>' as ${name}",
             u.sourceLocation
           )
       case Some(s) if s.useDatabase(name, explicit = true) =>
@@ -144,7 +144,7 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
         throw StatusCode
           .CATALOG_NOT_FOUND
           .newException(
-            s"Database ${name} is not imported: import it first with import '<path>' as ${name}",
+            s"Database ${name} is not imported: import it first with import database '<path>' as ${name}",
             u.sourceLocation
           )
 

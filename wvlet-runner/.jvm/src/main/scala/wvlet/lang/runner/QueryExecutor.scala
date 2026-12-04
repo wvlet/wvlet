@@ -336,7 +336,7 @@ class QueryExecutor(
         super.executeDDL(ddl)
 
   // L-Store databases live on the in-process engine whichever connector is active. DuckDB attaches
-  // `import '<path>' as x` itself, and a remote wvlet server opens databases on its own side
+  // `import database '<path>' as x` itself, and a remote wvlet server opens databases on its own side
   private def importsOnEngine(ddl: TopLevelStatement): Boolean =
     activeEngine.dbType != DBType.Wvlet && (
       ddl match

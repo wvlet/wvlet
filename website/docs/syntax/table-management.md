@@ -385,25 +385,25 @@ drop view active_users if exists
 
 ## Attaching External Databases
 
-`import '<path>' as <name>` attaches an external database under an alias, making its tables
+`import database '<path>' as <name>` attaches an external database under an alias, making its tables
 addressable as `<name>.<table>`. The path is self-describing: a file path attaches a database
 file, and a URI scheme such as `postgres://` selects the matching engine automatically.
 
 ```wvlet
 -- Attach a local DuckDB file
-import 'archive.duckdb' as archive
+import database 'archive.duckdb' as archive
 
 from archive.events
 where year = 2025
 
 -- Attach a remote PostgreSQL database (engine inferred from the scheme)
-import 'postgres://host/mydb' as pg
+import database 'postgres://host/mydb' as pg
 
 -- Engine-specific modifiers ride in trailing options
-import 'archive.duckdb' as archive with read_only: true
+import database 'archive.duckdb' as archive with read_only: true
 ```
 
-`import database '<path>'` is the explicit form. Without `as`, the alias is the path's last part without its database file extension (`'archive.duckdb'` is `archive`); a URI or name that gives no plain name needs `as`. `use '<path>' as <name>` is the older spelling and still works. `import` names a database, and `use` switches to one: after the import, `use archive` makes `archive` the current database on the wvlet engine.
+Without `as`, the alias is the path's last part without its database file extension (`'archive.duckdb'` is `archive`); a URI or name that gives no plain name needs `as`. `import '<path>' as <name>` is the short form, and `use '<path>' as <name>` the older spelling; `wvlet format` prints `import database`. `import` names a database, and `use` switches to one: after the import, `use archive` makes `archive` the current database on the wvlet engine.
 
 Attachment is currently supported on DuckDB. Options are passed through to the engine
 (`read_only: true` becomes `READ_ONLY`); `engine: '<name>'` overrides the engine type

@@ -643,7 +643,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
       .NOT_IMPLEMENTED
       .newException(
         s"${what} needs an L-Store database: set the connector's lstore property, or import one " +
-          "with import '<path>' as <alias>"
+          "with import database '<path>' [as <alias>]"
       )
   )
 
@@ -1035,7 +1035,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
       override def tableExists(schemaName: String, tableName: String): Boolean =
         findTable(schemaName, tableName).isDefined
 
-  /** Whether `name` is a database imported with `import '<path>' as name` */
+  /** Whether `name` is a database imported with `import database '<path>' as name` */
   def isImported(name: String): Boolean = synchronized(attached.contains(name.toLowerCase))
 
   /**
@@ -1374,7 +1374,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
   def ddl(statement: TopLevelStatement)(using ctx: Context): Unit = guarded {
     statement match
       case a: AttachDatabase =>
-        outsideTransaction("import '<path>' as <alias>")
+        outsideTransaction("import database '<path>' as <alias>")
         attach(a)
       case c: CreateDatabase =>
         outsideTransaction("create database")

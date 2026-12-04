@@ -397,14 +397,14 @@ class WvletGeneratorTest extends UniTest:
   test("should round-trip a database attachment") {
     // `use '<path>' as x` is the older spelling of the import
     val printed = print("use 'archive.duckdb' as archive")
-    printed shouldContain "import 'archive.duckdb' as archive"
-    print(printed) shouldContain "import 'archive.duckdb' as archive"
+    printed shouldContain "import database 'archive.duckdb' as archive"
+    print(printed) shouldContain "import database 'archive.duckdb' as archive"
   }
 
   test("should round-trip a database attachment with options") {
     val printed = print("import 'postgres://host/db' as pg with read_only: true")
-    printed shouldContain "import 'postgres://host/db' as pg with read_only: true"
-    print(printed) shouldContain "import 'postgres://host/db' as pg with read_only: true"
+    printed shouldContain "import database 'postgres://host/db' as pg with read_only: true"
+    print(printed) shouldContain "import database 'postgres://host/db' as pg with read_only: true"
   }
 
   test("should keep plain use statements as schema/connector switches") {

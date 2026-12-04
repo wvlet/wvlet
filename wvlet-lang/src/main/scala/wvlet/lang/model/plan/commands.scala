@@ -34,8 +34,8 @@ case class ExplainPlan(
 case class UseSchema(schema: QualifiedName, span: Span, explicit: Boolean = false) extends Command
 
 /**
-  * `use database <name>`: make a database imported with `import '<path>' as <name>` the current
-  * one, or with the connector's own catalog name, return to the connector's database
+  * `use database <name>`: make a database imported with `import database '<path>' as <name>` the
+  * current one, or with the connector's own catalog name, return to the connector's database
   */
 case class UseDatabase(name: NameExpr, span: Span) extends Command
 

@@ -1600,7 +1600,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
   private def attachDatabase(t: TokenData[WvletToken]): AttachDatabase =
     val path  = stringLiteral()
     val alias = databaseAlias(path)
-    rejectPin(s"import '${path.unquotedValue}' as ${alias.leafName}")
+    rejectPin(s"import database '${path.unquotedValue}' as ${alias.leafName}")
     AttachDatabase(path, alias, saveOptions(), spanFrom(t))
 
   private def databaseAlias(path: StringLiteral): Identifier =
