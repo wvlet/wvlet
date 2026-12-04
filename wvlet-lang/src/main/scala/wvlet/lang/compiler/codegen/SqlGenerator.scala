@@ -1064,6 +1064,8 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           // Wrap with a SELECT statement
           val d = selectAll(r, block)
           d
+      case r: RawSQL if block.isEmpty && sc.isNested =>
+        indentedParen(expr(r.sqlExpr))
       case r: RawSQL =>
         selectExpr(expr(r.sqlExpr))
       case t: TableInput =>
@@ -1088,6 +1090,8 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
 
         // For a simple table input,
         a.child match
+          case r: RawSQL =>
+            selectAll(group(wl(indentedParen(expr(r.sqlExpr)), "as", tableAlias)), block)
           case t: TableInput =>
             checkRemoteAccess(t)
             selectAll(group(wl(tableInput(t), "as", tableAlias)), block)

@@ -23,10 +23,12 @@ import wvlet.lang.model.expr.AllColumns
 import wvlet.lang.model.expr.AllColumnsWithModifiers
 import wvlet.lang.model.expr.Attribute
 import wvlet.lang.model.expr.DotRef
+import wvlet.lang.model.expr.Expression
 import wvlet.lang.model.expr.Identifier
 import wvlet.lang.model.expr.NameExpr
 import wvlet.lang.model.expr.SingleColumn
 import wvlet.lang.model.expr.UnquotedIdentifier
+import wvlet.lang.model.expr.UnresolvedGroupingKey
 import wvlet.lang.model.expr.Wildcard
 import wvlet.lang.model.plan.Agg
 import wvlet.lang.model.plan.AliasedRelation
@@ -184,17 +186,33 @@ object FederationParts:
         p.mapChildren(replace)
     val replaced = replace(cut)
 
+    def renamed(e: Expression): Option[String] =
+      e match
+        case DotRef(q: NameExpr, n, _, _) if renames.contains((q.fullName, n.leafName)) =>
+          Some(n.leafName)
+        case k: UnresolvedGroupingKey =>
+          renamed(k.child)
+        case _ =>
+          None
     if renames.isEmpty then
       replaced
     else
-      replaced.transformUpExpressions {
-        case d @ DotRef(q: NameExpr, n, _, _) if renames.contains((q.fullName, n.leafName)) =>
-          val (alias, name) = renames((q.fullName, n.leafName))
-          d.copy(
-            qualifier = UnquotedIdentifier(alias, q.span),
-            name = UnquotedIdentifier(name, n.span)
-          )
-      }
+      replaced
+        .transformUpExpressions {
+          // Output columns keep the names they have on one engine, not the part alias
+          case c: SingleColumn if c.nameExpr.isEmpty =>
+            renamed(c.expr).fold(c)(n => c.copy(nameExpr = UnquotedIdentifier(n, c.span)))
+          case k: UnresolvedGroupingKey if k.name.isEmpty =>
+            renamed(k.child).fold(k)(n => k.copy(name = UnquotedIdentifier(n, k.span)))
+        }
+        .transformUpExpressions {
+          case d @ DotRef(q: NameExpr, n, _, _) if renames.contains((q.fullName, n.leafName)) =>
+            val (alias, name) = renames((q.fullName, n.leafName))
+            d.copy(
+              qualifier = UnquotedIdentifier(alias, q.span),
+              name = UnquotedIdentifier(name, n.span)
+            )
+        }
 
   end split
 
