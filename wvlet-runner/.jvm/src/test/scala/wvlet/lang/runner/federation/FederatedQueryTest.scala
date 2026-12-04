@@ -168,6 +168,10 @@ class FederatedQueryTest extends UniTest:
             |where o.o_id = 2
             |select c.name, o.price""".stripMargin).toTSV
       tsv shouldContain "bob\t7.50"
+      // A part inside a subquery must not be cut again as a table of the active connector
+      run("""from orders as o
+          |where exists { from west.customers as c where c.c_id = o.c_id and c.name = 'bob' }
+          |select o.o_id""".stripMargin).toTSV shouldContain "2"
     finally
       run("use wvlet")
   }

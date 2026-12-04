@@ -243,9 +243,12 @@ class JdbcFragmentSource(
     db.runQuery(s"select * from (${fragment}) as _wv_fragment limit 0")(ResultSetBatches.schemaOf)
 
   override protected def open(query: String, schema: Schema): OpenedFragment =
-    val conn = db.newSession
+    val conn                           = db.newSession
+    var running: Option[AutoCloseable] = None
     try
       val stmt = conn.createStatement()
+      // JDBC blocks in executeQuery until the first rows, so stop it from there on cancel
+      running = Option(QueryToken.current).map(_.onCancel(() => stmt.cancel()))
       // A hint some drivers ignore or reject; result sets stream either way
       try
         stmt.setFetchSize(ResultSetBatches.batchSize)
@@ -254,13 +257,16 @@ class JdbcFragmentSource(
       val rs                    = stmt.executeQuery(query)
       val handle: AutoCloseable =
         () =>
-          try rs.close()
+          try
+            running.foreach(_.close())
+            rs.close()
           finally
             try stmt.close()
             finally conn.close()
       OpenedFragment(ResultSetBatches.batchesOf(rs, schema), handle, () => stmt.cancel())
     catch
       case e: Throwable =>
+        running.foreach(_.close())
         conn.close()
         throw e
 

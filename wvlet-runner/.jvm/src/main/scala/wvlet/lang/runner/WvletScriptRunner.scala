@@ -144,14 +144,17 @@ class WvletScriptRunner(
     newUnit.dbTypeOverride = Some(dbType)
     val result = compiler.compileSingleUnit(contextUnit = newUnit)
     if result.hasFailures then
-      throw result.failureException
-    val newContext = result
-      .context
-      .global
-      .getContextOf(newUnit)
-      .withDebugRun(context.isDebugRun)
-      .withQueryProgressMonitor(context.queryProgressMonitor)
-    (newUnit, newContext)
+      // Another statement of the unit may not compile for the dialect
+      debug(s"Not compiled for ${dbType}: ${result.failureException.getMessage}")
+      None
+    else
+      val newContext = result
+        .context
+        .global
+        .getContextOf(newUnit)
+        .withDebugRun(context.isDebugRun)
+        .withQueryProgressMonitor(context.queryProgressMonitor)
+      Some((newUnit, newContext))
   }
 
   // Warm up the compiler by pre-compiling files in the source paths while the REPL is starting

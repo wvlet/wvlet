@@ -701,17 +701,23 @@ class QueryExecutor(
 
   end writeSummaryTable
 
-
   /**
     * Compiles a statement's unit again for another SQL dialect, returning the new unit and its
     * context. Set by the script runner, which owns the compiler
     */
-  private var recompiler: Option[(CompilationUnit, DBType, Context) => (CompilationUnit, Context)] =
-    None
+  private var recompiler
+      : Option[(CompilationUnit, DBType, Context) => Option[(CompilationUnit, Context)]] = None
 
-  /** Compile statements again with `f` when they run on a site with another dialect */
-  def setRecompiler(f: (CompilationUnit, DBType, Context) => (CompilationUnit, Context)): Unit =
-    recompiler = Some(f)
+  // The last unit compiled again, so a script's federated statements share one recompile
+  private var recompiled: Option[(CompilationUnit, DBType, Option[(ExecutionPlan, Context)])] = None
+
+  /**
+    * Compile statements again with `f` when they run on a site with another dialect. `f` returns
+    * None when the unit doesn't compile for that dialect; the statement then runs as compiled
+    */
+  def setRecompiler(
+      f: (CompilationUnit, DBType, Context) => Option[(CompilationUnit, Context)]
+  ): Unit = recompiler = Some(f)
 
   private def connectorConfig(name: String): Option[ConnectorConfig] = defaultProfile
     .connectors
@@ -778,11 +784,8 @@ class QueryExecutor(
     plan.traverse {
       case _: FileScan | _: FileRef =>
         files = true
-      case r @ (
-            _: TableScan | _: TableRef | _: RawSQL | _: TableFunctionCall | _: ModelScan |
-            _: RunFlow | _: CallTool
-          ) =>
-        sites += leafSite(r.asInstanceOf[Relation])
+      case r: Relation if FederationSplit.readsConnector(r) =>
+        sites += leafSite(r)
     }
     // A statement reading only files keeps today's choice of engine (see executeQueryPlan)
     if sites.isEmpty then
@@ -828,9 +831,20 @@ class QueryExecutor(
     if context.dbType == dbType || unit.isEmpty then
       (plan, context)
     else
-      recompiler
-        .flatMap { r =>
-          val (newUnit, newContext)             = r(unit, dbType, context)
+      val compiled =
+        recompiled match
+          case Some((u, d, c)) if (u eq unit) && d == dbType =>
+            c
+          case _ =>
+            val c = recompiler
+              .flatMap(_(unit, dbType, context))
+              .map { (newUnit, newContext) =>
+                (ExecutionPlanner.plan(newUnit, newContext), newContext)
+              }
+            recompiled = Some((unit, dbType, c))
+            c
+      compiled
+        .flatMap { (executionPlan, newContext) =>
           def find(e: Any): Option[LogicalPlan] =
             e match
               case ExecuteQuery(p) if p.span == plan.span && p.getClass == plan.getClass =>
@@ -843,12 +857,13 @@ class QueryExecutor(
                 s.iterator.flatMap(find).nextOption()
               case _ =>
                 None
-          find(ExecutionPlanner.plan(newUnit, newContext)).map(_ -> newContext)
+          find(executionPlan).map(_ -> newContext)
         }
         .getOrElse {
           debug(s"Running a statement compiled for ${context.dbType} on ${dbType}")
           (plan, context)
         }
+    end if
 
   end forDialect
 

@@ -69,11 +69,19 @@ object FederationSplit:
     r match
       case t: TableScan =>
         t.connectorName.map(connectorSite).getOrElse(activeSite)
-      case _: TableRef | _: RawSQL | _: TableFunctionCall | _: ModelScan | _: RunFlow |
-          _: CallTool =>
+      case _ if readsConnector(r) =>
         activeSite
       case _ =>
         engine
+
+  /** Whether a leaf reads a connector's data, rather than `values` or files */
+  def readsConnector(r: Relation): Boolean =
+    r match
+      case _: TableScan | _: TableRef | _: RawSQL | _: TableFunctionCall | _: ModelScan |
+          _: RunFlow | _: CallTool =>
+        true
+      case _ =>
+        false
 
   /** The conjuncts of a predicate */
   def conjuncts(e: Expression): List[Expression] =
@@ -130,6 +138,12 @@ object FederationSplit:
         memo.put(p, l)
         l
 
+    // `mapChildren` re-applies the cut to what it returned inside expressions (subqueries), so a
+    // part's replacement must read as the engine's, or it would be cut again
+    def markEngine(p: LogicalPlan): Unit = p.traverse { case n: LogicalPlan =>
+      memo.put(n, Label.Site(engine))
+    }
+
     private def compute(p: LogicalPlan): Label =
       inputs(p) match
         case Nil =>
@@ -163,7 +177,9 @@ object FederationSplit:
         case Label.Site(s) =>
           t match
             case r: Relation =>
-              remote(s, r)
+              val replaced = remote(s, r)
+              labels.markEngine(replaced)
+              replaced
             case other =>
               other.mapChildren(loop)
         case Label.Mixed =>
