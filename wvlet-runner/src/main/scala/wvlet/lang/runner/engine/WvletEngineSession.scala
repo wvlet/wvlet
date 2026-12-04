@@ -813,7 +813,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
       .asInstanceOf[P]
 
   private def databaseRoot(path: StringLiteral): String =
-    val root = resolvePath(path.unquotedValue)
+    val root = resolvePath(path.unquotedValue).replace("/./", "/").stripSuffix("/")
     if RemoteAccess.isRemote(root) then
       throw StatusCode
         .NOT_IMPLEMENTED
@@ -935,12 +935,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
       val same = synchronized(attached.get(alias.toLowerCase).exists(_.root == root))
       if !same then
         checkAlias(alias)
-        val catalog =
-          if LogWarehouse.exists(root) then
-            LogWarehouse.open(root)
-          else
-            LogWarehouse.create(root)
-        attachAt(root, alias, catalog)
+        attachAt(root, alias, LogWarehouse.openOrCreate(root))
 
   private def folderRoot(path: StringLiteral)(using Context): String =
     val root = databaseRoot(path)

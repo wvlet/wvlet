@@ -227,7 +227,7 @@ class LogDatabaseTest extends UniTest:
       e.query(s"create database '${w}' as dev if not exists")
       e.query("from [[1], [2]] as t(id)\nsave to dev.main.t")
       // Running the same statement again in the session is a no-op
-      e.query(s"create database '${w}' as dev if not exists")
+      e.query(s"create database '${w}/' as dev if not exists")
       // A taken alias still fails
       intercept[WvletLangException] {
         e.query(s"create database '${newWarehouse()}' as dev if not exists")
