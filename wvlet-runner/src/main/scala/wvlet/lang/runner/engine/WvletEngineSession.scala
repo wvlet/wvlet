@@ -813,7 +813,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
       .asInstanceOf[P]
 
   private def databaseRoot(path: StringLiteral): String =
-    val root = resolvePath(path.unquotedValue)
+    val root = resolvePath(path.unquotedValue).replace("/./", "/").stripSuffix("/")
     if RemoteAccess.isRemote(root) then
       throw StatusCode
         .NOT_IMPLEMENTED
@@ -921,15 +921,32 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
       throw StatusCode
         .NOT_IMPLEMENTED
         .newException("An L-Store database takes no with options", a.sourceLocation)
-    val root = databaseRoot(a.path)
+    val root = folderRoot(a.path)
+    attachAt(root, a.alias.leafName, LogWarehouse.open(root))
+
+  private def createDatabase(c: CreateDatabase)(using Context): Unit =
+    val alias = c.alias.leafName
+    if !c.ifNotExists then
+      val root = databaseRoot(c.path)
+      checkAlias(alias)
+      attachAt(root, alias, LogWarehouse.create(root))
+    else
+      val root = folderRoot(c.path)
+      val same = synchronized(attached.get(alias.toLowerCase).exists(_.root == root))
+      if !same then
+        checkAlias(alias)
+        attachAt(root, alias, LogWarehouse.openOrCreate(root))
+
+  private def folderRoot(path: StringLiteral)(using Context): String =
+    val root = databaseRoot(path)
     if SourceIO.existsFile(root) && !SourceIO.isDirectory(root) then
       throw StatusCode
         .NOT_IMPLEMENTED
         .newException(
           s"The wvlet engine attaches L-Store database folders, not files: ${root}",
-          a.sourceLocation
+          path.sourceLocation
         )
-    attachAt(root, a.alias.leafName, LogWarehouse.open(root))
+    root
 
   private def cloneTable(c: CloneTable)(using Context): Unit =
     val key    = tableKey(c.table.fullName)
@@ -1208,9 +1225,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
         attach(a)
       case c: CreateDatabase =>
         outsideTransaction("create database")
-        val root = databaseRoot(c.path)
-        checkAlias(c.alias.leafName)
-        attachAt(root, c.alias.leafName, LogWarehouse.create(root))
+        createDatabase(c)
       case c: CreateSnapshot =>
         // A snapshot names a committed version, which a block doesn't have until it ends
         outsideTransaction("create snapshot")

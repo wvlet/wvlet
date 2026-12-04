@@ -62,6 +62,7 @@ class TablePinSyntaxTest extends UniTest:
         "use device gpu",
         "use device cpu",
         "create database 'scratch' as dev",
+        "create database 'scratch' as dev if not exists",
         "create snapshot month_close",
         "create table orders_test clone orders",
         "create table orders_test clone orders at version 120",
@@ -73,6 +74,16 @@ class TablePinSyntaxTest extends UniTest:
       )
     do
       print(s).trim shouldBe s
+  }
+
+  test("should parse if not exists after the alias of create database") {
+    statements(
+      "create database 'scratch' as dev if not exists\ncreate database 'x' as y"
+    ) shouldMatch { case List(a: CreateDatabase, b: CreateDatabase) =>
+      a.alias.leafName shouldBe "dev"
+      a.ifNotExists shouldBe true
+      b.ifNotExists shouldBe false
+    }
   }
 
   test("should parse reads at a version or a snapshot") {

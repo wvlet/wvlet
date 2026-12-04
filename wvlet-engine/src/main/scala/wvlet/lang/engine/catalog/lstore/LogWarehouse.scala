@@ -668,18 +668,21 @@ end LogWarehouse
 object LogWarehouse:
   /** The L-Store catalog in the local folder `root`, created when the folder holds none */
   def apply(root: String, defaultSchema: String = "main"): LogWarehouse =
+    new LogWarehouse(root, openOrCreate(root), defaultSchema)
+
+  /** The L-Store database in the local folder `root`, created when the folder holds none */
+  def openOrCreate(root: String): LogCatalog =
     val storage = LocalLogStorage(root)
-    val catalog =
-      if LogCatalog.exists(storage) then
-        LogCatalog.open(storage)
-      else
-        try
-          LogCatalog.create(storage)
-        catch
-          // Another process created it first
-          case NonFatal(_) if LogCatalog.exists(storage) =>
-            LogCatalog.open(storage)
-    new LogWarehouse(root, catalog, defaultSchema)
+    if LogCatalog.exists(storage) then
+      LogCatalog.open(storage)
+    else
+      FileSystem.createDirectoryIfNotExists(wvlet.uni.io.IOPath.parse(root))
+      try
+        LogCatalog.create(storage)
+      catch
+        // Another process created it first
+        case NonFatal(_) if LogCatalog.exists(storage) =>
+          LogCatalog.open(storage)
 
   /** Whether the local folder `root` holds an L-Store database */
   def exists(root: String): Boolean = LogCatalog.exists(LocalLogStorage(root))
@@ -691,7 +694,8 @@ object LogWarehouse:
       throw StatusCode
         .CATALOG_NOT_FOUND
         .newException(
-          s"No L-Store database at ${root}: create one with create database '<path>' as <alias>"
+          s"No L-Store database at ${root}: create one with create database '<path>' as " +
+            "<alias> [if not exists]"
         )
     LogCatalog.open(storage)
 
@@ -701,7 +705,10 @@ object LogWarehouse:
     if LogCatalog.exists(storage) then
       throw StatusCode
         .INVALID_ARGUMENT
-        .newException(s"An L-Store database exists at ${root} already: attach it with use '<path>'")
+        .newException(
+          s"An L-Store database exists at ${root} already: import it with import '<path>' as " +
+            "<alias>, or add if not exists to create database"
+        )
     FileSystem.createDirectoryIfNotExists(wvlet.uni.io.IOPath.parse(root))
     LogCatalog.create(storage)
 

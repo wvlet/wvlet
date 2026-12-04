@@ -188,6 +188,7 @@ use database prod                  -- prod is now the current database (or just:
 from orders at version 120         -- prod.main.orders as of version 120
 ```
 
+- `create database '<path>' as <alias> if not exists` creates the database when the folder has none and imports it otherwise, so the same script works on its first run and every later one. Without `if not exists`, `create database` fails when the folder holds a database, and `import` fails when it doesn't.
 - `import` gives a database a name, and `use` switches to a name that exists: `use database prod`, `use connector c`, `use schema s`, `use branch b`, or `use device gpu`. The short form `use prod` works too.
 - An alias can't be a connector name of the profile, a device (`gpu`, `cpu`), or another catalog (`system`, `tpch`, `tpcds`, the connector's own catalog): the first part of `<alias>.main.<table>` would be ambiguous, so `import` and `create database` report an error and you pick another alias.
 - Name an imported database's tables `<alias>.main.<table>`. After `use database prod`, `orders` and `main.orders` name `prod.main.orders`; `use database <connector catalog>` (`use database wvlet` by default) returns to the connector's own tables. `use database nope` fails with `CATALOG_NOT_FOUND` when no database is imported as `nope`.

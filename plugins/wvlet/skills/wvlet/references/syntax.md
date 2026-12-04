@@ -291,6 +291,7 @@ from system.commits                        -- also system.tables, columns, parti
 
 import 'data/prod' as prod                 -- name a database by path
 create database 'scratch' as dev           -- a new database
+create database 'scratch' as dev if not exists  -- create, or open the one there
 from prod.main.orders
 save to dev.main.orders_copy
 use database prod                          -- prod is now current: `orders` = prod.main.orders
