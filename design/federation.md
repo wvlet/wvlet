@@ -66,6 +66,12 @@ Changing which way a conjunct moves updates the Lean model first; `FederationPus
 
 Everything else stays on the engine: floating-point comparisons (NaN), `char` columns (padding), `timestamp with time zone`, `/` and `%`, other casts (`long` has no Trino or Snowflake spelling, and narrowing casts may round differently), `avg` (its result type differs between dialects), `order by`, and every stdlib function call.
 
+## Flow stages
+
+- A flow stage on the wvlet engine cuts its body like a federated statement (`FlowExecutor.readRemoteParts` over `FederationParts.split`, the same `FragmentPortability` rules and `FederationOptions` toggles): each part on a SQL connector is registered as a run-scoped staging table (`FlowStageEngine.stageRemotePart`, a `RemoteFragmentSource`) and dropped after the stage. Source-connector tables (Slack) are staged whole through `stageTableOnEngine`.
+- Stage parts have no `maxRemoteRows` budget: flows copied whole tables before, and a batch stage is not an interactive query. Their estimates are fetched as for statements, unless `federation_remote_stats` is off.
+- A stage on DuckDB copies each foreign table whole as JSON lines (`SourceTableStaging.stageTable`); other SQL engines can't stage yet.
+
 ## Estimates
 
 - While a statement is cut, `RemotePartStats` asks each part's connector for an estimate of its result, in the background, so a statement's parts wait for their connectors together. Each (connector, SQL) is fetched once per statement; nothing is cached across statements.

@@ -29,6 +29,8 @@ import wvlet.lang.model.plan.Relation
 import wvlet.lang.model.plan.Save
 import wvlet.lang.model.plan.TableRef
 import wvlet.lang.runner.connector.LocalFileExport
+import wvlet.lang.runner.connector.RemoteEstimate
+import wvlet.lang.runner.connector.RemoteFragmentSource
 import wvlet.lang.runner.connector.SourceTableStaging
 import wvlet.lang.runner.engine.WvletEngineConnector
 import wvlet.lang.runner.engine.WvletEngineSession
@@ -108,6 +110,20 @@ private[runner] trait FlowStageEngine:
       schemaFields: Seq[NamedType],
       engineName: String
   ): Option[Long]
+
+  /**
+    * Register `sql`, a part of a stage's query that runs on the connector `source`, as
+    * `stagingTable`, read from the connector when the stage scans it. Only the wvlet engine reads
+    * parts; SQL engines copy whole tables with [[stageForeignTable]]
+    */
+  def stageRemotePart(
+      source: DBConnector,
+      stagingTable: String,
+      sql: String,
+      fields: Seq[NamedType],
+      estimate: () => RemoteEstimate
+  ): Unit =
+    throw StatusCode.NOT_IMPLEMENTED.newException(s"Stages on ${dbType} can't read remote parts")
 
 end FlowStageEngine
 
@@ -405,6 +421,16 @@ private[runner] class WvletStageEngine(engineConnector: WvletEngineConnector)
       stagingTable,
       schemaFields
     )
+
+  override def stageRemotePart(
+      source: DBConnector,
+      stagingTable: String,
+      sql: String,
+      fields: Seq[NamedType],
+      estimate: () => RemoteEstimate
+  ): Unit = session.registerTemporary(
+    RemoteFragmentSource.ofSQL(source, stagingTable, sql, fields, budget = None, estimate)
+  )
 
   override def activationSource(using ctx: Context): ActivationSource =
     new ActivationSource:
