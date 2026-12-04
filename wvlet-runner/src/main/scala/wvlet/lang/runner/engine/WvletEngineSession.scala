@@ -433,6 +433,9 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
     queryEngine.execute(pinReads(r))
   )
 
+  /** The engine's physical plan of a query, without running it */
+  def explain(r: Relation)(using ctx: Context): String = guarded(queryEngine.explain(pinReads(r)))
+
   // ---- Transaction blocks ----
 
   // Whether a transaction block is running, and the L-Store database it writes to once a write

@@ -15,7 +15,10 @@ package wvlet.lang.runner.federation
 
 import wvlet.lang.api.StatusCode
 
-/** A pushdown into the remote parts of a federated statement that can be turned off */
+/**
+  * A pushdown into, or estimate of, the remote parts of a federated statement that can be turned
+  * off
+  */
 enum FederationOption(val name: String):
   /**
     * Move filter conjuncts over joins to the input whose columns they read, and run portable
@@ -28,6 +31,12 @@ enum FederationOption(val name: String):
 
   /** Run a `limit` inside the remote part below it; an `order by` stays on the engine */
   case LimitPushdown extends FederationOption("federation_limit_pushdown")
+
+  /**
+    * Ask each part's connector for an estimate of its rows (and distinct values) at plan time, for
+    * the engine's join order and the remote-row guard
+    */
+  case RemoteStats extends FederationOption("federation_remote_stats")
 
 object FederationOption:
   def fromName(name: String): Option[FederationOption] = values.find(_.name == name)
