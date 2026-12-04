@@ -624,9 +624,10 @@ flow daily = {
 ```
 
 When a stage's body references a table on a different connector (e.g. a `local` stage reading
-`td.www_access`), the rows are staged automatically: the source table is copied into a
-run-scoped staging table on the stage's engine before the stage materializes. Staging lands on
-DuckDB and on the wvlet engine (as an in-memory table); staging into other engines is planned.
+`td.www_access`), the rows are staged automatically into a run-scoped staging table on the
+stage's engine. On DuckDB the source table is copied before the stage materializes; the wvlet
+engine reads it from the source connector while the stage runs, keeping its column types
+(decimals stay exact). Staging into other engines is planned.
 
 A stage that reads another stage's output must run on the same engine as that stage (stage
 outputs are materialized on the engine that produced them).

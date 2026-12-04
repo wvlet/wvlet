@@ -97,8 +97,9 @@ private[runner] trait FlowStageEngine:
   def rowCount(table: String): Option[Long]
 
   /**
-    * Copy the table `qualifiedName` of another connector into `stagingTable` on this engine, with
-    * the compile-time columns `schemaFields`. Returns the number of staged rows
+    * Make the table `qualifiedName` of another connector readable as `stagingTable` on this engine,
+    * with the compile-time columns `schemaFields`: a copy, or a table read from the connector when
+    * scanned. Returns the number of rows when known
     */
   def stageForeignTable(
       source: Connector,
@@ -106,7 +107,7 @@ private[runner] trait FlowStageEngine:
       stagingTable: String,
       schemaFields: Seq[NamedType],
       engineName: String
-  ): Long
+  ): Option[Long]
 
 end FlowStageEngine
 
@@ -285,13 +286,8 @@ private[runner] class SqlStageEngine(db: DBConnector) extends FlowStageEngine wi
       stagingTable: String,
       schemaFields: Seq[NamedType],
       engineName: String
-  ): Long = SourceTableStaging.stageTable(
-    source,
-    qualifiedName,
-    db,
-    engineName,
-    stagingTable,
-    schemaFields
+  ): Option[Long] = Some(
+    SourceTableStaging.stageTable(source, qualifiedName, db, engineName, stagingTable, schemaFields)
   )
 
 end SqlStageEngine
@@ -400,9 +396,8 @@ private[runner] class WvletStageEngine(engineConnector: WvletEngineConnector)
       stagingTable: String,
       schemaFields: Seq[NamedType],
       engineName: String
-  ): Long =
-    // Not locked: the fetch from the source can be long, and registering the staged table locks
-    // the session by itself
+  ): Option[Long] =
+    // Not locked: registering the staged table locks the session by itself
     SourceTableStaging.stageTableOnEngine(
       source,
       qualifiedName,

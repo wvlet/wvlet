@@ -349,11 +349,12 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
       case _ =>
 
   /**
-    * Register a query-scoped table, e.g. rows staged from a source connector, without adding it to
-    * the compile-time catalog. Drop it with [[dropTemporary]] when the query finishes. Holds the
-    * session lock, so stages staging in parallel can register their tables
+    * Register a query-scoped table, e.g. a source connector's table read when a query scans it,
+    * without adding it to the compile-time catalog. Drop it with [[dropTemporary]] when the query
+    * finishes, which also closes a source that is `AutoCloseable`. Holds the session lock, so
+    * stages staging in parallel can register their tables
     */
-  def registerTemporary(table: MemTable): Unit = synchronized {
+  def registerTemporary(table: TableSource): Unit = synchronized {
     temporaries += table.name.toLowerCase
     engine.catalog.register(table)
   }
@@ -361,7 +362,17 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
   /** Drop a table registered with [[registerTemporary]]; a missing table is ignored */
   def dropTemporary(name: String): Unit =
     synchronized(temporaries -= name.toLowerCase)
-    writer.dropTable(name, ifExists = true)
+    dropAndClose(name)
+
+  // Closes a source holding connections (remote fragments), e.g. scans a LIMIT stopped early
+  private def dropAndClose(key: String): Unit =
+    val source = engine.catalog.find(key)
+    writer.dropTable(key, ifExists = true)
+    source.foreach {
+      case c: AutoCloseable =>
+        c.close()
+      case _ =>
+    }
 
   // Session tables (tool summaries, staged sources) keep their names under `use <alias>`
   private val temporaries = mutable.Set.empty[String]
@@ -1057,7 +1068,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
   }
 
   /** Drop the table if it exists */
-  def dropTable(name: String): Unit = writer.dropTable(tableKey(name), ifExists = true)
+  def dropTable(name: String): Unit = dropAndClose(tableKey(name))
 
   /**
     * Create or replace the table with the given columns and rows. Each row has one value (a String,

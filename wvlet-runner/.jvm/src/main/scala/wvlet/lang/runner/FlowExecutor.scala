@@ -31,6 +31,7 @@ import wvlet.lang.connector.Connector
 import wvlet.lang.runner.activity.ActivityExecutor
 import wvlet.lang.runner.activity.BatchConfig
 import wvlet.lang.runner.activity.BatchExecutor
+import wvlet.lang.runner.connector.SourceTableStaging
 import wvlet.lang.runner.activity.BatchResult
 import wvlet.lang.runner.activity.InMemoryItemStore
 import wvlet.lang.runner.activity.ItemStore
@@ -1549,7 +1550,7 @@ class FlowExecutor(
 
   end stageForeignTables
 
-  // Copy a foreign connector's table into a staging table on the target engine via JSON lines
+  // Make a foreign connector's table readable as a staging table on the target engine
   private def materializeForeignTable(
       source: Connector,
       table: TableScan,
@@ -1565,11 +1566,8 @@ class FlowExecutor(
       table.schema.fields,
       engineName
     )
-    workEnv.info(
-      s"Staged ${table.connectorName.getOrElse("")}.${table
-          .name
-          .name} (${rowCount} rows) as ${stagingTable}"
-    )
+    val tableName = s"${table.connectorName.getOrElse("")}.${table.name.name}"
+    workEnv.info(SourceTableStaging.stagedMessage(tableName, stagingTable, rowCount))
 
   end materializeForeignTable
 

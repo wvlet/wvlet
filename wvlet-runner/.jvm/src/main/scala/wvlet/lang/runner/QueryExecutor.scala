@@ -222,8 +222,9 @@ class QueryExecutor(
         .map(c => ConnectorActivationSink(c.name, () => dbConnectorProvider.getConnector(c)))
 
   /**
-    * Materialize tables of source connectors (non-engine connectors like Slack) referenced by the
-    * plan into session tables on the active engine, and point the plan at them
+    * Make tables of other connectors (e.g. Slack) referenced by the plan readable as session tables
+    * on the active engine, and point the plan at them: typed sources read when the wvlet engine
+    * scans them, or copies on a SQL engine
     */
   private def stageSourceTables(plan: LogicalPlan): (LogicalPlan, List[String]) =
     val staged    = scala.collection.mutable.Map.empty[(String, String), String]
@@ -252,15 +253,19 @@ class QueryExecutor(
                     t.schema.fields
                   )
                 case None =>
-                  SourceTableStaging.stageTable(
-                    source,
-                    List(t.name.name),
-                    activeDBConnector,
-                    activeEngine.name,
-                    staging,
-                    t.schema.fields
+                  Some(
+                    SourceTableStaging.stageTable(
+                      source,
+                      List(t.name.name),
+                      activeDBConnector,
+                      activeEngine.name,
+                      staging,
+                      t.schema.fields
+                    )
                   )
-            workEnv.info(s"Staged ${sourceName}.${t.name.name} (${rowCount} rows) as ${staging}")
+            workEnv.info(
+              SourceTableStaging.stagedMessage(s"${sourceName}.${t.name.name}", staging, rowCount)
+            )
             staging
           }
         )
