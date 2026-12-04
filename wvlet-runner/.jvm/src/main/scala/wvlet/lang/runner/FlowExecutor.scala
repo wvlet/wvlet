@@ -22,6 +22,7 @@ import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.compiler.parser.ParserPhase
 import wvlet.lang.compiler.transform.FlowParams
 import wvlet.lang.model.DataType
@@ -29,6 +30,7 @@ import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
 import wvlet.lang.connector.CancellableStatement
 import wvlet.lang.connector.Connector
+import wvlet.lang.connector.DBConnector
 import wvlet.lang.runner.activity.ActivityExecutor
 import wvlet.lang.runner.activity.BatchConfig
 import wvlet.lang.runner.activity.BatchExecutor
@@ -37,16 +39,12 @@ import wvlet.lang.runner.activity.InMemoryItemStore
 import wvlet.lang.runner.activity.ItemStore
 import wvlet.lang.runner.activity.TaskQueue
 import wvlet.lang.runner.activity.TaskQueueActivityExecutor
-import wvlet.lang.compiler.codegen.FragmentPortability
-import wvlet.lang.compiler.codegen.GenSQL
-import wvlet.lang.connector.DBConnector
 import wvlet.lang.runner.connector.RemoteEstimate
 import wvlet.lang.runner.connector.RemotePartStats
 import wvlet.lang.runner.connector.SourceTableStaging
 import wvlet.lang.runner.federation.FederationOption
 import wvlet.lang.runner.federation.FederationOptions
 import wvlet.lang.runner.federation.FederationParts
-import wvlet.lang.runner.federation.FederationPushdown
 import wvlet.lang.runner.federation.FederationSplit
 import wvlet.uni.log.LogSupport
 import wvlet.uni.util.ULID
@@ -1601,44 +1599,44 @@ class FlowExecutor(
         case _ =>
           None
     )
-    def dialectOf(site: String): DBType = sqlConnector(site).map(_.dbType).getOrElse(DBType.Wvlet)
-
-    val sites = FederationSplit.Sites(
-      leafSite = {
+    def leafSite(r: Relation): String =
+      r match
         case t: TableScan =>
           t.connectorName
             .filter(c => c != engineName && sqlConnector(c).isDefined)
             .getOrElse(FederationSplit.engine)
         case _ =>
           FederationSplit.engine
-      },
-      portable =
-        (site, e, input) =>
-          FragmentPortability.expr(dialectOf(site), e, FederationPushdown.typeIn(input)),
-      aggregatable =
-        (site, e, input) =>
-          FragmentPortability.aggregate(dialectOf(site), e, FederationPushdown.typeIn(input)),
-      limits = true
-    )
-    val options = FederationOptions.fromSystem()
-    FederationParts
-      .split(body, sites, options) { part =>
-        val db       = sqlConnector(part.site).get
-        val sql      = GenSQL.generateFragmentSQL(part.body, db.dbType)
-        val staging  = nextStagingTable()
-        val estimate =
-          if options.isEnabled(FederationOption.RemoteStats) then
-            remoteStats.of(db, sql)
-          else
-            () => RemoteEstimate.unknown
-        engine.stageRemotePart(db, staging, sql, part.fields, estimate)
-        workEnv.info(
-          s"Stage ${stageName} reads from ${part.site} as ${staging} when scanned:\n${UrlRedaction
-              .redact(sql)}"
-        )
-        TableRef(DoubleQuotedIdentifier(staging, part.body.span), part.body.span)
-      }
-      .asInstanceOf[Relation]
+
+    var remote = false
+    body.traverse {
+      case r: Relation if leafSite(r) != FederationSplit.engine =>
+        remote = true
+    }
+    // A stage reading no SQL connector's table keeps its plan as written
+    if !remote then
+      body
+    else
+      val sites   = FederationParts.sitesOf(leafSite, site => sqlConnector(site).get.dbType)
+      val options = FederationOptions.fromSystem()
+      FederationParts
+        .split(body, sites, options) { part =>
+          val db       = sqlConnector(part.site).get
+          val sql      = GenSQL.generateFragmentSQL(part.body, db.dbType)
+          val staging  = nextStagingTable()
+          val estimate =
+            if options.isEnabled(FederationOption.RemoteStats) then
+              remoteStats.of(db, sql)
+            else
+              () => RemoteEstimate.unknown
+          engine.stageRemotePart(db, staging, sql, part.fields, estimate)
+          workEnv.info(
+            s"Stage ${stageName} reads from ${part.site} as ${staging} when scanned:\n${UrlRedaction
+                .redact(sql)}"
+          )
+          TableRef(DoubleQuotedIdentifier(staging, part.body.span), part.body.span)
+        }
+        .asInstanceOf[Relation]
 
   end readRemoteParts
 

@@ -14,7 +14,9 @@
 package wvlet.lang.runner.federation
 
 import wvlet.lang.api.Span
+import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.Name
+import wvlet.lang.compiler.codegen.FragmentPortability
 import wvlet.lang.model.DataType.EmptyRelationType
 import wvlet.lang.model.DataType.NamedType
 import wvlet.lang.model.expr.AllColumns
@@ -61,6 +63,22 @@ case class FederationPart(site: String, body: Relation, fields: Seq[NamedType])
   * references above it are rewritten to read them from the part.
   */
 object FederationParts:
+
+  /**
+    * The split rules of statements and flow stages: a part carries what is portable to its
+    * connector's dialect (`dialectOf` a connector site), and limits
+    */
+  def sitesOf(leafSite: Relation => String, dialectOf: String => DBType): FederationSplit.Sites =
+    FederationSplit.Sites(
+      leafSite = leafSite,
+      portable =
+        (site, e, input) =>
+          FragmentPortability.expr(dialectOf(site), e, FederationPushdown.typeIn(input)),
+      aggregatable =
+        (site, e, input) =>
+          FragmentPortability.aggregate(dialectOf(site), e, FederationPushdown.typeIn(input)),
+      limits = true
+    )
 
   /**
     * The engine's plan of `plan`, where `read(part)` reads each remote part

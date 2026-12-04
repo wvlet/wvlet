@@ -21,7 +21,6 @@ import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.*
 import wvlet.lang.compiler.codegen.CodeFormatterConfig
-import wvlet.lang.compiler.codegen.FragmentPortability
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.compiler.codegen.SqlGenerator
 import wvlet.lang.compiler.parser.SqlParser
@@ -52,7 +51,6 @@ import wvlet.lang.runner.federation.FederationOption
 import wvlet.lang.runner.federation.FederationOptions
 import wvlet.lang.runner.federation.FederationPart
 import wvlet.lang.runner.federation.FederationParts
-import wvlet.lang.runner.federation.FederationPushdown
 import wvlet.lang.runner.federation.FederationShipping
 import wvlet.lang.runner.federation.FederationSplit
 import wvlet.lang.runner.federation.InlineRows
@@ -1144,15 +1142,9 @@ class QueryExecutor(
     }.toOption
 
   /** The split rules of the statements of the active connector */
-  private def federationSites(using Context): FederationSplit.Sites = FederationSplit.Sites(
-    leafSite = leafSiteOf(sourcesOnActive = false),
-    portable =
-      (site, e, input) =>
-        FragmentPortability.expr(dialectOf(site), e, FederationPushdown.typeIn(input)),
-    aggregatable =
-      (site, e, input) =>
-        FragmentPortability.aggregate(dialectOf(site), e, FederationPushdown.typeIn(input)),
-    limits = true
+  private def federationSites(using Context): FederationSplit.Sites = FederationParts.sitesOf(
+    leafSiteOf(sourcesOnActive = false),
+    dialectOf
   )
 
   // Tables of databases imported on the engine carry no connector name; their first name part
