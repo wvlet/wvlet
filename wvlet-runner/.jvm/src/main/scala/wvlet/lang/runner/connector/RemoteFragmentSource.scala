@@ -1,0 +1,275 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.runner.connector
+
+import wvlet.lang.api.StatusCode
+import wvlet.lang.compiler.connector.SqlConnector
+import wvlet.lang.compiler.query.QueryProgressMonitor
+import wvlet.lang.connector.CatalogProvider
+import wvlet.lang.connector.Connector
+import wvlet.lang.connector.DBConnector
+import wvlet.lang.engine.catalog.JsonRows
+import wvlet.lang.engine.catalog.MemTable
+import wvlet.lang.engine.catalog.ScanSpec
+import wvlet.lang.engine.catalog.StringRows
+import wvlet.lang.engine.catalog.TableSource
+import wvlet.lang.engine.vector.Batch
+import wvlet.lang.engine.vector.Field
+import wvlet.lang.engine.vector.Schema
+import wvlet.lang.model.DataType.NamedType
+import wvlet.uni.log.LogSupport
+
+import java.util.concurrent.ConcurrentHashMap
+import scala.jdk.CollectionConverters.*
+import scala.util.control.NonFatal
+
+/**
+  * The rows of one remote query, read by the wvlet engine as a table. Each scan runs the query on
+  * the connector when the engine first reads from it, and streams its result as typed batches.
+  * Values arrive as text and are parsed into the column types of `schema` (the compile-time schema
+  * when known), so decimals stay exact. `close` stops every scan still open
+  */
+trait RemoteFragmentSource extends TableSource with AutoCloseable:
+  /** The connector the fragment runs on */
+  def site: String
+
+  /** The fragment as the connector receives it: SQL text, or a table name for source connectors */
+  def fragment: String
+
+  override def explainDetail(indent: Int): Option[String] = Some(
+    s"${" " * indent}remote ${site}: ${fragment}"
+  )
+
+object RemoteFragmentSource:
+
+  /**
+    * A source reading every row of a connector's table. Columns follow `schemaFields` (the
+    * compile-time table schema) when given; otherwise they come from the connector's result
+    */
+  def ofTable(
+      source: Connector,
+      name: String,
+      qualifiedName: List[String],
+      schemaFields: Seq[NamedType]
+  ): RemoteFragmentSource =
+    val declared =
+      Option.when(schemaFields.nonEmpty)(
+        Schema(
+          schemaFields.map(f => Field(f.name.name, StringRows.ptypeOf(f.dataType))).toIndexedSeq
+        )
+      )
+    source match
+      case db: DBConnector =>
+        val sql = s"select * from ${qualifiedName.map(quoted).mkString(".")}"
+        db.sqlConnector match
+          case Some(sc) =>
+            TrinoFragmentSource(name, db.name, sql, sc, declared)
+          case None =>
+            JdbcFragmentSource(name, db.name, sql, db, declared)
+      case other =>
+        other.catalog match
+          case Some(catalog) =>
+            CatalogFragmentSource(name, other.name, qualifiedName.last, catalog, declared)
+          case None =>
+            throw StatusCode
+              .INVALID_ARGUMENT
+              .newException(
+                s"Connector '${other.name}' (${other.connectorType}) exposes no tables to read"
+              )
+
+  end ofTable
+
+  private[connector] def quoted(identifier: String): String =
+    s"\"${identifier.replace("\"", "\"\"")}\""
+
+end RemoteFragmentSource
+
+/**
+  * A fragment run as SQL on a connector. Scans select the requested columns by name from the
+  * fragment, so batches follow `schema` whatever order the connector returns
+  */
+abstract class SqlFragmentSource(declared: Option[Schema])
+    extends RemoteFragmentSource
+    with LogSupport:
+
+  /** Run `query` and return its rows as batches laid out as `schema`, and the handle to close */
+  protected def open(query: String, schema: Schema): (Iterator[Batch], AutoCloseable)
+
+  /** The schema of the fragment's result, from the connector */
+  protected def resultSchema(): Schema
+
+  override lazy val schema: Schema = declared.getOrElse(resultSchema())
+
+  private val handles = ConcurrentHashMap.newKeySet[AutoCloseable]()
+
+  override def scan(spec: ScanSpec): Iterator[Batch] =
+    val columns = spec.columns.getOrElse(schema.names)
+    val scanned = Schema(columns.map(c => schema(schema.names.indexOf(c))).toIndexedSeq)
+    // A scan of no columns (e.g. for count(*)) still needs one column to count rows
+    val selected =
+      if columns.isEmpty then
+        "1"
+      else
+        columns.map(RemoteFragmentSource.quoted).mkString(", ")
+    val query = s"select ${selected} from (${fragment}) as _wv_fragment"
+    new Iterator[Batch]:
+      private var opened: Option[(Iterator[Batch], AutoCloseable)] = None
+      private var finished                                         = false
+
+      private def batches: Iterator[Batch] =
+        opened
+          .getOrElse {
+            val o = open(query, scanned)
+            handles.add(o._2)
+            opened = Some(o)
+            o
+          }
+          ._1
+
+      override def hasNext: Boolean =
+        !finished && {
+          val more =
+            try
+              batches.hasNext
+            catch
+              case e: Throwable =>
+                finish()
+                throw e
+          if !more then
+            finish()
+          more
+        }
+
+      override def next(): Batch =
+        if !hasNext then
+          Iterator.empty.next()
+        batches.next()
+
+      private def finish(): Unit =
+        finished = true
+        opened.foreach((_, h) => closeHandle(h))
+    end new
+
+  end scan
+
+  private def closeHandle(h: AutoCloseable): Unit =
+    if handles.remove(h) then
+      try
+        h.close()
+      catch
+        case NonFatal(e) =>
+          warn(s"Failed to close a query on ${site}: ${e.getMessage}")
+
+  override def close(): Unit = handles.asScala.toList.foreach(closeHandle)
+
+end SqlFragmentSource
+
+/**
+  * A fragment run on a JDBC connector (DuckDB, Snowflake, ...) on a session of its own, reading the
+  * result set [[ResultSetBatches.batchSize]] rows at a time
+  */
+class JdbcFragmentSource(
+    val name: String,
+    val site: String,
+    val fragment: String,
+    db: DBConnector,
+    declared: Option[Schema] = None
+) extends SqlFragmentSource(declared):
+
+  override protected def resultSchema(): Schema =
+    db.runQuery(s"select * from (${fragment}) as _wv_fragment limit 0")(ResultSetBatches.schemaOf)
+
+  override protected def open(query: String, schema: Schema): (Iterator[Batch], AutoCloseable) =
+    val conn = db.newSession
+    try
+      val stmt = conn.createStatement()
+      // A hint some drivers ignore or reject; result sets stream either way
+      try
+        stmt.setFetchSize(ResultSetBatches.batchSize)
+      catch
+        case NonFatal(_) =>
+      val rs                    = stmt.executeQuery(query)
+      val handle: AutoCloseable =
+        () =>
+          try rs.close()
+          finally
+            try stmt.close()
+            finally conn.close()
+      (ResultSetBatches.batchesOf(rs, schema), handle)
+    catch
+      case e: Throwable =>
+        conn.close()
+        throw e
+
+end JdbcFragmentSource
+
+/**
+  * A fragment submitted to an HTTP query engine (Trino), reading one result page at a time. Closing
+  * a scan before its end cancels the query
+  */
+class TrinoFragmentSource(
+    val name: String,
+    val site: String,
+    val fragment: String,
+    sc: SqlConnector,
+    declared: Option[Schema] = None
+) extends SqlFragmentSource(declared):
+
+  private given QueryProgressMonitor = QueryProgressMonitor.noOp
+
+  override protected def resultSchema(): Schema =
+    val result = sc.execute(s"select * from (${fragment}) as _wv_fragment limit 0")
+    StringRows.schemaOf(result.columns.map(c => c.name.name -> c.dataType))
+
+  override protected def open(query: String, schema: Schema): (Iterator[Batch], AutoCloseable) =
+    val handle  = sc.submit(query)
+    val batches = handle
+      .batches()
+      .filter(_.rows.nonEmpty)
+      .map(page => StringRows.toBatch(schema, page.rows.map(_.values)))
+    (batches, handle)
+
+end TrinoFragmentSource
+
+/**
+  * A table of a source connector (e.g. Slack), read once through its catalog as JSON rows and held
+  * in memory, with values converted to the column types of `schema`
+  */
+class CatalogFragmentSource(
+    val name: String,
+    val site: String,
+    val fragment: String,
+    catalog: CatalogProvider,
+    declared: Option[Schema] = None
+) extends RemoteFragmentSource:
+
+  private lazy val table: MemTable = JsonRows.toMemTable(
+    name,
+    catalog.scan(fragment).iterator,
+    declared
+  )
+
+  override lazy val schema: Schema = declared.getOrElse(table.schema)
+
+  override def estimatedRows: Option[Long] = table.estimatedRows
+
+  override def noNulls(column: String): Boolean = table.noNulls(column)
+
+  override def scan(spec: ScanSpec): Iterator[Batch] = Iterator
+    .single(())
+    .flatMap(_ => table.scan(spec))
+
+  override def close(): Unit = ()
+
+end CatalogFragmentSource
