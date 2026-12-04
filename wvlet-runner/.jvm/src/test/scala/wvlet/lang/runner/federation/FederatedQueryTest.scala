@@ -376,6 +376,16 @@ class FederatedQueryTest extends UniTest:
     east shouldNotContain "*"
   }
 
+  test("should read every column of the parts under select *") {
+    val q =
+      """from east.orders as o
+        |join west.customers as c on o.c_id = c.c_id
+        |where o.o_id = 2
+        |select *""".stripMargin
+    partOn(q, "east") shouldContain "select *"
+    run(q).toTSV shouldContain "2\t20\t7.50\t20\tbob"
+  }
+
   test("should run a limit inside its part") {
     val q =
       """from { from east.orders where price > 1 limit 1 } as o

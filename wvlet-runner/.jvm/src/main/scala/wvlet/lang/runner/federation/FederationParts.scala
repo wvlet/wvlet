@@ -18,11 +18,14 @@ import wvlet.lang.compiler.Name
 import wvlet.lang.model.DataType.EmptyRelationType
 import wvlet.lang.model.DataType.NamedType
 import wvlet.lang.model.expr.AllColumns
+import wvlet.lang.model.expr.AllColumnsWithModifiers
+import wvlet.lang.model.expr.Attribute
 import wvlet.lang.model.expr.DotRef
 import wvlet.lang.model.expr.Identifier
 import wvlet.lang.model.expr.NameExpr
 import wvlet.lang.model.expr.SingleColumn
 import wvlet.lang.model.expr.UnquotedIdentifier
+import wvlet.lang.model.expr.Wildcard
 import wvlet.lang.model.plan.Agg
 import wvlet.lang.model.plan.AliasedRelation
 import wvlet.lang.model.plan.BracedRelation
@@ -174,6 +177,16 @@ object FederationParts:
     * a subquery, through nodes that pass their input's columns on, without a projection or an
     * aggregation that names the columns it reads
     */
+  // `select *` and `select o.*` parse as a wildcard column, not as AllColumns
+  private def readsAll(item: Attribute): Boolean =
+    item match
+      case _: AllColumns | _: AllColumnsWithModifiers =>
+        true
+      case SingleColumn(_, _: Wildcard, _) | SingleColumn(_, DotRef(_, _: Wildcard, _, _), _) =>
+        true
+      case _ =>
+        false
+
   private def markWholeParts(
       p: LogicalPlan,
       all: Boolean,
@@ -186,7 +199,7 @@ object FederationParts:
     else
       val childAll =
         p match
-          case p: Project if p.selectItems.exists(_.isInstanceOf[AllColumns]) =>
+          case p: Project if p.selectItems.exists(readsAll) =>
             all
           case _: Project | _: Agg =>
             false
@@ -277,8 +290,13 @@ object FederationParts:
       case Some(sources) =>
         val qualified = sources.flatMap((q, r) => r.relationType.fields.map(f => (q, f)))
         val counts    = qualified.groupBy(_._2.name.name).view.mapValues(_.size).toMap
-        val used      = scala.collection.mutable.Set.empty[String]
-        val named     = qualified.map { (q, f) =>
+        // A generated name never takes the name of a column that keeps its own
+        val used = scala
+          .collection
+          .mutable
+          .Set
+          .from(qualified.map(_._2.name.name).filter(counts(_) == 1))
+        val named = qualified.map { (q, f) =>
           val base =
             if counts(f.name.name) == 1 then
               f.name.name
@@ -286,7 +304,7 @@ object FederationParts:
               s"${q}_${f.name.name}"
           var name = base
           var i    = 1
-          while used.contains(name) do
+          while counts(f.name.name) > 1 && used.contains(name) do
             name = s"${base}_${i}"
             i += 1
           used += name

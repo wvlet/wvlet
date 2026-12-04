@@ -26,7 +26,7 @@ enum FederationOption(val name: String):
   /** Select only the columns the rest of the statement reads from each remote part */
   case ColumnPruning extends FederationOption("federation_column_pruning")
 
-  /** Run a `limit` (and an `order by` directly under it) inside the remote part below it */
+  /** Run a `limit` inside the remote part below it; an `order by` stays on the engine */
   case LimitPushdown extends FederationOption("federation_limit_pushdown")
 
 object FederationOption:
