@@ -52,10 +52,23 @@ object ColumnStatistics:
     }
 
   private def columnStats(id: Int, ptype: PType, vecs: Seq[Vec]): Option[ColumnStats] =
-    var nulls             = 0L
-    var lo: Any           = null
-    var hi: Any           = null
-    var usable            = supported(ptype)
+    var nulls  = 0L
+    var usable = supported(ptype)
+    // Integers and doubles are tracked unboxed; strings and booleans as values
+    var longs                  = false
+    var lMin                   = Long.MaxValue
+    var lMax                   = Long.MinValue
+    var doubles                = false
+    var dMin                   = Double.PositiveInfinity
+    var dMax                   = Double.NegativeInfinity
+    var lo: Any                = null
+    var hi: Any                = null
+    def addLong(x: Long): Unit =
+      longs = true
+      if x < lMin then
+        lMin = x
+      if x > lMax then
+        lMax = x
     def add(v: Any): Unit =
       if lo == null || less(v, lo) then
         lo = v
@@ -69,17 +82,20 @@ object ColumnStatistics:
         else
           v match
             case l: LongVec =>
-              add(l.values(i))
+              addLong(l.values(i))
             case n: IntVec =>
-              add(n.values(i).toLong)
+              addLong(n.values(i).toLong)
             case d: DoubleVec =>
               val x = d.values(i)
               if x.isNaN then
                 usable = false
               else
-                add(x)
+                doubles = true
+                if x < dMin then
+                  dMin = x
+                if x > dMax then
+                  dMax = x
             case _: ObjVec =>
-              // A wide decimal, or a nested value
               usable = false
             case other =>
               other.get(i) match
@@ -90,7 +106,14 @@ object ColumnStatistics:
                 case _ =>
                   usable = false
         i += 1
+      end while
     }
+    if longs then
+      add(lMin)
+      add(lMax)
+    if doubles then
+      add(dMin)
+      add(dMax)
     Option.when(usable)(ColumnStats(id, minValue(lo), maxValue(hi), nulls))
 
   end columnStats

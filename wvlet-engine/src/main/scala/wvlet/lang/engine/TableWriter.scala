@@ -589,7 +589,7 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
       cond: Expression
   )(using Context): TableSource =
     val schema         = unqualified(table.schema)
-    val filter         = statisticsFilter(Filter(scan, cond, NoSpan))
+    val filter         = statisticsFilter(table.name, Filter(scan, cond, NoSpan))
     val (parts, close) = wh(name).parts(name, schema, filter)
     try
       val touched = parts.flatMap { part =>
@@ -624,28 +624,29 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
   private def catalogPruning: Boolean = engine.optimizer.isEnabled(Optimization.LogCatalogPruning)
 
   /**
-    * The row-group filter the engine gives the scan under `rel` (a filter over a table scan), for a
-    * warehouse to skip files and narrow a rewrite's conflict check by its file statistics
-    * (`log_catalog_pruning`)
+    * The row-group filter the engine gives the one scan of table `target` under `rel` (a filter
+    * over the table's scan), for a warehouse to skip files and narrow a rewrite's conflict check by
+    * its file statistics (`log_catalog_pruning`). None when the plan scans the table more than
+    * once, as a filter of another scan isn't implied by the rows the statement changes
     */
-  private def statisticsFilter(rel: Relation)(using Context): Option[ParquetFilter] =
-    def scanFilter(p: RuntimePlan): Option[ParquetFilter] =
+  private def statisticsFilter(target: String, rel: Relation)(using
+      Context
+  ): Option[ParquetFilter] =
+    def scans(p: RuntimePlan): Seq[RuntimePlan.Scan] =
       p match
-        case s: RuntimePlan.Scan =>
-          s.filter
+        case s: RuntimePlan.Scan if s.source.name.equalsIgnoreCase(target) =>
+          Seq(s)
         case other =>
-          other
-            .children
-            .iterator
-            .map(scanFilter)
-            .collectFirst { case Some(f) =>
-              f
-            }
+          other.children.flatMap(scans)
     if !catalogPruning then
       None
     else
       try
-        scanFilter(engine.runtimePlan(rel))
+        scans(engine.runtimePlan(rel)) match
+          case Seq(s) =>
+            s.filter
+          case _ =>
+            None
       catch
         case NonFatal(_) =>
           None

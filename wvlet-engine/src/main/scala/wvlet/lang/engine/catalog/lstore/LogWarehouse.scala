@@ -334,7 +334,6 @@ class LogWarehouse(
       val abs     = absolute(rel)
       val written = batches.filter(_.size > 0)
       DataFileWriter.write(abs, schema, written)
-      // The batches give the statistics, so the catalog never needs the file's footer
       val ids   = columnIds(tx.overlay.schema(tx.overlayId(t)), schema)
       val stats = ColumnStatistics.of(schema, ids, written)
       Seq(DataFile(rel, rows, FileSystem.info(abs).size, stats))
@@ -544,8 +543,6 @@ class LogWarehouse(
               .newException(s"Data file ${f} is no longer in table ${key}")
           )
         )
-        // A file added after the parts were listed conflicts only when its statistics can hold
-        // a row in the filter's ranges; without a filter, every such file does
         val predicate = filter.toSeq.flatMap(ColumnStatistics.ranges(_, columnOf(view, id)))
         tx.stage(
           Seq(
@@ -579,8 +576,7 @@ class LogWarehouse(
           latest
     val (id, _)   = require(view, key)
     val predicate = filter.toSeq.flatMap(ColumnStatistics.ranges(_, columnOf(view, id)))
-    // Files whose statistics can't hold a row in the filter are left out without opening them
-    val files = view.files(id).filter((_, p) => CatalogSemantics.mayMatch(p.file, predicate))
+    val files     = view.files(id).filter((_, p) => CatalogSemantics.mayMatch(p.file, predicate))
     (files.map((_, p) => LogPart(key, absolute(p.file.path))), () => ())
 
   /**

@@ -84,7 +84,7 @@ class LogTable(
   def pruned(filter: ParquetFilter): TableSource =
     val predicate = ColumnStatistics.ranges(filter, columnOf)
     val kept      = allFiles.filter(CatalogSemantics.mayMatch(_, predicate))
-    if kept.size == logFiles.size then
+    if kept.map(_.path) == logFiles.map(_.path) then
       this
     else
       prunedTables.synchronized {
