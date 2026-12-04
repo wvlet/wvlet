@@ -31,12 +31,12 @@ import wvlet.lang.connector.Connector
 import wvlet.lang.runner.activity.ActivityExecutor
 import wvlet.lang.runner.activity.BatchConfig
 import wvlet.lang.runner.activity.BatchExecutor
-import wvlet.lang.runner.connector.SourceTableStaging
 import wvlet.lang.runner.activity.BatchResult
 import wvlet.lang.runner.activity.InMemoryItemStore
 import wvlet.lang.runner.activity.ItemStore
 import wvlet.lang.runner.activity.TaskQueue
 import wvlet.lang.runner.activity.TaskQueueActivityExecutor
+import wvlet.lang.runner.connector.SourceTableStaging
 import wvlet.uni.log.LogSupport
 import wvlet.uni.util.ULID
 

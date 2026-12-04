@@ -262,8 +262,13 @@ class CatalogFragmentSource(
 
   override lazy val schema: Schema = declared.getOrElse(table.schema)
 
-  override def scan(spec: ScanSpec): Iterator[Batch] =
-    Iterator.single(()).flatMap(_ => table.scan(spec))
+  override def estimatedRows: Option[Long] = table.estimatedRows
+
+  override def noNulls(column: String): Boolean = table.noNulls(column)
+
+  override def scan(spec: ScanSpec): Iterator[Batch] = Iterator
+    .single(())
+    .flatMap(_ => table.scan(spec))
 
   override def close(): Unit = ()
 
