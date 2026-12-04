@@ -19,6 +19,7 @@ const sidebars: SidebarsConfig = {
         'syntax/quick-start',
         'usage/playground',
         'usage/repl',
+        'usage/databases',
         'for-ai-agents',
       ],
     },
