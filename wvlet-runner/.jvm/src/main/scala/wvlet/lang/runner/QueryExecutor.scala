@@ -133,11 +133,7 @@ class QueryExecutor(
   // one): it holds the L-Store databases imported while a SQL connector is active, and reads local
   // files on engines that can't
   private def localEngineSession: WvletEngineSession =
-    val config = defaultProfile
-      .connectors
-      .find(WvletEngineSession.isInProcess)
-      .getOrElse(Profile.defaultWvletProfile.defaultEngine)
-    dbConnectorProvider.getConnector(config) match
+    dbConnectorProvider.getConnector(engineConfig) match
       case w: WvletEngineConnector =>
         w.session
       case other =>
@@ -355,34 +351,17 @@ class QueryExecutor(
           None
     alias.foreach(a => context.global.addEngineDatabase(a, session.databaseCatalog(a)))
 
-  /**
-    * The databases imported on the engine that `q` reads, and whether it reads anything else that
-    * the active SQL connector would run
-    */
-  private def engineDatabaseReads(q: Relation)(using context: Context): (Set[String], Boolean) =
-    val databases                                             = Set.newBuilder[String]
-    var other                                                 = false
-    def engineDatabaseOf(parts: List[String]): Option[String] = parts
-      .headOption
-      .filter(h => parts.size > 1 && context.isEngineDatabase(h))
-    q.traverse {
-      case t: TableScan =>
-        t.name.catalog.filter(_ => t.connectorName.isEmpty).filter(context.isEngineDatabase) match
-          case Some(db) =>
-            databases += db
-          case None =>
-            other = true
-      case r: TableRef =>
+  /** The database imported on the engine that a leaf reads from, if any */
+  private def engineDatabaseOf(r: Relation)(using context: Context): Option[String] =
+    r match
+      case t: TableScan if t.connectorName.isEmpty =>
+        t.name.catalog.filter(context.isEngineDatabase)
+      case t: TableRef =>
         // Left unresolved when imported earlier in the same unit
-        engineDatabaseOf(r.name.fullName.split("\\.").toList) match
-          case Some(db) =>
-            databases += db
-          case None =>
-            other = true
-      case _: TableFunctionCall | _: RawSQL | _: ModelScan =>
-        other = true
-    }
-    (databases.result(), other)
+        val parts = t.name.fullName.split("\\.").toList
+        parts.headOption.filter(h => parts.size > 1 && context.isEngineDatabase(h))
+      case _ =>
+        None
 
   override protected def runStatements(sqls: List[String])(using context: Context): Unit =
     if activeEngineSession.isDefined then
@@ -777,8 +756,8 @@ class QueryExecutor(
     case Whole(site: String)
     case Federated
 
-  private def placementOf(plan: LogicalPlan): Placement =
-    val leafSite = FederationSplit.leafSite(activeSite, connectorSite(_, sourcesOnActive = true))
+  private def placementOf(plan: LogicalPlan)(using Context): Placement =
+    val leafSite = leafSiteOf(sourcesOnActive = true)
     val sites    = scala.collection.mutable.LinkedHashSet.empty[String]
     var files    = false
     plan.traverse {
@@ -802,11 +781,21 @@ class QueryExecutor(
           Placement.Federated
 
   /** The split rules of the statements of the active connector */
-  private def federationSites: FederationSplit.Sites = FederationSplit.Sites(
-    leafSite = FederationSplit.leafSite(activeSite, connectorSite(_, sourcesOnActive = false)),
+  private def federationSites(using Context): FederationSplit.Sites = FederationSplit.Sites(
+    leafSite = leafSiteOf(sourcesOnActive = false),
     // Each remote part is a table scan for now; pushing filters and joins comes with pushdown
     portable = (_, _) => false
   )
+
+  // Tables of databases imported on the engine carry no connector name; their first name part
+  // names the database
+  private def leafSiteOf(sourcesOnActive: Boolean)(using context: Context): Relation => String =
+    val base = FederationSplit.leafSite(activeSite, connectorSite(_, sourcesOnActive))
+    r =>
+      if engineDatabaseOf(r).isDefined then
+        FederationSplit.engine
+      else
+        base(r)
 
   private def onSite[A](site: String)(body: => A): A =
     val saved = activeEngine
@@ -1053,19 +1042,6 @@ class QueryExecutor(
           session.execute(q, config.rowLimit, exactTotal = needsExactTotal)
         }
       case (q: Relation, None) =>
-        // A query reading databases imported on the wvlet engine runs there
-        val (databases, other) = engineDatabaseReads(q)
-        if databases.nonEmpty then
-          if other then
-            throw StatusCode
-              .NOT_IMPLEMENTED
-              .newException(
-                s"${databases.mkString(", ")} imported on the wvlet engine can't be read with " +
-                  s"tables of '${activeEngine.name}' in one query yet: read them in a query of " +
-                  "their own, or switch to the wvlet engine with use connector <name>"
-              )
-          workEnv.info(s"Reading ${databases.mkString(", ")} on the wvlet engine")
-          return localEngineSession.execute(q, config.rowLimit, exactTotal = needsExactTotal)
         // A query reading only local files runs on the in-process wvlet engine when the active
         // engine (e.g. Trino, Snowflake) can't see local files. DuckDB reads them itself
         def isRemotePath(p: String): Boolean = p.startsWith("s3://") || p.startsWith("https://")

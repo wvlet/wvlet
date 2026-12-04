@@ -4,7 +4,7 @@ A statement may read tables of several connectors of the active profile: the in-
 
 ## Where a statement runs
 
-- Every leaf gets a site (`FederationSplit.leafSite`): a table resolved through a profile connector (`TableScan.connectorName`) that connector, other tables, raw SQL, and table functions the active connector, and `values` and files the engine. The in-process engine connector and source connectors are the engine's site.
+- Every leaf gets a site (`FederationSplit.leafSite`): a table resolved through a profile connector (`TableScan.connectorName`) that connector, other tables, raw SQL, and table functions the active connector, and `values` and files the engine. The in-process engine connector, source connectors, and databases imported on the engine (`Context.isEngineDatabase`, which carry no connector name) are the engine's site.
 - `QueryExecutor.placementOf` decides from the leaves' sites, ignoring `values`:
   - One site that is the active connector: run as before federation, including the auto-switch to the engine for statements reading only local files.
   - One other site: run there whole (R2), whichever connector is active.

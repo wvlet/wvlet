@@ -194,7 +194,7 @@ from orders at version 120         -- prod.main.orders as of version 120
 - A database has no version of its own: read a table of it at a version with `from prod.main.orders at version 120`.
 - `from system.catalogs` lists the imported databases with their path, version, and whether each is current.
 - `import` and `create database` work whichever connector is active. While Trino or Snowflake is active, the database opens on the profile's Wvlet engine (its `wvlet` connector, or a default one), and a query that reads only `<alias>.main.<table>` runs there. A database imported on the engine stays readable after `use <connector>`. DuckDB keeps attaching `import '<file>' as x` itself.
-- A query can't yet join an imported database with tables of the active Trino or Snowflake connector: it fails with `NOT_IMPLEMENTED`. Read the database in a query of its own, or switch to the Wvlet engine first.
+- A query joining an imported database with tables of the active Trino or Snowflake connector runs on the Wvlet engine, which reads the connector's tables with a query of their own (see [Connectors](../usage/connectors.md)).
 - A write never spans two databases, and a clone stays in its source's database.
 - Saving to an alias that isn't imported is an error.
 

@@ -107,13 +107,15 @@ class EngineDatabaseImportTest extends UniTest:
     run(s"create database '${newDatabasePath()}' as scratch") shouldBe QueryResult.empty
   }
 
-  test("reject a query that reads an imported database and a Trino table") {
+  test("join an imported database and a Trino table on the engine") {
     run(s"import '${labelsPath}' as mixed") shouldBe QueryResult.empty
-    val e = intercept[WvletLangException] {
-      run("from mixed.main.tags as t join nation as n on t.id = n.n_nationkey")
-    }
-    e.statusCode shouldBe StatusCode.NOT_IMPLEMENTED
-    e.message shouldContain "mixed imported on the wvlet engine"
+    val out = java.io.ByteArrayOutputStream()
+    Console.withOut(out)(
+      run("explain from mixed.main.tags as t join nation as n on t.id = n.n_nationkey")
+    )
+    out.toString shouldContain "federated"
+    out.toString shouldContain "part 1 on trino"
+    out.toString shouldNotContain "part 2"
   }
 
   test("read a database imported on the engine after use <trino connector>") {
