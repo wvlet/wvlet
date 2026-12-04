@@ -106,7 +106,8 @@ SQL sent to each connector with its estimated rows. Connector `properties` tune 
 `WVLET_FEDERATION_DISABLED=federation_ship_small_side,...` turns steps off by name. Remote
 `timestamp with time zone` columns can be returned but not compared or joined on, and `save to`
 of another connector's tables needs `use <connector>` first. See
-https://wvlet.org/wvlet/docs/usage/federated-queries.
+https://wvlet.org/wvlet/docs/usage/federated-queries and, for limits and connector properties,
+https://wvlet.org/wvlet/docs/usage/federated-queries-reference.
 
 ## Flows
 

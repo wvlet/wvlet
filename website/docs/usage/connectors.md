@@ -74,7 +74,7 @@ group by l.label
 agg _.count as pv
 ```
 
-`explain` shows which connector runs each part and the SQL sent to it. See [Federated Queries](federated-queries.md) for what runs where, sending small inputs to a connector (and the `shipRows` data boundary), pinning parts with `in <connector>`, the 1,000,000-row limit on reads from Trino and Snowflake, the connector properties that tune them, and the current limitations.
+`explain` shows which connector runs each part and the SQL sent to it. See [Federated Queries](federated-queries.md) for common tasks (local files next to warehouse tables, joining two warehouses, pinning a part with `in <connector>`) and how to keep remote reads small, and the [Federated Query Reference](federated-queries-reference.md) for limits, connector properties, and current limitations.
 
 Inside [flows](../syntax/flow.md), stages read other connectors' tables too, and each stage can pick its engine with `stage <name> in <connector>`.
 

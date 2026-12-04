@@ -63,6 +63,7 @@ const sidebars: SidebarsConfig = {
         'engines/snowflake',
         'usage/connectors',
         'usage/federated-queries',
+        'usage/federated-queries-reference',
         'usage/remote-server',
         'usage/catalog-import',
       ],
