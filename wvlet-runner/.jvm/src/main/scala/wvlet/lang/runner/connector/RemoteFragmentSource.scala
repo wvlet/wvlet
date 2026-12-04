@@ -71,7 +71,6 @@ object RemoteFragmentSource:
       )
     source match
       case db: DBConnector =>
-        // Quote each identifier part: source engines have their own casing/keyword rules
         val sql = s"select * from ${qualifiedName.map(quoted).mkString(".")}"
         db.sqlConnector match
           case Some(sc) =>
@@ -112,7 +111,6 @@ abstract class SqlFragmentSource(declared: Option[Schema])
 
   override lazy val schema: Schema = declared.getOrElse(resultSchema())
 
-  // Handles of scans not read to the end yet
   private val handles = ConcurrentHashMap.newKeySet[AutoCloseable]()
 
   override def scan(spec: ScanSpec): Iterator[Batch] =
@@ -265,7 +263,6 @@ class CatalogFragmentSource(
   override lazy val schema: Schema = declared.getOrElse(table.schema)
 
   override def scan(spec: ScanSpec): Iterator[Batch] =
-    // Fetch on the first read, as the SQL sources do
     Iterator.single(()).flatMap(_ => table.scan(spec))
 
   override def close(): Unit = ()
