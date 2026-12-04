@@ -141,12 +141,12 @@ object LogSystemTables:
         after
           .change(id)
           .filter(c => c.lastChangeSeq == seq && after.table(id).isDefined)
-          .map { c =>
+          .map { _ =>
             val commits = bySeq(seq)
             Seq(
               seq,
               commits.map(_.timeMillis).max * 1000L,
-              changeOf(view.past(seq - 1), after, id, c.lastFileChangeSeq == seq),
+              changeOf(view.past(seq - 1), after, id),
               rowsOf(after, id),
               commits.map(_.author).distinct.mkString(",")
             )
@@ -154,29 +154,24 @@ object LogSystemTables:
       }
     MemTable(as, versionsSchema, Seq(batchOf(versionsSchema, rows)), Nil)
 
-  // How table `id` changed from `before` to `after`
-  private def changeOf(
-      before: CatalogView,
-      after: CatalogView,
-      id: LogId,
-      filesChanged: Boolean
-  ): String =
+  private def changeOf(before: CatalogView, after: CatalogView, id: LogId): String =
     before.table(id) match
       case None =>
         "create"
       case Some(old) =>
         val prev = before.files(id).map(_._1).toSet
         val next = after.files(id).map(_._1).toSet
-        if filesChanged && prev.subsetOf(next) then
+        if prev == next then
+          if after.table(id).exists(_.schemaVersion != old.schemaVersion) then
+            "alter"
+          else if after.table(id).exists(_.name != old.name) then
+            "rename"
+          else
+            "update"
+        else if prev.subsetOf(next) then
           "append"
-        else if filesChanged && prev.intersect(next).isEmpty then
+        else if prev.intersect(next).isEmpty then
           "replace"
-        else if filesChanged then
-          "update"
-        else if after.table(id).exists(_.schemaVersion != old.schemaVersion) then
-          "alter"
-        else if after.table(id).exists(_.name != old.name) then
-          "rename"
         else
           "update"
 
