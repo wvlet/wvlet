@@ -249,6 +249,24 @@ class LogDatabaseTest extends UniTest:
     finally java.nio.file.Files.deleteIfExists(file)
   }
 
+  test("read a database created in the same script at a version") {
+    withEngine { e =>
+      // One query: the script compiles before create database and use run
+      val script =
+        s"""create database '${newWarehouse()}' as db
+           |from [[1]] as t(id)
+           |save to db.t
+           |from [[2]] as t(id)
+           |append to db.t
+           |from db.t at version 1
+           |test _.rows should be [[1]]
+           |use db
+           |from t at version 1
+           |""".stripMargin
+      rows(e, script) shouldBe Seq(Seq(1))
+    }
+  }
+
   test("name a database's tables <alias>.<table> and list databases with show") {
     withEngine { e =>
       e.query(s"create database '${newWarehouse()}' as mydb")
