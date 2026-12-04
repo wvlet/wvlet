@@ -22,7 +22,7 @@ Set `lstore` to a folder in the `wvlet` connector of your profile (`~/.wvlet/pro
 }
 ```
 
-The folder is created on the first write. Tables you save now persist across sessions:
+The folder and its database are created when a session first opens the connector. Tables you save now persist across sessions:
 
 ```wvlet
 from 'raw/orders.parquet'
@@ -56,7 +56,7 @@ In SQL files, write `FOR VERSION AS OF`:
 select * from orders FOR VERSION AS OF 120
 ```
 
-To find a version, read the database's own catalog. Each of these takes `at version` too:
+To find a version, read the database's own catalog. `tables`, `columns`, `partitions`, `snapshots`, and `commits` take `at version` too; `catalogs` and `branches` always show the session's current state:
 
 | Table | Lists |
 | --- | --- |
@@ -162,7 +162,7 @@ from orders at version 120         -- prod.main.orders as of version 120
 
 The rule: `import` gives a name, `use` switches to a name that exists, and versions go only on reads.
 
-- Name an imported database's tables `<alias>.main.<table>`. After `use database prod`, `orders` and `main.orders` name `prod.main.orders`. `use database wvlet` (the connector's own catalog) returns to the connector's tables.
+- Name an imported database's tables `<alias>.main.<table>`. After `use database prod`, `orders` and `main.orders` name `prod.main.orders`. `use database <connector catalog>` (`use database wvlet` by default) returns to the connector's tables.
 - `use` takes an explicit kind: `use database prod`, `use connector c`, `use schema s`, `use branch b`, or `use device gpu`. The short form `use prod` works too. `use database nope` fails with `CATALOG_NOT_FOUND` when no database is imported as `nope`.
 - `import` and `use` take no version. A database has no version of its own: read a table of it at a version with `from prod.main.orders at version 120`.
 - An alias can't be a connector name of the profile, a device (`gpu`, `cpu`), or another catalog (`system`, `tpch`, `tpcds`, the connector's own catalog). `import` and `create database` report an error, and you pick another alias.
@@ -173,7 +173,8 @@ The rule: `import` gives a name, `use` switches to a name that exists, and versi
 | Feature | Wvlet engine | DuckDB | Trino | Snowflake |
 | --- | --- | --- | --- | --- |
 | `at version` | Yes | No | Compiles to `FOR VERSION AS OF` | No |
-| Snapshots, clones, branches | Yes | No | No | No |
+| Snapshots, branches | Yes | No | No | No |
+| Clones | Yes | No | No | `clone` without `at version` |
 | `transaction { … }` | Yes, one version | Compiles to `BEGIN TRANSACTION; … COMMIT;` | Rejected | Compiles to `BEGIN TRANSACTION; … COMMIT;` |
 | `import '<path>' as x` of an L-Store database | Yes | Attaches a DuckDB file instead | Opens on the profile's wvlet engine | Opens on the profile's wvlet engine |
 
