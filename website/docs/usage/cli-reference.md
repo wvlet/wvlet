@@ -275,7 +275,7 @@ connector marked `"default": true` (or the first one) is the engine queries run 
 }
 ```
 
-A connector's `properties` also tune queries that read several connectors: `maxRemoteRows`, `shipRows`, `shipMaxRows`, `shipMaxBytes`, `stagingSchema`, and `copyMaxRows` (see [Federated Queries](federated-queries.md#connector-properties)).
+A connector's `properties` also tune queries that read several connectors: `maxRemoteRows`, `shipRows`, `shipMaxRows`, `shipMaxBytes`, `stagingSchema`, and `copyMaxRows` (see [Federated Queries](federated-queries-reference.md#connector-properties)).
 
 Use profiles with `--profile` option:
 
@@ -293,7 +293,7 @@ wvlet run -f query.wv --profile production
 | `WVLET_NO_DRIVER_INSTALL` | Set to `1` to stop downloading a missing JDBC driver on first use |
 | `WVLET_DRIVER_DIR` | Where JDBC drivers are installed (default: ~/.wvlet/drivers) |
 | `WVLET_MAVEN_REPO` | Maven Central mirror for JDBC driver downloads |
-| `WVLET_FEDERATION_DISABLED` | Comma-separated steps of [federated queries](federated-queries.md#turn-parts-of-federation-off) to turn off, e.g. `federation_ship_small_side` |
+| `WVLET_FEDERATION_DISABLED` | Comma-separated steps of [federated queries](federated-queries-reference.md#turn-steps-off) to turn off, e.g. `federation_ship_small_side` |
 
 ## The `wv` alias
 
