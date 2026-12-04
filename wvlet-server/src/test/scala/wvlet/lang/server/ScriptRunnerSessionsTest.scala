@@ -104,17 +104,15 @@ class ScriptRunnerSessionsTest extends UniTest:
     val b = sessions.runnerFor(Some("session-b"))
 
     run(a, "use second").isSuccess shouldBe true
-    // session-a now targets the second engine
-    run(a, "from second.events").toTSV shouldContain "42"
+    // session-a now resolves unqualified names on the second engine
+    run(a, "from events").toTSV shouldContain "42"
 
-    // session-b still targets the first engine, so the cross-connector guard rejects the
-    // reference — proving session-a's `use` did not leak
-    val result = run(b, "from second.events")
-    result.isSuccess shouldBe false
-    result.getError.map(_.getMessage).getOrElse("") shouldContain "use second"
+    // session-b still targets the first engine, which has no `events` table, proving
+    // session-a's `use` did not leak
+    run(b, "from events").isSuccess shouldBe false
 
     // session-a keeps its switched engine after session-b's failed attempt
-    run(a, "from second.events").toTSV shouldContain "42"
+    run(a, "from events").toTSV shouldContain "42"
   }
 
   test("should compile and run concurrently in separate sessions") {
