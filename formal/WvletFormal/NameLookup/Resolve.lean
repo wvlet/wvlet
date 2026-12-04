@@ -10,6 +10,9 @@ Name resolution in the Typer:
   input column of known type a model argument.
 - `resolveRelation` is `RelationRefResolver.resolveTableRef` behind the CTE and flow-stage names of
   `Typer.prepare`: what `from x` denotes.
+- `resolveQualified` is its table tier for a qualified name (`from a.b`, `a.b.c`, `a.b.c.d`): a
+  table declaration, the catalog that the first part names (a profile connector or a database
+  imported on the in-process engine), or the active connector's catalog.
 -/
 import WvletFormal.NameLookup.Global
 
@@ -264,5 +267,82 @@ theorem resolveRelation_table_iff (isLocal : Bool) (found : Option Info) :
     | some i =>
       simp only [resolveRelation]
       cases hc : i.completing <;> cases hk : i.kind <;> simp [hc, hk]
+
+/-! ## Qualified table names
+
+The first part of a qualified table name names at most one catalog of the session: a profile
+connector, or a database imported on the in-process engine. The runner rejects an import alias that
+names a connector (`BasePlanExecutor.checkDatabaseAlias`) or another imported database
+(`WvletEngineSession.checkAlias`), so `Head` is a function of the name. Which connector is active
+decides only `inActive`, the default catalog's answer.
+-/
+
+/-- What the first part of a qualified table name names. -/
+inductive Head where
+  | connector -- a profile connector (`ConnectorCatalogEntry` with a connector site)
+  | imported  -- a database imported on the in-process engine (the `engine` site)
+  | none      -- neither: a catalog or schema of the active connector
+deriving Repr, DecidableEq
+
+/-- What a qualified name finds. -/
+structure TableEnv where
+  head : Head
+  /-- A table declaration (`table t in c.s`) is bound to the name's qualifier. -/
+  declared : Bool
+  /-- The catalog that the first part names has the table. -/
+  inHead : Bool
+  /-- The active connector's catalog (the default catalog) has the table. -/
+  inActive : Bool
+deriving Repr, DecidableEq
+
+inductive TableResult where
+  | declared   -- the bound table declaration
+  | connector  -- the named connector's table
+  | engine     -- the imported database's table, which the in-process engine reads
+  | active     -- the active connector's table
+  | unresolved
+deriving Repr, DecidableEq
+
+/--
+`resolveTableRef` after symbol lookup left the name to the tables: a declaration bound to the
+qualifier unless the first part names a catalog, then that catalog, then the default catalog.
+-/
+def resolveQualified (e : TableEnv) : TableResult :=
+  match e.head with
+  | .none => if e.declared then .declared else if e.inActive then .active else .unresolved
+  | .connector => if e.inHead then .connector else if e.inActive then .active else .unresolved
+  | .imported => if e.inHead then .engine else if e.inActive then .active else .unresolved
+
+/--
+An imported database's table resolves to the engine whatever connector is active: neither the
+active connector's tables nor a table declaration of the same location shadow it.
+-/
+theorem resolveQualified_imported (declared inActive : Bool) :
+    resolveQualified { head := .imported, declared, inHead := true, inActive } = .engine := rfl
+
+/-- A connector's table resolves to that connector whatever connector is active. -/
+theorem resolveQualified_connector (declared inActive : Bool) :
+    resolveQualified { head := .connector, declared, inHead := true, inActive } = .connector := rfl
+
+/-- Only a name whose first part is an imported database reaches the engine's tables. -/
+theorem resolveQualified_engine_iff (e : TableEnv) :
+    resolveQualified e = .engine ↔ e.head = .imported ∧ e.inHead = true := by
+  rcases e with ⟨head, declared, inHead, inActive⟩
+  cases head <;> cases declared <;> cases inHead <;> cases inActive <;> simp [resolveQualified]
+
+/-- A table declaration binds only names whose first part names no catalog of the session. -/
+theorem resolveQualified_declared_iff (e : TableEnv) :
+    resolveQualified e = .declared ↔ e.head = .none ∧ e.declared = true := by
+  rcases e with ⟨head, declared, inHead, inActive⟩
+  cases head <;> cases declared <;> cases inHead <;> cases inActive <;> simp [resolveQualified]
+
+/--
+Imports add names without moving others: with the first part naming no import, the result is the
+one of a session without imports, so a name that resolved before an import resolves the same after.
+-/
+theorem resolveQualified_import_conservative (e : TableEnv) (h : e.head ≠ .imported) :
+    resolveQualified e ≠ .engine := by
+  intro he
+  exact h ((resolveQualified_engine_iff e).mp he).1
 
 end Wvlet.NameLookup

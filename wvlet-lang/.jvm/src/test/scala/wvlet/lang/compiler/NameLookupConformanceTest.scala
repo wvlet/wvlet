@@ -14,6 +14,12 @@
 package wvlet.lang.compiler
 
 import wvlet.lang.api.Span.NoSpan
+import wvlet.lang.catalog.Catalog.CreateMode
+import wvlet.lang.catalog.Catalog.TableColumn
+import wvlet.lang.catalog.Catalog.TableDef
+import wvlet.lang.catalog.Catalog.TableName
+import wvlet.lang.catalog.Catalog.TableSchema
+import wvlet.lang.catalog.InMemoryCatalog
 import wvlet.lang.compiler.analyzer.RelationRefResolver
 import wvlet.lang.compiler.typer.TyperRules
 import wvlet.lang.model.DataType
@@ -448,6 +454,107 @@ class NameLookupConformanceTest extends UniTest:
             "values"
           case _: TableScan =>
             "table"
+          case other =>
+            fail(s"Unexpected resolution: ${other}")
+      clue(s"case ${c}") {
+        result shouldBe c.str("result")
+      }
+    }
+  }
+
+  // A catalog whose schema `s` has table `t` with one column named `column`, when `has`
+  private def catalogOf(name: String, has: Boolean, column: String): InMemoryCatalog =
+    val catalog = InMemoryCatalog(name, Nil)
+    catalog.createSchema(TableSchema(Some(name), "s"), CreateMode.CREATE_IF_NOT_EXISTS)
+    if has then
+      catalog.createTable(
+        TableDef(TableName(Some(name), Some("s"), "t"), Seq(TableColumn(column, LongType))),
+        CreateMode.CREATE_IF_NOT_EXISTS
+      )
+    catalog
+
+  test("replay qualified table names") {
+    val qualified = cases("qualified")
+    qualified.nonEmpty shouldBe true
+    qualified.foreach { c =>
+      // `c` names a profile connector, `x` an imported database, and `n` neither
+      val head =
+        c.str("head") match
+          case "connector" =>
+            "c"
+          case "imported" =>
+            "x"
+          case _ =>
+            "n"
+      val global = newGlobal
+      global.defaultCatalog = catalogOf("active", c.bool("inActive"), "fromActive")
+      global.connectorCatalogs("c") = ConnectorCatalogEntry(
+        catalogOf("c", c.str("head") == "connector" && c.bool("inHead"), "fromHead"),
+        "s"
+      )
+      global.addEngineDatabase(
+        "x",
+        catalogOf("x", c.str("head") == "imported" && c.bool("inHead"), "fromHead")
+      )
+      val scope = Scope.newScope(0)
+      if c.bool("declared") then
+        // `table t in <head>.s = { a: long }`
+        val sym  = Symbol(2, NoSpan)
+        val tree = TypeDef(
+          Name.typeName("t"),
+          Nil,
+          List(
+            DefContext(
+              None,
+              DotRef(
+                UnquotedIdentifier(head, NoSpan),
+                UnquotedIdentifier("s", NoSpan),
+                DataType.UnknownType,
+                NoSpan
+              ),
+              NoSpan
+            )
+          ),
+          Nil,
+          Nil,
+          NoSpan,
+          isTableDef = true
+        )
+        sym.tree = tree
+        sym.symbolInfo = SymbolInfo(
+          SymbolType.TypeDef,
+          Symbol.NoSymbol,
+          sym,
+          Name.typeName("t"),
+          rowSchema
+        )
+        scope.add(Name.typeName("t"), sym)
+      end if
+      val ctx  = Context(global = global, scope = scope)
+      val name = DotRef(
+        DotRef(
+          UnquotedIdentifier(head, NoSpan),
+          UnquotedIdentifier("s", NoSpan),
+          DataType.UnknownType,
+          NoSpan
+        ),
+        UnquotedIdentifier("t", NoSpan),
+        DataType.UnknownType,
+        NoSpan
+      )
+      val ref    = TableRef(name, NoSpan)
+      val result =
+        RelationRefResolver.resolveTableRef(ref)(using ctx) match
+          case r if r eq ref =>
+            "unresolved"
+          case t: TableScan if t.schema == rowSchema =>
+            "declared"
+          case t: TableScan if t.columns.map(_.name.name) == List("fromActive") =>
+            "active"
+          case t: TableScan if t.connectorName.contains("c") =>
+            "connector"
+          case t: TableScan if t.connectorName.isEmpty && t.name.catalog.contains("x") =>
+            "engine"
           case other =>
             fail(s"Unexpected resolution: ${other}")
       clue(s"case ${c}") {

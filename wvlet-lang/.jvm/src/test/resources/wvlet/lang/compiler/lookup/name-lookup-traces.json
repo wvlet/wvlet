@@ -1656,5 +1656,31 @@
     {"symbol": "alias", "completing": true, "result": "keep"},
     {"symbol": "other", "completing": false, "result": "table"},
     {"symbol": "other", "completing": true, "result": "keep"}
+  ],
+  "qualified": [
+    {"head": "connector", "declared": false, "inHead": false, "inActive": false, "result": "unresolved"},
+    {"head": "connector", "declared": false, "inHead": false, "inActive": true, "result": "active"},
+    {"head": "connector", "declared": false, "inHead": true, "inActive": false, "result": "connector"},
+    {"head": "connector", "declared": false, "inHead": true, "inActive": true, "result": "connector"},
+    {"head": "connector", "declared": true, "inHead": false, "inActive": false, "result": "unresolved"},
+    {"head": "connector", "declared": true, "inHead": false, "inActive": true, "result": "active"},
+    {"head": "connector", "declared": true, "inHead": true, "inActive": false, "result": "connector"},
+    {"head": "connector", "declared": true, "inHead": true, "inActive": true, "result": "connector"},
+    {"head": "imported", "declared": false, "inHead": false, "inActive": false, "result": "unresolved"},
+    {"head": "imported", "declared": false, "inHead": false, "inActive": true, "result": "active"},
+    {"head": "imported", "declared": false, "inHead": true, "inActive": false, "result": "engine"},
+    {"head": "imported", "declared": false, "inHead": true, "inActive": true, "result": "engine"},
+    {"head": "imported", "declared": true, "inHead": false, "inActive": false, "result": "unresolved"},
+    {"head": "imported", "declared": true, "inHead": false, "inActive": true, "result": "active"},
+    {"head": "imported", "declared": true, "inHead": true, "inActive": false, "result": "engine"},
+    {"head": "imported", "declared": true, "inHead": true, "inActive": true, "result": "engine"},
+    {"head": "none", "declared": false, "inHead": false, "inActive": false, "result": "unresolved"},
+    {"head": "none", "declared": false, "inHead": false, "inActive": true, "result": "active"},
+    {"head": "none", "declared": false, "inHead": true, "inActive": false, "result": "unresolved"},
+    {"head": "none", "declared": false, "inHead": true, "inActive": true, "result": "active"},
+    {"head": "none", "declared": true, "inHead": false, "inActive": false, "result": "declared"},
+    {"head": "none", "declared": true, "inHead": false, "inActive": true, "result": "declared"},
+    {"head": "none", "declared": true, "inHead": true, "inActive": false, "result": "declared"},
+    {"head": "none", "declared": true, "inHead": true, "inActive": true, "result": "declared"}
   ]
 }
