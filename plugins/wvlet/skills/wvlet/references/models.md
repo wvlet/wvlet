@@ -52,8 +52,11 @@ model customer_totals with { materialized: 'table', schema: 'marts' } = {
 `model <name> in <connector>` runs the body on that connector of the profile as one query,
 compiled for its dialect; `wvlet build` materializes it there. Inputs from elsewhere (L-Store
 tables, files, or a connector with `"shipRows": true`) are sent into its query as `VALUES` when
-they have at most `shipMaxRows` (1,000) rows and `shipMaxBytes` (256 KB) of SQL; a larger input
-fails with an error naming it:
+they have at most `shipMaxRows` (1,000) rows and `shipMaxBytes` (256 KB) of SQL. A larger input
+is copied into a temporary table on the connector, dropped when the statement ends: always on
+DuckDB, and on Trino or Snowflake when the connector's `properties` set
+`"stagingSchema": "<catalog>.<schema>"` (a copy holds up to `copyMaxRows`, 1,000,000 rows).
+Otherwise the statement fails with an error naming the input, its rows, and `stagingSchema`:
 
 ```wvlet
 model daily_pv in td = {

@@ -33,6 +33,7 @@ import wvlet.uni.log.LogLevel
 import wvlet.uni.test.UniTest
 
 import java.io.ByteArrayOutputStream
+import scala.util.Try
 
 /**
   * Small-side shipping: small inputs of joins with a remote part are inlined into the remote query
@@ -54,10 +55,11 @@ class FederationShippingTest extends UniTest:
     properties = properties
   )
 
-  private val duck   = duckdb("duck")
-  private val west   = duckdb("west")
-  private val shared = duckdb("shared", Map("shipRows" -> true))
-  private val tight  = duckdb("tight", Map("shipMaxRows" -> 10))
+  private val duck     = duckdb("duck")
+  private val west     = duckdb("west")
+  private val shared   = duckdb("shared", Map("shipRows" -> true))
+  private val tight    = duckdb("tight", Map("shipMaxRows" -> 10))
+  private val noCopies = duckdb("no_copies", Map("shipMaxRows" -> 10, "copyMaxRows" -> 50))
 
   private val profile = Profile(
     "shipping",
@@ -66,7 +68,8 @@ class FederationShippingTest extends UniTest:
       duck,
       west,
       shared,
-      tight
+      tight,
+      noCopies
     )
   )
 
@@ -91,7 +94,7 @@ class FederationShippingTest extends UniTest:
     "create table facts as select range as id, range % 100 as k, " +
       "(range % 7)::decimal(10, 2) as amount from range(2000)"
 
-  List(duck, tight).foreach(c => provider.getDBConnector(c).execute(facts))
+  List(duck, tight, noCopies).foreach(c => provider.getDBConnector(c).execute(facts))
   provider
     .getDBConnector(west)
     .execute("create table regions as select * from (values (1, 'north'), (2, 'south')) t(k, r)")
@@ -257,9 +260,103 @@ class FederationShippingTest extends UniTest:
     tsv shouldContain "label 0\t"
   }
 
-  test("should fail a pinned model whose input is over the shipping limits, naming it") {
-    val e = intercept[WvletLangException] {
+  private def copiesLeft(c: ConnectorConfig): Long =
+    provider
+      .getDBConnector(c)
+      .runQuery(
+        "select count(*) from duckdb_tables() where table_name like '\\_wv\\_copy\\_%' escape '\\'"
+      ) { rs =>
+        rs.next()
+        rs.getLong(1)
+      }(using QueryProgressMonitor.noOp)
+
+  test("should copy a pinned model's input over the inline limits into a temporary table") {
+    val tsv =
       run("""model joined in tight = {
+          |  from facts as f
+          |  join dims.main.labels as l on f.k = l.k
+          |  select l.label as label
+          |  group by label
+          |  agg _.count as n
+          |}
+          |from joined
+          |order by label""".stripMargin).toTSV
+    tsv.split("\n").length shouldBe 11
+    tsv shouldContain "label 0\t200"
+    executor.lastCopies.size shouldBe 1
+    executor.lastCopies.head shouldContain "_wv_copy_"
+    copiesLeft(tight) shouldBe 0L
+  }
+
+  test("should read a 100K-row engine input through a temporary copy on DuckDB") {
+    val file = java.io.File(s"${dir}/big.parquet").getAbsolutePath
+    provider
+      .getDBConnector(duck)
+      .execute(
+        s"copy (select range as id, range % 1000 as k from range(100000)) to '${file}' (format parquet)"
+      )
+    run(s"from '${file}' save to dims.main.big")
+    val tsv =
+      run("""model big_totals in duck = {
+          |  from dims.main.big as b
+          |  join facts as f on b.k = f.id
+          |  agg _.count as n, b.id.sum as total
+          |}
+          |from big_totals""".stripMargin).toTSV
+    // ids 0..99,999 whose k (id % 1000) matches one of the 2,000 fact ids: every row
+    tsv shouldContain "100000\t4999950000"
+    executor.lastCopies.size shouldBe 1
+    copiesLeft(duck) shouldBe 0L
+  }
+
+  test("should drop a temporary copy when the pinned query fails") {
+    val e = intercept[WvletLangException] {
+      run("""model broken in tight = {
+          |  from facts as f
+          |  join dims.main.labels as l on f.k = l.k
+          |  select l.label::int as n
+          |}
+          |from broken""".stripMargin)
+    }
+    executor.lastCopies.size shouldBe 1
+    copiesLeft(tight) shouldBe 0L
+  }
+
+  test("should drop a temporary copy when the statement is cancelled") {
+    val file = java.io.File(s"${dir}/many.parquet").getAbsolutePath
+    provider
+      .getDBConnector(duck)
+      .execute(s"copy (select range as k from range(50000)) to '${file}' (format parquet)")
+    run(s"from '${file}' save to dims.main.many")
+    // 10 rows per insert: 5,000 inserts, so the copy is still loading when the cancel arrives
+    var error: Option[Throwable] = None
+    val thread                   = Thread(() =>
+      error =
+        Try(run("""model counted in tight = {
+            |  from dims.main.many as m
+            |  join facts as f on m.k = f.id
+            |  agg _.count as n
+            |}
+            |from counted""".stripMargin)).failed.toOption
+    )
+    thread.start()
+    val deadline = System.currentTimeMillis() + 60000
+    while copiesLeft(tight) == 0L && thread.isAlive && System.currentTimeMillis() < deadline do
+      Thread.sleep(5)
+    thread.interrupt()
+    thread.join(60000)
+    error.isDefined shouldBe true
+    error.get match
+      case e: WvletLangException =>
+        e.statusCode shouldBe StatusCode.QUERY_CANCELLED
+      case other =>
+        fail(s"Expected a cancelled query: ${other}")
+    copiesLeft(tight) shouldBe 0L
+  }
+
+  test("should fail a pinned model whose input is over its copy limit, naming it") {
+    val e = intercept[WvletLangException] {
+      run("""model joined in no_copies = {
           |  from facts as f
           |  join dims.main.labels as l on f.k = l.k
           |  select f.id, l.label
@@ -270,7 +367,7 @@ class FederationShippingTest extends UniTest:
     e.getMessage shouldContain "dims.main.labels"
     e.getMessage shouldContain "100 rows"
     e.getMessage shouldContain "shipMaxRows 10"
-    e.getMessage shouldContain "stagingSchema"
+    e.getMessage shouldContain "copyMaxRows 50"
   }
 
   test("should fail a pinned model reading rows that may not leave their connector") {

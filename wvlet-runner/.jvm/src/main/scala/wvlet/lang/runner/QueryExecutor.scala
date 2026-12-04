@@ -56,6 +56,7 @@ import wvlet.lang.runner.federation.FederationShipping
 import wvlet.lang.runner.federation.FederationSplit
 import wvlet.lang.runner.federation.InlineRows
 import wvlet.lang.runner.federation.PartEstimator
+import wvlet.lang.runner.federation.PinnedCopies
 import wvlet.lang.engine.catalog.MemTable
 import wvlet.lang.engine.catalog.StringRows
 import wvlet.lang.runner.engine.WvletEngineConnector
@@ -919,8 +920,7 @@ class QueryExecutor(
     if inputs.isEmpty then
       m
     else
-      val (maxRows, maxBytes) = shipLimits(site)
-      val replacements        = IdentityHashMap[LogicalPlan, Relation]()
+      val replacements = IdentityHashMap[LogicalPlan, Relation]()
       inputs
         .zipWithIndex
         .foreach { case ((r, from), i) =>
@@ -944,31 +944,7 @@ class QueryExecutor(
                   s"it needs with portable types, or remove `in ${name}` to let the engine join it",
                 m.sourceLocation
               )
-          val rows = inlineRows(site, r).getOrElse {
-            val counted = inputRows(r, from)
-              .map { n =>
-                if n > QueryExecutor.countedInputRows then
-                  f"more than ${QueryExecutor.countedInputRows}%,d rows"
-                else
-                  f"${n}%,d rows"
-              }
-              .getOrElse("rows that couldn't be counted")
-            throw StatusCode
-              .NOT_IMPLEMENTED
-              .newException(
-                s"model ${m.name.name} runs on ${name}, but its input ${inputName(r)} on ${from} " +
-                  f"has ${counted}, over the inline limits of ${name} (shipMaxRows ${maxRows}%,d, " +
-                  f"shipMaxBytes ${maxBytes}%,d). Filter the input, raise the limits, read it " +
-                  s"from ${name}, or remove `in ${name}` to let the engine join it. Temporary " +
-                  s"copies on ${name} (stagingSchema) come later",
-                m.sourceLocation
-              )
-          }
-          workEnv.info(
-            f"Shipping ${rows.rows}%,d rows of ${inputName(r)} into model ${m
-                .name
-                .name} on ${name} (${rows.bytes}%,d bytes)"
-          )
+          val rows = deliverInput(m, site, r, from)
           replacements.put(
             r,
             AliasedRelation(
@@ -1003,6 +979,186 @@ class QueryExecutor(
     end if
 
   end shipModelInputs
+
+  /**
+    * The delivery ladder for one input of a pinned model on `site`: inline `VALUES` when the rows
+    * fit the connector's inline limits, else a temporary copy on the connector when it takes
+    * copies, else an error naming the input, its row count, the limits, and what would enable a
+    * copy
+    */
+  private def deliverInput(m: ModelScan, site: String, r: Relation, from: String)(using
+      Context
+  ): InlineRows =
+    val name                = m.connector.get
+    val (maxRows, maxBytes) = shipLimits(site)
+    val staging             = copyTarget(site)
+    val copyMax             = copyMaxRows(site)
+    val keep                = staging.map(_ => math.max(copyMax, maxRows)).getOrElse(maxRows)
+    val evaluated           = engineRows(r, keep)
+    val inline              = evaluated.flatMap(rows => inlineRowsOf(site, r, rows))
+    inline.foreach { rows =>
+      workEnv.info(
+        f"Shipping ${rows.rows}%,d rows of ${inputName(r)} into model ${m
+            .name
+            .name} on ${name} (${rows.bytes}%,d bytes)"
+      )
+    }
+    inline
+      .orElse(evaluated.flatMap(rows => staging.map(s => copyInput(m, site, s, r, rows))))
+      .getOrElse {
+        val counted = evaluated
+          .map(_.size.toLong)
+          .orElse(inputRows(r, from))
+          .map { n =>
+            if n > QueryExecutor.countedInputRows then
+              f"more than ${QueryExecutor.countedInputRows}%,d rows"
+            else
+              f"${n}%,d rows"
+          }
+          .getOrElse("rows that couldn't be counted")
+        val limits =
+          f"over the inline limits of ${name} (shipMaxRows ${maxRows}%,d, shipMaxBytes " +
+            f"${maxBytes}%,d)"
+        val copies =
+          if staging.isDefined then
+            f" and its copy limit (copyMaxRows ${copyMax}%,d). Filter the input, raise the limits"
+          else if PinnedCopies.needsStagingSchema(dialectOf(site)) then
+            s", and ${name} has no stagingSchema for a temporary copy. Set `stagingSchema` on " +
+              s"connector ${name} to a schema it can write, filter the input"
+          else
+            s", and ${name} (${dialectOf(site)}) takes no temporary copies. Filter the input"
+        throw StatusCode
+          .NOT_IMPLEMENTED
+          .newException(
+            s"model ${m.name.name} runs on ${name}, but its input ${inputName(r)} on ${from} " +
+              s"has ${counted}, ${limits}${copies}, read it from ${name}, or remove " +
+              s"`in ${name}` to let the engine join it",
+            m.sourceLocation
+          )
+      }
+
+  end deliverInput
+
+  /**
+    * Where `site` takes temporary copies: Some(schema) (None for its current schema) on DuckDB, and
+    * on Trino and Snowflake only with `stagingSchema`; None when it takes none
+    */
+  private def copyTarget(site: String): Option[Option[String]] =
+    val dbType = dialectOf(site)
+    val schema = connectorConfig(site)
+      .flatMap(_.properties.get("stagingSchema"))
+      .map(_.toString.trim)
+      .filter(_.nonEmpty)
+    if !PinnedCopies.takesCopies(dbType) then
+      None
+    else if PinnedCopies.needsStagingSchema(dbType) then
+      schema.map(Some(_))
+    else
+      Some(schema)
+
+  /** The rows a temporary copy on `site` may hold: its connector's `copyMaxRows` */
+  private def copyMaxRows(site: String): Int =
+    connectorConfig(site).flatMap(_.properties.get("copyMaxRows")) match
+      case Some(v) =>
+        Try(v.toString.toDouble.toLong)
+          .toOption
+          .filter(_ >= 0)
+          .map(n => math.min(n, Int.MaxValue - 1L).toInt)
+          .getOrElse(
+            throw StatusCode
+              .INVALID_ARGUMENT
+              .newException(
+                s"copyMaxRows of connector '${site}' must be a non-negative number: ${v}"
+              )
+          )
+      case None =>
+        PinnedCopies.DefaultMaxRows
+
+  /**
+    * Temporary copies (connector site, table) created by the running statement, dropped at its end
+    */
+  private val copies = scala.collection.mutable.ListBuffer.empty[(String, String)]
+
+  /** The tables of temporary copies that the last statement created */
+  def lastCopies: List[String] = lastCopyTables
+
+  private var lastCopyTables: List[String] = Nil
+
+  /**
+    * Copy evaluated rows of a pinned model's input into a new table on its connector, as inline
+    * rows reading the table. The table is dropped when the statement ends, whether it succeeds,
+    * fails, or is cancelled ([[dropCopies]])
+    */
+  private def copyInput(
+      m: ModelScan,
+      site: String,
+      schema: Option[String],
+      r: Relation,
+      rows: Seq[IndexedSeq[Any]]
+  ): InlineRows =
+    val dbType              = dialectOf(site)
+    val (maxRows, maxBytes) = shipLimits(site)
+    val types               = r.relationType.fields.map(_.dataType)
+    val table               = PinnedCopies.tableName(schema, wvlet.uni.util.ULID.newULIDString)
+    val create              = PinnedCopies
+      .createTable(dbType, table, types)
+      .getOrElse(
+        throw StatusCode
+          .UNEXPECTED_STATE
+          .newException(s"No ${dbType} column types for ${inputName(r)}")
+      )
+    val db                     = dbConnectorProvider.getDBConnector(connectorConfig(site).get)
+    given QueryProgressMonitor = QueryProgressMonitor.noOp
+    // Registered before the create, so that a create that ran but failed to report is dropped too
+    copies += site -> table
+    lastCopyTables = lastCopyTables :+ table
+    db.execute(create)
+    PinnedCopies
+      .inserts(dbType, table, types, rows, maxRows, maxBytes)
+      .foreach { sql =>
+        checkCancelled()
+        db.execute(sql)
+      }
+    workEnv.info(
+      f"Copied ${rows.size}%,d rows of ${inputName(r)} into ${table} on ${m
+          .connector
+          .get} for model ${m.name.name}"
+    )
+    InlineRows(PinnedCopies.read(table), FederationShipping.schemaOf(r), rows.size, r.span)
+
+  end copyInput
+
+  /** Stop a copy between batches when the statement was cancelled */
+  private def checkCancelled(): Unit =
+    QueryCancel.check()
+    val token = wvlet.lang.engine.exec.QueryToken.current
+    if Thread.currentThread().isInterrupted || (token != null && token.isCancelled) then
+      throw QueryCancel.cancelled()
+
+  /**
+    * Drop the temporary copies created since `mark`. Runs with the thread's interrupt cleared, so a
+    * cancelled statement still drops them; a failed drop is logged, not thrown
+    */
+  private def dropCopies(mark: Int): Unit =
+    if copies.size > mark then
+      val interrupted = Thread.interrupted()
+      try
+        given QueryProgressMonitor = QueryProgressMonitor.noOp
+        copies
+          .drop(mark)
+          .reverse
+          .foreach { (site, table) =>
+            Try(
+              dbConnectorProvider
+                .getDBConnector(connectorConfig(site).get)
+                .execute(PinnedCopies.dropTable(table))
+            ).failed
+              .foreach(e => warn(s"Failed to drop the temporary copy ${table} on ${site}: ${e}"))
+          }
+      finally
+        copies.remove(mark, copies.size - mark)
+        if interrupted then
+          Thread.currentThread().interrupt()
 
   /** The plan with each pinned model's inputs from other sites inlined into it */
   private def shipPinnedInputs(plan: LogicalPlan)(using context: Context): LogicalPlan =
@@ -1080,33 +1236,48 @@ class QueryExecutor(
     * rows don't fit its limits
     */
   private def inlineRows(site: String, input: Relation)(using Context): Option[InlineRows] =
-    val (maxRows, maxBytes) = shipLimits(site)
-    val dbType              = dialectOf(site)
-    val types               = input.relationType.fields.map(_.dataType)
-    if !FederationShipping.shipsTypes(dbType, input) then
+    val (maxRows, _) = shipLimits(site)
+    if !FederationShipping.shipsTypes(dialectOf(site), input) then
       None
     else
-      withRegisteredParts(input, shipper = None) { (plan, _) =>
-        onSite(FederationSplit.engine) {
-          val (staged, tables) = stageSourceTables(plan)
-          try
-            val result = engineSession.head(staged.asInstanceOf[Relation], maxRows + 1)
-            if result.rowCount > maxRows || result.schema.names.size != types.size then
-              None
-            else
-              val rows = result.toExternalRows()
-              FederationShipping
-                .render(dbType, types, rows)
-                .map(sql =>
-                  InlineRows(sql, FederationShipping.schemaOf(input), rows.size, input.span)
-                )
-                .filter(_.bytes <= maxBytes)
-          finally
-            tables.foreach(t => Try(engineSession.dropTemporary(t)))
-        }
-      }
+      engineRows(input, maxRows).flatMap(rows => inlineRowsOf(site, input, rows))
 
-  end inlineRows
+  /** Evaluated rows of `input` as inline `VALUES` for `site`, if they fit its limits */
+  private def inlineRowsOf(
+      site: String,
+      input: Relation,
+      rows: Seq[IndexedSeq[Any]]
+  ): Option[InlineRows] =
+    val (maxRows, maxBytes) = shipLimits(site)
+    val types               = input.relationType.fields.map(_.dataType)
+    if rows.size > maxRows then
+      None
+    else
+      FederationShipping
+        .render(dialectOf(site), types, rows)
+        .map(sql => InlineRows(sql, FederationShipping.schemaOf(input), rows.size, input.span))
+        .filter(_.bytes <= maxBytes)
+
+  /**
+    * The rows of `input` evaluated on the engine (reading its remote parts, if any), or None when
+    * it has more than `keep` rows
+    */
+  private def engineRows(input: Relation, keep: Int)(using Context): Option[Seq[IndexedSeq[Any]]] =
+    val columns = input.relationType.fields.size
+    withRegisteredParts(input, shipper = None) { (plan, _) =>
+      onSite(FederationSplit.engine) {
+        val (staged, tables) = stageSourceTables(plan)
+        try
+          val result = engineSession.head(staged.asInstanceOf[Relation], keep + 1)
+          Option.when(result.rowCount <= keep && result.schema.names.size == columns)(
+            result.toExternalRows()
+          )
+        finally
+          tables.foreach(t => Try(engineSession.dropTemporary(t)))
+      }
+    }
+
+  end engineRows
 
   private def inputName(r: Relation): String =
     r match
@@ -1502,6 +1673,13 @@ class QueryExecutor(
         super.executeCommand(other)
 
   override protected def executeQuery(plan0: LogicalPlan)(using context: Context): QueryResult =
+    val mark = copies.size
+    if mark == 0 then
+      lastCopyTables = Nil
+    try executeQueryOnSites(plan0)
+    finally dropCopies(mark)
+
+  private def executeQueryOnSites(plan0: LogicalPlan)(using context: Context): QueryResult =
     remoteQueries.clear()
     val inlined                                                   = withModelsInlined(plan0)
     def inlinedFor(plan: LogicalPlan)(using Context): LogicalPlan =
