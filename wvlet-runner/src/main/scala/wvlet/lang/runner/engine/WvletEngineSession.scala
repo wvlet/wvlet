@@ -682,6 +682,133 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
     val rows = own.toSeq ++ attached.map((a, w) => row(a, w))
     MemTable(name, catalogsSchema, Seq(LogSystemTables.batchOf(catalogsSchema, rows)), Nil)
 
+  // `show catalogs`, `databases`, `schemas`, and `tables` list the connector's catalog and the
+  // imported databases. A Show becomes a table key `$show/<kind>/<catalog>/<schema>/<like>`, read
+  // when the statement runs (see showTable)
+  import WvletEngineSession.ShowKeyPrefix
+
+  private def showKey(s: Show): Option[String] =
+    val like = s
+      .likePattern
+      .collect { case l: StringLiteral =>
+        l.unquotedValue
+      }
+      .getOrElse("")
+    def ours(c: String): Boolean =
+      c.equalsIgnoreCase(catalogName) || attached.contains(c.toLowerCase)
+    // The catalog and schema whose tables `show tables [in ...]` lists
+    def tablesIn(parts: List[String]): Option[(String, String)] =
+      parts match
+        case Nil =>
+          Some(currentDb.fold((catalogName, schemaName))(db => (db, "main")))
+        case a :: Nil if attached.contains(a.toLowerCase) =>
+          Some((a.toLowerCase, "main"))
+        case sc :: Nil if sc.equalsIgnoreCase("main") && currentDb.nonEmpty =>
+          Some((currentDb.get, "main"))
+        case sc :: Nil =>
+          Some((catalogName, sc))
+        case c :: sc :: Nil if ours(c) =>
+          Some((c, sc))
+        case _ =>
+          None
+    val parts =
+      if s.inExpr.isEmpty then
+        Nil
+      else
+        s.inExpr.nameParts
+    val target: Option[(String, String, String)] =
+      s.showType match
+        case ShowType.catalogs | ShowType.databases =>
+          Some(("catalogs", "", ""))
+        case ShowType.schemas =>
+          parts match
+            case Nil =>
+              Some(("schemas", "", ""))
+            case c :: Nil if ours(c) =>
+              Some(("schemas", c, ""))
+            case _ =>
+              None
+        case ShowType.tables =>
+          tablesIn(parts).map((c, sc) => ("tables", c, sc))
+        case _ =>
+          None
+    target.map((kind, c, sc) => s"${ShowKeyPrefix}${kind}/${c}/${sc}/${like}")
+
+  end showKey
+
+  // The schemas of the connector's catalog: the default one, created ones, and those of tables
+  private def connectorSchemas: Seq[String] =
+    val ofTables = engine
+      .catalog
+      .tableNames
+      .map(_.split("\\.").toList)
+      .collect {
+        case sc :: _ :: Nil if !sc.startsWith("$") =>
+          sc
+      }
+    val created = synchronized(schemas.toSeq)
+    (schemaName +: (created ++ warehouse.toSeq.flatMap(_.schemas) ++ ofTables))
+      .map(_.toLowerCase)
+      .distinct
+      .sorted
+
+  // The tables of schema `sc` of catalog `c`, as `show tables` lists them
+  private def tablesOf(c: String, sc: String): Seq[String] =
+    val names = engine.catalog.tableNames.filterNot(n => n.contains('@') || n.startsWith("$"))
+    val alias = c.toLowerCase
+    names
+      .map(_.split("\\.").toList)
+      .collect {
+        case a :: s :: t :: Nil
+            if attached.contains(alias) && a.equalsIgnoreCase(alias) && s.equalsIgnoreCase(sc) =>
+          t
+        case t :: Nil if !attached.contains(alias) && sc.equalsIgnoreCase(schemaName) =>
+          t
+        case s :: t :: Nil if !attached.contains(alias) && s.equalsIgnoreCase(sc) =>
+          t
+      }
+      .distinct
+      .sorted
+
+  private def showTable(key: String): MemTable =
+    val kind :: c :: sc :: rest = key.stripPrefix(ShowKeyPrefix).split("/", -1).toList: @unchecked
+    val like                    = rest.mkString("/")
+    val pattern                 = java
+      .util
+      .regex
+      .Pattern
+      .compile(
+        like.flatMap {
+          case '%' =>
+            ".*"
+          case '_' =>
+            "."
+          case ch =>
+            java.util.regex.Pattern.quote(ch.toString)
+        },
+        java.util.regex.Pattern.CASE_INSENSITIVE
+      )
+    def matches(name: String): Boolean = like.isEmpty || pattern.matcher(name).matches()
+    def str(cols: String*): Schema     = Schema(cols.map(n => Field(n, PType.Str)).toIndexedSeq)
+    val (schema, rows)                 =
+      kind match
+        case "catalogs" =>
+          val names = catalogName +: attached.keys.toSeq.sorted
+          (str("name"), names.filter(matches).map(Seq(_)))
+        case "schemas" =>
+          val all =
+            connectorSchemas.map(s => Seq(catalogName, s)) ++
+              attached.keys.toSeq.sorted.map(a => Seq(a, "main"))
+          (
+            str("catalog", "name"),
+            all.filter(r => (c.isEmpty || r.head.equalsIgnoreCase(c)) && matches(r(1)))
+          )
+        case _ =>
+          (str("name"), tablesOf(c, sc).filter(matches).map(Seq(_)))
+    MemTable(key, schema, Seq(LogSystemTables.batchOf(schema, rows)), Nil)
+
+  end showTable
+
   private val branchesSchema = Schema(
     IndexedSeq(
       Field("name", PType.Str),
@@ -731,7 +858,9 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
           (key, None)
         case i =>
           (key.substring(0, i), Some(key.substring(i + 1)))
-    if base.equalsIgnoreCase("system.catalogs") then
+    if key.startsWith(ShowKeyPrefix) then
+      Some(showTable(key))
+    else if base.equalsIgnoreCase("system.catalogs") then
       Some(catalogsTable(key))
     else if base.equalsIgnoreCase("system.branches") then
       Some(branchesTable(key))
@@ -809,6 +938,8 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
           atVersion(t.name.fullName, t.name.name, t.pin.get, t.span)
         case s: Show if s.showType == ShowType.branches && s.inExpr.isEmpty =>
           TableRef(DoubleQuotedIdentifier("system.branches", s.span), s.span)
+        case s: Show =>
+          showKey(s).map(k => TableRef(DoubleQuotedIdentifier(k, s.span), s.span)).getOrElse(s)
       }
       .asInstanceOf[P]
 
@@ -843,6 +974,14 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
         .newException(
           s"Database ${alias} is imported already: read a table of it at a version with " +
             s"from ${alias}.main.<table> at version <n>"
+        )
+    if name == schemaName.toLowerCase || hasSchema(name) ||
+      engine.catalog.tableNames.exists(_.toLowerCase.startsWith(s"${name}."))
+    then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          s"${alias} can't be a database alias: it names a schema of connector ${config.name}"
         )
 
   private def attachAt(root: String, alias: String, catalog: LogCatalog): Unit =
@@ -1183,6 +1322,8 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
     * t of schema s
     */
   def tableKey(name: String): String =
+    if name.startsWith(ShowKeyPrefix) then
+      return name
     val parts    = name.split("\\.").toList
     val relative =
       parts match
@@ -1196,6 +1337,9 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
         s"${db}.main.${t}"
       case (s :: t :: Nil, Some(db)) if parts.size == 2 && s.equalsIgnoreCase("main") =>
         s"${db}.main.${t}"
+      // An imported database has only schema `main`, so `<alias>.t` is `<alias>.main.t`
+      case (a :: t :: Nil, _) if parts.size == 2 && attached.contains(a.toLowerCase) =>
+        s"${a}.main.${t}"
       // The current database's own relations; catalogs and branches are the session's
       case (s :: rel :: Nil, Some(db))
           if parts.size == 2 && s.equalsIgnoreCase("system") &&
@@ -1277,6 +1421,13 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
         registerSchema(writer.truncate(tableKey(t.targetName)))
       case c: CreateSchema if c.location.isEmpty && c.options.isEmpty && c.properties.isEmpty =>
         val name = schemaKey(c.schema.fullName)
+        if attached.contains(name.toLowerCase) then
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(
+              s"Schema ${name} would hide database ${name}: name tables of the database " +
+                s"${name}.<table>, or pick another schema name"
+            )
         if hasSchema(name) && !c.ifNotExists then
           throw StatusCode.SCHEMA_ALREADY_EXISTS.newException(s"Schema ${name} already exists")
         warehouse.foreach(_.createSchema(name))
@@ -1477,6 +1628,9 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
 end WvletEngineSession
 
 object WvletEngineSession:
+
+  /** The table key prefix of `show catalogs` / `schemas` / `tables` listings */
+  private val ShowKeyPrefix = "$show/"
 
   /**
     * Ends the builds of `sessions` ([[WvletEngineSession.finishBuild]]). A failed commit discards

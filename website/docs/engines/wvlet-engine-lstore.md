@@ -25,7 +25,7 @@ append to big_orders               -- the next version
 With `if not exists`, the same script works on every run: it creates the database on the first run and opens it on later ones. Without it, `create database` fails when the folder already holds a database. To open a database that must already exist, use `import 'data/mydb' as mydb`, which fails when the folder holds none.
 
 - Each write commits at one database version. A write that conflicts with another writer's change, such as a `delete` after another session appended to the same table, fails instead of losing rows.
-- The database has no schemas: every table is in `main`, so `orders`, `main.orders`, and `mydb.main.orders` name the same table after `use mydb`.
+- The database has no schemas: every table is in `main`, so `mydb.orders` and `mydb.main.orders` name the same table, and after `use mydb` so do `orders` and `main.orders`.
 - `drop table` removes a table from the database but keeps its files, so earlier versions stay readable.
 
 ### Make it the default
@@ -170,10 +170,11 @@ from orders at version 120         -- prod.main.orders as of version 120
 
 The rule: `import` gives a name, `use` switches to a name that exists, and versions go only on reads.
 
-- Name an imported database's tables `<alias>.main.<table>`. After `use database prod`, `orders` and `main.orders` name `prod.main.orders`. `use database <connector catalog>` (`use database wvlet` by default) returns to the connector's tables.
+- Name an imported database's tables `<alias>.<table>` or `<alias>.main.<table>`. After `use database prod`, `orders` and `main.orders` name `prod.main.orders`. `use database <connector catalog>` (`use database wvlet` by default) returns to the connector's tables.
 - `use` takes an explicit kind: `use database prod`, `use connector c`, `use schema s`, `use branch b`, or `use device gpu`. The short form `use prod` works too. `use database nope` fails with `CATALOG_NOT_FOUND` when no database is imported as `nope`.
 - `import` and `use` take no version. A database has no version of its own: read a table of it at a version with `from prod.main.orders at version 120`.
-- An alias can't be a connector name of the profile, a device (`gpu`, `cpu`), or another catalog (`system`, `tpch`, `tpcds`, the connector's own catalog). `import` and `create database` report an error, and you pick another alias.
+- An alias can't be a connector name of the profile, a device (`gpu`, `cpu`), another catalog (`system`, `tpch`, `tpcds`, the connector's own catalog), or a schema of the connector. `import` and `create database` report an error, and you pick another alias. `create schema` likewise refuses the name of an imported database.
+- `show databases` (or `show catalogs`) lists the connector's catalog and the imported databases, `show schemas` their schemas, and `show tables in prod` a database's tables. After `use prod`, `show tables` lists prod's tables.
 - A write goes to one database: a single statement or `transaction` block never writes to two. Saving to an alias that isn't imported is an error.
 
 ## Which engine runs what

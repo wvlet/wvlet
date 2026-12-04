@@ -2136,6 +2136,9 @@ object EngineCatalog:
             // Registered tables come first, as in EngineCatalog.lookup. The default lookup
             // ignores the catalog part, so another catalog's name reaches it only after the
             // benchmarks
+            // `<alias>.<table>` names a table of an imported database, which has only `main`
+            case None if tableName.schema.exists(extra.isAttached) =>
+              super.findTable(s"${tableName.schema.get}.main", tableName.name)
             // The current database (`use <alias>`) holds names without a catalog part
             case None
                 if extra.current.nonEmpty && tableName.schema.forall(_.equalsIgnoreCase("main")) =>
