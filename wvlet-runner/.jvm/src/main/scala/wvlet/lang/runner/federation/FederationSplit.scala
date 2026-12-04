@@ -158,7 +158,6 @@ object FederationSplit:
       case _ =>
         false
 
-  // Output columns with plain, distinct names, so that the part's SQL result has the same names
   private def plainNames(r: Relation): Boolean =
     val names = r.relationType.fields.map(_.name.name)
     names.forall(n => n.nonEmpty && !n.contains('.')) && names.distinct.size == names.size
@@ -172,7 +171,6 @@ object FederationSplit:
           Some(c.expr)
         case _ =>
           None
-    // An aggregation's key refers to its grouping key
     e.map {
       case k: UnresolvedGroupingKey =>
         k.child
@@ -180,7 +178,6 @@ object FederationSplit:
         other
     }
 
-  // The columns an aggregate reads, past `*` and `_`
   private def aggregateResolves(e: Expression, input: Relation): Boolean =
     e match
       case s: InterpolatedString =>

@@ -110,7 +110,6 @@ class FragmentSqlTest extends UniTest:
     }
   }
 
-  // One row of each type a part may compare: int, decimal, string, date, boolean, and double
   private val row =
     "from [[1, 2, 100.25, 'x', '2020-01-01'::date, true, 1.5::double]] as t(a, b, p, s, d, y, f)"
 

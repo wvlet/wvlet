@@ -94,7 +94,6 @@ object FederationParts:
       joinable = j => sites.joinable(j) && joinable(j)
     )
 
-    // Cut with placeholders first: pruning needs the plan above the parts
     val fragments = IdentityHashMap[LogicalPlan, (String, Relation)]()
     val cut       =
       FederationSplit.cut(moved, rules) { (site, fragment) =>
@@ -187,7 +186,6 @@ object FederationParts:
     else
       val childAll =
         p match
-          // `select *` passes its input's columns on
           case p: Project if p.selectItems.exists(_.isInstanceOf[AllColumns]) =>
             all
           case _: Project | _: Agg =>
@@ -197,7 +195,6 @@ object FederationParts:
           case _ =>
             true
       p.mapChildren { c =>
-        // Children are relations; subqueries in expressions start a new scope
         val isChild = p.children.exists(_ eq c)
         markWholeParts(
           c,
@@ -212,7 +209,6 @@ object FederationParts:
         c
       }
 
-  // The leaf that reads a part on the engine, and the part itself
   private def partOf(
       site: String,
       fragment: Relation,
@@ -279,7 +275,6 @@ object FederationParts:
           outerAlias.getOrElse(UnquotedIdentifier(qualifier, span))
         )
       case Some(sources) =>
-        // A join of several tables: name each column uniquely
         val qualified = sources.flatMap((q, r) => r.relationType.fields.map(f => (q, f)))
         val counts    = qualified.groupBy(_._2.name.name).view.mapValues(_.size).toMap
         val used      = scala.collection.mutable.Set.empty[String]

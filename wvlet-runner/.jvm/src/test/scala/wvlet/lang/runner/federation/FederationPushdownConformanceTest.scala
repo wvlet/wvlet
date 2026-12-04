@@ -197,7 +197,6 @@ class FederationPushdownConformanceTest extends UniTest:
     }
   }
 
-  // A fixture condition as the runner's expression, parsed by the Wvlet parser
   private def parseCond(text: String): Expression =
     var e: Option[Expression] = None
     WvletParser(CompilationUnit.fromWvletString(s"from t where ${text}"))

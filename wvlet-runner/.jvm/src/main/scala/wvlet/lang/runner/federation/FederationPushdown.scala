@@ -158,7 +158,6 @@ object FederationPushdown:
   /** Whether `e` reads only columns of `r`, so that it can run over `r` alone */
   def resolvesIn(e: Expression, r: Relation): Boolean = refs(e).exists(resolves(_, r))
 
-  // Reads only columns of `side`, none of which `other` could also supply
   private def readsOnly(rs: Set[Ref], side: Relation, other: Relation): Boolean = rs.forall {
     case Ref(Some(q), n) =>
       qualifiers(side).contains(q) && !qualifiers(other).contains(q)
