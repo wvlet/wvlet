@@ -101,7 +101,8 @@ object RemoteFragmentSource:
   /**
     * A source reading the rows of `sql` from a SQL connector, typed by `schemaFields`. Rows count
     * against `budget` when given. `estimate` gives the connector's estimate of the result, read
-    * when the engine plans a scan of it
+    * when the engine plans a scan of it. With `parquet`, DuckDB parts are read through temporary
+    * Parquet files
     */
   def ofSQL(
       source: DBConnector,
@@ -109,7 +110,8 @@ object RemoteFragmentSource:
       sql: String,
       schemaFields: Seq[NamedType],
       budget: Option[RemoteRowBudget],
-      estimate: () => RemoteEstimate = () => RemoteEstimate.unknown
+      estimate: () => RemoteEstimate = () => RemoteEstimate.unknown,
+      parquet: Boolean = false
   ): RemoteFragmentSource =
     val declared =
       Option.when(schemaFields.nonEmpty)(
@@ -121,8 +123,22 @@ object RemoteFragmentSource:
     source.sqlConnector match
       case Some(sc) =>
         TrinoFragmentSource(name, source.name, sql, sc, declared, budget, estimate, strings)
+      case None if parquet && ParquetPartTransport.supports(source) =>
+        JdbcFragmentSource(
+          name,
+          source.name,
+          sql,
+          source,
+          declared,
+          budget,
+          estimate,
+          strings,
+          parquetColumns(schemaFields)
+        )
       case None =>
         JdbcFragmentSource(name, source.name, sql, source, declared, budget, estimate, strings)
+
+  end ofSQL
 
   private[connector] def quoted(identifier: String): String = KeyFilterSQL.quoted(identifier)
 
@@ -141,6 +157,27 @@ object RemoteFragmentSource:
         case _ =>
           false
     fields.filter(f => isString(f.dataType)).map(_.name.name).toSet
+
+  /**
+    * The columns whose Parquet values, as DuckDB writes them, are the values the text rows give:
+    * integers, double, decimal, boolean, date, timestamp without a zone, and strings. A `real` is
+    * widened differently (1.1 becomes 1.100000023841858), and other types (uuid, json, zoned
+    * timestamps, hugeint, nested types) are written in other layouts
+    */
+  private def parquetColumns(fields: Seq[NamedType]): Set[String] =
+    def exact(t: DataType): Boolean =
+      t match
+        case n: NamedType =>
+          exact(n.dataType)
+        case t: DataType.TimestampType =>
+          !t.withTimeZone
+        case DataType.ByteType | DataType.ShortType | DataType.IntType | DataType.LongType |
+            DataType.DoubleType | DataType.BooleanType | DataType.DateType |
+            _: DataType.DecimalType =>
+          true
+        case _ =>
+          false
+    fields.filter(f => exact(f.dataType)).map(_.name.name).toSet ++ stringColumns(fields)
 
 end RemoteFragmentSource
 
@@ -320,7 +357,9 @@ end SqlFragmentSource
 
 /**
   * A fragment run on a JDBC connector (DuckDB, Snowflake, ...) on a session of its own, reading the
-  * result set [[ResultSetBatches.batchSize]] rows at a time
+  * result set [[ResultSetBatches.batchSize]] rows at a time. A DuckDB scan reading only
+  * `parquetColumns` is read through a temporary Parquet file ([[ParquetPartTransport]]) instead,
+  * unless the file's types don't convert exactly
   */
 class JdbcFragmentSource(
     val name: String,
@@ -330,15 +369,40 @@ class JdbcFragmentSource(
     declared: Option[Schema] = None,
     budget: Option[RemoteRowBudget] = None,
     estimate: () => RemoteEstimate = () => RemoteEstimate.unknown,
-    stringColumns: Set[String] = Set.empty
+    stringColumns: Set[String] = Set.empty,
+    parquetColumns: Set[String] = Set.empty
 ) extends SqlFragmentSource(declared, budget, estimate, stringColumns):
 
   override protected def dialect: DBType = db.dbType
 
+  @volatile
+  private var textOnly = parquetColumns.isEmpty
+
+  /** Whether scans still read the part through Parquet files */
+  private[connector] def readsParquet: Boolean = !textOnly
+
+  override protected def open(query: String, schema: Schema): OpenedFragment =
+    if textOnly || !schema.names.forall(parquetColumns) then
+      openText(query, schema)
+    else
+      // The copy writes the whole part before the engine counts rows, so stop it past the budget
+      val bounded =
+        budget.fold(query) { b =>
+          s"select * from (${query}) as _wv_part limit ${(b.limit - b.fetchedRows)
+              .max(0)
+              .min(Long.MaxValue - 1) + 1}"
+        }
+      ParquetPartTransport
+        .open(db, bounded, schema)
+        .getOrElse {
+          textOnly = true
+          openText(query, schema)
+        }
+
   override protected def resultSchema(): Schema =
     db.runQuery(s"select * from (${fragment}) as _wv_fragment limit 0")(ResultSetBatches.schemaOf)
 
-  override protected def open(query: String, schema: Schema): OpenedFragment =
+  private def openText(query: String, schema: Schema): OpenedFragment =
     val conn                           = db.newSession
     var running: Option[AutoCloseable] = None
     try

@@ -652,6 +652,12 @@ class FederationConformanceNoPartialAggTest
       FederationOptions().withDisabled(FederationOption.PartialAgg)
     )
 
+/** The suite with DuckDB parts read as text rows instead of Parquet files */
+class FederationConformanceNoParquetTransportTest
+    extends FederationConformanceSuite(options =
+      FederationOptions().withDisabled(FederationOption.ParquetTransport)
+    )
+
 /** The suite with remote probe parts reading every row, without the build's keys */
 class FederationConformanceNoRemoteKeyFiltersTest
     extends FederationConformanceSuite(engine =

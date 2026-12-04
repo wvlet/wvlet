@@ -1629,7 +1629,14 @@ class FlowExecutor(
               remoteStats.of(db, sql)
             else
               () => RemoteEstimate.unknown
-          engine.stageRemotePart(db, staging, sql, part.fields, estimate)
+          engine.stageRemotePart(
+            db,
+            staging,
+            sql,
+            part.fields,
+            estimate,
+            options.isEnabled(FederationOption.ParquetTransport)
+          )
           workEnv.info(
             s"Stage ${stageName} reads from ${part.site} as ${staging} when scanned:\n${UrlRedaction
                 .redact(sql)}"
@@ -1637,6 +1644,7 @@ class FlowExecutor(
           TableRef(DoubleQuotedIdentifier(staging, part.body.span), part.body.span)
         }
         .asInstanceOf[Relation]
+    end if
 
   end readRemoteParts
 

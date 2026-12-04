@@ -1478,7 +1478,15 @@ class QueryExecutor(
             else
               () => RemoteEstimate.unknown
           val budget = budgets.getOrElseUpdate(p.site, rowBudgetOf(config))
-          val source = RemoteFragmentSource.ofSQL(db, name, p.sql, fp.fields, budget, estimate)
+          val source = RemoteFragmentSource.ofSQL(
+            db,
+            name,
+            p.sql,
+            fp.fields,
+            budget,
+            estimate,
+            parquet = federationOptions.isEnabled(FederationOption.ParquetTransport)
+          )
           session.registerTemporary(source)
           registered += name
           remoteQueries += p.site -> p.sql

@@ -50,6 +50,12 @@ enum FederationOption(val name: String):
     */
   case PartialAgg extends FederationOption("federation_partial_agg")
 
+  /**
+    * Read the rows of a DuckDB part through a temporary Parquet file that DuckDB writes (`COPY ...
+    * TO '<tmp>.parquet'`), instead of as text rows parsed into the declared types
+    */
+  case ParquetTransport extends FederationOption("federation_parquet_transport")
+
 end FederationOption
 
 object FederationOption:

@@ -76,6 +76,8 @@ Each connector runs as much of the query as it can over its own tables, so less 
 - Joins and aggregations whose tables are all on one connector.
 - When an aggregation sits over a join across connectors, Trino and Snowflake can sum, count, and take minimums and maximums of their own rows per join key first, so fewer rows come back. The engine combines the partial results.
 
+Rows of a DuckDB connector reach the engine as a temporary Parquet file that DuckDB writes, which is several times faster than reading them row by row (about 10 times for a whole table). The file needs local disk space for the rows read and is deleted after the query. Columns of other types than integers, `double`, decimals, `boolean`, `date`, `timestamp`, and strings are read row by row. Rows from Trino and Snowflake are read row by row.
+
 Some expressions stay on the Wvlet engine, because connectors disagree on their results: comparisons of `float` and `double` values (NaN), `char` columns, `timestamp with time zone`, `/` and `%`, most casts, `avg`, `order by`, and standard library function calls. A filter using them is applied by the engine after the rows arrive, so the connector returns more rows. String `<` and `>` are pushed to DuckDB and Trino, but not to Snowflake, whose collations may order strings differently.
 
 ## Send small inputs to a connector
@@ -180,6 +182,7 @@ To compare results or work around a problem, turn individual steps off by name w
 | `federation_remote_stats` | Asking connectors for row estimates |
 | `federation_ship_small_side` | Sending small join inputs into a connector's query |
 | `federation_partial_agg` | Partial aggregations on a connector below a cross-connector join |
+| `federation_parquet_transport` | Reading DuckDB parts through temporary Parquet files instead of text rows |
 
 ```bash
 WVLET_FEDERATION_DISABLED=federation_ship_small_side,federation_partial_agg wvlet run -f report.wv --profile dev
