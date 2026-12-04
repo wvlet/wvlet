@@ -141,7 +141,7 @@ class QueryExecutor(
           .UNEXPECTED_STATE
           .newException(s"Expected the wvlet engine connector, but got ${other.connectorType}")
 
-  // Resolve a profile connector name to a live connector, for per-stage `on <connector>` in
+  // Resolve a profile connector name to a live connector, for per-stage `in <connector>` in
   // flows and cross-connector staging
   private def profileEngineResolver(name: String): Connector = defaultProfile
     .connectors
@@ -757,6 +757,7 @@ class QueryExecutor(
     case Federated
 
   private def placementOf(plan: LogicalPlan)(using Context): Placement =
+    checkPinned(plan)
     val leafSite = leafSiteOf(sourcesOnActive = true)
     val sites    = scala.collection.mutable.LinkedHashSet.empty[String]
     var files    = false
@@ -779,6 +780,127 @@ class QueryExecutor(
           Placement.Whole(s)
         case _ =>
           Placement.Federated
+
+  /**
+    * Parts pinned with `in <connector>` name a profile connector that runs SQL, and a pinned model
+    * reads only what its connector holds: delivering other inputs to it comes with small-side
+    * shipping
+    */
+  private def checkPinned(plan: LogicalPlan)(using context: Context): Unit = plan.traverse {
+    case r: Relation if FederationSplit.pinnedConnector(r).isDefined =>
+      val name   = FederationSplit.pinnedConnector(r).get
+      val config = connectorConfig(name).getOrElse(
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(
+            s"Unknown connector '${name}' in `in ${name}`. Connectors of profile " +
+              s"'${defaultProfile.name}': ${profileConnectorNames.mkString(", ")}",
+            r.sourceLocation
+          )
+      )
+      if !WvletEngineSession.isInProcess(config) && !dbConnectorProvider.isEngineType(config.`type`)
+      then
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(
+            s"Connector '${name}' (${config.`type`}) doesn't run SQL, so nothing can run on it " +
+              s"with `in ${name}`",
+            r.sourceLocation
+          )
+      r match
+        case m: ModelScan =>
+          checkModelInputs(m, siteOf(config))
+        case _ =>
+  }
+
+  /** A pinned model's inputs must be on its site, as the executor can't deliver others yet */
+  private def checkModelInputs(m: ModelScan, site: String)(using context: Context): Unit =
+    def inputSite(r: Relation): String =
+      r match
+        case _: FileScan | _: FileRef =>
+          if readsLocalFiles(site) then
+            site
+          else
+            FederationSplit.engine
+        case _ if engineDatabaseOf(r).isDefined =>
+          FederationSplit.engine
+        case t: TableScan =>
+          t.connectorName.map(connectorSite(_, sourcesOnActive = false)).getOrElse(site)
+        case other =>
+          FederationSplit
+            .pinnedConnector(other)
+            .map(connectorSite(_, sourcesOnActive = false))
+            .getOrElse(site)
+    GenSQL
+      .expand(m.copy(connector = None), context)
+      .traverse {
+        case r: Relation
+            if FederationSplit.readsConnector(r) || r.isInstanceOf[FileScan] ||
+              r.isInstanceOf[FileRef] =>
+          val from = inputSite(r)
+          if from != site then
+            val rows = inputRows(r, from)
+              .map { n =>
+                if n > QueryExecutor.countedInputRows then
+                  f" (more than ${QueryExecutor.countedInputRows}%,d rows)"
+                else
+                  f" (${n}%,d rows)"
+              }
+              .getOrElse("")
+            throw StatusCode
+              .NOT_IMPLEMENTED
+              .newException(
+                s"model ${m.name.name} runs on ${m.connector.get}, but its input ${inputName(
+                    r
+                  )} is on ${from}${rows}. A pinned model reads only its connector's tables for " +
+                  "now: sending other inputs as inline VALUES or as temporary copies " +
+                  s"(stagingSchema) comes later. Read the input from ${m.connector.get}, or " +
+                  s"remove `in ${m.connector.get}` to let the engine join it",
+                m.sourceLocation
+              )
+      }
+
+  end checkModelInputs
+
+  private def inputName(r: Relation): String =
+    r match
+      case t: TableScan =>
+        t.connectorName.map(c => s"${c}.${t.name.name}").getOrElse(t.name.fullName)
+      case t: TableRef =>
+        t.name.fullName
+      case f: FileScan =>
+        s"'${f.filePath}'"
+      case f: FileRef =>
+        s"'${f.filePath}'"
+      case s: RawSQL =>
+        "sql\"...\"" + s.connector.map(c => s" in ${c}").getOrElse("")
+      case other =>
+        other.nodeName
+
+  /**
+    * The rows of an input on its site for error messages, counted up to one past
+    * [[QueryExecutor.countedInputRows]]; None when they can't be counted
+    */
+  private def inputRows(r: Relation, site: String)(using context: Context): Option[Long] =
+    val limit = QueryExecutor.countedInputRows + 1
+    Try {
+      if site == FederationSplit.engine then
+        engineSession
+          .execute(Limit(r, LongLiteral(limit, limit.toString, r.span), r.span), rowLimit = 1)
+          .totalRows
+          .toLong
+      else
+        val config = connectorConfig(site).get
+        val sql    = GenSQL.generateFragmentSQL(r, config.dbType)
+        dbConnectorProvider
+          .getDBConnector(config)
+          .runQuery(
+            s"select count(*) from (select 1 from (${sql}) as _wv_input limit ${limit}) as _wv_rows"
+          ) { rs =>
+            rs.next()
+            rs.getLong(1)
+          }
+    }.toOption
 
   /** The split rules of the statements of the active connector */
   private def federationSites(using Context): FederationSplit.Sites = FederationSplit.Sites(
@@ -901,10 +1023,25 @@ class QueryExecutor(
               (r: Relation) =>
                 AliasedRelation(r, UnquotedIdentifier(t.name.name, t.span), None, t.span)
             )
+          case m: ModelScan =>
+            (
+              m,
+              (r: Relation) =>
+                AliasedRelation(r, UnquotedIdentifier(m.name.name, m.span), None, m.span)
+            )
           case other =>
             (other, (r: Relation) => r)
       wrap(part(RemotePart(site, GenSQL.generateFragmentSQL(body, config.dbType)), body))
     }
+
+  private def engineSession: WvletEngineSession =
+    dbConnectorProvider.getConnector(engineConfig) match
+      case w: WvletEngineConnector =>
+        w.session
+      case other =>
+        throw StatusCode
+          .UNEXPECTED_STATE
+          .newException(s"Expected the wvlet engine connector, but got ${other.connectorType}")
 
   /**
     * Run a statement spanning connectors on the wvlet engine: each remote part becomes a table of
@@ -914,14 +1051,7 @@ class QueryExecutor(
   private def executeFederated(plan: LogicalPlan)(using context: Context): QueryResult =
     val budgets    = scala.collection.mutable.Map.empty[String, Option[RemoteRowBudget]]
     val registered = List.newBuilder[String]
-    val session    =
-      dbConnectorProvider.getConnector(engineConfig) match
-        case w: WvletEngineConnector =>
-          w.session
-        case other =>
-          throw StatusCode
-            .UNEXPECTED_STATE
-            .newException(s"Expected the wvlet engine connector, but got ${other.connectorType}")
+    val session    = engineSession
     try
       val cut =
         cutStatement(plan) { (p, body) =>
@@ -931,7 +1061,12 @@ class QueryExecutor(
             dbConnectorProvider.getDBConnector(config),
             name,
             p.sql,
-            body.relationType.fields,
+            // A pinned part's columns are what its connector returns
+            if FederationSplit.hasPinned(body) then
+              Nil
+            else
+              body.relationType.fields
+            ,
             budgets.getOrElseUpdate(p.site, rowBudgetOf(config))
           )
           session.registerTemporary(source)
@@ -1140,3 +1275,6 @@ object QueryExecutor:
     * the connector's profile entry sets `maxRemoteRows` (0 turns the limit off)
     */
   val defaultMaxRemoteRows: Long = 1000000L
+
+  /** Error messages count an input's rows up to this many */
+  val countedInputRows: Long = 1000000L

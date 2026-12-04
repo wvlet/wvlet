@@ -49,6 +49,18 @@ model customer_totals with { materialized: 'table', schema: 'marts' } = {
   reads an unbuilt or stale table.
 - A dependency cycle among materialized models is an error.
 
+`model <name> in <connector>` runs the body on that connector of the profile as one query,
+compiled for its dialect; `wvlet build` materializes it there. For now the body may read only
+that connector's tables (others fail with an error naming the input):
+
+```wvlet
+model daily_pv in td = {
+  from www_access
+  group by day
+  agg _.count as pv
+}
+```
+
 ## Functions and query fragments
 
 ```wvlet run

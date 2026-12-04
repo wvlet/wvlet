@@ -25,6 +25,29 @@ Data models are often the units to __materialize query results into the target d
 
 To persist models as tables or views and build them in dependency order, add a `with { materialized: 'table' }` config and run `wvlet build`. See [Model Pipelines](model-pipelines.md).
 
+### Run a Model on a Connector
+
+On the JVM CLI, a profile may hold several connectors (see [Connectors](../usage/connectors.md)). By default the planner decides where each part of a query runs. `in <connector>` decides it yourself:
+
+```wvlet
+-- The body runs on td as one query, compiled for Trino
+model daily_pv in td = {
+  from www_access
+  group by td_time_string(time, 'd!') as day
+  agg _.count as pv
+}
+
+-- Raw SQL sent to td unparsed, joined with a local table on the Wvlet engine
+from sql"select user_id, count(*) as n from www_access tablesample bernoulli (1) group by 1" in td as s
+join labels on s.user_id = labels.user_id
+```
+
+- `model <name> in <connector> = { ... }` runs the model's body on that connector as one query. Unqualified tables in the body are the connector's tables, and functions use the connector's variants (`def ... in trino`), so dialect-specific functions work there. A query reads the model like any other, and `wvlet build` materializes it on that connector.
+- In this release a pinned model reads only tables of its own connector: an input from another connector fails with an error that names it and its row count. Sending small inputs as inline `VALUES` and copying larger ones to the connector come later.
+- `from sql"..." in <connector>` and `join sql"..." in <connector>` send raw SQL to that connector without parsing it, for features Wvlet can't express. Its column types come from the connector's result, and it can be joined with tables of other connectors.
+- Only raw SQL and models can be pinned. A stored table already runs on its own connector, so `from duck.t in td` is an error, and there is no inline `{ ... } in <connector>` form: define a model.
+- `in trino` on a `def` names a dialect, while `in td` on a model or raw SQL names a connector of the profile.
+
 ### Model Parameters
 
 A model can take parameters, which work like function arguments. Pass them by name or by position when you reference the model. A parameter is visible only in the model that declares it, so pass it on as an argument to use it in another model:

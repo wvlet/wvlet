@@ -11,6 +11,7 @@ from sales.orders                 -- schema.table
 from 'data/orders.parquet'        -- a file (Parquet, CSV, JSON) read by DuckDB
 from 'logs/*.json'                -- a glob
 from sql"select * from orders"    -- raw SQL as a relation
+from sql"select * from t" in td   -- raw SQL sent to connector td, unparsed
 ```
 
 Inline rows, with or without a named table constant:

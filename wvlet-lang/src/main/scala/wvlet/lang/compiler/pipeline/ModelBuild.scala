@@ -48,7 +48,8 @@ object Materialization:
   * @param alias
   *   Target relation name (`alias:`), or None for the model name
   * @param engine
-  *   Profile connector to build the model on (`engine:`), or None for the default engine
+  *   Profile connector to build the model on (`engine:` or `model m in <connector>`), or None for
+  *   the default engine
   * @param stageConfig
   *   Flow stage keys (retries, timeout, ...) passed through to the model's build stage
   */
@@ -135,7 +136,18 @@ object ModelBuildSpec:
               item.span
             )
       }
-    val spec = ModelBuildSpec(materialization, schema, alias, engine, stageConfig.result())
+    val pinned = m.connector.map(_.fullName)
+    (engine, pinned) match
+      case (Some(e), Some(p)) if e != p =>
+        throw invalid(s"engine '${e}' conflicts with `in ${p}`. Keep one of them", m, m.span)
+      case _ =>
+    val spec = ModelBuildSpec(
+      materialization,
+      schema,
+      alias,
+      engine.orElse(pinned),
+      stageConfig.result()
+    )
     if spec.isMaterialized && m.params.nonEmpty then
       throw invalid(
         s"a model with parameters cannot be materialized as ${materialization.configName}",

@@ -137,7 +137,7 @@ case class StageDef(
     config: List[ConfigItem],
     body: Option[Relation],
     span: Span,
-    // `stage <name> on <connector> = ...`: run this stage on the named profile connector
+    // `stage <name> in <connector> = ...`: run this stage on the named profile connector
     // instead of the flow's default engine (#1861 Phase 2)
     engine: Option[NameExpr] = None
 ) extends FlowOp:

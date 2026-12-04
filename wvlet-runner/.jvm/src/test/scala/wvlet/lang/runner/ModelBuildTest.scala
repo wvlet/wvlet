@@ -246,6 +246,26 @@ class ModelBuildTest extends UniTest:
     e.getMessage shouldContain "parameters"
   }
 
+  test("build a model pinned with in on its connector") {
+    val dir = project(
+      "m.wv" -> "model m in warehouse with { materialized: 'table' } = { from [[1]] as t(x) }"
+    )
+    val plan = ModelBuildLauncher.plan(dir, workEnv, Nil, DBType.DuckDB)
+    plan.flow.stages.map(_.engine.map(_.fullName)) shouldBe List(Some("warehouse"))
+  }
+
+  test("reject a model whose engine conflicts with its in connector") {
+    val dir = project(
+      "m.wv" ->
+        "model m in warehouse with { materialized: 'table', engine: 'lake' } = { from [[1]] as t(x) }"
+    )
+    val e = intercept[WvletLangException] {
+      ModelBuildLauncher.plan(dir, workEnv, Nil, DBType.DuckDB)
+    }
+    e.statusCode shouldBe StatusCode.INVALID_MODEL_CONFIG
+    e.getMessage shouldContain "conflicts with `in warehouse`"
+  }
+
   test("report a project without materialized models") {
     val dir = project("m.wv" -> "model m = { from [[1]] as t(x) }")
     val e   = intercept[WvletLangException] {

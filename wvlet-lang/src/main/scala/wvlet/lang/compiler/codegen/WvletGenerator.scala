@@ -723,7 +723,7 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
             empty
           else
             wl("depends on", cl(s.dependsOn.map(d => expr(d))))
-        val engine = s.engine.map(e => wl("on", expr(e))).getOrElse(empty)
+        val engine = s.engine.map(e => wl("in", expr(e))).getOrElse(empty)
         val body   = s.body.map(b => flattenWithPipes(relation(b))).getOrElse(empty)
         code(s) {
           // depends-on follows the body in the grammar (stage x = <body> depends on y)
@@ -881,8 +881,9 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
                 cl(m.config.map(item => wl(text(item.key.unquotedValue) + ":", expr(item.value)))),
                 "}"
               )
-          group(wl("model", nameAndType, config, "= {")) + nest(linebreak + relation(m.child)) +
-            linebreak + "}" + linebreak
+          val connector = m.connector.map(c => wl("in", expr(c))).getOrElse(empty)
+          group(wl("model", nameAndType, connector, config, "= {")) +
+            nest(linebreak + relation(m.child)) + linebreak + "}" + linebreak
         case t: TypeDef =>
           val typeParams =
             if t.params.isEmpty then
@@ -1491,6 +1492,8 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
         nameExpr(t.name) + pinDoc(t.pin)
       case t: TableScan =>
         nameExpr(t.name.toExpr) + pinDoc(t.pin)
+      case r: RawSQL =>
+        expr(r.sqlExpr) + r.connector.map(c => ws + text("in") + ws + text(c)).getOrElse(empty)
       case other =>
         expr(e.sqlExpr)
 

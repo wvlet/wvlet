@@ -161,7 +161,7 @@ class FlowExecutor(
     retryScheduler: Option[(Long, () => Unit) => Unit] = None,
     registry: Option[FlowRunStore] = None,
     activationSinks: List[ActivationSink] = FlowExecutor.defaultActivationSinks,
-    // Resolve a profile connector name to a live connector, for `stage <name> on <connector>`
+    // Resolve a profile connector name to a live connector, for `stage <name> in <connector>`
     // and for reading connector-qualified tables of other connectors (#1861 Phase 2/3)
     engineResolver: Option[String => Connector] = None,
     // The profile connector name of `connector`, used to decide which table references are
@@ -214,7 +214,7 @@ class FlowExecutor(
     else
       FlowStageEngine.of(resolveConnector(name))
 
-  /** The engine a stage runs on: its `on <connector>` selection, or the flow's engine */
+  /** The engine a stage runs on: its `in <connector>` selection, or the flow's engine */
   private def engineFor(ls: FlowLowering.LoweredStage): FlowStageEngine = ls
     .stage
     .engine

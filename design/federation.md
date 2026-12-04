@@ -12,6 +12,16 @@ A statement may read tables of several connectors of the active profile: the in-
 - Source-connector tables are copied into an active DuckDB as before when the statement runs there whole. Under Trino and Snowflake, a statement reading them goes to the engine.
 - A statement leaving the active connector is compiled again for the dialect of the site that runs it (`CompilationUnit.dbTypeOverride`, set by `WvletScriptRunner`), so stdlib functions are inlined for the engine (federated) or the target connector (whole). A function with only an `in trino` variant fails to compile in a federated statement.
 
+## Pinned parts
+
+- `in <connector>` pins a part to a profile connector (`FederationSplit.pinnedConnector`): raw SQL (`RawSQL.connector`, parsed after a `from` or `join` input) and models (`ModelDef.connector`, copied onto `ModelScan.connector`). Their leaf site is that connector's, so they become a remote part like a connector-qualified table, or run there whole when they are the statement's only site.
+- A pinned part's columns come from the connector's result metadata, not the compile-time type. An alias over it stays on the engine, and a bare model scan is aliased by the model's name.
+- A pinned model's body is typed in a context carrying the connector's catalog (`Context.pinnedCatalog`): unqualified tables resolve in that connector, and `Context.dbType` is its dialect even when the statement around it is recompiled for the engine, so `def … in trino` variants are inlined.
+- `QueryExecutor.checkPinned` rejects unknown connectors and connectors without SQL, and a pinned model whose expanded body reads an input on another site, naming the input and its row count. Delivering such inputs (inline `VALUES`, then `stagingSchema` copies) is small-side shipping, PR 7/7b of the plan; until then, only inputs on the pinned connector work.
+- Only raw SQL and models are pinned: the parser rejects `in` after a stored table (it already has a site) and after an inline `{ … }` query. Flow stages use the same keyword (`stage s in <connector>`), and `stage s on` is a syntax error.
+- `wvlet build` builds a pinned model on its connector (`ModelBuildSpec.engine`); an `engine:` config naming another connector is an error.
+- Limitation: a pinned model referenced only inside another model's body is inlined with that body and isn't checked or cut separately.
+
 ## The cut
 
 - `FederationSplit.cut` follows `formal/WvletFormal/Federation/Cut.lean`: bottom-up, a node takes its inputs' common site when that site runs it, else it is mixed; each maximal subtree on a SQL connector's site becomes a remote part. Changes to the labeling or the cut update the Lean model first; `FederationPushdownConformanceTest` replays the model's cut cases (see [formal verification](formal-verification.md)).
