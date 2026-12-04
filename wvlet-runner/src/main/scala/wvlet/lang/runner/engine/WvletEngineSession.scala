@@ -896,9 +896,14 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
       val key                         = tableKey(name.fullName)
       val source: Option[TableSource] =
         pin match
+          // Databases and `use` of a script take effect when it runs, after it compiles; reads
+          // they decide are left to pinReads
           case Some(p) =>
-            val w = requireLog(key, s"${name.fullName} ${p.wvlet}")
-            onDemand(s"${key}@${pinKey(w, p)}")
+            try
+              logOf(key).flatMap(w => onDemand(s"${key}@${pinKey(w, p)}"))
+            catch
+              case e: WvletLangException if e.statusCode == StatusCode.TABLE_NOT_FOUND =>
+                None
           case None if key.equalsIgnoreCase("system.catalogs") =>
             Some(catalogsTable(key))
           case None if key.equalsIgnoreCase("system.branches") =>
@@ -915,6 +920,8 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
           t.schema.fields.map(f => Catalog.TableColumn(f.name, f.ptype.toDataType))
         )
       }
+
+    end find
 
   end compileTables
 
