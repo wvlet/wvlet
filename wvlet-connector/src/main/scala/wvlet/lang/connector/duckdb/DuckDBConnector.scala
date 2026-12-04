@@ -61,7 +61,6 @@ class DuckDBConnector(
     with AutoCloseable
     with LogSupport:
 
-  // Its database is in-memory, so another process's cached table list is never this one's
   override def cachesCatalogInFiles: Boolean = false
 
   // We need to reuse the same connection for preserving in-memory tables

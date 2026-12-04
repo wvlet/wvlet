@@ -1122,16 +1122,22 @@ class QueryExecutor(
         super.executeCommand(other)
 
   override protected def executeQuery(plan0: LogicalPlan)(using context: Context): QueryResult =
-    placementOf(withModelsInlined(plan0)) match
+    val inlined                                                   = withModelsInlined(plan0)
+    def inlinedFor(plan: LogicalPlan)(using Context): LogicalPlan =
+      if plan eq plan0 then
+        inlined
+      else
+        withModelsInlined(plan)
+    placementOf(inlined) match
       case Placement.Active =>
         executeOnActive(plan0)
       case Placement.Whole(site) =>
         val (plan, ctx) = forDialect(plan0, dialectOf(site))
         workEnv.info(s"Running on ${site}, which holds every table of the statement")
-        onSite(site)(executeOnActive(withModelsInlined(plan)(using ctx))(using ctx))
+        onSite(site)(executeOnActive(inlinedFor(plan)(using ctx))(using ctx))
       case Placement.Federated =>
         val (plan, ctx) = forDialect(plan0, DBType.Wvlet)
-        executeFederated(withModelsInlined(plan)(using ctx))(using ctx)
+        executeFederated(inlinedFor(plan)(using ctx))(using ctx)
 
   /**
     * The plan with model bodies in place of model scans, so that each table a model reads gets the

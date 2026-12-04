@@ -39,7 +39,7 @@ A statement may read tables of several connectors of the active profile: the in-
 ## Conformance
 
 - `FederationConformanceTest` (runner JVM) runs TPC-H q1–q22 and a type matrix (decimal(38,10) sums, timestamps, timestamptz as output, NULL keys in joins and `not in`, empty parts, `limit` over a join) split across two DuckDB connectors and an imported L-Store database, with the engine active and with a DuckDB connector active, and compares each with the same query on one DuckDB connector holding every table. It also checks that queries reading several sites federate and one-site queries run whole.
-- A change to placement, the cut, or what a part runs must keep it passing. A new federation toggle adds a subclass of `FederationConformanceSuite` whose profile turns the toggle off, so the suite runs with each one off.
+- A change to placement, the cut, or what a part runs must keep it passing. A new federation toggle adds a subclass of `FederationConformanceSuite` passing a `profileOf` that turns the toggle off, so the suite runs with each one off.
 
 ## Correctness rules
 

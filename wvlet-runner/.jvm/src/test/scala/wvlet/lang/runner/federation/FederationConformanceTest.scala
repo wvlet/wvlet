@@ -41,8 +41,8 @@ import java.math.BigDecimal as JBigDecimal
   * in-memory database), and `region` in an L-Store database imported on the engine. Every case runs
   * with the engine active and with `facts` active.
   *
-  * To rerun the suite with a federation toggle off, extend this class with a `profile` that turns
-  * it off; `wvlet` and `oracle` must stay the profile's engine and oracle connectors
+  * To rerun the suite with a federation toggle off, extend this class passing a `profileOf` that
+  * turns it off; `wvlet` and `oracle` must stay the profile's engine and oracle connectors
   */
 abstract class FederationConformanceSuite(
     profileOf: Seq[ConnectorConfig] => Profile = FederationConformance.defaultProfile
@@ -185,8 +185,7 @@ abstract class FederationConformanceSuite(
       val counts = tpchQueries.map { (name, original) =>
         name -> assertSameRows(s"${name} (${active} active)", qualified(original), original)
       }
-      // TPC-H tiny returns rows for every query but q20 and q21's empty corners; a suite comparing
-      // empty results would pass silently
+      // TPC-H tiny returns rows for every query; a suite comparing empty results would pass silently
       counts.count(_._2 > 0) shouldBe counts.size
       debug(counts.map((n, c) => s"${n}:${c}").mkString(" "))
     }
