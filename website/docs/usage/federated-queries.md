@@ -1,6 +1,6 @@
 # Federated Queries
 
-One query can read tables of several connectors: join a Trino table with a local CSV file, your own [L-Store](../engines/wvlet-engine-tables.md#lstore-databases) tables, a Snowflake table, or Slack, without copying data by hand. Each connector runs the part of the query that reads its own tables, and the [Wvlet engine](../engines/wvlet-engine.md) joins the results.
+One query can read tables of several connectors: join a Trino table with a local CSV file, your own [L-Store](../engines/wvlet-engine-lstore.md) tables, a Snowflake table, or Slack, without copying data by hand. Each connector runs the part of the query that reads its own tables, and the [Wvlet engine](../engines/wvlet-engine.md) joins the results.
 
 Think of Trino and Snowflake as remote warehouses and the Wvlet engine as your local engine: a query whose data all sits in one warehouse is sent there as SQL, and a query that mixes sites reads only what it needs from each.
 
