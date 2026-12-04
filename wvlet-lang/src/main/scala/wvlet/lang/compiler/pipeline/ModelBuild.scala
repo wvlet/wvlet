@@ -136,7 +136,6 @@ object ModelBuildSpec:
               item.span
             )
       }
-    // `model m in <connector>` builds on that connector
     val pinned = m.connector.map(_.fullName)
     (engine, pinned) match
       case (Some(e), Some(p)) if e != p =>

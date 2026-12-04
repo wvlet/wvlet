@@ -87,6 +87,15 @@ object FederationSplit:
       case _ =>
         None
 
+  /** Whether a plan reads raw SQL or a model pinned with `in <connector>` */
+  def hasPinned(p: LogicalPlan): Boolean =
+    var pinned = false
+    p.traverse {
+      case r: Relation if pinnedConnector(r).isDefined =>
+        pinned = true
+    }
+    pinned
+
   /** Whether a leaf reads a connector's data, rather than `values` or files */
   def readsConnector(r: Relation): Boolean =
     r match

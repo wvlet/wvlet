@@ -2585,8 +2585,9 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
           throw StatusCode
             .SYNTAX_ERROR
             .newException(
-              "A stored table runs on its own connector and can't be pinned with `in`. Qualify it " +
-                "with its connector (<connector>.<table>), or pin raw SQL (sql\"...\" in <connector>)",
+              "A stored table runs on its own connector and can't be pinned with `in`. Qualify a " +
+                "table with its connector (<connector>.<table>), pin a model where it's defined " +
+                "(model <name> in <connector>), or pin raw SQL (sql\"...\" in <connector>)",
               t.sourceLocation
             )
         case _ =>

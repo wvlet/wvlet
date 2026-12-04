@@ -839,7 +839,14 @@ class QueryExecutor(
               r.isInstanceOf[FileRef] =>
           val from = inputSite(r)
           if from != site then
-            val rows = inputRows(r, from).map(n => f" (${n}%,d rows)").getOrElse("")
+            val rows = inputRows(r, from)
+              .map { n =>
+                if n > QueryExecutor.countedInputRows then
+                  f" (more than ${QueryExecutor.countedInputRows}%,d rows)"
+                else
+                  f" (${n}%,d rows)"
+              }
+              .getOrElse("")
             throw StatusCode
               .NOT_IMPLEMENTED
               .newException(
@@ -870,17 +877,26 @@ class QueryExecutor(
       case other =>
         other.nodeName
 
-  /** The rows of an input on its site, for error messages; None when they can't be counted */
+  /**
+    * The rows of an input on its site for error messages, counted up to one past
+    * [[QueryExecutor.countedInputRows]]; None when they can't be counted
+    */
   private def inputRows(r: Relation, site: String)(using context: Context): Option[Long] =
+    val limit = QueryExecutor.countedInputRows + 1
     Try {
       if site == FederationSplit.engine then
-        engineSession.execute(r, rowLimit = 1).totalRows.toLong
+        engineSession
+          .execute(Limit(r, LongLiteral(limit, limit.toString, r.span), r.span), rowLimit = 1)
+          .totalRows
+          .toLong
       else
         val config = connectorConfig(site).get
         val sql    = GenSQL.generateFragmentSQL(r, config.dbType)
         dbConnectorProvider
           .getDBConnector(config)
-          .runQuery(s"select count(*) from (${sql}) as _wv_input") { rs =>
+          .runQuery(
+            s"select count(*) from (select 1 from (${sql}) as _wv_input limit ${limit}) as _wv_rows"
+          ) { rs =>
             rs.next()
             rs.getLong(1)
           }
@@ -1046,7 +1062,7 @@ class QueryExecutor(
             name,
             p.sql,
             // A pinned part's columns are what its connector returns
-            if FederationSplit.pinnedConnector(body).isDefined then
+            if FederationSplit.hasPinned(body) then
               Nil
             else
               body.relationType.fields
@@ -1259,3 +1275,6 @@ object QueryExecutor:
     * the connector's profile entry sets `maxRemoteRows` (0 turns the limit off)
     */
   val defaultMaxRemoteRows: Long = 1000000L
+
+  /** Error messages count an input's rows up to this many */
+  val countedInputRows: Long = 1000000L
