@@ -30,7 +30,10 @@ import wvlet.lang.engine.catalog.TableAlteration
 import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.catalog.Warehouse
 import wvlet.lang.engine.catalog.WarehouseTable
+import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.ScanFilters
+import wvlet.lang.engine.runtime.RuntimePlan
+import wvlet.uni.cloud.parquet.ParquetFilter
 import wvlet.uni.json.JSON
 import wvlet.uni.json.JSON.*
 import wvlet.lang.engine.vector.*
@@ -39,6 +42,7 @@ import wvlet.lang.model.plan.*
 import wvlet.uni.log.LogSupport
 
 import scala.collection.mutable
+import scala.util.control.NonFatal
 
 /**
   * Writes query results into the in-memory tables of a [[WvletEngine]] catalog: `save to`,
@@ -585,7 +589,8 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
       cond: Expression
   )(using Context): TableSource =
     val schema         = unqualified(table.schema)
-    val (parts, close) = wh(name).parts(name, schema)
+    val filter         = statisticsFilter(Filter(scan, cond, NoSpan))
+    val (parts, close) = wh(name).parts(name, schema, filter)
     try
       val touched = parts.flatMap { part =>
         val onPart = engine.withCatalog(catalog.overlay(part))
@@ -607,13 +612,43 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
             touched.map(_._1),
             touched
               .flatMap(_._2)
-              .map(b => castBatch(b, schema, schema, identityOf(schema), nulls(schema)))
+              .map(b => castBatch(b, schema, schema, identityOf(schema), nulls(schema))),
+            filter
           )
         )
     finally
       close()
 
   end deleteFromWarehouse
+
+  private def catalogPruning: Boolean = engine.optimizer.isEnabled(Optimization.LogCatalogPruning)
+
+  /**
+    * The row-group filter the engine gives the scan under `rel` (a filter over a table scan), for a
+    * warehouse to skip files and narrow a rewrite's conflict check by its file statistics
+    * (`log_catalog_pruning`)
+    */
+  private def statisticsFilter(rel: Relation)(using Context): Option[ParquetFilter] =
+    def scanFilter(p: RuntimePlan): Option[ParquetFilter] =
+      p match
+        case s: RuntimePlan.Scan =>
+          s.filter
+        case other =>
+          other
+            .children
+            .iterator
+            .map(scanFilter)
+            .collectFirst { case Some(f) =>
+              f
+            }
+    if !catalogPruning then
+      None
+    else
+      try
+        scanFilter(engine.runtimePlan(rel))
+      catch
+        case NonFatal(_) =>
+          None
 
   private def identityOf(schema: Schema): Array[Int] = Array.tabulate(schema.size)(identity)
 
@@ -639,21 +674,21 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
       checkConstraints(name, schema, existing ++ added, notNullOf = added)
       register(wh(name).append(name, schema, added))
     else
-      val m              = mergeInput(name, schema, result, columns, keys, defaults)
-      val (parts, close) = wh(name).parts(name, schema)
+      val m        = mergeInput(name, schema, result, columns, keys, defaults)
+      val keyNames = m.keyIdx.map(schema(_).name)
+      val keySet   = m.incoming.flatMap(m.keyOf).toSet
+      // Statistics skip the files whose key columns can't hold an incoming key
+      val keyFilter = keyNames
+        .indices
+        .flatMap { k =>
+          val f = schema(m.keyIdx(k))
+          ScanFilters.valuesFilter(f.name, f.ptype, keySet.iterator.map(_(k)).toSeq)
+        }
+        .reduceOption(_ && _)
+      val catalogFilter  = keyFilter.filter(_ => catalogPruning)
+      val (parts, close) = wh(name).parts(name, schema, catalogFilter)
       try
-        val keyNames = m.keyIdx.map(schema(_).name)
-        val incoming = m.incoming.flatMap(r => m.keyOf(r).map(_ -> r))
-        val keySet   = incoming.map(_._1).toSet
-        val matched  = mutable.HashSet.empty[Seq[Any]]
-        // Statistics skip the files whose key columns can't hold an incoming key
-        val keyFilter = keyNames
-          .indices
-          .flatMap { k =>
-            val f = schema(m.keyIdx(k))
-            ScanFilters.valuesFilter(f.name, f.ptype, keySet.iterator.map(_(k)).toSeq)
-          }
-          .reduceOption(_ && _)
+        val matched = mutable.HashSet.empty[Seq[Any]]
         // Files with a matching key are read in full and rewritten with the updates
         val touched = parts.flatMap { part =>
           val partKeys =
@@ -688,7 +723,7 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
         else if touched.isEmpty then
           register(wh(name).append(name, schema, written))
         else
-          register(wh(name).replaceFiles(name, schema, touched.map(_._1), written))
+          register(wh(name).replaceFiles(name, schema, touched.map(_._1), written, catalogFilter))
       finally
         close()
       end try

@@ -190,7 +190,10 @@ class Optimizer(
       .getOrElse(a)
 
   /** The plan with the row-group filters of its scans recomputed ([[PushScanFilters]]) */
-  def pushScanFilters(p: RuntimePlan): RuntimePlan = validated(p, PushScanFilters.run(p, ctx))
+  def pushScanFilters(p: RuntimePlan): RuntimePlan = validated(
+    p,
+    PruneLogFiles.run(PushScanFilters.run(p, ctx), ctx)
+  )
 
   /**
     * The optimized plan with the conditions pushed into it, through its filters too
@@ -220,7 +223,8 @@ object Optimizer:
     ReduceWindowKeys,
     LateColumns,
     PruneColumns,
-    PushScanFilters
+    PushScanFilters,
+    PruneLogFiles
   )
 
   /**

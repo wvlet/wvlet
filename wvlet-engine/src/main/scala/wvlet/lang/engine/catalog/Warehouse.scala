@@ -14,6 +14,7 @@
 package wvlet.lang.engine.catalog
 
 import wvlet.lang.engine.vector.*
+import wvlet.uni.cloud.parquet.ParquetFilter
 
 /**
   * Persistent tables that outlive an engine session, which `create table`, `save to`, `append to`,
@@ -65,20 +66,28 @@ trait Warehouse:
 
   /**
     * Replaces only `files` (from [[parts]]) with `batches`, already cast to the table schema, in
-    * one commit: a copy-on-write update or delete
+    * one commit: a copy-on-write update or delete. `filter` is implied by the rows the statement
+    * changes; a warehouse that knows the statistics of its files may let a concurrent write of
+    * files that can't hold such rows commit before it
     */
   def replaceFiles(
       key: String,
       schema: Schema,
       files: Seq[String],
-      batches: Seq[Batch]
+      batches: Seq[Batch],
+      filter: Option[ParquetFilter] = None
   ): WarehouseTable
 
   /**
     * The table's data files as parts that read with the table's schema, and a function that closes
-    * them
+    * them. With `filter`, a warehouse may leave out files whose statistics show they hold no row it
+    * keeps
     */
-  def parts(key: String, schema: Schema): (Seq[WarehousePart], () => Unit)
+  def parts(
+      key: String,
+      schema: Schema,
+      filter: Option[ParquetFilter] = None
+  ): (Seq[WarehousePart], () => Unit)
 
   /**
     * Schema changes that keep each column's values, and table properties. `rows` gives the table's

@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.catalog
 
+import wvlet.uni.cloud.parquet.ParquetFilter
 import wvlet.lang.api.StatusCode
 import wvlet.lang.engine.vector.*
 import wvlet.uni.io.FileSystem
@@ -242,7 +243,8 @@ class IcebergWarehouse(
       key: String,
       schema: Schema,
       files: Seq[String],
-      batches: Seq[Batch]
+      batches: Seq[Batch],
+      filter: Option[ParquetFilter]
   ): ManagedTable =
     if files.nonEmpty then
       IcebergWriter.write(
@@ -260,7 +262,11 @@ class IcebergWarehouse(
     * The table's data files as parts that read with the table's schema, and a function that closes
     * them
     */
-  override def parts(key: String, schema: Schema): (Seq[DataFilePart], () => Unit) =
+  override def parts(
+      key: String,
+      schema: Schema,
+      filter: Option[ParquetFilter]
+  ): (Seq[DataFilePart], () => Unit) =
     val ds = ParquetSource.openDataset(pathOf(key))
     (ds.files.map(f => DataFilePart(key, schema, ds, f)), () => ds.close())
 
