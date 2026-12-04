@@ -48,6 +48,23 @@ object WvletParser:
     */
   val statementHeadSoftKeywords: Set[String] = Set("table", "trait", "reshape")
 
+  private val databaseFileExtensions = List(".duckdb", ".ddb", ".db", ".sqlite")
+
+  /**
+    * The alias a database path gives when `as` is omitted: its last segment, without a database
+    * file extension, if that is a plain name. `'data/mydb'` and `'mydb.duckdb'` give `mydb`
+    */
+  def databaseAliasOf(path: String): Option[String] =
+    val segment = path.split("[/\\\\]").filter(_.nonEmpty).lastOption.getOrElse("")
+    val name    =
+      databaseFileExtensions
+        .find(e => segment.toLowerCase.endsWith(e))
+        .fold(segment)(e => segment.dropRight(e.length))
+    Option.when(
+      name.matches("[A-Za-z_][A-Za-z0-9_]*") &&
+        !WvletToken.keywords.exists(k => k.isReservedKeyword && k.str == name.toLowerCase)
+    )(name)
+
 class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends LogSupport:
 
   given src: SourceFile                  = unit.sourceFile
@@ -982,9 +999,12 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
   def statement(): LogicalPlan = node {
     val t = scanner.lookAhead()
     t.token match
-      case WvletToken.IMPORT if scanner.peekAhead(2).lift(1).exists(_.token.isStringLiteral) =>
-        // import '<path>' as <alias>: a database, not a module
-        attachDatabase(consume(WvletToken.IMPORT))
+      case WvletToken.IMPORT if importsDatabase =>
+        // import [database] '<path>' [as <alias>]: a database, not a module
+        val t = consume(WvletToken.IMPORT)
+        if !scanner.lookAhead().token.isStringLiteral then
+          consume(WvletToken.IDENTIFIER)
+        attachDatabase(t)
       case WvletToken.IMPORT =>
         importStatement()
       case WvletToken.FROM | WvletToken.SELECT | WvletToken.L_BRACE | WvletToken.WITH =>
@@ -1366,10 +1386,9 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
           options = saveOptions()
         )
       case "database" if !replace =>
-        // create database '<path>' as <alias> [if not exists]
-        val path = stringLiteral()
-        consume(WvletToken.AS)
-        val alias = identifierSingle()
+        // create database '<path>' [as <alias>] [if not exists]
+        val path  = stringLiteral()
+        val alias = databaseAlias(path)
         CreateDatabase(path, alias, ifNotExistsModifier(), spanFrom(t))
       case "snapshot" if !replace =>
         CreateSnapshot(identifierSingle(), spanFrom(t))
@@ -1530,7 +1549,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
     // - use database <name>         (explicit form for an imported database)
     // - use device gpu|cpu          (explicit device form)
     // - use branch name             (work on a branch of the database)
-    // - use 'file.duckdb' as name   (the old spelling of import 'file.duckdb' as name)
+    // - use 'file.duckdb' [as name] (the old spelling of import 'file.duckdb' [as name])
     // Bare names are resolved at execution time, and fail when they name more than one kind.
     val nextToken = scanner.lookAhead()
     // A soft keyword followed by a name; `use branch` (or database, device) alone uses a schema
@@ -1570,13 +1589,37 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
       UseSchema(schema, spanFrom(t), explicit)
   }
 
-  /** `'<path>' as <alias> [with ...]` after `import` or `use`: a database under an alias */
+  private def importsDatabase: Boolean =
+    val ahead                                     = scanner.peekAhead(3)
+    def at(i: Int): Option[TokenData[WvletToken]] = ahead.lift(i)
+    at(1).exists(_.token.isStringLiteral) ||
+    at(1).exists(t => t.token == WvletToken.IDENTIFIER && t.str == "database") &&
+    at(2).exists(_.token.isStringLiteral)
+
+  /** `'<path>' [as <alias>] [with ...]` after `import [database]` or `use`: a database */
   private def attachDatabase(t: TokenData[WvletToken]): AttachDatabase =
-    val path = stringLiteral()
-    consume(WvletToken.AS)
-    val alias = identifierSingle()
+    val path  = stringLiteral()
+    val alias = databaseAlias(path)
     rejectPin(s"import '${path.unquotedValue}' as ${alias.leafName}")
     AttachDatabase(path, alias, saveOptions(), spanFrom(t))
+
+  private def databaseAlias(path: StringLiteral): Identifier =
+    if scanner.lookAhead().token == WvletToken.AS then
+      consume(WvletToken.AS)
+      identifierSingle()
+    else
+      WvletParser
+        .databaseAliasOf(path.unquotedValue)
+        .map(UnquotedIdentifier(_, path.span))
+        .getOrElse {
+          throw StatusCode
+            .SYNTAX_ERROR
+            .newException(
+              s"'${path.unquotedValue}' gives no plain name to use as the database alias: add " +
+                "as <alias>",
+              path.sourceLocationOfCompilationUnit
+            )
+        }
 
   // A database never pins a version: reads do, with `from t at version <n>`
   private def rejectPin(statement: String): Unit =

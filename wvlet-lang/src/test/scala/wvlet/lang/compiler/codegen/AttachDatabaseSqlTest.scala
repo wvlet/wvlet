@@ -17,6 +17,13 @@ class AttachDatabaseSqlTest extends UniTest:
     sql shouldContain "attach 'archive.duckdb' as archive"
   }
 
+  test("should attach a DuckDB file with import database and the alias its name gives") {
+    generateSQL("import database 'data/archive.duckdb'") shouldContain
+      "attach 'data/archive.duckdb' as archive"
+    generateSQL("import database 'x.duckdb' as a with read_only: true") shouldContain
+      "attach 'x.duckdb' as a"
+  }
+
   test("should infer the engine type from the uri scheme") {
     val sql = generateSQL("use 'postgres://host/db' as pg")
     sql shouldContain "attach 'postgres://host/db' as pg"

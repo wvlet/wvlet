@@ -146,6 +146,44 @@ class TablePinSyntaxTest extends UniTest:
     }
   }
 
+  test("should import a database with the database keyword") {
+    statements(
+      "import database 'data/prod' as prod\nimport database\nimport database.x as y"
+    ) shouldMatch { case List(d: AttachDatabase, m: Import, n: Import) =>
+      d.path.unquotedValue shouldBe "data/prod"
+      d.alias.leafName shouldBe "prod"
+      m.importRef.fullName shouldBe "database"
+      n.alias.map(_.leafName) shouldBe Some("y")
+    }
+  }
+
+  test("should take a database alias from the path when as is omitted") {
+    statements("""import 'data/mydb'
+        |import database 's3://bucket/Sales/'
+        |use 'archive.duckdb' with read_only: true
+        |create database 'scratch' if not exists""".stripMargin) shouldMatch {
+      case List(a: AttachDatabase, b: AttachDatabase, c: AttachDatabase, d: CreateDatabase) =>
+        a.alias.leafName shouldBe "mydb"
+        b.alias.leafName shouldBe "Sales"
+        c.alias.leafName shouldBe "archive"
+        c.options.size shouldBe 1
+        d.alias.leafName shouldBe "scratch"
+        d.ifNotExists shouldBe true
+    }
+    // The printer writes the alias out
+    print("import 'data/mydb'").trim shouldBe "import 'data/mydb' as mydb"
+  }
+
+  test("should ask for as when the path gives no plain name") {
+    for p <- Seq("2024-sales", "my db", "data/sales.v2", "data/from", "postgres://h/db?x=1", "/") do
+      intercept[WvletLangException] {
+        parse(s"import database '${p}'")
+      }.getMessage shouldContain "add as <alias>"
+    intercept[WvletLangException] {
+      parse("create database 'data/sales.v2'")
+    }.getMessage shouldContain "add as <alias>"
+  }
+
   test("should reject a version on a database") {
     for s <- Seq(
         "import 'data/prod' as prod at version 120",

@@ -11,7 +11,7 @@ L-Store keeps the wvlet engine's tables in a database folder where every commit 
 No setup is needed. `create database` makes a database in a folder, and `use` makes it the current one:
 
 ```wvlet
-create database 'data/mydb' as mydb if not exists
+create database 'data/mydb' if not exists   -- the alias is mydb, the folder's name
 use mydb
 
 from 'raw/orders.parquet'
@@ -22,7 +22,9 @@ where o_totalprice > 1000
 append to big_orders               -- the next version
 ```
 
-With `if not exists`, the same script works on every run: it creates the database on the first run and opens it on later ones. Without it, `create database` fails when the folder already holds a database. To open a database that must already exist, use `import 'data/mydb' as mydb`, which fails when the folder holds none.
+With `if not exists`, the same script works on every run: it creates the database on the first run and opens it on later ones. Without it, `create database` fails when the folder already holds a database. To open a database that must already exist, use `import database 'data/mydb'`, which fails when the folder holds none.
+
+The alias defaults to the last part of the path, so `'data/mydb'` is `mydb` and `'archive.duckdb'` is `archive`. Add `as <alias>` to choose another name, or when that part isn't a plain name such as `2024-sales` or `sales.v2`.
 
 - Each write commits at one database version. A write that conflicts with another writer's change, such as a `delete` after another session appended to the same table, fails instead of losing rows.
 - The database has no schemas: every table is in `main`, so `mydb.orders` and `mydb.main.orders` name the same table, and after `use mydb` so do `orders` and `main.orders`.
@@ -144,7 +146,7 @@ transaction {
 - Statements in the block read the database as of the version the block started on, plus the block's own writes. Other sessions see none of them until the block ends.
 - A failed `test` or an error discards every write of the block. This is the write-audit-publish pattern: put the checks at the end of the block.
 - If another session commits a conflicting change first, for example a `save to` of the same table, the block runs again on the new version, up to 3 times, before it reports `COMMIT_CONFLICT`. An `append to` conflicts only with a dropped table.
-- A block writes to one L-Store database, and blocks don't nest. `import '<path>' as x`, `create database`, `use database x` (or `use x`), and `create snapshot` can't run inside a block.
+- A block writes to one L-Store database, and blocks don't nest. `import database '<path>'`, `create database`, `use database x` (or `use x`), and `create snapshot` can't run inside a block.
 
 In SQL files, write `BEGIN; … COMMIT;`, or end with `ROLLBACK;` to discard the writes.
 
@@ -157,8 +159,8 @@ In SQL files, write `BEGIN; … COMMIT;`, or end with `ROLLBACK;` to discard the
 A session can open more L-Store databases by path, each under an alias. `import` names a database that exists, `create database` makes a new one, and `create database … if not exists` does whichever applies:
 
 ```wvlet
-import 'data/prod' as prod
-create database 'scratch' as dev
+import database 'data/prod'        -- an existing database, as prod
+create database 'scratch' as dev   -- a new one, named dev
 
 from prod.main.orders as o
 join dev.main.labels as l on o.id = l.id
@@ -170,10 +172,11 @@ from orders at version 120         -- prod.main.orders as of version 120
 
 The rule: `import` gives a name, `use` switches to a name that exists, and versions go only on reads.
 
+- `import database '<path>' [as x]` can be shortened to `import '<path>' [as x]`.
 - Name an imported database's tables `<alias>.<table>` or `<alias>.main.<table>`. After `use database prod`, `orders` and `main.orders` name `prod.main.orders`. `use database <connector catalog>` (`use database wvlet` by default) returns to the connector's tables.
 - `use` takes an explicit kind: `use database prod`, `use connector c`, `use schema s`, `use branch b`, or `use device gpu`. The short form `use prod` works too. `use database nope` fails with `CATALOG_NOT_FOUND` when no database is imported as `nope`.
 - `import` and `use` take no version. A database has no version of its own: read a table of it at a version with `from prod.main.orders at version 120`.
-- An alias can't be a connector name of the profile, a device (`gpu`, `cpu`), another catalog (`system`, `tpch`, `tpcds`, the connector's own catalog), or a schema of the connector. `import` and `create database` report an error, and you pick another alias. `create schema` likewise refuses the name of an imported database.
+- An alias can't be a connector name of the profile, a device (`gpu`, `cpu`), another catalog (`system`, `tpch`, `tpcds`, the connector's own catalog), or a schema of the connector. `import` and `create database` report an error, and you choose another alias with `as`. `create schema` likewise refuses the name of an imported database.
 - `show databases` (or `show catalogs`) lists the connector's catalog and the imported databases, `show schemas` their schemas, and `show tables in prod` a database's tables. After `use prod`, `show tables` lists prod's tables.
 - A write goes to one database: a single statement or `transaction` block never writes to two. Saving to an alias that isn't imported is an error.
 
@@ -185,7 +188,7 @@ The rule: `import` gives a name, `use` switches to a name that exists, and versi
 | Snapshots, branches | Yes | No | No | No |
 | Clones | Yes | No | No | `clone` without `at version` |
 | `transaction { … }` | Yes, one version | Compiles to `BEGIN TRANSACTION; … COMMIT;` | Rejected | Compiles to `BEGIN TRANSACTION; … COMMIT;` |
-| `import '<path>' as x` of an L-Store database | Yes | Attaches a DuckDB file instead | Opens on the profile's wvlet engine | Opens on the profile's wvlet engine |
+| `import database '<path>'` of an L-Store database | Yes | Attaches a DuckDB file instead | Opens on the profile's wvlet engine | Opens on the profile's wvlet engine |
 
 - While Trino or Snowflake is active, `import` and `create database` open the database on the profile's wvlet engine (its `wvlet` connector, or a default one). A query that reads only `<alias>.main.<table>` runs there, and one that joins those tables with the active connector's tables runs as a [federated query](../usage/federated-queries.md).
 - `use database`, writes, and snapshots of an imported database need the wvlet engine to be the active connector.
