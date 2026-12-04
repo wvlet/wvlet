@@ -91,6 +91,16 @@ class FederatedQueryTest extends UniTest:
 
   provider.getDBConnector(capped).execute("create table big as select range as id from range(3)")
 
+  provider
+    .getDBConnector(east)
+    .execute("create table items as select * from (values (1, 5), (2, 6), (3, 7)) t(o_id, qty)")
+
+  provider
+    .getDBConnector(east)
+    .execute(
+      "create table rates as select * from (values (1, 0.5::double), (2, 'nan'::double)) t(o_id, rate)"
+    )
+
   override def afterAll: Unit =
     runner.close()
     threads.close()
@@ -289,6 +299,177 @@ class FederatedQueryTest extends UniTest:
           |order by tier""".stripMargin).toTSV shouldContain "gold\nsilver"
     finally
       run("use wvlet")
+  }
+
+  /** The parts of a statement's `explain`, by their connector */
+  private def parts(q: String): List[(String, String)] = output(s"explain ${q}")
+    .split("-- part ")
+    .toList
+    .drop(1)
+    .map { p =>
+      val site = p.takeWhile(_ != ':').split(" on ").last
+      site -> p.dropWhile(_ != '\n').trim
+    }
+
+  private def partOn(q: String, site: String): String = parts(q)
+    .find(_._1 == site)
+    .map(_._2)
+    .getOrElse(fail(s"No part on ${site} in:\n${parts(q)}"))
+
+  private def withOptions[A](options: FederationOptions)(body: => A): A =
+    executor.setFederationOptions(options)
+    try body
+    finally executor.setFederationOptions(FederationOptions())
+
+  private val filterQuery =
+    """from east.orders as o
+      |join west.customers as c on o.c_id = c.c_id
+      |where o.price > 5 and c.name = 'bob'
+      |select o.o_id, c.name""".stripMargin
+
+  test("should move filter conjuncts over a join into the part of the table they read") {
+    partOn(filterQuery, "east") shouldContain "where o.price > 5"
+    partOn(filterQuery, "west") shouldContain "where c.name = 'bob'"
+    run(filterQuery).toTSV shouldContain "2\tbob"
+  }
+
+  test("should keep a conjunct over the null-supplying side of a LEFT join above it") {
+    val q =
+      """from west.customers as c
+        |left join east.orders as o on o.c_id = c.c_id
+        |where o.price > 5 and c.name = 'alice'
+        |select c.name, o.o_id
+        |order by o.o_id""".stripMargin
+    partOn(q, "west") shouldContain "where c.name = 'alice'"
+    partOn(q, "east") shouldNotContain "where"
+    val tsv = run(q).toTSV
+    tsv shouldContain "alice\t1"
+    tsv shouldNotContain "alice\t3"
+  }
+
+  test("should keep a conjunct reading both inputs of a join above it") {
+    val q =
+      """from east.orders as o
+        |join west.customers as c on o.c_id = c.c_id
+        |where o.o_id + 9 = c.c_id
+        |select o.o_id, c.name""".stripMargin
+    parts(q).foreach((_, sql) => sql shouldNotContain "where")
+    val tsv = run(q).toTSV
+    tsv shouldContain "1\talice"
+    tsv shouldNotContain "bob"
+  }
+
+  test("should keep a comparison of doubles on the engine") {
+    val q =
+      """from east.orders as o
+        |join west.customers as c on o.c_id = c.c_id
+        |join east.rates as r on r.o_id = o.o_id
+        |where r.rate > 0.1
+        |select o.o_id, r.rate""".stripMargin
+    parts(q).foreach((_, sql) => sql shouldNotContain "rate >")
+    run(q).toTSV shouldContain "1\t0.5"
+  }
+
+  test("should select only the columns the statement reads from each part") {
+    val east = partOn(filterQuery, "east")
+    east shouldContain "select o_id, c_id"
+    east shouldNotContain "*"
+  }
+
+  test("should read every column of the parts under select *") {
+    val q =
+      """from east.orders as o
+        |join west.customers as c on o.c_id = c.c_id
+        |where o.o_id = 2
+        |select *""".stripMargin
+    partOn(q, "east") shouldContain "select *"
+    run(q).toTSV shouldContain "2\t20\t7.50\t20\tbob"
+  }
+
+  test("should run a limit inside its part") {
+    val q =
+      """from { from east.orders where price > 1 limit 1 } as o
+        |join west.customers as c on o.c_id = c.c_id
+        |select c.name""".stripMargin
+    partOn(q, "east") shouldContain "limit 1"
+    run(q).toTSV.split("\n").length shouldBe 2
+  }
+
+  test("should run a join and an aggregation of one connector's tables inside one part") {
+    val q =
+      """from {
+        |  from east.orders as o
+        |  join east.items as i on i.o_id = o.o_id
+        |  where i.qty > 5
+        |  group by c_id
+        |  agg price.sum as total, _.count as n
+        |} as x
+        |join west.customers as c on x.c_id = c.c_id
+        |select c.name, x.total, x.n
+        |order by name""".stripMargin
+    val east = partOn(q, "east")
+    east shouldContain "join"
+    east shouldContain "where i.qty > 5"
+    east shouldContain "sum(price) as total"
+    east shouldContain "group by c_id"
+    val tsv = run(q).toTSV
+    tsv shouldContain "alice\t1.00\t1"
+    tsv shouldContain "bob\t7.50\t1"
+  }
+
+  test("should read a join part's columns from the statement above it") {
+    val q =
+      """from west.customers as c
+        |join east.orders as o on o.c_id = c.c_id
+        |select c.name, o.o_id
+        |order by o.o_id""".stripMargin
+    val nested =
+      """from east.orders as o
+        |join east.items as i on i.o_id = o.o_id
+        |join west.customers as c on o.c_id = c.c_id
+        |where i.qty > 5
+        |select c.name, i.o_id, o.price
+        |order by i.o_id""".stripMargin
+    run(q).toTSV shouldContain "bob\t2"
+    val east = partOn(nested, "east")
+    east shouldContain "i.o_id as i_o_id"
+    east shouldContain "where i.qty > 5"
+    val tsv = run(nested).toTSV
+    tsv shouldContain "bob\t2\t7.50"
+    tsv shouldContain "alice\t3\t1.00"
+  }
+
+  test("should push nothing a disabled federation option names") {
+    val q =
+      """from { from east.orders where price > 1 limit 2 } as o
+        |join west.customers as c on o.c_id = c.c_id
+        |where c.name = 'bob'
+        |select o.o_id, c.name""".stripMargin
+    val expected = run(q).toTSV
+    withOptions(FederationOptions().withDisabled(FederationOption.FilterPushdown)) {
+      parts(q).foreach((_, sql) => sql shouldNotContain "where")
+      run(q).toTSV shouldBe expected
+    }
+    withOptions(FederationOptions().withDisabled(FederationOption.ColumnPruning)) {
+      partOn(filterQuery, "east") shouldContain "select *"
+      run(q).toTSV shouldBe expected
+    }
+    withOptions(FederationOptions().withDisabled(FederationOption.LimitPushdown)) {
+      partOn(q, "east") shouldNotContain "limit"
+      run(q).toTSV shouldBe expected
+    }
+  }
+
+  test("should read disabled federation options by name") {
+    FederationOptions
+      .parse("federation_filter_pushdown, federation_limit_pushdown")
+      .disabled shouldBe Set(FederationOption.FilterPushdown, FederationOption.LimitPushdown)
+    FederationOptions.parse("").disabled shouldBe Set.empty
+    val e = intercept[WvletLangException] {
+      FederationOptions.parse("federation_everything")
+    }
+    e.statusCode shouldBe StatusCode.INVALID_ARGUMENT
+    e.getMessage shouldContain "federation_column_pruning"
   }
 
 end FederatedQueryTest

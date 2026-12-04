@@ -46,8 +46,8 @@ Machine-checked models of Wvlet behavior where example-based tests sample poorly
   `wvlet-lstore`): a read at N of rows kept with `added_seq` / `removed_seq` equals replaying
   batches 1..N, under create, drop, rename, and recreate of a name; the group committer's record,
   replayed without validation, equals committing its transactions one by one; appends commute.
-- The split of a federated statement (the plan `plans/2026-12-03-federated-queries.md`, code to
-  come in the runner's `FederationPushdown`): moving filter conjuncts through inner, LEFT, semi,
+- The split of a federated statement (the plan `plans/2026-12-03-federated-queries.md`, the
+  runner's `FederationPushdown` and `FederationSplit`): moving filter conjuncts through inner, LEFT, semi,
   and anti joins to the input whose columns they read, labeling leaves and nodes with the site
   that can run them, and cutting each maximal single-connector subtree into a remote part keep
   the statement's rows, NULLs included.
@@ -318,9 +318,11 @@ behavior as traces:
   table `s`; one conjunct over inner, LEFT, semi, and anti joins of `l` and `r` (the pushdown
   fixture's ON conditions and conjuncts) with its side and rows; and 12 statements with the plan
   after filter movement, the root's label, the cut plan, and the rows.
-  `FederationPushdownConformanceTest` (runnerJVM) checks the fixture's shape for now (every scan
-  names a table, every remote part reads only its own connector's tables, row widths match the
-  columns); replaying the plans against `FederationPushdown` comes with the pass.
+  `FederationPushdownConformanceTest` (runnerJVM) checks the fixture's shape (every scan names a
+  table, every remote part reads only its own connector's tables, row widths match the columns),
+  replays each single-conjunct case against `FederationPushdown.side`, and replays filter movement
+  and the cut of each statement against `FederationPushdown.pushFilters` and `FederationSplit.cut`
+  (the runner has no semi or anti join node, so the 2 statements with one are skipped).
 - The `Formal` workflow checks the proofs and fails when a committed fixture is stale.
 
 When you change an activity state transition, a coercion rule in `TypeInference`, an operator
@@ -506,3 +508,4 @@ The model proves today's behavior. These are left for follow-ups:
 - Projections, limits, sorts, aggregations, unions, and column pruning inside a part are not modeled; the plan has scans, filters, joins, and remote parts only.
 - A conjunct that reads both inputs of an inner join stays above, and LEFT joins stay LEFT: the engine's `PushDownFilters` (its own model) handles both after the cut.
 - Local files staying on DuckDB in a DuckDB-only statement is not modeled; every file is on the engine.
+- Semi and anti joins are `exists`/`in` subqueries in the runner's plans: a conjunct next to one already filters its left input, and a conjunct holding a subquery stays where it is. Asof joins take no conjuncts.

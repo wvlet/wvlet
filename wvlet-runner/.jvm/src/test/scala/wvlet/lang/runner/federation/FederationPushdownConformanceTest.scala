@@ -15,7 +15,14 @@ package wvlet.lang.runner.federation
 
 import wvlet.lang.api.Span
 import wvlet.lang.catalog.Catalog.TableName
+import wvlet.lang.compiler.CompilationUnit
+import wvlet.lang.compiler.Name
+import wvlet.lang.compiler.parser.WvletParser
+import wvlet.lang.model.DataType
 import wvlet.lang.model.DataType.EmptyRelationType
+import wvlet.lang.model.DataType.NamedType
+import wvlet.lang.model.DataType.SchemaType
+import wvlet.lang.model.RelationType
 import wvlet.lang.model.expr.And
 import wvlet.lang.model.expr.Expression
 import wvlet.lang.model.expr.Identifier
@@ -42,9 +49,10 @@ import scala.util.Using
 
 /**
   * Loads the traces of the Lean model of the federated split (formal/, exported by `lake exe
-  * federation-pushdown-traces`), checks the fixture's shape, and replays the model's cut of each
-  * statement against the runner's [[wvlet.lang.runner.federation.FederationSplit]]. Filter movement
-  * comes with the runner's pushdown, so the replay cuts the model's pushed plan.
+  * federation-pushdown-traces`), checks the fixture's shape, and replays the model's filter
+  * movement and cut of each statement against the runner's
+  * [[wvlet.lang.runner.federation.FederationPushdown]] and
+  * [[wvlet.lang.runner.federation.FederationSplit]].
   */
 class FederationPushdownConformanceTest extends UniTest:
 
@@ -189,13 +197,33 @@ class FederationPushdownConformanceTest extends UniTest:
     }
   }
 
+  private def parseCond(text: String): Expression =
+    var e: Option[Expression] = None
+    WvletParser(CompilationUnit.fromWvletString(s"from t where ${text}"))
+      .parse()
+      .traverseOnce { case f: Filter =>
+        e = Some(f.filterExpr)
+      }
+    e.getOrElse(fail(s"Not a condition: ${text}"))
+
+  private def schemaOf(table: String): RelationType = SchemaType(
+    None,
+    Name.typeName(table),
+    tables(table).list("columns").map(c => NamedType(Name.termName(str(c)), DataType.LongType))
+  )
+
   // Fixture plans as runner plans: a scan of an engine table is `values`, conditions and conjuncts
-  // are identifiers holding their text, and remote parts are placeholder scans
+  // are parsed expressions, and remote parts are placeholder scans
   private class Replay:
     private val names   = IdentityHashMap[LogicalPlan, String]()
     private val remotes = IdentityHashMap[LogicalPlan, (String, Relation)]()
+    // By value: the cut copies the expressions of the nodes it rebuilds
+    private val texts = scala.collection.mutable.Map.empty[Expression, String]
 
-    private def cond(text: String): Expression = UnquotedIdentifier(text, Span.NoSpan)
+    def cond(text: String): Expression =
+      val e = parseCond(text)
+      texts(e) = text
+      e
 
     def toPlan(plan: Map[String, JSONValue]): Relation =
       if plan.contains("scan") then
@@ -204,13 +232,13 @@ class FederationPushdownConformanceTest extends UniTest:
         val leaf =
           t.s("leaf") match
             case "engineLocal" =>
-              Values(Nil, EmptyRelationType, Span.NoSpan)
+              Values(Nil, schemaOf(name), Span.NoSpan)
             case "unqualified" =>
-              TableScan(TableName(None, None, name), EmptyRelationType, Nil, Span.NoSpan)
+              TableScan(TableName(None, None, name), schemaOf(name), Nil, Span.NoSpan)
             case _ =>
               TableScan(
                 TableName(None, None, name),
-                EmptyRelationType,
+                schemaOf(name),
                 Nil,
                 Span.NoSpan,
                 connectorName = Some(t.s("connector"))
@@ -249,12 +277,10 @@ class FederationPushdownConformanceTest extends UniTest:
       remotes.put(placeholder, (site, fragment))
       placeholder
 
-    private def text(e: Expression): String =
-      e match
-        case i: Identifier =>
-          i.unquotedValue
-        case other =>
-          fail(s"Unexpected expression: ${other}")
+    private def text(e: Expression): String = texts.getOrElse(
+      e,
+      fail(s"Unexpected expression: ${e}")
+    )
 
     def toJSON(p: LogicalPlan): Any =
       if remotes.containsKey(p) then
@@ -314,26 +340,92 @@ class FederationPushdownConformanceTest extends UniTest:
     else
       false
 
-  test("should cut each statement as the model does") {
-    val sourceConnectors = tables.values.filter(_.s("leaf") == "source").map(_.s("connector")).toSet
-    val sites            = FederationSplit.Sites(
-      leafSite = FederationSplit.leafSite(
-        fixture.s("active"),
-        c =>
-          if sourceConnectors.contains(c) then
-            engine
-          else
-            c
-      ),
-      portable = (_, _) => true
-    )
-    // The runner has no semi or anti join node: those are `exists` and `in` subqueries, which
-    // stay on the engine until the runner's pushdown moves them
-    val plans = fixture.list("plans").map(obj).filterNot(p => hasSemiOrAnti(obj(p("pushed"))))
+  private val sites = FederationSplit.Sites(
+    leafSite = FederationSplit.leafSite(
+      fixture.s("active"),
+      c =>
+        if tables.values.exists(t => t.s("leaf") == "source" && t.s("connector") == c) then
+          engine
+        else
+          c
+    ),
+    portable = (_, _, _) => true
+  )
+
+  // The runner has no semi or anti join node: those are `exists` and `in` subqueries, whose
+  // neighboring conjuncts already filter their left input
+  private def runnerPlans = fixture
+    .list("plans")
+    .map(obj)
+    .filterNot(p => hasSemiOrAnti(obj(p("plan"))))
+
+  test("should move each conjunct over a join to the side the model does") {
+    fixture
+      .list("joins")
+      .map(obj)
+      .foreach { c =>
+        val replay = Replay()
+        val l      = replay.toPlan(Map("scan" -> JSONString("l")))
+        val r      = replay.toPlan(Map("scan" -> JSONString("r")))
+        val where  = replay.cond(c.s("where"))
+        c.s("kind") match
+          case kind @ ("inner" | "left") =>
+            val join = Join(
+              if kind == "inner" then
+                JoinType.InnerJoin
+              else
+                JoinType.LeftOuterJoin
+              ,
+              l,
+              r,
+              JoinOn(replay.cond(c.s("on")), Span.NoSpan),
+              asof = false,
+              Span.NoSpan
+            )
+            val side =
+              FederationPushdown.side(join, where) match
+                case FederationPushdown.Side.Left =>
+                  "left"
+                case FederationPushdown.Side.Right =>
+                  "right"
+                case FederationPushdown.Side.Above =>
+                  "above"
+            side shouldBe c.s("side")
+          case _ =>
+            // A semi or anti join keeps the left input's columns only, so a conjunct over it
+            // reads the left input: the runner's filter next to the subquery is already there
+            c.s("side") shouldBe "left"
+            FederationPushdown.side(
+              Join(
+                JoinType.InnerJoin,
+                l,
+                r,
+                JoinOn(replay.cond(c.s("on")), Span.NoSpan),
+                false,
+                Span.NoSpan
+              ),
+              where
+            ) shouldBe FederationPushdown.Side.Left
+        end match
+      }
+  }
+
+  test("should push each statement's filters as the model does") {
+    val plans = runnerPlans
     plans.size shouldBe 10
     plans.foreach { p =>
       val replay = Replay()
-      val pushed = replay.toPlan(obj(p("pushed")))
+      val pushed = FederationPushdown.pushFilters(replay.toPlan(obj(p("plan"))))
+      replay.toJSON(pushed) shouldBe plain(p("pushed"))
+    }
+  }
+
+  test("should cut each statement as the model does") {
+    val plans = runnerPlans
+    plans.size shouldBe 10
+    plans.foreach { p =>
+      val replay = Replay()
+      val pushed = FederationPushdown.pushFilters(replay.toPlan(obj(p("plan"))))
       val label  =
         FederationSplit.label(pushed, sites) match
           case FederationSplit.Label.Site(s) =>

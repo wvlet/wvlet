@@ -41,11 +41,13 @@ import java.math.BigDecimal as JBigDecimal
   * in-memory database), and `region` in an L-Store database imported on the engine. Every case runs
   * with the engine active and with `facts` active.
   *
-  * To rerun the suite with a federation toggle off, extend this class passing a `profileOf` that
-  * turns it off; `wvlet` and `oracle` must stay the profile's engine and oracle connectors
+  * To rerun the suite with a federation toggle off, extend this class passing `options` that turn
+  * it off. A `profileOf` may change the profile; `wvlet` and `oracle` must stay its engine and
+  * oracle connectors
   */
 abstract class FederationConformanceSuite(
-    profileOf: Seq[ConnectorConfig] => Profile = FederationConformance.defaultProfile
+    profileOf: Seq[ConnectorConfig] => Profile = FederationConformance.defaultProfile,
+    options: FederationOptions = FederationOptions()
 ) extends UniTest:
   import FederationConformance.*
 
@@ -58,8 +60,9 @@ abstract class FederationConformanceSuite(
   private val profile  = profileOf(connectors)
   private val provider = ConnectorProvider(workEnv)
   private val executor = QueryExecutor(provider, profile, workEnv)
-  private val threads  = ThreadManager()
-  private val runner   = WvletScriptRunner(
+  executor.setFederationOptions(options)
+  private val threads = ThreadManager()
+  private val runner  = WvletScriptRunner(
     workEnv,
     WvletScriptRunnerConfig(
       interactive = false,
@@ -353,10 +356,94 @@ abstract class FederationConformanceSuite(
     }
   }
 
+  /** The SQL of each part of a federated query's `explain`, by its connector */
+  private def partsOf(q: String): Seq[(String, String)] = explain(q)
+    .split("-- part ")
+    .toSeq
+    .drop(1)
+    .map { p =>
+      p.takeWhile(_ != ':').split(" on ").last -> p.dropWhile(_ != '\n').trim
+    }
+
+  private def on(o: FederationOption): Boolean = options.isEnabled(o)
+
+  test("should push filters, columns, and limits of TPC-H queries into their parts") {
+    def partsOfQuery(name: String) = partsOf(qualified(tpchQueries.find(_._1 == name).get._2))
+    def part(parts: Seq[(String, String)], table: String): String = parts
+      .collectFirst {
+        case (_, sql) if sql.contains(s"from memory.main.${table}") =>
+          sql
+      }
+      .getOrElse(fail(s"No part reads ${table}: ${parts}"))
+    val q3      = partsOfQuery("q3")
+    val q5      = partsOfQuery("q5")
+    val q10     = partsOfQuery("q10")
+    val filters = Seq(
+      (q3, "customer", "c_mktsegment = 'BUILDING'"),
+      (q3, "orders", "o_orderdate < cast('1995-03-15' as date)"),
+      (q3, "lineitem", "l_shipdate > cast('1995-03-15' as date)"),
+      (q5, "orders", "o_orderdate >= cast('1994-01-01' as date)"),
+      (q10, "orders", "o_orderdate < cast('1994-01-01' as date)"),
+      (q10, "lineitem", "l_returnflag = 'R'")
+    )
+    filters.foreach { (parts, table, filter) =>
+      if on(FederationOption.FilterPushdown) then
+        part(parts, table) shouldContain filter
+      else
+        part(parts, table) shouldNotContain "where"
+    }
+    val columns = Seq(
+      (q3, "lineitem", "select l_orderkey, l_extendedprice, l_discount"),
+      (q3, "customer", "select c_custkey"),
+      (q5, "nation", "select n_nationkey, n_name, n_regionkey"),
+      (
+        q10,
+        "customer",
+        "select c_custkey, c_name, c_address, c_nationkey, c_phone, c_acctbal, c_comment"
+      )
+    )
+    // With filters on the engine, a part also returns the columns they read
+    columns.foreach { (parts, table, select) =>
+      if on(FederationOption.ColumnPruning) then
+        part(parts, table) shouldContain select
+      else
+        part(parts, table) shouldContain "select *"
+    }
+    // q3 and q10 limit a cross-connector aggregation, which stays on the engine
+    (q3 ++ q10).foreach((_, sql) => sql shouldNotContain "limit")
+    val limited =
+      """from { from facts.orders limit 5 } as o
+        |join dims.customer as c on o.o_custkey = c.c_custkey
+        |select o.o_orderkey, c.c_name""".stripMargin
+    if on(FederationOption.LimitPushdown) then
+      part(partsOf(limited), "orders") shouldContain "limit 5"
+    else
+      part(partsOf(limited), "orders") shouldNotContain "limit"
+    rowsOf(limited).rows.size shouldBe 5
+  }
+
 end FederationConformanceSuite
 
 /** The suite with every federation option at its default */
 class FederationConformanceTest extends FederationConformanceSuite()
+
+/** The suite with filters staying on the engine */
+class FederationConformanceNoFilterPushdownTest
+    extends FederationConformanceSuite(options =
+      FederationOptions().withDisabled(FederationOption.FilterPushdown)
+    )
+
+/** The suite with every column of each part read */
+class FederationConformanceNoColumnPruningTest
+    extends FederationConformanceSuite(options =
+      FederationOptions().withDisabled(FederationOption.ColumnPruning)
+    )
+
+/** The suite with limits staying on the engine */
+class FederationConformanceNoLimitPushdownTest
+    extends FederationConformanceSuite(options =
+      FederationOptions().withDisabled(FederationOption.LimitPushdown)
+    )
 
 object FederationConformance:
   val dataDir: String = java.io.File("spec/tpch/data").getAbsolutePath
