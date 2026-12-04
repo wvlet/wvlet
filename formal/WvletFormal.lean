@@ -61,3 +61,6 @@ import WvletFormal.WindowFilter.Rule
 import WvletFormal.LogCatalog.Visibility
 import WvletFormal.LogCatalog.Commit
 import WvletFormal.LogCatalog.Traces
+import WvletFormal.Federation.Split
+import WvletFormal.Federation.Cut
+import WvletFormal.Federation.Traces
