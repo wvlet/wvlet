@@ -34,7 +34,6 @@ final class QueryToken private (private val parent: QueryToken):
   @volatile
   private var interrupted = false
 
-  // Run when this query is cancelled, e.g. to stop the remote queries its scans wait on
   private val cancelHooks = scala.collection.mutable.LinkedHashSet.empty[() => Unit]
 
   /** Stop the query because it was cancelled */

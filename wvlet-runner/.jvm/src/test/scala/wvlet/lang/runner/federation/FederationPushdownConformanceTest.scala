@@ -325,7 +325,6 @@ class FederationPushdownConformanceTest extends UniTest:
           else
             c
       ),
-      // The fixture's conditions are all portable
       portable = (_, _) => true
     )
     // The runner has no semi or anti join node: those are `exists` and `in` subqueries, which

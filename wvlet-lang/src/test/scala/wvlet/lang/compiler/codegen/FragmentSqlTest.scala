@@ -86,7 +86,6 @@ class FragmentSqlTest extends UniTest:
       connectorName = Some("td"),
       pin = Some(TablePin.AtVersion(120))
     )
-    // Compiled for the wvlet engine, sent to Trino
     GenSQL.generateFragmentSQL(scan, DBType.Trino) shouldContain
       "from iceberg.sales.orders FOR VERSION AS OF 120"
     List(DBType.DuckDB, DBType.Snowflake).foreach { d =>

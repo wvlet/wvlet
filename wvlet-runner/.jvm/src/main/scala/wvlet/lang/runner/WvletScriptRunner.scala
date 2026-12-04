@@ -134,7 +134,6 @@ class WvletScriptRunner(
 
   end compiler
 
-  // A statement leaving its connector is compiled again for the dialect of the site that runs it
   queryExecutor.setRecompiler { (unit, dbType, context) =>
     val text    = unit.sourceFile.getContentAsString
     val newUnit =

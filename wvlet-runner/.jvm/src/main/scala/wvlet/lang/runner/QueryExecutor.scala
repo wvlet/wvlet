@@ -701,7 +701,6 @@ class QueryExecutor(
 
   end writeSummaryTable
 
-  // ---- Federated statements: where a statement runs, and its remote parts
 
   /**
     * Compiles a statement's unit again for another SQL dialect, returning the new unit and its
@@ -718,7 +717,6 @@ class QueryExecutor(
     .connectors
     .find(_.name == name)
 
-  // The in-process engine that runs the engine's site: the profile's, or the default one
   private def engineConfig: ConnectorConfig = defaultProfile
     .connectors
     .find(WvletEngineSession.isInProcess)
@@ -769,11 +767,8 @@ class QueryExecutor(
 
   /** Where a statement runs */
   private enum Placement:
-    // On the active connector, as before federation
     case Active
-    // Whole on another site (R2)
     case Whole(site: String)
-    // Split into remote parts, joined on the wvlet engine (R3)
     case Federated
 
   private def placementOf(plan: LogicalPlan): Placement =
@@ -810,7 +805,6 @@ class QueryExecutor(
     portable = (_, _) => false
   )
 
-  // Run `body` with `site` as the active connector
   private def onSite[A](site: String)(body: => A): A =
     val saved = activeEngine
     activeEngine =
@@ -852,7 +846,6 @@ class QueryExecutor(
           find(ExecutionPlanner.plan(newUnit, newContext)).map(_ -> newContext)
         }
         .getOrElse {
-          // Without a recompiler (an executor used without a script runner), run it as compiled
           debug(s"Running a statement compiled for ${context.dbType} on ${dbType}")
           (plan, context)
         }
@@ -1000,7 +993,6 @@ class QueryExecutor(
         val (plan, ctx) = forDialect(plan0, DBType.Wvlet)
         executeFederated(plan)(using ctx)
 
-  // Run a statement on the active connector, copying source-connector tables into it
   private def executeOnActive(plan0: LogicalPlan)(using context: Context): QueryResult =
     val (plan, stagedTables) = stageSourceTables(plan0)
     try executeQueryPlan(plan)

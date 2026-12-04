@@ -291,7 +291,6 @@ class TrinoFragmentSource(
       .batches()
       .filter(_.rows.nonEmpty)
       .map(page => StringRows.toBatch(schema, page.rows.map(_.values)))
-    // Closing a Trino query handle cancels the query on the server
     OpenedFragment(batches, handle, () => handle.close())
 
 end TrinoFragmentSource
