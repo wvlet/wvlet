@@ -13,7 +13,7 @@
   "dependencies": {
     "@duckdb/duckdb-wasm": "^1.32.0",
     "apache-arrow": "^21.2.0",
-    "koffi": "^3.3.4",
+    "koffi": "^3.4.0",
     "monaco-editor": "^0.58.0",
     "rollup": "^4.69.1"
   },
