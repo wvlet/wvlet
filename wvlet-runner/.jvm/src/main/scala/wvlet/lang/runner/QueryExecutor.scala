@@ -1004,7 +1004,11 @@ class QueryExecutor(
       )
     }
     inline
-      .orElse(evaluated.flatMap(rows => staging.map(s => copyInput(m, site, s, r, rows))))
+      .orElse(
+        evaluated
+          .filter(_.size <= copyMax)
+          .flatMap(rows => staging.map(s => copyInput(m, site, s, r, rows)))
+      )
       .getOrElse {
         val counted = evaluated
           .map(_.size.toLong)
@@ -1058,21 +1062,8 @@ class QueryExecutor(
 
   /** The rows a temporary copy on `site` may hold: its connector's `copyMaxRows` */
   private def copyMaxRows(site: String): Int =
-    connectorConfig(site).flatMap(_.properties.get("copyMaxRows")) match
-      case Some(v) =>
-        Try(v.toString.toDouble.toLong)
-          .toOption
-          .filter(_ >= 0)
-          .map(n => math.min(n, Int.MaxValue - 1L).toInt)
-          .getOrElse(
-            throw StatusCode
-              .INVALID_ARGUMENT
-              .newException(
-                s"copyMaxRows of connector '${site}' must be a non-negative number: ${v}"
-              )
-          )
-      case None =>
-        PinnedCopies.DefaultMaxRows
+    // One more row is read to tell whether an input fits
+    math.min(connectorLimit(site, "copyMaxRows", PinnedCopies.DefaultMaxRows), Int.MaxValue - 1)
 
   /**
     * Temporary copies (connector site, table) created by the running statement, dropped at its end
@@ -1130,9 +1121,8 @@ class QueryExecutor(
 
   /** Stop a copy between batches when the statement was cancelled */
   private def checkCancelled(): Unit =
-    QueryCancel.check()
-    val token = wvlet.lang.engine.exec.QueryToken.current
-    if Thread.currentThread().isInterrupted || (token != null && token.isCancelled) then
+    wvlet.lang.engine.exec.QueryToken.check()
+    if Thread.currentThread().isInterrupted then
       throw QueryCancel.cancelled()
 
   /**
@@ -1209,26 +1199,29 @@ class QueryExecutor(
     ok
 
   /** The inline limits of a site: `shipMaxRows` and `shipMaxBytes` of its connector */
-  private def shipLimits(site: String): (Int, Int) =
-    val props = connectorConfig(site).map(_.properties).getOrElse(Map.empty)
-    def limit(key: String, default: Int): Int =
-      props.get(key) match
-        case Some(v) =>
-          Try(v.toString.toDouble.toInt)
-            .toOption
-            .filter(_ >= 0)
-            .getOrElse(
-              throw StatusCode
-                .INVALID_ARGUMENT
-                .newException(s"${key} of connector '${site}' must be a non-negative number: ${v}")
-            )
-        case None =>
-          default
-    (
-      // One more row is read to tell whether an input fits
-      math.min(limit("shipMaxRows", FederationShipping.DefaultMaxRows), Int.MaxValue - 1),
-      limit("shipMaxBytes", FederationShipping.DefaultMaxBytes)
-    )
+  private def shipLimits(site: String): (Int, Int) = (
+    // One more row is read to tell whether an input fits
+    math.min(
+      connectorLimit(site, "shipMaxRows", FederationShipping.DefaultMaxRows),
+      Int.MaxValue - 1
+    ),
+    connectorLimit(site, "shipMaxBytes", FederationShipping.DefaultMaxBytes)
+  )
+
+  /** A non-negative number property of a site's connector, or `default` when unset */
+  private def connectorLimit(site: String, key: String, default: Int): Int =
+    connectorConfig(site).flatMap(_.properties.get(key)) match
+      case Some(v) =>
+        Try(v.toString.toDouble.toInt)
+          .toOption
+          .filter(_ >= 0)
+          .getOrElse(
+            throw StatusCode
+              .INVALID_ARGUMENT
+              .newException(s"${key} of connector '${site}' must be a non-negative number: ${v}")
+          )
+      case None =>
+        default
 
   /**
     * The rows of `input`, evaluated on the engine (reading its remote parts, if any), as inline
