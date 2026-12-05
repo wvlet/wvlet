@@ -184,6 +184,7 @@ class CdpBenchArm(val arm: String, val dbPath: String, val run: CdpRun) extends 
     * them with `cdp_init`, at one version
     */
   def init(): Unit =
+    checkFixture(run)
     val clockFile = Paths.get(s"${dbPath}-clock.csv")
     Files.writeString(
       clockFile,
@@ -192,13 +193,13 @@ class CdpBenchArm(val arm: String, val dbPath: String, val run: CdpRun) extends 
         .map(e => s"${e.epoch},${e.prevCutoff},${e.cutoff}")
         .mkString("epoch,prev_cutoff_sec,cutoff_sec\n", "\n", "\n")
     )
-    def load(file: String, table: String): String =
-      s"from '${Paths.get(run.dataDir, file)}' save to cdp.main.${table}"
+    def load(name: String, table: String): String =
+      s"from '${dataFile(run.dataDir, name)}' save to cdp.main.${table}"
     execute(s"create database '${dbPath}' as cdp")
     step(0, "init")(s"""transaction {
-        |  ${load("customers.csv", "raw_customers")}
-        |  ${load("snapshot_events.csv", "raw_snapshot_events")}
-        |  ${load("stream_events.csv", "raw_stream_events")}
+        |  ${load("customers", "raw_customers")}
+        |  ${load("snapshot_events", "raw_snapshot_events")}
+        |  ${load("stream_events", "raw_stream_events")}
         |  from '${clockFile}' save to cdp.main.clock
         |  ${flowSucceeds("cdp_init")}
         |}""".stripMargin)
@@ -282,6 +283,42 @@ object CdpBenchArm:
   /** The folder of the cdp-bench sources, relative to the repository root */
   val specDir: String = "spec/cdp-bench"
 
+  /**
+    * The file of a dataset table: `<name>.csv`, `<name>.parquet`, or a `<name>` folder of Parquet
+    * files, in that order. CSV and Parquet bind to the same raw tables
+    */
+  def dataFile(dataDir: String, name: String): Path = Seq(s"${name}.csv", s"${name}.parquet", name)
+    .map(Paths.get(dataDir, _))
+    .find(Files.exists(_))
+    .getOrElse(
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(s"cdp-bench dataset ${dataDir} has no ${name} table")
+    )
+
+  /**
+    * Refuse a dataset folder that isn't the run's fixture: its manifest must name the run's fixture
+    * ID, and a folder of Parquet files must have a manifest. A CSV fixture without one is named by
+    * its folder
+    */
+  def checkFixture(run: CdpRun): Unit =
+    val dir = Paths.get(run.dataDir)
+    CdpDataset.readManifest(dir).flatMap(CdpDataset.field(_, "fixture_id")) match
+      case Some(id) if id == run.fixtureId =>
+      case Some(id)                        =>
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(
+            s"cdp-bench dataset ${dir} is fixture ${id}, not the requested ${run.fixtureId}"
+          )
+      case None if Files.exists(dir.resolve("customers.csv")) =>
+      case None                                               =>
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(
+            s"cdp-bench dataset ${dir} has no ${CdpDataset.manifestFile} naming ${run.fixtureId}"
+          )
+
   lazy val flowsText: String = Files.readString(Paths.get(specDir, "flows", "cdp_bench.wv"))
 
   // `run flow` returns one row per stage; the step fails unless every stage succeeded
@@ -323,6 +360,36 @@ object CdpBenchArm:
     windowSec = 60 * 60,
     waitSec = 60 * 60
   )
+
+  /**
+    * A run over a generated dataset: its manifest gives the fixture ID and the origin, and the
+    * clock covers the horizon with epochs of `intervalSec`
+    */
+  def generatedRun(dataDir: Path, intervalSec: Long, windowSec: Long, waitSec: Long): CdpRun =
+    val m = CdpDataset
+      .readManifest(dataDir)
+      .getOrElse(
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(s"cdp-bench dataset ${dataDir} has no ${CdpDataset.manifestFile}")
+      )
+    def f(name: String): String = CdpDataset
+      .field(m, name)
+      .getOrElse(
+        throw StatusCode.INVALID_ARGUMENT.newException(s"manifest of ${dataDir} has no ${name}")
+      )
+    val horizonSec = f("horizon_days").toLong * 86400L
+    CdpRun(
+      fixtureId = f("fixture_id"),
+      dataDir = dataDir.toString,
+      origin = LocalDateTime.parse(f("origin").replace(' ', 'T')),
+      intervalSec = intervalSec,
+      epochs = (horizonSec / intervalSec).toInt,
+      windowSec = windowSec,
+      waitSec = waitSec
+    )
+
+  end generatedRun
 
   /** A fresh database folder under target/ for one arm of one run */
   def newDbPath(runId: String, arm: String): String =
