@@ -17,9 +17,18 @@ transactions in batches 2 and 3 from six operations, after `create a` in batch 1
 `mayMatch_sound`) over a grid of a file's row count, its statistics of column 0 (none, or each
 choice of unknown or known min and max, and of no or all nulls), and predicates on column 0, alone
 or with a range on column 1 that the file's column 1 statistics exclude.
+
+`entries` are runs of the entry-file model (`Entries.runS`, which `run_vis` proves equal to the
+pointer bookkeeping of `Entries.Tbl`, and `attach_as_add` to the same run with inline files): a
+table created at seq 1, then one operation per seq from 2, each an add, an attach, a retire, a
+retire-all, or a clone that later operations go to. For each step the fixture gives whether it
+applies and the visible file ids after it. `entryPruning` lists `mayMatch` of a pointer over two
+files (`Entries.pointerFile`, proved never to skip a pointer holding a matching row) for each pair
+of the pruning grid's statistics and each range on column 0.
 -/
 import WvletFormal.LogCatalog.Commit
 import WvletFormal.LogCatalog.Pruning
+import WvletFormal.LogCatalog.Entries
 
 namespace Wvlet.LogCatalog.Traces
 
@@ -141,6 +150,71 @@ def pruningJson : Nat × List Pruning.Stat × List Pruning.Range → String
       ("predicate", jarr (p.map fun r => jarr [toString r.col, jopt r.lo, jopt r.hi])),
       ("mayMatch", toString (Pruning.mayMatch f p))]
 
+/-! ### Entry files -/
+
+
+def jentryOp : Entries.Op Unit → String
+  | .add fs => jobj [("op", jstr "add"), ("files", toString fs.length)]
+  | .attach fs => jobj [("op", jstr "attach"), ("files", toString fs.length)]
+  | .retire i => jobj [("op", jstr "retire"), ("file", jarr [toString i.1, toString i.2])]
+  | .retireAll => jobj [("op", jstr "retire_all")]
+  | .clone => jobj [("op", jstr "clone")]
+
+/-- Whether each operation applies, and the visible file ids after it. -/
+def entrySteps : List (Entries.FileId × Unit) → Nat → List (Entries.Op Unit) →
+    List (Bool × List (Entries.FileId × Unit))
+  | _, _, [] => []
+  | s, n, op :: ops =>
+    let ok := op.valid s
+    let s' := if ok then Entries.stepS s n op else s
+    (ok, s') :: entrySteps s' (n + 1) ops
+
+def entryCaseJson (name : String) (ops : List (Entries.Op Unit)) : String :=
+  let steps := entrySteps [] 2 ops
+  jobj [("name", jstr name),
+    ("ops", jarr (ops.map jentryOp)),
+    ("valid", jarr (steps.map fun (ok, _) => toString ok)),
+    ("reads", jarr (steps.map fun (_, s) =>
+      jarr (s.map fun (i, _) => jarr [toString i.1, toString i.2])))]
+
+def files (k : Nat) : List Unit := List.replicate k ()
+
+def entryScenarios : List (String × List (Entries.Op Unit)) :=
+  [("retire one file of a pointer, then all",
+      [.attach (files 3), .retire (2, 1), .retire (2, 1), .retireAll, .attach (files 1)]),
+    ("a clone retires inherited inline and pointer files",
+      [.add (files 2), .attach (files 2), .clone, .retire (2, 0), .retire (3, 1), .retireAll,
+        .add (files 1)]),
+    ("a clone of a clone",
+      [.attach (files 2), .clone, .attach (files 1), .clone, .retire (2, 0), .retire (4, 0),
+        .retireAll]),
+    ("an empty pointer", [.attach [], .add (files 1), .retire (2, 0), .retireAll]),
+    ("retire a file past the pointer's end", [.attach (files 2), .retire (2, 2), .retire (2, 1)])]
+
+/-- Operations at seqs 4..6 after an add (seq 2) and an attach of three files (seq 3). -/
+def entryAlphabet : List (Entries.Op Unit) :=
+  [.add (files 1), .attach (files 2), .retire (2, 0), .retire (3, 1), .retire (3, 3), .retireAll,
+    .clone, .attach []]
+
+def entryGenerated : List (String × List (Entries.Op Unit)) :=
+  entryAlphabet.flatMap fun x => entryAlphabet.flatMap fun y => entryAlphabet.map fun z =>
+    ("generated", [.add (files 1), .attach (files 3), x, y, z])
+
+def entryPruningJson : Option Pruning.Stat × Option Pruning.Stat × Pruning.Range → String
+  | (a, b, r) =>
+    let file := fun (st : Option Pruning.Stat) =>
+      ({ rows := List.replicate 3 [], stats := st.toList } : Pruning.File)
+    let fs := [file a, file b]
+    let jfile := fun (st : Option Pruning.Stat) =>
+      jobj [("rows", "3"), ("stats", jarr (st.toList.map fun s =>
+        jarr [toString s.col, jopt s.min, jopt s.max, toString s.nulls]))]
+    jobj [("files", jarr [jfile a, jfile b]),
+      ("predicate", jarr [jarr [toString r.col, jopt r.lo, jopt r.hi]]),
+      ("mayMatch", toString (Pruning.mayMatch (Entries.pointerFile [0] fs) [r]))]
+
+def entryPruningCases : List (Option Pruning.Stat × Option Pruning.Stat × Pruning.Range) :=
+  statOptions.flatMap fun a => statOptions.flatMap fun b => rangeOptions.map fun r => (a, b, r)
+
 /-- The fixture document. -/
 def fixture : String :=
   let cases := (scenarios ++ generated).map fun (n, b) => caseJson n b
@@ -148,7 +222,12 @@ def fixture : String :=
   "  \"generatedBy\": \"formal: lake exe log-catalog-traces (do not edit by hand)\",\n" ++
   "  \"cases\": [\n" ++ ",\n".intercalate (cases.map ("    " ++ ·)) ++ "\n  ],\n" ++
   "  \"pruning\": [\n" ++
-    ",\n".intercalate (pruningCases.map fun c => "    " ++ pruningJson c) ++ "\n  ]\n" ++
+    ",\n".intercalate (pruningCases.map fun c => "    " ++ pruningJson c) ++ "\n  ],\n" ++
+  "  \"entries\": [\n" ++
+    ",\n".intercalate ((entryScenarios ++ entryGenerated).map fun (n, ops) =>
+      "    " ++ entryCaseJson n ops) ++ "\n  ],\n" ++
+  "  \"entryPruning\": [\n" ++
+    ",\n".intercalate (entryPruningCases.map fun c => "    " ++ entryPruningJson c) ++ "\n  ]\n" ++
   "}\n"
 
 end Wvlet.LogCatalog.Traces
