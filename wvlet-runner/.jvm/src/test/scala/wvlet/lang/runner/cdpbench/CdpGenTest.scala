@@ -200,18 +200,7 @@ class CdpGenTest extends UniTest:
             a.prep(e)
             a.journey(e)
           }
-          val want = CdpBenchTest.outputs(ref, e)
-          arms
-            .tail
-            .foreach { a =>
-              CdpBenchTest
-                .outputs(a, e)
-                .zip(want)
-                .foreach { case ((name, got), (_, w)) =>
-                  if got != w then
-                    fail(s"${a.arm} differs from ${ref.arm} at epoch ${e.epoch} in ${name}")
-                }
-            }
+          CdpBenchTest.assertAgree(ref, arms.tail, e)
           arms.foreach(a => scores += a.identityScore(e.epoch))
         }
       // The run saw the stream's duplicates, late events, journey transitions, and identity links

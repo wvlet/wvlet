@@ -171,7 +171,7 @@ case class CdpStepMetric(
 )
 
 /**
-  * Identity scores of one epoch: ordered key pairs in one component and one person, in one
+  * Identity scores of one epoch: unordered key pairs in one component and one person, in one
   * component, and of one person, over the keys of the identity map
   */
 case class CdpIdentityScore(

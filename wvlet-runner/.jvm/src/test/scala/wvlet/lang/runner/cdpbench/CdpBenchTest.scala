@@ -112,17 +112,8 @@ class CdpBenchTest extends UniTest:
         }
 
         // Every strategy agrees with the reference after every epoch
-        val refOutputs = outputs(ref, e)
-        arms
-          .tail
-          .foreach { a =>
-            outputs(a, e)
-              .zip(refOutputs)
-              .foreach { case ((name, got), (_, want)) =>
-                if got != want then
-                  fail(s"${a.arm} differs from ${ref.arm} at epoch ${e.epoch} in ${name}")
-              }
-          }
+
+        assertAgree(ref, arms.tail, e)
         arms.foreach(a => scores += a.identityScore(e.epoch))
 
         // ... and the reference matches the independently derived expected state
@@ -222,7 +213,7 @@ class CdpBenchTest extends UniTest:
               a.prep(e)
               a.journey(e)
             }
-            outputs(inc, e).map(_._2) shouldBe outputs(ref, e).map(_._2)
+            assertAgree(ref, Seq(inc), e)
           }
         def t(hhmm: String): String = epochSec(s"2026-03-02 ${hhmm}:00").toString
         // c002 entered at 10:00 and opted out at 10:30, so it gets no recovery intent at 11:00
@@ -418,5 +409,32 @@ object CdpBenchTest:
     "recovery_intents" -> recoveryIntents(a),
     "stats"            -> a.stats(e)
   )
+
+  /**
+    * Fail unless every arm's outputs equal the reference's after epoch `e`, naming the first table
+    * and row that differ
+    */
+  def assertAgree(ref: CdpBenchArm, arms: Seq[CdpBenchArm], e: CdpEpoch): Unit =
+    val want = outputs(ref, e)
+    arms.foreach { a =>
+      outputs(a, e)
+        .zip(want)
+        .foreach { case ((name, got), (_, w)) =>
+          if got != w then
+            val (g, r) = (asRows(got), asRows(w))
+            val row    = g.diff(r).headOption.orElse(r.diff(g).headOption)
+            throw AssertionError(
+              s"${a.arm} differs from ${ref.arm} at epoch ${e.epoch} in ${name}: ${g.size} vs ${r
+                  .size} rows, first difference ${row.getOrElse("in order")}"
+            )
+        }
+    }
+
+  private def asRows(v: Any): Seq[Any] =
+    v match
+      case s: Seq[?] =>
+        s
+      case other =>
+        Seq(other)
 
 end CdpBenchTest

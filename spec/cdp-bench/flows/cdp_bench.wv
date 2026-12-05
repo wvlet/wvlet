@@ -127,12 +127,20 @@ model cdp_identity_nodes = {
   concat {
     from cdp.main.customers
     | where email is not null
-    | select 'email' as key_type, email as key_value, 'e:' + email as node
+    | select distinct 'email' as key_type, email as key_value, 'e:' + email as node
   }
   concat {
     from cdp.main.customers
     | where phone is not null
-    | select 'phone' as key_type, phone as key_value, 'p:' + phone as node
+    | select distinct 'phone' as key_type, phone as key_value, 'p:' + phone as node
+  }
+  -- Customers seen in events but missing from the CRM
+  concat {
+    from cdp.main.events as e
+    | left join cdp.main.customers as c on e.customer_id = c.customer_id
+    | where e.customer_id is not null and c.customer_id is null
+    | select distinct 'customer_id' as key_type, e.customer_id as key_value,
+        'c:' + e.customer_id as node
   }
   concat {
     from cdp.main.events
@@ -221,10 +229,15 @@ flow cdp_identity_full = {
 flow cdp_identity_incremental = {
   stage prior = from cdp.main.identity_map
   stage batch = from cdp.main.batch_accepted
-  stage seen_nodes = from batch
+  stage seen_devices = from batch
     | where anonymous_id is not null
     | select distinct 'anonymous_id' as key_type, anonymous_id as key_value,
         'd:' + anonymous_id as node
+  stage seen_customers = from batch
+    | where customer_id is not null
+    | select distinct 'customer_id' as key_type, customer_id as key_value,
+        'c:' + customer_id as node
+  stage seen_nodes = merge seen_devices, seen_customers
   stage new_nodes = from seen_nodes as s
     | left join prior as p on s.node = p.node
     | where p.node is null
@@ -416,9 +429,9 @@ flow cdp_journey(epoch: int, cutoff: long, wait_sec: long) = {
 -- after entry (resolved through identity) exits as `purchased`, else an unsubscribe exits as
 -- `opted_out`. When the first wait ends, a customer with push consent gets a `push` intent and
 -- the others an `email` intent, and waits again; when the second wait ends, a `final_email`
--- intent completes the journey. Frequency cap: an intent is `suppressed` when the customer was
--- sent cap_count intents by either journey in (cutoff - cap_sec, cutoff]; the customer advances
--- either way. Runs after cdp_journey, so the cap sees that journey's intents of this epoch.
+-- intent completes the journey. Frequency cap on this journey's intents: one is `suppressed` when
+-- the customer was sent cap_count intents by either journey in (cutoff - cap_sec, cutoff]; the
+-- customer advances either way. The cohort journey's reminders count but aren't capped. Runs after cdp_journey, so the cap sees that journey's intents of this epoch.
 flow cdp_recovery(epoch: int, cutoff: long, wait_sec: long, cap_sec: long, cap_count: long) = {
   stage prior = from cdp.main.recovery_state
   stage active = from prior
