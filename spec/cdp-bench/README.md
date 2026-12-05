@@ -11,12 +11,12 @@ cdp-bench is a customer-data application benchmark for Wvlet: synthetic profiles
 
 ## Dataset schema
 
-Every dataset, tiny or generated, has the same tables with the same columns. The tiny fixture stores them as CSV files; generated datasets will store them as Parquet with a manifest, and the driver binds either to the same raw tables. Times are UTC `yyyy-MM-dd HH:mm:ss`; empty fields are null.
+Every dataset, tiny or generated, has the same tables with the same columns. The tiny fixture stores them as CSV files; generated datasets store them as folders of Parquet files with a manifest, and the driver binds either to the same raw tables (`<table>.csv`, `<table>.parquet`, or a `<table>/` folder, in that order). Times are UTC `yyyy-MM-dd HH:mm:ss`; empty fields are null.
 
 - `customers.csv`: known customers from a CRM: `customer_id`, `email`, `phone`, `country`, `time_zone`, `signup_channel`, `lifecycle_stage`, `email_opt_in`, `push_opt_in`, `created_at`.
 - `snapshot_events.csv`: the history before the run, already sealed.
 - `stream_events.csv`: the arrivals during the run, in any order. Each row is one delivery: a retry repeats the row with a later `received_at`.
-- Event columns: `event_id`, `anonymous_id` (a cookie or device id), `customer_id` (null until the visitor logs in), `session_id`, `source` (`web`, `ios`, `android`, `email`, …), `event_type` (`page_view`, `add_to_cart`, `purchase`, `login`, `email_click`, …), `product_id`, `amount`, `currency`, `event_time`, `received_at`.
+- Event columns: `event_id`, `anonymous_id` (a cookie or device id), `customer_id` (null until the visitor logs in), `session_id`, `source` (`web`, `ios`, `android`, `email`, …), `event_type` (`page_view`, `product_view`, `add_to_cart`, `checkout`, `purchase`, `login`, `email_send`, `email_open`, `email_click`, `email_unsubscribe`, `push_send`, `push_open`), `product_id`, `amount`, `currency`, `event_time`, `received_at`.
 
 The clock isn't part of a dataset: the driver generates it from the run's origin, interval, and number of epochs, so one stream replays at any interval.
 
@@ -24,6 +24,46 @@ The clock isn't part of a dataset: the driver generates it from the run's origin
 
 - Six customers (`c001`–`c006`) and seven devices, one of them anonymous until it logs in; six snapshot events and sixteen stream deliveries over 09:00–12:00 on 2026-03-02.
 - The stream holds a retry within an epoch (`e101` at 09:06 and 09:20), a replay in a later epoch (`e101` at 09:40), a late mobile event (`e106`, event time 09:29:40, received in epoch 2), an anonymous cart (`e112`) whose device logs in later (`e113`), an email click, an empty tick (epoch 3), and an arrival after the horizon (`e111` at 12:05).
+
+## Generated datasets
+
+The generator (`CdpGen`, test scope next to the harness) writes datasets of any scale in the same schema. Data folders are generated, never committed.
+
+- Generate: `WVLET_CDP_BENCH_SF=1 ./sbt "runnerJVM/testOnly *CdpBenchGenerate"` writes `target/cdp-bench-sf1/`, or `<root>/cdp-bench-sf1/` with `WVLET_CDP_BENCH_ROOT=<root>` (bench hosts). Without `WVLET_CDP_BENCH_SF` the class does nothing. Optional: `WVLET_CDP_BENCH_SEED` (default 1), `WVLET_CDP_BENCH_RATE` (behavioural events per day), `WVLET_CDP_BENCH_HORIZON_DAYS` (default 7).
+- Layout: `customers/`, `snapshot_events/`, `stream_events/`, and `truth/identities/`, each a folder of Parquet files (one per block of 10K people), plus `manifest.json`.
+- Fixture ID: `cdp-bench-sf<n>@g<generator version>-s<seed>`, with `-r<events per day>` and `-h<days>` when those aren't the defaults. Any change to generated values bumps the generator version. The harness refuses a folder whose manifest names another fixture, and a Parquet folder without a manifest. `CdpGenTest` pins the row counts and checksum of the CI dataset.
+- Manifest: the fixture ID and parameters, row counts, a SHA-256 checksum of all rows, the outage windows, observed statistics, and the target statistics with their sources.
+- Determinism: each person draws from a random stream seeded by (seed, person); outages and campaigns from streams seeded by the seed alone. A range of people generated alone equals the same range of a whole run, and values don't depend on the machine (SplitMix64, `StrictMath`).
+- Scale: sf1 is 1M people and about 10M historical events (7 behavioural events per person over 90 days, plus messages); sf10 and sf100 are proportional. The default arrival rate is the history's daily rate; it is a separate parameter, so a run can use a denser stream than the snapshot's scale.
+- CI generates only 100 people (`sf0.0001`, 300 events per day) to files and runs them through both arms; it checks calibration targets on 10K people generated in memory.
+
+### Model
+
+- People: 70% are known customers with a CRM record, an email (90%), and a phone (50%); the rest stay anonymous. Each person has one to three devices (`web`, `ios`, `android`) with stable anonymous ids. A device is anonymous until it logs in: its first session after its login time starts with a `login` event, and later events carry the customer id. Further devices log in weeks after sign-up, so some log in during the horizon.
+- Activity: a lognormal weight per person (mean 1, sigma 1.2), so most people are quiet and a few are very active. Sessions follow a daily cycle in the person's local time and are busier at weekends.
+- Sessions: a landing `page_view`, product views (Zipf popularity over 20K products), then `add_to_cart` → `checkout` → `purchase` with the funnel rates below. Purchases carry an amount in the market's currency.
+- Messages: a weekly email campaign to opted-in customers (`email_send`, `email_open`, `email_click`, `email_unsubscribe`, which ends later sends) and a weekly push campaign to a mobile device of customers with push consent (`push_send`, `push_open`).
+- Arrivals: each delivery arrives at event time + a delay, never at a clock time. 90% of deliveries arrive within a minute, 9% within 30 minutes, and 1% within hours; 12% of mobile sessions upload as one batch 1–12 hours after the session. 1.2% of events are retried (a quarter of those twice). Three outage windows per week (20–120 minutes) hold deliveries back and release them in a burst after the window, which gives empty ticks and a backlog at small intervals. History events that arrive after the origin are late stream events.
+- Horizon: 7 days from Monday 2026-03-02 00:00 UTC by default; the snapshot holds the 90 days before it, already sealed.
+
+### Targets
+
+The manifest lists each target with its tolerance and source; `CdpGenTest` checks them. Published figures are aggregates cited by the numbers they report; no rows of any dataset were read or copied, and nothing is downloaded. The rest are stated assumptions of this model.
+
+| Statistic | Target | Source |
+| --- | --- | --- |
+| Sessions with an add-to-cart | 7% | [Littledata](https://www.littledata.io/average-website-performance) (7.6% median), [Dynamic Yield via Smart Insights](https://www.smartinsights.com/ecommerce/ecommerce-analytics/ecommerce-conversion-rates/) (6.8%) |
+| Carts that purchase | 30% | [Baymard Institute](https://baymard.com/lists/cart-abandonment-rate): 70.22% average cart abandonment |
+| Checkouts that purchase | 46% | Littledata: 46% median checkout completion |
+| Session conversion | 2.1% | Littledata (1.4% median), Dynamic Yield (2.9%) |
+| Email open / click / unsubscribe per send | 35.6% / 2.6% / 0.22% | [Mailchimp benchmarks](https://mailchimp.com/resources/email-marketing-benchmarks/), all industries |
+| Push opt-in / direct open | 50% / 3.2% | [Airship 2025 benchmarks](https://growth.airship.com/rs/313-QPJ-195/images/Airship-2025-Push-Notification-Benchmarks-EN.pdf): medians 49–60% and 3.1–3.4% |
+| Known customers, email opt-in | 70%, 60% | assumption |
+| Anonymous-only active people | 25% | assumption |
+| Snapshot events per person | 10 | the sf1 scale (10M events) |
+| Events of the most active 10% | 45% | assumption (heavy-tailed activity) |
+| Delays within 1 / 30 minutes, mobile batches | 83% / 92%, 5% | assumption |
+| Duplicate deliveries | 1.5% | assumption |
 
 ## Run parameters
 

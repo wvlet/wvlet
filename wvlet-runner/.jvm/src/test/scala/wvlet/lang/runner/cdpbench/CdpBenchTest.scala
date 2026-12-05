@@ -16,6 +16,9 @@ package wvlet.lang.runner.cdpbench
 import wvlet.lang.api.WvletLangException
 import wvlet.uni.test.UniTest
 
+import java.nio.file.Files
+import java.nio.file.Paths
+
 /**
   * The cdp-bench tiny fixture (spec/cdp-bench/tiny-v2) through its Flows: each epoch's prep and
   * journey commit at one L-Store version, the incremental and full-recompute arms agree after every
@@ -99,10 +102,10 @@ class CdpBenchTest extends UniTest:
 
   private def expectedStats(epoch: Int): Seq[String] = expected("stats.csv", epoch).head
 
-  test("run every epoch in both arms, agree after each epoch, and match the expected state") {
-    val runId = newRunId("tiny")
-    withArm(runId, "incremental") { inc =>
-      withArm(runId, "full") { full =>
+  // Every epoch in both arms: they agree after each epoch and match the expected state
+  private def runAndCheck(run: CdpRun, runId: String): Unit =
+    withArm(runId, "incremental", run) { inc =>
+      withArm(runId, "full", run) { full =>
         inc.init()
         full.init()
         val prepVersions    = Map.newBuilder[Int, Long]
@@ -152,10 +155,31 @@ class CdpBenchTest extends UniTest:
           .map(_.head.toLong)
           .sorted shouldBe vJourney.values.toSeq.sorted
 
-        val path = writeMetrics(runId, tinyRun, inc.metrics.toSeq ++ full.metrics.toSeq)
+        val path = writeMetrics(runId, run, inc.metrics.toSeq ++ full.metrics.toSeq)
         info(s"cdp-bench step metrics: ${path}")
       }
     }
+
+  test("run every epoch in both arms, agree after each epoch, and match the expected state") {
+    runAndCheck(tinyRun, newRunId("tiny"))
+  }
+
+  test("bind a Parquet copy of the tiny fixture to the same raw tables") {
+    val runId = newRunId("tiny-parquet")
+    val dir   = Paths.get("target", "cdp-bench", runId, "tiny-v2-parquet")
+    Files.createDirectories(dir)
+    withArm(s"${runId}-convert", "incremental") { a =>
+      Seq("customers", "snapshot_events", "stream_events").foreach { t =>
+        a.execute(s"from '${tinyRun.dataDir}/${t}.csv' save to '${dir}/${t}.parquet'")
+      }
+    }
+    // A Parquet folder needs a manifest naming the fixture
+    intercept[WvletLangException] {
+      checkFixture(tinyRun.withDataDir(dir.toString))
+    }.getMessage shouldContain "manifest.json"
+    Files.writeString(dir.resolve("manifest.json"), s"""{ "fixture_id": "${tinyRun.fixtureId}" }""")
+    dataFile(dir.toString, "customers").toString shouldContain ".parquet"
+    runAndCheck(tinyRun.withDataDir(dir.toString), runId)
   }
 
   test("an empty tick expires waits and emits intents") {
