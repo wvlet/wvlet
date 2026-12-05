@@ -24,8 +24,10 @@ import java.time.LocalDate
 
 /**
   * The catalog's own relations, queryable as `system.<name>` (`prod.system.<name>` for an attached
-  * database): `tables`, `columns`, `partitions`, `snapshots`, and `commits`, read at one catalog
-  * version, and the view `partition_stats` of the column statistics of each data file
+  * database): `tables`, `columns`, `partitions`, `entry_files`, `snapshots`, and `commits`, read at
+  * one catalog version, and the views `partition_stats` and `entry_stats` of the column statistics
+  * of each data file and each entry file. `partitions` lists every data file, inline or in an entry
+  * file
   */
 object LogSystemTables:
   private def schemaOf(columns: (String, PType)*): Schema = Schema(
@@ -65,6 +67,26 @@ object LogSystemTables:
       schemaOf(
         "table_id"    -> PType.Str,
         "file_id"     -> PType.Str,
+        "column_id"   -> PType.Int64,
+        "column_name" -> PType.Str,
+        "min"         -> PType.Str,
+        "max"         -> PType.Str,
+        "nulls"       -> PType.Int64
+      ),
+    "entry_files" ->
+      schemaOf(
+        "table_id"       -> PType.Str,
+        "entry_id"       -> PType.Str,
+        "path"           -> PType.Str,
+        "files"          -> PType.Int64,
+        "rows"           -> PType.Int64,
+        "schema_version" -> PType.Int64,
+        "checksum"       -> PType.Int64
+      ),
+    "entry_stats" ->
+      schemaOf(
+        "table_id"    -> PType.Str,
+        "entry_id"    -> PType.Str,
         "column_id"   -> PType.Int64,
         "column_name" -> PType.Str,
         "min"         -> PType.Str,
@@ -125,7 +147,38 @@ object LogSystemTables:
               }
               .toSeq
           case "partition_stats" =>
-            partitionStats(view)
+            statsRows(
+              view,
+              view
+                .partitions
+                .map { case ((t, f), p) =>
+                  (t, f.toString, p.file.stats)
+                }
+            )
+          case "entry_files" =>
+            view
+              .entries
+              .map { case ((t, ptr), e) =>
+                Seq(
+                  t.toString,
+                  ptr.toString,
+                  e.entries.path,
+                  e.entries.count.toLong,
+                  e.entries.rows,
+                  e.schemaVersion.toLong,
+                  e.entries.checksum
+                )
+              }
+              .toSeq
+          case "entry_stats" =>
+            statsRows(
+              view,
+              view
+                .entries
+                .map { case ((t, ptr), e) =>
+                  (t, ptr.toString, e.entries.stats)
+                }
+            )
           case "snapshots" =>
             view.snapshots.map((n, s) => Seq(n, s.table.map(_.toString).orNull, s.seq)).toSeq
           case _ =>
@@ -201,9 +254,12 @@ object LogSystemTables:
         else
           "update"
 
-  // One row per data file and column with statistics; a column's name and type are those of the
-  // latest schema version holding it
-  private def partitionStats(view: CatalogView): Seq[Seq[Any]] =
+  // One row per file and column with statistics; a column's name and type are those of the latest
+  // schema version holding it
+  private def statsRows(
+      view: CatalogView,
+      files: Iterator[(LogId, String, Seq[ColumnStats])]
+  ): Seq[Seq[Any]] =
     val columns =
       view
         .allColumns
@@ -215,16 +271,13 @@ object LogSystemTables:
           (t, id) -> c
         }
         .toMap
-    view
-      .partitions
-      .flatMap { case ((t, file), p) =>
-        p.file
-          .stats
-          .map { s =>
+    files
+      .flatMap { (t, file, stats) =>
+        stats.map { s =>
             val c = columns.get((t, s.columnId))
             Seq(
               t.toString,
-              file.toString,
+              file,
               s.columnId.toLong,
               c.map(_.name).orNull,
               display(s.min, c.map(_.dataType)),
@@ -235,7 +288,7 @@ object LogSystemTables:
       }
       .toSeq
 
-  end partitionStats
+  end statsRows
 
   // A statistic as text in the column's type: dates and timestamps as such, decimals scaled
   private def display(v: LogValue, dataType: Option[String]): String =

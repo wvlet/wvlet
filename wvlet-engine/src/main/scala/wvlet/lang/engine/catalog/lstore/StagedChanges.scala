@@ -84,7 +84,7 @@ class StagedChanges private (
     val from   = ops.size
     val staged = newOps.map(refs)
     val trial  = overlayState.fork()
-    CatalogSemantics.applyOps(trial, provisionalSeq, 0, staged, from) match
+    applyChecked(trial, staged, from) match
       case Some(reason) =>
         throw StatusCode.INVALID_ARGUMENT.newException(s"Can't stage: ${reason}")
       case None =>
@@ -110,6 +110,8 @@ class StagedChanges private (
         SetSchema(ref(t), v, cols)
       case AddFiles(t, v, files) =>
         AddFiles(ref(t), v, files)
+      case AttachEntries(t, v, e) =>
+        AttachEntries(ref(t), v, e)
       case RetireFiles(t, files) =>
         RetireFiles(ref(t), files.map(ref))
       case RetireAll(t) =>
@@ -120,6 +122,50 @@ class StagedChanges private (
         CloneTable(name, ref(parent), forkSeq)
       case SetProperties(t, props) =>
         SetProperties(ref(t), props)
+
+  /**
+    * The name an entry file of table `t` (a reference) records: its id, or `<tx_id>.<op>` for a
+    * table this changeset creates
+    */
+  def entriesTable(t: LogId): String =
+    if t.isRelative then
+      s"${txId}.${t.ord}"
+    else
+      t.toString
+
+  // Reads the entry file of an AttachEntries at submit: its checksum and footer must match the
+  // pointer. Commit and replay check only what needs no read
+  private def checkEntries(store: CatalogReader, op: CatalogOp): Unit =
+    op match
+      case AttachEntries(t, version, e) =>
+        val columns = store
+          .columns(overlayId(t), version)
+          .map((id, c) => id -> LogWarehouse.ptypeOf(c.dataType))
+        val bytes = catalog
+          .database
+          .read(e.path)
+          .getOrElse(
+            throw StatusCode.INVALID_ARGUMENT.newException(s"Entry file ${e.path} doesn't exist")
+          )
+        EntryFiles
+          .check(bytes, e, entriesTable(t), version, columns)
+          .foreach(reason => throw StatusCode.INVALID_ARGUMENT.newException(s"Can't stage: ${reason}"))
+      case _ =>
+        ()
+
+  // Applies `staged` as operations `from`, ... in turn, reading an entry file against the state the
+  // operations before it left
+  private def applyChecked(store: Overlay, staged: Seq[CatalogOp], from: Int): Option[String] =
+    staged
+      .zipWithIndex
+      .iterator
+      .map { (op, i) =>
+        checkEntries(store, op)
+        CatalogSemantics.applyOps(store, provisionalSeq, 0, Seq(op), from + i)
+      }
+      .collectFirst { case Some(reason) =>
+        reason
+      }
 
   private def refs(c: CatalogCondition): CatalogCondition =
     c match
@@ -196,8 +242,7 @@ class StagedChanges private (
       close()
 
   private def restore(staged: Seq[CatalogOp], conds: Seq[CatalogCondition]): Unit =
-    CatalogSemantics
-      .applyOps(overlayState, provisionalSeq, 0, staged, 0)
+    applyChecked(overlayState, staged, 0)
       .foreach(reason =>
         throw StatusCode.UNEXPECTED_STATE.newException(s"Staged changes ${txId} fail: ${reason}")
       )

@@ -65,12 +65,16 @@ class LogPart(name: String, path: String) extends ParquetSource(name, path) with
   * staged changes.
   *
   * The warehouse works on one branch of the database, `main` at first ([[useBranch]]).
+  *
+  * A statement writing more than `entryFileThreshold` data files to a table lists them in an entry
+  * file under `entries/<table_id>/` with one `AttachEntries` pointer, instead of inline rows.
   */
 class LogWarehouse(
     val root: String,
     opened: LogCatalog,
     val defaultSchema: String = "main",
-    val alias: Option[String] = None
+    val alias: Option[String] = None,
+    val entryFileThreshold: Int = LogWarehouse.DefaultEntryFileThreshold
 ) extends Warehouse:
   private var onBranch: LogCatalog = opened
 
@@ -157,12 +161,23 @@ class LogWarehouse(
       catch
         case NonFatal(_) =>
           Nil
-    val files = view.files(id).map((_, p) => p.file.copy(path = absolute(p.file.path))).toIndexedSeq
+    def withPaths(fs: Seq[(FileId, PartitionRow)]): IndexedSeq[DataFile] = fs
+      .map((_, p) => p.file.copy(path = absolute(p.file.path)))
+      .toIndexedSeq
+    val files = withPaths(view.files(id))
     if files.isEmpty then
       EmptyLogTable(name, location(id), schema, keys, row.properties)
     else
       val columns = view.schema(id).map((i, c) => LogColumn(i, c.name, c.dataType))
-      LogTable(name, location(id), files, columns, keys, row.properties)
+      LogTable(
+        name,
+        location(id),
+        files,
+        columns,
+        keys,
+        row.properties,
+        query = Some(p => withPaths(view.files(id, p)))
+      )
 
   override def schemas: Seq[String] = Seq(defaultSchema)
 
@@ -338,6 +353,28 @@ class LogWarehouse(
       val stats = ColumnStatistics.of(schema, ids, written)
       Seq(DataFile(rel, rows, FileSystem.info(abs).size, stats))
 
+  /**
+    * The operation adding `files` to table `t` (a reference of `tx`) at schema version `version`:
+    * inline rows, or above [[entryFileThreshold]] files a new entry file and its pointer
+    */
+  private def filesOp(tx: StagedChanges, t: LogId, version: Int, files: Seq[DataFile]): CatalogOp =
+    if files.size <= entryFileThreshold then
+      AddFiles(t, version, files)
+    else
+      val folder =
+        if t.isRelative then
+          s"${tx.txId}.${t.ord}"
+        else
+          t.toString
+      val rel     = s"entries/${folder}/${tx.txId}-${tx.operations.size}.parquet"
+      val columns = tx
+        .overlay
+        .columns(tx.overlayId(t), version)
+        .map((id, c) => id -> LogWarehouse.ptypeOf(c.dataType))
+      val bytes = EntryFiles.encode(tx.entriesTable(t), version, columns, files)
+      catalog.database.put(rel, bytes)
+      AttachEntries(t, version, EntryFiles.pointer(rel, bytes, columns.map(_._1), files))
+
   // The catalog column id of each field of `schema`, by name
   private def columnIds(columns: Seq[(Int, ColumnRow)], schema: Schema): IndexedSeq[Option[Int]] =
     schema.fields.map(f => columns.find(_._2.name.equalsIgnoreCase(f.name)).map(_._1))
@@ -493,7 +530,7 @@ class LogWarehouse(
             tx.stage(Seq(SetProperties(t, properties)))
           val files = writeFiles(tx, t, schema, batches)
           if files.nonEmpty then
-            tx.append(t, 1, files)
+            tx.stage(Seq(filesOp(tx, t, 1, files)))
         case Some((id, row)) =>
           val t       = tx.ref(id)
           val version =
@@ -505,7 +542,10 @@ class LogWarehouse(
                 row.schemaVersion
           if properties.nonEmpty then
             tx.stage(Seq(SetProperties(t, properties)))
-          tx.replace(t, version, writeFiles(tx, t, schema, batches))
+          tx.stage(
+            Seq(RetireAll(t), filesOp(tx, t, version, writeFiles(tx, t, schema, batches))),
+            Seq(NoFileChangeSince(t, tx.base))
+          )
     }
 
   override def append(key: String, schema: Schema, batches: Seq[Batch]): WarehouseTable =
@@ -514,7 +554,7 @@ class LogWarehouse(
       val t         = tx.ref(id)
       val files     = writeFiles(tx, t, schema, batches)
       if files.nonEmpty then
-        tx.append(t, row.schemaVersion, files)
+        tx.stage(Seq(filesOp(tx, t, row.schemaVersion, files)))
     }
 
   override def replaceFiles(
@@ -547,7 +587,7 @@ class LogWarehouse(
         tx.stage(
           Seq(
             RetireFiles(t, retired),
-            AddFiles(t, row.schemaVersion, writeFiles(tx, t, schema, batches))
+            filesOp(tx, t, row.schemaVersion, writeFiles(tx, t, schema, batches))
           ),
           Seq(NoMatchingFileSince(t, base, predicate))
         )
@@ -576,7 +616,7 @@ class LogWarehouse(
           latest
     val (id, _)   = require(view, key)
     val predicate = filter.toSeq.flatMap(ColumnStatistics.ranges(_, columnOf(view, id)))
-    val files     = view.files(id).filter((_, p) => CatalogSemantics.mayMatch(p.file, predicate))
+    val files     = view.files(id, predicate)
     (files.map((_, p) => LogPart(key, absolute(p.file.path))), () => ())
 
   /**
@@ -623,8 +663,9 @@ class LogWarehouse(
         }
         tx.stage(Seq(SetSchema(t, row.schemaVersion, cols)))
         val schema = Schema(cols.map(c => Field(c.name, LogWarehouse.ptypeOf(c.dataType))))
+        val files = writeFiles(tx, t, schema, rows())
         tx.stage(
-          Seq(RetireAll(t), AddFiles(t, row.schemaVersion + 1, writeFiles(tx, t, schema, rows()))),
+          Seq(RetireAll(t), filesOp(tx, t, row.schemaVersion + 1, files)),
           Seq(NoFileChangeSince(t, base))
         )
       end if
@@ -687,6 +728,9 @@ class LogWarehouse(
 end LogWarehouse
 
 object LogWarehouse:
+  /** A statement writing more data files than this to a table lists them in an entry file */
+  val DefaultEntryFileThreshold = 64
+
   /** The L-Store catalog in the local folder `root`, created when the folder holds none */
   def apply(root: String, defaultSchema: String = "main"): LogWarehouse =
     new LogWarehouse(root, openOrCreate(root), defaultSchema)

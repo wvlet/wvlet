@@ -1,0 +1,371 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.engine.catalog.lstore
+
+import wvlet.lang.engine.catalog.DataFileWriter
+import wvlet.lang.engine.vector.*
+import wvlet.lang.lstore.LogStorage
+import wvlet.lang.lstore.LogValue
+import wvlet.lang.lstore.LogValue.*
+import wvlet.uni.cloud.parquet.ColumnBatch
+import wvlet.uni.cloud.parquet.Parquet
+import wvlet.uni.cloud.parquet.ParquetField
+import wvlet.uni.cloud.parquet.ParquetFile
+import wvlet.uni.cloud.parquet.ParquetFilter
+import wvlet.uni.cloud.parquet.ParquetReadOptions
+import wvlet.uni.cloud.parquet.ParquetWriteOptions
+import wvlet.uni.io.CRC32
+
+import scala.collection.mutable
+import scala.util.control.NonFatal
+
+/**
+  * Entry files: Parquet files of data file entries of one table (plan: "Partition entries: inline
+  * rows or a pointer to Parquet"). Row `n` is data file `n` of the `AttachEntries` pointer, with
+  * `path, rows, bytes, schema_version` and `c<id>_min, c<id>_max, c<id>_nulls` per column of the
+  * table, in the encoding of [[ColumnStatistics]]: a long, a double, a string, or a boolean. A null
+  * `c<id>_nulls` means the file has no statistics for the column. The footer names the table and
+  * the schema version the statistics columns follow.
+  */
+object EntryFiles:
+  val TableKey   = "wvlet.lstore.table"
+  val VersionKey = "wvlet.lstore.schema_version"
+
+  /** The type of the statistics of a column of type `t`; None for a type without statistics */
+  def statsType(t: PType): Option[PType] =
+    t match
+      case PType.Int32 | PType.Int64 | PType.Date | PType.Timestamp | PType.TimestampTz =>
+        Some(PType.Int64)
+      case d: PType.Decimal if d.precision <= 18 =>
+        Some(PType.Int64)
+      case PType.Float64 =>
+        Some(PType.Float64)
+      case PType.Str =>
+        Some(PType.Str)
+      case PType.Bool =>
+        Some(PType.Bool)
+      case _ =>
+        None
+
+  /** The columns of an entry file for a table's columns `(column id, type)` */
+  def schema(columns: Seq[(Int, PType)]): Schema = Schema(
+    (
+      Seq(
+        Field("path", PType.Str),
+        Field("rows", PType.Int64),
+        Field("bytes", PType.Int64),
+        Field("schema_version", PType.Int64)
+      ) ++
+        columns.flatMap((id, t) =>
+          statsType(t)
+            .toSeq
+            .flatMap(st =>
+              Seq(
+                Field(s"c${id}_min", st),
+                Field(s"c${id}_max", st),
+                Field(s"c${id}_nulls", PType.Int64)
+              )
+            )
+        )
+    ).toIndexedSeq
+  )
+
+  /**
+    * The entry file of `files`, written with schema version `schemaVersion` of the table that
+    * `table` names (its id, or `<tx_id>.<op>` for a table created by the same transaction)
+    */
+  def encode(
+      table: String,
+      schemaVersion: Int,
+      columns: Seq[(Int, PType)],
+      files: Seq[DataFile],
+      rowGroupSize: Option[Long] = None
+  ): Array[Byte] =
+    val s    = schema(columns)
+    val rows = files.map { f =>
+      val stats = columns.flatMap { (id, t) =>
+        statsType(t)
+          .toSeq
+          .flatMap { st =>
+            f.stats.find(_.columnId == id) match
+              case Some(c) =>
+                Seq(valueOf(c.min, st), valueOf(c.max, st), c.nulls)
+              case None =>
+                Seq(null, null, null)
+          }
+      }
+      Seq(f.path, f.rows, f.bytes, schemaVersion.toLong) ++ stats
+    }
+    val pschema = DataFileWriter.parquetSchemaOf(s)
+    val options = ParquetWriteOptions
+      .default
+      .withKeyValueMetadata(Map(TableKey -> table, VersionKey -> schemaVersion.toString))
+    val out    = java.io.ByteArrayOutputStream()
+    val writer = Parquet.newBatchWriter(
+      out,
+      pschema,
+      rowGroupSize.fold(options)(options.withRowGroupSize)
+    )
+    if rows.nonEmpty then
+      writer.write(DataFileWriter.columnBatchOf(pschema, s, LogSystemTables.batchOf(s, rows)))
+    writer.close()
+    out.toByteArray
+
+  // A statistic as a value of the column type `st`; unknown when it doesn't fit
+  private def valueOf(v: LogValue, st: PType): Any =
+    (v, st) match
+      case (LongValue(x), PType.Int64) =>
+        x
+      case (DoubleValue(x), PType.Float64) =>
+        x
+      case (StringValue(x), PType.Str) =>
+        x
+      case (BoolValue(x), PType.Bool) =>
+        x
+      case _ =>
+        null
+
+  /** The CRC32 of an entry file, which its pointer records */
+  def checksum(bytes: Array[Byte]): Long = Integer.toUnsignedLong(
+    CRC32.compute(bytes, 0, bytes.length)
+  )
+
+  /** The pointer to entry file `bytes` at `path`, holding `files` */
+  def pointer(path: String, bytes: Array[Byte], columns: Seq[Int], files: Seq[DataFile]): EntryFile =
+    EntryFile(path, files.size, files.map(_.rows).sum, checksum(bytes), merge(columns, files))
+
+  /**
+    * The statistics of each column over `files`: the least min, the greatest max, and the sum of
+    * nulls; none when a file has none or there are no files, and an unknown bound when a file's is
+    */
+  def merge(columns: Seq[Int], files: Seq[DataFile]): Seq[ColumnStats] = columns.flatMap { id =>
+    val stats = files.map(_.stats.find(_.columnId == id))
+    Option
+      .when(stats.nonEmpty && stats.forall(_.isDefined))(stats.flatten)
+      .map(ss =>
+        ColumnStats(
+          id,
+          ss.map(_.min).reduce(lower),
+          ss.map(_.max).reduce(upper),
+          ss.map(_.nulls).sum
+        )
+      )
+  }
+
+  private def lower(a: LogValue, b: LogValue): LogValue =
+    if a == NullValue || b == NullValue then
+      NullValue
+    else if CatalogSemantics.below(b, a) then
+      b
+    else
+      a
+
+  private def upper(a: LogValue, b: LogValue): LogValue =
+    if a == NullValue || b == NullValue then
+      NullValue
+    else if CatalogSemantics.below(a, b) then
+      b
+    else
+      a
+
+  /**
+    * Why entry file `bytes` doesn't match its pointer `e` for schema version `schemaVersion` of the
+    * table `table` names: the checksum, then the footer's table, schema version, row count, and
+    * statistics column types
+    */
+  def check(
+      bytes: Array[Byte],
+      e: EntryFile,
+      table: String,
+      schemaVersion: Int,
+      columns: Seq[(Int, PType)]
+  ): Option[String] =
+    def bad(why: String) = Some(s"entry file ${e.path} ${why}")
+    if checksum(bytes) != e.checksum then
+      bad("doesn't match the checksum of its pointer")
+    else
+      try
+        val f        = Parquet.open(bytes)
+        val kv       = f.keyValueMetadata
+        val expected = DataFileWriter.parquetSchemaOf(schema(columns))
+        if !kv.get(TableKey).contains(table) then
+          bad(s"is of table ${kv.getOrElse(TableKey, "(none)")}, not ${table}")
+        else if !kv.get(VersionKey).contains(schemaVersion.toString) then
+          bad(s"has schema version ${kv.getOrElse(VersionKey, "(none)")}, not ${schemaVersion}")
+        else if f.numRows != e.count then
+          bad(s"has ${f.numRows} rows, but its pointer lists ${e.count} files")
+        else
+          expected
+            .fields
+            .find(x => f.schema.field(x.name).forall(y => typeOf(y) != typeOf(x)))
+            .flatMap(x => bad(s"has no column ${x.name} of the type its schema version needs"))
+      catch
+        case NonFatal(ex) =>
+          bad(s"can't be read: ${ex.getMessage}")
+
+  private def typeOf(f: ParquetField): Any =
+    f match
+      case p: ParquetField.Primitive =>
+        (p.physicalType, p.logicalType)
+      case other =>
+        other.getClass.getName
+
+  /**
+    * The rows of entry file `bytes` that can hold a row in `predicate`, with their row numbers; row
+    * groups whose `c<id>_min` / `c<id>_max` statistics can't match are not read
+    */
+  def decode(
+      bytes: Array[Byte],
+      schemaVersion: Int,
+      predicate: Seq[ColumnRange] = Nil
+  ): IndexedSeq[(Int, PartitionRow)] =
+    val f       = Parquet.open(bytes)
+    val names   = f.schema.fields.map(_.name).toSet
+    val base    = ParquetReadOptions.default.withBinaryAsString(true)
+    val options = rowGroupFilter(predicate, names).fold(base)(base.withRowGroupFilter)
+    val offsets = f.rowGroups.scanLeft(0L)(_ + _.numRows)
+    val columns = names
+      .toSeq
+      .flatMap(n =>
+        if n.startsWith("c") && n.endsWith("_nulls") then
+          n.stripPrefix("c").stripSuffix("_nulls").toIntOption
+        else
+          None
+      )
+      .sorted
+    f.selectRowGroups(options)
+      .flatMap { g =>
+        val b = f.readRowGroup(g, options)
+        (0 until b.numRows).map(i => (offsets(g) + i).toInt -> rowOf(b, i, columns, schemaVersion))
+      }
+      .filter((_, p) => CatalogSemantics.mayMatch(p.file, predicate))
+
+  private def rowOf(b: ColumnBatch, i: Int, columns: Seq[Int], schemaVersion: Int): PartitionRow =
+    def get(name: String): Any =
+      val c = b.column(name)
+      if c.isNull(i) then
+        null
+      else
+        c.getValue(i)
+    def long(name: String): Long =
+      get(name) match
+        case x: Long =>
+          x
+        case x: Int =>
+          x.toLong
+        case _ =>
+          0L
+    val stats = columns.flatMap { id =>
+      get(s"c${id}_nulls") match
+        case null =>
+          None
+        case _ =>
+          Some(
+            ColumnStats(
+              id,
+              logValue(get(s"c${id}_min")),
+              logValue(get(s"c${id}_max")),
+              long(s"c${id}_nulls")
+            )
+          )
+    }
+    val version =
+      get("schema_version") match
+        case null =>
+          schemaVersion
+        case _ =>
+          long("schema_version").toInt
+    PartitionRow(
+      DataFile(String.valueOf(get("path")), long("rows"), long("bytes"), stats),
+      version
+    )
+
+  private def logValue(v: Any): LogValue =
+    v match
+      case x: Long =>
+        LongValue(x)
+      case x: Int =>
+        LongValue(x.toLong)
+      case x: Double =>
+        DoubleValue(x)
+      case x: String =>
+        StringValue(x)
+      case x: Boolean =>
+        BoolValue(x)
+      case _ =>
+        NullValue
+
+  /**
+    * The row groups that can hold an entry in `predicate`: `x >= a` keeps a group whose `x_max` can
+    * be null or at least `a`, as [[CatalogSemantics.mayMatch]] keeps an entry
+    */
+  private def rowGroupFilter(predicate: Seq[ColumnRange], names: Set[String]): Option[ParquetFilter] =
+    def bound(column: String, op: ParquetFilter.Op, v: LogValue): Option[ParquetFilter] =
+      Option
+        .when(names.contains(column))(v)
+        .collect {
+          case LongValue(x) =>
+            x
+          case DoubleValue(x) =>
+            x
+          case StringValue(x) =>
+            x
+          case BoolValue(x) =>
+            x
+        }
+        .map(x => ParquetFilter.Or(ParquetFilter.IsNull(column), ParquetFilter.Compare(column, op, x)))
+    predicate
+      .flatMap(r =>
+        bound(s"c${r.columnId}_max", ParquetFilter.Op.GtEq, r.lo).toSeq ++
+          bound(s"c${r.columnId}_min", ParquetFilter.Op.LtEq, r.hi).toSeq
+      )
+      .reduceOption(ParquetFilter.And(_, _))
+
+end EntryFiles
+
+/**
+  * Reads entry files from the database's storage, keeping the rows of recently read ones: entry
+  * files never change, so a path always holds the same rows
+  */
+class StoredEntries(storage: LogStorage, maxCached: Int = 64) extends EntrySource:
+  private val cache = mutable.LinkedHashMap.empty[String, IndexedSeq[(Int, PartitionRow)]]
+
+  private def bytes(path: String): Array[Byte] = storage
+    .read(path)
+    .getOrElse(
+      throw wvlet
+        .lang
+        .api
+        .StatusCode
+        .UNEXPECTED_STATE
+        .newException(s"Entry file ${path} is missing")
+    )
+
+  override def rows(e: EntryFileRow, predicate: Seq[ColumnRange]): IndexedSeq[(Int, PartitionRow)] =
+    val path = e.entries.path
+    cache.synchronized(cache.get(path)) match
+      case Some(all) =>
+        all.filter((_, p) => CatalogSemantics.mayMatch(p.file, predicate))
+      case None if predicate.nonEmpty =>
+        EntryFiles.decode(bytes(path), e.schemaVersion, predicate)
+      case None =>
+        val all = EntryFiles.decode(bytes(path), e.schemaVersion)
+        cache.synchronized {
+          if cache.size >= maxCached then
+            cache.remove(cache.head._1)
+          cache(path) = all
+        }
+        all
+
+end StoredEntries
