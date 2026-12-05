@@ -16,6 +16,8 @@ package wvlet.lang.engine.catalog.lstore
 import wvlet.lang.api.StatusCode
 import wvlet.lang.lstore.LogRelation
 
+import scala.collection.mutable
+
 /**
   * Reads the rows of partition sets. Partition sets never change, so a source may cache them;
   * replay and commit validation never call it
@@ -27,6 +29,9 @@ trait PartitionSetSource:
     */
   def rows(set: PartitionSetRow, predicate: Seq[ColumnRange]): IndexedSeq[(Int, PartitionRow)]
 
+  /** The rows of a root partition set that can hold a row in `predicate`, by file id */
+  def rootRows(set: PartitionSet, predicate: Seq[ColumnRange]): IndexedSeq[(FileId, PartitionRow)]
+
 object PartitionSetSource:
   /** For a catalog that has no partition sets to read */
   val none: PartitionSetSource =
@@ -35,6 +40,14 @@ object PartitionSetSource:
         throw StatusCode
           .UNEXPECTED_STATE
           .newException(s"No source to read partition set ${e.set.path}")
+
+      override def rootRows(
+          set: PartitionSet,
+          p: Seq[ColumnRange]
+      ): IndexedSeq[(FileId, PartitionRow)] =
+        throw StatusCode
+          .UNEXPECTED_STATE
+          .newException(s"No source to read root partition set ${set.path}")
 
 /**
   * How a live file is held: an inline row, a row of an own partition set, or inherited from a
@@ -63,6 +76,30 @@ class CatalogRelations(val setSource: PartitionSetSource = PartitionSetSource.no
   val snapshots     = LogRelation[String, SnapshotRow]("system.snapshots")
   val commits       = LogRelation[String, CommitRow]("system.commits")
 
+  @volatile
+  private var adopted: Option[CatalogRoot] = None
+  @volatile
+  private var tailBytes = 0L
+
+  /** The root reads take covered files' statistics from */
+  def root: Option[CatalogRoot] = adopted
+
+  /** The log bytes of inline `AddFiles` operations applied after the root */
+  def inlineBytes: Long = tailBytes
+
+  private[lstore] def addInlineBytes(n: Long): Unit = tailBytes += n
+
+  /**
+    * Makes `r` the root, then drops the inline statistics of the files it covers. A reader that
+    * sees a dropped one therefore sees the root. Call while no batch is applied
+    */
+  private[lstore] def adopt(r: CatalogRoot): Unit =
+    adopted = Some(r)
+    tailBytes = 0L
+    partitions.replaceRows((k, p) =>
+      Option.when(r.covers(k._2) && p.file.stats.nonEmpty)(p.withoutStats)
+    )
+
 /**
   * Reads the catalog's state. The primitives are per-table lookups; [[files]] and [[columns]] add
   * what a clone inherits from its parent at `forkSeq`
@@ -89,6 +126,51 @@ trait CatalogReader:
 
   /** Reads the rows of partition sets */
   def setSource: PartitionSetSource
+
+  /** The root that holds the statistics of the files it covers, which replay keeps without them */
+  def root: Option[CatalogRoot]
+
+  /** The version this reader reads */
+  def seq: Long
+
+  /**
+    * The rows of table `id`'s root partition sets that can hold a row in `predicate`, by file id:
+    * the live sets, and the history sets for a read before the root's seq
+    */
+  def rootFiles(r: CatalogRoot, id: LogId, predicate: Seq[ColumnRange]): Map[FileId, PartitionRow] =
+    r.tables
+      .get(id)
+      .toSeq
+      .flatMap(_.sets)
+      .filter(s =>
+        (s.live || seq < r.seq) && CatalogSemantics.mayMatch(s.set.asDataFile, predicate)
+      )
+      .flatMap(s => setSource.rootRows(s.set, predicate))
+      .toMap
+
+  /**
+    * Inline rows with their statistics, taken from the root for files it covers, that can hold a
+    * row in `predicate`
+    */
+  private def withStats(
+      id: LogId,
+      rows: Seq[(FileId, PartitionRow)],
+      predicate: Seq[ColumnRange]
+  ): Seq[(FileId, PartitionRow)] =
+    // Read the root after the rows: a row without statistics implies its root is adopted
+    val r       = root
+    lazy val rf = r.map(rootFiles(_, id, predicate)).getOrElse(Map.empty)
+    rows.flatMap { (f, p) =>
+      if r.exists(_.covers(f)) then
+        rf.get(f) match
+          case Some(q) =>
+            Some(f -> p.copy(file = q.file))
+          case None =>
+            // The root holds every covered file, so a missing one can't match
+            Option.when(predicate.isEmpty)(f -> p)
+      else
+        Option.when(CatalogSemantics.mayMatch(p.file, predicate))(f -> p)
+    }
 
   def snapshot(name: String): Option[SnapshotRow]
   def committed(txId: String): Boolean
@@ -143,15 +225,20 @@ trait CatalogReader:
     * The live files of the table's own partition sets that can hold a row in `predicate`: partition
     * sets whose merged statistics can't match are not read
     */
-  def setFiles(id: LogId, predicate: Seq[ColumnRange] = Nil): Seq[(FileId, PartitionRow)] = ownSets(
-    id
-  ).filter((_, e) => CatalogSemantics.mayMatch(e.set.asDataFile, predicate))
-    .toSeq
-    .flatMap { (ptr, e) =>
-      setSource
-        .rows(e, predicate)
-        .map((n, p) => FileId(ptr.seq, ptr.tx, ptr.ord, n) -> p)
-        .filterNot((f, _) => tombstoned(id, f))
+  def setFiles(id: LogId, predicate: Seq[ColumnRange] = Nil): Seq[(FileId, PartitionRow)] =
+    val sets = ownSets(id)
+      .filter((_, e) => CatalogSemantics.mayMatch(e.set.asDataFile, predicate))
+      .toSeq
+    val r       = root
+    lazy val rf = r.map(rootFiles(_, id, predicate)).getOrElse(Map.empty)
+    sets.flatMap { (ptr, e) =>
+      val rows =
+        if r.exists(_.absorbs(id, ptr)) then
+          // The root holds the rows of a small partition set
+          rf.toSeq.filter((f, _) => f.opId == ptr && f.n < e.set.count).sortBy(_._1)
+        else
+          setSource.rows(e, predicate).map((n, p) => FileId(ptr.seq, ptr.tx, ptr.ord, n) -> p)
+      rows.filterNot((f, _) => tombstoned(id, f))
     }
 
   /**
@@ -164,8 +251,7 @@ trait CatalogReader:
     if table(id).isEmpty then
       Seq.empty
     else
-      val inlined =
-        ownFiles(id).filter((_, p) => CatalogSemantics.mayMatch(p.file, predicate)).toSeq
+      val inlined = withStats(id, ownFiles(id).toSeq, predicate)
       val held = setFiles(id, predicate)
       val own  =
         if held.isEmpty then
@@ -250,6 +336,7 @@ class CatalogView(relations: CatalogRelations, val seq: Long) extends CatalogRea
     relations.setTombstones.at(seq).lookup((id, pointer)).isDefined
 
   override def setSource: PartitionSetSource = relations.setSource
+  override def root: Option[CatalogRoot]     = relations.root
 
   override def snapshot(name: String): Option[SnapshotRow] = relations
     .snapshots
@@ -273,7 +360,18 @@ class CatalogView(relations: CatalogRelations, val seq: Long) extends CatalogRea
     * files of dropped tables
     */
   def partitions: Iterator[((LogId, FileId), PartitionRow)] =
-    relations.partitions.at(seq).scan() ++
+    val inline = relations.partitions.at(seq).scan()
+    // Read the root after the rows: a row without statistics implies its root is adopted
+    val r      = root
+    val byFile = mutable.HashMap.empty[LogId, Map[FileId, PartitionRow]]
+    inline.map { case ((t, f), p) =>
+      r.filter(_.covers(f)) match
+        case Some(r) =>
+          val q = byFile.getOrElseUpdate(t, rootFiles(r, t, Nil)).get(f)
+          (t, f) -> q.fold(p)(q => p.copy(file = q.file))
+        case None =>
+          (t, f) -> p
+    } ++
       sets.flatMap { case ((t, ptr), e) =>
         setSource
           .rows(e, Nil)

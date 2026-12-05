@@ -403,6 +403,8 @@ class EngineOptimizerToggleTest extends UniTest:
     Optimization.ParquetFooterCache -> "Changes how often Parquet footers are parsed, not the plan",
     // LogCatalogPruningTest checks the pruned files, plans, and conflicts of L-Store tables
     Optimization.LogCatalogPruning -> "No TPC-H or TPC-DS table is an L-Store table",
+    // LogCatalogRootsTest checks that writes compact only with the flag, and the same reads
+    Optimization.LogCatalogCompaction -> "Changes when L-Store writes compact the catalog, not plans",
     // EngineMaskedCaseWhenTest checks that the flag reaches the projections, and CaseWhenTest that
     // masking gives the same values as the branch choice
     Optimization.MaskedCaseWhen -> "Changes how CASE expressions build their output, not the plan",

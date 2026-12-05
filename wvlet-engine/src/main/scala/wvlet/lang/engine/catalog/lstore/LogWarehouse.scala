@@ -70,13 +70,18 @@ class LogPart(name: String, path: String) extends ParquetSource(name, path) with
   * A statement whose inline rows for a table would take more than `maxInlineFileBytes` of the log
   * lists its data files in a partition set under `partition_sets/<table_id>/`, with one
   * `AttachPartitionSet` pointer.
+  *
+  * Once the inline `AddFiles` rows applied since the catalog's last root take more than
+  * `compactionBytes` of the log, [[compactIfDue]] writes a root that moves their statistics into
+  * root partition sets ([[LogCatalog.compact]]).
   */
 class LogWarehouse(
     val root: String,
     opened: LogCatalog,
     val defaultSchema: String = "main",
     val alias: Option[String] = None,
-    val maxInlineFileBytes: Int = LogWarehouse.DefaultMaxInlineFileBytes
+    val maxInlineFileBytes: Int = LogWarehouse.DefaultMaxInlineFileBytes,
+    val compactionBytes: Long = LogWarehouse.DefaultCompactionBytes
 ) extends Warehouse:
   private var onBranch: LogCatalog = opened
 
@@ -460,6 +465,16 @@ class LogWarehouse(
     val (id, row) = require(view, key)
     tableAt(view, id, row)
 
+  /**
+    * Compacts the catalog when the inline rows since its last root take more than
+    * [[compactionBytes]] of the log, outside a transaction block. Returns the new root, if any
+    */
+  def compactIfDue(): Option[CatalogRoot] =
+    if inTransaction || catalog.inlineBytes <= compactionBytes then
+      None
+    else
+      catalog.compact()
+
   // ---- Transaction blocks ----
 
   /** Whether a transaction block stages the writes */
@@ -723,6 +738,9 @@ end LogWarehouse
 object LogWarehouse:
   /** Inline rows of one statement and table above this many log bytes go to a partition set */
   val DefaultMaxInlineFileBytes = 64 * 1024
+
+  /** The inline `AddFiles` log bytes since the last root that make a write compact */
+  val DefaultCompactionBytes: Long = 4L * 1024 * 1024
 
   /** The L-Store catalog in the local folder `root`, created when the folder holds none */
   def apply(root: String, defaultSchema: String = "main"): LogWarehouse =

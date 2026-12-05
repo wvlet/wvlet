@@ -110,12 +110,20 @@ object PartitionSets:
       }
       Seq(f.path, f.rows, f.bytes, schemaVersion.toLong) ++ stats
     }
+    write(s, Map(TableKey -> table, VersionKey -> schemaVersion.toString), rows, rowGroupSize)
+  end encode
+
+  // Writes `rows` of schema `s` as one Parquet file with footer metadata `kv`
+  private def write(
+      s: Schema,
+      kv: Map[String, String],
+      rows: Seq[Seq[Any]],
+      rowGroupSize: Option[Long]
+  ): Array[Byte] =
     val pschema = DataFileWriter.parquetSchemaOf(s)
-    val options = ParquetWriteOptions
-      .default
-      .withKeyValueMetadata(Map(TableKey -> table, VersionKey -> schemaVersion.toString))
-    val out    = java.io.ByteArrayOutputStream()
-    val writer = Parquet.newBatchWriter(
+    val options = ParquetWriteOptions.default.withKeyValueMetadata(kv)
+    val out     = java.io.ByteArrayOutputStream()
+    val writer  = Parquet.newBatchWriter(
       out,
       pschema,
       rowGroupSize.fold(options)(options.withRowGroupSize)
@@ -125,7 +133,60 @@ object PartitionSets:
     writer.close()
     out.toByteArray
 
-  end encode
+  /** The footer's schema version of a root partition set, whose rows each name their own */
+  val RootVersion = "root"
+
+  /** The columns a root partition set adds: the id of each row's data file */
+  val IdColumns = Seq("file_seq", "file_tx", "file_op", "file_n")
+
+  /**
+    * A root partition set of table `table`: one row per data file with its file id and its schema
+    * version, and the statistics columns of every column the files have statistics for, typed by
+    * their values (a statistic of another type is written as unknown)
+    */
+  def encodeRoot(
+      table: String,
+      files: Seq[(FileId, PartitionRow)],
+      rowGroupSize: Option[Long] = None
+  ): Array[Byte] =
+    val columns = files
+      .flatMap(_._2.file.stats)
+      .groupBy(_.columnId)
+      .toSeq
+      .sortBy(_._1)
+      .map { (id, ss) =>
+        val t = ss
+          .flatMap(c => Seq(c.min, c.max))
+          .collectFirst {
+            case _: LongValue =>
+              PType.Int64
+            case _: DoubleValue =>
+              PType.Float64
+            case _: StringValue =>
+              PType.Str
+            case _: BoolValue =>
+              PType.Bool
+          }
+          .getOrElse(PType.Int64)
+        id -> t
+      }
+    val s = Schema(
+      (schema(columns).fields ++ IdColumns.map(Field(_, PType.Int64))).toIndexedSeq
+    )
+    val rows = files.map { (f, p) =>
+      val stats = columns.flatMap { (id, st) =>
+        p.file.stats.find(_.columnId == id) match
+          case Some(c) =>
+            Seq(valueOf(c.min, st), valueOf(c.max, st), c.nulls)
+          case None =>
+            Seq(null, null, null)
+      }
+      Seq(p.file.path, p.file.rows, p.file.bytes, p.schemaVersion.toLong) ++ stats ++
+        Seq(f.seq, f.tx.toLong, f.op.toLong, f.n.toLong)
+    }
+    write(s, Map(TableKey -> table, VersionKey -> RootVersion), rows, rowGroupSize)
+
+  end encodeRoot
 
   // A statistic as a value of the column type `st`; unknown when it doesn't fit
   private def valueOf(v: LogValue, st: PType): Any =
@@ -244,12 +305,43 @@ object PartitionSets:
       bytes: Array[Byte],
       schemaVersion: Int,
       predicate: Seq[ColumnRange] = Nil
-  ): IndexedSeq[(Int, PartitionRow)] =
-    val f       = Parquet.open(bytes)
-    val names   = f.schema.fields.map(_.name).toSet
-    val base    = ParquetReadOptions.default.withBinaryAsString(true)
-    val options = rowGroupFilter(predicate, names).fold(base)(base.withRowGroupFilter)
-    val offsets = f.rowGroups.scanLeft(0L)(_ + _.numRows)
+  ): IndexedSeq[(Int, PartitionRow)] = scan(bytes, predicate)((b, i, n, columns) =>
+    n -> rowOf(b, i, columns, schemaVersion)
+  )
+
+  /**
+    * The rows of root partition set `bytes` that can hold a row in `predicate`, by file id, read as
+    * [[decode]] reads a partition set
+    */
+  def decodeRoot(
+      bytes: Array[Byte],
+      predicate: Seq[ColumnRange] = Nil
+  ): IndexedSeq[(FileId, PartitionRow)] = scan(bytes, predicate) { (b, i, _, columns) =>
+    def long(name: String): Long =
+      b.column(name).getValue(i) match
+        case x: Long =>
+          x
+        case x: Int =>
+          x.toLong
+        case other =>
+          throw StatusCode
+            .UNEXPECTED_STATE
+            .newException(s"A root partition set has no ${name} in a row: ${other}")
+    FileId(
+      long("file_seq"),
+      long("file_tx").toInt,
+      long("file_op").toInt,
+      long("file_n").toInt
+    ) -> rowOf(b, i, columns, 0)
+  }
+
+  // Rows of `bytes` that can hold a row in `predicate`: `f` makes each from its batch, its index
+  // there, its row number in the file, and the ids of the columns with statistics columns
+  private def scan[K](bytes: Array[Byte], predicate: Seq[ColumnRange])(
+      f: (ColumnBatch, Int, Int, Seq[Int]) => (K, PartitionRow)
+  ): IndexedSeq[(K, PartitionRow)] =
+    val pf      = Parquet.open(bytes)
+    val names   = pf.schema.fields.map(_.name).toSet
     val columns =
       names
         .toSeq
@@ -260,10 +352,13 @@ object PartitionSets:
             None
         )
         .sorted
-    f.selectRowGroups(options)
+    val base    = ParquetReadOptions.default.withBinaryAsString(true)
+    val options = rowGroupFilter(predicate, names).fold(base)(base.withRowGroupFilter)
+    val offsets = pf.rowGroups.scanLeft(0L)(_ + _.numRows)
+    pf.selectRowGroups(options)
       .flatMap { g =>
-        val b = f.readRowGroup(g, options)
-        (0 until b.numRows).map(i => (offsets(g) + i).toInt -> rowOf(b, i, columns, schemaVersion))
+        val b = pf.readRowGroup(g, options)
+        (0 until b.numRows).map(i => f(b, i, (offsets(g) + i).toInt, columns))
       }
       .filter((_, p) => CatalogSemantics.mayMatch(p.file, predicate))
 
@@ -366,7 +461,8 @@ end PartitionSets
   * partition sets never change, so a path always holds the same rows
   */
 class StoredPartitionSets(storage: LogStorage, maxCached: Int = 64) extends PartitionSetSource:
-  private val cache = mutable.LinkedHashMap.empty[String, IndexedSeq[(Int, PartitionRow)]]
+  private val sets  = RowCache[Int](maxCached)
+  private val roots = RowCache[FileId](maxCached)
 
   private def bytes(path: String): Array[Byte] = storage
     .read(path)
@@ -375,8 +471,27 @@ class StoredPartitionSets(storage: LogStorage, maxCached: Int = 64) extends Part
   override def rows(
       e: PartitionSetRow,
       predicate: Seq[ColumnRange]
-  ): IndexedSeq[(Int, PartitionRow)] =
-    val path = e.set.path
+  ): IndexedSeq[(Int, PartitionRow)] = sets.rows(e.set.path, predicate)(p =>
+    PartitionSets.decode(bytes(e.set.path), e.schemaVersion, p)
+  )
+
+  override def rootRows(
+      set: PartitionSet,
+      predicate: Seq[ColumnRange]
+  ): IndexedSeq[(FileId, PartitionRow)] = roots.rows(set.path, predicate)(p =>
+    PartitionSets.decodeRoot(bytes(set.path), p)
+  )
+
+end StoredPartitionSets
+
+// The decoded rows of recently read partition sets by path, most recently read last
+private class RowCache[K](maxCached: Int):
+  private val cache = mutable.LinkedHashMap.empty[String, IndexedSeq[(K, PartitionRow)]]
+
+  /** The rows of `path` that can hold a row in `predicate`; `decode` reads them with a predicate */
+  def rows(path: String, predicate: Seq[ColumnRange])(
+      decode: Seq[ColumnRange] => IndexedSeq[(K, PartitionRow)]
+  ): IndexedSeq[(K, PartitionRow)] =
     // Re-inserting a hit keeps the most recently read files
     cache.synchronized(
       cache
@@ -389,9 +504,9 @@ class StoredPartitionSets(storage: LogStorage, maxCached: Int = 64) extends Part
       case Some(all) =>
         all.filter((_, p) => CatalogSemantics.mayMatch(p.file, predicate))
       case None if predicate.nonEmpty =>
-        PartitionSets.decode(bytes(path), e.schemaVersion, predicate)
+        decode(predicate)
       case None =>
-        val all = PartitionSets.decode(bytes(path), e.schemaVersion)
+        val all = decode(Nil)
         cache.synchronized {
           if cache.size >= maxCached then
             cache.remove(cache.head._1)
@@ -399,4 +514,4 @@ class StoredPartitionSets(storage: LogStorage, maxCached: Int = 64) extends Part
         }
         all
 
-end StoredPartitionSets
+end RowCache

@@ -43,6 +43,9 @@ object CatalogCodec:
     val NoFileChangeSince   = 1
     val NoMatchingFileSince = 2
 
+  /** Whether `op` is an `AddFiles`, whose inline rows a root compacts */
+  def isAddFiles(op: LogOperation): Boolean = op.tag == OpTag.AddFiles
+
   def encode(op: CatalogOp): LogOperation =
     op match
       case CreateTable(name, columns) =>
@@ -249,11 +252,11 @@ object CatalogCodec:
   private def unsupported(what: String): Nothing =
     throw StatusCode.UNSUPPORTED_LOG_FORMAT.newException(s"Unknown ${what}")
 
-  private def id(i: LogId): LogValue = ArrayValue(
+  private[lstore] def id(i: LogId): LogValue = ArrayValue(
     Seq(LongValue(i.seq), LongValue(i.tx), LongValue(i.ord))
   )
 
-  private def toId(v: LogValue): LogId =
+  private[lstore] def toId(v: LogValue): LogId =
     v match
       case ArrayValue(Seq(LongValue(s), LongValue(t), LongValue(o))) =>
         LogId(s, t.toInt, o.toInt)
@@ -275,11 +278,11 @@ object CatalogCodec:
     Seq(StringValue(f.path), LongValue(f.rows), LongValue(f.bytes), stats(f.stats))
   )
 
-  private def stats(s: Seq[ColumnStats]): LogValue = ArrayValue(
+  private[lstore] def stats(s: Seq[ColumnStats]): LogValue = ArrayValue(
     s.map(c => ArrayValue(Seq(LongValue(c.columnId), c.min, c.max, LongValue(c.nulls))))
   )
 
-  private def toStats(s: Seq[LogValue]): Seq[ColumnStats] = s.map {
+  private[lstore] def toStats(s: Seq[LogValue]): Seq[ColumnStats] = s.map {
     case ArrayValue(Seq(LongValue(col), min, max, LongValue(nulls))) =>
       ColumnStats(col.toInt, min, max, nulls)
     case other =>

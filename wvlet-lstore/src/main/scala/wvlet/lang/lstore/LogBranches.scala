@@ -156,50 +156,69 @@ object LogBranches:
 end LogBranches
 
 /**
-  * The storage of a branch: `log/<seq>` up to `forkSeq` is the parent's, and later ones are under
-  * `prefix` in `root`. Every other path is `root`'s, so data files and staging are shared
+  * The storage of a branch: `log/<seq>` and `root/<seq>` up to `forkSeq` are the parent's, and
+  * later ones are under `prefix` in `root`. Every other path is `root`'s, so data files and staging
+  * are shared. A parent's root at or before the fork covers the branch too: the branch's state up
+  * to `forkSeq` is the parent's
   */
 private class BranchLogStorage(root: LogStorage, prefix: String, forkSeq: Long, parent: LogStorage)
     extends LogStorage:
 
   private def isLog(path: String): Boolean = path.startsWith("log/")
 
+  // The seq of a log or root path, which a branch keeps per branch
+  private def ownSeq(path: String): Option[Long] =
+    if isLog(path) then
+      Some(LogStorage.seqOf(path))
+    else
+      LogStorage.rootSeqOf(path)
+
+  private def isOwnPrefix(prefix: String): Boolean =
+    prefix.startsWith("log/") || prefix.startsWith("root/")
+
   private def own(path: String): String = prefix + path
 
   override def read(path: String): Option[Array[Byte]] =
-    if isLog(path) && LogStorage.seqOf(path) <= forkSeq then
-      parent.read(path)
-    else if isLog(path) then
-      root.read(own(path))
-    else
-      root.read(path)
+    ownSeq(path) match
+      case Some(seq) if seq <= forkSeq =>
+        parent.read(path)
+      case Some(_) =>
+        root.read(own(path))
+      case None =>
+        root.read(path)
 
   override def putIfAbsent(path: String, bytes: Array[Byte]): Boolean =
-    if isLog(path) && LogStorage.seqOf(path) <= forkSeq then
-      throw StatusCode
-        .INVALID_ARGUMENT
-        .newException(s"Version ${LogStorage.seqOf(path)} of a branch is its parent's")
-    else if isLog(path) then
-      root.putIfAbsent(own(path), bytes)
-    else
-      root.putIfAbsent(path, bytes)
+    ownSeq(path) match
+      case Some(seq) if seq <= forkSeq && isLog(path) =>
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(s"Version ${seq} of a branch is its parent's")
+      case Some(seq) if seq <= forkSeq =>
+        // The state up to the fork is the parent's, so its root is too
+        parent.putIfAbsent(path, bytes)
+      case Some(_) =>
+        root.putIfAbsent(own(path), bytes)
+      case None =>
+        root.putIfAbsent(path, bytes)
 
   override def list(prefix: String, after: Option[String], limit: Int): Seq[String] =
-    if isLog(prefix) then
-      val inherited = parent.list(prefix, after, limit).filter(p => LogStorage.seqOf(p) <= forkSeq)
-      val later     = root.list(own(prefix), after.map(own), limit).map(_.stripPrefix(this.prefix))
+    if isOwnPrefix(prefix) then
+      val inherited = parent
+        .list(prefix, after, limit)
+        .filter(p => ownSeq(p).exists(_ <= forkSeq))
+      val later = root.list(own(prefix), after.map(own), limit).map(_.stripPrefix(this.prefix))
       (inherited ++ later).take(limit)
     else
       root.list(prefix, after, limit)
 
   override def put(path: String, bytes: Array[Byte]): Unit =
-    if isLog(path) then
-      throw StatusCode.INVALID_ARGUMENT.newException(s"Log files can't be replaced: ${path}")
+    if ownSeq(path).isDefined then
+      throw StatusCode.INVALID_ARGUMENT.newException(s"Log and root files can't be replaced: ${path}")
     root.put(path, bytes)
 
   override def delete(path: String): Unit =
-    if isLog(path) then
-      throw StatusCode.INVALID_ARGUMENT.newException(s"Log files can't be deleted: ${path}")
+    if ownSeq(path).isDefined then
+      throw StatusCode.INVALID_ARGUMENT.newException(s"Log and root files can't be deleted: ${path}")
     root.delete(path)
 
 end BranchLogStorage

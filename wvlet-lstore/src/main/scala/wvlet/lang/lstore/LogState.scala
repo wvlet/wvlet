@@ -44,6 +44,9 @@ class LogState(applier: LogApplier):
   /** The last seq whose batch is fully applied; 0 before the first batch */
   def appliedSeq: Long = applied
 
+  /** Runs `body` while no batch is being applied */
+  def exclusive[A](body: => A): A = synchronized(body)
+
   /**
     * Applies the batch at `seq` if it is the next one. Returns false when `seq` is already applied,
     * as happens when a committer and a follower both see the same batch.

@@ -30,6 +30,7 @@ import wvlet.lang.engine.catalog.TableAlteration
 import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.catalog.Warehouse
 import wvlet.lang.engine.catalog.WarehouseTable
+import wvlet.lang.engine.catalog.lstore.LogWarehouse
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.ScanFilters
 import wvlet.lang.engine.runtime.RuntimePlan
@@ -734,6 +735,14 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
 
   private def register[T <: TableSource](t: T): T =
     catalog.register(t)
+    t match
+      case _: WarehouseTable if engine.optimizer.isEnabled(Optimization.LogCatalogCompaction) =>
+        warehouseOf(t.name).foreach {
+          case l: LogWarehouse =>
+            l.compactIfDue()
+          case _ =>
+        }
+      case _ =>
     t
 
   private def unqualified(schema: Schema): Schema = schema.mapFields(_.noQualifier)

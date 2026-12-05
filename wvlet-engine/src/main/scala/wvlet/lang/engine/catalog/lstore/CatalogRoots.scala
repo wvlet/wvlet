@@ -1,0 +1,319 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.engine.catalog.lstore
+
+import wvlet.lang.api.StatusCode
+import wvlet.lang.lstore.LogRoot
+import wvlet.lang.lstore.LogRootCodec
+import wvlet.lang.lstore.LogStorage
+import wvlet.lang.lstore.LogValue
+import wvlet.lang.lstore.LogValue.*
+import wvlet.uni.log.LogSupport
+import wvlet.uni.util.ULID
+
+import scala.util.control.NonFatal
+
+/**
+  * A partition set of a root: the statistics of data files a table added up to the root's seq,
+  * with each row's file id. `live` sets hold the files live at the root's seq, the others the files
+  * removed by then, which only reads of earlier versions open
+  */
+case class RootSet(set: PartitionSet, live: Boolean)
+
+/**
+  * A table's part of a root: its root partition sets, and the table's own partition sets (by
+  * pointer id) whose rows the root sets hold too, so reads don't open them
+  */
+case class TableRoot(sets: Seq[RootSet], absorbed: Seq[LogId])
+
+/**
+  * A root of the catalog at `seq` (`root/<seq>`): the statistics of every data file added at or
+  * before `seq`, by table. Replay keeps each file's id, path, and liveness, but not the statistics
+  * of a file the root covers, which reads take from the root. The root is only an access path: the
+  * statistics and files a read sees are those of full replay (`WvletFormal/LogCatalog/Roots.lean`)
+  */
+case class CatalogRoot(seq: Long, tables: Map[LogId, TableRoot]):
+  /** Whether the root holds the statistics of file `f` */
+  def covers(f: FileId): Boolean = f.seq <= seq
+
+  /** Whether the root holds the rows of table `t`'s partition set `pointer` */
+  def absorbs(t: LogId, pointer: LogId): Boolean =
+    pointer.seq <= seq && tables.get(t).exists(_.absorbed.contains(pointer))
+
+/** Writes, reads, and builds roots of the catalog */
+object CatalogRoots extends LogSupport:
+  /** The format of the root payload this build writes and reads */
+  val formatVersion = 1
+
+  /** A table's partition sets under this many files are rewritten into its root sets */
+  val maxAbsorbedFiles = 1024
+
+  /** A table keeps at most this many history sets; more are merged into one */
+  val maxHistorySets = 8
+
+  // Root sets are read by row group, so their groups are kept small
+  private val rowGroupBytes = 64L * 1024
+
+  def encode(root: CatalogRoot): Array[Byte] =
+    val tables = root
+      .tables
+      .toSeq
+      .sortBy(_._1)
+      .map { (t, tr) =>
+        ArrayValue(
+          Seq(
+            CatalogCodec.id(t),
+            ArrayValue(
+              tr.sets
+                .map(s =>
+                  ArrayValue(
+                    Seq(
+                      StringValue(s.set.path),
+                      LongValue(s.set.count),
+                      LongValue(s.set.rows),
+                      LongValue(s.set.checksum),
+                      CatalogCodec.stats(s.set.stats),
+                      BoolValue(s.live)
+                    )
+                  )
+                )
+            ),
+            ArrayValue(tr.absorbed.map(CatalogCodec.id))
+          )
+        )
+      }
+    LogRootCodec.encode(LogRoot(root.seq, formatVersion, ArrayValue(tables)))
+
+  def decode(bytes: Array[Byte]): CatalogRoot =
+    val r = LogRootCodec.decode(bytes)
+    if r.version != formatVersion then
+      throw StatusCode
+        .UNSUPPORTED_LOG_FORMAT
+        .newException(s"Root format ${r.version} isn't supported (expected ${formatVersion})")
+    def bad(v: LogValue): Nothing =
+      throw StatusCode.UNSUPPORTED_LOG_FORMAT.newException(s"Invalid root entry: ${v}")
+    val tables =
+      r.payload match
+        case ArrayValue(ts) =>
+          ts.map {
+            case ArrayValue(Seq(t, ArrayValue(sets), ArrayValue(absorbed))) =>
+              CatalogCodec.toId(t) ->
+                TableRoot(
+                  sets.map {
+                    case ArrayValue(
+                          Seq(
+                            StringValue(path),
+                            LongValue(count),
+                            LongValue(rows),
+                            LongValue(checksum),
+                            ArrayValue(stats),
+                            BoolValue(live)
+                          )
+                        ) =>
+                      RootSet(
+                        PartitionSet(path, count.toInt, rows, checksum, CatalogCodec.toStats(stats)),
+                        live
+                      )
+                    case other =>
+                      bad(other)
+                  },
+                  absorbed.map(CatalogCodec.toId)
+                )
+            case other =>
+              bad(other)
+          }
+        case other =>
+          bad(other)
+    CatalogRoot(r.seq, tables.toMap)
+
+  end decode
+
+  /**
+    * The latest root of `storage` at or before `maxSeq` whose file and partition sets (in
+    * `database`) are intact. A root that can't be read is skipped with a warning, so a catalog falls
+    * back to an earlier root or to full replay
+    */
+  def read(storage: LogStorage, database: LogStorage, maxSeq: Long): Option[CatalogRoot] =
+    LogRootCodec
+      .seqs(storage)
+      .iterator
+      .filter(_ <= maxSeq)
+      .flatMap { seq =>
+        try
+          val path  = LogStorage.rootPath(seq)
+          val bytes = storage
+            .read(path)
+            .getOrElse(throw StatusCode.UNEXPECTED_STATE.newException(s"${path} is missing"))
+          val root = decode(bytes)
+          if root.seq != seq then
+            throw StatusCode.CORRUPTED_LOG_RECORD.newException(s"${path} is of seq ${root.seq}")
+          root
+            .tables
+            .values
+            .flatMap(_.sets)
+            .foreach { s =>
+              val set = database
+                .read(s.set.path)
+                .getOrElse(
+                  throw StatusCode
+                    .UNEXPECTED_STATE
+                    .newException(s"Root partition set ${s.set.path} is missing")
+                )
+              if PartitionSets.checksum(set) != s.set.checksum then
+                throw StatusCode
+                  .CORRUPTED_LOG_RECORD
+                  .newException(s"Root partition set ${s.set.path} fails its checksum")
+            }
+          Some(root)
+        catch
+          case NonFatal(e) =>
+            warn(s"Ignoring root ${seq} of the catalog: ${e.getMessage}")
+            None
+      }
+      .nextOption()
+
+  /**
+    * The root at `seq`: tables whose files didn't change since `prev` keep its sets; another
+    * table's live files and newly removed ones are written as new root partition sets to
+    * `database`. `seq` must be applied
+    */
+  def build(
+      relations: CatalogRelations,
+      prev: Option[CatalogRoot],
+      seq: Long,
+      database: LogStorage
+  ): CatalogRoot =
+    val prevSeq = prev.fold(0L)(_.seq)
+    val tables  = (
+      relations.partitions.entries.map(_._1._1) ++ relations.partitionSets.entries.map(_._1._1)
+    ).toSeq.distinct
+    val parts = tables.flatMap { t =>
+      val previous = prev.flatMap(_.tables.get(t))
+      val changed  =
+        previous.isEmpty ||
+          relations.changes.at(seq).lookup(t).exists(_.lastFileChangeSeq > prevSeq)
+      if !changed then
+        previous.map(t -> _)
+      else
+        val tr = buildTable(relations, t, previous, prevSeq, seq, database)
+        Option.when(tr.sets.nonEmpty || tr.absorbed.nonEmpty)(t -> tr)
+    }
+    CatalogRoot(seq, parts.toMap)
+
+  end build
+
+  private def buildTable(
+      relations: CatalogRelations,
+      t: LogId,
+      previous: Option[TableRoot],
+      prevSeq: Long,
+      seq: Long,
+      database: LogStorage
+  ): TableRoot =
+    val source = relations.setSource
+    // Earlier live rows, which may have been removed since
+    val prevLive = previous
+      .toSeq
+      .flatMap(_.sets)
+      .filter(_.live)
+      .flatMap(s => source.rootRows(s.set, Nil))
+    // Inline rows added since the previous root; their statistics are still in memory
+    val inline = relations
+      .partitions
+      .entriesFrom((t, FileId.after(prevSeq)))
+      .takeWhile(_._1._1 == t)
+      .collect {
+        case ((_, f), vs) if f.seq <= seq && vs.nonEmpty =>
+          f -> vs.head.row
+      }
+      .toSeq
+    // The table's small partition sets not absorbed yet
+    val absorbedBefore = previous.toSeq.flatMap(_.absorbed).toSet
+    val absorbed       = relations
+      .partitionSets
+      .entriesFrom((t, LogId.min))
+      .takeWhile(_._1._1 == t)
+      .collect {
+        case ((_, ptr), vs)
+            if ptr.seq <= seq && vs.nonEmpty && !absorbedBefore.contains(ptr) &&
+              vs.head.row.set.count < maxAbsorbedFiles =>
+          ptr -> vs.head.row
+      }
+      .toSeq
+    val absorbedRows = absorbed.flatMap((ptr, e) =>
+      source.rows(e, Nil).map((n, p) => FileId(ptr.seq, ptr.tx, ptr.ord, n) -> p)
+    )
+    val view                 = CatalogView(relations, seq)
+    def liveAt(f: FileId)    =
+      if relations.partitions.versions((t, f)).nonEmpty then
+        view.ownFiles(t, f).nextOption().exists(_._1 == f)
+      else
+        view.ownSets(t, f.opId).nextOption().exists(_._1 == f.opId) && !view.tombstoned(t, f)
+    val (live, removed) = (prevLive ++ inline ++ absorbedRows).partition((f, _) => liveAt(f))
+
+    def write(rows: Seq[(FileId, PartitionRow)], n: Int): PartitionSet =
+      val path  = s"partition_sets/${t}/root-${seq}-${ULID.newULIDString}-${n}.parquet"
+      val bytes = PartitionSets.encodeRoot(t.toString, rows, Some(rowGroupBytes))
+      if !database.putIfAbsent(path, bytes) then
+        throw StatusCode.UNEXPECTED_STATE.newException(s"${path} exists already")
+      val columns = rows.flatMap(_._2.file.stats.map(_.columnId)).distinct.sorted
+      PartitionSets.pointer(path, bytes, columns, rows.map(_._2.file))
+
+    val liveSets = Option.when(live.nonEmpty)(RootSet(write(clustered(live), 0), true)).toSeq
+    val prevHist = previous.toSeq.flatMap(_.sets).filterNot(_.live)
+    val histSets =
+      if removed.isEmpty then
+        prevHist
+      else if prevHist.size + 1 > maxHistorySets then
+        val all = prevHist.flatMap(s => source.rootRows(s.set, Nil)) ++ removed
+        Seq(RootSet(write(all.sortBy(_._1), 1), false))
+      else
+        prevHist :+ RootSet(write(removed.sortBy(_._1), 1), false)
+    TableRoot(liveSets ++ histSets, previous.toSeq.flatMap(_.absorbed) ++ absorbed.map(_._1))
+
+  end buildTable
+
+  /**
+    * Rows sorted by the min of the lowest column id with statistics, then by file id, so row groups
+    * of a root partition set cluster that column's values
+    */
+  private def clustered(rows: Seq[(FileId, PartitionRow)]): Seq[(FileId, PartitionRow)] =
+    val key = rows.flatMap(_._2.file.stats.map(_.columnId)).minOption
+    key match
+      case None =>
+        rows.sortBy(_._1)
+      case Some(c) =>
+        def min(p: PartitionRow): LogValue = p
+          .file
+          .stats
+          .find(_.columnId == c)
+          .map(_.min)
+          .getOrElse(NullValue)
+        given Ordering[LogValue] =
+          (a, b) =>
+            if a == NullValue && b == NullValue then
+              0
+            else if a == NullValue then
+              -1
+            else if b == NullValue then
+              1
+            else if CatalogSemantics.below(a, b) then
+              -1
+            else if CatalogSemantics.below(b, a) then
+              1
+            else
+              0
+        rows.sortBy((f, p) => (min(p), f))
+
+end CatalogRoots
