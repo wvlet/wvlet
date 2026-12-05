@@ -1,0 +1,64 @@
+epoch,event_source,profile_id,event_ids
+1,app,c:c002,e002 e102
+1,app,c:c003,e003 e103
+1,app,c:c006,e006
+1,email,c:c007,e007
+1,orders,c:c002,e002
+1,web,c:c001,e001 e101
+1,web,c:c004,e004
+1,web,c:c005,e005
+1,web,d:a-e5c3,e112
+2,app,c:c002,e002 e102 e106
+2,app,c:c003,e003 e103
+2,app,c:c006,e006
+2,email,c:c007,e007
+2,orders,c:c001,e104
+2,orders,c:c002,e002
+2,web,c:c001,e001 e101 e104
+2,web,c:c004,e004 e105
+2,web,c:c005,e005
+2,web,d:a-e5c3,e112
+3,app,c:c002,e002 e102 e106
+3,app,c:c003,e003 e103
+3,app,c:c006,e006
+3,email,c:c007,e007
+3,orders,c:c001,e104
+3,orders,c:c002,e002
+3,web,c:c001,e001 e101 e104
+3,web,c:c004,e004 e105
+3,web,c:c005,e005
+3,web,d:a-e5c3,e112
+4,app,c:c002,e002 e102 e106
+4,app,c:c003,e003 e103 e107
+4,app,c:c006,e006
+4,email,c:c007,e007
+4,orders,c:c001,e104
+4,orders,c:c002,e002
+4,orders,c:c003,e107
+4,web,c:c001,e001 e101 e104
+4,web,c:c004,e004 e105
+4,web,c:c005,e005 e108 e112 e113
+5,app,c:c002,e002 e102 e106
+5,app,c:c003,e003 e103 e107 e115
+5,app,c:c006,e006
+5,email,c:c003,e007
+5,email,c:c006,e114
+5,orders,c:c001,e104
+5,orders,c:c002,e002
+5,orders,c:c003,e107
+5,orders,c:c005,e109
+5,web,c:c001,e001 e101 e104
+5,web,c:c004,e004 e105
+5,web,c:c005,e005 e108 e109 e112 e113
+6,app,c:c002,e002 e102 e106
+6,app,c:c003,e003 e103 e107 e115
+6,app,c:c006,e006
+6,email,c:c003,e007
+6,email,c:c006,e114
+6,orders,c:c001,e104
+6,orders,c:c002,e002
+6,orders,c:c003,e107
+6,orders,c:c005,e109
+6,web,c:c001,e001 e101 e104
+6,web,c:c004,e004 e105 e110
+6,web,c:c005,e005 e108 e109 e112 e113

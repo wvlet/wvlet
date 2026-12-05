@@ -20,7 +20,7 @@ import java.nio.file.Files
 import java.nio.file.Paths
 
 /**
-  * The cdp-bench tiny fixture (spec/cdp-bench/tiny-v2) through its Flows: each epoch's prep and
+  * The cdp-bench tiny fixture (spec/cdp-bench/tiny) through its Flows: each epoch's prep and
   * journey commit at one L-Store version, every strategy agrees with the reference after every
   * epoch, and the reference matches the hand-derived expected state
   */
@@ -43,7 +43,7 @@ class CdpBenchTest extends UniTest:
     finally a.close()
 
   private def expected(file: String, epoch: Int): Seq[Seq[String]] = readCsv(
-    s"tiny-v2/expected/${file}"
+    s"tiny/expected/${file}"
   )._2.filter(_.head == epoch.toString).map(_.tail)
 
   private def sec(time: String): String =
@@ -66,12 +66,14 @@ class CdpBenchTest extends UniTest:
   // Expected components as (component, sorted nodes)
   private def expectedIdentity(epoch: Int): Seq[Seq[String]] = expected("identity.csv", epoch)
 
+  private val snapshotEvents = readCsv("tiny/snapshot_events.csv")._2.size
+
   // Wide statistics of one epoch, in the column order of expected/stats.csv. Duplicates are the
-  // sealed arrivals that weren't accepted: arrivals - (events - 6 snapshot events)
+  // sealed arrivals that weren't accepted: arrivals - (events - snapshot events)
   private def wideStats(a: CdpBenchArm, e: CdpEpoch): Seq[String] =
     val m                  = a.stats(e).toMap
     def v(k: String): Long = m.getOrElse(k, 0L)
-    val dups               = v("arrivals_sealed") - (v("events_total") - 6)
+    val dups               = v("arrivals_sealed") - (v("events_total") - snapshotEvents)
     Seq(
       v("events_total"),
       v("arrivals_sealed"),
@@ -81,10 +83,25 @@ class CdpBenchTest extends UniTest:
       v("waiting"),
       v("converted"),
       v("reminded"),
-      v("intents_total")
+      v("intents_total"),
+      v("profiles_total"),
+      v("audience_cart_email"),
+      v("audience_cart_recent"),
+      v("audience_email_reachable"),
+      v("audience_reachable")
     ).map(_.toString)
 
   private def expectedStats(epoch: Int): Seq[String] = expected("stats.csv", epoch).head
+
+  // Expected profiles; an empty field is a null
+  private def expectedProfiles(epoch: Int): Seq[Seq[String]] = expected("profiles.csv", epoch).map(
+    _.map(v =>
+      if v.isEmpty then
+        "null"
+      else
+        v
+    )
+  )
 
   // Every epoch in every strategy: each agrees with the reference after each epoch, and the
   // reference matches the expected state
@@ -121,14 +138,16 @@ class CdpBenchTest extends UniTest:
         journeyState(ref) shouldBe expectedState(e.epoch)
         wideStats(ref, e) shouldBe expectedStats(e.epoch)
         components(ref) shouldBe expectedIdentity(e.epoch)
-        audience(ref) shouldBe expected("audience.csv", e.epoch)
+        profiles(ref) shouldBe expectedProfiles(e.epoch)
+        profileEvents(ref) shouldBe expected("profile_events.csv", e.epoch)
+        audienceMembers(ref) shouldBe expected("audience_members.csv", e.epoch)
         recoveryState(ref) shouldBe expectedRecovery(e.epoch)
         val s = ref.identityScore(e.epoch)
         Seq(s.truePositivePairs, s.predictedPairs, s.truthPairs).map(_.toString) shouldBe
           expected("identity_score.csv", e.epoch).head
       }
-      intents(ref) shouldBe readCsv("tiny-v2/expected/intents.csv")._2
-      recoveryIntents(ref) shouldBe readCsv("tiny-v2/expected/recovery_intents.csv")._2
+      intents(ref) shouldBe readCsv("tiny/expected/intents.csv")._2
+      recoveryIntents(ref) shouldBe readCsv("tiny/expected/recovery_intents.csv")._2
 
       // Every epoch's committed outputs stay readable at their versions: the journey of epoch
       // b read the cohort of Vprep(b) and the journey state of Vjourney(b - 1)
@@ -167,12 +186,13 @@ class CdpBenchTest extends UniTest:
 
   test("bind a Parquet copy of the tiny fixture to the same raw tables") {
     val runId = newRunId("tiny-parquet")
-    val dir   = Paths.get("target", "cdp-bench", runId, "tiny-v2-parquet")
+    val dir   = Paths.get("target", "cdp-bench", runId, "tiny-parquet")
     Files.createDirectories(dir.resolve("truth"))
     withArm(s"${runId}-convert") { a =>
-      Seq("customers", "snapshot_events", "stream_events", "truth/identities").foreach { t =>
-        a.execute(s"from '${tinyRun.dataDir}/${t}.csv' save to '${dir}/${t}.parquet'")
-      }
+      Seq("customers", "attribute_updates", "snapshot_events", "stream_events", "truth/identities")
+        .foreach { t =>
+          a.execute(s"from '${tinyRun.dataDir}/${t}.csv' save to '${dir}/${t}.parquet'")
+        }
     }
     // A Parquet folder needs a manifest naming the fixture
     intercept[WvletLangException] {
@@ -186,21 +206,19 @@ class CdpBenchTest extends UniTest:
   test("exit the recovery journey and leave the audience on an email unsubscribe") {
     // A copy of the tiny fixture with one more delivery: c002 unsubscribes at 10:20 (epoch 3)
     val runId = newRunId("unsubscribe")
-    val dir   = Paths.get("target", "cdp-bench", runId, "tiny-v2-unsubscribe")
+    val dir   = Paths.get("target", "cdp-bench", runId, "tiny-unsubscribe")
     Files.createDirectories(dir.resolve("truth"))
-    Seq("customers.csv", "snapshot_events.csv", "truth/identities.csv").foreach { f =>
-      Files.copy(Paths.get(tinyRun.dataDir, f), dir.resolve(f))
-    }
+    Seq("customers.csv", "attribute_updates.csv", "snapshot_events.csv", "truth/identities.csv")
+      .foreach { f =>
+        Files.copy(Paths.get(tinyRun.dataDir, f), dir.resolve(f))
+      }
     Files.writeString(
       dir.resolve("stream_events.csv"),
       Files.readString(Paths.get(tinyRun.dataDir, "stream_events.csv")) +
-        "e115,,c002,m-0201,email,email_unsubscribe,,,,2026-03-02 10:20:00,2026-03-02 10:21:00\n"
+        "e116,,c002,m-0201,email,email_unsubscribe,,,,2026-03-02 10:20:00,2026-03-02 10:21:00\n"
     )
-    Files.writeString(
-      dir.resolve("manifest.json"),
-      """{ "fixture_id": "cdp-bench-tiny-v2-unsub" }"""
-    )
-    val run = tinyRun.withDataDir(dir.toString).withFixtureId("cdp-bench-tiny-v2-unsub")
+    Files.writeString(dir.resolve("manifest.json"), """{ "fixture_id": "cdp-bench-tiny-unsub" }""")
+    val run = tinyRun.withDataDir(dir.toString).withFixtureId("cdp-bench-tiny-unsub")
     withArm(runId, CdpStrategy.L0, run) { ref =>
       withArm(runId, CdpStrategy.L1Retract, run) { inc =>
         Seq(ref, inc).foreach(_.init())
@@ -220,7 +238,7 @@ class CdpBenchTest extends UniTest:
         recoveryState(ref).filter(_.head == "c002") shouldBe
           Seq(Seq("c002", "opted_out", t("10:00"), t("11:00"), t("10:30")))
         recoveryIntents(ref) shouldBe Seq.empty
-        audience(ref) shouldBe Seq(Seq("c005"))
+        audienceMembers(ref).filter(_(0) == "cart_email") shouldBe Seq(Seq("cart_email", "c:c005"))
       }
     }
   }
@@ -359,8 +377,24 @@ object CdpBenchTest:
     a.rows(s"from cdp.main.cohort ${at}\nselect customer_id\norder by customer_id")
   )
 
-  def audience(a: CdpBenchArm): Seq[Seq[String]] = text(
-    a.rows("from cdp.main.audience\nselect customer_id\norder by customer_id")
+  def profiles(a: CdpBenchArm): Seq[Seq[String]] = text(a.rows("""from cdp.main.profiles
+        |select profile_id, customer_id, email, country, lifecycle_stage, email_opt_in, push_opt_in
+        |order by profile_id""".stripMargin))
+
+  /** Profile events as (event source, profile id, its event ids sorted and joined by spaces) */
+  def profileEvents(a: CdpBenchArm): Seq[Seq[String]] = text(a.rows("""from cdp.main.profile_events
+        |select event_source, profile_id, event_id""".stripMargin))
+    .groupBy(r => (r(0), r(1)))
+    .toSeq
+    .sortBy(_._1)
+    .map { case ((s, p), rows) =>
+      Seq(s, p, rows.map(_(2)).sorted.mkString(" "))
+    }
+
+  def audienceMembers(a: CdpBenchArm): Seq[Seq[String]] = text(
+    a.rows(
+      "from cdp.main.audience_members\nselect audience, profile_id\norder by audience, profile_id"
+    )
   )
 
   def intents(a: CdpBenchArm): Seq[Seq[String]] = text(
@@ -402,7 +436,9 @@ object CdpBenchTest:
     "identity_map"     -> identityMap(a),
     "cart_window"      -> cartWindow(a),
     "cohort"           -> cohort(a),
-    "audience"         -> audience(a),
+    "profiles"         -> profiles(a),
+    "profile_events"   -> profileEvents(a),
+    "audience_members" -> audienceMembers(a),
     "journey_state"    -> journeyState(a),
     "intents"          -> intents(a),
     "recovery_state"   -> recoveryState(a),

@@ -1,37 +1,49 @@
 # cdp-bench
 
-cdp-bench is a customer-data application benchmark for Wvlet: synthetic profiles and events, a clock of epochs, and Wvlet Flows that keep incremental application state in an L-Store database. The plan and its gates are in [`plans/2026-12-04-cdp-bench.md`](../../plans/2026-12-04-cdp-bench.md); the tests are `CdpBenchTest` and `CdpGenTest` (`./sbt "runnerJVM/testOnly *CdpBenchTest *CdpGenTest"`).
+cdp-bench is a customer-data application benchmark for Wvlet: synthetic customers and events, a clock of epochs, and Wvlet Flows that keep incremental application state in an L-Store database. The plan and its gates are in [`plans/2026-12-04-cdp-bench.md`](../../plans/2026-12-04-cdp-bench.md); the tests are `CdpBenchTest` and `CdpGenTest` (`./sbt "runnerJVM/testOnly *CdpBenchTest *CdpGenTest"`).
+
+## Terms
+
+The terms are generic; other CDPs name the same things differently.
+
+- Unified profile (`profiles`): one identity-resolved person, the population audiences select from. Elsewhere: unified profile, customer profile, unified individual, parent segment, or parent model.
+- Attribute source: a table of per-customer values with a time (the CRM, `attribute_updates`). Elsewhere: traits or profile attributes.
+- Event source and profile events (`profile_events`): timestamped records keyed by profile, by source. Elsewhere: events, experience events, behaviors, or event models.
+- Audience (`audience_members`): the profiles that satisfy a rule. Elsewhere: audience or segment.
 
 ## Layout
 
-- `flows/cdp_bench.wv`: the Flows. `cdp_init` normalizes a loaded dataset and `cdp_offer` lands an epoch's arrivals (the source simulator). One Flow per application and strategy prepares an epoch: events (`cdp_events_full`, `cdp_events_incremental`), identity (`cdp_identity_full`, `cdp_identity_incremental`), the cart window (`cdp_window_scan`, `cdp_window_retract`), and segments (`cdp_segments`). The journeys are `cdp_journey` and `cdp_recovery`, statistics `cdp_stats` (or the `cdp_epoch_stats` model when read lazily), and `cdp_identity_score` scores identity against the truth.
-- `tiny-v2/`: the tiny fixture, version 2. Its files never change; a changed fixture is a new folder.
-- `tiny-v2/expected/`: the expected state after each epoch, derived by hand from the fixture and the policies below for the run parameters of the tiny run (30-minute epochs from 09:00, 60-minute window and wait, at most one intent per customer in 60 minutes), not from Wvlet output: cohort, journey state, intents, statistics, identity components and scores, audience, and recovery journey state and intents.
-- `tiny-v2/truth/`: hidden ground truth (which person each identity key belongs to). No workload Flow reads it; the driver loads it as `truth_identities` and scores identity resolution with it.
+- `flows/cdp_bench.wv`: the Flows. `cdp_init` normalizes a loaded dataset and `cdp_offer` lands an epoch's arrivals (the source simulator). One Flow per application and strategy prepares an epoch: events (`cdp_events_full`, `cdp_events_incremental`), identity (`cdp_identity_full`, `cdp_identity_incremental`), unified profiles and profile events (`cdp_profiles_full`, `cdp_profiles_incremental`), the cart window (`cdp_window_scan`, `cdp_window_retract`), and the cohort and audiences (`cdp_audiences`). The journeys are `cdp_journey` and `cdp_recovery`, statistics `cdp_stats` (or the `cdp_epoch_stats` model when read lazily), and `cdp_identity_score` scores identity against the truth.
+- `tiny/`: the tiny fixture. Until a first release it is extended in place, with its expected files re-derived by hand.
+- `tiny/expected/`: the expected state after each epoch, derived by hand from the fixture and the policies below for the run parameters of the tiny run (30-minute epochs from 09:00, 60-minute window and wait, at most one intent per customer in 60 minutes), not from Wvlet output: cohort, journey state, intents, statistics, identity components and scores, profiles, profile events, audience members, and recovery journey state and intents.
+- `tiny/truth/`: hidden ground truth (which person each identity key belongs to). No workload Flow reads it; the driver loads it as `truth_identities` and scores identity resolution with it.
 
 ## Dataset schema
 
 Every dataset, tiny or generated, has the same tables with the same columns. The tiny fixture stores them as CSV files; generated datasets store them as folders of Parquet files with a manifest, and the driver binds either to the same raw tables (`<table>.csv`, `<table>.parquet`, or a `<table>/` folder, in that order). Times are UTC `yyyy-MM-dd HH:mm:ss`; empty fields are null.
 
 - `customers.csv`: known customers from a CRM: `customer_id`, `email`, `phone`, `country`, `time_zone`, `signup_channel`, `lifecycle_stage`, `email_opt_in`, `push_opt_in`, `created_at`.
+- `attribute_updates.csv`: attribute changes arriving during the run, in any order (for example from a preference center): `customer_id`, `lifecycle_stage`, `email_opt_in`, `push_opt_in`, `updated_at`, `received_at`. A null field leaves that attribute unchanged.
 - `snapshot_events.csv`: the history before the run, already sealed.
 - `stream_events.csv`: the arrivals during the run, in any order. Each row is one delivery: a retry repeats the row with a later `received_at`.
 - Event columns: `event_id`, `anonymous_id` (a cookie or device id), `customer_id` (null until the visitor logs in), `session_id`, `source` (`web`, `ios`, `android`, `email`, …), `event_type` (`page_view`, `product_view`, `add_to_cart`, `checkout`, `purchase`, `login`, `email_send`, `email_open`, `email_click`, `email_unsubscribe`, `push_send`, `push_open`), `product_id`, `amount`, `currency`, `event_time`, `received_at`.
 
 The clock isn't part of a dataset: the driver generates it from the run's origin, interval, and number of epochs, so one stream replays at any interval.
 
-## Tiny fixture v2
+## Tiny fixture
 
-- Six customers (`c001`–`c006`) and seven devices, one of them anonymous until it logs in; six snapshot events and sixteen stream deliveries over 09:00–12:00 on 2026-03-02.
+- Seven customers (`c001`–`c007`) and seven devices, one of them anonymous until it logs in; seven snapshot events, seventeen stream deliveries, and three attribute updates over 09:00–12:00 on 2026-03-02.
 - The stream holds a retry within an epoch (`e101` at 09:06 and 09:20), a replay in a later epoch (`e101` at 09:40), a late mobile event (`e106`, event time 09:29:40, received in epoch 2), an anonymous cart (`e112`) whose device logs in later (`e113`), an email click, an empty tick (epoch 3), and an arrival after the horizon (`e111` at 12:05).
+- `c007` is a second CRM account of the person behind `c003`. It logs in on `c003`'s device in epoch 5 (`e115`), so profile `c:c007` and its email event are re-keyed into `c:c003`, whose attributes then come from the newer of the two records.
+- Attribute updates: `c006` withdraws push consent in epoch 4; `c004` becomes `active` at 11:20 (epoch 5), and an older update saying `lapsing` (11:05) arrives late in epoch 6 and doesn't win. With its 11:50 cart, `c004` joins `cart_email` in epoch 6.
 
 ## Generated datasets
 
 The generator (`CdpGen`, test scope next to the harness) writes datasets of any scale in the same schema. Data folders are generated, never committed.
 
 - Generate: `WVLET_CDP_BENCH_SF=1 ./sbt "runnerJVM/testOnly *CdpBenchGenerate"` writes `target/cdp-bench-sf1/`, or `<root>/cdp-bench-sf1/` with `WVLET_CDP_BENCH_ROOT=<root>` (bench hosts). Without `WVLET_CDP_BENCH_SF` the class does nothing. Optional: `WVLET_CDP_BENCH_SEED` (default 1), `WVLET_CDP_BENCH_RATE` (behavioural events per day), `WVLET_CDP_BENCH_HORIZON_DAYS` (default 7).
-- Layout: `customers/`, `snapshot_events/`, `stream_events/`, and `truth/identities/`, each a folder of Parquet files (one per block of 10K people), plus `manifest.json`.
-- Fixture ID: `cdp-bench-sf<n>@g<generator version>-s<seed>`, with `-r<events per day>` and `-h<days>` when those aren't the defaults. Any change to generated values bumps the generator version. The harness refuses a folder whose manifest names another fixture, and a Parquet folder without a manifest. `CdpGenTest` pins the row counts and checksum of the CI dataset.
+- Layout: `customers/`, `attribute_updates/`, `snapshot_events/`, `stream_events/`, and `truth/identities/`, each a folder of Parquet files (one per block of 10K people), plus `manifest.json`. The generator doesn't model attribute changes or duplicate accounts yet: `attribute_updates/` holds one file with no rows.
+- Fixture ID: `cdp-bench-sf<n>-s<seed>`, with `-r<events per day>` and `-h<days>` when those aren't the defaults. Until a first release the ID carries no generator version: `CdpGenTest` pins the row counts and checksum of the CI dataset, so a change to generated values updates them in the same PR. The harness refuses a folder whose manifest names another fixture, and a Parquet folder without a manifest.
 - Manifest: the fixture ID and parameters, row counts, a SHA-256 checksum of all rows, the outage windows, observed statistics, and the target statistics with their sources.
 - Determinism: each person draws from a random stream seeded by (seed, person); outages and campaigns from streams seeded by the seed alone. A range of people generated alone equals the same range of a whole run, and values don't depend on the machine (SplitMix64, `StrictMath`).
 - Scale: sf1 is 1M people and about 10M historical events (7 behavioural events per person over 90 days, plus messages); sf10 and sf100 are proportional. The default arrival rate is the history's daily rate; it is a separate parameter, so a run can use a denser stream than the snapshot's scale.
@@ -73,36 +85,42 @@ A run records its dataset (`fixture_id`, folder), clock (`origin`, `interval_sec
 
 Each application has a reference spec: stateless applications (events, identity, cart window, cohort, audience, statistics) are a query over all inputs at the cutoff, and the journeys are step functions `state(b) = f(state(b-1), inputs(b))`. A strategy picks the Flow of each step; every strategy runs in its own database and is compared with the reference after every epoch on every output table.
 
-| Strategy | Events | Identity | Cart window | Statistics |
-| --- | --- | --- | --- | --- |
-| `L0` (reference) | rebuilt from the snapshot and all sealed arrivals | components of the whole graph | scan of the events in the window | appended every epoch |
-| `L1` | key-lookup dedup, append | relabel only the components the epoch's links touch | scan | appended every epoch |
-| `L1-retract` | as `L1` | as `L1` | maintained: upsert the epoch's carts, retract expired keys | appended every epoch |
-| `L1-lazy` | as `L1` | as `L1` | scan | computed on read (a timed `stats` step) |
+| Strategy | Events | Identity | Profiles | Cart window | Statistics |
+| --- | --- | --- | --- | --- | --- |
+| `L0` (reference) | rebuilt from the snapshot and all sealed arrivals | components of the whole graph | rebuilt from all sources | scan of the events in the window | appended every epoch |
+| `L1` | key-lookup dedup, append | relabel only the components the epoch's links touch | recompute the profiles the epoch touches, re-key merged nodes, add the epoch's events | scan | appended every epoch |
+| `L1-retract` | as `L1` | as `L1` | as `L1` | maintained: upsert the epoch's carts, retract expired keys | appended every epoch |
+| `L1-lazy` | as `L1` | as `L1` | as `L1` | scan | computed on read (a timed `stats` step) |
 
 The journeys run the same Flows in every strategy, on the strategy's own state. Declared incremental stages with Wvlet-derived deltas (L2) and an optimizer's choice (L3) are later.
 
 ## Policies
 
-- Sealing: epoch `b` seals the deliveries with `prev_cutoff < received_at <= cutoff`. An event's time doesn't decide its epoch.
+- Sealing: epoch `b` seals the deliveries and attribute updates with `prev_cutoff < received_at <= cutoff`. An event's or update's own time doesn't decide its epoch.
 - Duplicates: a delivery with an event id that was already accepted is dropped. The first delivery wins. Payloads of one id never conflict.
 - Late events: accepted, and counted as late when `event_time <= prev_cutoff` of the epoch that seals them.
 - Identity: a graph of typed keys (`c:` customer id, `d:` anonymous device id, `e:` email, `p:` phone). The CRM links a customer to its email and phone; an accepted event with both ids links its device to the customer (a customer id missing from the CRM is a node too). A component is named by its smallest node, so one with a customer is `c:<customer_id>`. Components come from four rounds of min-label propagation; an epoch fails if any edge's ends still disagree. A device seen only anonymously is its own component until it logs in.
 - Identity score: over the keys in the map, pairs in one component and one person (true positives), pairs in one component (predicted), and pairs of one person (truth) give precision, recall, and F1. Generated keys belong to one person each, so precision is 1 and recall shows devices not yet linked.
+- Unified profiles: one profile per identity component, with the component id as the profile id, so anonymous devices are profiles until they log in. A profile's customer id is the smallest customer id in its component. Each attribute takes its latest value by time across the attribute sources (the CRM, timed by `created_at`, and the sealed attribute updates, timed by `updated_at`), ignoring nulls; on equal times the greatest value wins. When identity merges components, the merged profile takes over their attributes and events, and the profiles merged away disappear.
+- Event sources: `web` (source `web`), `app` (`ios`, `android`), `email` (source `email`), and `orders` (`purchase` events of any source). An accepted event is a profile event of every source it matches, keyed by the profile of its customer, or of its device when it has none (`profile_events`).
 - Cart window: the latest `add_to_cart` per key in `(cutoff - window, cutoff]`; the key is the event's customer id, or its device id when the event has none.
 - Cohort: known customers whose own carts (`customer_id` not null) are in the window. Anonymous carts are accepted and counted but stay out of the cohort. Members leave as the window slides past their events.
-- Audience `cart_email`: people with a cart in the window, resolved to a customer through identity (an anonymous cart counts once its device is linked), whose `lifecycle_stage` is `new` or `active`, who have `email_opt_in`, and who have no accepted `email_unsubscribe`. CRM attributes are a snapshot at the origin; unsubscribes come from events.
+- Audiences (`audience_members`, one row per audience and profile), each a rule over profiles, profile events, and the cart window:
+  - `email_reachable` (an attribute condition): `lifecycle_stage` is `new` or `active`, and `email_opt_in`.
+  - `cart_recent` (an event count in a window): at least one cart in the window, resolved to a profile through identity, so an anonymous cart counts for its device's profile.
+  - `reachable` (an Or group): `email_opt_in`, or `push_opt_in` with an `app` event.
+  - `cart_email` (audience references): in `cart_recent` and `email_reachable`, with no `email_unsubscribe` email event.
 - Journey: a cohort member not yet in the journey enters at the cutoff and waits `wait`. When the wait expires (`wait_until <= cutoff`), a purchase after entry makes the customer `converted`; otherwise it becomes `reminded` and gets one `reminder` intent. Customers enter once, and leaving the cohort doesn't remove a customer from the journey. `exited_sec` is -1 until a customer exits.
-- Recovery journey (`cdp_recovery`): an audience member not yet in it enters at the cutoff and waits `wait`. In every epoch, a purchase after entry (resolved through identity) exits as `purchased`, otherwise an unsubscribe exits as `opted_out`. When the first wait ends, a customer with `push_opt_in` gets a `push` intent and the others an `email` intent, and waits `wait` again (`nudged`); when that ends, a `final_email` intent completes the journey. Customers enter once.
+- Recovery journey (`cdp_recovery`): a customer whose profile is in `cart_email` and who isn't in the journey yet enters at the cutoff and waits `wait`. A customer's purchases (`orders` events), unsubscribes, and consent are those of its current profile, so they follow identity merges. In every epoch, a purchase after entry exits as `purchased`, otherwise an unsubscribe exits as `opted_out`. When the first wait ends, a customer whose profile has `push_opt_in` gets a `push` intent and the others an `email` intent, and waits `wait` again (`nudged`); when that ends, a `final_email` intent completes the journey. Customers enter once.
 - Frequency cap: a recovery intent is `suppressed` when the customer was sent `cap_count` intents by either journey in `(cutoff - cap_sec, cutoff]`, by the cutoff of the epoch that issued them. A suppressed intent is recorded and the customer still advances. The cohort journey's reminders count toward the cap but aren't capped themselves; the recovery journey runs after it, so the cap counts its reminders of the same epoch.
-- Statistics, per epoch: accepted events, sealed deliveries, late events, cohort size, customers per journey state, intents so far, audience size, identity keys and components, recovery customers per state, and recovery intents sent and suppressed. Duplicates are sealed deliveries minus accepted stream events.
+- Statistics, per epoch: accepted events, sealed deliveries, late events, cohort size, customers per journey state, intents so far, profiles (the population), members per audience, identity keys and components, recovery customers per state, and recovery intents sent and suppressed. Duplicates are sealed deliveries minus accepted stream events.
 
 ## Epoch protocol
 
 Epochs run one at a time; an epoch is never skipped. Before the first epoch, one block loads the dataset's files and the generated clock into `raw_*` tables and `clock`, and `cdp_init` normalizes them.
 
 1. `cdp_offer` lands the epoch's arrivals (the upstream system, not a measured step).
-2. Prep: one `transaction { … }` block runs the strategy's events, identity, and cart-window Flows and `cdp_segments`, audits them (no duplicate events, no identity conflicts, one component per key), and commits at version `Vprep(b)`. It refuses an epoch that is already prepared.
+2. Prep: one `transaction { … }` block runs the strategy's events, identity, profiles, and cart-window Flows and `cdp_audiences`, audits them (no duplicate events, no identity conflicts, one component per key, one row per profile and per profile event), and commits at version `Vprep(b)`. It refuses an epoch that is already prepared.
 3. Journey: one block runs `cdp_journey` and `cdp_recovery` (and `cdp_stats` unless statistics are lazy) against the database as of `Vprep(b)`, whose journey states are those of `Vjourney(b-1)`, and commits the states, intents, statistics, and batch progress at `Vjourney(b)`. It refuses an epoch that isn't prepared or already ran.
 
-A failed stage or audit publishes nothing. Every strategy runs the same protocol in its own database, with its own journey states. Before the first epoch, a strategy's init also builds its maintained state (`L1`: the identity map of the snapshot; `L1-retract`: also the cart window).
+A failed stage or audit publishes nothing. Every strategy runs the same protocol in its own database, with its own journey states. Before the first epoch, a strategy's init also builds its maintained state (`L1`: the identity map and profiles of the snapshot; `L1-retract`: also the cart window).

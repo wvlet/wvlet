@@ -42,11 +42,11 @@ class CdpGenTest extends UniTest:
     val p = CdpGenParams(scaleFactor = CdpGenTargets.calibrationScale)
     CdpGen(p).generate(0, p.people)
 
-  test("name a dataset by scale, generator version, seed, and non-default parameters") {
-    CdpGenParams(1.0).fixtureId shouldBe s"cdp-bench-sf1@g${CdpGen.Version}-s1"
-    ciParams.withSeed(7).fixtureId shouldBe s"cdp-bench-sf0.0001@g${CdpGen.Version}-s7-r300"
+  test("name a dataset by scale, seed, and non-default parameters") {
+    CdpGenParams(1.0).fixtureId shouldBe "cdp-bench-sf1-s1"
+    ciParams.withSeed(7).fixtureId shouldBe "cdp-bench-sf0.0001-s7-r300"
     CdpGenParams(10).withStreamEventsPerDay(500).withHorizonDays(14).fixtureId shouldBe
-      s"cdp-bench-sf10@g${CdpGen.Version}-s1-r500-h14"
+      "cdp-bench-sf10-s1-r500-h14"
     CdpGenParams(1.0).people shouldBe 1_000_000L
     ciParams.people shouldBe 100L
   }
@@ -229,12 +229,13 @@ class CdpGenTest extends UniTest:
 end CdpGenTest
 
 object CdpGenTest:
-  /** Row counts of the CI dataset; any change bumps [[CdpGen.Version]] */
+  /** Row counts of the CI dataset; a change to generated values updates them and the checksum */
   val ciRows: Seq[(String, Long)] = Seq(
-    "customers"        -> 67L,
-    "snapshot_events"  -> 839L,
-    "stream_events"    -> 1960L,
-    "truth/identities" -> 280L
+    "customers"         -> 67L,
+    "attribute_updates" -> 0L,
+    "snapshot_events"   -> 839L,
+    "stream_events"     -> 1960L,
+    "truth/identities"  -> 280L
   )
 
   val ciChecksum: String = "dda811d3706175359498501b604e6ad2bdf196d90efe02c34f4431f47447e74f"
