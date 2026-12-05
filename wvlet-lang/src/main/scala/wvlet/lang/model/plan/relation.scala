@@ -1377,7 +1377,10 @@ case class Show(showType: ShowType, inExpr: NameExpr, likePattern: Option[Expres
             NamedType(Name.termName("parent"), DataType.StringType),
             NamedType(Name.termName("fork_version"), DataType.LongType),
             NamedType(Name.termName("version"), DataType.LongType),
-            NamedType(Name.termName("current"), DataType.BooleanType)
+            NamedType(Name.termName("current"), DataType.BooleanType),
+            NamedType(Name.termName("last_commit_millis"), DataType.LongType),
+            NamedType(Name.termName("own_files"), DataType.LongType),
+            NamedType(Name.termName("own_bytes"), DataType.LongType)
           )
         )
       case ShowType.versions =>

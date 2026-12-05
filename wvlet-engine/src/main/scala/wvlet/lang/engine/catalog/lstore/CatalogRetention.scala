@@ -443,6 +443,20 @@ object CatalogExpiry:
       }
     out.toMap
 
+  /** The floor `policy` gives each of `branches` at `now`, keyed by its retention key */
+  private[lstore] def floorsOf(
+      branches: Seq[LogCatalog],
+      policy: RetentionPolicy,
+      current: RetentionRecord,
+      now: Long
+  ): Map[String, BranchFloor] =
+    branches
+      .map { b =>
+        val key = b.retentionKey
+        key -> floorOf(b, policy, current.floorOf(key), now)
+      }
+      .toMap
+
   /** The branches of the database of `c`, `main` first, each caught up */
   private[lstore] def branchesOf(c: LogCatalog): Seq[LogCatalog] =
     val main = c.onBranch(wvlet.lang.lstore.LogBranches.Main)
@@ -471,15 +485,7 @@ object CatalogExpiry:
     val record =
       RetentionRecord.update(storage) { current =>
         val p = policy.getOrElse(current.policy)
-        RetentionRecord(
-          p,
-          branches
-            .map { (b, _) =>
-              val key = b.retentionKey
-              key -> floorOf(b, p, current.floorOf(key), now)
-            }
-            .toMap
-        )
+        RetentionRecord(p, floorsOf(branches.map(_._1), p, current, now))
       }
     val keep = branches.flatMap((b, h) => kept(b, record.floorOf(b.retentionKey), h)).toSet
     val refs = branches.flatMap((b, h) => referenced(b, h)).toMap
