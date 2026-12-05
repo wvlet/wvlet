@@ -124,6 +124,7 @@ class OptimizerOptionsTest extends UniTest:
         "push_scan_filters",
         "log_catalog_pruning",
         "log_catalog_compaction",
+        "log_catalog_expiry",
         "scan_row_filters",
         "selective_scan_row_filters",
         "sparse_key_pass_rates",

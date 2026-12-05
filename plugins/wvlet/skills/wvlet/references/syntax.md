@@ -291,6 +291,8 @@ create table orders_test clone orders at version 120  -- no data copied
 from system.commits                        -- also system.tables, columns, partitions, partition_stats, partition_sets, partition_set_stats, snapshots, roots
 call compact()                             -- compact the current database now (call prod.compact() for an imported one)
 call check()                               -- check the log, data files, and roots (status ok or failed)
+call set_retention(days: 30, versions: 5)  -- keep 30 days of versions (table: 'events' for one table)
+call expire()                              -- delete files no retained version reads (also automatic after writes)
 
 import database 'data/prod'                -- name a database by path: alias prod
 create database 'scratch' as dev           -- a new database
@@ -337,7 +339,10 @@ does it now, returns one row whose `content` is `{"root":<version>,"tables":[...
 query result, and can't run in a `transaction` block; `from system.roots` lists what the root
 holds. `call check()` (or `wvlet catalog check <path>`) checks every branch's log, every data
 file's size and CRC32, partition sets, and roots, and returns `status` `ok` or `failed` with a JSON
-report; a read of a truncated or missing data file fails with `CORRUPTED_DATA_FILE`. `call q.p()` calls procedure `p` of database `q` when `q` is an imported database, else
+report; a read of a truncated or missing data file fails with `CORRUPTED_DATA_FILE`. Versions older than the retention window (7 days, at least the latest version) expire:
+`call expire()` (or `wvlet catalog expire <path>`) deletes the files no retained version, snapshot,
+or branch reads, and reading an expired version fails with `VERSION_EXPIRED`; `show versions` marks
+them `expired`. `call q.p()` calls procedure `p` of database `q` when `q` is an imported database, else
 tool `p` of connector `q`. L-Store runs on every CLI (JVM, npm,
 native) with local folders only, not in the browser playground. Guide: https://wvlet.org/wvlet/docs/engines/wvlet-engine-lstore
 

@@ -639,6 +639,7 @@ private[lstore] class CatalogApplier(relations: CatalogRelations) extends LogApp
 
   override def applyBatch(batch: LogBatch, seq: Long): Unit =
     val store = RelationStore(relations, seq)
+    relations.addRetired(retiredBytes(batch, seq))
     batch
       .transactions
       .zipWithIndex
@@ -655,6 +656,48 @@ private[lstore] class CatalogApplier(relations: CatalogRelations) extends LogApp
             .filter(CatalogCodec.isAddFiles)
             .foreach(op => relations.addInlineBytes(LogBatchCodec.encodedSize(op)))
       }
+
+  // The bytes of the inline files that the batch's retires and drops make unreadable at `seq`; a
+  // file of a partition set or an inherited one counts as `retiredFileBytes`
+  private def retiredBytes(batch: LogBatch, seq: Long): Long =
+    lazy val before              = CatalogView(relations, seq - 1)
+    def bytesOf(id: LogId): Long =
+      val (inherited, sets) = before.inheritedItems(id)
+      before.ownFiles(id).map(_._2.file.bytes).sum +
+        before.ownSets(id).map(_._2.set.count.toLong).sum * CatalogApplier.retiredFileBytes +
+        (inherited.size + sets.size) * CatalogApplier.retiredFileBytes
+    batch
+      .transactions
+      .iterator
+      .flatMap(_.operations)
+      .filter(CatalogCodec.isRetire)
+      .map(CatalogCodec.decode)
+      .map {
+        case RetireAll(t) if !t.isRelative =>
+          bytesOf(t)
+        case DropTable(t) if !t.isRelative =>
+          bytesOf(t)
+        case RetireFiles(t, fs) if !t.isRelative =>
+          fs.map(f =>
+              before
+                .ownFiles(t, f)
+                .nextOption()
+                .filter(_._1 == f)
+                .fold(CatalogApplier.retiredFileBytes)(_._2.file.bytes)
+            )
+            .sum
+        case _ =>
+          0L
+      }
+      .sum
+
+  end retiredBytes
+
+end CatalogApplier
+
+private[lstore] object CatalogApplier:
+  /** The bytes counted for a retired file whose size the catalog doesn't hold inline */
+  val retiredFileBytes: Long = 1024L * 1024
 
 /**
   * Validates each transaction against the state at the committer's base seq plus the transactions

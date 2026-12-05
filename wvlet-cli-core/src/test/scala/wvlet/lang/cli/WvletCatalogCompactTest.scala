@@ -86,6 +86,19 @@ class WvletCatalogCompactTest extends UniTest:
     out.toString shouldContain "Corrupted log record"
   }
 
+  test("should expire a database's old versions and print what it deleted") {
+    val db = newDatabase()
+    runCli("run", s"create database '${db}' as d\nfrom [[1]] as t(id)\nsave to d.main.orders")
+    runCli("run", s"import '${db}' as d\nfrom [[2]] as t(id)\nsave to d.main.orders")
+    runCli("run", s"import '${db}' as d\ncall d.set_retention(days: 0, versions: 1)")
+    val out = runCli("catalog", "expire", db)
+    out shouldContain s"Expired ${db} (keeping 0 days, 1 versions)"
+    out shouldContain "the oldest readable version is 2"
+    out shouldContain "deleted 1 files"
+    out shouldContain "orders"
+    runCli("catalog", "expire", db) shouldContain "deleted 0 files"
+  }
+
   test("should report a folder that holds no database") {
     val e = intercept[WvletLangException] {
       runCli("catalog", "compact", newDatabase())

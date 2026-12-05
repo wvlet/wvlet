@@ -406,6 +406,8 @@ class EngineOptimizerToggleTest extends UniTest:
     // LogCatalogRootsTest checks that writes compact only with the flag, and the same reads
     Optimization.LogCatalogCompaction ->
       "Changes when L-Store writes compact the catalog, not plans",
+    // LogCatalogExpiryTest checks that writes expire only with the flag
+    Optimization.LogCatalogExpiry -> "Changes when L-Store writes delete expired files, not plans",
     // EngineMaskedCaseWhenTest checks that the flag reaches the projections, and CaseWhenTest that
     // masking gives the same values as the branch choice
     Optimization.MaskedCaseWhen -> "Changes how CASE expressions build their output, not the plan",

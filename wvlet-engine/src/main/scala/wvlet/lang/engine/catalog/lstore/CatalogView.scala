@@ -90,6 +90,14 @@ class CatalogRelations(val setSource: PartitionSetSource = PartitionSetSource.no
 
   private[lstore] def addInlineBytes(n: Long): Unit = tailBytes += n
 
+  @volatile
+  private var retired = 0L
+
+  /** The bytes of data files retired or dropped by the batches applied, replay included */
+  def retiredBytes: Long = retired
+
+  private[lstore] def addRetired(n: Long): Unit = retired += n
+
   /**
     * Makes `r` the root, then drops the inline statistics of the files it covers. A reader that
     * sees a dropped one therefore sees the root. `covered`: the [[inlineBytes]] when `r.seq` was

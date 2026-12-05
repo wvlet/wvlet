@@ -74,7 +74,9 @@ class LogPart(name: String, path: String) extends ParquetSource(name, path) with
   *
   * Once the inline `AddFiles` rows applied since the catalog's last root take more than
   * `compactionBytes` of the log, [[compactIfDue]] writes a root that moves their statistics into
-  * root partition sets ([[LogCatalog.compact]]).
+  * root partition sets ([[LogCatalog.compact]]). Once writes retire more than `expiryBytes` of data
+  * files since the last expiry, [[expireIfDue]] deletes the files no retained version reads
+  * ([[LogCatalog.expire]]).
   */
 class LogWarehouse(
     val root: String,
@@ -82,7 +84,8 @@ class LogWarehouse(
     val defaultSchema: String = "main",
     val alias: Option[String] = None,
     val maxInlineFileBytes: Int = LogWarehouse.DefaultMaxInlineFileBytes,
-    val compactionBytes: Long = LogWarehouse.DefaultCompactionBytes
+    val compactionBytes: Long = LogWarehouse.DefaultCompactionBytes,
+    val expiryBytes: Long = LogWarehouse.DefaultExpiryBytes
 ) extends Warehouse:
   private var onBranch: LogCatalog = opened
 
@@ -241,12 +244,12 @@ class LogWarehouse(
           .newException(s"at branch ${name} names a branch, not a version")
 
   /** Table `key` as of version `seq`, named `as` in the engine catalog */
-  def tableAtVersion(key: String, seq: Long, as: String): WarehouseTable = tableIn(
-    catalog.at(seq),
-    key,
-    as,
-    s"at version ${seq}"
-  )
+  def tableAtVersion(key: String, seq: Long, as: String): WarehouseTable =
+    val view = catalog.at(seq)
+    lookup(view, key).foreach((id, _) =>
+      CatalogExpiry.checkRetained(catalog, Some(id), seq, nameOf(key))
+    )
+    tableIn(view, key, as, s"at version ${seq}")
 
   /** Table `key` at the latest version of branch `branch`, named `as` in the engine catalog */
   def tableOnBranch(key: String, branch: String, as: String): WarehouseTable = tableIn(
@@ -282,6 +285,7 @@ class LogWarehouse(
     val before = tables.map(_.name)
     onBranch = onBranch.onBranch(name)
     pinned = onBranch.appliedSeq
+    retiredAtExpiry = onBranch.retiredBytes
     listedAt.clear()
     touched = Set.empty
     before
@@ -309,6 +313,7 @@ class LogWarehouse(
     val (parent, _) = lookup(catalog.at(at), source).getOrElse(
       throw StatusCode.TABLE_NOT_FOUND.newException(s"Table not found at version ${at}: ${source}")
     )
+    CatalogExpiry.checkRetained(catalog, Some(parent), at, nameOf(source))
     committed(key) { (tx, _) =>
       tx.stage(Seq(CloneTable(name, tx.ref(parent), at)))
     }
@@ -321,6 +326,7 @@ class LogWarehouse(
       if name.equalsIgnoreCase("roots") then
         c.latest
       else
+        CatalogExpiry.checkRetained(c, None, seq, s"${alias.getOrElse(root)}.system.${name}")
         c.at(seq)
     LogSystemTables.table(name, view, as, c.root)
 
@@ -330,7 +336,15 @@ class LogWarehouse(
     val (id, _) = lookup(view, key).getOrElse(
       throw StatusCode.TABLE_NOT_FOUND.newException(s"Table not found: ${key}")
     )
-    LogSystemTables.versions(view, id, as)
+    val pinned =
+      view
+        .snapshots
+        .collect {
+          case (_, s) if s.table.forall(_ == id) =>
+            s.seq
+        }
+        .toSet
+    LogSystemTables.versions(view, id, as, catalog.floor.of(id), pinned)
 
   /** The relation `system.<name>` at the latest version of `branch` */
   def systemTableOnBranch(name: String, branch: String, as: String): Option[MemTable] =
@@ -513,6 +527,89 @@ class LogWarehouse(
 
   /** Checks the whole database, every branch (`call check()`); reads only */
   def checkNow(): CatalogCheck = LogCatalogCheck.run(catalog.database)
+
+  // ---- Retention ----
+
+  // The catalog's retired bytes at the last expiry of this warehouse, or when it opened the
+  // branch: the replayed log's retires don't count
+  private var retiredAtExpiry = opened.retiredBytes
+
+  /**
+    * Expires versions and deletes their files when writes retired more than [[expiryBytes]] of data
+    * files since the last expiry, outside a transaction block
+    */
+  def expireIfDue(): Option[Expiry] =
+    val c = catalog
+    if inTransaction || c.retiredBytes - synchronized(retiredAtExpiry) <= expiryBytes then
+      None
+    else
+      synchronized {
+        retiredAtExpiry = c.retiredBytes
+      }
+      Some(c.expire())
+
+  /**
+    * Expires the versions the retention policy no longer keeps and deletes their files (`call
+    * expire()`), whatever the `log_catalog_expiry` toggle
+    */
+  def expireNow(): Expiry =
+    if inTransaction then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException("expire can't run inside a transaction block: call it after the block")
+    val c = catalog
+    synchronized {
+      retiredAtExpiry = c.retiredBytes
+    }
+    c.expire()
+
+  /**
+    * Sets the retention policy (`call set_retention(...)`): of the database, or of table `key` as
+    * table properties, which is a commit. Unset fields keep their current value. Returns the policy
+    */
+  def setRetention(
+      key: Option[String],
+      days: Option[Double],
+      versions: Option[Int]
+  ): RetentionPolicy =
+    if inTransaction then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException("set_retention can't run inside a transaction block: call it after the block")
+    val base                                          = catalog.retention.policy
+    def policyOf(p: RetentionPolicy): RetentionPolicy =
+      try
+        RetentionPolicy(days.getOrElse(p.days), versions.getOrElse(p.versions))
+      catch
+        case e: IllegalArgumentException =>
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(e.getMessage.stripPrefix("requirement failed: "))
+    key match
+      case None =>
+        val p = policyOf(base)
+        RetentionRecord.update(catalog.database)(r => r.copy(policy = p))
+        p
+      case Some(k) =>
+        val (_, row) = require(current, k)
+        val p        = policyOf(RetentionPolicy.ofTable(row.properties, base).getOrElse(base))
+        commit(k) { (tx, view) =>
+          tx.stage(
+            Seq(
+              SetProperties(
+                tx.ref(require(view, k)._1),
+                Map(
+                  RetentionPolicy.DaysProperty     -> p.days.toString,
+                  RetentionPolicy.VersionsProperty -> p.versions.toString
+                )
+              )
+            )
+          )
+        }
+        touch(nameOf(k))
+        p
+
+  end setRetention
 
   // ---- Transaction blocks ----
 
@@ -794,6 +891,9 @@ object LogWarehouse:
 
   /** Inline rows of one statement and table above this many log bytes go to a partition set */
   val DefaultMaxInlineFileBytes = 64 * 1024
+
+  /** The data file bytes retired since the last expiry that make a write expire */
+  val DefaultExpiryBytes: Long = 256L * 1024 * 1024
 
   /** The inline `AddFiles` log bytes since the last root that make a write compact */
   val DefaultCompactionBytes: Long = 4L * 1024 * 1024

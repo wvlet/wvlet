@@ -33,6 +33,7 @@
 | `wvlet catalog import` | Generate `table` declarations from a live database |
 | `wvlet catalog compact <database path>` | Compact an L-Store database's file statistics into a root and print it (same as `call compact()`) |
 | `wvlet catalog check <database path>` | Check an L-Store database's log, data files, partition sets, and roots; fails on an issue (same as `call check()`) |
+| `wvlet catalog expire <database path>` | Delete the files of L-Store versions past the retention window and print what was deleted (same as `call expire()`) |
 | `wvlet flow run <flow>` | Run a `flow` pipeline |
 | `wvlet flow session list`, `wvlet flow session show <run_id>` | List recorded flow runs; show each stage's state, attempts, duration, and row count. A missing value was not recorded: it is unknown, not 0 |
 | `wvlet skill [file]`, `wvlet skill files` | Print this skill (or a reference) as shipped with the installed version |

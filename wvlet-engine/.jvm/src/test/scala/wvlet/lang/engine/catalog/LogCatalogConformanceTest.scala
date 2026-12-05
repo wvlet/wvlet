@@ -13,6 +13,8 @@
  */
 package wvlet.lang.engine.catalog
 
+import wvlet.lang.engine.catalog.lstore.BranchFloor
+import wvlet.lang.engine.catalog.lstore.CatalogExpiry
 import wvlet.lang.engine.catalog.lstore.CatalogOp
 import wvlet.lang.engine.catalog.lstore.CatalogRoots
 import wvlet.lang.engine.catalog.lstore.CatalogSemantics
@@ -276,7 +278,8 @@ class LogCatalogConformanceTest extends UniTest:
   private def runPartitionSets(
       ops: List[Map[String, JSONValue]],
       pointers: Boolean,
-      compactEach: Boolean = false
+      compactEach: Boolean = false,
+      dropSourceOnClone: Boolean = false
   ) =
     val storage = MemoryLogStorage()
     val catalog = LogCatalog.create(storage)
@@ -329,8 +332,14 @@ class LogCatalogConformanceTest extends UniTest:
               tx.stage(Seq(CatalogOp.RetireFiles(table, Seq(FileId(o, 0, 0, n.toInt)))))
             case "retire_all" =>
               tx.stage(Seq(CatalogOp.RetireAll(table)))
+            case "clone" if dropSourceOnClone =>
+              // The model follows the clone only; the source's files then follow the drop
+              tx.stage(
+                Seq(CatalogOp.CloneTable(s"c${seq}", table, seq - 1), CatalogOp.DropTable(table))
+              )
             case "clone" =>
               tx.stage(Seq(CatalogOp.CloneTable(s"c${seq}", table, seq - 1)))
+          end match
           true
         catch
           case e: wvlet.lang.api.WvletLangException
@@ -411,6 +420,46 @@ class LogCatalogConformanceTest extends UniTest:
           for t <- tables do
             reader.at(s).files(t) shouldBe noRoots.at(s).files(t)
           reader.at(s).partitions.toSeq shouldBe noRoots.at(s).partitions.toSeq
+    end for
+  }
+
+  test("should keep the files a retained version reads as the expiry model does") {
+    val sets = section("partitionSets")
+    for (c, index) <- sets.zipWithIndex do
+      val label = s"partition set case ${index} (${str(c("name"))})"
+      runPartitionSets(arr(c("ops")).map(obj), pointers = true, dropSourceOnClone = true)
+      val catalog = lastCatalog
+      for e <- arr(c("expiry")).map(obj) do
+        val floor = num(e("floor"))
+        // The model's floor counts the operations applied; the table is created at version 1
+        val kept      = CatalogExpiry.kept(catalog, BranchFloor(floor + 1), catalog.head)
+        val wantFiles =
+          arr(e("files"))
+            .map(f =>
+              arr(f).map(num) match
+                case List(o, n) =>
+                  (o, n)
+                case other =>
+                  fail(s"Expected [op, n]: ${other}")
+            )
+            .toSet
+        val wantSets = arr(e("sets")).map(num).toSet
+        val files    = kept
+          .filter(_.startsWith("data/"))
+          .map { p =>
+            val List(o, n) =
+              p.stripPrefix("data/").stripSuffix(".parquet").split('-').toList: @unchecked
+            (o.toLong, n.toLong)
+          }
+        val gotSets = kept
+          .filter(_.startsWith("partition_sets/"))
+          .map(p => p.split('/').last.stripSuffix(".parquet").toLong)
+        if files != wantFiles || gotSets != wantSets then
+          fail(
+            s"${label}, floor ${floor}: keeps files ${files} and sets ${gotSets}, but the model " +
+              s"gives ${wantFiles} and ${wantSets}"
+          )
+      end for
     end for
   }
 

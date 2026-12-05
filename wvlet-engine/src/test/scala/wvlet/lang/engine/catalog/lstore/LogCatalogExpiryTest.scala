@@ -1,0 +1,235 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.engine.catalog.lstore
+
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
+import wvlet.lang.engine.catalog.lstore.CatalogOp.*
+import wvlet.lang.lstore.CommitResult
+import wvlet.lang.lstore.MemoryLogStorage
+import wvlet.lang.engine.vector.PType
+import wvlet.uni.test.UniTest
+
+/**
+  * File expiry: reads at retained versions are unchanged, and the files of a clone's old fork, a
+  * branch, and a snapshot stay, while the rest of what older versions read is deleted
+  */
+class LogCatalogExpiryTest extends UniTest:
+  private val cols = Seq(ColumnDef("id", "long"))
+  // Every commit is older than any window at this time
+  private val later = Long.MaxValue / 2
+
+  private def committed(r: CommitResult): Long =
+    r match
+      case CommitResult.Committed(seq) =>
+        seq
+      case other =>
+        fail(s"Expected a commit: ${other}")
+
+  // Writes a data file to storage and returns its entry
+  private def file(storage: MemoryLogStorage, path: String): DataFile =
+    storage.put(path, Array.fill(10)(1.toByte))
+    DataFile(path, 1, 10, Nil)
+
+  private def paths(v: CatalogView, name: String): Seq[String] =
+    v.tableNamed(name).toSeq.flatMap((id, _) => v.files(id).map(_._2.file.path)).sorted
+
+  // Every table's files at every version from `from` on
+  private def reads(c: LogCatalog, from: Long): Seq[(Long, String, Seq[String])] =
+    for
+      seq    <- from to c.head
+      (_, t) <- c.at(seq).tables.toSeq
+    yield (seq, t.name, paths(c.at(seq), t.name))
+
+  private def keepLast(n: Int) = Some(RetentionPolicy(0, n))
+
+  test("should keep only the last versions' files of a table replaced again and again") {
+    val storage = MemoryLogStorage()
+    val c       = LogCatalog.create(storage)
+    committed(c.commit(Seq(CreateTable("t", cols))))
+    val t = c.latest.tableId("t").get
+    for i <- 1 to 10 do
+      committed(c.commit(Seq(RetireAll(t), AddFiles(t, 1, Seq(file(storage, s"data/${i}"))))))
+    val before = reads(c, 9)
+    val r      = c.expire(keepLast(3), now = later)
+    r.floor shouldBe 9L
+    r.files shouldBe 7
+    r.bytes shouldBe 70L
+    r.tables.map(t => (t.table, t.versions, t.files)) shouldBe Seq(("t", 8, 7))
+    storage.list("data/").sorted shouldBe Seq("data/10", "data/8", "data/9")
+    reads(c, 9) shouldBe before
+    // A floor never moves back, even when a later policy keeps more
+    c.expire(keepLast(100), now = later).floor shouldBe 9L
+    c.floor.floor shouldBe 9L
+  }
+
+  test("should keep versions committed within the window") {
+    val storage = MemoryLogStorage()
+    val c       = LogCatalog.create(storage)
+    committed(c.commit(Seq(CreateTable("t", cols))))
+    val t = c.latest.tableId("t").get
+    for i <- 1 to 3 do
+      committed(c.commit(Seq(RetireAll(t), AddFiles(t, 1, Seq(file(storage, s"data/${i}"))))))
+    val r = c.expire(Some(RetentionPolicy(days = 1, versions = 1)))
+    r.floor shouldBe 1L
+    r.files shouldBe 0
+    storage.list("data/").size shouldBe 3
+  }
+
+  test("should fail a read below the floor with VERSION_EXPIRED unless a snapshot pins it") {
+    val storage = MemoryLogStorage()
+    val c       = LogCatalog.create(storage)
+    committed(c.commit(Seq(CreateTable("t", cols))))
+    val t = c.latest.tableId("t").get
+    committed(c.commit(Seq(AddFiles(t, 1, Seq(file(storage, "data/1"))))))
+    committed(c.commit(Seq(CreateSnapshot("s", None, 2))))
+    committed(c.commit(Seq(RetireAll(t), AddFiles(t, 1, Seq(file(storage, "data/2"))))))
+    committed(c.commit(Seq(RetireAll(t), AddFiles(t, 1, Seq(file(storage, "data/3"))))))
+    c.expire(keepLast(1), now = later).floor shouldBe 5L
+    // The snapshot's version keeps its file; version 4 is gone
+    storage.list("data/").sorted shouldBe Seq("data/1", "data/3")
+    CatalogExpiry.checkRetained(c, Some(t), 2, "t")
+    CatalogExpiry.checkRetained(c, Some(t), 5, "t")
+    val e = intercept[WvletLangException] {
+      CatalogExpiry.checkRetained(c, Some(t), 4, "t")
+    }
+    e.statusCode shouldBe StatusCode.VERSION_EXPIRED
+    e.getMessage shouldContain "oldest readable version is 5"
+    intercept[WvletLangException](c.createBranch("old", Some(3L))).statusCode shouldBe
+      StatusCode.VERSION_EXPIRED
+  }
+
+  test("should keep the files a clone of an old version inherits") {
+    val storage = MemoryLogStorage()
+    val c       = LogCatalog.create(storage)
+    committed(c.commit(Seq(CreateTable("t", cols))))
+    val t = c.latest.tableId("t").get
+    committed(c.commit(Seq(AddFiles(t, 1, Seq(file(storage, "data/1"))))))
+    committed(c.commit(Seq(RetireAll(t), AddFiles(t, 1, Seq(file(storage, "data/2"))))))
+    // Cloned from version 2, whose file t retired at version 3
+    committed(c.commit(Seq(CloneTable("c", t, 2))))
+    committed(c.commit(Seq(RetireAll(t), AddFiles(t, 1, Seq(file(storage, "data/3"))))))
+    val before = reads(c, 5)
+    c.expire(keepLast(1), now = later).floor shouldBe 5L
+    storage.list("data/").sorted shouldBe Seq("data/1", "data/3")
+    reads(c, 5) shouldBe before
+  }
+
+  test("should keep the files a branch reads, and those of a parent at the fork") {
+    val storage = MemoryLogStorage()
+    val main    = LogCatalog.create(storage)
+    committed(main.commit(Seq(CreateTable("t", cols))))
+    val t = main.latest.tableId("t").get
+    committed(main.commit(Seq(AddFiles(t, 1, Seq(file(storage, "data/1"))))))
+    main.createBranch("exp")
+    val exp = main.onBranch("exp")
+    committed(exp.commit(Seq(AddFiles(t, 1, Seq(file(storage, "data/b"))))))
+    committed(exp.commit(Seq(RetireFiles(t, Seq(FileId(3, 0, 0, 0))))))
+    for i <- 2 to 4 do
+      committed(main.commit(Seq(RetireAll(t), AddFiles(t, 1, Seq(file(storage, s"data/${i}"))))))
+    val r = main.expire(keepLast(1), now = later)
+    r.floor shouldBe 5L
+    // data/1 stays for the branch; the branch's retired file and main's middle copies go
+    storage.list("data/").sorted shouldBe Seq("data/1", "data/4")
+    paths(exp.latest, "t") shouldBe Seq("data/1")
+    exp.floor.floor shouldBe 4L
+  }
+
+  test("should start a new branch with its parent's floors") {
+    val storage = MemoryLogStorage()
+    val main    = LogCatalog.create(storage)
+    committed(main.commit(Seq(CreateTable("t", cols))))
+    val t = main.latest.tableId("t").get
+    for i <- 1 to 3 do
+      committed(main.commit(Seq(RetireAll(t), AddFiles(t, 1, Seq(file(storage, s"data/${i}"))))))
+    main.expire(keepLast(1), now = later).floor shouldBe 4L
+    main.createBranch("b")
+    val b = main.onBranch("b")
+    b.floor.floor shouldBe 4L
+    intercept[WvletLangException](CatalogExpiry.checkRetained(b, Some(t), 2, "t"))
+      .statusCode shouldBe StatusCode.VERSION_EXPIRED
+  }
+
+  test("should keep a partition set while a retained version holds its pointer") {
+    val storage = MemoryLogStorage()
+    val c       = LogCatalog.create(storage)
+    committed(c.commit(Seq(CreateTable("t", cols))))
+    val t   = c.latest.tableId("t").get
+    val fs  = Seq(file(storage, "data/s0"), file(storage, "data/s1"))
+    val set = PartitionSets.encode(t.toString, 1, Seq(0 -> PType.Int64), fs)
+    storage.put("partition_sets/t/1.parquet", set)
+    committed(
+      c.commit(
+        Seq(
+          AttachPartitionSet(
+            t,
+            1,
+            PartitionSets.pointer("partition_sets/t/1.parquet", set, Seq(0), fs)
+          )
+        )
+      )
+    )
+    // Retiring one file of the set keeps the set; retiring all drops it
+    committed(c.commit(Seq(RetireFiles(t, Seq(FileId(2, 0, 0, 0))))))
+    c.expire(keepLast(1), now = later)
+    storage.list("data/").sorted shouldBe Seq("data/s1")
+    storage.list("partition_sets/").size shouldBe 1
+    committed(c.commit(Seq(RetireAll(t))))
+    val r = c.expire(keepLast(1), now = later)
+    r.partitionSets shouldBe 1
+    storage.list("data/") shouldBe Nil
+    storage.list("partition_sets/") shouldBe Nil
+  }
+
+  test("should keep a table's own policy from its properties") {
+    val storage = MemoryLogStorage()
+    val c       = LogCatalog.create(storage)
+    committed(c.commit(Seq(CreateTable("t", cols), CreateTable("u", cols))))
+    val t = c.latest.tableId("t").get
+    val u = c.latest.tableId("u").get
+    committed(c.commit(Seq(SetProperties(u, Map(RetentionPolicy.VersionsProperty -> "3")))))
+    for i <- 1 to 4 do
+      committed(
+        c.commit(
+          Seq(
+            RetireAll(t),
+            AddFiles(t, 1, Seq(file(storage, s"data/t${i}"))),
+            RetireAll(u),
+            AddFiles(u, 1, Seq(file(storage, s"data/u${i}")))
+          )
+        )
+      )
+    c.expire(keepLast(1), now = later)
+    c.floor.of(t) shouldBe 6L
+    c.floor.of(u) shouldBe 4L
+    storage.list("data/").sorted shouldBe Seq("data/t4", "data/u2", "data/u3", "data/u4")
+  }
+
+  test("should write retention records put-if-absent, never moving a floor back") {
+    val storage = MemoryLogStorage()
+    val a       =
+      RetentionRecord.update(storage)(_ =>
+        RetentionRecord(branches = Map("main" -> BranchFloor(5)))
+      )
+    val b =
+      RetentionRecord.update(storage)(_ =>
+        RetentionRecord(branches = Map("main" -> BranchFloor(3)))
+      )
+    a.floorOf("main").floor shouldBe 5L
+    b.floorOf("main").floor shouldBe 5L
+    storage.list(RetentionRecord.folder).size shouldBe 2
+    RetentionRecord.decode(b.encode) shouldBe b
+  }
+
+end LogCatalogExpiryTest
