@@ -37,6 +37,7 @@ import java.nio.file.Path
 import java.nio.file.Paths
 import java.time.LocalDateTime
 import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
 import scala.collection.mutable.ListBuffer
 
 /**
@@ -65,10 +66,13 @@ case class CdpRun(
     val start = origin.toEpochSecond(ZoneOffset.UTC)
     (1 to epochs).map(b => CdpEpoch(b, start + (b - 1) * intervalSec, start + b * intervalSec))
 
-  def withIntervalSec(sec: Long): CdpRun = copy(intervalSec = sec)
-  def withEpochs(n: Int): CdpRun         = copy(epochs = n)
-  def withWindowSec(sec: Long): CdpRun   = copy(windowSec = sec)
-  def withWaitSec(sec: Long): CdpRun     = copy(waitSec = sec)
+  def withFixtureId(id: String): CdpRun       = copy(fixtureId = id)
+  def withDataDir(dir: String): CdpRun        = copy(dataDir = dir)
+  def withOrigin(time: LocalDateTime): CdpRun = copy(origin = time)
+  def withIntervalSec(sec: Long): CdpRun      = copy(intervalSec = sec)
+  def withEpochs(n: Int): CdpRun              = copy(epochs = n)
+  def withWindowSec(sec: Long): CdpRun        = copy(windowSec = sec)
+  def withWaitSec(sec: Long): CdpRun          = copy(waitSec = sec)
 
 /**
   * One measured step of a cdp-bench run. `status` is `executed`, `failed`, or `rejected` (a
@@ -338,7 +342,7 @@ object CdpBenchArm:
       Seq(
         "fixture_id"   -> run.fixtureId,
         "data_dir"     -> run.dataDir,
-        "origin"       -> run.origin.toString,
+        "origin"       -> run.origin.format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")),
         "interval_sec" -> run.intervalSec,
         "epochs"       -> run.epochs,
         "window_sec"   -> run.windowSec,

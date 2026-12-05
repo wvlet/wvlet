@@ -11,7 +11,7 @@ cdp-bench is a customer-data application benchmark for Wvlet: synthetic profiles
 
 ## Dataset schema
 
-Every dataset, tiny or generated, has the same files. Times are UTC `yyyy-MM-dd HH:mm:ss`; empty fields are null.
+Every dataset, tiny or generated, has the same tables with the same columns. The tiny fixture stores them as CSV files; generated datasets will store them as Parquet with a manifest, and the driver binds either to the same raw tables. Times are UTC `yyyy-MM-dd HH:mm:ss`; empty fields are null.
 
 - `customers.csv`: known customers from a CRM: `customer_id`, `email`, `phone`, `country`, `time_zone`, `signup_channel`, `lifecycle_stage`, `email_opt_in`, `push_opt_in`, `created_at`.
 - `snapshot_events.csv`: the history before the run, already sealed.
