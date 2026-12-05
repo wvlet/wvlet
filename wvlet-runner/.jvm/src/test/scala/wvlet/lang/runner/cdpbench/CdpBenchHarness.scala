@@ -22,7 +22,7 @@ import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
-import wvlet.lang.runner.FlowRunRegistry
+import wvlet.lang.runner.FlowRunStore
 import wvlet.lang.runner.PlanResult
 import wvlet.lang.runner.QueryExecutor
 import wvlet.lang.runner.QueryResult
@@ -272,7 +272,8 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
     )
   )
 
-  private val runStore = FlowRunRegistry(Paths.get(workEnv.targetFolder, "flow-runs"))
+  // The store QueryExecutor writes flow runs to
+  private val runStore = FlowRunStore.forWorkEnv(workEnv)
 
   private val engine   = profile.defaultEngine
   private val provider = ConnectorProvider(workEnv)

@@ -100,11 +100,16 @@ class CdpBenchSweep extends UniTest:
       waitSec = math.max(3600L, interval),
       capSec = Some(CapSec)
     )
-    val run   = base.withEpochs(math.min(base.epochs.toLong, horizon / interval).toInt)
+    val run = base.withEpochs(math.min(base.epochs.toLong, horizon / interval).toInt)
+    require(
+      run.epochs > 0,
+      s"horizon ${label(horizon)} is shorter than interval ${label(interval)}"
+    )
     val runId = s"${sweepId}/${label(interval)}"
     val arms  = strategies.map(s => CdpBenchArm(s, CdpBenchArm.newDbPath(runId, s.name), run))
     val ref   = arms.head
     val t0    = System.nanoTime()
+    var ok    = false
     try
       arms.foreach(_.init())
       run
@@ -129,6 +134,7 @@ class CdpBenchSweep extends UniTest:
         flows = arms.flatMap(_.flowMetrics),
         states = arms.flatMap(_.stateMetrics)
       )
+      ok = true
       CdpSweepCell(
         run,
         wallSec,
@@ -138,7 +144,8 @@ class CdpBenchSweep extends UniTest:
       )
     finally
       arms.foreach(_.close())
-      if !sys.env.get("WVLET_CDP_BENCH_SWEEP_KEEP").contains("1") then
+      // A failed cell keeps its databases for debugging
+      if ok && !sys.env.get("WVLET_CDP_BENCH_SWEEP_KEEP").contains("1") then
         arms.foreach(a => deleteArm(a.dbPath))
     end try
 
@@ -290,7 +297,16 @@ object CdpBenchSweep:
         .filter(_.strategy == strategy)
         .groupBy(s => (s.step, s.epoch))
         .view
-        .mapValues(_.map(s => s.compileMs + s.executeMs).sum)
+        .mapValues(
+          _.map(s =>
+              // A lazy stats read is compared with eager cdp_stats flow times, which exclude compile
+              if s.step == "stats" then
+                s.executeMs
+              else
+                s.compileMs + s.executeMs
+            )
+            .sum
+        )
         .toMap
     def step(name: String, e: Int): Double = stepMs.getOrElse((name, e), 0.0)
     val apps                               = applications.map { app =>
