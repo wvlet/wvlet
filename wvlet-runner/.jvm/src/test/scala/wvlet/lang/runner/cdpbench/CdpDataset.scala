@@ -126,6 +126,28 @@ object CdpDataset:
     null
   )
 
+  private def optBools[A](rows: IndexedSeq[A])(f: A => Option[Boolean]): Vec =
+    val values = rows.map(f)
+    BoolVec(
+      values.map(_.getOrElse(false)).toArray,
+      if values.forall(_.isDefined) then
+        null
+      else
+        values.map(_.isEmpty).toArray
+    )
+
+  private def updateBatch(rows: IndexedSeq[CdpAttributeUpdate]): Batch = Batch(
+    Array(
+      strs(rows)(_.customerId),
+      strs(rows)(_.lifecycleStage),
+      optBools(rows)(_.emailOptIn),
+      optBools(rows)(_.pushOptIn),
+      strs(rows)(u => timeText(u.updatedSec)),
+      strs(rows)(u => timeText(u.receivedSec))
+    ),
+    rows.size
+  )
+
   private def eventBatch(rows: IndexedSeq[CdpEvent]): Batch =
     val amounts = rows.map(_.amount)
     Batch(
@@ -186,6 +208,7 @@ object CdpDataset:
           other.toString
     def event(t: String)(e: CdpEvent): String = e.productIterator.map(f).mkString(s"${t}|", "|", "")
     rows.customers.iterator.map(_.productIterator.map(f).mkString("customers|", "|", "")) ++
+      rows.updates.iterator.map(_.productIterator.map(f).mkString("attribute_updates|", "|", "")) ++
       rows.snapshot.iterator.map(event("snapshot_events")) ++
       rows.stream.iterator.map(event("stream_events")) ++
       rows.identities.iterator.map(_.productIterator.map(f).mkString("identities|", "|", ""))
@@ -208,6 +231,7 @@ object CdpDataset:
         val path = dir.resolve(table).resolve(f"part-${b}%05d.parquet")
         DataFileWriter.write(path.toString, s, Seq(batch))
     write("customers", customerSchema, customerBatch(rows.customers))
+    write("attribute_updates", attributeUpdateSchema, updateBatch(rows.updates))
     write("snapshot_events", eventSchema, eventBatch(rows.snapshot))
     write("stream_events", eventSchema, eventBatch(rows.stream))
     write("truth/identities", identitySchema, identityBatch(rows.identities))
@@ -241,7 +265,7 @@ object CdpDataset:
               writeBlock(tmp, b, rows)
               val counts = Seq(
                 rows.customers.size.toLong,
-                0L,
+                rows.updates.size.toLong,
                 rows.snapshot.size.toLong,
                 rows.stream.size.toLong,
                 rows.identities.size.toLong
@@ -261,9 +285,15 @@ object CdpDataset:
         checksum(results.map(_._1)),
         stats.observed
       )
-      val updates = tmp.resolve("attribute_updates").resolve("part-00000.parquet")
-      Files.createDirectories(updates.getParent)
-      DataFileWriter.write(updates.toString, attributeUpdateSchema, Seq.empty)
+      // A dataset without updates still has the table, as one file with no rows
+      val updates = tmp.resolve("attribute_updates")
+      if !Files.exists(updates) then
+        Files.createDirectories(updates)
+        DataFileWriter.write(
+          updates.resolve("part-00000.parquet").toString,
+          attributeUpdateSchema,
+          Seq.empty
+        )
       Files.writeString(tmp.resolve(manifestFile), toJson(manifest, gen))
       Files.createDirectories(dir.getParent)
       Files.move(tmp, dir, StandardCopyOption.ATOMIC_MOVE)
