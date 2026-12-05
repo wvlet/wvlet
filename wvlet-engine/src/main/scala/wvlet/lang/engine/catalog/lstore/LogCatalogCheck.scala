@@ -118,7 +118,8 @@ end CatalogCheck
   * branch, the log's checksums and that its seqs are dense from 1; that every data file and
   * partition set a log record names exists with the size and checksum of its entry; that each root
   * is adopted and gives the reads of full replay at its seq, and the state hash it recorded; and
-  * the state hash at the latest version ([[CatalogStateHash]])
+  * the state hash at the latest version ([[CatalogStateHash]]). A missing file or partition set
+  * that no retained version reads was deleted by expiry and is not an issue
   */
 object LogCatalogCheck:
   def run(database: LogStorage): CatalogCheck =
@@ -133,11 +134,13 @@ object LogCatalogCheck:
       val logOk   = checkLog(storage, name, issues, files, sets, records)
       checkBranch(database, storage, name, logOk, issues)
     }
+    val expired = expiredPaths(database, branches)
     sets
       .values
       .foreach { (s, version) =>
         database.read(s.path) match
-          case None =>
+          case None if expired(s.path) =>
+          case None                    =>
             issues += CheckIssue("partition_set", s.path, "is missing")
           case Some(bytes) if PartitionSets.checksum(bytes) != s.checksum =>
             issues +=
@@ -153,10 +156,37 @@ object LogCatalogCheck:
               case NonFatal(e) =>
                 issues += CheckIssue("partition_set", s.path, s"can't be read: ${e.getMessage}")
       }
-    files.values.foreach(f => checkDataFile(database, f).foreach(issues += _))
+    files
+      .values
+      .foreach(f =>
+        checkDataFile(database, f)
+          .filterNot(i => i.detail == "is missing" && expired(f.path))
+          .foreach(issues += _)
+      )
     CatalogCheck(checked, records.size, files.size, sets.size, issues.result())
 
   end run
+
+  // Whether a path is one expiry may have deleted: no retained version of any branch reads it
+  private def expiredPaths(database: LogStorage, branches: Seq[String]): String => Boolean =
+    val (records, retention) = RetentionRecord.latest(database)
+    if records == 0 then
+      _ => false
+    else
+      val kept = branches.map { name =>
+        try
+          val c = LogCatalog.open(database, branch = name)
+          Some(CatalogExpiry.kept(c, retention.floorOf(c.retentionKey), c.head))
+        catch
+          // A branch that can't be replayed is reported by checkBranch
+          case NonFatal(_) =>
+            None
+      }
+      if kept.exists(_.isEmpty) then
+        _ => false
+      else
+        val all = kept.flatten.flatten.toSet
+        path => !all.contains(path)
 
   /** Why data file `f`'s bytes in `database` don't match its entry, if they don't */
   def checkDataFile(database: LogStorage, f: DataFile): Option[CheckIssue] =
