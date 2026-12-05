@@ -90,6 +90,8 @@ case class CdpRun(
   *   the flow that accepts an epoch's arrivals into the shared event table
   * @param identity
   *   the flow that maintains the identity map
+  * @param profiles
+  *   the flow that maintains the unified profiles and profile events
   * @param window
   *   the flow that maintains the cart window
   * @param lazyStats
@@ -102,6 +104,7 @@ case class CdpStrategy(
     initFlows: Seq[String],
     events: String,
     identity: String,
+    profiles: String,
     window: String,
     lazyStats: Boolean
 )
@@ -115,21 +118,24 @@ object CdpStrategy:
     initFlows = Nil,
     events = "cdp_events_full",
     identity = "cdp_identity_full",
+    profiles = "cdp_profiles_full",
     window = "cdp_window_scan",
     lazyStats = false
   )
 
   /**
     * Hand-written incremental Flows: deduplicate by key lookup, relabel only the identity
-    * components an epoch touches, and scan the shared events of the window
+    * components an epoch touches, recompute only the profiles it touches, and scan the shared
+    * events of the window
     */
   val L1: CdpStrategy = CdpStrategy(
     name = "L1",
     level = "L1",
-    description = "incremental events and identity, window by scan",
-    initFlows = Seq("cdp_identity_full"),
+    description = "incremental events, identity, and profiles, window by scan",
+    initFlows = Seq("cdp_identity_full", "cdp_profiles_full"),
     events = "cdp_events_incremental",
     identity = "cdp_identity_incremental",
+    profiles = "cdp_profiles_incremental",
     window = "cdp_window_scan",
     lazyStats = false
   )
@@ -138,7 +144,7 @@ object CdpStrategy:
   val L1Retract: CdpStrategy = L1.copy(
     name = "L1-retract",
     description = "L1 with the cart window maintained by retraction",
-    initFlows = Seq("cdp_identity_full", "cdp_window_init"),
+    initFlows = Seq("cdp_identity_full", "cdp_profiles_full", "cdp_window_init"),
     window = "cdp_window_retract"
   )
 
@@ -303,6 +309,7 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
     execute(s"create database '${dbPath}' as cdp")
     step(0, "init")(s"""transaction {
         |  ${load("customers", "raw_customers")}
+        |  ${load("attribute_updates", "raw_attribute_updates")}
         |  ${load("snapshot_events", "raw_snapshot_events")}
         |  ${load("stream_events", "raw_stream_events")}
         |  from '${dataFile(s"${run.dataDir}/truth", "identities")}'
@@ -318,9 +325,9 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
     )
 
   /**
-    * Seal and prepare one epoch in one transaction: accept the arrivals, maintain identity and the
-    * cart window, and recompute the cohort and audience. A replayed epoch is refused by the
-    * batch-progress check, so its writes are discarded
+    * Seal and prepare one epoch in one transaction: accept the arrivals, maintain identity, the
+    * profiles, and the cart window, and recompute the cohort and audiences. A replayed epoch is
+    * refused by the batch-progress check, so its writes are discarded
     */
   def prep(e: CdpEpoch, extraAudit: String = ""): Long =
     step(e.epoch, "prep")(
@@ -334,10 +341,11 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
               .cutoff})"
         )}
         |  ${flowSucceeds(strategy.identity)}
+        |  ${flowSucceeds(profilesCall(e))}
         |  ${flowSucceeds(
           s"${strategy.window}(cutoff = ${e.cutoff}, window_sec = ${run.windowSec})"
         )}
-        |  ${flowSucceeds("cdp_segments")}
+        |  ${flowSucceeds("cdp_audiences")}
         |  ${flowSucceeds(progress(e, "prepared"))}
         |
         |  from cdp.main.events
@@ -354,12 +362,31 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
         |  agg _.count as n
         |  where n > 1
         |  test _.size should be 0
+        |
+        |  from cdp.main.profiles
+        |  group by profile_id
+        |  agg _.count as n
+        |  where n > 1
+        |  test _.size should be 0
+        |
+        |  from cdp.main.profile_events
+        |  group by event_source, event_id
+        |  agg _.count as n
+        |  where n > 1
+        |  test _.size should be 0
         |  ${extraAudit}
         |}""".stripMargin
     )
     head
 
   end prep
+
+  // The incremental profile flow reads the epoch's attribute updates by their arrival
+  private def profilesCall(e: CdpEpoch): String =
+    if strategy.profiles == CdpStrategy.L1.profiles then
+      s"${strategy.profiles}(prev_cutoff = ${e.prevCutoff}, cutoff = ${e.cutoff})"
+    else
+      strategy.profiles
 
   /**
     * Run the journeys of one prepared epoch, and its statistics unless the strategy computes them
@@ -529,8 +556,8 @@ object CdpBenchArm:
     * per customer in 60 minutes
     */
   val tinyRun: CdpRun = CdpRun(
-    fixtureId = "cdp-bench-tiny-v2",
-    dataDir = s"${specDir}/tiny-v2",
+    fixtureId = "cdp-bench-tiny",
+    dataDir = s"${specDir}/tiny",
     origin = LocalDateTime.parse("2026-03-02T09:00:00"),
     intervalSec = 30 * 60,
     epochs = 6,
@@ -616,7 +643,7 @@ object CdpBenchArm:
         strategies
           .map(s =>
             s"strategy.${s.name}\t${s.level}: ${s.description} (events ${s.events}, identity ${s
-                .identity}, window ${s.window}, stats ${
+                .identity}, profiles ${s.profiles}, window ${s.window}, stats ${
                 if s.lazyStats then
                   "lazy"
                 else

@@ -62,8 +62,8 @@ case class CdpRows(
 )
 
 /**
-  * Parameters of a generated cdp-bench dataset. Everything that changes a generated value is here
-  * or in [[CdpGen.Version]], and the fixture ID names it.
+  * Parameters of a generated cdp-bench dataset. The fixture ID names them; until a first release,
+  * generator changes are caught by the pinned checksum of `CdpGenTest`, not by a version
   *
   * @param scaleFactor
   *   1.0 is 1M people and about 10M historical events
@@ -89,8 +89,8 @@ case class CdpGenParams(
   def scaleText: String = java.math.BigDecimal.valueOf(scaleFactor).stripTrailingZeros.toPlainString
 
   /**
-    * `cdp-bench-sf<n>@g<version>-s<seed>`, with `-r<events per day>` and `-h<days>` when they
-    * aren't the defaults
+    * `cdp-bench-sf<n>-s<seed>`, with `-r<events per day>` and `-h<days>` when they aren't the
+    * defaults
     */
   def fixtureId: String =
     val rate = streamEventsPerDay.map(r => s"-r${r}").getOrElse("")
@@ -99,7 +99,7 @@ case class CdpGenParams(
         ""
       else
         s"-h${horizonDays}"
-    s"cdp-bench-sf${scaleText}@g${CdpGen.Version}-s${seed}${rate}${h}"
+    s"cdp-bench-sf${scaleText}-s${seed}${rate}${h}"
 
   def originSec: Long  = CdpGen.Origin.toEpochSecond(ZoneOffset.UTC)
   def horizonSec: Long = horizonDays * 86400L
@@ -572,9 +572,6 @@ case class Market(country: String, zones: IndexedSeq[Zone], currency: String, pe
 case class Zone(name: String, offsetSec: Int)
 
 object CdpGen:
-  /** Bumped whenever a generated value changes, so a fixture ID always names the same rows */
-  val Version: Int = 1
-
   val PeoplePerScaleFactor: Long = 1_000_000L
   val BlockPeople: Long          = 10_000L
   val DefaultHorizonDays: Int    = 7

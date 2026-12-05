@@ -49,7 +49,13 @@ case class CdpManifest(
   */
 object CdpDataset:
   /** The tables of a dataset, as folder names under the dataset folder */
-  val tables: Seq[String] = Seq("customers", "snapshot_events", "stream_events", "truth/identities")
+  val tables: Seq[String] = Seq(
+    "customers",
+    "attribute_updates",
+    "snapshot_events",
+    "stream_events",
+    "truth/identities"
+  )
 
   val manifestFile: String = "manifest.json"
 
@@ -89,6 +95,15 @@ object CdpDataset:
     "email_opt_in"    -> PType.Bool,
     "push_opt_in"     -> PType.Bool,
     "created_at"      -> PType.Str
+  )
+
+  private val attributeUpdateSchema = schema(
+    "customer_id"     -> PType.Str,
+    "lifecycle_stage" -> PType.Str,
+    "email_opt_in"    -> PType.Bool,
+    "push_opt_in"     -> PType.Bool,
+    "updated_at"      -> PType.Str,
+    "received_at"     -> PType.Str
   )
 
   private val identitySchema = schema(
@@ -226,6 +241,7 @@ object CdpDataset:
               writeBlock(tmp, b, rows)
               val counts = Seq(
                 rows.customers.size.toLong,
+                0L,
                 rows.snapshot.size.toLong,
                 rows.stream.size.toLong,
                 rows.identities.size.toLong
@@ -245,6 +261,10 @@ object CdpDataset:
         checksum(results.map(_._1)),
         stats.observed
       )
+      // The generator doesn't model attribute changes yet: the table has its schema and no rows
+      val updates = tmp.resolve("attribute_updates").resolve("part-00000.parquet")
+      Files.createDirectories(updates.getParent)
+      DataFileWriter.write(updates.toString, attributeUpdateSchema, Seq.empty)
       Files.writeString(tmp.resolve(manifestFile), toJson(manifest, gen))
       Files.createDirectories(dir.getParent)
       Files.move(tmp, dir, StandardCopyOption.ATOMIC_MOVE)
@@ -303,7 +323,6 @@ object CdpDataset:
       .mkString(",\n")
     s"""{
        |  "fixture_id": ${q(m.fixtureId)},
-       |  "generator_version": ${CdpGen.Version},
        |  "seed": ${p.seed},
        |  "scale_factor": ${q(p.scaleText)},
        |  "people": ${p.people},
