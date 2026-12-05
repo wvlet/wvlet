@@ -76,7 +76,7 @@ class StagedChangesTest extends UniTest:
     committed(
       c.stage() { tx =>
         val i = tx.stage(Seq(CreateTable("t", cols)))
-        tx.append(LogId.created(i), 1, Seq(file("data/t0.parquet")))
+        tx.append(AddFiles(LogId.created(i), 1, Seq(file("data/t0.parquet"))))
       }
     )
     (c, c.latest.tableId("t").get)
@@ -88,7 +88,7 @@ class StagedChangesTest extends UniTest:
       c.stage() { tx =>
         Seq("fact", "summary").foreach { name =>
           val i = tx.stage(Seq(CreateTable(name, cols)))
-          tx.append(LogId.created(i), 1, Seq(file(s"data/${name}.parquet")))
+          tx.append(AddFiles(LogId.created(i), 1, Seq(file(s"data/${name}.parquet"))))
         }
       }
     )
@@ -103,13 +103,13 @@ class StagedChangesTest extends UniTest:
   test("should let a statement read the earlier statements' writes, and audit what commits") {
     val (c, t) = withTable()
     val tx     = c.begin()
-    tx.replace(t, 1, Seq(file("data/t1.parquet")))
+    tx.replace(t, AddFiles(t, 1, Seq(file("data/t1.parquet"))))
     val i = tx.stage(Seq(CreateTable("daily", cols)))
     // The overlay shows staged writes; the catalog doesn't
     paths(tx.overlay, "t") shouldBe Seq("data/t1.parquet")
     tx.tableRef("daily") shouldBe Some(LogId.created(i))
     // A provisional id read from the overlay is staged as a reference too
-    tx.append(tx.overlay.tableId("daily").get, 1, Seq(file("data/d.parquet")))
+    tx.append(AddFiles(tx.overlay.tableId("daily").get, 1, Seq(file("data/d.parquet"))))
     tx.operations.last shouldBe AddFiles(LogId.created(i), 1, Seq(file("data/d.parquet")))
     paths(c.latest, "t") shouldBe Seq("data/t0.parquet")
     c.latest.tableId("daily") shouldBe None
@@ -122,11 +122,13 @@ class StagedChangesTest extends UniTest:
   test("should fail a staged save to after a concurrent append, but not a staged append") {
     val (c, t) = withTable()
     val saveTo = c.begin()
-    saveTo.replace(t, 1, Seq(file("data/new.parquet")))
+    saveTo.replace(t, AddFiles(t, 1, Seq(file("data/new.parquet"))))
     val append = c.begin()
-    append.append(t, 1, Seq(file("data/a.parquet")))
+    append.append(AddFiles(t, 1, Seq(file("data/a.parquet"))))
     // Another process appends after both bases
-    committed(LogCatalog.open(c.storage).stage()(_.append(t, 1, Seq(file("data/b.parquet")))))
+    committed(
+      LogCatalog.open(c.storage).stage()(_.append(AddFiles(t, 1, Seq(file("data/b.parquet")))))
+    )
     committed(append.commit())
     conflict(saveTo.commit()) shouldContain "changed at seq"
     paths(c.latest, "t") shouldBe Seq("data/a.parquet", "data/b.parquet", "data/t0.parquet")
@@ -138,10 +140,10 @@ class StagedChangesTest extends UniTest:
     val (c, t)  = withTable(storage)
     val other   = LogCatalog.open(storage)
     val tx      = c.begin()
-    tx.append(t, 1, Seq(file("data/mine.parquet")))
+    tx.append(AddFiles(t, 1, Seq(file("data/mine.parquet"))))
     // Another process takes the seq this commit tries
     storage.before = Some(() =>
-      committed(other.stage()(_.append(t, 1, Seq(file("data/theirs.parquet")))))
+      committed(other.stage()(_.append(AddFiles(t, 1, Seq(file("data/theirs.parquet"))))))
     )
     val base = c.head
     committed(tx.commit()) shouldBe base + 2
@@ -154,9 +156,9 @@ class StagedChangesTest extends UniTest:
     val (c, t)  = withTable(storage)
     val other   = LogCatalog.open(storage)
     val tx      = c.begin()
-    tx.replace(t, 1, Seq(file("data/mine.parquet")))
+    tx.replace(t, AddFiles(t, 1, Seq(file("data/mine.parquet"))))
     storage.before = Some(() =>
-      committed(other.stage()(_.append(t, 1, Seq(file("data/theirs.parquet")))))
+      committed(other.stage()(_.append(AddFiles(t, 1, Seq(file("data/theirs.parquet"))))))
     )
     conflict(tx.commit()) shouldContain "changed at seq"
     c.lostRaces shouldBe 1
@@ -168,21 +170,21 @@ class StagedChangesTest extends UniTest:
     def delete(): StagedChanges =
       val tx  = c.begin()
       val old = tx.overlay.files(t).filter(_._2.file.path == "data/t0.parquet").map(_._1)
-      tx.rewrite(t, old, 1, Seq(file("data/t0b.parquet", 50, 100)), pred)
+      tx.rewrite(t, old, AddFiles(t, 1, Seq(file("data/t0b.parquet", 50, 100))), pred)
       tx
     val outside = delete()
-    committed(c.stage()(_.append(t, 1, Seq(file("data/far.parquet", 30, 40)))))
+    committed(c.stage()(_.append(AddFiles(t, 1, Seq(file("data/far.parquet", 30, 40))))))
     committed(outside.commit())
 
     // A concurrent append that can match aborts it
     committed(
       c.stage() { tx =>
         val old = tx.overlay.files(t).filter(_._2.file.path == "data/t0b.parquet").map(_._1)
-        tx.rewrite(t, old, 1, Seq(file("data/t0.parquet")), pred)
+        tx.rewrite(t, old, AddFiles(t, 1, Seq(file("data/t0.parquet"))), pred)
       }
     )
     val inside = delete()
-    committed(c.stage()(_.append(t, 1, Seq(file("data/near.parquet", 15, 15)))))
+    committed(c.stage()(_.append(AddFiles(t, 1, Seq(file("data/near.parquet", 15, 15))))))
     conflict(inside.commit()) shouldContain "may match"
   }
 
@@ -190,7 +192,7 @@ class StagedChangesTest extends UniTest:
     val (c, t) = withTable()
     val head   = c.head
     val tx     = c.begin()
-    tx.replace(t, 1, Seq(file("data/x.parquet")))
+    tx.replace(t, AddFiles(t, 1, Seq(file("data/x.parquet"))))
     StagedChanges.pending(c) shouldBe Seq(tx.txId)
     tx.discard()
     StagedChanges.pending(c) shouldBe Seq.empty
@@ -198,7 +200,7 @@ class StagedChangesTest extends UniTest:
     tx.discard()
     intercept[IllegalStateException] {
       c.stage() { s =>
-        s.append(t, 1, Seq(file("data/y.parquet")))
+        s.append(AddFiles(t, 1, Seq(file("data/y.parquet"))))
         throw IllegalStateException("build failed")
       }
     }
@@ -210,7 +212,7 @@ class StagedChangesTest extends UniTest:
   test("should refuse an invalid operation when staging it, and keep what was staged") {
     val (c, t) = withTable()
     val tx     = c.begin()
-    tx.append(t, 1, Seq(file("data/a.parquet")))
+    tx.append(AddFiles(t, 1, Seq(file("data/a.parquet"))))
     intercept[WvletLangException](tx.stage(Seq(CreateTable("t", cols)))).statusCode shouldBe
       StatusCode.INVALID_ARGUMENT
     tx.operations.size shouldBe 1
@@ -222,8 +224,8 @@ class StagedChangesTest extends UniTest:
     val (c, t)  = withTable(storage)
     val tx      = c.begin(author = "agent")
     val i       = tx.stage(Seq(CreateTable("u", cols)))
-    tx.append(LogId.created(i), 1, Seq(file("data/u.parquet")))
-    tx.replace(t, 1, Seq(file("data/t1.parquet")))
+    tx.append(AddFiles(LogId.created(i), 1, Seq(file("data/u.parquet"))))
+    tx.replace(t, AddFiles(t, 1, Seq(file("data/t1.parquet"))))
 
     // Another process resumes it; the original "crashed"
     val p2      = LogCatalog.open(storage)
