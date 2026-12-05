@@ -1,0 +1,7 @@
+event_id,profile_id,event_type,event_min,arrival_min
+e001,p1,page_view,-120,-120
+e002,p2,purchase,-90,-90
+e003,p3,page_view,-60,-60
+e004,p4,add_to_cart,-45,-45
+e005,p5,page_view,-10,-10
+e006,p6,add_to_cart,-20,-20
