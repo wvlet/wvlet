@@ -81,6 +81,18 @@ The manifest lists each target with its tolerance and source; `CdpGenTest` check
 
 A run records its dataset (`fixture_id`, folder), clock (`origin`, `interval_sec`, `epochs`), policy parameters (`window_sec`, `wait_sec`, `cap_sec`, `cap_count`), reference, and strategies (each with its level and Flows) in `run.tsv` next to `metrics.tsv` (one row per strategy, epoch, and step) and `scores.tsv` (identity scores per strategy and epoch). Policy windows are run parameters so an interval sweep can choose windows that keep outputs comparable across intervals.
 
+Each arm also writes `flows.tsv` (every flow run's wall time and each stage's state, time, and output rows, read from the arm's own flow-run records under `<arm>-work/`) and `state.tsv` (per epoch: arrivals, accepted events, events in state, bytes on disk of the database and warehouse, and head version).
+
+## Interval sweep
+
+`WVLET_CDP_BENCH_SWEEP=all ./sbt "runnerJVM/testOnly *CdpBenchSweep"` runs every strategy over one dataset at 24h, 1h, 30m, 5m, and 1m (or a comma list such as `24h,1h`); without the variable the class does nothing. The dataset is the CI one unless `WVLET_CDP_BENCH_SF` (and the generator's other variables) name another, generated when missing.
+
+- Policy at every interval: cart window 24h, frequency cap 24h, journey wait `max(1h, interval)`.
+- Horizon: the dataset's 7 days at 24h, 1h, and 30m; 1 day at 5m; 6 hours at 1m. Override with `WVLET_CDP_BENCH_SWEEP_HORIZON=1m=6h,5m=1d`.
+- Every strategy is checked against `L0` after every epoch by a fingerprint of each output table (row count and a sum of row hashes over the values as text) and the statistics; a disagreement fails the run.
+- `WVLET_CDP_BENCH_STRATEGIES=L1` limits the strategies (`L0` always runs); `WVLET_CDP_BENCH_SWEEP_KEEP=1` keeps the databases, which are deleted after each interval by default.
+- Output: each interval's TSV files under `target/cdp-bench/<sweep>/<interval>/`, and `summary.md` and `sweep.tsv` (init, epoch 1, steady median, and per-stream-hour cost per strategy and application; ratios to `L0`; the crossover interval) after every interval.
+
 ## Strategies
 
 Each application has a reference spec: stateless applications (events, identity, cart window, cohort, audience, statistics) are a query over all inputs at the cutoff, and the journeys are step functions `state(b) = f(state(b-1), inputs(b))`. A strategy picks the Flow of each step; every strategy runs in its own database and is compared with the reference after every epoch on every output table.
