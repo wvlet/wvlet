@@ -739,7 +739,12 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
       case _: WarehouseTable if engine.optimizer.isEnabled(Optimization.LogCatalogCompaction) =>
         warehouseOf(t.name).foreach {
           case l: LogWarehouse =>
-            l.compactIfDue()
+            // The write is committed; a failed root only leaves the statistics inline
+            try
+              l.compactIfDue()
+            catch
+              case NonFatal(e) =>
+                warn(s"Compaction of ${t.name} failed: ${e.getMessage}")
           case _ =>
         }
       case _ =>

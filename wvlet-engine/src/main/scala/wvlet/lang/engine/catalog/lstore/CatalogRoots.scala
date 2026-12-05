@@ -309,14 +309,24 @@ object CatalogRoots extends LogSupport:
           .find(_.columnId == c)
           .map(_.min)
           .getOrElse(NullValue)
+        // Ranks types first, so values of mixed types still sort in a total order
+        def rank(v: LogValue): Int =
+          v match
+            case NullValue =>
+              0
+            case LongValue(_) | DoubleValue(_) =>
+              1
+            case StringValue(_) =>
+              2
+            case BoolValue(_) =>
+              3
+            case _ =>
+              4
         given Ordering[LogValue] =
           (a, b) =>
-            if a == NullValue && b == NullValue then
-              0
-            else if a == NullValue then
-              -1
-            else if b == NullValue then
-              1
+            val r = rank(a).compare(rank(b))
+            if r != 0 then
+              r
             else if CatalogSemantics.below(a, b) then
               -1
             else if CatalogSemantics.below(b, a) then
@@ -324,5 +334,8 @@ object CatalogRoots extends LogSupport:
             else
               0
         rows.sortBy((f, p) => (min(p), f))
+    end match
+
+  end clustered
 
 end CatalogRoots

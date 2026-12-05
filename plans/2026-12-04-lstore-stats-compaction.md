@@ -55,6 +55,15 @@ Lane: Standard — new storage path and format (`root/<seq>`, root partition set
 - `LogCatalog.compact()` writes the next root at the applied seq S: unchanged tables reuse their sets; a changed table gets new live and history sets from its previous root sets plus its inline statistics and small partition sets (under 1,024 files) up to S. Large client partition sets stay as they are.
 - `LogWarehouse` compacts after a commit once the inline tail holds more than a budget of encoded `AddFiles` bytes (default 4 MB, a setting), on the committing thread. Other processes adopt the latest root when they open the database.
 
+**Triggering compaction (user, 2026-12-04: "how can we trigger compaction? any manual method or syntax?")**
+
+- (a) Automatic, in this PR: after a write, the writing process compacts when the inline `AddFiles` bytes since the last root pass `LogWarehouse.compactionBytes` (4 MB), behind `log_catalog_compaction`. A root is put-if-absent and is not a commit, so any process may write one; a follower or `wvlet server` compacting in the background is a later option.
+- (b) Manual CLI for operators: `wvlet catalog compact <database path>`, in `wvlet-cli-core` (`WvletCliCommands`, `WvletCliOptions.scala`), so the JVM, npm, and Native CLIs share it. It opens the database, compacts at the latest version, and prints the root's seq and the tables it rewrote. Useful after a bulk import or before handing a database to readers.
+- (c) Query syntax, e.g. `compact database prod` or a `system` call. Not recommended now: compaction changes no data or version, so it reads oddly next to writes, and every syntax change also updates `for-ai-agents.md` and the bundled skill. Easy to add later on top of (b)'s code path.
+- No per-table compaction (`--table t`): a root covers every table's files up to its seq, which is what lets replay drop their statistics; unchanged tables reuse their sets, so a whole-database compaction costs only the tables that changed. Per-table roots would need a root seq per table.
+- Recommended default: (a) as built, plus (b) for operators.
+- **How to see that compaction ran:** a new `system.roots` relation, one row per root partition set of the latest root: root seq, table, path, live or history, files, rows. `system.partitions` and `system.partition_sets` stay the same by design (a root changes no query result), so `system.roots` is where it shows; `wvlet catalog compact` also prints it.
+
 **Toggle and old logs**
 
 - The Optimization toggle `log_catalog_compaction` (listed in `OptimizerOptionsTest`) decides whether a session's commits compact. Adoption is per catalog, shared by sessions; `LogCatalog.open` has an option to ignore roots, used by the conformance test and as a fallback.

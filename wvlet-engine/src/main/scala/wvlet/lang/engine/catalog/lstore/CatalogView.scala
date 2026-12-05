@@ -92,11 +92,12 @@ class CatalogRelations(val setSource: PartitionSetSource = PartitionSetSource.no
 
   /**
     * Makes `r` the root, then drops the inline statistics of the files it covers. A reader that
-    * sees a dropped one therefore sees the root. Call while no batch is applied
+    * sees a dropped one therefore sees the root. `covered`: the [[inlineBytes]] when `r.seq` was
+    * the latest applied seq. Call while no batch is applied
     */
-  private[lstore] def adopt(r: CatalogRoot): Unit =
+  private[lstore] def adopt(r: CatalogRoot, covered: Long): Unit =
     adopted = Some(r)
-    tailBytes = 0L
+    tailBytes = (tailBytes - covered).max(0L)
     partitions.replaceRows((k, p) =>
       Option.when(r.covers(k._2) && p.file.stats.nonEmpty)(p.withoutStats)
     )
@@ -156,24 +157,20 @@ trait CatalogReader:
     * row in `predicate`
     */
   private def withStats(
-      id: LogId,
       rows: Seq[(FileId, PartitionRow)],
-      predicate: Seq[ColumnRange]
-  ): Seq[(FileId, PartitionRow)] =
-    // Read the root after the rows: a row without statistics implies its root is adopted
-    val r       = root
-    lazy val rf = r.map(rootFiles(_, id, predicate)).getOrElse(Map.empty)
-    rows.flatMap { (f, p) =>
-      if r.exists(_.covers(f)) then
-        rf.get(f) match
-          case Some(q) =>
-            Some(f -> p.copy(file = q.file))
-          case None =>
-            // The root holds every covered file, so a missing one can't match
-            Option.when(predicate.isEmpty)(f -> p)
-      else
-        Option.when(CatalogSemantics.mayMatch(p.file, predicate))(f -> p)
-    }
+      predicate: Seq[ColumnRange],
+      rr: RootRows
+  ): Seq[(FileId, PartitionRow)] = rows.flatMap { (f, p) =>
+    if rr.root.exists(_.covers(f)) then
+      rr.rows.get(f) match
+        case Some(q) =>
+          Some(f -> p.copy(file = q.file))
+        case None =>
+          // The root holds every covered file, so a missing one can't match
+          Option.when(predicate.isEmpty)(f -> p)
+    else
+      Option.when(CatalogSemantics.mayMatch(p.file, predicate))(f -> p)
+  }
 
   def snapshot(name: String): Option[SnapshotRow]
   def committed(txId: String): Boolean
@@ -229,15 +226,20 @@ trait CatalogReader:
     * sets whose merged statistics can't match are not read
     */
   def setFiles(id: LogId, predicate: Seq[ColumnRange] = Nil): Seq[(FileId, PartitionRow)] =
+    setFiles(id, predicate, RootRows(this, id, predicate))
+
+  private def setFiles(
+      id: LogId,
+      predicate: Seq[ColumnRange],
+      rr: RootRows
+  ): Seq[(FileId, PartitionRow)] =
     val sets =
       ownSets(id).filter((_, e) => CatalogSemantics.mayMatch(e.set.asDataFile, predicate)).toSeq
-    val r       = root
-    lazy val rf = r.map(rootFiles(_, id, predicate)).getOrElse(Map.empty)
     sets.flatMap { (ptr, e) =>
       val rows =
-        if r.exists(_.absorbs(id, ptr)) then
+        if rr.root.exists(_.absorbs(id, ptr)) then
           // The root holds the rows of a small partition set
-          rf.toSeq.filter((f, _) => f.opId == ptr && f.n < e.set.count).sortBy(_._1)
+          rr.byPointer.getOrElse(ptr, Nil).filter(_._1.n < e.set.count)
         else
           setSource.rows(e, predicate).map((n, p) => FileId(ptr.seq, ptr.tx, ptr.ord, n) -> p)
       rows.filterNot((f, _) => tombstoned(id, f))
@@ -253,8 +255,11 @@ trait CatalogReader:
     if table(id).isEmpty then
       Seq.empty
     else
-      val inlined = withStats(id, ownFiles(id).toSeq, predicate)
-      val held    = setFiles(id, predicate)
+      val rows = ownFiles(id).toSeq
+      // Read the root after the rows: a row without statistics implies its root is adopted
+      val rr      = RootRows(this, id, predicate)
+      val inlined = withStats(rows, predicate, rr)
+      val held    = setFiles(id, predicate, rr)
       val own     =
         if held.isEmpty then
           inlined
@@ -297,6 +302,20 @@ trait CatalogReader:
     .getOrElse((Nil, Nil))
 
 end CatalogReader
+
+/** The root a read uses, and its rows of one table, decoded at most once per read */
+private class RootRows(reader: CatalogReader, id: LogId, predicate: Seq[ColumnRange]):
+  val root: Option[CatalogRoot] = reader.root
+
+  lazy val rows: Map[FileId, PartitionRow] = root
+    .map(reader.rootFiles(_, id, predicate))
+    .getOrElse(Map.empty)
+
+  /** The rows of each absorbed partition set, by pointer id, in file id order */
+  lazy val byPointer: Map[LogId, Seq[(FileId, PartitionRow)]] = rows
+    .toSeq
+    .groupBy(_._1.opId)
+    .map((k, v) => k -> v.sortBy(_._1))
 
 /**
   * The catalog as of `seq`. Reads take no lock and see nothing committed after `seq`; `seq` must

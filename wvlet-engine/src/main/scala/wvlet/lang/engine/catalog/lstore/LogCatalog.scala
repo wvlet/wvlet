@@ -73,7 +73,7 @@ class LogCatalog private (
   )
 
   // Adopt the latest root before replaying, so replay keeps no statistics the root holds
-  CatalogRoots.read(storage, database, maxRootSeq).foreach(relations.adopt)
+  CatalogRoots.read(storage, database, maxRootSeq).foreach(relations.adopt(_, 0L))
 
   /** The last applied seq, without reading the log */
   def appliedSeq: Long = state.appliedSeq
@@ -155,7 +155,7 @@ class LogCatalog private (
     * at the same version is adopted instead. Returns the adopted root
     */
   def compact(): Option[CatalogRoot] = compactLock.synchronized:
-    val seq = head
+    val (seq, covered) = state.exclusive((head, relations.inlineBytes))
     if seq == 0 || seq > maxRootSeq || relations.root.exists(_.seq >= seq) then
       relations.root
     else
@@ -165,7 +165,7 @@ class LogCatalog private (
           Some(built)
         else
           CatalogRoots.read(storage, database, seq).filter(_.seq == seq)
-      root.foreach(r => state.exclusive(relations.adopt(r)))
+      root.foreach(r => state.exclusive(relations.adopt(r, covered)))
       relations.root
 
   /** How many times another process took the seq this catalog tried */
