@@ -57,11 +57,14 @@ class LogCatalog private (
   // Tells a branch from a dropped one of the same name; empty for main
   private val branchId: String = LogBranches.read(database, branch).fold("")(_.id)
 
-  // Partition sets are under the database's root, shared by its branches
   // The protocol this catalog checked last; commits re-read it when the log shows a newer one
   @volatile
   private var checked: LogProtocol = LogCatalog.readable(LogProtocol.read(database), support)
 
+  // The revision whose replace of catalog.json this catalog made sure of
+  private var finished = 0L
+
+  // Partition sets are under the database's root, shared by its branches
   private[lstore] val relations = CatalogRelations(StoredPartitionSets(database))
   private val applier           = CatalogApplier(relations)
   private val state             = LogState(applier)
@@ -137,8 +140,9 @@ class LogCatalog private (
   // the protocol revision the commit was checked under
   private def prepare(tx: LogTransaction): LogTransaction =
     val p = synchronized {
-      if checked.revision > 0 then
+      if checked.revision > finished then
         LogProtocol.finish(database, checked)
+        finished = checked.revision
       writableOrFail(checked)
       val needed = support.requiredBy(tx)
       if !checked.lists(needed) then

@@ -40,13 +40,13 @@ Every put is durable before the call returns (synced file and folder). A version
 {"id":"<ulid>","format":1,"minReaderVersion":1,"minWriterVersion":1,"readerFeatures":[],"writerFeatures":[],"revision":0}
 ```
 
-- `id` names the database. `revision` counts protocol changes; creation writes 0.
+- `id` names the database (`[A-Za-z0-9_]+`, a ULID when created). `revision` counts protocol changes; creation writes 0.
 - `format` is for builds before the protocol, which read only `id` and `format` and open only `format` 1: writers set it to 1 while no feature is listed and 2 once any is. A `catalog.json` without `minReaderVersion` is the legacy form and means version 1 with no features; its `format` must be 1.
 - A build opens a database when `minReaderVersion` is at most the reader version it supports and it knows every reader feature. It commits when, in addition, `minWriterVersion` is at most its writer version and it knows every writer feature. Otherwise it fails with `UNSUPPORTED_LOG_FORMAT`.
 - Reader and writer version 1 is the format this page describes. A new version is only for a change features can't express (a new batch envelope); everything else is a feature.
 - A feature that adds an operation or condition tag, a field a reader rejects, or a file a reader must understand is a reader feature. A feature that only constrains what writers may commit is a writer feature. Feature names are `[A-Za-z0-9_]+`. No feature is defined yet.
 - Features are added only by an explicit upgrade (`LogCatalog.enableFeatures`) or by the first commit that needs one, never by a read. To change the protocol from revision `r`, a writer puts `catalog/<r+1>.json` with the new content if absent (losing means another writer changed it: re-read and retry), then replaces `catalog.json` with it. The protocol is the newer of `catalog.json` and the latest claim; a writer that finds a claim newer than `catalog.json` replaces `catalog.json` before it commits, so builds before the protocol see `format` 2 before any commit uses the feature.
-- A transaction committed under revision `r > 0` records `"catalog.json": r` in its `reads`. Commit validation rejects a transaction whose recorded revision (0 when absent) is below the newest revision any committed transaction recorded, unless the committing build can write that newer protocol. A writer that checked an older protocol therefore can't commit after the first commit under a newer one.
+- A transaction committed under revision `r > 0` records `"catalog.json": r` in its `reads`. Commit validation rejects a transaction whose recorded revision (0 when absent) is below the newest revision any committed transaction of the same log (the branch's, its parent's prefix included) recorded, unless the committing build can write that newer protocol. A writer that checked an older protocol therefore can't commit to a log after that log's first commit under a newer one. A writer feature's rules apply per log: a branch's log may still take commits from such a writer until a commit under the newer revision lands on it.
 
 ## Batches (`log/<seq>`)
 

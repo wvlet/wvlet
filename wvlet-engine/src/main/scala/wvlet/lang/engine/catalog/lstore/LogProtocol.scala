@@ -160,7 +160,7 @@ object LogProtocol:
           invalid()
     val id =
       m.get("id") match
-        case Some(JSONString(s)) =>
+        case Some(JSONString(s)) if LogFeature.isValidName(s) =>
           s
         case _ =>
           invalid()
