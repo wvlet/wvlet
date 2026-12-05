@@ -723,7 +723,6 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
           Some((a.toLowerCase, "main"))
         case sc :: Nil if sc.equalsIgnoreCase("main") && currentDb.nonEmpty =>
           Some((currentDb.get, "main"))
-        // The session's own relations (catalogs, branches) and those of the current database
         case sc :: Nil if sc.equalsIgnoreCase(SystemSchema) =>
           Some(("", SystemSchema))
         case sc :: Nil =>
@@ -775,20 +774,23 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
       .distinct
       .sorted
 
-  // The relations of schema `system` of catalog `c`, or of the session ("") with its own
-  private def systemTablesOf(c: String): Seq[String] =
-    val log =
-      if c.isEmpty then
-        logOf(currentDb.fold("t")(d => s"${d}.main.t"))
-      else
-        attached.get(c.toLowerCase).orElse(logOf("t"))
-    val rels    = log.toSeq.flatMap(_ => LogSystemTables.schemas.keys)
-    val session =
-      if c.isEmpty then
-        "catalogs" +: log.toSeq.map(_ => "branches")
+  // `show tables in [c.]system`: the relations of database `db`, the tables of a user schema
+  // named `system`, and, when unqualified, the session's own
+  private def systemTablesOf(db: String, unqualified: Boolean): Seq[String] =
+    val hasLog = attached.get(db.toLowerCase).orElse(logOf("t")).isDefined
+    val rels   =
+      if hasLog then
+        LogSystemTables.schemas.keys.toSeq
       else
         Nil
-    (session ++ rels).distinct.sorted
+    val session =
+      if !unqualified then
+        Nil
+      else if hasLog then
+        Seq("catalogs", "branches")
+      else
+        Seq("catalogs")
+    (session ++ rels ++ tablesOf(db, SystemSchema)).distinct.sorted
 
   // The tables of schema `sc` of catalog `c`, as `show tables` lists them
   private def tablesOf(c: String, sc: String): Seq[String] =
@@ -850,16 +852,14 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
             all.filter(r => (c.isEmpty || r.head.equalsIgnoreCase(c)) && matches(r(1)))
           )
         case _ if sc.equalsIgnoreCase(SystemSchema) =>
-          // A schema the user created named `system` keeps its tables in the listing
-          val own = tablesOf(
+          val names = systemTablesOf(
             if c.isEmpty then
               currentDb.getOrElse(catalogName)
             else
               c
             ,
-            sc
+            c.isEmpty
           )
-          val names = (systemTablesOf(c) ++ own).distinct.sorted
           (str("name"), names.filter(matches).map(Seq(_)))
         case _ =>
           (str("name"), tablesOf(c, sc).filter(matches).map(Seq(_)))
@@ -1706,7 +1706,6 @@ object WvletEngineSession:
   /** The table key prefix of `show catalogs` / `schemas` / `tables` listings */
   private val ShowKeyPrefix = "$show/"
 
-  /** The schema of an L-Store database's catalog relations, `system.tables` etc. */
   private val SystemSchema = "system"
 
   /**

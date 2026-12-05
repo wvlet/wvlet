@@ -281,7 +281,6 @@ class LogDatabaseTest extends UniTest:
       rows(e, "show schemas") shouldBe
         Seq(Seq("wvlet", "main"), Seq("mydb", "main"), Seq("mydb", "system"))
       rows(e, "show schemas in mydb") shouldBe Seq(Seq("mydb", "main"), Seq("mydb", "system"))
-      // A database's catalog relations, which are never registered as tables
       val relations = Seq(
         "columns",
         "commits",
