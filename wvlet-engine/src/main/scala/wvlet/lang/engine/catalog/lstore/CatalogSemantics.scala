@@ -634,6 +634,12 @@ end CatalogSemantics
 
 /** Replays committed batches into the relations */
 private[lstore] class CatalogApplier(relations: CatalogRelations) extends LogApplier:
+  // The newest protocol revision a committed transaction was checked under
+  @volatile
+  private var revision = 0L
+
+  def protocolRevision: Long = revision
+
   override def apply(tx: LogTransaction, seq: Long): Unit =
     throw StatusCode.UNEXPECTED_STATE.newException("The catalog applies whole batches")
 
@@ -644,6 +650,7 @@ private[lstore] class CatalogApplier(relations: CatalogRelations) extends LogApp
       .transactions
       .zipWithIndex
       .foreach { (tx, i) =>
+        revision = revision max tx.reads.getOrElse(LogProtocol.path, 0L)
         CatalogSemantics
           .applyTx(store, seq, i, tx, batch.timeMillis)
           .foreach { reason =>
@@ -702,9 +709,13 @@ private[lstore] object CatalogApplier:
 /**
   * Validates each transaction against the state at the committer's base seq plus the transactions
   * accepted before it in the batch. The committer calls it with a growing list of earlier
-  * transactions, so it keeps the overlay of the last call and applies only what is new.
+  * transactions, so it keeps the overlay of the last call and applies only what is new. `writable`
+  * rejects a transaction this build may not commit under the protocol the log has reached.
   */
-private[lstore] class CatalogRules(relations: CatalogRelations) extends CommitRules:
+private[lstore] class CatalogRules(
+    relations: CatalogRelations,
+    writable: LogTransaction => Option[String] = _ => None
+) extends CommitRules:
   private var cachedBase = -1L
   private var cachedTxs  = Vector.empty[LogTransaction]
   private var cached     = Option.empty[Overlay]
@@ -717,7 +728,7 @@ private[lstore] class CatalogRules(relations: CatalogRelations) extends CommitRu
     // A failure to re-apply an accepted transaction is a broken invariant: it stops the committer
     val overlay = overlayFor(baseSeq, earlier)
     try
-      CatalogSemantics.checkConditions(overlay, tx) match
+      writable(tx).orElse(CatalogSemantics.checkConditions(overlay, tx)) match
         case Some(reason) =>
           Some(reason)
         case None =>

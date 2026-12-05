@@ -54,7 +54,8 @@ case class LogTransaction(
   * @param batchId
   *   unique per batch, so a committer whose write timed out can tell its own batch from another
   * @param timeMillis
-  *   the committer's wall time, recorded so that replay never reads a clock
+  *   the committer's wall time, but at least the previous batch's time + 1 ms, so times increase
+  *   strictly along a log; recorded so that replay never reads a clock
   */
 case class LogBatch(
     batchId: String,

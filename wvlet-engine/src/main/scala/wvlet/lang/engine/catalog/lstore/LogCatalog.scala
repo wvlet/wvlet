@@ -22,13 +22,8 @@ import wvlet.lang.lstore.LogBranches
 import wvlet.lang.lstore.LogState
 import wvlet.lang.lstore.LogStorage
 import wvlet.lang.lstore.LogTransaction
-import wvlet.uni.json.JSON
-import wvlet.uni.json.JSON.JSONLong
-import wvlet.uni.json.JSON.JSONObject
-import wvlet.uni.json.JSON.JSONString
 import wvlet.uni.util.ULID
 
-import java.nio.charset.StandardCharsets
 import scala.collection.mutable
 
 /**
@@ -52,7 +47,9 @@ class LogCatalog private (
     // The opened catalogs of the database's branches, shared by all of them
     family: mutable.Map[String, LogCatalog],
     // Roots after this seq are ignored; 0 ignores every root
-    maxRootSeq: Long
+    maxRootSeq: Long,
+    // The format versions and features this build supports
+    support: LogProtocol.Support
 ):
   /** The storage of this branch: its log, and the database's other files */
   val storage: LogStorage = LogBranches.storage(database, branch)
@@ -61,13 +58,18 @@ class LogCatalog private (
   private val branchId: String = LogBranches.read(database, branch).fold("")(_.id)
 
   // Partition sets are under the database's root, shared by its branches
+  // The protocol this catalog checked last; commits re-read it when the log shows a newer one
+  @volatile
+  private var checked: LogProtocol = LogCatalog.readable(LogProtocol.read(database), support)
+
   private[lstore] val relations = CatalogRelations(StoredPartitionSets(database))
-  private val state             = LogState(CatalogApplier(relations))
+  private val applier           = CatalogApplier(relations)
+  private val state             = LogState(applier)
   private val follower          = Follower(storage, state)
   private val committer         = Committer(
     storage,
     follower,
-    CatalogRules(relations),
+    CatalogRules(relations, writable),
     committerId,
     maxBatch = maxBatch
   )
@@ -112,10 +114,63 @@ class LogCatalog private (
       ops: Seq[CatalogOp],
       conditions: Seq[CatalogCondition] = Seq.empty,
       author: String = "wvlet"
-  ): CommitResult = committer.submit(transaction(ops, conditions, author))
+  ): CommitResult = commitAll(Seq(transaction(ops, conditions, author))).head
 
   /** Submits several transactions together, so they can share a batch; results are in order */
-  def commitAll(txs: Seq[LogTransaction]): Seq[CommitResult] = committer.submitAll(txs)
+  def commitAll(txs: Seq[LogTransaction]): Seq[CommitResult] = committer.submitAll(txs.map(prepare))
+
+  // ---- Protocol ----
+
+  /** The protocol of the database (`catalog.json`), as this catalog last checked it */
+  def protocol: LogProtocol = checked
+
+  /**
+    * Adds `features`, which this build must know, to the database's protocol, so builds that don't
+    * know them stop opening (reader features) or committing to (writer features) it
+    */
+  def enableFeatures(features: Set[LogFeature]): LogProtocol = synchronized {
+    checked = LogProtocol.addFeatures(database, features, support)
+    checked
+  }
+
+  // Fails unless this build may commit to the database, adds the features `tx` needs, and records
+  // the protocol revision the commit was checked under
+  private def prepare(tx: LogTransaction): LogTransaction =
+    val p = synchronized {
+      if checked.revision > 0 then
+        LogProtocol.finish(database, checked)
+      writableOrFail(checked)
+      val needed = support.requiredBy(tx)
+      if !checked.lists(needed) then
+        checked = LogProtocol.addFeatures(database, needed, support)
+      checked
+    }
+    if p.revision == 0 then
+      tx
+    else
+      tx.copy(reads = tx.reads + (LogProtocol.path -> p.revision))
+
+  private def writableOrFail(p: LogProtocol): Unit = support
+    .cannotWrite(p)
+    .foreach(reason =>
+      throw StatusCode
+        .UNSUPPORTED_LOG_FORMAT
+        .newException(s"This build can't commit to the database: ${reason}")
+    )
+
+  // The commit rule: a transaction checked under an older protocol than one the log has committed
+  // under commits only if this build can write the newer protocol too
+  private def writable(tx: LogTransaction): Option[String] =
+    val seen = applier.protocolRevision
+    if seen <= tx.reads.getOrElse(LogProtocol.path, 0L) then
+      None
+    else
+      val p = synchronized {
+        if checked.revision < seen then
+          checked = LogProtocol.read(database)
+        checked
+      }
+      support.cannotWrite(p).map(r => s"This build can't commit to the database: ${r}")
 
   /** New staged changes on the latest version, committed by [[StagedChanges.commit]] */
   def begin(author: String = "wvlet"): StagedChanges = StagedChanges.begin(
@@ -251,7 +306,16 @@ class LogCatalog private (
         case Some(c) if c.branchId == id =>
           c
         case _ =>
-          val c = LogCatalog(database, name, this.id, committerId, maxBatch, family, maxRootSeq)
+          val c = LogCatalog(
+            database,
+            name,
+            this.id,
+            committerId,
+            maxBatch,
+            family,
+            maxRootSeq,
+            support
+          )
           family(name) = c
           c
     }
@@ -261,50 +325,55 @@ class LogCatalog private (
 end LogCatalog
 
 object LogCatalog:
-  val formatVersion = 1
-  val metadataPath  = "catalog.json"
+  val metadataPath = LogProtocol.path
 
   /** Creates a catalog in empty `storage`; fails when one is there */
-  def create(storage: LogStorage, committerId: String = ULID.newULIDString): LogCatalog =
-    val id   = ULID.newULIDString
-    val json = s"""{"id":"${id}","format":${formatVersion}}"""
-    if !storage.putIfAbsent(metadataPath, json.getBytes(StandardCharsets.UTF_8)) then
+  def create(
+      storage: LogStorage,
+      committerId: String = ULID.newULIDString,
+      support: LogProtocol.Support = LogProtocol.current
+  ): LogCatalog =
+    if !LogProtocol.create(storage, ULID.newULIDString) then
       throw StatusCode.INVALID_ARGUMENT.newException("A catalog exists at this location already")
-    open(storage, committerId)
+    open(storage, committerId, support = support)
+
+  private def readable(p: LogProtocol, support: LogProtocol.Support): LogProtocol =
+    support
+      .cannotRead(p)
+      .foreach(reason =>
+        throw StatusCode
+          .UNSUPPORTED_LOG_FORMAT
+          .newException(s"This build can't open the database: ${reason}")
+      )
+    p
 
   /** Whether `storage` holds a catalog */
   def exists(storage: LogStorage): Boolean = storage.read(metadataPath).isDefined
 
-  /** Opens branch `branch` of the catalog in `storage` and replays its log */
+  /**
+    * Opens branch `branch` of the catalog in `storage` and replays its log. Fails with
+    * UNSUPPORTED_LOG_FORMAT when the database needs a reader version or feature this build lacks
+    */
   def open(
       storage: LogStorage,
       committerId: String = ULID.newULIDString,
       maxBatch: Int = 256,
       branch: String = LogBranches.Main,
-      maxRootSeq: Long = Long.MaxValue
+      maxRootSeq: Long = Long.MaxValue,
+      support: LogProtocol.Support = LogProtocol.current
   ): LogCatalog =
-    val bytes = storage
-      .read(metadataPath)
-      .getOrElse(throw StatusCode.CATALOG_NOT_FOUND.newException("No catalog at this location"))
-    val (id, format) =
-      JSON.parse(String(bytes, StandardCharsets.UTF_8)) match
-        case JSONObject(entries) =>
-          val m = entries.toMap
-          (m.get("id"), m.get("format")) match
-            case (Some(JSONString(i)), Some(JSONLong(f))) =>
-              (i, f)
-            case _ =>
-              throw StatusCode
-                .UNSUPPORTED_LOG_FORMAT
-                .newException(s"Invalid ${metadataPath}: ${String(bytes, StandardCharsets.UTF_8)}")
-        case _ =>
-          throw StatusCode.UNSUPPORTED_LOG_FORMAT.newException(s"Invalid ${metadataPath}")
-    if format != formatVersion then
-      throw StatusCode
-        .UNSUPPORTED_LOG_FORMAT
-        .newException(s"Catalog format ${format} isn't supported (expected ${formatVersion})")
+    val id      = readable(LogProtocol.read(storage), support).id
     val family  = mutable.HashMap.empty[String, LogCatalog]
-    val catalog = LogCatalog(storage, branch, id, committerId, maxBatch, family, maxRootSeq)
+    val catalog = LogCatalog(
+      storage,
+      branch,
+      id,
+      committerId,
+      maxBatch,
+      family,
+      maxRootSeq,
+      support
+    )
     family(branch) = catalog
     catalog.head
     catalog

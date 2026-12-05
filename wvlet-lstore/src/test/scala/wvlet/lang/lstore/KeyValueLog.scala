@@ -68,7 +68,12 @@ object KeyValueLog:
     }
 
   /** A state, follower, and committer over `storage` */
-  class Node(storage: LogStorage, committerId: String = "test", maxBatch: Int = 256):
+  class Node(
+      storage: LogStorage,
+      committerId: String = "test",
+      maxBatch: Int = 256,
+      clock: () => Long = () => System.currentTimeMillis()
+  ):
     val relation = LogRelation[String, Long]("kv")
     val state    = LogState { (tx, seq) =>
       effects(tx).foreach {
@@ -90,7 +95,14 @@ object KeyValueLog:
         else
           Some(s"${tx.txId}: a condition failed at seq ${baseSeq}")
 
-    val committer = Committer(storage, follower, rules, committerId, maxBatch = maxBatch)
+    val committer = Committer(
+      storage,
+      follower,
+      rules,
+      committerId,
+      maxBatch = maxBatch,
+      clock = clock
+    )
 
     /** Values visible at `seq` */
     def at(seq: Long): Map[String, Long] = relation.at(seq).scan().toMap

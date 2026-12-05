@@ -32,7 +32,10 @@ object LogBatchCodec:
   /** The first bytes of every log record */
   val magic: Array[Byte] = "WVLG".getBytes("US-ASCII")
 
-  /** The format this build writes; it reads only this one */
+  /**
+    * The envelope version this build writes; it reads versions 1 to this one. A new version comes
+    * only with a new `minReaderVersion` in `catalog.json` (`design/lstore-format.md`)
+    */
   val formatVersion: Int  = 1
   private val trailerSize = 4
 
@@ -82,7 +85,7 @@ object LogBatchCodec:
     val u = MessagePack.newUnpacker(bytes, magic.length, crcPos - magic.length)
     try
       val version = u.unpackInt
-      if version != formatVersion then
+      if version < 1 || version > formatVersion then
         throw StatusCode
           .UNSUPPORTED_LOG_FORMAT
           .newException(
