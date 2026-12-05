@@ -1,0 +1,3 @@
+epoch,customer_id,action,status
+4,c002,email,suppressed
+6,c002,final_email,sent
