@@ -22,6 +22,8 @@ import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
+import wvlet.lang.runner.FlowExecutor
+import wvlet.lang.runner.FlowRunStore
 import wvlet.lang.runner.PlanResult
 import wvlet.lang.runner.QueryExecutor
 import wvlet.lang.runner.QueryResult
@@ -177,6 +179,37 @@ case class CdpStepMetric(
 )
 
 /**
+  * One flow run inside a measured step: the flow's wall time and each stage's state, time, and
+  * output rows, as the flow-run record has them. A missing time or row count wasn't recorded
+  */
+case class CdpFlowMetric(
+    strategy: String,
+    epoch: Int,
+    step: String,
+    flow: String,
+    runMs: Long,
+    stages: Seq[CdpStageMetric]
+)
+
+case class CdpStageMetric(name: String, state: String, ms: Option[Long], rows: Option[Long])
+
+/**
+  * The size of an arm after an epoch: arrivals sealed in the epoch, events accepted (the delta),
+  * events in state, bytes on disk of the database and of the run-scoped warehouse, and the head
+  * version
+  */
+case class CdpStateMetric(
+    strategy: String,
+    epoch: Int,
+    arrivals: Long,
+    accepted: Long,
+    events: Long,
+    dbBytes: Long,
+    warehouseBytes: Long,
+    dbVersion: Long
+)
+
+/**
   * Identity scores of one epoch: unordered key pairs in one component and one person, in one
   * component, and of one person, over the keys of the identity map
   */
@@ -217,40 +250,63 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
   /** The arm's name: its strategy's */
   def arm: String = strategy.name
 
-  private val workEnv = WorkEnv(path = ".", logLevel = LogLevel.WARN)
+  private val dbDir        = Paths.get(dbPath).toAbsolutePath
+  private val warehouseDir = Paths.get(s"${dbPath}-warehouse").toAbsolutePath
+
+  // A work folder of the arm's own, so its flow-run records stay out of ~/.cache/wvlet and can be
+  // read back per step. WorkEnv puts its target folder next to a folder's .wv files
+  private val workDir: Path =
+    val d = Paths.get(s"${dbPath}-work").toAbsolutePath
+    Files.createDirectories(d)
+    Files.writeString(d.resolve("arm.wv"), "-- cdp-bench arm work folder\n")
+    d
+
+  private val workEnv = WorkEnv(path = workDir.toString, logLevel = LogLevel.WARN)
   private val profile = Profile(
     name = s"cdp-bench-${arm}",
     connectors = Seq(
       ConnectorConfig(
         name = "wvlet",
         `type` = "wvlet",
-        properties = Map("warehouse" -> s"${dbPath}-warehouse")
+        properties = Map("warehouse" -> warehouseDir.toString)
       )
     )
   )
 
-  private val engine   = profile.defaultEngine
-  private val provider = ConnectorProvider(workEnv)
-  private val executor = QueryExecutor(provider, profile, workEnv)
-  private val compiler =
+  // The store QueryExecutor writes flow runs to
+  private val runStore = FlowRunStore.forWorkEnv(workEnv)
+
+  private val engine         = profile.defaultEngine
+  private val provider       = ConnectorProvider(workEnv)
+  private val executor       = QueryExecutor(provider, profile, workEnv)
+  private lazy val connector = executor.getConnector(engine)
+  private lazy val catalog   = ConnectorCatalogs.catalogOf(
+    connector,
+    engine,
+    WvletEngineSession.defaultCatalogName(engine).getOrElse("memory"),
+    "main"
+  )
+
+  // A compiler per statement: a compiler's global context keeps every unit it compiled, so one
+  // compiler for a whole run grows until the heap runs out
+  private def newCompiler: Compiler =
     val c = Compiler(
       CompilerOptions(sourceFolders = Nil, workEnv = workEnv, dbType = engine.dbType)
     )
-    c.setDefaultCatalog(
-      ConnectorCatalogs.catalogOf(
-        executor.getConnector(engine),
-        engine,
-        WvletEngineSession.defaultCatalogName(engine).getOrElse("memory"),
-        "main"
-      )
-    )
+    c.setDefaultCatalog(catalog)
     c
 
   /** Metrics of the steps run so far, in order */
   val metrics: ListBuffer[CdpStepMetric] = ListBuffer.empty
 
+  /** Flow runs of the steps run so far, in order */
+  val flowMetrics: ListBuffer[CdpFlowMetric] = ListBuffer.empty
+
+  /** Sizes recorded by [[recordState]], in order */
+  val stateMetrics: ListBuffer[CdpStateMetric] = ListBuffer.empty
+
   /** The latest version of the database on branch main */
-  def head: Long = LogWarehouse.open(dbPath).head
+  def head: Long = LogWarehouse.open(dbDir.toString).head
 
   /**
     * Compile and run statements after the flow definitions. Returns the flattened results and the
@@ -259,7 +315,7 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
   def execute(statements: String): (Seq[QueryResult], Double, Double) =
     val unit = CompilationUnit.fromWvletString(s"${flowsText}\n${statements}")
     val t0   = System.nanoTime()
-    val res  = compiler.compileSingleUnit(unit)
+    val res  = newCompiler.compileSingleUnit(unit)
     if res.hasFailures then
       throw res.failureException
     val t1     = System.nanoTime()
@@ -289,6 +345,70 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
       case e: WvletLangException =>
         metrics += CdpStepMetric(arm, epoch, name, "rejected", 0, 0, dbPath, head)
         throw e
+    finally
+      collectFlowRuns(epoch, name)
+
+  // Move the flow runs a step recorded into flowMetrics, and drop them and their run-scoped stage
+  // tables as a scheduler's retention sweep would; kept tables slow every later run
+  private def collectFlowRuns(epoch: Int, name: String): Unit = runStore
+    .list()
+    .sortBy(_.startedAtMillis)
+    .foreach { r =>
+      flowMetrics +=
+        CdpFlowMetric(
+          arm,
+          epoch,
+          name,
+          r.flowName,
+          r.finishedAtMillis.map(_ - r.startedAtMillis).getOrElse(-1L),
+          r.stages
+            .map(s =>
+              CdpStageMetric(
+                s.name,
+                s.state,
+                for
+                  a <- s.startedAtMillis
+                  b <- s.finishedAtMillis
+                yield b - a,
+                s.rows
+              )
+            )
+        )
+      FlowExecutor.dropRunTables(connector, r.runId, r.stages.map(_.name))
+      runStore.delete(r.runId)
+    }
+
+  /**
+    * Record the arm's size after epoch `e`: arrivals sealed in the epoch, events the epoch
+    * accepted, events in state, bytes on disk, and the head version. Not part of any measured step
+    */
+  def recordState(e: CdpEpoch): CdpStateMetric =
+    def count(q: String): Long = rows(s"${q}\nagg _.count as n").head.head.toString.toLong
+    val m                      = CdpStateMetric(
+      arm,
+      e.epoch,
+      arrivals = count(
+        s"from cdp.main.landing\nwhere arrival_sec > ${e.prevCutoff} and arrival_sec <= ${e.cutoff}"
+      ),
+      accepted = count("from cdp.main.batch_accepted"),
+      events = count("from cdp.main.events"),
+      dbBytes = folderBytes(dbDir),
+      warehouseBytes = folderBytes(warehouseDir),
+      dbVersion = head
+    )
+    stateMetrics += m
+    m
+
+  /**
+    * A fingerprint of a table: its row count and the sum of a hash of each row's values as text,
+    * which doesn't depend on row order or column types
+    */
+  def fingerprint(table: String, columns: Seq[String]): (Long, String) =
+    val r =
+      rows(s"""from cdp.main.${table}
+        |agg _.count as n, sum(hash(${columns.map(c => s"${c}::string").mkString(", ")})) as h
+        |""".stripMargin).head
+    (r(0).toString.toLong, String.valueOf(r(1)))
 
   /**
     * Create the database, bind the dataset's files and the clock to the raw tables, and normalize
@@ -296,7 +416,7 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
     */
   def init(): Unit =
     checkFixture(run)
-    val clockFile = Paths.get(s"${dbPath}-clock.csv")
+    val clockFile = Paths.get(s"${dbPath}-clock.csv").toAbsolutePath
     Files.writeString(
       clockFile,
       run
@@ -305,14 +425,14 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
         .mkString("epoch,prev_cutoff_sec,cutoff_sec\n", "\n", "\n")
     )
     def load(name: String, table: String): String =
-      s"from '${dataFile(run.dataDir, name)}' save to cdp.main.${table}"
-    execute(s"create database '${dbPath}' as cdp")
+      s"from '${dataFile(run.dataDir, name).toAbsolutePath}' save to cdp.main.${table}"
+    execute(s"create database '${dbDir}' as cdp")
     step(0, "init")(s"""transaction {
         |  ${load("customers", "raw_customers")}
         |  ${load("attribute_updates", "raw_attribute_updates")}
         |  ${load("snapshot_events", "raw_snapshot_events")}
         |  ${load("stream_events", "raw_stream_events")}
-        |  from '${dataFile(s"${run.dataDir}/truth", "identities")}'
+        |  from '${dataFile(s"${run.dataDir}/truth", "identities").toAbsolutePath}'
         |    save to cdp.main.raw_truth_identities
         |  from '${clockFile}' save to cdp.main.clock
         |  ${("cdp_init" +: strategy.initFlows).map(flowSucceeds).mkString("\n  ")}
@@ -475,6 +595,7 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
   override def close(): Unit =
     executor.close()
     provider.close()
+    runStore.close()
 
 end CdpBenchArm
 
@@ -537,6 +658,15 @@ object CdpBenchArm:
         flatten(p.result)
       case other =>
         Seq(other)
+
+  /** Bytes of the files under a folder; 0 when it doesn't exist */
+  def folderBytes(dir: Path): Long =
+    if !Files.exists(dir) then
+      0L
+    else
+      val s = Files.walk(dir)
+      try s.filter(Files.isRegularFile(_)).mapToLong(Files.size(_)).sum()
+      finally s.close()
 
   /** Read a fixture CSV of `spec/cdp-bench` as rows of strings, without the header */
   def readCsv(relativePath: String): (Seq[String], Seq[Seq[String]]) =
@@ -613,14 +743,17 @@ object CdpBenchArm:
 
   /**
     * Write the step metrics of a run as TSV next to its databases, the run's dataset, parameters,
-    * and strategies in `run.tsv`, and the identity scores per strategy and epoch in `scores.tsv`
+    * and strategies in `run.tsv`, the identity scores per strategy and epoch in `scores.tsv`, each
+    * flow stage's time and rows in `flows.tsv`, and the arms' sizes per epoch in `state.tsv`
     */
   def writeMetrics(
       runId: String,
       run: CdpRun,
       strategies: Seq[CdpStrategy],
       rows: Seq[CdpStepMetric],
-      scores: Seq[CdpIdentityScore] = Nil
+      scores: Seq[CdpIdentityScore] = Nil,
+      flows: Seq[CdpFlowMetric] = Nil,
+      states: Seq[CdpStateMetric] = Nil
   ): Path =
     val p = Paths.get("target", "cdp-bench", runId, "metrics.tsv")
     Files.createDirectories(p.getParent)
@@ -632,6 +765,7 @@ object CdpBenchArm:
         "origin"       -> run.origin.format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")),
         "interval_sec" -> run.intervalSec,
         "epochs"       -> run.epochs,
+        "horizon_sec"  -> run.intervalSec * run.epochs,
         "window_sec"   -> run.windowSec,
         "wait_sec"     -> run.waitSec,
         "cap_sec"      -> run.capSec,
@@ -658,6 +792,30 @@ object CdpBenchArm:
           scores.map(s =>
             f"${s.strategy}\t${s.epoch}\t${s.truePositivePairs}\t${s.predictedPairs}\t${s
                 .truthPairs}\t${s.precision}%.4f\t${s.recall}%.4f\t${s.f1}%.4f"
+          )
+      ).mkString("", "\n", "\n")
+    )
+    def opt(v: Option[Long]): String = v.map(_.toString).getOrElse("")
+    Files.writeString(
+      p.resolveSibling("flows.tsv"),
+      (
+        "strategy\tepoch\tstep\tflow\tflow_ms\tstage\tstate\tstage_ms\trows" +:
+          flows.flatMap(f =>
+            f.stages
+              .map(s =>
+                s"${f.strategy}\t${f.epoch}\t${f.step}\t${f.flow}\t${f.runMs}\t${s.name}\t${s
+                    .state}\t${opt(s.ms)}\t${opt(s.rows)}"
+              )
+          )
+      ).mkString("", "\n", "\n")
+    )
+    Files.writeString(
+      p.resolveSibling("state.tsv"),
+      (
+        "strategy\tepoch\tarrivals\taccepted\tevents\tdb_bytes\twarehouse_bytes\tdb_version" +:
+          states.map(m =>
+            s"${m.strategy}\t${m.epoch}\t${m.arrivals}\t${m.accepted}\t${m.events}\t${m
+                .dbBytes}\t${m.warehouseBytes}\t${m.dbVersion}"
           )
       ).mkString("", "\n", "\n")
     )

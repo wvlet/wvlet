@@ -16,6 +16,7 @@ package wvlet.lang.runner.cdpbench
 import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
+import java.nio.file.Path
 
 /**
   * Generates a cdp-bench dataset when `WVLET_CDP_BENCH_SF` is set; does nothing otherwise.
@@ -36,33 +37,51 @@ import java.nio.file.Files
 class CdpBenchGenerate extends UniTest:
 
   test("generate a cdp-bench dataset") {
-    sys.env.get("WVLET_CDP_BENCH_SF") match
-      case None =>
-        ignore("Set WVLET_CDP_BENCH_SF=<scale factor> (e.g. 1) to generate a cdp-bench dataset")
-      case Some(sf) =>
-        var params = CdpGenParams(sf.toDouble)
-        sys.env.get("WVLET_CDP_BENCH_SEED").foreach(s => params = params.withSeed(s.toLong))
-        sys
-          .env
-          .get("WVLET_CDP_BENCH_RATE")
-          .foreach(r => params = params.withStreamEventsPerDay(r.toLong))
-        sys
-          .env
-          .get("WVLET_CDP_BENCH_HORIZON_DAYS")
-          .foreach(d => params = params.withHorizonDays(d.toInt))
-        val dir = params.dataDirIn(sys.env.getOrElse("WVLET_CDP_BENCH_ROOT", "target"))
-        if Files.exists(dir) then
-          CdpBenchArm.checkFixture(
-            CdpBenchArm.generatedRun(dir, 86400L, 3600L, 3600L).withFixtureId(params.fixtureId)
-          )
-          info(s"${params.fixtureId} already exists at ${dir}")
-        else
-          val t0 = System.nanoTime()
-          val m  = CdpDataset.write(params, dir)
-          val s  = (System.nanoTime() - t0) / 1e9
-          info(f"Generated ${m.fixtureId} at ${dir} in ${s}%.1f s")
-          m.rows.foreach((t, n) => info(f"  ${t}%-18s ${n}%,d rows"))
-          m.observed.foreach((k, v) => info(f"  ${k}%-28s ${v}%.4f"))
+    if sys.env.get("WVLET_CDP_BENCH_SF").isEmpty then
+      ignore("Set WVLET_CDP_BENCH_SF=<scale factor> (e.g. 1) to generate a cdp-bench dataset")
+    else
+      CdpBenchGenerate.ensureDataset(CdpBenchGenerate.paramsFromEnv(CdpGenParams(1.0)), info(_))
   }
+
+end CdpBenchGenerate
+
+object CdpBenchGenerate:
+  /** Dataset parameters from the `WVLET_CDP_BENCH_*` variables, over `default` */
+  def paramsFromEnv(default: CdpGenParams): CdpGenParams =
+    var params = sys
+      .env
+      .get("WVLET_CDP_BENCH_SF")
+      .map(sf => CdpGenParams(sf.toDouble))
+      .getOrElse(default)
+    sys.env.get("WVLET_CDP_BENCH_SEED").foreach(s => params = params.withSeed(s.toLong))
+    sys
+      .env
+      .get("WVLET_CDP_BENCH_RATE")
+      .foreach(r => params = params.withStreamEventsPerDay(r.toLong))
+    sys
+      .env
+      .get("WVLET_CDP_BENCH_HORIZON_DAYS")
+      .foreach(d => params = params.withHorizonDays(d.toInt))
+    params
+
+  /**
+    * The dataset folder of `params` under `WVLET_CDP_BENCH_ROOT` (default `target`), generated when
+    * missing. A folder whose manifest names another fixture is refused
+    */
+  def ensureDataset(params: CdpGenParams, log: String => Unit): Path =
+    val dir = params.dataDirIn(sys.env.getOrElse("WVLET_CDP_BENCH_ROOT", "target"))
+    if Files.exists(dir) then
+      CdpBenchArm.checkFixture(
+        CdpBenchArm.generatedRun(dir, 86400L, 3600L, 3600L).withFixtureId(params.fixtureId)
+      )
+      log(s"${params.fixtureId} already exists at ${dir}")
+    else
+      val t0 = System.nanoTime()
+      val m  = CdpDataset.write(params, dir)
+      val s  = (System.nanoTime() - t0) / 1e9
+      log(f"Generated ${m.fixtureId} at ${dir} in ${s}%.1f s")
+      m.rows.foreach((t, n) => log(f"  ${t}%-18s ${n}%,d rows"))
+      m.observed.foreach((k, v) => log(f"  ${k}%-28s ${v}%.4f"))
+    dir
 
 end CdpBenchGenerate
