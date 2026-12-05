@@ -381,7 +381,6 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
 
   end prep
 
-  // The incremental profile flow reads the epoch's attribute updates by their arrival
   private def profilesCall(e: CdpEpoch): String =
     if strategy.profiles == CdpStrategy.L1.profiles then
       s"${strategy.profiles}(prev_cutoff = ${e.prevCutoff}, cutoff = ${e.cutoff})"

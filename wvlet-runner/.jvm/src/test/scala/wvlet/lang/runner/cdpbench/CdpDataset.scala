@@ -261,7 +261,6 @@ object CdpDataset:
         checksum(results.map(_._1)),
         stats.observed
       )
-      // The generator doesn't model attribute changes yet: the table has its schema and no rows
       val updates = tmp.resolve("attribute_updates").resolve("part-00000.parquet")
       Files.createDirectories(updates.getParent)
       DataFileWriter.write(updates.toString, attributeUpdateSchema, Seq.empty)

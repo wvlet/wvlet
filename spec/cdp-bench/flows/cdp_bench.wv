@@ -312,20 +312,6 @@ flow cdp_identity_incremental = {
   stage publish_changes = from changes save to cdp.main.identity_changes
 }
 
--- The customer of each linked device: devices in a component named by a customer
-model cdp_device_customers = {
-  from cdp.main.identity_map
-  | where key_type = 'anonymous_id' and component_id.starts_with('c:')
-  | select key_value as anonymous_id, component_id.substring(3) as customer_id
-}
-
--- Customers who unsubscribed from email by the cutoff (every accepted event is at or before it)
-model cdp_unsubscribed = {
-  from cdp.main.events
-  | where event_type = 'email_unsubscribe' and customer_id is not null
-  | select distinct customer_id
-}
-
 -- ---------------------------------------------------------------------------------------------
 -- Unified profiles: one profile per identity component (the profile id is the component id), with
 -- each attribute's latest value across the attribute sources, and the profile events of each event
@@ -676,7 +662,8 @@ flow cdp_journey(epoch: int, cutoff: long, wait_sec: long) = {
 }
 
 -- The cart-recovery journey over the cart_email audience, by the profiles' customer ids.
--- Customers enter once. In any epoch, a purchase after entry (resolved through identity) exits as
+-- Customers enter once. A customer's purchases, unsubscribes, and consent are those of its current
+-- profile, so they follow identity merges. In any epoch, a purchase after entry exits as
 -- `purchased`, else an unsubscribe exits as `opted_out`. When the first wait ends, a customer whose
 -- profile has push consent gets a `push` intent and the others an `email` intent, and waits again;
 -- when the second wait ends, a `final_email` intent completes the journey. Frequency cap on this
@@ -688,20 +675,21 @@ flow cdp_recovery(epoch: int, cutoff: long, wait_sec: long, cap_sec: long, cap_c
   stage prior = from cdp.main.recovery_state
   stage active = from prior
     | where state = 'waiting' or state = 'nudged'
-  stage known_purchases = from cdp.main.events
-    | where event_type = 'purchase' and customer_id is not null
-    | select customer_id, event_sec
-  stage device_purchases = from cdp.main.events as e
-    | join cdp_device_customers as d on e.anonymous_id = d.anonymous_id
-    | where e.event_type = 'purchase' and e.customer_id is null
-    | select d.customer_id, e.event_sec
-  stage purchases = merge known_purchases, device_purchases
-  stage purchased_ids = from active as a
-    | join purchases as p on a.customer_id = p.customer_id and p.event_sec > a.entered_sec
+  stage active_profiles = from active as a
+    | join cdp.main.identity_map as m on m.node = 'c:' + a.customer_id
+    | select a.customer_id, a.entered_sec, m.component_id as profile_id
+  stage purchased_ids = from active_profiles as a
+    | join cdp.main.profile_events as p
+      on a.profile_id = p.profile_id and p.event_sec > a.entered_sec
+    | where p.event_source = 'orders'
+    | select distinct a.customer_id
+  stage unsubscribed_ids = from active_profiles as a
+    | join cdp.main.profile_events as p on a.profile_id = p.profile_id
+    | where p.event_source = 'email' and p.event_type = 'email_unsubscribe'
     | select distinct a.customer_id
   stage exits = from active as a
     | left join purchased_ids as p on a.customer_id = p.customer_id
-    | left join cdp_unsubscribed as u on a.customer_id = u.customer_id
+    | left join unsubscribed_ids as u on a.customer_id = u.customer_id
     | where p.customer_id is not null or u.customer_id is not null
     | select a.customer_id,
         if p.customer_id is null then 'opted_out' else 'purchased' as state,
@@ -716,7 +704,8 @@ flow cdp_recovery(epoch: int, cutoff: long, wait_sec: long, cap_sec: long, cap_c
         if state = 'waiting' then cutoff + wait_sec else next_sec as next_sec,
         if state = 'waiting' then -1 else cutoff as exited_sec
   stage candidates = from due as d
-    | join cdp.main.profiles as c on d.customer_id = c.customer_id
+    | join cdp.main.identity_map as m on m.node = 'c:' + d.customer_id
+    | join cdp.main.profiles as c on m.component_id = c.profile_id
     | select d.customer_id,
         if d.state = 'nudged' then 'final_email' else if c.push_opt_in then 'push' else 'email'
           as action
