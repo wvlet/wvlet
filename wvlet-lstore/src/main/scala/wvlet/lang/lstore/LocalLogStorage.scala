@@ -17,11 +17,10 @@ import wvlet.lang.api.StatusCode
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
 import wvlet.uni.io.ListOptions
+import wvlet.uni.io.NoSuchFileException
 import wvlet.uni.io.WriteMode
 import wvlet.uni.io.WriteOptions
 import wvlet.uni.util.ULID
-
-import java.io.IOException
 
 /**
   * A [[LogStorage]] in a local folder. `putIfAbsent` writes a temporary file, syncs it, and
@@ -55,8 +54,7 @@ class LocalLogStorage(val root: IOPath) extends LogStorage:
     try
       Some(fs.readBytes(target))
     catch
-      // Each platform reports a missing file with its own IOException
-      case _: IOException if !fs.exists(target) =>
+      case _: NoSuchFileException =>
         None
 
   override def putIfAbsent(path: String, bytes: Array[Byte]): Boolean =
@@ -99,7 +97,7 @@ class LocalLogStorage(val root: IOPath) extends LogStorage:
         .flatMap(i => i.lastModified.map(t => LogFileInfo(i.size, t.toEpochMilli)))
     catch
       // Removed by another process since the check
-      case _: IOException if !fs.exists(target) =>
+      case _: NoSuchFileException =>
         None
 
   override def list(prefix: String, after: Option[String], limit: Int): Seq[String] =
