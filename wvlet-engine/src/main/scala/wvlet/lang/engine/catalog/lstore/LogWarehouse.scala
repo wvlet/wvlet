@@ -496,7 +496,7 @@ class LogWarehouse(
         .newException("compact can't run inside a transaction block: call it after the block")
     val c      = catalog
     val before = c.root
-    c.compact() match
+    c.compact(stateHash = true) match
       case None =>
         LogWarehouse.Compaction(None, Nil)
       case Some(r) =>

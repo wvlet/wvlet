@@ -152,17 +152,20 @@ class LogCatalog private (
   /**
     * Writes a root at the latest version, moving the statistics of files added since the last root
     * into root partition sets, and adopts it. Not a commit: no read changes. Another process's root
-    * at the same version is adopted instead. Returns the adopted root
+    * at the same version is adopted instead. Returns the adopted root. With `stateHash`, the root
+    * records the [[CatalogStateHash]] at its version, which reads every file entry of the catalog,
+    * so automatic compaction after writes leaves it out
     */
-  def compact(): Option[CatalogRoot] = compactLock.synchronized:
+  def compact(stateHash: Boolean = false): Option[CatalogRoot] = compactLock.synchronized:
     val (seq, covered) = state.exclusive((head, relations.inlineBytes))
     if seq == 0 || seq > maxRootSeq || relations.root.exists(_.seq >= seq) then
       relations.root
     else
       // The hash reads the previous root, if any, which gives the same reads as the new one
+      val hash  = Option.when(stateHash)(CatalogStateHash.of(CatalogView(relations, seq)))
       val built = CatalogRoots
         .build(relations, relations.root, seq, database)
-        .copy(stateHash = Some(CatalogStateHash.of(CatalogView(relations, seq))))
+        .copy(stateHash = hash)
       val root =
         if storage.putIfAbsent(LogStorage.rootPath(seq), CatalogRoots.encode(built)) then
           Some(built)

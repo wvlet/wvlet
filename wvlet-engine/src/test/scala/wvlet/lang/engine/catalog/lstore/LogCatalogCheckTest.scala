@@ -70,7 +70,7 @@ class LogCatalogCheckTest extends UniTest:
       )
     )
     committed(c, CreateSnapshot("s", None, c.head))
-    c.compact()
+    c.compact(stateHash = true)
     committed(c, AddFiles(t, 1, Seq(stored(storage, "f3", 120, 30, 39))))
     (storage, c)
 

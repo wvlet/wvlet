@@ -16,6 +16,9 @@ package wvlet.lang.cli
 import wvlet.lang.api.StatusCode
 import wvlet.lang.compiler.Name
 import wvlet.lang.engine.catalog.lstore.CatalogCheck
+import wvlet.lang.engine.catalog.lstore.LogCatalog
+import wvlet.lang.engine.catalog.lstore.LogCatalogCheck
+import wvlet.lang.lstore.LocalLogStorage
 import wvlet.lang.engine.catalog.lstore.LogSystemTables
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
 import wvlet.lang.model.DataType
@@ -49,16 +52,21 @@ trait WvletCatalogCompactCommand:
     val result = WvletCatalogCompactCommand.check(path)
     print(result.report(path))
     if !result.ok then
-      throw StatusCode
-        .CORRUPTED_DATA_FILE
-        .newException(
-          s"${path} failed its check with ${result.issues.size} issue" + (
-            if result.issues.size == 1 then
-              ""
-            else
-              "s"
-          )
+      val code =
+        if result.issues.forall(i => i.kind == "data_file" || i.kind == "partition_set") then
+          StatusCode.CORRUPTED_DATA_FILE
+        else
+          StatusCode.CORRUPTED_LOG_RECORD
+      throw code.newException(
+        s"${path} failed its check with ${result.issues.size} issue" + (
+          if result.issues.size == 1 then
+            ""
+          else
+            "s"
         )
+      )
+
+end WvletCatalogCompactCommand
 
 object WvletCatalogCompactCommand:
   /**
@@ -94,10 +102,15 @@ object WvletCatalogCompactCommand:
 
   end compact
 
-  /** Checks the L-Store database at `path`, every branch; reads only */
+  /**
+    * Checks the L-Store database at `path`, every branch; reads only. It reads the storage without
+    * opening the catalog, so a damaged log is reported rather than failing the open
+    */
   def check(path: String): CatalogCheck =
-    val root = path.stripSuffix("/")
-    new LogWarehouse(root, LogWarehouse.open(root)).checkNow()
+    val storage = LocalLogStorage(path.stripSuffix("/"))
+    if !LogCatalog.exists(storage) then
+      LogWarehouse.open(path.stripSuffix("/")) // fails with the usual "No L-Store database" error
+    LogCatalogCheck.run(storage)
 
 end WvletCatalogCompactCommand
 

@@ -195,6 +195,7 @@ object LogCatalogCheck:
           case NonFatal(_) =>
             -1L
       if seq < 0 then
+        ok = false
         issues += CheckIssue("log", path, s"isn't a log record name (branch ${branch})")
       else
         if seq != prev + 1 then
