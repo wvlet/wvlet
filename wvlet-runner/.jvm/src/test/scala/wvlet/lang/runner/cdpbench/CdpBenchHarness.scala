@@ -22,6 +22,7 @@ import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
+import wvlet.lang.runner.FlowExecutor
 import wvlet.lang.runner.FlowRunStore
 import wvlet.lang.runner.PlanResult
 import wvlet.lang.runner.QueryExecutor
@@ -275,16 +276,17 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
   // The store QueryExecutor writes flow runs to
   private val runStore = FlowRunStore.forWorkEnv(workEnv)
 
-  private val engine   = profile.defaultEngine
-  private val provider = ConnectorProvider(workEnv)
-  private val executor = QueryExecutor(provider, profile, workEnv)
-  private val compiler =
+  private val engine         = profile.defaultEngine
+  private val provider       = ConnectorProvider(workEnv)
+  private val executor       = QueryExecutor(provider, profile, workEnv)
+  private lazy val connector = executor.getConnector(engine)
+  private val compiler       =
     val c = Compiler(
       CompilerOptions(sourceFolders = Nil, workEnv = workEnv, dbType = engine.dbType)
     )
     c.setDefaultCatalog(
       ConnectorCatalogs.catalogOf(
-        executor.getConnector(engine),
+        connector,
         engine,
         WvletEngineSession.defaultCatalogName(engine).getOrElse("memory"),
         "main"
@@ -344,7 +346,8 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
     finally
       collectFlowRuns(epoch, name)
 
-  // Move the flow runs a step recorded into flowMetrics and drop them from the store
+  // Move the flow runs a step recorded into flowMetrics, and drop them and their run-scoped stage
+  // tables as a scheduler's retention sweep would; kept tables slow every later run
   private def collectFlowRuns(epoch: Int, name: String): Unit = runStore
     .list()
     .sortBy(_.startedAtMillis)
@@ -369,6 +372,7 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
               )
             )
         )
+      FlowExecutor.dropRunTables(connector, r.runId, r.stages.map(_.name))
       runStore.delete(r.runId)
     }
 
