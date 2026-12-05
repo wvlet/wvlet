@@ -189,7 +189,9 @@ case class TableRow(
 case class ColumnRow(name: String, dataType: String)
 
 /** A row of `system.partitions` */
-case class PartitionRow(file: DataFile, schemaVersion: Int)
+case class PartitionRow(file: DataFile, schemaVersion: Int):
+  /** The row with its file's statistics left to a root */
+  def withoutStats: PartitionRow = copy(file = file.copy(stats = Seq.empty))
 
 /** A row of `system.partition_sets`: a pointer to a partition set of the table */
 case class PartitionSetRow(set: PartitionSet, schemaVersion: Int)

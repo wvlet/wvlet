@@ -50,7 +50,9 @@ class LogCatalog private (
     committerId: String,
     maxBatch: Int,
     // The opened catalogs of the database's branches, shared by all of them
-    family: mutable.Map[String, LogCatalog]
+    family: mutable.Map[String, LogCatalog],
+    // Roots after this seq are ignored; 0 ignores every root
+    maxRootSeq: Long
 ):
   /** The storage of this branch: its log, and the database's other files */
   val storage: LogStorage = LogBranches.storage(database, branch)
@@ -69,6 +71,9 @@ class LogCatalog private (
     committerId,
     maxBatch = maxBatch
   )
+
+  // Adopt the latest root before replaying, so replay keeps no statistics the root holds
+  CatalogRoots.read(storage, database, maxRootSeq).foreach(relations.adopt(_, 0L))
 
   /** The last applied seq, without reading the log */
   def appliedSeq: Long = state.appliedSeq
@@ -133,6 +138,36 @@ class LogCatalog private (
         throw e
     staged.commit()
 
+  // ---- Roots ----
+
+  // One compaction at a time per catalog, so two writers don't build the same root
+  private val compactLock = Object()
+
+  /** The root whose statistics reads use, if any */
+  def root: Option[CatalogRoot] = relations.root
+
+  /** The log bytes of inline `AddFiles` applied since the root, which [[compact]] would move */
+  def inlineBytes: Long = relations.inlineBytes
+
+  /**
+    * Writes a root at the latest version, moving the statistics of files added since the last root
+    * into root partition sets, and adopts it. Not a commit: no read changes. Another process's root
+    * at the same version is adopted instead. Returns the adopted root
+    */
+  def compact(): Option[CatalogRoot] = compactLock.synchronized:
+    val (seq, covered) = state.exclusive((head, relations.inlineBytes))
+    if seq == 0 || seq > maxRootSeq || relations.root.exists(_.seq >= seq) then
+      relations.root
+    else
+      val built = CatalogRoots.build(relations, relations.root, seq, database)
+      val root  =
+        if storage.putIfAbsent(LogStorage.rootPath(seq), CatalogRoots.encode(built)) then
+          Some(built)
+        else
+          CatalogRoots.read(storage, database, seq).filter(_.seq == seq)
+      root.foreach(r => state.exclusive(relations.adopt(r, covered)))
+      relations.root
+
   /** How many times another process took the seq this catalog tried */
   def lostRaces: Long = committer.lostRaces
 
@@ -172,7 +207,7 @@ class LogCatalog private (
         case Some(c) if c.branchId == id =>
           c
         case _ =>
-          val c = LogCatalog(database, name, this.id, committerId, maxBatch, family)
+          val c = LogCatalog(database, name, this.id, committerId, maxBatch, family, maxRootSeq)
           family(name) = c
           c
     }
@@ -201,7 +236,8 @@ object LogCatalog:
       storage: LogStorage,
       committerId: String = ULID.newULIDString,
       maxBatch: Int = 256,
-      branch: String = LogBranches.Main
+      branch: String = LogBranches.Main,
+      maxRootSeq: Long = Long.MaxValue
   ): LogCatalog =
     val bytes = storage
       .read(metadataPath)
@@ -224,7 +260,7 @@ object LogCatalog:
         .UNSUPPORTED_LOG_FORMAT
         .newException(s"Catalog format ${format} isn't supported (expected ${formatVersion})")
     val family  = mutable.HashMap.empty[String, LogCatalog]
-    val catalog = LogCatalog(storage, branch, id, committerId, maxBatch, family)
+    val catalog = LogCatalog(storage, branch, id, committerId, maxBatch, family, maxRootSeq)
     family(branch) = catalog
     catalog.head
     catalog

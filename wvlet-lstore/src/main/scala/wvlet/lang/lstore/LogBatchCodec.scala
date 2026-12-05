@@ -153,7 +153,7 @@ object LogBatchCodec:
     val tag = u.unpackInt
     (tag, (1 until n).map(_ => unpackValue(u)))
 
-  private def packValue(p: Packer, v: LogValue): Unit =
+  private[lstore] def packValue(p: Packer, v: LogValue): Unit =
     v match
       case LogValue.NullValue =>
         p.packNil
@@ -169,7 +169,7 @@ object LogBatchCodec:
         p.packArrayHeader(elems.size)
         elems.foreach(packValue(p, _))
 
-  private def unpackValue(u: Unpacker): LogValue =
+  private[lstore] def unpackValue(u: Unpacker): LogValue =
     u.getNextValueType match
       case ValueType.NIL =>
         u.unpackNil
@@ -200,13 +200,13 @@ object LogBatchCodec:
         .UNSUPPORTED_LOG_FORMAT
         .newException(s"A ${what} has ${n} fields, expected ${size}")
 
-  private def writeInt(buf: Array[Byte], pos: Int, v: Int): Unit =
+  private[lstore] def writeInt(buf: Array[Byte], pos: Int, v: Int): Unit =
     buf(pos) = (v >>> 24).toByte
     buf(pos + 1) = (v >>> 16).toByte
     buf(pos + 2) = (v >>> 8).toByte
     buf(pos + 3) = v.toByte
 
-  private def readInt(buf: Array[Byte], pos: Int): Int =
+  private[lstore] def readInt(buf: Array[Byte], pos: Int): Int =
     ((buf(pos) & 0xff) << 24) |
       ((buf(pos + 1) & 0xff) << 16) |
       ((buf(pos + 2) & 0xff) << 8) |

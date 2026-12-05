@@ -19,6 +19,7 @@ import wvlet.lang.engine.catalog.lstore.CatalogOp.*
 import wvlet.lang.lstore.CommitRules
 import wvlet.lang.lstore.LogApplier
 import wvlet.lang.lstore.LogBatch
+import wvlet.lang.lstore.LogBatchCodec
 import wvlet.lang.lstore.LogTransaction
 import wvlet.lang.lstore.LogValue
 import wvlet.lang.lstore.LogValue.*
@@ -63,6 +64,8 @@ private class RelationStore(relations: CatalogRelations, seq: Long)
 
   override def setFile(id: LogId, file: FileId, row: Option[PartitionRow]): Unit =
     row match
+      case Some(r) if relations.root.exists(_.covers(file)) =>
+        relations.partitions.upsert((id, file), r.withoutStats, seq)
       case Some(r) =>
         relations.partitions.upsert((id, file), r, seq)
       case None =>
@@ -168,6 +171,8 @@ private class Overlay(base: CatalogView) extends CatalogStore:
     retired.contains((id, pointer)) || base.setRetired(id, pointer)
 
   override def setSource: PartitionSetSource = base.setSource
+  override def root: Option[CatalogRoot]     = base.root
+  override def seq: Long                     = base.seq
 
   override def snapshot(name: String): Option[SnapshotRow] = snapshots
     .get(name)
@@ -262,7 +267,7 @@ object CatalogSemantics:
           fileChangeSince(store, t, base).flatMap { _ =>
             store
               .ownFiles(t, FileId.after(base))
-              .find((_, p) => mayMatch(p.file, predicate))
+              .find((f, p) => fileMayMatch(store, t, f, p, predicate))
               .map((f, _) =>
                 s"file ${f} added to table ${t} at seq ${f.seq}, after its base ${base}, may match"
               )
@@ -278,6 +283,24 @@ object CatalogSemantics:
               )
           }
         )
+
+  /**
+    * Whether a file may match: by its own statistics, or for one a root covers, by the merged
+    * statistics of the table's root partition sets, which hold it. Never fewer conflicts than its
+    * own statistics would give (`Roots.lean`, `delete_after_root`)
+    */
+  private def fileMayMatch(
+      store: CatalogReader,
+      t: LogId,
+      f: FileId,
+      p: PartitionRow,
+      predicate: Seq[ColumnRange]
+  ): Boolean =
+    store.root.filter(_.covers(f)) match
+      case Some(r) =>
+        r.tables.get(t).forall(_.sets.exists(s => mayMatch(s.set.asDataFile, predicate)))
+      case None =>
+        mayMatch(p.file, predicate)
 
   private def lost(store: CatalogReader, t: LogId): Option[String] =
     if t.isRelative || store.table(t).isEmpty then
@@ -627,6 +650,10 @@ private[lstore] class CatalogApplier(relations: CatalogRelations) extends LogApp
               .UNEXPECTED_STATE
               .newException(s"Committed transaction ${tx.txId} at seq ${seq} fails: ${reason}")
           }
+        if !relations.root.exists(_.seq >= seq) then
+          tx.operations
+            .filter(CatalogCodec.isAddFiles)
+            .foreach(op => relations.addInlineBytes(LogBatchCodec.encodedSize(op)))
       }
 
 /**

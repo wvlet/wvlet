@@ -235,7 +235,7 @@ where column_name = 'order_date'
 
 Files written before the database kept statistics are always read.
 
-A statement whose data files would take more than 64 KB of catalog rows lists them in a partition set, a Parquet file under `partition_sets/` in the database folder, instead of one catalog row per file. The catalog keeps the min and max over each partition set, so a filter skips whole partition sets without reading them. `system.partitions` lists the data files either way.
+A statement whose data files would take more than 64 KB of catalog rows lists them in a partition set, a Parquet file under `partition_sets/` in the database folder, instead of one catalog row per file. The catalog keeps the min and max over each partition set, so a filter skips whole partition sets without reading them. `system.partitions` lists the data files either way. As a database grows by many small writes, it moves the statistics of older files into Parquet files under `partition_sets/`, named by a file under `root/`, so the catalog stays small in memory; this changes no query result and isn't a version.
 
 ## Limits
 

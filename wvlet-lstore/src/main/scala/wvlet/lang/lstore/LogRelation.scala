@@ -64,6 +64,19 @@ class LogRelation[K, R](val name: String)(using ord: Ordering[K]):
   /** Every version of `key`, oldest first */
   def versions(key: K): Seq[RowVersion[R]] = rows.getOrElse(key, Vector.empty)
 
+  /** Every key with all its versions, in key order */
+  def entries: Iterator[(K, Seq[RowVersion[R]])] = rows.iterator
+
+  /** Keys from `key` on with all their versions, in key order */
+  def entriesFrom(key: K): Iterator[(K, Seq[RowVersion[R]])] = rows.iteratorFrom(key)
+
+  /**
+    * Replaces the row of every version of the keys `f` returns a new row for, keeping the versions'
+    * seqs. Only for a row that reads the same in another form; the caller excludes appliers
+    */
+  private[lang] def replaceRows(f: (K, R) => Option[R]): Unit =
+    rows = rows.transform((k, vs) => vs.map(v => f(k, v.row).fold(v)(r => v.copy(row = r))))
+
   /** Replaces the row of `key` from `seq` on. Only the log's applier writes a relation */
   private[lang] def upsert(key: K, row: R, seq: Long): Unit =
     val closed = close(rows.getOrElse(key, Vector.empty), seq)

@@ -14,6 +14,7 @@
 package wvlet.lang.engine.catalog
 
 import wvlet.lang.engine.catalog.lstore.CatalogOp
+import wvlet.lang.engine.catalog.lstore.CatalogRoots
 import wvlet.lang.engine.catalog.lstore.CatalogSemantics
 import wvlet.lang.engine.catalog.lstore.ColumnRange
 import wvlet.lang.engine.catalog.lstore.ColumnStats
@@ -272,7 +273,11 @@ class LogCatalogConformanceTest extends UniTest:
   }
 
   // Runs the model's operations on a new catalog: attach as a partition set, or as inline files
-  private def runPartitionSets(ops: List[Map[String, JSONValue]], pointers: Boolean) =
+  private def runPartitionSets(
+      ops: List[Map[String, JSONValue]],
+      pointers: Boolean,
+      compactEach: Boolean = false
+  ) =
     val storage = MemoryLogStorage()
     val catalog = LogCatalog.create(storage)
     catalog.commit(Seq(CatalogOp.CreateTable("t", Seq(ColumnDef("id", "long"))))) shouldBe
@@ -280,9 +285,25 @@ class LogCatalogConformanceTest extends UniTest:
     var table = LogId(1, 0, 0)
     val steps = ops.map { op =>
       val seq   = catalog.head + 1
-      val files = (n: Long) => (0L until n).map(i => DataFile(s"data/${seq}-${i}.parquet", 1, 1))
-      val tx    = catalog.begin()
-      val ok    =
+      val files =
+        (n: Long) =>
+          (0L until n).map(i =>
+            DataFile(
+              s"data/${seq}-${i}.parquet",
+              1,
+              1,
+              Seq(
+                ColumnStats(
+                  0,
+                  LogValue.LongValue(seq * 10 + i),
+                  LogValue.LongValue(seq * 10 + i),
+                  0
+                )
+              )
+            )
+          )
+      val tx = catalog.begin()
+      val ok =
         try
           str(op("op")) match
             case "add" =>
@@ -323,8 +344,12 @@ class LogCatalogConformanceTest extends UniTest:
         tx.discard()
         // The model gives a rejected operation its seq too
         catalog.commit(Seq.empty) shouldBe CommitResult.Committed(seq)
+      if compactEach then
+        catalog.compact()
       (ok, table, seq)
     }
+    rootRuns = steps.map(_._3)
+    lastCatalog = catalog
     val follower = LogCatalog.open(storage)
     steps.map { (ok, t, seq) =>
       val got = catalog.at(seq).files(t).map((f, _) => (f.seq, f.n.toLong))
@@ -333,6 +358,61 @@ class LogCatalogConformanceTest extends UniTest:
     }
 
   end runPartitionSets
+
+  // The seqs and catalog of the last run, for checking its roots
+  private var rootRuns: List[Long]    = Nil
+  private var lastCatalog: LogCatalog = null
+
+  // Every file id a root holds statistics of, over all tables
+  private def rootIds(c: LogCatalog, seq: Long): Set[(Long, Long)] =
+    val r = CatalogRoots.read(c.storage, c.database, seq).filter(_.seq == seq).get
+    // A read before the root's seq sees its live and history sets
+    r.tables
+      .keys
+      .flatMap(t => c.at(0).rootFiles(r, t, Nil).keys)
+      .map(f => (f.seq, f.n.toLong))
+      .toSet
+
+  test("should compact into roots that hold every added file, and read the same, as the model") {
+    val sets = section("partitionSets")
+    for (c, index) <- sets.zipWithIndex do
+      val label = s"partition set case ${index} (${str(c("name"))})"
+      val ops   = arr(c("ops")).map(obj)
+      val plain = runPartitionSets(ops, pointers = true)
+      val got   = runPartitionSets(ops, pointers = true, compactEach = true)
+      if got != plain then
+        fail(s"${label}: reads with roots ${got}, without ${plain}")
+      val catalog = lastCatalog
+      val noRoots = LogCatalog.open(catalog.database, maxRootSeq = 0)
+      // Root k covers the operations before step k; the model numbers the steps from seq 2
+      for
+        (root, k) <- arr(c("roots")).map(obj).zipWithIndex
+        if k > 0
+      do
+        val seq  = rootRuns(k - 1)
+        val want = (arr(root("live")) ++ arr(root("hist")))
+          .map(f =>
+            arr(f).map(num) match
+              case List(o, n) =>
+                (o, n)
+              case other =>
+                fail(s"Expected [op, n]: ${other}")
+          )
+          .toSet
+        num(root("bound")) shouldBe seq + 1
+        val ids = rootIds(catalog, seq)
+        if ids != want then
+          fail(s"${label}: root ${seq} holds ${ids}, but the model gives ${want}")
+        // A reader of this root sees every version, with statistics, as full replay
+        val reader = LogCatalog.open(catalog.database, maxRootSeq = seq)
+        reader.root.map(_.seq) shouldBe Some(seq)
+        for s <- 0L to catalog.head do
+          val tables = noRoots.at(s).tables.map(_._1).toSeq
+          for t <- tables do
+            reader.at(s).files(t) shouldBe noRoots.at(s).files(t)
+          reader.at(s).partitions.toSeq shouldBe noRoots.at(s).partitions.toSeq
+    end for
+  }
 
   test("should keep the files of partition sets as the model does, with pointers or inline") {
     val sets = section("partitionSets")

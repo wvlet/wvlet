@@ -55,6 +55,18 @@ object LogStorage:
       throw StatusCode.INVALID_ARGUMENT.newException(s"Not a log path: ${logPath}")
     digits.toLong
 
+  /** Root names are fixed width too, so the last one listed is the latest */
+  def rootPath(seq: Long): String =
+    require(seq >= 0, s"seq must not be negative: ${seq}")
+    f"root/${seq}%020d"
+
+  /** The seq of a path made by [[rootPath]], or None for another path */
+  def rootSeqOf(path: String): Option[Long] =
+    val digits = path.stripPrefix("root/")
+    Option.when(path.startsWith("root/") && digits.nonEmpty && digits.forall(_.isDigit))(
+      digits.toLong
+    )
+
   /**
     * Rejects paths that could leave the store's root, and names starting with `.`, which local
     * storage reserves for its temporary files

@@ -663,6 +663,15 @@ enum Optimization(val name: String):
   case LogCatalogPruning extends Optimization("log_catalog_pruning")
 
   /**
+    * After a write to an L-Store table, once the inline `AddFiles` rows applied since the last root
+    * take more than `LogWarehouse.compactionBytes` of the log, the catalog writes a root that moves
+    * their column statistics into root partition sets (`root/<seq>`). Not a commit, and no query
+    * result changes; pruning then reads the statistics by row group. Off, writes never compact
+    * (roots others wrote are still used)
+    */
+  case LogCatalogCompaction extends Optimization("log_catalog_compaction")
+
+  /**
     * The conjuncts of a filter directly over a single-file Parquet scan that uni's row filter
     * evaluates exactly move into the scan ([[wvlet.lang.engine.catalog.ScanSpec.rowFilter]]), most
     * selective first: uni decodes their columns first and the other columns only for the matching
