@@ -174,19 +174,111 @@ class CdpBenchTest extends UniTest:
         .map(_.head.toLong)
         .sorted shouldBe vJourney.values.toSeq.sorted
 
-      val path = writeMetrics(
-        runId,
-        run,
-        CdpStrategy.all,
-        arms.flatMap(_.metrics.toSeq),
-        scores.result()
-      )
+      checkFreshness(arms)
+      checkMaintenance(arms)
+      val path = writeMetrics(runId, run, arms, scores.result())
       info(s"cdp-bench step metrics: ${path}")
     finally
       arms.foreach(_.close())
     end try
 
   end runAndCheck
+
+  // Lags on the replay clock minus the stage's own delay (commit - cutoff), rounded to seconds:
+  // what the fixture alone decides
+  private def logical(f: CdpFreshness, lags: IndexedSeq[Double]): Seq[Long] = lags.map(l =>
+    math.round(l - (f.commitSec - f.cutoff))
+  )
+
+  private def checkFreshness(arms: Seq[CdpBenchArm]): Unit =
+    val ref = arms.head
+    arms.foreach { a =>
+      a.freshness.map(f => (f.epoch, f.stage)) shouldBe
+        clock.flatMap(e => Seq((e.epoch, "prep"), (e.epoch, "journey")))
+      a.freshness
+        .toSeq
+        .grouped(2)
+        .foreach { g =>
+          val (prep, journey) = (g(0), g(1))
+          (prep.startSec >= prep.cutoff) shouldBe true
+          (journey.commitSec >= prep.commitSec && prep.commitSec >= prep.startSec) shouldBe true
+          // Every strategy accepts the same events in every epoch
+          journey.pipelineLag.size shouldBe prep.pipelineLag.size
+          (prep.pipelineLag.forall(_ >= 0)) shouldBe true
+          prep.endToEndLag.zip(prep.pipelineLag).forall(_ >= _) shouldBe true
+        }
+      a.freshness.map(_.pipelineLag.size) shouldBe ref.freshness.map(_.pipelineLag.size)
+    }
+    // Epoch 2 accepts e104, e105, and the late e106 (cutoff 10:00): received 838, 291, and 76 s
+    // before the cutoff, and their event times 880, 584, and 1820 s before it
+    val e2 = ref.freshness.find(f => f.epoch == 2 && f.stage == "prep").get
+    logical(e2, e2.pipelineLag) shouldBe Seq(76L, 291L, 838L)
+    logical(e2, e2.endToEndLag) shouldBe Seq(584L, 880L, 1820L)
+    // Every intent of the tiny run is due exactly at its epoch's cutoff: the reminders of c003 and
+    // c006 (epoch 3) and of c002 and c004 and c002's recovery email (epoch 4) end waits at the
+    // cutoff, and c002's final email (epoch 6) ends its second wait at 12:00
+    ref.freshness.filter(_.stage == "journey").map(f => (f.epoch, logical(f, f.reaction))) shouldBe
+      Seq(1 -> Nil, 2 -> Nil, 3 -> Seq(0L, 0L), 4 -> Seq(0L, 0L, 0L), 5 -> Nil, 6 -> Seq(0L))
+
+  end checkFreshness
+
+  private def checkMaintenance(arms: Seq[CdpBenchArm]): Unit =
+    def rec(a: CdpBenchArm, epoch: Int, table: String): CdpMaintenance =
+      a.maintenance.find(m => m.epoch == epoch && m.table == table).get
+    val ref = arms.head
+    val inc = arms.find(_.strategy == CdpStrategy.L1).get
+    Seq(ref, inc).foreach { a =>
+      rec(a, 0, "events").refreshAction shouldBe "reinitialize"
+      clock.foreach { e =>
+        rec(a, e.epoch, "events").rowsTotal shouldBe a.stats(e).toMap.apply("events_total")
+        rec(a, e.epoch, "intents").refreshAction shouldBe "incremental"
+      }
+    }
+    // L0 rewrites the event table every epoch; L1 appends the epoch's events and carries the rest
+    val ref2 = rec(ref, 2, "events")
+    (ref2.refreshAction, ref2.rowsCarried, ref2.rowsInserted) shouldBe ("full", 0L, ref2.rowsTotal)
+    val inc2 = rec(inc, 2, "events")
+    (inc2.refreshAction, inc2.rowsInserted, inc2.rowsDeleted, inc2.rowsCarried) shouldBe
+      ("incremental", 3L, 0L, rec(inc, 1, "events").rowsTotal)
+    // Epoch 3 seals nothing
+    val inc3 = rec(inc, 3, "events")
+    (inc3.refreshAction, inc3.rowsInserted, inc3.rowsDeleted) shouldBe ("no_data", 0L, 0L)
+    rec(ref, 3, "events").refreshAction shouldBe "full"
+    (rec(inc, 3, "events").stateBytes > 0) shouldBe true
+    (rec(inc, 6, "events").versions > 1) shouldBe true
+
+  end checkMaintenance
+
+  test("replay clock, percentiles, and file diffs") {
+    CdpPercentile.of(IndexedSeq.empty, 0.5) shouldBe None
+    val v = (1 to 100).map(_.toDouble)
+    CdpPercentile.levels.map((_, q) => CdpPercentile.of(v, q)) shouldBe
+      Seq(Some(50.0), Some(95.0), Some(99.0))
+    CdpPercentile.of(IndexedSeq(7.0), 0.99) shouldBe Some(7.0)
+
+    // Epoch (09:30, 10:00] ready at 10:00, started 20 s late, committing 5 s later
+    val e = CdpEpoch(2, epochSec("2026-03-02 09:30:00"), epochSec("2026-03-02 10:00:00"))
+    val f = CdpFreshness.of(
+      "L0",
+      e,
+      "prep",
+      e.cutoff + 20.0,
+      e.cutoff + 25.0,
+      1825,
+      Seq((e.cutoff - 100, e.cutoff - 160)),
+      Seq(e.cutoff)
+    )
+    (f.queueSec, f.maxLagSec, f.targetHit) shouldBe (20.0, 1825.0, true)
+    (f.pipelineLag, f.endToEndLag, f.reaction) shouldBe
+      (IndexedSeq(125.0), IndexedSeq(185.0), IndexedSeq(25.0))
+    f.copy(targetLagSec = 1824).targetHit shouldBe false
+
+    val before = CdpTableState(3, Map("a" -> (10L, 100L), "b" -> (5L, 50L)))
+    val after  = CdpTableState(4, Map("b" -> (5L, 50L), "c" -> (7L, 70L)))
+    after.changesSince(Some(before)) shouldBe (7L, 10L, 5L)
+    after.changesSince(None) shouldBe (12L, 0L, 0L)
+    (after.rows, after.bytes) shouldBe (12L, 120L)
+  }
 
   test(
     "run every epoch in every strategy, agree with the reference, and match the expected state"
