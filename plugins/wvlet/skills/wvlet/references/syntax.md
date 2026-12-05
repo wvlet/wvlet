@@ -335,8 +335,8 @@ itself after writes; `call compact()` (or `call prod.compact()`, or `wvlet catal
 does it now, returns one row whose `content` is `{"root":<version>,"tables":[...]}`, changes no
 query result, and can't run in a `transaction` block; `from system.roots` lists what the root
 holds. `call q.p()` calls procedure `p` of database `q` when `q` is an imported database, else
-tool `p` of connector `q`. L-Store runs on the JVM CLI with local folders
-only. Guide: https://wvlet.org/wvlet/docs/engines/wvlet-engine-lstore
+tool `p` of connector `q`. L-Store runs on every CLI (JVM, npm,
+native) with local folders only, not in the browser playground. Guide: https://wvlet.org/wvlet/docs/engines/wvlet-engine-lstore
 
 ## Reserved keywords
 

@@ -13,6 +13,7 @@
  */
 package wvlet.lang.lstore
 
+import wvlet.uni.util.ULID
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
@@ -25,16 +26,15 @@ import java.nio.file.SimpleFileVisitor
 import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
 import java.nio.file.attribute.BasicFileAttributes
-import java.util.UUID
 import scala.jdk.CollectionConverters.*
 import scala.util.Using
 
 private[lstore] object LocalLogStorageCompat:
-  def open(root: String): LogStorage = JvmLocalLogStorage(Path.of(root))
+  def open(root: String): LogStorage = NioLocalLogStorage(Path.of(root))
 
-/** [[LocalLogStorage]] on the JVM */
-class JvmLocalLogStorage(val root: Path) extends LogStorage:
-  private val tmpDir       = root.resolve(JvmLocalLogStorage.tmpFolder)
+/** [[LocalLogStorage]] on the JVM and Native, whose javalib calls link(2), rename(2), fsync(2) */
+class NioLocalLogStorage(val root: Path) extends LogStorage:
+  private val tmpDir       = root.resolve(LocalLogStorage.tmpFolder)
   private val syncsFolders = !sys.props.get("os.name").exists(_.startsWith("Windows"))
 
   override def read(path: String): Option[Array[Byte]] =
@@ -124,7 +124,7 @@ class JvmLocalLogStorage(val root: Path) extends LogStorage:
 
   private def writeTemp(bytes: Array[Byte]): Path =
     Files.createDirectories(tmpDir)
-    val tmp = tmpDir.resolve(UUID.randomUUID().toString)
+    val tmp = tmpDir.resolve(ULID.newULIDString)
     try
       Using.resource(
         FileChannel.open(tmp, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)
@@ -156,8 +156,4 @@ class JvmLocalLogStorage(val root: Path) extends LogStorage:
     if syncsFolders then
       Using.resource(FileChannel.open(dir, StandardOpenOption.READ))(_.force(true))
 
-end JvmLocalLogStorage
-
-object JvmLocalLogStorage:
-  /** Temporary files live here until they are linked or moved to their names */
-  val tmpFolder = ".tmp"
+end NioLocalLogStorage

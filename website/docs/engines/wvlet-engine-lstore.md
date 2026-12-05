@@ -49,7 +49,7 @@ To skip `create database` and `use` in every script, set `lstore` to the folder 
 Sessions of this profile then open the database at the start, creating it if the folder is empty, and `wvlet build` saves its models there, committing them at one version (see [Builds](#builds)).
 
 :::note
-L-Store databases work in the JVM `wvlet` CLI, on local folders. The npm package, the native CLI, and the browser playground don't open them yet.
+L-Store databases work in every `wvlet` CLI (JVM, npm, and native), on local folders, and the CLIs open each other's databases. The browser playground doesn't open them.
 :::
 
 ## Read earlier versions
@@ -251,7 +251,7 @@ The result is one row whose `content` names the root's version and the tables it
 
 ## Limits
 
-- JVM CLI only: the npm package, the native CLI, and the browser playground don't open L-Store databases yet.
+- Not in the browser playground, which has no local folders.
 - Local folders only, not S3 or https.
 - One database per write and per `transaction` block.
 - Branches aren't merged back into `main`.

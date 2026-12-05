@@ -103,7 +103,7 @@ wvlet catalog import --profile production --schema sales
 
 ### `wvlet catalog compact`
 
-Compact an L-Store database at its latest version: move the statistics of the data files written since the last compaction into a root, and print the root's version, the tables it rewrote, and the rows of `system.roots`. It changes no query result, and it is the same as `call compact()` in a query. L-Store databases are local folders, which only the JVM CLI reads today. See [L-Store](../engines/wvlet-engine-lstore.md#compaction).
+Compact an L-Store database at its latest version: move the statistics of the data files written since the last compaction into a root, and print the root's version, the tables it rewrote, and the rows of `system.roots`. It changes no query result, and it is the same as `call compact()` in a query. It works on every CLI (JVM, npm, and native), on local folders. See [L-Store](../engines/wvlet-engine-lstore.md#compaction).
 
 ```bash
 wvlet catalog compact data/prod
