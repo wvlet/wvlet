@@ -1,0 +1,257 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.engine.catalog.lstore
+
+import wvlet.lang.api.StatusCode
+import wvlet.lang.lstore.LogStorage
+import wvlet.lang.lstore.LogTransaction
+import wvlet.uni.json.JSON
+import wvlet.uni.json.JSON.JSONArray
+import wvlet.uni.json.JSON.JSONLong
+import wvlet.uni.json.JSON.JSONObject
+import wvlet.uni.json.JSON.JSONString
+
+import java.nio.charset.StandardCharsets
+
+/**
+  * A format feature of a database. A reader feature is needed to open the database (it adds
+  * operation tags or fields that older builds reject); a writer feature only to commit to it
+  */
+case class LogFeature(name: String, reader: Boolean):
+  require(LogFeature.isValidName(name), s"Invalid feature name: ${name}")
+
+object LogFeature:
+  def isValidName(name: String): Boolean =
+    name.nonEmpty && name.forall(c => c.isLetterOrDigit && c < 128 || c == '_')
+
+/**
+  * The protocol of a database, in `catalog.json` (`design/lstore-format.md`). `revision` counts the
+  * changes of the protocol; the `catalog.json` written at creation is revision 0
+  */
+case class LogProtocol(
+    id: String,
+    minReaderVersion: Int = 1,
+    minWriterVersion: Int = 1,
+    readerFeatures: Seq[String] = Nil,
+    writerFeatures: Seq[String] = Nil,
+    revision: Long = 0
+):
+  def features: Seq[LogFeature] =
+    readerFeatures.map(LogFeature(_, true)) ++ writerFeatures.map(LogFeature(_, false))
+
+  /** Whether every feature of `fs` is listed */
+  def lists(fs: Set[LogFeature]): Boolean = fs.forall(f =>
+    if f.reader then
+      readerFeatures.contains(f.name)
+    else
+      writerFeatures.contains(f.name)
+  )
+
+  /** This protocol with `fs` added, at the next revision */
+  def withFeatures(fs: Set[LogFeature]): LogProtocol = copy(
+    readerFeatures = (readerFeatures ++ fs.filter(_.reader).map(_.name)).distinct.sorted,
+    writerFeatures = (writerFeatures ++ fs.filterNot(_.reader).map(_.name)).distinct.sorted,
+    revision = revision + 1
+  )
+
+  def encode: Array[Byte] =
+    def names(ns: Seq[String]) = ns.map(n => s"\"${n}\"").mkString("[", ",", "]")
+    // Builds before the protocol read only `id` and `format`, and open format 1 alone
+    val format =
+      if features.isEmpty then
+        1
+      else
+        2
+    val json =
+      s"""{"id":"${id}","format":${format},"minReaderVersion":${minReaderVersion},""" +
+        s""""minWriterVersion":${minWriterVersion},"readerFeatures":${names(readerFeatures)},""" +
+        s""""writerFeatures":${names(writerFeatures)},"revision":${revision}}"""
+    json.getBytes(StandardCharsets.UTF_8)
+
+end LogProtocol
+
+object LogProtocol:
+  val path = "catalog.json"
+
+  /** The put-if-absent claims that order protocol changes: `catalog/<revision>.json` */
+  val claimPrefix = "catalog/"
+
+  def claimPath(revision: Long): String = f"${claimPrefix}${revision}%020d.json"
+
+  /**
+    * What a build supports: the highest reader and writer versions, the features it knows, and the
+    * features a transaction needs (none today)
+    */
+  case class Support(
+      readerVersion: Int = 1,
+      writerVersion: Int = 1,
+      known: Set[LogFeature] = Set.empty,
+      requiredBy: LogTransaction => Set[LogFeature] = _ => Set.empty
+  ):
+    private def unknown(p: LogProtocol, reader: Boolean): Seq[String] = p
+      .features
+      .filter(f => f.reader == reader && !known.contains(f))
+      .map(_.name)
+
+    /** Why this build can't read a database of protocol `p`, if it can't */
+    def cannotRead(p: LogProtocol): Option[String] =
+      if p.minReaderVersion > readerVersion then
+        Some(s"it needs reader version ${p.minReaderVersion} (this build reads ${readerVersion})")
+      else
+        val fs = unknown(p, reader = true)
+        Option.when(fs.nonEmpty)(
+          s"it uses reader features this build doesn't know: ${fs.mkString(", ")}"
+        )
+
+    /** Why this build can't commit to a database of protocol `p`, if it can't */
+    def cannotWrite(p: LogProtocol): Option[String] = cannotRead(p).orElse {
+      if p.minWriterVersion > writerVersion then
+        Some(s"it needs writer version ${p.minWriterVersion} (this build writes ${writerVersion})")
+      else
+        val fs = unknown(p, reader = false)
+        Option.when(fs.nonEmpty)(
+          s"it uses writer features this build doesn't know: ${fs.mkString(", ")}"
+        )
+    }
+
+  end Support
+
+  /** What this build supports */
+  val current: Support = Support()
+
+  def decode(bytes: Array[Byte]): LogProtocol =
+    val text               = String(bytes, StandardCharsets.UTF_8)
+    def invalid(): Nothing =
+      throw StatusCode.UNSUPPORTED_LOG_FORMAT.newException(s"Invalid ${path}: ${text}")
+    def names(v: JSON.JSONValue): Seq[String] =
+      v match
+        case JSONArray(vs) =>
+          vs.map {
+              case JSONString(s) if LogFeature.isValidName(s) =>
+                s
+              case _ =>
+                invalid()
+            }
+            .toSeq
+        case _ =>
+          invalid()
+    val m =
+      JSON.parse(text) match
+        case JSONObject(entries) =>
+          entries.toMap
+        case _ =>
+          invalid()
+    def int(key: String): Long =
+      m.get(key) match
+        case Some(JSONLong(v)) =>
+          v
+        case _ =>
+          invalid()
+    val id =
+      m.get("id") match
+        case Some(JSONString(s)) if LogFeature.isValidName(s) =>
+          s
+        case _ =>
+          invalid()
+    if m.contains("minReaderVersion") then
+      LogProtocol(
+        id,
+        int("minReaderVersion").toInt,
+        int("minWriterVersion").toInt,
+        names(m.getOrElse("readerFeatures", invalid())),
+        names(m.getOrElse("writerFeatures", invalid())),
+        int("revision")
+      )
+    else if int("format") == 1 then
+      // Written before the protocol: version 1, no features
+      LogProtocol(id)
+    else
+      throw StatusCode
+        .UNSUPPORTED_LOG_FORMAT
+        .newException(s"Catalog format ${int("format")} isn't supported (expected 1)")
+
+  end decode
+
+  /** Writes revision 0 of a new database; false when `storage` holds a database already */
+  def create(storage: LogStorage, id: String): Boolean = storage.putIfAbsent(
+    path,
+    LogProtocol(id).encode
+  )
+
+  /**
+    * The protocol of the database in `storage`: `catalog.json`, or a newer claim whose replace of
+    * `catalog.json` hasn't finished. Reading never writes
+    */
+  def read(storage: LogStorage): LogProtocol =
+    val bytes = storage
+      .read(path)
+      .getOrElse(throw StatusCode.CATALOG_NOT_FOUND.newException("No catalog at this location"))
+    val base = decode(bytes)
+    latestClaim(storage, base.revision).getOrElse(base)
+
+  private def latestClaim(storage: LogStorage, after: Long): Option[LogProtocol] = storage
+    .list(claimPrefix, Some(claimPath(after)))
+    .lastOption
+    .map(p =>
+      decode(
+        storage
+          .read(p)
+          .getOrElse(throw StatusCode.UNEXPECTED_STATE.newException(s"${p} is missing"))
+      )
+    )
+
+  /**
+    * Makes `catalog.json` hold `p` when a claim got ahead of it, so builds before the protocol see
+    * the `format` that fences them before any commit uses the claimed features
+    */
+  def finish(storage: LogStorage, p: LogProtocol): Unit =
+    val onDisk = storage.read(path).map(decode)
+    if onDisk.forall(_.revision < p.revision) then
+      storage.put(path, p.encode)
+
+  /**
+    * Adds `fs` to the protocol of `storage` and returns the new protocol: a put-if-absent claim of
+    * the next revision, the compare-and-swap, then a replace of `catalog.json`. A lost claim reads
+    * the winner and tries again on top of it
+    */
+  def addFeatures(storage: LogStorage, fs: Set[LogFeature], support: Support): LogProtocol =
+    val unknown = fs.diff(support.known)
+    if unknown.nonEmpty then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(s"Unknown features: ${unknown.map(_.name).toSeq.sorted.mkString(", ")}")
+    var p     = read(storage)
+    var added = Option.empty[LogProtocol]
+    while added.isEmpty do
+      support
+        .cannotWrite(p)
+        .foreach(reason =>
+          throw StatusCode
+            .UNSUPPORTED_LOG_FORMAT
+            .newException(s"This build can't write the database: ${reason}")
+        )
+      if p.lists(fs) then
+        added = Some(p)
+      else
+        val next = p.withFeatures(fs)
+        if storage.putIfAbsent(claimPath(next.revision), next.encode) then
+          added = Some(next)
+        else
+          p = read(storage)
+    finish(storage, added.get)
+    added.get
+
+  end addFeatures
+
+end LogProtocol
