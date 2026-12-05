@@ -586,7 +586,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
         // Parse a standard from-query so that stage inputs support any source: other stages,
         // tables, files, or inline values. Stage data dependencies are derived from the table
         // references found in the parsed body
-        val body      = querySingle()
+        val body      = stageWrite(querySingle())
         val inputRefs = ListBuffer.empty[NameExpr]
         body.traverse { case tr: TableRef =>
           inputRefs += tr.name
@@ -621,6 +621,27 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
     end match
 
   end parseStageInput
+
+  /**
+    * A stage body may end with `save to <target>` or `append to <target>`: the stage then writes
+    * its rows to that table, as the stages `wvlet build` plans for models do
+    */
+  private def stageWrite(body: Relation): Relation =
+    scanner.lookAhead().token match
+      case WvletToken.SAVE | WvletToken.APPEND =>
+        val t       = scanner.lookAhead()
+        val written = updateOpsIfExists(body)
+        if pendingStatement.nonEmpty then
+          pendingStatement = None
+          throw StatusCode
+            .SYNTAX_ERROR
+            .newException(
+              "A stage writes its own rows: use `from ... save to <table>` without a { } block",
+              t.sourceLocation
+            )
+        written
+      case _ =>
+        body
 
   /**
     * Parse a comma-separated list of names

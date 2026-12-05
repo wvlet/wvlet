@@ -45,7 +45,7 @@ A `flow` is an orchestration container that groups stages into a pipeline:
 flow my_pipeline = {
   stage extract = from source | select *
   stage transform = from extract | where valid = true
-  stage load = from transform | save to warehouse
+  stage load = from transform save to warehouse
 }
 ```
 
@@ -88,7 +88,7 @@ A `stage` is an execution step within a flow. Each stage defines a data transfor
 flow my_pipeline = {
   stage extract = from 'data.csv'
   stage transform = from extract | where active = true | select name, email
-  stage load = from transform | save to warehouse.customers
+  stage load = from transform save to warehouse.customers
 }
 ```
 
@@ -127,10 +127,35 @@ flow my_pipeline = {
 }
 ```
 
+### Writing Tables from a Stage
+
+A stage body can end with `save to <table>` or `append to <table>`. The stage then writes its rows to that table instead of a run-scoped stage table, so later stages read the table, not the stage. Add `depends on` to run a stage after other stages, for example to append to a table only after the stages that read it:
+
+```wvlet
+flow daily_events(cutoff: int) = {
+  stage batch = from landing | where arrival_min <= cutoff
+  stage known = from events | join batch on events.event_id = batch.event_id | select events.event_id
+  stage fresh = from batch | left join known on batch.event_id = known.event_id | where known.event_id is null
+  stage publish = from fresh
+    append to events
+    depends on known
+}
+```
+
+On the wvlet engine, `run flow` inside a [`transaction { … }` block](../engines/wvlet-engine-lstore.md#transactions) commits the stages' writes to the L-Store database together with the block. The run's own stage tables aren't part of the commit. A failed stage doesn't fail `run flow`, so check its summary in the block to publish nothing when a stage fails:
+
+```wvlet
+transaction {
+  run flow daily_events(cutoff = 90)
+  | where state != 'success'
+  test _.size should be 0
+}
+```
+
 ### Stage Grammar
 
 ```
-stage <name> [if <trigger>] [with { <config> }] = <body>
+stage <name> [if <trigger>] [with { <config> }] = <body> [save to <table> | append to <table>] [depends on <stage>, ...]
 ```
 
 ## Configuration Blocks
@@ -152,7 +177,7 @@ flow data_pipeline = {
     retries: 5
     timeout: 10m
     heartbeat: 30s
-  } = from extract | save to warehouse
+  } = from extract save to warehouse
 }
 ```
 
@@ -180,7 +205,7 @@ flow daily_etl with {
 } = {
   stage extract = from source | select *
   stage transform = from extract | clean()
-  stage load = from transform | save to warehouse
+  stage load = from transform save to warehouse
 }
 ```
 
@@ -215,7 +240,7 @@ flow nightly_etl with {
   on_failure: activate('webhook', url: 'https://alerts.example.com/wvlet')
 } = {
   stage extract = from source | select *
-  stage load = from extract | save to warehouse
+  stage load = from extract save to warehouse
 }
 ```
 
@@ -374,7 +399,7 @@ flow load_orders = {
     poll_interval: 30s     -- how often the condition is re-checked (default: 10s)
     timeout: 2h            -- give up like any other stage timeout
   } = from landing | wait until _.status = 'ready'
-  stage load = from gate | save to orders
+  stage load = from gate save to orders
 }
 ```
 
@@ -894,12 +919,12 @@ flow daily_etl with {
     timeout: 10m
     retry_delay: 30s
     backoff: 'exponential'
-  } = from stg_customers | save to warehouse.customers
+  } = from stg_customers save to warehouse.customers
 
   stage refresh_orders with {
     retries: 3
     timeout: 10m
-  } = from stg_orders | save to warehouse.orders
+  } = from stg_orders save to warehouse.orders
 
   -- Error handling
   stage alert if refresh_customers.failed or refresh_orders.failed =

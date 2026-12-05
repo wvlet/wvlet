@@ -375,19 +375,21 @@ private[runner] class WvletStageEngine(engineConnector: WvletEngineConnector)
 
   override def createTableAs(table: String, query: Relation, hooks: StatementHooks)(using
       Context
-  ): Unit = locked(withHooks(hooks)(session.createTableAs(table, query)))
+  ): Unit = locked(withHooks(hooks)(session.scratch(session.createTableAs(table, query))))
 
   override def save(save: Save, hooks: StatementHooks)(using Context): Unit = locked(
     withHooks(hooks)(session.save(save))
   )
 
-  override def dropTable(table: String): Unit = locked(session.dropTable(table))
+  override def dropTable(table: String): Unit = locked(session.scratch(session.dropTable(table)))
 
   override def replaceTableWithRows(
       table: String,
       columns: List[(String, DataType)],
       rows: List[List[Any]]
-  )(using Context): Unit = locked(session.replaceTableWithRows(table, columns, rows))
+  )(using Context): Unit = locked(
+    session.scratch(session.replaceTableWithRows(table, columns, rows))
+  )
 
   override def hasRows(query: Relation)(using Context): Boolean = locked(
     session.execute(query, rowLimit = 1).rows.nonEmpty
