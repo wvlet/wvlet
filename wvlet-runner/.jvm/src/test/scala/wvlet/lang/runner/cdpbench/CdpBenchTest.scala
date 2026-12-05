@@ -191,7 +191,11 @@ class CdpBenchTest extends UniTest:
     withArm(s"${runId}-convert") { a =>
       Seq("customers", "attribute_updates", "snapshot_events", "stream_events", "truth/identities")
         .foreach { t =>
-          a.execute(s"from '${tinyRun.dataDir}/${t}.csv' save to '${dir}/${t}.parquet'")
+          // Relative paths resolve against the arm's work folder
+          a.execute(
+            s"from '${Paths.get(tinyRun.dataDir, s"${t}.csv").toAbsolutePath}' save to '${dir
+                .toAbsolutePath}/${t}.parquet'"
+          )
         }
     }
     // A Parquet folder needs a manifest naming the fixture
@@ -463,6 +467,56 @@ object CdpBenchTest:
               s"${a.arm} differs from ${ref.arm} at epoch ${e.epoch} in ${name}: ${g.size} vs ${r
                   .size} rows, first difference ${row.getOrElse("in order")}"
             )
+        }
+    }
+
+  /** The tables and columns of [[outputs]], for fingerprints */
+  val outputColumns: Seq[(String, Seq[String])] = Seq(
+    "events" ->
+      Seq(
+        "event_id",
+        "customer_id",
+        "event_type",
+        "event_sec",
+        "arrival_sec",
+        "sealed_epoch",
+        "is_late"
+      ),
+    "identity_map"   -> Seq("key_type", "key_value", "node", "component_id"),
+    "cart_window"    -> Seq("key_type", "key_value", "last_sec"),
+    "cohort"         -> Seq("customer_id"),
+    "audience"       -> Seq("customer_id"),
+    "journey_state"  -> Seq("customer_id", "state", "entered_sec", "wait_until_sec", "exited_sec"),
+    "intents"        -> Seq("epoch", "customer_id", "action"),
+    "recovery_state" -> Seq("customer_id", "state", "entered_sec", "next_sec", "exited_sec"),
+    "recovery_intents" -> Seq("epoch", "customer_id", "action", "status")
+  )
+
+  /**
+    * Fail unless every arm agrees with the reference after epoch `e`: the same fingerprint of every
+    * output table and the same statistics. Cheaper than [[assertAgree]] at scale; when the tables
+    * are small, a mismatch is located with [[assertAgree]]
+    */
+  def assertAgreeByFingerprint(ref: CdpBenchArm, arms: Seq[CdpBenchArm], e: CdpEpoch): Unit =
+    def all(a: CdpBenchArm): Seq[(String, Any)] =
+      outputColumns.map((t, cols) => t -> a.fingerprint(t, cols)) :+ ("stats" -> a.stats(e))
+    val want = all(ref)
+    arms.foreach { a =>
+      all(a)
+        .zip(want)
+        .find((g, w) => g != w)
+        .foreach { case ((name, got), (_, w)) =>
+          val small = want.forall {
+            case (_, (n: Long, _)) =>
+              n < 100000
+            case _ =>
+              true
+          }
+          if small then
+            assertAgree(ref, Seq(a), e)
+          throw AssertionError(
+            s"${a.arm} differs from ${ref.arm} at epoch ${e.epoch} in ${name}: ${got} vs ${w}"
+          )
         }
     }
 
