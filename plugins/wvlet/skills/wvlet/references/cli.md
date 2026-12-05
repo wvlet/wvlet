@@ -123,7 +123,9 @@ flow my_pipeline = {
 ```
 
 `|` may separate operators on one line. `stage s in <connector> = ...` runs a stage on another
-connector of the profile. Run with `wvlet flow run my_pipeline`; list with
+connector of the profile. A stage body may end with `save to <table>` or `append to <table>`
+(no `|` before it), and `depends on a, b` after the body orders it after other stages; inside a
+`transaction { … }` block, `run flow` commits those writes with the block. Run with `wvlet flow run my_pipeline`; list with
 `wvlet flow list`. See https://wvlet.org/wvlet/docs/syntax/flow for triggers and scheduling.
 
 ## More documentation

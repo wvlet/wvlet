@@ -14,6 +14,7 @@
 package wvlet.lang.compiler.transform
 
 import wvlet.lang.api.StatusCode
+import wvlet.lang.compiler.Symbol
 import wvlet.lang.model.DataType
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
@@ -114,14 +115,23 @@ object FlowParams:
           s.body.map(b => substituteInBody(b, bindings)) match
             case Some(nb) if s.body.exists(b => !(nb eq b)) =>
               val ns = s.copy(body = Some(nb))
-              ns.copyMetadataFrom(s)
+              copyMetadataOf(ns, s)
               ns
             case _ =>
               s
         }
       val nf = flow.copy(stages = newStages)
-      nf.copyMetadataFrom(flow)
+      copyMetadataOf(nf, flow)
       nf
+
+  // The bound copy is one run's flow: the symbol keeps the declaration as its tree, so the next
+  // `run flow` binds its own arguments rather than reading the values of this run
+  private def copyMetadataOf(bound: LogicalPlan, declared: LogicalPlan): Unit =
+    val sym  = declared.symbol
+    val tree = sym.tree
+    bound.copyMetadataFrom(declared)
+    if sym ne Symbol.NoSymbol then
+      sym.tree = tree
 
   /**
     * Bind the arguments and substitute parameter references in one step, returning the flow ready
@@ -234,7 +244,7 @@ object FlowParams:
             .exists((a, b) => a.condition.zip(b.condition).exists((x, y) => !(x eq y)))
           if changed then
             val nr = r.copy(cases = newCases)
-            nr.copyMetadataFrom(r)
+            copyMetadataOf(nr, r)
             nr
           else
             r

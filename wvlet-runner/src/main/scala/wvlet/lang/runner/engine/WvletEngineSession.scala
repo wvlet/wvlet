@@ -602,6 +602,8 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
     val w = targetWarehouse(key)
     if inTransaction then
       w match
+        case _ if scratchWrites.get() =>
+          w
         case Some(l: LogWarehouse) =>
           Some(staging(l, key))
         case _ =>
@@ -613,6 +615,21 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
             )
     else
       w
+
+  private val scratchWrites =
+    new ThreadLocal[Boolean]:
+      override def initialValue(): Boolean = false
+
+  /**
+    * Run `body`, whose writes are a flow run's own stage tables rather than published tables:
+    * inside a transaction block they don't pick the block's database, and they commit only if they
+    * land in it
+    */
+  def scratch[A](body: => A): A =
+    val before = scratchWrites.get()
+    scratchWrites.set(true)
+    try body
+    finally scratchWrites.set(before)
 
   private def targetWarehouse(key: String): Option[Warehouse] =
     key.split("\\.").toList match
