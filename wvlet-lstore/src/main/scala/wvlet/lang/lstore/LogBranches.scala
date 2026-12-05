@@ -203,22 +203,24 @@ private class BranchLogStorage(root: LogStorage, prefix: String, forkSeq: Long, 
 
   override def list(prefix: String, after: Option[String], limit: Int): Seq[String] =
     if isOwnPrefix(prefix) then
-      val inherited = parent
-        .list(prefix, after, limit)
-        .filter(p => ownSeq(p).exists(_ <= forkSeq))
-      val later = root.list(own(prefix), after.map(own), limit).map(_.stripPrefix(this.prefix))
+      val inherited = parent.list(prefix, after, limit).filter(p => ownSeq(p).exists(_ <= forkSeq))
+      val later     = root.list(own(prefix), after.map(own), limit).map(_.stripPrefix(this.prefix))
       (inherited ++ later).take(limit)
     else
       root.list(prefix, after, limit)
 
   override def put(path: String, bytes: Array[Byte]): Unit =
     if ownSeq(path).isDefined then
-      throw StatusCode.INVALID_ARGUMENT.newException(s"Log and root files can't be replaced: ${path}")
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(s"Log and root files can't be replaced: ${path}")
     root.put(path, bytes)
 
   override def delete(path: String): Unit =
     if ownSeq(path).isDefined then
-      throw StatusCode.INVALID_ARGUMENT.newException(s"Log and root files can't be deleted: ${path}")
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(s"Log and root files can't be deleted: ${path}")
     root.delete(path)
 
 end BranchLogStorage

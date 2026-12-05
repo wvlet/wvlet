@@ -48,12 +48,12 @@ Lane: Standard — new storage path and format (`root/<seq>`, root partition set
 
 **Conflicts**
 
-- `NoMatchingFileSince` is a commit-time check only (replay never runs it). For a file added after the base whose statistics moved to the root, it uses the root set's merged min / max: never fewer conflicts than full replay, and more only when a delete's base predates a root by a few seqs.
+- `NoMatchingFileSince` is a commit-time check only (replay never runs it). For a file added after the base whose statistics moved to the root, it uses the merged min / max of the table's root sets: never fewer conflicts than full replay, and more only when a delete's base predates a root.
 
 **Compaction**
 
 - `LogCatalog.compact()` writes the next root at the applied seq S: unchanged tables reuse their sets; a changed table gets new live and history sets from its previous root sets plus its inline statistics and small partition sets (under 1,024 files) up to S. Large client partition sets stay as they are.
-- `LogWarehouse` compacts after a commit once the inline tail holds more than a budget of encoded `AddFiles` bytes (default 4 MB, a setting), on the committing thread. Other processes adopt the latest root on open and when they next catch up.
+- `LogWarehouse` compacts after a commit once the inline tail holds more than a budget of encoded `AddFiles` bytes (default 4 MB, a setting), on the committing thread. Other processes adopt the latest root when they open the database.
 
 **Toggle and old logs**
 
@@ -62,13 +62,20 @@ Lane: Standard — new storage path and format (`root/<seq>`, root partition set
 
 **Lean first and tests**
 
-- Extend `WvletFormal/LogCatalog`: (a) for any S ≤ N, the statistics a read at N gets from the root plus the tail equal those of full replay, so pruning keeps the same files; (b) `NoMatchingFileSince` with root-merged bounds rejects whenever the inline check rejects. Visibility is unchanged, so its theorems stand. `LogCatalogConformanceTest` replays traces with a root at every S.
+- Extend `WvletFormal/LogCatalog` (`Roots.lean`): (a) `read_root`: for a root over the first S operations and a read after any N, before or after S, the files and statistics from the root plus the tail equal full replay; (b) `delete_after_root`: a delete accepted because the root sets' merged statistics can't match commutes with the appends they hold. Visibility is unchanged, so its theorems stand. `LogCatalogConformanceTest` replays traces with a root at every S.
 - Tests cover the root codec, reads at versions before and after S, `RetireAll` and clones over compacted files, absorbed partition sets, `system.*` equality with and without a root, a corrupt root, two processes compacting the same S, and branches.
 
 **Measurement**
 
 - A table of 10,000 single-file appends over 20 columns: log size, open (replay) time, memory of inline rows, and `files(predicate)` time, without a root and after compaction.
 - For the threshold: commit and replay time of one statement just under 64 KB inline versus the same files as a partition set, and the same at 16 KB and 256 KB. The PR records the numbers and whether 64 KB should change.
+
+## Measurements (2026-12-04, a Mac laptop, local folder, 20 long columns)
+
+- 10,000 single-file appends: 4.3 MB of log, 3.2 MB of it inline `AddFiles`. Opening takes 1.15 s with or without a root (replay decodes the log either way); the opened catalog holds 24 MB of heap without a root and 7 MB with one. Compaction takes 0.4 s and writes one 3.4 MB root set.
+- `files(predicate)` keeping 6 of 10,000 files: 0.7 ms over inline rows, 2.6 ms from the root (one row group of about 200 rows decoded per query, footer cached). At 3,000 files: 0.36 ms vs 1.7 ms. Inline cost grows with the file count, the root's with the row groups that match. 16 KB row groups cut the root read to 0.9 ms but double the set's size, so they stay 64 KB.
+- One statement's files inline vs as a partition set (commit / replay per statement): 16 KB (106 files) 8.3 / 0.43 ms vs 19.4 / 0.06 ms; 64 KB (425 files) 9.9 / 1.4 ms vs 22.3 / 0.05 ms; 256 KB (1,702 files) 16.8 / 6.1 ms vs 35.6 / 0.04 ms. A partition set's first read costs 1.7 to 16 ms more.
+- Conclusion: keep 64 KB. Below it, inline commits are about twice as fast and replay stays near 1 ms per statement; above it, inline replay grows linearly while a partition set's stays flat. Compaction now bounds the inline tail at 4 MB, so the threshold no longer decides steady-state memory.
 
 ## Alternatives and Why Not?
 

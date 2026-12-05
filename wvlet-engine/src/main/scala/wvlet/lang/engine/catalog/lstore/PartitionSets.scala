@@ -170,9 +170,7 @@ object PartitionSets:
           .getOrElse(PType.Int64)
         id -> t
       }
-    val s = Schema(
-      (schema(columns).fields ++ IdColumns.map(Field(_, PType.Int64))).toIndexedSeq
-    )
+    val s    = Schema((schema(columns).fields ++ IdColumns.map(Field(_, PType.Int64))).toIndexedSeq)
     val rows = files.map { (f, p) =>
       val stats = columns.flatMap { (id, st) =>
         p.file.stats.find(_.columnId == id) match
@@ -312,9 +310,8 @@ object PartitionSets:
       file: ParquetFile,
       schemaVersion: Int,
       predicate: Seq[ColumnRange]
-  ): IndexedSeq[(Int, PartitionRow)] = scan(file, predicate)((b, i, n, columns) =>
-    n -> rowOf(b, i, columns, schemaVersion)
-  )
+  ): IndexedSeq[(Int, PartitionRow)] =
+    scan(file, predicate)((b, i, n, columns) => n -> rowOf(b, i, columns, schemaVersion))
 
   /**
     * The rows of root partition set `bytes` that can hold a row in `predicate`, by file id, read as
@@ -329,24 +326,25 @@ object PartitionSets:
   def decodeRoot(
       file: ParquetFile,
       predicate: Seq[ColumnRange]
-  ): IndexedSeq[(FileId, PartitionRow)] = scan(file, predicate) { (b, i, _, columns) =>
-    def long(name: String): Long =
-      b.column(name).getValue(i) match
-        case x: Long =>
-          x
-        case x: Int =>
-          x.toLong
-        case other =>
-          throw StatusCode
-            .UNEXPECTED_STATE
-            .newException(s"A root partition set has no ${name} in a row: ${other}")
-    FileId(
-      long("file_seq"),
-      long("file_tx").toInt,
-      long("file_op").toInt,
-      long("file_n").toInt
-    ) -> rowOf(b, i, columns, 0)
-  }
+  ): IndexedSeq[(FileId, PartitionRow)] =
+    scan(file, predicate) { (b, i, _, columns) =>
+      def long(name: String): Long =
+        b.column(name).getValue(i) match
+          case x: Long =>
+            x
+          case x: Int =>
+            x.toLong
+          case other =>
+            throw StatusCode
+              .UNEXPECTED_STATE
+              .newException(s"A root partition set has no ${name} in a row: ${other}")
+      FileId(
+        long("file_seq"),
+        long("file_tx").toInt,
+        long("file_op").toInt,
+        long("file_n").toInt
+      ) -> rowOf(b, i, columns, 0)
+    }
 
   // Rows of `bytes` that can hold a row in `predicate`: `f` makes each from its batch, its index
   // there, its row number in the file, and the ids of the columns with statistics columns
@@ -501,16 +499,16 @@ class StoredPartitionSets(storage: LogStorage, maxCached: Int = 64) extends Part
   override def rows(
       e: PartitionSetRow,
       predicate: Seq[ColumnRange]
-  ): IndexedSeq[(Int, PartitionRow)] = sets.rows(e.set.path, predicate)(p =>
-    PartitionSets.decode(open(e.set.path), e.schemaVersion, p)
-  )
+  ): IndexedSeq[(Int, PartitionRow)] =
+    sets.rows(e.set.path, predicate)(p =>
+      PartitionSets.decode(open(e.set.path), e.schemaVersion, p)
+    )
 
   override def rootRows(
       set: PartitionSet,
       predicate: Seq[ColumnRange]
-  ): IndexedSeq[(FileId, PartitionRow)] = roots.rows(set.path, predicate)(p =>
-    PartitionSets.decodeRoot(open(set.path), p)
-  )
+  ): IndexedSeq[(FileId, PartitionRow)] =
+    roots.rows(set.path, predicate)(p => PartitionSets.decodeRoot(open(set.path), p))
 
 end StoredPartitionSets
 

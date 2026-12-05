@@ -78,6 +78,7 @@ class CatalogRelations(val setSource: PartitionSetSource = PartitionSetSource.no
 
   @volatile
   private var adopted: Option[CatalogRoot] = None
+
   @volatile
   private var tailBytes = 0L
 
@@ -99,6 +100,8 @@ class CatalogRelations(val setSource: PartitionSetSource = PartitionSetSource.no
     partitions.replaceRows((k, p) =>
       Option.when(r.covers(k._2) && p.file.stats.nonEmpty)(p.withoutStats)
     )
+
+end CatalogRelations
 
 /**
   * Reads the catalog's state. The primitives are per-table lookups; [[files]] and [[columns]] add
@@ -226,9 +229,8 @@ trait CatalogReader:
     * sets whose merged statistics can't match are not read
     */
   def setFiles(id: LogId, predicate: Seq[ColumnRange] = Nil): Seq[(FileId, PartitionRow)] =
-    val sets = ownSets(id)
-      .filter((_, e) => CatalogSemantics.mayMatch(e.set.asDataFile, predicate))
-      .toSeq
+    val sets =
+      ownSets(id).filter((_, e) => CatalogSemantics.mayMatch(e.set.asDataFile, predicate)).toSeq
     val r       = root
     lazy val rf = r.map(rootFiles(_, id, predicate)).getOrElse(Map.empty)
     sets.flatMap { (ptr, e) =>
@@ -252,8 +254,8 @@ trait CatalogReader:
       Seq.empty
     else
       val inlined = withStats(id, ownFiles(id).toSeq, predicate)
-      val held = setFiles(id, predicate)
-      val own  =
+      val held    = setFiles(id, predicate)
+      val own     =
         if held.isEmpty then
           inlined
         else

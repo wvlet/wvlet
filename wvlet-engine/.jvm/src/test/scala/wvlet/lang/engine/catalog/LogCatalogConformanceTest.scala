@@ -285,17 +285,25 @@ class LogCatalogConformanceTest extends UniTest:
     var table = LogId(1, 0, 0)
     val steps = ops.map { op =>
       val seq   = catalog.head + 1
-      val files = (n: Long) =>
-        (0L until n).map(i =>
-          DataFile(
-            s"data/${seq}-${i}.parquet",
-            1,
-            1,
-            Seq(ColumnStats(0, LogValue.LongValue(seq * 10 + i), LogValue.LongValue(seq * 10 + i), 0))
+      val files =
+        (n: Long) =>
+          (0L until n).map(i =>
+            DataFile(
+              s"data/${seq}-${i}.parquet",
+              1,
+              1,
+              Seq(
+                ColumnStats(
+                  0,
+                  LogValue.LongValue(seq * 10 + i),
+                  LogValue.LongValue(seq * 10 + i),
+                  0
+                )
+              )
+            )
           )
-        )
-      val tx    = catalog.begin()
-      val ok    =
+      val tx = catalog.begin()
+      val ok =
         try
           str(op("op")) match
             case "add" =>
@@ -352,7 +360,7 @@ class LogCatalogConformanceTest extends UniTest:
   end runPartitionSets
 
   // The seqs and catalog of the last run, for checking its roots
-  private var rootRuns: List[Long]     = Nil
+  private var rootRuns: List[Long]    = Nil
   private var lastCatalog: LogCatalog = null
 
   // Every file id a root holds statistics of, over all tables
@@ -377,7 +385,10 @@ class LogCatalogConformanceTest extends UniTest:
       val catalog = lastCatalog
       val noRoots = LogCatalog.open(catalog.database, maxRootSeq = 0)
       // Root k covers the operations before step k; the model numbers the steps from seq 2
-      for (root, k) <- arr(c("roots")).map(obj).zipWithIndex if k > 0 do
+      for
+        (root, k) <- arr(c("roots")).map(obj).zipWithIndex
+        if k > 0
+      do
         val seq  = rootRuns(k - 1)
         val want = (arr(root("live")) ++ arr(root("hist")))
           .map(f =>
@@ -400,6 +411,7 @@ class LogCatalogConformanceTest extends UniTest:
           for t <- tables do
             reader.at(s).files(t) shouldBe noRoots.at(s).files(t)
           reader.at(s).partitions.toSeq shouldBe noRoots.at(s).partitions.toSeq
+    end for
   }
 
   test("should keep the files of partition sets as the model does, with pointers or inline") {

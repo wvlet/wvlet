@@ -20,9 +20,9 @@ import wvlet.uni.msgpack.spi.MessagePack
 
 /**
   * A root (`root/<seq>`): which files hold the store's derived state up to `seq`. A root is only an
-  * access path: replaying the log gives the same state, so a lost or ignored root changes nothing
-  * a reader sees. Any process may write one, put-if-absent; the consumer gives `payload` its
-  * meaning and `version` its format.
+  * access path: replaying the log gives the same state, so a lost or ignored root changes nothing a
+  * reader sees. Any process may write one, put-if-absent; the consumer gives `payload` its meaning
+  * and `version` its format.
   */
 case class LogRoot(seq: Long, version: Int, payload: LogValue)
 

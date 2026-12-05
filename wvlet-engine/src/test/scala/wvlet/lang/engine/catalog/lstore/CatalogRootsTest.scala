@@ -90,11 +90,10 @@ class CatalogRootsTest extends UniTest:
   }
 
   test("should prune by the statistics of a root as by inline ones") {
-    val c = appended()
-    val p = Seq(ColumnRange(0, LongValue(25), LongValue(41)))
+    val c      = appended()
+    val p      = Seq(ColumnRange(0, LongValue(25), LongValue(41)))
     val before = reads(c, t, p)
-    before.last.map(_._2.path) shouldBe
-      Seq("data/f2.parquet", "data/f3.parquet", "data/f4.parquet")
+    before.last.map(_._2.path) shouldBe Seq("data/f2.parquet", "data/f3.parquet", "data/f4.parquet")
     c.compact()
     reads(c, t, p) shouldBe before
     reads(LogCatalog.open(c.database), t, p) shouldBe before
@@ -127,15 +126,14 @@ class CatalogRootsTest extends UniTest:
     val fs      = (0 until 3).map(i => file(s"s${i}", 500 + i, 500 + i))
     val bytes   = PartitionSets.encode(t.toString, 1, Seq(0 -> PType.Int64), fs)
     storage.put("partition_sets/1.0.0/set.parquet", bytes)
-    val ptr =
-      committed(
-        c,
-        AttachPartitionSet(
-          t,
-          1,
-          PartitionSets.pointer("partition_sets/1.0.0/set.parquet", bytes, Seq(0), fs)
-        )
+    val ptr = committed(
+      c,
+      AttachPartitionSet(
+        t,
+        1,
+        PartitionSets.pointer("partition_sets/1.0.0/set.parquet", bytes, Seq(0), fs)
       )
+    )
     committed(c, RetireFiles(t, Seq(FileId(ptr, 0, 0, 1))))
     val before = (reads(c, t), reads(c, t, Seq(ColumnRange(0, LongValue(500), NullValue))))
     c.compact().get.tables(t).absorbed shouldBe Seq(LogId(ptr, 0, 0))
@@ -160,7 +158,7 @@ class CatalogRootsTest extends UniTest:
   }
 
   test("should fall back to an earlier root or to replay when a root is damaged") {
-    val c = appended()
+    val c     = appended()
     val first = c.compact().get
     committed(c, AddFiles(t, 1, Seq(file("more", 0, 1))))
     val second = c.compact().get
@@ -169,11 +167,7 @@ class CatalogRootsTest extends UniTest:
     val reopened = LogCatalog.open(c.database)
     reopened.root.map(_.seq) shouldBe Some(first.seq)
     reads(reopened, t) shouldBe before
-    first
-      .tables
-      .values
-      .flatMap(_.sets)
-      .foreach(s => c.database.put(s.set.path, Array[Byte](0)))
+    first.tables.values.flatMap(_.sets).foreach(s => c.database.put(s.set.path, Array[Byte](0)))
     val replayed = LogCatalog.open(c.database)
     replayed.root shouldBe None
     reads(replayed, t) shouldBe before

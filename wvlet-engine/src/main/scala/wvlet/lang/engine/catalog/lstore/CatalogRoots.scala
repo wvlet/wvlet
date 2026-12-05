@@ -25,8 +25,8 @@ import wvlet.uni.util.ULID
 import scala.util.control.NonFatal
 
 /**
-  * A partition set of a root: the statistics of data files a table added up to the root's seq,
-  * with each row's file id. `live` sets hold the files live at the root's seq, the others the files
+  * A partition set of a root: the statistics of data files a table added up to the root's seq, with
+  * each row's file id. `live` sets hold the files live at the root's seq, the others the files
   * removed by then, which only reads of earlier versions open
   */
 case class RootSet(set: PartitionSet, live: Boolean)
@@ -122,7 +122,13 @@ object CatalogRoots extends LogSupport:
                           )
                         ) =>
                       RootSet(
-                        PartitionSet(path, count.toInt, rows, checksum, CatalogCodec.toStats(stats)),
+                        PartitionSet(
+                          path,
+                          count.toInt,
+                          rows,
+                          checksum,
+                          CatalogCodec.toStats(stats)
+                        ),
                         live
                       )
                     case other =>
@@ -141,8 +147,8 @@ object CatalogRoots extends LogSupport:
 
   /**
     * The latest root of `storage` at or before `maxSeq` whose file and partition sets (in
-    * `database`) are intact. A root that can't be read is skipped with a warning, so a catalog falls
-    * back to an earlier root or to full replay
+    * `database`) are intact. A root that can't be read is skipped with a warning, so a catalog
+    * falls back to an earlier root or to full replay
     */
   def read(storage: LogStorage, database: LogStorage, maxSeq: Long): Option[CatalogRoot] =
     LogRootCodec
@@ -195,9 +201,10 @@ object CatalogRoots extends LogSupport:
       database: LogStorage
   ): CatalogRoot =
     val prevSeq = prev.fold(0L)(_.seq)
-    val tables  = (
-      relations.partitions.entries.map(_._1._1) ++ relations.partitionSets.entries.map(_._1._1)
-    ).toSeq.distinct
+    val tables  =
+      (relations.partitions.entries.map(_._1._1) ++ relations.partitionSets.entries.map(_._1._1))
+        .toSeq
+        .distinct
     val parts = tables.flatMap { t =>
       val previous = prev.flatMap(_.tables.get(t))
       val changed  =
@@ -229,33 +236,35 @@ object CatalogRoots extends LogSupport:
       .filter(_.live)
       .flatMap(s => source.rootRows(s.set, Nil))
     // Inline rows added since the previous root; their statistics are still in memory
-    val inline = relations
-      .partitions
-      .entriesFrom((t, FileId.after(prevSeq)))
-      .takeWhile(_._1._1 == t)
-      .collect {
-        case ((_, f), vs) if f.seq <= seq && vs.nonEmpty =>
-          f -> vs.head.row
-      }
-      .toSeq
+    val inline =
+      relations
+        .partitions
+        .entriesFrom((t, FileId.after(prevSeq)))
+        .takeWhile(_._1._1 == t)
+        .collect {
+          case ((_, f), vs) if f.seq <= seq && vs.nonEmpty =>
+            f -> vs.head.row
+        }
+        .toSeq
     // The table's small partition sets not absorbed yet
     val absorbedBefore = previous.toSeq.flatMap(_.absorbed).toSet
-    val absorbed       = relations
-      .partitionSets
-      .entriesFrom((t, LogId.min))
-      .takeWhile(_._1._1 == t)
-      .collect {
-        case ((_, ptr), vs)
-            if ptr.seq <= seq && vs.nonEmpty && !absorbedBefore.contains(ptr) &&
-              vs.head.row.set.count < maxAbsorbedFiles =>
-          ptr -> vs.head.row
-      }
-      .toSeq
+    val absorbed       =
+      relations
+        .partitionSets
+        .entriesFrom((t, LogId.min))
+        .takeWhile(_._1._1 == t)
+        .collect {
+          case ((_, ptr), vs)
+              if ptr.seq <= seq && vs.nonEmpty && !absorbedBefore.contains(ptr) &&
+                vs.head.row.set.count < maxAbsorbedFiles =>
+            ptr -> vs.head.row
+        }
+        .toSeq
     val absorbedRows = absorbed.flatMap((ptr, e) =>
       source.rows(e, Nil).map((n, p) => FileId(ptr.seq, ptr.tx, ptr.ord, n) -> p)
     )
-    val view                 = CatalogView(relations, seq)
-    def liveAt(f: FileId)    =
+    val view              = CatalogView(relations, seq)
+    def liveAt(f: FileId) =
       if relations.partitions.versions((t, f)).nonEmpty then
         view.ownFiles(t, f).nextOption().exists(_._1 == f)
       else
