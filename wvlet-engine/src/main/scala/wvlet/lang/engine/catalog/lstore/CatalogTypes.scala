@@ -65,8 +65,17 @@ case class SchemaColumn(id: Option[Int], name: String, dataType: String)
   */
 case class ColumnStats(columnId: Int, min: LogValue, max: LogValue, nulls: Long)
 
-/** A data file, by its path relative to the catalog root */
-case class DataFile(path: String, rows: Long, bytes: Long, stats: Seq[ColumnStats] = Seq.empty)
+/**
+  * A data file, by its path relative to the catalog root: its rows, its size in bytes, column
+  * statistics, and the CRC32 of its bytes (None in entries written before checksums)
+  */
+case class DataFile(
+    path: String,
+    rows: Long,
+    bytes: Long,
+    stats: Seq[ColumnStats] = Seq.empty,
+    checksum: Option[Long] = None
+)
 
 /**
   * A Parquet file of data file entries of one table, under `partition_sets/`, as an

@@ -1130,7 +1130,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
   /**
     * Runs procedure `call [<database>.]<name>(...)` of a database's catalog: of database
     * `qualifier`, or the current database. Returns the result row's (connector, tool, status,
-    * content), the shape of [[CallTool.resultType]]. L-Store implements `compact`
+    * content), the shape of [[CallTool.resultType]]. L-Store implements `compact` and `check`
     */
   def callProcedure(c: CallTool)(using ctx: Context): List[String] =
     val name = c.toolName.fullName
@@ -1167,8 +1167,22 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
         )
     if c.args.nonEmpty then
       throw StatusCode.INVALID_ARGUMENT.newException(s"${name} takes no arguments", loc)
-    val compaction = w.compactNow()
-    List(w.alias.getOrElse(catalogName), name, "ok", compaction.toJSON)
+    val db = w.alias.getOrElse(catalogName)
+    name.toLowerCase match
+      case "check" =>
+        val result = w.checkNow()
+        List(
+          db,
+          name,
+          if result.ok then
+            "ok"
+          else
+            "failed"
+          ,
+          result.toJSON
+        )
+      case _ =>
+        List(db, name, "ok", w.compactNow().toJSON)
 
   end callProcedure
 
@@ -1770,7 +1784,7 @@ end WvletEngineSession
 object WvletEngineSession:
 
   /** The procedures of the L-Store catalog, run with `call [<database>.]<name>()` */
-  val procedures: Seq[String] = Seq("compact")
+  val procedures: Seq[String] = Seq("compact", "check")
 
   /** The table key prefix of `show catalogs` / `schemas` / `tables` listings */
   private val ShowKeyPrefix = "$show/"

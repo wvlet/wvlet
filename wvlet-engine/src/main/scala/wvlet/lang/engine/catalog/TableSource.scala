@@ -410,6 +410,7 @@ class ParquetSource(
     */
   private[catalog] def folder: Option[FolderFiles] =
     if files.isDefined then
+      checkFiles()
       listedFiles
     else if !mayReadAsFiles then
       None
@@ -465,6 +466,12 @@ class ParquetSource(
         current
       end if
 
+  /**
+    * Called before a fixed file list is opened; a catalog that records its files' sizes overrides
+    * it to fail with a clear error before a footer of a truncated or missing file is read
+    */
+  protected def checkFiles(): Unit = ()
+
   // A fixed file list is listed and its files opened once, as a folder is
   private lazy val listedFiles: Option[FolderFiles] =
     if !folderFiles then
@@ -490,6 +497,7 @@ class ParquetSource(
   private def openLocalDataset(): ParquetDataset =
     files match
       case Some(fs) =>
+        checkFiles()
         ParquetSource.openFiles(fs)
       case None =>
         ParquetSource.openDataset(path)

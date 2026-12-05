@@ -20,6 +20,7 @@ import wvlet.uni.log.LogSupport
 import wvlet.uni.cloud.parquet.ColumnBatch
 import wvlet.uni.cloud.parquet.ColumnVector
 import wvlet.uni.cloud.parquet.Parquet
+import wvlet.uni.cloud.parquet.ParquetBatchWriter
 import wvlet.uni.cloud.parquet.ParquetField
 import wvlet.uni.cloud.parquet.ParquetSchema
 import wvlet.uni.cloud.parquet.ParquetType
@@ -209,7 +210,22 @@ object DataFileWriter extends LogSupport:
     if opts.contains("row_group_size") || opts.contains("row_group_size_bytes") then
       debug("row_group_size is not applied by the wvlet engine; using the default row group size")
     val pschema = parquetSchemaOf(schema)
-    val writer  = Parquet.newBatchWriter(path, pschema, writeOptionsOf(opts))
+    writeBatches(
+      Parquet.newBatchWriter(path, pschema, writeOptionsOf(opts)),
+      pschema,
+      schema,
+      batches
+    )
+
+  end writeParquet
+
+  // Writes the non-empty batches and closes the writer, aborting it on an error
+  private def writeBatches(
+      writer: ParquetBatchWriter,
+      pschema: ParquetSchema,
+      schema: Schema,
+      batches: IterableOnce[Batch]
+  ): Unit =
     try
       batches
         .iterator
@@ -223,7 +239,20 @@ object DataFileWriter extends LogSupport:
         writer.abort()
         throw e
 
-  end writeParquet
+  /**
+    * The bytes of one Parquet file of `batches`, written as [[write]] writes a `.parquet` path, for
+    * a caller that stores the file itself (L-Store writes data files through its durable storage)
+    */
+  def parquetBytes(schema: Schema, batches: Seq[Batch]): Array[Byte] =
+    val pschema = parquetSchemaOf(schema)
+    val out     = java.io.ByteArrayOutputStream()
+    writeBatches(
+      Parquet.newBatchWriter(out, pschema, writeOptionsOf(Map.empty)),
+      pschema,
+      schema,
+      batches
+    )
+    out.toByteArray
 
   /** Parquet write options from the `compression` option */
   private[catalog] def writeOptionsOf(opts: Map[String, Any]): ParquetWriteOptions =

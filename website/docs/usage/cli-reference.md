@@ -109,6 +109,14 @@ Compact an L-Store database at its latest version: move the statistics of the da
 wvlet catalog compact data/prod
 ```
 
+### `wvlet catalog check`
+
+Check an L-Store database: the log's checksums and versions, every data file and partition set its versions name (each exists, with the size and checksum the catalog records), and each root, on every branch. It prints the latest version and state hash of each branch and any issues, and fails when it finds one. It only reads, and it is the same as `call check()` in a query. It works on every CLI (JVM, npm, and native), on local folders. See [L-Store](../engines/wvlet-engine-lstore.md#check).
+
+```bash
+wvlet catalog check data/prod
+```
+
 ### `wvlet skill`
 
 Print or install the AI-agent skill embedded in this wvlet version, so coding agents read syntax that matches the installed compiler. `install`, `list`, and `remove` accept `-a, --agent` (`claude`, `codex`, `pi`; default all), `-g, --global`, `--dir`, `--force`, and `--json`; `remove` also takes `--yes` and `--dry-run`. See [Wvlet for AI Agents](../for-ai-agents.md).

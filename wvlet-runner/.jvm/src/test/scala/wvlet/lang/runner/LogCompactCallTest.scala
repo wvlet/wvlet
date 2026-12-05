@@ -64,6 +64,25 @@ class LogCompactCallTest extends UniTest:
     }
   }
 
+  test("check an imported database, and report a missing data file") {
+    val root = newWarehouse()
+    val e    = WvletEmbed.open(".")
+    try
+      e.query(s"create database '${root}' as prod")
+      e.query("from [[1, 'a']] as t(id, name)\nsave to prod.main.orders")
+      val Seq(db, tool, status, content: String) = call(e, "call prod.check()"): @unchecked
+      (db, tool, status) shouldBe ("prod", "check", "ok")
+      content shouldContain "\"ok\":true"
+      content shouldContain "\"data_files\":1"
+      val file = e.query("from prod.system.partitions\nselect path").rows.head.head.toString
+      wvlet.uni.io.FileSystem.delete(wvlet.uni.io.IOPath.parse(s"${root}/${file}"))
+      val failed = call(e, "call prod.check()")
+      failed(2) shouldBe "failed"
+      failed(3).toString shouldContain s"${file}\",\"detail\":\"is missing"
+    finally
+      e.close()
+  }
+
   test("compact the current database with no qualifier") {
     withProd { e =>
       e.query("use prod")

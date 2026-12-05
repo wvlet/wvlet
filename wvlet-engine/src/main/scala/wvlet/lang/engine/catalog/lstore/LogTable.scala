@@ -46,10 +46,17 @@ class LogTable(
     val properties: Map[String, String],
     val catalogStats: Boolean = true,
     all: Option[IndexedSeq[DataFile]] = None,
-    query: Option[Seq[ColumnRange] => IndexedSeq[DataFile]] = None
+    query: Option[Seq[ColumnRange] => IndexedSeq[DataFile]] = None,
+    sizes: Option[LogTable.SizeCheck] = None
 ) extends ParquetSource(name, location, declaredKeys = keys, files = Some(logFiles.map(_.path)))
     with WarehouseTable:
   override def hasNoFiles: Boolean = false
+
+  // One check of every file of the version, shared by the pruned tables made from this one, which
+  // the planner makes per query: a file of a committed version never changes
+  private val sizeCheck = sizes.getOrElse(LogTable.SizeCheck(name, all.getOrElse(logFiles)))
+
+  override protected def checkFiles(): Unit = sizeCheck.run()
 
   /** The table's files at its version, before [[pruned]] left some out */
   def allFiles: IndexedSeq[DataFile] = all.getOrElse(logFiles)
@@ -79,7 +86,8 @@ class LogTable(
         properties,
         catalogStats = false,
         all,
-        query
+        query,
+        Some(sizeCheck)
       )
 
   private def column(name: String): Option[LogColumn] = columns.find(_.name.equalsIgnoreCase(name))
@@ -116,7 +124,8 @@ class LogTable(
                 properties,
                 catalogStats,
                 Some(allFiles),
-                query
+                query,
+                Some(sizeCheck)
               )
           }
         )
@@ -191,5 +200,10 @@ class LogTable(
 end LogTable
 
 object LogTable:
+  /** Checks the sizes of a version's files once, on the first call of [[run]] that succeeds */
+  class SizeCheck(table: String, files: Seq[DataFile]):
+    private lazy val checked: Unit = LogFiles.checkSizes(table, files)
+    def run(): Unit                = checked
+
   /** Pruned file lists a table keeps per catalog version */
   val MaxPrunedTables = 16

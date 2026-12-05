@@ -249,6 +249,21 @@ call prod.compact()     -- an imported database
 
 The result is one row whose `content` names the root's version and the tables it rewrote, such as `{"root":120,"tables":["orders"]}`; calling it again with no new writes rewrites nothing. After `use branch`, it compacts that branch. It can't run inside a `transaction` block. From the shell, `wvlet catalog compact <database path>` does the same and prints the root. `from system.roots` shows what the latest root holds; the other `system.*` tables look the same before and after compaction, since it changes no query result.
 
+## Durability and checks {#check}
+
+A database never commits a version whose files aren't safely on disk: every data file and partition set is synced to the disk, with its folder, before the commit that names it. If the process or the machine stops in the middle of a write, the database opens at the version before it, and the half-written file is left unused.
+
+The catalog records each data file's size and a CRC32 checksum. A query checks a file's size before reading it, so a truncated or missing file fails with a `CORRUPTED_DATA_FILE` error naming the file, rather than a Parquet error or fewer rows. Files written before the database kept checksums have none, and only their size is checked.
+
+To check a whole database, for example after copying it or before a backup, call `check`:
+
+```wvlet
+call check()          -- the current database (after use prod)
+call prod.check()     -- an imported database
+```
+
+It reads every branch: the log's checksums and that no version is missing, every data file and partition set any version names (it exists, with the size and checksum its entry records), and every root against reading the log without it. Its row's `status` is `ok` or `failed`, and `content` is a report such as `{"ok":true,"log_records":120,"data_files":340,"partition_sets":2,"branches":[{"branch":"main","version":120,"state_hash":"2598719ba5a05acf","roots":[100]}],"issues":[]}`, with one issue (`kind`, `path`, `detail`) per problem. The state hash summarizes what queries see at the latest version, so two copies of a database at the same version have the same hash on every CLI. From the shell, `wvlet catalog check <database path>` prints the same report and fails when it finds an issue. A check only reads, and it reads every data file, so it takes as long as reading the database.
+
 ## Limits
 
 - Not in the browser playground, which has no local folders.

@@ -45,6 +45,13 @@ enum StorageFault:
   /** The write lands, then the process dies before it sees the result */
   case CrashAfter
 
+  /**
+    * The first half of the write lands, then the process dies: what a power loss leaves of a write
+    * that was never synced. Durable storage never leaves this, so only scripted plans inject it, to
+    * show what a commit naming such a file would read
+    */
+  case CrashTorn
+
 /** Decides the fault, if any, for each call of a [[FaultyLogStorage]] */
 trait FaultPlan:
   def next(call: StorageCall, path: String): Option[StorageFault]
@@ -157,16 +164,27 @@ class FaultyLogStorage(underlying: LogStorage, plan: FaultPlan) extends LogStora
 
   override def putIfAbsent(path: String, bytes: Array[Byte]): Boolean =
     val copy = bytes.clone()
-    write(StorageCall.PutIfAbsent, path, () => underlying.putIfAbsent(path, copy))
+    write(
+      StorageCall.PutIfAbsent,
+      path,
+      () => underlying.putIfAbsent(path, copy),
+      () => underlying.putIfAbsent(path, copy.take(copy.length / 2))
+    )
 
   override def put(path: String, bytes: Array[Byte]): Unit =
     val copy = bytes.clone()
-    write(StorageCall.Put, path, () => underlying.put(path, copy))
+    write(
+      StorageCall.Put,
+      path,
+      () => underlying.put(path, copy),
+      () => underlying.put(path, copy.take(copy.length / 2))
+    )
 
   /** Faults as a [[put]] does */
   override def delete(path: String): Unit = write(
     StorageCall.Put,
     path,
+    () => underlying.delete(path),
     () => underlying.delete(path)
   )
 
@@ -186,7 +204,8 @@ class FaultyLogStorage(underlying: LogStorage, plan: FaultPlan) extends LogStora
       case other =>
         other
 
-  private def write[A](call: StorageCall, path: String, run: () => A): A =
+  // `torn` writes part of the bytes, for CrashTorn
+  private def write[A](call: StorageCall, path: String, run: () => A, torn: () => Any): A =
     LogStorage.checkPath(path)
     val fault  = beforeCall(call, path)
     val before = synchronized(held.dequeueAll(_ => true))
@@ -204,6 +223,10 @@ class FaultyLogStorage(underlying: LogStorage, plan: FaultPlan) extends LogStora
           result
         case Some(StorageFault.CrashAfter) =>
           run()
+          isCrashed = true
+          throw SimulatedCrash(call, path)
+        case Some(StorageFault.CrashTorn) =>
+          torn()
           isCrashed = true
           throw SimulatedCrash(call, path)
         case _ =>

@@ -290,6 +290,7 @@ from orders at snapshot month_close
 create table orders_test clone orders at version 120  -- no data copied
 from system.commits                        -- also system.tables, columns, partitions, partition_stats, partition_sets, partition_set_stats, snapshots, roots
 call compact()                             -- compact the current database now (call prod.compact() for an imported one)
+call check()                               -- check the log, data files, and roots (status ok or failed)
 
 import database 'data/prod'                -- name a database by path: alias prod
 create database 'scratch' as dev           -- a new database
@@ -334,7 +335,9 @@ databases and `from system.branches` the branches. A database compacts its file 
 itself after writes; `call compact()` (or `call prod.compact()`, or `wvlet catalog compact <path>`)
 does it now, returns one row whose `content` is `{"root":<version>,"tables":[...]}`, changes no
 query result, and can't run in a `transaction` block; `from system.roots` lists what the root
-holds. `call q.p()` calls procedure `p` of database `q` when `q` is an imported database, else
+holds. `call check()` (or `wvlet catalog check <path>`) checks every branch's log, every data
+file's size and CRC32, partition sets, and roots, and returns `status` `ok` or `failed` with a JSON
+report; a read of a truncated or missing data file fails with `CORRUPTED_DATA_FILE`. `call q.p()` calls procedure `p` of database `q` when `q` is an imported database, else
 tool `p` of connector `q`. L-Store runs on every CLI (JVM, npm,
 native) with local folders only, not in the browser playground. Guide: https://wvlet.org/wvlet/docs/engines/wvlet-engine-lstore
 

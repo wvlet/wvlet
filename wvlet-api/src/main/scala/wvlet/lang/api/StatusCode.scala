@@ -94,6 +94,8 @@ enum StatusCode(statusType: StatusType):
   case ACTIVATION_FAILED extends StatusCode(StatusType.InternalError)
   // A log record failed its checksum or is truncated
   case CORRUPTED_LOG_RECORD extends StatusCode(StatusType.InternalError)
+  // A data file that a catalog names is missing, or its size or checksum differs from its entry
+  case CORRUPTED_DATA_FILE extends StatusCode(StatusType.InternalError)
 
   case RESOURCE_EXHAUSTED extends StatusCode(StatusType.ResourceExhausted)
 

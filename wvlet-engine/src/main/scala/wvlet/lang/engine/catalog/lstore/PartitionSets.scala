@@ -35,7 +35,8 @@ import scala.util.control.NonFatal
 /**
   * Partition sets: Parquet files of data file entries of one table (the accepted plan's "entry
   * files", "Partition entries: inline rows or a pointer to Parquet"). Row `n` is data file `n` of
-  * the `AttachPartitionSet` pointer, with `path, rows, bytes, schema_version` and
+  * the `AttachPartitionSet` pointer, with `path, rows, bytes, schema_version, checksum` (the data
+  * file's CRC32, null when unknown; sets written before checksums have no such column) and
   * `c<id>_min, c<id>_max, c<id>_nulls` per column of the table, in the encoding of
   * [[ColumnStatistics]]: a long, a double, a string, or a boolean. A null `c<id>_nulls` means the
   * file has no statistics for the column. The footer names the table and the schema version the
@@ -44,6 +45,9 @@ import scala.util.control.NonFatal
 object PartitionSets:
   val TableKey   = "wvlet.lstore.table"
   val VersionKey = "wvlet.lstore.schema_version"
+
+  /** The column of each data file's CRC32, which older partition sets lack */
+  val ChecksumColumn = "checksum"
 
   /** The type of the statistics of a column of type `t`; None for a type without statistics */
   def statsType(t: PType): Option[PType] =
@@ -68,7 +72,8 @@ object PartitionSets:
         Field("path", PType.Str),
         Field("rows", PType.Int64),
         Field("bytes", PType.Int64),
-        Field("schema_version", PType.Int64)
+        Field("schema_version", PType.Int64),
+        Field(ChecksumColumn, PType.Int64)
       ) ++
         columns.flatMap((id, t) =>
           statsType(t)
@@ -108,7 +113,7 @@ object PartitionSets:
                 Seq(null, null, null)
           }
       }
-      Seq(f.path, f.rows, f.bytes, schemaVersion.toLong) ++ stats
+      Seq(f.path, f.rows, f.bytes, schemaVersion.toLong, f.checksum.getOrElse(null)) ++ stats
     }
     write(s, Map(TableKey -> table, VersionKey -> schemaVersion.toString), rows, rowGroupSize)
   end encode
@@ -179,8 +184,13 @@ object PartitionSets:
           case None =>
             Seq(null, null, null)
       }
-      Seq(p.file.path, p.file.rows, p.file.bytes, p.schemaVersion.toLong) ++ stats ++
-        Seq(f.seq, f.tx.toLong, f.op.toLong, f.n.toLong)
+      Seq(
+        p.file.path,
+        p.file.rows,
+        p.file.bytes,
+        p.schemaVersion.toLong,
+        p.file.checksum.getOrElse(null)
+      ) ++ stats ++ Seq(f.seq, f.tx.toLong, f.op.toLong, f.n.toLong)
     }
     write(s, Map(TableKey -> table, VersionKey -> RootVersion), rows, rowGroupSize)
 
@@ -282,11 +292,14 @@ object PartitionSets:
         else
           expected
             .fields
+            .filterNot(x => x.name == ChecksumColumn && f.schema.field(x.name).isEmpty)
             .find(x => f.schema.field(x.name).forall(y => typeOf(y) != typeOf(x)))
             .flatMap(x => bad(s"has no column ${x.name} of the type its schema version needs"))
       catch
         case NonFatal(ex) =>
           bad(s"can't be read: ${ex.getMessage}")
+
+  end check
 
   private def typeOf(f: ParquetField): Any =
     f match
@@ -407,7 +420,19 @@ object PartitionSets:
           schemaVersion
         case _ =>
           long("schema_version").toInt
-    PartitionRow(DataFile(String.valueOf(get("path")), long("rows"), long("bytes"), stats), version)
+    val checksum =
+      if b.columns.exists(_.name == ChecksumColumn) then
+        get(ChecksumColumn) match
+          case null =>
+            None
+          case _ =>
+            Some(long(ChecksumColumn))
+      else
+        None
+    PartitionRow(
+      DataFile(String.valueOf(get("path")), long("rows"), long("bytes"), stats, checksum),
+      version
+    )
 
   end rowOf
 

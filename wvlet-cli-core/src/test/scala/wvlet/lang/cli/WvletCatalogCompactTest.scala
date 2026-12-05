@@ -1,12 +1,15 @@
 package wvlet.lang.cli
 
+import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.uni.io.IO
+import wvlet.uni.io.IOPath
+import wvlet.uni.io.ListOptions
 import wvlet.uni.test.UniTest
 
 /**
-  * L-Store databases through the CLI, and `wvlet catalog compact <database path>`, on the JVM,
-  * Node.js, and Native
+  * L-Store databases through the CLI, and `wvlet catalog compact|check <database path>`, on the
+  * JVM, Node.js, and Native
   */
 class WvletCatalogCompactTest extends UniTest:
 
@@ -46,6 +49,41 @@ class WvletCatalogCompactTest extends UniTest:
     out shouldContain "root_version"
     out shouldContain "live"
     runCli("catalog", "compact", db) shouldContain "no tables changed since the last root"
+  }
+
+  test("should check a database, and fail when a data file is truncated") {
+    val db = newDatabase()
+    runCli("run", s"create database '${db}' as d\nfrom [[1]] as t(id)\nsave to d.main.orders")
+    runCli("catalog", "compact", db)
+    val out = runCli("catalog", "check", db)
+    out shouldContain s"Checked ${db}: log records 1, data files 1, partition sets 0, roots 1"
+    out shouldContain "branch main: version 1, state hash"
+    out shouldContain "OK"
+    val file =
+      IO.list(IOPath.parse(s"${db}/data"), ListOptions.default.withRecursive(true))
+        .find(_.path.endsWith(".parquet"))
+        .get
+    val bytes = IO.readBytes(file)
+    IO.writeBytes(file, bytes.take(bytes.length / 2))
+    val e = intercept[WvletLangException](runCli("catalog", "check", db))
+    e.statusCode shouldBe StatusCode.CORRUPTED_DATA_FILE
+    e.getMessage shouldContain "failed its check with 1 issue"
+  }
+
+  test("should report a damaged log record instead of failing to open the database") {
+    val db = newDatabase()
+    runCli("run", s"create database '${db}' as d\nfrom [[1]] as t(id)\nsave to d.main.orders")
+    val log =
+      IO.list(IOPath.parse(s"${db}/log"))
+        .find(p => p.fileName.nonEmpty && p.fileName.forall(_.isDigit))
+        .get
+    IO.writeBytes(log, Array[Byte](1, 2, 3, 4, 5, 6, 7, 8, 9))
+    val out = java.io.ByteArrayOutputStream()
+    val e   = intercept[WvletLangException] {
+      Console.withOut(out)(WvletCli.launcher.execute(Array("catalog", "check", db)))
+    }
+    e.statusCode shouldBe StatusCode.CORRUPTED_LOG_RECORD
+    out.toString shouldContain "Corrupted log record"
   }
 
   test("should report a folder that holds no database") {
