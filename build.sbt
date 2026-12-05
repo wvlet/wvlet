@@ -200,10 +200,14 @@ lazy val api = crossProject(JVMPlatform, JSPlatform, NativePlatform)
   .jsSettings(libraryDependencies += scalajsJavaSecureRandom)
   .nativeSettings(uniNativeCurlLinking)
 
-// L-Store code shared by the JVM and Native, which have threads
-lazy val lstoreJvmNativeSources =
+// Code shared by the JVM and Native but not Scala.js (threads, blocking waits, java.nio.file), in
+// <project>/.jvm-native next to .jvm, .js, and .native
+lazy val jvmNativeSharedSources = Seq[Setting[?]](
   Compile / unmanagedSourceDirectories +=
-    (ThisBuild / baseDirectory).value / "wvlet-lstore" / "jvm-native" / "src" / "main" / "scala"
+    baseDirectory.value.getParentFile / ".jvm-native" / "src" / "main" / "scala",
+  Test / unmanagedSourceDirectories +=
+    baseDirectory.value.getParentFile / ".jvm-native" / "src" / "test" / "scala"
+)
 
 // L-Store: the log-oriented store under the log-structured catalog. It must not depend on
 // wvlet-lang, so it can move to uni as a package rename (plans/2026-12-01-log-structured-catalog.md)
@@ -212,9 +216,15 @@ lazy val lstore = crossProject(JVMPlatform, JSPlatform, NativePlatform)
   .in(file("wvlet-lstore"))
   .settings(buildSettings, name := "wvlet-lstore", description := "Log-oriented store")
   // LocalLogStorageTest starts other JVMs from the test classpath
-  .jvmSettings(Test / fork := true, lstoreJvmNativeSources)
-  .jsSettings(libraryDependencies += scalajsJavaSecureRandom)
-  .nativeSettings(uniNativeCurlLinking, lstoreJvmNativeSources)
+  .jvmSettings(Test / fork := true, jvmNativeSharedSources)
+  .jsSettings(
+    libraryDependencies += scalajsJavaSecureRandom,
+    // NodeLocalLogStorage reaches Node's fs through @JSImport
+    scalaJSLinkerConfig ~= {
+      _.withModuleKind(ModuleKind.CommonJSModule)
+    }
+  )
+  .nativeSettings(uniNativeCurlLinking, jvmNativeSharedSources)
   .dependsOn(api)
 
 /**
@@ -620,11 +630,6 @@ lazy val testUtil = project
 
 // In-process, cross-platform columnar query engine that executes Wvlet logical plans directly,
 // reading Parquet / Iceberg through uni's pure-Scala readers (no JDBC, parquet-java, or Hadoop)
-// Engine code shared by the JVM and Native, which have files and threads (spill files)
-lazy val engineJvmNativeSources =
-  Compile / unmanagedSourceDirectories +=
-    (ThisBuild / baseDirectory).value / "wvlet-engine" / "jvm-native" / "src" / "main" / "scala"
-
 lazy val engine = crossProject(JVMPlatform, JSPlatform, NativePlatform)
   .crossType(CrossType.Pure)
   .in(file("wvlet-engine"))
@@ -636,7 +641,7 @@ lazy val engine = crossProject(JVMPlatform, JSPlatform, NativePlatform)
     scalacOptions += "-Wconf:id=E029:e"
   )
   .jvmSettings(
-    engineJvmNativeSources,
+    jvmNativeSharedSources,
     specRunnerSettings,
     // WVLET_ENGINE_TEST_HEAP sets the test JVM's -Xmx (e.g. 32g for SF100 benchmarks); without
     // it, the JVM default (a quarter of RAM) applies. Uncached: sbt's task cache doesn't see
@@ -662,7 +667,7 @@ lazy val engine = crossProject(JVMPlatform, JSPlatform, NativePlatform)
       _.withModuleKind(ModuleKind.CommonJSModule)
     }
   )
-  .nativeSettings(uniNativeCurlLinking, engineJvmNativeSources)
+  .nativeSettings(uniNativeCurlLinking, jvmNativeSharedSources)
   .dependsOn(lang, lstore)
 
 // GPU executor for the in-process engine: runs the plan subtrees it supports on an NVIDIA GPU
@@ -900,17 +905,13 @@ lazy val vscodeRunner = project
 // (SqlConnector-based execution) — the JVM-only runtime (wvlet-server, flows, JDBC connectors)
 // stays out of the JS/Native bundles. The full-featured `wvlet` JVM command (run / ui / REPL)
 // is still produced by wvlet-cli, which can layer on top of this.
-lazy val cliCoreJvmNativeSources =
-  Compile / unmanagedSourceDirectories +=
-    (ThisBuild / baseDirectory).value / "wvlet-cli-core" / "jvm-native" / "src" / "main" / "scala"
-
 lazy val cliCore = crossProject(JVMPlatform, JSPlatform, NativePlatform)
   .crossType(CrossType.Pure)
   .in(file("wvlet-cli-core"))
   .settings(buildSettings, noPublish, name := "wvlet-cli-core")
   // REPL hooks shared by the JVM and Native, which both have threads
-  .jvmSettings(cliCoreJvmNativeSources)
-  .nativeSettings(cliCoreJvmNativeSources)
+  .jvmSettings(jvmNativeSharedSources)
+  .nativeSettings(jvmNativeSharedSources)
   .jsSettings(
     libraryDependencies += scalajsJavaSecureRandom,
     scalaJSUseMainModuleInitializer := true,
