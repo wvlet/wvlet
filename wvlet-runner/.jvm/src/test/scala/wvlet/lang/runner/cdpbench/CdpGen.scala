@@ -110,12 +110,12 @@ case class CdpGenParams(
     val from = b.toLong * CdpGen.BlockPeople
     (from, math.min(people, from + CdpGen.BlockPeople))
 
-  def withScaleFactor(sf: Double): CdpGenParams       = copy(scaleFactor = sf)
-  def withSeed(s: Long): CdpGenParams                 = copy(seed = s)
-  def withStreamEventsPerDay(n: Long): CdpGenParams   = copy(streamEventsPerDay = Some(n))
-  def noStreamEventsPerDay(): CdpGenParams            = copy(streamEventsPerDay = None)
-  def withHorizonDays(days: Int): CdpGenParams        = copy(horizonDays = days)
-  def dataDirIn(root: String): java.nio.file.Path = java
+  def withScaleFactor(sf: Double): CdpGenParams     = copy(scaleFactor = sf)
+  def withSeed(s: Long): CdpGenParams               = copy(seed = s)
+  def withStreamEventsPerDay(n: Long): CdpGenParams = copy(streamEventsPerDay = Some(n))
+  def noStreamEventsPerDay(): CdpGenParams          = copy(streamEventsPerDay = None)
+  def withHorizonDays(days: Int): CdpGenParams      = copy(horizonDays = days)
+  def dataDirIn(root: String): java.nio.file.Path   = java
     .nio
     .file
     .Paths
@@ -352,7 +352,9 @@ class CdpGen(val params: CdpGenParams):
         stats.addSession(stage, events.last.eventSec - start, start >= origin)
       }
 
-    // Messages: weekly email and push campaigns to people who opted in
+    // Messages: weekly email and push campaigns to people who opted in. The CRM snapshot shows
+    // consent as of the origin, after the history's unsubscribes
+    var emailConsent = emailOptIn
     if email != null then
       var optedIn = emailOptIn
       var c       = campaignStart(EmailCampaignDow, EmailCampaignHour)
@@ -384,20 +386,23 @@ class CdpGen(val params: CdpGenParams):
               raws += m("email_click", openAt + 10 + r.exp(300.0).toLong)
           val unsub = r.bernoulli(EmailUnsubscribeRate)
           if unsub then
-            raws += m("email_unsubscribe", sent + 120 + r.exp(86400.0).toLong)
+            val unsubAt = sent + 120 + r.exp(86400.0).toLong
+            raws += m("email_unsubscribe", unsubAt)
             optedIn = false
+            if unsubAt < origin then
+              emailConsent = false
           stats.addEmail(opened, clicked, unsub)
         end if
         c += 7 * 86400L
       end while
-      // The CRM snapshot shows consent as of the origin
-      stats.addEmailConsent(emailOptIn)
+      stats.addEmailConsent(emailConsent)
     end if
     if pushOptIn then
       val dev = devices.find(_.mobile).get
       var c   = campaignStart(PushCampaignDow, PushCampaignHour)
       while c < horizonEnd do
-        if c >= signup && r.bernoulli(CampaignReach) then
+        // Only a device that has logged in receives pushes for the customer
+        if c >= dev.loginSec && r.bernoulli(CampaignReach) then
           val msg                                 = s"n${pkey}-${c / 86400}"
           val sent                                = c + r.nextLong(600)
           def m(eventType: String, at: Long): Raw = Raw(
@@ -467,7 +472,7 @@ class CdpGen(val params: CdpGenParams):
       val stage =
         if origin - signup < 30 * 86400L then
           "new"
-        else if origin - lastHistSession < 30 * 86400L then
+        else if lastHistSession != Long.MinValue && origin - lastHistSession < 30 * 86400L then
           "active"
         else if lastHistSession != Long.MinValue then
           "lapsing"
@@ -482,7 +487,7 @@ class CdpGen(val params: CdpGenParams):
           zone.name,
           signupChannel,
           stage,
-          emailOptIn,
+          emailConsent,
           pushOptIn,
           signup
         )

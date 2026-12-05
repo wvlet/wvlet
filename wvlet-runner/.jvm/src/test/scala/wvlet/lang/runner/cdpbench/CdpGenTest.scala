@@ -182,12 +182,12 @@ class CdpGenTest extends UniTest:
   }
 
   test("run a generated dataset through both arms, agreeing after every epoch") {
-    val dir = tmpDir("arms")
-    CdpDataset.write(ciParams, dir)
-    val run   = generatedRun(dir, 12 * 3600L, 12 * 3600L, 12 * 3600L)
-    val runId = s"gen-${System.nanoTime()}"
-    val inc   = CdpBenchArm("incremental", newDbPath(runId, "incremental"), run)
-    val full  = CdpBenchArm("full", newDbPath(runId, "full"), run)
+    val dir      = tmpDir("arms")
+    val manifest = CdpDataset.write(ciParams, dir)
+    val run      = generatedRun(dir, 12 * 3600L, 12 * 3600L, 12 * 3600L)
+    val runId    = s"gen-${System.nanoTime()}"
+    val inc      = CdpBenchArm("incremental", newDbPath(runId, "incremental"), run)
+    val full     = CdpBenchArm("full", newDbPath(runId, "full"), run)
     try
       def text(a: CdpBenchArm, q: String): Seq[Seq[String]] = a
         .rows(q)
@@ -223,7 +223,7 @@ class CdpGenTest extends UniTest:
       info(s"generated run statistics at epoch 14: ${stats}")
       (stats("late_events") > 0) shouldBe true
       (stats("intents_total") > 0) shouldBe true
-      val accepted = stats("events_total") - m(dir, "snapshot_events")
+      val accepted = stats("events_total") - manifest.rows.toMap.apply("snapshot_events")
       (stats("arrivals_sealed") > accepted) shouldBe true
       writeMetrics(runId, run, inc.metrics.toSeq ++ full.metrics.toSeq)
     finally
@@ -231,24 +231,6 @@ class CdpGenTest extends UniTest:
       full.close()
     end try
   }
-
-  // Rows of a table in a dataset's manifest
-  private def m(dir: Path, table: String): Long =
-    CdpDataset.readManifest(dir) match
-      case Some(o) =>
-        o.get("tables")
-          .collect { case t: wvlet.uni.json.JSON.JSONObject =>
-            t
-          }
-          .flatMap(_.get(table))
-          .collect { case t: wvlet.uni.json.JSON.JSONObject =>
-            t
-          }
-          .flatMap(_.get("rows"))
-          .map(_.toJSON.toLong)
-          .getOrElse(0L)
-      case None =>
-        0L
 
 end CdpGenTest
 
@@ -261,4 +243,4 @@ object CdpGenTest:
     "truth/identities" -> 280L
   )
 
-  val ciChecksum: String = "47ed3733887a7f0d943ce9ec5fa992c57cf7930a494d8e065f370f9aa67d4e79"
+  val ciChecksum: String = "dda811d3706175359498501b604e6ad2bdf196d90efe02c34f4431f47447e74f"

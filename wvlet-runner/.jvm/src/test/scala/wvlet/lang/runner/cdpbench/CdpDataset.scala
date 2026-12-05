@@ -249,11 +249,21 @@ object CdpDataset:
       Files.createDirectories(dir.getParent)
       Files.move(tmp, dir, StandardCopyOption.ATOMIC_MOVE)
       manifest
+    catch
+      case e: Throwable =>
+        deleteTree(tmp)
+        throw e
     finally
       pool.shutdown()
     end try
 
   end write
+
+  private def deleteTree(p: Path): Unit =
+    if Files.exists(p) then
+      val files = Files.walk(p)
+      try files.sorted(java.util.Comparator.reverseOrder()).forEach(Files.delete(_))
+      finally files.close()
 
   private def q(s: String): String =
     "\"" +
