@@ -145,13 +145,34 @@ save to orders                     -- main doesn't see this
 
 from orders at branch main         -- read main without switching
 use branch main
-show branches                      -- name, parent, fork_version, version, current
+show branches                      -- name, parent, fork_version, version, current,
+                                   -- last_commit_millis, own_files, own_bytes
 drop branch exp
 ```
 
 - Versions keep counting on a branch: one started at version 120 commits 121, 122, and so on, independent of `main`'s.
 - `drop branch` refuses `main`, the branch the session uses, and a branch that other branches start from.
 - `from system.tables at branch exp` reads a branch's catalog.
+
+### Find forgotten branches {#forgotten-branches}
+
+A branch keeps the data files it wrote, and the files its retained versions read, until you drop it. Files it shares with `main` cost nothing extra, but files written on it, and files `main` has since replaced that it still reads, stay as long as it exists. `show branches` shows what each branch costs:
+
+- `last_commit_millis`: when the branch was last written (its latest commit, or its creation when it has none), in milliseconds since the epoch, like `system.commits.time_millis`.
+- `own_files`, `own_bytes`: the data files only this branch reads (its retained versions and the snapshots made on it), which dropping it frees.
+
+```wvlet
+-- Branches not written for 30 days, largest first
+from system.branches
+where last_commit_millis < 1764547200000
+order by own_bytes desc
+select name, own_bytes
+```
+
+After `drop branch`, the next expiry deletes the files `main` replaced that the branch still read, and removes the files written on the branch as [garbage](#garbage-collection), once they are older than 3 days. Two cases free more than the numbers show:
+
+- A branch that other branches start from can't be dropped until they are, and the files it shares with them count toward none of them.
+- Files that only two branches share (siblings forked after the same writes) count toward neither, so dropping both frees more than the sum of their `own_bytes`.
 
 ## Commit several tables at once {#transactions}
 
@@ -279,7 +300,7 @@ Some files are named by no version at all: the files of a write that failed or c
 - A dropped branch's log and roots go 3 days after the first expiry that sees the drop.
 - Of each branch's roots, the latest one and those at or above the oldest retained version stay.
 
-`call remove_orphans()` (`call prod.remove_orphans()` for an imported database) removes only the garbage, without expiring versions. It returns one row whose `content` counts the files and bytes deleted, the staged changes discarded, and the dropped branches removed, such as `{"orphan_files":2,"orphan_bytes":4096,"staging":1,"branches":0}`. From the shell, `wvlet catalog remove-orphans <database path>` does the same. Files a branch that still exists reads are never garbage: drop a branch you no longer need, so its own files go.
+`call remove_orphans()` (`call prod.remove_orphans()` for an imported database) removes only the garbage, without expiring versions. It returns one row whose `content` counts the files and bytes deleted, the staged changes discarded, and the dropped branches removed, such as `{"orphan_files":2,"orphan_bytes":4096,"staging":1,"branches":0}`. From the shell, `wvlet catalog remove-orphans <database path>` does the same. Files a branch that still exists reads are never garbage: drop a branch you no longer need, so its own files go. [`show branches`](#forgotten-branches) shows what each branch holds alone.
 
 ## Durability and checks {#check}
 

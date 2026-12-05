@@ -128,6 +128,12 @@ class LogBranchTest extends UniTest:
         |show branches
         |select name, parent, fork_version, version, current
         |test _.rows should be [['main', null, null, 1, true], ['exp', 'main', 1, 3, false]]
+        |
+        |-- exp alone holds the files of its two writes; main shares its only file with exp
+        |from system.branches
+        |where last_commit_millis > 0
+        |select name, own_files, own_bytes > 0
+        |test _.rows should be [['main', 0, false], ['exp', 2, true]]
         |""".stripMargin
     )
     // Main is unchanged in a new session, and the branch keeps its writes

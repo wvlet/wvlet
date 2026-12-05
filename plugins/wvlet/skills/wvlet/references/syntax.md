@@ -334,7 +334,8 @@ Statements in the block read its own writes. A conflicting concurrent commit re-
 `at`, `version`, `snapshot`, `database`, `device`, `branch`, and `transaction` stay usable as column and
 table names. SQL files read a version with `FOR VERSION AS OF 120`. `wvlet build` commits all
 models at one version, and a failed build publishes none. `from system.catalogs` lists imported
-databases and `from system.branches` the branches. A database compacts its file statistics by
+databases and `from system.branches` the branches, with `last_commit_millis` and the
+`own_files` / `own_bytes` only each one holds (what `drop branch` frees). A database compacts its file statistics by
 itself after writes; `call compact()` (or `call prod.compact()`, or `wvlet catalog compact <path>`)
 does it now, returns one row whose `content` is `{"root":<version>,"tables":[...]}`, changes no
 query result, and can't run in a `transaction` block; `from system.roots` lists what the root

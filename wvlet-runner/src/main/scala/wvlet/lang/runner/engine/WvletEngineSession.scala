@@ -57,6 +57,7 @@ import wvlet.lang.engine.catalog.TpchGen
 import wvlet.lang.engine.catalog.TpchSource
 import wvlet.lang.engine.catalog.Warehouse
 import wvlet.lang.engine.catalog.WarehouseTable
+import wvlet.lang.engine.catalog.lstore.BranchUsage
 import wvlet.lang.engine.catalog.lstore.LogCatalog
 import wvlet.lang.lstore.LogBranches
 import wvlet.lang.engine.catalog.lstore.LogSystemTables
@@ -875,22 +876,32 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
       Field("parent", PType.Str),
       Field("fork_version", PType.Int64),
       Field("version", PType.Int64),
-      Field("current", PType.Bool)
+      Field("current", PType.Bool),
+      Field("last_commit_millis", PType.Int64),
+      Field("own_files", PType.Int64),
+      Field("own_bytes", PType.Int64)
     )
   )
 
   // `show branches` / `system.branches`: the branches of the connector's database, main first
   private def branchesTable(name: String): MemTable =
-    val w    = currentLog("show branches")
-    val main = w.catalog.onBranch(LogBranches.Main)
-    val rows =
-      Seq[Any](LogBranches.Main, null, null, main.head, w.branch == LogBranches.Main) +:
-        main
-          .branches
-          .sortBy(_.name)
-          .map(b =>
-            Seq[Any](b.name, b.parent, b.forkSeq, main.onBranch(b.name).head, w.branch == b.name)
-          )
+    val w                               = currentLog("show branches")
+    val main                            = w.catalog.onBranch(LogBranches.Main)
+    val usage                           = BranchUsage.of(main)
+    def usageOf(name: String): Seq[Any] =
+      val u = usage(name)
+      Seq(u.lastCommitMillis.orNull, u.ownFiles.toLong, u.ownBytes)
+    val rows = (
+      Seq[Any](LogBranches.Main, null, null, main.head, w.branch == LogBranches.Main) ++
+        usageOf(LogBranches.Main)
+    ) +:
+      main
+        .branches
+        .sortBy(_.name)
+        .map(b =>
+          Seq[Any](b.name, b.parent, b.forkSeq, main.onBranch(b.name).head, w.branch == b.name) ++
+            usageOf(b.name)
+        )
     MemTable(name, branchesSchema, Seq(LogSystemTables.batchOf(branchesSchema, rows)), Nil)
 
   /**
