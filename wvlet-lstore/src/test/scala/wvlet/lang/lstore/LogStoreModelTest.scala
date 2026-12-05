@@ -129,6 +129,16 @@ class LogStoreModelTest extends UniTest:
     n.at(1) shouldBe Map("x" -> 1L, "y" -> 3L)
   }
 
+  test("should keep batch times strictly increasing when clocks stall or go back") {
+    val storage = MemoryLogStorage()
+    val a       = Node(storage, "a", clock = () => 1000L)
+    val b       = Node(storage, "b", clock = () => 500L)
+    a.committer.submit(tx("t1", Seq(put("x", 1)))) shouldBe Committed(1)
+    a.committer.submit(tx("t2", Seq(put("x", 2)))) shouldBe Committed(2)
+    b.committer.submit(tx("t3", Seq(put("x", 3)))) shouldBe Committed(3)
+    readLog(storage).map(_._2.timeMillis) shouldBe Seq(1000L, 1001L, 1002L)
+  }
+
   test("should keep every version of a dropped and recreated key") {
     val n = Node(MemoryLogStorage())
     n.committer.submit(tx("t1", Seq(put("x", 1))))

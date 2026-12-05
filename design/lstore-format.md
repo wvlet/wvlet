@@ -1,0 +1,143 @@
+# L-Store format
+
+The normative spec of an L-Store database on disk: every file, its encoding, what a reader must reject, and what a commit may do. The code is `wvlet-lstore` (log, roots, branches) and `wvlet-engine`'s `catalog/lstore` (the catalog consumer); [engine.md](engine.md) describes how the engine uses it, and `WvletFormal/LogCatalog/` models the commit rules.
+
+## Gate
+
+- Any change to a codec (`catalog.json`, `LogBatchCodec`, `LogRootCodec`, `CatalogCodec`, `CatalogRoots`, `PartitionSets`, `ColumnStatistics`, `LogBranches`, `CatalogStateHash`) updates this page and adds a golden database (`spec/lstore/<release>/`) in the same PR.
+- A golden database is never edited or regenerated after merge. `LogGoldenDatabaseTest` replays every one on JVM, JS, and Native and compares its `expected.txt` (state hash at every version, the rows of every table at every version, and `check`). Add one with `WVLET_LSTORE_GOLDEN=<release> ./sbt "engineJVM/testOnly *LogGoldenWriteTest"` after extending `LogGoldenDatabases.write` with the new feature, and append the release to `LogGoldenDatabases.releases`.
+- A change that older builds would misread needs a feature (see Protocol), not only a new golden database.
+
+| Golden database | Written by |
+| --- | --- |
+| `legacy-0` | the format before the protocol: `catalog.json` is `{"id","format":1}` |
+| `format-1` | protocol reader and writer version 1, no features |
+
+## Layout
+
+All paths are relative to the database folder and use `/`. A storage path must not be empty, start or end with `/`, contain `\`, or have an empty segment or one starting with `.` (local storage keeps its temporary files under `.`-names). A data file path recorded in the log must also not contain `:` or a `.` / `..` segment; a partition set path must be a `.parquet` file under `partition_sets/`. Readers reject a log entry with any other path. The names of data files and partition sets below are what writers use; readers rely only on the paths the log records.
+
+| Path | Content | Written |
+| --- | --- | --- |
+| `catalog.json` | the protocol | put-if-absent at creation, then replaced only after a claim |
+| `catalog/<revision>.json` | a claim of protocol revision `revision` (20 digits) | put-if-absent |
+| `log/<seq>` | the batch at version `seq` (20 digits, from 1) | put-if-absent |
+| `root/<seq>` | a root of version `seq` | put-if-absent |
+| `branches/<name>/branch.json` | a branch | put-if-absent |
+| `branches/<name>/<branch_id>/log/<seq>`, `.../root/<seq>` | the branch's own versions after its fork | put-if-absent |
+| `data/<table>/<tx_id>-<k>.parquet` | a data file (`k` tells apart the files of one transaction); `<table>` is the table id `seq.tx.ord`, or `<tx_id>.<ord>` for a table the same transaction creates | put, before the commit that names it |
+| `partition_sets/<table>/<tx_id>-<k>.parquet` | a partition set | put, before its commit |
+| `partition_sets/<table>/root-<seq>-<ulid>-<n>.parquet` | a root partition set | put, before its root |
+| `staging/<tx_id>` | staged changes of an open transaction | put; removed after commit |
+
+Every put is durable before the call returns (synced file and folder). A version never names a file that isn't durable. Files no version names (failed commits, discarded staging) may exist and are ignored.
+
+## Protocol (`catalog.json`)
+
+```json
+{"id":"<ulid>","format":1,"minReaderVersion":1,"minWriterVersion":1,"readerFeatures":[],"writerFeatures":[],"revision":0}
+```
+
+- `id` names the database. `revision` counts protocol changes; creation writes 0.
+- `format` is for builds before the protocol, which read only `id` and `format` and open only `format` 1: writers set it to 1 while no feature is listed and 2 once any is. A `catalog.json` without `minReaderVersion` is the legacy form and means version 1 with no features; its `format` must be 1.
+- A build opens a database when `minReaderVersion` is at most the reader version it supports and it knows every reader feature. It commits when, in addition, `minWriterVersion` is at most its writer version and it knows every writer feature. Otherwise it fails with `UNSUPPORTED_LOG_FORMAT`.
+- Reader and writer version 1 is the format this page describes. A new version is only for a change features can't express (a new batch envelope); everything else is a feature.
+- A feature that adds an operation or condition tag, a field a reader rejects, or a file a reader must understand is a reader feature. A feature that only constrains what writers may commit is a writer feature. Feature names are `[A-Za-z0-9_]+`. No feature is defined yet.
+- Features are added only by an explicit upgrade (`LogCatalog.enableFeatures`) or by the first commit that needs one, never by a read. To change the protocol from revision `r`, a writer puts `catalog/<r+1>.json` with the new content if absent (losing means another writer changed it: re-read and retry), then replaces `catalog.json` with it. The protocol is the newer of `catalog.json` and the latest claim; a writer that finds a claim newer than `catalog.json` replaces `catalog.json` before it commits, so builds before the protocol see `format` 2 before any commit uses the feature.
+- A transaction committed under revision `r > 0` records `"catalog.json": r` in its `reads`. Commit validation rejects a transaction whose recorded revision (0 when absent) is below the newest revision any committed transaction recorded, unless the committing build can write that newer protocol. A writer that checked an older protocol therefore can't commit after the first commit under a newer one.
+
+## Batches (`log/<seq>`)
+
+```
+"WVLG" | MessagePack body | CRC32 (big-endian, 4 bytes)
+body = envelope version (int, 1), batch_id (string), committer_id (string), time_millis (int), transactions (array)
+transaction = [tx_id (string), author (string), reads (map string → int), conditions (array), operations (array)]
+condition, operation = [tag (int), field...]
+```
+
+- The CRC32 (IEEE, as uni's `CRC32`) covers the magic and the body. A record that is too short or fails the CRC is `CORRUPTED_LOG_RECORD`; bad magic, an unknown envelope version, a transaction that isn't five fields, or an unknown tag is `UNSUPPORTED_LOG_FORMAT`. Trailing bytes are corrupt.
+- Field values are MessagePack nil, boolean, integer (64-bit), float (64-bit), UTF-8 string, or array. Writers pack integers in their shortest form and `reads` with sorted keys, so equal batches encode to equal bytes.
+- `tx_id` is unique per transaction; a transaction whose `tx_id` is already committed is rejected, which makes retries idempotent.
+- `time_millis` is the committer's wall clock in epoch milliseconds, but at least the previous batch's time + 1 in the same log, so times strictly increase along a log (a branch continues from its fork's time). Replay never reads a clock.
+- Seqs are dense from 1. A branch reads its parent's `log/<seq>` up to its `fork_seq` and its own after it.
+- A field list only grows at its end; a tag is never reused.
+
+## Operations
+
+A table id is `[seq, tx, ord]`: the version, transaction index in the batch, and operation index of the `CreateTable` or `CloneTable` that made it. `[0, 0, ord]` refers to the table created by operation `ord` of the same transaction, which must come earlier. A file id is `[seq, tx, op, n]`: file `n` of operation `op`; in `RetireFiles`, seq 0 means the same transaction. Statistics are an array of `[column_id, min, max, nulls]` (see Statistics). A data file entry is `[path, rows, bytes, stats]` or, with its CRC32 (unsigned 32-bit), `[path, rows, bytes, stats, crc32]`; readers accept both.
+
+| Tag | Operation | Fields | Fails when |
+| --- | --- | --- | --- |
+| 1 | `CreateTable` | name, `[[name, type]...]` | the name is taken or empty, or a column name repeats |
+| 2 | `DropTable` | table | the table doesn't exist |
+| 3 | `RenameTable` | table, name | the table doesn't exist, or the name is taken or empty |
+| 4 | `SetSchema` | table, base schema version, `[[column_id or nil, name, type]...]` | the table isn't at the base version, a column id isn't in it, a type change isn't a widening, or a name repeats; nil makes a new column id |
+| 5 | `AddFiles` | table, schema version, `[file entry...]` | the table doesn't exist, the version is not in 1..current, a path is refused, or a size is negative |
+| 6 | `RetireFiles` | table, `[file id...]` | a file isn't live in the table or appears twice |
+| 7 | `RetireAll` | table | the table doesn't exist |
+| 8 | `CreateSnapshot` | name, table or nil, seq | the name is taken or empty, the seq isn't before this one, or the table doesn't exist at it |
+| 9 | `CloneTable` | name, parent table, fork seq | the name is taken, the seq isn't committed, the parent doesn't exist at it, or the clone chain would pass 8 |
+| 10 | `AttachPartitionSet` | table, schema version, path, file count, row count, CRC32 of the set, merged statistics | as `AddFiles`, for the set's path and counts |
+| 11 | `SetProperties` | table, `[[key, value]...]` sorted by key | the table doesn't exist |
+
+- Schema version 1 is the `CreateTable` columns with ids 0..n-1; each `SetSchema` makes the next version. Files keep the schema version they were written with.
+- `AttachPartitionSet`'s file `n` has id `[seq, tx, op, n]`, the same as inline file `n` of an `AddFiles` at that position. Retiring a file of a set, or one a clone inherits, records a removal; `RetireAll` on a clone retires inherited sets whole.
+- A transaction's operations apply in order, each against the state the earlier ones left; any failure rejects the whole transaction.
+
+| Tag | Condition | Fields | Holds when, at the version before the commit |
+| --- | --- | --- | --- |
+| 1 | `NoFileChangeSince` | table, base seq | the table exists and its files didn't change after the base |
+| 2 | `NoMatchingFileSince` | table, base seq, `[[column_id, lo, hi]...]` | the table exists, and no file or partition set added after the base may match every range (by its statistics; a set by its merged statistics, a file a root covers by its root sets' merged statistics) |
+
+## Isolation and conflicts
+
+- Commits are serial: version `seq` is the one batch put at `log/<seq>`, and each transaction is validated against the state at `seq - 1` plus the transactions before it in the batch. A read at a version sees exactly the batches up to it (snapshot isolation).
+- Writers declare what they read through conditions, so write skew between tables is possible: two transactions that each read one table and write another both commit.
+- What conflicts: appends (`AddFiles`) never conflict unless the table or schema version is gone. `save to` (`RetireAll` + `AddFiles` under `NoFileChangeSince`) conflicts with any file change after its base. A copy-on-write delete or keyed append (`RetireFiles` + `AddFiles` under `NoMatchingFileSince`) conflicts with a later file that may hold a matching row, or a retire of a file it read. `SetSchema` conflicts with any other schema change. Name changes conflict on names. A conflict is `COMMIT_CONFLICT`; the writer may re-run on the new version.
+
+## Types
+
+- Column types are the strings `boolean`, `int` / `integer`, `long` / `bigint`, `double` / `float` / `real`, `string` / `varchar`, `date`, `timestamp` (no time zone, UTC wall time), `timestamptz`, `decimal(p,s)`, `null`, and `any` (`LogWarehouse.ptypeOf`). Writers write the engine's names (`PType.name`). An unknown type fails the read of its table.
+- Allowed widenings: `int` / `integer` to `long` / `bigint` / `double`; `long` / `bigint` to `double`; `float` / `real` to `double`. Any other type change makes a new column (a nil id).
+- Data files are Parquet with one column per schema column, matched by name; a schema change rewrites every live file of the table, so every live file holds the table's current columns.
+
+## Statistics
+
+Per data file and column id, `[column_id, min, max, nulls]`. A file without an entry for a column can match any range; a nil `min` or `max` is an unknown bound. `nulls` counts nulls, and a file with rows whose nulls equal its rows matches no range.
+
+| Column type | Encoding of min / max |
+| --- | --- |
+| `int`, `long` | integer |
+| `date` | integer, days since 1970-01-01 |
+| `timestamp`, `timestamptz` | integer, microseconds since the epoch (UTC) |
+| `decimal(p,s)`, p ≤ 18 | integer, the unscaled value |
+| `double` | float; no statistics when the file holds NaN; `-0.0` and `0.0` compare equal |
+| `string` | string; at most 64 UTF-16 units, never splitting a surrogate pair. The min is truncated; a longer max is truncated and its last unit incremented, or unknown when that unit is `￿` or a surrogate |
+| `boolean` | boolean, `false` < `true` |
+| `decimal(p,s)`, p > 18, nested, `null`, `any` | no statistics |
+
+- Strings compare by UTF-16 units. An integer and a float compare as doubles; values of other mixed types never compare (unknown).
+- Merged statistics (partition set pointers, root sets) take the least min, the greatest max, and the sum of nulls; a column some file lacks gets no merged entry, and an unknown bound stays unknown.
+
+## Partition sets and roots
+
+A partition set is a Parquet file, one row per data file of its pointer, in order. Footer key-value metadata: `wvlet.lstore.table` (the table id) and `wvlet.lstore.schema_version`.
+
+| Column | Type | Content |
+| --- | --- | --- |
+| `path`, `rows`, `bytes`, `schema_version` | string, int64, int64, int64 | the data file entry |
+| `checksum` | int64, nullable | the file's CRC32; absent in sets written before checksums |
+| `c<id>_min`, `c<id>_max` | int64, double, string, or boolean, by the column's statistics encoding | the bounds, null when unknown |
+| `c<id>_nulls` | int64 | null when the file has no statistics for the column |
+
+The pointer's CRC32 covers the whole set file. Readers check it, the footer table, schema version, row count, and statistics column types before using a set.
+
+A root (`root/<seq>`) is `"WVRT" | MessagePack [seq (int), format (int), payload] | CRC32` like a batch. It holds the statistics of every file added at or before `seq` in root partition sets (`wvlet.lstore.schema_version` = `root`; the set columns plus `file_seq`, `file_tx`, `file_op`, `file_n`, live rows sorted by the lowest column id's min; removed files in separate history sets). Payload format 2 is `[tables, state_hash or nil]`, format 1 was `tables` alone; `tables` is `[[table id, [[path, count, rows, crc32, merged stats, live]...], [absorbed set pointer ids...]]...]`.
+
+- A root is only an access path: every read at every version equals full replay (`WvletFormal/LogCatalog/Roots.lean`). A reader skips a root it can't read, whose format it doesn't know, or whose sets are missing or fail their CRC, and falls back to an earlier root or to replay. Root formats therefore need no feature.
+- `state_hash` is `CatalogStateHash` at `seq`: 64-bit FNV-1a, as 16 hex digits, of the MessagePack value `[tables, snapshots]`, with tables sorted by id, each `[id, name, schema_version, next_column_id, parent or nil, fork_seq or nil, properties sorted, columns, live files]`, and each file `[file id, path, rows, bytes, crc32 or nil, schema_version, stats sorted by column id]`. The hash is the same with or without a root and on every platform.
+
+## Branches and staging
+
+- `branches/<name>/branch.json` is `{"id","parent","parent_id","fork_seq"}`. The branch's versions after `fork_seq` are under `branches/<name>/<id>/`, so a dropped and re-created name never sees the old log. Branch names never start with a digit. Data files, partition sets, and staging are shared by all branches. The protocol is per database.
+- `staging/<tx_id>` is a batch whose `batch_id` holds the branch, `committer_id` the tx id, and `time_millis` the base version; its one transaction holds the staged operations. It is not part of any version.

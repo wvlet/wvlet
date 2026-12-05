@@ -1,0 +1,309 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.engine.catalog.lstore
+
+import wvlet.lang.engine.catalog.ScanSpec
+import wvlet.lang.engine.catalog.TableAlteration
+import wvlet.lang.engine.catalog.TableSource
+import wvlet.lang.engine.vector.*
+import wvlet.lang.lstore.LocalLogStorage
+import wvlet.lang.lstore.LogBranches
+import wvlet.uni.io.FileSystem
+import wvlet.uni.io.IOPath
+
+import java.math.BigDecimal as JBigDecimal
+
+/**
+  * The golden L-Store databases under `spec/lstore/` (`design/lstore-format.md`): how the current
+  * one is written, and the description of a database that `expected.txt` of each holds. A database
+  * written by an older release must describe the same in every later build.
+  */
+object LogGoldenDatabases:
+  /** The golden databases, oldest first; each is a folder of `spec/lstore/` */
+  val releases: Seq[String] = Seq("legacy-0", "format-1")
+
+  /** The folder of `spec/lstore/<release>` from the test's working folder */
+  def folder(release: String): IOPath = Seq(s"spec/lstore/${release}", s"../spec/lstore/${release}")
+    .map(IOPath.parse)
+    .find(FileSystem.isDirectory)
+    .getOrElse(throw IllegalStateException(s"spec/lstore/${release} is missing"))
+
+  /** Copies every file of the database at `from` to the empty folder `to` */
+  def copy(from: String, to: String): Unit =
+    val src = LocalLogStorage(from)
+    val dst = LocalLogStorage(to)
+    src.list("", limit = Int.MaxValue).foreach(p => dst.put(p, src.read(p).get))
+
+  private def batch(schema: Schema, rows: Seq[Seq[Any]]): Seq[Batch] = Seq(
+    Batch(
+      schema
+        .fields
+        .indices
+        .map(i => Vec.fromValues(schema.fields(i).ptype, rows.map(_(i))))
+        .toArray,
+      rows.size
+    )
+  )
+
+  private def date(days: Int): Int        = days
+  private def micros(sec: Long): Long     = sec * 1000000L + 123456L
+  private def dec(s: String): JBigDecimal = JBigDecimal(s)
+
+  /**
+    * Writes the current golden database into the empty folder `root`: tables of every column type,
+    * save, append, delete, alter (add, rename, widen, property), rename and drop, a snapshot,
+    * partition sets, a root with a state hash, a write after the root, and a branch
+    */
+  def write(root: String): Unit =
+    FileSystem.createDirectoryIfNotExists(IOPath.parse(root))
+    val w = LogWarehouse(root)
+    // Every write of this one lists its files in a partition set
+    val sets = new LogWarehouse(root, w.catalog, maxInlineFileBytes = 1)
+
+    val events = Schema(
+      IndexedSeq(
+        Field("id", PType.Int64),
+        Field("name", PType.Str),
+        Field("score", PType.Float64),
+        Field("flag", PType.Bool)
+      )
+    )
+    w.replace(
+      "events",
+      events,
+      batch(
+        events,
+        Seq(
+          Seq(1L, "alpha", 1.5, true),
+          Seq(2L, "beta", -2.25, false),
+          Seq(3L, "g" * 70, 0.125, true)
+        )
+      ),
+      Map("owner" -> "golden")
+    )
+    w.refresh()
+    w.append(
+      "events",
+      events,
+      batch(events, Seq(Seq(4L, null, null, null), Seq(5L, "", 3.5, false)))
+    )
+    w.refresh()
+
+    // delete where id = 2: rewrite the first file without it
+    val (parts, _) = w.parts("events", events, None)
+    w.replaceFiles(
+      "events",
+      events,
+      Seq(parts.head.asInstanceOf[LogPart].filePath),
+      batch(events, Seq(Seq(1L, "alpha", 1.5, true), Seq(3L, "g" * 70, 0.125, true))),
+      None
+    )
+    w.refresh()
+
+    val typed = Schema(
+      IndexedSeq(
+        Field("n", PType.Int32),
+        Field("d", PType.Date),
+        Field("ts", PType.Timestamp),
+        Field("tz", PType.TimestampTz),
+        Field("amount", PType.Decimal(10, 2)),
+        Field("big", PType.Decimal(30, 4))
+      )
+    )
+    w.replace(
+      "typed",
+      typed,
+      batch(
+        typed,
+        Seq(
+          Seq(
+            1,
+            date(20000),
+            micros(1700000000L),
+            micros(1700000000L),
+            dec("12.50"),
+            dec("1.0000")
+          ),
+          Seq(-7, date(-1), micros(-1L), null, dec("-0.01"), null)
+        )
+      ),
+      Map.empty
+    )
+    w.refresh()
+
+    // alter: add and rename a column of events, widen int to long in typed, set a property
+    val altered = Schema(
+      IndexedSeq(
+        Field("id", PType.Int64),
+        Field("name", PType.Str),
+        Field("points", PType.Float64),
+        Field("flag", PType.Bool),
+        Field("note", PType.Str)
+      )
+    )
+    w.alter(
+      "events",
+      Seq(
+        TableAlteration.AddColumn(Field("note", PType.Str)),
+        TableAlteration.RenameColumn("score", "points")
+      ),
+      () =>
+        batch(
+          altered,
+          Seq(
+            Seq(1L, "alpha", 1.5, true, null),
+            Seq(3L, "g" * 70, 0.125, true, null),
+            Seq(4L, null, null, null, null),
+            Seq(5L, "", 3.5, false, null)
+          )
+        )
+    )
+    w.refresh()
+    val widened = Schema(typed.fields.updated(0, Field("n", PType.Int64)))
+    w.alter(
+      "typed",
+      Seq(
+        TableAlteration.WidenColumn("n", PType.Int64),
+        TableAlteration.SetProperty("note", "widened")
+      ),
+      () =>
+        batch(
+          widened,
+          Seq(
+            Seq(
+              1L,
+              date(20000),
+              micros(1700000000L),
+              micros(1700000000L),
+              dec("12.50"),
+              dec("1.0000")
+            ),
+            Seq(-7L, date(-1), micros(-1L), null, dec("-0.01"), null)
+          )
+        )
+    )
+    w.refresh()
+
+    // Partition sets: a save and an append of logs, each a pointer
+    val logs = Schema(IndexedSeq(Field("seq", PType.Int64), Field("msg", PType.Str)))
+    sets.replace("logs", logs, batch(logs, (1 to 5).map(i => Seq(i.toLong, s"m${i}"))), Map.empty)
+    sets.refresh()
+    sets.append("logs", logs, batch(logs, (6 to 8).map(i => Seq(i.toLong, s"m${i}"))))
+    sets.refresh()
+    w.refresh()
+
+    w.createSnapshot("before_cleanup")
+    w.refresh()
+
+    // A table created, renamed, and dropped, which only older versions see
+    val one = Schema(IndexedSeq(Field("id", PType.Int64)))
+    w.replace("tmp", one, batch(one, Seq(Seq(7L))), Map.empty)
+    w.refresh()
+    w.rename("tmp", "tmp2")
+    w.refresh()
+    w.drop("tmp2")
+    w.refresh()
+
+    // A save over an existing table, then a root, then a write the root doesn't cover
+    w.replace(
+      "typed",
+      widened,
+      batch(widened, Seq(Seq(9L, date(1), micros(0L), null, dec("0.00"), dec("2.5000")))),
+      Map.empty
+    )
+    w.refresh()
+    w.compactNow()
+    w.append("events", altered, batch(altered, Seq(Seq(6L, "after_root", 6.5, true, "tail"))))
+    w.refresh()
+
+    // A branch with its own writes
+    w.catalog.createBranch("dev")
+    w.useBranch("dev")
+    w.append("events", altered, batch(altered, Seq(Seq(100L, "dev", 0.5, false, "branch"))))
+    w.refresh()
+    w.replace("only_dev", one, batch(one, Seq(Seq(42L))), Map.empty)
+    w.refresh()
+    w.useBranch(LogBranches.Main)
+
+  end write
+
+  private def rows(t: TableSource): Seq[String] =
+    val types = t.schema.fields.map(_.ptype)
+    t.scan(ScanSpec())
+      .flatMap(b =>
+        (0 until b.size).map(r =>
+          types
+            .indices
+            .map { c =>
+              val v = b.column(c).get(r)
+              if v == null then
+                "null"
+              else
+                ValueOps.toStr(v, types(c))
+            }
+            .mkString("[", ", ", "]")
+        )
+      )
+      .toSeq
+      .sorted
+
+  /**
+    * The description of the database at `root` that a golden database must keep: per branch, the
+    * latest version, the [[CatalogStateHash]] at every version, and the rows of every table at
+    * every version; then the result of `check`
+    */
+  def describe(root: String): String =
+    val w        = new LogWarehouse(root, LogWarehouse.open(root))
+    val out      = StringBuilder()
+    val branches = LogBranches.Main +: w.catalog.branches.map(_.name).sorted
+    branches.foreach { b =>
+      val c = w.catalog.onBranch(b)
+      out ++= s"branch ${b} head ${c.head}\n"
+      (1L to c.head).foreach { seq =>
+        val view = c.at(seq)
+        out ++= s"  version ${seq} hash ${CatalogStateHash.of(view)}\n"
+        view
+          .tables
+          .map(_._2.name)
+          .toSeq
+          .sorted
+          .foreach { name =>
+            val t =
+              if b == LogBranches.Main then
+                w.tableAtVersion(name, seq, name)
+              else if seq == c.head then
+                w.tableOnBranch(name, b, name)
+              else
+                null
+            if t != null then
+              out ++=
+                s"    ${name} ${t
+                    .schema
+                    .fields
+                    .map(f => s"${f.name}:${f.ptype.name}")
+                    .mkString(", ")}\n"
+              rows(t).foreach(r => out ++= s"      ${r}\n")
+          }
+      }
+    }
+    w.catalog.root.foreach(r => out ++= s"root ${r.seq} hash ${r.stateHash.getOrElse("none")}\n")
+    val check = w.checkNow()
+    out ++=
+      s"check records ${check.logRecords} data_files ${check.dataFiles} partition_sets ${check
+          .partitionSets} issues ${check.issues.size}\n"
+    out.result()
+
+  end describe
+
+end LogGoldenDatabases
