@@ -74,6 +74,16 @@ class LogCatalogOrphansTest extends UniTest:
     storage.list("data/") shouldBe Nil
   }
 
+  test("should fail to commit a changeset garbage collection discarded") {
+    val (storage, c, t) = withTable()
+    val tx              = c.begin()
+    tx.append(AddFiles(t, 1, Seq(file(storage, s"data/${t}/${tx.txId}-0.parquet"))))
+    c.removeOrphans(now = afterGrace).staging shouldBe 1
+    intercept[wvlet.lang.api.WvletLangException](tx.commit()).statusCode shouldBe
+      wvlet.lang.api.StatusCode.UNEXPECTED_STATE
+    c.latest.files(t).isEmpty shouldBe true
+  }
+
   test("should delete a discarded changeset's files after the grace period") {
     val (storage, c, t) = withTable()
     val tx              = c.begin()

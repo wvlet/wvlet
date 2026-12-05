@@ -24,11 +24,13 @@ import wvlet.lang.engine.catalog.lstore.ColumnStats
 import wvlet.lang.engine.catalog.lstore.ColumnDef
 import wvlet.lang.engine.catalog.lstore.DataFile
 import wvlet.lang.engine.catalog.lstore.PartitionSets
+import wvlet.lang.engine.catalog.lstore.RetentionRecord
 import wvlet.lang.engine.catalog.lstore.FileId
 import wvlet.lang.engine.catalog.lstore.LogCatalog
 import wvlet.lang.engine.catalog.lstore.LogId
 import wvlet.lang.engine.vector.PType
 import wvlet.lang.lstore.CommitResult
+import wvlet.lang.lstore.LogBranches
 import wvlet.lang.lstore.LogValue
 import wvlet.lang.lstore.MemoryLogStorage
 import wvlet.uni.json.JSON
@@ -486,11 +488,21 @@ class LogCatalogConformanceTest extends UniTest:
           .flatten
       named.filter(_.startsWith("data/")).foreach(p => storage.put(p, Array(1.toByte)))
       storage.put("data/orphan.parquet", Array(1.toByte))
+      val latest = catalog.latest
+      // Every version below the latest expired, so only the latest root stays
+      RetentionRecord.update(storage)(_ =>
+        RetentionRecord(branches = Map(LogBranches.Main -> BranchFloor(catalog.head)))
+      )
       catalog.removeOrphans(now = afterGrace)
       val missing = named.filter(storage.read(_).isEmpty)
       if missing.nonEmpty then
         fail(s"${label}: garbage collection removed ${missing}")
       storage.read("data/orphan.parquet") shouldBe None
+      val reopened = LogCatalog.open(storage)
+      storage.list("root/").size shouldBe catalog.root.size
+      reopened.root.map(_.seq) shouldBe catalog.root.map(_.seq)
+      for (t, _) <- latest.tables do
+        reopened.latest.files(t).toSeq shouldBe latest.files(t).toSeq
     end for
   }
 

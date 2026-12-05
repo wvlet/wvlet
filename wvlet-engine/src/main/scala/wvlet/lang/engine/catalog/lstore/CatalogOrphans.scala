@@ -13,7 +13,9 @@
  */
 package wvlet.lang.engine.catalog.lstore
 
+import wvlet.lang.lstore.LogBranch
 import wvlet.lang.lstore.LogBranches
+import wvlet.lang.lstore.LogRootCodec
 import wvlet.lang.lstore.LogStorage
 import wvlet.uni.json.JSON.JSONLong
 import wvlet.uni.json.JSON.JSONObject
@@ -143,13 +145,11 @@ object CatalogOrphans extends LogSupport:
         false
 
   // The roots of live branches in their own folders
-  private def ownRoots(
-      branchFiles: Seq[String],
-      branches: Seq[wvlet.lang.lstore.LogBranch]
-  ): Seq[String] = branches.flatMap { b =>
-    val prefix = LogBranches.folder(b.name, b.id) + "root/"
-    branchFiles.filter(_.startsWith(prefix))
-  }
+  private def ownRoots(branchFiles: Seq[String], branches: Seq[LogBranch]): Seq[String] = branches
+    .flatMap { b =>
+      val prefix = LogBranches.folder(b.name, b.id) + "root/"
+      branchFiles.filter(_.startsWith(prefix))
+    }
 
   /**
     * The roots that stay: of each live branch, its latest root, every root at or above its floor,
@@ -159,7 +159,7 @@ object CatalogOrphans extends LogSupport:
   private def keptRoots(
       storage: LogStorage,
       live: Seq[LogCatalog],
-      branches: Seq[wvlet.lang.lstore.LogBranch],
+      branches: Seq[LogBranch],
       record: RetentionRecord,
       cutoff: Long
   ): Set[String] =
@@ -179,10 +179,9 @@ object CatalogOrphans extends LogSupport:
           }
     live
       .flatMap { b =>
-        val seqs = wvlet.lang.lstore.LogRootCodec.seqs(b.storage)
-        val key  = b.retentionKey
-        val f    = record.floorOf(key).floor
-        // The newest root older than the grace period
+        val seqs    = LogRootCodec.seqs(b.storage)
+        val key     = b.retentionKey
+        val f       = record.floorOf(key).floor
         val settled = seqs.find(s =>
           location(b.branch, s).flatMap(storage.info).exists(_.modifiedMillis < cutoff)
         )
@@ -214,7 +213,7 @@ object CatalogOrphans extends LogSupport:
   private def removeDropped(
       storage: LogStorage,
       branchFiles: Seq[String],
-      branches: Seq[wvlet.lang.lstore.LogBranch],
+      branches: Seq[LogBranch],
       cutoff: Long
   ): ((Int, Int), Long) =
     val live    = branches.map(b => LogBranches.folder(b.name, b.id)).toSet

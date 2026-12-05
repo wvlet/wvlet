@@ -91,6 +91,7 @@ class StagedChanges private (
       case None =>
         val nextOps   = ops ++ staged
         val nextConds = (conditions ++ newConditions.map(refs).filterNot(isRelative)).distinct
+        checkNotDiscarded()
         // Staged only once it is durable
         persist(nextOps, nextConds)
         ops = nextOps
@@ -220,6 +221,7 @@ class StagedChanges private (
     val result = committedSeq
       .map(CommitResult.Committed(_))
       .getOrElse {
+        checkNotDiscarded()
         catalog.commitAll(Seq(toTransaction)).head match
           case CommitResult.Conflict(reason) =>
             committedSeq.map(CommitResult.Committed(_)).getOrElse(CommitResult.Conflict(reason))
@@ -262,6 +264,17 @@ class StagedChanges private (
   private def close(): Unit =
     closed = true
     catalog.storage.delete(stagingPath)
+
+  // Garbage collection discards a changeset untouched for its grace period, and its files with it
+  private def checkNotDiscarded(): Unit =
+    if ops.nonEmpty && catalog.storage.read(stagingPath).isEmpty then
+      closed = true
+      throw StatusCode
+        .UNEXPECTED_STATE
+        .newException(
+          s"Staged changes ${txId} were discarded: they were left open longer than " +
+            "the garbage collection grace period"
+        )
 
   private def checkOpen(): Unit =
     if closed then

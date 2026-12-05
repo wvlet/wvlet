@@ -275,7 +275,7 @@ Expiry can't be undone. Reading an expired version, with `at version` or `create
 
 Some files are named by no version at all: the files of a write that failed or crashed before its commit, of a `transaction` block that was discarded, the staged changes of a block whose process stopped, the logs of dropped branches, older roots that compaction replaced, and older retention records. Expiry also removes this garbage, once it is older than a grace period of 3 days, so a write or a transaction block still running never loses its files:
 
-- Staged changes of a `transaction` block untouched for 3 days are discarded first; their files then go too.
+- Staged changes of a `transaction` block untouched for 3 days are discarded first, and their files then go too; such a block fails at its end instead of committing.
 - A dropped branch's log and roots go 3 days after the first expiry that sees the drop.
 - Of each branch's roots, the latest one and those at or above the oldest retained version stay.
 
