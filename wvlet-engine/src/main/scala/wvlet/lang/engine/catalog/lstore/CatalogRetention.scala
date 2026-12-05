@@ -36,8 +36,16 @@ case class RetentionPolicy(days: Double = 7.0, versions: Int = 1):
   def withDays(d: Double): RetentionPolicy  = copy(days = d)
   def withVersions(v: Int): RetentionPolicy = copy(versions = v)
   private[lstore] def windowMillis: Long    = (days * 24 * 3600 * 1000).toLong
-  override def toString: String             = s"${days} days, ${versions} versions"
-  private[lstore] def toJSON: JSONObject    = JSONObject(
+  // Whole days print without a fraction, the same on the JVM and Scala.js
+  override def toString: String =
+    val d =
+      if days == days.floor && days < Long.MaxValue then
+        days.toLong.toString
+      else
+        days.toString
+    s"${d} days, ${versions} versions"
+
+  private[lstore] def toJSON: JSONObject = JSONObject(
     Seq("days" -> JSONDouble(days), "versions" -> JSONLong(versions))
   )
 

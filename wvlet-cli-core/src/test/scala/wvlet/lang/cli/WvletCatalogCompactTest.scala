@@ -92,7 +92,7 @@ class WvletCatalogCompactTest extends UniTest:
     runCli("run", s"import '${db}' as d\nfrom [[2]] as t(id)\nsave to d.main.orders")
     runCli("run", s"import '${db}' as d\ncall d.set_retention(days: 0, versions: 1)")
     val out = runCli("catalog", "expire", db)
-    out shouldContain s"Expired ${db} (keeping 0.0 days, 1 versions)"
+    out shouldContain s"Expired ${db} (keeping 0 days, 1 versions)"
     out shouldContain "the oldest readable version is 2"
     out shouldContain "deleted 1 files"
     out shouldContain "orders"
