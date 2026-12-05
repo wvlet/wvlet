@@ -25,3 +25,19 @@ Find, per application and scale, the batch interval at which the incremental str
 
 - `./sbt "runnerJVM/testOnly *CdpBenchTest *CdpGenTest *CdpBenchSweep"` (the sweep is skipped without the variable).
 - Results go to the PR description and a dated section of the parent plan; raw output stays under `target/`.
+
+## Results (2026-12-05, stopped early)
+
+The sweep was stopped on spark2 to free the host. Measured: sf1 at every interval on the workload before #2857, and the CI dataset. sf1 on the #2857 workload and sf10 did not run.
+
+| sf1 interval | horizon | accepted/epoch | L0 steady ms | L1 | L1-retract | L1-lazy |
+| --- | --- | --- | --- | --- | --- | --- |
+| 24h | 7d | 110,151 | 48,593 | 11,401 | 11,332 | 11,387 |
+| 1h | 1d | 3,223 | 50,201 | 10,786 | 10,705 | 10,717 |
+| 30m | 12h | 1,544 | 49,851 | 10,588 | 10,517 | 10,619 |
+| 5m | 2h | 321 | 49,579 | 11,002 | 10,852 | 10,952 |
+| 1m | 30m | 59 | 49,629 | 11,172 | 10,901 | 11,149 |
+
+- No crossover from 1m to 24h at sf1: incremental strategies cost 0.21–0.23× of L0 at every interval, because even a 24h delta is about 1% of state.
+- Both costs are flat across intervals. L0 is bound by state size (events 19 s, identity 26 s). L1 has an 11 s floor that doesn't depend on the delta, set mostly by identity relabeling over the whole map (6 s) and the journeys. Delta-proportional identity and journeys are the next step.
+- On the 100-person CI dataset, fixed per-stage overhead dominates and L1/L0 is 1.0–1.15.
