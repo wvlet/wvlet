@@ -1,7 +1,7 @@
-epoch,events_total,arrivals_sealed,duplicates,late_events,cohort_size,waiting,converted,reminded,intents_total,profiles_total,audience_cart_email,audience_cart_recent,audience_email_reachable,audience_reachable
-1,11,5,1,0,3,3,0,0,0,8,1,4,4,7
-2,14,9,2,1,4,5,0,0,0,8,2,5,4,7
-3,14,9,2,1,1,2,1,2,2,8,0,1,4,7
-4,17,12,2,1,1,1,1,4,4,7,1,1,4,6
-5,20,15,2,1,1,1,1,4,4,6,1,1,5,5
-6,21,16,2,1,1,0,2,4,4,6,1,1,5,5
+epoch,events_total,arrivals_sealed,duplicates,late_events,cart_customers,waiting,converted,reminded,intents_total,profiles_total,audience_cart_email,audience_cart_recent,audience_email_reachable,audience_reachable,audience_entered_cart_email,audience_entered_cart_recent,audience_entered_email_reachable,audience_entered_reachable,audience_exited_cart_email,audience_exited_cart_recent,audience_exited_email_reachable,audience_exited_reachable
+1,11,5,1,0,3,3,0,0,0,8,1,4,4,7,1,4,4,7,0,0,0,0
+2,14,9,2,1,4,5,0,0,0,8,2,5,4,7,1,2,0,0,0,1,0,0
+3,14,9,2,1,1,2,1,2,2,8,0,1,4,7,0,0,0,0,2,4,0,0
+4,17,12,2,1,1,1,1,4,4,7,1,1,4,6,1,1,0,0,0,1,0,1
+5,20,15,2,1,1,1,1,4,4,6,1,1,5,5,0,0,2,0,0,0,1,1
+6,21,16,2,1,1,0,2,4,4,6,1,1,5,5,1,1,0,0,1,1,0,0
