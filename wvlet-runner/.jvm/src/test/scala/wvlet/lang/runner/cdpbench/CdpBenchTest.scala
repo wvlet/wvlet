@@ -482,10 +482,21 @@ object CdpBenchTest:
         "sealed_epoch",
         "is_late"
       ),
-    "identity_map"   -> Seq("key_type", "key_value", "node", "component_id"),
-    "cart_window"    -> Seq("key_type", "key_value", "last_sec"),
-    "cohort"         -> Seq("customer_id"),
-    "audience"       -> Seq("customer_id"),
+    "identity_map" -> Seq("key_type", "key_value", "node", "component_id"),
+    "cart_window"  -> Seq("key_type", "key_value", "last_sec"),
+    "cohort"       -> Seq("customer_id"),
+    "profiles"     ->
+      Seq(
+        "profile_id",
+        "customer_id",
+        "email",
+        "country",
+        "lifecycle_stage",
+        "email_opt_in",
+        "push_opt_in"
+      ),
+    "profile_events"   -> Seq("event_source", "profile_id", "event_id"),
+    "audience_members" -> Seq("audience", "profile_id"),
     "journey_state"  -> Seq("customer_id", "state", "entered_sec", "wait_until_sec", "exited_sec"),
     "intents"        -> Seq("epoch", "customer_id", "action"),
     "recovery_state" -> Seq("customer_id", "state", "entered_sec", "next_sec", "exited_sec"),

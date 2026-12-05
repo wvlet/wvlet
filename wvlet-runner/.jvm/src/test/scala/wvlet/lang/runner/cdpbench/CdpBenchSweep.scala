@@ -234,6 +234,8 @@ object CdpBenchSweep:
         "events"
       case f if f.startsWith("cdp_identity") =>
         "identity"
+      case f if f.startsWith("cdp_profiles") =>
+        "profiles"
       case f if f.startsWith("cdp_window") =>
         "window"
       case f =>
@@ -243,8 +245,9 @@ object CdpBenchSweep:
   val applications: Seq[String] = Seq(
     "events",
     "identity",
+    "profiles",
     "window",
-    "segments",
+    "audiences",
     "journey",
     "recovery",
     "stats"
@@ -257,6 +260,8 @@ object CdpBenchSweep:
         s.events
       case "identity" =>
         s.identity
+      case "profiles" =>
+        s.profiles
       case "window" =>
         s.window
       case "stats" if s.lazyStats =>
