@@ -161,9 +161,8 @@ class LogWarehouse(
       catch
         case NonFatal(_) =>
           Nil
-    def withPaths(fs: Seq[(FileId, PartitionRow)]): IndexedSeq[DataFile] = fs
-      .map((_, p) => p.file.copy(path = absolute(p.file.path)))
-      .toIndexedSeq
+    def withPaths(fs: Seq[(FileId, PartitionRow)]): IndexedSeq[DataFile] =
+      fs.map((_, p) => p.file.copy(path = absolute(p.file.path))).toIndexedSeq
     val files = withPaths(view.files(id))
     if files.isEmpty then
       EmptyLogTable(name, location(id), schema, keys, row.properties)
@@ -178,6 +177,8 @@ class LogWarehouse(
         row.properties,
         query = Some(p => withPaths(view.files(id, p)))
       )
+
+  end tableAt
 
   override def schemas: Seq[String] = Seq(defaultSchema)
 
@@ -663,7 +664,7 @@ class LogWarehouse(
         }
         tx.stage(Seq(SetSchema(t, row.schemaVersion, cols)))
         val schema = Schema(cols.map(c => Field(c.name, LogWarehouse.ptypeOf(c.dataType))))
-        val files = writeFiles(tx, t, schema, rows())
+        val files  = writeFiles(tx, t, schema, rows())
         tx.stage(
           Seq(RetireAll(t), filesOp(tx, t, row.schemaVersion + 1, files)),
           Seq(NoFileChangeSince(t, base))

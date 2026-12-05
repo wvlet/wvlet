@@ -36,9 +36,13 @@ object EntrySource:
           .UNEXPECTED_STATE
           .newException(s"No source to read entry file ${e.entries.path}")
 
-/** How a live file is held: an inline row, a row of an own entry file, or inherited from a parent */
+/**
+  * How a live file is held: an inline row, a row of an own entry file, or inherited from a parent
+  */
 enum FileHold:
-  case Inline, Entry, Inherited
+  case Inline,
+    Entry,
+    Inherited
 
 /**
   * The catalog's relations. `names` and `changes` are indexes for validation; the others are the
@@ -54,9 +58,9 @@ class CatalogRelations(val entrySource: EntrySource = EntrySource.none):
   val tombstones = LogRelation[(LogId, FileId), Boolean]("tombstones")
   // Entry files a clone inherited and retired as a whole
   val entryTombstones = LogRelation[(LogId, LogId), Boolean]("entry_tombstones")
-  val changes    = LogRelation[LogId, TableChange]("changes")
-  val snapshots  = LogRelation[String, SnapshotRow]("system.snapshots")
-  val commits    = LogRelation[String, CommitRow]("system.commits")
+  val changes         = LogRelation[LogId, TableChange]("changes")
+  val snapshots       = LogRelation[String, SnapshotRow]("system.snapshots")
+  val commits         = LogRelation[String, CommitRow]("system.commits")
 
 /**
   * Reads the catalog's state. The primitives are per-table lookups; [[files]] and [[columns]] add
@@ -125,16 +129,14 @@ trait CatalogReader:
     * Files a clone inherits and hasn't retired that can hold a row in `predicate` (all for an empty
     * one)
     */
-  def inheritedFiles(
-      id: LogId,
-      predicate: Seq[ColumnRange] = Nil
-  ): Seq[(FileId, PartitionRow)] = parentOf(id)
-    .map((parent, view) =>
-      view
-        .files(parent, predicate)
-        .filterNot((f, _) => tombstoned(id, f) || entriesRetired(id, f.opId))
-    )
-    .getOrElse(Seq.empty)
+  def inheritedFiles(id: LogId, predicate: Seq[ColumnRange] = Nil): Seq[(FileId, PartitionRow)] =
+    parentOf(id)
+      .map((parent, view) =>
+        view
+          .files(parent, predicate)
+          .filterNot((f, _) => tombstoned(id, f) || entriesRetired(id, f.opId))
+      )
+      .getOrElse(Seq.empty)
 
   /**
     * The live files of the table's own entry files that can hold a row in `predicate`: entry files
@@ -161,9 +163,10 @@ trait CatalogReader:
     if table(id).isEmpty then
       Seq.empty
     else
-      val inlined = ownFiles(id).filter((_, p) => CatalogSemantics.mayMatch(p.file, predicate)).toSeq
-      val held   = entryFiles(id, predicate)
-      val own    =
+      val inlined =
+        ownFiles(id).filter((_, p) => CatalogSemantics.mayMatch(p.file, predicate)).toSeq
+      val held = entryFiles(id, predicate)
+      val own  =
         if held.isEmpty then
           inlined
         else

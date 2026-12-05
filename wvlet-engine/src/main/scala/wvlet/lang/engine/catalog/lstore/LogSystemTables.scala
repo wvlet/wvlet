@@ -274,17 +274,17 @@ object LogSystemTables:
     files
       .flatMap { (t, file, stats) =>
         stats.map { s =>
-            val c = columns.get((t, s.columnId))
-            Seq(
-              t.toString,
-              file,
-              s.columnId.toLong,
-              c.map(_.name).orNull,
-              display(s.min, c.map(_.dataType)),
-              display(s.max, c.map(_.dataType)),
-              s.nulls
-            )
-          }
+          val c = columns.get((t, s.columnId))
+          Seq(
+            t.toString,
+            file,
+            s.columnId.toLong,
+            c.map(_.name).orNull,
+            display(s.min, c.map(_.dataType)),
+            display(s.max, c.map(_.dataType)),
+            s.nulls
+          )
+        }
       }
       .toSeq
 

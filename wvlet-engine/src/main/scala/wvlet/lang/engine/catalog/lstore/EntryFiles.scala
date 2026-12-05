@@ -19,6 +19,7 @@ import wvlet.lang.lstore.LogStorage
 import wvlet.lang.lstore.LogValue
 import wvlet.lang.lstore.LogValue.*
 import wvlet.uni.cloud.parquet.ColumnBatch
+import wvlet.uni.cloud.parquet.ColumnVector
 import wvlet.uni.cloud.parquet.Parquet
 import wvlet.uni.cloud.parquet.ParquetField
 import wvlet.uni.cloud.parquet.ParquetFile
@@ -122,6 +123,8 @@ object EntryFiles:
     writer.close()
     out.toByteArray
 
+  end encode
+
   // A statistic as a value of the column type `st`; unknown when it doesn't fit
   private def valueOf(v: LogValue, st: PType): Any =
     (v, st) match
@@ -142,8 +145,18 @@ object EntryFiles:
   )
 
   /** The pointer to entry file `bytes` at `path`, holding `files` */
-  def pointer(path: String, bytes: Array[Byte], columns: Seq[Int], files: Seq[DataFile]): EntryFile =
-    EntryFile(path, files.size, files.map(_.rows).sum, checksum(bytes), merge(columns, files))
+  def pointer(
+      path: String,
+      bytes: Array[Byte],
+      columns: Seq[Int],
+      files: Seq[DataFile]
+  ): EntryFile = EntryFile(
+    path,
+    files.size,
+    files.map(_.rows).sum,
+    checksum(bytes),
+    merge(columns, files)
+  )
 
   /**
     * The statistics of each column over `files`: the least min, the greatest max, and the sum of
@@ -235,15 +248,16 @@ object EntryFiles:
     val base    = ParquetReadOptions.default.withBinaryAsString(true)
     val options = rowGroupFilter(predicate, names).fold(base)(base.withRowGroupFilter)
     val offsets = f.rowGroups.scanLeft(0L)(_ + _.numRows)
-    val columns = names
-      .toSeq
-      .flatMap(n =>
-        if n.startsWith("c") && n.endsWith("_nulls") then
-          n.stripPrefix("c").stripSuffix("_nulls").toIntOption
-        else
-          None
-      )
-      .sorted
+    val columns =
+      names
+        .toSeq
+        .flatMap(n =>
+          if n.startsWith("c") && n.endsWith("_nulls") then
+            n.stripPrefix("c").stripSuffix("_nulls").toIntOption
+          else
+            None
+        )
+        .sorted
     f.selectRowGroups(options)
       .flatMap { g =>
         val b = f.readRowGroup(g, options)
@@ -274,8 +288,8 @@ object EntryFiles:
           Some(
             ColumnStats(
               id,
-              logValue(get(s"c${id}_min")),
-              logValue(get(s"c${id}_max")),
+              stat(b, s"c${id}_min", i),
+              stat(b, s"c${id}_max", i),
               long(s"c${id}_nulls")
             )
           )
@@ -286,45 +300,56 @@ object EntryFiles:
           schemaVersion
         case _ =>
           long("schema_version").toInt
-    PartitionRow(
-      DataFile(String.valueOf(get("path")), long("rows"), long("bytes"), stats),
-      version
-    )
+    PartitionRow(DataFile(String.valueOf(get("path")), long("rows"), long("bytes"), stats), version)
 
-  private def logValue(v: Any): LogValue =
-    v match
-      case x: Long =>
-        LongValue(x)
-      case x: Int =>
-        LongValue(x.toLong)
-      case x: Double =>
-        DoubleValue(x)
-      case x: String =>
-        StringValue(x)
-      case x: Boolean =>
-        BoolValue(x)
-      case _ =>
-        NullValue
+  end rowOf
+
+  // A statistic by its column's type, not the value's runtime class: on Scala.js an integral
+  // double is also an Int
+  private def stat(b: ColumnBatch, name: String, i: Int): LogValue =
+    val c = b.column(name)
+    if c.isNull(i) then
+      NullValue
+    else
+      c match
+        case v: ColumnVector.LongColumn =>
+          LongValue(v.getLong(i))
+        case v: ColumnVector.IntColumn =>
+          LongValue(v.getInt(i).toLong)
+        case v: ColumnVector.DoubleColumn =>
+          DoubleValue(v.getDouble(i))
+        case v: ColumnVector.BooleanColumn =>
+          BoolValue(v.getBoolean(i))
+        case v =>
+          v.getValue(i) match
+            case x: String =>
+              StringValue(x)
+            case _ =>
+              NullValue
 
   /**
     * The row groups that can hold an entry in `predicate`: `x >= a` keeps a group whose `x_max` can
     * be null or at least `a`, as [[CatalogSemantics.mayMatch]] keeps an entry
     */
-  private def rowGroupFilter(predicate: Seq[ColumnRange], names: Set[String]): Option[ParquetFilter] =
-    def bound(column: String, op: ParquetFilter.Op, v: LogValue): Option[ParquetFilter] =
-      Option
-        .when(names.contains(column))(v)
-        .collect {
-          case LongValue(x) =>
-            x
-          case DoubleValue(x) =>
-            x
-          case StringValue(x) =>
-            x
-          case BoolValue(x) =>
-            x
-        }
-        .map(x => ParquetFilter.Or(ParquetFilter.IsNull(column), ParquetFilter.Compare(column, op, x)))
+  private def rowGroupFilter(
+      predicate: Seq[ColumnRange],
+      names: Set[String]
+  ): Option[ParquetFilter] =
+    def bound(column: String, op: ParquetFilter.Op, v: LogValue): Option[ParquetFilter] = Option
+      .when(names.contains(column))(v)
+      .collect {
+        case LongValue(x) =>
+          x
+        case DoubleValue(x) =>
+          x
+        case StringValue(x) =>
+          x
+        case BoolValue(x) =>
+          x
+      }
+      .map(x =>
+        ParquetFilter.Or(ParquetFilter.IsNull(column), ParquetFilter.Compare(column, op, x))
+      )
     predicate
       .flatMap(r =>
         bound(s"c${r.columnId}_max", ParquetFilter.Op.GtEq, r.lo).toSeq ++

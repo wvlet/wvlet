@@ -288,7 +288,7 @@ from orders at version 120                 -- read a table as of a version
 create snapshot month_close                -- name the current version
 from orders at snapshot month_close
 create table orders_test clone orders at version 120  -- no data copied
-from system.commits                        -- also system.tables, columns, partitions, partition_stats, snapshots
+from system.commits                        -- also system.tables, columns, partitions, partition_stats, entry_files, entry_stats, snapshots
 
 import database 'data/prod'                -- name a database by path: alias prod
 create database 'scratch' as dev           -- a new database

@@ -268,12 +268,7 @@ object CatalogCodec:
         unsupported(s"file id ${other}")
 
   private def dataFile(f: DataFile): LogValue = ArrayValue(
-    Seq(
-      StringValue(f.path),
-      LongValue(f.rows),
-      LongValue(f.bytes),
-      stats(f.stats)
-    )
+    Seq(StringValue(f.path), LongValue(f.rows), LongValue(f.bytes), stats(f.stats))
   )
 
   private def stats(s: Seq[ColumnStats]): LogValue = ArrayValue(

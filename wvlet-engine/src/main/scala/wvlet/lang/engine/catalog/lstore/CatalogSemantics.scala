@@ -496,11 +496,7 @@ object CatalogSemantics:
               s"table ${id} has no schema version ${version}"
             )
             _ <- checkEntriesPath(e.path).toLeft(())
-            _ <- Either.cond(
-              e.count >= 0 && e.rows >= 0,
-              (),
-              "the entry file has a negative count"
-            )
+            _ <- Either.cond(e.count >= 0 && e.rows >= 0, (), "the entry file has a negative count")
           yield
             store.setEntries(id, LogId(seq, tx, ord), Some(EntryFileRow(e, version)))
             touch(id, files = true)

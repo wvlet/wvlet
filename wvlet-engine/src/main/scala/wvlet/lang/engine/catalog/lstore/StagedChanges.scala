@@ -149,7 +149,9 @@ class StagedChanges private (
           )
         EntryFiles
           .check(bytes, e, entriesTable(t), version, columns)
-          .foreach(reason => throw StatusCode.INVALID_ARGUMENT.newException(s"Can't stage: ${reason}"))
+          .foreach(reason =>
+            throw StatusCode.INVALID_ARGUMENT.newException(s"Can't stage: ${reason}")
+          )
       case _ =>
         ()
 
@@ -242,10 +244,9 @@ class StagedChanges private (
       close()
 
   private def restore(staged: Seq[CatalogOp], conds: Seq[CatalogCondition]): Unit =
-    applyChecked(overlayState, staged, 0)
-      .foreach(reason =>
-        throw StatusCode.UNEXPECTED_STATE.newException(s"Staged changes ${txId} fail: ${reason}")
-      )
+    applyChecked(overlayState, staged, 0).foreach(reason =>
+      throw StatusCode.UNEXPECTED_STATE.newException(s"Staged changes ${txId} fail: ${reason}")
+    )
     ops = staged.toVector
     conditions = conds.toVector
 

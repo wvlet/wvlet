@@ -70,7 +70,17 @@ class LogTable(
     if !catalogStats then
       this
     else
-      LogTable(name, location, logFiles, columns, keys, properties, catalogStats = false, all, query)
+      LogTable(
+        name,
+        location,
+        logFiles,
+        columns,
+        keys,
+        properties,
+        catalogStats = false,
+        all,
+        query
+      )
 
   private def column(name: String): Option[LogColumn] = columns.find(_.name.equalsIgnoreCase(name))
 
@@ -85,7 +95,7 @@ class LogTable(
     */
   def pruned(filter: ParquetFilter): TableSource =
     val predicate = ColumnStatistics.ranges(filter, columnOf)
-    val kept      = query.fold(allFiles.filter(CatalogSemantics.mayMatch(_, predicate)))(_(predicate))
+    val kept = query.fold(allFiles.filter(CatalogSemantics.mayMatch(_, predicate)))(_(predicate))
     if kept.map(_.path) == logFiles.map(_.path) then
       this
     else
