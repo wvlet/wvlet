@@ -234,8 +234,10 @@ object CdpBenchSweep:
         "events"
       case f if f.startsWith("cdp_identity") =>
         "identity"
-      case f if f.startsWith("cdp_profiles") =>
+      case f if f.startsWith("cdp_profile") =>
         "profiles"
+      case f if f.startsWith("cdp_activity") =>
+        "activity"
       case f if f.startsWith("cdp_window") =>
         "window"
       case f =>
@@ -246,6 +248,7 @@ object CdpBenchSweep:
     "events",
     "identity",
     "profiles",
+    "activity",
     "window",
     "audiences",
     "journey",
@@ -253,17 +256,20 @@ object CdpBenchSweep:
     "stats"
   )
 
-  /** The Flow that computes an application in a strategy */
+  /** The Flows that compute an application in a strategy, joined by `+` */
   def flowOf(s: CdpStrategy, app: String): String =
+    def names(calls: Seq[CdpFlowCall]): String = calls.mkString("+")
     app match
       case "events" =>
-        s.events
+        names(s.events)
       case "identity" =>
-        s.identity
+        names(s.identity)
       case "profiles" =>
-        s.profiles
+        names(s.profiles)
+      case "activity" =>
+        names(s.activity)
       case "window" =>
-        s.window
+        names(s.window)
       case "stats" if s.lazyStats =>
         "lazy"
       case other =>
