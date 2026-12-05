@@ -111,7 +111,8 @@ class CdpBenchTest extends UniTest:
   // Every epoch in every strategy: each agrees with the reference after each epoch, and the
   // reference matches the expected state
   private def runAndCheck(run: CdpRun, runId: String): Unit =
-    val arms = CdpStrategy.all.map(s => CdpBenchArm(s, newDbPath(runId, s.name), run))
+    val arms   = CdpStrategy.all.map(s => CdpBenchArm(s, newDbPath(runId, s.name), run))
+    val oracle = CdpOracle(run)
     try
       val ref = arms.head
       arms.head.strategy shouldBe CdpStrategy.reference
@@ -136,6 +137,9 @@ class CdpBenchTest extends UniTest:
         // Every strategy agrees with the reference after every epoch
 
         assertAgree(ref, arms.tail, e)
+        // ... and the reference agrees with the independent oracle
+        oracle.epoch(e)
+        CdpOracle.assertAgree(ref, oracle, e)
         arms.foreach(a => scores += a.identityScore(e.epoch))
 
         // ... and the reference matches the independently derived expected state
@@ -156,8 +160,18 @@ class CdpBenchTest extends UniTest:
         audienceMembers(ref) shouldBe expected("audience_members.csv", e.epoch)
         recoveryState(ref) shouldBe expectedRecovery(e.epoch)
         val s = ref.identityScore(e.epoch)
-        Seq(s.truePositivePairs, s.predictedPairs, s.truthPairs).map(_.toString) shouldBe
-          expected("identity_score.csv", e.epoch).head
+        Seq(
+          s.truePositivePairs,
+          s.predictedPairs,
+          s.truthPairs,
+          s.persons,
+          s.components,
+          s.splitPersons,
+          s.mergingComponents,
+          s.exactPersons
+        ).map(_.toString) shouldBe expected("identity_score.csv", e.epoch).head
+        // From epoch 5, c007 has merged into c003 and the partition is exact
+        s.exactPartition shouldBe (e.epoch >= 5)
       }
       intents(ref) shouldBe readCsv("tiny/expected/intents.csv")._2
       recoveryIntents(ref) shouldBe readCsv("tiny/expected/recovery_intents.csv")._2
@@ -185,6 +199,7 @@ class CdpBenchTest extends UniTest:
       info(s"cdp-bench step metrics: ${path}")
     finally
       arms.foreach(_.close())
+      oracle.close()
     end try
 
   end runAndCheck
@@ -333,17 +348,21 @@ class CdpBenchTest extends UniTest:
     withArm(runId, CdpStrategy.L0, run) { ref =>
       withArm(runId, CdpStrategy.L1Retract, run) { inc =>
         Seq(ref, inc).foreach(_.init())
-        run
-          .clock
-          .take(4)
-          .foreach { e =>
-            Seq(ref, inc).foreach { a =>
-              a.offer(e)
-              a.prep(e)
-              a.journey(e)
+        val oracle = CdpOracle(run)
+        try run
+            .clock
+            .take(4)
+            .foreach { e =>
+              Seq(ref, inc).foreach { a =>
+                a.offer(e)
+                a.prep(e)
+                a.journey(e)
+              }
+              assertAgree(ref, Seq(inc), e)
+              oracle.epoch(e)
+              CdpOracle.assertAgree(ref, oracle, e)
             }
-            assertAgree(ref, Seq(inc), e)
-          }
+        finally oracle.close()
         def t(hhmm: String): String = epochSec(s"2026-03-02 ${hhmm}:00").toString
         // c002 entered at 10:00 and opted out at 10:30, so it gets no recovery intent at 11:00
         recoveryState(ref).filter(_.head == "c002") shouldBe
@@ -391,6 +410,44 @@ class CdpBenchTest extends UniTest:
       inc.head shouldBe before
       journeyState(inc) shouldBe state
       inc.metrics.takeRight(2).map(_.status) shouldBe Seq("rejected", "rejected")
+    }
+  }
+
+  test("commit each intent once when a failed journey block is retried") {
+    withArm(newRunId("retried-journey")) { inc =>
+      inc.init()
+      clock
+        .take(3)
+        .foreach { e =>
+          inc.offer(e)
+          inc.prep(e)
+          inc.journey(e)
+        }
+      // Epoch 4 issues reminders and a recovery intent; its block fails after both journeys ran
+      val e4 = clock(3)
+      inc.offer(e4)
+      val vPrep = inc.prep(e4)
+      intercept[WvletLangException] {
+        inc.journey(e4, extraAudit = "from cdp.main.intents\ntest _.size should be 0")
+      }
+      inc.head shouldBe vPrep
+      intents(inc).filter(_.head == "4") shouldBe Seq.empty
+      recoveryIntents(inc) shouldBe Seq.empty
+
+      // The retried block commits each intent of the epoch once, in both journeys
+      inc.journey(e4) shouldBe vPrep + 1
+      intents(inc) shouldBe readCsv("tiny/expected/intents.csv")._2.filter(_.head.toInt <= 4)
+      recoveryIntents(inc) shouldBe
+        readCsv("tiny/expected/recovery_intents.csv")._2.filter(_.head.toInt <= 4)
+      Seq(intents(inc), recoveryIntents(inc)).foreach { rows =>
+        val keys = rows.map(r => (r(1), r(2)))
+        keys.distinct.size shouldBe keys.size
+      }
+      // A second retry is refused and publishes nothing
+      intercept[WvletLangException] {
+        inc.journey(e4)
+      }
+      inc.head shouldBe vPrep + 1
     }
   }
 

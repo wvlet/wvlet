@@ -188,6 +188,7 @@ class CdpGenTest extends UniTest:
     val runId    = s"gen-${System.nanoTime()}"
     val arms     = CdpStrategy.all.map(s => CdpBenchArm(s, newDbPath(runId, s.name), run))
     val ref      = arms.head
+    val oracle   = CdpOracle(run)
     try
       arms.foreach(_.init())
       run.epochs shouldBe 14
@@ -201,6 +202,8 @@ class CdpGenTest extends UniTest:
             a.journey(e)
           }
           CdpBenchTest.assertAgree(ref, arms.tail, e)
+          oracle.epoch(e)
+          CdpOracle.assertAgree(ref, oracle, e)
           arms.foreach(a => scores += a.identityScore(e.epoch))
         }
       // The run saw the stream's duplicates, late events, journey transitions, and identity links
@@ -234,6 +237,7 @@ class CdpGenTest extends UniTest:
       writeMetrics(runId, run, arms, scores.result())
     finally
       arms.foreach(_.close())
+      oracle.close()
     end try
   }
 

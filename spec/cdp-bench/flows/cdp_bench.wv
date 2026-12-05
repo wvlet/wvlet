@@ -1064,6 +1064,60 @@ model cdp_identity_score = {
   }
 }
 
+-- Measurement, not workload: identity as a partition of the mapped keys against the truth's.
+-- Cells are the (component, person) pairs of the keys; `split_persons` have keys in more than one
+-- component, `merging_components` hold keys of more than one person, and `exact_persons` have all
+-- their keys in one component that holds nothing else. Both counts are 0 for an exact partition.
+model cdp_identity_cells = {
+  from cdp.main.identity_map as m
+  | join cdp.main.truth_identities as t
+    on m.key_type = t.key_type and m.key_value = t.key_value
+  | select distinct m.component_id, t.person_id
+}
+
+model cdp_identity_person_spread = {
+  from cdp_identity_cells
+  | group by person_id
+  | agg _.count as n
+}
+
+model cdp_identity_component_spread = {
+  from cdp_identity_cells
+  | group by component_id
+  | agg _.count as n
+}
+
+model cdp_identity_partition = {
+  from cdp_identity_person_spread
+  | agg _.count as value
+  | select 'persons' as metric, value
+  concat {
+    from cdp_identity_person_spread
+    | where n > 1
+    | agg _.count as value
+    | select 'split_persons' as metric, value
+  }
+  concat {
+    from cdp_identity_component_spread
+    | agg _.count as value
+    | select 'components' as metric, value
+  }
+  concat {
+    from cdp_identity_component_spread
+    | where n > 1
+    | agg _.count as value
+    | select 'merging_components' as metric, value
+  }
+  concat {
+    from cdp_identity_cells as c
+    | join cdp_identity_person_spread as p on c.person_id = p.person_id
+    | join cdp_identity_component_spread as k on c.component_id = k.component_id
+    | where p.n = 1 and k.n = 1
+    | agg _.count as value
+    | select 'exact_persons' as metric, value
+  }
+}
+
 -- Measurement, not workload: when each intent of an epoch became due, for the journeys' reaction
 -- time. A reminder ends the reminder journey's wait; a recovery push or email ends the first wait
 -- (entry + wait) and a final email the second (next_sec, which completion keeps).
