@@ -250,8 +250,22 @@ object CdpBenchSweep:
     "stats"
   )
 
+  /** The Flow that computes an application in a strategy */
+  def flowOf(s: CdpStrategy, app: String): String =
+    app match
+      case "events" =>
+        s.events
+      case "identity" =>
+        s.identity
+      case "window" =>
+        s.window
+      case "stats" if s.lazyStats =>
+        "lazy"
+      case other =>
+        other
+
   /** Step totals in report order: `epoch` is prep + journey + lazy stats reads */
-  val stepTotals: Seq[String] = Seq("prep", "journey", "epoch")
+  val stepTotals: Seq[String] = Seq("prep step", "journey step", "epoch")
 
   private def median(xs: Seq[Double]): Option[Double] =
     if xs.isEmpty then
@@ -321,15 +335,15 @@ object CdpBenchSweep:
         )
     }
     val totals = Seq(
-      "prep" ->
+      "prep step" ->
         series(e =>
           if e == 0 then
             step("init", 0)
           else
             step("prep", e)
         ),
-      "journey" -> series(e => step("journey", e)),
-      "epoch"   ->
+      "journey step" -> series(e => step("journey", e)),
+      "epoch"        ->
         series(e =>
           if e == 0 then
             step("init", 0)
@@ -412,7 +426,9 @@ object CdpBenchSweep:
     md ++= "\n## Ratio to L0 (steady), and the crossover interval\n\n"
     md ++=
       "Crossover: the shortest interval where the strategy's steady epoch is no faster than L0's; " +
-        "`none` when it is faster at every interval run.\n\n"
+        "`none` when it is faster at every interval run; `same flow` when the strategy runs the " +
+        "reference's Flow for that application, so its ratio only shows the effect of its state's " +
+        "layout.\n\n"
     val incremental = strategies.filterNot(_.name == ref)
     md ++= s"| strategy | interval | ${columns.mkString(" | ")} |\n"
     md ++= s"|---|---|${columns.map(_ => "---").mkString("|")}|\n"
@@ -433,7 +449,9 @@ object CdpBenchSweep:
         s"| ${s.name} | **crossover** | ${columns
             .map { a =>
               val rs = ordered.flatMap(c => ratio(c, s.name, a).map(c.run.intervalSec -> _))
-              if rs.isEmpty then
+              if !stepTotals.contains(a) && flowOf(s, a) == flowOf(CdpStrategy.reference, a) then
+                "same flow"
+              else if rs.isEmpty then
                 "n/a"
               else
                 rs.find(_._2 >= 1.0).map(r => label(r._1)).getOrElse("none")
