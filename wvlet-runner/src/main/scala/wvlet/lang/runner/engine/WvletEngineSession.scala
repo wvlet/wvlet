@@ -820,8 +820,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
         case "schemas" =>
           val benchmark = BenchmarkCatalogs
             .schemaNames(c)
-            .toSeq
-            .flatten
+            .getOrElse(Nil)
             .map(s => Seq(c.toLowerCase, s))
           val all =
             connectorSchemas.map(s => Seq(catalogName, s)) ++
