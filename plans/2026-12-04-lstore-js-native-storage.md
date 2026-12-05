@@ -37,3 +37,7 @@ Lane: Standard — it puts the commit protocol (a data storage path) on two new 
 - **Hand-written POSIX bindings on Native (`link`, `fsync`, `rename`).** Duplicates what javalib already does correctly, and needs separate Windows code.
 - **Build it on uni's `FileSystem`.** No hard link or `fsync`; adding them to uni first means a uni release before this PR.
 - **Put-if-absent via `open(O_CREAT|O_EXCL)` and write in place on Node.** A crash mid-write leaves a partial log record under its final name; the link keeps the record whole.
+
+## Preferences learned
+
+- Context: where JVM+Native shared storage code lives. Chose: the existing main-only `jvm-native` folder. User chose: uni's layout (`.jvm-native` main and test, one `jvmNativeSharedSources` setting). Principle: follow the sibling project's established convention for cross-platform layout (recorded in design/platforms.md).
