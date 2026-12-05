@@ -305,7 +305,14 @@ object PartitionSets:
       bytes: Array[Byte],
       schemaVersion: Int,
       predicate: Seq[ColumnRange] = Nil
-  ): IndexedSeq[(Int, PartitionRow)] = scan(bytes, predicate)((b, i, n, columns) =>
+  ): IndexedSeq[(Int, PartitionRow)] = decode(Parquet.open(bytes), schemaVersion, predicate)
+
+  /** [[decode]] of an opened partition set */
+  def decode(
+      file: ParquetFile,
+      schemaVersion: Int,
+      predicate: Seq[ColumnRange]
+  ): IndexedSeq[(Int, PartitionRow)] = scan(file, predicate)((b, i, n, columns) =>
     n -> rowOf(b, i, columns, schemaVersion)
   )
 
@@ -316,7 +323,13 @@ object PartitionSets:
   def decodeRoot(
       bytes: Array[Byte],
       predicate: Seq[ColumnRange] = Nil
-  ): IndexedSeq[(FileId, PartitionRow)] = scan(bytes, predicate) { (b, i, _, columns) =>
+  ): IndexedSeq[(FileId, PartitionRow)] = decodeRoot(Parquet.open(bytes), predicate)
+
+  /** [[decodeRoot]] of an opened root partition set */
+  def decodeRoot(
+      file: ParquetFile,
+      predicate: Seq[ColumnRange]
+  ): IndexedSeq[(FileId, PartitionRow)] = scan(file, predicate) { (b, i, _, columns) =>
     def long(name: String): Long =
       b.column(name).getValue(i) match
         case x: Long =>
@@ -337,10 +350,9 @@ object PartitionSets:
 
   // Rows of `bytes` that can hold a row in `predicate`: `f` makes each from its batch, its index
   // there, its row number in the file, and the ids of the columns with statistics columns
-  private def scan[K](bytes: Array[Byte], predicate: Seq[ColumnRange])(
+  private def scan[K](pf: ParquetFile, predicate: Seq[ColumnRange])(
       f: (ColumnBatch, Int, Int, Seq[Int]) => (K, PartitionRow)
-  ): IndexedSeq[(K, PartitionRow)] =
-    val pf      = Parquet.open(bytes)
+  ): IndexedSeq[(K, PartitionRow)] = pf.synchronized:
     val names   = pf.schema.fields.map(_.name).toSet
     val columns =
       names
@@ -463,23 +475,41 @@ end PartitionSets
 class StoredPartitionSets(storage: LogStorage, maxCached: Int = 64) extends PartitionSetSource:
   private val sets  = RowCache[Int](maxCached)
   private val roots = RowCache[FileId](maxCached)
+  // Opened files, so a filtered read parses no footer and decodes only the row groups it needs
+  private val opened = mutable.LinkedHashMap.empty[String, ParquetFile]
 
-  private def bytes(path: String): Array[Byte] = storage
-    .read(path)
-    .getOrElse(throw StatusCode.UNEXPECTED_STATE.newException(s"Partition set ${path} is missing"))
+  private def open(path: String): ParquetFile =
+    opened.synchronized(opened.remove(path)) match
+      case Some(f) =>
+        opened.synchronized(opened(path) = f)
+        f
+      case None =>
+        val f = Parquet.open(
+          storage
+            .read(path)
+            .getOrElse(
+              throw StatusCode.UNEXPECTED_STATE.newException(s"Partition set ${path} is missing")
+            )
+        )
+        opened.synchronized {
+          if opened.size >= maxCached then
+            opened.remove(opened.head._1)
+          opened(path) = f
+        }
+        f
 
   override def rows(
       e: PartitionSetRow,
       predicate: Seq[ColumnRange]
   ): IndexedSeq[(Int, PartitionRow)] = sets.rows(e.set.path, predicate)(p =>
-    PartitionSets.decode(bytes(e.set.path), e.schemaVersion, p)
+    PartitionSets.decode(open(e.set.path), e.schemaVersion, p)
   )
 
   override def rootRows(
       set: PartitionSet,
       predicate: Seq[ColumnRange]
   ): IndexedSeq[(FileId, PartitionRow)] = roots.rows(set.path, predicate)(p =>
-    PartitionSets.decodeRoot(bytes(set.path), p)
+    PartitionSets.decodeRoot(open(set.path), p)
   )
 
 end StoredPartitionSets
