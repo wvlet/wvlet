@@ -39,6 +39,7 @@ import wvlet.lang.engine.TableWriter
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.plan.ColumnNotFound
 import wvlet.lang.engine.plan.OptimizerOptions
+import wvlet.lang.engine.catalog.BenchmarkCatalogs
 import wvlet.lang.engine.catalog.CsvSource
 import wvlet.lang.engine.catalog.EngineCatalog
 import wvlet.lang.engine.catalog.JsonSource
@@ -699,9 +700,9 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
     val rows = own.toSeq ++ attached.map((a, w) => row(a, w))
     MemTable(name, catalogsSchema, Seq(LogSystemTables.batchOf(catalogsSchema, rows)), Nil)
 
-  // `show catalogs`, `databases`, `schemas`, and `tables` list the connector's catalog and the
-  // imported databases. A Show becomes a table key `$show/<kind>/<catalog>/<schema>/<like>`, read
-  // when the statement runs (see showTable)
+  // `show catalogs`, `databases`, `schemas`, and `tables` list the connector's catalog, the
+  // imported databases, and the built-in tpch and tpcds catalogs. A Show becomes a table key
+  // `$show/<kind>/<catalog>/<schema>/<like>`, read when the statement runs (see showTable)
   import WvletEngineSession.ShowKeyPrefix
 
   private def showKey(s: Show): Option[String] =
@@ -741,7 +742,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
           parts match
             case Nil =>
               Some(("schemas", "", ""))
-            case c :: Nil if ours(c) =>
+            case c :: Nil if ours(c) || BenchmarkCatalogs.isBenchmark(c) =>
               Some(("schemas", c, ""))
             case _ =>
               None
@@ -814,12 +815,17 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
     val (schema, rows) =
       kind match
         case "catalogs" =>
-          val names = catalogName +: attached.keys.toSeq.sorted
+          val names = (catalogName +: attached.keys.toSeq.sorted) ++ BenchmarkCatalogs.catalogNames
           (str("name"), names.filter(matches).map(Seq(_)))
         case "schemas" =>
+          val benchmark = BenchmarkCatalogs
+            .schemaNames(c)
+            .toSeq
+            .flatten
+            .map(s => Seq(c.toLowerCase, s))
           val all =
             connectorSchemas.map(s => Seq(catalogName, s)) ++
-              attached.keys.toSeq.sorted.map(a => Seq(a, "main"))
+              attached.keys.toSeq.sorted.map(a => Seq(a, "main")) ++ benchmark
           (
             str("catalog", "name"),
             all.filter(r => (c.isEmpty || r.head.equalsIgnoreCase(c)) && matches(r(1)))

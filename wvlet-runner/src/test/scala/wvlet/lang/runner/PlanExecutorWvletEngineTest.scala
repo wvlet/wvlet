@@ -139,6 +139,16 @@ class PlanExecutorWvletEngineTest extends UniTest:
     t.rows.map(_("name")) shouldBe List("b", "c")
   }
 
+  test("list the built-in tpch and tpcds catalogs and their schemas") {
+    def names(q: String, col: String): List[String] =
+      tables(run(q)).last.rows.map(_(col).toString).toList
+    names("show catalogs", "name") shouldContain "tpch"
+    names("show catalogs", "name") shouldContain "tpcds"
+    names("show schemas in tpch", "name") shouldBe List("tiny", "sf1", "sf10", "sf100", "sf1000")
+    names("show schemas in tpcds", "name") shouldBe List("tiny", "sf1", "sf10")
+    names("show schemas", "catalog") shouldNotContain "tpch"
+  }
+
   // 15000 rows
   test("stop counting the rows of a displayed result") {
     val t = tables(run("from tpch.tiny.orders")).last

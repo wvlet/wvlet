@@ -61,9 +61,26 @@ object BenchmarkCatalogs:
     )
   )
 
-  private def isBenchmark(catalog: String): Boolean =
-    val c = catalog.toLowerCase
-    c == Tpch || c == Tpcds
+  /** The built-in benchmark catalog names, as `show catalogs` lists them */
+  val catalogNames: Seq[String] = Seq(Tpch, Tpcds)
+
+  /** True when `catalog` names a built-in benchmark catalog, ignoring case */
+  def isBenchmark(catalog: String): Boolean = catalogNames.contains(catalog.toLowerCase)
+
+  /**
+    * The schemas `show schemas in tpch` lists: `tiny` and the powers of ten up to the generator's
+    * largest scale factor, as Trino lists them. Other `sf<n>` names work too, unlisted
+    */
+  def schemaNames(catalog: String): Option[Seq[String]] =
+    val max =
+      catalog.toLowerCase match
+        case Tpch =>
+          Some(TpchGen.maxStreamingScaleFactor)
+        case Tpcds =>
+          Some(TpcdsGen.maxScaleFactor)
+        case _ =>
+          None
+    max.map(m => "tiny" +: Iterator.iterate(1L)(_ * 10).takeWhile(_ <= m).map(n => s"sf${n}").toSeq)
 
   /**
     * The generated table that `fullName` (`catalog.schema.table`) names, or None when it isn't a

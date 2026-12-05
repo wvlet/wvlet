@@ -19,6 +19,8 @@ The schema picks the size: `tiny` is scale factor 0.01, and `sf<n>` is scale fac
 | `tpch` | 8 | `tiny`, up to `sf1000` | `show tables in tpch.tiny` |
 | `tpcds` | 24 | `tiny`, up to `sf10` | `show tables in tpcds.tiny` |
 
+`show catalogs` lists `tpch` and `tpcds`, and `show schemas in tpch` lists `tiny` and the powers of ten up to the largest size (`sf1`, `sf10`, ...). Other sizes such as `sf0.1` or `sf3` work too, without being listed.
+
 :::note
 The rows are generated with the benchmarks' table structures and sizes, but not their reference values, so query answers differ from the official ones. For benchmarks, generate Parquet files with DuckDB's `dbgen` or `dsdgen` and [register them](wvlet-engine-tables.md#name-your-tables).
 :::

@@ -207,7 +207,7 @@ The rule: `import` gives a name, `use` switches to a name that exists, and versi
 - `use` takes an explicit kind: `use database prod`, `use connector c`, `use schema s`, `use branch b`, or `use device gpu`. The short form `use prod` works too. `use database nope` fails with `CATALOG_NOT_FOUND` when no database is imported as `nope`.
 - `import` and `use` take no version. A database has no version of its own: read a table of it at a version with `from prod.main.orders at version 120`.
 - An alias can't be a connector name of the profile, a device (`gpu`, `cpu`), another catalog (`system`, `tpch`, `tpcds`, the connector's own catalog), or a schema of the connector. `import` and `create database` report an error, and you choose another alias with `as`. `create schema` likewise refuses the name of an imported database.
-- `show databases` (or `show catalogs`) lists the connector's catalog and the imported databases, `show schemas` their schemas, and `show tables in prod` a database's tables. After `use prod`, `show tables` lists prod's tables.
+- `show databases` (or `show catalogs`) lists the connector's catalog, the imported databases, and the built-in `tpch` and `tpcds` catalogs, `show schemas` the schemas of the connector's catalog and the imported databases (`show schemas in tpch` lists the [sample data](wvlet-engine-sample-data.md) sizes), and `show tables in prod` a database's tables. After `use prod`, `show tables` lists prod's tables.
 - A write goes to one database: a single statement or `transaction` block never writes to two. Saving to an alias that isn't imported is an error.
 
 ## Which engine runs what
