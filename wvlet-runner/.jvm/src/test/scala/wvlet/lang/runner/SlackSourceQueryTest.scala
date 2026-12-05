@@ -235,8 +235,7 @@ class SlackSourceQueryTest
   }
 
   test("should compact an L-Store database imported while DuckDB is active") {
-    val path =
-      s"target/engine-warehouse/${System.nanoTime()}-${scala.util.Random.nextInt(1000000)}"
+    val path = s"target/engine-warehouse/${System.nanoTime()}-${scala.util.Random.nextInt(1000000)}"
     run(s"create database '${path}' as lake")
     val tsv = run("call lake.compact()\nselect connector, tool, status, content").toTSV
     tsv shouldContain "lake\tcompact\tok"

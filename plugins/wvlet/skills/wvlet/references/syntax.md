@@ -288,7 +288,8 @@ from orders at version 120                 -- read a table as of a version
 create snapshot month_close                -- name the current version
 from orders at snapshot month_close
 create table orders_test clone orders at version 120  -- no data copied
-from system.commits                        -- also system.tables, columns, partitions, partition_stats, partition_sets, partition_set_stats, snapshots
+from system.commits                        -- also system.tables, columns, partitions, partition_stats, partition_sets, partition_set_stats, snapshots, roots
+call compact()                             -- compact the current database now (call prod.compact() for an imported one)
 
 import database 'data/prod'                -- name a database by path: alias prod
 create database 'scratch' as dev           -- a new database
@@ -329,7 +330,12 @@ Statements in the block read its own writes. A conflicting concurrent commit re-
 `at`, `version`, `snapshot`, `database`, `device`, `branch`, and `transaction` stay usable as column and
 table names. SQL files read a version with `FOR VERSION AS OF 120`. `wvlet build` commits all
 models at one version, and a failed build publishes none. `from system.catalogs` lists imported
-databases and `from system.branches` the branches. L-Store runs on the JVM CLI with local folders
+databases and `from system.branches` the branches. A database compacts its file statistics by
+itself after writes; `call compact()` (or `call prod.compact()`, or `wvlet catalog compact <path>`)
+does it now, returns one row whose `content` is `{"root":<version>,"tables":[...]}`, changes no
+query result, and can't run in a `transaction` block; `from system.roots` lists what the root
+holds. `call q.p()` calls procedure `p` of database `q` when `q` is an imported database, else
+tool `p` of connector `q`. L-Store runs on the JVM CLI with local folders
 only. Guide: https://wvlet.org/wvlet/docs/engines/wvlet-engine-lstore
 
 ## Reserved keywords

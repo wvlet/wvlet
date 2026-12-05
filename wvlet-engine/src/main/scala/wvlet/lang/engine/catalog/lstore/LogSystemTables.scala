@@ -215,8 +215,20 @@ object LogSystemTables:
       (id, tr) <- r.tables.toSeq.sortBy(_._1)
       s        <- tr.sets
     yield
-      val state = if s.live then "live" else "history"
-      Seq(r.seq, id.toString, names.get(id).orNull, s.set.path, state, s.set.count.toLong, s.set.rows)
+      val state =
+        if s.live then
+          "live"
+        else
+          "history"
+      Seq(
+        r.seq,
+        id.toString,
+        names.get(id).orNull,
+        s.set.path,
+        state,
+        s.set.count.toLong,
+        s.set.rows
+      )
 
   private def rowsOf(view: CatalogReader, id: LogId): Long = view.files(id).map(_._2.file.rows).sum
 

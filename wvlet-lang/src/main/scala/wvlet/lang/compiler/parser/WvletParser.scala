@@ -433,8 +433,8 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
     * content), so it can be followed by query operators or test statements like a regular query
     */
   def callToolStatement(): LogicalPlan = node {
-    val t     = consume(WvletToken.CALL)
-    val first = identifier()
+    val t                     = consume(WvletToken.CALL)
+    val first                 = identifier()
     val (qualifier, toolName) =
       scanner.lookAhead().token match
         case WvletToken.DOT =>

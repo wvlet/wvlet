@@ -79,6 +79,8 @@ object WvletCatalogCompactCommand:
     )
     header + TableRows(relationType, rows, rows.size).toPrettyBox() + "\n"
 
+  end compact
+
 end WvletCatalogCompactCommand
 
 /** The `wvlet catalog` group of the npm and Native CLIs: `compact` only */

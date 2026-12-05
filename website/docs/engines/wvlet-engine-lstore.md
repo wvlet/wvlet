@@ -91,7 +91,7 @@ In SQL files, write `FOR VERSION AS OF`:
 select * from orders FOR VERSION AS OF 120
 ```
 
-To find a version, read the database's own catalog. `tables`, `columns`, `partitions`, `partition_stats`, `partition_sets`, `partition_set_stats`, `snapshots`, and `commits` take `at version` too; `catalogs` and `branches` always show the session's current state:
+To find a version, read the database's own catalog. `tables`, `columns`, `partitions`, `partition_stats`, `partition_sets`, `partition_set_stats`, `snapshots`, and `commits` take `at version` too; `catalogs`, `branches`, and `roots` always show the current state:
 
 | Table | Lists |
 | --- | --- |
@@ -105,6 +105,7 @@ To find a version, read the database's own catalog. `tables`, `columns`, `partit
 | `system.snapshots` | Named snapshots |
 | `system.catalogs` | Imported databases, with their path, version, and whether each is current |
 | `system.branches` | Branches (also `show branches`) |
+| `system.roots` | Partition sets of the latest root, which [compaction](#compaction) writes: `root_version`, table, `path`, `state` (`live` or `history`), `files`, and `rows` |
 
 ```wvlet
 from system.commits
@@ -236,6 +237,17 @@ where column_name = 'order_date'
 Files written before the database kept statistics are always read.
 
 A statement whose data files would take more than 64 KB of catalog rows lists them in a partition set, a Parquet file under `partition_sets/` in the database folder, instead of one catalog row per file. The catalog keeps the min and max over each partition set, so a filter skips whole partition sets without reading them. `system.partitions` lists the data files either way. As a database grows by many small writes, it moves the statistics of older files into Parquet files under `partition_sets/`, named by a file under `root/`, so the catalog stays small in memory; this changes no query result and isn't a version.
+
+### Compaction
+
+A database compacts by itself after a write once the statistics written since the last root take more than 4 MB of the log. To compact now, for example after a bulk load or before handing a database to readers, call `compact` on the database:
+
+```wvlet
+call compact()          -- the current database (after use prod)
+call prod.compact()     -- an imported database
+```
+
+The result is one row whose `content` names the root's version and the tables it rewrote, such as `{"root":120,"tables":["orders"]}`; calling it again with no new writes rewrites nothing. After `use branch`, it compacts that branch. It can't run inside a `transaction` block. From the shell, `wvlet catalog compact <database path>` does the same and prints the root. `from system.roots` shows what the latest root holds; the other `system.*` tables look the same before and after compaction, since it changes no query result.
 
 ## Limits
 

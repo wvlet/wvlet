@@ -5,8 +5,8 @@ import wvlet.lang.api.WvletLangException
 import wvlet.uni.test.UniTest
 
 /**
-  * The npm and Native `wvlet` name the JVM CLI for its commands (`server`, `flow`, `catalog import`,
-  * `catalog diff`) and for what `install` installs
+  * The npm and Native `wvlet` name the JVM CLI for its commands (`server`, `flow`,
+  * `catalog import`, `catalog diff`) and for what `install` installs
   */
 class JvmOnlyCommandTest extends UniTest:
 

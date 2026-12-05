@@ -1170,6 +1170,8 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
     val compaction = w.compactNow()
     List(w.alias.getOrElse(catalogName), name, "ok", compaction.toJSON)
 
+  end callProcedure
+
   /**
     * Runs the catalog procedures a query calls (`call compact()`, `call <database>.compact()`) and
     * replaces each with its one-row result. Calls of a connector's tools stay

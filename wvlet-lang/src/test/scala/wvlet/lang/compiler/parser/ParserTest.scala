@@ -109,9 +109,8 @@ class ParserTest extends UniTest:
   }
 
   test("should print call statements with and without a qualifier") {
-    def print(q: String): String = WvletGenerator()
-      .print(ParserPhase.parseOnly(CompilationUnit.fromWvletString(q)))
-      .trim
+    def print(q: String): String =
+      WvletGenerator().print(ParserPhase.parseOnly(CompilationUnit.fromWvletString(q))).trim
     print("call compact()") shouldBe "call compact()"
     print("call prod.compact()") shouldBe "call prod.compact()"
   }

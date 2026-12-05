@@ -29,7 +29,8 @@ class LogCompactCallTest extends UniTest:
       e.query("from [[1, 'a']] as t(id, name)\nsave to prod.main.orders")
       e.query("from [[1]] as t(id)\nsave to prod.main.users")
       body(e)
-    finally e.close()
+    finally
+      e.close()
 
   private def call(e: WvletEmbed, q: String): Seq[Any] =
     val rows = e.query(s"${q}\nselect connector, tool, status, content").rows
@@ -40,7 +41,8 @@ class LogCompactCallTest extends UniTest:
     withProd { e =>
       val Seq(db, tool, status, content: String) = call(e, "call prod.compact()"): @unchecked
       (db, tool, status) shouldBe ("prod", "compact", "ok")
-      content shouldMatch { case s if s.startsWith("{\"root\":") =>
+      content shouldMatch {
+        case s if s.startsWith("{\"root\":") =>
       }
       content shouldContain "\"tables\":[\"orders\",\"users\"]"
       // No new writes: the same root, nothing rewritten
@@ -54,9 +56,8 @@ class LogCompactCallTest extends UniTest:
     withProd { e =>
       e.query("from prod.system.roots").rows shouldBe Nil
       call(e, "call prod.compact()")
-      val rows = e
-        .query("from prod.system.roots\nselect name, state, files, `rows`\norder by name")
-        .rows
+      val rows =
+        e.query("from prod.system.roots\nselect name, state, files, `rows`\norder by name").rows
       rows shouldBe Seq(Seq("orders", "live", 1L, 1L), Seq("users", "live", 1L, 1L))
       // The root changes no other relation
       e.query("from prod.system.partitions\nagg _.count").rows shouldBe Seq(Seq(2L))
@@ -90,7 +91,8 @@ class LogCompactCallTest extends UniTest:
     try
       val err = intercept[WvletLangException](e.query("call compact()"))
       err.getMessage shouldContain "not supported by catalog"
-    finally e.close()
+    finally
+      e.close()
   }
 
   test("reject an unknown procedure, arguments, and a call inside a transaction block") {

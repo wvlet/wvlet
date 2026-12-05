@@ -623,60 +623,62 @@ class QueryExecutor(
 
     // The result row of tool `toolName` of profile connector `connectorName`
     def callConnectorTool(ct: CallTool, connectorName: String, toolName: String): List[String] =
-        val config        = defaultProfile
-          .connectors
-          .find(_.name == connectorName)
-          .getOrElse(
-            throw StatusCode
-              .INVALID_ARGUMENT
-              .newException(
-                if WvletEngineSession.procedures.contains(toolName.toLowerCase) then
-                  s"${toolName} is not supported by catalog ${connectorName}: only an L-Store " +
-                    "database imported on the wvlet engine has it"
-                else
-                  s"Connector '${connectorName}' is not found in profile '${defaultProfile.name}'",
-                ct.sourceLocation(using context)
-              )
-          )
-        val target = dbConnectorProvider.getConnector(config)
-        if !target.tools.exists(_.name == toolName) then
+      val config = defaultProfile
+        .connectors
+        .find(_.name == connectorName)
+        .getOrElse(
           throw StatusCode
             .INVALID_ARGUMENT
             .newException(
-              s"Connector '${connectorName}' has no tool '${toolName}' (available: ${target
-                  .tools
-                  .map(_.name)
-                  .mkString(", ")})",
+              if WvletEngineSession.procedures.contains(toolName.toLowerCase) then
+                s"${toolName} is not supported by catalog ${connectorName}: only an L-Store " +
+                  "database imported on the wvlet engine has it"
+              else
+                s"Connector '${connectorName}' is not found in profile '${defaultProfile.name}'"
+              ,
               ct.sourceLocation(using context)
             )
-        val args = ct
-          .args
-          .map { arg =>
-            val name = arg
-              .name
-              .getOrElse(
-                throw StatusCode
-                  .INVALID_ARGUMENT
-                  .newException(
-                    s"Tool arguments must be named, e.g. ${toolName}(channel: '#general')",
-                    ct.sourceLocation(using context)
-                  )
-              )
-            name.name -> jsonArgValue(toolName, arg.value)
-          }
-        val result = target.invoke(toolName, JSON.JSONObject(args))
-        val status =
-          if result.isError then
-            "error"
-          else
-            "ok"
-        val content =
-          result.content match
-            case s: JSON.JSONString =>
-              s.v
-            case other =>
-              other.toJSON
-        List(connectorName, toolName, status, content)
+        )
+      val target = dbConnectorProvider.getConnector(config)
+      if !target.tools.exists(_.name == toolName) then
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(
+            s"Connector '${connectorName}' has no tool '${toolName}' (available: ${target
+                .tools
+                .map(_.name)
+                .mkString(", ")})",
+            ct.sourceLocation(using context)
+          )
+      val args = ct
+        .args
+        .map { arg =>
+          val name = arg
+            .name
+            .getOrElse(
+              throw StatusCode
+                .INVALID_ARGUMENT
+                .newException(
+                  s"Tool arguments must be named, e.g. ${toolName}(channel: '#general')",
+                  ct.sourceLocation(using context)
+                )
+            )
+          name.name -> jsonArgValue(toolName, arg.value)
+        }
+      val result = target.invoke(toolName, JSON.JSONObject(args))
+      val status =
+        if result.isError then
+          "error"
+        else
+          "ok"
+      val content =
+        result.content match
+          case s: JSON.JSONString =>
+            s.v
+          case other =>
+            other.toJSON
+      List(connectorName, toolName, status, content)
+    end callConnectorTool
 
     q.transformUp { case ct: CallTool =>
         val row =
