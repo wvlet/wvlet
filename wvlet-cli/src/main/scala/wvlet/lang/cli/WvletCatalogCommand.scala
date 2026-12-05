@@ -80,7 +80,7 @@ class WvletCatalogCommand(opts: WvletCliGlobalOption)
   @command(description = "Show the usage of catalog commands", isDefault = true)
   def help: Unit = info(
     "Usage: wvlet catalog (import|diff) [--profile p] [--catalog c] [--schema s], " +
-      "or wvlet catalog (compact|check|expire) <database path>"
+      "or wvlet catalog (compact|check|expire|remove-orphans) <database path>"
   )
 
   private def handleError[U](body: => U): U =

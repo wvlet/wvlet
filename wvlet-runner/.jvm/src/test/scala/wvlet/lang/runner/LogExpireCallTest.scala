@@ -67,6 +67,18 @@ class LogExpireCallTest extends UniTest:
     }
   }
 
+  test("remove garbage with call remove_orphans() and report it from call expire()") {
+    withProd { (e, root) =>
+      // A data file written before a crash, too recent to be garbage yet
+      Files.write(Paths.get(root, "data", "crashed.parquet"), Array[Byte](1))
+      call(e, "call prod.remove_orphans()") shouldBe
+        """{"orphan_files":0,"orphan_bytes":0,"staging":0,"branches":0}"""
+      call(e, "call prod.expire()") shouldContain "\"orphan_files\":0"
+      dataFiles(root) shouldBe 6
+      e.query("from prod.daily").rows shouldBe Seq(Seq(5L))
+    }
+  }
+
   test("fail a read below the floor with VERSION_EXPIRED and mark expired versions") {
     withProd { (e, _) =>
       call(e, "call prod.set_retention(days: 0, versions: 1)")

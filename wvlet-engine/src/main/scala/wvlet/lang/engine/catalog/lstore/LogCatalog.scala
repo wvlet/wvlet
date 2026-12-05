@@ -201,6 +201,15 @@ class LogCatalog private (
       now: Long = System.currentTimeMillis()
   ): Expiry = expireLock.synchronized(CatalogExpiry.expire(this, policy, now))
 
+  /**
+    * Deletes the garbage of the database older than `graceMillis`: files nothing names, stale
+    * staged changesets, and dropped branches' logs and roots ([[CatalogOrphans]]). Not a commit
+    */
+  def removeOrphans(
+      now: Long = System.currentTimeMillis(),
+      graceMillis: Long = CatalogOrphans.DefaultGraceMillis
+  ): Orphans = expireLock.synchronized(CatalogOrphans.remove(this, now, graceMillis))
+
   // One expiry pass at a time per catalog
   private val expireLock = Object()
 

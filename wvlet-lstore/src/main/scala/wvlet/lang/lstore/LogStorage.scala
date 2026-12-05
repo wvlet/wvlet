@@ -37,10 +37,22 @@ trait LogStorage:
   /** Writes `path`, replacing it. For segments and entry files only, never for `log/` or `root/` */
   def put(path: String, bytes: Array[Byte]): Unit
 
-  /** Removes `path` when it exists. Like [[put]], never for `log/` or `root/` */
+  /**
+    * Removes `path` when it exists. Like [[put]], never for `log/` or `root/`, except for the
+    * garbage collection of a dropped branch's log and of superseded roots
+    */
   def delete(path: String): Unit
 
+  /**
+    * The size and last modification time of `path`, or None when nothing is there or the storage
+    * can't tell. Garbage collection deletes only files whose time it knows
+    */
+  def info(path: String): Option[LogFileInfo] = None
+
 end LogStorage
+
+/** The size of a stored file and when it was last written, in epoch milliseconds */
+case class LogFileInfo(size: Long, modifiedMillis: Long)
 
 object LogStorage:
   /** Log names are fixed width so that listing order is seq order */

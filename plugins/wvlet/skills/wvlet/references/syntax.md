@@ -293,6 +293,7 @@ call compact()                             -- compact the current database now (
 call check()                               -- check the log, data files, and roots (status ok or failed)
 call set_retention(days: 30, versions: 5)  -- keep 30 days of versions (table: 'events' for one table)
 call expire()                              -- delete files no retained version reads (also automatic after writes)
+call remove_orphans()                      -- delete garbage older than 3 days: failed writes, stale staging, dropped branches
 
 import database 'data/prod'                -- name a database by path: alias prod
 create database 'scratch' as dev           -- a new database
@@ -342,7 +343,9 @@ file's size and CRC32, partition sets, and roots, and returns `status` `ok` or `
 report; a read of a truncated or missing data file fails with `CORRUPTED_DATA_FILE`. Versions older than the retention window (7 days, at least the latest version) expire:
 `call expire()` (or `wvlet catalog expire <path>`) deletes the files no retained version, snapshot,
 or branch reads, and reading an expired version fails with `VERSION_EXPIRED`; `show versions` marks
-them `expired`. `call q.p()` calls procedure `p` of database `q` when `q` is an imported database, else
+them `expired`. Expiry also removes garbage older than 3 days (files of failed or discarded writes,
+stale staged changes, dropped branches' logs, superseded roots); `call remove_orphans()` (or
+`wvlet catalog remove-orphans <path>`) does only that. `call q.p()` calls procedure `p` of database `q` when `q` is an imported database, else
 tool `p` of connector `q`. L-Store runs on every CLI (JVM, npm,
 native) with local folders only, not in the browser playground. Guide: https://wvlet.org/wvlet/docs/engines/wvlet-engine-lstore
 

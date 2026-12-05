@@ -162,6 +162,11 @@ class FaultyLogStorage(underlying: LogStorage, plan: FaultPlan) extends LogStora
     beforeCall(StorageCall.List, prefix)
     underlying.list(prefix, after, limit)
 
+  /** Faults as a [[read]] does */
+  override def info(path: String): Option[LogFileInfo] =
+    beforeCall(StorageCall.Read, path)
+    underlying.info(path)
+
   override def putIfAbsent(path: String, bytes: Array[Byte]): Boolean =
     val copy = bytes.clone()
     write(

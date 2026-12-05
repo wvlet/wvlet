@@ -16,6 +16,7 @@ package wvlet.lang.engine.catalog
 import wvlet.lang.engine.catalog.lstore.BranchFloor
 import wvlet.lang.engine.catalog.lstore.CatalogExpiry
 import wvlet.lang.engine.catalog.lstore.CatalogOp
+import wvlet.lang.engine.catalog.lstore.CatalogOrphans
 import wvlet.lang.engine.catalog.lstore.CatalogRoots
 import wvlet.lang.engine.catalog.lstore.CatalogSemantics
 import wvlet.lang.engine.catalog.lstore.ColumnRange
@@ -23,11 +24,13 @@ import wvlet.lang.engine.catalog.lstore.ColumnStats
 import wvlet.lang.engine.catalog.lstore.ColumnDef
 import wvlet.lang.engine.catalog.lstore.DataFile
 import wvlet.lang.engine.catalog.lstore.PartitionSets
+import wvlet.lang.engine.catalog.lstore.RetentionRecord
 import wvlet.lang.engine.catalog.lstore.FileId
 import wvlet.lang.engine.catalog.lstore.LogCatalog
 import wvlet.lang.engine.catalog.lstore.LogId
 import wvlet.lang.engine.vector.PType
 import wvlet.lang.lstore.CommitResult
+import wvlet.lang.lstore.LogBranches
 import wvlet.lang.lstore.LogValue
 import wvlet.lang.lstore.MemoryLogStorage
 import wvlet.uni.json.JSON
@@ -460,6 +463,46 @@ class LogCatalogConformanceTest extends UniTest:
               s"gives ${wantFiles} and ${wantSets}"
           )
       end for
+    end for
+  }
+
+  test("should never remove a file a model run names as garbage") {
+    val afterGrace = System.currentTimeMillis() + 4 * CatalogOrphans.DefaultGraceMillis
+    val sets       = section("partitionSets")
+    for (c, index) <- sets.zipWithIndex do
+      val label   = s"partition set case ${index} (${str(c("name"))})"
+      val ops     = arr(c("ops")).map(obj)
+      val results = runPartitionSets(ops, pointers = true, compactEach = true)
+      val catalog = lastCatalog
+      val storage = catalog.database
+      // The data files and partition sets of each operation the run accepted, as the run names them
+      val named =
+        ops
+          .zip(rootRuns)
+          .zip(results.map(_._1))
+          .collect { case ((op, seq), true) =>
+            val n    = op.get("files").map(num).getOrElse(0L)
+            val sets = storage.list("partition_sets/").filter(_.endsWith(s"/${seq}.parquet"))
+            (0L until n).map(i => s"data/${seq}-${i}.parquet") ++ sets
+          }
+          .flatten
+      named.filter(_.startsWith("data/")).foreach(p => storage.put(p, Array(1.toByte)))
+      storage.put("data/orphan.parquet", Array(1.toByte))
+      val latest = catalog.latest
+      // Every version below the latest expired, so only the latest root stays
+      RetentionRecord.update(storage)(_ =>
+        RetentionRecord(branches = Map(LogBranches.Main -> BranchFloor(catalog.head)))
+      )
+      catalog.removeOrphans(now = afterGrace)
+      val missing = named.filter(storage.read(_).isEmpty)
+      if missing.nonEmpty then
+        fail(s"${label}: garbage collection removed ${missing}")
+      storage.read("data/orphan.parquet") shouldBe None
+      val reopened = LogCatalog.open(storage)
+      storage.list("root/").size shouldBe catalog.root.size
+      reopened.root.map(_.seq) shouldBe catalog.root.map(_.seq)
+      for (t, _) <- latest.tables do
+        reopened.latest.files(t).toSeq shouldBe latest.files(t).toSeq
     end for
   }
 

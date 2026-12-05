@@ -1131,7 +1131,8 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
   /**
     * Runs procedure `call [<database>.]<name>(...)` of a database's catalog: of database
     * `qualifier`, or the current database. Returns the result row's (connector, tool, status,
-    * content), the shape of [[CallTool.resultType]]. L-Store implements `compact` and `check`
+    * content), the shape of [[CallTool.resultType]]. L-Store implements
+    * [[WvletEngineSession.procedures]]
     */
   def callProcedure(c: CallTool)(using ctx: Context): List[String] =
     val name = c.toolName.fullName
@@ -1188,6 +1189,8 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
             )
           case "expire" =>
             List(db, name, "ok", w.expireNow().toJSON)
+          case "remove_orphans" =>
+            List(db, name, "ok", w.removeOrphansNow().toJSON)
           case _ =>
             List(db, name, "ok", w.compactNow().toJSON)
 
@@ -1844,7 +1847,7 @@ end WvletEngineSession
 object WvletEngineSession:
 
   /** The procedures of the L-Store catalog, run with `call [<database>.]<name>()` */
-  val procedures: Seq[String] = Seq("compact", "check", "expire", "set_retention")
+  val procedures: Seq[String] = Seq("compact", "check", "expire", "remove_orphans", "set_retention")
 
   /** The table key prefix of `show catalogs` / `schemas` / `tables` listings */
   private val ShowKeyPrefix = "$show/"

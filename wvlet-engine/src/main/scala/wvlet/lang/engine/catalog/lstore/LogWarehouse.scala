@@ -564,6 +564,19 @@ class LogWarehouse(
     c.expire()
 
   /**
+    * Deletes the garbage of the database older than the grace period (`call remove_orphans()`):
+    * files nothing names, stale staged changesets, and dropped branches' logs and roots
+    */
+  def removeOrphansNow(): Orphans =
+    if inTransaction then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          "remove_orphans can't run inside a transaction block: call it after the block"
+        )
+    catalog.removeOrphans()
+
+  /**
     * Sets the retention policy (`call set_retention(...)`): of the database, or of table `key` as
     * table properties, which is a commit. Unset fields keep their current value. Returns the policy
     */
