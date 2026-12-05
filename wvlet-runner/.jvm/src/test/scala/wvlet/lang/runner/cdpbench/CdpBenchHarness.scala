@@ -280,18 +280,20 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
   private val provider       = ConnectorProvider(workEnv)
   private val executor       = QueryExecutor(provider, profile, workEnv)
   private lazy val connector = executor.getConnector(engine)
-  private val compiler       =
+  private lazy val catalog   = ConnectorCatalogs.catalogOf(
+    connector,
+    engine,
+    WvletEngineSession.defaultCatalogName(engine).getOrElse("memory"),
+    "main"
+  )
+
+  // A compiler per statement: a compiler's global context keeps every unit it compiled, so one
+  // compiler for a whole run grows until the heap runs out
+  private def newCompiler: Compiler =
     val c = Compiler(
       CompilerOptions(sourceFolders = Nil, workEnv = workEnv, dbType = engine.dbType)
     )
-    c.setDefaultCatalog(
-      ConnectorCatalogs.catalogOf(
-        connector,
-        engine,
-        WvletEngineSession.defaultCatalogName(engine).getOrElse("memory"),
-        "main"
-      )
-    )
+    c.setDefaultCatalog(catalog)
     c
 
   /** Metrics of the steps run so far, in order */
@@ -313,7 +315,7 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
   def execute(statements: String): (Seq[QueryResult], Double, Double) =
     val unit = CompilationUnit.fromWvletString(s"${flowsText}\n${statements}")
     val t0   = System.nanoTime()
-    val res  = compiler.compileSingleUnit(unit)
+    val res  = newCompiler.compileSingleUnit(unit)
     if res.hasFailures then
       throw res.failureException
     val t1     = System.nanoTime()
