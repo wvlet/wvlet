@@ -140,6 +140,16 @@ class CdpBenchTest extends UniTest:
         components(ref) shouldBe expectedIdentity(e.epoch)
         profiles(ref) shouldBe expectedProfiles(e.epoch)
         profileEvents(ref) shouldBe expected("profile_events.csv", e.epoch)
+        profileActivity(ref) shouldBe expected("profile_activity.csv", e.epoch)
+        // Every audience has a statistics row, an empty one too
+        val audienceStats = ref.stats(e).map(_._1).filter(_.startsWith("audience_"))
+        audienceStats shouldBe
+          Seq(
+            "audience_cart_email",
+            "audience_cart_recent",
+            "audience_email_reachable",
+            "audience_reachable"
+          )
         audienceMembers(ref) shouldBe expected("audience_members.csv", e.epoch)
         recoveryState(ref) shouldBe expectedRecovery(e.epoch)
         val s = ref.identityScore(e.epoch)
@@ -395,6 +405,15 @@ object CdpBenchTest:
       Seq(s, p, rows.map(_(2)).sorted.mkString(" "))
     }
 
+  /** Recent activity as (profile id, its event ids from the latest, joined by spaces) */
+  def profileActivity(a: CdpBenchArm): Seq[Seq[String]] = text(
+    a.rows("""from cdp.main.profile_activity
+        |select profile_id, recency, event_id""".stripMargin)
+  ).groupBy(_(0))
+    .toSeq
+    .sortBy(_._1)
+    .map((p, rows) => Seq(p, rows.sortBy(_(1).toInt).map(_(2)).mkString(" ")))
+
   def audienceMembers(a: CdpBenchArm): Seq[Seq[String]] = text(
     a.rows(
       "from cdp.main.audience_members\nselect audience, profile_id\norder by audience, profile_id"
@@ -442,6 +461,7 @@ object CdpBenchTest:
     "cohort"           -> cohort(a),
     "profiles"         -> profiles(a),
     "profile_events"   -> profileEvents(a),
+    "profile_activity" -> profileActivity(a),
     "audience_members" -> audienceMembers(a),
     "journey_state"    -> journeyState(a),
     "intents"          -> intents(a),

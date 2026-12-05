@@ -26,6 +26,7 @@ import wvlet.lang.runner.FlowExecutor
 import wvlet.lang.runner.FlowRunStore
 import wvlet.lang.runner.PlanResult
 import wvlet.lang.runner.QueryExecutor
+import wvlet.lang.runner.QueryExecutorConfig
 import wvlet.lang.runner.QueryResult
 import wvlet.lang.runner.QueryResultList
 import wvlet.lang.runner.TableRows
@@ -52,8 +53,9 @@ case class CdpEpoch(epoch: Int, prevCutoff: Long, cutoff: Long)
   * What a cdp-bench run reads and how it runs: a dataset folder (`customers.csv`,
   * `snapshot_events.csv`, `stream_events.csv`) named by `fixtureId`, a clock of `epochs` batches of
   * `intervalSec` from `origin`, and the policy parameters of the workload: the cart window, the
-  * journeys' wait, and the frequency cap (at most `capCount` intents per customer in `capSec`).
-  * Every value is recorded with the run's metrics.
+  * journeys' wait, the frequency cap (at most `capCount` intents per customer in `capSec`), and the
+  * number of recent events kept per profile (`recentN`). Every value is recorded with the run's
+  * metrics.
   */
 case class CdpRun(
     fixtureId: String,
@@ -64,7 +66,8 @@ case class CdpRun(
     windowSec: Long,
     waitSec: Long,
     capSec: Long,
-    capCount: Int
+    capCount: Int,
+    recentN: Int
 ):
   /** The clock: epoch `b` seals the arrivals in (origin + (b-1) interval, origin + b interval] */
   def clock: Seq[CdpEpoch] =
@@ -80,22 +83,64 @@ case class CdpRun(
   def withWaitSec(sec: Long): CdpRun          = copy(waitSec = sec)
   def withCapSec(sec: Long): CdpRun           = copy(capSec = sec)
   def withCapCount(n: Int): CdpRun            = copy(capCount = n)
+  def withRecentN(n: Int): CdpRun             = copy(recentN = n)
+
+  /**
+    * The values a strategy's flows take by parameter name in epoch `e`: the epoch and its cutoffs,
+    * and the policy parameters. Init runs with epoch 0, whose cutoffs are the origin
+    */
+  def values(e: CdpEpoch): Map[String, Any] = Map(
+    "epoch"       -> e.epoch,
+    "prev_cutoff" -> e.prevCutoff,
+    "cutoff"      -> e.cutoff,
+    "window_sec"  -> windowSec,
+    "wait_sec"    -> waitSec,
+    "cap_sec"     -> capSec,
+    "cap_count"   -> capCount,
+    "recent_n"    -> recentN
+  )
+
+end CdpRun
 
 /**
-  * A named way to compute the cdp-bench applications: the Flows that fill each step. Every strategy
-  * computes the same tables and is checked against the reference ([[CdpStrategy.L0]]) after every
-  * epoch.
+  * One flow a strategy runs, and the run values it takes as arguments, by parameter name: `epoch`,
+  * `prev_cutoff`, `cutoff`, and the policy parameters of [[CdpRun.values]]
+  */
+case class CdpFlowCall(name: String, params: Seq[String] = Nil):
+  /** The call with its arguments bound from `values` */
+  def bind(values: Map[String, Any]): String =
+    if params.isEmpty then
+      name
+    else
+      params
+        .map { p =>
+          val v = values.getOrElse(
+            p,
+            throw StatusCode.INVALID_ARGUMENT.newException(s"${name} takes unknown value ${p}")
+          )
+          s"${p} = ${v}"
+        }
+        .mkString(s"${name}(", ", ", ")")
+
+  override def toString: String = name
+
+/**
+  * A named way to compute the cdp-bench applications: the Flows that fill each step, in order.
+  * Every strategy computes the same tables and is checked against the reference
+  * ([[CdpStrategy.L0]]) after every epoch.
   *
   * @param initFlows
   *   flows run once after `cdp_init`, to build the strategy's maintained state
   * @param events
-  *   the flow that accepts an epoch's arrivals into the shared event table
+  *   the flows that accept an epoch's arrivals into the shared event table
   * @param identity
-  *   the flow that maintains the identity map
+  *   the flows that maintain the identity map
   * @param profiles
-  *   the flow that maintains the unified profiles and profile events
+  *   the flows that maintain the unified profiles and profile events
+  * @param activity
+  *   the flows that maintain each profile's recent activity
   * @param window
-  *   the flow that maintains the cart window
+  *   the flows that maintain the cart window
   * @param lazyStats
   *   statistics are computed when read instead of appended in every journey step
   */
@@ -103,42 +148,65 @@ case class CdpStrategy(
     name: String,
     level: String,
     description: String,
-    initFlows: Seq[String],
-    events: String,
-    identity: String,
-    profiles: String,
-    window: String,
+    initFlows: Seq[CdpFlowCall],
+    events: Seq[CdpFlowCall],
+    identity: Seq[CdpFlowCall],
+    profiles: Seq[CdpFlowCall],
+    activity: Seq[CdpFlowCall],
+    window: Seq[CdpFlowCall],
     lazyStats: Boolean
-)
+):
+  /** The flows of every epoch's prep, in order */
+  def prepFlows: Seq[CdpFlowCall] = events ++ identity ++ profiles ++ activity ++ window
 
 object CdpStrategy:
+  private def call(name: String, params: String*): CdpFlowCall = CdpFlowCall(name, params)
+
+  private val eventParams = Seq("epoch", "prev_cutoff", "cutoff")
+  private val assemble    = call("cdp_profiles_assemble")
+
+  /** Profiles, profile events, and recent activity rebuilt for every component */
+  private val profilesFull = Seq(
+    call("cdp_profile_scope_full"),
+    assemble,
+    call("cdp_profiles_full")
+  )
+
+  private val activityFull = Seq(call("cdp_activity_full", "recent_n"))
+
   /** Full recompute of every stateless application from all inputs at the cutoff: the reference */
   val L0: CdpStrategy = CdpStrategy(
     name = "L0",
     level = "L0",
     description = "full recompute",
     initFlows = Nil,
-    events = "cdp_events_full",
-    identity = "cdp_identity_full",
-    profiles = "cdp_profiles_full",
-    window = "cdp_window_scan",
+    events = Seq(call("cdp_events_full", eventParams*)),
+    identity = Seq(call("cdp_identity_full")),
+    profiles = profilesFull,
+    activity = activityFull,
+    window = Seq(call("cdp_window_scan", "cutoff", "window_sec")),
     lazyStats = false
   )
 
   /**
     * Hand-written incremental Flows: deduplicate by key lookup, relabel only the identity
-    * components an epoch touches, recompute only the profiles it touches, and scan the shared
-    * events of the window
+    * components an epoch touches, recompute only the profiles and recent activity it touches, and
+    * scan the shared events of the window
     */
   val L1: CdpStrategy = CdpStrategy(
     name = "L1",
     level = "L1",
-    description = "incremental events, identity, and profiles, window by scan",
-    initFlows = Seq("cdp_identity_full", "cdp_profiles_full"),
-    events = "cdp_events_incremental",
-    identity = "cdp_identity_incremental",
-    profiles = "cdp_profiles_incremental",
-    window = "cdp_window_scan",
+    description = "incremental events, identity, profiles, and activity, window by scan",
+    initFlows = Seq(call("cdp_identity_full")) ++ profilesFull ++ activityFull,
+    events = Seq(call("cdp_events_incremental", eventParams*)),
+    identity = Seq(call("cdp_identity_incremental")),
+    profiles = Seq(
+      call("cdp_profile_scope_incremental", "prev_cutoff", "cutoff"),
+      assemble,
+      call("cdp_profiles_incremental")
+    ),
+    activity = Seq(call("cdp_activity_incremental", "recent_n")),
+    window = Seq(call("cdp_window_scan", "cutoff", "window_sec")),
     lazyStats = false
   )
 
@@ -146,8 +214,8 @@ object CdpStrategy:
   val L1Retract: CdpStrategy = L1.copy(
     name = "L1-retract",
     description = "L1 with the cart window maintained by retraction",
-    initFlows = Seq("cdp_identity_full", "cdp_profiles_full", "cdp_window_init"),
-    window = "cdp_window_retract"
+    initFlows = L1.initFlows :+ call("cdp_window_init"),
+    window = Seq(call("cdp_window_retract", "cutoff", "window_sec"))
   )
 
   /** L1 with statistics computed on read instead of in every epoch */
@@ -276,9 +344,16 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
   // The store QueryExecutor writes flow runs to
   private val runStore = FlowRunStore.forWorkEnv(workEnv)
 
-  private val engine         = profile.defaultEngine
-  private val provider       = ConnectorProvider(workEnv)
-  private val executor       = QueryExecutor(provider, profile, workEnv)
+  private val engine   = profile.defaultEngine
+  private val provider = ConnectorProvider(workEnv)
+  // Readers compare whole tables, so the last query returns every row, not a preview
+  private val executor = QueryExecutor(
+    provider,
+    profile,
+    workEnv,
+    QueryExecutorConfig().withFinalQueryAllRows(true)
+  )
+
   private lazy val connector = executor.getConnector(engine)
   private lazy val catalog   = ConnectorCatalogs.catalogOf(
     connector,
@@ -333,7 +408,13 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
       t
     }
     .lastOption
-    .map(_.rows.map(_.values.toSeq))
+    .map { t =>
+      if t.isTruncated then
+        throw StatusCode
+          .UNEXPECTED_STATE
+          .newException(s"query result truncated at ${t.totalRows} rows")
+      t.rows.map(_.values.toSeq)
+    }
     .getOrElse(Seq.empty)
 
   private def step(epoch: Int, name: String)(statements: String): Seq[QueryResult] =
@@ -435,7 +516,7 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
         |  from '${dataFile(s"${run.dataDir}/truth", "identities").toAbsolutePath}'
         |    save to cdp.main.raw_truth_identities
         |  from '${clockFile}' save to cdp.main.clock
-        |  ${("cdp_init" +: strategy.initFlows).map(flowSucceeds).mkString("\n  ")}
+        |  ${calls(CdpFlowCall("cdp_init") +: strategy.initFlows, initEpoch)}
         |}""".stripMargin)
 
   /** The source simulator lands the epoch's arrivals; not part of the measured workload */
@@ -450,21 +531,12 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
     * refused by the batch-progress check, so its writes are discarded
     */
   def prep(e: CdpEpoch, extraAudit: String = ""): Long =
-    step(e.epoch, "prep")(
-      s"""transaction {
+    step(e.epoch, "prep")(s"""transaction {
         |  from cdp.main.batch_progress
         |  where epoch = ${e.epoch} and phase = 'prepared'
         |  test _.size should be 0
         |
-        |  ${flowSucceeds(
-          s"${strategy.events}(epoch = ${e.epoch}, prev_cutoff = ${e.prevCutoff}, cutoff = ${e
-              .cutoff})"
-        )}
-        |  ${flowSucceeds(strategy.identity)}
-        |  ${flowSucceeds(profilesCall(e))}
-        |  ${flowSucceeds(
-          s"${strategy.window}(cutoff = ${e.cutoff}, window_sec = ${run.windowSec})"
-        )}
+        |  ${calls(strategy.prepFlows, e)}
         |  ${flowSucceeds("cdp_audiences")}
         |  ${flowSucceeds(progress(e, "prepared"))}
         |
@@ -494,18 +566,32 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
         |  agg _.count as n
         |  where n > 1
         |  test _.size should be 0
+        |
+        |  from cdp.main.profile_activity
+        |  group by profile_id, event_id
+        |  agg _.count as n
+        |  where n > 1
+        |  test _.size should be 0
+        |
+        |  from cdp.main.profile_activity
+        |  group by profile_id
+        |  agg _.count as n
+        |  where n > ${run.recentN}
+        |  test _.size should be 0
         |  ${extraAudit}
-        |}""".stripMargin
-    )
+        |}""".stripMargin)
     head
 
   end prep
 
-  private def profilesCall(e: CdpEpoch): String =
-    if strategy.profiles == CdpStrategy.L1.profiles then
-      s"${strategy.profiles}(prev_cutoff = ${e.prevCutoff}, cutoff = ${e.cutoff})"
-    else
-      strategy.profiles
+  private def initEpoch: CdpEpoch =
+    val origin = run.origin.toEpochSecond(ZoneOffset.UTC)
+    CdpEpoch(0, origin, origin)
+
+  /** Each flow call bound to the run values of epoch `e`, with its success audit */
+  private def calls(flows: Seq[CdpFlowCall], e: CdpEpoch): String =
+    val values = run.values(e)
+    flows.map(f => flowSucceeds(f.bind(values))).mkString("\n  ")
 
   /**
     * Run the journeys of one prepared epoch, and its statistics unless the strategy computes them
@@ -693,7 +779,8 @@ object CdpBenchArm:
     windowSec = 60 * 60,
     waitSec = 60 * 60,
     capSec = 60 * 60,
-    capCount = 1
+    capCount = 1,
+    recentN = 3
   )
 
   /**
@@ -730,7 +817,8 @@ object CdpBenchArm:
       windowSec = windowSec,
       waitSec = waitSec,
       capSec = capSec.getOrElse(waitSec),
-      capCount = 1
+      capCount = 1,
+      recentN = 3
     )
 
   end generatedRun
@@ -755,6 +843,7 @@ object CdpBenchArm:
       flows: Seq[CdpFlowMetric] = Nil,
       states: Seq[CdpStateMetric] = Nil
   ): Path =
+    def names(calls: Seq[CdpFlowCall]): String = calls.mkString("+")
     val p = Paths.get("target", "cdp-bench", runId, "metrics.tsv")
     Files.createDirectories(p.getParent)
     Files.writeString(
@@ -770,13 +859,17 @@ object CdpBenchArm:
         "wait_sec"     -> run.waitSec,
         "cap_sec"      -> run.capSec,
         "cap_count"    -> run.capCount,
+        "recent_n"     -> run.recentN,
         "reference"    -> CdpStrategy.reference.name,
         "strategies"   -> strategies.map(_.name).mkString(",")
       ).map((k, v) => s"${k}\t${v}").mkString("", "\n", "\n") +
         strategies
           .map(s =>
-            s"strategy.${s.name}\t${s.level}: ${s.description} (events ${s.events}, identity ${s
-                .identity}, profiles ${s.profiles}, window ${s.window}, stats ${
+            s"strategy.${s.name}\t${s.level}: ${s.description} (events ${names(
+                s.events
+              )}, identity ${names(s.identity)}, profiles ${names(s.profiles)}, activity ${names(
+                s.activity
+              )}, window ${names(s.window)}, stats ${
                 if s.lazyStats then
                   "lazy"
                 else
