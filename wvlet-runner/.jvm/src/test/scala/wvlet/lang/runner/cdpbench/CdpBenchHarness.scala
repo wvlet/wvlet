@@ -291,16 +291,26 @@ case class CdpStateMetric(
 )
 
 /**
-  * Identity scores of one epoch: unordered key pairs in one component and one person, in one
-  * component, and of one person, over the keys of the identity map
+  * Identity scores of one epoch over the keys of the identity map that the truth knows: unordered
+  * key pairs in one component and one person, in one component, and of one person; and the
+  * predicted partition against the truth's: persons and components, persons split across
+  * components, components merging persons, and persons whose keys are exactly one component
   */
 case class CdpIdentityScore(
     strategy: String,
     epoch: Int,
     truePositivePairs: Long,
     predictedPairs: Long,
-    truthPairs: Long
+    truthPairs: Long,
+    persons: Long = 0,
+    components: Long = 0,
+    splitPersons: Long = 0,
+    mergingComponents: Long = 0,
+    exactPersons: Long = 0
 ):
+  /** The predicted partition equals the truth's over the mapped keys */
+  def exactPartition: Boolean = splitPersons == 0 && mergingComponents == 0
+
   def precision: Double =
     if predictedPairs == 0 then
       1.0
@@ -318,6 +328,8 @@ case class CdpIdentityScore(
       0.0
     else
       2 * precision * recall / (precision + recall)
+
+end CdpIdentityScore
 
 /**
   * Drives the cdp-bench Flows of `spec/cdp-bench/flows` over one L-Store database for one strategy
@@ -687,6 +699,12 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
         |  where n > 1
         |  test _.size should be 0
         |
+        |  from cdp.main.recovery_intents
+        |  group by customer_id, action
+        |  agg _.count as n
+        |  where n > 1
+        |  test _.size should be 0
+        |
         |  from cdp.main.journey_state
         |  group by customer_id
         |  agg _.count as n
@@ -833,18 +851,25 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
         rows(s"from cdp.main.stats\nwhere epoch = ${e.epoch}\nselect metric, value")
     values.map(r => r(0).toString -> r(1).toString.toLong).sortBy(_._1)
 
-  /** Pairwise identity scores of the current identity map against the hidden truth */
+  /** Pairwise and partition identity scores of the current identity map against the hidden truth */
   def identityScore(epoch: Int): CdpIdentityScore =
-    val m =
-      rows("from cdp_identity_score\nselect metric, pairs")
-        .map(r => r(0).toString -> r(1).toString.toDouble.toLong / 2)
+    def metrics(model: String, column: String): Map[String, Long] =
+      rows(s"from ${model}\nselect metric, ${column}")
+        .map(r => r(0).toString -> r(1).toString.toDouble.toLong)
         .toMap
+    val m = metrics("cdp_identity_score", "pairs").map((k, v) => k -> v / 2)
+    val p = metrics("cdp_identity_partition", "value")
     CdpIdentityScore(
       arm,
       epoch,
       m.getOrElse("true_positive_pairs", 0L),
       m.getOrElse("predicted_pairs", 0L),
-      m.getOrElse("truth_pairs", 0L)
+      m.getOrElse("truth_pairs", 0L),
+      p.getOrElse("persons", 0L),
+      p.getOrElse("components", 0L),
+      p.getOrElse("split_persons", 0L),
+      p.getOrElse("merging_components", 0L),
+      p.getOrElse("exact_persons", 0L)
     )
 
   override def close(): Unit =
@@ -1079,10 +1104,15 @@ object CdpBenchArm:
     Files.writeString(
       p.resolveSibling("scores.tsv"),
       (
-        "strategy\tepoch\ttrue_positive_pairs\tpredicted_pairs\ttruth_pairs\tprecision\trecall\tf1" +:
+        Seq(
+          "strategy\tepoch\ttrue_positive_pairs\tpredicted_pairs\ttruth_pairs\tprecision\trecall\tf1",
+          "persons\tcomponents\tsplit_persons\tmerging_components\texact_persons\texact_partition"
+        ).mkString("\t") +:
           scores.map(s =>
             f"${s.strategy}\t${s.epoch}\t${s.truePositivePairs}\t${s.predictedPairs}\t${s
-                .truthPairs}\t${s.precision}%.4f\t${s.recall}%.4f\t${s.f1}%.4f"
+                .truthPairs}\t${s.precision}%.4f\t${s.recall}%.4f\t${s.f1}%.4f\t${s.persons}\t${s
+                .components}\t${s.splitPersons}\t${s.mergingComponents}\t${s.exactPersons}\t${s
+                .exactPartition}"
           )
       ).mkString("", "\n", "\n")
     )
