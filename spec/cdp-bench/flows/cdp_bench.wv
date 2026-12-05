@@ -1,14 +1,16 @@
--- cdp-bench: cohort -> two-stage journey with a timed wait -> statistics.
--- See spec/cdp-bench/README.md for the dataset schema, policies, and the epoch protocol.
--- Every flow reads and writes the L-Store database imported as `cdp`. The driver loads a
--- dataset's files into the raw_* tables and the clock, then runs each epoch's prep and journey
--- flows inside `transaction { … }` blocks, so each step publishes its tables at one version.
--- Times are UTC epoch seconds; cutoff, window, and wait arguments are seconds too.
+-- cdp-bench: events -> identity -> cart window -> cohort and audience -> journeys -> statistics.
+-- See spec/cdp-bench/README.md for the dataset schema, policies, strategies, and the epoch
+-- protocol. Every flow reads and writes the L-Store database imported as `cdp`. The driver loads
+-- a dataset's files into the raw_* tables and the clock, then runs each epoch's prep flows in one
+-- `transaction { … }` block and its journey flows in another, so each step publishes its tables
+-- at one version. A strategy picks one flow per application; every strategy computes the same
+-- tables. Times are UTC epoch seconds; cutoff, window, wait, and cap arguments are seconds too.
 
 -- Normalize the loaded dataset: the snapshot becomes the accepted events, and the stream
 -- becomes the upstream backlog that cdp_offer lands batch by batch
 flow cdp_init = {
   stage customers_src = from cdp.main.raw_customers
+  stage truth_src = from cdp.main.raw_truth_identities
   stage snapshot_norm = from cdp.main.raw_snapshot_events
     | select event_id, anonymous_id, customer_id, session_id, source, event_type, product_id,
         amount, currency, event_time.to_timestamp.to_unixtime as event_sec,
@@ -25,17 +27,26 @@ flow cdp_init = {
   stage empty_state = from [['', '', 0, 0, 0]]
       as t(customer_id, state, entered_sec, wait_until_sec, exited_sec)
     | where false
+  stage empty_recovery = from [['', '', 0, 0, 0]]
+      as t(customer_id, state, entered_sec, next_sec, exited_sec)
+    | where false
   stage empty_intents = from [[0, '', '']] as t(epoch, customer_id, action)
+    | where false
+  stage empty_recovery_intents = from [[0, '', '', '']] as t(epoch, customer_id, action, status)
     | where false
   stage empty_progress = from [[0, 0, '']] as t(epoch, cutoff_sec, phase)
     | where false
   stage save_customers = from customers_src save to cdp.main.customers
+  stage save_truth = from truth_src save to cdp.main.truth_identities
   stage save_snapshot = from snapshot_norm save to cdp.main.snapshot_events
   stage save_source = from stream_norm save to cdp.main.source_stream
   stage save_events = from init_events save to cdp.main.events
   stage save_landing = from empty_landing save to cdp.main.landing
   stage save_state = from empty_state save to cdp.main.journey_state
+  stage save_recovery = from empty_recovery save to cdp.main.recovery_state
   stage save_intents = from empty_intents save to cdp.main.intents
+  stage save_recovery_intents = from empty_recovery_intents
+    save to cdp.main.recovery_intents
   stage save_progress = from empty_progress save to cdp.main.batch_progress
 }
 
@@ -47,10 +58,13 @@ flow cdp_offer(prev_cutoff: long, cutoff: long) = {
   stage land = from arrivals append to cdp.main.landing
 }
 
--- Incremental prep of one sealed epoch: dedupe the epoch's arrivals against accepted events,
--- append only new events, and recompute the cohort: known customers with an add_to_cart in
--- (cutoff - window_sec, cutoff]. Anonymous events count as events but not for the cohort.
-flow cdp_prep_incremental(epoch: int, prev_cutoff: long, cutoff: long, window_sec: long) = {
+-- ---------------------------------------------------------------------------------------------
+-- Events: the shared deduplicated event table, and the events the epoch accepted
+-- ---------------------------------------------------------------------------------------------
+
+-- L1: dedupe the epoch's arrivals against accepted events with a key lookup and append only the
+-- new events
+flow cdp_events_incremental(epoch: int, prev_cutoff: long, cutoff: long) = {
   stage batch = from cdp.main.landing
     | where arrival_sec > prev_cutoff and arrival_sec <= cutoff
   stage batch_distinct = from batch
@@ -67,29 +81,14 @@ flow cdp_prep_incremental(epoch: int, prev_cutoff: long, cutoff: long, window_se
     | select b.event_id, b.anonymous_id, b.customer_id, b.session_id, b.source, b.event_type,
         b.product_id, b.amount, b.currency, b.event_sec, b.arrival_sec,
         epoch as sealed_epoch, b.event_sec <= prev_cutoff as is_late
-  stage window_old = from cdp.main.events
-    | where event_type = 'add_to_cart' and customer_id is not null
-        and event_sec > cutoff - window_sec and event_sec <= cutoff
-    | select customer_id
-  stage window_new = from accepted
-    | where event_type = 'add_to_cart' and customer_id is not null
-        and event_sec > cutoff - window_sec and event_sec <= cutoff
-    | select customer_id
-  stage members = merge window_old, window_new
-    | select distinct customer_id
   stage publish_events = from accepted
     append to cdp.main.events
-    depends on known, window_old
-  stage publish_cohort = from members save to cdp.main.cohort
-  stage progress = from [[0]] as t(x)
-    | select epoch as epoch, cutoff as cutoff_sec, 'prepared' as phase
-  stage publish_progress = from progress
-    append to cdp.main.batch_progress
+    depends on known
+  stage publish_batch = from accepted save to cdp.main.batch_accepted
 }
 
--- Full-recompute reference of the same epoch: rebuild events and the cohort from the snapshot
--- and every arrival sealed so far. It keeps its own journey state in its own database.
-flow cdp_prep_full(epoch: int, prev_cutoff: long, cutoff: long, window_sec: long) = {
+-- L0: rebuild the events from the snapshot and every arrival sealed so far
+flow cdp_events_full(epoch: int, prev_cutoff: long, cutoff: long) = {
   stage arrivals = from cdp.main.landing
     | where arrival_sec <= cutoff
   stage first_arrivals = from arrivals
@@ -108,22 +107,280 @@ flow cdp_prep_full(epoch: int, prev_cutoff: long, cutoff: long, window_sec: long
     | select event_id, anonymous_id, customer_id, session_id, source, event_type, product_id,
         amount, currency, event_sec, arrival_sec, 0 as sealed_epoch, false as is_late
   stage all_events = merge snapshot, stream_accepted
-  stage members = from all_events
-    | where event_type = 'add_to_cart' and customer_id is not null
-        and event_sec > cutoff - window_sec and event_sec <= cutoff
-    | select distinct customer_id
   stage publish_events = from all_events save to cdp.main.events
-  stage publish_cohort = from members save to cdp.main.cohort
-  stage progress = from [[0]] as t(x)
-    | select epoch as epoch, cutoff as cutoff_sec, 'prepared' as phase
-  stage publish_progress = from progress
-    append to cdp.main.batch_progress
+  stage publish_batch = from stream_accepted
+    | where sealed_epoch = epoch
+    save to cdp.main.batch_accepted
 }
 
--- The journey consumes the committed prepared input of one epoch (logical cutoff `cutoff`).
--- Stage 1 waits wait_sec after entry; when the wait expires, stage 2 branches: a purchase
--- after entry converts, otherwise the customer is reminded once (a mock activation intent).
--- Customers enter once; leaving the cohort doesn't remove a customer from the journey.
+-- ---------------------------------------------------------------------------------------------
+-- Identity: a graph of typed keys, `c:` customer id, `d:` device (anonymous) id, `e:` email,
+-- `p:` phone. Edges link a customer to its email and phone (CRM) and a device to the customer it
+-- was seen with (events). A component is named by its smallest node, so a component with a
+-- customer is named `c:<customer_id>`. Components come from min-label propagation over a fixed
+-- number of rounds; identity_conflicts lists the edges whose ends still disagree and must be empty.
+-- ---------------------------------------------------------------------------------------------
+
+model cdp_identity_nodes = {
+  from cdp.main.customers
+  | select 'customer_id' as key_type, customer_id as key_value, 'c:' + customer_id as node
+  concat {
+    from cdp.main.customers
+    | where email is not null
+    | select 'email' as key_type, email as key_value, 'e:' + email as node
+  }
+  concat {
+    from cdp.main.customers
+    | where phone is not null
+    | select 'phone' as key_type, phone as key_value, 'p:' + phone as node
+  }
+  concat {
+    from cdp.main.events
+    | where anonymous_id is not null
+    | select distinct 'anonymous_id' as key_type, anonymous_id as key_value,
+        'd:' + anonymous_id as node
+  }
+}
+
+-- Both directions of every edge
+model cdp_identity_edges = {
+  from cdp.main.customers
+  | where email is not null
+  | select 'c:' + customer_id as src, 'e:' + email as dst
+  concat {
+    from cdp.main.customers
+    | where phone is not null
+    | select 'c:' + customer_id as src, 'p:' + phone as dst
+  }
+  concat {
+    from cdp.main.events
+    | where anonymous_id is not null and customer_id is not null
+    | select distinct 'd:' + anonymous_id as src, 'c:' + customer_id as dst
+  }
+  concat {
+    from cdp.main.events
+    | where anonymous_id is not null and customer_id is not null
+    | select distinct 'c:' + customer_id as src, 'd:' + anonymous_id as dst
+  }
+  concat {
+    from cdp.main.customers
+    | where email is not null
+    | select 'e:' + email as src, 'c:' + customer_id as dst
+  }
+  concat {
+    from cdp.main.customers
+    | where phone is not null
+    | select 'p:' + phone as src, 'c:' + customer_id as dst
+  }
+}
+
+-- L0 (and the initial map of L1): components of the whole graph at the cutoff
+flow cdp_identity_full = {
+  stage nodes = from cdp_identity_nodes
+  stage edges = from cdp_identity_edges
+  stage label0 = from nodes
+    | select node, node as label
+  stage cand1 = from edges as e
+    | join label0 as l on e.dst = l.node
+    | select e.src as node, l.label
+  stage label1 = merge label0, cand1
+    | group by node
+    | agg label.min as label
+  stage cand2 = from edges as e
+    | join label1 as l on e.dst = l.node
+    | select e.src as node, l.label
+  stage label2 = merge label1, cand2
+    | group by node
+    | agg label.min as label
+  stage cand3 = from edges as e
+    | join label2 as l on e.dst = l.node
+    | select e.src as node, l.label
+  stage label3 = merge label2, cand3
+    | group by node
+    | agg label.min as label
+  stage cand4 = from edges as e
+    | join label3 as l on e.dst = l.node
+    | select e.src as node, l.label
+  stage label4 = merge label3, cand4
+    | group by node
+    | agg label.min as label
+  stage conflicts = from edges as e
+    | join label4 as a on e.src = a.node
+    | join label4 as b on e.dst = b.node
+    | where a.label != b.label
+    | select e.src, e.dst
+  stage id_map = from nodes as n
+    | join label4 as l on n.node = l.node
+    | select n.key_type, n.key_value, n.node, l.label as component_id
+  stage publish_map = from id_map save to cdp.main.identity_map
+  stage publish_conflicts = from conflicts save to cdp.main.identity_conflicts
+}
+
+-- L1: only the components touched by the epoch's new device links change. Propagate over a graph
+-- whose nodes are the touched components, then relabel their keys.
+flow cdp_identity_incremental = {
+  stage prior = from cdp.main.identity_map
+  stage batch = from cdp.main.batch_accepted
+  stage seen_nodes = from batch
+    | where anonymous_id is not null
+    | select distinct 'anonymous_id' as key_type, anonymous_id as key_value,
+        'd:' + anonymous_id as node
+  stage new_nodes = from seen_nodes as s
+    | left join prior as p on s.node = p.node
+    | where p.node is null
+    | select s.key_type, s.key_value, s.node, s.node as component_id
+  stage current_map = merge prior, new_nodes
+  stage new_links = from batch
+    | where anonymous_id is not null and customer_id is not null
+    | select distinct 'd:' + anonymous_id as a, 'c:' + customer_id as b
+  -- The links between components that the epoch adds, both directions
+  stage comp_links = from new_links as l
+    | join current_map as x on l.a = x.node
+    | join current_map as y on l.b = y.node
+    | where x.component_id != y.component_id
+    | select distinct x.component_id as src, y.component_id as dst
+  stage comp_links_back = from comp_links
+    | select dst as src, src as dst
+  stage comp_edges = merge comp_links, comp_links_back
+  stage label0 = from comp_edges
+    | select distinct src as node, src as label
+  stage cand1 = from comp_edges as e
+    | join label0 as l on e.dst = l.node
+    | select e.src as node, l.label
+  stage label1 = merge label0, cand1
+    | group by node
+    | agg label.min as label
+  stage cand2 = from comp_edges as e
+    | join label1 as l on e.dst = l.node
+    | select e.src as node, l.label
+  stage label2 = merge label1, cand2
+    | group by node
+    | agg label.min as label
+  stage cand3 = from comp_edges as e
+    | join label2 as l on e.dst = l.node
+    | select e.src as node, l.label
+  stage label3 = merge label2, cand3
+    | group by node
+    | agg label.min as label
+  stage cand4 = from comp_edges as e
+    | join label3 as l on e.dst = l.node
+    | select e.src as node, l.label
+  stage label4 = merge label3, cand4
+    | group by node
+    | agg label.min as label
+  stage conflicts = from comp_edges as e
+    | join label4 as a on e.src = a.node
+    | join label4 as b on e.dst = b.node
+    | where a.label != b.label
+    | select e.src, e.dst
+  stage next_map = from current_map as m
+    | left join label4 as l on m.component_id = l.node
+    | select m.key_type, m.key_value, m.node,
+        if l.label is null then m.component_id else l.label as component_id
+  stage publish_map = from next_map save to cdp.main.identity_map
+  stage publish_conflicts = from conflicts save to cdp.main.identity_conflicts
+}
+
+-- The customer of each linked device: devices in a component named by a customer
+model cdp_device_customers = {
+  from cdp.main.identity_map
+  | where key_type = 'anonymous_id' and component_id.starts_with('c:')
+  | select key_value as anonymous_id, component_id.substring(3) as customer_id
+}
+
+-- Customers who unsubscribed from email by the cutoff (every accepted event is at or before it)
+model cdp_unsubscribed = {
+  from cdp.main.events
+  | where event_type = 'email_unsubscribe' and customer_id is not null
+  | select distinct customer_id
+}
+
+-- ---------------------------------------------------------------------------------------------
+-- Cart window: the latest add_to_cart in (cutoff - window_sec, cutoff] per key (a customer id,
+-- or the device id of an anonymous cart)
+-- ---------------------------------------------------------------------------------------------
+
+-- Recompute: scan the shared events in the window
+flow cdp_window_scan(cutoff: long, window_sec: long) = {
+  stage carts = from cdp.main.events
+    | where event_type = 'add_to_cart' and event_sec > cutoff - window_sec and event_sec <= cutoff
+        and (customer_id is not null or anonymous_id is not null)
+    | select if customer_id is null then 'anonymous_id' else 'customer_id' as key_type,
+        if customer_id is null then anonymous_id else customer_id as key_value, event_sec
+  stage latest = from carts
+    | group by key_type, key_value
+    | agg event_sec.max as last_sec
+  stage publish_window = from latest save to cdp.main.cart_window
+}
+
+-- Retraction: upsert the epoch's carts into the maintained window, then retract keys whose
+-- latest cart slid out of it
+flow cdp_window_retract(cutoff: long, window_sec: long) = {
+  stage prior = from cdp.main.cart_window
+  stage new_carts = from cdp.main.batch_accepted
+    | where event_type = 'add_to_cart' and event_sec > cutoff - window_sec and event_sec <= cutoff
+        and (customer_id is not null or anonymous_id is not null)
+    | select if customer_id is null then 'anonymous_id' else 'customer_id' as key_type,
+        if customer_id is null then anonymous_id else customer_id as key_value,
+        event_sec as last_sec
+  stage merged = merge prior, new_carts
+    | group by key_type, key_value
+    | agg last_sec.max as last_sec
+  stage kept = from merged
+    | where last_sec > cutoff - window_sec
+  stage publish_window = from kept save to cdp.main.cart_window
+}
+
+-- The initial window of the retraction strategy: the latest snapshot cart per key. Keys older
+-- than the first window are retracted by the first epoch
+flow cdp_window_init = {
+  stage carts = from cdp.main.events
+    | where event_type = 'add_to_cart' and (customer_id is not null or anonymous_id is not null)
+    | select if customer_id is null then 'anonymous_id' else 'customer_id' as key_type,
+        if customer_id is null then anonymous_id else customer_id as key_value, event_sec
+  stage latest = from carts
+    | group by key_type, key_value
+    | agg event_sec.max as last_sec
+  stage publish_window = from latest save to cdp.main.cart_window
+}
+
+-- ---------------------------------------------------------------------------------------------
+-- Segments of the cart window
+-- ---------------------------------------------------------------------------------------------
+
+-- cohort: known customers with a cart of their own in the window.
+-- audience (cart_email): people with a cart in the window, resolved to a customer through identity
+-- (an anonymous cart counts once its device is linked), whose lifecycle stage is new or active,
+-- who opted in to email, and who haven't unsubscribed.
+flow cdp_segments = {
+  stage cart_keys = from cdp.main.cart_window
+  stage members = from cart_keys
+    | where key_type = 'customer_id'
+    | select key_value as customer_id
+  stage device_members = from cart_keys as w
+    | join cdp_device_customers as d on w.key_value = d.anonymous_id
+    | where w.key_type = 'anonymous_id'
+    | select d.customer_id
+  stage cart_people = merge members, device_members
+    | select distinct customer_id
+  stage audience = from cart_people as p
+    | join cdp.main.customers as c on p.customer_id = c.customer_id
+    | left join cdp_unsubscribed as u on p.customer_id = u.customer_id
+    | where (c.lifecycle_stage = 'new' or c.lifecycle_stage = 'active') and c.email_opt_in
+        and u.customer_id is null
+    | select p.customer_id
+  stage publish_cohort = from members save to cdp.main.cohort
+  stage publish_audience = from audience save to cdp.main.audience
+}
+
+-- ---------------------------------------------------------------------------------------------
+-- Journeys: step functions state(b) = f(state(b - 1), prepared inputs(b))
+-- ---------------------------------------------------------------------------------------------
+
+-- The cohort journey consumes the committed prepared input of one epoch (logical cutoff
+-- `cutoff`). Stage 1 waits wait_sec after entry; when the wait expires, stage 2 branches: a
+-- purchase after entry converts, otherwise the customer is reminded once (a mock activation
+-- intent). Customers enter once; leaving the cohort doesn't remove a customer from the journey.
 flow cdp_journey(epoch: int, cutoff: long, wait_sec: long) = {
   stage prior = from cdp.main.journey_state
   stage current_cohort = from cdp.main.cohort
@@ -153,34 +410,196 @@ flow cdp_journey(epoch: int, cutoff: long, wait_sec: long) = {
     | select epoch as epoch, customer_id, 'reminder' as action
   stage publish_state = from next_state save to cdp.main.journey_state
   stage publish_intents = from new_intents append to cdp.main.intents
-  -- Statistics of this epoch, read after the journey's own writes
-  stage s_events = from cdp.main.events
+}
+
+-- The cart-recovery journey over the audience. Customers enter once. In any epoch, a purchase
+-- after entry (resolved through identity) exits as `purchased`, else an unsubscribe exits as
+-- `opted_out`. When the first wait ends, a customer with push consent gets a `push` intent and
+-- the others an `email` intent, and waits again; when the second wait ends, a `final_email`
+-- intent completes the journey. Frequency cap: an intent is `suppressed` when the customer was
+-- sent cap_count intents by either journey in (cutoff - cap_sec, cutoff]; the customer advances
+-- either way. Runs after cdp_journey, so the cap sees that journey's intents of this epoch.
+flow cdp_recovery(epoch: int, cutoff: long, wait_sec: long, cap_sec: long, cap_count: long) = {
+  stage prior = from cdp.main.recovery_state
+  stage active = from prior
+    | where state = 'waiting' or state = 'nudged'
+  stage known_purchases = from cdp.main.events
+    | where event_type = 'purchase' and customer_id is not null
+    | select customer_id, event_sec
+  stage device_purchases = from cdp.main.events as e
+    | join cdp_device_customers as d on e.anonymous_id = d.anonymous_id
+    | where e.event_type = 'purchase' and e.customer_id is null
+    | select d.customer_id, e.event_sec
+  stage purchases = merge known_purchases, device_purchases
+  stage purchased_ids = from active as a
+    | join purchases as p on a.customer_id = p.customer_id and p.event_sec > a.entered_sec
+    | select distinct a.customer_id
+  stage exits = from active as a
+    | left join purchased_ids as p on a.customer_id = p.customer_id
+    | left join cdp_unsubscribed as u on a.customer_id = u.customer_id
+    | where p.customer_id is not null or u.customer_id is not null
+    | select a.customer_id,
+        if p.customer_id is null then 'opted_out' else 'purchased' as state,
+        a.entered_sec, a.next_sec, cutoff as exited_sec
+  stage due = from active as a
+    | left join exits as x on a.customer_id = x.customer_id
+    | where x.customer_id is null and a.next_sec <= cutoff
+    | select a.customer_id, a.state, a.entered_sec, a.next_sec, a.exited_sec
+  stage advanced = from due
+    | select customer_id, if state = 'waiting' then 'nudged' else 'completed' as state,
+        entered_sec,
+        if state = 'waiting' then cutoff + wait_sec else next_sec as next_sec,
+        if state = 'waiting' then -1 else cutoff as exited_sec
+  stage candidates = from due as d
+    | join cdp.main.customers as c on d.customer_id = c.customer_id
+    | select d.customer_id,
+        if d.state = 'nudged' then 'final_email' else if c.push_opt_in then 'push' else 'email'
+          as action
+  stage recent_sent = from cdp.main.intents as i
+    | join cdp.main.clock as k on i.epoch = k.epoch
+    | where k.cutoff_sec > cutoff - cap_sec and k.cutoff_sec <= cutoff
+    | select i.customer_id
+  stage recent_recovery = from cdp.main.recovery_intents as i
+    | join cdp.main.clock as k on i.epoch = k.epoch
+    | where i.status = 'sent' and k.cutoff_sec > cutoff - cap_sec and k.cutoff_sec <= cutoff
+    | select i.customer_id
+  stage recent = merge recent_sent, recent_recovery
+    | group by customer_id
+    | agg _.count as n
+  stage new_intents = from candidates as c
+    | left join recent as r on c.customer_id = r.customer_id
+    | select epoch as epoch, c.customer_id, c.action,
+        if r.n is not null and r.n >= cap_count then 'suppressed' else 'sent' as status
+  stage untouched = from prior as p
+    | left join exits as x on p.customer_id = x.customer_id
+    | left join due as d on p.customer_id = d.customer_id
+    | where x.customer_id is null and d.customer_id is null
+    | select p.customer_id, p.state, p.entered_sec, p.next_sec, p.exited_sec
+  stage entered = from cdp.main.audience as a
+    | left join prior as p on a.customer_id = p.customer_id
+    | where p.customer_id is null
+    | select a.customer_id, 'waiting' as state, cutoff as entered_sec,
+        cutoff + wait_sec as next_sec, -1 as exited_sec
+  stage next_state = merge untouched, exits, advanced, entered
+  stage publish_state = from next_state save to cdp.main.recovery_state
+  stage publish_intents = from new_intents append to cdp.main.recovery_intents
+}
+
+-- ---------------------------------------------------------------------------------------------
+-- Statistics of an epoch, read from the tables after its journeys. The eager strategies append
+-- them every epoch (cdp_stats); the lazy one reads the model when it needs them.
+-- ---------------------------------------------------------------------------------------------
+
+model cdp_epoch_stats(at_epoch: int, at_cutoff: long) = {
+  from cdp.main.events
+  | agg _.count as value
+  | select at_epoch as epoch, 'events_total' as metric, value
+  concat {
+    from cdp.main.landing
+    | where arrival_sec <= at_cutoff
     | agg _.count as value
-    | select epoch as epoch, 'events_total' as metric, value
-  stage s_arrivals = from cdp.main.landing
-    | where arrival_sec <= cutoff
-    | agg _.count as value
-    | select epoch as epoch, 'arrivals_sealed' as metric, value
-  stage s_late = from cdp.main.events
+    | select at_epoch as epoch, 'arrivals_sealed' as metric, value
+  }
+  concat {
+    from cdp.main.events
     | where is_late
     | agg _.count as value
-    | select epoch as epoch, 'late_events' as metric, value
-  stage s_cohort = from current_cohort
+    | select at_epoch as epoch, 'late_events' as metric, value
+  }
+  concat {
+    from cdp.main.cohort
     | agg _.count as value
-    | select epoch as epoch, 'cohort_size' as metric, value
-  stage s_states = from next_state
+    | select at_epoch as epoch, 'cohort_size' as metric, value
+  }
+  concat {
+    from cdp.main.journey_state
     | group by state
     | agg _.count as value
-    | select epoch as epoch, state as metric, value
-  stage s_intents = from cdp.main.intents
+    | select at_epoch as epoch, state as metric, value
+  }
+  concat {
+    from cdp.main.intents
     | agg _.count as value
-    | select epoch as epoch, 'intents_total' as metric, value
-    depends on publish_intents
-  stage epoch_stats = merge s_events, s_arrivals, s_late, s_cohort, s_states, s_intents
+    | select at_epoch as epoch, 'intents_total' as metric, value
+  }
+  concat {
+    from cdp.main.audience
+    | agg _.count as value
+    | select at_epoch as epoch, 'audience_size' as metric, value
+  }
+  concat {
+    from cdp.main.identity_map
+    | agg _.count as value
+    | select at_epoch as epoch, 'identity_keys' as metric, value
+  }
+  concat {
+    from cdp.main.identity_map
+    | select distinct component_id
+    | agg _.count as value
+    | select at_epoch as epoch, 'identity_components' as metric, value
+  }
+  concat {
+    from cdp.main.recovery_state
+    | group by state
+    | agg _.count as value
+    | select at_epoch as epoch, 'recovery_' + state as metric, value
+  }
+  concat {
+    from cdp.main.recovery_intents
+    | group by status
+    | agg _.count as value
+    | select at_epoch as epoch, 'recovery_' + status as metric, value
+  }
+}
+
+flow cdp_stats(epoch: int, cutoff: long) = {
+  stage epoch_stats = from cdp_epoch_stats(epoch, cutoff)
   stage publish_stats = from epoch_stats append to cdp.main.stats
+}
+
+-- ---------------------------------------------------------------------------------------------
+-- Batch progress: the last flow of each step's block
+-- ---------------------------------------------------------------------------------------------
+
+flow cdp_progress(epoch: int, cutoff: long, phase: string) = {
   stage progress = from [[0]] as t(x)
-    | select epoch as epoch, cutoff as cutoff_sec, 'journey' as phase
-  stage publish_progress = from progress
-    append to cdp.main.batch_progress
-    depends on publish_state, publish_intents, publish_stats
+    | select epoch as epoch, cutoff as cutoff_sec, phase as phase
+  stage publish_progress = from progress append to cdp.main.batch_progress
+}
+
+-- ---------------------------------------------------------------------------------------------
+-- Measurement, not workload: pairwise identity scores against the hidden truth, as ordered key
+-- pairs over the keys of the map: `true_positive_pairs` in one component and one person,
+-- `predicted_pairs` in one component, and `truth_pairs` of one person.
+-- ---------------------------------------------------------------------------------------------
+
+model cdp_identity_score = {
+  from cdp.main.identity_map as m
+  | join cdp.main.truth_identities as t
+    on m.key_type = t.key_type and m.key_value = t.key_value
+  | group by m.component_id, t.person_id
+  | agg _.count as n
+  | select n * (n - 1) as p2
+  | agg p2.sum as pairs
+  | select 'true_positive_pairs' as metric, pairs
+  concat {
+    from cdp.main.identity_map as m
+    | join cdp.main.truth_identities as t
+      on m.key_type = t.key_type and m.key_value = t.key_value
+    | group by m.component_id
+    | agg _.count as n
+    | select n * (n - 1) as p2
+    | agg p2.sum as pairs
+    | select 'predicted_pairs' as metric, pairs
+  }
+  concat {
+    from cdp.main.identity_map as m
+    | join cdp.main.truth_identities as t
+      on m.key_type = t.key_type and m.key_value = t.key_value
+    | group by t.person_id
+    | agg _.count as n
+    | select n * (n - 1) as p2
+    | agg p2.sum as pairs
+    | select 'truth_pairs' as metric, pairs
+  }
 }

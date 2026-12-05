@@ -181,54 +181,59 @@ class CdpGenTest extends UniTest:
     checkFixture(run)
   }
 
-  test("run a generated dataset through both arms, agreeing after every epoch") {
+  test("run a generated dataset through every strategy, agreeing after every epoch") {
     val dir      = tmpDir("arms")
     val manifest = CdpDataset.write(ciParams, dir)
     val run      = generatedRun(dir, 12 * 3600L, 12 * 3600L, 12 * 3600L)
     val runId    = s"gen-${System.nanoTime()}"
-    val inc      = CdpBenchArm("incremental", newDbPath(runId, "incremental"), run)
-    val full     = CdpBenchArm("full", newDbPath(runId, "full"), run)
+    val arms     = CdpStrategy.all.map(s => CdpBenchArm(s, newDbPath(runId, s.name), run))
+    val ref      = arms.head
     try
-      def text(a: CdpBenchArm, q: String): Seq[Seq[String]] = a
-        .rows(q)
-        .map(_.map(v => String.valueOf(v)))
-      val queries = Seq(
-        """from cdp.main.events
-          |select event_id, customer_id, event_type, event_sec, arrival_sec, sealed_epoch, is_late
-          |order by event_id""".stripMargin,
-        "from cdp.main.cohort\nselect customer_id\norder by customer_id",
-        """from cdp.main.journey_state
-          |select customer_id, state, entered_sec, wait_until_sec, exited_sec
-          |order by customer_id""".stripMargin,
-        "from cdp.main.intents\nselect epoch, customer_id, action\norder by epoch, customer_id",
-        "from cdp.main.stats\nselect epoch, metric, value\norder by epoch, metric"
-      )
-      inc.init()
-      full.init()
+      arms.foreach(_.init())
       run.epochs shouldBe 14
+      val scores = Seq.newBuilder[CdpIdentityScore]
       run
         .clock
         .foreach { e =>
-          for a <- Seq(inc, full) do
+          arms.foreach { a =>
             a.offer(e)
             a.prep(e)
             a.journey(e)
-          queries.foreach(q => text(inc, q) shouldBe text(full, q))
+          }
+          val want = CdpBenchTest.outputs(ref, e)
+          arms
+            .tail
+            .foreach { a =>
+              CdpBenchTest
+                .outputs(a, e)
+                .zip(want)
+                .foreach { case ((name, got), (_, w)) =>
+                  if got != w then
+                    fail(s"${a.arm} differs from ${ref.arm} at epoch ${e.epoch} in ${name}")
+                }
+            }
+          arms.foreach(a => scores += a.identityScore(e.epoch))
         }
-      // The run saw the stream's duplicates, late events, and journey transitions
-      val stats =
-        text(inc, "from cdp.main.stats\nwhere epoch = 14\nselect metric, value")
-          .map(r => r(0) -> r(1).toLong)
-          .toMap
+      // The run saw the stream's duplicates, late events, journey transitions, and identity links
+      val last  = run.clock.last
+      val stats = ref.stats(last).toMap
       info(s"generated run statistics at epoch 14: ${stats}")
       (stats("late_events") > 0) shouldBe true
       (stats("intents_total") > 0) shouldBe true
+      // Audience members entered the recovery journey; the cap suppressed some intents
+      (stats.getOrElse("recovery_sent", 0L) > 0) shouldBe true
+      (stats.getOrElse("recovery_suppressed", 0L) > 0) shouldBe true
       val accepted = stats("events_total") - manifest.rows.toMap.apply("snapshot_events")
       (stats("arrivals_sealed") > accepted) shouldBe true
-      writeMetrics(runId, run, inc.metrics.toSeq ++ full.metrics.toSeq)
+      // Keys belong to one person each, so components never merge people; devices that haven't
+      // logged in yet keep recall below 1
+      val score = ref.identityScore(last.epoch)
+      info(f"identity at epoch 14: precision ${score.precision}%.4f, recall ${score.recall}%.4f")
+      score.precision shouldBe 1.0
+      (score.recall > 0.5 && score.recall < 1.0) shouldBe true
+      writeMetrics(runId, run, CdpStrategy.all, arms.flatMap(_.metrics.toSeq), scores.result())
     finally
-      inc.close()
-      full.close()
+      arms.foreach(_.close())
     end try
   }
 

@@ -21,71 +21,55 @@ import java.nio.file.Paths
 
 /**
   * The cdp-bench tiny fixture (spec/cdp-bench/tiny-v2) through its Flows: each epoch's prep and
-  * journey commit at one L-Store version, the incremental and full-recompute arms agree after every
-  * epoch, and both match the hand-derived expected state
+  * journey commit at one L-Store version, every strategy agrees with the reference after every
+  * epoch, and the reference matches the hand-derived expected state
   */
 class CdpBenchTest extends UniTest:
   import CdpBenchArm.*
+  import CdpBenchTest.*
 
   private val clock = tinyRun.clock
 
   private def newRunId(name: String): String =
     s"${name}-${System.nanoTime()}-${scala.util.Random.nextInt(1000000)}"
 
-  private def withArm[A](runId: String, arm: String, run: CdpRun = tinyRun)(
-      body: CdpBenchArm => A
-  ): A =
-    val a = CdpBenchArm(arm, newDbPath(runId, arm), run)
+  private def withArm[A](
+      runId: String,
+      strategy: CdpStrategy = CdpStrategy.L1,
+      run: CdpRun = tinyRun
+  )(body: CdpBenchArm => A): A =
+    val a = CdpBenchArm(strategy, newDbPath(runId, strategy.name), run)
     try body(a)
     finally a.close()
-
-  // Values as text, so the hand-written CSVs compare with engine values of any numeric type
-  private def text(rows: Seq[Seq[Any]]): Seq[Seq[String]] = rows.map(_.map(v => String.valueOf(v)))
 
   private def expected(file: String, epoch: Int): Seq[Seq[String]] = readCsv(
     s"tiny-v2/expected/${file}"
   )._2.filter(_.head == epoch.toString).map(_.tail)
 
+  private def sec(time: String): String =
+    if time.isEmpty then
+      "-1"
+    else
+      epochSec(time).toString
+
   // Expected journey state with its times as epoch seconds; an empty exit time is -1
   private def expectedState(epoch: Int): Seq[Seq[String]] = expected("journey_state.csv", epoch)
     .map { case Seq(id, state, entered, waitUntil, exited) =>
-      Seq(
-        id,
-        state,
-        epochSec(entered).toString,
-        epochSec(waitUntil).toString,
-        if exited.isEmpty then
-          "-1"
-        else
-          epochSec(exited).toString
-      )
+      Seq(id, state, sec(entered), sec(waitUntil), sec(exited))
     }
 
-  private def journeyState(a: CdpBenchArm, at: String = ""): Seq[Seq[String]] = text(
-    a.rows(s"""from cdp.main.journey_state ${at}
-         |select customer_id, state, entered_sec, wait_until_sec, exited_sec
-         |order by customer_id""".stripMargin)
-  )
+  private def expectedRecovery(epoch: Int): Seq[Seq[String]] = expected("recovery_state.csv", epoch)
+    .map { case Seq(id, state, entered, next, exited) =>
+      Seq(id, state, sec(entered), sec(next), sec(exited))
+    }
 
-  private def cohort(a: CdpBenchArm, at: String = ""): Seq[Seq[String]] = text(
-    a.rows(s"from cdp.main.cohort ${at}\nselect customer_id\norder by customer_id")
-  )
-
-  private def intents(a: CdpBenchArm): Seq[Seq[String]] = text(
-    a.rows("from cdp.main.intents\nselect epoch, customer_id, action\norder by epoch, customer_id")
-  )
-
-  private def events(a: CdpBenchArm): Seq[Seq[String]] = text(a.rows("""from cdp.main.events
-        |select event_id, customer_id, event_type, event_sec, arrival_sec, sealed_epoch, is_late
-        |order by event_id""".stripMargin))
+  // Expected components as (component, sorted nodes)
+  private def expectedIdentity(epoch: Int): Seq[Seq[String]] = expected("identity.csv", epoch)
 
   // Wide statistics of one epoch, in the column order of expected/stats.csv. Duplicates are the
   // sealed arrivals that weren't accepted: arrivals - (events - 6 snapshot events)
-  private def stats(a: CdpBenchArm, epoch: Int): Seq[String] =
-    val m =
-      a.rows(s"from cdp.main.stats\nwhere epoch = ${epoch}\nselect metric, value")
-        .map(r => r(0).toString -> r(1).toString.toLong)
-        .toMap
+  private def wideStats(a: CdpBenchArm, e: CdpEpoch): Seq[String] =
+    val m                  = a.stats(e).toMap
     def v(k: String): Long = m.getOrElse(k, 0L)
     val dups               = v("arrivals_sealed") - (v("events_total") - 6)
     Seq(
@@ -102,74 +86,100 @@ class CdpBenchTest extends UniTest:
 
   private def expectedStats(epoch: Int): Seq[String] = expected("stats.csv", epoch).head
 
-  // Every epoch in both arms: they agree after each epoch and match the expected state
+  // Every epoch in every strategy: each agrees with the reference after each epoch, and the
+  // reference matches the expected state
   private def runAndCheck(run: CdpRun, runId: String): Unit =
-    withArm(runId, "incremental", run) { inc =>
-      withArm(runId, "full", run) { full =>
-        inc.init()
-        full.init()
-        val prepVersions    = Map.newBuilder[Int, Long]
-        val journeyVersions = Map.newBuilder[Int, Long]
-        journeyVersions += 0 -> inc.head
-        clock.foreach { e =>
-          for a <- Seq(inc, full) do
-            a.offer(e)
-          val vInc  = inc.prep(e)
-          val vFull = full.prep(e)
+    val arms = CdpStrategy.all.map(s => CdpBenchArm(s, newDbPath(runId, s.name), run))
+    try
+      val ref = arms.head
+      arms.head.strategy shouldBe CdpStrategy.reference
+      arms.foreach(_.init())
+      val prepVersions    = Map.newBuilder[Int, Long]
+      val journeyVersions = Map.newBuilder[Int, Long]
+      journeyVersions += 0 -> ref.head
+      val scores = Seq.newBuilder[CdpIdentityScore]
+      clock.foreach { e =>
+        arms.foreach { a =>
+          a.offer(e)
+          val vPrep = a.prep(e)
           // Sequential epochs: nothing commits between prep and journey, so the journey block
           // starts on the prep version
-          inc.head shouldBe vInc
-          prepVersions += e.epoch -> vInc
-          val jInc = inc.journey(e)
-          full.journey(e)
-          jInc shouldBe vInc + 1
-          journeyVersions += e.epoch -> jInc
-
-          // The arms agree after every epoch
-          events(inc) shouldBe events(full)
-          cohort(inc) shouldBe cohort(full)
-          journeyState(inc) shouldBe journeyState(full)
-          intents(inc) shouldBe intents(full)
-          stats(inc, e.epoch) shouldBe stats(full, e.epoch)
-
-          // ... and match the independently derived expected state
-          cohort(inc) shouldBe expected("cohort.csv", e.epoch)
-          journeyState(inc) shouldBe expectedState(e.epoch)
-          stats(inc, e.epoch) shouldBe expectedStats(e.epoch)
-          vFull shouldBe full.head - 1
+          a.head shouldBe vPrep
+          a.journey(e) shouldBe vPrep + 1
+          if a eq ref then
+            prepVersions += e.epoch    -> vPrep
+            journeyVersions += e.epoch -> (vPrep + 1)
         }
-        intents(inc) shouldBe readCsv("tiny-v2/expected/intents.csv")._2
 
-        // Every epoch's committed outputs stay readable at their versions: the journey of epoch
-        // b read the cohort of Vprep(b) and the journey state of Vjourney(b - 1)
-        val vPrep    = prepVersions.result()
-        val vJourney = journeyVersions.result()
-        clock.foreach { e =>
-          cohort(inc, s"at version ${vPrep(e.epoch)}") shouldBe expected("cohort.csv", e.epoch)
-          journeyState(inc, s"at version ${vPrep(e.epoch)}") shouldBe
-            journeyState(inc, s"at version ${vJourney(e.epoch - 1)}")
-          journeyState(inc, s"at version ${vJourney(e.epoch)}") shouldBe expectedState(e.epoch)
-        }
-        // The journey state changed only at the init and journey versions
-        text(inc.rows("show versions in cdp.main.journey_state").map(r => Seq(r.head)))
-          .map(_.head.toLong)
-          .sorted shouldBe vJourney.values.toSeq.sorted
+        // Every strategy agrees with the reference after every epoch
+        val refOutputs = outputs(ref, e)
+        arms
+          .tail
+          .foreach { a =>
+            outputs(a, e)
+              .zip(refOutputs)
+              .foreach { case ((name, got), (_, want)) =>
+                if got != want then
+                  fail(s"${a.arm} differs from ${ref.arm} at epoch ${e.epoch} in ${name}")
+              }
+          }
+        arms.foreach(a => scores += a.identityScore(e.epoch))
 
-        val path = writeMetrics(runId, run, inc.metrics.toSeq ++ full.metrics.toSeq)
-        info(s"cdp-bench step metrics: ${path}")
+        // ... and the reference matches the independently derived expected state
+        cohort(ref) shouldBe expected("cohort.csv", e.epoch)
+        journeyState(ref) shouldBe expectedState(e.epoch)
+        wideStats(ref, e) shouldBe expectedStats(e.epoch)
+        components(ref) shouldBe expectedIdentity(e.epoch)
+        audience(ref) shouldBe expected("audience.csv", e.epoch)
+        recoveryState(ref) shouldBe expectedRecovery(e.epoch)
+        val s = ref.identityScore(e.epoch)
+        Seq(s.truePositivePairs, s.predictedPairs, s.truthPairs).map(_.toString) shouldBe
+          expected("identity_score.csv", e.epoch).head
       }
-    }
+      intents(ref) shouldBe readCsv("tiny-v2/expected/intents.csv")._2
+      recoveryIntents(ref) shouldBe readCsv("tiny-v2/expected/recovery_intents.csv")._2
 
-  test("run every epoch in both arms, agree after each epoch, and match the expected state") {
+      // Every epoch's committed outputs stay readable at their versions: the journey of epoch
+      // b read the cohort of Vprep(b) and the journey state of Vjourney(b - 1)
+      val vPrep    = prepVersions.result()
+      val vJourney = journeyVersions.result()
+      clock.foreach { e =>
+        cohort(ref, s"at version ${vPrep(e.epoch)}") shouldBe expected("cohort.csv", e.epoch)
+        journeyState(ref, s"at version ${vPrep(e.epoch)}") shouldBe
+          journeyState(ref, s"at version ${vJourney(e.epoch - 1)}")
+        journeyState(ref, s"at version ${vJourney(e.epoch)}") shouldBe expectedState(e.epoch)
+      }
+      // The journey state changed only at the init and journey versions
+      text(ref.rows("show versions in cdp.main.journey_state").map(r => Seq(r.head)))
+        .map(_.head.toLong)
+        .sorted shouldBe vJourney.values.toSeq.sorted
+
+      val path = writeMetrics(
+        runId,
+        run,
+        CdpStrategy.all,
+        arms.flatMap(_.metrics.toSeq),
+        scores.result()
+      )
+      info(s"cdp-bench step metrics: ${path}")
+    finally
+      arms.foreach(_.close())
+    end try
+
+  end runAndCheck
+
+  test(
+    "run every epoch in every strategy, agree with the reference, and match the expected state"
+  ) {
     runAndCheck(tinyRun, newRunId("tiny"))
   }
 
   test("bind a Parquet copy of the tiny fixture to the same raw tables") {
     val runId = newRunId("tiny-parquet")
     val dir   = Paths.get("target", "cdp-bench", runId, "tiny-v2-parquet")
-    Files.createDirectories(dir)
-    withArm(s"${runId}-convert", "incremental") { a =>
-      Seq("customers", "snapshot_events", "stream_events").foreach { t =>
+    Files.createDirectories(dir.resolve("truth"))
+    withArm(s"${runId}-convert") { a =>
+      Seq("customers", "snapshot_events", "stream_events", "truth/identities").foreach { t =>
         a.execute(s"from '${tinyRun.dataDir}/${t}.csv' save to '${dir}/${t}.parquet'")
       }
     }
@@ -182,8 +192,50 @@ class CdpBenchTest extends UniTest:
     runAndCheck(tinyRun.withDataDir(dir.toString), runId)
   }
 
+  test("exit the recovery journey and leave the audience on an email unsubscribe") {
+    // A copy of the tiny fixture with one more delivery: c002 unsubscribes at 10:20 (epoch 3)
+    val runId = newRunId("unsubscribe")
+    val dir   = Paths.get("target", "cdp-bench", runId, "tiny-v2-unsubscribe")
+    Files.createDirectories(dir.resolve("truth"))
+    Seq("customers.csv", "snapshot_events.csv", "truth/identities.csv").foreach { f =>
+      Files.copy(Paths.get(tinyRun.dataDir, f), dir.resolve(f))
+    }
+    Files.writeString(
+      dir.resolve("stream_events.csv"),
+      Files.readString(Paths.get(tinyRun.dataDir, "stream_events.csv")) +
+        "e115,,c002,m-0201,email,email_unsubscribe,,,,2026-03-02 10:20:00,2026-03-02 10:21:00\n"
+    )
+    Files.writeString(
+      dir.resolve("manifest.json"),
+      """{ "fixture_id": "cdp-bench-tiny-v2-unsub" }"""
+    )
+    val run = tinyRun.withDataDir(dir.toString).withFixtureId("cdp-bench-tiny-v2-unsub")
+    withArm(runId, CdpStrategy.L0, run) { ref =>
+      withArm(runId, CdpStrategy.L1Retract, run) { inc =>
+        Seq(ref, inc).foreach(_.init())
+        run
+          .clock
+          .take(4)
+          .foreach { e =>
+            Seq(ref, inc).foreach { a =>
+              a.offer(e)
+              a.prep(e)
+              a.journey(e)
+            }
+            outputs(inc, e).map(_._2) shouldBe outputs(ref, e).map(_._2)
+          }
+        def t(hhmm: String): String = epochSec(s"2026-03-02 ${hhmm}:00").toString
+        // c002 entered at 10:00 and opted out at 10:30, so it gets no recovery intent at 11:00
+        recoveryState(ref).filter(_.head == "c002") shouldBe
+          Seq(Seq("c002", "opted_out", t("10:00"), t("11:00"), t("10:30")))
+        recoveryIntents(ref) shouldBe Seq.empty
+        audience(ref) shouldBe Seq(Seq("c005"))
+      }
+    }
+  }
+
   test("an empty tick expires waits and emits intents") {
-    withArm(newRunId("empty-tick"), "incremental") { inc =>
+    withArm(newRunId("empty-tick")) { inc =>
       inc.init()
       clock
         .take(3)
@@ -202,7 +254,7 @@ class CdpBenchTest extends UniTest:
   }
 
   test("refuse a replayed epoch without publishing anything") {
-    withArm(newRunId("replay"), "incremental") { inc =>
+    withArm(newRunId("replay")) { inc =>
       inc.init()
       val e = clock.head
       inc.offer(e)
@@ -223,7 +275,7 @@ class CdpBenchTest extends UniTest:
   }
 
   test("publish none of a journey's writes when a verification fails") {
-    withArm(newRunId("failed-audit"), "incremental") { inc =>
+    withArm(newRunId("failed-audit")) { inc =>
       inc.init()
       clock
         .take(2)
@@ -247,6 +299,7 @@ class CdpBenchTest extends UniTest:
       intents(inc) shouldBe before
       text(inc.rows("from cdp.main.stats\nwhere epoch = 3\nagg _.count as n")) shouldBe
         Seq(Seq("0"))
+      recoveryIntents(inc) shouldBe Seq.empty
 
       // The same epoch then runs and commits once the audit passes
       inc.journey(e3) shouldBe vPrep + 1
@@ -255,7 +308,7 @@ class CdpBenchTest extends UniTest:
   }
 
   test("count anonymous carts as events but keep them out of the known-customer cohort") {
-    withArm(newRunId("anonymous"), "incremental") { inc =>
+    withArm(newRunId("anonymous")) { inc =>
       inc.init()
       val e = clock.head
       inc.offer(e)
@@ -269,8 +322,8 @@ class CdpBenchTest extends UniTest:
 
   test("apply the cohort window and journey wait given as run parameters") {
     val run = tinyRun.withWindowSec(30 * 60).withWaitSec(30 * 60)
-    withArm(newRunId("window-30m"), "incremental", run) { inc =>
-      withArm(newRunId("window-30m"), "full", run) { full =>
+    withArm(newRunId("window-30m"), CdpStrategy.L1, run) { inc =>
+      withArm(newRunId("window-30m"), CdpStrategy.L0, run) { full =>
         for a <- Seq(inc, full) do
           a.init()
         run
@@ -297,5 +350,73 @@ class CdpBenchTest extends UniTest:
       }
     }
   }
+
+end CdpBenchTest
+
+/** Readers of a cdp-bench database, shared by the tiny and generated runs */
+object CdpBenchTest:
+  // Values as text, so the hand-written CSVs compare with engine values of any numeric type
+  def text(rows: Seq[Seq[Any]]): Seq[Seq[String]] = rows.map(_.map(v => String.valueOf(v)))
+
+  def journeyState(a: CdpBenchArm, at: String = ""): Seq[Seq[String]] = text(
+    a.rows(s"""from cdp.main.journey_state ${at}
+         |select customer_id, state, entered_sec, wait_until_sec, exited_sec
+         |order by customer_id""".stripMargin)
+  )
+
+  def cohort(a: CdpBenchArm, at: String = ""): Seq[Seq[String]] = text(
+    a.rows(s"from cdp.main.cohort ${at}\nselect customer_id\norder by customer_id")
+  )
+
+  def audience(a: CdpBenchArm): Seq[Seq[String]] = text(
+    a.rows("from cdp.main.audience\nselect customer_id\norder by customer_id")
+  )
+
+  def intents(a: CdpBenchArm): Seq[Seq[String]] = text(
+    a.rows("from cdp.main.intents\nselect epoch, customer_id, action\norder by epoch, customer_id")
+  )
+
+  def recoveryState(a: CdpBenchArm): Seq[Seq[String]] = text(a.rows("""from cdp.main.recovery_state
+        |select customer_id, state, entered_sec, next_sec, exited_sec
+        |order by customer_id""".stripMargin))
+
+  def recoveryIntents(a: CdpBenchArm): Seq[Seq[String]] = text(
+    a.rows("""from cdp.main.recovery_intents
+        |select epoch, customer_id, action, status
+        |order by epoch, customer_id""".stripMargin)
+  )
+
+  def events(a: CdpBenchArm): Seq[Seq[String]] = text(a.rows("""from cdp.main.events
+        |select event_id, customer_id, event_type, event_sec, arrival_sec, sealed_epoch, is_late
+        |order by event_id""".stripMargin))
+
+  def identityMap(a: CdpBenchArm): Seq[Seq[String]] = text(a.rows("""from cdp.main.identity_map
+        |select key_type, key_value, node, component_id
+        |order by node""".stripMargin))
+
+  /** Components as (component id, its nodes sorted and joined by spaces), ordered by id */
+  def components(a: CdpBenchArm): Seq[Seq[String]] = identityMap(a)
+    .groupBy(_(3))
+    .toSeq
+    .sortBy(_._1)
+    .map((c, rows) => Seq(c, rows.map(_(2)).sorted.mkString(" ")))
+
+  def cartWindow(a: CdpBenchArm): Seq[Seq[String]] = text(a.rows("""from cdp.main.cart_window
+        |select key_type, key_value, last_sec
+        |order by key_type, key_value""".stripMargin))
+
+  /** Every output a strategy must agree on with the reference after epoch `e`, by name */
+  def outputs(a: CdpBenchArm, e: CdpEpoch): Seq[(String, Any)] = Seq(
+    "events"           -> events(a),
+    "identity_map"     -> identityMap(a),
+    "cart_window"      -> cartWindow(a),
+    "cohort"           -> cohort(a),
+    "audience"         -> audience(a),
+    "journey_state"    -> journeyState(a),
+    "intents"          -> intents(a),
+    "recovery_state"   -> recoveryState(a),
+    "recovery_intents" -> recoveryIntents(a),
+    "stats"            -> a.stats(e)
+  )
 
 end CdpBenchTest
