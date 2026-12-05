@@ -164,7 +164,6 @@ object WvletCli:
         jvmOnlySubcommands
           .get(cmd)
           .flatMap { subs =>
-            // The first argument after the command that isn't an option
             args
               .dropWhile(_ != cmd)
               .drop(1)

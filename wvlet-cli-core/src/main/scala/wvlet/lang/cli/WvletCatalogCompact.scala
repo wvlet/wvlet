@@ -16,7 +16,6 @@ package wvlet.lang.cli
 import wvlet.lang.compiler.Name
 import wvlet.lang.engine.catalog.lstore.LogSystemTables
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
-import wvlet.lang.engine.vector.PType
 import wvlet.lang.model.DataType
 import wvlet.lang.model.DataType.NamedType
 import wvlet.lang.runner.TableRows
@@ -65,17 +64,7 @@ object WvletCatalogCompactCommand:
     val relationType = DataType.SchemaType(
       None,
       Name.NoTypeName,
-      schema
-        .fields
-        .map { f =>
-          val t =
-            if f.ptype == PType.Int64 then
-              DataType.LongType
-            else
-              DataType.StringType
-          NamedType(Name.termName(f.name), t)
-        }
-        .toList
+      schema.fields.map(f => NamedType(Name.termName(f.name), f.ptype.toDataType)).toList
     )
     header + TableRows(relationType, rows, rows.size).toPrettyBox() + "\n"
 

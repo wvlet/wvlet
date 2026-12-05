@@ -1180,7 +1180,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
     .transformUp {
       case c: CallTool if c.qualifier.forall(q => isDatabase(q.fullName)) =>
         val schema = StringRows.schemaOf(
-          List("connector", "tool", "status", "content").map(_ -> DataType.StringType)
+          CallTool.resultType.fields.map(f => f.name.name -> f.dataType)
         )
         val row  = callProcedure(c).map(Some(_))
         val name = s"__wv_call_${wvlet.uni.util.ULID.newULIDString.toLowerCase}"

@@ -316,7 +316,13 @@ class LogWarehouse(
   /** The relation `system.<name>` at version `seq`, named `as` in the engine catalog */
   def systemTable(name: String, seq: Long, as: String): Option[MemTable] =
     val c = catalog
-    LogSystemTables.table(name, c.at(seq), as, c.root)
+    // `roots` shows the latest root, so its table names come from the latest version too
+    val view =
+      if name.equalsIgnoreCase("roots") then
+        c.latest
+      else
+        c.at(seq)
+    LogSystemTables.table(name, view, as, c.root)
 
   /** `show versions in <key>`: the versions that changed the table, as of this statement */
   def versionsTable(key: String, as: String): MemTable =

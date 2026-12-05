@@ -588,7 +588,6 @@ class QueryExecutor(
             .INVALID_ARGUMENT
             .newException(s"Tool '${toolName}' arguments must be literal values, found: ${other}")
 
-    // A catalog procedure of an imported database, or of the current database with no qualifier
     def databaseSession(ct: CallTool): Option[WvletEngineSession] =
       ct.qualifier match
         case None =>
@@ -621,7 +620,6 @@ class QueryExecutor(
               )
           session
 
-    // The result row of tool `toolName` of profile connector `connectorName`
     def callConnectorTool(ct: CallTool, connectorName: String, toolName: String): List[String] =
       val config = defaultProfile
         .connectors
