@@ -1,0 +1,7 @@
+epoch,events_total,arrivals_sealed,duplicates,late_events,cohort_size,waiting,converted,reminded,intents_total
+1,9,4,1,0,3,3,0,0,0
+2,12,8,2,1,4,5,0,0,0
+3,12,8,2,1,1,2,1,2,2
+4,14,10,2,1,1,1,1,4,4
+5,15,11,2,1,1,1,1,4,4
+6,16,12,2,1,1,0,2,4,4

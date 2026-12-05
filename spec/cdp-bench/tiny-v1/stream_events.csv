@@ -1,0 +1,14 @@
+event_id,profile_id,event_type,event_min,arrival_min
+e101,p1,add_to_cart,5,6
+e102,p2,page_view,10,12
+e101,p1,add_to_cart,5,20
+e103,p3,add_to_cart,25,28
+e101,p1,add_to_cart,5,40
+e104,p1,purchase,45,46
+e105,p4,add_to_cart,50,55
+e106,p2,add_to_cart,29,58
+e107,p3,purchase,100,101
+e108,p5,add_to_cart,110,112
+e109,p5,purchase,140,141
+e110,p4,add_to_cart,170,175
+e111,p6,page_view,179,185
