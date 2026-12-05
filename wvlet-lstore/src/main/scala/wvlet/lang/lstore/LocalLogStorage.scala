@@ -90,6 +90,18 @@ class LocalLogStorage(val root: IOPath) extends LogStorage:
     if fs.delete(target) then
       fs.syncDirectory(parentOf(target))
 
+  override def info(path: String): Option[LogFileInfo] =
+    LogStorage.checkPath(path)
+    val target = resolve(path)
+    try
+      Option
+        .when(fs.isFile(target))(fs.info(target))
+        .flatMap(i => i.lastModified.map(t => LogFileInfo(i.size, t.toEpochMilli)))
+    catch
+      // Removed by another process since the check
+      case _: IOException if !fs.exists(target) =>
+        None
+
   override def list(prefix: String, after: Option[String], limit: Int): Seq[String] =
     LogStorage.checkPrefix(prefix)
     val slash = prefix.lastIndexOf('/')

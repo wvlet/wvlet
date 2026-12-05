@@ -1,0 +1,259 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.engine.catalog.lstore
+
+import wvlet.lang.lstore.LogBranches
+import wvlet.lang.lstore.LogStorage
+import wvlet.uni.json.JSON.JSONLong
+import wvlet.uni.json.JSON.JSONObject
+import wvlet.uni.log.LogSupport
+
+import scala.util.control.NonFatal
+
+/**
+  * The outcome of a garbage collection pass: orphan files and their bytes deleted, stale staged
+  * changesets discarded, and dropped branches whose logs and roots were removed
+  */
+case class Orphans(files: Int = 0, bytes: Long = 0L, staging: Int = 0, branches: Int = 0):
+  private[lstore] def fields: Seq[(String, JSONLong)] = Seq(
+    "orphan_files" -> JSONLong(files),
+    "orphan_bytes" -> JSONLong(bytes),
+    "staging"      -> JSONLong(staging),
+    "branches"     -> JSONLong(branches)
+  )
+
+  /** `{"orphan_files": 3, ...}`, the content of `call remove_orphans()` */
+  def toJSON: String = JSONObject(fields).toJSON
+
+/**
+  * Garbage collection of a database: deletes the files under `data/`, `partition_sets/`,
+  * `staging/`, `root/`, and `retention/` that nothing names, and the logs and roots of dropped
+  * branches, once they are older than the grace period by their storage modification time.
+  *
+  * Named: every file and partition set the log of a live branch references at any version (expiry
+  * deletes those), the files of a staged changeset still open, each retained root and its partition
+  * sets, and the latest retention record. The grace period protects writes in progress: a write
+  * puts its files before the commit or the staged changeset that names them.
+  */
+object CatalogOrphans extends LogSupport:
+  /** Longer than any write or transaction block */
+  val DefaultGraceMillis: Long = 3L * 24 * 3600 * 1000
+
+  // Marks a dropped branch's folder; the folder goes once the mark is older than the grace period
+  private val droppedMark = "dropped"
+
+  /** Removes the garbage of the database of `c` older than `graceMillis` at time `now` */
+  def remove(
+      c: LogCatalog,
+      now: Long = System.currentTimeMillis(),
+      graceMillis: Long = DefaultGraceMillis
+  ): Orphans =
+    val storage                         = c.database
+    val cutoff                          = now - graceMillis
+    def old(path: String): Option[Long] = storage
+      .info(path)
+      .collect {
+        case i if i.modifiedMillis < cutoff =>
+          i.size
+      }
+
+    // Stale staged changesets first: their files become candidates below
+    val staged         = storage.list("staging/", limit = Int.MaxValue)
+    val (stale, open_) = staged.partition(p => old(p).isDefined)
+    stale.foreach(storage.delete)
+    val openTx = open_.map(_.stripPrefix("staging/")).toSet
+
+    // List the candidates before reading what names them, so a file written in between is never
+    // one; the grace period covers files written before the listing and named after it
+    val candidates = Seq("data/", "partition_sets/").flatMap(f =>
+      storage.list(f, limit = Int.MaxValue)
+    )
+    val branchFiles = storage.list("branches/", limit = Int.MaxValue)
+    val mainRoots   = storage.list("root/", limit = Int.MaxValue)
+
+    val live     = CatalogExpiry.branchesOf(c)
+    val branches = LogBranches.list(storage)
+    val named    = collection.mutable.Set.empty[String]
+    live.foreach(b => named ++= CatalogExpiry.referenced(b, Long.MaxValue).keys)
+    // The roots this process adopted, which its reads use
+    live.flatMap(_.root).foreach(r => named ++= setsOf(r))
+
+    val record   = RetentionRecord.latest(storage)._2
+    val allRoots = mainRoots ++ ownRoots(branchFiles, branches)
+    val roots    = allRoots.toSet -- keptRoots(storage, live, branches, record, cutoff)
+    // Root partition sets of every root that stays; None when one can't be read
+    val rootSets =
+      allRoots
+        .filterNot(roots.contains)
+        .foldLeft(Option(Set.empty[String])) { (acc, path) =>
+          acc.flatMap { s =>
+            try
+              storage.read(path).map(b => s ++ setsOf(CatalogRoots.decode(b))).orElse(Some(s))
+            catch
+              case NonFatal(e) =>
+                warn(s"Keeping every root partition set: ${path} can't be read: ${e.getMessage}")
+                None
+          }
+        }
+    def isNamed(path: String): Boolean =
+      named.contains(path) || isStaged(path, openTx) ||
+        (path.startsWith("partition_sets/") && rootSets.forall(_.contains(path)))
+
+    // Data files before roots and partition sets, so an interrupted pass leaves no unlisted file
+    val orphans = candidates
+      .filterNot(isNamed)
+      .flatMap(p => old(p).map(p -> _))
+      .sortBy((p, _) => (p.startsWith("partition_sets/"), p))
+    val (sets, files) = orphans.partition(_._1.startsWith("partition_sets/"))
+    files.foreach((p, _) => storage.delete(p))
+    val rootFiles = roots.toSeq.sorted.flatMap(p => old(p).map(p -> _))
+    rootFiles.foreach((p, _) => storage.delete(p))
+    sets.foreach((p, _) => storage.delete(p))
+
+    val records = staleRecords(storage, cutoff)
+    records.foreach((p, _) => storage.delete(p))
+    val (dropped, droppedBytes) = removeDropped(storage, branchFiles, branches, cutoff)
+
+    val deleted = files ++ rootFiles ++ sets ++ records
+    Orphans(deleted.size + dropped._2, deleted.map(_._2).sum + droppedBytes, stale.size, dropped._1)
+
+  end remove
+
+  private def setsOf(r: CatalogRoot): Set[String] =
+    r.tables.values.flatMap(_.sets.map(_.set.path)).toSet
+
+  // A file a staged changeset still open wrote: `<tx_id>-<n>.parquet` in a table's folder, or any
+  // file in the folder `<tx_id>.<op>` of a table it creates
+  private def isStaged(path: String, openTx: Set[String]): Boolean =
+    path.split('/') match
+      case Array(_, folder, name) =>
+        openTx.contains(name.takeWhile(_ != '-')) || openTx.contains(folder.takeWhile(_ != '.'))
+      case _ =>
+        false
+
+  // The roots of live branches in their own folders
+  private def ownRoots(
+      branchFiles: Seq[String],
+      branches: Seq[wvlet.lang.lstore.LogBranch]
+  ): Seq[String] = branches.flatMap { b =>
+    val prefix = LogBranches.folder(b.name, b.id) + "root/"
+    branchFiles.filter(_.startsWith(prefix))
+  }
+
+  /**
+    * The roots that stay: of each live branch, its latest root, every root at or above its floor,
+    * and every root from the newest one older than the grace period on. A process that opened
+    * before a root was written still reads an older one, so that one stays for the grace period
+    */
+  private def keptRoots(
+      storage: LogStorage,
+      live: Seq[LogCatalog],
+      branches: Seq[wvlet.lang.lstore.LogBranch],
+      record: RetentionRecord,
+      cutoff: Long
+  ): Set[String] =
+    val byName = branches.map(b => b.name -> b).toMap
+    // Where root `seq` of branch `name` is stored: a branch's roots up to its fork are its parent's
+    def location(name: String, seq: Long): Option[String] =
+      if name == LogBranches.Main then
+        Some(LogStorage.rootPath(seq))
+      else
+        byName
+          .get(name)
+          .flatMap { b =>
+            if seq <= b.forkSeq then
+              location(b.parent, seq)
+            else
+              Some(LogBranches.folder(b.name, b.id) + LogStorage.rootPath(seq))
+          }
+    live
+      .flatMap { b =>
+        val seqs = wvlet.lang.lstore.LogRootCodec.seqs(b.storage)
+        val key  = b.retentionKey
+        val f    = record.floorOf(key).floor
+        // The newest root older than the grace period
+        val settled = seqs.find(s =>
+          location(b.branch, s).flatMap(storage.info).exists(_.modifiedMillis < cutoff)
+        )
+        seqs
+          .filter(s => s == seqs.head || s >= f || settled.forall(s >= _))
+          .flatMap(s => location(b.branch, s))
+      }
+      .toSet
+
+  end keptRoots
+
+  // Retention records but the latest, each once the record after it is older than the grace
+  // period: a writer that read it as the latest would have written the next one by then
+  private def staleRecords(storage: LogStorage, cutoff: Long): Seq[(String, Long)] =
+    val records = storage.list(RetentionRecord.folder, limit = Int.MaxValue).sorted
+    records
+      .zip(records.drop(1))
+      .flatMap { (p, next) =>
+        storage
+          .info(next)
+          .filter(_.modifiedMillis < cutoff)
+          .flatMap(_ => storage.info(p).map(i => p -> i.size))
+      }
+
+  /**
+    * Marks the folder of each dropped branch, and removes those marked before the grace period.
+    * Returns the branches removed with their file count, and their bytes
+    */
+  private def removeDropped(
+      storage: LogStorage,
+      branchFiles: Seq[String],
+      branches: Seq[wvlet.lang.lstore.LogBranch],
+      cutoff: Long
+  ): ((Int, Int), Long) =
+    val live    = branches.map(b => LogBranches.folder(b.name, b.id)).toSet
+    val folders = branchFiles
+      .flatMap { p =>
+        p.split('/') match
+          case parts if parts.length >= 4 =>
+            Some(s"${parts(0)}/${parts(1)}/${parts(2)}/" -> p)
+          case _ =>
+            None
+      }
+      .groupMap(_._1)(_._2)
+      .filterNot((f, _) => live.contains(f))
+    var removed = 0
+    var files   = 0
+    var bytes   = 0L
+    folders
+      .toSeq
+      .sortBy(_._1)
+      .foreach { (folder, paths) =>
+        val mark = folder + droppedMark
+        storage.info(mark) match
+          case None =>
+            storage.putIfAbsent(mark, Array.emptyByteArray)
+          case Some(i) if i.modifiedMillis < cutoff =>
+            // A re-created branch has a new id, so a dropped folder never becomes live again
+            val content = paths.filterNot(_ == mark)
+            content.foreach { p =>
+              storage.info(p).foreach(i => bytes += i.size)
+              storage.delete(p)
+            }
+            storage.delete(mark)
+            removed += 1
+            files += content.size
+          case _ =>
+            ()
+      }
+    ((removed, files), bytes)
+
+  end removeDropped
+
+end CatalogOrphans

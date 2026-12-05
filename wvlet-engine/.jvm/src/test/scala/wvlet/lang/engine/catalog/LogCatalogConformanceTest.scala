@@ -16,6 +16,7 @@ package wvlet.lang.engine.catalog
 import wvlet.lang.engine.catalog.lstore.BranchFloor
 import wvlet.lang.engine.catalog.lstore.CatalogExpiry
 import wvlet.lang.engine.catalog.lstore.CatalogOp
+import wvlet.lang.engine.catalog.lstore.CatalogOrphans
 import wvlet.lang.engine.catalog.lstore.CatalogRoots
 import wvlet.lang.engine.catalog.lstore.CatalogSemantics
 import wvlet.lang.engine.catalog.lstore.ColumnRange
@@ -460,6 +461,36 @@ class LogCatalogConformanceTest extends UniTest:
               s"gives ${wantFiles} and ${wantSets}"
           )
       end for
+    end for
+  }
+
+  test("should never remove a file a model run names as garbage") {
+    val afterGrace = System.currentTimeMillis() + 4 * CatalogOrphans.DefaultGraceMillis
+    val sets       = section("partitionSets")
+    for (c, index) <- sets.zipWithIndex do
+      val label   = s"partition set case ${index} (${str(c("name"))})"
+      val ops     = arr(c("ops")).map(obj)
+      val results = runPartitionSets(ops, pointers = true, compactEach = true)
+      val catalog = lastCatalog
+      val storage = catalog.database
+      // The data files and partition sets of each operation the run accepted, as the run names them
+      val named =
+        ops
+          .zip(rootRuns)
+          .zip(results.map(_._1))
+          .collect { case ((op, seq), true) =>
+            val n    = op.get("files").map(num).getOrElse(0L)
+            val sets = storage.list("partition_sets/").filter(_.endsWith(s"/${seq}.parquet"))
+            (0L until n).map(i => s"data/${seq}-${i}.parquet") ++ sets
+          }
+          .flatten
+      named.filter(_.startsWith("data/")).foreach(p => storage.put(p, Array(1.toByte)))
+      storage.put("data/orphan.parquet", Array(1.toByte))
+      catalog.removeOrphans(now = afterGrace)
+      val missing = named.filter(storage.read(_).isEmpty)
+      if missing.nonEmpty then
+        fail(s"${label}: garbage collection removed ${missing}")
+      storage.read("data/orphan.parquet") shouldBe None
     end for
   }
 

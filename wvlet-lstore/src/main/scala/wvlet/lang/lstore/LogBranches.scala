@@ -52,6 +52,9 @@ object LogBranches:
 
   private def metadataPath(name: String): String = s"branches/${name}/branch.json"
 
+  /** The folder of the log and roots of branch `name` with id `id` */
+  def folder(name: String, id: String): String = s"branches/${name}/${id}/"
+
   /** The branch `name`, or None when there is no such branch */
   def read(storage: LogStorage, name: String): Option[LogBranch] =
     checkName(name)
@@ -87,8 +90,9 @@ object LogBranches:
     branch
 
   /**
-    * Drops branch `name`. Its log stays in storage, so a branch made later with the same name
-    * starts empty. A branch that other branches start from can't be dropped
+    * Drops branch `name`. Its log stays in storage until garbage collection removes it, and a
+    * branch made later with the same name starts empty. A branch that other branches start from
+    * can't be dropped
     */
   def drop(storage: LogStorage, name: String): Unit =
     if name == Main then
@@ -123,7 +127,7 @@ object LogBranches:
         throw StatusCode
           .UNEXPECTED_STATE
           .newException(s"The parent ${branch.parent} of branch ${name} was dropped")
-      BranchLogStorage(root, s"branches/${name}/${branch.id}/", branch.forkSeq, parent)
+      BranchLogStorage(root, folder(name, branch.id), branch.forkSeq, parent)
 
   private def encode(b: LogBranch): Array[Byte] =
     val json =
@@ -208,6 +212,15 @@ private class BranchLogStorage(root: LogStorage, prefix: String, forkSeq: Long, 
       (inherited ++ later).take(limit)
     else
       root.list(prefix, after, limit)
+
+  override def info(path: String): Option[LogFileInfo] =
+    ownSeq(path) match
+      case Some(seq) if seq <= forkSeq =>
+        parent.info(path)
+      case Some(_) =>
+        root.info(own(path))
+      case None =>
+        root.info(path)
 
   override def put(path: String, bytes: Array[Byte]): Unit =
     if ownSeq(path).isDefined then

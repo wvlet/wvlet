@@ -15,6 +15,7 @@ package wvlet.lang.cli
 
 import wvlet.lang.compiler.Name
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
+import wvlet.lang.engine.catalog.lstore.Orphans
 import wvlet.lang.model.DataType
 import wvlet.lang.model.DataType.NamedType
 import wvlet.lang.runner.TableRows
@@ -24,8 +25,8 @@ import wvlet.uni.cli.launcher.command
 import scala.collection.immutable.ListMap
 
 /**
-  * `wvlet catalog expire <database path>`, shared by the JVM, npm, and Native CLIs like
-  * [[WvletCatalogCompactCommand]]
+  * `wvlet catalog expire <database path>` and `wvlet catalog remove-orphans <database path>`,
+  * shared by the JVM, npm, and Native CLIs like [[WvletCatalogCompactCommand]]
   */
 trait WvletCatalogExpireCommand:
 
@@ -36,6 +37,15 @@ trait WvletCatalogExpireCommand:
       @argument(description = "The L-Store database folder")
       path: String
   ): Unit = print(WvletCatalogExpireCommand.expire(path))
+
+  @command(description =
+    "Remove the garbage of an L-Store database: files nothing names, stale staged changes, " +
+      "and dropped branches, older than 3 days"
+  )
+  def `remove-orphans`(
+      @argument(description = "The L-Store database folder")
+      path: String
+  ): Unit = print(WvletCatalogExpireCommand.removeOrphans(path))
 
 object WvletCatalogExpireCommand:
   /**
@@ -51,7 +61,7 @@ object WvletCatalogExpireCommand:
     val header =
       s"Expired ${path} (keeping ${policy}): the oldest readable version is ${result.floor}; " +
         s"deleted ${result.files} files (${result.bytes} bytes) and ${result.partitionSets} " +
-        "partition sets\n"
+        s"partition sets\n${orphanLine(result.orphans)}"
     if result.tables.isEmpty then
       header
     else
@@ -78,5 +88,15 @@ object WvletCatalogExpireCommand:
       header + TableRows(relationType, rows, rows.size).toPrettyBox() + "\n"
 
   end expire
+
+  /** Removes the garbage of the L-Store database at `path` and returns the report */
+  def removeOrphans(path: String): String =
+    val root = path.stripSuffix("/")
+    val w    = new LogWarehouse(root, LogWarehouse.open(root))
+    s"Removed the garbage of ${path}: ${orphanLine(w.removeOrphansNow())}"
+
+  private def orphanLine(o: Orphans): String =
+    s"deleted ${o.files} orphan files (${o.bytes} bytes), discarded ${o.staging} stale staged " +
+      s"changesets, and removed ${o.branches} dropped branches\n"
 
 end WvletCatalogExpireCommand

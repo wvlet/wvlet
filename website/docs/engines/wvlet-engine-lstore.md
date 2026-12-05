@@ -264,11 +264,22 @@ To change the policy, or to expire now:
 call set_retention(days: 30, versions: 5)               -- the database keeps 30 days, and at least 5 versions
 call set_retention(table: 'events', days: 90)           -- one table keeps more (or fewer) of its own versions
 call expire()                                           -- expire now (call prod.expire() for an imported database)
+call remove_orphans()                                   -- remove only the garbage (see below)
 ```
 
-`call expire()` returns one row whose `content` gives the oldest version still readable and, per table, the versions expired and the files and bytes deleted, such as `{"floor":120,"tables":[{"table":"orders","versions":3,"files":3,"bytes":5120}],"partition_sets":0}`. A table's own policy counts that table's versions and is stored as table properties (`retention.days`, `retention.versions`). `days: 0` keeps only the last versions. From the shell, `wvlet catalog expire <database path>` does the same and prints a table of what it deleted.
+`call expire()` returns one row whose `content` gives the oldest version still readable and, per table, the versions expired and the files and bytes deleted, then the garbage removed, such as `{"floor":120,"tables":[{"table":"orders","versions":3,"files":3,"bytes":5120}],"partition_sets":0,"orphan_files":2,"orphan_bytes":4096,"staging":1,"branches":0}`. A table's own policy counts that table's versions and is stored as table properties (`retention.days`, `retention.versions`). `days: 0` keeps only the last versions. From the shell, `wvlet catalog expire <database path>` does the same and prints a table of what it deleted.
 
-Expiry can't be undone. Reading an expired version, with `at version` or `create table … clone … at version`, fails with `VERSION_EXPIRED` and names the oldest readable version. A long-running reader that holds a version past the window can lose its files, so keep the window longer than your longest query or job, or create a snapshot for a version you need later. Expiry deletes only files the log names; files of failed writes stay for now.
+Expiry can't be undone. Reading an expired version, with `at version` or `create table … clone … at version`, fails with `VERSION_EXPIRED` and names the oldest readable version. A long-running reader that holds a version past the window can lose its files, so keep the window longer than your longest query or job, or create a snapshot for a version you need later.
+
+### Garbage collection
+
+Some files are named by no version at all: the files of a write that failed or crashed before its commit, of a `transaction` block that was discarded, the staged changes of a block whose process stopped, the logs of dropped branches, older roots that compaction replaced, and older retention records. Expiry also removes this garbage, once it is older than a grace period of 3 days, so a write or a transaction block still running never loses its files:
+
+- Staged changes of a `transaction` block untouched for 3 days are discarded first; their files then go too.
+- A dropped branch's log and roots go 3 days after the first expiry that sees the drop.
+- Of each branch's roots, the latest one and those at or above the oldest retained version stay.
+
+`call remove_orphans()` (`call prod.remove_orphans()` for an imported database) removes only the garbage, without expiring versions. It returns one row whose `content` counts the files and bytes deleted, the staged changes discarded, and the dropped branches removed, such as `{"orphan_files":2,"orphan_bytes":4096,"staging":1,"branches":0}`. From the shell, `wvlet catalog remove-orphans <database path>` does the same. Files a branch that still exists reads are never garbage: drop a branch you no longer need, so its own files go.
 
 ## Durability and checks {#check}
 
