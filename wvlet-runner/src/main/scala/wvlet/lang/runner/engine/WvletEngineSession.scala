@@ -889,7 +889,8 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
     val main                            = w.catalog.onBranch(LogBranches.Main)
     val usage                           = BranchUsage.of(main)
     def usageOf(name: String): Seq[Any] =
-      val u = usage(name)
+      // A branch created after the usage pass lists no usage
+      val u = usage.getOrElse(name, BranchUsage(None, 0, 0L))
       Seq(u.lastCommitMillis.orNull, u.ownFiles.toLong, u.ownBytes)
     val rows = (
       Seq[Any](LogBranches.Main, null, null, main.head, w.branch == LogBranches.Main) ++

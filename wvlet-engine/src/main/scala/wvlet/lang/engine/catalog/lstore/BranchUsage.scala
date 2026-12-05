@@ -32,29 +32,30 @@ object BranchUsage:
   def of(c: LogCatalog, now: Long = System.currentTimeMillis()): Map[String, BranchUsage] =
     val record   = c.retention
     val branches = CatalogExpiry.branchesOf(c).map(b => b -> b.head)
-    val keeps    = branches.map { (b, h) =>
-      val floor = CatalogExpiry.floorOf(b, record.policy, record.floorOf(b.retentionKey), now)
-      b -> CatalogExpiry.kept(b, floor, h)
-    }
-    val holders = keeps.iterator.flatMap(_._2).toSeq.groupMapReduce(identity)(_ => 1)(_ + _)
-    val bytes   =
+    val floors   = CatalogExpiry.floorsOf(branches.map(_._1), record.policy, record, now)
+    val keeps    = branches.map((b, h) => (b, h, CatalogExpiry.kept(b, floors(b.retentionKey), h)))
+    val holders  = keeps.iterator.flatMap(_._3).toSeq.groupMapReduce(identity)(_ => 1)(_ + _)
+    val bytes    =
       branches
         .flatMap((b, h) => CatalogExpiry.referenced(b, h).values.filterNot(_.isSet))
         .map(r => r.path -> r.bytes)
         .toMap
     val forks = c.onBranch(LogBranches.Main).branches.map(b => b.name -> b).toMap
     keeps
-      .map { (b, keep) =>
+      .map { (b, h, keep) =>
         val own = keep.toSeq.filter(holders(_) == 1).flatMap(bytes.get)
-        b.branch -> BranchUsage(lastCommit(b, forks.get(b.branch)), own.size, own.sum)
+        b.branch -> BranchUsage(lastCommit(b, h, forks.get(b.branch)), own.size, own.sum)
       }
       .toMap
 
   end of
 
   // The time of the branch's latest own commit, else of its creation (none for an empty main)
-  private def lastCommit(b: LogCatalog, fork: Option[wvlet.lang.lstore.LogBranch]): Option[Long] =
-    val head = b.head
+  private def lastCommit(
+      b: LogCatalog,
+      head: Long,
+      fork: Option[wvlet.lang.lstore.LogBranch]
+  ): Option[Long] =
     if fork.exists(_.forkSeq >= head) then
       fork.map(f => ULID(f.id).epochMillis)
     else
