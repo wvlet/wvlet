@@ -276,8 +276,8 @@ class LogDatabaseTest extends UniTest:
       rows(e, "from mydb.main.lineitem\nagg _.count as n") shouldBe Seq(Seq(2L))
       e.query("from [[1]] as t(id)\nsave to own")
 
-      rows(e, "show catalogs") shouldBe Seq(Seq("wvlet"), Seq("mydb"))
-      rows(e, "show databases") shouldBe Seq(Seq("wvlet"), Seq("mydb"))
+      rows(e, "show catalogs") shouldBe Seq(Seq("wvlet"), Seq("mydb"), Seq("tpch"), Seq("tpcds"))
+      rows(e, "show databases") shouldBe Seq(Seq("wvlet"), Seq("mydb"), Seq("tpch"), Seq("tpcds"))
       rows(e, "show schemas") shouldBe Seq(Seq("wvlet", "main"), Seq("mydb", "main"))
       rows(e, "show schemas in mydb") shouldBe Seq(Seq("mydb", "main"))
       rows(e, "show tables in mydb") shouldBe Seq(Seq("lineitem"))

@@ -65,6 +65,13 @@ class BenchmarkCatalogsTest extends UniTest:
     BenchmarkCatalogs.tableNames("memory", "tiny") shouldBe None
   }
 
+  test("list the common scale-factor schemas of each catalog") {
+    BenchmarkCatalogs.schemaNames("tpch") shouldBe
+      Some(Seq("tiny", "sf1", "sf10", "sf100", "sf1000"))
+    BenchmarkCatalogs.schemaNames("TPCDS") shouldBe Some(Seq("tiny", "sf1", "sf10"))
+    BenchmarkCatalogs.schemaNames("memory") shouldBe None
+  }
+
   test("resolve benchmark tables after registered ones") {
     val c         = EngineCatalog()
     val benchmark = BenchmarkCatalogs.find("tpch.tiny.nation")
