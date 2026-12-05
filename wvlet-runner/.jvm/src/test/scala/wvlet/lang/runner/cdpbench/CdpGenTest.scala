@@ -163,7 +163,8 @@ class CdpGenTest extends UniTest:
         s"more than one person, ${rounds} rounds of min-label propagation to converge"
     )
     (mixed > 0) shouldBe true
-    // The CI dataset converges within the flows' rounds; larger scales need more (README)
+    // The CI dataset's final graph converges within the flows' rounds (the run below audits every
+    // epoch); larger scales need more (plan's not-done list)
     val ci                 = CdpGen(ciParams).generate(0, ciParams.people)
     val (_, ciRounds, ci2) = CdpGenTest.components(CdpGenTest.identityGraph(ci), ci.identities)
     (ci2 > 0) shouldBe true
@@ -343,11 +344,11 @@ object CdpGenTest:
   val ciRows: Seq[(String, Long)] = Seq(
     "customers"         -> 68L,
     "attribute_updates" -> 5L,
-    "snapshot_events"   -> 845L,
+    "snapshot_events"   -> 844L,
     "stream_events"     -> 1954L,
     "truth/identities"  -> 389L
   )
 
-  val ciChecksum: String = "c0edc32a3ac5dfc962e99a2b3d6549f818ad31ae073f76b3c4eea1377056c5ac"
+  val ciChecksum: String = "4ae20da8af845e8ba1dcb5b7e6498ca5f3816e3c6275ceca393260110e5cc70d"
 
 end CdpGenTest

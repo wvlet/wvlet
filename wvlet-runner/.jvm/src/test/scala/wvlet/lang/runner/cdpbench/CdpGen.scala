@@ -339,8 +339,8 @@ class CdpGen(val params: CdpGenParams):
 
   private def person(p: Long, out: Out, stats: CdpGenStats): Unit =
     val r = CdpRandom.forKey(params.seed, 1, p)
-    // Identity conflicts and attribute updates draw from a second stream, so they don't shift the
-    // draws of activity
+    // Identity conflicts and attribute updates draw from a second stream. Their outcomes still
+    // change the activity stream's draws (logins add events), so a rate change moves the checksum
     val x        = CdpRandom.forKey(params.seed, 6, p)
     val idBefore = out.identities.size
     val pkey     = key(p)
@@ -511,11 +511,8 @@ class CdpGen(val params: CdpGenParams):
             else
               customerId
           if user(d) == null then
-            val login =
-              if gen(d) == 0 then
-                start >= dev.loginSec
-              else
-                x.bernoulli(ReloginRate)
+            // A cleared cookie logs in again only after the device's first login
+            val login = start >= dev.loginSec && (gen(d) == 0 || x.bernoulli(ReloginRate))
             if login then
               user(d) = account
               add("login", null, None, account)
@@ -743,10 +740,8 @@ class CdpGen(val params: CdpGenParams):
     // Truth keys: every device of the person (a household member may use one it never does) and the
     // cookies it churned to. A junk value or a shared or recycled key keeps its first owner, or none
     devices.foreach(d => out.identities += CdpIdentity("anonymous_id", d.anonymousId, personId))
-    val used = raws.iterator.map(_.anonymousId).toSet
-    churned
-      .filter(used.contains)
-      .foreach(a => out.identities += CdpIdentity("anonymous_id", a, personId))
+    // A churned cookie is recorded by the session that uses it first
+    churned.foreach(a => out.identities += CdpIdentity("anonymous_id", a, personId))
     stats.addChurns(devices.count(!_.mobile), churns.map(_.size).sum)
     stats.identityKeys += out.identities.size - idBefore
 
