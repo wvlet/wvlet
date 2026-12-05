@@ -48,6 +48,7 @@ import wvlet.lang.engine.catalog.MemTable
 import wvlet.lang.engine.catalog.ParquetSource
 import wvlet.lang.engine.catalog.RemoteFiles
 import wvlet.lang.engine.catalog.S3Settings
+import wvlet.lang.engine.catalog.StringRows
 import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.catalog.GeneratedSource
 import wvlet.lang.engine.catalog.TpcdsGen
@@ -1123,6 +1124,69 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
       false
   }
 
+  /** Whether `name` is a database imported on this session */
+  def isDatabase(name: String): Boolean = synchronized(attached.contains(name.toLowerCase))
+
+  /**
+    * Runs procedure `call [<database>.]<name>(...)` of a database's catalog: of database
+    * `qualifier`, or the current database. Returns the result row's (connector, tool, status,
+    * content), the shape of [[CallTool.resultType]]. L-Store implements `compact`
+    */
+  def callProcedure(c: CallTool)(using ctx: Context): List[String] =
+    val name = c.toolName.fullName
+    val loc  = c.sourceLocation
+    val w    = c
+      .qualifier
+      .map(q =>
+        synchronized(attached.get(q.fullName.toLowerCase)).getOrElse(
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(s"Database ${q.fullName} is not imported", loc)
+        )
+      )
+      .getOrElse(
+        logOf(currentDb.fold("t")(d => s"${d}.main.t")).getOrElse(
+          throw StatusCode
+            .NOT_IMPLEMENTED
+            .newException(
+              s"${name} is not supported by catalog ${currentDb.getOrElse(catalogName)}: " +
+                "only an L-Store database has it. Import one with " +
+                "import database '<path>' [as <alias>]",
+              loc
+            )
+        )
+      )
+    if !WvletEngineSession.procedures.contains(name.toLowerCase) then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          s"The L-Store catalog has no procedure ${name} (available: ${WvletEngineSession
+              .procedures
+              .mkString(", ")})",
+          loc
+        )
+    if c.args.nonEmpty then
+      throw StatusCode.INVALID_ARGUMENT.newException(s"${name} takes no arguments", loc)
+    val compaction = w.compactNow()
+    List(w.alias.getOrElse(catalogName), name, "ok", compaction.toJSON)
+
+  /**
+    * Runs the catalog procedures a query calls (`call compact()`, `call <database>.compact()`) and
+    * replaces each with its one-row result. Calls of a connector's tools stay
+    */
+  def runProcedures(q: Relation)(using Context): Relation = q
+    .transformUp {
+      case c: CallTool if c.qualifier.forall(q => isDatabase(q.fullName)) =>
+        val schema = StringRows.schemaOf(
+          List("connector", "tool", "status", "content").map(_ -> DataType.StringType)
+        )
+        val row  = callProcedure(c).map(Some(_))
+        val name = s"__wv_call_${wvlet.uni.util.ULID.newULIDString.toLowerCase}"
+        registerTemporary(MemTable(name, schema, Seq(StringRows.toBatch(schema, List(row)))))
+        TableRef(DoubleQuotedIdentifier(name, c.span), c.span)
+    }
+    .asInstanceOf[Relation]
+
   // The L-Store database of the current database, for statements that name no table
   private def currentLog(what: String): LogWarehouse = requireLog(
     currentDb.fold("t")(d => s"${d}.main.t"),
@@ -1702,6 +1766,9 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
 end WvletEngineSession
 
 object WvletEngineSession:
+
+  /** The procedures of the L-Store catalog, run with `call [<database>.]<name>()` */
+  val procedures: Seq[String] = Seq("compact")
 
   /** The table key prefix of `show catalogs` / `schemas` / `tables` listings */
   private val ShowKeyPrefix = "$show/"

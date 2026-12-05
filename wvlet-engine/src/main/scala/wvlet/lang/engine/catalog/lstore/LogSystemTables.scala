@@ -27,7 +27,8 @@ import java.time.LocalDate
   * database): `tables`, `columns`, `partitions`, `partition_sets`, `snapshots`, and `commits`, read
   * at one catalog version, and the views `partition_stats` and `partition_set_stats` of the column
   * statistics of each data file and each partition set. `partitions` lists every data file, inline
-  * or in a partition set
+  * or in a partition set. `roots` lists the partition sets of the catalog's latest root, which
+  * holds the statistics of compacted files and changes no other relation
   */
 object LogSystemTables:
   private def schemaOf(columns: (String, PType)*): Schema = Schema(
@@ -93,6 +94,16 @@ object LogSystemTables:
         "max"         -> PType.Str,
         "nulls"       -> PType.Int64
       ),
+    "roots" ->
+      schemaOf(
+        "root_version" -> PType.Int64,
+        "table_id"     -> PType.Str,
+        "name"         -> PType.Str,
+        "path"         -> PType.Str,
+        "state"        -> PType.Str,
+        "files"        -> PType.Int64,
+        "rows"         -> PType.Int64
+      ),
     "snapshots" -> schemaOf("name" -> PType.Str, "table_id" -> PType.Str, "version" -> PType.Int64),
     "commits"   ->
       schemaOf(
@@ -104,8 +115,16 @@ object LogSystemTables:
       )
   )
 
-  /** Relation `name` of `view`, named `as`; None for an unknown relation */
-  def table(name: String, view: CatalogView, as: String): Option[MemTable] = schemas
+  /**
+    * Relation `name` of `view`, named `as`; None for an unknown relation. `roots` lists `root`, the
+    * latest root of the catalog `view` reads
+    */
+  def table(
+      name: String,
+      view: CatalogView,
+      as: String,
+      root: Option[CatalogRoot] = None
+  ): Option[MemTable] = schemas
     .get(name.toLowerCase)
     .map { schema =>
       val rows: Seq[Seq[Any]] =
@@ -179,12 +198,25 @@ object LogSystemTables:
                   (t, ptr.toString, e.set.stats)
                 }
             )
+          case "roots" =>
+            rootRows(root, view)
           case "snapshots" =>
             view.snapshots.map((n, s) => Seq(n, s.table.map(_.toString).orNull, s.seq)).toSeq
           case _ =>
             view.commits.map((tx, c) => Seq(tx, c.seq, c.author, c.kind, c.timeMillis)).toSeq
       MemTable(as, schema, Seq(batchOf(schema, rows)), Nil)
     }
+
+  // One row per root set; tables dropped since the root keep their id and no name
+  private def rootRows(root: Option[CatalogRoot], view: CatalogView): Seq[Seq[Any]] =
+    val names = view.tables.map((id, t) => id -> t.name).toMap
+    for
+      r        <- root.toSeq
+      (id, tr) <- r.tables.toSeq.sortBy(_._1)
+      s        <- tr.sets
+    yield
+      val state = if s.live then "live" else "history"
+      Seq(r.seq, id.toString, names.get(id).orNull, s.set.path, state, s.set.count.toLong, s.set.rows)
 
   private def rowsOf(view: CatalogReader, id: LogId): Long = view.files(id).map(_._2.file.rows).sum
 

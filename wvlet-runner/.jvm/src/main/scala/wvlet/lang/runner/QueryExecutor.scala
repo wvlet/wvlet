@@ -588,9 +588,41 @@ class QueryExecutor(
             .INVALID_ARGUMENT
             .newException(s"Tool '${toolName}' arguments must be literal values, found: ${other}")
 
-    q.transformUp { case ct: CallTool =>
-        val connectorName = ct.connectorName.fullName
-        val toolName      = ct.toolName.fullName
+    // A catalog procedure of an imported database, or of the current database with no qualifier
+    def databaseSession(ct: CallTool): Option[WvletEngineSession] =
+      ct.qualifier match
+        case None =>
+          Some(
+            activeEngineSession.getOrElse(
+              throw StatusCode
+                .NOT_IMPLEMENTED
+                .newException(
+                  s"${ct.toolName.fullName} is not supported by the ${activeEngine
+                      .dbType
+                      .toString
+                      .toLowerCase} catalog of connector ${activeEngine.name}: only an " +
+                    "L-Store database has it",
+                  ct.sourceLocation(using context)
+                )
+            )
+          )
+        case Some(q) =>
+          val name    = q.fullName
+          val session = activeEngineSession
+            .filter(_.isDatabase(name))
+            .orElse(Some(localEngineSession).filter(_.isDatabase(name)))
+          if session.isDefined && isProfileConnector(name) then
+            throw StatusCode
+              .INVALID_ARGUMENT
+              .newException(
+                s"${name} names both an imported database and a connector of the profile: " +
+                  "import the database with another alias (as <alias>) to call its procedures",
+                ct.sourceLocation(using context)
+              )
+          session
+
+    // The result row of tool `toolName` of profile connector `connectorName`
+    def callConnectorTool(ct: CallTool, connectorName: String, toolName: String): List[String] =
         val config        = defaultProfile
           .connectors
           .find(_.name == connectorName)
@@ -598,7 +630,11 @@ class QueryExecutor(
             throw StatusCode
               .INVALID_ARGUMENT
               .newException(
-                s"Connector '${connectorName}' is not found in profile '${defaultProfile.name}'",
+                if WvletEngineSession.procedures.contains(toolName.toLowerCase) then
+                  s"${toolName} is not supported by catalog ${connectorName}: only an L-Store " +
+                    "database imported on the wvlet engine has it"
+                else
+                  s"Connector '${connectorName}' is not found in profile '${defaultProfile.name}'",
                 ct.sourceLocation(using context)
               )
           )
@@ -640,12 +676,20 @@ class QueryExecutor(
               s.v
             case other =>
               other.toJSON
+        List(connectorName, toolName, status, content)
 
+    q.transformUp { case ct: CallTool =>
+        val row =
+          databaseSession(ct) match
+            case Some(session) =>
+              session.callProcedure(ct)
+            case None =>
+              callConnectorTool(ct, ct.qualifier.get.fullName, ct.toolName.fullName)
         val summaryTable = s"__wv_call_${wvlet.uni.util.ULID.newULIDString.toLowerCase}"
         writeSummaryTable(
           summaryTable,
           List("connector", "tool", "status", "content").map(_ -> DataType.StringType),
-          List(List(connectorName, toolName, status, content))
+          List(row)
         )
         TableRef(DoubleQuotedIdentifier(summaryTable, ct.span), ct.span)
       }

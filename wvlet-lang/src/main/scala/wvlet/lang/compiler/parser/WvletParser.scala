@@ -427,16 +427,21 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
   }
 
   /**
-    * Parse a tool-call statement: `call <connector>.<tool>(name: value, ...)`
+    * Parse a tool-call statement: `call [<connector or database>.]<tool>(name: value, ...)`
     *
     * The statement produces a single-row invocation summary relation (connector, tool, status,
     * content), so it can be followed by query operators or test statements like a regular query
     */
   def callToolStatement(): LogicalPlan = node {
-    val t             = consume(WvletToken.CALL)
-    val connectorName = identifier()
-    consume(WvletToken.DOT)
-    val toolName = identifier()
+    val t     = consume(WvletToken.CALL)
+    val first = identifier()
+    val (qualifier, toolName) =
+      scanner.lookAhead().token match
+        case WvletToken.DOT =>
+          consume(WvletToken.DOT)
+          (Some(first), identifier())
+        case _ =>
+          (None, first)
     consume(WvletToken.L_PAREN)
     val args =
       scanner.lookAhead().token match
@@ -445,7 +450,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
         case _ =>
           activateParams()
     consume(WvletToken.R_PAREN)
-    val c = CallTool(connectorName, toolName, args, spanFrom(t))
+    val c = CallTool(qualifier, toolName, args, spanFrom(t))
     val q = queryBlock(c)
     Query(q, spanFrom(t))
   }

@@ -16,6 +16,7 @@ package wvlet.lang.compiler.parser
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.CompilationUnit
+import wvlet.lang.compiler.codegen.WvletGenerator
 import wvlet.lang.model.plan.CallTool
 import wvlet.lang.model.plan.Import
 import wvlet.lang.model.plan.PackageDef
@@ -77,7 +78,7 @@ class ParserTest extends UniTest:
     debug(plan)
     plan shouldMatch { case p: PackageDef =>
       p.statements shouldMatch { case List(Query(c: CallTool, _)) =>
-        c.connectorName.fullName shouldBe "slack"
+        c.qualifier.map(_.fullName) shouldBe Some("slack")
         c.toolName.fullName shouldBe "post_message"
         c.args.flatMap(_.name.map(_.name)) shouldBe List("channel", "text")
       }
@@ -95,6 +96,24 @@ class ParserTest extends UniTest:
       c.args shouldBe Nil
     }
     found shouldBe true
+  }
+
+  test("should parse a call statement without a qualifier as a call on the current database") {
+    val p = WvletParser(CompilationUnit.fromWvletString("""call compact()"""))
+    p.parse() shouldMatch { case p: PackageDef =>
+      p.statements shouldMatch { case List(Query(c: CallTool, _)) =>
+        c.qualifier shouldBe None
+        c.toolName.fullName shouldBe "compact"
+      }
+    }
+  }
+
+  test("should print call statements with and without a qualifier") {
+    def print(q: String): String = WvletGenerator()
+      .print(ParserPhase.parseOnly(CompilationUnit.fromWvletString(q)))
+      .trim
+    print("call compact()") shouldBe "call compact()"
+    print("call prod.compact()") shouldBe "call prod.compact()"
   }
 
 end ParserTest

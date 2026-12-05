@@ -94,7 +94,7 @@ class PlanExecutor(
       case (q: Relation, Some(session)) =>
         workEnv.info(s"Executing on the wvlet engine:\n${UrlRedaction.redact(q.pp)}")
         sending(TestedError.Sent.Engine) {
-          session.execute(q, limit, exactTotal = needsExactTotal)
+          session.execute(session.runProcedures(q), limit, exactTotal = needsExactTotal)
         }
       case (q: Relation, None) =>
         val generatedSQL = GenSQL.generateSQLFromRelation(q)

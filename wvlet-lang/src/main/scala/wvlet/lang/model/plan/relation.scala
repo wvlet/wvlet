@@ -1243,25 +1243,29 @@ case class IncrementalAppend(
   override def relationType: RelationType = child.relationType
 
 /**
-  * CallTool invokes an MCP-shaped tool of a profile connector ad hoc:
+  * CallTool invokes an MCP-shaped tool of a profile connector, or a procedure of a database's
+  * catalog, ad hoc:
   * {{{
   * call slack.post_message(channel: '#reports', text: 'daily report done')
+  * call prod.compact()
+  * call compact()
   * }}}
   *
   * It is a leaf relation whose output is a single-row invocation summary (connector, tool, status,
   * content), so the result can be piped through query operators or verified with test statements
   *
-  * @param connectorName
-  *   The profile connector instance exposing the tool
+  * @param qualifier
+  *   The profile connector exposing the tool, or an imported database; None for the current
+  *   database
   * @param toolName
-  *   The tool to invoke
+  *   The tool or procedure to invoke
   * @param args
   *   Named arguments bound to the tool's input schema
   * @param span
   *   Source location
   */
 case class CallTool(
-    connectorName: NameExpr,
+    qualifier: Option[NameExpr],
     toolName: NameExpr,
     args: List[FunctionArg],
     span: Span
