@@ -98,7 +98,6 @@ class StagedChanges private (
         overlayState = trial
         from
 
-  /** Adds files: an `append to`, which survives every concurrent change but a drop */
   private def refs(op: CatalogOp): CatalogOp =
     op match
       case CreateTable(_, _) =>
@@ -177,29 +176,31 @@ class StagedChanges private (
       case NoMatchingFileSince(t, b, p) =>
         NoMatchingFileSince(ref(t), b, p)
 
-  def append(table: LogId, schemaVersion: Int, files: Seq[DataFile]): Unit = stage(
-    Seq(AddFiles(table, schemaVersion, files))
-  )
+  /**
+    * Adds files: an `append to`, which survives every concurrent change but a drop. `files` is the
+    * [[CatalogOp.AddFiles]] or [[CatalogOp.AttachPartitionSet]] holding them
+    */
+  def append(files: CatalogOp): Unit = stage(Seq(files))
 
-  /** Replaces every file: a `save to`, which fails if the table's files changed after `base` */
-  def replace(table: LogId, schemaVersion: Int, files: Seq[DataFile]): Unit = stage(
-    Seq(RetireAll(table), AddFiles(table, schemaVersion, files)),
-    Seq(NoFileChangeSince(table, base))
+  /** Replaces every file: a `save to`, which fails if the table's files changed after `since` */
+  def replace(table: LogId, files: CatalogOp, since: Long = base): Unit = stage(
+    Seq(RetireAll(table), files),
+    Seq(NoFileChangeSince(table, since))
   )
 
   /**
     * Replaces some files: a copy-on-write `delete` or update of the rows in `predicate`. It fails
-    * only if a file added after `base` can hold such a row
+    * only if a file added after `since` can hold such a row
     */
   def rewrite(
       table: LogId,
       retire: Seq[FileId],
-      schemaVersion: Int,
-      files: Seq[DataFile],
-      predicate: Seq[ColumnRange]
+      files: CatalogOp,
+      predicate: Seq[ColumnRange],
+      since: Long = base
   ): Unit = stage(
-    Seq(RetireFiles(table, retire), AddFiles(table, schemaVersion, files)),
-    Seq(NoMatchingFileSince(table, base, predicate))
+    Seq(RetireFiles(table, retire), files),
+    Seq(NoMatchingFileSince(table, since, predicate))
   )
 
   /** The transaction [[commit]] submits */

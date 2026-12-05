@@ -530,7 +530,7 @@ class LogWarehouse(
             tx.stage(Seq(SetProperties(t, properties)))
           val files = writeFiles(tx, t, schema, batches)
           if files.nonEmpty then
-            tx.stage(Seq(filesOp(tx, t, 1, files)))
+            tx.append(filesOp(tx, t, 1, files))
         case Some((id, row)) =>
           val t       = tx.ref(id)
           val version =
@@ -542,10 +542,7 @@ class LogWarehouse(
                 row.schemaVersion
           if properties.nonEmpty then
             tx.stage(Seq(SetProperties(t, properties)))
-          tx.stage(
-            Seq(RetireAll(t), filesOp(tx, t, version, writeFiles(tx, t, schema, batches))),
-            Seq(NoFileChangeSince(t, tx.base))
-          )
+          tx.replace(t, filesOp(tx, t, version, writeFiles(tx, t, schema, batches)))
     }
 
   override def append(key: String, schema: Schema, batches: Seq[Batch]): WarehouseTable =
@@ -554,7 +551,7 @@ class LogWarehouse(
       val t         = tx.ref(id)
       val files     = writeFiles(tx, t, schema, batches)
       if files.nonEmpty then
-        tx.stage(Seq(filesOp(tx, t, row.schemaVersion, files)))
+        tx.append(filesOp(tx, t, row.schemaVersion, files))
     }
 
   override def replaceFiles(
@@ -584,12 +581,12 @@ class LogWarehouse(
           )
         )
         val predicate = filter.toSeq.flatMap(ColumnStatistics.ranges(_, columnOf(view, id)))
-        tx.stage(
-          Seq(
-            RetireFiles(t, retired),
-            filesOp(tx, t, row.schemaVersion, writeFiles(tx, t, schema, batches))
-          ),
-          Seq(NoMatchingFileSince(t, base, predicate))
+        tx.rewrite(
+          t,
+          retired,
+          filesOp(tx, t, row.schemaVersion, writeFiles(tx, t, schema, batches)),
+          predicate,
+          since = base
         )
       }
 
@@ -664,10 +661,7 @@ class LogWarehouse(
         tx.stage(Seq(SetSchema(t, row.schemaVersion, cols)))
         val schema = Schema(cols.map(c => Field(c.name, LogWarehouse.ptypeOf(c.dataType))))
         val files  = writeFiles(tx, t, schema, rows())
-        tx.stage(
-          Seq(RetireAll(t), filesOp(tx, t, row.schemaVersion + 1, files)),
-          Seq(NoFileChangeSince(t, base))
-        )
+        tx.replace(t, filesOp(tx, t, row.schemaVersion + 1, files), since = base)
       end if
       if properties.nonEmpty then
         tx.stage(Seq(SetProperties(t, properties.toMap)))
