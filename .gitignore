@@ -28,6 +28,8 @@ project/ts-importer
 metals.sbt
 .bsp
 log
+# Golden L-Store databases keep their log/ folders
+!spec/lstore/**/log/
 node_modules
 venv
 dist

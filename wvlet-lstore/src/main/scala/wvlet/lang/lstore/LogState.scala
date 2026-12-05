@@ -41,8 +41,14 @@ class LogState(applier: LogApplier):
   @volatile
   private var failure: Throwable = null
 
+  @volatile
+  private var lastTime = Long.MinValue
+
   /** The last seq whose batch is fully applied; 0 before the first batch */
   def appliedSeq: Long = applied
+
+  /** The time of the batch at [[appliedSeq]]; Long.MinValue before the first batch */
+  def appliedTimeMillis: Long = lastTime
 
   /** Runs `body` while no batch is being applied */
   def exclusive[A](body: => A): A = synchronized(body)
@@ -73,6 +79,7 @@ class LogState(applier: LogApplier):
         case e: Throwable =>
           failure = e
           throw e
+      lastTime = batch.timeMillis
       applied = seq
       true
   }

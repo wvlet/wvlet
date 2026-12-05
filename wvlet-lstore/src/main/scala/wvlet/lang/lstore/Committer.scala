@@ -181,8 +181,10 @@ class Committer(
         }
         live = accepted
         if live.nonEmpty then
-          val seq   = base + 1
-          val batch = LogBatch(ULID.newULIDString, committerId, clock(), txs)
+          val seq = base + 1
+          // Strictly increasing per log, so a time resolves to one version
+          val time  = clock() max (follower.state.appliedTimeMillis + 1)
+          val batch = LogBatch(ULID.newULIDString, committerId, time, txs)
           put(seq, batch) match
             case PutOutcome.Won =>
               follower.state.applyNext(batch, seq)
