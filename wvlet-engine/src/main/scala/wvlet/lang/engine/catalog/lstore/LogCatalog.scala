@@ -58,8 +58,8 @@ class LogCatalog private (
   // Tells a branch from a dropped one of the same name; empty for main
   private val branchId: String = LogBranches.read(database, branch).fold("")(_.id)
 
-  // Entry files are under the database's root, shared by its branches
-  private val relations = CatalogRelations(StoredEntries(database))
+  // Partition sets are under the database's root, shared by its branches
+  private val relations = CatalogRelations(StoredPartitionSets(database))
   private val state     = LogState(CatalogApplier(relations))
   private val follower  = Follower(storage, state)
   private val committer = Committer(

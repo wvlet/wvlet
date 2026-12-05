@@ -27,17 +27,17 @@ import wvlet.lang.lstore.LogValue.*
   */
 object CatalogCodec:
   private object OpTag:
-    val CreateTable    = 1
-    val DropTable      = 2
-    val RenameTable    = 3
-    val SetSchema      = 4
-    val AddFiles       = 5
-    val RetireFiles    = 6
-    val RetireAll      = 7
-    val CreateSnapshot = 8
-    val CloneTable     = 9
-    val AttachEntries  = 10
-    val SetProperties  = 11
+    val CreateTable        = 1
+    val DropTable          = 2
+    val RenameTable        = 3
+    val SetSchema          = 4
+    val AddFiles           = 5
+    val RetireFiles        = 6
+    val RetireAll          = 7
+    val CreateSnapshot     = 8
+    val CloneTable         = 9
+    val AttachPartitionSet = 10
+    val SetProperties      = 11
 
   private object CondTag:
     val NoFileChangeSince   = 1
@@ -83,9 +83,9 @@ object CatalogCodec:
           OpTag.AddFiles,
           Seq(id(t), LongValue(schemaVersion), ArrayValue(files.map(dataFile)))
         )
-      case AttachEntries(t, schemaVersion, e) =>
+      case AttachPartitionSet(t, schemaVersion, e) =>
         LogOperation(
-          OpTag.AttachEntries,
+          OpTag.AttachPartitionSet,
           Seq(
             id(t),
             LongValue(schemaVersion),
@@ -163,7 +163,7 @@ object CatalogCodec:
       case (OpTag.AddFiles, Seq(t, LongValue(v), ArrayValue(files))) =>
         AddFiles(toId(t), v.toInt, files.map(toDataFile))
       case (
-            OpTag.AttachEntries,
+            OpTag.AttachPartitionSet,
             Seq(
               t,
               LongValue(v),
@@ -174,7 +174,11 @@ object CatalogCodec:
               ArrayValue(s)
             )
           ) =>
-        AttachEntries(toId(t), v.toInt, EntryFile(path, count.toInt, rows, checksum, toStats(s)))
+        AttachPartitionSet(
+          toId(t),
+          v.toInt,
+          PartitionSet(path, count.toInt, rows, checksum, toStats(s))
+        )
       case (OpTag.RetireFiles, Seq(t, ArrayValue(files))) =>
         RetireFiles(toId(t), files.map(toFileId))
       case (OpTag.RetireAll, Seq(t)) =>

@@ -809,7 +809,7 @@
     {"rows": 3, "stats": [[0, 2, 5, 3]], "predicate": [[0, 6, 6]], "mayMatch": false},
     {"rows": 3, "stats": [[0, 2, 5, 3], [1, 1, 9, 0]], "predicate": [[0, 6, 6], [1, null, 0]], "mayMatch": false}
   ],
-  "entries": [
+  "partitionSets": [
     {"name": "retire one file of a pointer, then all", "ops": [{"op": "attach", "files": 3}, {"op": "retire", "file": [2, 1]}, {"op": "retire", "file": [2, 1]}, {"op": "retire_all"}, {"op": "attach", "files": 1}], "valid": [true, true, false, true, true], "reads": [[[2, 0], [2, 1], [2, 2]], [[2, 0], [2, 2]], [[2, 0], [2, 2]], [], [[6, 0]]]},
     {"name": "a clone retires inherited inline and pointer files", "ops": [{"op": "add", "files": 2}, {"op": "attach", "files": 2}, {"op": "clone"}, {"op": "retire", "file": [2, 0]}, {"op": "retire", "file": [3, 1]}, {"op": "retire_all"}, {"op": "add", "files": 1}], "valid": [true, true, true, true, true, true, true], "reads": [[[2, 0], [2, 1]], [[2, 0], [2, 1], [3, 0], [3, 1]], [[2, 0], [2, 1], [3, 0], [3, 1]], [[2, 1], [3, 0], [3, 1]], [[2, 1], [3, 0]], [], [[8, 0]]]},
     {"name": "a clone of a clone", "ops": [{"op": "attach", "files": 2}, {"op": "clone"}, {"op": "attach", "files": 1}, {"op": "clone"}, {"op": "retire", "file": [2, 0]}, {"op": "retire", "file": [4, 0]}, {"op": "retire_all"}], "valid": [true, true, true, true, true, true, true], "reads": [[[2, 0], [2, 1]], [[2, 0], [2, 1]], [[2, 0], [2, 1], [4, 0]], [[2, 0], [2, 1], [4, 0]], [[2, 1], [4, 0]], [[2, 1]], []]},
@@ -1328,7 +1328,7 @@
     {"name": "generated", "ops": [{"op": "add", "files": 1}, {"op": "attach", "files": 3}, {"op": "attach", "files": 0}, {"op": "attach", "files": 0}, {"op": "clone"}], "valid": [true, true, true, true, true], "reads": [[[2, 0]], [[2, 0], [3, 0], [3, 1], [3, 2]], [[2, 0], [3, 0], [3, 1], [3, 2]], [[2, 0], [3, 0], [3, 1], [3, 2]], [[2, 0], [3, 0], [3, 1], [3, 2]]]},
     {"name": "generated", "ops": [{"op": "add", "files": 1}, {"op": "attach", "files": 3}, {"op": "attach", "files": 0}, {"op": "attach", "files": 0}, {"op": "attach", "files": 0}], "valid": [true, true, true, true, true], "reads": [[[2, 0]], [[2, 0], [3, 0], [3, 1], [3, 2]], [[2, 0], [3, 0], [3, 1], [3, 2]], [[2, 0], [3, 0], [3, 1], [3, 2]], [[2, 0], [3, 0], [3, 1], [3, 2]]]}
   ],
-  "entryPruning": [
+  "partitionSetPruning": [
     {"files": [{"rows": 3, "stats": []}, {"rows": 3, "stats": []}], "predicate": [[0, null, null]], "mayMatch": true},
     {"files": [{"rows": 3, "stats": []}, {"rows": 3, "stats": []}], "predicate": [[0, null, 1]], "mayMatch": true},
     {"files": [{"rows": 3, "stats": []}, {"rows": 3, "stats": []}], "predicate": [[0, null, 4]], "mayMatch": true},

@@ -13,6 +13,8 @@
  */
 package wvlet.lang.engine.catalog.lstore
 
+import wvlet.lang.lstore.LogBatchCodec
+
 import wvlet.lang.api.StatusCode
 import wvlet.lang.engine.TableWriter
 import wvlet.lang.engine.catalog.DataFileWriter
@@ -66,15 +68,16 @@ class LogPart(name: String, path: String) extends ParquetSource(name, path) with
   *
   * The warehouse works on one branch of the database, `main` at first ([[useBranch]]).
   *
-  * A statement writing more than `entryFileThreshold` data files to a table lists them in an entry
-  * file under `entries/<table_id>/` with one `AttachEntries` pointer, instead of inline rows.
+  * A statement whose inline rows for a table would take more than `maxInlineFileBytes` of the log
+  * lists its data files in a partition set under `partition_sets/<table_id>/`, with one
+  * `AttachPartitionSet` pointer.
   */
 class LogWarehouse(
     val root: String,
     opened: LogCatalog,
     val defaultSchema: String = "main",
     val alias: Option[String] = None,
-    val entryFileThreshold: Int = LogWarehouse.DefaultEntryFileThreshold
+    val maxInlineFileBytes: Int = LogWarehouse.DefaultMaxInlineFileBytes
 ) extends Warehouse:
   private var onBranch: LogCatalog = opened
 
@@ -341,7 +344,7 @@ class LogWarehouse(
     if rows == 0 then
       Nil
     else
-      val folder  = tx.entriesTable(t)
+      val folder  = tx.tableFolder(t)
       val rel     = s"data/${folder}/${tx.txId}-${tx.operations.size}.parquet"
       val abs     = absolute(rel)
       val written = batches.filter(_.size > 0)
@@ -352,21 +355,25 @@ class LogWarehouse(
 
   /**
     * The operation adding `files` to table `t` (a reference of `tx`) at schema version `version`:
-    * inline rows, or above [[entryFileThreshold]] files a new entry file and its pointer
+    * inline rows, or when they would take more than [[maxInlineFileBytes]] of the log, a new
+    * partition set and its pointer
     */
   private def filesOp(tx: StagedChanges, t: LogId, version: Int, files: Seq[DataFile]): CatalogOp =
-    if files.size <= entryFileThreshold then
-      AddFiles(t, version, files)
+    val inlined = AddFiles(t, version, files)
+    if files.isEmpty ||
+      LogBatchCodec.encodedSize(CatalogCodec.encode(inlined)) <= maxInlineFileBytes
+    then
+      inlined
     else
-      val folder  = tx.entriesTable(t)
-      val rel     = s"entries/${folder}/${tx.txId}-${tx.operations.size}.parquet"
+      val folder  = tx.tableFolder(t)
+      val rel     = s"partition_sets/${folder}/${tx.txId}-${tx.operations.size}.parquet"
       val columns = tx
         .overlay
         .columns(tx.overlayId(t), version)
         .map((id, c) => id -> LogWarehouse.ptypeOf(c.dataType))
-      val bytes = EntryFiles.encode(tx.entriesTable(t), version, columns, files)
+      val bytes = PartitionSets.encode(tx.tableFolder(t), version, columns, files)
       catalog.database.put(rel, bytes)
-      AttachEntries(t, version, EntryFiles.pointer(rel, bytes, columns.map(_._1), files))
+      AttachPartitionSet(t, version, PartitionSets.pointer(rel, bytes, columns.map(_._1), files))
 
   // The catalog column id of each field of `schema`, by name
   private def columnIds(columns: Seq[(Int, ColumnRow)], schema: Schema): IndexedSeq[Option[Int]] =
@@ -721,8 +728,8 @@ class LogWarehouse(
 end LogWarehouse
 
 object LogWarehouse:
-  /** A statement writing more data files than this to a table lists them in an entry file */
-  val DefaultEntryFileThreshold = 64
+  /** Inline rows of one statement and table above this many log bytes go to a partition set */
+  val DefaultMaxInlineFileBytes = 64 * 1024
 
   /** The L-Store catalog in the local folder `root`, created when the folder holds none */
   def apply(root: String, defaultSchema: String = "main"): LogWarehouse =

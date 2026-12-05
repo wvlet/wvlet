@@ -31,8 +31,8 @@ private[lstore] trait CatalogStore extends CatalogReader:
   def setChange(id: LogId, change: TableChange): Unit
   def setFile(id: LogId, file: FileId, row: Option[PartitionRow]): Unit
   def addTombstone(id: LogId, file: FileId): Unit
-  def setEntries(id: LogId, pointer: LogId, row: Option[EntryFileRow]): Unit
-  def retireEntries(id: LogId, pointer: LogId): Unit
+  def setPartitionSet(id: LogId, pointer: LogId, row: Option[PartitionSetRow]): Unit
+  def retireSet(id: LogId, pointer: LogId): Unit
   def setSnapshot(name: String, row: SnapshotRow): Unit
   def addCommit(txId: String, row: CommitRow): Unit
 
@@ -72,15 +72,15 @@ private class RelationStore(relations: CatalogRelations, seq: Long)
     .tombstones
     .upsert((id, file), true, seq)
 
-  override def setEntries(id: LogId, pointer: LogId, row: Option[EntryFileRow]): Unit =
+  override def setPartitionSet(id: LogId, pointer: LogId, row: Option[PartitionSetRow]): Unit =
     row match
       case Some(r) =>
-        relations.entryFiles.upsert((id, pointer), r, seq)
+        relations.partitionSets.upsert((id, pointer), r, seq)
       case None =>
-        relations.entryFiles.remove((id, pointer), seq)
+        relations.partitionSets.remove((id, pointer), seq)
 
-  override def retireEntries(id: LogId, pointer: LogId): Unit = relations
-    .entryTombstones
+  override def retireSet(id: LogId, pointer: LogId): Unit = relations
+    .setTombstones
     .upsert((id, pointer), true, seq)
 
   override def setSnapshot(name: String, row: SnapshotRow): Unit = relations
@@ -104,7 +104,7 @@ private class Overlay(base: CatalogView) extends CatalogStore:
   private var changes   = Map.empty[LogId, TableChange]
   private var files     = Map.empty[LogId, Map[FileId, Option[PartitionRow]]]
   private var tombs     = Set.empty[(LogId, FileId)]
-  private var entries   = Map.empty[LogId, Map[LogId, Option[EntryFileRow]]]
+  private var sets      = Map.empty[LogId, Map[LogId, Option[PartitionSetRow]]]
   private var retired   = Set.empty[(LogId, LogId)]
   private var snapshots = Map.empty[String, SnapshotRow]
   private var txIds     = Set.empty[String]
@@ -117,7 +117,7 @@ private class Overlay(base: CatalogView) extends CatalogStore:
     o.changes = changes
     o.files = files
     o.tombs = tombs
-    o.entries = entries
+    o.sets = sets
     o.retired = retired
     o.snapshots = snapshots
     o.txIds = txIds
@@ -147,12 +147,12 @@ private class Overlay(base: CatalogView) extends CatalogStore:
           }
         kept ++ added.toSeq.sortBy(_._1)
 
-  override def ownEntries(id: LogId, from: LogId): Iterator[(LogId, EntryFileRow)] =
-    entries.get(id) match
+  override def ownSets(id: LogId, from: LogId): Iterator[(LogId, PartitionSetRow)] =
+    sets.get(id) match
       case None =>
-        base.ownEntries(id, from)
+        base.ownSets(id, from)
       case Some(delta) =>
-        val kept  = base.ownEntries(id, from).filterNot((p, _) => delta.contains(p))
+        val kept  = base.ownSets(id, from).filterNot((p, _) => delta.contains(p))
         val added = delta
           .iterator
           .collect {
@@ -164,10 +164,10 @@ private class Overlay(base: CatalogView) extends CatalogStore:
   override def tombstoned(id: LogId, file: FileId): Boolean =
     tombs.contains((id, file)) || base.tombstoned(id, file)
 
-  override def entriesRetired(id: LogId, pointer: LogId): Boolean =
-    retired.contains((id, pointer)) || base.entriesRetired(id, pointer)
+  override def setRetired(id: LogId, pointer: LogId): Boolean =
+    retired.contains((id, pointer)) || base.setRetired(id, pointer)
 
-  override def entrySource: EntrySource = base.entrySource
+  override def setSource: PartitionSetSource = base.setSource
 
   override def snapshot(name: String): Option[SnapshotRow] = snapshots
     .get(name)
@@ -187,10 +187,10 @@ private class Overlay(base: CatalogView) extends CatalogStore:
   override def setFile(id: LogId, file: FileId, row: Option[PartitionRow]): Unit =
     files += id -> (files.getOrElse(id, Map.empty) + (file -> row))
 
-  override def setEntries(id: LogId, pointer: LogId, row: Option[EntryFileRow]): Unit =
-    entries += id -> (entries.getOrElse(id, Map.empty) + (pointer -> row))
+  override def setPartitionSet(id: LogId, pointer: LogId, row: Option[PartitionSetRow]): Unit =
+    sets += id -> (sets.getOrElse(id, Map.empty) + (pointer -> row))
 
-  override def retireEntries(id: LogId, pointer: LogId): Unit = retired += ((id, pointer))
+  override def retireSet(id: LogId, pointer: LogId): Unit = retired += ((id, pointer))
 
 end Overlay
 
@@ -267,12 +267,12 @@ object CatalogSemantics:
                 s"file ${f} added to table ${t} at seq ${f.seq}, after its base ${base}, may match"
               )
               .orElse(
-                // An entry file is checked by its merged statistics, without reading it
+                // A partition set is checked by its merged statistics, without reading it
                 store
-                  .ownEntries(t, LogId.after(base))
-                  .find((_, e) => mayMatch(e.entries.asDataFile, predicate))
+                  .ownSets(t, LogId.after(base))
+                  .find((_, e) => mayMatch(e.set.asDataFile, predicate))
                   .map((p, e) =>
-                    s"entry file ${e.entries.path} added to table ${t} at seq ${p.seq}, after " +
+                    s"partition set ${e.set.path} added to table ${t} at seq ${p.seq}, after " +
                       s"its base ${base}, may match"
                   )
               )
@@ -348,10 +348,13 @@ object CatalogSemantics:
     else
       None
 
-  /** Why an entry file path can't be in the catalog: it must be a Parquet file under `entries/` */
-  def checkEntriesPath(path: String): Option[String] = checkFilePath(path).orElse(
-    Option.when(!path.startsWith("entries/") || !path.endsWith(".parquet"))(
-      s"invalid entry file path '${path}': it must be a Parquet file under entries/"
+  /**
+    * Why a partition set path can't be in the catalog: it must be a Parquet file under
+    * `partition_sets/`
+    */
+  def checkPartitionSetPath(path: String): Option[String] = checkFilePath(path).orElse(
+    Option.when(!path.startsWith("partition_sets/") || !path.endsWith(".parquet"))(
+      s"invalid partition set path '${path}': it must be a Parquet file under partition_sets/"
     )
   )
 
@@ -487,7 +490,7 @@ object CatalogSemantics:
                 store.setFile(id, FileId(seq, tx, ord, n), Some(PartitionRow(f, version)))
               )
             touch(id, files = true)
-        case AttachEntries(t, version, e) =>
+        case AttachPartitionSet(t, version, e) =>
           for
             (id, row) <- live(t)
             _         <- Either.cond(
@@ -495,10 +498,14 @@ object CatalogSemantics:
               (),
               s"table ${id} has no schema version ${version}"
             )
-            _ <- checkEntriesPath(e.path).toLeft(())
-            _ <- Either.cond(e.count >= 0 && e.rows >= 0, (), "the entry file has a negative count")
+            _ <- checkPartitionSetPath(e.path).toLeft(())
+            _ <- Either.cond(
+              e.count >= 0 && e.rows >= 0,
+              (),
+              "the partition set has a negative count"
+            )
           yield
-            store.setEntries(id, LogId(seq, tx, ord), Some(EntryFileRow(e, version)))
+            store.setPartitionSet(id, LogId(seq, tx, ord), Some(PartitionSetRow(e, version)))
             touch(id, files = true)
         case RetireFiles(t, fileIds) =>
           live(t).flatMap { (id, _) =>
@@ -520,7 +527,7 @@ object CatalogSemantics:
                       store.setFile(id, fid, None)
                       Right(())
                     case Some(_) =>
-                      // A file of an entry file, or inherited: a removal row
+                      // A file of a partition set, or inherited: a removal row
                       retired += fid
                       store.addTombstone(id, fid)
                       Right(())
@@ -536,9 +543,9 @@ object CatalogSemantics:
           live(t).map { (id, _) =>
             val (files, pointers) = store.inheritedItems(id)
             files.foreach(store.addTombstone(id, _))
-            pointers.foreach(store.retireEntries(id, _))
+            pointers.foreach(store.retireSet(id, _))
             store.ownFiles(id).toSeq.foreach((f, _) => store.setFile(id, f, None))
-            store.ownEntries(id).toSeq.foreach((p, _) => store.setEntries(id, p, None))
+            store.ownSets(id).toSeq.foreach((p, _) => store.setPartitionSet(id, p, None))
             touch(id, files = true)
           }
         case CreateSnapshot(name, t, at) =>

@@ -111,8 +111,8 @@ class StagedChanges private (
         SetSchema(ref(t), v, cols)
       case AddFiles(t, v, files) =>
         AddFiles(ref(t), v, files)
-      case AttachEntries(t, v, e) =>
-        AttachEntries(ref(t), v, e)
+      case AttachPartitionSet(t, v, e) =>
+        AttachPartitionSet(ref(t), v, e)
       case RetireFiles(t, files) =>
         RetireFiles(ref(t), files.map(ref))
       case RetireAll(t) =>
@@ -125,20 +125,20 @@ class StagedChanges private (
         SetProperties(ref(t), props)
 
   /**
-    * The folder name of table `t` (a reference) under `data/` and `entries/`, which an entry file
-    * also records: its id, or `<tx_id>.<op>` for a table this changeset creates
+    * The folder name of table `t` (a reference) under `data/` and `partition_sets/`, which a
+    * partition set also records: its id, or `<tx_id>.<op>` for a table this changeset creates
     */
-  def entriesTable(t: LogId): String =
+  def tableFolder(t: LogId): String =
     if t.isRelative then
       s"${txId}.${t.ord}"
     else
       t.toString
 
-  // Reads the entry file of an AttachEntries at submit: its checksum and footer must match the
+  // Reads the partition set of an AttachPartitionSet at submit: its checksum and footer must match the
   // pointer. Commit and replay check only what needs no read
-  private def checkEntries(store: CatalogReader, op: CatalogOp): Unit =
+  private def checkPartitionSets(store: CatalogReader, op: CatalogOp): Unit =
     op match
-      case AttachEntries(t, version, e) =>
+      case AttachPartitionSet(t, version, e) =>
         val columns = store
           .columns(overlayId(t), version)
           .map((id, c) => id -> LogWarehouse.ptypeOf(c.dataType))
@@ -146,24 +146,24 @@ class StagedChanges private (
           .database
           .read(e.path)
           .getOrElse(
-            throw StatusCode.INVALID_ARGUMENT.newException(s"Entry file ${e.path} doesn't exist")
+            throw StatusCode.INVALID_ARGUMENT.newException(s"Partition set ${e.path} doesn't exist")
           )
-        EntryFiles
-          .check(bytes, e, entriesTable(t), version, columns)
+        PartitionSets
+          .check(bytes, e, tableFolder(t), version, columns)
           .foreach(reason =>
             throw StatusCode.INVALID_ARGUMENT.newException(s"Can't stage: ${reason}")
           )
       case _ =>
         ()
 
-  // Applies `staged` as operations `from`, ... in turn, reading an entry file against the state the
+  // Applies `staged` as operations `from`, ... in turn, reading a partition set against the state the
   // operations before it left
   private def applyChecked(store: Overlay, staged: Seq[CatalogOp], from: Int): Option[String] =
     staged
       .zipWithIndex
       .iterator
       .map { (op, i) =>
-        checkEntries(store, op)
+        checkPartitionSets(store, op)
         CatalogSemantics.applyOps(store, provisionalSeq, 0, Seq(op), from + i)
       }
       .collectFirst { case Some(reason) =>

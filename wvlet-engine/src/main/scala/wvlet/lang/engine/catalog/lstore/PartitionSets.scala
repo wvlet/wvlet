@@ -33,14 +33,15 @@ import scala.collection.mutable
 import scala.util.control.NonFatal
 
 /**
-  * Entry files: Parquet files of data file entries of one table (plan: "Partition entries: inline
-  * rows or a pointer to Parquet"). Row `n` is data file `n` of the `AttachEntries` pointer, with
-  * `path, rows, bytes, schema_version` and `c<id>_min, c<id>_max, c<id>_nulls` per column of the
-  * table, in the encoding of [[ColumnStatistics]]: a long, a double, a string, or a boolean. A null
-  * `c<id>_nulls` means the file has no statistics for the column. The footer names the table and
-  * the schema version the statistics columns follow.
+  * Partition sets: Parquet files of data file entries of one table (the accepted plan's "entry
+  * files", "Partition entries: inline rows or a pointer to Parquet"). Row `n` is data file `n` of
+  * the `AttachPartitionSet` pointer, with `path, rows, bytes, schema_version` and
+  * `c<id>_min, c<id>_max, c<id>_nulls` per column of the table, in the encoding of
+  * [[ColumnStatistics]]: a long, a double, a string, or a boolean. A null `c<id>_nulls` means the
+  * file has no statistics for the column. The footer names the table and the schema version the
+  * statistics columns follow.
   */
-object EntryFiles:
+object PartitionSets:
   val TableKey   = "wvlet.lstore.table"
   val VersionKey = "wvlet.lstore.schema_version"
 
@@ -60,7 +61,7 @@ object EntryFiles:
       case _ =>
         None
 
-  /** The columns of an entry file for a table's columns `(column id, type)` */
+  /** The columns of a partition set for a table's columns `(column id, type)` */
   def schema(columns: Seq[(Int, PType)]): Schema = Schema(
     (
       Seq(
@@ -84,7 +85,7 @@ object EntryFiles:
   )
 
   /**
-    * The entry file of `files`, written with schema version `schemaVersion` of the table that
+    * The partition set of `files`, written with schema version `schemaVersion` of the table that
     * `table` names (its id, or `<tx_id>.<op>` for a table created by the same transaction)
     */
   def encode(
@@ -140,18 +141,18 @@ object EntryFiles:
       case _ =>
         null
 
-  /** The CRC32 of an entry file, which its pointer records */
+  /** The CRC32 of a partition set, which its pointer records */
   def checksum(bytes: Array[Byte]): Long = Integer.toUnsignedLong(
     CRC32.compute(bytes, 0, bytes.length)
   )
 
-  /** The pointer to entry file `bytes` at `path`, holding `files` */
+  /** The pointer to partition set `bytes` at `path`, holding `files` */
   def pointer(
       path: String,
       bytes: Array[Byte],
       columns: Seq[Int],
       files: Seq[DataFile]
-  ): EntryFile = EntryFile(
+  ): PartitionSet = PartitionSet(
     path,
     files.size,
     files.map(_.rows).sum,
@@ -194,18 +195,18 @@ object EntryFiles:
       a
 
   /**
-    * Why entry file `bytes` doesn't match its pointer `e` for schema version `schemaVersion` of the
-    * table `table` names: the checksum, then the footer's table, schema version, row count, and
+    * Why partition set `bytes` doesn't match its pointer `e` for schema version `schemaVersion` of
+    * the table `table` names: the checksum, then the footer's table, schema version, row count, and
     * statistics column types
     */
   def check(
       bytes: Array[Byte],
-      e: EntryFile,
+      e: PartitionSet,
       table: String,
       schemaVersion: Int,
       columns: Seq[(Int, PType)]
   ): Option[String] =
-    def bad(why: String) = Some(s"entry file ${e.path} ${why}")
+    def bad(why: String) = Some(s"partition set ${e.path} ${why}")
     if checksum(bytes) != e.checksum then
       bad("doesn't match the checksum of its pointer")
     else
@@ -236,8 +237,8 @@ object EntryFiles:
         other.getClass.getName
 
   /**
-    * The rows of entry file `bytes` that can hold a row in `predicate`, with their row numbers; row
-    * groups whose `c<id>_min` / `c<id>_max` statistics can't match are not read
+    * The rows of partition set `bytes` that can hold a row in `predicate`, with their row numbers;
+    * row groups whose `c<id>_min` / `c<id>_max` statistics can't match are not read
     */
   def decode(
       bytes: Array[Byte],
@@ -358,21 +359,24 @@ object EntryFiles:
       )
       .reduceOption(ParquetFilter.And(_, _))
 
-end EntryFiles
+end PartitionSets
 
 /**
-  * Reads entry files from the database's storage, keeping the rows of recently read ones: entry
-  * files never change, so a path always holds the same rows
+  * Reads partition sets from the database's storage, keeping the rows of recently read ones:
+  * partition sets never change, so a path always holds the same rows
   */
-class StoredEntries(storage: LogStorage, maxCached: Int = 64) extends EntrySource:
+class StoredPartitionSets(storage: LogStorage, maxCached: Int = 64) extends PartitionSetSource:
   private val cache = mutable.LinkedHashMap.empty[String, IndexedSeq[(Int, PartitionRow)]]
 
   private def bytes(path: String): Array[Byte] = storage
     .read(path)
-    .getOrElse(throw StatusCode.UNEXPECTED_STATE.newException(s"Entry file ${path} is missing"))
+    .getOrElse(throw StatusCode.UNEXPECTED_STATE.newException(s"Partition set ${path} is missing"))
 
-  override def rows(e: EntryFileRow, predicate: Seq[ColumnRange]): IndexedSeq[(Int, PartitionRow)] =
-    val path = e.entries.path
+  override def rows(
+      e: PartitionSetRow,
+      predicate: Seq[ColumnRange]
+  ): IndexedSeq[(Int, PartitionRow)] =
+    val path = e.set.path
     // Re-inserting a hit keeps the most recently read files
     cache.synchronized(
       cache
@@ -385,9 +389,9 @@ class StoredEntries(storage: LogStorage, maxCached: Int = 64) extends EntrySourc
       case Some(all) =>
         all.filter((_, p) => CatalogSemantics.mayMatch(p.file, predicate))
       case None if predicate.nonEmpty =>
-        EntryFiles.decode(bytes(path), e.schemaVersion, predicate)
+        PartitionSets.decode(bytes(path), e.schemaVersion, predicate)
       case None =>
-        val all = EntryFiles.decode(bytes(path), e.schemaVersion)
+        val all = PartitionSets.decode(bytes(path), e.schemaVersion)
         cache.synchronized {
           if cache.size >= maxCached then
             cache.remove(cache.head._1)
@@ -395,4 +399,4 @@ class StoredEntries(storage: LogStorage, maxCached: Int = 64) extends EntrySourc
         }
         all
 
-end StoredEntries
+end StoredPartitionSets

@@ -37,7 +37,7 @@ object LogId:
 
 /**
   * The id of a data file: file `n` of the `AddFiles` operation `op` of a transaction, or row `n` of
-  * the entry file that the `AttachEntries` operation `op` points at
+  * the partition set that the `AttachPartitionSet` operation `op` points at
   */
 case class FileId(seq: Long, tx: Int, op: Int, n: Int):
   override def toString: String = s"${seq}.${tx}.${op}.${n}"
@@ -69,18 +69,21 @@ case class ColumnStats(columnId: Int, min: LogValue, max: LogValue, nulls: Long)
 case class DataFile(path: String, rows: Long, bytes: Long, stats: Seq[ColumnStats] = Seq.empty)
 
 /**
-  * A Parquet file of data file entries of one table, under `entries/`, as an `AttachEntries`
-  * pointer names it: `count` files of `rows` rows in all, the CRC32 of the file, and statistics of
-  * each column merged over its files (the least min, the greatest max, and the sum of nulls)
+  * A Parquet file of data file entries of one table, under `partition_sets/`, as an
+  * `AttachPartitionSet` pointer names it: `count` files of `rows` rows in all, the CRC32 of the
+  * file, and statistics of each column merged over its files (the least min, the greatest max, and
+  * the sum of nulls)
   */
-case class EntryFile(
+case class PartitionSet(
     path: String,
     count: Int,
     rows: Long,
     checksum: Long,
     stats: Seq[ColumnStats] = Seq.empty
 ):
-  /** The entry file as one data file holding every row of its files, which pruning checks first */
+  /**
+    * The partition set as one data file holding every row of its files, which pruning checks first
+    */
   def asDataFile: DataFile = DataFile(path, rows, 0L, stats)
 
 /**
@@ -106,10 +109,10 @@ enum CatalogOp:
   case AddFiles(table: LogId, schemaVersion: Int, files: Seq[DataFile])
 
   /**
-    * Data files written with the table's schema version `schemaVersion`, listed in an entry file
+    * Data files written with the table's schema version `schemaVersion`, listed in a partition set
     * instead of inline: file `n` is its row `n`
     */
-  case AttachEntries(table: LogId, schemaVersion: Int, entries: EntryFile)
+  case AttachPartitionSet(table: LogId, schemaVersion: Int, set: PartitionSet)
 
   /** Removes live files of the table, its own or inherited from a clone's parent */
   case RetireFiles(table: LogId, files: Seq[FileId])
@@ -141,8 +144,8 @@ enum CatalogOp:
         "set_schema"
       case _: AddFiles =>
         "add_files"
-      case _: AttachEntries =>
-        "attach_entries"
+      case _: AttachPartitionSet =>
+        "attach_partition_set"
       case _: RetireFiles =>
         "retire_files"
       case _: RetireAll =>
@@ -188,8 +191,8 @@ case class ColumnRow(name: String, dataType: String)
 /** A row of `system.partitions` */
 case class PartitionRow(file: DataFile, schemaVersion: Int)
 
-/** A row of `system.entry_files`: a pointer to an entry file of the table */
-case class EntryFileRow(entries: EntryFile, schemaVersion: Int)
+/** A row of `system.partition_sets`: a pointer to a partition set of the table */
+case class PartitionSetRow(set: PartitionSet, schemaVersion: Int)
 
 /** A row of `system.snapshots` */
 case class SnapshotRow(table: Option[LogId], seq: Long)

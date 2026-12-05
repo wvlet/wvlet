@@ -22,16 +22,20 @@ import wvlet.uni.cloud.parquet.ParquetFilter
 import wvlet.uni.test.UniTest
 
 /**
-  * Writes above the entry file threshold list their data files in an entry file with one
-  * `AttachEntries` pointer; reads, pruning, rewrites, and clones see the same files as inline rows
+  * Writes whose inline rows would exceed `maxInlineFileBytes` list their data files in a partition
+  * set with one `AttachPartitionSet` pointer; reads, pruning, rewrites, and clones see the same
+  * files as inline rows
   */
-class LogEntryFilesTest extends UniTest:
+class LogPartitionSetsTest extends UniTest:
   private def newRoot(): String =
-    s"target/engine-lstore-entries/${System.nanoTime()}-${scala.util.Random.nextInt(1000000)}"
+    s"target/engine-lstore-partition-sets/${System.nanoTime()}-${scala
+        .util
+        .Random
+        .nextInt(1000000)}"
 
-  // Threshold 0: every write with a file uses an entry file
+  // Threshold 0: every write with a file uses a partition set
   private def warehouse(root: String = newRoot(), threshold: Int = 0): LogWarehouse =
-    new LogWarehouse(root, LogWarehouse.openOrCreate(root), entryFileThreshold = threshold)
+    new LogWarehouse(root, LogWarehouse.openOrCreate(root), maxInlineFileBytes = threshold)
 
   private val schema = Schema(IndexedSeq(Field("id", PType.Int64), Field("name", PType.Str)))
 
@@ -63,22 +67,39 @@ class LogEntryFilesTest extends UniTest:
       .toSeq
 
   // A file as the catalog lists it, without its path
-  private def entries(w: LogWarehouse): Seq[(Long, Long, Seq[ColumnStats], Int)] =
+  private def filesOf(w: LogWarehouse): Seq[(Long, Long, Seq[ColumnStats], Int)] =
     val v = w.catalog.latest
     v.files(v.tableId("t").get)
       .map((_, p) => (p.file.rows, p.file.bytes, p.file.stats, p.schemaVersion))
 
-  test("list the files of a write in an entry file, as inline rows would") {
+  test("should use a partition set by the log bytes the inline rows would take") {
+    val w      = warehouse(threshold = 300)
+    val narrow = Schema(IndexedSeq(Field("id", PType.Int64)))
+    val wide   = Schema((0 until 100).map(i => Field(s"c${i}", PType.Int64)).toIndexedSeq)
+    w.replace("n", narrow, Seq(Batch(Array(Vec.fromValues(PType.Int64, Seq(1L))), 1)))
+    w.replace(
+      "w",
+      wide,
+      Seq(Batch((0 until 100).map(i => Vec.fromValues(PType.Int64, Seq(i.toLong))).toArray, 1))
+    )
+    w.refresh()
+    w.catalog.latest.commits.map(_._2.kind).toSeq shouldBe
+      Seq("create_table,add_files", "create_table,attach_partition_set")
+    w.table("w").scan(ScanSpec()).map(_.size).sum shouldBe 1
+  }
+
+  test("list the files of a write in a partition set, as inline rows would") {
     val w      = threeFiles(warehouse())
-    val inline = threeFiles(warehouse(threshold = LogWarehouse.DefaultEntryFileThreshold))
-    w.catalog.latest.commits.map(_._2.kind).toSeq.sorted shouldContain "create_table,attach_entries"
-    inline.catalog.latest.entries.isEmpty shouldBe true
-    entries(w) shouldBe entries(inline)
+    val inline = threeFiles(warehouse(threshold = LogWarehouse.DefaultMaxInlineFileBytes))
+    w.catalog.latest.commits.map(_._2.kind).toSeq.sorted shouldContain
+      "create_table,attach_partition_set"
+    inline.catalog.latest.sets.isEmpty shouldBe true
+    filesOf(w) shouldBe filesOf(inline)
     ids(w.table("t")) shouldBe Seq(1L, 2L, 5L, 6L, 10L, 11L)
-    relation(w, "entry_files").size shouldBe 3
-    relation(w, "entry_files").map(_(3)) shouldBe Seq(1L, 1L, 1L)
+    relation(w, "partition_sets").size shouldBe 3
+    relation(w, "partition_sets").map(_(3)) shouldBe Seq(1L, 1L, 1L)
     relation(w, "partitions").size shouldBe 3
-    relation(w, "entry_stats")
+    relation(w, "partition_set_stats")
       .filter(_(3) == "id")
       .map(r => (r(4), r(5)))
       .sortBy(_._1.toString) shouldBe Seq(("1", "2"), ("10", "11"), ("5", "6"))
@@ -87,7 +108,7 @@ class LogEntryFilesTest extends UniTest:
     ids(follower.table("t")) shouldBe Seq(1L, 2L, 5L, 6L, 10L, 11L)
   }
 
-  test("prune entry files by their statistics before reading them") {
+  test("prune partition sets by their statistics before reading them") {
     val w = threeFiles(warehouse())
     val t = w.table("t").asInstanceOf[LogTable]
     val p = t.pruned(ParquetFilter.col("id") >= 6L).asInstanceOf[LogTable]
@@ -96,7 +117,7 @@ class LogEntryFilesTest extends UniTest:
     w.parts("t", schema, Some(ParquetFilter.col("id") <= 2L))._1.size shouldBe 1
   }
 
-  test("retire a file of an entry file with a removal row") {
+  test("retire a file of a partition set with a removal row") {
     val w          = threeFiles(warehouse())
     val filter     = Some(ParquetFilter.col("id") <= 2L)
     val (parts, _) = w.parts("t", schema, filter)
@@ -104,7 +125,7 @@ class LogEntryFilesTest extends UniTest:
     w.refresh()
     ids(w.table("t")) shouldBe Seq(1L, 5L, 6L, 10L, 11L)
     // Three pointers, one with a removal row, plus the pointer of the rewritten file
-    relation(w, "entry_files").size shouldBe 4
+    relation(w, "partition_sets").size shouldBe 4
     relation(w, "partitions").size shouldBe 3
   }
 
@@ -127,7 +148,7 @@ class LogEntryFilesTest extends UniTest:
     e.statusCode shouldBe StatusCode.COMMIT_CONFLICT
   }
 
-  test("replace and clone a table of entry files") {
+  test("replace and clone a table of partition sets") {
     val w = threeFiles(warehouse())
     w.cloneTable("c", "t", None)
     w.append("c", schema, rows(20))
@@ -135,24 +156,25 @@ class LogEntryFilesTest extends UniTest:
     w.refresh()
     ids(w.table("t")) shouldBe Seq(7L)
     ids(w.table("c")) shouldBe Seq(1L, 2L, 5L, 6L, 10L, 11L, 20L)
-    // save to over the clone retires its inherited entry files as a whole
+    // save to over the clone retires its inherited partition sets as a whole
     w.replace("c", schema, rows(30))
     w.refresh()
     ids(w.table("c")) shouldBe Seq(30L)
   }
 
-  test("reject an entry file that doesn't match its pointer") {
+  test("reject a partition set that doesn't match its pointer") {
     val w     = threeFiles(warehouse())
     val t     = w.catalog.latest.tableId("t").get
     val f     = DataFile("data/x.parquet", 1, 1)
-    val bytes = EntryFiles.encode(t.toString, 1, Seq(0 -> PType.Int64, 1 -> PType.Str), Seq(f))
-    w.catalog.database.put("entries/x/1.parquet", bytes)
-    val good = EntryFiles.pointer("entries/x/1.parquet", bytes, Seq(0, 1), Seq(f))
-    def stage(e: EntryFile, table: LogId = t, version: Int = 1): String =
+    val bytes = PartitionSets.encode(t.toString, 1, Seq(0 -> PType.Int64, 1 -> PType.Str), Seq(f))
+    w.catalog.database.put("partition_sets/x/1.parquet", bytes)
+    val good = PartitionSets.pointer("partition_sets/x/1.parquet", bytes, Seq(0, 1), Seq(f))
+    def stage(e: PartitionSet, table: LogId = t, version: Int = 1): String =
       val tx = w.catalog.begin()
       try
-        intercept[WvletLangException](tx.stage(Seq(CatalogOp.AttachEntries(table, version, e))))
-          .getMessage
+        intercept[WvletLangException](
+          tx.stage(Seq(CatalogOp.AttachPartitionSet(table, version, e)))
+        ).getMessage
       finally tx.discard()
     stage(good.copy(checksum = good.checksum + 1)) shouldContain "checksum"
     stage(good.copy(count = 2)) shouldContain "lists 2 files"
@@ -161,14 +183,15 @@ class LogEntryFilesTest extends UniTest:
     stage(good.copy(path = "data/x.parquet")) shouldContain "doesn't exist"
 
     // A column of another type than the schema's
-    val wrong = EntryFiles.encode(t.toString, 1, Seq(0 -> PType.Str, 1 -> PType.Str), Seq(f))
-    w.catalog.database.put("entries/x/2.parquet", wrong)
-    stage(EntryFiles.pointer("entries/x/2.parquet", wrong, Seq(0, 1), Seq(f))) shouldContain
-      "no column c0_min"
+    val wrong = PartitionSets.encode(t.toString, 1, Seq(0 -> PType.Str, 1 -> PType.Str), Seq(f))
+    w.catalog.database.put("partition_sets/x/2.parquet", wrong)
+    stage(
+      PartitionSets.pointer("partition_sets/x/2.parquet", wrong, Seq(0, 1), Seq(f))
+    ) shouldContain "no column c0_min"
 
     val tx = w.catalog.begin()
-    tx.stage(Seq(CatalogOp.AttachEntries(t, 1, good)))
+    tx.stage(Seq(CatalogOp.AttachPartitionSet(t, 1, good)))
     tx.commit().isInstanceOf[wvlet.lang.lstore.CommitResult.Committed] shouldBe true
   }
 
-end LogEntryFilesTest
+end LogPartitionSetsTest

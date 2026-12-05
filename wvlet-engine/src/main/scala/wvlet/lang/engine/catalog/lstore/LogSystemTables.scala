@@ -24,10 +24,10 @@ import java.time.LocalDate
 
 /**
   * The catalog's own relations, queryable as `system.<name>` (`prod.system.<name>` for an attached
-  * database): `tables`, `columns`, `partitions`, `entry_files`, `snapshots`, and `commits`, read at
-  * one catalog version, and the views `partition_stats` and `entry_stats` of the column statistics
-  * of each data file and each entry file. `partitions` lists every data file, inline or in an entry
-  * file
+  * database): `tables`, `columns`, `partitions`, `partition_sets`, `snapshots`, and `commits`, read
+  * at one catalog version, and the views `partition_stats` and `partition_set_stats` of the column
+  * statistics of each data file and each partition set. `partitions` lists every data file, inline
+  * or in a partition set
   */
 object LogSystemTables:
   private def schemaOf(columns: (String, PType)*): Schema = Schema(
@@ -73,20 +73,20 @@ object LogSystemTables:
         "max"         -> PType.Str,
         "nulls"       -> PType.Int64
       ),
-    "entry_files" ->
+    "partition_sets" ->
       schemaOf(
         "table_id"       -> PType.Str,
-        "entry_id"       -> PType.Str,
+        "set_id"         -> PType.Str,
         "path"           -> PType.Str,
         "files"          -> PType.Int64,
         "rows"           -> PType.Int64,
         "schema_version" -> PType.Int64,
         "checksum"       -> PType.Int64
       ),
-    "entry_stats" ->
+    "partition_set_stats" ->
       schemaOf(
         "table_id"    -> PType.Str,
-        "entry_id"    -> PType.Str,
+        "set_id"      -> PType.Str,
         "column_id"   -> PType.Int64,
         "column_name" -> PType.Str,
         "min"         -> PType.Str,
@@ -155,28 +155,28 @@ object LogSystemTables:
                   (t, f.toString, p.file.stats)
                 }
             )
-          case "entry_files" =>
+          case "partition_sets" =>
             view
-              .entries
+              .sets
               .map { case ((t, ptr), e) =>
                 Seq(
                   t.toString,
                   ptr.toString,
-                  e.entries.path,
-                  e.entries.count.toLong,
-                  e.entries.rows,
+                  e.set.path,
+                  e.set.count.toLong,
+                  e.set.rows,
                   e.schemaVersion.toLong,
-                  e.entries.checksum
+                  e.set.checksum
                 )
               }
               .toSeq
-          case "entry_stats" =>
+          case "partition_set_stats" =>
             statsRows(
               view,
               view
-                .entries
+                .sets
                 .map { case ((t, ptr), e) =>
-                  (t, ptr.toString, e.entries.stats)
+                  (t, ptr.toString, e.set.stats)
                 }
             )
           case "snapshots" =>

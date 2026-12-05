@@ -19,7 +19,7 @@ import wvlet.lang.engine.catalog.lstore.ColumnRange
 import wvlet.lang.engine.catalog.lstore.ColumnStats
 import wvlet.lang.engine.catalog.lstore.ColumnDef
 import wvlet.lang.engine.catalog.lstore.DataFile
-import wvlet.lang.engine.catalog.lstore.EntryFiles
+import wvlet.lang.engine.catalog.lstore.PartitionSets
 import wvlet.lang.engine.catalog.lstore.FileId
 import wvlet.lang.engine.catalog.lstore.LogCatalog
 import wvlet.lang.engine.catalog.lstore.LogId
@@ -66,12 +66,12 @@ case class CatalogRead(tables: Seq[(LogId, String)], files: Seq[(LogId, LogId)])
   * The `pruning` cases replay the model's file pruning (`Pruning.mayMatch`, proved never to drop a
   * file holding a matching row) against [[CatalogSemantics.mayMatch]].
   *
-  * The `entries` cases run the entry-file model's operations on one table, one per seq from 2, each
-  * as a staged changeset: an attach writes an entry file and commits `AttachEntries`, and the same
-  * case runs again with every attach as `AddFiles`. Both must accept the operations the model
-  * accepts and list the files it lists after each step, in its order, and so must a follower. The
-  * `entryPruning` cases check a pointer's merged statistics ([[EntryFiles.merge]]) against the
-  * model's `pointerFile`.
+  * The `partitionSets` cases run the partition-set model's operations on one table, one per seq
+  * from 2, each as a staged changeset: an attach writes a partition set and commits
+  * `AttachPartitionSet`, and the same case runs again with every attach as `AddFiles`. Both must
+  * accept the operations the model accepts and list the files it lists after each step, in its
+  * order, and so must a follower. The `partitionSetPruning` cases check a pointer's merged
+  * statistics ([[PartitionSets.merge]]) against the model's `pointerFile`.
   */
 class LogCatalogConformanceTest extends UniTest:
 
@@ -271,8 +271,8 @@ class LogCatalogConformanceTest extends UniTest:
         fail(s"Expected [col, min, max, nulls]: ${other}")
   }
 
-  // Runs the model's operations on a new catalog: attach as an entry file, or as inline files
-  private def runEntries(ops: List[Map[String, JSONValue]], pointers: Boolean) =
+  // Runs the model's operations on a new catalog: attach as a partition set, or as inline files
+  private def runPartitionSets(ops: List[Map[String, JSONValue]], pointers: Boolean) =
     val storage = MemoryLogStorage()
     val catalog = LogCatalog.create(storage)
     catalog.commit(Seq(CatalogOp.CreateTable("t", Seq(ColumnDef("id", "long"))))) shouldBe
@@ -289,11 +289,17 @@ class LogCatalogConformanceTest extends UniTest:
               tx.stage(Seq(CatalogOp.AddFiles(table, 1, files(num(op("files"))))))
             case "attach" if pointers =>
               val fs    = files(num(op("files")))
-              val path  = s"entries/${table}/${seq}.parquet"
-              val bytes = EntryFiles.encode(table.toString, 1, Seq(0 -> PType.Int64), fs)
+              val path  = s"partition_sets/${table}/${seq}.parquet"
+              val bytes = PartitionSets.encode(table.toString, 1, Seq(0 -> PType.Int64), fs)
               storage.put(path, bytes)
               tx.stage(
-                Seq(CatalogOp.AttachEntries(table, 1, EntryFiles.pointer(path, bytes, Seq(0), fs)))
+                Seq(
+                  CatalogOp.AttachPartitionSet(
+                    table,
+                    1,
+                    PartitionSets.pointer(path, bytes, Seq(0), fs)
+                  )
+                )
               )
             case "attach" =>
               tx.stage(Seq(CatalogOp.AddFiles(table, 1, files(num(op("files"))))))
@@ -326,13 +332,13 @@ class LogCatalogConformanceTest extends UniTest:
       (ok, got)
     }
 
-  end runEntries
+  end runPartitionSets
 
-  test("should keep the files of entry files as the model does, with pointers or inline") {
-    val entries = section("entries")
-    (entries.size > 500) shouldBe true
-    for (c, index) <- entries.zipWithIndex do
-      val label = s"entry case ${index} (${str(c("name"))})"
+  test("should keep the files of partition sets as the model does, with pointers or inline") {
+    val sets = section("partitionSets")
+    (sets.size > 500) shouldBe true
+    for (c, index) <- sets.zipWithIndex do
+      val label = s"partition set case ${index} (${str(c("name"))})"
       val ops   = arr(c("ops")).map(obj)
       val want  = arr(c("valid"))
         .map(bool)
@@ -348,13 +354,13 @@ class LogCatalogConformanceTest extends UniTest:
           )
         )
       for pointers <- Seq(true, false) do
-        val got = runEntries(ops, pointers)
+        val got = runPartitionSets(ops, pointers)
         if got != want then
           fail(s"${label} (pointers: ${pointers}): got ${got}, but the model gives ${want}")
   }
 
-  test("should prune an entry file by merged statistics as the model does") {
-    val cases = section("entryPruning")
+  test("should prune a partition set by merged statistics as the model does") {
+    val cases = section("partitionSetPruning")
     (cases.size > 1000) shouldBe true
     for (c, index) <- cases.zipWithIndex do
       val files = arr(c("files")).map { f =>
@@ -368,10 +374,17 @@ class LogCatalogConformanceTest extends UniTest:
           case other =>
             fail(s"Expected [col, lo, hi]: ${other}")
       }
-      val pointer = EntryFiles.pointer("entries/t/1.parquet", Array.emptyByteArray, Seq(0), files)
-      val got     = CatalogSemantics.mayMatch(pointer.asDataFile, predicate)
+      val pointer = PartitionSets.pointer(
+        "partition_sets/t/1.parquet",
+        Array.emptyByteArray,
+        Seq(0),
+        files
+      )
+      val got = CatalogSemantics.mayMatch(pointer.asDataFile, predicate)
       if got != bool(c("mayMatch")) then
-        fail(s"entry pruning case ${index}: mayMatch is ${got}, but the model gives ${!got}")
+        fail(
+          s"partition set pruning case ${index}: mayMatch is ${got}, but the model gives ${!got}"
+        )
   }
 
 end LogCatalogConformanceTest

@@ -35,7 +35,7 @@ case class LogColumn(id: Int, name: String, dataType: String):
   * (per file for [[partRanges]]), and null-freedom come from the catalog, so planning opens no
   * footer, and [[pruned]] gives the table over only the files whose statistics can match a scan's
   * filter. `all` are the files before pruning, and `query` lists the files of the catalog that can
-  * hold a row in some column ranges, reading only the entry files whose statistics can match.
+  * hold a row in some column ranges, reading only the partition sets whose statistics can match.
   */
 class LogTable(
     name: String,

@@ -54,6 +54,12 @@ object LogBatchCodec:
     writeInt(out, crcPos, CRC32.compute(out, 0, crcPos))
     out
 
+  /** The bytes `op` takes in a log record's body */
+  def encodedSize(op: LogOperation): Int =
+    val p = MessagePack.newPacker()
+    packTagged(p, op.tag, op.fields)
+    p.toByteArray.length
+
   /**
     * Decodes a batch. Throws CORRUPTED_LOG_RECORD when the bytes are truncated or fail the
     * checksum, and UNSUPPORTED_LOG_FORMAT for a format this build can't read.

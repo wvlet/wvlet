@@ -17,7 +17,7 @@ import wvlet.lang.engine.vector.PType
 import wvlet.lang.lstore.LogValue.*
 import wvlet.uni.test.UniTest
 
-class EntryFilesTest extends UniTest:
+class PartitionSetsTest extends UniTest:
   private val columns = Seq(0 -> PType.Int64, 1 -> PType.Str, 2 -> PType.Float64, 3 -> PType.Bool)
 
   private def file(i: Int): DataFile = DataFile(
@@ -33,13 +33,19 @@ class EntryFilesTest extends UniTest:
 
   test("should read back the entries it writes, with their row numbers") {
     val files = (0 until 5).map(file)
-    val bytes = EntryFiles.encode("1.0.0", 2, columns, files)
-    EntryFiles.decode(bytes, 2) shouldBe files.zipWithIndex.map((f, n) => n -> PartitionRow(f, 2))
+    val bytes = PartitionSets.encode("1.0.0", 2, columns, files)
+    PartitionSets.decode(bytes, 2) shouldBe
+      files.zipWithIndex.map((f, n) => n -> PartitionRow(f, 2))
   }
 
   test("should merge the statistics of its files into the pointer") {
     val files = (0 until 3).map(file)
-    val p = EntryFiles.pointer("entries/t/1.parquet", Array[Byte](1, 2), columns.map(_._1), files)
+    val p     = PartitionSets.pointer(
+      "partition_sets/t/1.parquet",
+      Array[Byte](1, 2),
+      columns.map(_._1),
+      files
+    )
     p.count shouldBe 3
     p.rows shouldBe 33L
     p.stats shouldBe
@@ -48,37 +54,38 @@ class EntryFilesTest extends UniTest:
         ColumnStats(1, StringValue("a0"), NullValue, 6),
         ColumnStats(2, DoubleValue(0.0), DoubleValue(2.5), 3)
       )
-    EntryFiles.merge(Seq(0), Nil) shouldBe Nil
+    PartitionSets.merge(Seq(0), Nil) shouldBe Nil
   }
 
   test("should skip row groups whose statistics can't match, keeping row numbers") {
     val files = (0 until 200).map(file)
-    val bytes = EntryFiles.encode("1.0.0", 1, columns, files, rowGroupSize = Some(1024))
-    val all   = EntryFiles.decode(bytes, 1)
+    val bytes = PartitionSets.encode("1.0.0", 1, columns, files, rowGroupSize = Some(1024))
+    val all   = PartitionSets.decode(bytes, 1)
     all.size shouldBe 200
     val predicate = Seq(ColumnRange(0, LongValue(1500), LongValue(1519)))
-    EntryFiles.decode(bytes, 1, predicate).map(_._1) shouldBe Seq(150, 151)
+    PartitionSets.decode(bytes, 1, predicate).map(_._1) shouldBe Seq(150, 151)
   }
 
   test("should check the footer and checksum against the pointer") {
     val files = (0 until 2).map(file)
-    val bytes = EntryFiles.encode("1.0.0", 1, columns, files)
-    val p     = EntryFiles.pointer("entries/t/1.parquet", bytes, columns.map(_._1), files)
-    EntryFiles.check(bytes, p, "1.0.0", 1, columns) shouldBe None
-    EntryFiles.check(bytes, p, "2.0.0", 1, columns).get shouldContain "is of table 1.0.0"
-    EntryFiles.check(bytes, p, "1.0.0", 2, columns).get shouldContain "schema version 1"
-    EntryFiles.check(bytes, p.copy(count = 3), "1.0.0", 1, columns).get shouldContain "2 rows"
-    EntryFiles.check(bytes, p.copy(checksum = 0), "1.0.0", 1, columns).get shouldContain "checksum"
-    EntryFiles.check(bytes, p, "1.0.0", 1, columns :+ (4 -> PType.Int64)).get shouldContain
+    val bytes = PartitionSets.encode("1.0.0", 1, columns, files)
+    val p     = PartitionSets.pointer("partition_sets/t/1.parquet", bytes, columns.map(_._1), files)
+    PartitionSets.check(bytes, p, "1.0.0", 1, columns) shouldBe None
+    PartitionSets.check(bytes, p, "2.0.0", 1, columns).get shouldContain "is of table 1.0.0"
+    PartitionSets.check(bytes, p, "1.0.0", 2, columns).get shouldContain "schema version 1"
+    PartitionSets.check(bytes, p.copy(count = 3), "1.0.0", 1, columns).get shouldContain "2 rows"
+    PartitionSets.check(bytes, p.copy(checksum = 0), "1.0.0", 1, columns).get shouldContain
+      "checksum"
+    PartitionSets.check(bytes, p, "1.0.0", 1, columns :+ (4 -> PType.Int64)).get shouldContain
       "no column c4_min"
   }
 
-  test("should encode an AttachEntries pointer in the log") {
-    val op = CatalogOp.AttachEntries(
+  test("should encode an AttachPartitionSet pointer in the log") {
+    val op = CatalogOp.AttachPartitionSet(
       LogId(3, 0, 1),
       2,
-      EntryFile(
-        "entries/3.0.1/x.parquet",
+      PartitionSet(
+        "partition_sets/3.0.1/x.parquet",
         4,
         40,
         123L,
@@ -86,7 +93,7 @@ class EntryFilesTest extends UniTest:
       )
     )
     CatalogCodec.decode(CatalogCodec.encode(op)) shouldBe op
-    op.opName shouldBe "attach_entries"
+    op.opName shouldBe "attach_partition_set"
   }
 
-end EntryFilesTest
+end PartitionSetsTest

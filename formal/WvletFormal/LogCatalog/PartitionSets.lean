@@ -1,8 +1,8 @@
 /-
 Licensed under the Apache License, Version 2.0.
 
-Entry files of the L-Store catalog (plans/2026-12-04-lstore-entry-files.md): a table's data files
-are either inline rows of `AddFiles`, or rows of a Parquet entry file that one `AttachEntries`
+Partition sets of the L-Store catalog (plans/2026-12-04-lstore-partition-sets.md): a table's data files
+are either inline rows of `AddFiles`, or rows of a Parquet partition set that one `AttachPartitionSet`
 pointer names. A pointer carries statistics merged over its files, and file `n` of pointer `o` has
 the id `(o, n)`, as file `n` of an `AddFiles` operation `o` does.
 
@@ -12,7 +12,7 @@ Statistics:
 - `pointer_honest`: when the files' statistics are honest, so are the pointer's for all their rows.
 - `pointer_prune_sound`: a pointer holding a file with a row in a predicate is never skipped.
 - `delete_after_attach`: a delete committed after an attach whose pointer fails `mayMatch` (what
-  `NoMatchingFileSince` checks without reading the entry file) equals attaching first.
+  `NoMatchingFileSince` checks without reading the partition set) equals attaching first.
 
 Visibility (`Tbl`): a table keeps items, inline files or pointers, own or inherited from a clone's
 parent, plus removal rows (`tomb`, a file id) and retired inherited pointers (`ptomb`). Retiring a
@@ -25,7 +25,7 @@ as a whole; a clone inherits the items and removals.
 -/
 import WvletFormal.LogCatalog.Pruning
 
-namespace Wvlet.LogCatalog.Entries
+namespace Wvlet.LogCatalog.PartitionSets
 
 open Wvlet.LogCatalog.Pruning
 
@@ -156,7 +156,7 @@ theorem delete_after_attach (cols : List Nat) (p : List Range) (base fs : List F
 
 /-! ### Visibility of inline and pointer files -/
 
-/-- A file id: file `n` of operation `o`, an `AddFiles` or an `AttachEntries`. -/
+/-- A file id: file `n` of operation `o`, an `AddFiles` or an `AttachPartitionSet`. -/
 abbrev FileId := Nat × Nat
 
 variable {α : Type}
@@ -175,7 +175,7 @@ theorem enumFrom_op (o n : Nat) (as : List α) : ∀ e ∈ enumFrom o n as, e.1.
     · subst he; rfl
     · exact ih (n + 1) e he
 
-/-- An inline file, or a pointer to an entry file; `inh` marks one a clone inherited. -/
+/-- An inline file, or a pointer to a partition set; `inh` marks one a clone inherited. -/
 inductive Item (α : Type) where
   | inl (id : FileId) (f : α) (inh : Bool)
   | ptr (o : Nat) (fs : List α) (inh : Bool)
@@ -458,4 +458,4 @@ theorem attach_as_add (ops : List (Op α)) :
   have hb : Bounded (Tbl.empty : Tbl α) 1 := by simp [Bounded, Tbl.empty]
   rw [run_vis _ _ _ hb, run_vis _ _ _ hb, runS_inline]
 
-end Wvlet.LogCatalog.Entries
+end Wvlet.LogCatalog.PartitionSets
