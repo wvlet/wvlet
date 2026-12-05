@@ -917,6 +917,13 @@ class FlowExecutor(
               catch
                 case NonFatal(e) =>
                   AttemptResult(ls, attempt, Some(e))
+                case e: InterruptedException =>
+                  throw e
+                case e: Throwable =>
+                  // A fatal error (e.g. OutOfMemoryError) fails the attempt; unreported, the
+                  // scheduler would wait for its result forever
+                  workEnv.error(s"Stage ${name} failed with ${e}")
+                  AttemptResult(ls, attempt, Some(e))
             eventQueue.put(result)
       )
       activeFutures.put((name, attempt), future)

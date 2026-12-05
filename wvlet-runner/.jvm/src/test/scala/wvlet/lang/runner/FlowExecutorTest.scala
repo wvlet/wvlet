@@ -226,6 +226,25 @@ class FlowExecutorTest extends UniTest:
     result.stageResults.map(_.state) shouldBe List(StageState.Success, StageState.Success)
   }
 
+  test("fail a stage whose body throws a fatal error instead of waiting for it forever") {
+    val runner =
+      new FlowStageRunner:
+        override def run(stage: StageDef, targetTable: String)(using Context): Unit =
+          if stage.name.name == "boom" then
+            throw StackOverflowError("stage body overflowed")
+    val result = runFlow(
+      """flow FatalFlow = {
+        |  stage boom = from [[1]] as t(id)
+        |  stage after = from boom | select *
+        |}""".stripMargin,
+      stageRunner = Some(runner)
+    )
+    val boom = result.stageResult("boom").get
+    boom.state shouldBe StageState.Failed
+    boom.error.get.getMessage shouldContain "stage body overflowed"
+    result.stageResult("after").get.state shouldBe StageState.Skipped
+  }
+
   test("run a diamond-shaped DAG respecting data dependencies") {
     val result = runFlow("""flow DiamondFlow = {
         |  stage root = from [[1], [2], [3]] as t(id)
