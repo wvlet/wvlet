@@ -13,17 +13,127 @@
  */
 package wvlet.lang.lstore
 
+import wvlet.lang.api.StatusCode
+import wvlet.uni.io.FileSystem
+import wvlet.uni.io.IOPath
+import wvlet.uni.io.ListOptions
+import wvlet.uni.io.WriteMode
+import wvlet.uni.io.WriteOptions
+import wvlet.uni.util.ULID
+
+import java.io.IOException
+
 /**
   * A [[LogStorage]] in a local folder. `putIfAbsent` writes a temporary file, syncs it, and
   * hard-links it to its name, which fails when the name is taken; then it syncs the folder. A
   * reader therefore never sees a partial file.
   *
-  * The JVM and Native share one implementation over java.nio.file; Node.js has its own over `fs`,
-  * with the same files on disk. Browsers have none.
+  * One implementation over uni's [[FileSystem]] serves the JVM, Native, and Node.js, so the CLIs
+  * share databases. Browsers have none.
   */
 object LocalLogStorage:
   /** Temporary files live here until they are linked or moved to their names */
   val tmpFolder = ".tmp"
 
   /** The storage in folder `root`, which is created on the first write */
-  def apply(root: String): LogStorage = LocalLogStorageCompat.open(root)
+  def apply(root: String): LogStorage =
+    if FileSystem.isBrowser then
+      throw StatusCode
+        .NOT_IMPLEMENTED
+        .newException(s"Local log storage needs a file system; browsers have none: ${root}")
+    new LocalLogStorage(IOPath.parse(root))
+
+/** [[LocalLogStorage]] in folder `root` */
+class LocalLogStorage(val root: IOPath) extends LogStorage:
+  private val fs      = FileSystem
+  private val tmpDir  = root / LocalLogStorage.tmpFolder
+  private val durable = WriteOptions.default.withMode(WriteMode.CreateNew).withSync(true)
+
+  override def read(path: String): Option[Array[Byte]] =
+    LogStorage.checkPath(path)
+    val target = resolve(path)
+    try
+      Some(fs.readBytes(target))
+    catch
+      // Each platform reports a missing file with its own IOException
+      case _: IOException if !fs.exists(target) =>
+        None
+
+  override def putIfAbsent(path: String, bytes: Array[Byte]): Boolean =
+    LogStorage.checkPath(path)
+    val target = resolve(path)
+    val tmp    = writeTemp(bytes)
+    try
+      makeFolder(parentOf(target))
+      val created = fs.moveIfAbsent(tmp, target)
+      // Also when another process took the name: it may have crashed before syncing, and the
+      // caller acts on what is there
+      fs.syncDirectory(parentOf(target))
+      created
+    finally
+      fs.deleteIfExists(tmp)
+
+  override def put(path: String, bytes: Array[Byte]): Unit =
+    LogStorage.checkPath(path)
+    val target = resolve(path)
+    val tmp    = writeTemp(bytes)
+    try
+      makeFolder(parentOf(target))
+      fs.atomicReplace(tmp, target)
+      fs.syncDirectory(parentOf(target))
+    finally
+      fs.deleteIfExists(tmp)
+
+  override def delete(path: String): Unit =
+    LogStorage.checkPath(path)
+    val target = resolve(path)
+    if fs.delete(target) then
+      fs.syncDirectory(parentOf(target))
+
+  override def list(prefix: String, after: Option[String], limit: Int): Seq[String] =
+    LogStorage.checkPrefix(prefix)
+    val slash = prefix.lastIndexOf('/')
+    val dir   =
+      if slash < 0 then
+        root
+      else
+        resolve(prefix.substring(0, slash))
+    // A recursive listing skips files another process removes while it walks the folder
+    def isLogFile(p: IOPath, segments: Seq[String], rel: String): Boolean =
+      segments.head != LocalLogStorage.tmpFolder && !segments.last.startsWith(".") &&
+        rel.startsWith(prefix) && after.forall(rel > _) && fs.isFile(p)
+
+    fs.list(dir, ListOptions.default.withIncludeHidden(true).withRecursive(true))
+      .flatMap { p =>
+        val segments = p.relativeTo(root).segments
+        val rel      = segments.mkString("/")
+        Option.when(segments.nonEmpty && isLogFile(p, segments, rel))(rel)
+      }
+      .sorted
+      .take(limit)
+
+  end list
+
+  private def resolve(path: String): IOPath = root / path
+
+  // A one-folder relative path has no IOPath.parent, but its folder is the current one
+  private def parentOf(path: IOPath): IOPath = path.parent.getOrElse(IOPath.parse("."))
+
+  private def writeTemp(bytes: Array[Byte]): IOPath =
+    val tmp = tmpDir / ULID.newULIDString
+    try
+      fs.writeBytes(tmp, bytes, durable)
+      tmp
+    catch
+      case e: Throwable =>
+        fs.deleteIfExists(tmp)
+        throw e
+
+  /** Creates `dir` and its missing parents, syncing the parent of each folder it creates */
+  private def makeFolder(dir: IOPath): Unit =
+    if !fs.isDirectory(dir) then
+      makeFolder(parentOf(dir))
+      fs.createDirectory(dir)
+      fs.syncDirectory(parentOf(dir))
+
+end LocalLogStorage
