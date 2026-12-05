@@ -52,9 +52,23 @@ case class CdpEvent(
 /** Hidden ground truth: the person behind an identity key, as a row of `truth/identities` */
 case class CdpIdentity(keyType: String, keyValue: String, personId: String)
 
+/**
+  * A change of a customer's attributes, as a row of `attribute_updates`. A None or null field
+  * leaves that attribute unchanged
+  */
+case class CdpAttributeUpdate(
+    customerId: String,
+    lifecycleStage: String,
+    emailOptIn: Option[Boolean],
+    pushOptIn: Option[Boolean],
+    updatedSec: Long,
+    receivedSec: Long
+)
+
 /** The rows of a range of people, in person order */
 case class CdpRows(
     customers: IndexedSeq[CdpCustomer],
+    updates: IndexedSeq[CdpAttributeUpdate],
     snapshot: IndexedSeq[CdpEvent],
     stream: IndexedSeq[CdpEvent],
     identities: IndexedSeq[CdpIdentity],
@@ -177,20 +191,18 @@ class CdpGen(val params: CdpGenParams):
 
   /** The rows of people [from, until) */
   def generate(from: Long, until: Long): CdpRows =
-    val customers  = ArrayBuffer.empty[CdpCustomer]
-    val snapshot   = ArrayBuffer.empty[CdpEvent]
-    val stream     = ArrayBuffer.empty[CdpEvent]
-    val identities = ArrayBuffer.empty[CdpIdentity]
-    val stats      = CdpGenStats(params)
-    var p          = from
+    val out   = Out()
+    val stats = CdpGenStats(params)
+    var p     = from
     while p < until do
-      person(p, customers, snapshot, stream, identities, stats)
+      person(p, out, stats)
       p += 1
     CdpRows(
-      customers.toIndexedSeq,
-      snapshot.toIndexedSeq,
-      stream.toIndexedSeq,
-      identities.toIndexedSeq,
+      out.customers.toIndexedSeq,
+      out.updates.toIndexedSeq,
+      out.snapshot.toIndexedSeq,
+      out.stream.toIndexedSeq,
+      out.identities.toIndexedSeq,
       stats
     )
 
@@ -198,6 +210,13 @@ class CdpGen(val params: CdpGenParams):
   def block(b: Int): CdpRows =
     val (from, until) = params.blockRange(b)
     generate(from, until)
+
+  private class Out:
+    val customers  = ArrayBuffer.empty[CdpCustomer]
+    val updates    = ArrayBuffer.empty[CdpAttributeUpdate]
+    val snapshot   = ArrayBuffer.empty[CdpEvent]
+    val stream     = ArrayBuffer.empty[CdpEvent]
+    val identities = ArrayBuffer.empty[CdpIdentity]
 
   private case class Device(anonymousId: String, source: String, loginSec: Long):
     def mobile: Boolean = source != "web"
@@ -217,23 +236,24 @@ class CdpGen(val params: CdpGenParams):
       batchedAt: Long
   )
 
-  private def person(
-      p: Long,
-      customers: ArrayBuffer[CdpCustomer],
-      snapshot: ArrayBuffer[CdpEvent],
-      stream: ArrayBuffer[CdpEvent],
-      identities: ArrayBuffer[CdpIdentity],
-      stats: CdpGenStats
-  ): Unit =
-    val r        = CdpRandom.forKey(params.seed, 1, p)
-    val idBefore = identities.size
-    val pkey     = key(p)
-    val personId = s"P${p}"
-    val market   = Markets(r.pick(MarketWeights))
-    val zone     = market.zones(r.nextInt(market.zones.size))
-    val known    = r.bernoulli(KnownShare)
-    val weight   = r.lognormal(-ActivitySigma * ActivitySigma / 2, ActivitySigma)
+  /** A person before any activity: the first draws of the person's stream */
+  private case class Profile(
+      market: Market,
+      zone: Zone,
+      known: Boolean,
+      weight: Double,
+      signup: Long,
+      devices: IndexedSeq[Device],
+      customerId: String,
+      email: String,
+      phone: String
+  )
 
+  private def profile(p: Long, r: CdpRandom): Profile =
+    val market = Markets(r.pick(MarketWeights))
+    val zone   = market.zones(r.nextInt(market.zones.size))
+    val known  = r.bernoulli(KnownShare)
+    val weight = r.lognormal(-ActivitySigma * ActivitySigma / 2, ActivitySigma)
     // Sign-up: most customers are older than the history, some joined during it
     val signup =
       if r.bernoulli(RecentSignupShare) then
@@ -252,8 +272,6 @@ class CdpGen(val params: CdpGenParams):
           signup + r.exp(DeviceLoginMeanDays * 86400.0).toLong
       Device(s"a-${key(p * 4 + d)}", source, login)
     }
-    val deviceWeights = DeviceWeights.take(nDevices)
-
     val customerId =
       if known then
         s"c${key(p ^ 0x7fffL << 40)}"
@@ -261,7 +279,7 @@ class CdpGen(val params: CdpGenParams):
         null
     val email =
       if known && r.bernoulli(EmailShare) then
-        s"u${pkey}@${EmailDomains(r.nextInt(EmailDomains.size))}"
+        s"u${key(p)}@${EmailDomains(r.nextInt(EmailDomains.size))}"
       else
         null
     val phone =
@@ -269,6 +287,68 @@ class CdpGen(val params: CdpGenParams):
         phoneOf(p)
       else
         null
+    Profile(market, zone, known, weight, signup, devices, customerId, email, phone)
+
+  end profile
+
+  /** The profile of another person, as that person's own generation draws it */
+  private def profileOf(q: Long): Profile = profile(q, CdpRandom.forKey(params.seed, 1, q))
+
+  /** Junk values a customer typed into the CRM in place of a real email and phone, or nulls */
+  private def junk(p: Long): (String, String) =
+    val r = CdpRandom.forKey(params.seed, 7, p)
+    val e =
+      if r.bernoulli(JunkEmailRate) then
+        JunkEmails(r.nextInt(JunkEmails.size))
+      else
+        null
+    val ph =
+      if r.bernoulli(JunkPhoneRate) then
+        JunkPhones(r.nextInt(JunkPhones.size))
+      else
+        null
+    (e, ph)
+
+  /** The email the CRM record of a person shows, unless the person shares a household's email */
+  private def ownCrmEmail(p: Long, prof: Profile): String =
+    if prof.email == null then
+      null
+    else
+      Option(junk(p)._1).getOrElse(prof.email)
+
+  /**
+    * People 2h and 2h + 1 form household h. Its own stream decides whether the second logs in on
+    * the first's main device and whether its CRM record shows the first's email
+    */
+  private case class Household(sharesDevice: Boolean, sharesEmail: Boolean)
+
+  private def household(h: Long): Household =
+    val r = CdpRandom.forKey(params.seed, 4, h)
+    Household(r.bernoulli(SharedDeviceRate), r.bernoulli(SharedEmailRate))
+
+  /**
+    * The person whose phone number was recycled to `p`, or -1. The number's own stream (seeded by
+    * its first owner) decides whether it is recycled
+    */
+  private def recycledFrom(p: Long): Long =
+    val q = Math.floorMod(p - RecycleStride, params.people)
+    if q != p && CdpRandom.forKey(params.seed, 5, q).bernoulli(RecycledPhoneRate) then
+      q
+    else
+      -1L
+
+  private def person(p: Long, out: Out, stats: CdpGenStats): Unit =
+    val r = CdpRandom.forKey(params.seed, 1, p)
+    // Identity conflicts and attribute updates draw from a second stream, so they don't shift the
+    // draws of activity
+    val x        = CdpRandom.forKey(params.seed, 6, p)
+    val idBefore = out.identities.size
+    val pkey     = key(p)
+    val personId = s"P${p}"
+    val prof     = profile(p, r)
+    import prof.*
+    val nDevices      = devices.size
+    val deviceWeights = DeviceWeights.take(nDevices)
     val emailOptIn    = email != null && r.bernoulli(EmailOptInRate)
     val hasMobile     = devices.exists(_.mobile)
     val pushOptIn     = known && hasMobile && r.bernoulli(PushOptInRate)
@@ -278,6 +358,78 @@ class CdpGen(val params: CdpGenParams):
       else
         devices.head.source
 
+    // Conflicts: a household's second person may log in on the first's main device and share its
+    // email; a phone number may come from another person; junk values replace real ones
+    val hh =
+      if known && p % 2 == 1 then
+        household(p / 2)
+      else
+        Household(false, false)
+    lazy val owner   = profileOf(p - 1)
+    val sharedDevice =
+      if hh.sharesDevice then
+        owner.devices.head
+      else
+        null
+    val ownerEmail =
+      if hh.sharesEmail && owner.known then
+        ownCrmEmail(p - 1, owner)
+      else
+        null
+    val crmEmail =
+      if ownerEmail != null then
+        ownerEmail
+      else
+        ownCrmEmail(p, prof)
+    val recycled =
+      if known then
+        val q = recycledFrom(p)
+        if q >= 0 then
+          profileOf(q).phone
+        else
+          null
+      else
+        null
+    val junkPhone = junk(p)._2
+    val crmPhone  =
+      if recycled != null then
+        recycled
+      else if phone != null && junkPhone != null then
+        junkPhone
+      else
+        phone
+
+    // A duplicate CRM account, created later, that one of the person's devices logs in to
+    val dup        = known && x.bernoulli(DuplicateAccountRate)
+    val dupId      = s"c${key(DupTag | p)}"
+    val dupCreated =
+      if dup then
+        signup + x.nextLong(math.max(1L, origin - signup))
+      else
+        0L
+    val dupDevice =
+      if dup then
+        x.nextInt(nDevices)
+      else
+        -1
+    val dupLogin =
+      if dup then
+        dupCreated + x.exp(DuplicateLoginMeanDays * 86400.0).toLong
+      else
+        Long.MaxValue
+
+    // Cleared cookies: a web device gets a new anonymous id at each churn time and is logged out
+    val churns = devices.map { dev =>
+      val b = ArrayBuffer.empty[Long]
+      if !dev.mobile then
+        var t = histStart + x.exp(CookieChurnMeanDays * 86400.0).toLong
+        while t < horizonEnd do
+          b += t
+          t += x.exp(CookieChurnMeanDays * 86400.0).toLong
+      b.toIndexedSeq
+    }
+    def churnId(d: Int, g: Int): String = s"a-${key(ChurnTag | (p << 12) | (d << 10) | g)}"
+
     // Behavioural sessions over the history and the horizon, in time order
     val nHist   = r.poisson(weight * histSessions)
     val nStream = r.poisson(weight * streamSessions)
@@ -285,7 +437,16 @@ class CdpGen(val params: CdpGenParams):
       Seq.fill(nHist)(diurnal(r, histStart, historyEnd, zone.offsetSec)) ++
         Seq.fill(nStream)(diurnal(r, origin, horizonEnd, zone.offsetSec))
     ).sorted
-    val loggedIn         = Array.tabulate(nDevices)(d => devices(d).loginSec < histStart)
+    // The account each device is logged in to, or null, and its cookie generation
+    val user =
+      Array.tabulate(nDevices)(d =>
+        if devices(d).loginSec < histStart then
+          customerId
+        else
+          null
+      )
+    val gen              = Array.fill(nDevices)(0)
+    val churned          = ArrayBuffer.empty[String]
     val raws             = ArrayBuffer.empty[Raw]
     var seq              = 0
     def nextId(): String =
@@ -295,8 +456,24 @@ class CdpGen(val params: CdpGenParams):
     starts
       .zipWithIndex
       .foreach { (start, k) =>
-        val d       = r.pick(deviceWeights)
-        val dev     = devices(d)
+        val d      = r.pick(deviceWeights)
+        val shared = sharedDevice != null && x.bernoulli(SharedDeviceUse)
+        val dev    =
+          if shared then
+            sharedDevice
+          else
+            devices(d)
+        if !shared then
+          val g = churns(d).count(_ <= start)
+          if g > gen(d) then
+            gen(d) = g
+            user(d) = null
+            churned += churnId(d, g)
+        val anonymousId =
+          if shared || gen(d) == 0 then
+            dev.anonymousId
+          else
+            churnId(d, gen(d))
         val session = s"s${pkey}-${k}"
         val batched =
           if dev.mobile && r.bernoulli(MobileBatchShare) then
@@ -309,7 +486,7 @@ class CdpGen(val params: CdpGenParams):
           events +=
             Raw(
               nextId(),
-              dev.anonymousId,
+              anonymousId,
               cust,
               session,
               dev.source,
@@ -321,14 +498,31 @@ class CdpGen(val params: CdpGenParams):
               -1
             )
           t += 5 + r.exp(MeanGapSec).toLong
-        if !loggedIn(d) && start >= dev.loginSec then
-          loggedIn(d) = true
-          add("login", null, None, customerId)
-        val cust =
-          if loggedIn(d) then
-            customerId
-          else
-            null
+        var cust: String = null
+        if shared then
+          // Another household member's device: log in for this session, or browse anonymously
+          if !x.bernoulli(SharedAnonymousShare) then
+            cust = customerId
+            add("login", null, None, cust)
+        else if known then
+          val account =
+            if d == dupDevice && start >= dupLogin then
+              dupId
+            else
+              customerId
+          if user(d) == null then
+            val login =
+              if gen(d) == 0 then
+                start >= dev.loginSec
+              else
+                x.bernoulli(ReloginRate)
+            if login then
+              user(d) = account
+              add("login", null, None, account)
+          else if user(d) != account then
+            user(d) = account
+            add("login", null, None, account)
+          cust = user(d)
         add("page_view", null, None, cust)
         val views    = 1 + r.geometric(MeanExtraViews)
         val products = (0 until views).map(_ => s"sku-${r.zipf(ProductCdf)}")
@@ -343,6 +537,8 @@ class CdpGen(val params: CdpGenParams):
             if r.bernoulli(PPurchaseGivenCheckout) then
               add("purchase", products.head, Some(orderValue(r, market)), cust)
               stage = 3
+        if shared && cust != null && x.bernoulli(LogoutRate) then
+          add("logout", null, None, cust)
         val batchedAt =
           if batched > 0 then
             t + 3600L + r.nextLong(11 * 3600L)
@@ -355,6 +551,7 @@ class CdpGen(val params: CdpGenParams):
     // Messages: weekly email and push campaigns to people who opted in. The CRM snapshot shows
     // consent as of the origin, after the history's unsubscribes
     var emailConsent = emailOptIn
+    val unsubscribes = ArrayBuffer.empty[Long]
     if email != null then
       var optedIn = emailOptIn
       var c       = campaignStart(EmailCampaignDow, EmailCampaignHour)
@@ -388,6 +585,7 @@ class CdpGen(val params: CdpGenParams):
           if unsub then
             val unsubAt = sent + 120 + r.exp(86400.0).toLong
             raws += m("email_unsubscribe", unsubAt)
+            unsubscribes += unsubAt
             optedIn = false
             if unsubAt < origin then
               emailConsent = false
@@ -455,14 +653,14 @@ class CdpGen(val params: CdpGenParams):
         at
       )
       if ds.head <= origin then
-        snapshot += row(ds.head)
+        out.snapshot += row(ds.head)
         stats.snapshotEvents += 1
       else
         streamEvents += 1
         stats.addAccepted(e.eventSec, ds.head, e.batchedAt >= 0)
       ds.foreach { at =>
         if at > origin then
-          stream += row(at)
+          out.stream += row(at)
           stats.addDelivery(at)
       }
     }
@@ -478,11 +676,11 @@ class CdpGen(val params: CdpGenParams):
           "lapsing"
         else
           "dormant"
-      customers +=
+      out.customers +=
         CdpCustomer(
           customerId,
-          email,
-          phone,
+          crmEmail,
+          crmPhone,
           market.country,
           zone.name,
           signupChannel,
@@ -491,18 +689,136 @@ class CdpGen(val params: CdpGenParams):
           pushOptIn,
           signup
         )
-      identities += CdpIdentity("customer_id", customerId, personId)
+      if dup then
+        val dupStage =
+          if origin - dupCreated < 30 * 86400L then
+            "new"
+          else
+            "dormant"
+        out.customers +=
+          CdpCustomer(
+            dupId,
+            s"u${key(DupEmailTag | p)}@${EmailDomains(x.nextInt(EmailDomains.size))}",
+            null,
+            market.country,
+            zone.name,
+            "web",
+            dupStage,
+            x.bernoulli(EmailOptInRate),
+            false,
+            dupCreated
+          )
+      out.identities += CdpIdentity("customer_id", customerId, personId)
       if email != null then
-        identities += CdpIdentity("email", email, personId)
+        out.identities += CdpIdentity("email", email, personId)
       if phone != null then
-        identities += CdpIdentity("phone", phone, personId)
-    val used = raws.iterator.map(_.anonymousId).filter(_ != null).toSet
-    devices
-      .filter(d => used.contains(d.anonymousId))
-      .foreach(d => identities += CdpIdentity("anonymous_id", d.anonymousId, personId))
-    stats.identityKeys += identities.size - idBefore
+        out.identities += CdpIdentity("phone", phone, personId)
+      if dup then
+        out.identities += CdpIdentity("customer_id", dupId, personId)
+        out.identities += CdpIdentity("email", out.customers.last.email, personId)
+      stats.addConflicts(
+        dup = dup,
+        sharedDevice = hh.sharesDevice,
+        sharedEmail = ownerEmail != null,
+        recycledPhone = recycled != null,
+        hasEmail = crmEmail != null && ownerEmail == null,
+        junkEmail = crmEmail != null && ownerEmail == null && crmEmail != email,
+        hasPhone = crmPhone != null && recycled == null,
+        junkPhone = crmPhone != null && recycled == null && crmPhone != phone
+      )
+      updates(
+        x,
+        out,
+        stats,
+        customerId,
+        stage,
+        crmEmail != null,
+        emailConsent,
+        hasMobile,
+        pushOptIn,
+        signup,
+        unsubscribes.toSeq
+      )
+    end if
+    // Truth keys: every device of the person (a household member may use one it never does) and the
+    // cookies it churned to. A junk value or a shared or recycled key keeps its first owner, or none
+    devices.foreach(d => out.identities += CdpIdentity("anonymous_id", d.anonymousId, personId))
+    val used = raws.iterator.map(_.anonymousId).toSet
+    churned
+      .filter(used.contains)
+      .foreach(a => out.identities += CdpIdentity("anonymous_id", a, personId))
+    stats.addChurns(devices.count(!_.mobile), churns.map(_.size).sum)
+    stats.identityKeys += out.identities.size - idBefore
 
   end person
+
+  /**
+    * Attribute updates of one customer: preference-center changes during the horizon (each toggles
+    * a consent or moves the lifecycle stage), opt-outs that follow email unsubscribes, a preference
+    * recorded at sign-up that arrives late and ties the CRM record's time, and two sources that
+    * record different stages in the same second. Most arrive within two minutes, some hours late
+    */
+  private def updates(
+      x: CdpRandom,
+      out: Out,
+      stats: CdpGenStats,
+      customerId: String,
+      crmStage: String,
+      hasEmail: Boolean,
+      emailConsent: Boolean,
+      hasMobile: Boolean,
+      pushOptIn: Boolean,
+      signup: Long,
+      unsubscribes: Seq[Long]
+  ): Unit =
+    val rows          = ArrayBuffer.empty[CdpAttributeUpdate]
+    def delay(): Long =
+      if x.bernoulli(LateUpdateShare) then
+        3600L + x.nextLong(23 * 3600L)
+      else
+        1 + x.nextLong(120)
+    def add(
+        stage: String,
+        emailOptIn: Option[Boolean],
+        pushOptIn: Option[Boolean],
+        at: Long,
+        receivedAt: Long
+    ): Unit = rows += CdpAttributeUpdate(customerId, stage, emailOptIn, pushOptIn, at, receivedAt)
+    def otherStage(s: String): String = Stages(
+      (Stages.indexOf(s) + 1 + x.nextInt(Stages.size - 1)) % Stages.size
+    )
+
+    var stage = crmStage
+    var email = emailConsent
+    var push  = pushOptIn
+    val n     = x.poisson(AttributeUpdatesPerWeek * params.horizonDays / 7.0)
+    Seq
+      .fill(n)(origin + x.nextLong(params.horizonSec))
+      .sorted
+      .foreach { t =>
+        x.pick(UpdateKindWeights) match
+          case 0 if hasEmail =>
+            email = !email
+            add(null, Some(email), None, t, t + delay())
+          case 1 if hasMobile =>
+            push = !push
+            add(null, None, Some(push), t, t + delay())
+          case _ =>
+            stage = otherStage(stage)
+            add(stage, None, None, t, t + delay())
+      }
+    unsubscribes.filter(_ >= origin).foreach(t => add(null, Some(false), None, t, t + delay()))
+    if hasEmail && x.bernoulli(CrmTieRate) then
+      add(null, Some(!emailConsent), None, signup, origin + 1 + x.nextLong(params.horizonSec))
+    if x.bernoulli(SameTimeTieRate) then
+      val t = origin + x.nextLong(params.horizonSec)
+      val a = otherStage(stage)
+      add(a, None, None, t, t + delay())
+      add(otherStage(a), None, None, t, t + delay())
+    out.updates ++= rows
+    stats.addUpdates(rows.toSeq)
+
+  end updates
 
   // Deliveries of one event, in time order: the first, then retries
   private def deliveries(r: CdpRandom, e: Raw): Seq[Long] =
@@ -595,6 +911,41 @@ object CdpGen:
   val Sources: IndexedSeq[String]            = IndexedSeq("web", "ios", "android")
   val SourceWeights: IndexedSeq[Double]      = IndexedSeq(0.5, 0.25, 0.25)
   val EmailDomains: IndexedSeq[String] = IndexedSeq("example.com", "example.net", "example.org")
+  val Stages: IndexedSeq[String]       = IndexedSeq("new", "active", "lapsing", "dormant")
+
+  // Identity conflicts (assumptions; CdpGenTargets lists the shares they give)
+  val SharedDeviceRate: Double     = 0.08 // households whose second person uses the first's device
+  val SharedDeviceUse: Double      = 0.3  // that person's sessions on it
+  val SharedAnonymousShare: Double = 0.3  // of those, sessions without a login
+  val LogoutRate: Double           = 0.5  // logged-in sessions on it that end with a logout
+  val SharedEmailRate: Double   = 0.05 // households whose second CRM record shows the first's email
+  val RecycledPhoneRate: Double = 0.03 // phone numbers reassigned to another customer
+  val RecycleStride: Long       = 7919
+  val JunkEmailRate: Double     = 0.005
+  val JunkPhoneRate: Double     = 0.01
+  val JunkEmails: IndexedSeq[String] = IndexedSeq(
+    "test@example.com",
+    "none@example.com",
+    "noreply@example.com"
+  )
+
+  val JunkPhones: IndexedSeq[String] = IndexedSeq("0000000000", "1234567890")
+  val DuplicateAccountRate: Double   = 0.03
+  val DuplicateLoginMeanDays: Double = 60.0
+  val CookieChurnMeanDays: Double    = 30.0 // web cookies cleared, about monthly
+  val ReloginRate: Double            = 0.3  // sessions on a cleared cookie that log in again
+
+  // Attribute updates (assumptions)
+  val AttributeUpdatesPerWeek: Double       = 0.05
+  val UpdateKindWeights: IndexedSeq[Double] = IndexedSeq(0.4, 0.3, 0.3) // email, push, stage
+  val LateUpdateShare: Double               = 0.1
+  val CrmTieRate: Double                    = 0.005
+  val SameTimeTieRate: Double               = 0.005
+
+  // Tags that keep generated keys of different kinds apart (`key` is a bijection)
+  val DupTag: Long      = 1L << 61
+  val DupEmailTag: Long = 3L << 60
+  val ChurnTag: Long    = 1L << 62
 
   // Heavy-tailed activity: a lognormal weight with mean 1
   val ActivitySigma: Double = 1.2

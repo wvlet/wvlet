@@ -62,6 +62,8 @@ class CdpGenTest extends UniTest:
     whole.customers.filter(c => part.customers.exists(_.customerId == c.customerId)) shouldBe
       part.customers
     whole.identities.filter(i => inPart.contains(i.personId)) shouldBe part.identities
+    val partCustomers = part.customers.map(_.customerId).toSet
+    whole.updates.filter(u => partCustomers.contains(u.customerId)) shouldBe part.updates
     val partEvents = part.snapshot.map(_.eventId).toSet ++ part.stream.map(_.eventId)
     whole.snapshot.filter(e => partEvents.contains(e.eventId)) shouldBe part.snapshot
     whole.stream.filter(e => partEvents.contains(e.eventId)) shouldBe part.stream
@@ -146,8 +148,33 @@ class CdpGenTest extends UniTest:
         "email_click",
         "email_unsubscribe",
         "push_send",
-        "push_open"
+        "push_open",
+        "logout"
       )
+  }
+
+  test("merge people through shared, recycled, junk, and duplicate keys") {
+    val (components, rounds, mixed) = CdpGenTest.components(
+      CdpGenTest.identityGraph(calibration),
+      calibration.identities
+    )
+    info(
+      s"identity at the calibration scale: ${components} components, ${mixed} with keys of " +
+        s"more than one person, ${rounds} rounds of min-label propagation to converge"
+    )
+    (mixed > 0) shouldBe true
+    // The CI dataset converges within the flows' rounds; larger scales need more (README)
+    val ci                 = CdpGen(ciParams).generate(0, ciParams.people)
+    val (_, ciRounds, ci2) = CdpGenTest.components(CdpGenTest.identityGraph(ci), ci.identities)
+    (ci2 > 0) shouldBe true
+    (ciRounds <= CdpGenTest.flowRounds) shouldBe true
+    // Duplicate accounts, shared and junk keys, and updates that arrive late and out of order
+    val obs = calibration.stats.observed.toMap
+    (obs("attribute_update_out_of_order_share") > 0) shouldBe true
+    val ids = calibration.customers.map(_.customerId).toSet
+    calibration.updates.forall(u => ids.contains(u.customerId)) shouldBe true
+    (calibration.customers.map(_.email).count(CdpGen.JunkEmails.contains) > 1) shouldBe true
+    ci.updates.nonEmpty shouldBe true
   }
 
   test("write Parquet files and a manifest with pinned row counts and checksum") {
@@ -214,11 +241,11 @@ class CdpGenTest extends UniTest:
       (stats.getOrElse("recovery_suppressed", 0L) > 0) shouldBe true
       val accepted = stats("events_total") - manifest.rows.toMap.apply("snapshot_events")
       (stats("arrivals_sealed") > accepted) shouldBe true
-      // Keys belong to one person each, so components never merge people; devices that haven't
-      // logged in yet keep recall below 1
+      // Shared devices, emails, and phones and junk values merge people, so precision is below 1;
+      // devices that haven't logged in yet keep recall below 1
       val score = ref.identityScore(last.epoch)
       info(f"identity at epoch 14: precision ${score.precision}%.4f, recall ${score.recall}%.4f")
-      score.precision shouldBe 1.0
+      (score.precision > 0.8 && score.precision < 1.0) shouldBe true
       (score.recall > 0.5 && score.recall < 1.0) shouldBe true
       // Freshness of both stages of every epoch, with lags measured from arrival and event time;
       // L1 appends events without rewriting them
@@ -240,13 +267,83 @@ class CdpGenTest extends UniTest:
 end CdpGenTest
 
 object CdpGenTest:
+  /** Rounds of min-label propagation in `cdp_identity_full` */
+  val flowRounds: Int = 4
+
+  /** The identity graph of all rows as `cdp_identity_edges` builds it at the last epoch */
+  def identityGraph(rows: CdpRows): Map[String, Seq[String]] =
+    val edges = Seq.newBuilder[(String, String)]
+    rows
+      .customers
+      .foreach { c =>
+        edges += s"c:${c.customerId}" -> s"c:${c.customerId}"
+        if c.email != null then
+          edges += s"c:${c.customerId}" -> s"e:${c.email}"
+        if c.phone != null then
+          edges += s"c:${c.customerId}" -> s"p:${c.phone}"
+      }
+    (rows.snapshot ++ rows.stream).foreach { e =>
+      if e.anonymousId != null then
+        edges += s"d:${e.anonymousId}" -> s"d:${e.anonymousId}"
+      if e.customerId != null then
+        edges += s"c:${e.customerId}" -> s"c:${e.customerId}"
+      if e.anonymousId != null && e.customerId != null then
+        edges += s"d:${e.anonymousId}" -> s"c:${e.customerId}"
+    }
+    val all = edges.result().distinct
+    (all ++ all.map(_.swap)).groupMap(_._1)(_._2).view.mapValues(_.distinct).toMap
+
+  /**
+    * Components of the graph; the rounds min-label propagation needs (the largest distance from a
+    * component's smallest node); and the components whose keys belong to more than one person
+    */
+  def components(g: Map[String, Seq[String]], truth: Seq[CdpIdentity]): (Int, Int, Int) =
+    val prefix = Map(
+      "customer_id"  -> "c:",
+      "anonymous_id" -> "d:",
+      "email"        -> "e:",
+      "phone"        -> "p:"
+    )
+    val owner  = truth.map(t => s"${prefix(t.keyType)}${t.keyValue}" -> t.personId).toMap
+    val seen   = scala.collection.mutable.Set.empty[String]
+    var n      = 0
+    var rounds = 0
+    var mixed  = 0
+    g.keys
+      .toSeq
+      .sorted
+      .foreach { start =>
+        if !seen.contains(start) then
+          // Keys sort ascending, so the first unseen key is its component's smallest node
+          n += 1
+          var frontier = Seq(start)
+          var depth    = 0
+          val people   = scala.collection.mutable.Set.empty[String]
+          seen += start
+          while frontier.nonEmpty do
+            frontier.foreach(k => owner.get(k).foreach(people += _))
+            val next = frontier.flatMap(g(_)).filterNot(seen.contains).distinct
+            next.foreach(seen += _)
+            if next.nonEmpty then
+              depth += 1
+            frontier = next
+          rounds = math.max(rounds, depth)
+          if people.size > 1 then
+            mixed += 1
+      }
+    (n, rounds, mixed)
+
+  end components
+
   /** Row counts of the CI dataset; a change to generated values updates them and the checksum */
   val ciRows: Seq[(String, Long)] = Seq(
-    "customers"         -> 67L,
-    "attribute_updates" -> 0L,
-    "snapshot_events"   -> 839L,
-    "stream_events"     -> 1960L,
-    "truth/identities"  -> 280L
+    "customers"         -> 68L,
+    "attribute_updates" -> 5L,
+    "snapshot_events"   -> 845L,
+    "stream_events"     -> 1954L,
+    "truth/identities"  -> 389L
   )
 
-  val ciChecksum: String = "dda811d3706175359498501b604e6ad2bdf196d90efe02c34f4431f47447e74f"
+  val ciChecksum: String = "c0edc32a3ac5dfc962e99a2b3d6549f818ad31ae073f76b3c4eea1377056c5ac"
+
+end CdpGenTest
