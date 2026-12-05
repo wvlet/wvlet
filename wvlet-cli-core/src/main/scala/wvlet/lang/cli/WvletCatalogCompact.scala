@@ -114,9 +114,11 @@ object WvletCatalogCompactCommand:
 
 end WvletCatalogCompactCommand
 
-/** The `wvlet catalog` group of the npm and Native CLIs: `compact` and `check` */
-class WvletCatalogCoreCommand(opts: WvletCliGlobalOption) extends WvletCatalogCompactCommand:
+/** The `wvlet catalog` group of the npm and Native CLIs: `compact`, `check`, and `expire` */
+class WvletCatalogCoreCommand(opts: WvletCliGlobalOption)
+    extends WvletCatalogCompactCommand
+    with WvletCatalogExpireCommand:
   @command(description = "Show the usage of catalog commands", isDefault = true)
   def help: Unit = println(
-    "Usage: wvlet catalog (compact|check) <database path> (catalog import and diff are in the JVM CLI)"
+    "Usage: wvlet catalog (compact|check|expire) <database path> (catalog import and diff are in the JVM CLI)"
   )

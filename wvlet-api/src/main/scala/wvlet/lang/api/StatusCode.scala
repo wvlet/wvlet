@@ -87,6 +87,8 @@ enum StatusCode(statusType: StatusType):
   // that another writer appended to after the delete read it; running the statement again may
   // succeed
   case COMMIT_CONFLICT extends StatusCode(StatusType.UserError)
+  // A read of an L-Store version below its retention floor, whose files expiry may have deleted
+  case VERSION_EXPIRED extends StatusCode(StatusType.UserError)
 
   case INTERNAL_ERROR extends StatusCode(StatusType.InternalError)
   // A flow activation sink failed to deliver the stage output (e.g. a webhook returned an

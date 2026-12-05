@@ -748,6 +748,19 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
           case _ =>
         }
       case _ =>
+    t match
+      case _: WarehouseTable if engine.optimizer.isEnabled(Optimization.LogCatalogExpiry) =>
+        warehouseOf(t.name).foreach {
+          case l: LogWarehouse =>
+            // The write is committed; a failed pass leaves files for the next one
+            try
+              l.expireIfDue()
+            catch
+              case NonFatal(e) =>
+                warn(s"Expiry after writing ${t.name} failed: ${e.getMessage}")
+          case _ =>
+        }
+      case _ =>
     t
 
   private def unqualified(schema: Schema): Schema = schema.mapFields(_.noQualifier)

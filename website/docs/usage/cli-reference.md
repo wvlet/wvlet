@@ -117,6 +117,14 @@ Check an L-Store database: the log's checksums and versions, every data file and
 wvlet catalog check data/prod
 ```
 
+### `wvlet catalog expire`
+
+Expire the versions of an L-Store database that its retention policy no longer keeps (7 days by default, set with `call set_retention(...)`), delete the data files and partition sets that no retained version reads, and print the oldest readable version and, per table, the versions expired and the files and bytes deleted. It is the same as `call expire()` in a query, and works on every CLI (JVM, npm, and native), on local folders. See [L-Store](../engines/wvlet-engine-lstore.md#retention-and-expiry).
+
+```bash
+wvlet catalog expire data/prod
+```
+
 ### `wvlet skill`
 
 Print or install the AI-agent skill embedded in this wvlet version, so coding agents read syntax that matches the installed compiler. `install`, `list`, and `remove` accept `-a, --agent` (`claude`, `codex`, `pi`; default all), `-g, --global`, `--dir`, `--force`, and `--json`; `remove` also takes `--yes` and `--dry-run`. See [Wvlet for AI Agents](../for-ai-agents.md).

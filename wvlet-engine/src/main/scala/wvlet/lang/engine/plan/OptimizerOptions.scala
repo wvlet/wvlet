@@ -672,6 +672,14 @@ enum Optimization(val name: String):
   case LogCatalogCompaction extends Optimization("log_catalog_compaction")
 
   /**
+    * After a write to an L-Store table, once writes retired more than `LogWarehouse.expiryBytes` of
+    * data files since the last expiry, the catalog expires the versions its retention policy no
+    * longer keeps and deletes the files no retained version reads. Not a commit, and no read at a
+    * retained version changes. Off, files are deleted only by `call expire()`
+    */
+  case LogCatalogExpiry extends Optimization("log_catalog_expiry")
+
+  /**
     * The conjuncts of a filter directly over a single-file Parquet scan that uni's row filter
     * evaluates exactly move into the scan ([[wvlet.lang.engine.catalog.ScanSpec.rowFilter]]), most
     * selective first: uni decodes their columns first and the other columns only for the matching

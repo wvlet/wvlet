@@ -46,6 +46,10 @@ object CatalogCodec:
   /** Whether `op` is an `AddFiles`, whose inline rows a root compacts */
   def isAddFiles(op: LogOperation): Boolean = op.tag == OpTag.AddFiles
 
+  /** Whether `op` retires files: `RetireFiles`, `RetireAll`, or `DropTable` */
+  def isRetire(op: LogOperation): Boolean =
+    op.tag == OpTag.RetireFiles || op.tag == OpTag.RetireAll || op.tag == OpTag.DropTable
+
   def encode(op: CatalogOp): LogOperation =
     op match
       case CreateTable(name, columns) =>

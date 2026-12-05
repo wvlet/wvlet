@@ -61,10 +61,10 @@ class LogCatalog private (
   private val branchId: String = LogBranches.read(database, branch).fold("")(_.id)
 
   // Partition sets are under the database's root, shared by its branches
-  private val relations = CatalogRelations(StoredPartitionSets(database))
-  private val state     = LogState(CatalogApplier(relations))
-  private val follower  = Follower(storage, state)
-  private val committer = Committer(
+  private[lstore] val relations = CatalogRelations(StoredPartitionSets(database))
+  private val state             = LogState(CatalogApplier(relations))
+  private val follower          = Follower(storage, state)
+  private val committer         = Committer(
     storage,
     follower,
     CatalogRules(relations),
@@ -174,6 +174,36 @@ class LogCatalog private (
       root.foreach(r => state.exclusive(relations.adopt(r, covered)))
       relations.root
 
+  // ---- Retention ----
+
+  /** The key of this branch in the database's retention record */
+  private[lstore] def retentionKey: String = RetentionRecord.branchKey(branch, branchId)
+
+  /** The database's retention policy and the floor of each branch */
+  def retention: RetentionRecord = RetentionRecord.latest(database)._2
+
+  /**
+    * The bytes of data files retired or dropped by the batches this catalog applied, replay
+    * included
+    */
+  def retiredBytes: Long = relations.retiredBytes
+
+  /** The oldest retained versions of this branch */
+  def floor: BranchFloor = retention.floorOf(retentionKey)
+
+  /**
+    * Expires the versions of every branch that `policy` (the recorded one when None) no longer
+    * retains, and deletes the files no retained version reads. Not a commit: no read at a retained
+    * version changes
+    */
+  def expire(
+      policy: Option[RetentionPolicy] = None,
+      now: Long = System.currentTimeMillis()
+  ): Expiry = expireLock.synchronized(CatalogExpiry.expire(this, policy, now))
+
+  // One expiry pass at a time per catalog
+  private val expireLock = Object()
+
   /** How many times another process took the seq this catalog tried */
   def lostRaces: Long = committer.lostRaces
 
@@ -193,7 +223,15 @@ class LogCatalog private (
       throw StatusCode
         .INVALID_ARGUMENT
         .newException(s"Version ${at} of branch ${branch} doesn't exist (the latest is ${headSeq})")
-    LogBranches.create(database, name, branch, at)
+    CatalogExpiry.checkRetained(this, None, at, s"branch ${branch}")
+    val created = LogBranches.create(database, name, branch, at)
+    // The branch starts with this branch's floors, so its reads of expired versions fail too
+    val f = floor
+    if f != BranchFloor() then
+      RetentionRecord.update(database)(r =>
+        r.copy(branches = Map(RetentionRecord.branchKey(name, created.id) -> f))
+      )
+    created
 
   /** Drops branch `name` of the database; the data files and logs stay for now */
   def dropBranch(name: String): Unit = LogBranches.drop(database, name)

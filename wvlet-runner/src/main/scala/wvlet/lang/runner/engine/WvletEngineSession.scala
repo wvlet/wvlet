@@ -68,6 +68,7 @@ import wvlet.lang.model.DataType
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
 import wvlet.lang.runner.TableRows
+import wvlet.uni.json.JSON
 import wvlet.uni.log.LogSupport
 
 import scala.collection.immutable.ListMap
@@ -1165,26 +1166,85 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
               .mkString(", ")})",
           loc
         )
-    if c.args.nonEmpty then
-      throw StatusCode.INVALID_ARGUMENT.newException(s"${name} takes no arguments", loc)
     val db = w.alias.getOrElse(catalogName)
     name.toLowerCase match
-      case "check" =>
-        val result = w.checkNow()
-        List(
-          db,
-          name,
-          if result.ok then
-            "ok"
-          else
-            "failed"
-          ,
-          result.toJSON
-        )
-      case _ =>
-        List(db, name, "ok", w.compactNow().toJSON)
+      case "set_retention" =>
+        List(db, name, "ok", setRetention(w, c))
+      case other =>
+        if c.args.nonEmpty then
+          throw StatusCode.INVALID_ARGUMENT.newException(s"${name} takes no arguments", loc)
+        other match
+          case "check" =>
+            val result = w.checkNow()
+            List(
+              db,
+              name,
+              if result.ok then
+                "ok"
+              else
+                "failed"
+              ,
+              result.toJSON
+            )
+          case "expire" =>
+            List(db, name, "ok", w.expireNow().toJSON)
+          case _ =>
+            List(db, name, "ok", w.compactNow().toJSON)
 
   end callProcedure
+
+  // `call set_retention(days: 30, versions: 3[, table: 't'])`: returns the policy as JSON
+  private def setRetention(w: LogWarehouse, c: CallTool)(using Context): String =
+    val loc  = c.sourceLocation
+    val args =
+      c.args
+        .map { a =>
+          val key = a
+            .name
+            .map(_.name.toLowerCase)
+            .getOrElse(
+              throw StatusCode
+                .INVALID_ARGUMENT
+                .newException("set_retention takes named arguments: days, versions, table", loc)
+            )
+          val value =
+            a.value match
+              case l: Literal =>
+                l.unquotedValue
+              case other =>
+                throw StatusCode
+                  .INVALID_ARGUMENT
+                  .newException(s"Argument ${key} of set_retention must be a literal value", loc)
+          key -> value
+        }
+        .toMap
+    args
+      .keys
+      .find(k => !Set("days", "versions", "table").contains(k))
+      .foreach(k =>
+        throw StatusCode.INVALID_ARGUMENT.newException(s"set_retention has no argument ${k}", loc)
+      )
+    def number[A](key: String, f: String => Option[A]): Option[A] = args
+      .get(key)
+      .map(v =>
+        f(v).getOrElse(
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(s"Argument ${key} of set_retention must be a number: ${v}", loc)
+        )
+      )
+    val days     = number("days", _.toDoubleOption)
+    val versions = number("versions", _.toIntOption)
+    if days.isEmpty && versions.isEmpty then
+      throw StatusCode.INVALID_ARGUMENT.newException("set_retention needs days or versions", loc)
+    val table = args.get("table").map(t => w.keyOf(t))
+    val p     = w.setRetention(table, days, versions)
+    val obj   =
+      Seq("days" -> JSON.JSONDouble(p.days), "versions" -> JSON.JSONLong(p.versions)) ++
+        args.get("table").map(t => "table" -> JSON.JSONString(t))
+    JSON.JSONObject(obj).toJSON
+
+  end setRetention
 
   /**
     * Runs the catalog procedures a query calls (`call compact()`, `call <database>.compact()`) and
@@ -1784,7 +1844,7 @@ end WvletEngineSession
 object WvletEngineSession:
 
   /** The procedures of the L-Store catalog, run with `call [<database>.]<name>()` */
-  val procedures: Seq[String] = Seq("compact", "check")
+  val procedures: Seq[String] = Seq("compact", "check", "expire", "set_retention")
 
   /** The table key prefix of `show catalogs` / `schemas` / `tables` listings */
   private val ShowKeyPrefix = "$show/"

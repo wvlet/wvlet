@@ -238,16 +238,26 @@ object LogSystemTables:
     "time"      -> PType.TimestampTz,
     "change"    -> PType.Str,
     "row_count" -> PType.Int64,
-    "author"    -> PType.Str
+    "author"    -> PType.Str,
+    "expired"   -> PType.Bool
   )
 
   /**
     * The versions of `view` that changed table `id`, newest first. A version can hold several
-    * commits, so its change is read from the table before and after it, not from the commits' kinds
+    * commits, so its change is read from the table before and after it, not from the commits'
+    * kinds. A version below `floor` that no snapshot in `pinned` names has expired: its files may
+    * be gone, so its row count is null and its change is read from the commits' kinds
     */
-  def versions(view: CatalogView, id: LogId, as: String): MemTable =
-    val bySeq = view.commits.map(_._2).toSeq.groupBy(_.seq)
-    val rows  = bySeq
+  def versions(
+      view: CatalogView,
+      id: LogId,
+      as: String,
+      floor: Long = 0L,
+      pinned: Set[Long] = Set.empty
+  ): MemTable =
+    def readable(seq: Long): Boolean = seq >= floor || pinned.contains(seq)
+    val bySeq                        = view.commits.map(_._2).toSeq.groupBy(_.seq)
+    val rows                         = bySeq
       .keys
       .toSeq
       .sorted(using Ordering[Long].reverse)
@@ -258,18 +268,46 @@ object LogSystemTables:
           .filter(_ => after.change(id).exists(_.lastChangeSeq == seq))
           .map { row =>
             val commits = bySeq(seq)
-            val files   = after.files(id)
             val ops     = commits.flatMap(_.kind.split(",")).toSet
+            val before  = view.past(seq - 1)
+            val files   = Option.when(readable(seq))(after.files(id))
+            val change  =
+              files match
+                case Some(fs) if seq == 0 || readable(seq - 1) =>
+                  changeOf(before, id, row, fs.map(_._1).toSet, ops)
+                case _ =>
+                  changeByOps(before, row, id, ops)
             Seq(
               seq,
               commits.map(_.timeMillis).max * 1000L,
-              changeOf(view.past(seq - 1), id, row, files.map(_._1).toSet, ops),
-              files.map(_._2.file.rows).sum,
-              commits.map(_.author).distinct.mkString(",")
+              change,
+              files.map(_.map(_._2.file.rows).sum).getOrElse(null),
+              commits.map(_.author).distinct.mkString(","),
+              !readable(seq)
             )
           }
       }
     MemTable(as, versionsSchema, Seq(batchOf(versionsSchema, rows)), Nil)
+
+  end versions
+
+  // The change of a version whose files, or those before it, may have expired
+  private def changeByOps(before: CatalogView, row: TableRow, id: LogId, ops: Set[String]): String =
+    before.table(id) match
+      case None =>
+        "create"
+      case Some(old) if old.schemaVersion != row.schemaVersion =>
+        "alter"
+      case Some(old) if old.name != row.name =>
+        "rename"
+      case _ if ops("retire_all") =>
+        "replace"
+      case _ if ops("retire_files") =>
+        "update"
+      case _ if ops("add_files") || ops("attach_partition_set") =>
+        "append"
+      case _ =>
+        "properties"
 
   // `ops` are the op names of every commit at the version, which may touch other tables too
   private def changeOf(

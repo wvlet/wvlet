@@ -22,7 +22,9 @@ or with a range on column 1 that the file's column 1 statistics exclude.
 pointer bookkeeping of `PartitionSets.Tbl`, and `attach_as_add` to the same run with inline files): a
 table created at seq 1, then one operation per seq from 2, each an add, an attach, a retire, a
 retire-all, or a clone that later operations go to. For each step the fixture gives whether it
-applies and the visible file ids after it, and `roots` gives for each prefix of the operations
+applies and the visible file ids after it, `expiry` gives for each floor (the operations applied
+at it) the files and partition-set pointers expiry keeps (`Expiry.keepIds` and `Expiry.keepPtrs`,
+which `expire_keeps` and `expire_keeps_ptr` prove hold every one a retained read uses), and `roots` gives for each prefix of the operations
 the root a compaction after it writes (`Roots.rootAt`): its bound (the first operation it doesn't
 cover) and the ids of its live and history files, which `read_root` proves give every read the
 statistics of full replay. `partitionSetPruning` lists `mayMatch` of a pointer over two
@@ -33,6 +35,7 @@ import WvletFormal.LogCatalog.Commit
 import WvletFormal.LogCatalog.Pruning
 import WvletFormal.LogCatalog.PartitionSets
 import WvletFormal.LogCatalog.Roots
+import WvletFormal.LogCatalog.Expiry
 
 namespace Wvlet.LogCatalog.Traces
 
@@ -184,7 +187,12 @@ def setCaseJson (name : String) (ops : List (PartitionSets.Op Unit)) : String :=
     ("reads", jarr (steps.map fun (_, s) => jids s)),
     ("roots", jarr ((List.range (ops.length + 1)).map fun k =>
       let r := Roots.rootAt 2 (ops.take k)
-      jobj [("bound", toString r.bound), ("live", jids r.live), ("hist", jids r.hist)]))]
+      jobj [("bound", toString r.bound), ("live", jids r.live), ("hist", jids r.hist)])),
+    ("expiry", jarr ((List.range (ops.length + 1)).map fun f =>
+      jobj [("floor", toString f),
+        ("files", jarr ((Expiry.keepIds 2 ops f []).eraseDups.map fun i =>
+          jarr [toString i.1, toString i.2])),
+        ("sets", jarr ((Expiry.keepPtrs (PartitionSets.Op.clone :: ops) (f + 1) []).eraseDups.map toString))]))]
 
 def files (k : Nat) : List Unit := List.replicate k ()
 

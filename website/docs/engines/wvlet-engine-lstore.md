@@ -63,23 +63,24 @@ show versions in orders
 After `save to orders`, an `append to orders`, and a `delete`:
 
 ```
-┌─────────┬────────────────────────────┬────────┬───────────┬────────┐
-│ version │            time            │ change │ row_count │ author │
-│  long   │         timestamp          │ string │   long    │ string │
-├─────────┼────────────────────────────┼────────┼───────────┼────────┤
-│       3 │ 2026-12-04 23:13:25.408+00 │ update │         2 │ wvlet  │
-│       2 │ 2026-12-04 23:13:25.241+00 │ append │         3 │ wvlet  │
-│       1 │ 2026-12-04 23:13:25.172+00 │ create │         2 │ wvlet  │
-├─────────┴────────────────────────────┴────────┴───────────┴────────┤
-│ 3 rows                                                             │
-└────────────────────────────────────────────────────────────────────┘
+┌─────────┬────────────────────────────┬────────┬───────────┬────────┬─────────┐
+│ version │            time            │ change │ row_count │ author │ expired │
+│  long   │         timestamp          │ string │   long    │ string │ boolean │
+├─────────┼────────────────────────────┼────────┼───────────┼────────┼─────────┤
+│       3 │ 2026-12-04 23:13:25.408+00 │ update │         2 │ wvlet  │ false   │
+│       2 │ 2026-12-04 23:13:25.241+00 │ append │         3 │ wvlet  │ false   │
+│       1 │ 2026-12-04 23:13:25.172+00 │ create │         2 │ wvlet  │ false   │
+├─────────┴────────────────────────────┴────────┴───────────┴────────┴─────────┤
+│ 3 rows                                                                       │
+└──────────────────────────────────────────────────────────────────────────────┘
 ```
 
 - `change` says what the version did to this table: `create`, `append`, `replace` (all rows replaced, as `save to` does), `update` (rows deleted, as `delete` does), `alter` (a schema change, as `reshape` makes), `rename`, or `properties`.
 - `row_count` is the table's row count at that version.
+- `expired` is true for a version that [retention](#retention-and-expiry) no longer keeps; its `row_count` is null.
 - History follows the table across a rename. A dropped and re-created name starts a new history, and a clone's history starts at the clone.
 
-Every version stays readable:
+Every version within the [retention window](#retention-and-expiry) (7 days by default) stays readable:
 
 ```wvlet
 from orders at version 120         -- the rows of version 120
@@ -248,6 +249,26 @@ call prod.compact()     -- an imported database
 ```
 
 The result is one row whose `content` names the root's version and the tables it rewrote, such as `{"root":120,"tables":["orders"]}`; calling it again with no new writes rewrites nothing. After `use branch`, it compacts that branch. It can't run inside a `transaction` block. From the shell, `wvlet catalog compact <database path>` does the same and prints the root. `from system.roots` shows what the latest root holds; the other `system.*` tables look the same before and after compaction, since it changes no query result.
+
+### Retention and expiry
+
+Every `save to` keeps the table's previous files so older versions stay readable. Without cleanup, a table that a pipeline replaces every hour would keep one copy per run. Expiry deletes the files that no retained version reads:
+
+- A database keeps every version committed in the last 7 days, and at least its latest version. Older versions expire.
+- A named snapshot (`create snapshot`) keeps its version, and a branch keeps what its versions read, so files shared with a branch stay.
+- After a write, once writes have retired more than 256 MB of data files since the last expiry, the database expires by itself.
+
+To change the policy, or to expire now:
+
+```wvlet
+call set_retention(days: 30, versions: 5)               -- the database keeps 30 days, and at least 5 versions
+call set_retention(table: 'events', days: 90)           -- one table keeps more (or fewer) of its own versions
+call expire()                                           -- expire now (call prod.expire() for an imported database)
+```
+
+`call expire()` returns one row whose `content` gives the oldest version still readable and, per table, the versions expired and the files and bytes deleted, such as `{"floor":120,"tables":[{"table":"orders","versions":3,"files":3,"bytes":5120}],"partition_sets":0}`. A table's own policy counts that table's versions and is stored as table properties (`retention.days`, `retention.versions`). `days: 0` keeps only the last versions. From the shell, `wvlet catalog expire <database path>` does the same and prints a table of what it deleted.
+
+Expiry can't be undone. Reading an expired version, with `at version` or `create table … clone … at version`, fails with `VERSION_EXPIRED` and names the oldest readable version. A long-running reader that holds a version past the window can lose its files, so keep the window longer than your longest query or job, or create a snapshot for a version you need later. Expiry deletes only files the log names; files of failed writes stay for now.
 
 ## Durability and checks {#check}
 
