@@ -99,6 +99,14 @@ class WvletCatalogCompactTest extends UniTest:
     runCli("catalog", "expire", db) shouldContain "deleted 0 files"
   }
 
+  test("should remove a database's garbage older than the grace period") {
+    val db = newDatabase()
+    runCli("run", s"create database '${db}' as d\nfrom [[1]] as t(id)\nsave to d.main.orders")
+    val out = runCli("catalog", "remove-orphans", db)
+    out shouldContain s"Removed the garbage of ${db}: deleted 0 orphan files (0 bytes)"
+    out shouldContain "discarded 0 stale staged changesets, and removed 0 dropped branches"
+  }
+
   test("should report a folder that holds no database") {
     val e = intercept[WvletLangException] {
       runCli("catalog", "compact", newDatabase())

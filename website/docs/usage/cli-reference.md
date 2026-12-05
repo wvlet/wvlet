@@ -119,10 +119,18 @@ wvlet catalog check data/prod
 
 ### `wvlet catalog expire`
 
-Expire the versions of an L-Store database that its retention policy no longer keeps (7 days by default, set with `call set_retention(...)`), delete the data files and partition sets that no retained version reads, and print the oldest readable version and, per table, the versions expired and the files and bytes deleted. It is the same as `call expire()` in a query, and works on every CLI (JVM, npm, and native), on local folders. See [L-Store](../engines/wvlet-engine-lstore.md#retention-and-expiry).
+Expire the versions of an L-Store database that its retention policy no longer keeps (7 days by default, set with `call set_retention(...)`), delete the data files and partition sets that no retained version reads and the garbage older than 3 days, and print the oldest readable version and, per table, the versions expired and the files and bytes deleted. It is the same as `call expire()` in a query, and works on every CLI (JVM, npm, and native), on local folders. See [L-Store](../engines/wvlet-engine-lstore.md#retention-and-expiry).
 
 ```bash
 wvlet catalog expire data/prod
+```
+
+### `wvlet catalog remove-orphans`
+
+Remove the garbage of an L-Store database that is older than 3 days: data files and partition sets no version names (left by failed or discarded writes), stale staged changes of transaction blocks, the logs and roots of dropped branches, superseded roots, and old retention records. It prints the files and bytes deleted, the staged changes discarded, and the dropped branches removed. `wvlet catalog expire` does this too; this command skips expiring versions. It is the same as `call remove_orphans()` in a query, and works on every CLI (JVM, npm, and native), on local folders. See [L-Store](../engines/wvlet-engine-lstore.md#garbage-collection).
+
+```bash
+wvlet catalog remove-orphans data/prod
 ```
 
 ### `wvlet skill`

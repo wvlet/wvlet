@@ -237,12 +237,23 @@ end RetentionRecord
   */
 case class TableExpiry(table: String, versions: Int, files: Int, bytes: Long)
 
-/** The outcome of an expiry pass: the new floor of the branch, per-table results, deleted sets */
-case class Expiry(floor: Long, tables: Seq[TableExpiry], partitionSets: Int):
+/**
+  * The outcome of an expiry pass: the new floor of the branch, per-table results, deleted sets, and
+  * the garbage removed after them
+  */
+case class Expiry(
+    floor: Long,
+    tables: Seq[TableExpiry],
+    partitionSets: Int,
+    orphans: Orphans = Orphans()
+):
   def files: Int  = tables.map(_.files).sum
   def bytes: Long = tables.map(_.bytes).sum
 
-  /** `{"floor": 12, "tables": [...], "partition_sets": 1}`, the content of `call expire()` */
+  /**
+    * `{"floor": 12, "tables": [...], "partition_sets": 1, "orphan_files": 2, ...}`, the content of
+    * `call expire()`
+    */
   def toJSON: String =
     JSONObject(
       Seq(
@@ -263,8 +274,10 @@ case class Expiry(floor: Long, tables: Seq[TableExpiry], partitionSets: Int):
               .toIndexedSeq
           ),
         "partition_sets" -> JSONLong(partitionSets)
-      )
+      ) ++ orphans.fields
     ).toJSON
+
+end Expiry
 
 /**
   * File expiry over every branch of a database (`WvletFormal/LogCatalog/Expiry.lean`). A branch
@@ -275,7 +288,7 @@ case class Expiry(floor: Long, tables: Seq[TableExpiry], partitionSets: Int):
 object CatalogExpiry:
 
   /** A file or partition set some version of the log references */
-  private case class Ref(path: String, table: LogId, bytes: Long, isSet: Boolean)
+  private[lstore] case class Ref(path: String, table: LogId, bytes: Long, isSet: Boolean)
 
   /** The floor `policy` gives branch `c` at time `now`, never below `prev` */
   def floorOf(c: LogCatalog, policy: RetentionPolicy, prev: BranchFloor, now: Long): BranchFloor =
@@ -401,7 +414,7 @@ object CatalogExpiry:
 
   // Every file and partition set the log of branch `c` up to `head` references, by path. Commits
   // applied after `head` are left out: `kept` didn't see them
-  private def referenced(c: LogCatalog, head: Long): Map[String, Ref] =
+  private[lstore] def referenced(c: LogCatalog, head: Long): Map[String, Ref] =
     val relations = c.relations
     val out       = collection.mutable.LinkedHashMap.empty[String, Ref]
     relations
@@ -431,20 +444,25 @@ object CatalogExpiry:
     out.toMap
 
   /** The branches of the database of `c`, `main` first, each caught up */
-  private def branchesOf(c: LogCatalog): Seq[LogCatalog] =
+  private[lstore] def branchesOf(c: LogCatalog): Seq[LogCatalog] =
     val main = c.onBranch(wvlet.lang.lstore.LogBranches.Main)
     main +: main.branches.map(b => main.onBranch(b.name))
 
   /**
     * Advances the floors of every branch of the database of `c` by `policy` (the recorded one when
     * None) at time `now`, then deletes the files and partition sets no retained version of any
-    * branch reads. The result is that of branch `c`, counting files deleted from every branch
+    * branch reads, then the garbage older than the grace period ([[CatalogOrphans]]). The result is
+    * that of branch `c`, counting files deleted from every branch
     */
   def expire(
       c: LogCatalog,
       policy: Option[RetentionPolicy] = None,
       now: Long = System.currentTimeMillis()
   ): Expiry =
+    val e = expireFiles(c, policy, now)
+    e.copy(orphans = CatalogOrphans.remove(c, now))
+
+  private def expireFiles(c: LogCatalog, policy: Option[RetentionPolicy], now: Long): Expiry =
     val storage = c.database
     // Each branch's version this pass covers; later commits keep all their files
     val branches = branchesOf(c).map(b => b -> b.head)
@@ -493,7 +511,7 @@ object CatalogExpiry:
       }
     Expiry(now_.floor, tables, sets.size)
 
-  end expire
+  end expireFiles
 
   /**
     * Fails with `VERSION_EXPIRED` when version `seq` of `table` (of the whole catalog when None) is
