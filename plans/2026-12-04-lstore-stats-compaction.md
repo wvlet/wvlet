@@ -61,7 +61,12 @@ Lane: Standard — new storage path and format (`root/<seq>`, root partition set
 - (b) Manual CLI for operators: `wvlet catalog compact <database path>`, in `wvlet-cli-core` (`WvletCliCommands`, `WvletCliOptions.scala`), so the JVM, npm, and Native CLIs share it. It opens the database, compacts at the latest version, and prints the root's seq and the tables it rewrote. Useful after a bulk import or before handing a database to readers.
 - (c) Query syntax, e.g. `compact database prod` or a `system` call. Not recommended now: compaction changes no data or version, so it reads oddly next to writes, and every syntax change also updates `for-ai-agents.md` and the bundled skill. Easy to add later on top of (b)'s code path.
 - No per-table compaction (`--table t`): a root covers every table's files up to its seq, which is what lets replay drop their statistics; unchanged tables reuse their sets, so a whole-database compaction costs only the tables that changed. Per-table roots would need a root seq per table.
-- Recommended default: (a) as built, plus (b) for operators.
+- User's choice (2026-12-04): (a), (b), and (c), plus `system.roots`; (c)'s syntax needs discussion. This PR ships (a). A follow-up adds (b) and `system.roots`, and another adds (c) once its syntax is settled.
+- Candidate syntax for (c), to discuss:
+  - `compact database [prod]`: next to `create`, `use`, and `drop database`; without a name, the current database. Recommended.
+  - `alter database prod compact`: SQL-like, but `alter` suggests a schema or data change.
+  - `optimize database prod`: Delta Lake's `OPTIMIZE` rewrites data files, which this doesn't.
+  - A function, e.g. `from system.compact('prod')`: no new syntax, but a write hidden in a query.
 - **How to see that compaction ran:** a new `system.roots` relation, one row per root partition set of the latest root: root seq, table, path, live or history, files, rows. `system.partitions` and `system.partition_sets` stay the same by design (a root changes no query result), so `system.roots` is where it shows; `wvlet catalog compact` also prints it.
 
 **Toggle and old logs**
