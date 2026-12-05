@@ -24,7 +24,6 @@ import wvlet.lang.engine.catalog.TableAlteration
 import wvlet.lang.engine.catalog.Warehouse
 import wvlet.lang.engine.catalog.WarehousePart
 import wvlet.lang.engine.catalog.WarehouseTable
-import wvlet.lang.engine.catalog.lstore.CatalogCondition.*
 import wvlet.lang.engine.catalog.lstore.CatalogOp.*
 import wvlet.lang.engine.vector.*
 import wvlet.lang.lstore.CommitResult
