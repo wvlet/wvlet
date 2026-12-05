@@ -13,6 +13,8 @@
  */
 package wvlet.lang.engine.catalog.lstore
 
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.catalog.TableAlteration
 import wvlet.lang.engine.catalog.TableSource
@@ -31,7 +33,7 @@ import java.math.BigDecimal as JBigDecimal
   */
 object LogGoldenDatabases:
   /** The golden databases, oldest first; each is a folder of `spec/lstore/` */
-  val releases: Seq[String] = Seq("legacy-0", "format-1")
+  val releases: Seq[String] = Seq("legacy-0", "format-1", "format-1-expired")
 
   /** The folder of `spec/lstore/<release>` from the test's working folder */
   def folder(release: String): IOPath = Seq(s"spec/lstore/${release}", s"../spec/lstore/${release}")
@@ -238,6 +240,18 @@ object LogGoldenDatabases:
 
   end write
 
+  /**
+    * Expires the database at `root` written by [[write]]: the database keeps its last 3 versions
+    * and table `typed` its last one, the snapshot pins its version, and files no retained version
+    * reads are deleted
+    */
+  def expire(root: String): Unit =
+    val w = new LogWarehouse(root, LogWarehouse.open(root))
+    w.setRetention(None, Some(0.0), Some(3))
+    w.setRetention(Some("typed"), Some(0.0), Some(1))
+    w.refresh()
+    w.expireNow()
+
   private def rows(t: TableSource): Seq[String] =
     val types = t.schema.fields.map(_.ptype)
     t.scan(ScanSpec())
@@ -264,9 +278,11 @@ object LogGoldenDatabases:
     * every version; then the result of `check`
     */
   def describe(root: String): String =
-    val w        = new LogWarehouse(root, LogWarehouse.open(root))
-    val out      = StringBuilder()
-    val branches = LogBranches.Main +: w.catalog.branches.map(_.name).sorted
+    val w   = new LogWarehouse(root, LogWarehouse.open(root))
+    val out = StringBuilder()
+    // Older golden databases have no retention record, and their descriptions no retention lines
+    val (records, retention) = RetentionRecord.latest(w.catalog.database)
+    val branches             = LogBranches.Main +: w.catalog.branches.map(_.name).sorted
     branches.foreach { b =>
       val c = w.catalog.onBranch(b)
       out ++= s"branch ${b} head ${c.head}\n"
@@ -281,7 +297,13 @@ object LogGoldenDatabases:
           .foreach { name =>
             val t =
               if b == LogBranches.Main then
-                w.tableAtVersion(name, seq, name)
+                try
+                  w.tableAtVersion(name, seq, name)
+                catch
+                  case e: WvletLangException
+                      if records > 0 && e.statusCode == StatusCode.VERSION_EXPIRED =>
+                    out ++= s"    ${name} expired\n"
+                    null
               else if seq == c.head then
                 w.tableOnBranch(name, b, name)
               else
@@ -297,6 +319,16 @@ object LogGoldenDatabases:
           }
       }
     }
+    if records > 0 then
+      out ++= s"retention ${retention.policy}\n"
+      retention
+        .branches
+        .toSeq
+        .sortBy(_._1)
+        .foreach { (k, f) =>
+          val tables = f.tables.toSeq.sortBy(_._1).map((t, n) => s" ${t}=${n}").mkString
+          out ++= s"  floor ${k} ${f.floor}${tables}\n"
+        }
     w.catalog.root.foreach(r => out ++= s"root ${r.seq} hash ${r.stateHash.getOrElse("none")}\n")
     val check = w.checkNow()
     out ++=

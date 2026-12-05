@@ -13,7 +13,7 @@ Phase 3 of [2026-12-05-lstore-reliability.md](2026-12-05-lstore-reliability.md).
 - `catalog.json` is `{"id", "format": 1}` and is written once, put-if-absent. Pre-protocol builds read only those two keys and require `format == 1`; extra keys are ignored.
 - `LogStorage` has put-if-absent, atomic `put` (replace), list, and delete, on local folders on all three platforms. There is no compare-and-swap on content.
 - Batch times are the committer's wall clock, so two commits can share a time or go backwards across machines.
-- Phase 2 (#2866: `retention.json`, the expired floor, VERSION_EXPIRED) is still open and also edits `CatalogCodec` and `LogCatalog`.
+- Phase 2 (#2866) stores retention as numbered `retention/<n>.json` records written put-if-absent, adds the expired floor and `VERSION_EXPIRED`, and adds no operation tags.
 
 ## Design
 
@@ -32,9 +32,10 @@ Lane: Standard (on-disk format and `catalog.json`); the direction and merge auth
 - The batch envelope keeps version 1; a build reads any envelope version it knows, and a new envelope version comes only with a new `minReaderVersion`. Roots keep their own version and an unknown one is skipped (roots are an access path).
 - Golden databases under `spec/lstore/<release>/`, never edited after merge:
   - `format-1`: written by this build through `LogWarehouse`: tables, save, append, delete, alter, rename, drop, a branch, a snapshot, partition sets, and a root with a state hash, plus `expected.json` with each branch's state hash per version and table rows at chosen versions.
-  - `legacy-0`: the same database with the pre-protocol `catalog.json`, which is what main writes today.
+  - `legacy-0`: the same database with the pre-protocol `catalog.json`, which is what main wrote before this change.
+  - `format-1-expired`: the same writes, then a database and a table retention policy and an expiry pass, so versions below the floor are expired and their files deleted.
   - A shared engine test copies each into `target/`, replays it, and compares hashes and rows on JVM, JS, and Native.
-- Phase 2: if #2866 merges first, rebase and add `retention.json` and an expired-floor golden database; otherwise list both as a follow-up in the PR.
+- `check` treats a missing file that no retained version reads as expired, not as an issue; without this, every expired database fails `check`, and the expired golden database would freeze that.
 
 ## Alternatives and Why Not?
 

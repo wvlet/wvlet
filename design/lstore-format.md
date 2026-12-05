@@ -12,6 +12,7 @@ The normative spec of an L-Store database on disk: every file, its encoding, wha
 | --- | --- |
 | `legacy-0` | the format before the protocol: `catalog.json` is `{"id","format":1}` |
 | `format-1` | protocol reader and writer version 1, no features |
+| `format-1-expired` | `format-1` with retention records and an expiry pass: versions below the floor are expired and their files deleted |
 
 ## Layout
 
@@ -28,6 +29,7 @@ All paths are relative to the database folder and use `/`. A storage path must n
 | `data/<table>/<tx_id>-<k>.parquet` | a data file (`k` tells apart the files of one transaction); `<table>` is the table id `seq.tx.ord`, or `<tx_id>.<ord>` for a table the same transaction creates | put, before the commit that names it |
 | `partition_sets/<table>/<tx_id>-<k>.parquet` | a partition set | put, before its commit |
 | `partition_sets/<table>/root-<seq>-<ulid>-<n>.parquet` | a root partition set | put, before its root |
+| `retention/<n>.json` | retention record `n` (20 digits, from 1); the latest is the one in force | put-if-absent, never replaced |
 | `staging/<tx_id>` | staged changes of an open transaction | put; removed after commit |
 
 Every put is durable before the call returns (synced file and folder). A version never names a file that isn't durable. Files no version names (failed commits, discarded staging) may exist and are ignored.
@@ -136,6 +138,17 @@ A root (`root/<seq>`) is `"WVRT" | MessagePack [seq (int), format (int), payload
 
 - A root is only an access path: every read at every version equals full replay (`WvletFormal/LogCatalog/Roots.lean`). A reader skips a root it can't read, whose format it doesn't know, or whose sets are missing or fail their CRC, and falls back to an earlier root or to replay. Root formats therefore need no feature.
 - `state_hash` is `CatalogStateHash` at `seq`: 64-bit FNV-1a, as 16 hex digits, of the MessagePack value `[tables, snapshots]`, with tables sorted by id, each `[id, name, schema_version, next_column_id, parent or nil, fork_seq or nil, properties sorted, columns, live files]`, and each file `[file id, path, rows, bytes, crc32 or nil, schema_version, stats sorted by column id]`. The hash is the same with or without a root and on every platform.
+
+## Retention
+
+```json
+{"policy":{"days":7.0,"versions":1},"branches":{"main":{"floor":13,"tables":[["4.0.0",15]]},"dev/<branch_id>":{"floor":14,"tables":[]}}}
+```
+
+- The latest `retention/<n>.json` holds the database's policy and, per branch (`main`, or `<name>/<branch_id>`), the catalog floor and the tables (by id) whose floor differs. No record means the default policy and floor 0. A writer puts record `n + 1` merged with record `n`, so no floor moves back, and retries on a lost race; older records stay.
+- A table's policy can be overridden by its properties `retention.days` and `retention.versions` (a `SetProperties` commit).
+- A version below a table's floor, and not named by a snapshot, is expired: a read of it fails with `VERSION_EXPIRED`, and its files may be gone. An expiry pass writes its floors before deleting any file, and deletes only files no retained version of any branch reads ([engine.md](engine.md) has the kept set). `check` doesn't report a missing file that no retained version reads.
+- Retention is not a feature. A build without it reads an expired version as missing files (`CORRUPTED_DATA_FILE`) and its `check` reports them; it can't make a retained version unreadable.
 
 ## Branches and staging
 

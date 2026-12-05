@@ -47,6 +47,8 @@ class LogGoldenWriteTest extends UniTest:
           fail(s"${dest} exists: golden databases are never edited")
         val db = s"${dest}/db"
         LogGoldenDatabases.copy(root, db)
+        if release.endsWith("-expired") then
+          LogGoldenDatabases.expire(db)
         if release.startsWith("legacy-") then
           val id = LogCatalog.open(wvlet.lang.lstore.LocalLogStorage(db)).id
           FileSystem.writeBytes(
@@ -58,6 +60,17 @@ class LogGoldenWriteTest extends UniTest:
           LogGoldenDatabases.describe(db).getBytes(StandardCharsets.UTF_8)
         )
       }
+  }
+
+  test("should pass check after expiry, and still report a missing file a retained version reads") {
+    val root = s"target/lstore-golden-write/${System.nanoTime()}"
+    LogGoldenDatabases.write(root)
+    LogGoldenDatabases.expire(root)
+    val w = new LogWarehouse(root, LogWarehouse.open(root))
+    w.checkNow().issues shouldBe Nil
+    val live = w.table("events").asInstanceOf[LogTable].logFiles.head.path
+    FileSystem.delete(IOPath.parse(live))
+    w.checkNow().issues.map(i => (i.kind, i.detail)) shouldBe Seq(("data_file", "is missing"))
   }
 
 end LogGoldenWriteTest
