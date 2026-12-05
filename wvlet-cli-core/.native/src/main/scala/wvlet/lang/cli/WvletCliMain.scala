@@ -8,7 +8,7 @@ import wvlet.uni.cli.launcher.Launcher
   */
 object WvletCliMain:
 
-  private def launcher: Launcher = Launcher.of[WvletCli]
+  private def launcher: Launcher = WvletCli.launcher
 
   def main(args: Array[String]): Unit =
     try

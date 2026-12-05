@@ -14,6 +14,7 @@ import wvlet.lang.runner.PlanScriptRunner
 import wvlet.lang.runner.QueryResult
 import wvlet.lang.runner.connector.SqlConnectorProvider
 import wvlet.uni.cli.TerminalIO
+import wvlet.uni.cli.launcher.Launcher
 
 /**
   * The `wvlet` command of the npm and Native distributions: the shared [[WvletCliCommands]],
@@ -121,8 +122,16 @@ end WvletCli
 
 object WvletCli:
 
+  /** The launcher of the npm and Native CLIs: the shared commands and `catalog compact` */
+  def launcher: Launcher = Launcher
+    .of[WvletCli]
+    .addModule[WvletCatalogCoreCommand]("catalog", "Compact L-Store databases")
+
   /** Commands that only the JVM CLI (`WvletMain`) has */
-  val jvmOnlyCommands: Set[String] = Set("server", "flow", "catalog")
+  val jvmOnlyCommands: Set[String] = Set("server", "flow")
+
+  /** Subcommands that only the JVM CLI has, by command */
+  val jvmOnlySubcommands: Map[String, Set[String]] = Map("catalog" -> Set("import", "diff"))
 
   // The options of WvletCliGlobalOption that take a value, so their value is not taken for the
   // command name. Update together with WvletCliGlobalOption
@@ -148,7 +157,22 @@ object WvletCli:
     * launcher's generic unknown-command error
     */
   def rejectJvmOnlyCommand(args: Array[String]): Unit = commandName(args)
-    .filter(jvmOnlyCommands.contains)
+    .flatMap { cmd =>
+      if jvmOnlyCommands.contains(cmd) then
+        Some(cmd)
+      else
+        jvmOnlySubcommands
+          .get(cmd)
+          .flatMap { subs =>
+            // The first argument after the command that isn't an option
+            args
+              .dropWhile(_ != cmd)
+              .drop(1)
+              .find(!_.startsWith("-"))
+              .filter(subs.contains)
+              .map(sub => s"${cmd} ${sub}")
+          }
+    }
     .foreach { cmd =>
       throw StatusCode
         .INVALID_ARGUMENT

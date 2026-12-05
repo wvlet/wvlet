@@ -5,12 +5,12 @@ import wvlet.lang.api.WvletLangException
 import wvlet.uni.test.UniTest
 
 /**
-  * The npm and Native `wvlet` name the JVM CLI for its commands (`server`, `flow`, `catalog`) and
-  * for what `install` installs
+  * The npm and Native `wvlet` name the JVM CLI for its commands (`server`, `flow`, `catalog import`,
+  * `catalog diff`) and for what `install` installs
   */
 class JvmOnlyCommandTest extends UniTest:
 
-  test("should name the JVM CLI for server, flow, and catalog") {
+  test("should name the JVM CLI for server and flow") {
     WvletCli
       .jvmOnlyCommands
       .foreach { cmd =>
@@ -21,6 +21,17 @@ class JvmOnlyCommandTest extends UniTest:
         e.getMessage shouldContain s"wvlet ${cmd} is in the JVM CLI"
         e.getMessage shouldContain "wvlet.org/wvlet/docs/usage/install#homebrew-recommended"
       }
+  }
+
+  test("should name the JVM CLI for catalog import and diff, but run catalog compact") {
+    Seq("import", "diff").foreach { sub =>
+      val e = intercept[WvletLangException] {
+        WvletCli.rejectJvmOnlyCommand(Array("-l", "debug", "catalog", sub, "--profile", "p"))
+      }
+      e.getMessage shouldContain s"wvlet catalog ${sub} is in the JVM CLI"
+    }
+    WvletCli.rejectJvmOnlyCommand(Array("catalog", "compact", "./db"))
+    WvletCli.rejectJvmOnlyCommand(Array("catalog"))
   }
 
   test("should find the command after global options") {

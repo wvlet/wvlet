@@ -207,8 +207,8 @@ object LogSystemTables:
       MemTable(as, schema, Seq(batchOf(schema, rows)), Nil)
     }
 
-  // One row per root set; tables dropped since the root keep their id and no name
-  private def rootRows(root: Option[CatalogRoot], view: CatalogView): Seq[Seq[Any]] =
+  /** The rows of `system.roots`: one per set of `root`; a table dropped since keeps no name */
+  def rootRows(root: Option[CatalogRoot], view: CatalogView): Seq[Seq[Any]] =
     val names = view.tables.map((id, t) => id -> t.name).toMap
     for
       r        <- root.toSeq
