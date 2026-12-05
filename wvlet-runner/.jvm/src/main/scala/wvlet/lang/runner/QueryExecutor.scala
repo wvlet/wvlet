@@ -588,64 +588,108 @@ class QueryExecutor(
             .INVALID_ARGUMENT
             .newException(s"Tool '${toolName}' arguments must be literal values, found: ${other}")
 
-    q.transformUp { case ct: CallTool =>
-        val connectorName = ct.connectorName.fullName
-        val toolName      = ct.toolName.fullName
-        val config        = defaultProfile
-          .connectors
-          .find(_.name == connectorName)
-          .getOrElse(
+    def databaseSession(ct: CallTool): Option[WvletEngineSession] =
+      ct.qualifier match
+        case None =>
+          Some(
+            activeEngineSession.getOrElse(
+              throw StatusCode
+                .NOT_IMPLEMENTED
+                .newException(
+                  s"${ct.toolName.fullName} is not supported by the ${activeEngine
+                      .dbType
+                      .toString
+                      .toLowerCase} catalog of connector ${activeEngine.name}: only an " +
+                    "L-Store database has it",
+                  ct.sourceLocation(using context)
+                )
+            )
+          )
+        case Some(q) =>
+          val name    = q.fullName
+          val session = activeEngineSession
+            .filter(_.isDatabase(name))
+            .orElse(Some(localEngineSession).filter(_.isDatabase(name)))
+          if session.isDefined && isProfileConnector(name) then
             throw StatusCode
               .INVALID_ARGUMENT
               .newException(
-                s"Connector '${connectorName}' is not found in profile '${defaultProfile.name}'",
+                s"${name} names both an imported database and a connector of the profile: " +
+                  "import the database with another alias (as <alias>) to call its procedures",
                 ct.sourceLocation(using context)
               )
-          )
-        val target = dbConnectorProvider.getConnector(config)
-        if !target.tools.exists(_.name == toolName) then
+          session
+
+    def callConnectorTool(ct: CallTool, connectorName: String, toolName: String): List[String] =
+      val config = defaultProfile
+        .connectors
+        .find(_.name == connectorName)
+        .getOrElse(
           throw StatusCode
             .INVALID_ARGUMENT
             .newException(
-              s"Connector '${connectorName}' has no tool '${toolName}' (available: ${target
-                  .tools
-                  .map(_.name)
-                  .mkString(", ")})",
+              if WvletEngineSession.procedures.contains(toolName.toLowerCase) then
+                s"${toolName} is not supported by catalog ${connectorName}: only an L-Store " +
+                  "database imported on the wvlet engine has it"
+              else
+                s"Connector '${connectorName}' is not found in profile '${defaultProfile.name}'"
+              ,
               ct.sourceLocation(using context)
             )
-        val args = ct
-          .args
-          .map { arg =>
-            val name = arg
-              .name
-              .getOrElse(
-                throw StatusCode
-                  .INVALID_ARGUMENT
-                  .newException(
-                    s"Tool arguments must be named, e.g. ${toolName}(channel: '#general')",
-                    ct.sourceLocation(using context)
-                  )
-              )
-            name.name -> jsonArgValue(toolName, arg.value)
-          }
-        val result = target.invoke(toolName, JSON.JSONObject(args))
-        val status =
-          if result.isError then
-            "error"
-          else
-            "ok"
-        val content =
-          result.content match
-            case s: JSON.JSONString =>
-              s.v
-            case other =>
-              other.toJSON
+        )
+      val target = dbConnectorProvider.getConnector(config)
+      if !target.tools.exists(_.name == toolName) then
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(
+            s"Connector '${connectorName}' has no tool '${toolName}' (available: ${target
+                .tools
+                .map(_.name)
+                .mkString(", ")})",
+            ct.sourceLocation(using context)
+          )
+      val args = ct
+        .args
+        .map { arg =>
+          val name = arg
+            .name
+            .getOrElse(
+              throw StatusCode
+                .INVALID_ARGUMENT
+                .newException(
+                  s"Tool arguments must be named, e.g. ${toolName}(channel: '#general')",
+                  ct.sourceLocation(using context)
+                )
+            )
+          name.name -> jsonArgValue(toolName, arg.value)
+        }
+      val result = target.invoke(toolName, JSON.JSONObject(args))
+      val status =
+        if result.isError then
+          "error"
+        else
+          "ok"
+      val content =
+        result.content match
+          case s: JSON.JSONString =>
+            s.v
+          case other =>
+            other.toJSON
+      List(connectorName, toolName, status, content)
+    end callConnectorTool
 
+    q.transformUp { case ct: CallTool =>
+        val row =
+          databaseSession(ct) match
+            case Some(session) =>
+              session.callProcedure(ct)
+            case None =>
+              callConnectorTool(ct, ct.qualifier.get.fullName, ct.toolName.fullName)
         val summaryTable = s"__wv_call_${wvlet.uni.util.ULID.newULIDString.toLowerCase}"
         writeSummaryTable(
           summaryTable,
           List("connector", "tool", "status", "content").map(_ -> DataType.StringType),
-          List(List(connectorName, toolName, status, content))
+          List(row)
         )
         TableRef(DoubleQuotedIdentifier(summaryTable, ct.span), ct.span)
       }

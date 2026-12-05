@@ -101,6 +101,14 @@ wvlet catalog import --profile production
 wvlet catalog import --profile production --schema sales
 ```
 
+### `wvlet catalog compact`
+
+Compact an L-Store database at its latest version: move the statistics of the data files written since the last compaction into a root, and print the root's version, the tables it rewrote, and the rows of `system.roots`. It changes no query result, and it is the same as `call compact()` in a query. L-Store databases are local folders, which only the JVM CLI reads today. See [L-Store](../engines/wvlet-engine-lstore.md#compaction).
+
+```bash
+wvlet catalog compact data/prod
+```
+
 ### `wvlet skill`
 
 Print or install the AI-agent skill embedded in this wvlet version, so coding agents read syntax that matches the installed compiler. `install`, `list`, and `remove` accept `-a, --agent` (`claude`, `codex`, `pi`; default all), `-g, --global`, `--dir`, `--force`, and `--json`; `remove` also takes `--yes` and `--dry-run`. See [Wvlet for AI Agents](../for-ai-agents.md).

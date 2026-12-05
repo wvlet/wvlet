@@ -26,7 +26,7 @@ object WvletMain:
     .addModule[WvletFlowCommand]("flow", "Manage and run flows")
     .addModule[WvletCatalogCommand](
       "catalog",
-      "Import database table schemas as Wvlet type definitions"
+      "Import database table schemas as Wvlet type definitions, or compact L-Store databases"
     )
 
   private def wrap(body: => Unit): Unit =

@@ -31,6 +31,7 @@ import wvlet.lang.lstore.LocalLogStorage
 import wvlet.lang.model.plan.TablePin
 import wvlet.uni.cloud.parquet.ParquetFilter
 import wvlet.uni.io.FileSystem
+import wvlet.uni.json.JSON
 
 import scala.collection.mutable
 import scala.util.control.NonFatal
@@ -313,11 +314,15 @@ class LogWarehouse(
     }
 
   /** The relation `system.<name>` at version `seq`, named `as` in the engine catalog */
-  def systemTable(name: String, seq: Long, as: String): Option[MemTable] = LogSystemTables.table(
-    name,
-    catalog.at(seq),
-    as
-  )
+  def systemTable(name: String, seq: Long, as: String): Option[MemTable] =
+    val c = catalog
+    // `roots` shows the latest root, so its table names come from the latest version too
+    val view =
+      if name.equalsIgnoreCase("roots") then
+        c.latest
+      else
+        c.at(seq)
+    LogSystemTables.table(name, view, as, c.root)
 
   /** `show versions in <key>`: the versions that changed the table, as of this statement */
   def versionsTable(key: String, as: String): MemTable =
@@ -329,7 +334,8 @@ class LogWarehouse(
 
   /** The relation `system.<name>` at the latest version of `branch` */
   def systemTableOnBranch(name: String, branch: String, as: String): Option[MemTable] =
-    LogSystemTables.table(name, branchView(branch), as)
+    val c = catalog.onBranch(branch)
+    LogSystemTables.table(name, c.latest, as, c.root)
 
   // ---- Writes: each is one transaction ----
 
@@ -474,6 +480,32 @@ class LogWarehouse(
       None
     else
       catalog.compact()
+
+  /**
+    * Compacts the current branch at its latest version (`call compact()`), whatever the
+    * `log_catalog_compaction` toggle, which decides only [[compactIfDue]] after writes
+    */
+  def compactNow(): LogWarehouse.Compaction =
+    if inTransaction then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException("compact can't run inside a transaction block: call it after the block")
+    val c      = catalog
+    val before = c.root
+    c.compact() match
+      case None =>
+        LogWarehouse.Compaction(None, Nil)
+      case Some(r) =>
+        val names     = c.at(r.seq).tables.map((id, t) => id -> t.name).toMap
+        val rewritten = r
+          .tables
+          .toSeq
+          .sortBy(_._1)
+          .collect {
+            case (id, tr) if !before.flatMap(_.tables.get(id)).contains(tr) =>
+              names.getOrElse(id, id.toString)
+          }
+        LogWarehouse.Compaction(Some(r.seq), rewritten)
 
   // ---- Transaction blocks ----
 
@@ -736,6 +768,23 @@ class LogWarehouse(
 end LogWarehouse
 
 object LogWarehouse:
+  /**
+    * The outcome of [[LogWarehouse.compactNow]]: the version of the latest root (None for an empty
+    * database) and the tables whose root sets differ from the previous root's
+    */
+  case class Compaction(root: Option[Long], tables: Seq[String]):
+    /** `{"root": 120, "tables": ["orders"]}`, the content of `call compact()` */
+    def toJSON: String =
+      val tableList = tables.map(t => JSON.JSONString(t)).toIndexedSeq
+      JSON
+        .JSONObject(
+          Seq(
+            "root"   -> root.map(JSON.JSONLong(_)).getOrElse(JSON.JSONNull()),
+            "tables" -> JSON.JSONArray(tableList)
+          )
+        )
+        .toJSON
+
   /** Inline rows of one statement and table above this many log bytes go to a partition set */
   val DefaultMaxInlineFileBytes = 64 * 1024
 

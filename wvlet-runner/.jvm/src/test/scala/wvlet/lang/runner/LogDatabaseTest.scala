@@ -288,6 +288,7 @@ class LogDatabaseTest extends UniTest:
         "partition_sets",
         "partition_stats",
         "partitions",
+        "roots",
         "snapshots",
         "tables"
       )

@@ -700,8 +700,11 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
         }
       case c: CallTool =>
         code(c) {
-          val target = expr(c.connectorName) + text(".") + expr(c.toolName)
-          val args   = c
+          val target = c
+            .qualifier
+            .map(q => expr(q) + text(".") + expr(c.toolName))
+            .getOrElse(expr(c.toolName))
+          val args = c
             .args
             .map {
               case f: FunctionArg if f.name.isDefined =>
