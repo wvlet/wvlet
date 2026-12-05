@@ -17,20 +17,22 @@ import wvlet.lang.api.WvletLangException
 import wvlet.uni.test.UniTest
 
 /**
-  * The cdp-bench tiny fixture (spec/cdp-bench/tiny-v1) through its Flows: each epoch's prep and
+  * The cdp-bench tiny fixture (spec/cdp-bench/tiny-v2) through its Flows: each epoch's prep and
   * journey commit at one L-Store version, the incremental and full-recompute arms agree after every
   * epoch, and both match the hand-derived expected state
   */
 class CdpBenchTest extends UniTest:
   import CdpBenchArm.*
 
-  private val clock = tinyClock
+  private val clock = tinyRun.clock
 
   private def newRunId(name: String): String =
     s"${name}-${System.nanoTime()}-${scala.util.Random.nextInt(1000000)}"
 
-  private def withArm[A](runId: String, arm: String)(body: CdpBenchArm => A): A =
-    val a = CdpBenchArm(arm, newDbPath(runId, arm))
+  private def withArm[A](runId: String, arm: String, run: CdpRun = tinyRun)(
+      body: CdpBenchArm => A
+  ): A =
+    val a = CdpBenchArm(arm, newDbPath(runId, arm), run)
     try body(a)
     finally a.close()
 
@@ -38,25 +40,40 @@ class CdpBenchTest extends UniTest:
   private def text(rows: Seq[Seq[Any]]): Seq[Seq[String]] = rows.map(_.map(v => String.valueOf(v)))
 
   private def expected(file: String, epoch: Int): Seq[Seq[String]] = readCsv(
-    s"tiny-v1/expected/${file}"
+    s"tiny-v2/expected/${file}"
   )._2.filter(_.head == epoch.toString).map(_.tail)
+
+  // Expected journey state with its times as epoch seconds; an empty exit time is -1
+  private def expectedState(epoch: Int): Seq[Seq[String]] = expected("journey_state.csv", epoch)
+    .map { case Seq(id, state, entered, waitUntil, exited) =>
+      Seq(
+        id,
+        state,
+        epochSec(entered).toString,
+        epochSec(waitUntil).toString,
+        if exited.isEmpty then
+          "-1"
+        else
+          epochSec(exited).toString
+      )
+    }
 
   private def journeyState(a: CdpBenchArm, at: String = ""): Seq[Seq[String]] = text(
     a.rows(s"""from cdp.main.journey_state ${at}
-         |select profile_id, state, entered_min, wait_until_min, exited_min
-         |order by profile_id""".stripMargin)
+         |select customer_id, state, entered_sec, wait_until_sec, exited_sec
+         |order by customer_id""".stripMargin)
   )
 
   private def cohort(a: CdpBenchArm, at: String = ""): Seq[Seq[String]] = text(
-    a.rows(s"from cdp.main.cohort ${at}\nselect profile_id\norder by profile_id")
+    a.rows(s"from cdp.main.cohort ${at}\nselect customer_id\norder by customer_id")
   )
 
   private def intents(a: CdpBenchArm): Seq[Seq[String]] = text(
-    a.rows("from cdp.main.intents\nselect epoch, profile_id, action\norder by epoch, profile_id")
+    a.rows("from cdp.main.intents\nselect epoch, customer_id, action\norder by epoch, customer_id")
   )
 
   private def events(a: CdpBenchArm): Seq[Seq[String]] = text(a.rows("""from cdp.main.events
-        |select event_id, profile_id, event_type, event_min, arrival_min, sealed_epoch, is_late
+        |select event_id, customer_id, event_type, event_sec, arrival_sec, sealed_epoch, is_late
         |order by event_id""".stripMargin))
 
   // Wide statistics of one epoch, in the column order of expected/stats.csv. Duplicates are the
@@ -114,11 +131,11 @@ class CdpBenchTest extends UniTest:
 
           // ... and match the independently derived expected state
           cohort(inc) shouldBe expected("cohort.csv", e.epoch)
-          journeyState(inc) shouldBe expected("journey_state.csv", e.epoch)
+          journeyState(inc) shouldBe expectedState(e.epoch)
           stats(inc, e.epoch) shouldBe expectedStats(e.epoch)
           vFull shouldBe full.head - 1
         }
-        intents(inc) shouldBe readCsv("tiny-v1/expected/intents.csv")._2
+        intents(inc) shouldBe readCsv("tiny-v2/expected/intents.csv")._2
 
         // Every epoch's committed outputs stay readable at their versions: the journey of epoch
         // b read the cohort of Vprep(b) and the journey state of Vjourney(b - 1)
@@ -128,15 +145,14 @@ class CdpBenchTest extends UniTest:
           cohort(inc, s"at version ${vPrep(e.epoch)}") shouldBe expected("cohort.csv", e.epoch)
           journeyState(inc, s"at version ${vPrep(e.epoch)}") shouldBe
             journeyState(inc, s"at version ${vJourney(e.epoch - 1)}")
-          journeyState(inc, s"at version ${vJourney(e.epoch)}") shouldBe
-            expected("journey_state.csv", e.epoch)
+          journeyState(inc, s"at version ${vJourney(e.epoch)}") shouldBe expectedState(e.epoch)
         }
         // The journey state changed only at the init and journey versions
         text(inc.rows("show versions in cdp.main.journey_state").map(r => Seq(r.head)))
           .map(_.head.toLong)
           .sorted shouldBe vJourney.values.toSeq.sorted
 
-        val path = writeMetrics(runId, inc.metrics.toSeq ++ full.metrics.toSeq)
+        val path = writeMetrics(runId, tinyRun, inc.metrics.toSeq ++ full.metrics.toSeq)
         info(s"cdp-bench step metrics: ${path}")
       }
     }
@@ -153,10 +169,11 @@ class CdpBenchTest extends UniTest:
           inc.journey(e)
         }
       // Epoch 3 lands no arrivals
-      text(inc.rows("from cdp.main.landing\nwhere arrival_min > 60\nagg _.count as n")) shouldBe
-        Seq(Seq("0"))
-      journeyState(inc) shouldBe expected("journey_state.csv", 3)
-      intents(inc) shouldBe Seq(Seq("3", "p3", "reminder"), Seq("3", "p6", "reminder"))
+      text(
+        inc.rows(s"from cdp.main.landing\nwhere arrival_sec > ${clock(1).cutoff}\nagg _.count as n")
+      ) shouldBe Seq(Seq("0"))
+      journeyState(inc) shouldBe expectedState(3)
+      intents(inc) shouldBe Seq(Seq("3", "c003", "reminder"), Seq("3", "c006", "reminder"))
     }
   }
 
@@ -209,7 +226,51 @@ class CdpBenchTest extends UniTest:
 
       // The same epoch then runs and commits once the audit passes
       inc.journey(e3) shouldBe vPrep + 1
-      journeyState(inc) shouldBe expected("journey_state.csv", 3)
+      journeyState(inc) shouldBe expectedState(3)
+    }
+  }
+
+  test("count anonymous carts as events but keep them out of the known-customer cohort") {
+    withArm(newRunId("anonymous"), "incremental") { inc =>
+      inc.init()
+      val e = clock.head
+      inc.offer(e)
+      inc.prep(e)
+      text(
+        inc.rows("from cdp.main.events\nwhere customer_id is null\nselect event_id, event_type")
+      ) shouldBe Seq(Seq("e112", "add_to_cart"))
+      cohort(inc) shouldBe expected("cohort.csv", 1)
+    }
+  }
+
+  test("apply the cohort window and journey wait given as run parameters") {
+    val run = tinyRun.withWindowSec(30 * 60).withWaitSec(30 * 60)
+    withArm(newRunId("window-30m"), "incremental", run) { inc =>
+      withArm(newRunId("window-30m"), "full", run) { full =>
+        for a <- Seq(inc, full) do
+          a.init()
+        run
+          .clock
+          .take(2)
+          .foreach { e =>
+            for a <- Seq(inc, full) do
+              a.offer(e)
+              a.prep(e)
+              a.journey(e)
+            journeyState(inc) shouldBe journeyState(full)
+          }
+        def t(hhmm: String): String = epochSec(s"2026-03-02 ${hhmm}:00").toString
+        // The 30-minute window drops c006's snapshot cart; c001 converts and c003 is reminded
+        // when their 30-minute wait ends at 10:00
+        cohort(inc) shouldBe Seq(Seq("c004"))
+        journeyState(inc) shouldBe
+          Seq(
+            Seq("c001", "converted", t("09:30"), t("10:00"), t("10:00")),
+            Seq("c003", "reminded", t("09:30"), t("10:00"), t("10:00")),
+            Seq("c004", "waiting", t("10:00"), t("10:30"), "-1")
+          )
+        intents(inc) shouldBe Seq(Seq("2", "c003", "reminder"))
+      }
     }
   }
 

@@ -1,28 +1,37 @@
--- cdp-bench tiny slice: cohort -> two-stage journey with a timed wait -> statistics.
--- See spec/cdp-bench/README.md for the fixture, policies, and the epoch protocol.
--- Every flow reads and writes the L-Store database imported as `cdp`. A run of a flow is
--- one step of an epoch; the driver runs prep and journey flows inside `transaction { … }`
--- blocks so that each step publishes all of its tables at one database version.
+-- cdp-bench: cohort -> two-stage journey with a timed wait -> statistics.
+-- See spec/cdp-bench/README.md for the dataset schema, policies, and the epoch protocol.
+-- Every flow reads and writes the L-Store database imported as `cdp`. The driver loads a
+-- dataset's files into the raw_* tables and the clock, then runs each epoch's prep and journey
+-- flows inside `transaction { … }` blocks, so each step publishes its tables at one version.
+-- Times are UTC epoch seconds; cutoff, window, and wait arguments are seconds too.
 
--- Load the initial snapshot and the clock of the tiny fixture (version 1 of the corpus)
+-- Normalize the loaded dataset: the snapshot becomes the accepted events, and the stream
+-- becomes the upstream backlog that cdp_offer lands batch by batch
 flow cdp_init = {
-  stage in_profiles = from 'spec/cdp-bench/tiny-v1/profiles.csv'
-  stage in_snapshot = from 'spec/cdp-bench/tiny-v1/snapshot_events.csv'
-  stage in_clock = from 'spec/cdp-bench/tiny-v1/clock.csv'
-  stage init_events = from in_snapshot
-    | select event_id, profile_id, event_type, event_min, arrival_min,
-        0 as sealed_epoch, false as is_late
-  stage empty_landing = from in_snapshot
+  stage customers_src = from cdp.main.raw_customers
+  stage snapshot_norm = from cdp.main.raw_snapshot_events
+    | select event_id, anonymous_id, customer_id, session_id, source, event_type, product_id,
+        amount, currency, event_time.to_timestamp.to_unixtime as event_sec,
+        received_at.to_timestamp.to_unixtime as arrival_sec
+  stage stream_norm = from cdp.main.raw_stream_events
+    | select event_id, anonymous_id, customer_id, session_id, source, event_type, product_id,
+        amount, currency, event_time.to_timestamp.to_unixtime as event_sec,
+        received_at.to_timestamp.to_unixtime as arrival_sec
+  stage init_events = from snapshot_norm
+    | select event_id, anonymous_id, customer_id, session_id, source, event_type, product_id,
+        amount, currency, event_sec, arrival_sec, 0 as sealed_epoch, false as is_late
+  stage empty_landing = from stream_norm
     | where false
-  stage empty_state = from [['', '', 0, 0, 0]] as t(profile_id, state, entered_min, wait_until_min, exited_min)
+  stage empty_state = from [['', '', 0, 0, 0]]
+      as t(customer_id, state, entered_sec, wait_until_sec, exited_sec)
     | where false
-  stage empty_intents = from [[0, '', '']] as t(epoch, profile_id, action)
+  stage empty_intents = from [[0, '', '']] as t(epoch, customer_id, action)
     | where false
-  stage empty_progress = from [[0, 0, '']] as t(epoch, cutoff_min, phase)
+  stage empty_progress = from [[0, 0, '']] as t(epoch, cutoff_sec, phase)
     | where false
-  stage save_profiles = from in_profiles save to cdp.main.profiles
-  stage save_snapshot = from in_snapshot save to cdp.main.snapshot_events
-  stage save_clock = from in_clock save to cdp.main.clock
+  stage save_customers = from customers_src save to cdp.main.customers
+  stage save_snapshot = from snapshot_norm save to cdp.main.snapshot_events
+  stage save_source = from stream_norm save to cdp.main.source_stream
   stage save_events = from init_events save to cdp.main.events
   stage save_landing = from empty_landing save to cdp.main.landing
   stage save_state = from empty_state save to cdp.main.journey_state
@@ -32,20 +41,22 @@ flow cdp_init = {
 
 -- The source simulator: events arriving in (prev_cutoff, cutoff] land in the landing table.
 -- This is the upstream system writing, not a benchmark step.
-flow cdp_offer(prev_cutoff: int, cutoff: int) = {
-  stage arrivals = from 'spec/cdp-bench/tiny-v1/stream_events.csv'
-    | where arrival_min > prev_cutoff and arrival_min <= cutoff
+flow cdp_offer(prev_cutoff: long, cutoff: long) = {
+  stage arrivals = from cdp.main.source_stream
+    | where arrival_sec > prev_cutoff and arrival_sec <= cutoff
   stage land = from arrivals append to cdp.main.landing
 }
 
 -- Incremental prep of one sealed epoch: dedupe the epoch's arrivals against accepted events,
--- append only new events, and recompute the cohort from the 60-minute window
-flow cdp_prep_incremental(epoch: int, prev_cutoff: int, cutoff: int) = {
+-- append only new events, and recompute the cohort: known customers with an add_to_cart in
+-- (cutoff - window_sec, cutoff]. Anonymous events count as events but not for the cohort.
+flow cdp_prep_incremental(epoch: int, prev_cutoff: long, cutoff: long, window_sec: long) = {
   stage batch = from cdp.main.landing
-    | where arrival_min > prev_cutoff and arrival_min <= cutoff
+    | where arrival_sec > prev_cutoff and arrival_sec <= cutoff
   stage batch_distinct = from batch
-    | group by event_id, profile_id, event_type, event_min
-    | agg arrival_min.min as arrival_min
+    | group by event_id, anonymous_id, customer_id, session_id, source, event_type, product_id,
+        amount, currency, event_sec
+    | agg arrival_sec.min as arrival_sec
   -- Accepted events with an id of this batch: a key lookup, not a scan of the history
   stage known = from cdp.main.events as e
     | join batch_distinct as b on e.event_id = b.event_id
@@ -53,87 +64,93 @@ flow cdp_prep_incremental(epoch: int, prev_cutoff: int, cutoff: int) = {
   stage accepted = from batch_distinct as b
     | left join known as k on b.event_id = k.event_id
     | where k.event_id is null
-    | select b.event_id, b.profile_id, b.event_type, b.event_min, b.arrival_min,
-        epoch as sealed_epoch, b.event_min <= prev_cutoff as is_late
+    | select b.event_id, b.anonymous_id, b.customer_id, b.session_id, b.source, b.event_type,
+        b.product_id, b.amount, b.currency, b.event_sec, b.arrival_sec,
+        epoch as sealed_epoch, b.event_sec <= prev_cutoff as is_late
   stage window_old = from cdp.main.events
-    | where event_type = 'add_to_cart' and event_min > cutoff - 60 and event_min <= cutoff
-    | select profile_id
+    | where event_type = 'add_to_cart' and customer_id is not null
+        and event_sec > cutoff - window_sec and event_sec <= cutoff
+    | select customer_id
   stage window_new = from accepted
-    | where event_type = 'add_to_cart' and event_min > cutoff - 60 and event_min <= cutoff
-    | select profile_id
+    | where event_type = 'add_to_cart' and customer_id is not null
+        and event_sec > cutoff - window_sec and event_sec <= cutoff
+    | select customer_id
   stage members = merge window_old, window_new
-    | select distinct profile_id
+    | select distinct customer_id
   stage publish_events = from accepted
     append to cdp.main.events
     depends on known, window_old
   stage publish_cohort = from members save to cdp.main.cohort
   stage progress = from [[0]] as t(x)
-    | select epoch as epoch, cutoff as cutoff_min, 'prepared' as phase
+    | select epoch as epoch, cutoff as cutoff_sec, 'prepared' as phase
   stage publish_progress = from progress
     append to cdp.main.batch_progress
 }
 
 -- Full-recompute reference of the same epoch: rebuild events and the cohort from the snapshot
 -- and every arrival sealed so far. It keeps its own journey state in its own database.
-flow cdp_prep_full(epoch: int, prev_cutoff: int, cutoff: int) = {
+flow cdp_prep_full(epoch: int, prev_cutoff: long, cutoff: long, window_sec: long) = {
   stage arrivals = from cdp.main.landing
-    | where arrival_min <= cutoff
+    | where arrival_sec <= cutoff
   stage first_arrivals = from arrivals
-    | group by event_id, profile_id, event_type, event_min
-    | agg arrival_min.min as arrival_min
+    | group by event_id, anonymous_id, customer_id, session_id, source, event_type, product_id,
+        amount, currency, event_sec
+    | agg arrival_sec.min as arrival_sec
   stage stream_accepted = from first_arrivals as a
     | join cdp.main.clock as c
-      on a.arrival_min > c.prev_cutoff_min and a.arrival_min <= c.cutoff_min
+      on a.arrival_sec > c.prev_cutoff_sec and a.arrival_sec <= c.cutoff_sec
     | left join cdp.main.snapshot_events as s on a.event_id = s.event_id
     | where s.event_id is null
-    | select a.event_id, a.profile_id, a.event_type, a.event_min, a.arrival_min,
-        c.epoch as sealed_epoch, a.event_min <= c.prev_cutoff_min as is_late
+    | select a.event_id, a.anonymous_id, a.customer_id, a.session_id, a.source, a.event_type,
+        a.product_id, a.amount, a.currency, a.event_sec, a.arrival_sec,
+        c.epoch as sealed_epoch, a.event_sec <= c.prev_cutoff_sec as is_late
   stage snapshot = from cdp.main.snapshot_events
-    | select event_id, profile_id, event_type, event_min, arrival_min,
-        0 as sealed_epoch, false as is_late
+    | select event_id, anonymous_id, customer_id, session_id, source, event_type, product_id,
+        amount, currency, event_sec, arrival_sec, 0 as sealed_epoch, false as is_late
   stage all_events = merge snapshot, stream_accepted
   stage members = from all_events
-    | where event_type = 'add_to_cart' and event_min > cutoff - 60 and event_min <= cutoff
-    | select distinct profile_id
+    | where event_type = 'add_to_cart' and customer_id is not null
+        and event_sec > cutoff - window_sec and event_sec <= cutoff
+    | select distinct customer_id
   stage publish_events = from all_events save to cdp.main.events
   stage publish_cohort = from members save to cdp.main.cohort
   stage progress = from [[0]] as t(x)
-    | select epoch as epoch, cutoff as cutoff_min, 'prepared' as phase
+    | select epoch as epoch, cutoff as cutoff_sec, 'prepared' as phase
   stage publish_progress = from progress
     append to cdp.main.batch_progress
 }
 
 -- The journey consumes the committed prepared input of one epoch (logical cutoff `cutoff`).
--- Stage 1 waits 60 minutes after entry; when the wait expires, stage 2 branches: a purchase
--- after entry converts, otherwise the profile is reminded once (a mock activation intent).
--- Profiles enter once; leaving the cohort doesn't remove a profile from the journey.
-flow cdp_journey(epoch: int, cutoff: int) = {
+-- Stage 1 waits wait_sec after entry; when the wait expires, stage 2 branches: a purchase
+-- after entry converts, otherwise the customer is reminded once (a mock activation intent).
+-- Customers enter once; leaving the cohort doesn't remove a customer from the journey.
+flow cdp_journey(epoch: int, cutoff: long, wait_sec: long) = {
   stage prior = from cdp.main.journey_state
   stage current_cohort = from cdp.main.cohort
   stage purchases = from cdp.main.events
-    | where event_type = 'purchase'
-    | select profile_id, event_min
+    | where event_type = 'purchase' and customer_id is not null
+    | select customer_id, event_sec
   stage due = from prior
-    | where state = 'waiting' and wait_until_min <= cutoff
+    | where state = 'waiting' and wait_until_sec <= cutoff
   stage converted_ids = from due as d
-    | join purchases as p on d.profile_id = p.profile_id and p.event_min > d.entered_min
-    | select distinct d.profile_id
+    | join purchases as p on d.customer_id = p.customer_id and p.event_sec > d.entered_sec
+    | select distinct d.customer_id
   stage advanced = from due as d
-    | left join converted_ids as c on d.profile_id = c.profile_id
-    | select d.profile_id,
-        if c.profile_id is null then 'reminded' else 'converted' as state,
-        d.entered_min, d.wait_until_min, cutoff as exited_min
+    | left join converted_ids as c on d.customer_id = c.customer_id
+    | select d.customer_id,
+        if c.customer_id is null then 'reminded' else 'converted' as state,
+        d.entered_sec, d.wait_until_sec, cutoff as exited_sec
   stage kept = from prior
-    | where not (state = 'waiting' and wait_until_min <= cutoff)
+    | where not (state = 'waiting' and wait_until_sec <= cutoff)
   stage entered = from current_cohort as c
-    | left join prior as j on c.profile_id = j.profile_id
-    | where j.profile_id is null
-    | select c.profile_id, 'waiting' as state, cutoff as entered_min,
-        cutoff + 60 as wait_until_min, -1 as exited_min
+    | left join prior as j on c.customer_id = j.customer_id
+    | where j.customer_id is null
+    | select c.customer_id, 'waiting' as state, cutoff as entered_sec,
+        cutoff + wait_sec as wait_until_sec, -1 as exited_sec
   stage next_state = merge kept, advanced, entered
   stage new_intents = from advanced
     | where state = 'reminded'
-    | select epoch as epoch, profile_id, 'reminder' as action
+    | select epoch as epoch, customer_id, 'reminder' as action
   stage publish_state = from next_state save to cdp.main.journey_state
   stage publish_intents = from new_intents append to cdp.main.intents
   -- Statistics of this epoch, read after the journey's own writes
@@ -141,7 +158,7 @@ flow cdp_journey(epoch: int, cutoff: int) = {
     | agg _.count as value
     | select epoch as epoch, 'events_total' as metric, value
   stage s_arrivals = from cdp.main.landing
-    | where arrival_min <= cutoff
+    | where arrival_sec <= cutoff
     | agg _.count as value
     | select epoch as epoch, 'arrivals_sealed' as metric, value
   stage s_late = from cdp.main.events
@@ -162,7 +179,7 @@ flow cdp_journey(epoch: int, cutoff: int) = {
   stage epoch_stats = merge s_events, s_arrivals, s_late, s_cohort, s_states, s_intents
   stage publish_stats = from epoch_stats append to cdp.main.stats
   stage progress = from [[0]] as t(x)
-    | select epoch as epoch, cutoff as cutoff_min, 'journey' as phase
+    | select epoch as epoch, cutoff as cutoff_sec, 'journey' as phase
   stage publish_progress = from progress
     append to cdp.main.batch_progress
     depends on publish_state, publish_intents, publish_stats

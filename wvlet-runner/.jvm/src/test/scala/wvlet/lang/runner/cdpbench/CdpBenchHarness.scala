@@ -35,10 +35,40 @@ import wvlet.uni.log.LogLevel
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.Paths
+import java.time.LocalDateTime
+import java.time.ZoneOffset
 import scala.collection.mutable.ListBuffer
 
-/** One epoch of the clock: arrivals in (prevCutoff, cutoff] are sealed as epoch `epoch` */
-case class CdpEpoch(epoch: Int, prevCutoff: Int, cutoff: Int)
+/**
+  * One epoch of the clock: arrivals in (prevCutoff, cutoff] are sealed as epoch `epoch`. Times are
+  * UTC epoch seconds
+  */
+case class CdpEpoch(epoch: Int, prevCutoff: Long, cutoff: Long)
+
+/**
+  * What a cdp-bench run reads and how it runs: a dataset folder (`customers.csv`,
+  * `snapshot_events.csv`, `stream_events.csv`) named by `fixtureId`, a clock of `epochs` batches of
+  * `intervalSec` from `origin`, and the policy parameters of the workload. Every value is recorded
+  * with the run's metrics.
+  */
+case class CdpRun(
+    fixtureId: String,
+    dataDir: String,
+    origin: LocalDateTime,
+    intervalSec: Long,
+    epochs: Int,
+    windowSec: Long,
+    waitSec: Long
+):
+  /** The clock: epoch `b` seals the arrivals in (origin + (b-1) interval, origin + b interval] */
+  def clock: Seq[CdpEpoch] =
+    val start = origin.toEpochSecond(ZoneOffset.UTC)
+    (1 to epochs).map(b => CdpEpoch(b, start + (b - 1) * intervalSec, start + b * intervalSec))
+
+  def withIntervalSec(sec: Long): CdpRun = copy(intervalSec = sec)
+  def withEpochs(n: Int): CdpRun         = copy(epochs = n)
+  def withWindowSec(sec: Long): CdpRun   = copy(windowSec = sec)
+  def withWaitSec(sec: Long): CdpRun     = copy(waitSec = sec)
 
 /**
   * One measured step of a cdp-bench run. `status` is `executed`, `failed`, or `rejected` (a
@@ -61,7 +91,7 @@ case class CdpStepMetric(
   * (`incremental` or `full`). It only offers batches, runs each epoch's flows in transaction
   * blocks, and records versions and timings; the workload itself is the Flows.
   */
-class CdpBenchArm(val arm: String, val dbPath: String) extends AutoCloseable:
+class CdpBenchArm(val arm: String, val dbPath: String, val run: CdpRun) extends AutoCloseable:
   import CdpBenchArm.*
 
   private val workEnv = WorkEnv(path = ".", logLevel = LogLevel.WARN)
@@ -112,7 +142,7 @@ class CdpBenchArm(val arm: String, val dbPath: String) extends AutoCloseable:
     * Compile and run statements after the flow definitions. Returns the flattened results and the
     * compile and execute times in milliseconds; throws the first error
     */
-  def run(statements: String): (Seq[QueryResult], Double, Double) =
+  def execute(statements: String): (Seq[QueryResult], Double, Double) =
     val unit = CompilationUnit.fromWvletString(s"${flowsText}\n${statements}")
     val t0   = System.nanoTime()
     val res  = compiler.compileSingleUnit(unit)
@@ -127,7 +157,7 @@ class CdpBenchArm(val arm: String, val dbPath: String) extends AutoCloseable:
 
   /** Rows of the last query of `statements`, as sequences of values in column order */
   def rows(statements: String): Seq[Seq[Any]] =
-    val (results, _, _) = run(statements)
+    val (results, _, _) = execute(statements)
     results
       .collect { case t: TableRows =>
         t
@@ -138,17 +168,34 @@ class CdpBenchArm(val arm: String, val dbPath: String) extends AutoCloseable:
 
   private def step(epoch: Int, name: String)(statements: String): Unit =
     try
-      val (_, c, e) = run(statements)
+      val (_, c, e) = execute(statements)
       metrics += CdpStepMetric(arm, epoch, name, "executed", c, e, dbPath, head)
     catch
       case e: WvletLangException =>
         metrics += CdpStepMetric(arm, epoch, name, "rejected", 0, 0, dbPath, head)
         throw e
 
-  /** Create the database and load the initial snapshot at one version */
+  /**
+    * Create the database, bind the dataset's files and the clock to the raw tables, and normalize
+    * them with `cdp_init`, at one version
+    */
   def init(): Unit =
-    run(s"create database '${dbPath}' as cdp")
+    val clockFile = Paths.get(s"${dbPath}-clock.csv")
+    Files.writeString(
+      clockFile,
+      run
+        .clock
+        .map(e => s"${e.epoch},${e.prevCutoff},${e.cutoff}")
+        .mkString("epoch,prev_cutoff_sec,cutoff_sec\n", "\n", "\n")
+    )
+    def load(file: String, table: String): String =
+      s"from '${Paths.get(run.dataDir, file)}' save to cdp.main.${table}"
+    execute(s"create database '${dbPath}' as cdp")
     step(0, "init")(s"""transaction {
+        |  ${load("customers.csv", "raw_customers")}
+        |  ${load("snapshot_events.csv", "raw_snapshot_events")}
+        |  ${load("stream_events.csv", "raw_stream_events")}
+        |  from '${clockFile}' save to cdp.main.clock
         |  ${flowSucceeds("cdp_init")}
         |}""".stripMargin)
 
@@ -170,7 +217,8 @@ class CdpBenchArm(val arm: String, val dbPath: String) extends AutoCloseable:
         |  test _.size should be 0
         |
         |  ${flowSucceeds(
-          s"${prepFlow}(epoch = ${e.epoch}, prev_cutoff = ${e.prevCutoff}, cutoff = ${e.cutoff})"
+          s"${prepFlow}(epoch = ${e.epoch}, prev_cutoff = ${e.prevCutoff}, cutoff = ${e
+              .cutoff}, window_sec = ${run.windowSec})"
         )}
         |
         |  from cdp.main.events
@@ -188,7 +236,8 @@ class CdpBenchArm(val arm: String, val dbPath: String) extends AutoCloseable:
     * database at the version it starts on, which the caller checks is the epoch's prep version
     */
   def journey(e: CdpEpoch, extraAudit: String = ""): Long =
-    step(e.epoch, "journey")(s"""transaction {
+    step(e.epoch, "journey")(
+      s"""transaction {
         |  from cdp.main.batch_progress
         |  where epoch = ${e.epoch} and phase = 'journey'
         |  test _.size should be 0
@@ -197,22 +246,27 @@ class CdpBenchArm(val arm: String, val dbPath: String) extends AutoCloseable:
         |  where epoch = ${e.epoch} and phase = 'prepared'
         |  test _.size should be 1
         |
-        |  ${flowSucceeds(s"cdp_journey(epoch = ${e.epoch}, cutoff = ${e.cutoff})")}
+        |  ${flowSucceeds(
+          s"cdp_journey(epoch = ${e.epoch}, cutoff = ${e.cutoff}, wait_sec = ${run.waitSec})"
+        )}
         |
         |  from cdp.main.intents
-        |  group by profile_id, action
+        |  group by customer_id, action
         |  agg _.count as n
         |  where n > 1
         |  test _.size should be 0
         |
         |  from cdp.main.journey_state
-        |  group by profile_id
+        |  group by customer_id
         |  agg _.count as n
         |  where n > 1
         |  test _.size should be 0
         |  ${extraAudit}
-        |}""".stripMargin)
+        |}""".stripMargin
+    )
     head
+
+  end journey
 
   override def close(): Unit =
     executor.close()
@@ -247,10 +301,24 @@ object CdpBenchArm:
     val header = lines.head.split(",", -1).toSeq
     (header, lines.tail.filter(_.nonEmpty).map(_.split(",", -1).toSeq))
 
-  /** The clock of the tiny fixture */
-  def tinyClock: Seq[CdpEpoch] = readCsv("tiny-v1/clock.csv")
-    ._2
-    .map(r => CdpEpoch(r(0).toInt, r(1).toInt, r(2).toInt))
+  /** UTC epoch seconds of a `yyyy-MM-dd HH:mm:ss` time of a fixture file */
+  def epochSec(time: String): Long = LocalDateTime
+    .parse(time.replace(' ', 'T'))
+    .toEpochSecond(ZoneOffset.UTC)
+
+  /**
+    * The tiny fixture with the parameters its expected files are derived for: six epochs of 30
+    * minutes from 09:00, a 60-minute cohort window, and a 60-minute journey wait
+    */
+  val tinyRun: CdpRun = CdpRun(
+    fixtureId = "cdp-bench-tiny-v2",
+    dataDir = s"${specDir}/tiny-v2",
+    origin = LocalDateTime.parse("2026-03-02T09:00:00"),
+    intervalSec = 30 * 60,
+    epochs = 6,
+    windowSec = 60 * 60,
+    waitSec = 60 * 60
+  )
 
   /** A fresh database folder under target/ for one arm of one run */
   def newDbPath(runId: String, arm: String): String =
@@ -258,10 +326,25 @@ object CdpBenchArm:
     Files.createDirectories(p.getParent)
     p.toString
 
-  /** Write the step metrics of a run as TSV next to its databases */
-  def writeMetrics(runId: String, rows: Seq[CdpStepMetric]): Path =
+  /**
+    * Write the step metrics of a run as TSV next to its databases, and the run's dataset and
+    * parameters in `run.tsv`
+    */
+  def writeMetrics(runId: String, run: CdpRun, rows: Seq[CdpStepMetric]): Path =
     val p = Paths.get("target", "cdp-bench", runId, "metrics.tsv")
     Files.createDirectories(p.getParent)
+    Files.writeString(
+      p.resolveSibling("run.tsv"),
+      Seq(
+        "fixture_id"   -> run.fixtureId,
+        "data_dir"     -> run.dataDir,
+        "origin"       -> run.origin.toString,
+        "interval_sec" -> run.intervalSec,
+        "epochs"       -> run.epochs,
+        "window_sec"   -> run.windowSec,
+        "wait_sec"     -> run.waitSec
+      ).map((k, v) => s"${k}\t${v}").mkString("", "\n", "\n")
+    )
     val header = "arm\tepoch\tstep\tstatus\tcompile_ms\texecute_ms\tdb_path\tbranch\tdb_version"
     val body   = rows.map(m =>
       f"${m.arm}\t${m.epoch}\t${m.step}\t${m.status}\t${m.compileMs}%.1f\t${m.executeMs}%.1f\t${m
