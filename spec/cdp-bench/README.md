@@ -13,7 +13,7 @@ The terms are generic; other CDPs name the same things differently.
 
 ## Layout
 
-- `flows/cdp_bench.wv`: the Flows. `cdp_init` normalizes a loaded dataset and `cdp_offer` lands an epoch's arrivals (the source simulator). One Flow per application and strategy prepares an epoch: events (`cdp_events_full`, `cdp_events_incremental`), identity (`cdp_identity_full`, `cdp_identity_incremental`), unified profiles and profile events (a scope flow, `cdp_profile_scope_full` or `cdp_profile_scope_incremental`, then the shared `cdp_profiles_assemble`, then `cdp_profiles_full` or `cdp_profiles_incremental`), recent activity (`cdp_activity_full`, `cdp_activity_incremental`), the cart window (`cdp_window_scan`, `cdp_window_retract`), and the cohort and audiences (`cdp_audiences`). The journeys are `cdp_journey` and `cdp_recovery`, statistics `cdp_stats` (or the `cdp_epoch_stats` model when read lazily), and `cdp_identity_score` scores identity against the truth.
+- `flows/cdp_bench.wv`: the Flows. `cdp_init` normalizes a loaded dataset and `cdp_offer` lands an epoch's arrivals (the source simulator). One Flow per application and strategy prepares an epoch: events (`cdp_events_full`, `cdp_events_incremental`), identity (`cdp_identity_full`, `cdp_identity_incremental`), unified profiles and profile events (a scope flow, `cdp_profile_scope_full` or `cdp_profile_scope_incremental`, then the shared `cdp_profiles_assemble`, then `cdp_profiles_full` or `cdp_profiles_incremental`), recent activity (`cdp_activity_full`, `cdp_activity_incremental`), the cart window (`cdp_window_scan`, `cdp_window_retract`), and the cohort and audiences (`cdp_audiences`). The journeys are `cdp_journey` and `cdp_recovery`, statistics `cdp_stats` (or the `cdp_epoch_stats` model when read lazily), `cdp_identity_score` scores identity against the truth, and `cdp_intent_due` gives the due time of each intent for the reaction time.
 - `tiny/`: the tiny fixture. Until a first release it is extended in place, with its expected files re-derived by hand.
 - `tiny/expected/`: the expected state after each epoch, derived by hand from the fixture and the policies below for the run parameters of the tiny run (30-minute epochs from 09:00, 60-minute window and wait, at most one intent per customer in 60 minutes, three recent events per profile), not from Wvlet output: cohort, journey state, intents, statistics, identity components and scores, profiles, profile events, recent activity, audience members, and recovery journey state and intents.
 - `tiny/truth/`: hidden ground truth (which person each identity key belongs to). No workload Flow reads it; the driver loads it as `truth_identities` and scores identity resolution with it.
@@ -79,9 +79,29 @@ The manifest lists each target with its tolerance and source; `CdpGenTest` check
 
 ## Run parameters
 
-A run records its dataset (`fixture_id`, folder), clock (`origin`, `interval_sec`, `epochs`), policy parameters (`window_sec`, `wait_sec`, `cap_sec`, `cap_count`, `recent_n`), reference, and strategies (each with its level and Flows) in `run.tsv` next to `metrics.tsv` (one row per strategy, epoch, and step) and `scores.tsv` (identity scores per strategy and epoch). Policy windows are run parameters so an interval sweep can choose windows that keep outputs comparable across intervals.
+A run records its dataset (`fixture_id`, folder), clock (`origin`, `interval_sec`, `epochs`), policy parameters (`window_sec`, `wait_sec`, `cap_sec`, `cap_count`, `recent_n`), `target_lag_sec`, reference, and strategies (each with its level and Flows) in `run.tsv`. Policy windows are run parameters so an interval sweep can choose windows that keep outputs comparable across intervals. `target_lag_sec` (default: twice the interval) bounds how stale a stage's output may get.
 
-Each arm also writes `flows.tsv` (every flow run's wall time and each stage's state, time, and output rows, read from the arm's own flow-run records under `<arm>-work/`) and `state.tsv` (per epoch: arrivals, accepted events, events in state, bytes on disk of the database and warehouse, and head version).
+## Metrics
+
+Each run writes, next to `run.tsv` under `target/cdp-bench/<run>/`:
+
+- `metrics.tsv`: per strategy, epoch, and step (init, offer, prep, journey, lazy stats), compile and execute time, status, process CPU-seconds, peak heap, and the database's version.
+- `scores.tsv`: identity precision, recall, and F1 per strategy and epoch.
+- `flows.tsv`: every flow run's wall time and each stage's state, time, and output rows, read from the arm's own flow-run records under `<arm>-work/`.
+- `state.tsv`: per epoch, arrivals, accepted events, events in state, bytes on disk of the database and warehouse, and the head version.
+- `freshness.tsv`: per strategy, epoch, and stage (`prep`, `journey`), the accepted events, queue delay, commit time after the cutoff, the stage's maximum lag, whether it met the target, pipeline lag and end-to-end lag at p50/p95/p99, and the journey's intents with their reaction time at p50/p95/p99.
+- `freshness_summary.tsv`: per strategy and stage, the target hit rate, the largest queue delay, and the lags and reaction times pooled over the run.
+- `maintenance.tsv`: per strategy, epoch, step, and output table, the refresh action, rows inserted, deleted, and carried, total rows, state bytes, versions, and the step's CPU-seconds and peak heap.
+
+Definitions:
+
+- Replay clock: a run replays a recorded stream, so times are on the dataset's clock. Epoch `b` is ready at its cutoff and starts when the previous epoch's journey has committed (the queue delay, or backlog); prep commits after its measured duration (compile and execute), and the journey after its own.
+- Pipeline lag: a stage's commit time − an accepted event's `received_at`. End-to-end lag: commit time − `event_time`. Both are over the events the epoch accepted. Elsewhere: freshness or latency, with pipeline lag as local lag and end-to-end lag as global lag.
+- Maximum lag: commit time − the previous cutoff, how stale the stage's output was just before the commit. An epoch meets the target lag when it is at most `target_lag_sec`. Elsewhere: target lag, lag target, or freshness SLA.
+- Reaction time: the journey's commit time − when each of its intents became due (the end of the wait it closes). Entries aren't timed: which cart made a customer eligible isn't defined once identities merge.
+- Refresh action: `reinitialize` (built at init), `full` (recomputed by the flow), `incremental` (maintained), or `no_data` (a maintained table in an epoch that sealed nothing). The journeys are always `incremental`: their timers fire in empty epochs too. Elsewhere: refresh action or refresh mode.
+- Rows inserted, deleted, and carried count physically, from the table's L-Store data files before and after the step: rows in added, removed, and kept files. A `save to` rewrites a table even when few rows change, which `rows_carried` shows. State bytes are the live files' bytes; versions are the table versions the run created.
+- CPU-seconds and peak heap are the JVM process's during the step; the flows of a step share one transaction block, so every table of a step repeats them (`flows.tsv` has each flow's wall time). Peak heap sums the heap pools' peaks, including garbage not yet collected: an upper bound.
 
 ## Interval sweep
 

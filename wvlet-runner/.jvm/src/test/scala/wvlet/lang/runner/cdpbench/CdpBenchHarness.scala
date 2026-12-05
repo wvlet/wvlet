@@ -54,8 +54,9 @@ case class CdpEpoch(epoch: Int, prevCutoff: Long, cutoff: Long)
   * `snapshot_events.csv`, `stream_events.csv`) named by `fixtureId`, a clock of `epochs` batches of
   * `intervalSec` from `origin`, and the policy parameters of the workload: the cart window, the
   * journeys' wait, the frequency cap (at most `capCount` intents per customer in `capSec`), and the
-  * number of recent events kept per profile (`recentN`). Every value is recorded with the run's
-  * metrics.
+  * number of recent events kept per profile (`recentN`). `targetLagSec` bounds how stale a stage's
+  * output may get on the replay clock; the run reports how often each strategy meets it. Every
+  * value is recorded with the run's metrics.
   */
 case class CdpRun(
     fixtureId: String,
@@ -67,7 +68,8 @@ case class CdpRun(
     waitSec: Long,
     capSec: Long,
     capCount: Int,
-    recentN: Int
+    recentN: Int,
+    targetLagSec: Long
 ):
   /** The clock: epoch `b` seals the arrivals in (origin + (b-1) interval, origin + b interval] */
   def clock: Seq[CdpEpoch] =
@@ -84,6 +86,7 @@ case class CdpRun(
   def withCapSec(sec: Long): CdpRun           = copy(capSec = sec)
   def withCapCount(n: Int): CdpRun            = copy(capCount = n)
   def withRecentN(n: Int): CdpRun             = copy(recentN = n)
+  def withTargetLagSec(sec: Long): CdpRun     = copy(targetLagSec = sec)
 
   /**
     * The values a strategy's flows take by parameter name in epoch `e`: the epoch and its cutoffs,
@@ -233,7 +236,7 @@ end CdpStrategy
 /**
   * One measured step of a cdp-bench run. `status` is `executed`, `failed`, or `rejected` (a
   * transaction that published nothing); `dbVersion` is the database's head version after the step
-  * on branch `main`
+  * on branch `main`; `cpuSec` and `peakHeapBytes` are the process CPU and peak heap of the step
   */
 case class CdpStepMetric(
     strategy: String,
@@ -243,8 +246,12 @@ case class CdpStepMetric(
     compileMs: Double,
     executeMs: Double,
     dbPath: String,
-    dbVersion: Long
-)
+    dbVersion: Long,
+    cpuSec: Double = 0,
+    peakHeapBytes: Long = 0
+):
+  /** Seconds the step took: compilation and execution */
+  def durationSec: Double = (compileMs + executeMs) / 1000
 
 /**
   * One flow run inside a measured step: the flow's wall time and each stage's state, time, and
@@ -380,6 +387,25 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
   /** Sizes recorded by [[recordState]], in order */
   val stateMetrics: ListBuffer[CdpStateMetric] = ListBuffer.empty
 
+  /** Freshness of each stage of each epoch run so far, in order */
+  val freshness: ListBuffer[CdpFreshness] = ListBuffer.empty
+
+  /** What each step did to each output table, in order */
+  val maintenance: ListBuffer[CdpMaintenance] = ListBuffer.empty
+
+  // The replay clock: when the last journey committed, and when the current epoch started and
+  // its prep committed
+  private var lastCommitSec: Double = Double.MinValue
+  private var epochStartSec: Double = 0
+  private var prepCommitSec: Double = 0
+  // (arrival, event) times of the events the last prep accepted
+  private var acceptedTimes: Seq[(Long, Long)] = Nil
+  // Arrivals and attribute updates the last offer landed
+  private var lastSealed: Long = 0
+  // The data files of each output table after the last step, and the versions seen
+  private val tableStates   = collection.mutable.Map.empty[String, CdpTableState]
+  private val tableVersions = collection.mutable.Map.empty[String, Set[Long]]
+
   /** The latest version of the database on branch main */
   def head: Long = LogWarehouse.open(dbDir.toString).head
 
@@ -419,8 +445,8 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
 
   private def step(epoch: Int, name: String)(statements: String): Seq[QueryResult] =
     try
-      val (results, c, e) = execute(statements)
-      metrics += CdpStepMetric(arm, epoch, name, "executed", c, e, dbPath, head)
+      val ((results, c, e), cpu, heap) = CdpResources.measure(execute(statements))
+      metrics += CdpStepMetric(arm, epoch, name, "executed", c, e, dbPath, head, cpu, heap)
       results
     catch
       case e: WvletLangException =>
@@ -518,12 +544,18 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
         |  from '${clockFile}' save to cdp.main.clock
         |  ${calls(CdpFlowCall("cdp_init") +: strategy.initFlows, initEpoch)}
         |}""".stripMargin)
+    recordMaintenance(0, "init", prepTables ++ journeyTables, _ => "reinitialize")
 
   /** The source simulator lands the epoch's arrivals; not part of the measured workload */
   def offer(e: CdpEpoch): Unit =
     step(e.epoch, "offer")(
       flowSucceeds(s"cdp_offer(prev_cutoff = ${e.prevCutoff}, cutoff = ${e.cutoff})")
     )
+    def landed(table: String): Long = count(
+      s"from cdp.main.${table}\nwhere arrival_sec > ${e.prevCutoff} and arrival_sec <= ${e
+          .cutoff}\nagg _.count"
+    )
+    lastSealed = landed("landing") + landed("attribute_landing")
 
   /**
     * Seal and prepare one epoch in one transaction: accept the arrivals, maintain identity, the
@@ -580,6 +612,13 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
         |  test _.size should be 0
         |  ${extraAudit}
         |}""".stripMargin)
+    // Replay clock: the epoch is ready at its cutoff and waits for the previous journey
+    epochStartSec = math.max(e.cutoff.toDouble, lastCommitSec)
+    prepCommitSec = epochStartSec + metrics.last.durationSec
+    acceptedTimes = accepted()
+    freshness +=
+      CdpFreshness.of(arm, e, "prep", epochStartSec, prepCommitSec, run.targetLagSec, acceptedTimes)
+    recordMaintenance(e.epoch, "prep", prepTables, refreshAction)
     head
 
   end prep
@@ -644,9 +683,119 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
         |  ${extraAudit}
         |}""".stripMargin
     )
+    lastCommitSec = prepCommitSec + metrics.last.durationSec
+    val due = rows(s"from cdp_intent_due(${e.epoch}, ${run.waitSec})\nselect due_sec").map(
+      _.head.toString.toLong
+    )
+    freshness +=
+      CdpFreshness.of(
+        arm,
+        e,
+        "journey",
+        epochStartSec,
+        lastCommitSec,
+        run.targetLagSec,
+        acceptedTimes,
+        due
+      )
+    recordMaintenance(e.epoch, "journey", journeyTables, refreshAction)
     head
 
   end journey
+
+  // (arrival, event) times of the events the last prep accepted
+  private def accepted(): Seq[(Long, Long)] = rows(
+    "from cdp.main.batch_accepted\nselect arrival_sec, event_sec"
+  ).map(r => (r(0).toString.toLong, r(1).toString.toLong))
+
+  private def count(query: String): Long = rows(query)
+    .headOption
+    .map(_.head.toString.toLong)
+    .getOrElse(0L)
+
+  /**
+    * The refresh action of an application in an epoch: full recompute flows are `full`; maintained
+    * ones are `incremental`, or `no_data` in an epoch that sealed nothing. The journeys are step
+    * functions whose timers fire on empty epochs too
+    */
+  private def refreshAction(application: String): String =
+    val flows =
+      application match
+        case "events" =>
+          strategy.events
+        case "identity" =>
+          strategy.identity
+        case "profiles" =>
+          strategy.profiles
+        case "activity" =>
+          strategy.activity
+        case "window" =>
+          strategy.window
+        case "journey" | "recovery" =>
+          return "incremental"
+        case _ =>
+          return "full"
+    if !flows.exists(f => f.name.endsWith("_incremental") || f.name.endsWith("_retract")) then
+      "full"
+    else if lastSealed == 0 then
+      "no_data"
+    else
+      "incremental"
+
+  /**
+    * Record what the last step did to the output tables of `applications`, from the tables' data
+    * files before and after it. A table the strategy doesn't keep is skipped
+    */
+  private def recordMaintenance(
+      epoch: Int,
+      stepName: String,
+      applications: Seq[(String, Seq[String])],
+      action: String => String
+  ): Unit =
+    val m     = metrics.last
+    val after = currentTableStates()
+    for
+      (app, tables) <- applications
+      t             <- tables
+      state         <- after.get(t)
+    do
+      val (ins, del, kept) = state.changesSince(tableStates.get(t))
+      tableVersions(t) = tableVersions.getOrElse(t, Set.empty) + state.version
+      maintenance +=
+        CdpMaintenance(
+          arm,
+          epoch,
+          stepName,
+          app,
+          t,
+          action(app),
+          ins,
+          del,
+          kept,
+          state.rows,
+          state.bytes,
+          tableVersions(t).size,
+          m.cpuSec,
+          m.peakHeapBytes
+        )
+      tableStates(t) = state
+
+  end recordMaintenance
+
+  // The data files of every table of the database on branch main, from its system tables
+  private def currentTableStates(): Map[String, CdpTableState] = rows("""from cdp.system.tables as t
+      |left join cdp.system.partitions as p on t.table_id = p.table_id
+      |select t.name, t.version, p.file_id, p.rows, p.bytes""".stripMargin)
+    .groupBy(_(0).toString)
+    .map { (name, rs) =>
+      name ->
+        CdpTableState(
+          rs.head(1).toString.toLong,
+          rs.filter(_(2) != null)
+            .map(r => r(2).toString -> (r(3).toString.toLong, r(4).toString.toLong))
+            .toMap
+        )
+    }
 
   /**
     * Statistics of the last epoch run, as (metric, value) rows: appended by the journey step, or
@@ -725,6 +874,23 @@ object CdpBenchArm:
             s"cdp-bench dataset ${dir} has no ${CdpDataset.manifestFile} naming ${run.fixtureId}"
           )
 
+  /** The output tables of each prep application */
+  val prepTables: Seq[(String, Seq[String])] = Seq(
+    "events"    -> Seq("events"),
+    "identity"  -> Seq("identity_map"),
+    "profiles"  -> Seq("profiles", "profile_events"),
+    "activity"  -> Seq("profile_activity"),
+    "window"    -> Seq("cart_window"),
+    "audiences" -> Seq("cohort", "audience_members")
+  )
+
+  /** The output tables of each journey-step application */
+  val journeyTables: Seq[(String, Seq[String])] = Seq(
+    "journey"  -> Seq("journey_state", "intents"),
+    "recovery" -> Seq("recovery_state", "recovery_intents"),
+    "stats"    -> Seq("stats")
+  )
+
   lazy val flowsText: String = Files.readString(Paths.get(specDir, "flows", "cdp_bench.wv"))
 
   private def progress(e: CdpEpoch, phase: String): String =
@@ -780,7 +946,8 @@ object CdpBenchArm:
     waitSec = 60 * 60,
     capSec = 60 * 60,
     capCount = 1,
-    recentN = 3
+    recentN = 3,
+    targetLagSec = 60 * 60
   )
 
   /**
@@ -793,7 +960,8 @@ object CdpBenchArm:
       intervalSec: Long,
       windowSec: Long,
       waitSec: Long,
-      capSec: Option[Long] = None
+      capSec: Option[Long] = None,
+      targetLagSec: Option[Long] = None
   ): CdpRun =
     val m = CdpDataset
       .readManifest(dataDir)
@@ -818,7 +986,8 @@ object CdpBenchArm:
       waitSec = waitSec,
       capSec = capSec.getOrElse(waitSec),
       capCount = 1,
-      recentN = 3
+      recentN = 3,
+      targetLagSec = targetLagSec.getOrElse(2 * intervalSec)
     )
 
   end generatedRun
@@ -832,7 +1001,9 @@ object CdpBenchArm:
   /**
     * Write the step metrics of a run as TSV next to its databases, the run's dataset, parameters,
     * and strategies in `run.tsv`, the identity scores per strategy and epoch in `scores.tsv`, each
-    * flow stage's time and rows in `flows.tsv`, and the arms' sizes per epoch in `state.tsv`
+    * flow stage's time and rows in `flows.tsv`, the arms' sizes per epoch in `state.tsv`, freshness
+    * per strategy, epoch, and stage in `freshness.tsv` and pooled over the run in
+    * `freshness_summary.tsv`, and per-table maintenance in `maintenance.tsv`
     */
   def writeMetrics(
       runId: String,
@@ -841,27 +1012,34 @@ object CdpBenchArm:
       rows: Seq[CdpStepMetric],
       scores: Seq[CdpIdentityScore] = Nil,
       flows: Seq[CdpFlowMetric] = Nil,
-      states: Seq[CdpStateMetric] = Nil
+      states: Seq[CdpStateMetric] = Nil,
+      freshness: Seq[CdpFreshness] = Nil,
+      maintenance: Seq[CdpMaintenance] = Nil
   ): Path =
     def names(calls: Seq[CdpFlowCall]): String = calls.mkString("+")
     val p = Paths.get("target", "cdp-bench", runId, "metrics.tsv")
     Files.createDirectories(p.getParent)
+    def write(name: String, header: String, lines: Seq[String]): Unit = Files.writeString(
+      p.resolveSibling(name),
+      (header +: lines).mkString("", "\n", "\n")
+    )
     Files.writeString(
       p.resolveSibling("run.tsv"),
       Seq(
-        "fixture_id"   -> run.fixtureId,
-        "data_dir"     -> run.dataDir,
-        "origin"       -> run.origin.format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")),
-        "interval_sec" -> run.intervalSec,
-        "epochs"       -> run.epochs,
-        "horizon_sec"  -> run.intervalSec * run.epochs,
-        "window_sec"   -> run.windowSec,
-        "wait_sec"     -> run.waitSec,
-        "cap_sec"      -> run.capSec,
-        "cap_count"    -> run.capCount,
-        "recent_n"     -> run.recentN,
-        "reference"    -> CdpStrategy.reference.name,
-        "strategies"   -> strategies.map(_.name).mkString(",")
+        "fixture_id"     -> run.fixtureId,
+        "data_dir"       -> run.dataDir,
+        "origin"         -> run.origin.format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")),
+        "interval_sec"   -> run.intervalSec,
+        "epochs"         -> run.epochs,
+        "horizon_sec"    -> run.intervalSec * run.epochs,
+        "window_sec"     -> run.windowSec,
+        "wait_sec"       -> run.waitSec,
+        "cap_sec"        -> run.capSec,
+        "cap_count"      -> run.capCount,
+        "recent_n"       -> run.recentN,
+        "target_lag_sec" -> run.targetLagSec,
+        "reference"      -> CdpStrategy.reference.name,
+        "strategies"     -> strategies.map(_.name).mkString(",")
       ).map((k, v) => s"${k}\t${v}").mkString("", "\n", "\n") +
         strategies
           .map(s =>
@@ -912,15 +1090,83 @@ object CdpBenchArm:
           )
       ).mkString("", "\n", "\n")
     )
-    val header =
-      "strategy\tepoch\tstep\tstatus\tcompile_ms\texecute_ms\tdb_path\tbranch\tdb_version"
-    val body = rows.map(m =>
-      f"${m.strategy}\t${m.epoch}\t${m.step}\t${m.status}\t${m.compileMs}%.1f\t${m
-          .executeMs}%.1f\t${m.dbPath}\tmain\t${m.dbVersion}"
+    write(
+      "metrics.tsv",
+      "strategy\tepoch\tstep\tstatus\tcompile_ms\texecute_ms\tcpu_sec\tpeak_heap_mb\tdb_path\tbranch\tdb_version",
+      rows.map(m =>
+        f"${m.strategy}\t${m.epoch}\t${m.step}\t${m.status}\t${m.compileMs}%.1f\t${m
+            .executeMs}%.1f\t${m.cpuSec}%.3f\t${mb(m.peakHeapBytes)}\t${m.dbPath}\tmain\t${m
+            .dbVersion}"
+      )
     )
-    Files.writeString(p, (header +: body).mkString("", "\n", "\n"))
+    val levels                              = CdpPercentile.levels
+    def pct(name: String)                   = levels.map((l, _) => s"${name}_${l}").mkString("\t")
+    def pcts(v: IndexedSeq[Double]): String = levels
+      .map((_, q) => CdpPercentile.of(v, q).map(x => f"${x}%.1f").getOrElse(""))
+      .mkString("\t")
+    val fresh = freshness
+    write(
+      "freshness.tsv",
+      s"strategy\tepoch\tstage\tevents\tqueue_sec\tcommit_sec\tmax_lag_sec\ttarget_hit\t${pct(
+          "pipeline_lag_sec"
+        )}\t${pct("end_to_end_lag_sec")}\tintents\t${pct("reaction_sec")}",
+      fresh.map(f =>
+        f"${f.strategy}\t${f.epoch}\t${f.stage}\t${f.pipelineLag.size}\t${f.queueSec}%.1f\t${f
+            .commitSec - f.cutoff}%.1f\t${f.maxLagSec}%.1f\t${f.targetHit}\t${pcts(
+            f.pipelineLag
+          )}\t${pcts(f.endToEndLag)}\t${f.reaction.size}\t${pcts(f.reaction)}"
+      )
+    )
+    write(
+      "freshness_summary.tsv",
+      s"strategy\tstage\tepochs\ttarget_lag_sec\ttarget_hit_rate\tmax_queue_sec\t${pct(
+          "pipeline_lag_sec"
+        )}\t${pct("end_to_end_lag_sec")}\t${pct("reaction_sec")}",
+      fresh
+        .groupBy(f => (f.strategy, f.stage))
+        .toSeq
+        .sortBy((k, _) => (strategies.map(_.name).indexOf(k._1), k._2))
+        .map { case ((strategy, stage), fs) =>
+          def pooled(g: CdpFreshness => IndexedSeq[Double]) = fs.flatMap(g).sorted.toIndexedSeq
+          val hit = fs.count(_.targetHit).toDouble / fs.size
+          f"${strategy}\t${stage}\t${fs.size}\t${run.targetLagSec}\t${hit}%.3f\t${fs
+              .map(_.queueSec)
+              .max}%.1f\t${pcts(pooled(_.pipelineLag))}\t${pcts(pooled(_.endToEndLag))}\t${pcts(
+              pooled(_.reaction)
+            )}"
+        }
+    )
+    write(
+      "maintenance.tsv",
+      "strategy\tepoch\tstep\tapplication\ttable\trefresh_action\trows_inserted\trows_deleted\trows_carried\trows_total\tstate_bytes\tversions\tstep_cpu_sec\tstep_peak_heap_mb",
+      maintenance.map(m =>
+        f"${m.strategy}\t${m.epoch}\t${m.step}\t${m.application}\t${m.table}\t${m
+            .refreshAction}\t${m.rowsInserted}\t${m.rowsDeleted}\t${m.rowsCarried}\t${m
+            .rowsTotal}\t${m.stateBytes}\t${m.versions}\t${m.cpuSec}%.3f\t${mb(m.peakHeapBytes)}"
+      )
+    )
     p
 
   end writeMetrics
+
+  /** Write every measurement the arms of a run collected; see the other `writeMetrics` */
+  def writeMetrics(
+      runId: String,
+      run: CdpRun,
+      arms: Seq[CdpBenchArm],
+      scores: Seq[CdpIdentityScore]
+  ): Path = writeMetrics(
+    runId,
+    run,
+    arms.map(_.strategy),
+    arms.flatMap(_.metrics),
+    scores,
+    arms.flatMap(_.flowMetrics),
+    arms.flatMap(_.stateMetrics),
+    arms.flatMap(_.freshness),
+    arms.flatMap(_.maintenance)
+  )
+
+  private def mb(bytes: Long): String = f"${bytes / 1048576.0}%.1f"
 
 end CdpBenchArm

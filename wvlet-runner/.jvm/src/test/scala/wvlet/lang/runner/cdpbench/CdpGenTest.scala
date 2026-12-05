@@ -220,7 +220,18 @@ class CdpGenTest extends UniTest:
       info(f"identity at epoch 14: precision ${score.precision}%.4f, recall ${score.recall}%.4f")
       score.precision shouldBe 1.0
       (score.recall > 0.5 && score.recall < 1.0) shouldBe true
-      writeMetrics(runId, run, CdpStrategy.all, arms.flatMap(_.metrics.toSeq), scores.result())
+      // Freshness of both stages of every epoch, with lags measured from arrival and event time;
+      // L1 appends events without rewriting them
+      arms.foreach { a =>
+        a.freshness.size shouldBe 2 * run.epochs
+        a.freshness.forall(f => f.endToEndLag.zip(f.pipelineLag).forall(_ >= _)) shouldBe true
+      }
+      (ref.freshness.map(_.pipelineLag.size).sum > 0) shouldBe true
+      arms(1)
+        .maintenance
+        .filter(m => m.table == "events" && m.epoch > 0)
+        .forall(m => m.rowsDeleted == 0 && m.rowsCarried > 0) shouldBe true
+      writeMetrics(runId, run, arms, scores.result())
     finally
       arms.foreach(_.close())
     end try
