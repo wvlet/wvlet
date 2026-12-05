@@ -40,7 +40,7 @@ Three PRs, each usable on its own.
 - Entry file: `entries/<table_id>/<id>.parquet`, one row per data file, columns `path, rows, bytes, schema_version` and typed `c<id>_min`, `c<id>_max`, `c<id>_nulls` per data column, as the plan specifies.
 - New operation `AttachEntries(table, path, count, rows, checksum, column min / max)` with a new tag; commit validates the footer (table, schema version, row count, stats column types) and the checksum.
 - `system.entry_files` relation; removing one file of an entry file adds a removal row `(pointer, row number)`; `RetireAll` removes pointers.
-- Writes of more than a threshold of files in one statement (default 64) write an entry file instead of inline rows.
+- Writes of more than a threshold of files in one statement (default 64) write an entry file instead of inline rows. (PR 2 names entry files partition sets and sets the threshold in log bytes, 64 KB: see [2026-12-04-lstore-partition-sets.md](2026-12-04-lstore-partition-sets.md).)
 - Pruning becomes a query: entry files' min / max → surviving entry files, scanned with row-group statistics → plus inline rows, minus removals. Same results as PR 1 by construction; a conformance test checks inline vs. pointer give the same files.
 
 **PR 3: compaction of inline statistics into entry files**

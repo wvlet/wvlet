@@ -13,6 +13,8 @@
  */
 package wvlet.lang.engine.catalog.lstore
 
+import wvlet.lang.lstore.LogBatchCodec
+
 import wvlet.lang.api.StatusCode
 import wvlet.lang.engine.TableWriter
 import wvlet.lang.engine.catalog.DataFileWriter
@@ -65,12 +67,17 @@ class LogPart(name: String, path: String) extends ParquetSource(name, path) with
   * staged changes.
   *
   * The warehouse works on one branch of the database, `main` at first ([[useBranch]]).
+  *
+  * A statement whose inline rows for a table would take more than `maxInlineFileBytes` of the log
+  * lists its data files in a partition set under `partition_sets/<table_id>/`, with one
+  * `AttachPartitionSet` pointer.
   */
 class LogWarehouse(
     val root: String,
     opened: LogCatalog,
     val defaultSchema: String = "main",
-    val alias: Option[String] = None
+    val alias: Option[String] = None,
+    val maxInlineFileBytes: Int = LogWarehouse.DefaultMaxInlineFileBytes
 ) extends Warehouse:
   private var onBranch: LogCatalog = opened
 
@@ -157,12 +164,24 @@ class LogWarehouse(
       catch
         case NonFatal(_) =>
           Nil
-    val files = view.files(id).map((_, p) => p.file.copy(path = absolute(p.file.path))).toIndexedSeq
+    def withPaths(fs: Seq[(FileId, PartitionRow)]): IndexedSeq[DataFile] =
+      fs.map((_, p) => p.file.copy(path = absolute(p.file.path))).toIndexedSeq
+    val files = withPaths(view.files(id))
     if files.isEmpty then
       EmptyLogTable(name, location(id), schema, keys, row.properties)
     else
       val columns = view.schema(id).map((i, c) => LogColumn(i, c.name, c.dataType))
-      LogTable(name, location(id), files, columns, keys, row.properties)
+      LogTable(
+        name,
+        location(id),
+        files,
+        columns,
+        keys,
+        row.properties,
+        query = Some(p => withPaths(view.files(id, p)))
+      )
+
+  end tableAt
 
   override def schemas: Seq[String] = Seq(defaultSchema)
 
@@ -325,11 +344,7 @@ class LogWarehouse(
     if rows == 0 then
       Nil
     else
-      val folder =
-        if t.isRelative then
-          s"${tx.txId}.${t.ord}"
-        else
-          t.toString
+      val folder  = tx.tableFolder(t)
       val rel     = s"data/${folder}/${tx.txId}-${tx.operations.size}.parquet"
       val abs     = absolute(rel)
       val written = batches.filter(_.size > 0)
@@ -337,6 +352,28 @@ class LogWarehouse(
       val ids   = columnIds(tx.overlay.schema(tx.overlayId(t)), schema)
       val stats = ColumnStatistics.of(schema, ids, written)
       Seq(DataFile(rel, rows, FileSystem.info(abs).size, stats))
+
+  /**
+    * The operation adding `files` to table `t` (a reference of `tx`) at schema version `version`:
+    * inline rows, or when they would take more than [[maxInlineFileBytes]] of the log, a new
+    * partition set and its pointer
+    */
+  private def filesOp(tx: StagedChanges, t: LogId, version: Int, files: Seq[DataFile]): CatalogOp =
+    val inlined = AddFiles(t, version, files)
+    if files.isEmpty ||
+      LogBatchCodec.encodedSize(CatalogCodec.encode(inlined)) <= maxInlineFileBytes
+    then
+      inlined
+    else
+      val folder  = tx.tableFolder(t)
+      val rel     = s"partition_sets/${folder}/${tx.txId}-${tx.operations.size}.parquet"
+      val columns = tx
+        .overlay
+        .columns(tx.overlayId(t), version)
+        .map((id, c) => id -> LogWarehouse.ptypeOf(c.dataType))
+      val bytes = PartitionSets.encode(tx.tableFolder(t), version, columns, files)
+      catalog.database.put(rel, bytes)
+      AttachPartitionSet(t, version, PartitionSets.pointer(rel, bytes, columns.map(_._1), files))
 
   // The catalog column id of each field of `schema`, by name
   private def columnIds(columns: Seq[(Int, ColumnRow)], schema: Schema): IndexedSeq[Option[Int]] =
@@ -493,7 +530,7 @@ class LogWarehouse(
             tx.stage(Seq(SetProperties(t, properties)))
           val files = writeFiles(tx, t, schema, batches)
           if files.nonEmpty then
-            tx.append(t, 1, files)
+            tx.stage(Seq(filesOp(tx, t, 1, files)))
         case Some((id, row)) =>
           val t       = tx.ref(id)
           val version =
@@ -505,7 +542,10 @@ class LogWarehouse(
                 row.schemaVersion
           if properties.nonEmpty then
             tx.stage(Seq(SetProperties(t, properties)))
-          tx.replace(t, version, writeFiles(tx, t, schema, batches))
+          tx.stage(
+            Seq(RetireAll(t), filesOp(tx, t, version, writeFiles(tx, t, schema, batches))),
+            Seq(NoFileChangeSince(t, tx.base))
+          )
     }
 
   override def append(key: String, schema: Schema, batches: Seq[Batch]): WarehouseTable =
@@ -514,7 +554,7 @@ class LogWarehouse(
       val t         = tx.ref(id)
       val files     = writeFiles(tx, t, schema, batches)
       if files.nonEmpty then
-        tx.append(t, row.schemaVersion, files)
+        tx.stage(Seq(filesOp(tx, t, row.schemaVersion, files)))
     }
 
   override def replaceFiles(
@@ -547,7 +587,7 @@ class LogWarehouse(
         tx.stage(
           Seq(
             RetireFiles(t, retired),
-            AddFiles(t, row.schemaVersion, writeFiles(tx, t, schema, batches))
+            filesOp(tx, t, row.schemaVersion, writeFiles(tx, t, schema, batches))
           ),
           Seq(NoMatchingFileSince(t, base, predicate))
         )
@@ -576,7 +616,7 @@ class LogWarehouse(
           latest
     val (id, _)   = require(view, key)
     val predicate = filter.toSeq.flatMap(ColumnStatistics.ranges(_, columnOf(view, id)))
-    val files     = view.files(id).filter((_, p) => CatalogSemantics.mayMatch(p.file, predicate))
+    val files     = view.files(id, predicate)
     (files.map((_, p) => LogPart(key, absolute(p.file.path))), () => ())
 
   /**
@@ -623,8 +663,9 @@ class LogWarehouse(
         }
         tx.stage(Seq(SetSchema(t, row.schemaVersion, cols)))
         val schema = Schema(cols.map(c => Field(c.name, LogWarehouse.ptypeOf(c.dataType))))
+        val files  = writeFiles(tx, t, schema, rows())
         tx.stage(
-          Seq(RetireAll(t), AddFiles(t, row.schemaVersion + 1, writeFiles(tx, t, schema, rows()))),
+          Seq(RetireAll(t), filesOp(tx, t, row.schemaVersion + 1, files)),
           Seq(NoFileChangeSince(t, base))
         )
       end if
@@ -687,6 +728,9 @@ class LogWarehouse(
 end LogWarehouse
 
 object LogWarehouse:
+  /** Inline rows of one statement and table above this many log bytes go to a partition set */
+  val DefaultMaxInlineFileBytes = 64 * 1024
+
   /** The L-Store catalog in the local folder `root`, created when the folder holds none */
   def apply(root: String, defaultSchema: String = "main"): LogWarehouse =
     new LogWarehouse(root, openOrCreate(root), defaultSchema)

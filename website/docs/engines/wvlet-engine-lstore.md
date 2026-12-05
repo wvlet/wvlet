@@ -91,7 +91,7 @@ In SQL files, write `FOR VERSION AS OF`:
 select * from orders FOR VERSION AS OF 120
 ```
 
-To find a version, read the database's own catalog. `tables`, `columns`, `partitions`, `partition_stats`, `snapshots`, and `commits` take `at version` too; `catalogs` and `branches` always show the session's current state:
+To find a version, read the database's own catalog. `tables`, `columns`, `partitions`, `partition_stats`, `partition_sets`, `partition_set_stats`, `snapshots`, and `commits` take `at version` too; `catalogs` and `branches` always show the session's current state:
 
 | Table | Lists |
 | --- | --- |
@@ -100,6 +100,8 @@ To find a version, read the database's own catalog. `tables`, `columns`, `partit
 | `system.columns` | Columns of each table |
 | `system.partitions` | Data files of each table |
 | `system.partition_stats` | Min, max, and null count of each column of each data file |
+| `system.partition_sets` | Partition sets: Parquet files that list the data files of a large write |
+| `system.partition_set_stats` | Min, max, and null count of each column over each partition set |
 | `system.snapshots` | Named snapshots |
 | `system.catalogs` | Imported databases, with their path, version, and whether each is current |
 | `system.branches` | Branches (also `show branches`) |
@@ -230,6 +232,8 @@ where column_name = 'order_date'
 ```
 
 Files written before the database kept statistics are always read.
+
+A statement whose data files would take more than 64 KB of catalog rows lists them in a partition set, a Parquet file under `partition_sets/` in the database folder, instead of one catalog row per file. The catalog keeps the min and max over each partition set, so a filter skips whole partition sets without reading them. `system.partitions` lists the data files either way.
 
 ## Limits
 

@@ -253,6 +253,9 @@ object LogCatalogModelTest:
           Option.when(t.ord < ord)(LogId(seq, tx, t.ord))
       def live(t: LogId): Option[(LogId, TableRow)] = res(t).flatMap(i => tables.get(i).map(i -> _))
       op match
+        case _: AttachPartitionSet =>
+          // Partition sets are checked by LogCatalogConformanceTest against the Lean model
+          throw IllegalStateException("This model doesn't generate AttachPartitionSet")
         case CreateTable(name, cols) =>
           Option.when(nameFree(name) && cols.map(_.name).distinct.size == cols.size) {
             val id = LogId(seq, tx, ord)

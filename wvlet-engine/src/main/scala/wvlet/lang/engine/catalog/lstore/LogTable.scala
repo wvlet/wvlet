@@ -34,7 +34,8 @@ case class LogColumn(id: Int, name: String, dataType: String):
   * With `catalogStats` (`log_catalog_pruning`), the schema, row counts, integer and date ranges
   * (per file for [[partRanges]]), and null-freedom come from the catalog, so planning opens no
   * footer, and [[pruned]] gives the table over only the files whose statistics can match a scan's
-  * filter. `all` are the files before pruning.
+  * filter. `all` are the files before pruning, and `query` lists the files of the catalog that can
+  * hold a row in some column ranges, reading only the partition sets whose statistics can match.
   */
 class LogTable(
     name: String,
@@ -44,7 +45,8 @@ class LogTable(
     keys: Seq[Seq[String]],
     val properties: Map[String, String],
     val catalogStats: Boolean = true,
-    all: Option[IndexedSeq[DataFile]] = None
+    all: Option[IndexedSeq[DataFile]] = None,
+    query: Option[Seq[ColumnRange] => IndexedSeq[DataFile]] = None
 ) extends ParquetSource(name, location, declaredKeys = keys, files = Some(logFiles.map(_.path)))
     with WarehouseTable:
   override def hasNoFiles: Boolean = false
@@ -68,7 +70,17 @@ class LogTable(
     if !catalogStats then
       this
     else
-      LogTable(name, location, logFiles, columns, keys, properties, catalogStats = false, all)
+      LogTable(
+        name,
+        location,
+        logFiles,
+        columns,
+        keys,
+        properties,
+        catalogStats = false,
+        all,
+        query
+      )
 
   private def column(name: String): Option[LogColumn] = columns.find(_.name.equalsIgnoreCase(name))
 
@@ -83,7 +95,7 @@ class LogTable(
     */
   def pruned(filter: ParquetFilter): TableSource =
     val predicate = ColumnStatistics.ranges(filter, columnOf)
-    val kept      = allFiles.filter(CatalogSemantics.mayMatch(_, predicate))
+    val kept = query.fold(allFiles.filter(CatalogSemantics.mayMatch(_, predicate)))(_(predicate))
     if kept.map(_.path) == logFiles.map(_.path) then
       this
     else
@@ -103,7 +115,8 @@ class LogTable(
                 keys,
                 properties,
                 catalogStats,
-                Some(allFiles)
+                Some(allFiles),
+                query
               )
           }
         )

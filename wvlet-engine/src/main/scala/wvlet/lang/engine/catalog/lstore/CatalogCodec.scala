@@ -27,17 +27,17 @@ import wvlet.lang.lstore.LogValue.*
   */
 object CatalogCodec:
   private object OpTag:
-    val CreateTable    = 1
-    val DropTable      = 2
-    val RenameTable    = 3
-    val SetSchema      = 4
-    val AddFiles       = 5
-    val RetireFiles    = 6
-    val RetireAll      = 7
-    val CreateSnapshot = 8
-    val CloneTable     = 9
-    // 10 is reserved for AttachEntries
-    val SetProperties = 11
+    val CreateTable        = 1
+    val DropTable          = 2
+    val RenameTable        = 3
+    val SetSchema          = 4
+    val AddFiles           = 5
+    val RetireFiles        = 6
+    val RetireAll          = 7
+    val CreateSnapshot     = 8
+    val CloneTable         = 9
+    val AttachPartitionSet = 10
+    val SetProperties      = 11
 
   private object CondTag:
     val NoFileChangeSince   = 1
@@ -82,6 +82,19 @@ object CatalogCodec:
         LogOperation(
           OpTag.AddFiles,
           Seq(id(t), LongValue(schemaVersion), ArrayValue(files.map(dataFile)))
+        )
+      case AttachPartitionSet(t, schemaVersion, e) =>
+        LogOperation(
+          OpTag.AttachPartitionSet,
+          Seq(
+            id(t),
+            LongValue(schemaVersion),
+            StringValue(e.path),
+            LongValue(e.count),
+            LongValue(e.rows),
+            LongValue(e.checksum),
+            stats(e.stats)
+          )
         )
       case RetireFiles(t, files) =>
         LogOperation(OpTag.RetireFiles, Seq(id(t), ArrayValue(files.map(fileId))))
@@ -149,6 +162,23 @@ object CatalogCodec:
         )
       case (OpTag.AddFiles, Seq(t, LongValue(v), ArrayValue(files))) =>
         AddFiles(toId(t), v.toInt, files.map(toDataFile))
+      case (
+            OpTag.AttachPartitionSet,
+            Seq(
+              t,
+              LongValue(v),
+              StringValue(path),
+              LongValue(count),
+              LongValue(rows),
+              LongValue(checksum),
+              ArrayValue(s)
+            )
+          ) =>
+        AttachPartitionSet(
+          toId(t),
+          v.toInt,
+          PartitionSet(path, count.toInt, rows, checksum, toStats(s))
+        )
       case (OpTag.RetireFiles, Seq(t, ArrayValue(files))) =>
         RetireFiles(toId(t), files.map(toFileId))
       case (OpTag.RetireAll, Seq(t)) =>
@@ -242,32 +272,26 @@ object CatalogCodec:
         unsupported(s"file id ${other}")
 
   private def dataFile(f: DataFile): LogValue = ArrayValue(
-    Seq(
-      StringValue(f.path),
-      LongValue(f.rows),
-      LongValue(f.bytes),
-      ArrayValue(
-        f.stats.map(s => ArrayValue(Seq(LongValue(s.columnId), s.min, s.max, LongValue(s.nulls))))
-      )
-    )
+    Seq(StringValue(f.path), LongValue(f.rows), LongValue(f.bytes), stats(f.stats))
   )
+
+  private def stats(s: Seq[ColumnStats]): LogValue = ArrayValue(
+    s.map(c => ArrayValue(Seq(LongValue(c.columnId), c.min, c.max, LongValue(c.nulls))))
+  )
+
+  private def toStats(s: Seq[LogValue]): Seq[ColumnStats] = s.map {
+    case ArrayValue(Seq(LongValue(col), min, max, LongValue(nulls))) =>
+      ColumnStats(col.toInt, min, max, nulls)
+    case other =>
+      unsupported(s"column statistics ${other}")
+  }
 
   private def toDataFile(v: LogValue): DataFile =
     v match
       case ArrayValue(
             Seq(StringValue(path), LongValue(rows), LongValue(bytes), ArrayValue(stats))
           ) =>
-        DataFile(
-          path,
-          rows,
-          bytes,
-          stats.map {
-            case ArrayValue(Seq(LongValue(col), min, max, LongValue(nulls))) =>
-              ColumnStats(col.toInt, min, max, nulls)
-            case other =>
-              unsupported(s"column statistics ${other}")
-          }
-        )
+        DataFile(path, rows, bytes, toStats(stats))
       case other =>
         unsupported(s"data file ${other}")
 
