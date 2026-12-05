@@ -14,6 +14,7 @@
 package wvlet.lang.engine.catalog.lstore
 
 import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.lstore.CatalogCondition.*
 import wvlet.lang.engine.catalog.lstore.CatalogOp.*
 import wvlet.lang.lstore.CommitResult
@@ -124,8 +125,8 @@ class StagedChanges private (
         SetProperties(ref(t), props)
 
   /**
-    * The name an entry file of table `t` (a reference) records: its id, or `<tx_id>.<op>` for a
-    * table this changeset creates
+    * The folder name of table `t` (a reference) under `data/` and `entries/`, which an entry file
+    * also records: its id, or `<tx_id>.<op>` for a table this changeset creates
     */
   def entriesTable(t: LogId): String =
     if t.isRelative then
@@ -244,9 +245,14 @@ class StagedChanges private (
       close()
 
   private def restore(staged: Seq[CatalogOp], conds: Seq[CatalogCondition]): Unit =
-    applyChecked(overlayState, staged, 0).foreach(reason =>
-      throw StatusCode.UNEXPECTED_STATE.newException(s"Staged changes ${txId} fail: ${reason}")
-    )
+    def broken(reason: String) = StatusCode
+      .UNEXPECTED_STATE
+      .newException(s"Staged changes ${txId} fail: ${reason}")
+    try
+      applyChecked(overlayState, staged, 0).foreach(reason => throw broken(reason))
+    catch
+      case e: WvletLangException if e.statusCode == StatusCode.INVALID_ARGUMENT =>
+        throw broken(e.getMessage)
     ops = staged.toVector
     conditions = conds.toVector
 

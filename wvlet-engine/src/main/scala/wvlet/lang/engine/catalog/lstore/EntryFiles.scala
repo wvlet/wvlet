@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.catalog.lstore
 
+import wvlet.lang.api.StatusCode
 import wvlet.lang.engine.catalog.DataFileWriter
 import wvlet.lang.engine.vector.*
 import wvlet.lang.lstore.LogStorage
@@ -368,18 +369,19 @@ class StoredEntries(storage: LogStorage, maxCached: Int = 64) extends EntrySourc
 
   private def bytes(path: String): Array[Byte] = storage
     .read(path)
-    .getOrElse(
-      throw wvlet
-        .lang
-        .api
-        .StatusCode
-        .UNEXPECTED_STATE
-        .newException(s"Entry file ${path} is missing")
-    )
+    .getOrElse(throw StatusCode.UNEXPECTED_STATE.newException(s"Entry file ${path} is missing"))
 
   override def rows(e: EntryFileRow, predicate: Seq[ColumnRange]): IndexedSeq[(Int, PartitionRow)] =
     val path = e.entries.path
-    cache.synchronized(cache.get(path)) match
+    // Re-inserting a hit keeps the most recently read files
+    cache.synchronized(
+      cache
+        .remove(path)
+        .map { all =>
+          cache(path) = all
+          all
+        }
+    ) match
       case Some(all) =>
         all.filter((_, p) => CatalogSemantics.mayMatch(p.file, predicate))
       case None if predicate.nonEmpty =>

@@ -341,11 +341,7 @@ class LogWarehouse(
     if rows == 0 then
       Nil
     else
-      val folder =
-        if t.isRelative then
-          s"${tx.txId}.${t.ord}"
-        else
-          t.toString
+      val folder  = tx.entriesTable(t)
       val rel     = s"data/${folder}/${tx.txId}-${tx.operations.size}.parquet"
       val abs     = absolute(rel)
       val written = batches.filter(_.size > 0)
@@ -362,11 +358,7 @@ class LogWarehouse(
     if files.size <= entryFileThreshold then
       AddFiles(t, version, files)
     else
-      val folder =
-        if t.isRelative then
-          s"${tx.txId}.${t.ord}"
-        else
-          t.toString
+      val folder  = tx.entriesTable(t)
       val rel     = s"entries/${folder}/${tx.txId}-${tx.operations.size}.parquet"
       val columns = tx
         .overlay

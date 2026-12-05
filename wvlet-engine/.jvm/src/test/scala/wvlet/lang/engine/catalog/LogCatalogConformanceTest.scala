@@ -75,32 +75,19 @@ case class CatalogRead(tables: Seq[(LogId, String)], files: Seq[(LogId, LogId)])
   */
 class LogCatalogConformanceTest extends UniTest:
 
-  private val cases: List[Map[String, JSONValue]] =
+  private lazy val fixture: Map[String, JSONValue] =
     val text =
       Using.resource(
         Source.fromInputStream(
           getClass.getResourceAsStream("/wvlet/lang/engine/catalog/log-catalog-traces.json")
         )
       )(_.mkString)
-    arr(obj(JSON.parse(text))("cases")).map(obj)
+    obj(JSON.parse(text))
 
-  private val pruning: List[Map[String, JSONValue]] =
-    val text =
-      Using.resource(
-        Source.fromInputStream(
-          getClass.getResourceAsStream("/wvlet/lang/engine/catalog/log-catalog-traces.json")
-        )
-      )(_.mkString)
-    arr(obj(JSON.parse(text))("pruning")).map(obj)
+  private def section(name: String): List[Map[String, JSONValue]] = arr(fixture(name)).map(obj)
 
-  private def section(name: String): List[Map[String, JSONValue]] =
-    val text =
-      Using.resource(
-        Source.fromInputStream(
-          getClass.getResourceAsStream("/wvlet/lang/engine/catalog/log-catalog-traces.json")
-        )
-      )(_.mkString)
-    arr(obj(JSON.parse(text))(name)).map(obj)
+  private val cases: List[Map[String, JSONValue]]   = section("cases")
+  private val pruning: List[Map[String, JSONValue]] = section("pruning")
 
   private def obj(v: JSONValue): Map[String, JSONValue] =
     v match
@@ -285,7 +272,7 @@ class LogCatalogConformanceTest extends UniTest:
   }
 
   // Runs the model's operations on a new catalog: attach as an entry file, or as inline files
-  private def runEntries(ops: List[Map[String, JSONValue]], pointers: Boolean, label: String) =
+  private def runEntries(ops: List[Map[String, JSONValue]], pointers: Boolean) =
     val storage = MemoryLogStorage()
     val catalog = LogCatalog.create(storage)
     catalog.commit(Seq(CatalogOp.CreateTable("t", Seq(ColumnDef("id", "long"))))) shouldBe
@@ -361,7 +348,7 @@ class LogCatalogConformanceTest extends UniTest:
           )
         )
       for pointers <- Seq(true, false) do
-        val got = runEntries(ops, pointers, label)
+        val got = runEntries(ops, pointers)
         if got != want then
           fail(s"${label} (pointers: ${pointers}): got ${got}, but the model gives ${want}")
   }
