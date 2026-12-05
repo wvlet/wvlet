@@ -1,0 +1,343 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.engine.catalog.lstore
+
+import wvlet.lang.engine.catalog.lstore.CatalogOp.AddFiles
+import wvlet.lang.engine.catalog.lstore.CatalogOp.AttachPartitionSet
+import wvlet.lang.lstore.LogBatchCodec
+import wvlet.lang.lstore.LogBranches
+import wvlet.lang.lstore.LogRootCodec
+import wvlet.lang.lstore.LogStorage
+import wvlet.uni.json.JSON
+
+import scala.collection.mutable
+import scala.util.control.NonFatal
+
+/**
+  * A problem `check` found: `kind` is `log`, `data_file`, `partition_set`, `root`, or `state`, and
+  * `path` the file it is about
+  */
+case class CheckIssue(kind: String, path: String, detail: String)
+
+/** A branch as `check` found it: its latest version, state hash there, and the roots it checked */
+case class BranchCheck(branch: String, version: Long, stateHash: Option[String], roots: Seq[Long])
+
+/** The outcome of [[LogCatalogCheck.run]] */
+case class CatalogCheck(
+    branches: Seq[BranchCheck],
+    logRecords: Int,
+    dataFiles: Int,
+    partitionSets: Int,
+    issues: Seq[CheckIssue]
+):
+  def ok: Boolean = issues.isEmpty
+
+  /** The content of `call check()` */
+  def toJSON: String =
+    import JSON.*
+    JSONObject(
+      Seq(
+        "ok"             -> JSONBoolean(ok),
+        "log_records"    -> JSONLong(logRecords),
+        "data_files"     -> JSONLong(dataFiles),
+        "partition_sets" -> JSONLong(partitionSets),
+        "branches"       ->
+          JSONArray(
+            branches
+              .map(b =>
+                JSONObject(
+                  Seq(
+                    "branch"     -> JSONString(b.branch),
+                    "version"    -> JSONLong(b.version),
+                    "state_hash" -> b.stateHash.map(JSONString(_)).getOrElse(JSONNull()),
+                    "roots"      -> JSONArray(b.roots.map(JSONLong(_)).toIndexedSeq)
+                  )
+                )
+              )
+              .toIndexedSeq
+          ),
+        "issues" ->
+          JSONArray(
+            issues
+              .map(i =>
+                JSONObject(
+                  Seq(
+                    "kind"   -> JSONString(i.kind),
+                    "path"   -> JSONString(i.path),
+                    "detail" -> JSONString(i.detail)
+                  )
+                )
+              )
+              .toIndexedSeq
+          )
+      )
+    ).toJSON
+
+  end toJSON
+
+  /** The text report of `wvlet catalog check` */
+  def report(path: String): String =
+    val b = StringBuilder()
+    b ++= s"Checked ${path}: log records ${logRecords}, data files ${dataFiles}, " +
+      s"partition sets ${partitionSets}, roots ${branches.map(_.roots.size).sum}\n"
+    branches.foreach { br =>
+      b ++=
+        s"  branch ${br.branch}: version ${br.version}, state hash ${br.stateHash.getOrElse("-")}"
+      if br.roots.nonEmpty then
+        b ++= s", roots at ${br.roots.mkString(", ")}"
+      b ++= "\n"
+    }
+    if ok then
+      b ++= "OK\n"
+    else
+      b ++=
+        s"${issues.size} issue${
+            if issues.size == 1 then
+              ""
+            else
+              "s"
+          }:\n"
+      issues.foreach(i => b ++= s"  ${i.kind} ${i.path}: ${i.detail}\n")
+    b.result()
+
+end CatalogCheck
+
+/**
+  * Checks an L-Store database (`wvlet catalog check`, `call check()`), reading only: on every
+  * branch, the log's checksums and that its seqs are dense from 1; that every data file and
+  * partition set a log record names exists with the size and checksum of its entry; that each root
+  * is adopted and gives the reads of full replay at its seq, and the state hash it recorded; and
+  * the state hash at the latest version ([[CatalogStateHash]])
+  */
+object LogCatalogCheck:
+  def run(database: LogStorage): CatalogCheck =
+    val issues   = Seq.newBuilder[CheckIssue]
+    val files    = mutable.LinkedHashMap.empty[String, DataFile]
+    val sets     = mutable.LinkedHashMap.empty[String, (PartitionSet, Int)]
+    val records  = mutable.HashSet.empty[String]
+    val branches = LogBranches.Main +: LogBranches.list(database).map(_.name)
+
+    val checked = branches.map { name =>
+      val storage = LogBranches.storage(database, name)
+      val logOk   = checkLog(storage, name, issues, files, sets, records)
+      checkBranch(database, storage, name, logOk, issues)
+    }
+    sets
+      .values
+      .foreach { (s, version) =>
+        database.read(s.path) match
+          case None =>
+            issues += CheckIssue("partition_set", s.path, "is missing")
+          case Some(bytes) if PartitionSets.checksum(bytes) != s.checksum =>
+            issues +=
+              CheckIssue(
+                "partition_set",
+                s.path,
+                "fails the checksum of its pointer: it was truncated or replaced"
+              )
+          case Some(bytes) =>
+            try
+              PartitionSets.decode(bytes, version).foreach((_, p) => files(p.file.path) = p.file)
+            catch
+              case NonFatal(e) =>
+                issues += CheckIssue("partition_set", s.path, s"can't be read: ${e.getMessage}")
+      }
+    files.values.foreach(f => checkDataFile(database, f).foreach(issues += _))
+    CatalogCheck(checked, records.size, files.size, sets.size, issues.result())
+
+  end run
+
+  /** Why data file `f`'s bytes in `database` don't match its entry, if they don't */
+  def checkDataFile(database: LogStorage, f: DataFile): Option[CheckIssue] =
+    def issue(detail: String) = Some(CheckIssue("data_file", f.path, detail))
+    database.read(f.path) match
+      case None =>
+        issue("is missing")
+      case Some(bytes) if f.bytes > 0 && bytes.length != f.bytes =>
+        issue(
+          s"is ${bytes.length} bytes, but its entry records ${f
+              .bytes}: it was truncated or replaced"
+        )
+      case Some(bytes) if f.checksum.exists(_ != LogFiles.checksum(bytes)) =>
+        issue("fails the checksum of its entry: it was replaced or corrupted")
+      case _ =>
+        None
+
+  // Reads every log record of the branch, collecting the files and partition sets they name; false
+  // when a record can't be read
+  private def checkLog(
+      storage: LogStorage,
+      branch: String,
+      issues: mutable.Builder[CheckIssue, Seq[CheckIssue]],
+      files: mutable.Map[String, DataFile],
+      sets: mutable.Map[String, (PartitionSet, Int)],
+      records: mutable.Set[String]
+  ): Boolean =
+    val paths = listAll(storage, "log/")
+    var ok    = true
+    var prev  = 0L
+    paths.foreach { path =>
+      val seq =
+        try
+          LogStorage.seqOf(path)
+        catch
+          case NonFatal(_) =>
+            -1L
+      if seq < 0 then
+        issues += CheckIssue("log", path, s"isn't a log record name (branch ${branch})")
+      else
+        if seq != prev + 1 then
+          ok = false
+          issues +=
+            CheckIssue(
+              "log",
+              path,
+              s"follows version ${prev} on branch ${branch}: versions ${prev + 1} to ${seq -
+                  1} are missing"
+            )
+        prev = seq
+        try
+          val batch = LogBatchCodec.decode(
+            storage.read(path).getOrElse(throw IllegalStateException("vanished while listed"))
+          )
+          // A branch lists its parent's records up to its fork: count each file once
+          records += batch.batchId
+          batch
+            .transactions
+            .flatMap(_.operations)
+            .foreach { op =>
+              CatalogCodec.decode(op) match
+                case AddFiles(_, _, fs) =>
+                  fs.foreach(f => files(f.path) = f)
+                case AttachPartitionSet(_, version, s) =>
+                  sets(s.path) = (s, version)
+                case _ =>
+            }
+        catch
+          case NonFatal(e) =>
+            ok = false
+            issues += CheckIssue("log", path, s"on branch ${branch}: ${e.getMessage}")
+      end if
+    }
+    ok
+
+  end checkLog
+
+  // Replays the branch without roots for its state hash, then checks each root against it
+  private def checkBranch(
+      database: LogStorage,
+      storage: LogStorage,
+      branch: String,
+      logOk: Boolean,
+      issues: mutable.Builder[CheckIssue, Seq[CheckIssue]]
+  ): BranchCheck =
+    val rootSeqs = LogRootCodec.seqs(storage).sorted
+    if !logOk then
+      BranchCheck(branch, 0L, None, rootSeqs)
+    else
+      val replay =
+        try
+          Some(LogCatalog.open(database, branch = branch, maxRootSeq = 0))
+        catch
+          case NonFatal(e) =>
+            issues +=
+              CheckIssue("state", s"branch ${branch}", s"can't be replayed: ${e.getMessage}")
+            None
+      replay match
+        case None =>
+          BranchCheck(branch, 0L, None, rootSeqs)
+        case Some(c) =>
+          val head = c.head
+          val hash = stateHash(c.at(head), s"branch ${branch}", issues)
+          rootSeqs.foreach(s => checkRoot(database, storage, branch, s, c, issues))
+          BranchCheck(branch, head, hash, rootSeqs)
+
+  private def checkRoot(
+      database: LogStorage,
+      storage: LogStorage,
+      branch: String,
+      seq: Long,
+      replay: LogCatalog,
+      issues: mutable.Builder[CheckIssue, Seq[CheckIssue]]
+  ): Unit =
+    val path                        = LogStorage.rootPath(seq)
+    def issue(detail: String): Unit =
+      issues += CheckIssue("root", path, s"${detail} (branch ${branch})")
+    try
+      val root = CatalogRoots.decode(
+        storage.read(path).getOrElse(throw IllegalStateException("vanished while listed"))
+      )
+      val broken = root
+        .tables
+        .values
+        .flatMap(_.sets)
+        .map(_.set)
+        .flatMap { s =>
+          database.read(s.path) match
+            case None =>
+              Some(s"its partition set ${s.path} is missing")
+            case Some(bytes) if PartitionSets.checksum(bytes) != s.checksum =>
+              Some(s"its partition set ${s.path} fails its checksum")
+            case _ =>
+              None
+        }
+      if broken.nonEmpty then
+        broken.foreach(why => issue(s"is ignored by readers: ${why}"))
+      else
+        val withRoot = LogCatalog.open(database, branch = branch, maxRootSeq = seq)
+        if !withRoot.root.exists(_.seq == seq) then
+          issue("is ignored by readers")
+        else
+          val expected = stateHash(replay.at(seq), path, issues)
+          val actual   = stateHash(withRoot.at(seq), path, issues)
+          if expected.isDefined && actual.isDefined && expected != actual then
+            issue(s"gives reads at its version that differ from full replay")
+          for
+            e <- expected
+            r <- root.stateHash
+            if r != e
+          do
+            issue(s"records state hash ${r}, but full replay at its version gives ${e}")
+    catch
+      case NonFatal(e) =>
+        issue(s"can't be read: ${e.getMessage}")
+    end try
+
+  end checkRoot
+
+  private def stateHash(
+      view: CatalogView,
+      what: String,
+      issues: mutable.Builder[CheckIssue, Seq[CheckIssue]]
+  ): Option[String] =
+    try
+      Some(CatalogStateHash.of(view))
+    catch
+      case NonFatal(e) =>
+        issues +=
+          CheckIssue("state", what, s"can't be read at version ${view.seq}: ${e.getMessage}")
+        None
+
+  private def listAll(storage: LogStorage, prefix: String): Seq[String] =
+    val found = Seq.newBuilder[String]
+    var after = Option.empty[String]
+    var done  = false
+    while !done do
+      val page = storage.list(prefix, after)
+      found ++= page
+      after = page.lastOption
+      done = page.isEmpty
+    found.result()
+
+end LogCatalogCheck

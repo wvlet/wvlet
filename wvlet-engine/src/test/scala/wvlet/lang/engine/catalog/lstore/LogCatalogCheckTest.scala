@@ -1,0 +1,215 @@
+package wvlet.lang.engine.catalog.lstore
+
+import wvlet.lang.engine.catalog.lstore.CatalogOp.*
+import wvlet.lang.engine.catalog.DataFileWriter
+import wvlet.lang.engine.vector.PType
+import wvlet.lang.engine.vector.Schema
+import wvlet.lang.lstore.CommitResult
+import wvlet.lang.lstore.LogBatchCodec
+import wvlet.lang.lstore.LogOperation
+import wvlet.lang.lstore.LogRoot
+import wvlet.lang.lstore.LogRootCodec
+import wvlet.lang.lstore.LogStorage
+import wvlet.lang.lstore.LogValue.*
+import wvlet.lang.lstore.MemoryLogStorage
+import wvlet.uni.test.UniTest
+
+/**
+  * Data file entries with sizes and checksums, root format 2 with a state hash, and `check` of a
+  * whole database, over in-memory storage so they run on every platform
+  */
+class LogCatalogCheckTest extends UniTest:
+  private val t = LogId(1, 0, 0)
+
+  private def hex(bytes: Array[Byte]): String = bytes.map(b => f"${b & 0xff}%02x").mkString
+
+  private def unhex(s: String): Array[Byte] =
+    s.grouped(2).map(Integer.parseInt(_, 16).toByte).toArray
+
+  private def opBytes(op: LogOperation): String = hex(
+    LogBatchCodec.encodeValue(ArrayValue(LongValue(op.tag) +: op.fields))
+  )
+
+  private def committed(c: LogCatalog, ops: CatalogOp*): Long =
+    c.commit(ops) match
+      case CommitResult.Committed(seq) =>
+        seq
+      case other =>
+        fail(s"Expected a commit: ${other}")
+
+  // Stores a data file of `n` bytes and returns its entry, with column 0 holding `lo` to `hi`
+  private def stored(storage: LogStorage, name: String, n: Int, lo: Long, hi: Long): DataFile =
+    val path  = s"data/${name}.parquet"
+    val bytes = Array.tabulate[Byte](n)(i => (i * 31 + name.length).toByte)
+    storage.put(path, bytes)
+    DataFile(
+      path,
+      10,
+      n,
+      Seq(ColumnStats(0, LongValue(lo), LongValue(hi), 0)),
+      Some(LogFiles.checksum(bytes))
+    )
+
+  // A table with three inline files, one partition set of two files, a snapshot, and a root
+  private def database(): (MemoryLogStorage, LogCatalog) =
+    val storage = MemoryLogStorage()
+    val c       = LogCatalog.create(storage)
+    committed(c, CreateTable("t", Seq(ColumnDef("id", "long"))))
+    for i <- 0 until 3 do
+      committed(c, AddFiles(t, 1, Seq(stored(storage, s"f${i}", 100 + i, i * 10, i * 10 + 9))))
+    val inSet   = Seq(stored(storage, "s0", 50, 100, 109), stored(storage, "s1", 60, 110, 119))
+    val columns = Seq(0 -> PType.Int64)
+    val bytes   = PartitionSets.encode(t.toString, 1, columns, inSet)
+    storage.put("partition_sets/1.0.0/set-0.parquet", bytes)
+    committed(
+      c,
+      AttachPartitionSet(
+        t,
+        1,
+        PartitionSets.pointer("partition_sets/1.0.0/set-0.parquet", bytes, Seq(0), inSet)
+      )
+    )
+    committed(c, CreateSnapshot("s", None, c.head))
+    c.compact()
+    committed(c, AddFiles(t, 1, Seq(stored(storage, "f3", 120, 30, 39))))
+    (storage, c)
+
+  test("should keep the golden bytes of a data file entry with and without a checksum") {
+    val stats = Seq(ColumnStats(0, LongValue(1), LongValue(9), 0))
+    val old   = AddFiles(t, 1, Seq(DataFile("data/a.parquet", 10, 100, stats)))
+    val now   = AddFiles(t, 1, Seq(DataFile("data/a.parquet", 10, 100, stats, Some(0xcafebabeL))))
+    opBytes(CatalogCodec.encode(old)) shouldBe
+      "940593010000019194ae646174612f612e706172717565740a64919400010900"
+    // The checksum is a fifth field, after the statistics
+    opBytes(CatalogCodec.encode(now)) shouldBe
+      "940593010000019195ae646174612f612e706172717565740a64919400010900cecafebabe"
+    CatalogCodec.decode(CatalogCodec.encode(old)) shouldBe old
+    CatalogCodec.decode(CatalogCodec.encode(now)) shouldBe now
+  }
+
+  test("should keep the golden bytes of a format 2 root, and read a format 1 root") {
+    val set = PartitionSet("partition_sets/1.0.0/root-3-x-0.parquet", 2, 20, 1234L, Nil)
+    val r   = CatalogRoot(
+      3,
+      Map(t -> TableRoot(Seq(RootSet(set, true)), Nil)),
+      Some("0123456789abcdef")
+    )
+    val bytes = CatalogRoots.encode(r)
+    hex(bytes) shouldBe goldenRoot
+    CatalogRoots.decode(unhex(goldenRoot)) shouldBe r
+    // Format 1: the tables alone, with no state hash
+    val v1 = LogRootCodec.encode(LogRoot(3, 1, ArrayValue(Nil)))
+    CatalogRoots.decode(v1) shouldBe CatalogRoot(3, Map.empty, None)
+  }
+
+  test("should read a partition set's checksum column, and a set without one as unknown") {
+    val files = Seq(
+      DataFile("data/a.parquet", 1, 10, Nil, Some(7L)),
+      DataFile("data/b.parquet", 1, 20)
+    )
+    val bytes = PartitionSets.encode("1.0.0", 1, Nil, files)
+    PartitionSets.decode(bytes, 1).map(_._2.file) shouldBe files
+    val e = PartitionSets.pointer("p", bytes, Nil, files)
+    PartitionSets.check(bytes, e, "1.0.0", 1, Nil) shouldBe None
+    // A set written before checksums has no checksum column
+    val old = Schema(
+      PartitionSets.schema(Nil).fields.filterNot(_.name == PartitionSets.ChecksumColumn)
+    )
+    val oldBytes = DataFileWriter.parquetBytes(
+      old,
+      Seq(LogSystemTables.batchOf(old, Seq(Seq("data/c.parquet", 1L, 30L, 1L))))
+    )
+    PartitionSets.decode(oldBytes, 1).map(_._2.file) shouldBe Seq(DataFile("data/c.parquet", 1, 30))
+  }
+
+  test("should hash a catalog's reads the same with and without a root, on every platform") {
+    val (storage, c) = database()
+    c.root.isDefined shouldBe true
+    val replay = LogCatalog.open(storage, maxRootSeq = 0)
+    replay.root shouldBe None
+    for s <- 0L to c.head do
+      CatalogStateHash.of(c.at(s)) shouldBe CatalogStateHash.of(replay.at(s))
+    CatalogStateHash.of(c.latest) shouldBe goldenStateHash
+    c.root.flatMap(_.stateHash) shouldBe Some(CatalogStateHash.of(replay.at(c.root.get.seq)))
+  }
+
+  test("should pass a database whose files, sets, log, and roots are intact") {
+    val (storage, c) = database()
+    c.createBranch("b")
+    val b = c.onBranch("b")
+    committed(b, AddFiles(t, 1, Seq(stored(storage, "onb", 40, 0, 1))))
+    val result = LogCatalogCheck.run(storage)
+    result.issues shouldBe Nil
+    result.ok shouldBe true
+    result.dataFiles shouldBe 7
+    result.partitionSets shouldBe 1
+    result.branches.map(_.branch) shouldBe Seq("main", "b")
+    result.branches.head.stateHash shouldBe Some(CatalogStateHash.of(c.latest))
+    result.branches.head.roots shouldBe Seq(c.root.get.seq)
+    result.report("db") shouldContain "OK"
+    result.toJSON shouldContain "\"ok\":true"
+  }
+
+  test("should report truncated, missing, and replaced data files") {
+    val (storage, _) = database()
+    val f0           = storage.read("data/f0.parquet").get
+    storage.put("data/f0.parquet", f0.take(10))
+    storage.delete("data/f1.parquet")
+    val f2 = storage.read("data/f2.parquet").get
+    storage.put("data/f2.parquet", f2.map(b => (b ^ 1).toByte))
+    storage.delete("data/s1.parquet")
+    val issues = LogCatalogCheck.run(storage).issues.map(i => (i.kind, i.path, i.detail))
+    issues.map(i => (i._1, i._2)) shouldBe
+      Seq(
+        ("data_file", "data/f0.parquet"),
+        ("data_file", "data/f1.parquet"),
+        ("data_file", "data/f2.parquet"),
+        ("data_file", "data/s1.parquet")
+      )
+    issues(0)._3 shouldContain "is 10 bytes, but its entry records 100"
+    issues(1)._3 shouldContain "missing"
+    issues(2)._3 shouldContain "checksum"
+  }
+
+  test("should report a replaced partition set and a root it can't use") {
+    val (storage, c) = database()
+    storage.put("partition_sets/1.0.0/set-0.parquet", Array[Byte](1, 2, 3))
+    val rootSet = c.root.get.tables.values.flatMap(_.sets).head.set.path
+    storage.put(rootSet, Array[Byte](1))
+    val kinds = LogCatalogCheck.run(storage).issues.map(i => (i.kind, i.path))
+    kinds.contains(("partition_set", "partition_sets/1.0.0/set-0.parquet")) shouldBe true
+    kinds.contains(("root", LogStorage.rootPath(c.root.get.seq))) shouldBe true
+  }
+
+  test("should report a root whose state hash differs from full replay") {
+    val (storage, c) = database()
+    val r            = c.root.get
+    storage.put(LogStorage.rootPath(r.seq), CatalogRoots.encode(r.copy(stateHash = Some("0" * 16))))
+    val issues = LogCatalogCheck.run(storage).issues
+    issues.map(_.kind) shouldBe Seq("root")
+    issues.head.detail shouldContain s"records state hash ${"0" * 16}"
+  }
+
+  test("should report a gap and a damaged record in the log") {
+    val (storage, c) = database()
+    val head         = c.head
+    storage.putIfAbsent(LogStorage.logPath(head + 2), storage.read(LogStorage.logPath(head)).get)
+    val gap = LogCatalogCheck.run(storage).issues
+    gap.map(i => (i.kind, i.path)) shouldBe Seq(("log", LogStorage.logPath(head + 2)))
+    gap.head.detail shouldContain s"versions ${head + 1} to ${head + 1} are missing"
+
+    val (s2, c2) = database()
+    val next     = LogStorage.logPath(c2.head + 1)
+    s2.putIfAbsent(next, Array[Byte](1, 2, 3, 4, 5, 6, 7, 8, 9))
+    val damaged = LogCatalogCheck.run(s2).issues
+    damaged.map(i => (i.kind, i.path)) shouldBe Seq(("log", next))
+    damaged.head.detail shouldContain "Corrupted log record"
+  }
+
+  private val goldenRoot =
+    "575652540302929193930100009196d927706172746974696f6e5f736574732f312e302e302f726f6f742d332d78" +
+      "2d302e706172717565740214cd04d290c390b030313233343536373839616263646566c9248609"
+
+  private val goldenStateHash = "2598719ba5a05acf"
+
+end LogCatalogCheckTest

@@ -274,8 +274,11 @@ object CatalogCodec:
       case other =>
         unsupported(s"file id ${other}")
 
+  // The checksum is the last field and only written when known, so entries without one keep their
+  // bytes
   private def dataFile(f: DataFile): LogValue = ArrayValue(
-    Seq(StringValue(f.path), LongValue(f.rows), LongValue(f.bytes), stats(f.stats))
+    Seq(StringValue(f.path), LongValue(f.rows), LongValue(f.bytes), stats(f.stats)) ++
+      f.checksum.map(LongValue(_))
   )
 
   private[lstore] def stats(s: Seq[ColumnStats]): LogValue = ArrayValue(
@@ -295,6 +298,16 @@ object CatalogCodec:
             Seq(StringValue(path), LongValue(rows), LongValue(bytes), ArrayValue(stats))
           ) =>
         DataFile(path, rows, bytes, toStats(stats))
+      case ArrayValue(
+            Seq(
+              StringValue(path),
+              LongValue(rows),
+              LongValue(bytes),
+              ArrayValue(stats),
+              LongValue(checksum)
+            )
+          ) =>
+        DataFile(path, rows, bytes, toStats(stats), Some(checksum))
       case other =>
         unsupported(s"data file ${other}")
 

@@ -159,8 +159,11 @@ class LogCatalog private (
     if seq == 0 || seq > maxRootSeq || relations.root.exists(_.seq >= seq) then
       relations.root
     else
-      val built = CatalogRoots.build(relations, relations.root, seq, database)
-      val root  =
+      // The hash reads the previous root, if any, which gives the same reads as the new one
+      val built = CatalogRoots
+        .build(relations, relations.root, seq, database)
+        .copy(stateHash = Some(CatalogStateHash.of(CatalogView(relations, seq))))
+      val root =
         if storage.putIfAbsent(LogStorage.rootPath(seq), CatalogRoots.encode(built)) then
           Some(built)
         else

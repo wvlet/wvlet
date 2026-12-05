@@ -343,7 +343,11 @@ class LogWarehouse(
     .fields
     .map(f => ColumnDef(f.name, f.ptype.name))
 
-  // Writes the rows as one data file of the table `t` (a reference of `tx`), or none without rows
+  /**
+    * Writes the rows as one data file of the table `t` (a reference of `tx`), or none without rows.
+    * The file goes through the database's storage, which makes it durable (synced, with its folder)
+    * before the commit that names it, and its entry records its size and CRC32
+    */
   private def writeFiles(
       tx: StagedChanges,
       t: LogId,
@@ -356,12 +360,12 @@ class LogWarehouse(
     else
       val folder  = tx.tableFolder(t)
       val rel     = s"data/${folder}/${tx.txId}-${tx.operations.size}.parquet"
-      val abs     = absolute(rel)
       val written = batches.filter(_.size > 0)
-      DataFileWriter.write(abs, schema, written)
+      val bytes   = DataFileWriter.parquetBytes(schema, written)
+      catalog.database.put(rel, bytes)
       val ids   = columnIds(tx.overlay.schema(tx.overlayId(t)), schema)
       val stats = ColumnStatistics.of(schema, ids, written)
-      Seq(DataFile(rel, rows, FileSystem.info(abs).size, stats))
+      Seq(DataFile(rel, rows, bytes.length.toLong, stats, Some(LogFiles.checksum(bytes))))
 
   /**
     * The operation adding `files` to table `t` (a reference of `tx`) at schema version `version`:
@@ -506,6 +510,9 @@ class LogWarehouse(
               names.getOrElse(id, id.toString)
           }
         LogWarehouse.Compaction(Some(r.seq), rewritten)
+
+  /** Checks the whole database, every branch (`call check()`); reads only */
+  def checkNow(): CatalogCheck = LogCatalogCheck.run(catalog.database)
 
   // ---- Transaction blocks ----
 

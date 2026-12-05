@@ -225,6 +225,26 @@ object DataFileWriter extends LogSupport:
 
   end writeParquet
 
+  /**
+    * The bytes of one Parquet file of `batches`, written as [[write]] writes a `.parquet` path, for
+    * a caller that stores the file itself (L-Store writes data files through its durable storage)
+    */
+  def parquetBytes(schema: Schema, batches: Seq[Batch]): Array[Byte] =
+    val pschema = parquetSchemaOf(schema)
+    val out     = java.io.ByteArrayOutputStream()
+    val writer  = Parquet.newBatchWriter(out, pschema, ParquetWriteOptions.default)
+    try
+      batches.foreach { b =>
+        if b.size > 0 then
+          writer.write(columnBatchOf(pschema, schema, b))
+      }
+      writer.close()
+    catch
+      case e: Throwable =>
+        writer.abort()
+        throw e
+    out.toByteArray
+
   /** Parquet write options from the `compression` option */
   private[catalog] def writeOptionsOf(opts: Map[String, Any]): ParquetWriteOptions =
     opts.get("compression").map(_.toString.toLowerCase) match

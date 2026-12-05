@@ -51,6 +51,11 @@ class LogTable(
     with WarehouseTable:
   override def hasNoFiles: Boolean = false
 
+  // Checked once per table: a file of a committed version never changes
+  private lazy val sizesChecked: Unit = LogFiles.checkSizes(name, logFiles)
+
+  override protected def checkFiles(): Unit = sizesChecked
+
   /** The table's files at its version, before [[pruned]] left some out */
   def allFiles: IndexedSeq[DataFile] = all.getOrElse(logFiles)
 

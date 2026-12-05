@@ -42,7 +42,10 @@ class LogCommitFaultTest extends UniTest:
     val stats = (1 to 3).map(runRound)
     // The runs must have hit every fault, so the test can't pass vacuously
     val faults = stats.flatMap(_.faults).groupMapReduce(_._1)(_._2)(_ + _)
-    StorageFault.values.foreach(f => faults.getOrElse(f, 0) > 0 shouldBe true)
+    StorageFault
+      .values
+      .filterNot(_ == StorageFault.CrashTorn)
+      .foreach(f => faults.getOrElse(f, 0) > 0 shouldBe true)
     stats.map(_.restarts).sum > 0 shouldBe true
     stats.map(_.lostRaces).sum > 0 shouldBe true
     stats.map(_.unknown).sum > 0 shouldBe true

@@ -41,9 +41,11 @@ case class TableRoot(sets: Seq[RootSet], absorbed: Seq[LogId])
   * A root of the catalog at `seq` (`root/<seq>`): the statistics of every data file added at or
   * before `seq`, by table. Replay keeps each file's id, path, and liveness, but not the statistics
   * of a file the root covers, which reads take from the root. The root is only an access path: the
-  * statistics and files a read sees are those of full replay (`WvletFormal/LogCatalog/Roots.lean`)
+  * statistics and files a read sees are those of full replay (`WvletFormal/LogCatalog/Roots.lean`).
+  * `stateHash` is the [[CatalogStateHash]] at `seq` when it was written (None in format 1 roots),
+  * which `wvlet catalog check` compares with full replay
   */
-case class CatalogRoot(seq: Long, tables: Map[LogId, TableRoot]):
+case class CatalogRoot(seq: Long, tables: Map[LogId, TableRoot], stateHash: Option[String] = None):
   /** Whether the root holds the statistics of file `f` */
   def covers(f: FileId): Boolean = f.seq <= seq
 
@@ -53,8 +55,8 @@ case class CatalogRoot(seq: Long, tables: Map[LogId, TableRoot]):
 
 /** Writes, reads, and builds roots of the catalog */
 object CatalogRoots extends LogSupport:
-  /** The format of the root payload this build writes and reads */
-  val formatVersion = 1
+  /** The format of the root payload this build writes; it reads this one and format 1 */
+  val formatVersion = 2
 
   /** A table's partition sets under this many files are rewritten into its root sets */
   val maxAbsorbedFiles = 1024
@@ -93,18 +95,34 @@ object CatalogRoots extends LogSupport:
           )
         )
       }
-    LogRootCodec.encode(LogRoot(root.seq, formatVersion, ArrayValue(tables)))
+    // Format 2: the tables, then the state hash (format 1 was the tables alone)
+    val payload = ArrayValue(
+      Seq(ArrayValue(tables), root.stateHash.map(StringValue(_)).getOrElse(NullValue))
+    )
+    LogRootCodec.encode(LogRoot(root.seq, formatVersion, payload))
+
+  end encode
 
   def decode(bytes: Array[Byte]): CatalogRoot =
-    val r = LogRootCodec.decode(bytes)
-    if r.version != formatVersion then
-      throw StatusCode
-        .UNSUPPORTED_LOG_FORMAT
-        .newException(s"Root format ${r.version} isn't supported (expected ${formatVersion})")
+    val r                         = LogRootCodec.decode(bytes)
     def bad(v: LogValue): Nothing =
       throw StatusCode.UNSUPPORTED_LOG_FORMAT.newException(s"Invalid root entry: ${v}")
+    val (tablesValue, stateHash) =
+      (r.version, r.payload) match
+        case (1, p) =>
+          (p, None)
+        case (2, ArrayValue(Seq(ts, StringValue(h)))) =>
+          (ts, Some(h))
+        case (2, ArrayValue(Seq(ts, NullValue))) =>
+          (ts, None)
+        case (2, other) =>
+          bad(other)
+        case (v, _) =>
+          throw StatusCode
+            .UNSUPPORTED_LOG_FORMAT
+            .newException(s"Root format ${v} isn't supported (expected ${formatVersion} or 1)")
     val tables =
-      r.payload match
+      tablesValue match
         case ArrayValue(ts) =>
           ts.map {
             case ArrayValue(Seq(t, ArrayValue(sets), ArrayValue(absorbed))) =>
@@ -141,7 +159,7 @@ object CatalogRoots extends LogSupport:
           }
         case other =>
           bad(other)
-    CatalogRoot(r.seq, tables.toMap)
+    CatalogRoot(r.seq, tables.toMap, stateHash)
 
   end decode
 

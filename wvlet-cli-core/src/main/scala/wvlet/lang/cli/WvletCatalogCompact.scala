@@ -13,7 +13,9 @@
  */
 package wvlet.lang.cli
 
+import wvlet.lang.api.StatusCode
 import wvlet.lang.compiler.Name
+import wvlet.lang.engine.catalog.lstore.CatalogCheck
 import wvlet.lang.engine.catalog.lstore.LogSystemTables
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
 import wvlet.lang.model.DataType
@@ -25,8 +27,9 @@ import wvlet.uni.cli.launcher.command
 import scala.collection.immutable.ListMap
 
 /**
-  * `wvlet catalog compact <database path>`, shared by the JVM, npm, and Native CLIs: the JVM
-  * `catalog` group mixes it in, and npm and Native register [[WvletCatalogCoreCommand]]
+  * `wvlet catalog compact <database path>` and `wvlet catalog check <database path>`, shared by the
+  * JVM, npm, and Native CLIs: the JVM `catalog` group mixes it in, and npm and Native register
+  * [[WvletCatalogCoreCommand]]
   */
 trait WvletCatalogCompactCommand:
 
@@ -35,6 +38,27 @@ trait WvletCatalogCompactCommand:
       @argument(description = "The L-Store database folder")
       path: String
   ): Unit = print(WvletCatalogCompactCommand.compact(path))
+
+  @command(description =
+    "Check an L-Store database: log checksums, data files and their checksums, and roots"
+  )
+  def check(
+      @argument(description = "The L-Store database folder")
+      path: String
+  ): Unit =
+    val result = WvletCatalogCompactCommand.check(path)
+    print(result.report(path))
+    if !result.ok then
+      throw StatusCode
+        .CORRUPTED_DATA_FILE
+        .newException(
+          s"${path} failed its check with ${result.issues.size} issue" + (
+            if result.issues.size == 1 then
+              ""
+            else
+              "s"
+          )
+        )
 
 object WvletCatalogCompactCommand:
   /**
@@ -70,11 +94,16 @@ object WvletCatalogCompactCommand:
 
   end compact
 
+  /** Checks the L-Store database at `path`, every branch; reads only */
+  def check(path: String): CatalogCheck =
+    val root = path.stripSuffix("/")
+    new LogWarehouse(root, LogWarehouse.open(root)).checkNow()
+
 end WvletCatalogCompactCommand
 
-/** The `wvlet catalog` group of the npm and Native CLIs: `compact` only */
+/** The `wvlet catalog` group of the npm and Native CLIs: `compact` and `check` */
 class WvletCatalogCoreCommand(opts: WvletCliGlobalOption) extends WvletCatalogCompactCommand:
   @command(description = "Show the usage of catalog commands", isDefault = true)
   def help: Unit = println(
-    "Usage: wvlet catalog compact <database path> (catalog import and diff are in the JVM CLI)"
+    "Usage: wvlet catalog (compact|check) <database path> (catalog import and diff are in the JVM CLI)"
   )

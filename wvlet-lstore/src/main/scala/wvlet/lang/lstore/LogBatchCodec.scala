@@ -54,6 +54,12 @@ object LogBatchCodec:
     writeInt(out, crcPos, CRC32.compute(out, 0, crcPos))
     out
 
+  /** The MessagePack bytes of one value, as a log record encodes it */
+  def encodeValue(v: LogValue): Array[Byte] =
+    val p = MessagePack.newPacker()
+    packValue(p, v)
+    p.toByteArray
+
   /** The bytes `op` takes in a log record's body */
   def encodedSize(op: LogOperation): Int =
     val p = MessagePack.newPacker()
