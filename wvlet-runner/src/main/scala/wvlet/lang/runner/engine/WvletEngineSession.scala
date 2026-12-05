@@ -703,7 +703,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
   // `show catalogs`, `databases`, `schemas`, and `tables` list the connector's catalog, the
   // imported databases, and the built-in tpch and tpcds catalogs. A Show becomes a table key
   // `$show/<kind>/<catalog>/<schema>/<like>`, read when the statement runs (see showTable)
-  import WvletEngineSession.ShowKeyPrefix
+  import WvletEngineSession.{ShowKeyPrefix, SystemSchema}
 
   private def showKey(s: Show): Option[String] =
     val like = s
@@ -723,6 +723,8 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
           Some((a.toLowerCase, "main"))
         case sc :: Nil if sc.equalsIgnoreCase("main") && currentDb.nonEmpty =>
           Some((currentDb.get, "main"))
+        case sc :: Nil if sc.equalsIgnoreCase(SystemSchema) =>
+          Some(("", SystemSchema))
         case sc :: Nil =>
           Some((catalogName, sc))
         case c :: sc :: Nil if ours(c) =>
@@ -771,6 +773,24 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
       .map(_.toLowerCase)
       .distinct
       .sorted
+
+  // `show tables in [c.]system`: the relations of database `db`, the tables of a user schema
+  // named `system`, and, when unqualified, the session's own
+  private def systemTablesOf(db: String, unqualified: Boolean): Seq[String] =
+    val hasLog = attached.get(db.toLowerCase).orElse(logOf("t")).isDefined
+    val rels   =
+      if hasLog then
+        LogSystemTables.schemas.keys.toSeq
+      else
+        Nil
+    val session =
+      if !unqualified then
+        Nil
+      else if hasLog then
+        Seq("catalogs", "branches")
+      else
+        Seq("catalogs")
+    (session ++ rels ++ tablesOf(db, SystemSchema)).distinct.sorted
 
   // The tables of schema `sc` of catalog `c`, as `show tables` lists them
   private def tablesOf(c: String, sc: String): Seq[String] =
@@ -822,13 +842,25 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
             .schemaNames(c)
             .getOrElse(Nil)
             .map(s => Seq(c.toLowerCase, s))
+          val own = connectorSchemas ++ logOf("t").map(_ => SystemSchema)
           val all =
-            connectorSchemas.map(s => Seq(catalogName, s)) ++
-              attached.keys.toSeq.sorted.map(a => Seq(a, "main")) ++ benchmark
+            own.distinct.map(s => Seq(catalogName, s)) ++
+              attached.keys.toSeq.sorted.flatMap(a => Seq(Seq(a, "main"), Seq(a, SystemSchema))) ++
+              benchmark
           (
             str("catalog", "name"),
             all.filter(r => (c.isEmpty || r.head.equalsIgnoreCase(c)) && matches(r(1)))
           )
+        case _ if sc.equalsIgnoreCase(SystemSchema) =>
+          val names = systemTablesOf(
+            if c.isEmpty then
+              currentDb.getOrElse(catalogName)
+            else
+              c
+            ,
+            c.isEmpty
+          )
+          (str("name"), names.filter(matches).map(Seq(_)))
         case _ =>
           (str("name"), tablesOf(c, sc).filter(matches).map(Seq(_)))
     MemTable(key, schema, Seq(LogSystemTables.batchOf(schema, rows)), Nil)
@@ -1673,6 +1705,8 @@ object WvletEngineSession:
 
   /** The table key prefix of `show catalogs` / `schemas` / `tables` listings */
   private val ShowKeyPrefix = "$show/"
+
+  private val SystemSchema = "system"
 
   /**
     * Ends the builds of `sessions` ([[WvletEngineSession.finishBuild]]). A failed commit discards

@@ -278,14 +278,31 @@ class LogDatabaseTest extends UniTest:
 
       rows(e, "show catalogs") shouldBe Seq(Seq("wvlet"), Seq("mydb"), Seq("tpch"), Seq("tpcds"))
       rows(e, "show databases") shouldBe Seq(Seq("wvlet"), Seq("mydb"), Seq("tpch"), Seq("tpcds"))
-      rows(e, "show schemas") shouldBe Seq(Seq("wvlet", "main"), Seq("mydb", "main"))
-      rows(e, "show schemas in mydb") shouldBe Seq(Seq("mydb", "main"))
+      rows(e, "show schemas") shouldBe
+        Seq(Seq("wvlet", "main"), Seq("mydb", "main"), Seq("mydb", "system"))
+      rows(e, "show schemas in mydb") shouldBe Seq(Seq("mydb", "main"), Seq("mydb", "system"))
+      val relations = Seq(
+        "columns",
+        "commits",
+        "partition_set_stats",
+        "partition_sets",
+        "partition_stats",
+        "partitions",
+        "snapshots",
+        "tables"
+      )
+      rows(e, "show tables in mydb.system") shouldBe relations.map(Seq(_))
+      rows(e, "show tables in mydb.system\nwhere name like 'partition%'").map(_.head) shouldBe
+        relations.filter(_.startsWith("partition"))
+      rows(e, "show tables in system") shouldBe Seq(Seq("catalogs"))
       rows(e, "show tables in mydb") shouldBe Seq(Seq("lineitem"))
       rows(e, "show tables in mydb.main") shouldBe Seq(Seq("lineitem"))
       rows(e, "show tables") shouldBe Seq(Seq("own"))
       // After `use`, show tables lists the current database
       e.query("use mydb")
       rows(e, "show tables") shouldBe Seq(Seq("lineitem"))
+      rows(e, "show tables in system") shouldBe
+        (Seq("branches", "catalogs") ++ relations).sorted.map(Seq(_))
       rows(e, "from mydb.lineitem\nagg _.count as n") shouldBe Seq(Seq(2L))
       e.query("use database wvlet")
       rows(e, "show tables in wvlet.main") shouldBe Seq(Seq("own"))
@@ -327,6 +344,35 @@ class LogDatabaseTest extends UniTest:
       intercept[WvletLangException] {
         e.query("create schema mydb")
       }.getMessage shouldContain "would hide database mydb"
+    }
+  }
+
+  test("list the system relations of the connector's L-Store database with show") {
+    run(
+      newWarehouse(),
+      """from [[1]] as t(id)
+        |save to s
+        |
+        |show schemas
+        |where name = 'system'
+        |test _.rows should be [['wvlet', 'system']]
+        |
+        |show tables in system
+        |where name in ('branches', 'catalogs', 'commits', 'tables')
+        |test _.rows should be [['branches'], ['catalogs'], ['commits'], ['tables']]
+        |
+        |show tables in wvlet.system
+        |where name in ('catalogs', 'commits', 'tables')
+        |test _.rows should be [['commits'], ['tables']]
+        |""".stripMargin
+    )
+  }
+
+  test("keep the tables of a schema named system in show tables") {
+    withEngine { e =>
+      e.query("create schema system")
+      e.query("from [[1]] as t(id)\nsave to system.mine")
+      rows(e, "show tables in system") shouldBe Seq(Seq("catalogs"), Seq("mine"))
     }
   }
 
