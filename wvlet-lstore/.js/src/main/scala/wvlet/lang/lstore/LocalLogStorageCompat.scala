@@ -35,9 +35,10 @@ private[lstore] object LocalLogStorageCompat:
 class NodeLocalLogStorage(rootPath: String) extends LogStorage:
   import NodeLocalLogStorage.*
 
+  // Keeps the separator of a root folder: Windows reads `C:` as drive C's current folder
   private val root =
     val r = rootPath.stripSuffix("/").stripSuffix("\\")
-    if r.isEmpty then
+    if r.isEmpty || r.endsWith(":") then
       rootPath
     else
       r
@@ -47,90 +48,100 @@ class NodeLocalLogStorage(rootPath: String) extends LogStorage:
 
   override def read(path: String): Option[Array[Byte]] =
     LogStorage.checkPath(path)
-    try
-      val buf = NodeFs.readFileSync(resolve(path))
-      Some(Int8Array(buf.buffer, buf.byteOffset, buf.length).toArray)
-    catch
-      case e: js.JavaScriptException if codeOf(e) == "ENOENT" =>
-        None
+    fs {
+      try
+        val buf = NodeFs.readFileSync(resolve(path))
+        Some(Int8Array(buf.buffer, buf.byteOffset, buf.length).toArray)
+      catch
+        case e: js.JavaScriptException if codeOf(e) == "ENOENT" =>
+          None
+    }
 
   override def putIfAbsent(path: String, bytes: Array[Byte]): Boolean =
     LogStorage.checkPath(path)
-    val target = resolve(path)
-    val tmp    = writeTemp(bytes)
-    try
-      makeFolder(parentOf(target))
-      val created =
-        try
-          NodeFs.linkSync(tmp, target)
-          true
-        catch
-          case e: js.JavaScriptException if codeOf(e) == "EEXIST" =>
-            false
-      // Also when another process took the name: it may have crashed before syncing, and the
-      // caller acts on what is there
-      syncFolder(parentOf(target))
-      created
-    finally
-      deleteIfExists(tmp)
+    fs {
+      val target = resolve(path)
+      val tmp    = writeTemp(bytes)
+      try
+        makeFolder(parentOf(target))
+        val created =
+          try
+            NodeFs.linkSync(tmp, target)
+            true
+          catch
+            case e: js.JavaScriptException if codeOf(e) == "EEXIST" =>
+              false
+        // Also when another process took the name: it may have crashed before syncing, and the
+        // caller acts on what is there
+        syncFolder(parentOf(target))
+        created
+      finally
+        deleteIfExists(tmp)
+    }
 
   override def put(path: String, bytes: Array[Byte]): Unit =
     LogStorage.checkPath(path)
-    val target = resolve(path)
-    val tmp    = writeTemp(bytes)
-    try
-      makeFolder(parentOf(target))
-      NodeFs.renameSync(tmp, target)
-      syncFolder(parentOf(target))
-    finally
-      deleteIfExists(tmp)
+    fs {
+      val target = resolve(path)
+      val tmp    = writeTemp(bytes)
+      try
+        makeFolder(parentOf(target))
+        NodeFs.renameSync(tmp, target)
+        syncFolder(parentOf(target))
+      finally
+        deleteIfExists(tmp)
+    }
 
   override def delete(path: String): Unit =
     LogStorage.checkPath(path)
-    val target = resolve(path)
-    if deleteIfExists(target) then
-      syncFolder(parentOf(target))
+    fs {
+      val target = resolve(path)
+      if deleteIfExists(target) then
+        syncFolder(parentOf(target))
+    }
 
   override def list(prefix: String, after: Option[String], limit: Int): Seq[String] =
     LogStorage.checkPrefix(prefix)
-    val slash = prefix.lastIndexOf('/')
-    val start =
-      if slash < 0 then
-        ""
-      else
-        prefix.substring(0, slash)
-    val found = Vector.newBuilder[String]
-
-    def walk(rel: String): Unit =
-      val dir =
-        if rel.isEmpty then
-          root
+    fs {
+      val slash = prefix.lastIndexOf('/')
+      val start =
+        if slash < 0 then
+          ""
         else
-          resolve(rel)
-      val entries =
-        try
-          NodeFs.readdirSync(dir, js.Dynamic.literal(withFileTypes = true))
-        catch
-          // A folder another process removed, or a missing start folder
-          case e: js.JavaScriptException if codeOf(e) == "ENOENT" || codeOf(e) == "ENOTDIR" =>
-            js.Array[js.Dynamic]()
-      entries.foreach { entry =>
-        val name = entry.name.asInstanceOf[String]
-        val p    =
-          if rel.isEmpty then
-            name
-          else
-            s"${rel}/${name}"
-        if entry.isDirectory().asInstanceOf[Boolean] then
-          if p != LocalLogStorage.tmpFolder then
-            walk(p)
-        else if entry.isFile().asInstanceOf[Boolean] && !name.startsWith(".") then
-          if p.startsWith(prefix) && after.forall(p > _) then
-            found += p
-      }
+          prefix.substring(0, slash)
+      val found = Vector.newBuilder[String]
 
-    walk(start)
-    found.result().sorted.take(limit)
+      def walk(rel: String): Unit =
+        val dir =
+          if rel.isEmpty then
+            root
+          else
+            resolve(rel)
+        val entries =
+          try
+            NodeFs.readdirSync(dir, js.Dynamic.literal(withFileTypes = true))
+          catch
+            // A folder another process removed, or a missing start folder
+            case e: js.JavaScriptException if codeOf(e) == "ENOENT" || codeOf(e) == "ENOTDIR" =>
+              js.Array[js.Dynamic]()
+        entries.foreach { entry =>
+          val name = entry.name.asInstanceOf[String]
+          val p    =
+            if rel.isEmpty then
+              name
+            else
+              s"${rel}/${name}"
+          if entry.isDirectory().asInstanceOf[Boolean] then
+            if p != LocalLogStorage.tmpFolder then
+              walk(p)
+          else if entry.isFile().asInstanceOf[Boolean] && !name.startsWith(".") then
+            if p.startsWith(prefix) && after.forall(p > _) then
+              found += p
+        }
+
+      walk(start)
+      found.result().sorted.take(limit)
+    }
 
   end list
 
@@ -203,6 +214,17 @@ object NodeLocalLogStorage:
   def isNode: Boolean =
     js.typeOf(g.process) != "undefined" && !js.isUndefined(g.process.versions) &&
       !js.isUndefined(g.process.versions.node)
+
+  /** An `fs` error, as an IOException, so that callers retry it as on the JVM */
+  class NodeFsException(val code: String, message: String) extends java.io.IOException(message)
+
+  /** Runs `body`, turning the `fs` errors it doesn't handle into [[NodeFsException]] */
+  private def fs[A](body: => A): A =
+    try
+      body
+    catch
+      case e: js.JavaScriptException =>
+        throw NodeFsException(codeOf(e), e.getMessage)
 
   private def codeOf(e: js.JavaScriptException): String =
     e.exception match

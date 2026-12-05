@@ -81,6 +81,15 @@ class LocalLogStorageTest extends UniTest:
     }
   }
 
+  test("should report file system errors as IOException, which committers retry") {
+    withStorage { (dir, _) =>
+      FileSystem.writeBytes(s"${dir}/file", Array[Byte](1), WriteMode.Create)
+      intercept[java.io.IOException] {
+        LocalLogStorage(s"${dir}/file").putIfAbsent("log/1", Array[Byte](1))
+      }
+    }
+  }
+
   test("should fail the checksum of a truncated or flipped file") {
     withStorage { (dir, s) =>
       val path = LogStorage.logPath(1)

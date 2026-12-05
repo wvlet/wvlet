@@ -17,8 +17,11 @@ class WvletCatalogCompactTest extends UniTest:
     }
     out.toString
 
-  private def newDatabase(): String =
-    IO.createTempDirectory(prefix = "cli-compact").resolve("db").path
+  private val tmpDir = IO.createTempDirectory(prefix = "cli-compact")
+
+  override protected def afterAll: Unit = IO.deleteRecursively(tmpDir)
+
+  private def newDatabase(): String = tmpDir.resolve(s"db-${System.nanoTime()}").path
 
   test("should write, read, and compact a database with queries") {
     val db = newDatabase()
