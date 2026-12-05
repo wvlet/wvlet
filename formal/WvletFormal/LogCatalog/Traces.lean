@@ -22,13 +22,17 @@ or with a range on column 1 that the file's column 1 statistics exclude.
 pointer bookkeeping of `PartitionSets.Tbl`, and `attach_as_add` to the same run with inline files): a
 table created at seq 1, then one operation per seq from 2, each an add, an attach, a retire, a
 retire-all, or a clone that later operations go to. For each step the fixture gives whether it
-applies and the visible file ids after it. `partitionSetPruning` lists `mayMatch` of a pointer over two
+applies and the visible file ids after it, and `roots` gives for each prefix of the operations
+the root a compaction after it writes (`Roots.rootAt`): its bound (the first operation it doesn't
+cover) and the ids of its live and history files, which `read_root` proves give every read the
+statistics of full replay. `partitionSetPruning` lists `mayMatch` of a pointer over two
 files (`PartitionSets.pointerFile`, proved never to skip a pointer holding a matching row) for each pair
 of the pruning grid's statistics and each range on column 0.
 -/
 import WvletFormal.LogCatalog.Commit
 import WvletFormal.LogCatalog.Pruning
 import WvletFormal.LogCatalog.PartitionSets
+import WvletFormal.LogCatalog.Roots
 
 namespace Wvlet.LogCatalog.Traces
 
@@ -169,13 +173,18 @@ def setSteps : List (PartitionSets.FileId × Unit) → Nat → List (PartitionSe
     let s' := if ok then PartitionSets.stepS s n op else s
     (ok, s') :: setSteps s' (n + 1) ops
 
+def jids (s : List (PartitionSets.FileId × Unit)) : String :=
+  jarr (s.map fun (i, _) => jarr [toString i.1, toString i.2])
+
 def setCaseJson (name : String) (ops : List (PartitionSets.Op Unit)) : String :=
   let steps := setSteps [] 2 ops
   jobj [("name", jstr name),
     ("ops", jarr (ops.map jsetOp)),
     ("valid", jarr (steps.map fun (ok, _) => toString ok)),
-    ("reads", jarr (steps.map fun (_, s) =>
-      jarr (s.map fun (i, _) => jarr [toString i.1, toString i.2])))]
+    ("reads", jarr (steps.map fun (_, s) => jids s)),
+    ("roots", jarr ((List.range (ops.length + 1)).map fun k =>
+      let r := Roots.rootAt 2 (ops.take k)
+      jobj [("bound", toString r.bound), ("live", jids r.live), ("hist", jids r.hist)]))]
 
 def files (k : Nat) : List Unit := List.replicate k ()
 

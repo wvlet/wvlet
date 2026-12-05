@@ -1,0 +1,78 @@
+# L-Store: compact inline statistics into partition sets, published by a root
+
+PR 3 of [2026-12-04-lstore-column-stats.md](2026-12-04-lstore-column-stats.md). It builds on partition sets ([2026-12-04-lstore-partition-sets.md](2026-12-04-lstore-partition-sets.md), #2844) and the "Roots: compaction is not a commit" section of the accepted plan [2026-12-01-log-structured-catalog.md](2026-12-01-log-structured-catalog.md).
+
+## Approval
+
+- User, design card of 2026-12-04: **Approve** (merge authorized after review and CI), **Toggle compaction only**, and **After commit, past 4 MB**.
+
+## Goals
+
+- A table built by many small appends keeps its column statistics in columnar partition sets, not as thousands of inline statistics rows in memory. Only the tail since the last root keeps them inline.
+- Pruning such a table reads partition sets with row-group statistics, the same query as for a bulk-loaded table, instead of checking every inline row.
+- Compaction is not a commit and changes no query result, at any version: losing a root, or two processes compacting differently, changes nothing a reader sees.
+- Measure whether the 64 KB inline threshold (`DefaultMaxInlineFileBytes`) is reasonable, and record the numbers in the PR.
+
+## Background
+
+- No root code exists yet: every open replays the whole log into in-memory `LogRelation`s (`partitions`, `partition_sets`, tombstones, tables, columns, …). `LogStorage` already reserves `root/` as put-if-absent only, and `LogBranches` routes only `log/` per branch.
+- Today each statement writes one data file, so a table of N appends has N inline rows with statistics; the 64 KB threshold only triggers on bulk loads.
+- `CatalogReader.files(id, predicate)` is the one pruning query: pointers by merged statistics, then partition-set rows and inline rows by `mayMatch`, minus removal rows, in file-id order. Clones read their parent through `past(forkSeq).files(...)`.
+- A file id is `(seq, tx, op, n)` and never depends on where the row is stored, so rows can move from the log into Parquet without changing identity, tombstones, or retires.
+- Branches share `partition_sets/` and `data/`; only `log/` is per branch today.
+- Replay re-applies every operation and throws if one fails (`CatalogApplier`), so liveness checks must answer the same with or without a root; conditions such as `NoMatchingFileSince` run only at commit.
+- The accepted plan's full roots (segments of every relation, open = load root + replay the tail) are larger than this PR needs; it cut them first for the demo.
+
+## Design
+
+Lane: Standard — new storage path and format (`root/<seq>`, root partition sets), an always-gate.
+
+**Scope: the root holds statistics; file identity stays replayed**
+
+- Replay is unchanged: every file's id, path, rows, bytes, schema version, and `added_seq` / `removed_seq` stay in the in-memory relations, so liveness, retires, `RetireAll`, clones, tombstones, and commit and replay validation give the same answers with or without a root.
+- What moves is the statistics: a root at S holds the min / max / nulls of files up to S in columnar partition sets, and the in-memory row of a covered file drops its inline statistics and points at the root. Only the tail since the last root keeps statistics inline.
+- This meets the goal (statistics columnar, pruning as a row-group query) without segments of the other relations. Segments that let open skip the log prefix are a later PR on the same root file, whose format version allows it.
+
+**Root and root partition sets**
+
+- `root/<S>`: a small MessagePack file with CRC32C, as the accepted plan says: format version, S, and per table its root partition sets (path, file count, checksum, merged min / max / nulls per column) plus the small client partition sets they absorbed. Put-if-absent; the first writer of an S wins.
+- Per branch: `LogBranches` routes `root/` like `log/`. A branch may adopt its parent's root at S ≤ `fork_seq`, since file ids up to the fork are the same.
+- A root partition set is a partition set (`partition_sets/<table>/root-<S>-<ulid>-<n>.parquet`, written put-if-absent, so two processes or branches never overwrite each other's files) with the file id as extra columns. Live sets hold files live at S, sorted by the min of the table's first column with statistics, then file id, in small row groups. A history set per table holds files removed by S, which only reads of older versions open.
+
+**Reads**
+
+- `files(id, predicate)` keeps its liveness from memory and asks for statistics per source: tail inline rows by `mayMatch`; root-covered files by the root's live sets filtered on `c<id>_min` / `c<id>_max` row groups, then intersected with the live ids; partition sets the root absorbed are not opened.
+- `system.partitions`, `partition_stats`, `partition_set_stats`, row counts, and planner statistics read the same values from the root as from inline rows, at every version, including dropped tables, so no query result changes. `system.partition_sets` still lists every pointer.
+- Adopting a root first publishes it, then drops covered rows' inline statistics, so a concurrent reader finds each file's statistics either inline or in the root.
+- A root that fails its checksum, names a missing file, or has an unknown format is ignored with a warning; the catalog falls back to the previous root or full replay.
+
+**Conflicts**
+
+- `NoMatchingFileSince` is a commit-time check only (replay never runs it). For a file added after the base whose statistics moved to the root, it uses the root set's merged min / max: never fewer conflicts than full replay, and more only when a delete's base predates a root by a few seqs.
+
+**Compaction**
+
+- `LogCatalog.compact()` writes the next root at the applied seq S: unchanged tables reuse their sets; a changed table gets new live and history sets from its previous root sets plus its inline statistics and small partition sets (under 1,024 files) up to S. Large client partition sets stay as they are.
+- `LogWarehouse` compacts after a commit once the inline tail holds more than a budget of encoded `AddFiles` bytes (default 4 MB, a setting), on the committing thread. Other processes adopt the latest root on open and when they next catch up.
+
+**Toggle and old logs**
+
+- The Optimization toggle `log_catalog_compaction` (listed in `OptimizerOptionsTest`) decides whether a session's commits compact. Adoption is per catalog, shared by sessions; `LogCatalog.open` has an option to ignore roots, used by the conformance test and as a fallback.
+- Old databases have no `root/` and replay exactly as today. A wvlet without this PR ignores `root/` and reads the full log with inline statistics correctly.
+
+**Lean first and tests**
+
+- Extend `WvletFormal/LogCatalog`: (a) for any S ≤ N, the statistics a read at N gets from the root plus the tail equal those of full replay, so pruning keeps the same files; (b) `NoMatchingFileSince` with root-merged bounds rejects whenever the inline check rejects. Visibility is unchanged, so its theorems stand. `LogCatalogConformanceTest` replays traces with a root at every S.
+- Tests cover the root codec, reads at versions before and after S, `RetireAll` and clones over compacted files, absorbed partition sets, `system.*` equality with and without a root, a corrupt root, two processes compacting the same S, and branches.
+
+**Measurement**
+
+- A table of 10,000 single-file appends over 20 columns: log size, open (replay) time, memory of inline rows, and `files(predicate)` time, without a root and after compaction.
+- For the threshold: commit and replay time of one statement just under 64 KB inline versus the same files as a partition set, and the same at 16 KB and 256 KB. The PR records the numbers and whether 64 KB should change.
+
+## Alternatives and Why Not?
+
+- **Compact by committing `RetireFiles` + `AttachPartitionSet`.** Simple, but compaction becomes a commit: it races with writers' conditions, appears in `show versions`, and adds log records; the accepted plan rules it out.
+- **Full roots with segments of every relation now.** Also skips the log prefix at open, but adds segment formats for seven relations; the statistics problem needs only file entries.
+- **Move file identity into the root too (drop inline rows at seq ≤ S).** Saves more memory, but replay and commit validation check liveness from memory, so a node with a root and one without would decide retires and conflicts differently.
+- **Run compaction on a background thread.** Needs scheduling on JS and Native; compacting after a commit past a budget is enough for one process per database.
