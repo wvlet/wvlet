@@ -79,7 +79,7 @@ class CdpBenchTest extends UniTest:
       v("arrivals_sealed"),
       dups,
       v("late_events"),
-      v("cohort_size"),
+      v("cart_customers"),
       v("waiting"),
       v("converted"),
       v("reminded"),
@@ -89,7 +89,12 @@ class CdpBenchTest extends UniTest:
       v("audience_cart_recent"),
       v("audience_email_reachable"),
       v("audience_reachable")
-    ).map(_.toString)
+    ).map(_.toString) ++
+      Seq("entered", "exited").flatMap(c =>
+        Seq("cart_email", "cart_recent", "email_reachable", "reachable").map(n =>
+          v(s"audience_${c}_${n}").toString
+        )
+      )
 
   private def expectedStats(epoch: Int): Seq[String] = expected("stats.csv", epoch).head
 
@@ -134,22 +139,20 @@ class CdpBenchTest extends UniTest:
         arms.foreach(a => scores += a.identityScore(e.epoch))
 
         // ... and the reference matches the independently derived expected state
-        cohort(ref) shouldBe expected("cohort.csv", e.epoch)
+        cartCustomers(ref) shouldBe expected("cart_customers.csv", e.epoch)
         journeyState(ref) shouldBe expectedState(e.epoch)
         wideStats(ref, e) shouldBe expectedStats(e.epoch)
         components(ref) shouldBe expectedIdentity(e.epoch)
         profiles(ref) shouldBe expectedProfiles(e.epoch)
         profileEvents(ref) shouldBe expected("profile_events.csv", e.epoch)
         profileActivity(ref) shouldBe expected("profile_activity.csv", e.epoch)
-        // Every audience has a statistics row, an empty one too
+        // Every audience has a size, entered, and exited statistics row, an empty one too
         val audienceStats = ref.stats(e).map(_._1).filter(_.startsWith("audience_"))
-        audienceStats shouldBe
-          Seq(
-            "audience_cart_email",
-            "audience_cart_recent",
-            "audience_email_reachable",
-            "audience_reachable"
-          )
+        val names         = Seq("cart_email", "cart_recent", "email_reachable", "reachable")
+        audienceStats shouldBe (
+          names.map(n => s"audience_${n}") ++
+            Seq("entered", "exited").flatMap(c => names.map(n => s"audience_${c}_${n}"))
+        ).sorted
         audienceMembers(ref) shouldBe expected("audience_members.csv", e.epoch)
         recoveryState(ref) shouldBe expectedRecovery(e.epoch)
         val s = ref.identityScore(e.epoch)
@@ -158,13 +161,15 @@ class CdpBenchTest extends UniTest:
       }
       intents(ref) shouldBe readCsv("tiny/expected/intents.csv")._2
       recoveryIntents(ref) shouldBe readCsv("tiny/expected/recovery_intents.csv")._2
+      audienceChanges(ref) shouldBe readCsv("tiny/expected/audience_changes.csv")._2
 
       // Every epoch's committed outputs stay readable at their versions: the journey of epoch
-      // b read the cohort of Vprep(b) and the journey state of Vjourney(b - 1)
+      // b read the cart customers of Vprep(b) and the journey state of Vjourney(b - 1)
       val vPrep    = prepVersions.result()
       val vJourney = journeyVersions.result()
       clock.foreach { e =>
-        cohort(ref, s"at version ${vPrep(e.epoch)}") shouldBe expected("cohort.csv", e.epoch)
+        cartCustomers(ref, s"at version ${vPrep(e.epoch)}") shouldBe
+          expected("cart_customers.csv", e.epoch)
         journeyState(ref, s"at version ${vPrep(e.epoch)}") shouldBe
           journeyState(ref, s"at version ${vJourney(e.epoch - 1)}")
         journeyState(ref, s"at version ${vJourney(e.epoch)}") shouldBe expectedState(e.epoch)
@@ -422,7 +427,7 @@ class CdpBenchTest extends UniTest:
     }
   }
 
-  test("count anonymous carts as events but keep them out of the known-customer cohort") {
+  test("count anonymous carts as events but keep them out of the cart customers") {
     withArm(newRunId("anonymous")) { inc =>
       inc.init()
       val e = clock.head
@@ -431,11 +436,11 @@ class CdpBenchTest extends UniTest:
       text(
         inc.rows("from cdp.main.events\nwhere customer_id is null\nselect event_id, event_type")
       ) shouldBe Seq(Seq("e112", "add_to_cart"))
-      cohort(inc) shouldBe expected("cohort.csv", 1)
+      cartCustomers(inc) shouldBe expected("cart_customers.csv", 1)
     }
   }
 
-  test("apply the cohort window and journey wait given as run parameters") {
+  test("apply the cart window and journey wait given as run parameters") {
     val run = tinyRun.withWindowSec(30 * 60).withWaitSec(30 * 60)
     withArm(newRunId("window-30m"), CdpStrategy.L1, run) { inc =>
       withArm(newRunId("window-30m"), CdpStrategy.L0, run) { full =>
@@ -454,7 +459,7 @@ class CdpBenchTest extends UniTest:
         def t(hhmm: String): String = epochSec(s"2026-03-02 ${hhmm}:00").toString
         // The 30-minute window drops c006's snapshot cart; c001 converts and c003 is reminded
         // when their 30-minute wait ends at 10:00
-        cohort(inc) shouldBe Seq(Seq("c004"))
+        cartCustomers(inc) shouldBe Seq(Seq("c004"))
         journeyState(inc) shouldBe
           Seq(
             Seq("c001", "converted", t("09:30"), t("10:00"), t("10:00")),
@@ -479,8 +484,8 @@ object CdpBenchTest:
          |order by customer_id""".stripMargin)
   )
 
-  def cohort(a: CdpBenchArm, at: String = ""): Seq[Seq[String]] = text(
-    a.rows(s"from cdp.main.cohort ${at}\nselect customer_id\norder by customer_id")
+  def cartCustomers(a: CdpBenchArm, at: String = ""): Seq[Seq[String]] = text(
+    a.rows(s"from cdp.main.cart_customers ${at}\nselect customer_id\norder by customer_id")
   )
 
   def profiles(a: CdpBenchArm): Seq[Seq[String]] = text(a.rows("""from cdp.main.profiles
@@ -510,6 +515,13 @@ object CdpBenchTest:
     a.rows(
       "from cdp.main.audience_members\nselect audience, profile_id\norder by audience, profile_id"
     )
+  )
+
+  /** Membership changes of every epoch so far, as (epoch, audience, profile id, change) */
+  def audienceChanges(a: CdpBenchArm): Seq[Seq[String]] = text(
+    a.rows("""from cdp.main.audience_changes
+        |select epoch, audience, profile_id, change
+        |order by epoch, audience, profile_id, change""".stripMargin)
   )
 
   def intents(a: CdpBenchArm): Seq[Seq[String]] = text(
@@ -550,11 +562,12 @@ object CdpBenchTest:
     "events"           -> events(a),
     "identity_map"     -> identityMap(a),
     "cart_window"      -> cartWindow(a),
-    "cohort"           -> cohort(a),
+    "cart_customers"   -> cartCustomers(a),
     "profiles"         -> profiles(a),
     "profile_events"   -> profileEvents(a),
     "profile_activity" -> profileActivity(a),
     "audience_members" -> audienceMembers(a),
+    "audience_changes" -> audienceChanges(a),
     "journey_state"    -> journeyState(a),
     "intents"          -> intents(a),
     "recovery_state"   -> recoveryState(a),
@@ -594,10 +607,10 @@ object CdpBenchTest:
         "sealed_epoch",
         "is_late"
       ),
-    "identity_map" -> Seq("key_type", "key_value", "node", "component_id"),
-    "cart_window"  -> Seq("key_type", "key_value", "last_sec"),
-    "cohort"       -> Seq("customer_id"),
-    "profiles"     ->
+    "identity_map"   -> Seq("key_type", "key_value", "node", "component_id"),
+    "cart_window"    -> Seq("key_type", "key_value", "last_sec"),
+    "cart_customers" -> Seq("customer_id"),
+    "profiles"       ->
       Seq(
         "profile_id",
         "customer_id",
@@ -609,6 +622,7 @@ object CdpBenchTest:
       ),
     "profile_events"   -> Seq("event_source", "profile_id", "event_id"),
     "audience_members" -> Seq("audience", "profile_id"),
+    "audience_changes" -> Seq("epoch", "audience", "profile_id", "change"),
     "journey_state"  -> Seq("customer_id", "state", "entered_sec", "wait_until_sec", "exited_sec"),
     "intents"        -> Seq("epoch", "customer_id", "action"),
     "recovery_state" -> Seq("customer_id", "state", "entered_sec", "next_sec", "exited_sec"),

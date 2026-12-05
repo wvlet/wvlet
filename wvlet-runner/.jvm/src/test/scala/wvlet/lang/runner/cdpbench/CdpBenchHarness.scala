@@ -144,6 +144,8 @@ case class CdpFlowCall(name: String, params: Seq[String] = Nil):
   *   the flows that maintain each profile's recent activity
   * @param window
   *   the flows that maintain the cart window
+  * @param audiences
+  *   the flows that update the cart customers, audience members, and membership changes
   * @param lazyStats
   *   statistics are computed when read instead of appended in every journey step
   */
@@ -157,10 +159,12 @@ case class CdpStrategy(
     profiles: Seq[CdpFlowCall],
     activity: Seq[CdpFlowCall],
     window: Seq[CdpFlowCall],
+    audiences: Seq[CdpFlowCall],
     lazyStats: Boolean
 ):
   /** The flows of every epoch's prep, in order */
-  def prepFlows: Seq[CdpFlowCall] = events ++ identity ++ profiles ++ activity ++ window
+  def prepFlows: Seq[CdpFlowCall] =
+    events ++ identity ++ profiles ++ activity ++ window ++ audiences
 
 object CdpStrategy:
   private def call(name: String, params: String*): CdpFlowCall = CdpFlowCall(name, params)
@@ -188,6 +192,7 @@ object CdpStrategy:
     profiles = profilesFull,
     activity = activityFull,
     window = Seq(call("cdp_window_scan", "cutoff", "window_sec")),
+    audiences = Seq(call("cdp_audiences_full", "epoch")),
     lazyStats = false
   )
 
@@ -210,6 +215,7 @@ object CdpStrategy:
     ),
     activity = Seq(call("cdp_activity_incremental", "recent_n")),
     window = Seq(call("cdp_window_scan", "cutoff", "window_sec")),
+    audiences = Seq(call("cdp_audiences_incremental", eventParams*)),
     lazyStats = false
   )
 
@@ -559,8 +565,8 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
 
   /**
     * Seal and prepare one epoch in one transaction: accept the arrivals, maintain identity, the
-    * profiles, and the cart window, and recompute the cohort and audiences. A replayed epoch is
-    * refused by the batch-progress check, so its writes are discarded
+    * profiles, and the cart window, and update the cart customers, audiences, and membership
+    * changes. A replayed epoch is refused by the batch-progress check, so its writes are discarded
     */
   def prep(e: CdpEpoch, extraAudit: String = ""): Long =
     step(e.epoch, "prep")(s"""transaction {
@@ -569,7 +575,6 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
         |  test _.size should be 0
         |
         |  ${calls(strategy.prepFlows, e)}
-        |  ${flowSucceeds("cdp_audiences")}
         |  ${flowSucceeds(progress(e, "prepared"))}
         |
         |  from cdp.main.events
@@ -609,6 +614,19 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
         |  group by profile_id
         |  agg _.count as n
         |  where n > ${run.recentN}
+        |  test _.size should be 0
+        |
+        |  from cdp.main.audience_members
+        |  group by audience, profile_id
+        |  agg _.count as n
+        |  where n > 1
+        |  test _.size should be 0
+        |
+        |  from cdp.main.audience_changes
+        |  where epoch = ${e.epoch}
+        |  group by audience, profile_id
+        |  agg _.count as n
+        |  where n > 1
         |  test _.size should be 0
         |  ${extraAudit}
         |}""".stripMargin)
@@ -731,6 +749,8 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
           strategy.activity
         case "window" =>
           strategy.window
+        case "audiences" =>
+          strategy.audiences
         case "journey" | "recovery" =>
           return "incremental"
         case _ =>
@@ -881,7 +901,7 @@ object CdpBenchArm:
     "profiles"  -> Seq("profiles", "profile_events"),
     "activity"  -> Seq("profile_activity"),
     "window"    -> Seq("cart_window"),
-    "audiences" -> Seq("cohort", "audience_members")
+    "audiences" -> Seq("cart_customers", "audience_members", "audience_changes")
   )
 
   /** The output tables of each journey-step application */

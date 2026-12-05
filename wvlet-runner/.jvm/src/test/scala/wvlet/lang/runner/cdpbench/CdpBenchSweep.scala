@@ -270,6 +270,8 @@ object CdpBenchSweep:
         names(s.activity)
       case "window" =>
         names(s.window)
+      case "audiences" =>
+        names(s.audiences)
       case "stats" if s.lazyStats =>
         "lazy"
       case other =>
