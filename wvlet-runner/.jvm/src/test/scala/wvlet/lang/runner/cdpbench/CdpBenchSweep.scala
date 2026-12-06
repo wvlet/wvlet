@@ -207,7 +207,10 @@ object CdpBenchSweep:
   val CapSec: Long    = 86400L
 
   /** The CI dataset of [[CdpGenTest]] */
-  val ciParams: CdpGenParams = CdpGenParams(scaleFactor = 0.0001).withStreamEventsPerDay(300)
+  // A denser stream than the history, and enough deletion requests that 100 people get a few
+  val ciParams: CdpGenParams = CdpGenParams(scaleFactor = 0.0001)
+    .withStreamEventsPerDay(300)
+    .withDeletionRate(0.05)
 
   /** Seconds of `30m`, `1h`, `1d`, `90s`, or a plain number of seconds */
   def durationSec(s: String): Long =

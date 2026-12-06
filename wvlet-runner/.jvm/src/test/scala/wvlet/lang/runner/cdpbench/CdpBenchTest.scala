@@ -67,14 +67,20 @@ class CdpBenchTest extends UniTest:
   // Expected components as (component, sorted nodes)
   private def expectedIdentity(epoch: Int): Seq[Seq[String]] = expected("identity.csv", epoch)
 
-  private val snapshotEvents = readCsv("tiny/snapshot_events.csv")._2.size
-
   // Wide statistics of one epoch, in the column order of expected/stats.csv. Duplicates are the
-  // sealed arrivals that weren't accepted: arrivals - (events - snapshot events)
+  // sealed deliveries after the first of an event in the events table
   private def wideStats(a: CdpBenchArm, e: CdpEpoch): Seq[String] =
     val m                  = a.stats(e).toMap
     def v(k: String): Long = m.getOrElse(k, 0L)
-    val dups               = v("arrivals_sealed") - (v("events_total") - snapshotEvents)
+    val dups               =
+      a.rows(s"""from cdp.main.landing as l
+        |join cdp.main.events as v on l.event_id = v.event_id
+        |where l.arrival_sec <= ${e.cutoff} and l.arrival_sec > v.arrival_sec
+        |agg _.count""".stripMargin)
+        .head
+        .head
+        .toString
+        .toLong
     Seq(
       v("events_total"),
       v("arrivals_sealed"),
@@ -86,7 +92,7 @@ class CdpBenchTest extends UniTest:
       v("reminded"),
       v("intents_total"),
       v("profiles_total")
-    ).map(_.toString) ++ audienceMetrics.map(v(_).toString)
+    ).map(_.toString) ++ audienceMetrics.map(v(_).toString) :+ v("erased_customers").toString
 
   private val audienceNames = Seq(
     "cart_email",
@@ -265,15 +271,15 @@ class CdpBenchTest extends UniTest:
         rec(a, e.epoch, "intents").refreshAction shouldBe "incremental"
       }
     }
-    // L0 rewrites the event table every epoch; L1 appends the epoch's events and carries the rest
+    // Both rewrite the event table every epoch: L0 recomputes it, and L1 saves it without the
+    // erased events (a Flow stage can't delete rows)
     val ref2 = rec(ref, 2, "events")
     (ref2.refreshAction, ref2.rowsCarried, ref2.rowsInserted) shouldBe ("full", 0L, ref2.rowsTotal)
     val inc2 = rec(inc, 2, "events")
     (inc2.refreshAction, inc2.rowsInserted, inc2.rowsDeleted, inc2.rowsCarried) shouldBe
-      ("incremental", 3L, 0L, rec(inc, 1, "events").rowsTotal)
+      ("incremental", inc2.rowsTotal, rec(inc, 1, "events").rowsTotal, 0L)
     // Epoch 3 seals nothing
-    val inc3 = rec(inc, 3, "events")
-    (inc3.refreshAction, inc3.rowsInserted, inc3.rowsDeleted) shouldBe ("no_data", 0L, 0L)
+    rec(inc, 3, "events").refreshAction shouldBe "no_data"
     rec(ref, 3, "events").refreshAction shouldBe "full"
     (rec(inc, 3, "events").stateBytes > 0) shouldBe true
     (rec(inc, 6, "events").versions > 1) shouldBe true
@@ -379,14 +385,20 @@ class CdpBenchTest extends UniTest:
     val dir   = Paths.get("target", "cdp-bench", runId, "tiny-parquet")
     Files.createDirectories(dir.resolve("truth"))
     withArm(s"${runId}-convert") { a =>
-      Seq("customers", "attribute_updates", "snapshot_events", "stream_events", "truth/identities")
-        .foreach { t =>
-          // Relative paths resolve against the arm's work folder
-          a.execute(
-            s"from '${Paths.get(tinyRun.dataDir, s"${t}.csv").toAbsolutePath}' save to '${dir
-                .toAbsolutePath}/${t}.parquet'"
-          )
-        }
+      Seq(
+        "customers",
+        "attribute_updates",
+        "deletion_requests",
+        "snapshot_events",
+        "stream_events",
+        "truth/identities"
+      ).foreach { t =>
+        // Relative paths resolve against the arm's work folder
+        a.execute(
+          s"from '${Paths.get(tinyRun.dataDir, s"${t}.csv").toAbsolutePath}' save to '${dir
+              .toAbsolutePath}/${t}.parquet'"
+        )
+      }
     }
     // A Parquet folder needs a manifest naming the fixture
     intercept[WvletLangException] {
@@ -402,10 +414,15 @@ class CdpBenchTest extends UniTest:
     val runId = newRunId("unsubscribe")
     val dir   = Paths.get("target", "cdp-bench", runId, "tiny-unsubscribe")
     Files.createDirectories(dir.resolve("truth"))
-    Seq("customers.csv", "attribute_updates.csv", "snapshot_events.csv", "truth/identities.csv")
-      .foreach { f =>
-        Files.copy(Paths.get(tinyRun.dataDir, f), dir.resolve(f))
-      }
+    Seq(
+      "customers.csv",
+      "attribute_updates.csv",
+      "deletion_requests.csv",
+      "snapshot_events.csv",
+      "truth/identities.csv"
+    ).foreach { f =>
+      Files.copy(Paths.get(tinyRun.dataDir, f), dir.resolve(f))
+    }
     Files.writeString(
       dir.resolve("stream_events.csv"),
       Files.readString(Paths.get(tinyRun.dataDir, "stream_events.csv")) +
@@ -447,10 +464,15 @@ class CdpBenchTest extends UniTest:
     val runId = newRunId("goal")
     val dir   = Paths.get("target", "cdp-bench", runId, "tiny-goal")
     Files.createDirectories(dir.resolve("truth"))
-    Seq("customers.csv", "attribute_updates.csv", "snapshot_events.csv", "truth/identities.csv")
-      .foreach { f =>
-        Files.copy(Paths.get(tinyRun.dataDir, f), dir.resolve(f))
-      }
+    Seq(
+      "customers.csv",
+      "attribute_updates.csv",
+      "deletion_requests.csv",
+      "snapshot_events.csv",
+      "truth/identities.csv"
+    ).foreach { f =>
+      Files.copy(Paths.get(tinyRun.dataDir, f), dir.resolve(f))
+    }
     Files.writeString(
       dir.resolve("stream_events.csv"),
       Files.readString(Paths.get(tinyRun.dataDir, "stream_events.csv")) +
@@ -489,10 +511,142 @@ class CdpBenchTest extends UniTest:
     }
   }
 
+  // A copy of the tiny fixture under target/ with some files replaced or extended
+  private def variant(runId: String, name: String, replace: Map[String, String]): CdpRun =
+    val dir = Paths.get("target", "cdp-bench", runId, name)
+    Files.createDirectories(dir.resolve("truth"))
+    Seq(
+      "customers.csv",
+      "attribute_updates.csv",
+      "deletion_requests.csv",
+      "snapshot_events.csv",
+      "stream_events.csv",
+      "truth/identities.csv"
+    ).foreach { f =>
+      replace.get(f) match
+        case Some(text) =>
+          Files.writeString(dir.resolve(f), text)
+        case None =>
+          Files.copy(Paths.get(tinyRun.dataDir, f), dir.resolve(f))
+    }
+    Files.writeString(dir.resolve("manifest.json"), s"""{ "fixture_id": "cdp-bench-${name}" }""")
+    tinyRun.withDataDir(dir.toString).withFixtureId(s"cdp-bench-${name}")
+
+  // Run every epoch of `run` in each strategy, checking that they agree with the first and that
+  // the first agrees with the oracle after every epoch
+  private def runAgreeing(runId: String, run: CdpRun, strategies: Seq[CdpStrategy])(
+      check: (CdpEpoch, CdpBenchArm) => Unit
+  ): Unit =
+    val arms   = strategies.map(s => CdpBenchArm(s, newDbPath(runId, s.name), run))
+    val oracle = CdpOracle(run)
+    try
+      arms.foreach(_.init())
+      run
+        .clock
+        .foreach { e =>
+          arms.foreach { a =>
+            a.offer(e)
+            a.prep(e)
+            a.journey(e)
+          }
+          val refOutputs = assertAgree(arms.head, arms.tail, e)
+          oracle.epoch(e)
+          CdpOracle.assertAgree(arms.head.arm, refOutputs, oracle, e)
+          check(e, arms.head)
+        }
+    finally
+      arms.foreach(_.close())
+      oracle.close()
+
+  private def read(f: String): String = Files.readString(Paths.get(tinyRun.dataDir, f))
+
+  test("erase a customer's records up to its request and keep later ones") {
+    // c005 asks for erasure at 11:25 (epoch 5), instead of c003 at 11:45. That erases its CRM record,
+    // its events up to then (e005, e113, e108, e109), and the anonymous cart e112 of a-e5c3, the
+    // device it logged in on. A retry of e109 at 11:40 (epoch 6) is a later record: it comes back
+    // as c005's only event, now a customer without a CRM record, on a-e5c3
+    val runId = newRunId("erasure")
+    val run   = variant(
+      runId,
+      "tiny-erasure",
+      Map(
+        "deletion_requests.csv" -> "customer_id,received_at\nc005,2026-03-02 11:25:00\n",
+        "stream_events.csv"     -> (
+          read("stream_events.csv") +
+            "e109,a-e5c3,c005,s-0108,web,purchase,sku-5120,35.90,EUR,2026-03-02 11:20:27," +
+            "2026-03-02 11:40:00\n"
+        )
+      )
+    )
+    runAgreeing(runId, run, Seq(CdpStrategy.L0, CdpStrategy.L1, CdpStrategy.L1Retract)) {
+      (e, ref) =>
+        def keys = components(ref).filter(_.head == "c:c005")
+        if e.epoch == 4 then
+          // c005 is in both journeys and, with its 10:50 cart, in the cart window
+          journeyState(ref).map(_.head) shouldContain "c005"
+          cartWindow(ref).map(_(1)) shouldContain "c005"
+        if e.epoch == 5 then
+          keys shouldBe Seq.empty
+          profiles(ref).map(_.head) shouldNotContain "c:c005"
+          events(ref).map(_.head).filter(Set("e005", "e108", "e109", "e112", "e113")) shouldBe
+            Seq.empty
+          cartWindow(ref).map(_(1)) shouldNotContain "c005"
+          journeyState(ref).map(_.head) shouldNotContain "c005"
+          recoveryState(ref).map(_.head) shouldNotContain "c005"
+          ref.stats(e).toMap.apply("erased_customers") shouldBe 1L
+        if e.epoch == 6 then
+          keys shouldBe Seq(Seq("c:c005", "c:c005 d:a-e5c3"))
+          profiles(ref).filter(_.head == "c:c005") shouldBe
+            Seq(Seq("c:c005", "c005", "null", "null", "null", "null", "null", "null"))
+          profileEvents(ref).filter(_(1) == "c:c005") shouldBe
+            Seq(Seq("orders", "c:c005", "e109"), Seq("web", "c:c005", "e109"))
+          audienceMembers(ref).filter(_(1) == "c:c005") shouldBe Seq(Seq("purchased", "c:c005"))
+    }
+  }
+
+  test("pick attribute values by the merge policy") {
+    // One more update: c005 recorded `lapsing` on 2026-02-01, before its CRM record (2026-03-01),
+    // arriving at 09:10. With c004's late, older `lapsing` (arrival 11:40), the policies differ at
+    // 12:00: by event time c005 is `new` and c004 `active`; by arrival both are `lapsing`; by
+    // source priority c005 is `lapsing` and c004 `active`
+    val expected = Map(
+      "event_time"      -> ("active", "new"),
+      "arrival"         -> ("lapsing", "lapsing"),
+      "source_priority" -> ("active", "lapsing")
+    )
+    CdpRun
+      .mergePolicies
+      .foreach { policy =>
+        val runId = newRunId(s"merge-${policy}")
+        val run   = variant(
+          runId,
+          s"tiny-merge-${policy}",
+          Map(
+            "attribute_updates.csv" -> (
+              read("attribute_updates.csv") +
+                "c005,lapsing,,,2026-02-01 00:00:00,2026-03-02 09:10:00\n"
+            )
+          )
+        ).withMergePolicy(policy)
+        runAgreeing(runId, run, Seq(CdpStrategy.L0, CdpStrategy.L1)) { (e, ref) =>
+          if e.epoch == 6 then
+            val (c004, c005)             = expected(policy)
+            def stage(p: String): String = profiles(ref).find(_.head == p).get(4)
+            (stage("c:c004"), stage("c:c005")) shouldBe (c004, c005)
+            // c004's email opt-in comes from its 11:20 update under every policy
+            profiles(ref).find(_.head == "c:c004").get(7) shouldBe
+              epochSec("2026-03-02 11:20:00").toString
+            val reachable = audienceMembers(ref).filter(_.head == "email_reachable").map(_(1))
+            reachable.contains("c:c004") shouldBe (c004 == "active")
+            reachable.contains("c:c005") shouldBe (c005 == "new")
+        }
+      }
+  }
+
   test("evaluate audience rules given as data, the same in L0 and L1") {
     // The base audiences plus one audience per rule shape, with members derived by hand for the
-    // last epoch (cutoff 12:00) from expected/profiles.csv, profile_events.csv, and
-    // profile_attributes_computed.csv
+    // last epoch (cutoff 12:00, after c003's erasure left c007 as profile c:c007) from
+    // expected/profiles.csv, profile_events.csv, and profile_attributes_computed.csv
     val w     = 60 * 60L
     val extra = Seq(
       // An Or of two groups: country JP, or country DE and lifecycle new
@@ -559,12 +713,12 @@ class CdpBenchTest extends UniTest:
         audienceMembers(ref).filterNot(m => base.contains(m.head)) shouldBe
           Seq(
             Seq("big_spender", "c:c001"),
-            Seq("big_spender", "c:c003"),
             Seq("fan_2210", "c:c004"),
-            Seq("jp_or_de_new", "c:c003"),
             Seq("jp_or_de_new", "c:c004"),
             Seq("jp_or_de_new", "c:c005"),
+            Seq("jp_or_de_new", "c:c007"),
             Seq("reachable_no_order", "c:c004"),
+            Seq("reachable_no_order", "c:c007"),
             Seq("recent_buyer", "c:c005"),
             Seq("web_elsewhere", "c:c001"),
             Seq("web_three", "c:c001"),
@@ -735,7 +889,11 @@ class CdpBenchTest extends UniTest:
 
       // The retried block commits each intent of the epoch once, in both journeys
       inc.journey(e4) shouldBe vPrep + 1
-      intents(inc) shouldBe readCsv("tiny/expected/intents.csv")._2.filter(_.head.toInt <= 4)
+      // c003's reminder of epoch 3 is still there: its erasure comes in epoch 6
+      intents(inc) shouldBe
+        (Seq("3", "c003", "reminder") +: readCsv("tiny/expected/intents.csv")._2).filter(
+          _.head.toInt <= 4
+        )
       recoveryIntents(inc) shouldBe
         readCsv("tiny/expected/recovery_intents.csv")._2.filter(_.head.toInt <= 4)
       Seq(intents(inc), recoveryIntents(inc)).foreach { rows =>

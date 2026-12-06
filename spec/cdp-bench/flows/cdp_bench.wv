@@ -31,6 +31,12 @@ flow cdp_init = {
         received_at.to_timestamp.to_unixtime as arrival_sec
   stage empty_attribute_landing = from attribute_norm
     | where false
+  stage deletion_norm = from cdp.main.raw_deletion_requests
+    | select customer_id, received_at.to_timestamp.to_unixtime as arrival_sec
+  stage empty_deletion_landing = from deletion_norm
+    | where false
+  stage empty_erasures = from [['', 0]] as t(customer_id, erased_sec)
+    | where false
   stage empty_state = from [['', '', 0, 0, 0, 0]]
       as t(customer_id, state, entered_sec, wait_until_sec, exited_sec, goal_sec)
     | where false
@@ -55,6 +61,9 @@ flow cdp_init = {
   stage save_landing = from empty_landing save to cdp.main.landing
   stage save_attribute_source = from attribute_norm save to cdp.main.attribute_source
   stage save_attribute_landing = from empty_attribute_landing save to cdp.main.attribute_landing
+  stage save_deletion_source = from deletion_norm save to cdp.main.deletion_source
+  stage save_deletion_landing = from empty_deletion_landing save to cdp.main.deletion_landing
+  stage save_erasures = from empty_erasures save to cdp.main.erasures
   stage save_state = from empty_state save to cdp.main.journey_state
   stage save_recovery = from empty_recovery save to cdp.main.recovery_state
   stage save_intents = from empty_intents save to cdp.main.intents
@@ -65,8 +74,9 @@ flow cdp_init = {
   stage save_changes = from empty_changes save to cdp.main.audience_changes
 }
 
--- The source simulator: events and attribute updates arriving in (prev_cutoff, cutoff] land in the
--- landing tables. This is the upstream system writing, not a benchmark step.
+-- The source simulator: events, attribute updates, and deletion requests arriving in
+-- (prev_cutoff, cutoff] land in the landing tables. This is the upstream system writing, not a
+-- benchmark step.
 flow cdp_offer(prev_cutoff: long, cutoff: long) = {
   stage arrivals = from cdp.main.source_stream
     | where arrival_sec > prev_cutoff and arrival_sec <= cutoff
@@ -74,24 +84,100 @@ flow cdp_offer(prev_cutoff: long, cutoff: long) = {
   stage attribute_arrivals = from cdp.main.attribute_source
     | where arrival_sec > prev_cutoff and arrival_sec <= cutoff
   stage land_attributes = from attribute_arrivals append to cdp.main.attribute_landing
+  stage deletion_arrivals = from cdp.main.deletion_source
+    | where arrival_sec > prev_cutoff and arrival_sec <= cutoff
+  stage land_deletions = from deletion_arrivals append to cdp.main.deletion_landing
+}
+
+-- ---------------------------------------------------------------------------------------------
+-- Erasure: a customer's first deletion request, received at erased_sec, erases the records
+-- received at or before it: its CRM record, its attribute updates, its event deliveries, and the
+-- anonymous deliveries of the devices it was seen on in those deliveries. Later records are kept.
+-- Every strategy runs cdp_erasure first; inputs stay as they are, and readers leave the erased
+-- records out by the erasures ledger.
+-- ---------------------------------------------------------------------------------------------
+
+-- The epoch's erasures (batch_erasures), added to the ledger of every erasure so far (erasures)
+flow cdp_erasure(prev_cutoff: long, cutoff: long) = {
+  stage requests = from cdp.main.deletion_landing
+    | where arrival_sec > prev_cutoff and arrival_sec <= cutoff
+    | group by customer_id
+    | agg arrival_sec.min as erased_sec
+  stage prior = from cdp.main.erasures
+  stage first_requests = from requests as q
+    | left join prior as p on q.customer_id = p.customer_id
+    | where p.customer_id is null
+    | select q.customer_id, q.erased_sec
+  stage publish_batch = from first_requests save to cdp.main.batch_erasures
+  stage publish_ledger = from first_requests append to cdp.main.erasures
+}
+
+-- The CRM records no erasure removed
+model cdp_crm = {
+  from cdp.main.customers as c
+  | left join cdp.main.erasures as x on c.customer_id = x.customer_id
+  | where x.customer_id is null
+  | select c.customer_id, c.email, c.phone, c.country, c.time_zone, c.signup_channel,
+      c.lifecycle_stage, c.email_opt_in, c.push_opt_in, c.created_at
+}
+
+-- The landed attribute updates no erasure removed
+model cdp_attribute_updates = {
+  from cdp.main.attribute_landing as u
+  | left join cdp.main.erasures as x on u.customer_id = x.customer_id
+  | where x.customer_id is null or u.arrival_sec > x.erased_sec
+  | select u.customer_id, u.lifecycle_stage, u.email_opt_in, u.push_opt_in, u.attr_sec,
+      u.arrival_sec
 }
 
 -- ---------------------------------------------------------------------------------------------
 -- Events: the shared deduplicated event table, and the events the epoch accepted
 -- ---------------------------------------------------------------------------------------------
 
--- L1: dedupe the epoch's arrivals against accepted events with a key lookup and append only the
--- new events
+-- L1: drop the epoch's erased deliveries, dedupe the rest against the accepted events that
+-- survive with a key lookup, and add only the new events. Erased accepted events are removed and
+-- recorded in batch_erased_events for the maintained tables downstream
 flow cdp_events_incremental(epoch: int, prev_cutoff: long, cutoff: long) = {
+  stage erasing = from cdp.main.batch_erasures
   stage batch = from cdp.main.landing
     | where arrival_sec > prev_cutoff and arrival_sec <= cutoff
-  stage batch_distinct = from batch
+  -- The devices the epoch's erased customers were seen on up to their requests: accepted events
+  -- keep their first delivery's arrival, so they stand for every delivery of the event
+  stage seen_with = from cdp.main.events as e
+    | join erasing as x on e.customer_id = x.customer_id
+    | where e.anonymous_id is not null and e.arrival_sec <= x.erased_sec
+    | select e.anonymous_id, x.erased_sec
+    concat {
+      from batch as b
+      | join erasing as x on b.customer_id = x.customer_id
+      | where b.anonymous_id is not null and b.arrival_sec <= x.erased_sec
+      | select b.anonymous_id, x.erased_sec
+    }
+  stage erased_devices = from seen_with
+    | group by anonymous_id
+    | agg erased_sec.max as erased_sec
+  stage erased = from cdp.main.events as e
+    | left join erasing as x on e.customer_id = x.customer_id
+    | left join erased_devices as v on e.anonymous_id = v.anonymous_id
+    | where (x.customer_id is not null and e.arrival_sec <= x.erased_sec)
+        or (e.customer_id is null and v.anonymous_id is not null and e.arrival_sec <= v.erased_sec)
+    | select e.event_id, e.anonymous_id, e.customer_id, e.event_type, e.event_sec
+  stage kept_batch = from batch as b
+    | left join erasing as x on b.customer_id = x.customer_id
+    | left join erased_devices as v on b.anonymous_id = v.anonymous_id
+    | where (x.customer_id is null or b.arrival_sec > x.erased_sec)
+        and (b.customer_id is not null or v.anonymous_id is null or b.arrival_sec > v.erased_sec)
+    | select b.event_id, b.anonymous_id, b.customer_id, b.session_id, b.source, b.event_type,
+        b.product_id, b.amount, b.currency, b.event_sec, b.arrival_sec
+  stage batch_distinct = from kept_batch
     | group by event_id, anonymous_id, customer_id, session_id, source, event_type, product_id,
         amount, currency, event_sec
     | agg arrival_sec.min as arrival_sec
-  -- Accepted events with an id of this batch: a key lookup, not a scan of the history
+  -- Surviving accepted events with an id of this batch: a key lookup, not a scan of the history
   stage known = from cdp.main.events as e
     | join batch_distinct as b on e.event_id = b.event_id
+    | left join erased as r on e.event_id = r.event_id
+    | where r.event_id is null
     | select e.event_id
   stage accepted = from batch_distinct as b
     | left join known as k on b.event_id = k.event_id
@@ -99,29 +185,65 @@ flow cdp_events_incremental(epoch: int, prev_cutoff: long, cutoff: long) = {
     | select b.event_id, b.anonymous_id, b.customer_id, b.session_id, b.source, b.event_type,
         b.product_id, b.amount, b.currency, b.event_sec, b.arrival_sec,
         epoch as sealed_epoch, b.event_sec <= prev_cutoff as is_late
-  stage publish_events = from accepted
-    append to cdp.main.events
+  stage kept_events = from cdp.main.events as e
+    | left join erased as r on e.event_id = r.event_id
+    | where r.event_id is null
+    | select e.event_id, e.anonymous_id, e.customer_id, e.session_id, e.source, e.event_type,
+        e.product_id, e.amount, e.currency, e.event_sec, e.arrival_sec, e.sealed_epoch, e.is_late
+  stage next_events = merge kept_events, accepted
+  stage publish_events = from next_events
+    save to cdp.main.events
     depends on known
   stage publish_batch = from accepted save to cdp.main.batch_accepted
+  stage publish_erased = from erased save to cdp.main.batch_erased_events
 }
 
--- L0: rebuild the events from the snapshot and every arrival sealed so far
+-- L0: rebuild the events from the snapshot and every arrival sealed so far, leaving out the
+-- erased deliveries
 flow cdp_events_full(epoch: int, prev_cutoff: long, cutoff: long) = {
+  stage erasures = from cdp.main.erasures
   stage arrivals = from cdp.main.landing
     | where arrival_sec <= cutoff
-  stage first_arrivals = from arrivals
+  stage deliveries = from cdp.main.snapshot_events
+    | select anonymous_id, customer_id, arrival_sec
+    concat {
+      from arrivals
+      | select anonymous_id, customer_id, arrival_sec
+    }
+  -- The devices each erased customer was seen on up to its request
+  stage erased_devices = from deliveries as d
+    | join erasures as x on d.customer_id = x.customer_id
+    | where d.anonymous_id is not null and d.arrival_sec <= x.erased_sec
+    | select d.anonymous_id, x.erased_sec
+    | group by anonymous_id
+    | agg erased_sec.max as erased_sec
+  stage kept_arrivals = from arrivals as a
+    | left join erasures as x on a.customer_id = x.customer_id
+    | left join erased_devices as v on a.anonymous_id = v.anonymous_id
+    | where (x.customer_id is null or a.arrival_sec > x.erased_sec)
+        and (a.customer_id is not null or v.anonymous_id is null or a.arrival_sec > v.erased_sec)
+    | select a.event_id, a.anonymous_id, a.customer_id, a.session_id, a.source, a.event_type,
+        a.product_id, a.amount, a.currency, a.event_sec, a.arrival_sec
+  stage kept_snapshot = from cdp.main.snapshot_events as s
+    | left join erasures as x on s.customer_id = x.customer_id
+    | left join erased_devices as v on s.anonymous_id = v.anonymous_id
+    | where (x.customer_id is null or s.arrival_sec > x.erased_sec)
+        and (s.customer_id is not null or v.anonymous_id is null or s.arrival_sec > v.erased_sec)
+    | select s.event_id, s.anonymous_id, s.customer_id, s.session_id, s.source, s.event_type,
+        s.product_id, s.amount, s.currency, s.event_sec, s.arrival_sec
+  stage first_arrivals = from kept_arrivals
     | group by event_id, anonymous_id, customer_id, session_id, source, event_type, product_id,
         amount, currency, event_sec
     | agg arrival_sec.min as arrival_sec
   stage stream_accepted = from first_arrivals as a
     | join cdp.main.clock as c
       on a.arrival_sec > c.prev_cutoff_sec and a.arrival_sec <= c.cutoff_sec
-    | left join cdp.main.snapshot_events as s on a.event_id = s.event_id
+    | left join kept_snapshot as s on a.event_id = s.event_id
     | where s.event_id is null
     | select a.event_id, a.anonymous_id, a.customer_id, a.session_id, a.source, a.event_type,
         a.product_id, a.amount, a.currency, a.event_sec, a.arrival_sec,
         c.epoch as sealed_epoch, a.event_sec <= c.prev_cutoff_sec as is_late
-  stage snapshot = from cdp.main.snapshot_events
+  stage snapshot = from kept_snapshot
     | select event_id, anonymous_id, customer_id, session_id, source, event_type, product_id,
         amount, currency, event_sec, arrival_sec, 0 as sealed_epoch, false as is_late
   stage all_events = merge snapshot, stream_accepted
@@ -140,22 +262,22 @@ flow cdp_events_full(epoch: int, prev_cutoff: long, cutoff: long) = {
 -- ---------------------------------------------------------------------------------------------
 
 model cdp_identity_nodes = {
-  from cdp.main.customers
+  from cdp_crm
   | select 'customer_id' as key_type, customer_id as key_value, 'c:' + customer_id as node
   concat {
-    from cdp.main.customers
+    from cdp_crm
     | where email is not null
     | select distinct 'email' as key_type, email as key_value, 'e:' + email as node
   }
   concat {
-    from cdp.main.customers
+    from cdp_crm
     | where phone is not null
     | select distinct 'phone' as key_type, phone as key_value, 'p:' + phone as node
   }
   -- Customers seen in events but missing from the CRM
   concat {
     from cdp.main.events as e
-    | left join cdp.main.customers as c on e.customer_id = c.customer_id
+    | left join cdp_crm as c on e.customer_id = c.customer_id
     | where e.customer_id is not null and c.customer_id is null
     | select distinct 'customer_id' as key_type, e.customer_id as key_value,
         'c:' + e.customer_id as node
@@ -170,11 +292,11 @@ model cdp_identity_nodes = {
 
 -- Both directions of every edge
 model cdp_identity_edges = {
-  from cdp.main.customers
+  from cdp_crm
   | where email is not null
   | select 'c:' + customer_id as src, 'e:' + email as dst
   concat {
-    from cdp.main.customers
+    from cdp_crm
     | where phone is not null
     | select 'c:' + customer_id as src, 'p:' + phone as dst
   }
@@ -189,12 +311,12 @@ model cdp_identity_edges = {
     | select distinct 'c:' + customer_id as src, 'd:' + anonymous_id as dst
   }
   concat {
-    from cdp.main.customers
+    from cdp_crm
     | where email is not null
     | select 'e:' + email as src, 'c:' + customer_id as dst
   }
   concat {
-    from cdp.main.customers
+    from cdp_crm
     | where phone is not null
     | select 'p:' + phone as src, 'c:' + customer_id as dst
   }
@@ -242,11 +364,134 @@ flow cdp_identity_full = {
   stage publish_conflicts = from conflicts save to cdp.main.identity_conflicts
 }
 
--- L1: only the components touched by the epoch's new device links change. Propagate over a graph
--- whose nodes are the touched components, then relabel their keys.
+-- L1: erasure first rebuilds the prior components that held a node of an erased customer or event
+-- from their surviving records (a component can lose nodes, split, or be renamed); then only the
+-- components touched by the epoch's new device links change: propagate over a graph whose nodes
+-- are the touched components, and relabel their keys. identity_changes lists the nodes whose
+-- component changed, and identity_rebuilt the rebuilt components and the profiles they became.
 flow cdp_identity_incremental = {
   stage prior = from cdp.main.identity_map
   stage batch = from cdp.main.batch_accepted
+  stage erased_nodes = from cdp.main.batch_erasures
+    | select 'c:' + customer_id as node
+    concat {
+      from cdp.main.batch_erased_events
+      | select if customer_id is null then 'd:' + anonymous_id else 'c:' + customer_id as node
+    }
+  stage rebuilt_ids = from erased_nodes as e
+    | join prior as p on e.node = p.node
+    | select distinct p.component_id
+  stage rebuilt_nodes = from prior as p
+    | join rebuilt_ids as r on p.component_id = r.component_id
+    | select p.key_type, p.key_value, p.node, p.component_id as old_component_id
+  stage rebuilt_customers = from rebuilt_nodes
+    | where key_type = 'customer_id'
+    | select key_value as customer_id
+  stage rebuilt_devices = from rebuilt_nodes
+    | where key_type = 'anonymous_id'
+    | select key_value as anonymous_id
+  -- The surviving records of the rebuilt nodes: CRM records and accepted events
+  stage rebuilt_crm = from cdp_crm as c
+    | join rebuilt_customers as r on c.customer_id = r.customer_id
+    | select c.customer_id, c.email, c.phone
+  stage rebuilt_links = from cdp.main.events as e
+    | join rebuilt_customers as r on e.customer_id = r.customer_id
+    | select e.anonymous_id, e.customer_id
+    concat {
+      from cdp.main.events as e
+      | join rebuilt_devices as r on e.anonymous_id = r.anonymous_id
+      | select e.anonymous_id, e.customer_id
+    }
+  stage live_nodes = from rebuilt_crm
+    | select 'c:' + customer_id as node
+    concat {
+      from rebuilt_crm
+      | where email is not null
+      | select 'e:' + email as node
+    }
+    concat {
+      from rebuilt_crm
+      | where phone is not null
+      | select 'p:' + phone as node
+    }
+    concat {
+      from rebuilt_links
+      | where customer_id is not null
+      | select 'c:' + customer_id as node
+    }
+    concat {
+      from rebuilt_links
+      | where anonymous_id is not null
+      | select 'd:' + anonymous_id as node
+    }
+    | select distinct node
+  stage surviving = from rebuilt_nodes as n
+    | join live_nodes as l on n.node = l.node
+    | select n.key_type, n.key_value, n.node, n.old_component_id
+  -- Edges among the surviving nodes; the epoch's links to other components are merged below
+  stage rebuilt_links_one_way = from rebuilt_crm
+    | where email is not null
+    | select 'c:' + customer_id as src, 'e:' + email as dst
+    concat {
+      from rebuilt_crm
+      | where phone is not null
+      | select 'c:' + customer_id as src, 'p:' + phone as dst
+    }
+    concat {
+      from rebuilt_links
+      | where anonymous_id is not null and customer_id is not null
+      | select distinct 'd:' + anonymous_id as src, 'c:' + customer_id as dst
+    }
+  stage rebuilt_one_way = from rebuilt_links_one_way as e
+    | join surviving as a on e.src = a.node
+    | join surviving as b on e.dst = b.node
+    | select e.src, e.dst
+  stage rebuilt_edges = from rebuilt_one_way
+    concat {
+      from rebuilt_one_way
+      | select dst as src, src as dst
+    }
+  stage r_label0 = from surviving
+    | select node, node as label
+  stage r_cand1 = from rebuilt_edges as e
+    | join r_label0 as l on e.dst = l.node
+    | select e.src as node, l.label
+  stage r_label1 = merge r_label0, r_cand1
+    | group by node
+    | agg label.min as label
+  stage r_cand2 = from rebuilt_edges as e
+    | join r_label1 as l on e.dst = l.node
+    | select e.src as node, l.label
+  stage r_label2 = merge r_label1, r_cand2
+    | group by node
+    | agg label.min as label
+  stage r_cand3 = from rebuilt_edges as e
+    | join r_label2 as l on e.dst = l.node
+    | select e.src as node, l.label
+  stage r_label3 = merge r_label2, r_cand3
+    | group by node
+    | agg label.min as label
+  stage r_cand4 = from rebuilt_edges as e
+    | join r_label3 as l on e.dst = l.node
+    | select e.src as node, l.label
+  stage r_label4 = merge r_label3, r_cand4
+    | group by node
+    | agg label.min as label
+  stage r_conflicts = from rebuilt_edges as e
+    | join r_label4 as a on e.src = a.node
+    | join r_label4 as b on e.dst = b.node
+    | where a.label != b.label
+    | select e.src, e.dst
+  stage rebuilt = from surviving as n
+    | join r_label4 as l on n.node = l.node
+    | select n.key_type, n.key_value, n.node, n.old_component_id, l.label as component_id
+  stage kept_prior = from prior as p
+    | left join rebuilt_ids as r on p.component_id = r.component_id
+    | where r.component_id is null
+    | select p.key_type, p.key_value, p.node, p.component_id
+  stage rebuilt_map = from rebuilt
+    | select key_type, key_value, node, component_id
+  stage base_map = merge kept_prior, rebuilt_map
   stage seen_devices = from batch
     | where anonymous_id is not null
     | select distinct 'anonymous_id' as key_type, anonymous_id as key_value,
@@ -257,10 +502,10 @@ flow cdp_identity_incremental = {
         'c:' + customer_id as node
   stage seen_nodes = merge seen_devices, seen_customers
   stage new_nodes = from seen_nodes as s
-    | left join prior as p on s.node = p.node
+    | left join base_map as p on s.node = p.node
     | where p.node is null
     | select s.key_type, s.key_value, s.node, s.node as component_id
-  stage current_map = merge prior, new_nodes
+  stage current_map = merge base_map, new_nodes
   stage new_links = from batch
     | where anonymous_id is not null and customer_id is not null
     | select distinct 'd:' + anonymous_id as a, 'c:' + customer_id as b
@@ -299,23 +544,38 @@ flow cdp_identity_incremental = {
   stage label4 = merge label3, cand4
     | group by node
     | agg label.min as label
-  stage conflicts = from comp_edges as e
+  stage link_conflicts = from comp_edges as e
     | join label4 as a on e.src = a.node
     | join label4 as b on e.dst = b.node
     | where a.label != b.label
     | select e.src, e.dst
+  stage conflicts = merge r_conflicts, link_conflicts
   stage next_map = from current_map as m
     | left join label4 as l on m.component_id = l.node
     | select m.key_type, m.key_value, m.node,
         if l.label is null then m.component_id else l.label as component_id
   -- The nodes whose component the epoch changed, for the maintained profiles to re-key
   stage changes = from current_map as m
-    | join label4 as l on m.component_id = l.node
-    | where l.label != m.component_id
-    | select m.node, m.component_id as old_component_id, l.label as component_id
+    | left join label4 as l on m.component_id = l.node
+    | left join rebuilt as r on m.node = r.node
+    | where l.node is not null or r.node is not null
+    | select m.node, if r.node is null then m.component_id else r.old_component_id
+          as old_component_id,
+        if l.label is null then m.component_id else l.label as component_id
+    | where old_component_id != component_id
+  -- The rebuilt components and the profiles their surviving nodes ended in
+  stage rebuilt_profiles = from rebuilt_ids
+    | select component_id as profile_id
+    concat {
+      from rebuilt as r
+      | left join label4 as l on r.component_id = l.node
+      | select if l.label is null then r.component_id else l.label as profile_id
+    }
+    | select distinct profile_id
   stage publish_map = from next_map save to cdp.main.identity_map
   stage publish_conflicts = from conflicts save to cdp.main.identity_conflicts
   stage publish_changes = from changes save to cdp.main.identity_changes
+  stage publish_rebuilt = from rebuilt_profiles save to cdp.main.identity_rebuilt
 }
 
 -- ---------------------------------------------------------------------------------------------
@@ -357,7 +617,8 @@ flow cdp_profile_scope_full = {
 }
 
 -- L1 scope: the components of the epoch's event and attribute keys and of the nodes identity
--- re-keyed, and the components merged away (which assemble to nothing)
+-- re-keyed, the components merged away (which assemble to nothing), and the components erasure
+-- rebuilt with the profiles they became
 flow cdp_profile_scope_incremental(prev_cutoff: long, cutoff: long) = {
   stage changes = from cdp.main.identity_changes
   stage event_nodes = from cdp.main.batch_accepted
@@ -375,15 +636,21 @@ flow cdp_profile_scope_incremental(prev_cutoff: long, cutoff: long) = {
     | select distinct m.component_id as profile_id
   stage merged_away = from changes
     | select distinct old_component_id as profile_id
-  stage scope = merge affected, merged_away
+  stage rebuilt = from cdp.main.identity_rebuilt
+  stage scope = merge affected, merged_away, rebuilt
     | select distinct profile_id
   stage publish_scope = from scope save to cdp.main.profile_scope
 }
 
--- Rebuild the profiles of the scope that are live components: each attribute's latest value
--- across the attribute sources (the CRM, timed by created_at, and the attribute updates landed so
--- far, timed by updated_at), ignoring nulls. Only the scope's customers are read and unpivoted
-flow cdp_profiles_assemble = {
+-- Rebuild the profiles of the scope that are live components: each attribute's value across the
+-- attribute sources (the CRM records and the attribute updates landed so far that no erasure
+-- removed), ignoring nulls, picked by the merge policy:
+--   event_time:      the latest by event time (a CRM record's created_at, an update's updated_at)
+--   arrival:         the latest by arrival (an update's received_at; a CRM record at created_at)
+--   source_priority: an attribute update over the CRM, then the latest by event time
+-- Ties keep the greatest value, and email_opt_in_sec is the event time of the chosen value's
+-- record. Only the scope's customers are read and unpivoted
+flow cdp_profiles_assemble(merge_policy: string) = {
   stage scope_nodes = from cdp.main.profile_scope as s
     | join cdp.main.identity_map as m on m.component_id = s.profile_id
     | select s.profile_id, m.key_type, m.key_value
@@ -395,59 +662,71 @@ flow cdp_profiles_assemble = {
   stage customer_ids = from scope_customers
     | group by profile_id
     | agg customer_id.min as customer_id
-  stage crm = from cdp.main.customers as c
+  stage crm = from cdp_crm as c
     | join scope_customers as s on c.customer_id = s.customer_id
     | select s.profile_id, c.email, c.country, c.lifecycle_stage, c.email_opt_in, c.push_opt_in,
-        c.created_at.to_timestamp.to_unixtime as attr_sec
-  stage updates = from cdp.main.attribute_landing as u
+        c.created_at.to_timestamp.to_unixtime as attr_sec, c.created_at.to_timestamp.to_unixtime
+          as rank_sec
+  -- An update's rank: its arrival, or for source priority its event time above every CRM time
+  stage updates = from cdp_attribute_updates as u
     | join scope_customers as s on u.customer_id = s.customer_id
-    | select s.profile_id, u.lifecycle_stage, u.email_opt_in, u.push_opt_in, u.attr_sec
+    | select s.profile_id, u.lifecycle_stage, u.email_opt_in, u.push_opt_in, u.attr_sec,
+        if merge_policy = 'arrival' then u.arrival_sec
+        else if merge_policy = 'source_priority' then u.attr_sec + 10000000000
+        else u.attr_sec as rank_sec
   stage attrs = from crm
     | where email is not null
-    | select profile_id, 'email' as attribute, email as value, attr_sec
+    | select profile_id, 'email' as attribute, email as value, attr_sec, rank_sec
     concat {
       from crm
       | where country is not null
-      | select profile_id, 'country' as attribute, country as value, attr_sec
+      | select profile_id, 'country' as attribute, country as value, attr_sec, rank_sec
     }
     concat {
       from crm
       | where lifecycle_stage is not null
-      | select profile_id, 'lifecycle_stage' as attribute, lifecycle_stage as value, attr_sec
+      | select profile_id, 'lifecycle_stage' as attribute, lifecycle_stage as value, attr_sec,
+          rank_sec
     }
     concat {
       from crm
       | where email_opt_in is not null
-      | select profile_id, 'email_opt_in' as attribute, email_opt_in.to_string as value, attr_sec
+      | select profile_id, 'email_opt_in' as attribute, email_opt_in.to_string as value, attr_sec,
+          rank_sec
     }
     concat {
       from crm
       | where push_opt_in is not null
-      | select profile_id, 'push_opt_in' as attribute, push_opt_in.to_string as value, attr_sec
+      | select profile_id, 'push_opt_in' as attribute, push_opt_in.to_string as value, attr_sec,
+          rank_sec
     }
     concat {
       from updates
       | where lifecycle_stage is not null
-      | select profile_id, 'lifecycle_stage' as attribute, lifecycle_stage as value, attr_sec
+      | select profile_id, 'lifecycle_stage' as attribute, lifecycle_stage as value, attr_sec,
+          rank_sec
     }
     concat {
       from updates
       | where email_opt_in is not null
-      | select profile_id, 'email_opt_in' as attribute, email_opt_in.to_string as value, attr_sec
+      | select profile_id, 'email_opt_in' as attribute, email_opt_in.to_string as value, attr_sec,
+          rank_sec
     }
     concat {
       from updates
       | where push_opt_in is not null
-      | select profile_id, 'push_opt_in' as attribute, push_opt_in.to_string as value, attr_sec
+      | select profile_id, 'push_opt_in' as attribute, push_opt_in.to_string as value, attr_sec,
+          rank_sec
     }
-  stage latest_sec = from attrs
+  stage latest_rank = from attrs
     | group by profile_id, attribute
-    | agg attr_sec.max as attr_sec
-  -- Ties on time keep the greatest value, so every strategy picks the same one
-  stage latest = from attrs as a
-    | join latest_sec as l
-      on a.profile_id = l.profile_id and a.attribute = l.attribute and a.attr_sec = l.attr_sec
-    | select a.profile_id, a.attribute, a.value
+    | agg rank_sec.max as rank_sec
+  stage ranked = from attrs as a
+    | join latest_rank as l
+      on a.profile_id = l.profile_id and a.attribute = l.attribute and a.rank_sec = l.rank_sec
+    | select a.profile_id, a.attribute, a.value, a.attr_sec
+  -- Ties on rank keep the greatest value, so every strategy picks the same one
+  stage latest = from ranked
     | group by profile_id, attribute
     | agg value.max as value
   stage attr_email = from latest
@@ -460,8 +739,13 @@ flow cdp_profiles_assemble = {
     | where attribute = 'email_opt_in'
   stage attr_push_opt_in = from latest
     | where attribute = 'push_opt_in'
-  stage email_opt_in_time = from latest_sec
-    | where attribute = 'email_opt_in'
+  stage email_opt_in_time = from ranked as r
+    | join latest as l
+      on r.profile_id = l.profile_id and r.attribute = l.attribute and r.value = l.value
+    | where r.attribute = 'email_opt_in'
+    | select r.profile_id, r.attr_sec
+    | group by profile_id
+    | agg attr_sec.max as attr_sec
   stage profiles = from ids as i
     | left join customer_ids as c on i.profile_id = c.profile_id
     | left join attr_email as e on i.profile_id = e.profile_id
@@ -490,7 +774,8 @@ flow cdp_profiles_full = {
 }
 
 -- L1: keep the profiles outside the scope, replace the scope's with the assembled ones (dropping
--- the profiles merged away), re-key the profile events of re-keyed nodes, and add the epoch's
+-- the profiles merged away or erased), re-key the profile events of re-keyed nodes, drop the
+-- erased ones, and add the epoch's
 flow cdp_profiles_incremental = {
   stage changes = from cdp.main.identity_changes
   stage kept = from cdp.main.profiles as p
@@ -504,8 +789,12 @@ flow cdp_profiles_incremental = {
     | where customer_id is not null or anonymous_id is not null
     | select event_id, event_type, source, product_id, amount, currency, event_sec,
         if customer_id is null then 'd:' + anonymous_id else 'c:' + customer_id as node
+  stage erased = from cdp.main.batch_erased_events
+    | select event_id
   stage rekeyed = from cdp.main.profile_events as p
     | left join changes as c on p.node = c.node
+    | left join erased as x on p.event_id = x.event_id
+    | where x.event_id is null
     | select p.event_source, if c.node is null then p.profile_id else c.component_id as profile_id,
         p.node, p.event_id, p.event_type, p.product_id, p.amount, p.currency, p.event_sec
   stage new_events = from event_nodes as e
@@ -580,14 +869,19 @@ flow cdp_attribute_partials_full(cutoff: long) = {
 
 -- L1: all-time attributes keep their partials of every profile in attribute_state: the epoch's
 -- profile events add to them, and the rows of a profile merged away move to the profile that
--- absorbed it (its events moved there too). Windowed attributes are recomputed from profile
--- events. The scope is the profiles with an event this epoch, the profiles identity merged or
--- merged away, and the profiles with a profile event that crossed the edge of an attribute window
--- (event time in (prev_cutoff, cutoff], or in (prev_cutoff - w, cutoff - w] for a window w)
+-- absorbed it (its events moved there too). Partials can't lose events, so the profiles of
+-- components erasure rebuilt (identity_rebuilt) drop their rows and recompute them from their
+-- events. Windowed attributes are recomputed from profile events. The scope is the profiles with
+-- an event this epoch, the profiles identity merged, merged away, or rebuilt, and the profiles
+-- with a profile event that crossed the edge of an attribute window (event time in
+-- (prev_cutoff, cutoff], or in (prev_cutoff - w, cutoff - w] for a window w)
 flow cdp_attribute_partials_incremental(prev_cutoff: long, cutoff: long) = {
   stage defs = from cdp.main.computed_attribute_defs
-  stage moves = from cdp.main.identity_changes
-    | select distinct old_component_id, component_id
+  stage rebuilt = from cdp.main.identity_rebuilt
+  stage moves = from cdp.main.identity_changes as c
+    | left join rebuilt as r on c.old_component_id = r.profile_id
+    | where r.profile_id is null
+    | select distinct c.old_component_id, c.component_id
   stage new_events = from cdp.main.profile_events as p
     | join cdp.main.batch_accepted as b on p.event_id = b.event_id
     | select p.profile_id, p.event_source, p.event_id, p.event_type, p.product_id, p.amount,
@@ -615,12 +909,21 @@ flow cdp_attribute_partials_incremental(prev_cutoff: long, cutoff: long) = {
     | cross join edges as w
     | where e.event_sec > prev_cutoff - w.window_sec and e.event_sec <= cutoff - w.window_sec
     | select distinct e.profile_id
-  stage scope = merge touched, merged_away, crossed_edge
+  stage scope = merge touched, merged_away, crossed_edge, rebuilt
     | select distinct profile_id
-  -- The epoch's events feed the all-time attributes, the scope's events the windowed ones
-  stage new_rows = from new_events
-    | select profile_id, event_source, event_id, event_type, product_id, amount, currency,
-        event_sec, true as is_new
+  -- The epoch's events feed the all-time attributes, and so do all events of a rebuilt profile;
+  -- the scope's events feed the windowed ones
+  stage new_rows = from new_events as e
+    | left join rebuilt as r on e.profile_id = r.profile_id
+    | where r.profile_id is null
+    | select e.profile_id, e.event_source, e.event_id, e.event_type, e.product_id, e.amount,
+        e.currency, e.event_sec, true as is_new
+    concat {
+      from cdp.main.profile_events as p
+      | join rebuilt as r on p.profile_id = r.profile_id
+      | select p.profile_id, p.event_source, p.event_id, p.event_type, p.product_id, p.amount,
+          p.currency, p.event_sec, true as is_new
+    }
   -- Only events inside the longest window can count for a windowed attribute
   stage longest_window = from windows
     | agg window_sec.max as window_sec
@@ -665,11 +968,15 @@ flow cdp_attribute_partials_incremental(prev_cutoff: long, cutoff: long) = {
   stage windowed_partials = from grouped
     | where not is_new
     | select attribute, profile_id, key, n, total, first_sec, last_sec
-  stage prior_state = from cdp.main.attribute_state as s
+  stage moved_state = from cdp.main.attribute_state as s
     | left join moves as m on s.profile_id = m.old_component_id
     | select s.attribute,
         if m.old_component_id is null then s.profile_id else m.component_id as profile_id,
         s.key, s.n, s.total, s.first_sec, s.last_sec
+  stage prior_state = from moved_state as s
+    | left join rebuilt as r on s.profile_id = r.profile_id
+    | where r.profile_id is null
+    | select s.attribute, s.profile_id, s.key, s.n, s.total, s.first_sec, s.last_sec
   stage kept_state = from prior_state as s
     | left join touched as t on s.profile_id = t.profile_id
     | where t.profile_id is null
@@ -770,17 +1077,40 @@ flow cdp_window_scan(cutoff: long, window_sec: long) = {
   stage publish_window = from latest save to cdp.main.cart_window
 }
 
--- Retraction: upsert the epoch's carts into the maintained window, then retract keys whose
--- latest cart slid out of it
+-- Retraction: upsert the epoch's carts into the maintained window, recompute the keys whose carts
+-- erasure removed from the surviving events, then retract keys whose latest cart slid out of it
 flow cdp_window_retract(cutoff: long, window_sec: long) = {
-  stage prior = from cdp.main.cart_window
+  stage erased_keys = from cdp.main.batch_erased_events
+    | where event_type = 'add_to_cart'
+    | select distinct if customer_id is null then 'anonymous_id' else 'customer_id' as key_type,
+        if customer_id is null then anonymous_id else customer_id as key_value
+  stage prior = from cdp.main.cart_window as w
+    | left join erased_keys as k on w.key_type = k.key_type and w.key_value = k.key_value
+    | where k.key_value is null
+    | select w.key_type, w.key_value, w.last_sec
+  stage erased_customers = from erased_keys
+    | where key_type = 'customer_id'
+  stage erased_devices = from erased_keys
+    | where key_type = 'anonymous_id'
+  stage recomputed = from cdp.main.events as e
+    | join erased_customers as k on e.customer_id = k.key_value
+    | where e.event_type = 'add_to_cart' and e.event_sec > cutoff - window_sec
+        and e.event_sec <= cutoff
+    | select 'customer_id' as key_type, e.customer_id as key_value, e.event_sec as last_sec
+    concat {
+      from cdp.main.events as e
+      | join erased_devices as k on e.anonymous_id = k.key_value
+      | where e.customer_id is null and e.event_type = 'add_to_cart'
+          and e.event_sec > cutoff - window_sec and e.event_sec <= cutoff
+      | select 'anonymous_id' as key_type, e.anonymous_id as key_value, e.event_sec as last_sec
+    }
   stage new_carts = from cdp.main.batch_accepted
     | where event_type = 'add_to_cart' and event_sec > cutoff - window_sec and event_sec <= cutoff
         and (customer_id is not null or anonymous_id is not null)
     | select if customer_id is null then 'anonymous_id' else 'customer_id' as key_type,
         if customer_id is null then anonymous_id else customer_id as key_value,
         event_sec as last_sec
-  stage merged = merge prior, new_carts
+  stage merged = merge prior, new_carts, recomputed
     | group by key_type, key_value
     | agg last_sec.max as last_sec
   stage kept = from merged
@@ -840,8 +1170,9 @@ flow cdp_audience_scope_full = {
 }
 
 -- L1 scope: the profiles whose membership may have changed. A profile is affected when the epoch
--- accepted an event or an attribute update of one of its keys, identity moved one of its keys or
--- merged it away, its computed attributes were recomputed (attribute_scope), or one of its profile
+-- accepted an event or an attribute update of one of its keys, identity moved one of its keys,
+-- merged it away, or rebuilt its component after an erasure, its computed attributes were
+-- recomputed (attribute_scope), or one of its profile
 -- events crossed the edge of a rule window: entered it (event time in (prev_cutoff, cutoff]) or
 -- left it (in (prev_cutoff - w, cutoff - w]). The first epoch has no previous membership, so every
 -- profile is affected
@@ -882,7 +1213,9 @@ flow cdp_audience_scope_incremental(epoch: int, prev_cutoff: long, cutoff: long)
   -- The profiles whose computed attributes were recomputed, for computed conditions
   stage attribute_profiles = from cdp.main.attribute_scope
     | select profile_id
-  stage scope = merge touched_profiles, merged_away, crossed_edge, first_epoch, attribute_profiles
+  stage rebuilt = from cdp.main.identity_rebuilt
+  stage scope = merge touched_profiles, merged_away, crossed_edge, first_epoch, attribute_profiles,
+      rebuilt
     | select distinct profile_id
   stage publish_scope = from scope save to cdp.main.audience_scope
 }
@@ -1139,9 +1472,18 @@ model cdp_journey_exits(at_journey: string) = {
 -- the wait expires, stage 2 branches: a customer that reached the goal converts, otherwise it is
 -- reminded once (a mock activation intent). Customers enter once; leaving the entry audience
 -- doesn't remove a customer from the journey. A customer whose profile already has a customer in
--- the journey doesn't enter, so a merged person runs the journey once.
+-- the journey doesn't enter, so a merged person runs the journey once. The epoch's erased
+-- customers lose their state and intents first.
 flow cdp_journey(epoch: int, cutoff: long, wait_sec: long) = {
-  stage prior = from cdp.main.journey_state
+  stage erasing = from cdp.main.batch_erasures
+  stage prior = from cdp.main.journey_state as s
+    | left join erasing as x on s.customer_id = x.customer_id
+    | where x.customer_id is null
+    | select s.customer_id, s.state, s.entered_sec, s.wait_until_sec, s.exited_sec, s.goal_sec
+  stage prior_intents = from cdp.main.intents as i
+    | left join erasing as x on i.customer_id = x.customer_id
+    | where x.customer_id is null
+    | select i.epoch, i.customer_id, i.action
   stage goals = from cdp_journey_goals('reminder')
   stage checked = from prior as p
     | left join cdp.main.identity_map as m on m.node = 'c:' + p.customer_id
@@ -1168,8 +1510,9 @@ flow cdp_journey(epoch: int, cutoff: long, wait_sec: long) = {
   stage new_intents = from advanced
     | where state = 'reminded'
     | select epoch as epoch, customer_id, 'reminder' as action
+  stage next_intents = merge prior_intents, new_intents
   stage publish_state = from next_state save to cdp.main.journey_state
-  stage publish_intents = from new_intents append to cdp.main.intents
+  stage publish_intents = from next_intents save to cdp.main.intents
 }
 
 -- The cart-recovery journey: entry, goal, and exit audiences from cdp_journey_audiences.
@@ -1181,9 +1524,17 @@ flow cdp_journey(epoch: int, cutoff: long, wait_sec: long) = {
 -- journey's intents: one is `suppressed` when the customer was sent cap_count intents by either
 -- journey in (cutoff - cap_sec, cutoff]; the customer advances either way. The reminder journey's
 -- reminders count but aren't capped. Runs after cdp_journey, so the cap sees that journey's
--- intents of this epoch.
+-- intents of this epoch. The epoch's erased customers lose their state and intents first.
 flow cdp_recovery(epoch: int, cutoff: long, wait_sec: long, cap_sec: long, cap_count: long) = {
-  stage prior = from cdp.main.recovery_state
+  stage erasing = from cdp.main.batch_erasures
+  stage prior = from cdp.main.recovery_state as s
+    | left join erasing as x on s.customer_id = x.customer_id
+    | where x.customer_id is null
+    | select s.customer_id, s.state, s.entered_sec, s.next_sec, s.exited_sec
+  stage prior_intents = from cdp.main.recovery_intents as i
+    | left join erasing as x on i.customer_id = x.customer_id
+    | where x.customer_id is null
+    | select i.epoch, i.customer_id, i.action, i.status
   stage active = from prior
     | where state = 'waiting' or state = 'nudged'
   stage active_profiles = from active as a
@@ -1221,7 +1572,7 @@ flow cdp_recovery(epoch: int, cutoff: long, wait_sec: long, cap_sec: long, cap_c
     | join cdp.main.clock as k on i.epoch = k.epoch
     | where k.cutoff_sec > cutoff - cap_sec and k.cutoff_sec <= cutoff
     | select i.customer_id
-  stage recent_recovery = from cdp.main.recovery_intents as i
+  stage recent_recovery = from prior_intents as i
     | join cdp.main.clock as k on i.epoch = k.epoch
     | where i.status = 'sent' and k.cutoff_sec > cutoff - cap_sec and k.cutoff_sec <= cutoff
     | select i.customer_id
@@ -1246,8 +1597,9 @@ flow cdp_recovery(epoch: int, cutoff: long, wait_sec: long, cap_sec: long, cap_c
     | select a.customer_id, 'waiting' as state, cutoff as entered_sec,
         cutoff + wait_sec as next_sec, -1 as exited_sec
   stage next_state = merge untouched, exits, advanced, entered
+  stage next_intents = merge prior_intents, new_intents
   stage publish_state = from next_state save to cdp.main.recovery_state
-  stage publish_intents = from new_intents append to cdp.main.recovery_intents
+  stage publish_intents = from next_intents save to cdp.main.recovery_intents
 }
 
 -- ---------------------------------------------------------------------------------------------
@@ -1340,6 +1692,11 @@ model cdp_epoch_stats(at_epoch: int, at_cutoff: long) = {
     | group by status
     | agg _.count as value
     | select at_epoch as epoch, 'recovery_' + status as metric, value
+  }
+  concat {
+    from cdp.main.erasures
+    | agg _.count as value
+    | select at_epoch as epoch, 'erased_customers' as metric, value
   }
 }
 

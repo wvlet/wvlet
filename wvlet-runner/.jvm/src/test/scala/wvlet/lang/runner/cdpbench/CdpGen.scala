@@ -65,10 +65,14 @@ case class CdpAttributeUpdate(
     receivedSec: Long
 )
 
+/** A request to erase a customer's records, as a row of `deletion_requests` */
+case class CdpDeletionRequest(customerId: String, receivedSec: Long)
+
 /** The rows of a range of people, in person order */
 case class CdpRows(
     customers: IndexedSeq[CdpCustomer],
     updates: IndexedSeq[CdpAttributeUpdate],
+    deletions: IndexedSeq[CdpDeletionRequest],
     snapshot: IndexedSeq[CdpEvent],
     stream: IndexedSeq[CdpEvent],
     identities: IndexedSeq[CdpIdentity],
@@ -91,6 +95,8 @@ case class CdpRows(
   *   the share of events whose first delivery is held back a further `delaySec`
   * @param tailShare
   *   the share of events that arrive one to three days late, later than any policy window
+  * @param deletionRate
+  *   deletion requests per known customer and week of the horizon
   */
 case class CdpGenParams(
     scaleFactor: Double,
@@ -100,7 +106,8 @@ case class CdpGenParams(
     outOfOrderGroup: Int = 1,
     delayedShare: Double = CdpGen.DelayedShare,
     delaySec: Long = CdpGen.DelaySec,
-    tailShare: Double = CdpGen.TailShare
+    tailShare: Double = CdpGen.TailShare,
+    deletionRate: Double = CdpGen.DeletionRate
 ):
   require(scaleFactor > 0, s"scale factor must be positive: ${scaleFactor}")
   require(horizonDays > 0, s"horizon must be at least one day: ${horizonDays}")
@@ -108,6 +115,7 @@ case class CdpGenParams(
   require(delayedShare >= 0 && delayedShare <= 1, s"delayed share out of [0, 1]: ${delayedShare}")
   require(delaySec >= 0, s"delay must not be negative: ${delaySec}")
   require(tailShare >= 0 && tailShare <= 1, s"tail share out of [0, 1]: ${tailShare}")
+  require(deletionRate >= 0, s"deletion rate must not be negative: ${deletionRate}")
 
   def people: Long = math.max(1L, math.round(scaleFactor * CdpGen.PeoplePerScaleFactor))
 
@@ -119,7 +127,8 @@ case class CdpGenParams(
 
   /**
     * `cdp-bench-sf<n>-s<seed>`, with `-r<events per day>`, `-h<days>`, `-g<out-of-order group>`,
-    * `-d<delayed share>x<delay sec>`, and `-t<tail share>` when they aren't the defaults
+    * `-d<delayed share>x<delay sec>`, `-t<tail share>`, and `-x<deletion rate>` when they aren't
+    * the defaults
     */
   def fixtureId: String =
     def num(d: Double): String = java.math.BigDecimal.valueOf(d).stripTrailingZeros.toPlainString
@@ -144,7 +153,12 @@ case class CdpGenParams(
         ""
       else
         s"-t${num(tailShare)}"
-    s"cdp-bench-sf${scaleText}-s${seed}${rate}${h}${g}${d}${t}"
+    val x =
+      if deletionRate == CdpGen.DeletionRate then
+        ""
+      else
+        s"-x${num(deletionRate)}"
+    s"cdp-bench-sf${scaleText}-s${seed}${rate}${h}${g}${d}${t}${x}"
 
   def originSec: Long  = CdpGen.Origin.toEpochSecond(ZoneOffset.UTC)
   def horizonSec: Long = horizonDays * 86400L
@@ -164,6 +178,7 @@ case class CdpGenParams(
   def withDelayedShare(p: Double): CdpGenParams     = copy(delayedShare = p)
   def withDelaySec(sec: Long): CdpGenParams         = copy(delaySec = sec)
   def withTailShare(p: Double): CdpGenParams        = copy(tailShare = p)
+  def withDeletionRate(r: Double): CdpGenParams     = copy(deletionRate = r)
   def dataDirIn(root: String): java.nio.file.Path   = java
     .nio
     .file
@@ -235,6 +250,7 @@ class CdpGen(val params: CdpGenParams):
     CdpRows(
       out.customers.toIndexedSeq,
       out.updates.toIndexedSeq,
+      out.deletions.toIndexedSeq,
       out.snapshot.toIndexedSeq,
       out.stream.toIndexedSeq,
       out.identities.toIndexedSeq,
@@ -249,6 +265,7 @@ class CdpGen(val params: CdpGenParams):
   private class Out:
     val customers  = ArrayBuffer.empty[CdpCustomer]
     val updates    = ArrayBuffer.empty[CdpAttributeUpdate]
+    val deletions  = ArrayBuffer.empty[CdpDeletionRequest]
     val snapshot   = ArrayBuffer.empty[CdpEvent]
     val stream     = ArrayBuffer.empty[CdpEvent]
     val identities = ArrayBuffer.empty[CdpIdentity]
@@ -770,6 +787,10 @@ class CdpGen(val params: CdpGenParams):
         signup,
         unsubscribes.toSeq
       )
+      // A deletion request draws from its own stream, so its rate moves no other value
+      val del = CdpRandom.forKey(params.seed, 10, p)
+      if del.bernoulli(math.min(1.0, params.deletionRate * params.horizonDays / 7.0)) then
+        out.deletions += CdpDeletionRequest(customerId, origin + del.nextLong(params.horizonSec))
     end if
     // Truth keys: every device of the person (a household member may use one it never does) and the
     // cookies it churned to. A junk value or a shared or recycled key keeps its first owner, or none
@@ -1131,6 +1152,7 @@ object CdpGen:
 
   // Attribute updates (assumptions)
   val AttributeUpdatesPerWeek: Double       = 0.05
+  val DeletionRate: Double                  = 0.001
   val UpdateKindWeights: IndexedSeq[Double] = IndexedSeq(0.4, 0.3, 0.3) // email, push, stage
   val LateUpdateShare: Double               = 0.1
   val CrmTieRate: Double                    = 0.005

@@ -38,7 +38,7 @@ epoch,component_id,keys
 5,c:c006,c:c006 d:a-0f6b p:+49-30-5550-0106
 6,c:c001,c:c001 d:a-9d41 e:c001@example.com p:+1-202-555-0101
 6,c:c002,c:c002 d:a-3b7e e:c002@example.com p:+1-415-555-0102
-6,c:c003,c:c003 c:c007 d:a-c18f e:c003@example.net e:c007@example.com
 6,c:c004,c:c004 d:a-5e22 e:c004@example.net p:+81-3-5550-0104
 6,c:c005,c:c005 d:a-77d0 d:a-e5c3 e:c005@example.org
 6,c:c006,c:c006 d:a-0f6b p:+49-30-5550-0106
+6,c:c007,c:c007 d:a-c18f e:c007@example.com

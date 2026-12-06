@@ -38,7 +38,7 @@ epoch,profile_id,attributes
 5,c:c006,first_seen=08:40:55 last_seen=11:05:10 products_ever=1
 6,c:c001,first_seen=07:00:14 last_seen=09:45:20 orders_ever=1 products_ever=1 spend_ever=4250
 6,c:c002,first_seen=07:30:41 last_seen=09:29:40 orders_ever=1 products_ever=2 spend_ever=1999
-6,c:c003,first_seen=08:00:09 last_seen=11:10:00 orders_ever=1 products_ever=1 spend_ever=480000
 6,c:c004,carts_window=1 first_seen=08:15:30 last_seen=11:50:03 products_ever=1 top_product=sku-2210:1
 6,c:c005,first_seen=08:50:02 last_seen=11:20:27 orders_ever=1 products_ever=2 spend_ever=3590 top_product=sku-5120:1
 6,c:c006,first_seen=08:40:55 last_seen=11:05:10 products_ever=1
+6,c:c007,first_seen=08:20:00 last_seen=11:10:00

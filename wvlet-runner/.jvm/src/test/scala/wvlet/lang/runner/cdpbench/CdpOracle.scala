@@ -87,6 +87,9 @@ class CdpOracle(val run: CdpRun) extends AutoCloseable:
          |  email_opt_in::BOOLEAN AS email_opt_in, push_opt_in::BOOLEAN AS push_opt_in,
          |  ${sec("updated_at")} AS attr_sec, ${sec("received_at")} AS arrival_sec
          |FROM ${source("attribute_updates")}""".stripMargin)
+    exec(s"""CREATE TABLE deletion_requests AS
+         |SELECT customer_id::VARCHAR AS customer_id, ${sec("received_at")} AS arrival_sec
+         |FROM ${source("deletion_requests")}""".stripMargin)
     exec(event("snapshot"))
     exec(event("stream"))
     exec("CREATE TABLE clock(epoch INTEGER, prev_cutoff_sec BIGINT, cutoff_sec BIGINT)")
@@ -118,7 +121,12 @@ class CdpOracle(val run: CdpRun) extends AutoCloseable:
     val values = run.values(e) + ("origin" -> run.origin.toEpochSecond(ZoneOffset.UTC))
     // A failed epoch may have advanced the journeys' state, so the oracle refuses to go on
     lastEpoch = -1
-    values.foreach((k, v) => exec(s"SET VARIABLE ${k} = ${v}::BIGINT"))
+    values.foreach {
+      case (k, v: String) =>
+        exec(s"SET VARIABLE ${k} = ${v}")
+      case (k, v) =>
+        exec(s"SET VARIABLE ${k} = ${v}::BIGINT")
+    }
     epochSql.foreach(exec)
     lastEpoch = e.epoch
 

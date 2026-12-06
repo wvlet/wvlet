@@ -54,4 +54,8 @@ epoch,audience,profile_id,change
 6,cart_known,c:c005,exited
 6,cart_recent,c:c004,entered
 6,cart_recent,c:c005,exited
+6,email_reachable,c:c003,exited
+6,email_reachable,c:c007,entered
 6,purchased,c:c003,exited
+6,reachable,c:c003,exited
+6,reachable,c:c007,entered

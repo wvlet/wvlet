@@ -58,7 +58,9 @@ case class CdpEpoch(epoch: Int, prevCutoff: Long, cutoff: Long)
   * `targetLagSec` bounds how stale a stage's output may get on the replay clock; the run reports
   * how often each strategy meets it. `audiences` is the number of audiences: the seven base ones
   * plus audiences curated from the dataset's statistics, unless `audienceRules` gives the rules.
-  * Every value is recorded with the run's metrics.
+  * `mergePolicy` picks an attribute's value across sources and merged customers: `event_time`
+  * (latest by event time), `arrival` (latest by arrival), or `source_priority` (attribute updates
+  * over the CRM, then by event time). Every value is recorded with the run's metrics.
   */
 case class CdpRun(
     fixtureId: String,
@@ -73,7 +75,8 @@ case class CdpRun(
     targetLagSec: Long,
     audiences: Int = CdpAudienceRules.baseCount,
     audienceRules: Option[Seq[CdpAudienceRule]] = None,
-    attributeDefs: Option[Seq[CdpAttributeDef]] = None
+    attributeDefs: Option[Seq[CdpAttributeDef]] = None,
+    mergePolicy: String = CdpRun.defaultMergePolicy
 ):
   /** The clock: epoch `b` seals the arrivals in (origin + (b-1) interval, origin + b interval] */
   def clock: Seq[CdpEpoch] =
@@ -91,6 +94,7 @@ case class CdpRun(
   def withCapCount(n: Int): CdpRun            = copy(capCount = n)
   def withTargetLagSec(sec: Long): CdpRun     = copy(targetLagSec = sec)
   def withAudiences(n: Int): CdpRun           = copy(audiences = n)
+  def withMergePolicy(p: String): CdpRun      = copy(mergePolicy = p)
 
   def withAudienceRules(rules: Seq[CdpAudienceRule]): CdpRun = copy(audienceRules = Some(rules))
   def noAudienceRules(): CdpRun                              = copy(audienceRules = None)
@@ -108,16 +112,22 @@ case class CdpRun(
     * and the policy parameters. Init runs with epoch 0, whose cutoffs are the origin
     */
   def values(e: CdpEpoch): Map[String, Any] = Map(
-    "epoch"       -> e.epoch,
-    "prev_cutoff" -> e.prevCutoff,
-    "cutoff"      -> e.cutoff,
-    "window_sec"  -> windowSec,
-    "wait_sec"    -> waitSec,
-    "cap_sec"     -> capSec,
-    "cap_count"   -> capCount
+    "epoch"        -> e.epoch,
+    "prev_cutoff"  -> e.prevCutoff,
+    "cutoff"       -> e.cutoff,
+    "window_sec"   -> windowSec,
+    "wait_sec"     -> waitSec,
+    "cap_sec"      -> capSec,
+    "cap_count"    -> capCount,
+    "merge_policy" -> s"'${mergePolicy}'"
   )
 
 end CdpRun
+
+object CdpRun:
+  /** Attribute merge policies the profile flows implement */
+  val mergePolicies: Seq[String] = Seq("event_time", "arrival", "source_priority")
+  val defaultMergePolicy: String = "event_time"
 
 /**
   * One flow a strategy runs, and the run values it takes as arguments, by parameter name: `epoch`,
@@ -177,16 +187,19 @@ case class CdpStrategy(
     audiences: Seq[CdpFlowCall],
     lazyStats: Boolean
 ):
-  /** The flows of every epoch's prep, in order */
+  /** The flows of every epoch's prep, in order: the shared erasure, then the applications */
   def prepFlows: Seq[CdpFlowCall] =
-    events ++ identity ++ profiles ++ attributes ++ window ++ audiences
+    CdpStrategy.erasure +: (events ++ identity ++ profiles ++ attributes ++ window ++ audiences)
 
 object CdpStrategy:
   private def call(name: String, params: String*): CdpFlowCall = CdpFlowCall(name, params)
 
   private val eventParams = Seq("epoch", "prev_cutoff", "cutoff")
-  private val assemble    = call("cdp_profiles_assemble")
-  private val evaluate    = call("cdp_audiences_evaluate", "cutoff")
+  private val assemble    = call("cdp_profiles_assemble", "merge_policy")
+
+  /** Records the epoch's erasures; every strategy runs it first */
+  val erasure: CdpFlowCall = call("cdp_erasure", "prev_cutoff", "cutoff")
+  private val evaluate     = call("cdp_audiences_evaluate", "cutoff")
 
   /** Profiles and profile events rebuilt for every component */
   private val profilesFull = Seq(
@@ -575,6 +588,14 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
     */
   def init(): Unit =
     checkFixture(run)
+    if !CdpRun.mergePolicies.contains(run.mergePolicy) then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          s"cdp-bench merge policy ${run.mergePolicy} isn't one of ${CdpRun
+              .mergePolicies
+              .mkString(", ")}"
+        )
     val clockFile = Paths.get(s"${dbPath}-clock.csv").toAbsolutePath
     Files.writeString(
       clockFile,
@@ -602,6 +623,7 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
     step(0, "init")(s"""transaction {
         |  ${load("customers", "raw_customers")}
         |  ${load("attribute_updates", "raw_attribute_updates")}
+        |  ${load("deletion_requests", "raw_deletion_requests")}
         |  ${load("snapshot_events", "raw_snapshot_events")}
         |  ${load("stream_events", "raw_stream_events")}
         |  from '${dataFile(s"${run.dataDir}/truth", "identities").toAbsolutePath}'
@@ -662,6 +684,11 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
         |  test _.size should be 0
         |
         |  from cdp.main.identity_conflicts
+        |  test _.size should be 0
+        |
+        |  from cdp.main.events as e
+        |  join cdp.main.erasures as x on e.customer_id = x.customer_id
+        |  where e.arrival_sec <= x.erased_sec
         |  test _.size should be 0
         |
         |  from cdp.main.identity_map
@@ -988,7 +1015,19 @@ object CdpBenchArm:
     val dir = Paths.get(run.dataDir)
     CdpDataset.readManifest(dir).flatMap(CdpDataset.field(_, "fixture_id")) match
       case Some(id) if id == run.fixtureId =>
-      case Some(id)                        =>
+        CdpDataset
+          .tables
+          .find(t =>
+            Seq(s"${t}.csv", s"${t}.parquet", t).forall(n => !Files.exists(dir.resolve(n)))
+          )
+          .foreach { t =>
+            throw StatusCode
+              .INVALID_ARGUMENT
+              .newException(
+                s"cdp-bench dataset ${dir} has no ${t} table; it predates this version, so regenerate it"
+              )
+          }
+      case Some(id) =>
         throw StatusCode
           .INVALID_ARGUMENT
           .newException(
@@ -1166,8 +1205,9 @@ object CdpBenchArm:
         "target_lag_sec" -> run.targetLagSec,
         "audiences"      ->
           run.audienceRules.map(CdpAudienceRules.names(_).size).getOrElse(run.audiences),
-        "reference"  -> CdpStrategy.reference.name,
-        "strategies" -> strategies.map(_.name).mkString(",")
+        "merge_policy" -> run.mergePolicy,
+        "reference"    -> CdpStrategy.reference.name,
+        "strategies"   -> strategies.map(_.name).mkString(",")
       ).map((k, v) => s"${k}\t${v}").mkString("", "\n", "\n") +
         strategies
           .map(s =>

@@ -5,40 +5,80 @@
 -- cutoff; the journeys are step functions over the oracle's own state tables, which persist
 -- across epochs.
 -- Run values are DuckDB variables: epoch, origin, prev_cutoff, cutoff, window_sec, wait_sec,
--- cap_sec, cap_count. A change to a policy updates this file in the same PR.
+-- cap_sec, cap_count, and merge_policy (text). A change to a policy updates this file in the same
+-- PR.
+
+-- Erasure: a customer's first sealed deletion request, received at erased_sec, erases the records
+-- received at or before it: the customer's CRM record, attribute updates, and event deliveries,
+-- and the anonymous deliveries of the devices it was seen on in those deliveries
+CREATE OR REPLACE TABLE erasures AS
+SELECT customer_id, min(arrival_sec) AS erased_sec FROM deletion_requests
+WHERE arrival_sec > getvariable('origin') AND arrival_sec <= getvariable('cutoff')
+GROUP BY customer_id;
+
+CREATE OR REPLACE TABLE deliveries AS
+SELECT *, true AS from_snapshot FROM snapshot_events
+UNION ALL
+SELECT *, false FROM stream_events
+WHERE arrival_sec > getvariable('origin') AND arrival_sec <= getvariable('cutoff');
+
+CREATE OR REPLACE TABLE erased_devices AS
+SELECT d.anonymous_id, max(x.erased_sec) AS erased_sec
+FROM deliveries AS d JOIN erasures AS x ON d.customer_id = x.customer_id
+WHERE d.anonymous_id IS NOT NULL AND d.arrival_sec <= x.erased_sec
+GROUP BY d.anonymous_id;
+
+CREATE OR REPLACE TABLE kept_deliveries AS
+SELECT d.* FROM deliveries AS d
+WHERE NOT EXISTS (
+    SELECT 1 FROM erasures AS x WHERE x.customer_id = d.customer_id AND d.arrival_sec <= x.erased_sec
+  )
+  AND NOT (d.customer_id IS NULL AND EXISTS (
+    SELECT 1 FROM erased_devices AS v
+    WHERE v.anonymous_id = d.anonymous_id AND d.arrival_sec <= v.erased_sec
+  ));
 
 -- Sealing and duplicates: deliveries with origin < received_at <= cutoff are sealed; the first
--- delivery of an event id wins, and ids of the snapshot are already accepted
+-- kept delivery of an event id wins, and kept ids of the snapshot are already accepted
 CREATE OR REPLACE TABLE events AS
 WITH sealed AS (
   SELECT *, row_number() OVER (PARTITION BY event_id ORDER BY arrival_sec) AS rn
-  FROM stream_events
-  WHERE arrival_sec > getvariable('origin') AND arrival_sec <= getvariable('cutoff')
+  FROM kept_deliveries
+  WHERE NOT from_snapshot
 )
 SELECT event_id, anonymous_id, customer_id, source, event_type, product_id, amount, event_sec,
   arrival_sec, 0 AS sealed_epoch, false AS is_late
-FROM snapshot_events
+FROM kept_deliveries WHERE from_snapshot
 UNION ALL
 SELECT s.event_id, s.anonymous_id, s.customer_id, s.source, s.event_type, s.product_id,
   s.amount, s.event_sec, s.arrival_sec, c.epoch AS sealed_epoch, s.event_sec <= c.prev_cutoff_sec AS is_late
 FROM sealed AS s
 JOIN clock AS c ON s.arrival_sec > c.prev_cutoff_sec AND s.arrival_sec <= c.cutoff_sec
-WHERE s.rn = 1 AND NOT EXISTS (SELECT 1 FROM snapshot_events AS p WHERE p.event_id = s.event_id);
+WHERE s.rn = 1 AND NOT EXISTS (
+  SELECT 1 FROM kept_deliveries AS p WHERE p.from_snapshot AND p.event_id = s.event_id
+);
+
+CREATE OR REPLACE TABLE customers_live AS
+SELECT * FROM customers
+WHERE customer_id NOT IN (SELECT customer_id FROM erasures);
 
 CREATE OR REPLACE TABLE sealed_updates AS
-SELECT * FROM attribute_updates
-WHERE arrival_sec > getvariable('origin') AND arrival_sec <= getvariable('cutoff');
+SELECT u.* FROM attribute_updates AS u
+WHERE u.arrival_sec > getvariable('origin') AND u.arrival_sec <= getvariable('cutoff')
+  AND NOT EXISTS (
+    SELECT 1 FROM erasures AS x WHERE x.customer_id = u.customer_id AND u.arrival_sec <= x.erased_sec
+  );
 
 -- Identity: typed key nodes; edges from the CRM (customer-email, customer-phone) and from events
 -- with both ids (device-customer). A customer id missing from the CRM is a node too
 CREATE OR REPLACE TABLE id_nodes AS
 SELECT DISTINCT key_type, key_value, node FROM (
   SELECT 'customer_id' AS key_type, customer_id AS key_value, 'c:' || customer_id AS node
-  FROM customers
+  FROM customers_live
   UNION ALL
-  SELECT 'email', email, 'e:' || email FROM customers WHERE email IS NOT NULL
+  SELECT 'email', email, 'e:' || email FROM customers_live WHERE email IS NOT NULL
   UNION ALL
-  SELECT 'phone', phone, 'p:' || phone FROM customers WHERE phone IS NOT NULL
+  SELECT 'phone', phone, 'p:' || phone FROM customers_live WHERE phone IS NOT NULL
   UNION ALL
   SELECT 'customer_id', customer_id, 'c:' || customer_id FROM events WHERE customer_id IS NOT NULL
   UNION ALL
@@ -48,9 +88,9 @@ SELECT DISTINCT key_type, key_value, node FROM (
 
 CREATE OR REPLACE TABLE id_edges AS
 WITH one_way AS (
-  SELECT 'c:' || customer_id AS a, 'e:' || email AS b FROM customers WHERE email IS NOT NULL
+  SELECT 'c:' || customer_id AS a, 'e:' || email AS b FROM customers_live WHERE email IS NOT NULL
   UNION ALL
-  SELECT 'c:' || customer_id, 'p:' || phone FROM customers WHERE phone IS NOT NULL
+  SELECT 'c:' || customer_id, 'p:' || phone FROM customers_live WHERE phone IS NOT NULL
   UNION ALL
   SELECT 'd:' || anonymous_id, 'c:' || customer_id FROM events
   WHERE anonymous_id IS NOT NULL AND customer_id IS NOT NULL
@@ -68,27 +108,46 @@ SELECT n.key_type, n.key_value, n.node, c.component_id
 FROM id_nodes AS n
 JOIN (SELECT node, min(root) AS component_id FROM reach GROUP BY node) AS c ON n.node = c.node;
 
--- Unified profiles: one per component; each attribute's latest non-null value by time across the
--- CRM (created_at) and the sealed updates (updated_at), the greatest value on equal times
+-- Unified profiles: one per component; each attribute's non-null value across the live CRM
+-- records (event time and arrival: created_at) and the kept sealed updates (event time: updated_at,
+-- arrival: received_at), by the merge policy: the latest by event time (event_time), the latest by
+-- arrival (arrival), or an update before a CRM record, then the latest by event time
+-- (source_priority). The greatest value wins a tie, and the value's time is the latest event time
+-- among the records giving it
 CREATE OR REPLACE TABLE profiles AS
 WITH members AS (
   SELECT component_id AS profile_id, key_value AS customer_id FROM identity_map
   WHERE key_type = 'customer_id'
 ),
+crm_values AS (
+  SELECT customer_id, 'email' AS attribute, email AS value, created_sec AS attr_sec FROM customers_live
+  UNION ALL SELECT customer_id, 'country', country, created_sec FROM customers_live
+  UNION ALL SELECT customer_id, 'lifecycle_stage', lifecycle_stage, created_sec FROM customers_live
+  UNION ALL SELECT customer_id, 'email_opt_in', email_opt_in::VARCHAR, created_sec FROM customers_live
+  UNION ALL SELECT customer_id, 'push_opt_in', push_opt_in::VARCHAR, created_sec FROM customers_live
+),
+update_values AS (
+  SELECT customer_id, 'lifecycle_stage' AS attribute, lifecycle_stage AS value, attr_sec,
+    arrival_sec FROM sealed_updates
+  UNION ALL SELECT customer_id, 'email_opt_in', email_opt_in::VARCHAR, attr_sec, arrival_sec
+  FROM sealed_updates
+  UNION ALL SELECT customer_id, 'push_opt_in', push_opt_in::VARCHAR, attr_sec, arrival_sec
+  FROM sealed_updates
+),
 attribute_values AS (
-  SELECT customer_id, 'email' AS attribute, email AS value, created_sec AS attr_sec FROM customers
-  UNION ALL SELECT customer_id, 'country', country, created_sec FROM customers
-  UNION ALL SELECT customer_id, 'lifecycle_stage', lifecycle_stage, created_sec FROM customers
-  UNION ALL SELECT customer_id, 'email_opt_in', email_opt_in::VARCHAR, created_sec FROM customers
-  UNION ALL SELECT customer_id, 'push_opt_in', push_opt_in::VARCHAR, created_sec FROM customers
-  UNION ALL SELECT customer_id, 'lifecycle_stage', lifecycle_stage, attr_sec FROM sealed_updates
-  UNION ALL SELECT customer_id, 'email_opt_in', email_opt_in::VARCHAR, attr_sec FROM sealed_updates
-  UNION ALL SELECT customer_id, 'push_opt_in', push_opt_in::VARCHAR, attr_sec FROM sealed_updates
+  SELECT customer_id, attribute, value, attr_sec, 0 AS priority, attr_sec AS order_sec
+  FROM crm_values
+  UNION ALL
+  SELECT customer_id, attribute, value, attr_sec,
+    CASE WHEN getvariable('merge_policy') = 'source_priority' THEN 1 ELSE 0 END,
+    CASE WHEN getvariable('merge_policy') = 'arrival' THEN arrival_sec ELSE attr_sec END
+  FROM update_values
 ),
 ranked AS (
   SELECT m.profile_id, v.attribute, v.value, v.attr_sec,
     row_number() OVER (
-      PARTITION BY m.profile_id, v.attribute ORDER BY v.attr_sec DESC, v.value DESC
+      PARTITION BY m.profile_id, v.attribute
+      ORDER BY v.priority DESC, v.order_sec DESC, v.value DESC, v.attr_sec DESC
     ) AS rn
   FROM members AS m JOIN attribute_values AS v ON m.customer_id = v.customer_id
   WHERE v.value IS NOT NULL
@@ -270,6 +329,16 @@ CREATE OR REPLACE MACRO in_journey_audience(j, kind, customer) AS EXISTS (
     AND a.audience = CASE kind WHEN 'goal' THEN d.goal_audience ELSE d.exit_audience END
 );
 
+-- Erasure in the journeys: the customers erased in this epoch lose their journey states and their
+-- intents before the journeys step
+CREATE OR REPLACE TABLE epoch_erasures AS
+SELECT customer_id FROM erasures WHERE erased_sec > getvariable('prev_cutoff');
+
+DELETE FROM journey_state WHERE customer_id IN (SELECT customer_id FROM epoch_erasures);
+DELETE FROM intents WHERE customer_id IN (SELECT customer_id FROM epoch_erasures);
+DELETE FROM recovery_state WHERE customer_id IN (SELECT customer_id FROM epoch_erasures);
+DELETE FROM recovery_intents WHERE customer_id IN (SELECT customer_id FROM epoch_erasures);
+
 -- Reminder journey: a customer of its entry audience enters and waits unless its profile already
 -- has a customer in the journey (a merged person runs a journey once);
 -- while waiting, goal_sec records the first cutoff at which its profile was in the goal audience;
@@ -414,4 +483,5 @@ GROUP BY n.audience, c.change
 UNION ALL SELECT 'identity_keys', count(*) FROM identity_map
 UNION ALL SELECT 'identity_components', count(DISTINCT component_id) FROM identity_map
 UNION ALL SELECT 'recovery_' || state, count(*) FROM recovery_state GROUP BY state
-UNION ALL SELECT 'recovery_' || status, count(*) FROM recovery_intents GROUP BY status;
+UNION ALL SELECT 'recovery_' || status, count(*) FROM recovery_intents GROUP BY status
+UNION ALL SELECT 'erased_customers', count(*) FROM erasures;

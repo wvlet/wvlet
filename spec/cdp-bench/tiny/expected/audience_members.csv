@@ -89,12 +89,12 @@ epoch,audience,profile_id
 6,cart_recent,c:c004
 6,email_reachable,c:c001
 6,email_reachable,c:c002
-6,email_reachable,c:c003
 6,email_reachable,c:c004
 6,email_reachable,c:c005
+6,email_reachable,c:c007
 6,purchased,c:c005
 6,reachable,c:c001
 6,reachable,c:c002
-6,reachable,c:c003
 6,reachable,c:c004
 6,reachable,c:c005
+6,reachable,c:c007
