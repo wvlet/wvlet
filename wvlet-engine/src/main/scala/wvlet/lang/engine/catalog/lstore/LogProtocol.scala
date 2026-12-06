@@ -41,6 +41,13 @@ object LogFeature:
     */
   val ColumnIds: LogFeature = LogFeature("column_ids", reader = true)
 
+  /**
+    * Data files whose footer key `wvlet.lstore.field_id_base` is 1 carry each column as Parquet
+    * `field_id` column id + 1 (Iceberg readers reject field id 0). Builds before it read such a
+    * file by field id as column id, so every commit that adds files needs it
+    */
+  val FieldIdBase: LogFeature = LogFeature("field_id_base", reader = true)
+
   /** The `RewriteFiles` operation (tag 13) of `call rewrite_files()` */
   val RewriteFiles: LogFeature = LogFeature("rewrite_files", reader = true)
 
@@ -150,11 +157,14 @@ object LogProtocol:
     known = Set(
       LogFeature.RestoreTable,
       LogFeature.ColumnIds,
+      LogFeature.FieldIdBase,
       LogFeature.RewriteFiles,
       LogFeature.LogTruncation
     ),
     requiredBy =
-      tx => tx.operations.flatMap(CatalogCodec.featureOf).toSet ++ CatalogCodec.requiredFeatures(tx)
+      tx =>
+        tx.operations.flatMap(CatalogCodec.featureOf).toSet ++ CatalogCodec.requiredFeatures(tx) ++
+          Set(LogFeature.FieldIdBase).filter(_ => tx.operations.exists(CatalogCodec.addsFiles))
   )
 
   def decode(bytes: Array[Byte]): LogProtocol =

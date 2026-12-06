@@ -126,14 +126,14 @@ class LogColumnIdsTest extends UniTest:
     val on = evolved(engineOn)
     // One file per write: no alter rewrote a file
     dataFiles(on.root) shouldBe 5
-    on.catalog.protocol.readerFeatures shouldBe Seq("column_ids")
+    on.catalog.protocol.readerFeatures.sorted shouldBe Seq("column_ids", "field_id_base")
     on.table("t") match
       case l: LogTable =>
         l.mapsColumns shouldBe true
       case other =>
         fail(s"Expected a LogTable: ${other}")
     val off = evolved(engineOff)
-    off.catalog.protocol.readerFeatures shouldBe Nil
+    off.catalog.protocol.readerFeatures shouldBe Seq("field_id_base")
     off.table("t") match
       case l: LogTable =>
         l.mapsColumns shouldBe false
@@ -150,7 +150,7 @@ class LogColumnIdsTest extends UniTest:
     ex.getMessage shouldContain "column_ids"
   }
 
-  test("write each column id as the Parquet field_id") {
+  test("write each column id + 1 as the Parquet field_id") {
     val on   = evolved(engineOn)
     val walk = Files.walk(Paths.get(on.root, "data"))
     val ids  =
@@ -166,12 +166,13 @@ class LogColumnIdsTest extends UniTest:
           }
           .toSeq
       finally walk.close()
-    // b (id 1) keeps its id under its new name; c added again gets a new id
-    ids.foreach(_.get("a") shouldBe Some(Some(0)))
-    ids.flatMap(_.get("b")).distinct shouldBe Seq(Some(1))
-    ids.flatMap(_.get("bb")).distinct shouldBe Seq(Some(1))
-    ids.flatMap(_.get("c")).distinct shouldBe Seq(Some(2))
-    ids.flatMap(_.get("d")).distinct shouldBe Seq(Some(3))
+    // b (id 1) keeps its id under its new name; c added again gets a new id. Field ids start at
+    // 1 (LogTable.FieldIdBase), as Iceberg readers require
+    ids.foreach(_.get("a") shouldBe Some(Some(1)))
+    ids.flatMap(_.get("b")).distinct shouldBe Seq(Some(2))
+    ids.flatMap(_.get("bb")).distinct shouldBe Seq(Some(2))
+    ids.flatMap(_.get("c")).distinct shouldBe Seq(Some(3))
+    ids.flatMap(_.get("d")).distinct shouldBe Seq(Some(4))
   }
 
   test("prune by statistics of the column id across renames and widenings") {
@@ -208,7 +209,7 @@ class LogColumnIdsTest extends UniTest:
     writer.alterTable("t", Seq(AlterOp.SetType("p", PType.Decimal(12, 2))))
     w.refresh()
     rowsOf(w.table("t"), ScanSpec()) shouldBe Seq(Seq(java.math.BigDecimal("1.25")))
-    w.catalog.protocol.readerFeatures shouldBe Nil
+    w.catalog.protocol.readerFeatures shouldBe Seq("field_id_base")
   }
 
   test("map a file without field ids by the names of its schema version") {

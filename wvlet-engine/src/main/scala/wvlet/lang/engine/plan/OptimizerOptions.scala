@@ -688,6 +688,14 @@ enum Optimization(val name: String):
   case LogFileRewrite extends Optimization("log_file_rewrite")
 
   /**
+    * After a write to an L-Store table whose Iceberg export follows the latest version (`call
+    * export_iceberg('t')` without a version), the export is rewritten at the new version, so other
+    * engines read the table as of its last write. Off, exports change only by `call
+    * export_iceberg()`
+    */
+  case LogIcebergExportRefresh extends Optimization("log_iceberg_export_refresh")
+
+  /**
     * `alter table` adds, drops, renames, or widens an L-Store table's columns by committing only
     * the new schema: data files keep the columns they were written with and are read by column id
     * (Parquet `field_id`, or the file's schema version), and the database gets the reader feature

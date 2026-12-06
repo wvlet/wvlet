@@ -1188,6 +1188,33 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
         List(db, name, "ok", setRetention(w, c))
       case "rewrite_files" =>
         List(db, name, "ok", rewriteFiles(w, c))
+      case "export_iceberg" =>
+        val args    = tableArgs(c, Set("version"))
+        val version = args
+          .get("version")
+          .map(v =>
+            v.toLongOption
+              .filter(_ > 0)
+              .getOrElse(
+                throw StatusCode
+                  .INVALID_ARGUMENT
+                  .newException(s"Argument version of export_iceberg must be a version: ${v}", loc)
+              )
+          )
+        List(db, name, "ok", w.exportIceberg(w.keyOf(args("table")), version).toJSON)
+      case "drop_iceberg_export" =>
+        val table   = tableArgs(c, Set.empty)("table")
+        val dropped = w.dropIcebergExport(w.keyOf(table))
+        List(
+          db,
+          name,
+          "ok",
+          JSON
+            .JSONObject(
+              Seq("table" -> JSON.JSONString(table), "dropped" -> JSON.JSONBoolean(dropped))
+            )
+            .toJSON
+        )
       case other =>
         if c.args.nonEmpty then
           throw StatusCode.INVALID_ARGUMENT.newException(s"${name} takes no arguments", loc)
@@ -1285,6 +1312,45 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
     JSON.JSONObject(obj).toJSON
 
   end setRetention
+
+  // The arguments of `call <procedure>('<table>'[, name: value...])`, keyed by name, with the
+  // table under "table"
+  private def tableArgs(c: CallTool, named: Set[String])(using Context): Map[String, String] =
+    val loc   = c.sourceLocation
+    val proc  = c.toolName.fullName
+    val usage =
+      s"${proc} takes a table" +
+        Option
+          .when(named.nonEmpty)(s", then named arguments: ${named.toSeq.sorted.mkString(", ")}")
+          .getOrElse("")
+    val args =
+      c.args
+        .zipWithIndex
+        .map { (a, i) =>
+          val key =
+            a.name match
+              case Some(n) =>
+                n.name.toLowerCase
+              case None if i == 0 =>
+                "table"
+              case None =>
+                throw StatusCode.INVALID_ARGUMENT.newException(usage, loc)
+          if key != "table" && !named.contains(key) then
+            throw StatusCode.INVALID_ARGUMENT.newException(s"${proc} has no argument ${key}", loc)
+          a.value match
+            case l: Literal =>
+              key -> l.unquotedValue
+            case _ =>
+              throw StatusCode
+                .INVALID_ARGUMENT
+                .newException(s"Argument ${key} of ${proc} must be a literal value", loc)
+        }
+        .toMap
+    if !args.contains("table") then
+      throw StatusCode.INVALID_ARGUMENT.newException(usage, loc)
+    args
+
+  end tableArgs
 
   // `call rewrite_files(['<table>'][, sort_by: 'c1,c2', small_bytes: n, target_bytes: n])`: one
   // table, or every table of the current branch, as JSON
@@ -1986,6 +2052,8 @@ object WvletEngineSession:
     "expire",
     "remove_orphans",
     "set_retention",
+    "export_iceberg",
+    "drop_iceberg_export",
     // A deprecated alias of compact_catalog, kept for one release
     "compact"
   )

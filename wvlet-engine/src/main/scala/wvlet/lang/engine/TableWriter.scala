@@ -752,6 +752,19 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
         }
       case _ =>
     t match
+      case _: WarehouseTable if engine.optimizer.isEnabled(Optimization.LogIcebergExportRefresh) =>
+        warehouseOf(t.name).foreach {
+          case l: LogWarehouse =>
+            // The write is committed; a failed refresh leaves the export at its older version
+            try
+              l.refreshIcebergExport(t.name)
+            catch
+              case NonFatal(e) =>
+                warn(s"Refreshing the Iceberg export of ${t.name} failed: ${e.getMessage}")
+          case _ =>
+        }
+      case _ =>
+    t match
       case _: WarehouseTable if engine.optimizer.isEnabled(Optimization.LogCatalogCompaction) =>
         warehouseOf(t.name).foreach {
           case l: LogWarehouse =>

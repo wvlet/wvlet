@@ -27,12 +27,14 @@ import wvlet.lang.model.DataType.NamedType
 import wvlet.lang.runner.TableRows
 import wvlet.uni.cli.launcher.argument
 import wvlet.uni.cli.launcher.command
+import wvlet.uni.cli.launcher.option
 
 import scala.collection.immutable.ListMap
 
 /**
   * `wvlet catalog compact-catalog <database path>` (and its deprecated alias `compact`),
-  * `wvlet catalog rewrite-files <database path> [table]`, and
+  * `wvlet catalog rewrite-files <database path> [table]`,
+  * `wvlet catalog export-iceberg <database path> <table> [--at <version>]`, and
   * `wvlet catalog check <database path>`, shared by the JVM, npm, and Native CLIs: the JVM
   * `catalog` group mixes it in, and npm and Native register [[WvletCatalogCoreCommand]]
   */
@@ -61,6 +63,18 @@ trait WvletCatalogCompactCommand:
       @argument(description = "The table to rewrite (default: every table)")
       table: Option[String] = None
   ): Unit = print(WvletCatalogCompactCommand.rewriteFiles(path, table))
+
+  @command(description =
+    "Write a read-only Iceberg view of an L-Store table under iceberg/<table>/ in the database"
+  )
+  def `export-iceberg`(
+      @argument(description = "The L-Store database folder")
+      path: String,
+      @argument(description = "The table to export")
+      table: String,
+      @option(prefix = "--at", description = "The version to export (default: the latest)")
+      at: Option[String] = None
+  ): Unit = print(WvletCatalogCompactCommand.exportIceberg(path, table, at))
 
   @command(description =
     "Check an L-Store database: log checksums, data files and their checksums, and roots"
@@ -177,6 +191,23 @@ object WvletCatalogCompactCommand:
   end rewriteFiles
 
   /**
+    * Exports `table` of the L-Store database at `path` at version `at` (the latest when None) as
+    * Iceberg metadata, and returns the report: where it is and what it holds
+    */
+  def exportIceberg(path: String, table: String, at: Option[String]): String =
+    val version = at.map(v =>
+      v.toLongOption
+        .filter(_ > 0)
+        .getOrElse(
+          throw StatusCode.INVALID_ARGUMENT.newException(s"--at must be a version number: ${v}")
+        )
+    )
+    val root = path.stripSuffix("/")
+    val w    = new LogWarehouse(root, LogWarehouse.open(root))
+    val r    = w.exportIceberg(table, version)
+    s"${r}\nRead it with iceberg_scan('${r.path}') or from ${r.metadata}\n"
+
+  /**
     * Checks the L-Store database at `path`, every branch; reads only. It reads the storage without
     * opening the catalog, so a damaged log is reported rather than failing the open
     */
@@ -190,12 +221,12 @@ end WvletCatalogCompactCommand
 
 /**
   * The `wvlet catalog` group of the npm and Native CLIs: `compact-catalog`, `rewrite-files`,
-  * `check`, `expire`, and `remove-orphans`
+  * `export-iceberg`, `check`, `expire`, and `remove-orphans`
   */
 class WvletCatalogCoreCommand(opts: WvletCliGlobalOption)
     extends WvletCatalogCompactCommand
     with WvletCatalogExpireCommand:
   @command(description = "Show the usage of catalog commands", isDefault = true)
   def help: Unit = println(
-    "Usage: wvlet catalog (compact-catalog|rewrite-files|check|expire|remove-orphans) <database path> (catalog import and diff are in the JVM CLI)"
+    "Usage: wvlet catalog (compact-catalog|rewrite-files|export-iceberg|check|expire|remove-orphans) <database path> (catalog import and diff are in the JVM CLI)"
   )

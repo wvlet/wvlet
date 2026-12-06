@@ -62,6 +62,19 @@ class WvletCatalogCompactTest extends UniTest:
     runCli("catalog", "rewrite-files", db) shouldContain "has no small files to rewrite"
   }
 
+  test("should export a table as Iceberg, at its latest or a given version") {
+    val db = newDatabase()
+    runCli("run", s"create database '${db}' as d\nfrom [[1]] as t(id)\nsave to d.main.orders")
+    runCli("run", s"import '${db}' as d\nfrom [[2]] as t(id)\nappend to d.main.orders")
+    val out = runCli("catalog", "export-iceberg", db, "orders")
+    out shouldContain "Exported orders at version 2"
+    out shouldContain "(2 files, 2 rows)"
+    out shouldContain "iceberg_scan("
+    runCli("catalog", "export-iceberg", db, "orders", "--at", "1") shouldContain
+      "Exported orders at version 1"
+    runCli("run", s"from '${db}/iceberg/orders'") shouldContain "1"
+  }
+
   test("should check a database, and fail when a data file is truncated") {
     val db = newDatabase()
     runCli("run", s"create database '${db}' as d\nfrom [[1]] as t(id)\nsave to d.main.orders")

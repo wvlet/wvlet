@@ -117,6 +117,15 @@ Merge the small data files (under 32 MB) of an L-Store table, or of every table 
 wvlet catalog rewrite-files data/prod events
 ```
 
+### `wvlet catalog export-iceberg`
+
+Write a read-only Iceberg view of an L-Store table, at its latest version or at `--at <version>`, under `iceberg/<table>/` in the database, pointing at the table's data files, and print where it is. DuckDB (`iceberg_scan`), Trino, Spark, and Snowflake can then read the table. It is the same as `call export_iceberg()` in a query. It works on every CLI (JVM, npm, and native), on local folders. See [L-Store](../engines/wvlet-engine-lstore.md#iceberg-export).
+
+```bash
+wvlet catalog export-iceberg data/prod orders
+wvlet catalog export-iceberg data/prod orders --at 120
+```
+
 ### `wvlet catalog check`
 
 Check an L-Store database: the log's checksums and versions, every data file and partition set its versions name (each exists, with the size and checksum the catalog records), and each root, on every branch. It prints the latest version and state hash of each branch and any issues, and fails when it finds one. It only reads, and it is the same as `call check()` in a query. It works on every CLI (JVM, npm, and native), on local folders. See [L-Store](../engines/wvlet-engine-lstore.md#check).

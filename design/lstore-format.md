@@ -18,6 +18,7 @@ The normative spec of an L-Store database on disk: every file, its encoding, wha
 | `format-1-full-root` | `format-1`'s operations with a full root (payload format 3) and its segments |
 | `rewrite-files-1` | `format-1-full-root`'s writes, then a rewrite of a table's files of every schema version into one sorted by `id`, a full root, and an append after it: reader features `restore_table`, `column_ids`, and `rewrite_files` |
 | `format-1-truncated` | `rewrite-files-1`'s writes, then an expiry past the grace period: a `SetHorizon`, batches below it deleted, and a full root pruned under it: reader features `restore_table`, `column_ids`, `rewrite_files`, and `log_truncation` |
+| `field-id-base-1` | `rewrite-files-1`'s writes with data files whose `field_id`s start at 1: reader features `restore_table`, `column_ids`, `field_id_base`, and `rewrite_files` |
 
 ## Layout
 
@@ -37,6 +38,7 @@ All paths are relative to the database folder and use `/`. A storage path must n
 | `segments/<seq>-<ulid>.seg` | a segment of a full root (root `seq` wrote it; later roots may name it too) | put-if-absent, before its root |
 | `retention/<n>.json` | retention record `n` (20 digits, from 1); the latest is the one in force | put-if-absent, never replaced |
 | `staging/<tx_id>` | staged changes of an open transaction | put; removed after commit |
+| `iceberg/<table>/` | a read-only Iceberg v2 view of a main-branch table at a version (see Iceberg export) | put; replaced by the next export of the table |
 
 Every put is durable before the call returns (synced file and folder). A version never names a file that isn't durable.
 
@@ -63,6 +65,7 @@ On an object store (`ObjectLogStorage`: S3, GCS, Azure, or an S3-compatible serv
 | `restore_table` | reader | operation tag 12, `RestoreTable`; the first commit with one adds the feature |
 | `rewrite_files` | reader | operation tag 13, `RewriteFiles`; the first commit with one adds the feature |
 | `log_truncation` | reader | operation tag 14, `SetHorizon`; the log may start at a seq above 1 (see Log truncation); the first commit with one adds the feature |
+| `field_id_base` | reader | data files whose footer key `wvlet.lstore.field_id_base` is `1` number their fields from 1 (see Data files); every transaction that adds files adds the feature, since builds before it read a field id as the column id |
 | `column_ids` | reader | a table's live files may hold the columns of older schema versions, which readers map by column id (see Data files); a transaction with a `SetSchema` of a table and no `RetireAll` of it after it adds the feature |
 
 ## Batches (`log/<seq>`)
@@ -130,8 +133,8 @@ A table id is `[seq, tx, ord]`: the version, transaction index in the batch, and
 
 ## Data files
 
-- A data file is Parquet with one top-level field per column of the schema version its entry records (the `AddFiles` or partition set version), every field optional. Writers set each field's `field_id` to the column id; files written before column ids have none.
-- A reader maps each current column to a file's field: the field whose `field_id` is the column id when the file has field ids, otherwise the field named as the column was named at the file's schema version. A column the file has no field for reads as NULL. A field whose type is narrower than the column's (an allowed widening) is cast on read. Fields of dropped columns are ignored.
+- A data file is Parquet with one top-level field per column of the schema version its entry records (the `AddFiles` or partition set version), every field optional. Writers set each field's `field_id` to the column id + 1 and the footer key-value `wvlet.lstore.field_id_base` to `1`, since Iceberg readers reject field id 0. Files without the key number fields from 0 (the column id); files written before column ids have no field ids.
+- A reader maps each current column to a file's field: the field whose `field_id` is the column id plus the file's base when the file has field ids, otherwise the field named as the column was named at the file's schema version. A column the file has no field for reads as NULL. A field whose type is narrower than the column's (an allowed widening) is cast on read. Fields of dropped columns are ignored.
 - Without `column_ids`, a schema change retires every live file of the table in the same transaction (`RetireAll` + `AddFiles` of the rows in the new shape), so every live file holds the table's current columns and builds that read by current name read them correctly.
 - With `column_ids`, a schema change may commit `SetSchema` alone: files keep the columns they were written with. A type change that isn't an allowed widening (a new column id) still rewrites the files, since the new id's values come only from a rewrite. `WvletFormal/LogCatalog/Schema.lean` proves that reading every file by id at the current schema gives the rows of rewriting it at every change, and that a file without field ids, read by the names of its version, maps to the same ids.
 
@@ -192,8 +195,16 @@ A format 3 root is a full root: `state` is `[time_millis, protocol_revision, ret
 - The latest `retention/<n>.json` holds the database's policy and, per branch (`main`, or `<name>/<branch_id>`), the catalog floor and the tables (by id) whose floor differs. No record means the default policy and floor 0. A writer puts record `n + 1` merged with record `n`, so no floor moves back, and retries on a lost race. Older records are removed only by garbage collection, after the grace period.
 - A table's policy can be overridden by its properties `retention.days` and `retention.versions` (a `SetProperties` commit).
 - `dropped_days` (absent means 7) protects the latest drop of each table name, by name case-insensitively, then by drop version and table id, while the drop's batch time is within `dropped_days`: that table's floor stays at most the version before its drop. A newer drop of the name supersedes the protection. A build that doesn't know `dropped_days` ignores the key and expires such tables by the regular window, and since floors never move back, the protection is then lost.
-- A version below a table's floor, and not named by a snapshot, is expired: a read of it fails with `VERSION_EXPIRED`, and its files may be gone. An expiry pass writes its floors before deleting any file, and deletes only files no retained version of any branch reads ([engine.md](engine.md) has the kept set). `check` doesn't report a missing file that no retained version reads.
+- A version below a table's floor, and not named by a snapshot, is expired: a read of it fails with `VERSION_EXPIRED`, and its files may be gone. An expiry pass writes its floors before deleting any file, and deletes only files no retained version of any branch reads and no Iceberg export names ([engine.md](engine.md) has the kept set). `check` doesn't report a missing file that no retained version reads.
 - Retention is not a feature. A build without it reads an expired version as missing files (`CORRUPTED_DATA_FILE`) and its `check` reports them; it can't make a retained version unreadable.
+
+## Iceberg export
+
+- `iceberg/<table>/` (the table's name in lower case) holds a read-only Iceberg v2 table of a main-branch table at one version, written by `call export_iceberg()`: `metadata/v<N>.metadata.json`, `metadata/version-hint.text` (`N`), one manifest list, one manifest, and `export.json`. Nothing in the log names it, and replay ignores it.
+- The metadata has one snapshot, whose id and sequence number are the L-Store version, an unpartitioned spec, and every schema version of the table as an Iceberg schema (schema id = version, field id = column id + 1, every field optional), the current one as `current-schema-id`. The manifest lists every live data file of the version by absolute `file:` URI with its rows, bytes, value and null counts, and bounds in Iceberg's single-value encoding. A string bound with a UTF-16 unit at or above U+D800 is left out (L-Store orders strings by UTF-16 units, Iceberg by UTF-8 bytes), and a zero double bound is written as -0.0 (lower) or +0.0 (upper). `schema.name-mapping.default` maps each field id to the column's names over its versions, for files without field ids.
+- A table is exported only when every column has an exact Iceberg type (boolean, int, long, double, string, date, timestamp, timestamptz, decimal) and every live file's columns are the current type, int under long, or a decimal of the same scale and lower precision; and when no live file numbers its fields from 0.
+- `export.json` is `{"table","name","version","follow","metadata_version","files"}`: the table id, the export's folder name (the table's name at its first export; a following export is refreshed there by table id after a rename), the exported version, whether the export follows the latest version, `N`, and the data file paths. It is written with the replaced export's paths too before the version is checked retained, and with only its own after the new metadata and `version-hint.text` are written, and expiry and garbage collection keep every path an `export.json` lists (`export_keeps` in `WvletFormal/LogCatalog/Expiry.lean`). A replaced export's metadata files are deleted by the export that replaces it.
+- Exports are not a feature: a build without them ignores `iceberg/`, but its expiry doesn't keep exported files.
 
 ## Branches and staging
 

@@ -83,7 +83,12 @@ class LogTable(
     else
       val files = l.files.map((p, _) => ParquetSource(name, p, footerCache))
       val maps  = files.map(f =>
-        LogTable.columnMap(columns, olderByFile.get(LogTable.dataPath(f.path)), f.parquetSchema)
+        LogTable.columnMap(
+          columns,
+          olderByFile.get(LogTable.dataPath(f.path)),
+          f.parquetSchema,
+          f.keyValueMetadata
+        )
       )
       Some(ParquetFolder.mapped(files, l, ds, schema, maps))
 
@@ -247,6 +252,12 @@ object LogTable:
   /** Pruned file lists a table keeps per catalog version */
   val MaxPrunedTables = 16
 
+  /** The footer key whose value is the Parquet `field_id` of column id 0 (absent: 0) */
+  val FieldIdBaseKey = "wvlet.lstore.field_id_base"
+
+  /** The `field_id` of column id 0 in files this build writes; Iceberg readers reject 0 */
+  val FieldIdBase = 1
+
   /** A data file's path from its database's `data/` folder (`data/<table>/<file>`) */
   def dataPath(path: String): String =
     val i = path.lastIndexOf("/data/")
@@ -257,16 +268,19 @@ object LogTable:
 
   /**
     * The table's `columns` that a file of Parquet schema `file` holds: each one's name and type in
-    * the file. A file with field ids holds a column as the field whose `field_id` is the column id;
-    * one without, as the field named as the column was named at the file's schema version
-    * (`version`'s columns, or the table's when the file holds its current columns)
+    * the file. A file with field ids holds a column as the field whose `field_id` is the column id
+    * plus the base its footer key [[FieldIdBaseKey]] records (`keyValues`; 0 when absent); one
+    * without, as the field named as the column was named at the file's schema version (`version`'s
+    * columns, or the table's when the file holds its current columns)
     */
   def columnMap(
       columns: Seq[LogColumn],
       version: Option[Seq[LogColumn]],
-      file: ParquetSchema
+      file: ParquetSchema,
+      keyValues: Map[String, String] = Map.empty
   ): Map[String, (String, PType)] =
-    val byId = file.fields.flatMap(f => f.fieldId.map(_ -> f)).toMap
+    val base = keyValues.get(FieldIdBaseKey).flatMap(_.toIntOption).getOrElse(0)
+    val byId = file.fields.flatMap(f => f.fieldId.map(i => (i - base) -> f)).toMap
     columns
       .flatMap { c =>
         val field =

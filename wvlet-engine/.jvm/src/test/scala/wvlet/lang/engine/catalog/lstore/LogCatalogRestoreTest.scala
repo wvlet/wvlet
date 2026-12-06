@@ -84,10 +84,10 @@ class LogCatalogRestoreTest extends UniTest:
     dropped.map(_.take(3)) shouldBe Seq(Seq("t", id.toString, w.catalog.head))
     dropped.head(4) shouldBe 3L
 
-    w.catalog.protocol.readerFeatures shouldBe Nil
+    w.catalog.protocol.readerFeatures shouldBe Seq("field_id_base")
     val restored = restore(w, "t", None, None)
     // The first restore adds its reader feature, so older builds refuse the database
-    w.catalog.protocol.readerFeatures shouldBe Seq("restore_table")
+    w.catalog.protocol.readerFeatures.sorted shouldBe Seq("field_id_base", "restore_table")
     ids(restored) shouldBe Seq(1L, 2L, 3L)
     w.catalog.latest.tableId("t") shouldBe Some(id)
     droppedTables(w) shouldBe Nil
