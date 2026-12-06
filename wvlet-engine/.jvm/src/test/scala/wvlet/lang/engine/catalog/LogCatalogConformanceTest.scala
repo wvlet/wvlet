@@ -44,6 +44,7 @@ import wvlet.lang.engine.vector.Vec
 import wvlet.lang.lstore.CommitResult
 import wvlet.lang.lstore.LogBranches
 import wvlet.lang.lstore.LogValue
+import wvlet.lang.lstore.LogStorage
 import wvlet.lang.lstore.MemoryLogStorage
 import wvlet.uni.json.JSON
 import wvlet.uni.json.JSON.JSONArray
@@ -400,6 +401,41 @@ class LogCatalogConformanceTest extends UniTest:
       .flatMap(t => c.at(0).rootFiles(r, t, Nil).keys)
       .map(f => (f.seq, f.n.toLong))
       .toSet
+
+  test(
+    "should read every traced case from a full root and its tail, with the batches before it deleted"
+  ) {
+    // FullRoots.read_root_tail and read_truncated: the model's reads at every version are what a
+    // catalog reads from a full root at any seq plus the batches after it alone
+    for (c, index) <- cases.zipWithIndex do
+      val label   = s"case ${index} (${str(c("name"))})"
+      val batches = arr(c("batches")).map(b => arr(b).map(tx => arr(tx).map(op)))
+      val storage = MemoryLogStorage()
+      val catalog = LogCatalog.create(storage)
+      val roots   = batches.flatMap { b =>
+        catalog.commitAll(
+          b.map(ops => catalog.transaction(ops.map(toCatalogOp))) :+ catalog.transaction(Seq.empty)
+        )
+        catalog.compact().map(_.seq)
+      }
+      for root <- roots.distinct do
+        val copy = MemoryLogStorage()
+        storage
+          .list("", limit = Int.MaxValue)
+          .filterNot(p => LogStorage.isLogPath(p) && LogStorage.seqOf(p) <= root)
+          .foreach(p => copy.putIfAbsent(p, storage.read(p).get))
+        val reader = LogCatalog.open(copy, maxRootSeq = root)
+        reader.root.flatMap(_.full).map(_ => root) shouldBe Some(root)
+        for r <- arr(c("reads")) do
+          val (seq, want) = expectedRead(r)
+          val got         = sorted(read(reader, seq))
+          if got != sorted(want) then
+            fail(
+              s"${label}: from root ${root}, the read at ${seq} is ${got}, but the model reads ${sorted(
+                  want
+                )}"
+            )
+  }
 
   test("should compact into roots that hold every added file, and read the same, as the model") {
     val sets = section("partitionSets")

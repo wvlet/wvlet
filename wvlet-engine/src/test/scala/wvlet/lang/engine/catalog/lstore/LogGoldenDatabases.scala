@@ -38,7 +38,8 @@ object LogGoldenDatabases:
     "format-1",
     "format-1-expired",
     "restore-table-1",
-    "format-1-column-ids"
+    "format-1-column-ids",
+    "format-1-full-root"
   )
 
   /** The folder of `spec/lstore/<release>` from the test's working folder */
@@ -373,7 +374,17 @@ object LogGoldenDatabases:
           val tables = f.tables.toSeq.sortBy(_._1).map((t, n) => s" ${t}=${n}").mkString
           out ++= s"  floor ${k} ${f.floor}${tables}\n"
         }
-    w.catalog.root.foreach(r => out ++= s"root ${r.seq} hash ${r.stateHash.getOrElse("none")}\n")
+    // Older golden databases have statistics-only roots, and their descriptions no "full"
+    w.catalog
+      .root
+      .foreach { r =>
+        val full =
+          if r.full.isDefined then
+            " full"
+          else
+            ""
+        out ++= s"root ${r.seq} hash ${r.stateHash.getOrElse("none")}${full}\n"
+      }
     val check = w.checkNow()
     out ++=
       s"check records ${check.logRecords} data_files ${check.dataFiles} partition_sets ${check

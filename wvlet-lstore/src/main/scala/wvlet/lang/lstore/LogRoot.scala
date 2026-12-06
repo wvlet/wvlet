@@ -86,3 +86,54 @@ object LogRootCodec:
     found.result().sorted.reverse
 
 end LogRootCodec
+
+/**
+  * A segment of a root (`segments/<name>`): rows of the consumer's relations that a root names with
+  * the segment's CRC32. The binary form is the magic `WVSG`, a MessagePack body (the consumer's
+  * format version, payload), then a big-endian CRC32 of everything before it
+  */
+object LogSegmentCodec:
+  val magic: Array[Byte]  = "WVSG".getBytes("US-ASCII")
+  private val trailerSize = 4
+
+  def encode(version: Int, payload: LogValue): Array[Byte] =
+    val p = MessagePack.newPacker()
+    p.packInt(version)
+    LogBatchCodec.packValue(p, payload)
+    val body = p.toByteArray
+    val out  = new Array[Byte](magic.length + body.length + trailerSize)
+    System.arraycopy(magic, 0, out, 0, magic.length)
+    System.arraycopy(body, 0, out, magic.length, body.length)
+    val crcPos = out.length - trailerSize
+    LogBatchCodec.writeInt(out, crcPos, CRC32.compute(out, 0, crcPos))
+    out
+
+  /**
+    * The format version and payload; throws CORRUPTED_LOG_RECORD for bytes that fail the checksum
+    */
+  def decode(bytes: Array[Byte]): (Int, LogValue) =
+    def corrupted(msg: String) = StatusCode
+      .CORRUPTED_LOG_RECORD
+      .newException(s"Corrupted root segment: ${msg}")
+    if bytes.length < magic.length + trailerSize + 1 then
+      throw corrupted(s"${bytes.length} bytes is too short")
+    val crcPos = bytes.length - trailerSize
+    if CRC32.compute(bytes, 0, crcPos) != LogBatchCodec.readInt(bytes, crcPos) then
+      throw corrupted("checksum mismatch")
+    if !magic.indices.forall(i => bytes(i) == magic(i)) then
+      throw corrupted("bad magic")
+    val u = MessagePack.newUnpacker(bytes, magic.length, crcPos - magic.length)
+    try
+      val r = (u.unpackInt, LogBatchCodec.unpackValue(u))
+      if u.hasNext then
+        throw corrupted("trailing bytes")
+      r
+    catch
+      case e: WvletLangException =>
+        throw e
+      case e: Exception =>
+        throw corrupted(e.getMessage)
+    finally
+      u.close()
+
+end LogSegmentCodec

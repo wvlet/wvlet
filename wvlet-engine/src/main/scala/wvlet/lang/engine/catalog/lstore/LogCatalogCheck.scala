@@ -309,20 +309,34 @@ object LogCatalogCheck:
       val root = CatalogRoots.decode(
         storage.read(path).getOrElse(throw IllegalStateException("vanished while listed"))
       )
-      val broken = root
-        .tables
-        .values
-        .flatMap(_.sets)
-        .map(_.set)
-        .flatMap { s =>
-          database.read(s.path) match
-            case None =>
-              Some(s"its partition set ${s.path} is missing")
-            case Some(bytes) if PartitionSets.checksum(bytes) != s.checksum =>
-              Some(s"its partition set ${s.path} fails its checksum")
-            case _ =>
-              None
-        }
+      val broken =
+        root
+          .tables
+          .values
+          .flatMap(_.sets)
+          .map(_.set)
+          .flatMap { s =>
+            database.read(s.path) match
+              case None =>
+                Some(s"its partition set ${s.path} is missing")
+              case Some(bytes) if PartitionSets.checksum(bytes) != s.checksum =>
+                Some(s"its partition set ${s.path} fails its checksum")
+              case _ =>
+                None
+          } ++
+          root
+            .full
+            .toSeq
+            .flatMap(_.segments)
+            .flatMap { s =>
+              database.read(s.path) match
+                case None =>
+                  Some(s"its segment ${s.path} is missing")
+                case Some(bytes) if PartitionSets.checksum(bytes) != s.checksum =>
+                  Some(s"its segment ${s.path} fails its checksum")
+                case _ =>
+                  None
+            }
       if broken.nonEmpty then
         broken.foreach(why => issue(s"is ignored by readers: ${why}"))
       else
@@ -334,6 +348,12 @@ object LogCatalogCheck:
           val actual   = stateHash(withRoot.at(seq), path, issues)
           if expected.isDefined && actual.isDefined && expected != actual then
             issue(s"gives reads at its version that differ from full replay")
+          // A full root replaces replay up to its seq, so later versions must match too
+          val head = replay.head
+          if root.full.isDefined && head > seq then
+            val later = stateHash(withRoot.at(head), path, issues)
+            if later.isDefined && later != stateHash(replay.at(head), path, issues) then
+              issue(s"gives reads at version ${head} that differ from full replay")
           for
             e <- expected
             r <- root.stateHash

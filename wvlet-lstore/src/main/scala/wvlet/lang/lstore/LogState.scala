@@ -54,6 +54,20 @@ class LogState(applier: LogApplier):
   def exclusive[A](body: => A): A = synchronized(body)
 
   /**
+    * Starts the state at `seq`, whose batch had time `timeMillis`, after `load` filled every
+    * relation with the state at `seq` (a root). Only before any batch is applied
+    */
+  def adopt(seq: Long, timeMillis: Long)(load: => Unit): Unit = synchronized {
+    if applied != 0 || failure != null then
+      throw StatusCode
+        .UNEXPECTED_STATE
+        .newException(s"A root can't be adopted after seq ${applied} is applied")
+    load
+    lastTime = timeMillis
+    applied = seq
+  }
+
+  /**
     * Applies the batch at `seq` if it is the next one. Returns false when `seq` is already applied,
     * as happens when a committer and a follower both see the same batch.
     *

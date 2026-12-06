@@ -98,6 +98,9 @@ class CatalogRelations(val setSource: PartitionSetSource = PartitionSetSource.no
 
   private[lstore] def addRetired(n: Long): Unit = retired += n
 
+  /** Starts from the bytes a full root recorded, before any batch is applied */
+  private[lstore] def restoreRetired(n: Long): Unit = retired = n
+
   /**
     * Makes `r` the root, then drops the inline statistics of the files it covers. A reader that
     * sees a dropped one therefore sees the root. `covered`: the [[inlineBytes]] when `r.seq` was

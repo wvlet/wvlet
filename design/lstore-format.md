@@ -4,7 +4,7 @@ The normative spec of an L-Store database on disk: every file, its encoding, wha
 
 ## Gate
 
-- Any change to a codec (`catalog.json`, `LogBatchCodec`, `LogRootCodec`, `CatalogCodec`, `CatalogRoots`, `PartitionSets`, `ColumnStatistics`, `LogBranches`, `CatalogStateHash`) updates this page and adds a golden database (`spec/lstore/<release>/`) in the same PR.
+- Any change to a codec (`catalog.json`, `LogBatchCodec`, `LogRootCodec`, `LogSegmentCodec`, `CatalogCodec`, `CatalogRoots`, `CatalogSegments`, `PartitionSets`, `ColumnStatistics`, `LogBranches`, `CatalogStateHash`) updates this page and adds a golden database (`spec/lstore/<release>/`) in the same PR.
 - A golden database is never edited or regenerated after merge. `LogGoldenDatabaseTest` replays every one on JVM, JS, and Native and compares its `expected.txt` (state hash at every version, the rows of every table at every version, and `check`). Add one with `WVLET_LSTORE_GOLDEN=<release> ./sbt "engineJVM/testOnly *LogGoldenWriteTest"` after extending `LogGoldenDatabases.write` with the new feature, and append the release to `LogGoldenDatabases.releases`.
 - A change that older builds would misread needs a feature (see Protocol), not only a new golden database.
 
@@ -15,6 +15,7 @@ The normative spec of an L-Store database on disk: every file, its encoding, wha
 | `format-1-expired` | `format-1` with retention records and an expiry pass: versions below the floor are expired and their files deleted |
 | `restore-table-1` | `format-1` plus `restore table` of a dropped table under another name and a rollback of a live table: reader feature `restore_table` |
 | `format-1-column-ids` | `restore-table-1`'s writes, then metadata-only column changes (rename, add, widen, drop) with appends between them: reader features `restore_table` and `column_ids` |
+| `format-1-full-root` | `format-1`'s operations with a full root (payload format 3) and its segments |
 
 ## Layout
 
@@ -31,6 +32,7 @@ All paths are relative to the database folder and use `/`. A storage path must n
 | `data/<table>/<tx_id>-<k>.parquet` | a data file (`k` tells apart the files of one transaction); `<table>` is the table id `seq.tx.ord`, or `<tx_id>.<ord>` for a table the same transaction creates | put, before the commit that names it |
 | `partition_sets/<table>/<tx_id>-<k>.parquet` | a partition set | put, before its commit |
 | `partition_sets/<table>/root-<seq>-<ulid>-<n>.parquet` | a root partition set | put, before its root |
+| `segments/<seq>-<ulid>.seg` | a segment of a full root (root `seq` wrote it; later roots may name it too) | put-if-absent, before its root |
 | `retention/<n>.json` | retention record `n` (20 digits, from 1); the latest is the one in force | put-if-absent, never replaced |
 | `staging/<tx_id>` | staged changes of an open transaction | put; removed after commit |
 
@@ -154,9 +156,12 @@ A partition set is a Parquet file, one row per data file of its pointer, in orde
 
 The pointer's CRC32 covers the whole set file. Readers check it, the footer table, schema version, row count, and statistics column types before using a set.
 
-A root (`root/<seq>`) is `"WVRT" | MessagePack [seq (int), format (int), payload] | CRC32` like a batch. It holds the statistics of every file added at or before `seq` in root partition sets (`wvlet.lstore.schema_version` = `root`; the set columns plus `file_seq`, `file_tx`, `file_op`, `file_n`, live rows sorted by the lowest column id's min; removed files in separate history sets). Payload format 2 is `[tables, state_hash or nil]`, format 1 was `tables` alone; `tables` is `[[table id, [[path, count, rows, crc32, merged stats, live]...], [absorbed set pointer ids...]]...]`.
+A root (`root/<seq>`) is `"WVRT" | MessagePack [seq (int), format (int), payload] | CRC32` like a batch. It holds the statistics of every file added at or before `seq` in root partition sets (`wvlet.lstore.schema_version` = `root`; the set columns plus `file_seq`, `file_tx`, `file_op`, `file_n`, live rows sorted by the lowest column id's min; removed files in separate history sets). Payload format 1 is `tables`, format 2 `[tables, state_hash or nil]`, and format 3 `[tables, state_hash or nil, state]`; `tables` is `[[table id, [[path, count, rows, crc32, merged stats, live]...], [absorbed set pointer ids...]]...]`.
 
-- A root is only an access path: every read at every version equals full replay (`WvletFormal/LogCatalog/Roots.lean`). A reader skips a root it can't read, whose format it doesn't know, or whose sets are missing or fail their CRC, and falls back to an earlier root or to replay. Root formats therefore need no feature.
+A format 3 root is a full root: `state` is `[time_millis, protocol_revision, retired_bytes, relations, [[table id, files]...], [[from, to, commits]...]]`, where each of `relations`, `files`, and `commits` names a segment as `[path, crc32, keys]`. `time_millis` is the batch time at `seq`, `protocol_revision` the newest `catalog.json` revision a transaction up to `seq` recorded, and `retired_bytes` the applier's count of retired bytes. A segment is `"WVSG" | MessagePack [format (int, 1), [[relation, [[key, [[added_seq, removed_seq or nil, row]...]]...]]...]] | CRC32`, every row version of each relation as of `seq` (a version removed after `seq` is open). The `relations` segment holds `names`, `tables`, `columns`, `partition_sets`, `set_tombstones`, `changes`, and `snapshots`; a table's `files` segment its `partitions` (data file entries without statistics, which the root partition sets hold) and `tombstones`; a `commits` segment the commits of seqs `from + 1` to `to`. Keys and rows use the operation encodings (table ids, file ids, data file entries, statistics, partition set pointers); a table row is `[name, schema_version, next_column_id, parent or nil, fork_seq or nil, depth, [[key, value]...] sorted]`, a column key `[table, schema_version, column_id]` and row `[name, type]`, a change `[last_change_seq, last_file_change_seq]`, a snapshot `[table or nil, seq]`, and a commit row `[seq, author, kind, time_millis]` keyed by `tx_id`. A writer reuses the previous full root's segments a table's files didn't change in and its commit chunks, merging more than 8 chunks into one.
+
+- A root is only an access path: every read at every version equals full replay (`WvletFormal/LogCatalog/Roots.lean`, and for full roots `FullRoots.lean`). A reader skips a root it can't read, whose format it doesn't know, or whose sets or segments are missing or fail their CRC, and falls back to an earlier root or to replay. Root formats therefore need no feature while the log is complete.
+- A reader that adopts a full root starts at its seq with every relation from the segments and replays only the batches after it, which it lists with `log/` after the root's seq and reads together; a listed seq that skips one is `CORRUPTED_LOG_RECORD`.
 - `state_hash` is `CatalogStateHash` at `seq`: 64-bit FNV-1a, as 16 hex digits, of the MessagePack value `[tables, snapshots]`, with tables sorted by id, each `[id, name, schema_version, next_column_id, parent or nil, fork_seq or nil, properties sorted, columns, live files]`, and each file `[file id, path, rows, bytes, crc32 or nil, schema_version, stats sorted by column id]`. The hash is the same with or without a root and on every platform.
 
 ## Retention

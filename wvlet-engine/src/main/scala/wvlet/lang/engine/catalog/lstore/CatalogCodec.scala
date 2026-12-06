@@ -300,11 +300,11 @@ object CatalogCodec:
       case other =>
         unsupported(s"table id ${other}")
 
-  private def fileId(f: FileId): LogValue = ArrayValue(
+  private[lstore] def fileId(f: FileId): LogValue = ArrayValue(
     Seq(LongValue(f.seq), LongValue(f.tx), LongValue(f.op), LongValue(f.n))
   )
 
-  private def toFileId(v: LogValue): FileId =
+  private[lstore] def toFileId(v: LogValue): FileId =
     v match
       case ArrayValue(Seq(LongValue(s), LongValue(t), LongValue(o), LongValue(n))) =>
         FileId(s, t.toInt, o.toInt, n.toInt)
@@ -313,7 +313,7 @@ object CatalogCodec:
 
   // The checksum is the last field and only written when known, so entries without one keep their
   // bytes
-  private def dataFile(f: DataFile): LogValue = ArrayValue(
+  private[lstore] def dataFile(f: DataFile): LogValue = ArrayValue(
     Seq(StringValue(f.path), LongValue(f.rows), LongValue(f.bytes), stats(f.stats)) ++
       f.checksum.map(LongValue(_))
   )
@@ -329,7 +329,7 @@ object CatalogCodec:
       unsupported(s"column statistics ${other}")
   }
 
-  private def toDataFile(v: LogValue): DataFile =
+  private[lstore] def toDataFile(v: LogValue): DataFile =
     v match
       case ArrayValue(
             Seq(StringValue(path), LongValue(rows), LongValue(bytes), ArrayValue(stats))

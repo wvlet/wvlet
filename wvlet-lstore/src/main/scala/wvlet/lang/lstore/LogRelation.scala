@@ -77,6 +77,13 @@ class LogRelation[K, R](val name: String)(using ord: Ordering[K]):
   private[lang] def replaceRows(f: (K, R) => Option[R]): Unit =
     rows = rows.transform((k, vs) => vs.map(v => f(k, v.row).fold(v)(r => v.copy(row = r))))
 
+  /**
+    * Replaces every row with `entries`, each key's versions oldest first, as a root holds them.
+    * Only before the first batch is applied
+    */
+  private[lang] def load(entries: Iterable[(K, Seq[RowVersion[R]])]): Unit =
+    rows = TreeMap.from(entries.iterator.filter(_._2.nonEmpty).map((k, vs) => k -> vs.toVector))
+
   /** Replaces the row of `key` from `seq` on. Only the log's applier writes a relation */
   private[lang] def upsert(key: K, row: R, seq: Long): Unit =
     val closed = close(rows.getOrElse(key, Vector.empty), seq)
