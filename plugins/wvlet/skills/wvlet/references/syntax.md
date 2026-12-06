@@ -358,7 +358,10 @@ keeps its history; `from system.dropped_tables` lists what is restorable, and th
 each name stays restorable for `dropped_days` (default 7) whatever the window. `restore` is not
 reserved. `call q.p()` calls procedure `p` of database `q` when `q` is an imported database, else
 tool `p` of connector `q`. L-Store runs on every CLI (JVM, npm,
-native) with local folders only, not in the browser playground. Guide: https://wvlet.org/wvlet/docs/engines/wvlet-engine-lstore
+native), not in the browser playground, in local folders or under `s3://`, `gs://`, `az://` prefixes:
+`create database 's3://bucket/prefix/prod' as prod if not exists with profile: 'aws-profile'`
+(S3 options `profile`, `region`, `endpoint`, `path_style`; never credentials in a query; GCS and
+Azure use default credentials). Guide: https://wvlet.org/wvlet/docs/engines/wvlet-engine-lstore
 
 ## Reserved keywords
 

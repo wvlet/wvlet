@@ -48,6 +48,7 @@ import wvlet.lang.engine.catalog.MemTable
 import wvlet.lang.engine.catalog.ParquetSource
 import wvlet.lang.engine.catalog.RemoteFiles
 import wvlet.lang.engine.catalog.S3Settings
+import wvlet.lang.engine.catalog.lstore.DatabaseStoreOptions
 import wvlet.lang.engine.catalog.StringRows
 import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.catalog.GeneratedSource
@@ -180,19 +181,22 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
       .get(key)
       .map { dir =>
         val root = resolvePath(dir.toString)
-        if RemoteAccess.isRemote(root) then
+        if key == "lstore" && RemoteAccess.isRemote(root) then
+          root.stripSuffix("/")
+        else if RemoteAccess.isRemote(root) then
           throw StatusCode
             .NOT_IMPLEMENTED
             .newException(
               s"${key} of connector '${config.name}' must be a local folder: " +
                 RemoteFiles.display(root)
             )
-        if SourceIO.existsFile(root) && !SourceIO.isDirectory(root) then
-          throw StatusCode
-            .INVALID_ARGUMENT
-            .newException(s"${key} of connector '${config.name}' is not a folder: ${root}")
-        wvlet.uni.io.FileSystem.createDirectoryIfNotExists(wvlet.uni.io.IOPath.parse(root))
-        root
+        else
+          if SourceIO.existsFile(root) && !SourceIO.isDirectory(root) then
+            throw StatusCode
+              .INVALID_ARGUMENT
+              .newException(s"${key} of connector '${config.name}' is not a folder: ${root}")
+          wvlet.uni.io.FileSystem.createDirectoryIfNotExists(wvlet.uni.io.IOPath.parse(root))
+          root
       }
     (folder("warehouse"), folder("lstore")) match
       case (Some(_), Some(_)) =>
@@ -1026,12 +1030,11 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
       .asInstanceOf[P]
 
   private def databaseRoot(path: StringLiteral): String =
-    val root = resolvePath(path.unquotedValue).replace("/./", "/").stripSuffix("/")
-    if RemoteAccess.isRemote(root) then
-      throw StatusCode
-        .NOT_IMPLEMENTED
-        .newException(s"An L-Store database must be a local folder: ${RemoteFiles.display(root)}")
-    root
+    val p = path.unquotedValue
+    if RemoteAccess.isRemote(p) then
+      p.stripSuffix("/")
+    else
+      resolvePath(p).replace("/./", "/").stripSuffix("/")
 
   // Registers database `w` under `alias`
   private def install(alias: String, w: LogWarehouse): Unit =
@@ -1379,30 +1382,66 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
     what
   )
 
+  /**
+    * How to reach a database on an object store: `with profile: 'p', region: 'r', endpoint: 'u',
+    * path_style: true`. Credentials themselves are never options, so they stay out of query text
+    */
+  private def storeOptions(options: List[SaveOption])(using Context): DatabaseStoreOptions =
+    options.foldLeft(DatabaseStoreOptions.default) { (o, opt) =>
+      val key                           = opt.key.fullName.toLowerCase
+      def invalid(why: String): Nothing =
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(s"Database option ${key} ${why}", opt.sourceLocation)
+      def text: String =
+        opt.value match
+          case l: StringLiteral =>
+            l.unquotedValue
+          case _ =>
+            invalid("takes a string literal")
+      key match
+        case "profile" =>
+          o.withProfile(text)
+        case "region" =>
+          o.withRegion(text)
+        case "endpoint" =>
+          if !S3Settings.isEndpoint(text) then
+            invalid("must be an http(s) URL without user info or a query")
+          o.withEndpoint(text)
+        case "path_style" =>
+          opt.value match
+            case b: BooleanLiteral =>
+              o.withPathStyle(b.booleanValue)
+            case _ =>
+              invalid("takes true or false")
+        case _ =>
+          invalid(
+            s"is unknown: an L-Store database takes ${DatabaseStoreOptions.names.mkString(", ")}" +
+              " (credentials come from the named AWS profile, never from the query)"
+          )
+    }
+
   private def attach(a: AttachDatabase)(using Context): Unit =
-    if a.options.nonEmpty then
-      throw StatusCode
-        .NOT_IMPLEMENTED
-        .newException("An L-Store database takes no with options", a.sourceLocation)
     val root = folderRoot(a.path)
-    attachAt(root, a.alias.leafName, LogWarehouse.open(root))
+    attachAt(root, a.alias.leafName, LogWarehouse.open(root, storeOptions(a.options), s3Settings))
 
   private def createDatabase(c: CreateDatabase)(using Context): Unit =
-    val alias = c.alias.leafName
+    val alias   = c.alias.leafName
+    val options = storeOptions(c.options)
     if !c.ifNotExists then
       val root = databaseRoot(c.path)
       checkAlias(alias)
-      attachAt(root, alias, LogWarehouse.create(root))
+      attachAt(root, alias, LogWarehouse.create(root, options, s3Settings))
     else
       val root = folderRoot(c.path)
       val same = synchronized(attached.get(alias.toLowerCase).exists(_.root == root))
       if !same then
         checkAlias(alias)
-        attachAt(root, alias, LogWarehouse.openOrCreate(root))
+        attachAt(root, alias, LogWarehouse.openOrCreate(root, options, s3Settings))
 
   private def folderRoot(path: StringLiteral)(using Context): String =
     val root = databaseRoot(path)
-    if SourceIO.existsFile(root) && !SourceIO.isDirectory(root) then
+    if !RemoteAccess.isRemote(root) && SourceIO.existsFile(root) && !SourceIO.isDirectory(root) then
       throw StatusCode
         .NOT_IMPLEMENTED
         .newException(

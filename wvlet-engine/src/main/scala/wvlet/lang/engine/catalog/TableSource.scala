@@ -312,8 +312,14 @@ class ParquetSource(
     perQuery: Boolean = false,
     val files: Option[IndexedSeq[String]] = None
 ) extends TableSource:
-  /** Whether `path` is on https or an object store, read as [[RemoteFiles]] allows */
-  val isRemote: Boolean = RemoteAccess.isRemote(path)
+  /**
+    * Whether `path` is on https or an object store, read as [[RemoteFiles]] allows. A fixed list of
+    * an L-Store database's files on an object store reads as a local list does, each file through
+    * the database's store ([[ObjectDatabases]])
+    */
+  val isRemote: Boolean =
+    RemoteAccess.isRemote(path) &&
+      !files.exists(fs => fs.nonEmpty && fs.forall(ObjectDatabases.contains))
 
   // The version of a single remote file that this source reads, for its whole life
   private lazy val remoteFile: RemoteFile =
@@ -1617,13 +1623,17 @@ object ParquetSource:
     * are ([[typedPartitions]])
     */
   private[catalog] def openFiles(files: Seq[String]): ParquetDataset =
-    val ds    = Parquet.dataset(files)
+    // The files of a database on an object store, read through its store
+    val store                          = files.headOption.flatMap(ObjectDatabases.storeOf).map(_._1)
+    def open(o: ParquetDatasetOptions) =
+      store.fold(Parquet.dataset(files, o))(Parquet.dataset(_, files, o))
+    val ds    = open(ParquetDatasetOptions.default)
     val types = stringKeyTypes(ds)
     if types.isEmpty then
       ds
     else
       ds.close()
-      Parquet.dataset(files, partitionOptions(types))
+      open(partitionOptions(types))
 
   /**
     * A Parquet dataset (a folder of Parquet files, a Delta table, or an Iceberg table). What uni

@@ -34,7 +34,7 @@ trait WvletCatalogExpireCommand:
     "Expire old versions of an L-Store database: delete the files no retained version reads"
   )
   def expire(
-      @argument(description = "The L-Store database folder")
+      @argument(description = "The L-Store database folder, or its s3://, gs://, or az:// URI")
       path: String
   ): Unit = print(WvletCatalogExpireCommand.expire(path))
 
@@ -43,7 +43,7 @@ trait WvletCatalogExpireCommand:
       "and dropped branches, older than 3 days"
   )
   def `remove-orphans`(
-      @argument(description = "The L-Store database folder")
+      @argument(description = "The L-Store database folder, or its s3://, gs://, or az:// URI")
       path: String
   ): Unit = print(WvletCatalogExpireCommand.removeOrphans(path))
 

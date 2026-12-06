@@ -1434,10 +1434,12 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
           options = saveOptions()
         )
       case "database" if !replace =>
-        // create database '<path>' [as <alias>] [if not exists]
-        val path  = stringLiteral()
-        val alias = databaseAlias(path)
-        CreateDatabase(path, alias, ifNotExistsModifier(), spanFrom(t))
+        // create database '<path>' [as <alias>] [if not exists] [with ...]
+        val path        = stringLiteral()
+        val alias       = databaseAlias(path)
+        val ifNotExists = ifNotExistsModifier()
+        val options     = saveOptions()
+        CreateDatabase(path, alias, ifNotExists, spanFrom(t), options)
       case "snapshot" if !replace =>
         CreateSnapshot(identifierSingle(), spanFrom(t))
       case "branch" if !replace =>

@@ -19,7 +19,7 @@ import wvlet.lang.engine.catalog.lstore.CatalogCheck
 import wvlet.lang.engine.catalog.lstore.FileRewriteResult
 import wvlet.lang.engine.catalog.lstore.LogCatalog
 import wvlet.lang.engine.catalog.lstore.LogCatalogCheck
-import wvlet.lang.lstore.LocalLogStorage
+import wvlet.lang.engine.catalog.lstore.LogDatabases
 import wvlet.lang.engine.catalog.lstore.LogSystemTables
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
 import wvlet.lang.model.DataType
@@ -40,13 +40,13 @@ trait WvletCatalogCompactCommand:
 
   @command(description = "Compact an L-Store database's catalog: move file statistics into a root")
   def `compact-catalog`(
-      @argument(description = "The L-Store database folder")
+      @argument(description = "The L-Store database folder, or its s3://, gs://, or az:// URI")
       path: String
   ): Unit = print(WvletCatalogCompactCommand.compact(path))
 
   @command(description = "Deprecated alias of compact-catalog, to be removed in the next release")
   def compact(
-      @argument(description = "The L-Store database folder")
+      @argument(description = "The L-Store database folder, or its s3://, gs://, or az:// URI")
       path: String
   ): Unit =
     System.err.println("wvlet catalog compact is deprecated: use wvlet catalog compact-catalog")
@@ -56,7 +56,7 @@ trait WvletCatalogCompactCommand:
     "Rewrite an L-Store table's small data files into larger sorted ones (all tables without one)"
   )
   def `rewrite-files`(
-      @argument(description = "The L-Store database folder")
+      @argument(description = "The L-Store database folder, or its s3://, gs://, or az:// URI")
       path: String,
       @argument(description = "The table to rewrite (default: every table)")
       table: Option[String] = None
@@ -66,7 +66,7 @@ trait WvletCatalogCompactCommand:
     "Check an L-Store database: log checksums, data files and their checksums, and roots"
   )
   def check(
-      @argument(description = "The L-Store database folder")
+      @argument(description = "The L-Store database folder, or its s3://, gs://, or az:// URI")
       path: String
   ): Unit =
     val result = WvletCatalogCompactCommand.check(path)
@@ -181,7 +181,7 @@ object WvletCatalogCompactCommand:
     * opening the catalog, so a damaged log is reported rather than failing the open
     */
   def check(path: String): CatalogCheck =
-    val storage = LocalLogStorage(path.stripSuffix("/"))
+    val storage = LogDatabases.storage(path.stripSuffix("/"))
     if !LogCatalog.exists(storage) then
       LogWarehouse.open(path.stripSuffix("/")) // fails with the usual "No L-Store database" error
     LogCatalogCheck.run(storage)

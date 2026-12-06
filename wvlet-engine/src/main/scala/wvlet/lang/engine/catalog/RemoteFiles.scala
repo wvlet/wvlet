@@ -205,7 +205,7 @@ object RemoteFiles:
     val isSingle = isSingleFile(path)
     val isText   = RemoteText.isTextFile(path)
     loc.scheme match
-      case _ if HeldFiles.contains(path) =>
+      case _ if HeldFiles.contains(path) || ObjectDatabases.contains(path) =>
         ()
       case "http" | "https" =>
         if isGlob(loc.path) then
@@ -264,7 +264,19 @@ object RemoteFiles:
         file
 
   private def probe(loc: RemoteLocation, s3: S3Settings, key: RemoteFile.Key): RemoteFile =
-    if loc.isHttp then
+    val database = Option.when(!loc.isHttp)(ObjectDatabases.storeOf(loc.display)).flatten
+    if database.isDefined then
+      val (store, uri) = database.get
+      val info         = store.head(uri).getOrElse(throw RemoteHttp.notFound(loc))
+      val version      = ObjectVersion(info.size, info.etag, info.lastModified)
+      // A data file of a database never changes after its commit, so its size pins it
+      def read(offset: Long, length: Int): Array[Byte] =
+        val bytes = store.getRange(uri, offset, length.toLong)
+        if bytes.length != length then
+          throw RemoteHttp.changed(loc)
+        bytes
+      RemoteFile(loc, version, key, read)
+    else if loc.isHttp then
       val (version, at) = RemoteHttp.probe(loc)
       RemoteFile(loc, version, key, httpReader(loc, version, at))
     else if loc.scheme != "s3" then
