@@ -27,6 +27,7 @@ import wvlet.lang.compiler.transform.ExpressionEvaluator
 import wvlet.lang.model.DataType
 import wvlet.lang.model.expr.Expression
 import wvlet.lang.model.expr.Identifier
+import wvlet.lang.model.expr.LongLiteral
 import wvlet.lang.model.expr.SubQueryExpression
 import wvlet.lang.model.plan.*
 import wvlet.lang.runner.engine.WvletEngineSession
@@ -601,13 +602,14 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
 
   /** Whether the `until` query of a for-loop returns a row after the current iteration */
   private def loopStops(loop: ForLoop, until: SubQueryExpression)(using ctx: Context): Boolean =
-    executeQueryAllRows(until.query) match
+    val span = until.span
+    executeQueryAllRows(Limit(until.query, LongLiteral(1, "1", span), span)) match
       case t: TableRows =>
         t.rows.nonEmpty
       case other =>
         other.getError.foreach(e => throw e)
         throw StatusCode
-          .INVALID_LOOP_ITERABLE
+          .INVALID_ARGUMENT
           .newException(s"for-loop until query returned no table result", loop.sourceLocation)
 
   protected def executeCommand(cmd: Command)(using context: Context): QueryResult =
