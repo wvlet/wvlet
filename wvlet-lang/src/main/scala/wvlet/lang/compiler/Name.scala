@@ -77,7 +77,11 @@ case class TypeName private[compiler] (override val name: String) extends Name(n
 
   override def isTermName: Boolean = false
   override def isTypeName: Boolean = true
-  def toTermName: TermName         = Name.termName(name)
+  def toTermName: TermName         =
+    if termName != null then
+      termName
+    else
+      Name.termName(name)
 
 object TypeName:
   def of(s: String): TypeName = Name.typeName(s)
@@ -95,16 +99,21 @@ object Name:
   val NoTypeName = typeName("<NoType>")
 
   def termName(s: String): TermName = nameTable.synchronized {
-    nameTable.get(s).flatMap(r => Option(r.get())) match
-      case Some(t) =>
-        t
-      case None =>
-        val t = TermName(s)
-        nameTable.update(s, WeakReference(t))
-        if nameTable.size >= sweepAtSize then
-          nameTable.filterInPlace((_, r) => r.get() != null)
-          sweepAtSize = math.max(1024, nameTable.size * 2)
-        t
+    val r     = nameTable.getOrElse(s, null)
+    val found =
+      if r == null then
+        null
+      else
+        r.get()
+    if found != null then
+      found
+    else
+      val t = TermName(s)
+      nameTable.update(s, WeakReference(t))
+      if nameTable.size >= sweepAtSize then
+        nameTable.filterInPlace((_, r) => r.get() != null)
+        sweepAtSize = math.max(1024, nameTable.size * 2)
+      t
   }
 
   /** Strings with an entry in the name table, including ones whose name was collected */
@@ -113,3 +122,5 @@ object Name:
   def typeName(s: String): TypeName =
     // derive type name from term name
     termName(s).toTypeName
+
+end Name
