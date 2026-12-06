@@ -37,6 +37,7 @@ import java.time.format.DateTimeFormatter
   *   - `WVLET_CDP_BENCH_SWEEP_HORIZON`: horizons per interval, e.g. `1m=6h,5m=1d`, over the
   *     defaults of [[CdpBenchSweep.defaultHorizonSec]]
   *   - `WVLET_CDP_BENCH_STRATEGIES`: a comma list of strategy names (default: all)
+  *   - `WVLET_CDP_BENCH_AUDIENCES`: the number of audiences (default 7, the base ones)
   *   - `WVLET_CDP_BENCH_SWEEP_KEEP=1` keeps each interval's databases (deleted by default after
   *     their sizes are recorded)
   *
@@ -118,7 +119,11 @@ class CdpBenchSweep extends UniTest:
       waitSec = math.max(3600L, interval),
       capSec = Some(CapSec)
     )
-    val run = base.withEpochs(math.min(base.epochs.toLong, horizon / interval).toInt)
+    val run = base
+      .withEpochs(math.min(base.epochs.toLong, horizon / interval).toInt)
+      .withAudiences(
+        sys.env.get("WVLET_CDP_BENCH_AUDIENCES").map(_.toInt).getOrElse(CdpAudienceRules.baseCount)
+      )
     require(
       run.epochs > 0,
       s"horizon ${label(horizon)} is shorter than interval ${label(interval)}"

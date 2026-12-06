@@ -488,6 +488,153 @@ class CdpBenchTest extends UniTest:
     }
   }
 
+  test("evaluate audience rules given as data, the same in L0 and L1") {
+    // The base audiences plus one audience per rule shape, with members derived by hand for the
+    // last epoch (cutoff 12:00) from expected/profiles.csv and profile_events.csv
+    val w     = 60 * 60L
+    val extra = Seq(
+      // An Or of two groups: country JP, or country DE and lifecycle new
+      CdpAudienceRule("jp_or_de_new", 1, 1, "attribute", attribute = "country", value = "JP"),
+      CdpAudienceRule("jp_or_de_new", 2, 1, "attribute", attribute = "country", value = "DE"),
+      CdpAudienceRule(
+        "jp_or_de_new",
+        2,
+        2,
+        "attribute",
+        attribute = "lifecycle_stage",
+        value = "new"
+      ),
+      // At least three web events ever
+      CdpAudienceRule("web_three", 1, 1, "events", eventSource = "web", minCount = 3),
+      // A purchase of any source in the last hour
+      CdpAudienceRule(
+        "recent_buyer",
+        1,
+        1,
+        "events",
+        eventSource = "orders",
+        windowSec = w,
+        minCount = 1
+      ),
+      // A reference without any purchase
+      CdpAudienceRule("reachable_no_order", 1, 1, "audience", ref = "reachable"),
+      CdpAudienceRule(
+        "reachable_no_order",
+        1,
+        2,
+        "events",
+        negate = true,
+        eventSource = "orders",
+        minCount = 1
+      ),
+      // A negated reference
+      CdpAudienceRule("web_elsewhere", 1, 1, "audience", ref = "web_three"),
+      CdpAudienceRule("web_elsewhere", 1, 2, "audience", negate = true, ref = "jp_or_de_new")
+    )
+    val run   = tinyRun.withAudienceRules(CdpAudienceRules.base(w) ++ extra)
+    val runId = newRunId("rules")
+    withArm(runId, CdpStrategy.L0, run) { ref =>
+      withArm(runId, CdpStrategy.L1, run) { inc =>
+        Seq(ref, inc).foreach(_.init())
+        run
+          .clock
+          .foreach { e =>
+            Seq(ref, inc).foreach { a =>
+              a.offer(e)
+              a.prep(e)
+              a.journey(e)
+            }
+            assertAgree(ref, Seq(inc), e)
+          }
+        // The base audiences keep their hand-derived members
+        val base = CdpAudienceRules.names(CdpAudienceRules.base(w)).toSet
+        audienceMembers(ref).filter(m => base.contains(m.head)) shouldBe
+          expected("audience_members.csv", 6)
+        audienceMembers(ref).filterNot(m => base.contains(m.head)) shouldBe
+          Seq(
+            Seq("jp_or_de_new", "c:c003"),
+            Seq("jp_or_de_new", "c:c004"),
+            Seq("jp_or_de_new", "c:c005"),
+            Seq("reachable_no_order", "c:c004"),
+            Seq("recent_buyer", "c:c005"),
+            Seq("web_elsewhere", "c:c001"),
+            Seq("web_three", "c:c001"),
+            Seq("web_three", "c:c004"),
+            Seq("web_three", "c:c005")
+          )
+        // Every audience has a churn row, an empty one too
+        ref.stats(clock.last).map(_._1).count(_.startsWith("audience_entered_")) shouldBe
+          CdpAudienceRules.baseCount + 5
+      }
+    }
+  }
+
+  test("refuse audience rules the flows can't evaluate") {
+    val base = CdpAudienceRules.base(3600L)
+    // A group with only a negated condition
+    intercept[WvletLangException] {
+      CdpAudienceRules.validate(
+        base :+ CdpAudienceRule("no_buyer", 1, 1, "events", negate = true, minCount = 1)
+      )
+    }
+    // A reference to an audience that has references itself
+    intercept[WvletLangException] {
+      CdpAudienceRules.validate(
+        base :+ CdpAudienceRule("nested", 1, 1, "audience", ref = "cart_email")
+      )
+    }
+    // A raw source instead of an event source
+    intercept[WvletLangException] {
+      CdpAudienceRules.validate(
+        base :+ CdpAudienceRule("ios_users", 1, 1, "events", eventSource = "ios", minCount = 1)
+      )
+    }
+    // An attribute profiles don't have
+    intercept[WvletLangException] {
+      CdpAudienceRules.validate(
+        base :+ CdpAudienceRule("by_phone", 1, 1, "attribute", attribute = "phone", value = "x")
+      )
+    }
+  }
+
+  test("curate generated audiences whose estimated sizes spread over 0.1%-30%") {
+    // Candidates of a population of 100,000 keys: event counts at every 1% step of share, and a few
+    // attribute values
+    val events = (1 to 60).map(i =>
+      CdpAudienceCandidate("events", "", "", "web", "page_view", 0, i, (60 - i + 1) * 1000L)
+    ) ++
+      (1 to 20).map(i => CdpAudienceCandidate("events", "", "", "orders", "", 604800, i, 2000L / i))
+    val attrs = Seq(
+      CdpAudienceCandidate("attribute", "country", "US", "", "", 0, 0, 40000),
+      CdpAudienceCandidate("attribute", "country", "JP", "", "", 0, 0, 5000),
+      CdpAudienceCandidate("attribute", "country", "IS", "", "", 0, 0, 120)
+    )
+    val candidates =
+      CdpAudienceCandidate("population", "", "", "", "", 0, 0, 100000) +: (events ++ attrs)
+    val rules = CdpAudienceRules.curated(24, 3600L, candidates)
+    CdpAudienceRules.names(rules).size shouldBe 24
+    CdpAudienceRules.names(rules).take(CdpAudienceRules.baseCount) shouldBe
+      CdpAudienceRules.names(CdpAudienceRules.base(3600L))
+    // Deterministic for the same candidates
+    CdpAudienceRules.curated(24, 3600L, candidates) shouldBe rules
+    // Every rule kind and shape appears
+    rules.map(_.kind).distinct.sorted shouldBe Seq("attribute", "audience", "events")
+    rules.exists(r => r.audience.startsWith("g") && r.grp == 2) shouldBe true
+    rules.exists(r => r.audience.startsWith("g") && r.negate) shouldBe true
+    // An Or never repeats one event family at two thresholds: the weaker one alone is the same
+    rules
+      .filter(r => r.kind == "events" && r.audience.startsWith("g"))
+      .groupBy(_.audience)
+      .values
+      .foreach { rs =>
+        rs.map(r => (r.eventSource, r.eventType, r.windowSec)).distinct.size shouldBe rs.size
+      }
+    // A dataset too small for the requested count is refused, not silently short
+    intercept[WvletLangException] {
+      CdpAudienceRules.curated(500, 3600L, candidates)
+    }
+  }
+
   test("an empty tick expires waits and emits intents") {
     withArm(newRunId("empty-tick")) { inc =>
       inc.init()

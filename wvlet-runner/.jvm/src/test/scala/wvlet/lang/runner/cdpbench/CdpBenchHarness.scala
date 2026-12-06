@@ -55,8 +55,10 @@ case class CdpEpoch(epoch: Int, prevCutoff: Long, cutoff: Long)
   * `intervalSec` from `origin`, and the policy parameters of the workload: the cart window, the
   * journeys' wait, the frequency cap (at most `capCount` intents per customer in `capSec`), and the
   * number of recent events kept per profile (`recentN`). `targetLagSec` bounds how stale a stage's
-  * output may get on the replay clock; the run reports how often each strategy meets it. Every
-  * value is recorded with the run's metrics.
+  * output may get on the replay clock; the run reports how often each strategy meets it.
+  * `audiences` is the number of audiences: the four base ones plus audiences curated from the
+  * dataset's statistics, unless `audienceRules` gives the rules. Every value is recorded with the
+  * run's metrics.
   */
 case class CdpRun(
     fixtureId: String,
@@ -69,7 +71,9 @@ case class CdpRun(
     capSec: Long,
     capCount: Int,
     recentN: Int,
-    targetLagSec: Long
+    targetLagSec: Long,
+    audiences: Int = CdpAudienceRules.baseCount,
+    audienceRules: Option[Seq[CdpAudienceRule]] = None
 ):
   /** The clock: epoch `b` seals the arrivals in (origin + (b-1) interval, origin + b interval] */
   def clock: Seq[CdpEpoch] =
@@ -87,6 +91,10 @@ case class CdpRun(
   def withCapCount(n: Int): CdpRun            = copy(capCount = n)
   def withRecentN(n: Int): CdpRun             = copy(recentN = n)
   def withTargetLagSec(sec: Long): CdpRun     = copy(targetLagSec = sec)
+  def withAudiences(n: Int): CdpRun           = copy(audiences = n)
+
+  def withAudienceRules(rules: Seq[CdpAudienceRule]): CdpRun = copy(audienceRules = Some(rules))
+  def noAudienceRules(): CdpRun                              = copy(audienceRules = None)
 
   /**
     * The values a strategy's flows take by parameter name in epoch `e`: the epoch and its cutoffs,
@@ -145,7 +153,8 @@ case class CdpFlowCall(name: String, params: Seq[String] = Nil):
   * @param window
   *   the flows that maintain the cart window
   * @param audiences
-  *   the flows that update the cart customers, audience members, and membership changes
+  *   the flows that evaluate the audience rules and update the cart customers, audience members,
+  *   and membership changes
   * @param lazyStats
   *   statistics are computed when read instead of appended in every journey step
   */
@@ -171,6 +180,7 @@ object CdpStrategy:
 
   private val eventParams = Seq("epoch", "prev_cutoff", "cutoff")
   private val assemble    = call("cdp_profiles_assemble")
+  private val evaluate    = call("cdp_audiences_evaluate", "cutoff")
 
   /** Profiles, profile events, and recent activity rebuilt for every component */
   private val profilesFull = Seq(
@@ -192,7 +202,7 @@ object CdpStrategy:
     profiles = profilesFull,
     activity = activityFull,
     window = Seq(call("cdp_window_scan", "cutoff", "window_sec")),
-    audiences = Seq(call("cdp_audiences_full", "epoch", "cutoff", "window_sec")),
+    audiences = Seq(call("cdp_audience_scope_full"), evaluate, call("cdp_audiences_full", "epoch")),
     lazyStats = false
   )
 
@@ -215,7 +225,11 @@ object CdpStrategy:
     ),
     activity = Seq(call("cdp_activity_incremental", "recent_n")),
     window = Seq(call("cdp_window_scan", "cutoff", "window_sec")),
-    audiences = Seq(call("cdp_audiences_incremental", (eventParams :+ "window_sec")*)),
+    audiences = Seq(
+      call("cdp_audience_scope_incremental", eventParams*),
+      evaluate,
+      call("cdp_audiences_incremental", "epoch")
+    ),
     lazyStats = false
   )
 
@@ -552,6 +566,15 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
     def load(name: String, table: String): String =
       s"from '${dataFile(run.dataDir, name).toAbsolutePath}' save to cdp.main.${table}"
     execute(s"create database '${dbDir}' as cdp")
+    // Given or base rules are part of the init version; curated ones need the normalized
+    // snapshot, so they are saved at one more version, before the first epoch
+    val curate = run.audienceRules.isEmpty && run.audiences > CdpAudienceRules.baseCount
+    audienceRules = run
+      .audienceRules
+      .getOrElse(
+        CdpAudienceRules.curated(run.audiences.min(CdpAudienceRules.baseCount), run.windowSec, Nil)
+      )
+    CdpAudienceRules.validate(audienceRules)
     step(0, "init")(s"""transaction {
         |  ${load("customers", "raw_customers")}
         |  ${load("attribute_updates", "raw_attribute_updates")}
@@ -560,9 +583,27 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
         |  from '${dataFile(s"${run.dataDir}/truth", "identities").toAbsolutePath}'
         |    save to cdp.main.raw_truth_identities
         |  from '${clockFile}' save to cdp.main.clock
+        |  ${CdpAudienceRules.saveStatement(audienceRules).replace("\n", "\n  ")}
         |  ${calls(CdpFlowCall("cdp_init") +: strategy.initFlows, initEpoch)}
         |}""".stripMargin)
+    if curate then
+      audienceRules = CdpAudienceRules.curated(run.audiences, run.windowSec, audienceCandidates())
+      execute(CdpAudienceRules.saveStatement(audienceRules))
     recordMaintenance(0, "init", prepTables ++ journeyTables, _ => "reinitialize")
+
+  end init
+
+  /** The rules of the run's audiences, set by [[init]] */
+  var audienceRules: Seq[CdpAudienceRule] = Nil
+
+  /** Candidate conditions for generated audiences, counted over the snapshot at the origin */
+  def audienceCandidates(): Seq[CdpAudienceCandidate] = rows(
+    s"from cdp_audience_candidates(${initEpoch.cutoff})"
+  ).map { r =>
+    def s(i: Int): String = Option(r(i)).map(_.toString).getOrElse("")
+    def l(i: Int): Long   = Option(r(i)).map(_.toString.toLong).getOrElse(0L)
+    CdpAudienceCandidate(s(0), s(1), s(2), s(3), s(4), l(5), l(6), l(7))
+  }
 
   /** The source simulator lands the epoch's arrivals; not part of the measured workload */
   def offer(e: CdpEpoch): Unit =
@@ -1106,8 +1147,10 @@ object CdpBenchArm:
         "cap_count"      -> run.capCount,
         "recent_n"       -> run.recentN,
         "target_lag_sec" -> run.targetLagSec,
-        "reference"      -> CdpStrategy.reference.name,
-        "strategies"     -> strategies.map(_.name).mkString(",")
+        "audiences"      ->
+          run.audienceRules.map(CdpAudienceRules.names(_).size).getOrElse(run.audiences),
+        "reference"  -> CdpStrategy.reference.name,
+        "strategies" -> strategies.map(_.name).mkString(",")
       ).map((k, v) => s"${k}\t${v}").mkString("", "\n", "\n") +
         strategies
           .map(s =>
