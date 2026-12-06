@@ -46,13 +46,13 @@ Lane: Standard — new benchmark applications, a changed dataset, changed journe
 ### PR 3: audience-driven journeys (c)
 
 - A journey definition model lists each journey's `entry`, `goal`, and `exit` audiences, so a new journey is a row, not new joins:
-  - cohort journey: entry `cohort`, goal `purchased`;
+  - reminder journey: entry `cart_known`, goal `purchased`;
   - recovery journey: entry `cart_email`, goal `purchased`, exit `unsubscribed`.
 - New audiences in `audience_members`:
-  - `cohort`: profiles whose customer has its own cart in the window. The `cohort` table, `cohort_size`, and `cohort.csv` stay as they are.
+  - `cart_known`: profiles whose customer has its own cart in the window. The `cart_customers` table, its statistic, and `cart_customers.csv` stay as they are.
   - `purchased`: an `orders` event in the window.
-  - `unsubscribed`: an `email_unsubscribe` event later than the profile's latest `email_opt_in = true` value, so a re-opt-in clears it. `cart_email` uses the same rule. Profiles gain the time of their `email_opt_in` value for this.
-- A journey keeps its own steps (the cohort journey's wait and reminder; the recovery journey's push/email branch, final email, and frequency cap). Only entry, goal, and exit change. Goal and exit are checked at every cutoff while a customer is active, and the cutoff the goal was first met is recorded in the journey state, so a goal met before the cohort journey's wait ends still converts at its end.
+  - `unsubscribed`: an `email_unsubscribe` event later than the profile's latest `email_opt_in` value when that value is true, so a re-opt-in clears it. `cart_email` uses the same rule. Profiles gain the time of their `email_opt_in` value for this.
+- A journey keeps its own steps (the reminder journey's wait and reminder; the recovery journey's push/email branch, final email, and frequency cap). Only entry, goal, and exit change. Goal and exit are checked at every cutoff while a customer is active, and the cutoff the goal was first met is recorded in the journey state, so a goal met before the reminder journey's wait ends still converts at its end.
 - Semantic changes, re-derived by hand in the expected journey files:
   - Time: "a purchase after entry" becomes "a `purchased` member at a cutoff after entry". A purchase still in the window just before entry counts (see the question below). A late purchase that has already left the window when sealed doesn't count.
   - Identity: the goal counts the whole profile's purchases, including an anonymous device's before login and a merged second account's, not only the customer's own.
@@ -70,7 +70,12 @@ Lane: Standard — new benchmark applications, a changed dataset, changed journe
 - **One generic journey Flow for both journeys.** Their steps differ (one wait vs. two waits, a branch, and a cap); sharing only entry, goal, and exit gets the audience-driven part without forcing one state machine.
 - **Key journeys by profile id.** Merges would have to merge journey states, and intents are addressed to customers anyway.
 
-## Open questions
+## Decisions
 
-- Should a goal met before entry count? A (recommended): a pure audience goal, as audience-driven journeys behave elsewhere. B: also require a goal event after entry, which keeps today's "purchase after entry" meaning.
-- Zero rows for empty journey states too? A (recommended): audiences only, as requested. B: also emit 0 for every journey state from a state-name model.
+- A goal met before entry counts while it is still in the window (a pure audience goal), as the user chose.
+- Zero statistics rows only for audiences, not journey states, as the user chose.
+
+## Status
+
+- Done: PR 1 (#2860), PR 3 (this PR). PR 2 is covered by the generator chain's #2864.
+- Not done: journeys re-entering after exit, hold-until, holdouts, and quiet hours (the survey chain's W5 builds them on PR 3).

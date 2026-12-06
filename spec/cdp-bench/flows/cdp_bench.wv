@@ -31,8 +31,8 @@ flow cdp_init = {
         received_at.to_timestamp.to_unixtime as arrival_sec
   stage empty_attribute_landing = from attribute_norm
     | where false
-  stage empty_state = from [['', '', 0, 0, 0]]
-      as t(customer_id, state, entered_sec, wait_until_sec, exited_sec)
+  stage empty_state = from [['', '', 0, 0, 0, 0]]
+      as t(customer_id, state, entered_sec, wait_until_sec, exited_sec, goal_sec)
     | where false
   stage empty_recovery = from [['', '', 0, 0, 0]]
       as t(customer_id, state, entered_sec, next_sec, exited_sec)
@@ -460,6 +460,8 @@ flow cdp_profiles_assemble = {
     | where attribute = 'email_opt_in'
   stage attr_push_opt_in = from latest
     | where attribute = 'push_opt_in'
+  stage email_opt_in_time = from latest_sec
+    | where attribute = 'email_opt_in'
   stage profiles = from ids as i
     | left join customer_ids as c on i.profile_id = c.profile_id
     | left join attr_email as e on i.profile_id = e.profile_id
@@ -467,9 +469,10 @@ flow cdp_profiles_assemble = {
     | left join attr_lifecycle as l on i.profile_id = l.profile_id
     | left join attr_email_opt_in as eo on i.profile_id = eo.profile_id
     | left join attr_push_opt_in as po on i.profile_id = po.profile_id
+    | left join email_opt_in_time as et on i.profile_id = et.profile_id
     | select i.profile_id, c.customer_id, e.value as email, k.value as country,
         l.value as lifecycle_stage, eo.value = 'true' as email_opt_in,
-        po.value = 'true' as push_opt_in
+        po.value = 'true' as push_opt_in, et.attr_sec as email_opt_in_sec
   stage publish_profiles = from profiles save to cdp.main.profiles_assembled
 }
 
@@ -494,7 +497,7 @@ flow cdp_profiles_incremental = {
     | left join cdp.main.profile_scope as s on p.profile_id = s.profile_id
     | where s.profile_id is null
     | select p.profile_id, p.customer_id, p.email, p.country, p.lifecycle_stage, p.email_opt_in,
-        p.push_opt_in
+        p.push_opt_in, p.email_opt_in_sec
   stage assembled = from cdp.main.profiles_assembled
   stage next_profiles = merge kept, assembled
   stage event_nodes = from cdp.main.batch_accepted
@@ -639,11 +642,23 @@ flow cdp_window_init = {
 --   cart_recent:     an event count in a window, at least one add_to_cart in
 --                    (cutoff - window, cutoff], resolved to profiles through identity
 --   reachable:       an Or group, email opt-in, or push opt-in with an app event
---   cart_email:      audience references, cart_recent and email_reachable, and no
---                    email_unsubscribe event
+--   cart_known:      profiles whose customer has a cart of its own in the window
+--   purchased:       an orders event in (cutoff - window, cutoff]
+--   unsubscribed:    an email_unsubscribe event later than the profile's latest email opt-in
+--                    (a re-opt-in at or after the unsubscribe clears it)
+--   cart_email:      audience references, cart_recent and email_reachable, and not
+--                    unsubscribed
 -- Every audience the audience flows write, so statistics report an empty audience as 0
 model cdp_audience_names = {
-  from [['cart_email'], ['cart_recent'], ['email_reachable'], ['reachable']] as t(audience)
+  from [
+    ['cart_email'],
+    ['cart_known'],
+    ['cart_recent'],
+    ['email_reachable'],
+    ['purchased'],
+    ['reachable'],
+    ['unsubscribed']
+  ] as t(audience)
 }
 
 model cdp_app_profiles = {
@@ -652,7 +667,7 @@ model cdp_app_profiles = {
   | select distinct profile_id
 }
 
-model cdp_audience_rules = {
+model cdp_audience_rules(at_cutoff: long, at_window: long) = {
   from cdp.main.cart_window as w
   | join cdp.main.identity_map as m
     on m.node = (if w.key_type = 'customer_id' then 'c:' else 'd:') + w.key_value
@@ -668,6 +683,25 @@ model cdp_audience_rules = {
     | where p.email_opt_in or (p.push_opt_in and a.profile_id is not null)
     | select 'reachable' as audience, p.profile_id
   }
+  concat {
+    from cdp.main.cart_window as w
+    | join cdp.main.identity_map as m on m.node = 'c:' + w.key_value
+    | where w.key_type = 'customer_id'
+    | select distinct 'cart_known' as audience, m.component_id as profile_id
+  }
+  concat {
+    from cdp.main.profile_events
+    | where event_source = 'orders' and event_sec > at_cutoff - at_window
+      and event_sec <= at_cutoff
+    | select distinct 'purchased' as audience, profile_id
+  }
+  concat {
+    from cdp.main.profile_events as e
+    | join cdp.main.profiles as p on e.profile_id = p.profile_id
+    | where e.event_source = 'email' and e.event_type = 'email_unsubscribe'
+      and not (p.email_opt_in is not null and p.email_opt_in and p.email_opt_in_sec >= e.event_sec)
+    | select distinct 'unsubscribed' as audience, e.profile_id
+  }
 }
 
 -- Cart customers: known customers with a cart of their own in the window (customer ids, for the
@@ -677,14 +711,13 @@ model cdp_audience_rules = {
 -- concurrently, so the new members are saved only after the diff has read the previous ones.
 
 -- Recompute every audience and diff it with the previous membership
-flow cdp_audiences_full(epoch: int) = {
+flow cdp_audiences_full(epoch: int, cutoff: long, window_sec: long) = {
   stage cart_customers = from cdp.main.cart_window
     | where key_type = 'customer_id'
     | select key_value as customer_id
-  stage rules = from cdp_audience_rules
-  stage unsubscribed = from cdp.main.profile_events
-    | where event_source = 'email' and event_type = 'email_unsubscribe'
-    | select distinct profile_id
+  stage rules = from cdp_audience_rules(cutoff, window_sec)
+  stage unsubscribed = from rules
+    | where audience = 'unsubscribed'
   stage cart_email = from rules as c
     | join rules as r on c.profile_id = r.profile_id
     | left join unsubscribed as u on c.profile_id = u.profile_id
@@ -710,9 +743,9 @@ flow cdp_audiences_full(epoch: int) = {
 
 -- L1: re-evaluate only the affected profiles and diff them with their previous membership. A
 -- profile is affected when the epoch accepted an event or an attribute update of one of its keys,
--- identity moved one of its keys, it was in cart_recent but has no key left in the cart window, or
--- identity merged it away. The first epoch has no previous membership, so every profile is affected
-flow cdp_audiences_incremental(epoch: int, prev_cutoff: long, cutoff: long) = {
+-- identity moved one of its keys, it was in cart_recent, cart_known, or purchased but its carts or
+-- purchases left the window, or identity merged it away. The first epoch has no previous membership, so every profile is affected
+flow cdp_audiences_incremental(epoch: int, prev_cutoff: long, cutoff: long, window_sec: long) = {
   stage cart_customers = from cdp.main.cart_window
     | where key_type = 'customer_id'
     | select key_value as customer_id
@@ -739,17 +772,33 @@ flow cdp_audiences_incremental(epoch: int, prev_cutoff: long, cutoff: long) = {
     | left join window_profiles as w on p.profile_id = w.profile_id
     | where p.audience = 'cart_recent' and w.profile_id is null
     | select p.profile_id
+  stage known_cart_profiles = from cdp.main.cart_window as w
+    | join cdp.main.identity_map as m on m.node = 'c:' + w.key_value
+    | where w.key_type = 'customer_id'
+    | select distinct m.component_id as profile_id
+  stage left_known_cart = from cdp.main.audience_members as p
+    | left join known_cart_profiles as w on p.profile_id = w.profile_id
+    | where p.audience = 'cart_known' and w.profile_id is null
+    | select p.profile_id
+  stage purchase_profiles = from cdp.main.profile_events
+    | where event_source = 'orders' and event_sec > cutoff - window_sec and event_sec <= cutoff
+    | select distinct profile_id
+  stage left_purchase = from cdp.main.audience_members as p
+    | left join purchase_profiles as w on p.profile_id = w.profile_id
+    | where p.audience = 'purchased' and w.profile_id is null
+    | select p.profile_id
   stage first_epoch = from cdp.main.profiles
     | where epoch = 1
     | select profile_id
-  stage affected = merge touched_profiles, merged_away, left_window, first_epoch
+  stage affected = merge touched_profiles, merged_away, left_window, left_known_cart, left_purchase,
+      first_epoch
     | select distinct profile_id
   stage scoped_profiles = from cdp.main.profiles as p
     | join affected as a on p.profile_id = a.profile_id
-    | select p.profile_id, p.lifecycle_stage, p.email_opt_in, p.push_opt_in
+    | select p.profile_id, p.lifecycle_stage, p.email_opt_in, p.push_opt_in, p.email_opt_in_sec
   stage scoped_events = from cdp.main.profile_events as e
     | join affected as a on e.profile_id = a.profile_id
-    | select e.event_source, e.event_type, e.profile_id
+    | select e.event_source, e.event_type, e.profile_id, e.event_sec
   stage cart_recent = from window_profiles as w
     | join affected as a on w.profile_id = a.profile_id
     | select 'cart_recent' as audience, w.profile_id
@@ -763,15 +812,24 @@ flow cdp_audiences_incremental(epoch: int, prev_cutoff: long, cutoff: long) = {
     | left join app_profiles as a on p.profile_id = a.profile_id
     | where p.email_opt_in or (p.push_opt_in and a.profile_id is not null)
     | select 'reachable' as audience, p.profile_id
-  stage unsubscribed = from scoped_events
-    | where event_source = 'email' and event_type = 'email_unsubscribe'
-    | select distinct profile_id
+  stage cart_known = from known_cart_profiles as w
+    | join affected as a on w.profile_id = a.profile_id
+    | select 'cart_known' as audience, w.profile_id
+  stage purchased = from purchase_profiles as w
+    | join affected as a on w.profile_id = a.profile_id
+    | select 'purchased' as audience, w.profile_id
+  stage unsubscribed = from scoped_events as e
+    | join scoped_profiles as p on e.profile_id = p.profile_id
+    | where e.event_source = 'email' and e.event_type = 'email_unsubscribe'
+      and not (p.email_opt_in is not null and p.email_opt_in and p.email_opt_in_sec >= e.event_sec)
+    | select distinct 'unsubscribed' as audience, e.profile_id
   stage cart_email = from cart_recent as c
     | join email_reachable as r on c.profile_id = r.profile_id
     | left join unsubscribed as u on c.profile_id = u.profile_id
     | where u.profile_id is null
     | select 'cart_email' as audience, c.profile_id
-  stage recomputed = merge email_reachable, cart_recent, reachable, cart_email
+  stage recomputed = merge email_reachable, cart_recent, reachable, cart_email, cart_known,
+      purchased, unsubscribed
   stage prior = from cdp.main.audience_members
   stage prior_affected = from prior as p
     | join affected as a on p.profile_id = a.profile_id
@@ -801,34 +859,73 @@ flow cdp_audiences_incremental(epoch: int, prev_cutoff: long, cutoff: long) = {
 -- Journeys: step functions state(b) = f(state(b - 1), prepared inputs(b))
 -- ---------------------------------------------------------------------------------------------
 
+-- Each journey's entry, goal, and exit audiences ('' for none). A customer enters when its
+-- profile is in the entry audience, reaches the goal when its profile is in the goal audience at a
+-- cutoff after its entry, and exits when its profile is in the exit audience. Journeys are keyed by
+-- the profile's customer id, because intents are addressed to customers
+model cdp_journey_audiences = {
+  from [
+    ['reminder', 'cart_known', 'purchased', ''],
+    ['recovery', 'cart_email', 'purchased', 'unsubscribed']
+  ] as t(journey, entry_audience, goal_audience, exit_audience)
+}
+
+-- The customer ids and profiles of one journey's entry audience
+model cdp_journey_entries(at_journey: string) = {
+  from cdp.main.audience_members as a
+  | join cdp_journey_audiences as j on a.audience = j.entry_audience
+  | join cdp.main.profiles as p on a.profile_id = p.profile_id
+  | where j.journey = at_journey and p.customer_id is not null
+  | select distinct p.customer_id, p.profile_id
+}
+
+-- The profiles in one journey's goal audience
+model cdp_journey_goals(at_journey: string) = {
+  from cdp.main.audience_members as a
+  | join cdp_journey_audiences as j on a.audience = j.goal_audience
+  | where j.journey = at_journey
+  | select distinct a.profile_id
+}
+
+-- The profiles in one journey's exit audience
+model cdp_journey_exits(at_journey: string) = {
+  from cdp.main.audience_members as a
+  | join cdp_journey_audiences as j on a.audience = j.exit_audience
+  | where j.journey = at_journey
+  | select distinct a.profile_id
+}
+
 -- The reminder journey consumes the committed prepared input of one epoch (logical cutoff
--- `cutoff`). Stage 1 waits wait_sec after entry; when the wait expires, stage 2 branches: a
--- purchase after entry converts, otherwise the customer is reminded once (a mock activation
--- intent). Customers enter once; leaving the cart customers doesn't remove a customer from the
--- journey.
+-- `cutoff`). Stage 1 waits wait_sec after entry, and every epoch records the first cutoff after
+-- entry at which the customer's profile was in the goal audience (goal_sec, -1 until then). When
+-- the wait expires, stage 2 branches: a customer that reached the goal converts, otherwise it is
+-- reminded once (a mock activation intent). Customers enter once; leaving the entry audience
+-- doesn't remove a customer from the journey. A customer whose profile already has a customer in
+-- the journey doesn't enter, so a merged person runs the journey once.
 flow cdp_journey(epoch: int, cutoff: long, wait_sec: long) = {
   stage prior = from cdp.main.journey_state
-  stage current_cart = from cdp.main.cart_customers
-  stage purchases = from cdp.main.events
-    | where event_type = 'purchase' and customer_id is not null
-    | select customer_id, event_sec
-  stage due = from prior
+  stage goals = from cdp_journey_goals('reminder')
+  stage checked = from prior as p
+    | left join cdp.main.identity_map as m on m.node = 'c:' + p.customer_id
+    | left join goals as g on m.component_id = g.profile_id
+    | select p.customer_id, p.state, p.entered_sec, p.wait_until_sec, p.exited_sec,
+        if p.state = 'waiting' and p.goal_sec = -1 and g.profile_id is not null then cutoff
+          else p.goal_sec as goal_sec
+  stage due = from checked
     | where state = 'waiting' and wait_until_sec <= cutoff
-  stage converted_ids = from due as d
-    | join purchases as p on d.customer_id = p.customer_id and p.event_sec > d.entered_sec
-    | select distinct d.customer_id
-  stage advanced = from due as d
-    | left join converted_ids as c on d.customer_id = c.customer_id
-    | select d.customer_id,
-        if c.customer_id is null then 'reminded' else 'converted' as state,
-        d.entered_sec, d.wait_until_sec, cutoff as exited_sec
-  stage kept = from prior
+  stage advanced = from due
+    | select customer_id, if goal_sec = -1 then 'reminded' else 'converted' as state,
+        entered_sec, wait_until_sec, cutoff as exited_sec, goal_sec
+  stage kept = from checked
     | where not (state = 'waiting' and wait_until_sec <= cutoff)
-  stage entered = from current_cart as c
-    | left join prior as j on c.customer_id = j.customer_id
-    | where j.customer_id is null
+  stage prior_profiles = from prior as p
+    | join cdp.main.identity_map as m on m.node = 'c:' + p.customer_id
+    | select distinct m.component_id as profile_id
+  stage entered = from cdp_journey_entries('reminder') as c
+    | left join prior_profiles as j on c.profile_id = j.profile_id
+    | where j.profile_id is null
     | select c.customer_id, 'waiting' as state, cutoff as entered_sec,
-        cutoff + wait_sec as wait_until_sec, -1 as exited_sec
+        cutoff + wait_sec as wait_until_sec, -1 as exited_sec, -1 as goal_sec
   stage next_state = merge kept, advanced, entered
   stage new_intents = from advanced
     | where state = 'reminded'
@@ -837,12 +934,12 @@ flow cdp_journey(epoch: int, cutoff: long, wait_sec: long) = {
   stage publish_intents = from new_intents append to cdp.main.intents
 }
 
--- The cart-recovery journey over the cart_email audience, by the profiles' customer ids.
--- Customers enter once. A customer's purchases, unsubscribes, and consent are those of its current
--- profile, so they follow identity merges. In any epoch, a purchase after entry exits as
--- `purchased`, else an unsubscribe exits as `opted_out`. When the first wait ends, a customer whose
--- profile has push consent gets a `push` intent and the others an `email` intent, and waits again;
--- when the second wait ends, a `final_email` intent completes the journey. Frequency cap on this
+-- The cart-recovery journey: entry, goal, and exit audiences from cdp_journey_audiences.
+-- Customers enter once. A customer's goal, exit, and consent are those of its current profile, so
+-- they follow identity merges. In any epoch, a customer whose profile is in the goal audience at a
+-- cutoff after its entry exits as `purchased`, else one in the exit audience exits as `opted_out`.
+-- When the first wait ends, a customer whose profile has push consent gets a `push` intent and the
+-- others an `email` intent, and waits again; when the second wait ends, a `final_email` intent completes the journey. Frequency cap on this
 -- journey's intents: one is `suppressed` when the customer was sent cap_count intents by either
 -- journey in (cutoff - cap_sec, cutoff]; the customer advances either way. The reminder journey's
 -- reminders count but aren't capped. Runs after cdp_journey, so the cap sees that journey's
@@ -855,13 +952,10 @@ flow cdp_recovery(epoch: int, cutoff: long, wait_sec: long, cap_sec: long, cap_c
     | join cdp.main.identity_map as m on m.node = 'c:' + a.customer_id
     | select a.customer_id, a.entered_sec, m.component_id as profile_id
   stage purchased_ids = from active_profiles as a
-    | join cdp.main.profile_events as p
-      on a.profile_id = p.profile_id and p.event_sec > a.entered_sec
-    | where p.event_source = 'orders'
+    | join cdp_journey_goals('recovery') as g on a.profile_id = g.profile_id
     | select distinct a.customer_id
   stage unsubscribed_ids = from active_profiles as a
-    | join cdp.main.profile_events as p on a.profile_id = p.profile_id
-    | where p.event_source = 'email' and p.event_type = 'email_unsubscribe'
+    | join cdp_journey_exits('recovery') as x on a.profile_id = x.profile_id
     | select distinct a.customer_id
   stage exits = from active as a
     | left join purchased_ids as p on a.customer_id = p.customer_id
@@ -905,13 +999,12 @@ flow cdp_recovery(epoch: int, cutoff: long, wait_sec: long, cap_sec: long, cap_c
     | left join due as d on p.customer_id = d.customer_id
     | where x.customer_id is null and d.customer_id is null
     | select p.customer_id, p.state, p.entered_sec, p.next_sec, p.exited_sec
-  stage audience = from cdp.main.audience_members as a
-    | join cdp.main.profiles as f on a.profile_id = f.profile_id
-    | where a.audience = 'cart_email'
-    | select f.customer_id
-  stage entered = from audience as a
-    | left join prior as p on a.customer_id = p.customer_id
-    | where p.customer_id is null
+  stage prior_profiles = from prior as p
+    | join cdp.main.identity_map as m on m.node = 'c:' + p.customer_id
+    | select distinct m.component_id as profile_id
+  stage entered = from cdp_journey_entries('recovery') as a
+    | left join prior_profiles as p on a.profile_id = p.profile_id
+    | where p.profile_id is null
     | select a.customer_id, 'waiting' as state, cutoff as entered_sec,
         cutoff + wait_sec as next_sec, -1 as exited_sec
   stage next_state = merge untouched, exits, advanced, entered

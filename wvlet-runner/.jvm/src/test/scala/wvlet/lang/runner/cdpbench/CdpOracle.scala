@@ -95,7 +95,7 @@ class CdpOracle(val run: CdpRun) extends AutoCloseable:
         .mkString("INSERT INTO clock VALUES ", ", ", "")
     )
     exec("""CREATE TABLE journey_state(customer_id VARCHAR, state VARCHAR, entered_sec BIGINT,
-        |  wait_until_sec BIGINT, exited_sec BIGINT)""".stripMargin)
+        |  wait_until_sec BIGINT, exited_sec BIGINT, goal_sec BIGINT)""".stripMargin)
     exec("CREATE TABLE intents(epoch INTEGER, customer_id VARCHAR, action VARCHAR)")
     exec("CREATE TABLE audience_members(audience VARCHAR, profile_id VARCHAR)")
     exec(
