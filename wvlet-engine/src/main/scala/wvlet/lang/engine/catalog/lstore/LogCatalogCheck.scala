@@ -291,7 +291,7 @@ object LogCatalogCheck:
         case Some(c) =>
           val head = c.head
           val hash = stateHash(c.at(head), s"branch ${branch}", issues)
-          rootSeqs.foreach(s => checkRoot(database, storage, branch, s, c, issues))
+          rootSeqs.foreach(s => checkRoot(database, storage, branch, s, c, head, hash, issues))
           BranchCheck(branch, head, hash, rootSeqs)
 
   private def checkRoot(
@@ -300,6 +300,8 @@ object LogCatalogCheck:
       branch: String,
       seq: Long,
       replay: LogCatalog,
+      head: Long,
+      headHash: Option[String],
       issues: mutable.Builder[CheckIssue, Seq[CheckIssue]]
   ): Unit =
     val path                        = LogStorage.rootPath(seq)
@@ -348,12 +350,18 @@ object LogCatalogCheck:
           val actual   = stateHash(withRoot.at(seq), path, issues)
           if expected.isDefined && actual.isDefined && expected != actual then
             issue(s"gives reads at its version that differ from full replay")
-          // A full root replaces replay up to its seq, so later versions must match too
-          val head = replay.head
-          if root.full.isDefined && head > seq then
-            val later = stateHash(withRoot.at(head), path, issues)
-            if later.isDefined && later != stateHash(replay.at(head), path, issues) then
+          // A full root replaces replay up to its seq, so the latest version must match too,
+          // including the commits and changes that commit validation reads
+          if root.full.isDefined then
+            val (w, r) = (withRoot.at(head), replay.at(head))
+            val later  = stateHash(w, path, issues)
+            if later.isDefined && headHash.isDefined && later != headHash then
               issue(s"gives reads at version ${head} that differ from full replay")
+            def changes(v: CatalogView) = v.tables.map((id, _) => id -> v.change(id)).toSeq
+            if w.commits.toSeq != r.commits.toSeq || changes(w) != changes(r) then
+              issue(
+                s"gives commits or table changes at version ${head} that differ from full replay"
+              )
           for
             e <- expected
             r <- root.stateHash

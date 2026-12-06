@@ -321,17 +321,13 @@ object CatalogSegments:
     )
   )
 
-  // The entries of `codec`'s relation as of `seq` that `include` accepts, encoded
+  // The entries `rows` of `codec`'s relation as of `seq`, encoded
   private def entries[K, R](
-      relations: CatalogRelations,
       codec: Codec[K, R],
-      seq: Long,
-      include: K => Boolean
+      rows: Iterator[(K, Seq[RowVersion[R]])],
+      seq: Long
   ): Seq[LogValue] =
-    codec
-      .relation(relations)
-      .entries
-      .filter((k, _) => include(k))
+    rows
       .flatMap { (k, vs) =>
         val kept = asOf(vs, seq)
         Option.when(kept.nonEmpty)(ArrayValue(Seq(codec.key(k), versionsValue(kept, codec.row))))
@@ -360,20 +356,21 @@ object CatalogSegments:
       throw StatusCode.UNEXPECTED_STATE.newException(s"${path} exists already")
     SegmentRef(path, PartitionSets.checksum(bytes), parts.map(_._2.size.toLong).sum)
 
-  // Whether any version of a key `include` accepts was added or removed in (`from`, `to`]
-  private def changedIn[K, R](
-      relation: LogRelation[K, R],
-      include: K => Boolean,
-      from: Long,
-      to: Long
-  ): Boolean = relation
-    .entries
-    .exists((k, vs) =>
-      include(k) &&
-        vs.exists(v =>
-          (v.addedSeq > from && v.addedSeq <= to) || (v.removedSeq > from && v.removedSeq <= to)
-        )
+  // Whether any version of `rows` was added or removed in (`from`, `to`]
+  private def changedIn[K, R](rows: Iterator[(K, Seq[RowVersion[R]])], from: Long, to: Long) = rows
+    .exists((_, vs) =>
+      vs.exists(v =>
+        (v.addedSeq > from && v.addedSeq <= to) || (v.removedSeq > from && v.removedSeq <= to)
+      )
     )
+
+  // The entries of table `t` in a relation keyed by (table, file id)
+  private def ofTable[R](
+      relation: LogRelation[(LogId, FileId), R],
+      t: LogId
+  ): Iterator[((LogId, FileId), Seq[RowVersion[R]])] = relation
+    .entriesFrom((t, FileId.min))
+    .takeWhile(_._1._1 == t)
 
   /**
     * Writes the segments of the state of `relations` at `seq` (applied) to `database`. A table's
@@ -393,7 +390,8 @@ object CatalogSegments:
       database,
       seq,
       shared.map(n =>
-        n -> entries(relations, codecOf(n).asInstanceOf[Codec[Any, Any]], seq, _ => true)
+        val codec = codecOf(n).asInstanceOf[Codec[Any, Any]]
+        n -> entries(codec, codec.relation(relations).entries, seq)
       )
     )
     val prevFull = prev.flatMap(r => r.full.map(r.seq -> _))
@@ -402,13 +400,12 @@ object CatalogSegments:
         .toSeq
         .distinct
     val files = tableIds.map { t =>
-      def ofTable(k: (LogId, FileId)): Boolean = k._1 == t
-      val reused                               = prevFull.flatMap { (prevSeq, s) =>
+      val reused = prevFull.flatMap { (prevSeq, s) =>
         s.files
           .get(t)
           .filterNot(_ =>
-            changedIn(relations.partitions, ofTable, prevSeq, seq) ||
-              changedIn(relations.tombstones, ofTable, prevSeq, seq)
+            changedIn(ofTable(relations.partitions, t), prevSeq, seq) ||
+              changedIn(ofTable(relations.tombstones, t), prevSeq, seq)
           )
       }
       t ->
@@ -417,8 +414,8 @@ object CatalogSegments:
             database,
             seq,
             Seq(
-              "partitions" -> entries(relations, partitions, seq, ofTable),
-              "tombstones" -> entries(relations, tombstones, seq, ofTable)
+              "partitions" -> entries(partitions, ofTable(relations.partitions, t), seq),
+              "tombstones" -> entries(tombstones, ofTable(relations.tombstones, t), seq)
             )
           )
         )
@@ -434,10 +431,9 @@ object CatalogSegments:
         Seq(
           "commits" ->
             entries(
-              relations,
               commits,
-              seq,
-              (k: String) => relations.commits.versions(k).headOption.exists(_.addedSeq > from)
+              relations.commits.entries.filter(_._2.headOption.exists(_.addedSeq > from)),
+              seq
             )
         )
       )

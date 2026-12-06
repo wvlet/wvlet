@@ -99,7 +99,7 @@ class LogStoreModelTest extends UniTest:
       // A listing reader, and a reader that adopts a root at each seq and reads only the batches
       // after it, with the earlier ones deleted
       val listed = Node(mem, "listed")
-      listed.follower.catchUpListing(pageSize = 7) shouldBe last
+      listed.follower.catchUpListing(chunkSize = 7) shouldBe last
       for root <- 0L to last by 9 do
         val tail = MemoryLogStorage()
         mem
@@ -114,7 +114,7 @@ class LogStoreModelTest extends UniTest:
               .relation
               .load(a.relation.entries.map((k, vs) => k -> rootVersions(vs, root)).toSeq)
           )
-        adopted.follower.catchUpListing(pageSize = 5) shouldBe last
+        adopted.follower.catchUpListing(chunkSize = 5) shouldBe last
         for
           seq  <- 0L to last;
           node <- Seq(listed, adopted)

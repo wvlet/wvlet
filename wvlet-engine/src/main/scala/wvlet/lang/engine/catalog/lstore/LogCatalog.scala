@@ -354,24 +354,26 @@ class LogCatalog private (
           .read(database, name)
           .getOrElse(throw StatusCode.INVALID_ARGUMENT.newException(s"Branch not found: ${name}"))
           .id
-    val c = family.synchronized {
-      family.get(name) match
-        case Some(c) if c.branchId == id =>
+    def opened = family.synchronized(family.get(name).filter(_.branchId == id))
+    val c      = opened.getOrElse {
+      // Replay the tail outside the lock, and share the catalog only once it opened
+      val c = LogCatalog(
+        database,
+        name,
+        this.id,
+        committerId,
+        maxBatch,
+        family,
+        maxRootSeq,
+        support
+      )
+      c.openTail()
+      family.synchronized(
+        opened.getOrElse {
+          family(name) = c;
           c
-        case _ =>
-          val c = LogCatalog(
-            database,
-            name,
-            this.id,
-            committerId,
-            maxBatch,
-            family,
-            maxRootSeq,
-            support
-          )
-          family(name) = c
-          c.openTail()
-          c
+        }
+      )
     }
     c.head
     c

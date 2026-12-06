@@ -40,37 +40,38 @@ class Follower(
     state.appliedSeq
 
   /**
-    * Applies the whole tail after `appliedSeq` and returns the new `appliedSeq`: lists `log/` and
-    * reads each page's batches together instead of one read per seq. For opening, when the tail may
-    * be long; a listing of a local folder walks it, so later catch-ups use [[catchUp]]. Fails when
-    * a listed seq skips one, which means batches are missing
+    * Applies the whole tail after `appliedSeq` and returns the new `appliedSeq`: lists `log/` once
+    * and reads its batches `chunkSize` at a time together, instead of one read per seq. For
+    * opening, when the tail may be long; a listing of a local folder walks it, so later catch-ups
+    * use [[catchUp]]. Fails when a listed seq skips one, which means batches are missing
     */
-  def catchUpListing(pageSize: Int = 1000): Long =
-    var done = false
-    while !done do
-      val after = state.appliedSeq
-      val paths = storage
-        .list("log/", Some(LogStorage.logPath(after)), pageSize)
-        .filter(LogStorage.isLogPath)
-      paths
-        .zipWithIndex
-        .foreach { (p, i) =>
-          if LogStorage.seqOf(p) != after + 1 + i then
-            throw StatusCode
-              .CORRUPTED_LOG_RECORD
-              .newException(s"The log has no batch ${after + 1 + i} before ${p}")
-        }
-      readAll
-        .getOrElse((ps: Seq[String]) => ps.map(storage.read))(paths)
-        .zip(paths)
-        .foreach { (bytes, p) =>
-          val b = bytes.getOrElse(
-            throw StatusCode.CORRUPTED_LOG_RECORD.newException(s"${p} disappeared while read")
-          )
-          state.applyNext(LogBatchCodec.decode(b), LogStorage.seqOf(p))
-        }
-      done = paths.size < pageSize
-    // A batch committed after the last listing
+  def catchUpListing(chunkSize: Int = 1000): Long =
+    val from  = state.appliedSeq
+    val paths = storage
+      .list("log/", Some(LogStorage.logPath(from)), Int.MaxValue)
+      .filter(LogStorage.isLogPath)
+    paths
+      .zipWithIndex
+      .foreach { (p, i) =>
+        if LogStorage.seqOf(p) != from + 1 + i then
+          throw StatusCode
+            .CORRUPTED_LOG_RECORD
+            .newException(s"The log has no batch ${from + 1 + i} before ${p}")
+      }
+    val read = readAll.getOrElse((ps: Seq[String]) => ps.map(storage.read))
+    paths
+      .grouped(chunkSize)
+      .foreach { chunk =>
+        read(chunk)
+          .zip(chunk)
+          .foreach { (bytes, p) =>
+            val b = bytes.getOrElse(
+              throw StatusCode.CORRUPTED_LOG_RECORD.newException(s"${p} disappeared while read")
+            )
+            state.applyNext(LogBatchCodec.decode(b), LogStorage.seqOf(p))
+          }
+      }
+    // A batch committed after the listing
     catchUp()
 
   /** Catches up and tells whether `appliedSeq` has reached `seq` */
