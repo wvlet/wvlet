@@ -190,34 +190,37 @@ object CdpGraphBench:
           duck.passes()
         case "D_recursive" =>
           duck.components()
-    // A checked warm-up run of each variant, then timed runs alternating the variants' order
-    variants.foreach { v =>
-      val (r, rows) = once(v)
-      g.mismatch(rows) match
-        case Some(m) =>
-          throw StatusCode.UNEXPECTED_STATE.newException(s"${g.label} ${v}: ${m}")
-        case None =>
-          log(f"${g.label} ${v}: warm-up ${r.ms}%.0f ms, output matches the union-find")
-    }
-    val timed = variants.map(v => v -> ArrayBuffer.empty[Run]).toMap
-    (1 to runs).foreach { i =>
-      val order =
-        if i % 2 == 1 then
-          variants
-        else
-          variants.reverse
-      order.foreach { v =>
-        System.gc()
-        val (r, _) = once(v)
-        timed(v) += r
-        log(f"${g.label} ${v} run ${i}: ${r.ms}%.0f ms, cpu ${r.cpuMs}%.0f ms")
+    try
+      // A checked warm-up run of each variant, then timed runs alternating the variants' order
+      variants.foreach { v =>
+        val (r, rows) = once(v)
+        g.mismatch(rows) match
+          case Some(m) =>
+            throw StatusCode.UNEXPECTED_STATE.newException(s"${g.label} ${v}: ${m}")
+          case None =>
+            log(f"${g.label} ${v}: warm-up ${r.ms}%.0f ms, output matches the union-find")
       }
-    }
-    if variants.contains("A_lstore") then
-      lstore.close()
-    if variants.exists(_.startsWith("D_")) then
-      duck.close()
-    variants.map(v => Timing(g.label, v, timed(v).toSeq))
+      val timed = variants.map(v => v -> ArrayBuffer.empty[Run]).toMap
+      (1 to runs).foreach { i =>
+        val order =
+          if i % 2 == 1 then
+            variants
+          else
+            variants.reverse
+        order.foreach { v =>
+          System.gc()
+          val (r, _) = once(v)
+          timed(v) += r
+          log(f"${g.label} ${v} run ${i}: ${r.ms}%.0f ms, cpu ${r.cpuMs}%.0f ms")
+        }
+      }
+      variants.map(v => Timing(g.label, v, timed(v).toSeq))
+    finally
+      if variants.contains("A_lstore") then
+        lstore.close()
+      if variants.exists(_.startsWith("D_")) then
+        duck.close()
+    end try
 
   end bench
 
@@ -349,6 +352,9 @@ object CdpGraphBench:
             throw StatusCode.UNEXPECTED_STATE.newException(s"no fixpoint in ${MaxPasses} passes")
         (last.get, ps.toSeq)
       }
+      // Drop the pass tables so B and C, timed on the same engine, don't carry them in heap
+      engine.catalog.register(MemTable("label_cur", labelSchema, Nil))
+      engine.catalog.register(MemTable("label_next", labelSchema, Nil))
       (run.copy(passes = ps), pairs(last))
 
     def components(e: WvletEngine): (Run, Iterator[(String, String)]) =
@@ -360,7 +366,7 @@ object CdpGraphBench:
   /** A's passes through the runner, each saved to an L-Store database in its own transaction */
   private class LStorePasses(g: CdpIdentityGraph, root: Path) extends AutoCloseable:
     private val base = root.resolve(s"cdp-graph-bench/lstore-${g.label}").toAbsolutePath
-    CdpIdentityGraph.deleteTree(base)
+    CdpDataset.deleteTree(base)
     private val workDir: Path =
       val d = base.resolve("work")
       Files.createDirectories(d)
@@ -380,8 +386,9 @@ object CdpGraphBench:
     )
 
     private val engine   = profile.defaultEngine
+    private val provider = ConnectorProvider(workEnv)
     private val executor = QueryExecutor(
-      ConnectorProvider(workEnv),
+      provider,
       profile,
       workEnv,
       QueryExecutorConfig().withFinalQueryAllRows(true)
@@ -473,12 +480,15 @@ object CdpGraphBench:
         ps.toSeq
       }
       val out = rows(s"from ${w}.label_${last.size}")
-      CdpIdentityGraph.deleteTree(db)
+      CdpDataset.deleteTree(db)
       (run.copy(passes = last), out.iterator.map(r => (r(0).toString, r(1).toString)))
 
     end passes
 
-    override def close(): Unit = CdpIdentityGraph.deleteTree(base)
+    override def close(): Unit =
+      executor.close()
+      provider.close()
+      CdpDataset.deleteTree(base)
 
   end LStorePasses
 

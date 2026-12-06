@@ -179,7 +179,7 @@ object CdpIdentityGraph:
     val params = CdpGenParams(people.toDouble / CdpGen.PeoplePerScaleFactor)
     val gen    = CdpGen(params)
     val dir    = root.resolve(s"cdp-graph-${labelOf(people, dirty)}").toAbsolutePath
-    deleteTree(dir)
+    CdpDataset.deleteTree(dir)
     Files.createDirectories(dir.resolve("edges"))
     Files.createDirectories(dir.resolve("nodes"))
     val t0                 = System.nanoTime()
@@ -254,11 +254,5 @@ object CdpIdentityGraph:
     g
 
   end generate
-
-  private[cdpbench] def deleteTree(p: Path): Unit =
-    if Files.exists(p) then
-      val files = Files.walk(p)
-      try files.sorted(java.util.Comparator.reverseOrder()).forEach(Files.delete)
-      finally files.close()
 
 end CdpIdentityGraph
