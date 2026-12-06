@@ -41,6 +41,9 @@ object LogFeature:
     */
   val ColumnIds: LogFeature = LogFeature("column_ids", reader = true)
 
+  /** The `RewriteFiles` operation (tag 13) of `call rewrite_files()` */
+  val RewriteFiles: LogFeature = LogFeature("rewrite_files", reader = true)
+
   def isValidName(name: String): Boolean =
     name.nonEmpty && name.forall(c => c.isLetterOrDigit && c < 128 || c == '_')
 
@@ -138,7 +141,7 @@ object LogProtocol:
 
   /** What this build supports */
   val current: Support = Support(
-    known = Set(LogFeature.RestoreTable, LogFeature.ColumnIds),
+    known = Set(LogFeature.RestoreTable, LogFeature.ColumnIds, LogFeature.RewriteFiles),
     requiredBy =
       tx => tx.operations.flatMap(CatalogCodec.featureOf).toSet ++ CatalogCodec.requiredFeatures(tx)
   )

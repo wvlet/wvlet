@@ -16,6 +16,7 @@ package wvlet.lang.cli
 import wvlet.lang.api.StatusCode
 import wvlet.lang.compiler.Name
 import wvlet.lang.engine.catalog.lstore.CatalogCheck
+import wvlet.lang.engine.catalog.lstore.FileRewriteResult
 import wvlet.lang.engine.catalog.lstore.LogCatalog
 import wvlet.lang.engine.catalog.lstore.LogCatalogCheck
 import wvlet.lang.lstore.LocalLogStorage
@@ -30,17 +31,36 @@ import wvlet.uni.cli.launcher.command
 import scala.collection.immutable.ListMap
 
 /**
-  * `wvlet catalog compact <database path>` and `wvlet catalog check <database path>`, shared by the
-  * JVM, npm, and Native CLIs: the JVM `catalog` group mixes it in, and npm and Native register
-  * [[WvletCatalogCoreCommand]]
+  * `wvlet catalog compact-catalog <database path>` (and its deprecated alias `compact`),
+  * `wvlet catalog rewrite-files <database path> [table]`, and
+  * `wvlet catalog check <database path>`, shared by the JVM, npm, and Native CLIs: the JVM
+  * `catalog` group mixes it in, and npm and Native register [[WvletCatalogCoreCommand]]
   */
 trait WvletCatalogCompactCommand:
 
-  @command(description = "Compact an L-Store database: move file statistics into a root")
-  def compact(
+  @command(description = "Compact an L-Store database's catalog: move file statistics into a root")
+  def `compact-catalog`(
       @argument(description = "The L-Store database folder")
       path: String
   ): Unit = print(WvletCatalogCompactCommand.compact(path))
+
+  @command(description = "Deprecated alias of compact-catalog, to be removed in the next release")
+  def compact(
+      @argument(description = "The L-Store database folder")
+      path: String
+  ): Unit =
+    System.err.println("wvlet catalog compact is deprecated: use wvlet catalog compact-catalog")
+    print(WvletCatalogCompactCommand.compact(path))
+
+  @command(description =
+    "Rewrite an L-Store table's small data files into larger sorted ones (all tables without one)"
+  )
+  def `rewrite-files`(
+      @argument(description = "The L-Store database folder")
+      path: String,
+      @argument(description = "The table to rewrite (default: every table)")
+      table: Option[String] = None
+  ): Unit = print(WvletCatalogCompactCommand.rewriteFiles(path, table))
 
   @command(description =
     "Check an L-Store database: log checksums, data files and their checksums, and roots"
@@ -103,6 +123,60 @@ object WvletCatalogCompactCommand:
   end compact
 
   /**
+    * Rewrites the small data files of `table` (or of every table) of the L-Store database at
+    * `path`, and returns the report: a line and a table of files and bytes before and after
+    */
+  def rewriteFiles(path: String, table: Option[String]): String =
+    val root   = path.stripSuffix("/")
+    val w      = new LogWarehouse(root, LogWarehouse.open(root))
+    val result =
+      table match
+        case Some(t) =>
+          FileRewriteResult(Seq(w.rewriteFiles(t)))
+        case None =>
+          w.rewriteAllFiles()
+    val merged = result.tables.filter(_.version.isDefined)
+    val header =
+      if merged.isEmpty then
+        s"${path} has no small files to rewrite\n"
+      else
+        s"Rewrote ${merged.map(_.table).mkString(", ")} in ${path}\n"
+    val columns = List(
+      "table",
+      "version",
+      "files_before",
+      "files_after",
+      "bytes_before",
+      "bytes_after",
+      "files_merged"
+    )
+    val rows = result
+      .tables
+      .map { r =>
+        ListMap.from(
+          columns.zip(
+            List(
+              r.table,
+              r.version.map(_.toString).getOrElse(""),
+              r.filesBefore.toString,
+              r.filesAfter.toString,
+              r.bytesBefore.toString,
+              r.bytesAfter.toString,
+              r.filesMerged.toString
+            )
+          )
+        )
+      }
+    val relationType = DataType.SchemaType(
+      None,
+      Name.NoTypeName,
+      columns.map(c => NamedType(Name.termName(c), DataType.StringType))
+    )
+    header + TableRows(relationType, rows, rows.size).toPrettyBox() + "\n"
+
+  end rewriteFiles
+
+  /**
     * Checks the L-Store database at `path`, every branch; reads only. It reads the storage without
     * opening the catalog, so a damaged log is reported rather than failing the open
     */
@@ -115,13 +189,13 @@ object WvletCatalogCompactCommand:
 end WvletCatalogCompactCommand
 
 /**
-  * The `wvlet catalog` group of the npm and Native CLIs: `compact`, `check`, `expire`, and
-  * `remove-orphans`
+  * The `wvlet catalog` group of the npm and Native CLIs: `compact-catalog`, `rewrite-files`,
+  * `check`, `expire`, and `remove-orphans`
   */
 class WvletCatalogCoreCommand(opts: WvletCliGlobalOption)
     extends WvletCatalogCompactCommand
     with WvletCatalogExpireCommand:
   @command(description = "Show the usage of catalog commands", isDefault = true)
   def help: Unit = println(
-    "Usage: wvlet catalog (compact|check|expire|remove-orphans) <database path> (catalog import and diff are in the JVM CLI)"
+    "Usage: wvlet catalog (compact-catalog|rewrite-files|check|expire|remove-orphans) <database path> (catalog import and diff are in the JVM CLI)"
   )

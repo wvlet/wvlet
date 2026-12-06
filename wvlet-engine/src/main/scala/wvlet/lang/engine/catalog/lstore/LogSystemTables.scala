@@ -339,6 +339,10 @@ object LogSystemTables:
 
   end versions
 
+  // A data compaction (`rewrite_files`) with no other retire at the version: the rows stay
+  private def rewriteOnly(ops: Set[String]): Boolean =
+    ops("rewrite_files") && !ops("retire_files") && !ops("retire_all")
+
   // The change of a version whose files, or those before it, may have expired
   private def changeByOps(before: CatalogView, row: TableRow, id: LogId, ops: Set[String]): String =
     before.table(id) match
@@ -350,6 +354,8 @@ object LogSystemTables:
         "alter"
       case Some(old) if old.name != row.name =>
         "rename"
+      case _ if rewriteOnly(ops) =>
+        "rewrite"
       case _ if ops("retire_all") =>
         "replace"
       case _ if ops("retire_files") =>
@@ -383,6 +389,8 @@ object LogSystemTables:
             "properties"
         else if prev.subsetOf(next) then
           "append"
+        else if rewriteOnly(ops) then
+          "rewrite"
         else if prev.intersect(next).isEmpty && !ops("retire_files") then
           "replace"
         else

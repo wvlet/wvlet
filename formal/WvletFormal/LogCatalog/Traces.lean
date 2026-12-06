@@ -30,7 +30,12 @@ keeps past the drop (`Expiry.dropFloor`, `dropped_keeps`) and the files a restor
 (`restore_after_expire`), and `roots` gives for each prefix of the operations
 the root a compaction after it writes (`Roots.rootAt`): its bound (the first operation it doesn't
 cover) and the ids of its live and history files, which `read_root` proves give every read the
-statistics of full replay. `partitionSetPruning` lists `mayMatch` of a pointer over two
+statistics of full replay. `rewriteRuns` are runs of the rewrite model (`Rewrite.run`, of which
+`rows_every_version`, `rewrite_after_delete`, `delete_after_rewrites`, and
+`delete_accepted_unless_overlap` hold) on a table created at seq 1: appends, rewrites, and deletes
+under `NoMatchingFileSince` with the rewrite skip, one per seq from 2, each file holding the values
+of column 0 the run gives it; for each step the fixture gives whether it is accepted and the live
+files and their rows. `partitionSetPruning` lists `mayMatch` of a pointer over two
 files (`PartitionSets.pointerFile`, proved never to skip a pointer holding a matching row) for each pair
 of the pruning grid's statistics and each range on column 0.
 -/
@@ -40,6 +45,7 @@ import WvletFormal.LogCatalog.PartitionSets
 import WvletFormal.LogCatalog.Roots
 import WvletFormal.LogCatalog.Expiry
 import WvletFormal.LogCatalog.Schema
+import WvletFormal.LogCatalog.Rewrite
 
 namespace Wvlet.LogCatalog.Traces
 
@@ -312,6 +318,107 @@ def schemaGenerated : List (String × List Schema.Step) :=
     (s!"generated {changeName x}, {changeName y}",
       [.write, .change x, .write, .change y, .write])
 
+
+/-! ### Rewrite runs -/
+
+/-- An operation of a rewrite run, with the values of column 0 of each file it adds. -/
+inductive ROp where
+  | append (files : List (List Int))
+  | rewrite (srcs : List Rewrite.Key) (files : List (List Int))
+  | delete (base : Nat) (lo hi : Int) (retire : List Rewrite.Key) (files : List (List Int))
+
+def ROp.files : ROp → List (List Int)
+  | .append fs => fs
+  | .rewrite _ fs => fs
+  | .delete _ _ _ _ fs => fs
+
+def ROp.toOp : ROp → Rewrite.Op
+  | .append fs => .append fs.length
+  | .rewrite srcs fs => .rewrite srcs fs.length
+  | .delete b lo hi r fs => .delete b [⟨0, some lo, some hi⟩] r fs.length
+
+/-- A file of rows holding the values, with exact statistics. -/
+def fileOf (vals : List Int) : Pruning.File :=
+  { rows := vals.map fun v => [some v],
+    stats := match vals.min?, vals.max? with
+      | some a, some b => [⟨0, some a, some b, 0⟩]
+      | _, _ => [] }
+
+/-- The files of a run that starts at seq 2: file `n` of the operation at seq `q`. -/
+def runFiles (ops : List ROp) (k : Rewrite.Key) : Pruning.File :=
+  fileOf (((ops.getD (k.1 - 2) (.append [])).files).getD k.2 [])
+
+def jkey (k : Rewrite.Key) : String := jarr [toString k.1, toString k.2]
+
+def jints (vs : List Int) : String := jarr (vs.map toString)
+
+def jrop : ROp → String
+  | .append fs => jobj [("op", jstr "append"), ("files", jarr (fs.map jints))]
+  | .rewrite srcs fs =>
+    jobj [("op", jstr "rewrite"), ("srcs", jarr (srcs.map jkey)), ("files", jarr (fs.map jints))]
+  | .delete b lo hi r fs =>
+    jobj [("op", jstr "delete"), ("base", toString b), ("lo", toString lo), ("hi", toString hi),
+      ("retire", jarr (r.map jkey)), ("files", jarr (fs.map jints))]
+
+def rewriteSteps (F : Rewrite.Key → Pruning.File) : Rewrite.State → Nat → List ROp → List String
+  | _, _, [] => []
+  | s, q, op :: ops =>
+    let ok := Rewrite.valid F s op.toOp
+    let s' := Rewrite.step F s q op.toOp
+    let rows := (Rewrite.rowsS F s').filterMap fun r => (r.head?).join
+    jobj [("accepted", toString ok), ("files", jarr ((Rewrite.keys s').map jkey)),
+      ("rows", jints rows)] :: rewriteSteps F s' (q + 1) ops
+
+def rewriteCaseJson (name : String) (ops : List ROp) : String :=
+  jobj [("name", jstr name), ("ops", jarr (ops.map jrop)),
+    ("steps", jarr (rewriteSteps (runFiles ops) [] 2 ops))]
+
+def rewriteScenarios : List (String × List ROp) :=
+  [("appends and a rewrite keep the rows",
+      [.append [[1]], .append [[2]], .append [[3]], .rewrite [(2, 0), (3, 0), (4, 0)] [[1, 2, 3]],
+        .append [[4]]]),
+    ("a rewrite into two files",
+      [.append [[1]], .append [[2]], .append [[3]], .rewrite [(2, 0), (3, 0), (4, 0)] [[1, 2], [3]]]),
+    ("a rewrite of a retired file is rejected",
+      [.append [[1]], .append [[5]], .delete 3 5 5 [(3, 0)] [], .rewrite [(2, 0), (3, 0)] [[1, 5]]]),
+    ("a rewrite after a delete of other files is accepted",
+      [.append [[1]], .append [[5]], .append [[7]], .delete 4 7 7 [(4, 0)] [],
+        .rewrite [(2, 0), (3, 0)] [[1, 5]]]),
+    ("a delete after a rewrite of its base's files is accepted",
+      [.append [[1]], .append [[9]], .append [[5]], .rewrite [(2, 0), (3, 0)] [[1, 9]],
+        .delete 4 4 6 [(4, 0)] []]),
+    ("a delete after a rewrite of a file it retires is rejected",
+      [.append [[1]], .append [[5]], .rewrite [(2, 0), (3, 0)] [[1, 5]],
+        .delete 3 5 5 [(3, 0)] []]),
+    ("a rewrite of a file added after the delete's base is checked by statistics",
+      [.append [[1]], .append [[9]], .rewrite [(2, 0), (3, 0)] [[1, 9]], .delete 2 4 10 [] []]),
+    ("a second rewrite of a rewritten file keeps the skip",
+      [.append [[1]], .append [[9]], .append [[3]], .append [[5]],
+        .rewrite [(2, 0), (3, 0)] [[1, 9]], .rewrite [(6, 0), (4, 0)] [[1, 9, 3]],
+        .delete 5 5 5 [(5, 0)] []]),
+    ("a rewrite with a source after the base loses the skip",
+      [.append [[1]], .append [[9]], .append [[3]], .rewrite [(2, 0), (4, 0)] [[1, 3]],
+        .delete 3 2 2 [] []]),
+    ("an append after the base that may match is a conflict",
+      [.append [[1]], .append [[5]], .delete 2 5 5 [] []]),
+    ("rewrites after appends never conflict",
+      [.append [[1]], .append [[2]], .append [[3]], .rewrite [(2, 0), (3, 0)] [[1, 2]],
+        .append [[4]], .rewrite [(4, 0), (5, 0)] [[3, 4]], .rewrite [(6, 0), (7, 0)] [[1, 2, 3, 4]]])]
+
+/-- Rewrites and deletes from a base of three appends, in both orders. -/
+def rewriteAlphabet : List (List Rewrite.Key × List (List Int)) :=
+  [([(2, 0), (3, 0)], [[1, 5]]), ([(3, 0), (4, 0)], [[5, 9]]), ([(2, 0)], [[1]])]
+
+def deleteAlphabet : List ROp :=
+  [.delete 4 5 5 [(3, 0)] [], .delete 4 9 9 [(4, 0)] [], .delete 4 4 6 [(3, 0)] [],
+    .delete 4 2 3 [] [], .delete 4 0 9 [(2, 0), (3, 0), (4, 0)] []]
+
+def rewriteGenerated : List (String × List ROp) :=
+  let base : List ROp := [.append [[1]], .append [[5]], .append [[9]]]
+  rewriteAlphabet.zipIdx.flatMap fun ((srcs, fs), i) => deleteAlphabet.zipIdx.flatMap fun (d, j) =>
+    [(s!"generated rewrite {i}, then delete {j}", base ++ [.rewrite srcs fs, d]),
+      (s!"generated delete {j}, then rewrite {i}", base ++ [d, .rewrite srcs fs])]
+
 /-- The fixture document. -/
 def fixture : String :=
   let cases := (scenarios ++ generated).map fun (n, b) => caseJson n b
@@ -327,7 +434,10 @@ def fixture : String :=
     ",\n".intercalate (setPruningCases.map fun c => "    " ++ setPruningJson c) ++ "\n  ],\n" ++
   "  \"schemaRuns\": [\n" ++
     ",\n".intercalate ((schemaScenarios ++ schemaGenerated).map fun (n, steps) =>
-      "    " ++ schemaCaseJson n steps) ++ "\n  ]\n" ++
+      "    " ++ schemaCaseJson n steps) ++ "\n  ],\n" ++
+  "  \"rewriteRuns\": [\n" ++
+    ",\n".intercalate ((rewriteScenarios ++ rewriteGenerated).map fun (n, ops) =>
+      "    " ++ rewriteCaseJson n ops) ++ "\n  ]\n" ++
   "}\n"
 
 end Wvlet.LogCatalog.Traces

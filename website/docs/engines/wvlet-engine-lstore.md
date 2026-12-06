@@ -107,7 +107,7 @@ To find a version, read the database's own catalog. `tables`, `columns`, `partit
 | `system.dropped_tables` | Dropped tables that [`restore table`](#restore) can still restore |
 | `system.catalogs` | Imported databases, with their path, version, and whether each is current |
 | `system.branches` | Branches (also `show branches`) |
-| `system.roots` | Partition sets of the latest root, which [compaction](#compaction) writes: `root_version`, table, `path`, `state` (`live` or `history`), `files`, and `rows` |
+| `system.roots` | Partition sets of the latest root, which [catalog compaction](#compaction) writes: `root_version`, table, `path`, `state` (`live` or `history`), `files`, and `rows` |
 
 ```wvlet
 from system.commits
@@ -278,16 +278,37 @@ Files written before the database kept statistics are always read.
 
 A statement whose data files would take more than 64 KB of catalog rows lists them in a partition set, a Parquet file under `partition_sets/` in the database folder, instead of one catalog row per file. The catalog keeps the min and max over each partition set, so a filter skips whole partition sets without reading them. `system.partitions` lists the data files either way. As a database grows by many small writes, it moves the statistics of older files into Parquet files under `partition_sets/`, named by a file under `root/`, so the catalog stays small in memory; this changes no query result and isn't a version. A root also holds the whole catalog as of its version under `segments/`, so opening the database reads the latest root and only the commits after it instead of every commit since the database was created.
 
-### Compaction
+### Compact the catalog {#compaction}
 
-A database compacts by itself after a write once the statistics written since the last root take more than 4 MB of the log. Each compaction writes a root, which later opens of the database start from. To compact now, for example after a bulk load or before handing a database to readers, call `compact` on the database:
+A database compacts its catalog by itself after a write once the statistics written since the last root take more than 4 MB of the log. Each compaction writes a root, which later opens of the database start from. To compact now, for example after a bulk load or before handing a database to readers, call `compact_catalog` on the database:
 
 ```wvlet
-call compact()          -- the current database (after use prod)
-call prod.compact()     -- an imported database
+call compact_catalog()          -- the current database (after use prod)
+call prod.compact_catalog()     -- an imported database
 ```
 
-The result is one row whose `content` names the root's version and the tables it rewrote, such as `{"root":120,"tables":["orders"]}`; calling it again with no new writes rewrites nothing. After `use branch`, it compacts that branch. It can't run inside a `transaction` block. From the shell, `wvlet catalog compact <database path>` does the same and prints the root. `from system.roots` shows what the latest root holds; the other `system.*` tables look the same before and after compaction, since it changes no query result.
+The result is one row whose `content` names the root's version and the tables it rewrote, such as `{"root":120,"tables":["orders"]}`; calling it again with no new writes rewrites nothing. After `use branch`, it compacts that branch. It can't run inside a `transaction` block. From the shell, `wvlet catalog compact-catalog <database path>` does the same and prints the root. `from system.roots` shows what the latest root holds; the other `system.*` tables look the same before and after compaction, since it changes no query result. Compacting the catalog never touches data files; to merge small data files, see [Merge small files](#rewrite-files).
+
+`call compact()` and `wvlet catalog compact` still work as deprecated aliases of `compact_catalog` and will be removed in the next release.
+
+### Merge small files {#rewrite-files}
+
+Every append writes at least one data file, so a table that receives many small appends, such as an event log written row by row, ends up with thousands of tiny files that slow down planning and scans. `rewrite_files` merges a table's small files into larger ones:
+
+```wvlet
+call rewrite_files('events')                    -- one table of the current database
+call rewrite_files('events', sort_by: 'time')   -- sort merged files by time, and remember it
+call prod.rewrite_files()                       -- every table of an imported database
+```
+
+- Files under 32 MB are small. They are merged in the order they were written, into files of up to 128 MB of small files each; change these with `small_bytes:` and `target_bytes:` (in bytes).
+- `sort_by:` names the columns (comma-separated, ascending) to sort merged files by. The table keeps it as its property `rewrite.sort_by`, so later rewrites sort the same way. Without it, merged files keep the order rows were appended in.
+- Merged files hold the table's current columns, so a table whose files span [column changes](#columns) reads as fast as before them.
+- The result is one row whose `content` lists, per table, the version it committed and the files and bytes before and after, such as `{"tables":[{"table":"events","version":12,"files_before":40,"files_after":1,"bytes_before":81920,"bytes_after":20480,"files_merged":40}]}`. A table with fewer than two small files is left as it is (`"version":null`).
+
+A rewrite is a version: `show versions` lists it as `rewrite`, and `at version` reads before it still see the old files. Those files stay until [expiry](#retention-and-expiry) removes them, once no retained version reads them. A rewrite never conflicts with appends; a `delete` that runs at the same time fails only when it touches one of the merged files, and it can run again. It can't run inside a `transaction` block. From the shell, `wvlet catalog rewrite-files <database path> [table]` does the same and prints a table of files and bytes before and after.
+
+After a write leaves a table with more than 32 small files, the database rewrites that table by itself. The first rewrite adds the format feature `rewrite_files` to the database, so builds older than this release can no longer open it.
 
 ### Retention and expiry
 

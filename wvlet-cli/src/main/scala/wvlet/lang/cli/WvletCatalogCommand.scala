@@ -70,7 +70,8 @@ case class WvletCatalogDiffOption(
 
 /**
   * `wvlet catalog` subcommands for importing database table schemas as Wvlet type definitions
-  * (#1881), enabling offline query validation, and `compact` and `expire` of L-Store databases
+  * (#1881), enabling offline query validation, and `compact-catalog`, `rewrite-files`, and `expire`
+  * of L-Store databases
   */
 class WvletCatalogCommand(opts: WvletCliGlobalOption)
     extends WvletCatalogCompactCommand
@@ -80,7 +81,7 @@ class WvletCatalogCommand(opts: WvletCliGlobalOption)
   @command(description = "Show the usage of catalog commands", isDefault = true)
   def help: Unit = info(
     "Usage: wvlet catalog (import|diff) [--profile p] [--catalog c] [--schema s], " +
-      "or wvlet catalog (compact|check|expire|remove-orphans) <database path>"
+      "or wvlet catalog (compact-catalog|rewrite-files|check|expire|remove-orphans) <database path>"
   )
 
   private def handleError[U](body: => U): U =

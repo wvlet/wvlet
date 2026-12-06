@@ -39,7 +39,8 @@ object LogGoldenDatabases:
     "format-1-expired",
     "restore-table-1",
     "format-1-column-ids",
-    "format-1-full-root"
+    "format-1-full-root",
+    "rewrite-files-1"
   )
 
   /** The folder of `spec/lstore/<release>` from the test's working folder */
@@ -74,7 +75,9 @@ object LogGoldenDatabases:
     * save, append, delete, alter (add, rename, widen, property), rename and drop, a snapshot,
     * partition sets, a root with a state hash, a write after the root, a branch, `restore table` of
     * a dropped table and of a live one rolled back (feature `restore_table`), and metadata-only
-    * column changes (rename, add, widen, drop; reader feature `column_ids`) with appends after them
+    * column changes (rename, add, widen, drop; reader feature `column_ids`) with appends after
+    * them, and a rewrite of events' files sorted by id (reader feature `rewrite_files`) with an
+    * append after it
     */
   def write(root: String): Unit =
     FileSystem.createDirectoryIfNotExists(IOPath.parse(root))
@@ -281,6 +284,15 @@ object LogGoldenDatabases:
       ranked.fields.filterNot(_.name == "flag").updated(4, Field("rank", PType.Int64))
     )
     w.append("events", dropped, batch(dropped, Seq(Seq(8L, "widened", 8.5, "last", 4L))))
+    w.refresh()
+
+    // A data compaction (reader feature `rewrite_files`): events' files of every schema version
+    // merge into one at the current schema, sorted by id; a full root keeps its rows' date, and an
+    // append comes after it
+    w.rewriteFiles("events", RewriteOptions().withSortBy(Seq("id")))
+    w.refresh()
+    w.compactNow()
+    w.append("events", dropped, batch(dropped, Seq(Seq(9L, "rewritten", 9.5, "after", 5L))))
     w.refresh()
 
   end write

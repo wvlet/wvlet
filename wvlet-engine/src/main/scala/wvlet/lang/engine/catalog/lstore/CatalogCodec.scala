@@ -40,6 +40,7 @@ object CatalogCodec:
     val AttachPartitionSet = 10
     val SetProperties      = 11
     val RestoreTable       = 12
+    val RewriteFiles       = 13
 
   private object CondTag:
     val NoFileChangeSince   = 1
@@ -47,7 +48,13 @@ object CatalogCodec:
 
   /** The format feature a commit of `op` needs, if any */
   def featureOf(op: LogOperation): Option[LogFeature] =
-    Option.when(op.tag == OpTag.RestoreTable)(LogFeature.RestoreTable)
+    op.tag match
+      case OpTag.RestoreTable =>
+        Some(LogFeature.RestoreTable)
+      case OpTag.RewriteFiles =>
+        Some(LogFeature.RewriteFiles)
+      case _ =>
+        None
 
   /**
     * The format features a transaction needs: `column_ids` when it changes a table's schema without
@@ -75,9 +82,10 @@ object CatalogCodec:
   /** Whether `op` is an `AddFiles`, whose inline rows a root compacts */
   def isAddFiles(op: LogOperation): Boolean = op.tag == OpTag.AddFiles
 
-  /** Whether `op` retires files: `RetireFiles`, `RetireAll`, or `DropTable` */
+  /** Whether `op` retires files: `RetireFiles`, `RewriteFiles`, `RetireAll`, or `DropTable` */
   def isRetire(op: LogOperation): Boolean =
-    op.tag == OpTag.RetireFiles || op.tag == OpTag.RetireAll || op.tag == OpTag.DropTable
+    op.tag == OpTag.RetireFiles || op.tag == OpTag.RewriteFiles || op.tag == OpTag.RetireAll ||
+      op.tag == OpTag.DropTable
 
   def encode(op: CatalogOp): LogOperation =
     op match
@@ -134,6 +142,11 @@ object CatalogCodec:
         )
       case RetireFiles(t, files) =>
         LogOperation(OpTag.RetireFiles, Seq(id(t), ArrayValue(files.map(fileId))))
+      case RewriteFiles(t, files, added) =>
+        LogOperation(
+          OpTag.RewriteFiles,
+          Seq(id(t), ArrayValue(files.map(fileId)), LongValue(added))
+        )
       case RetireAll(t) =>
         LogOperation(OpTag.RetireAll, Seq(id(t)))
       case CreateSnapshot(name, t, seq) =>
@@ -219,6 +232,8 @@ object CatalogCodec:
         )
       case (OpTag.RetireFiles, Seq(t, ArrayValue(files))) =>
         RetireFiles(toId(t), files.map(toFileId))
+      case (OpTag.RewriteFiles, Seq(t, ArrayValue(files), LongValue(added))) =>
+        RewriteFiles(toId(t), files.map(toFileId), added.toInt)
       case (OpTag.RetireAll, Seq(t)) =>
         RetireAll(toId(t))
       case (OpTag.CreateSnapshot, Seq(StringValue(name), t, LongValue(seq))) =>

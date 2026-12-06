@@ -17,7 +17,10 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.embedded.WvletEmbed
 import wvlet.uni.test.UniTest
 
-/** `call compact()` and `call <database>.compact()` on L-Store databases, and `system.roots` */
+/**
+  * `call compact_catalog()` and `call <database>.compact_catalog()` on L-Store databases (and the
+  * deprecated alias `compact`), and `system.roots`
+  */
 class LogCompactCallTest extends UniTest:
   private def newWarehouse(): String =
     s"target/engine-warehouse/${System.nanoTime()}-${scala.util.Random.nextInt(1000000)}"
@@ -39,14 +42,15 @@ class LogCompactCallTest extends UniTest:
 
   test("compact an imported database and report the root and the tables it rewrote") {
     withProd { e =>
-      val Seq(db, tool, status, content: String) = call(e, "call prod.compact()"): @unchecked
-      (db, tool, status) shouldBe ("prod", "compact", "ok")
+      val Seq(db, tool, status, content: String) =
+        call(e, "call prod.compact_catalog()"): @unchecked
+      (db, tool, status) shouldBe ("prod", "compact_catalog", "ok")
       content shouldMatch {
         case s if s.startsWith("{\"root\":") =>
       }
       content shouldContain "\"tables\":[\"orders\",\"users\"]"
       // No new writes: the same root, nothing rewritten
-      val again = call(e, "call prod.compact()")(3).toString
+      val again = call(e, "call prod.compact_catalog()")(3).toString
       again shouldContain "\"tables\":[]"
       again.takeWhile(_ != ',') shouldBe content.takeWhile(_ != ',')
     }
@@ -55,7 +59,7 @@ class LogCompactCallTest extends UniTest:
   test("list the latest root's partition sets in system.roots") {
     withProd { e =>
       e.query("from prod.system.roots").rows shouldBe Nil
-      call(e, "call prod.compact()")
+      call(e, "call prod.compact_catalog()")
       val rows =
         e.query("from prod.system.roots\nselect name, state, files, `rows`\norder by name").rows
       rows shouldBe Seq(Seq("orders", "live", 1L, 1L), Seq("users", "live", 1L, 1L))
@@ -86,7 +90,7 @@ class LogCompactCallTest extends UniTest:
   test("compact the current database with no qualifier") {
     withProd { e =>
       e.query("use prod")
-      call(e, "call compact()")(0) shouldBe "prod"
+      call(e, "call compact_catalog()")(0) shouldBe "prod"
       e.query("from system.roots\nagg _.count").rows shouldBe Seq(Seq(2L))
     }
   }
@@ -97,11 +101,19 @@ class LogCompactCallTest extends UniTest:
       e.query("create branch exp")
       e.query("use branch exp")
       e.query("from [[2]] as t(id)\nsave to only_exp")
-      call(e, "call compact()")(3).toString shouldContain "only_exp"
+      call(e, "call compact_catalog()")(3).toString shouldContain "only_exp"
       e.query("from system.roots\nselect name\norder by name").rows.map(_.head) shouldBe
         Seq("only_exp", "orders", "users")
       e.query("use branch main")
       e.query("from system.roots").rows shouldBe Nil
+    }
+  }
+
+  test("keep compact as a deprecated alias of compact_catalog") {
+    withProd { e =>
+      val Seq(_, tool, status, content: String) = call(e, "call prod.compact()"): @unchecked
+      (tool, status) shouldBe ("compact", "ok")
+      content shouldContain "\"tables\":[\"orders\",\"users\"]"
     }
   }
 
@@ -117,10 +129,10 @@ class LogCompactCallTest extends UniTest:
   test("reject an unknown procedure, arguments, and a call inside a transaction block") {
     withProd { e =>
       intercept[WvletLangException](e.query("call prod.vacuum()")).getMessage shouldContain
-        "available: compact"
-      intercept[WvletLangException](e.query("call prod.compact(table: 'orders')"))
+        "available: compact_catalog, rewrite_files"
+      intercept[WvletLangException](e.query("call prod.compact_catalog(table: 'orders')"))
         .getMessage shouldContain "takes no arguments"
-      intercept[WvletLangException](e.query("transaction {\n  call prod.compact()\n}"))
+      intercept[WvletLangException](e.query("transaction {\n  call prod.compact_catalog()\n}"))
         .getMessage shouldContain "transaction block"
     }
   }

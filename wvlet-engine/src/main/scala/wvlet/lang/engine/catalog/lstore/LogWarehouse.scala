@@ -20,6 +20,7 @@ import wvlet.lang.engine.TableWriter
 import wvlet.lang.engine.catalog.DataFileWriter
 import wvlet.lang.engine.catalog.MemTable
 import wvlet.lang.engine.catalog.ParquetSource
+import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.catalog.TableAlteration
 import wvlet.lang.engine.catalog.Warehouse
 import wvlet.lang.engine.catalog.WarehousePart
@@ -177,7 +178,8 @@ class LogWarehouse(
       view: CatalogReader,
       id: LogId,
       row: TableRow,
-      key: Option[String] = None
+      key: Option[String] = None,
+      only: Option[Seq[(FileId, PartitionRow)]] = None
   ): WarehouseTable =
     val name   = key.getOrElse(keyOf(row.name))
     val schema = Schema(
@@ -196,7 +198,7 @@ class LogWarehouse(
           Nil
     def withPaths(fs: Seq[(FileId, PartitionRow)]): IndexedSeq[DataFile] =
       fs.map((_, p) => p.file.copy(path = absolute(p.file.path))).toIndexedSeq
-    val rows  = view.files(id)
+    val rows  = only.getOrElse(view.files(id))
     val files = withPaths(rows)
     if files.isEmpty then
       EmptyLogTable(name, location(id), schema, keys, row.properties)
@@ -209,7 +211,7 @@ class LogWarehouse(
         columns,
         keys,
         row.properties,
-        query = Some(p => withPaths(view.files(id, p))),
+        query = Option.when(only.isEmpty)(p => withPaths(view.files(id, p))),
         olderColumns = olderColumns(view, id, rows)
       )
 
@@ -573,7 +575,9 @@ class LogWarehouse(
     * Stages the changes `body` makes and commits them at one version, returning the catalog with
     * them. Inside a transaction block they stay staged, and the overlay is returned
     */
-  private def commit(key: String)(body: (StagedChanges, CatalogReader) => Unit): CatalogReader =
+  private def commit(key: String, advancePin: Boolean = true)(
+      body: (StagedChanges, CatalogReader) => Unit
+  ): CatalogReader =
     synchronized(staged) match
       case Some(tx) =>
         // An error discards the whole block, so a partly staged statement needs no undo
@@ -590,7 +594,7 @@ class LogWarehouse(
         val seq = committedSeq(tx, s"the change of table ${key}")
         synchronized {
           // Nothing else committed since the pinned version, so the registered tables stay current
-          if seq == pinned + 1 then
+          if advancePin && seq == pinned + 1 then
             pinned = seq
         }
         catalog.at(seq)
@@ -659,6 +663,111 @@ class LogWarehouse(
               names.getOrElse(id, id.toString)
           }
         LogWarehouse.Compaction(Some(r.seq), rewritten)
+
+  // ---- Data compaction ----
+
+  /**
+    * Merges the small files of table `key` into sorted ones (`call rewrite_files()`), as one commit
+    * of `AddFiles` (or a partition set) plus `RewriteFiles` per merged file, with no condition: it
+    * never conflicts with appends, and with a delete only on the files both retire. The pinned
+    * version stays, so the next statement's [[refresh]] registers the rewritten table
+    */
+  def rewriteFiles(key: String, options: RewriteOptions = RewriteOptions()): TableRewrite =
+    if inTransaction then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException("rewrite_files can't run inside a transaction block: call it after the block")
+    val latest    = catalog.latest
+    val (id, row) = require(latest, key)
+    val before    = latest.files(id)
+    val stored    = row.properties.get(RewriteOptions.SortByProperty).map(FileRewrite.parseSortBy)
+    val sortBy    = options.sortBy.orElse(stored).getOrElse(Nil)
+    val newSortBy = options.sortBy.filter(s => !stored.contains(s))
+    val groups    = FileRewrite.groups(before, options)
+    var merged    = 0
+    def summary(view: CatalogReader, version: Option[Long]): TableRewrite =
+      val after = view.files(id)
+      TableRewrite(
+        row.name,
+        version,
+        before.size,
+        before.map(_._2.file.bytes).sum,
+        after.size,
+        after.map(_._2.file.bytes).sum,
+        merged
+      )
+    if groups.isEmpty && newSortBy.isEmpty then
+      summary(latest, None)
+    else
+      val view =
+        commit(key, advancePin = false) { (tx, view) =>
+          val (id, row) = require(view, key)
+          val t         = tx.ref(id)
+          val schema    = Schema(
+            view
+              .schema(id)
+              .map((_, c) => Field(c.name, LogWarehouse.ptypeOf(c.dataType)))
+              .toIndexedSeq
+          )
+          // A stored sort key skips columns renamed or dropped since; a given one must exist
+          val cols =
+            if options.sortBy.isDefined then
+              FileRewrite.sortColumns(schema, sortBy)
+            else
+              FileRewrite.sortColumns(
+                schema,
+                sortBy.filter(c => schema.names.exists(_.equalsIgnoreCase(c)))
+              )
+          newSortBy.foreach(s =>
+            tx.stage(Seq(SetProperties(t, Map(RewriteOptions.SortByProperty -> s.mkString(",")))))
+          )
+          // Every group read at the transaction's base: files never change once written
+          val listed = view.files(id).map(_._1).toSet
+          groups
+            .filter(_.forall(f => listed.contains(f._1)))
+            .foreach { group =>
+              val source  = tableAt(view, id, row, only = Some(group))
+              val batches = FileRewrite.ordered(schema, source.scan(ScanSpec()).toSeq, cols)
+              val added   = tx.operations.size
+              merged += group.size
+              tx.stage(
+                Seq(
+                  filesOp(tx, t, row.schemaVersion, writeFiles(tx, t, schema, batches)),
+                  RewriteFiles(t, group.map(_._1), added)
+                )
+              )
+            }
+        }
+      summary(view, Some(view.seq))
+    end if
+
+  end rewriteFiles
+
+  /**
+    * Rewrites every table of the current branch (`call rewrite_files()` with no table), in name
+    * order
+    */
+  def rewriteAllFiles(options: RewriteOptions = RewriteOptions()): FileRewriteResult =
+    FileRewriteResult(
+      catalog.latest.tables.map(_._2.name).toSeq.sorted.map(n => rewriteFiles(keyOf(n), options))
+    )
+
+  /**
+    * Rewrites table `key` when it has more than [[RewriteOptions.DefaultTriggerFiles]] small inline
+    * files, outside a transaction block (the `log_file_rewrite` toggle)
+    */
+  def rewriteIfDue(key: String): Option[TableRewrite] =
+    if inTransaction then
+      None
+    else
+      val latest = catalog.latest
+      lookup(latest, key) match
+        case Some((id, _))
+            if FileRewrite.smallFiles(latest, id, RewriteOptions()) >
+              RewriteOptions.DefaultTriggerFiles =>
+          Some(rewriteFiles(key))
+        case _ =>
+          None
 
   /** Checks the whole database, every branch (`call check()`); reads only */
   def checkNow(): CatalogCheck = LogCatalogCheck.run(catalog.database)
@@ -876,14 +985,20 @@ class LogWarehouse(
         // Inside a transaction block, the parts were listed from the staged changes
         val listedView: CatalogReader = open.fold(catalog.at(base))(_ => view)
         val listed  = listedView.files(id).map((f, p) => absolute(p.file.path) -> f).toMap
-        val retired = files.map(f =>
-          listed.getOrElse(
+        val retired = files.map { f =>
+          val fid = listed.getOrElse(
             f,
             throw StatusCode
               .COMMIT_CONFLICT
               .newException(s"Data file ${f} is no longer in table ${key}")
           )
-        )
+          // A commit since the listing (a delete, or a rewrite of its files) retired it
+          if view.liveFile(id, fid).isEmpty then
+            throw StatusCode
+              .COMMIT_CONFLICT
+              .newException(s"Data file ${f} of table ${key} was retired by another commit")
+          fid
+        }
         val predicate = filter.toSeq.flatMap(ColumnStatistics.ranges(_, columnOf(view, id)))
         tx.rewrite(
           t,

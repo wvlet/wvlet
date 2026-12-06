@@ -95,6 +95,11 @@ case class CatalogRead(tables: Seq[(LogId, String)], files: Seq[(LogId, LogId)])
   * The `schemaRuns` replay the schema model's writes and changes through [[LogWarehouse]] and
   * [[TableWriter.alterTable]], with `log_metadata_schema_changes` on (files read by column id) and
   * off (every change rewrites the files), and compare the columns and rows after every step.
+  *
+  * The `rewriteRuns` commit the rewrite model's appends (`AddFiles`), rewrites (`AddFiles` plus
+  * `RewriteFiles` naming it), and deletes (`RetireFiles` plus `AddFiles` of the kept rows, under
+  * `NoMatchingFileSince` with the delete's base and range), one per seq from 2, and compare which
+  * are accepted and the live files after each, on the committer and on a follower.
   */
 class LogCatalogConformanceTest extends UniTest:
 
@@ -666,6 +671,111 @@ class LogCatalogConformanceTest extends UniTest:
   }
 
   // A model value of column type `t`: write k's column id i holds 100 * k + i
+  test("should commit rewrites and deletes as the rewrite model does") {
+    val runs = section("rewriteRuns")
+    runs.size > 10 shouldBe true
+    runs.foreach { run =>
+      val name    = str(run("name"))
+      val storage = MemoryLogStorage()
+      val catalog = LogCatalog.create(storage)
+      catalog.commit(Seq(CatalogOp.CreateTable("t", Seq(ColumnDef("id", "long"))))) shouldBe
+        CommitResult.Committed(1)
+      val table = LogId(1, 0, 0)
+      // The model's file (seq, n) is file n of the seq's add operation
+      val ids               = scala.collection.mutable.Map.empty[(Long, Long), FileId]
+      def key(v: JSONValue) =
+        arr(v).map(num) match
+          case List(q, n) =>
+            (q, n)
+          case other =>
+            fail(s"Not a file key: ${other}")
+      def fileId(v: JSONValue): FileId =
+        val (q, n) = key(v)
+        ids.getOrElse((q, n), FileId(q, 0, 9, n.toInt))
+      def files(seq: Long, v: JSONValue): Seq[DataFile] = arr(v)
+        .zipWithIndex
+        .map { (f, i) =>
+          val vals = arr(f).map(num)
+          DataFile(
+            s"data/${seq}-${i}.parquet",
+            vals.size,
+            1,
+            Seq(ColumnStats(0, LogValue.LongValue(vals.min), LogValue.LongValue(vals.max), 0))
+          )
+        }
+      val steps = arr(run("ops"))
+        .map(obj)
+        .zip(arr(run("steps")).map(obj))
+        .map { (op, step) =>
+          val seq           = catalog.head + 1
+          val tx            = catalog.begin()
+          val added         = files(seq, op("files"))
+          val (ord, staged) =
+            try
+              str(op("op")) match
+                case "append" =>
+                  tx.stage(Seq(CatalogOp.AddFiles(table, 1, added)))
+                  (0, true)
+                case "rewrite" =>
+                  val srcs = arr(op("srcs")).map(fileId)
+                  tx.stage(
+                    Seq(CatalogOp.AddFiles(table, 1, added), CatalogOp.RewriteFiles(table, srcs, 0))
+                  )
+                  (0, true)
+                case _ =>
+                  val range = ColumnRange(
+                    0,
+                    LogValue.LongValue(num(op("lo"))),
+                    LogValue.LongValue(num(op("hi")))
+                  )
+                  tx.stage(
+                    Seq(CatalogOp.RetireFiles(table, arr(op("retire")).map(fileId))) ++
+                      Option.when(added.nonEmpty)(CatalogOp.AddFiles(table, 1, added)),
+                    Seq(
+                      wvlet
+                        .lang
+                        .engine
+                        .catalog
+                        .lstore
+                        .CatalogCondition
+                        .NoMatchingFileSince(table, num(op("base")), Seq(range))
+                    )
+                  )
+                  (1, true)
+            catch
+              case e: wvlet.lang.api.WvletLangException
+                  if e.statusCode == wvlet.lang.api.StatusCode.INVALID_ARGUMENT =>
+                (0, false)
+          val accepted =
+            staged && (
+              tx.commit() match
+                case CommitResult.Committed(s) =>
+                  s shouldBe seq
+                  true
+                case _ =>
+                  false
+            )
+          if !accepted then
+            tx.discard()
+            catalog.commit(Seq.empty) shouldBe CommitResult.Committed(seq)
+          else
+            added.indices.foreach(n => ids((seq, n.toLong)) = FileId(seq, 0, ord, n))
+          val model = arr(step("files")).map(key).sorted
+          (accepted, bool(step("accepted")), seq, model)
+        }
+      val keyOf    = ids.map(_.swap).toMap
+      val follower = LogCatalog.open(storage)
+      steps.foreach { (accepted, expected, seq, model) =>
+        // The run's name and seq say where a difference is
+        (name, seq, accepted) shouldBe (name, seq, expected)
+        (name, seq, catalog.at(seq).files(table).map((f, _) => keyOf(f)).sorted) shouldBe
+          (name, seq, model)
+        (name, seq, follower.at(seq).files(table).map((f, _) => keyOf(f)).sorted) shouldBe
+          (name, seq, model)
+      }
+    }
+  }
+
   private def valueOf(t: PType, v: JSONValue): Any =
     v match
       case JSONNull() =>

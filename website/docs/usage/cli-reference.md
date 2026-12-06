@@ -101,12 +101,20 @@ wvlet catalog import --profile production
 wvlet catalog import --profile production --schema sales
 ```
 
-### `wvlet catalog compact`
+### `wvlet catalog compact-catalog`
 
-Compact an L-Store database at its latest version: move the statistics of the data files written since the last compaction into a root, and print the root's version, the tables it rewrote, and the rows of `system.roots`. It changes no query result, and it is the same as `call compact()` in a query. It works on every CLI (JVM, npm, and native), on local folders. See [L-Store](../engines/wvlet-engine-lstore.md#compaction).
+Compact an L-Store database's catalog at its latest version: move the statistics of the data files written since the last compaction into a root, and print the root's version, the tables it rewrote, and the rows of `system.roots`. It changes no query result and no data file, and it is the same as `call compact_catalog()` in a query. `wvlet catalog compact` is a deprecated alias, removed in the next release. It works on every CLI (JVM, npm, and native), on local folders. See [L-Store](../engines/wvlet-engine-lstore.md#compaction).
 
 ```bash
-wvlet catalog compact data/prod
+wvlet catalog compact-catalog data/prod
+```
+
+### `wvlet catalog rewrite-files`
+
+Merge the small data files (under 32 MB) of an L-Store table, or of every table when none is given, into larger ones, sorted by the table's `rewrite.sort_by` property when it has one, and print each table's files and bytes before and after. It commits a new version, and it is the same as `call rewrite_files()` in a query. It works on every CLI (JVM, npm, and native), on local folders. See [L-Store](../engines/wvlet-engine-lstore.md#rewrite-files).
+
+```bash
+wvlet catalog rewrite-files data/prod events
 ```
 
 ### `wvlet catalog check`

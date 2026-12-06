@@ -408,6 +408,8 @@ class EngineOptimizerToggleTest extends UniTest:
       "Changes when L-Store writes compact the catalog, not plans",
     // LogCatalogExpiryTest checks that writes expire only with the flag
     Optimization.LogCatalogExpiry -> "Changes when L-Store writes delete expired files, not plans",
+    // LogFileRewriteTest checks that writes merge small files only with the flag
+    Optimization.LogFileRewrite -> "Changes when L-Store writes merge small files, not plans",
     // LogColumnIdsTest checks that alter commits only the schema with the flag, and rewrites without
     Optimization.LogMetadataSchemaChanges -> "Changes how L-Store alter writes files, not plans",
     // EngineMaskedCaseWhenTest checks that the flag reaches the projections, and CaseWhenTest that

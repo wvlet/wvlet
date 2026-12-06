@@ -36,25 +36,36 @@ class WvletCatalogCompactTest extends UniTest:
     val out = runCli("run", s"import '${db}' as d\nfrom d.main.orders\nwhere id = 2\nselect name")
     out shouldContain "beta"
     out shouldNotContain "alpha"
-    runCli("run", s"import '${db}' as d\ncall d.compact()") shouldContain "orders"
+    runCli("run", s"import '${db}' as d\ncall d.compact_catalog()") shouldContain "orders"
     runCli("run", s"import '${db}' as d\nfrom d.system.roots") shouldContain "orders"
   }
 
   test("should compact a database and print its root") {
     val db = newDatabase()
     runCli("run", s"create database '${db}' as d\nfrom [[1]] as t(id)\nsave to d.main.orders")
-    val out = runCli("catalog", "compact", db)
+    val out = runCli("catalog", "compact-catalog", db)
     out shouldContain s"Compacted ${db} at version"
     out shouldContain "rewrote orders"
     out shouldContain "root_version"
     out shouldContain "live"
+    // The deprecated alias
     runCli("catalog", "compact", db) shouldContain "no tables changed since the last root"
+  }
+
+  test("should rewrite a table's small files and print files before and after") {
+    val db = newDatabase()
+    runCli("run", s"create database '${db}' as d\nfrom [[1]] as t(id)\nsave to d.main.orders")
+    runCli("run", s"import '${db}' as d\nfrom [[2]] as t(id)\nappend to d.main.orders")
+    val out = runCli("catalog", "rewrite-files", db, "orders")
+    out shouldContain s"Rewrote orders in ${db}"
+    out shouldContain "files_before"
+    runCli("catalog", "rewrite-files", db) shouldContain "has no small files to rewrite"
   }
 
   test("should check a database, and fail when a data file is truncated") {
     val db = newDatabase()
     runCli("run", s"create database '${db}' as d\nfrom [[1]] as t(id)\nsave to d.main.orders")
-    runCli("catalog", "compact", db)
+    runCli("catalog", "compact-catalog", db)
     val out = runCli("catalog", "check", db)
     out shouldContain s"Checked ${db}: log records 1, data files 1, partition sets 0, roots 1"
     out shouldContain "branch main: version 1, state hash"
