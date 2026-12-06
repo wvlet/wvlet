@@ -88,6 +88,10 @@ object GenSQL extends Phase("generate-sql"):
           // Without an engine, only constant array iterables can be unrolled into SQL
           loopArrayValues(f.iterable)(using ctx) match
             case Some(values) =>
+              if f.until.nonEmpty then
+                warn(
+                  "Generating SQL for every iteration: a for-loop checks until only when it runs"
+                )
               values.foreach { value =>
                 loop(body)(using loopIterationContext(f, value)(using ctx))
               }

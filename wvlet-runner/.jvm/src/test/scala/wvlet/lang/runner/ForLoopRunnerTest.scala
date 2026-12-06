@@ -65,4 +65,43 @@ class ForLoopRunnerTest extends UniTest:
     lastRows(result) shouldBe List(List("20", "b"))
   }
 
+  test("stop a loop once its until query returns a row") {
+    val result = run("""from [[0]] as t(n)
+        |save to for_loop_until_passes
+        |
+        |for i in range(1, 10) until (from for_loop_until_passes where n >= 3) {
+        |  select i as n
+        |  append to for_loop_until_passes
+        |}
+        |from for_loop_until_passes
+        |order by n""".stripMargin)
+    lastRows(result) shouldBe List(List("0"), List("1"), List("2"), List("3"))
+  }
+
+  test("run every iteration when the until query never returns a row") {
+    val result = run("""from [[0]] as t(n)
+        |save to for_loop_until_all
+        |
+        |for i in range(1, 4) until (from for_loop_until_all where n > 100) {
+        |  select i as n
+        |  append to for_loop_until_all
+        |}
+        |from for_loop_until_all
+        |agg _.count as n""".stripMargin)
+    lastRows(result) shouldBe List(List("4"))
+  }
+
+  test("read the loop variable in the until query") {
+    val result = run("""from [[0, 5]] as t(pass, changed)
+        |save to for_loop_until_changes
+        |
+        |for p in [1, 2, 3, 4] until (from for_loop_until_changes where pass = p and changed = 0) {
+        |  select p as pass, if p >= 2 then 0 else 1 as changed
+        |  append to for_loop_until_changes
+        |}
+        |from for_loop_until_changes
+        |agg pass.max as last_pass""".stripMargin)
+    lastRows(result) shouldBe List(List("2"))
+  }
+
 end ForLoopRunnerTest

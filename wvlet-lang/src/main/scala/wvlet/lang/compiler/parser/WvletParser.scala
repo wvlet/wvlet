@@ -2218,7 +2218,9 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
     * {{{
     *   for <identifier> in <array expression> { <statements> }
     *   for <identifier> in (<query>) { <statements> }
+    *   for <identifier> in <iterable> until (<query>) { <statements> }
     * }}}
+    * `until` is a soft keyword: after each iteration, the loop stops once the query returns a row.
     */
   def forLoop(): ForLoop = node {
     val t    = consume(WvletToken.FOR)
@@ -2232,13 +2234,29 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
         case other =>
           other
     val iterable = unwrap(expression())
+    val until    =
+      scanner.lookAhead() match
+        case t if t.token == WvletToken.IDENTIFIER && t.str == "until" =>
+          consume(WvletToken.IDENTIFIER)
+          unwrap(expression()) match
+            case s: SubQueryExpression =>
+              Some(s)
+            case other =>
+              throw StatusCode
+                .SYNTAX_ERROR
+                .newException(
+                  s"Expected until (<query>) in a for-loop, but found: ${other.pp}",
+                  other.sourceLocationOfCompilationUnit
+                )
+        case _ =>
+          None
     consume(WvletToken.L_BRACE)
     statementBlockDepth += 1
     val body =
       try statements()
       finally statementBlockDepth -= 1
     consume(WvletToken.R_BRACE)
-    ForLoop(Name.termName(name.leafName), iterable, body, spanFrom(t))
+    ForLoop(Name.termName(name.leafName), iterable, until, body, spanFrom(t))
   }
 
   // Whether the parser is inside a `transaction { … }` block, which doesn't nest

@@ -1194,7 +1194,16 @@ object Typer extends Phase("typer") with LogSupport:
     // Add rather than enter: the loop variable shadows a same-named outer symbol
     bodyCtx.scope.add(f.variable, f.symbol)
     f.body.foldLeft(bodyCtx)(preScanStatement)
-    val typedLoop = f.copy(iterable = typedIterable, body = typeStatements(f.body, bodyCtx))
+    val typedBody = typeStatements(f.body, bodyCtx)
+    // The stop condition sees the loop variable and the tables the body writes
+    val typedUntil = f
+      .until
+      .map { s =>
+        val q = s.copy(query = resolveRelation(s.query)(using bodyCtx))
+        q.copyMetadataFrom(s)
+        q
+      }
+    val typedLoop = f.copy(iterable = typedIterable, until = typedUntil, body = typedBody)
     // A case-class copy does not carry over the mutable symbol/comment fields
     typedLoop.copyMetadataFrom(f)
     f.symbol.tree = typedLoop

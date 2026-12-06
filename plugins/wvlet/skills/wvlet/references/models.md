@@ -121,6 +121,11 @@ for t in (from tenants where active select tenant_id) {
   add t as tenant_id
   append to order_counts
 }
+
+-- Repeat a step until a pass changes nothing, at most 20 times
+for i in range(1, 21) until (from passes where pass = i and changed = 0) {
+  run flow merge_pass(pass = i)
+}
 ```
 
 ## Imports
