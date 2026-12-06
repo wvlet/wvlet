@@ -274,7 +274,8 @@ class IcebergWarehouse(
   override def alter(
       key: String,
       changes: Seq[TableAlteration],
-      rows: () => Seq[Batch]
+      rows: () => Seq[Batch],
+      rewriteFiles: Boolean
   ): ManagedTable =
     if changes.nonEmpty then
       try

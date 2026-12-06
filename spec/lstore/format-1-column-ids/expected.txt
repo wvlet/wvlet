@@ -1,0 +1,348 @@
+branch main head 20
+  version 1 hash e642ab94544a10d1
+    events id:long, name:string, score:double, flag:boolean
+      [1, alpha, 1.5, true]
+      [2, beta, -2.25, false]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, true]
+  version 2 hash 6cdab49cdc0e4ca0
+    events id:long, name:string, score:double, flag:boolean
+      [1, alpha, 1.5, true]
+      [2, beta, -2.25, false]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, true]
+      [4, null, null, null]
+      [5, , 3.5, false]
+  version 3 hash 581af4e56cd4271f
+    events id:long, name:string, score:double, flag:boolean
+      [1, alpha, 1.5, true]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, true]
+      [4, null, null, null]
+      [5, , 3.5, false]
+  version 4 hash 2c2f735e85dc2f35
+    events id:long, name:string, score:double, flag:boolean
+      [1, alpha, 1.5, true]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, true]
+      [4, null, null, null]
+      [5, , 3.5, false]
+    typed n:int, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [-7, 1969-12-31, 1969-12-31 23:59:59.123456, null, -0.01, null]
+      [1, 2024-10-04, 2023-11-14 22:13:20.123456, 2023-11-14 22:13:20.123456+00, 12.50, 1.0000]
+  version 5 hash 1cd2993163cbe419
+    events id:long, name:string, points:double, flag:boolean, note:string
+      [1, alpha, 1.5, true, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, true, null]
+      [4, null, null, null, null]
+      [5, , 3.5, false, null]
+    typed n:int, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [-7, 1969-12-31, 1969-12-31 23:59:59.123456, null, -0.01, null]
+      [1, 2024-10-04, 2023-11-14 22:13:20.123456, 2023-11-14 22:13:20.123456+00, 12.50, 1.0000]
+  version 6 hash 43a79778afab091d
+    events id:long, name:string, points:double, flag:boolean, note:string
+      [1, alpha, 1.5, true, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, true, null]
+      [4, null, null, null, null]
+      [5, , 3.5, false, null]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [-7, 1969-12-31, 1969-12-31 23:59:59.123456, null, -0.01, null]
+      [1, 2024-10-04, 2023-11-14 22:13:20.123456, 2023-11-14 22:13:20.123456+00, 12.50, 1.0000]
+  version 7 hash 6df3da5326859d01
+    events id:long, name:string, points:double, flag:boolean, note:string
+      [1, alpha, 1.5, true, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, true, null]
+      [4, null, null, null, null]
+      [5, , 3.5, false, null]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [-7, 1969-12-31, 1969-12-31 23:59:59.123456, null, -0.01, null]
+      [1, 2024-10-04, 2023-11-14 22:13:20.123456, 2023-11-14 22:13:20.123456+00, 12.50, 1.0000]
+  version 8 hash 023f31b2c37be773
+    events id:long, name:string, points:double, flag:boolean, note:string
+      [1, alpha, 1.5, true, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, true, null]
+      [4, null, null, null, null]
+      [5, , 3.5, false, null]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [-7, 1969-12-31, 1969-12-31 23:59:59.123456, null, -0.01, null]
+      [1, 2024-10-04, 2023-11-14 22:13:20.123456, 2023-11-14 22:13:20.123456+00, 12.50, 1.0000]
+  version 9 hash a92926a488c9e4b5
+    events id:long, name:string, points:double, flag:boolean, note:string
+      [1, alpha, 1.5, true, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, true, null]
+      [4, null, null, null, null]
+      [5, , 3.5, false, null]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [-7, 1969-12-31, 1969-12-31 23:59:59.123456, null, -0.01, null]
+      [1, 2024-10-04, 2023-11-14 22:13:20.123456, 2023-11-14 22:13:20.123456+00, 12.50, 1.0000]
+  version 10 hash 0653af07c022c118
+    events id:long, name:string, points:double, flag:boolean, note:string
+      [1, alpha, 1.5, true, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, true, null]
+      [4, null, null, null, null]
+      [5, , 3.5, false, null]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    tmp id:long
+      [7]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [-7, 1969-12-31, 1969-12-31 23:59:59.123456, null, -0.01, null]
+      [1, 2024-10-04, 2023-11-14 22:13:20.123456, 2023-11-14 22:13:20.123456+00, 12.50, 1.0000]
+  version 11 hash 1e90980a693d9e21
+    events id:long, name:string, points:double, flag:boolean, note:string
+      [1, alpha, 1.5, true, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, true, null]
+      [4, null, null, null, null]
+      [5, , 3.5, false, null]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    tmp2 id:long
+      [7]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [-7, 1969-12-31, 1969-12-31 23:59:59.123456, null, -0.01, null]
+      [1, 2024-10-04, 2023-11-14 22:13:20.123456, 2023-11-14 22:13:20.123456+00, 12.50, 1.0000]
+  version 12 hash a92926a488c9e4b5
+    events id:long, name:string, points:double, flag:boolean, note:string
+      [1, alpha, 1.5, true, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, true, null]
+      [4, null, null, null, null]
+      [5, , 3.5, false, null]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [-7, 1969-12-31, 1969-12-31 23:59:59.123456, null, -0.01, null]
+      [1, 2024-10-04, 2023-11-14 22:13:20.123456, 2023-11-14 22:13:20.123456+00, 12.50, 1.0000]
+  version 13 hash 64169512c397128c
+    events id:long, name:string, points:double, flag:boolean, note:string
+      [1, alpha, 1.5, true, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, true, null]
+      [4, null, null, null, null]
+      [5, , 3.5, false, null]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
+  version 14 hash 137a3f0bd9cf6c5d
+    events id:long, name:string, points:double, flag:boolean, note:string
+      [1, alpha, 1.5, true, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, true, null]
+      [4, null, null, null, null]
+      [5, , 3.5, false, null]
+      [6, after_root, 6.5, true, tail]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
+  version 15 hash 6cb997fb9538b428
+    events id:long, name:string, points:double, flag:boolean, note:string
+      [1, alpha, 1.5, true, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, true, null]
+      [4, null, null, null, null]
+      [5, , 3.5, false, null]
+      [6, after_root, 6.5, true, tail]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    tmp_restored id:long
+      [7]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
+  version 16 hash 914f4e03357774ec
+    events id:long, name:string, points:double, flag:boolean, note:string
+      [1, alpha, 1.5, true, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, true, null]
+      [4, null, null, null, null]
+      [5, , 3.5, false, null]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    tmp_restored id:long
+      [7]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
+  version 17 hash f7dadaa1eaf1675d
+    events id:long, name:string, points:double, flag:boolean, memo:string, rank:int
+      [1, alpha, 1.5, true, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, true, null, null]
+      [4, null, null, null, null, null]
+      [5, , 3.5, false, null, null]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    tmp_restored id:long
+      [7]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
+  version 18 hash 1036073b920c6658
+    events id:long, name:string, points:double, flag:boolean, memo:string, rank:int
+      [1, alpha, 1.5, true, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, true, null, null]
+      [4, null, null, null, null, null]
+      [5, , 3.5, false, null, null]
+      [7, ranked, 7.5, false, m, 3]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    tmp_restored id:long
+      [7]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
+  version 19 hash 490e04c027e78a23
+    events id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    tmp_restored id:long
+      [7]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
+  version 20 hash efb0d44b00e0bee3
+    events id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    tmp_restored id:long
+      [7]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
+branch dev head 16
+  version 1 hash e642ab94544a10d1
+  version 2 hash 6cdab49cdc0e4ca0
+  version 3 hash 581af4e56cd4271f
+  version 4 hash 2c2f735e85dc2f35
+  version 5 hash 1cd2993163cbe419
+  version 6 hash 43a79778afab091d
+  version 7 hash 6df3da5326859d01
+  version 8 hash 023f31b2c37be773
+  version 9 hash a92926a488c9e4b5
+  version 10 hash 0653af07c022c118
+  version 11 hash 1e90980a693d9e21
+  version 12 hash a92926a488c9e4b5
+  version 13 hash 64169512c397128c
+  version 14 hash 137a3f0bd9cf6c5d
+  version 15 hash caa63ec524945583
+  version 16 hash b28b24611ae2845d
+    events id:long, name:string, points:double, flag:boolean, note:string
+      [1, alpha, 1.5, true, null]
+      [100, dev, 0.5, false, branch]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, true, null]
+      [4, null, null, null, null]
+      [5, , 3.5, false, null]
+      [6, after_root, 6.5, true, tail]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    only_dev id:long
+      [42]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
+root 13 hash 64169512c397128c
+check records 22 data_files 15 partition_sets 2 issues 0

@@ -47,9 +47,31 @@ class EmptyLogTable(
     with WarehouseTable:
   override def hasNoFiles: Boolean = true
 
-/** One data file of a [[LogWarehouse]] table */
+/** One data file of a [[LogWarehouse]] table that holds the table's columns */
 class LogPart(name: String, path: String) extends ParquetSource(name, path) with WarehousePart:
   override def filePath: String = path
+
+/**
+  * One data file of a [[LogWarehouse]] table written at a schema version with other columns, read
+  * by column id as [[LogTable]] reads it
+  */
+class MappedLogPart(
+    name: String,
+    location: String,
+    file: DataFile,
+    columns: Seq[LogColumn],
+    older: Seq[LogColumn]
+) extends LogTable(
+      name,
+      location,
+      IndexedSeq(file),
+      columns,
+      Nil,
+      Map.empty,
+      olderColumns = Map(file.path -> older)
+    )
+    with WarehousePart:
+  override def filePath: String = file.path
 
 /**
   * Persistent tables in an L-Store catalog at the local folder `root`, behind the connector
@@ -174,7 +196,8 @@ class LogWarehouse(
           Nil
     def withPaths(fs: Seq[(FileId, PartitionRow)]): IndexedSeq[DataFile] =
       fs.map((_, p) => p.file.copy(path = absolute(p.file.path))).toIndexedSeq
-    val files = withPaths(view.files(id))
+    val rows  = view.files(id)
+    val files = withPaths(rows)
     if files.isEmpty then
       EmptyLogTable(name, location(id), schema, keys, row.properties)
     else
@@ -186,10 +209,32 @@ class LogWarehouse(
         columns,
         keys,
         row.properties,
-        query = Some(p => withPaths(view.files(id, p)))
+        query = Some(p => withPaths(view.files(id, p))),
+        olderColumns = olderColumns(view, id, rows)
       )
 
   end tableAt
+
+  /**
+    * The columns of each file of `rows` (by absolute path) written at a schema version whose
+    * columns differ from the table's current ones
+    */
+  private def olderColumns(
+      view: CatalogReader,
+      id: LogId,
+      rows: Seq[(FileId, PartitionRow)]
+  ): Map[String, Seq[LogColumn]] =
+    val current = view.schema(id)
+    val older   =
+      rows
+        .map(_._2.schemaVersion)
+        .distinct
+        .flatMap { v =>
+          val cs = view.columns(id, v)
+          Option.when(cs != current)(v -> cs.map((i, c) => LogColumn(i, c.name, c.dataType)))
+        }
+        .toMap
+    rows.flatMap((_, p) => older.get(p.schemaVersion).map(absolute(p.file.path) -> _)).toMap
 
   override def schemas: Seq[String] = Seq(defaultSchema)
 
@@ -459,9 +504,15 @@ class LogWarehouse(
       val folder  = tx.tableFolder(t)
       val rel     = s"data/${folder}/${tx.txId}-${tx.operations.size}.parquet"
       val written = batches.filter(_.size > 0)
-      val bytes   = DataFileWriter.parquetBytes(schema, written)
+      val ids     = columnIds(tx.overlay.schema(tx.overlayId(t)), schema)
+      // Each field carries its column id, so reads follow later renames (design/lstore-format.md)
+      val fieldIds =
+        if ids.forall(_.isDefined) then
+          ids.flatten
+        else
+          Nil
+      val bytes = DataFileWriter.parquetBytes(schema, written, fieldIds)
       catalog.database.put(rel, bytes)
-      val ids   = columnIds(tx.overlay.schema(tx.overlayId(t)), schema)
       val stats = ColumnStatistics.of(schema, ids, written)
       Seq(DataFile(rel, rows, bytes.length.toLong, stats, Some(LogFiles.checksum(bytes))))
 
@@ -867,16 +918,30 @@ class LogWarehouse(
     val (id, _)   = require(view, key)
     val predicate = filter.toSeq.flatMap(ColumnStatistics.ranges(_, columnOf(view, id)))
     val files     = view.files(id, predicate)
-    (files.map((_, p) => LogPart(key, absolute(p.file.path))), () => ())
+    val older     = olderColumns(view, id, files)
+    lazy val cols = view.schema(id).map((i, c) => LogColumn(i, c.name, c.dataType))
+    val parts     = files.map { (_, p) =>
+      val path = absolute(p.file.path)
+      older.get(path) match
+        case Some(o) =>
+          MappedLogPart(key, location(id), p.file.copy(path = path), cols, o)
+        case None =>
+          LogPart(key, path)
+    }
+    (parts, () => ())
 
   /**
-    * Applies schema changes by rewriting the table's files with `rows`, so that every file holds
-    * the table's columns; property changes alone change only the catalog
+    * Applies schema changes. Without `rewriteFiles`, a table with files commits only the new schema
+    * (`SetSchema`): files keep the columns of the schema version they were written at and are read
+    * by column id ([[LogTable]]), which needs the reader feature `column_ids`. Otherwise the
+    * table's files are rewritten with `rows`, so that every file holds the table's columns.
+    * Property changes alone change only the catalog
     */
   override def alter(
       key: String,
       changes: Seq[TableAlteration],
-      rows: () => Seq[Batch]
+      rows: () => Seq[Batch],
+      rewriteFiles: Boolean
   ): WarehouseTable =
     val properties = changes.collect { case TableAlteration.SetProperty(k, v) =>
       k -> v
@@ -888,6 +953,9 @@ class LogWarehouse(
       val t         = tx.ref(id)
       if columnChanges.nonEmpty then
         var cols = view.schema(id).map((i, c) => SchemaColumn(Some(i), c.name, c.dataType)).toVector
+        // A type change the catalog doesn't list as a widening makes a new column, whose values
+        // only a rewrite carries over
+        var newTyped = false
         columnChanges.foreach {
           case TableAlteration.AddColumn(f) =>
             cols :+= SchemaColumn(None, f.name, f.ptype.name)
@@ -907,14 +975,23 @@ class LogWarehouse(
               else if CatalogSemantics.widens(c.dataType, ptype.name) then
                 c.copy(dataType = ptype.name)
               else
+                newTyped = true
                 SchemaColumn(None, c.name, ptype.name)
             )
           case TableAlteration.SetProperty(_, _) =>
         }
         tx.stage(Seq(SetSchema(t, row.schemaVersion, cols)))
-        val schema = Schema(cols.map(c => Field(c.name, LogWarehouse.ptypeOf(c.dataType))))
-        val files  = writeFiles(tx, t, schema, rows())
-        tx.replace(t, filesOp(tx, t, row.schemaVersion + 1, files), since = base)
+        // A table without files rewrites nothing either way, and keeps databases free of the feature
+        // A column whose type doesn't read back exactly (LogTable.typedColumns) has no schema
+        // to read older files by, so those tables keep rewriting
+        val untyped = cols.exists { c =>
+          val t = LogWarehouse.ptypeOf(c.dataType)
+          t == PType.AnyT || !t.name.equalsIgnoreCase(c.dataType)
+        }
+        if rewriteFiles || newTyped || untyped || view.files(id).isEmpty then
+          val schema = Schema(cols.map(c => Field(c.name, LogWarehouse.ptypeOf(c.dataType))))
+          val files  = writeFiles(tx, t, schema, rows())
+          tx.replace(t, filesOp(tx, t, row.schemaVersion + 1, files), since = base)
       end if
       if properties.nonEmpty then
         tx.stage(Seq(SetProperties(t, properties.toMap)))

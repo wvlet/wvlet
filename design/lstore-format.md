@@ -14,6 +14,7 @@ The normative spec of an L-Store database on disk: every file, its encoding, wha
 | `format-1` | protocol reader and writer version 1, no features |
 | `format-1-expired` | `format-1` with retention records and an expiry pass: versions below the floor are expired and their files deleted |
 | `restore-table-1` | `format-1` plus `restore table` of a dropped table under another name and a rollback of a live table: reader feature `restore_table` |
+| `format-1-column-ids` | `restore-table-1`'s writes, then metadata-only column changes (rename, add, widen, drop) with appends between them: reader features `restore_table` and `column_ids` |
 
 ## Layout
 
@@ -54,6 +55,7 @@ Every put is durable before the call returns (synced file and folder). A version
 | Feature | Kind | Adds |
 | --- | --- | --- |
 | `restore_table` | reader | operation tag 12, `RestoreTable`; the first commit with one adds the feature |
+| `column_ids` | reader | a table's live files may hold the columns of older schema versions, which readers map by column id (see Data files); a transaction with a `SetSchema` of a table and no `RetireAll` of it after it adds the feature |
 
 ## Batches (`log/<seq>`)
 
@@ -111,7 +113,14 @@ A table id is `[seq, tx, ord]`: the version, transaction index in the batch, and
 
 - Column types are the strings `boolean`, `int` / `integer`, `long` / `bigint`, `double` / `float` / `real`, `string` / `varchar`, `date`, `timestamp` (no time zone, UTC wall time), `timestamptz`, `decimal(p,s)`, `null`, and `any` (`LogWarehouse.ptypeOf`). Writers write the engine's names (`PType.name`). An unknown type fails the read of its table.
 - Allowed widenings: `int` / `integer` to `long` / `bigint` / `double`; `long` / `bigint` to `double`; `float` / `real` to `double`. Any other type change makes a new column (a nil id).
-- Data files are Parquet with one column per schema column, matched by name; a schema change rewrites every live file of the table, so every live file holds the table's current columns.
+- Data files: see Data files below.
+
+## Data files
+
+- A data file is Parquet with one top-level field per column of the schema version its entry records (the `AddFiles` or partition set version), every field optional. Writers set each field's `field_id` to the column id; files written before column ids have none.
+- A reader maps each current column to a file's field: the field whose `field_id` is the column id when the file has field ids, otherwise the field named as the column was named at the file's schema version. A column the file has no field for reads as NULL. A field whose type is narrower than the column's (an allowed widening) is cast on read. Fields of dropped columns are ignored.
+- Without `column_ids`, a schema change retires every live file of the table in the same transaction (`RetireAll` + `AddFiles` of the rows in the new shape), so every live file holds the table's current columns and builds that read by current name read them correctly.
+- With `column_ids`, a schema change may commit `SetSchema` alone: files keep the columns they were written with. A type change that isn't an allowed widening (a new column id) still rewrites the files, since the new id's values come only from a rewrite. `WvletFormal/LogCatalog/Schema.lean` proves that reading every file by id at the current schema gives the rows of rewriting it at every change, and that a file without field ids, read by the names of its version, maps to the same ids.
 
 ## Statistics
 
@@ -129,6 +138,7 @@ Per data file and column id, `[column_id, min, max, nulls]`. A file without an e
 | `decimal(p,s)`, p > 18, nested, `null`, `any` | no statistics |
 
 - Strings compare by UTF-16 units. An integer and a float compare as doubles; values of other mixed types never compare (unknown).
+- Statistics are keyed by column id, so they stay valid across renames; a file written before a widening keeps statistics in its narrower type, which compare by the rule above.
 - Merged statistics (partition set pointers, root sets) take the least min, the greatest max, and the sum of nulls; a column some file lacks gets no merged entry, and an unknown bound stays unknown.
 
 ## Partition sets and roots

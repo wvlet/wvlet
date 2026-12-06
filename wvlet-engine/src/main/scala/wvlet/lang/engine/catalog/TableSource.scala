@@ -481,7 +481,7 @@ class ParquetSource(
         val (l, ds) = ParquetFolder.listing(openLocalDataset())
         val f       =
           try
-            ParquetFolder.open(name, l, ds, footerCache, schema, columnTypes, datasetFiles)
+            openListed(l, ds)
           catch
             case e: Throwable =>
               ds.close()
@@ -490,8 +490,21 @@ class ParquetSource(
           ds.close()
         f
       catch
-        case _: Exception =>
+        case _: Exception if !mustReadAsFiles =>
           None
+
+  /**
+    * The files of a fixed file list's listing `l` as a folder's single files; a catalog that maps
+    * each file's columns to the table's overrides it
+    */
+  private[catalog] def openListed(l: FolderListing, ds: ParquetDataset): Option[FolderFiles] =
+    ParquetFolder.open(name, l, ds, footerCache, schema, columnTypes, datasetFiles)
+
+  /**
+    * Whether a fixed file list must be read file by file, failing rather than falling back to uni's
+    * dataset reader, which matches columns by name
+    */
+  private[catalog] def mustReadAsFiles: Boolean = false
 
   /** The local dataset of the file list, or of what `path` lists */
   private def openLocalDataset(): ParquetDataset =
@@ -658,7 +671,7 @@ class ParquetSource(
     else
       ParquetFooterCache.Opened(Parquet.open(path), None, false)
 
-  private lazy val parquetSchema: ParquetSchema =
+  private[catalog] lazy val parquetSchema: ParquetSchema =
     if isSingleFile then
       val f = openFile(footerCache).file
       try f.schema

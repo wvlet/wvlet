@@ -39,6 +39,7 @@ import WvletFormal.LogCatalog.Pruning
 import WvletFormal.LogCatalog.PartitionSets
 import WvletFormal.LogCatalog.Roots
 import WvletFormal.LogCatalog.Expiry
+import WvletFormal.LogCatalog.Schema
 
 namespace Wvlet.LogCatalog.Traces
 
@@ -239,6 +240,78 @@ def setPruningJson : Option Pruning.Stat × Option Pruning.Stat × Pruning.Range
 def setPruningCases : List (Option Pruning.Stat × Option Pruning.Stat × Pruning.Range) :=
   statOptions.flatMap fun a => statOptions.flatMap fun b => rangeOptions.map fun r => (a, b, r)
 
+def jty : Schema.Ty → String
+  | .int => jstr "int"
+  | .long => jstr "long"
+  | .double => jstr "double"
+  | .str => jstr "string"
+
+def jstep : Schema.Step → String
+  | .write => jobj [("step", jstr "write")]
+  | .change (.add n t) => jobj [("step", jstr "add"), ("name", jstr n), ("type", jty t)]
+  | .change (.drop n) => jobj [("step", jstr "drop"), ("name", jstr n)]
+  | .change (.rename a b) => jobj [("step", jstr "rename"), ("from", jstr a), ("to", jstr b)]
+  | .change (.widen n t) => jobj [("step", jstr "widen"), ("name", jstr n), ("type", jty t)]
+
+def jval : Schema.Val → String
+  | none => "null"
+  | some v => toString v
+
+/-- Whether a step applies to the state: a write always does. -/
+def applies (st : Schema.St) : Schema.Step → Bool
+  | .write => true
+  | .change c => (Schema.apply st.next st.cur c).isSome
+
+/-- The rows a read sees, each file read by id, by the first column's value. -/
+def schemaRows (st : Schema.St) : List (List Schema.Val) :=
+  let rows := st.files.map fun p => Schema.read p.1 st.cur
+  rows.mergeSort fun x y => (x.head?.join.getD 0) ≤ (y.head?.join.getD 0)
+
+def schemaSteps : Schema.St → List Schema.Step → List String
+  | _, [] => []
+  | st, x :: xs =>
+    let ok := applies st x
+    let st' := Schema.step st x
+    jobj [("applied", toString ok),
+      ("columns", jarr (st'.cur.map fun c => jarr [jstr c.name, jty c.ty])),
+      ("rows", jarr ((schemaRows st').map fun r => jarr (r.map jval)))] :: schemaSteps st' xs
+
+def schemaStart : Schema.Schema := [⟨0, "a", .long⟩, ⟨1, "b", .int⟩]
+
+def schemaCaseJson (name : String) (steps : List Schema.Step) : String :=
+  jobj [("name", jstr name), ("steps", jarr (steps.map jstep)),
+    ("after", jarr (schemaSteps (Schema.start schemaStart) steps))]
+
+def schemaScenarios : List (String × List Schema.Step) :=
+  let w := Schema.Step.write
+  let ch := Schema.Step.change
+  [("rename, add, widen, drop, add again",
+      [w, ch (.rename "b" "bb"), w, ch (.add "c" .str), w, ch (.widen "bb" .long), w,
+        ch (.drop "c"), w, ch (.add "c" .str), w]),
+    ("drop and add a column of the same name", [w, ch (.drop "b"), w, ch (.add "b" .int), w]),
+    ("rename back and forth", [w, ch (.rename "b" "c"), w, ch (.rename "c" "b"), w]),
+    ("swap names through a third", [w, ch (.add "c" .int), w, ch (.rename "b" "x"),
+      ch (.rename "c" "b"), ch (.rename "x" "c"), w]),
+    ("widen int to long to double", [w, ch (.widen "b" .long), w, ch (.widen "b" .double), w]),
+    ("refused changes", [w, ch (.drop "z"), ch (.add "a" .int), ch (.rename "b" "a"),
+      ch (.widen "a" .int), w])]
+
+def schemaAlphabet : List Schema.Change :=
+  [.add "c" .str, .add "b" .int, .drop "b", .drop "c", .rename "b" "bb", .rename "bb" "b",
+    .widen "b" .long, .widen "b" .double]
+
+def changeName : Schema.Change → String
+  | .add n _ => s!"add {n}"
+  | .drop n => s!"drop {n}"
+  | .rename a b => s!"rename {a} {b}"
+  | .widen n .long => s!"widen {n} long"
+  | .widen n _ => s!"widen {n} double"
+
+def schemaGenerated : List (String × List Schema.Step) :=
+  schemaAlphabet.flatMap fun x => schemaAlphabet.map fun y =>
+    (s!"generated {changeName x}, {changeName y}",
+      [.write, .change x, .write, .change y, .write])
+
 /-- The fixture document. -/
 def fixture : String :=
   let cases := (scenarios ++ generated).map fun (n, b) => caseJson n b
@@ -251,7 +324,10 @@ def fixture : String :=
     ",\n".intercalate ((setScenarios ++ setGenerated).map fun (n, ops) =>
       "    " ++ setCaseJson n ops) ++ "\n  ],\n" ++
   "  \"partitionSetPruning\": [\n" ++
-    ",\n".intercalate (setPruningCases.map fun c => "    " ++ setPruningJson c) ++ "\n  ]\n" ++
+    ",\n".intercalate (setPruningCases.map fun c => "    " ++ setPruningJson c) ++ "\n  ],\n" ++
+  "  \"schemaRuns\": [\n" ++
+    ",\n".intercalate ((schemaScenarios ++ schemaGenerated).map fun (n, steps) =>
+      "    " ++ schemaCaseJson n steps) ++ "\n  ]\n" ++
   "}\n"
 
 end Wvlet.LogCatalog.Traces

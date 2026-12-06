@@ -759,6 +759,9 @@ class Planner(
     pinned(s) match
       case l: LogTable if l.catalogStats && !enabled(Optimization.LogCatalogPruning) =>
         withFolderFiles(l.withoutCatalogStats)
+      case l: LogTable if l.mapsColumns =>
+        // Read by column id, file by file: uni's dataset reader would match columns by name
+        l
       case p: ParquetSource =>
         val folders =
           if enabled(Optimization.FolderFileScans) then

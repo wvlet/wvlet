@@ -14,6 +14,7 @@
 package wvlet.lang.engine.catalog
 
 import wvlet.lang.api.StatusCode
+import wvlet.lang.engine.expr.Kernels
 import wvlet.lang.engine.vector.*
 import wvlet.uni.cloud.parquet.ParquetDataset
 import wvlet.uni.cloud.parquet.ParquetFile
@@ -63,6 +64,10 @@ private[catalog] case class FolderListing(
   * @param table
   *   whether the files are an Iceberg table's that read as plain files (`iceberg_row_groups`),
   *   listed again on every recheck since its deletes may change while its files don't
+  * @param columnMaps
+  *   per file, the folder columns it holds under another name or type: each one's name in the file
+  *   and its type there, cast to the folder's type on read (a catalog that tracks columns by id,
+  *   [[ParquetFolder.mapped]]); empty when every file holds its columns by the folder's names
   */
 private[catalog] final class ParquetFolder(
     val files: IndexedSeq[ParquetSource],
@@ -71,16 +76,57 @@ private[catalog] final class ParquetFolder(
     schema: Schema,
     missing: IndexedSeq[Set[String]],
     evolved: Boolean,
-    table: Boolean = false
+    table: Boolean = false,
+    columnMaps: IndexedSeq[Map[String, (String, PType)]] = IndexedSeq.empty
 ) extends FolderFiles:
   // An Iceberg table's deletes may change while its files don't
   override def reusable: Boolean = !table
 
-  // The files holding column `column`
-  private def holding(column: String): IndexedSeq[ParquetSource] = files
+  private val mapped = columnMaps.nonEmpty
+
+  private def typeOf(column: String): PType = schema
+    .fields
+    .find(_.name == column)
+    .map(_.ptype)
+    .getOrElse(PType.AnyT)
+
+  // File i's name for folder column `column`
+  private def physical(i: Int, column: String): String =
+    if mapped then
+      columnMaps(i).get(column).map(_._1).getOrElse(column)
+    else
+      column
+
+  // File i's type of `column` when it differs from the folder's, so its values are cast on read
+  private def castFrom(i: Int, column: String): Option[PType] =
+    if mapped then
+      columnMaps(i)
+        .get(column)
+        .map(_._2)
+        .filter(t => t != typeOf(column) && typeOf(column) != PType.AnyT)
+    else
+      None
+
+  // Column `column` of file i's batch read as its own type, in the folder's type
+  private def castColumn(i: Int, column: String, v: Vec): Vec =
+    if castFrom(i, column).isDefined then
+      Kernels.castTo(v, typeOf(column))
+    else
+      v
+
+  // The files holding column `column` with the folder's type, by index
+  private def holdingAt(column: String): IndexedSeq[Int] = files
     .indices
-    .filterNot(i => missing(i)(column))
-    .map(files)
+    .filterNot(i => missing(i)(column) || castFrom(i, column).isDefined)
+
+  // Statistic `stat` of `column` from each file holding it, by the file's name for it; None when
+  // some file holds it with another type, whose statistics are in that type
+  private def fromHolding[A](
+      column: String
+  )(stat: (ParquetSource, String) => A): Option[IndexedSeq[A]] =
+    Option.when(files.indices.forall(i => castFrom(i, column).isEmpty))(
+      holdingAt(column).map(i => stat(files(i), physical(i, column)))
+    )
 
   private def all[A](xs: IndexedSeq[Option[A]]): Option[IndexedSeq[A]] = DatasetFiles.all(xs)
 
@@ -100,7 +146,16 @@ private[catalog] final class ParquetFolder(
     * has a row filter, read one row group after another as [[scanSplits]] splits them
     */
   override def scanFiles(spec: ScanSpec): Option[Iterator[Batch]] =
-    if !listing.isPartitioned && !evolved then
+    if mapped then
+      // Read file by file as a schema-evolved folder's splits: uni's dataset reader matches by name
+      Some(
+        partitionSplits(spec) match
+          case Some(s) =>
+            ParquetSource.closing(s.parts.iterator.flatMap(_()), s.close)
+          case None =>
+            Iterator.empty
+      )
+    else if !listing.isPartitioned && !evolved then
       Some(files.iterator.flatMap(_.scan(spec)))
     else if partitionRowFilters && spec.rowFilter.isDefined then
       Some(
@@ -116,7 +171,7 @@ private[catalog] final class ParquetFolder(
   /** Not for a partition key, which the files don't hold, or a column a file lacks */
   override def noNulls(column: String): Boolean =
     files.nonEmpty && !listing.keys.contains(column) && !missing.exists(_(column)) &&
-      files.forall(_.noNulls(column))
+      files.indices.forall(i => files(i).noNulls(physical(i, column)))
 
   /** The sum of the files' row counts */
   lazy val estimatedRows: Option[Long] = all(files.map(_.estimatedRows)).map(_.sum)
@@ -132,7 +187,8 @@ private[catalog] final class ParquetFolder(
           val known = vs.flatten
           Option.when(known.nonEmpty)((known.min, known.max))
         case None =>
-          all(holding(column).map(_.columnRange(column)))
+          fromHolding(column)(_.columnRange(_))
+            .flatMap(all)
             .filter(_.nonEmpty)
             .map(rs => (rs.map(_._1).min, rs.map(_._2).max))
     }
@@ -149,7 +205,7 @@ private[catalog] final class ParquetFolder(
             vs.indices.flatMap(i => vs(i).map(v => ColumnPartRange(v, v, rows(i))))
           )
         case None =>
-          all(holding(column).map(_.partRanges(column))).map(_.flatten)
+          fromHolding(column)(_.partRanges(_)).flatMap(all).map(_.flatten)
     }
 
   /**
@@ -187,7 +243,11 @@ private[catalog] final class ParquetFolder(
       .sortBy(_._1)
       .iterator
       .takeWhile(_ => sampled < ParquetSource.ValueSampleRows)
-      .flatMap((file, groups) => files(file).sampleRowGroups(column, groups.map(_._2)))
+      .flatMap((file, groups) =>
+        files(file)
+          .sampleRowGroups(physical(file, column), groups.map(_._2))
+          .map(b => Batch(Array(castColumn(file, column, b.column(0))), b.size))
+      )
       .map { b =>
         sampled += b.size
         b
@@ -230,7 +290,7 @@ private[catalog] final class ParquetFolder(
     def fileSpec(i: Int, rf: Option[ParquetFilter]): ScanSpec =
       val skipped = keySet ++ missing(i)
       val read    = cols.filterNot(skipped)
-      spec.copy(
+      val s       = spec.copy(
         columns = Some(
           if read.nonEmpty then
             read
@@ -240,6 +300,10 @@ private[catalog] final class ParquetFolder(
         filter = spec.filter.flatMap(ParquetFolder.withoutColumns(_, skipped)),
         rowFilter = rf
       )
+      if mapped then
+        inFile(i, s)
+      else
+        s
     // Files whose partition values reject the row filter are left out
     def decided(i: Int): Option[Option[ParquetFilter]] =
       spec.rowFilter match
@@ -271,11 +335,17 @@ private[catalog] final class ParquetFolder(
             if keyOf(c) >= 0 then
               Vec.constant(types(c), ParquetFolder.engineValue(listing.values(i)(keyOf(c))), rows)
             else
-              read.indexOf(cols(c)) match
+              // A column the file lacks may share its name with another one the file holds
+              (
+                if missing(i)(cols(c)) then
+                  -1
+                else
+                  read.indexOf(physical(i, cols(c)))
+              ) match
                 case -1 =>
                   Vec.constant(types(c), null, rows)
                 case k =>
-                  b.column(k)
+                  castColumn(i, cols(c), b.column(k))
           }
           .toArray,
         rows
@@ -316,6 +386,30 @@ private[catalog] final class ParquetFolder(
     end if
 
   end partitionSplits
+
+  /**
+    * A scan spec of the folder's columns as file i reads it: its names for the columns, and without
+    * the filters' conjuncts on columns it holds with another type (whose statistics are in that
+    * type). A mapped folder is schema-evolved, so `spec` has no row filter
+    */
+  private def inFile(i: Int, spec: ScanSpec): ScanSpec =
+    val cast                          = schema.names.filter(castFrom(i, _).isDefined).toSet
+    def held(column: String): Boolean = !cast(column) && !missing(i)(column)
+    spec.copy(
+      columns = spec.columns.map(_.map(physical(i, _))),
+      filter = spec
+        .filter
+        .flatMap(ParquetFolder.withoutColumns(_, cast))
+        .map(ParquetFolder.renamed(_, physical(i, _))),
+      keyFilters = spec
+        .keyFilters
+        .filter(k => held(k.column))
+        .map(k => k.copy(column = physical(i, k.column))),
+      stringKeyFilters = spec
+        .stringKeyFilters
+        .filter(k => held(k.column))
+        .map(k => k.copy(column = physical(i, k.column)))
+    )
 
   /** File i's value of `column` when it is a partition key (null for the default partition) */
   private def partitionValue(i: Int, column: String): Option[Any] =
@@ -483,6 +577,30 @@ private[catalog] object ParquetFolder:
   end open
 
   /**
+    * The files of `listing` (not partitioned) read as a schema-evolved folder of `schema`, each
+    * file holding the columns of its column map (`columnMaps(i)`: folder column → its name and type
+    * in file i) and reading the others as NULLs
+    */
+  def mapped(
+      files: IndexedSeq[ParquetSource],
+      listing: FolderListing,
+      dataset: ParquetDataset,
+      schema: Schema,
+      columnMaps: IndexedSeq[Map[String, (String, PType)]]
+  ): ParquetFolder =
+    require(!listing.isPartitioned, "A mapped folder has no partition keys")
+    val names = schema.names.toSet
+    ParquetFolder(
+      files,
+      listing,
+      dataset,
+      schema,
+      columnMaps.map(m => names -- m.keySet),
+      evolved = true,
+      columnMaps = columnMaps
+    )
+
+  /**
     * The files `path` lists now, with their partition values, and the dataset listing them (open,
     * for [[ParquetFolder]] or [[DatasetFiles]] to keep)
     */
@@ -513,6 +631,22 @@ private[catalog] object ParquetFolder:
             x.orElse(y)
       case other =>
         Option.when(!other.columnNames.exists(columns))(other)
+
+  /** `f` with each column named `name(column)` */
+  def renamed(f: ParquetFilter, name: String => String): ParquetFilter =
+    f match
+      case ParquetFilter.Compare(c, op, v) =>
+        ParquetFilter.Compare(name(c), op, v)
+      case ParquetFilter.IsNull(c) =>
+        ParquetFilter.IsNull(name(c))
+      case ParquetFilter.IsNotNull(c) =>
+        ParquetFilter.IsNotNull(name(c))
+      case ParquetFilter.In(c, values) =>
+        ParquetFilter.In(name(c), values)
+      case ParquetFilter.And(a, b) =>
+        ParquetFilter.And(renamed(a, name), renamed(b, name))
+      case ParquetFilter.Or(a, b) =>
+        ParquetFilter.Or(renamed(a, name), renamed(b, name))
 
   /**
     * Row filter `f` for one file of a partitioned folder, with its leaves on partition keys decided

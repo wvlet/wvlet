@@ -64,6 +64,7 @@ import WvletFormal.LogCatalog.Pruning
 import WvletFormal.LogCatalog.PartitionSets
 import WvletFormal.LogCatalog.Roots
 import WvletFormal.LogCatalog.Expiry
+import WvletFormal.LogCatalog.Schema
 import WvletFormal.LogCatalog.Traces
 import WvletFormal.Federation.Split
 import WvletFormal.Federation.Cut
