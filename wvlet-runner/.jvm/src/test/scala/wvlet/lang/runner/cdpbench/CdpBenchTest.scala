@@ -52,10 +52,10 @@ class CdpBenchTest extends UniTest:
     else
       epochSec(time).toString
 
-  // Expected journey state with its times as epoch seconds; an empty exit time is -1
+  // Expected journey state with its times as epoch seconds; an empty exit or goal time is -1
   private def expectedState(epoch: Int): Seq[Seq[String]] = expected("journey_state.csv", epoch)
-    .map { case Seq(id, state, entered, waitUntil, exited) =>
-      Seq(id, state, sec(entered), sec(waitUntil), sec(exited))
+    .map { case Seq(id, state, entered, waitUntil, exited, goal) =>
+      Seq(id, state, sec(entered), sec(waitUntil), sec(exited), sec(goal))
     }
 
   private def expectedRecovery(epoch: Int): Seq[Seq[String]] = expected("recovery_state.csv", epoch)
@@ -84,17 +84,23 @@ class CdpBenchTest extends UniTest:
       v("converted"),
       v("reminded"),
       v("intents_total"),
-      v("profiles_total"),
-      v("audience_cart_email"),
-      v("audience_cart_recent"),
-      v("audience_email_reachable"),
-      v("audience_reachable")
-    ).map(_.toString) ++
-      Seq("entered", "exited").flatMap(c =>
-        Seq("cart_email", "cart_recent", "email_reachable", "reachable").map(n =>
-          v(s"audience_${c}_${n}").toString
-        )
-      )
+      v("profiles_total")
+    ).map(_.toString) ++ audienceMetrics.map(v(_).toString)
+
+  private val audienceNames = Seq(
+    "cart_email",
+    "cart_known",
+    "cart_recent",
+    "email_reachable",
+    "purchased",
+    "reachable",
+    "unsubscribed"
+  )
+
+  // Size, entered, and exited statistics of every audience, in the column order of stats.csv
+  private val audienceMetrics: Seq[String] =
+    audienceNames.map(n => s"audience_${n}") ++
+      Seq("entered", "exited").flatMap(c => audienceNames.map(n => s"audience_${c}_${n}"))
 
   private def expectedStats(epoch: Int): Seq[String] = expected("stats.csv", epoch).head
 
@@ -152,11 +158,7 @@ class CdpBenchTest extends UniTest:
         profileActivity(ref) shouldBe expected("profile_activity.csv", e.epoch)
         // Every audience has a size, entered, and exited statistics row, an empty one too
         val audienceStats = ref.stats(e).map(_._1).filter(_.startsWith("audience_"))
-        val names         = Seq("cart_email", "cart_recent", "email_reachable", "reachable")
-        audienceStats shouldBe (
-          names.map(n => s"audience_${n}") ++
-            Seq("entered", "exited").flatMap(c => names.map(n => s"audience_${c}_${n}"))
-        ).sorted
+        audienceStats shouldBe audienceMetrics.sorted
         audienceMembers(ref) shouldBe expected("audience_members.csv", e.epoch)
         recoveryState(ref) shouldBe expectedRecovery(e.epoch)
         val s = ref.identityScore(e.epoch)
@@ -373,6 +375,54 @@ class CdpBenchTest extends UniTest:
     }
   }
 
+  test("reach a journey goal through the profile's goal audience") {
+    // A copy of the tiny fixture with two more purchases: c002 buys at 09:50 (epoch 2), before it
+    // enters both journeys at 10:00, and c003's device buys anonymously at 10:05 (epoch 3)
+    val runId = newRunId("goal")
+    val dir   = Paths.get("target", "cdp-bench", runId, "tiny-goal")
+    Files.createDirectories(dir.resolve("truth"))
+    Seq("customers.csv", "attribute_updates.csv", "snapshot_events.csv", "truth/identities.csv")
+      .foreach { f =>
+        Files.copy(Paths.get(tinyRun.dataDir, f), dir.resolve(f))
+      }
+    Files.writeString(
+      dir.resolve("stream_events.csv"),
+      Files.readString(Paths.get(tinyRun.dataDir, "stream_events.csv")) +
+        "e117,a-3b7e,c002,s-0201,ios,purchase,sku-2201,18.00,USD,2026-03-02 09:50:00,2026-03-02 09:51:00\n" +
+        "e118,a-c18f,,s-0301,android,purchase,sku-3301,2500,JPY,2026-03-02 10:05:00,2026-03-02 10:06:00\n"
+    )
+    Files.writeString(dir.resolve("manifest.json"), """{ "fixture_id": "cdp-bench-tiny-goal" }""")
+    val run = tinyRun.withDataDir(dir.toString).withFixtureId("cdp-bench-tiny-goal")
+    withArm(runId, CdpStrategy.L0, run) { ref =>
+      withArm(runId, CdpStrategy.L1Retract, run) { inc =>
+        Seq(ref, inc).foreach(_.init())
+        run
+          .clock
+          .take(4)
+          .foreach { e =>
+            Seq(ref, inc).foreach { a =>
+              a.offer(e)
+              a.prep(e)
+              a.journey(e)
+            }
+            assertAgree(ref, Seq(inc), e)
+          }
+        def t(hhmm: String): String = epochSec(s"2026-03-02 ${hhmm}:00").toString
+        // purchased at 10:30 holds both purchases: c002's from before its entry counts, and so
+        // does the anonymous purchase on c003's device, which is c003's profile
+        journeyState(ref).filter(r => r.head == "c002" || r.head == "c003") shouldBe
+          Seq(
+            Seq("c002", "converted", t("10:00"), t("11:00"), t("11:00"), t("10:30")),
+            Seq("c003", "converted", t("09:30"), t("10:30"), t("10:30"), t("10:30"))
+          )
+        intents(ref) shouldBe Seq(Seq("3", "c006", "reminder"), Seq("4", "c004", "reminder"))
+        recoveryState(ref).filter(_.head == "c002") shouldBe
+          Seq(Seq("c002", "purchased", t("10:00"), t("11:00"), t("10:30")))
+        recoveryIntents(ref) shouldBe Seq.empty
+      }
+    }
+  }
+
   test("an empty tick expires waits and emits intents") {
     withArm(newRunId("empty-tick")) { inc =>
       inc.init()
@@ -519,9 +569,9 @@ class CdpBenchTest extends UniTest:
         cartCustomers(inc) shouldBe Seq(Seq("c004"))
         journeyState(inc) shouldBe
           Seq(
-            Seq("c001", "converted", t("09:30"), t("10:00"), t("10:00")),
-            Seq("c003", "reminded", t("09:30"), t("10:00"), t("10:00")),
-            Seq("c004", "waiting", t("10:00"), t("10:30"), "-1")
+            Seq("c001", "converted", t("09:30"), t("10:00"), t("10:00"), t("10:00")),
+            Seq("c003", "reminded", t("09:30"), t("10:00"), t("10:00"), "-1"),
+            Seq("c004", "waiting", t("10:00"), t("10:30"), "-1", "-1")
           )
         intents(inc) shouldBe Seq(Seq("2", "c003", "reminder"))
       }
@@ -537,7 +587,7 @@ object CdpBenchTest:
 
   def journeyState(a: CdpBenchArm, at: String = ""): Seq[Seq[String]] = text(
     a.rows(s"""from cdp.main.journey_state ${at}
-         |select customer_id, state, entered_sec, wait_until_sec, exited_sec
+         |select customer_id, state, entered_sec, wait_until_sec, exited_sec, goal_sec
          |order by customer_id""".stripMargin)
   )
 
@@ -685,14 +735,16 @@ object CdpBenchTest:
         "country",
         "lifecycle_stage",
         "email_opt_in",
-        "push_opt_in"
+        "push_opt_in",
+        "email_opt_in_sec"
       ),
     "profile_events"   -> Seq("event_source", "profile_id", "event_id"),
     "audience_members" -> Seq("audience", "profile_id"),
     "audience_changes" -> Seq("epoch", "audience", "profile_id", "change"),
-    "journey_state"  -> Seq("customer_id", "state", "entered_sec", "wait_until_sec", "exited_sec"),
-    "intents"        -> Seq("epoch", "customer_id", "action"),
-    "recovery_state" -> Seq("customer_id", "state", "entered_sec", "next_sec", "exited_sec"),
+    "journey_state"    ->
+      Seq("customer_id", "state", "entered_sec", "wait_until_sec", "exited_sec", "goal_sec"),
+    "intents"          -> Seq("epoch", "customer_id", "action"),
+    "recovery_state"   -> Seq("customer_id", "state", "entered_sec", "next_sec", "exited_sec"),
     "recovery_intents" -> Seq("epoch", "customer_id", "action", "status")
   )
 

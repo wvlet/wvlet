@@ -86,14 +86,14 @@ attribute_values AS (
   UNION ALL SELECT customer_id, 'push_opt_in', push_opt_in::VARCHAR, attr_sec FROM sealed_updates
 ),
 ranked AS (
-  SELECT m.profile_id, v.attribute, v.value,
+  SELECT m.profile_id, v.attribute, v.value, v.attr_sec,
     row_number() OVER (
       PARTITION BY m.profile_id, v.attribute ORDER BY v.attr_sec DESC, v.value DESC
     ) AS rn
   FROM members AS m JOIN attribute_values AS v ON m.customer_id = v.customer_id
   WHERE v.value IS NOT NULL
 ),
-latest AS (SELECT profile_id, attribute, value FROM ranked WHERE rn = 1)
+latest AS (SELECT profile_id, attribute, value, attr_sec FROM ranked WHERE rn = 1)
 SELECT p.profile_id,
   (SELECT min(customer_id) FROM members AS m WHERE m.profile_id = p.profile_id) AS customer_id,
   (SELECT value FROM latest AS l WHERE l.profile_id = p.profile_id AND l.attribute = 'email')
@@ -105,7 +105,9 @@ SELECT p.profile_id,
   (SELECT value = 'true' FROM latest AS l
     WHERE l.profile_id = p.profile_id AND l.attribute = 'email_opt_in') AS email_opt_in,
   (SELECT value = 'true' FROM latest AS l
-    WHERE l.profile_id = p.profile_id AND l.attribute = 'push_opt_in') AS push_opt_in
+    WHERE l.profile_id = p.profile_id AND l.attribute = 'push_opt_in') AS push_opt_in,
+  (SELECT attr_sec FROM latest AS l
+    WHERE l.profile_id = p.profile_id AND l.attribute = 'email_opt_in') AS email_opt_in_sec
 FROM (SELECT DISTINCT component_id AS profile_id FROM identity_map) AS p;
 
 -- Profile events: an accepted event is a profile event of every event source it matches, keyed by
@@ -177,18 +179,38 @@ reachable AS (
       WHERE e.profile_id = p.profile_id AND e.event_source = 'app'
     ))
 ),
+cart_known AS (
+  SELECT DISTINCT m.component_id AS profile_id FROM cart_customers AS c
+  JOIN identity_map AS m ON m.node = 'c:' || c.customer_id
+),
+purchased AS (
+  SELECT DISTINCT profile_id FROM profile_events
+  WHERE event_source = 'orders'
+    AND event_sec > getvariable('cutoff') - getvariable('window_sec')
+    AND event_sec <= getvariable('cutoff')
+),
+-- An unsubscribe later than the profile's email_opt_in value when that value is true; a re-opt-in
+-- at or after the unsubscribe clears it
+unsubscribed AS (
+  SELECT DISTINCT e.profile_id FROM profile_events AS e
+  JOIN profiles AS p ON p.profile_id = e.profile_id
+  WHERE e.event_source = 'email' AND e.event_type = 'email_unsubscribe'
+    AND NOT coalesce(p.email_opt_in AND p.email_opt_in_sec >= e.event_sec, false)
+),
 cart_email AS (
   SELECT profile_id FROM cart_recent
   INTERSECT
   SELECT profile_id FROM email_reachable
   EXCEPT
-  SELECT profile_id FROM profile_events
-  WHERE event_source = 'email' AND event_type = 'email_unsubscribe'
+  SELECT profile_id FROM unsubscribed
 )
 SELECT 'email_reachable' AS audience, profile_id FROM email_reachable
 UNION ALL SELECT 'cart_recent', profile_id FROM cart_recent
 UNION ALL SELECT 'reachable', profile_id FROM reachable
-UNION ALL SELECT 'cart_email', profile_id FROM cart_email;
+UNION ALL SELECT 'cart_email', profile_id FROM cart_email
+UNION ALL SELECT 'cart_known', profile_id FROM cart_known
+UNION ALL SELECT 'purchased', profile_id FROM purchased
+UNION ALL SELECT 'unsubscribed', profile_id FROM unsubscribed;
 
 -- Membership changes: entered when not a member after the previous epoch, exited when no longer
 -- one (a profile merged away exits all its audiences, as it is no longer a profile)
@@ -205,40 +227,65 @@ SELECT getvariable('epoch'), audience, profile_id, 'exited' FROM (
   SELECT audience, profile_id FROM audience_members
 );
 
--- Reminder journey: a cart customer not yet in the journey enters and waits; when the wait expires
--- a purchase after entry converts, otherwise one reminder. Customers enter once
+-- Journey audiences: entry, goal, and exit of each journey. Journeys are keyed by the customer id
+-- of the entry audience's profiles; goal and exit read the customer's current profile
+CREATE OR REPLACE TABLE journey_audiences AS
+SELECT * FROM (VALUES
+  ('reminder', 'cart_known', 'purchased', NULL),
+  ('recovery', 'cart_email', 'purchased', 'unsubscribed')
+) AS t(journey, entry_audience, goal_audience, exit_audience);
+
+CREATE OR REPLACE MACRO in_journey_audience(j, kind, customer) AS EXISTS (
+  SELECT 1 FROM audience_members AS a
+  JOIN journey_audiences AS d ON d.journey = j
+  JOIN identity_map AS m ON m.node = 'c:' || customer
+  WHERE a.profile_id = m.component_id
+    AND a.audience = CASE kind WHEN 'goal' THEN d.goal_audience ELSE d.exit_audience END
+);
+
+-- Reminder journey: a customer of its entry audience enters and waits unless its profile already
+-- has a customer in the journey (a merged person runs a journey once);
+-- while waiting, goal_sec records the first cutoff at which its profile was in the goal audience;
+-- when the wait expires a met goal converts, otherwise one reminder. Customers enter once
+CREATE OR REPLACE TABLE journey_checked AS
+SELECT customer_id, state, entered_sec, wait_until_sec, exited_sec,
+  CASE WHEN state = 'waiting' AND goal_sec = -1 AND in_journey_audience('reminder', 'goal', customer_id)
+    THEN getvariable('cutoff') ELSE goal_sec END AS goal_sec
+FROM journey_state;
+
 CREATE OR REPLACE TABLE journey_advanced AS
-SELECT j.customer_id,
-  CASE WHEN EXISTS (
-    SELECT 1 FROM events AS p
-    WHERE p.event_type = 'purchase' AND p.customer_id = j.customer_id
-      AND p.event_sec > j.entered_sec
-  ) THEN 'converted' ELSE 'reminded' END AS state,
-  j.entered_sec, j.wait_until_sec, getvariable('cutoff') AS exited_sec
-FROM journey_state AS j
-WHERE j.state = 'waiting' AND j.wait_until_sec <= getvariable('cutoff');
+SELECT customer_id, CASE WHEN goal_sec = -1 THEN 'reminded' ELSE 'converted' END AS state,
+  entered_sec, wait_until_sec, getvariable('cutoff') AS exited_sec, goal_sec
+FROM journey_checked
+WHERE state = 'waiting' AND wait_until_sec <= getvariable('cutoff');
 
 INSERT INTO intents
 SELECT getvariable('epoch'), customer_id, 'reminder' FROM journey_advanced
 WHERE state = 'reminded';
 
 CREATE OR REPLACE TABLE journey_next AS
-SELECT * FROM journey_state
+SELECT * FROM journey_checked
 WHERE NOT (state = 'waiting' AND wait_until_sec <= getvariable('cutoff'))
 UNION ALL
 SELECT * FROM journey_advanced
 UNION ALL
-SELECT customer_id, 'waiting', getvariable('cutoff'),
-  getvariable('cutoff') + getvariable('wait_sec'), -1
-FROM cart_customers AS c
-WHERE NOT EXISTS (SELECT 1 FROM journey_state AS j WHERE j.customer_id = c.customer_id);
+SELECT p.customer_id, 'waiting', getvariable('cutoff'),
+  getvariable('cutoff') + getvariable('wait_sec'), -1, -1
+FROM audience_members AS a
+JOIN journey_audiences AS d ON d.journey = 'reminder' AND a.audience = d.entry_audience
+JOIN profiles AS p ON p.profile_id = a.profile_id
+WHERE p.customer_id IS NOT NULL
+  AND NOT EXISTS (
+    SELECT 1 FROM journey_state AS j JOIN identity_map AS m ON m.node = 'c:' || j.customer_id
+    WHERE m.component_id = p.profile_id
+  );
 
 DELETE FROM journey_state;
 INSERT INTO journey_state SELECT * FROM journey_next;
 
--- Recovery journey: purchases, unsubscribes, and consent are those of the customer's current
--- profile. A purchase after entry exits as purchased, else an unsubscribe as opted_out; the first
--- wait ends with a push (push consent) or email intent, the second with a final_email
+-- Recovery journey: goal, exit, and consent are those of the customer's current profile. Its
+-- profile in the goal audience exits as purchased, else in the exit audience as opted_out; the
+-- first wait ends with a push (push consent) or email intent, the second with a final_email
 CREATE OR REPLACE TABLE recovery_active AS
 SELECT r.*, m.component_id AS profile_id
 FROM recovery_state AS r
@@ -251,16 +298,8 @@ SELECT customer_id,
   entered_sec, next_sec, getvariable('cutoff') AS exited_sec
 FROM (
   SELECT a.*,
-    EXISTS (
-      SELECT 1 FROM profile_events AS p
-      WHERE p.profile_id = a.profile_id AND p.event_source = 'orders'
-        AND p.event_sec > a.entered_sec
-    ) AS purchased,
-    EXISTS (
-      SELECT 1 FROM profile_events AS p
-      WHERE p.profile_id = a.profile_id AND p.event_source = 'email'
-        AND p.event_type = 'email_unsubscribe'
-    ) AS unsubscribed
+    in_journey_audience('recovery', 'goal', a.customer_id) AS purchased,
+    in_journey_audience('recovery', 'exit', a.customer_id) AS unsubscribed
   FROM recovery_active AS a
 )
 WHERE purchased OR unsubscribed;
@@ -308,9 +347,13 @@ UNION ALL
 SELECT DISTINCT p.customer_id, 'waiting', getvariable('cutoff'),
   getvariable('cutoff') + getvariable('wait_sec'), -1
 FROM audience_members AS a
+JOIN journey_audiences AS d ON d.journey = 'recovery' AND a.audience = d.entry_audience
 JOIN profiles AS p ON a.profile_id = p.profile_id
-WHERE a.audience = 'cart_email' AND p.customer_id IS NOT NULL
-  AND NOT EXISTS (SELECT 1 FROM recovery_state AS r WHERE r.customer_id = p.customer_id);
+WHERE p.customer_id IS NOT NULL
+  AND NOT EXISTS (
+    SELECT 1 FROM recovery_state AS r JOIN identity_map AS m ON m.node = 'c:' || r.customer_id
+    WHERE m.component_id = p.profile_id
+  );
 
 INSERT INTO recovery_intents SELECT * FROM recovery_new_intents;
 DELETE FROM recovery_state;
@@ -329,12 +372,14 @@ UNION ALL SELECT 'intents_total', count(*) FROM intents
 UNION ALL SELECT 'profiles_total', count(*) FROM profiles
 UNION ALL
 SELECT 'audience_' || n.audience, count(a.profile_id)
-FROM (VALUES ('cart_email'), ('cart_recent'), ('email_reachable'), ('reachable')) AS n(audience)
+FROM (VALUES ('cart_email'), ('cart_known'), ('cart_recent'), ('email_reachable'), ('purchased'),
+  ('reachable'), ('unsubscribed')) AS n(audience)
 LEFT JOIN audience_members AS a ON a.audience = n.audience
 GROUP BY n.audience
 UNION ALL
 SELECT 'audience_' || c.change || '_' || n.audience, count(a.profile_id)
-FROM (VALUES ('cart_email'), ('cart_recent'), ('email_reachable'), ('reachable')) AS n(audience)
+FROM (VALUES ('cart_email'), ('cart_known'), ('cart_recent'), ('email_reachable'), ('purchased'),
+  ('reachable'), ('unsubscribed')) AS n(audience)
 CROSS JOIN (VALUES ('entered'), ('exited')) AS c(change)
 LEFT JOIN audience_changes AS a
   ON a.audience = n.audience AND a.change = c.change AND a.epoch = getvariable('epoch')

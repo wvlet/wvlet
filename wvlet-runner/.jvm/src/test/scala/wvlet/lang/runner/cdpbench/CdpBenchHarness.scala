@@ -192,7 +192,7 @@ object CdpStrategy:
     profiles = profilesFull,
     activity = activityFull,
     window = Seq(call("cdp_window_scan", "cutoff", "window_sec")),
-    audiences = Seq(call("cdp_audiences_full", "epoch")),
+    audiences = Seq(call("cdp_audiences_full", "epoch", "cutoff", "window_sec")),
     lazyStats = false
   )
 
@@ -215,7 +215,7 @@ object CdpStrategy:
     ),
     activity = Seq(call("cdp_activity_incremental", "recent_n")),
     window = Seq(call("cdp_window_scan", "cutoff", "window_sec")),
-    audiences = Seq(call("cdp_audiences_incremental", eventParams*)),
+    audiences = Seq(call("cdp_audiences_incremental", (eventParams :+ "window_sec")*)),
     lazyStats = false
   )
 
@@ -713,6 +713,22 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
         |
         |  from cdp.main.recovery_state
         |  group by customer_id
+        |  agg _.count as n
+        |  where n > 1
+        |  test _.size should be 0
+        |
+        |  from cdp.main.journey_state as s
+        |  join cdp.main.identity_map as m on m.node = 'c:' + s.customer_id
+        |  where s.state = 'waiting'
+        |  group by m.component_id
+        |  agg _.count as n
+        |  where n > 1
+        |  test _.size should be 0
+        |
+        |  from cdp.main.recovery_state as s
+        |  join cdp.main.identity_map as m on m.node = 'c:' + s.customer_id
+        |  where s.state = 'waiting' or s.state = 'nudged'
+        |  group by m.component_id
         |  agg _.count as n
         |  where n > 1
         |  test _.size should be 0
