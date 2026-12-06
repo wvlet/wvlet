@@ -64,6 +64,7 @@ class TablePinSyntaxTest extends UniTest:
         "use device cpu",
         "create database 'scratch' as dev",
         "create database 'scratch' as dev if not exists",
+        "create database 's3://b/prod' as prod with profile: 'p'",
         "create snapshot month_close",
         "create table orders_test clone orders",
         "create table orders_test clone orders at version 120",

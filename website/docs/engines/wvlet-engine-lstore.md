@@ -32,7 +32,7 @@ The alias defaults to the last part of the path, so `'data/mydb'` is `mydb` and 
 
 ### Make it the default
 
-To skip `create database` and `use` in every script, set `lstore` to the folder in the `wvlet` connector of your profile (`~/.wvlet/profiles.json`), in place of `warehouse`:
+To skip `create database` and `use` in every script, set `lstore` to the folder (or an `s3://`, `gs://`, or `az://` URI) in the `wvlet` connector of your profile (`~/.wvlet/profiles.json`), in place of `warehouse`:
 
 ```json
 {
@@ -234,6 +234,21 @@ The rule: `import` gives a name, `use` switches to a name that exists, and versi
 - `show databases` (or `show catalogs`) lists the connector's catalog, the imported databases, and the built-in `tpch` and `tpcds` catalogs, `show schemas` the schemas of the connector's catalog and the imported databases (`show schemas in tpch` lists the [sample data](wvlet-engine-sample-data.md) sizes), and `show tables in prod` a database's tables. `show tables in prod.system` lists prod's catalog relations, and `show tables in system` those of the current database with `catalogs` and `branches`. After `use prod`, `show tables` lists prod's tables.
 - A write goes to one database: a single statement or `transaction` block never writes to two. Saving to an alias that isn't imported is an error.
 
+### On S3, GCS, or Azure {#object-stores}
+
+A database can live under a bucket prefix instead of a local folder, so several machines and agents can share it without a server:
+
+```wvlet
+create database 's3://my-bucket/warehouse/prod' as prod if not exists with profile: 'analytics'
+import database 'gs://my-bucket/warehouse/events' as events
+```
+
+- `s3://`, `gs://`, and `az://<container>/<path>` work, with every feature of a local database: versions, branches, `transaction` blocks, `check`, `expire`, and `rewrite_files`. Concurrent writers from any number of processes commit safely; each commit is one conditional write.
+- Credentials never go in a query. On S3, `profile` names an AWS profile in `~/.aws/config` (SSO profiles too); without it, the AWS environment and default profile are used. `region`, `endpoint` (an S3-compatible service such as MinIO or R2), and `path_style: true` set how to reach the bucket. GCS and Azure use their default credentials (Application Default Credentials, and the Azure environment).
+- A commit on S3 takes a few tens of milliseconds, so prefer fewer, larger writes, or group them in a `transaction` block; many concurrent writers share commits and reach thousands of commits per second.
+- `wvlet catalog check`, `expire`, `remove-orphans`, `compact-catalog`, and `rewrite-files` take the URI too (`wvlet catalog check s3://my-bucket/warehouse/prod`), with the AWS environment's credentials (`AWS_PROFILE`).
+- A `wvlet server` opens only databases under its `--allow-remote` prefixes, with its own S3 settings: it refuses `profile`, `region`, `endpoint`, and `path_style` in a query.
+
 ## Which engine runs what
 
 | Feature | Wvlet engine | DuckDB | Trino | Snowflake |
@@ -413,8 +428,8 @@ Other engines take the metadata file the result names (`iceberg/orders/metadata/
 
 ## Limits
 
-- Not in the browser playground, which has no local folders.
-- Local folders only, not S3 or https.
+- Not in the browser playground.
+- Local folders and S3, GCS, or Azure prefixes; not https.
 - One database per write and per `transaction` block.
 - Branches aren't merged back into `main`.
 

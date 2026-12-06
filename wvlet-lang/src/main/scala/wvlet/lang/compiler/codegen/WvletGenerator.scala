@@ -271,6 +271,11 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
         }
       case c: CreateDatabase =>
         code(c) {
+          val opts =
+            if c.options.isEmpty then
+              None
+            else
+              Some(ws + "with" + nest(wsOrNL + cl(c.options.map(o => expr(o)))))
           group(
             wl(
               "create database",
@@ -280,7 +285,7 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
               Option.when(c.ifNotExists) {
                 "if not exists"
               }
-            )
+            ) + opts
           )
         }
       case c: CreateSnapshot =>

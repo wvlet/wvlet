@@ -91,11 +91,16 @@ case class AttachDatabase(
 ) extends DDL
 
 /**
-  * Create an L-Store database at a path and import it: `create database '<path>' as x`. With `if
-  * not exists`, a folder that holds a database already is imported instead
+  * Create an L-Store database at a path and import it: `create database '<path>' as x [with
+  * profile: 'p']`. With `if not exists`, a folder that holds a database already is imported instead
   */
-case class CreateDatabase(path: StringLiteral, alias: NameExpr, ifNotExists: Boolean, span: Span)
-    extends DDL
+case class CreateDatabase(
+    path: StringLiteral,
+    alias: NameExpr,
+    ifNotExists: Boolean,
+    span: Span,
+    options: List[SaveOption] = Nil
+) extends DDL
 
 /** Name the current version of the current database: `create snapshot month_close` */
 case class CreateSnapshot(name: NameExpr, span: Span) extends DDL

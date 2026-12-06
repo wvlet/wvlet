@@ -20,6 +20,7 @@ import wvlet.lang.engine.TableWriter
 import wvlet.lang.engine.catalog.DataFileWriter
 import wvlet.lang.engine.catalog.MemTable
 import wvlet.lang.engine.catalog.ParquetSource
+import wvlet.lang.engine.catalog.S3Settings
 import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.catalog.TableAlteration
 import wvlet.lang.engine.catalog.Warehouse
@@ -28,7 +29,6 @@ import wvlet.lang.engine.catalog.WarehouseTable
 import wvlet.lang.engine.catalog.lstore.CatalogOp.*
 import wvlet.lang.engine.vector.*
 import wvlet.lang.lstore.CommitResult
-import wvlet.lang.lstore.LocalLogStorage
 import wvlet.lang.model.plan.TablePin
 import wvlet.uni.cloud.parquet.ParquetFilter
 import wvlet.uni.io.FileSystem
@@ -1255,17 +1255,32 @@ object LogWarehouse:
   /** The inline `AddFiles` log bytes since the last root that make a write compact */
   val DefaultCompactionBytes: Long = 4L * 1024 * 1024
 
-  /** The L-Store catalog in the local folder `root`, created when the folder holds none */
-  def apply(root: String, defaultSchema: String = "main"): LogWarehouse =
-    new LogWarehouse(root, openOrCreate(root), defaultSchema)
+  /** The L-Store catalog at `root`, created when it holds none */
+  def apply(
+      root: String,
+      defaultSchema: String = "main",
+      s3: S3Settings = S3Settings.default
+  ): LogWarehouse = new LogWarehouse(root, openOrCreate(root, s3 = s3), defaultSchema)
 
-  /** The L-Store database in the local folder `root`, created when the folder holds none */
-  def openOrCreate(root: String): LogCatalog =
-    val storage = LocalLogStorage(root)
+  // A local folder is created before the first write; an object store has no folders
+  private def makeFolder(root: String): Unit =
+    if !LogDatabases.isObjectStore(root) then
+      FileSystem.createDirectoryIfNotExists(wvlet.uni.io.IOPath.parse(root))
+
+  /**
+    * The L-Store database at `root` (a local folder, or `s3://`, `gs://`, `az://`), created when it
+    * holds none
+    */
+  def openOrCreate(
+      root: String,
+      options: DatabaseStoreOptions = DatabaseStoreOptions.default,
+      s3: S3Settings = S3Settings.default
+  ): LogCatalog =
+    val storage = LogDatabases.storage(root, options, s3)
     if LogCatalog.exists(storage) then
       LogCatalog.open(storage)
     else
-      FileSystem.createDirectoryIfNotExists(wvlet.uni.io.IOPath.parse(root))
+      makeFolder(root)
       try
         LogCatalog.create(storage)
       catch
@@ -1273,12 +1288,20 @@ object LogWarehouse:
         case NonFatal(_) if LogCatalog.exists(storage) =>
           LogCatalog.open(storage)
 
-  /** Whether the local folder `root` holds an L-Store database */
-  def exists(root: String): Boolean = LogCatalog.exists(LocalLogStorage(root))
+  /** Whether `root` holds an L-Store database */
+  def exists(
+      root: String,
+      options: DatabaseStoreOptions = DatabaseStoreOptions.default,
+      s3: S3Settings = S3Settings.default
+  ): Boolean = LogCatalog.exists(LogDatabases.storage(root, options, s3))
 
-  /** The L-Store database in the local folder `root`; a folder without one is an error */
-  def open(root: String): LogCatalog =
-    val storage = LocalLogStorage(root)
+  /** The L-Store database at `root`; a location without one is an error */
+  def open(
+      root: String,
+      options: DatabaseStoreOptions = DatabaseStoreOptions.default,
+      s3: S3Settings = S3Settings.default
+  ): LogCatalog =
+    val storage = LogDatabases.storage(root, options, s3)
     if !LogCatalog.exists(storage) then
       throw StatusCode
         .CATALOG_NOT_FOUND
@@ -1288,9 +1311,13 @@ object LogWarehouse:
         )
     LogCatalog.open(storage)
 
-  /** A new L-Store database in the local folder `root`; a folder that holds one is an error */
-  def create(root: String): LogCatalog =
-    val storage = LocalLogStorage(root)
+  /** A new L-Store database at `root`; a location that holds one is an error */
+  def create(
+      root: String,
+      options: DatabaseStoreOptions = DatabaseStoreOptions.default,
+      s3: S3Settings = S3Settings.default
+  ): LogCatalog =
+    val storage = LogDatabases.storage(root, options, s3)
     if LogCatalog.exists(storage) then
       throw StatusCode
         .INVALID_ARGUMENT
@@ -1298,7 +1325,7 @@ object LogWarehouse:
           s"An L-Store database exists at ${root} already: import it with import '<path>' as " +
             "<alias>, or add if not exists to create database"
         )
-    FileSystem.createDirectoryIfNotExists(wvlet.uni.io.IOPath.parse(root))
+    makeFolder(root)
     LogCatalog.create(storage)
 
   private val DecimalType = """decimal\((\d+),(\d+)\)""".r
