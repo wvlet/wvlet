@@ -853,12 +853,19 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
 
   /** Pairwise and partition identity scores of the current identity map against the hidden truth */
   def identityScore(epoch: Int): CdpIdentityScore =
-    def metrics(model: String, column: String): Map[String, Long] =
-      rows(s"from ${model}\nselect metric, ${column}")
-        .map(r => r(0).toString -> r(1).toString.toDouble.toLong)
+    // Pair counts are of ordered pairs; partition counts are plain counts
+    val rs = rows("""from cdp_identity_score
+        |select 'pairs' as kind, metric, pairs as value
+        |concat {
+        |  from cdp_identity_partition
+        |  select 'partition' as kind, metric, value
+        |}""".stripMargin)
+    def metrics(kind: String): Map[String, Long] =
+      rs.filter(_(0).toString == kind)
+        .map(r => r(1).toString -> r(2).toString.toDouble.toLong)
         .toMap
-    val m = metrics("cdp_identity_score", "pairs").map((k, v) => k -> v / 2)
-    val p = metrics("cdp_identity_partition", "value")
+    val m = metrics("pairs").map((k, v) => k -> v / 2)
+    val p = metrics("partition")
     CdpIdentityScore(
       arm,
       epoch,

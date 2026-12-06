@@ -201,9 +201,9 @@ class CdpGenTest extends UniTest:
             a.prep(e)
             a.journey(e)
           }
-          CdpBenchTest.assertAgree(ref, arms.tail, e)
+          val refOutputs = CdpBenchTest.assertAgree(ref, arms.tail, e)
           oracle.epoch(e)
-          CdpOracle.assertAgree(ref, oracle, e)
+          CdpOracle.assertAgree(ref.arm, refOutputs, oracle, e)
           arms.foreach(a => scores += a.identityScore(e.epoch))
         }
       // The run saw the stream's duplicates, late events, journey transitions, and identity links

@@ -136,10 +136,10 @@ class CdpBenchTest extends UniTest:
 
         // Every strategy agrees with the reference after every epoch
 
-        assertAgree(ref, arms.tail, e)
+        val refOutputs = assertAgree(ref, arms.tail, e)
         // ... and the reference agrees with the independent oracle
         oracle.epoch(e)
-        CdpOracle.assertAgree(ref, oracle, e)
+        CdpOracle.assertAgree(ref.arm, refOutputs, oracle, e)
         arms.foreach(a => scores += a.identityScore(e.epoch))
 
         // ... and the reference matches the independently derived expected state
@@ -358,9 +358,9 @@ class CdpBenchTest extends UniTest:
                 a.prep(e)
                 a.journey(e)
               }
-              assertAgree(ref, Seq(inc), e)
+              val refOutputs = assertAgree(ref, Seq(inc), e)
               oracle.epoch(e)
-              CdpOracle.assertAgree(ref, oracle, e)
+              CdpOracle.assertAgree(ref.arm, refOutputs, oracle, e)
             }
         finally oracle.close()
         def t(hhmm: String): String = epochSec(s"2026-03-02 ${hhmm}:00").toString
@@ -550,8 +550,13 @@ object CdpBenchTest:
         |order by profile_id""".stripMargin))
 
   /** Profile events as (event source, profile id, its event ids sorted and joined by spaces) */
-  def profileEvents(a: CdpBenchArm): Seq[Seq[String]] = text(a.rows("""from cdp.main.profile_events
+  def profileEvents(a: CdpBenchArm): Seq[Seq[String]] = groupProfileEvents(
+    text(a.rows("""from cdp.main.profile_events
         |select event_source, profile_id, event_id""".stripMargin))
+  )
+
+  /** (event source, profile id, event id) rows as [[profileEvents]] shows them */
+  def groupProfileEvents(rows: Seq[Seq[String]]): Seq[Seq[String]] = rows
     .groupBy(r => (r(0), r(1)))
     .toSeq
     .sortBy(_._1)
@@ -560,10 +565,14 @@ object CdpBenchTest:
     }
 
   /** Recent activity as (profile id, its event ids from the latest, joined by spaces) */
-  def profileActivity(a: CdpBenchArm): Seq[Seq[String]] = text(
-    a.rows("""from cdp.main.profile_activity
-        |select profile_id, recency, event_id""".stripMargin)
-  ).groupBy(_(0))
+  def profileActivity(a: CdpBenchArm): Seq[Seq[String]] = groupActivity(
+    text(a.rows("""from cdp.main.profile_activity
+        |select profile_id, recency, event_id""".stripMargin))
+  )
+
+  /** (profile id, recency, event id) rows as [[profileActivity]] shows them */
+  def groupActivity(rows: Seq[Seq[String]]): Seq[Seq[String]] = rows
+    .groupBy(_(0))
     .toSeq
     .sortBy(_._1)
     .map((p, rows) => Seq(p, rows.sortBy(_(1).toInt).map(_(2)).mkString(" ")))
@@ -634,9 +643,9 @@ object CdpBenchTest:
 
   /**
     * Fail unless every arm's outputs equal the reference's after epoch `e`, naming the first table
-    * and row that differ
+    * and row that differ. Returns the reference's outputs
     */
-  def assertAgree(ref: CdpBenchArm, arms: Seq[CdpBenchArm], e: CdpEpoch): Unit =
+  def assertAgree(ref: CdpBenchArm, arms: Seq[CdpBenchArm], e: CdpEpoch): Seq[(String, Any)] =
     val want = outputs(ref, e)
     arms.foreach { a =>
       outputs(a, e)
@@ -651,6 +660,7 @@ object CdpBenchTest:
             )
         }
     }
+    want
 
   /** The tables and columns of [[outputs]], for fingerprints */
   val outputColumns: Seq[(String, Seq[String])] = Seq(

@@ -164,34 +164,78 @@ object CdpOracle:
       case other =>
         String.valueOf(other)
 
-  /** The output tables compared with the oracle, and their columns */
-  val tables: Seq[(String, Seq[String])] =
-    CdpBenchTest.outputColumns :+ ("profile_activity" -> Seq("profile_id", "recency", "event_id"))
+  /** A value the reference printed with `String.valueOf`, as [[text]] prints it */
+  private def normalize(v: String): String =
+    if v.nonEmpty && (v.head.isDigit || v.head == '-') then
+      try text(java.math.BigDecimal(v))
+      catch
+        case _: NumberFormatException =>
+          v
+    else
+      v
 
   /**
-    * Fail unless the arm's outputs after epoch `e` equal the oracle's: every table of [[tables]] as
-    * sorted rows, and the statistics. Names the first table and row that differ
+    * The oracle's outputs after the last epoch, by the names and in the shapes of
+    * [[CdpBenchTest.outputs]], each table's rows sorted
     */
-  def assertAgree(a: CdpBenchArm, oracle: CdpOracle, e: CdpEpoch): Unit =
-    def fail(name: String, got: Seq[Any], want: Seq[Any]): Nothing =
-      val row = got.diff(want).headOption.map(r => s"${a.arm} has ${r}")
-      throw AssertionError(
-        s"${a.arm} differs from the oracle at epoch ${e.epoch} in ${name}: ${got.size} vs ${want
-            .size} rows, first difference ${row
-            .orElse(want.diff(got).headOption.map(r => s"the oracle has ${r}"))
-            .getOrElse("in order")}"
+  def outputs(oracle: CdpOracle): Map[String, Any] =
+    val tables = CdpBenchTest
+      .outputColumns
+      .map { (name, cols) =>
+        val rows = oracle.table(name, cols)
+        name -> (
+          name match
+            case "profile_events" =>
+              CdpBenchTest.groupProfileEvents(rows)
+            case _ =>
+              rows
+        )
+      }
+    val activity = CdpBenchTest.groupActivity(
+      oracle.table("profile_activity", Seq("profile_id", "recency", "event_id"))
+    )
+    (tables :+ ("profile_activity" -> activity) :+ ("stats" -> oracle.stats)).toMap
+
+  private def sortedRows(v: Any): Any =
+    v match
+      case rows: Seq[?] if rows.forall(_.isInstanceOf[Seq[?]]) =>
+        rows
+          .map(_.asInstanceOf[Seq[Any]].map(c => normalize(String.valueOf(c))))
+          .sortBy(_.mkString("\u0000"))
+      case other =>
+        other
+
+  /**
+    * Fail unless the reference's outputs after epoch `e` (`want`, from [[CdpBenchTest.outputs]])
+    * equal the oracle's: every table as sorted rows, and the statistics. Names the first table and
+    * row that differ
+    */
+  def assertAgree(arm: String, want: Seq[(String, Any)], oracle: CdpOracle, e: CdpEpoch): Unit =
+    val have = outputs(oracle)
+    want.foreach { (name, w) =>
+      val got    = sortedRows(w)
+      val expect = sortedRows(
+        have.getOrElse(name, throw AssertionError(s"the oracle has no output ${name}"))
       )
-    tables.foreach { (name, cols) =>
-      val got = a
-        .rows(s"from cdp.main.${name}\nselect ${cols.mkString(", ")}")
-        .map(_.map(text))
-        .sortBy(_.mkString("\u0000"))
-      val want = oracle.table(name, cols)
-      if got != want then
-        fail(name, got, want)
+      if got != expect then
+        val (g, x) = (asSeq(got), asSeq(expect))
+        val row    = g
+          .diff(x)
+          .headOption
+          .map(r => s"${arm} has ${r}")
+          .orElse(x.diff(g).headOption.map(r => s"the oracle has ${r}"))
+          .getOrElse("in order")
+        throw AssertionError(
+          s"${arm} differs from the oracle at epoch ${e.epoch} in ${name}: ${g.size} vs ${x
+              .size} rows, first difference ${row}"
+        )
     }
-    val (got, want) = (a.stats(e), oracle.stats)
-    if got != want then
-      fail("stats", got, want)
+
+  private def asSeq(v: Any): Seq[Any] =
+    v match
+      case s: Seq[?] =>
+        s
+      case other =>
+        Seq(other)
 
 end CdpOracle
