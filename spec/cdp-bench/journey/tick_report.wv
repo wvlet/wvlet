@@ -1,0 +1,53 @@
+-- Measurement, not workload: what the journey tick of at_epoch did at at_cutoff, per journey, from
+-- the tick's tables. entries; in_step:<step>, the active customers in each open step after the
+-- tick; outcome:<o>, the journeys closed at the tick (goal, exit, or an end step); action:<a>;
+-- wait_released, the waits the tick moved on; and wait_lag_sec, the sum of the tick's cutoff
+-- minus each released wait's due time. Strategy B reports its live tick with it, and the journey
+-- simulation each simulated tick on its branch.
+model cdp_journey_tick_report(at_epoch: int, at_cutoff: long) = {
+  -- A wait the tick moved on: left at the cutoff, at or after its due time, by a customer whose
+  -- journey no goal or exit closed at the tick
+  with released as {
+    from cdp.main.journey_tick_state as o
+    | join cdp.main.journey_steps as st
+      on o.journey = st.journey and o.node = 'step:' + st.step
+    | join cdp.main.journey_tick_state as j
+      on o.journey = j.journey and o.customer_id = j.customer_id and j.node = 'journey'
+    | where (st.kind = 'wait_duration' or st.kind = 'wait_date') and o.left_sec = at_cutoff
+      and not (j.left_sec = at_cutoff and (j.outcome = 'goal' or j.outcome = 'exit'))
+    | select o.journey,
+        if st.kind = 'wait_duration' then o.entered_sec + st.wait_sec else st.until_sec as due_sec
+    | where due_sec <= at_cutoff
+  }
+  from cdp.main.journey_tick_state
+  | where node = 'journey' and entered_sec = at_cutoff
+  | select journey, 'entries' as metric, 1 as n
+  concat {
+    from cdp.main.journey_tick_state as o
+    | join cdp.main.journey_tick_state as j
+      on o.journey = j.journey and o.customer_id = j.customer_id and j.node = 'journey'
+    | where o.node like 'step:%' and o.left_sec = -1 and j.left_sec = -1
+    | select o.journey, 'in_' + o.node as metric, 1 as n
+  }
+  concat {
+    from cdp.main.journey_tick_state
+    | where node = 'journey' and left_sec = at_cutoff
+    | select journey, 'outcome:' + outcome as metric, 1 as n
+  }
+  concat {
+    from cdp.main.journey_tick_actions
+    | where epoch = at_epoch
+    | select journey, 'action:' + action as metric, 1 as n
+  }
+  concat {
+    from released
+    | select journey, 'wait_released' as metric, 1 as n
+  }
+  concat {
+    from released
+    | select journey, 'wait_lag_sec' as metric, at_cutoff - due_sec as n
+  }
+  | group by journey, metric
+  | agg n.sum as n
+  | order by journey, metric
+}

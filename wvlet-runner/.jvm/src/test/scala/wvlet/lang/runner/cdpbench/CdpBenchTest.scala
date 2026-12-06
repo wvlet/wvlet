@@ -170,6 +170,9 @@ class CdpBenchTest extends UniTest:
       val ref = arms.head
       arms.head.strategy shouldBe CdpStrategy.reference
       (arms :+ baseline).foreach(_.init())
+      // Cadence 1 simulates the live tick on branches, which checks the simulation is the tick
+      val sim             = CdpJourneySim(baseline, (1 +: run.simCadences).distinct)
+      val liveTicks       = Seq.newBuilder[CdpJourneySimRow]
       val findings        = Seq.newBuilder[CdpJourneyFinding]
       val prepVersions    = Map.newBuilder[Int, Long]
       val journeyVersions = Map.newBuilder[Int, Long]
@@ -190,6 +193,10 @@ class CdpBenchTest extends UniTest:
         baseline.offer(e)
         val vBaseline = baseline.prep(e)
         baseline.journey(e) shouldBe vBaseline + 1
+        liveTicks ++= CdpJourneySim.report(baseline, e)
+        // A simulated tick never publishes to main
+        sim.tick(e)
+        baseline.head shouldBe vBaseline + 1
 
         // Every strategy agrees with the reference after every epoch
 
@@ -241,6 +248,15 @@ class CdpBenchTest extends UniTest:
       found.filter(_.differs).map(f => (f.epoch, f.journey, f.metric, f.reference, f.b)) shouldBe
         expectedFindings
       info(s"cdp-bench journey findings: ${CdpJourneyTick.writeFindings(runId, found)}")
+      val simulated = sim.rows.toSeq
+      simulated.filter(_.cadence == 1) shouldBe liveTicks.result()
+      simulated
+        .filter(_.cadence != 1)
+        .sortBy(r => (r.cadence, r.epoch))
+        .map(r => Seq(r.cadence, r.epoch, r.journey, r.metric, r.n).map(_.toString)) shouldBe
+        readCsv("tiny/expected/journey_simulation.csv")._2
+      info(s"cdp-bench journey simulation: ${CdpJourneySim.write(runId, simulated)}")
+      sim.close()
 
       // Every epoch's committed outputs stay readable at their versions: the journey of epoch
       // b read the cart customers of Vprep(b) and the journey state of Vjourney(b - 1)

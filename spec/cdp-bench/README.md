@@ -236,6 +236,14 @@ Strategy `B` runs journeys the way a production CDP's batch tick does: each jour
 - The reminder and recovery journeys as definitions: reminder = a wait, then a decision on the `purchased` milestone (end `converted`) or a `reminder` activation (end `reminded`); recovery = goal `purchased`, stage exit `unsubscribed`, a wait, a decision on `push_opt_in` to a `push` or `email` activation, a wait, then a `final_email` activation (end `completed`). Quiet hours, holdouts, and frequency caps are not part of the tick, so recovery intents aren't capped.
 - Findings: after every epoch, `B`'s entries, actions per action, and outcomes per journey are counted beside `L0`'s (a recovery purchase is the goal, an opt-out the exit) in `journey_findings.tsv`. Entries agree by construction and are checked; the rest is reported. On the tiny fixture, decisions and actions come one tick after `L0`'s, and the capped recovery email is sent.
 
+### Journey simulation
+
+The journey simulation runs `B`'s definitions over the stream at a slower tick cadence without publishing, as a production tick can stop before publication to preview a journey.
+
+- Cadence `k` ticks at the epochs divisible by `k` (`simCadences`; 1 is the live tick). Each simulated tick runs on a new L-Store branch of `B`'s database, forked after `B`'s journey of the epoch: it restores the cadence's tick tables from its previous branch (empty at its first tick), drops the customers erased in the epochs it skipped, and runs `cdp_journey_tick` and the integrity checks. `main` never changes, and the previous branch is dropped.
+- `cdp_journey_tick_report(epoch, cutoff)` counts a tick per journey: `entries`, `in_step:<step>` (active customers per open step after the tick), `outcome:<o>`, `action:<a>`, `wait_released` (waits the tick moved on), and `wait_lag_sec` (their summed lag past the due time). `journey_simulation.tsv` has every tick, `journey_cadences.tsv` the totals per cadence and journey.
+- A slower cadence releases a wait at the first tick after its due time and sees the audiences only at its own cutoffs: on the tiny fixture, cadence 2 never enters `c006` (in `cart_known` only at epoch 1) and misses `c001`'s recovery goal (its purchase is over by the next tick), so `c001` gets a push, and cadence 3 releases `c004`'s wait 1800 seconds late.
+
 ## Epoch protocol
 
 Epochs run one at a time; an epoch is never skipped. Before the first epoch, one block loads the dataset's files and the generated clock into `raw_*` tables and `clock`, and `cdp_init` normalizes them.

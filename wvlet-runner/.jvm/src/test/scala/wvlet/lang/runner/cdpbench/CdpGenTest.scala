@@ -267,7 +267,9 @@ class CdpGenTest extends UniTest:
     val manifest = CdpDataset.write(ciParams, dir)
     // Curated audiences beyond the base seven, so L1 maintains generated rules too; the oracle
     // checks the base ones
-    val run      = generatedRun(dir, 12 * 3600L, 12 * 3600L, 12 * 3600L).withAudiences(24)
+    val run = generatedRun(dir, 12 * 3600L, 12 * 3600L, 12 * 3600L)
+      .withAudiences(24)
+      .withSimCadences(Seq(2, 4))
     val runId    = s"gen-${System.nanoTime()}"
     val arms     = CdpStrategy.all.map(s => CdpBenchArm(s, newDbPath(runId, s.name), run))
     val ref      = arms.head
@@ -275,7 +277,9 @@ class CdpGenTest extends UniTest:
     val oracle   = CdpOracle(run)
     try
       (arms :+ baseline).foreach(_.init())
-      val findings = Seq.newBuilder[CdpJourneyFinding]
+      val sim       = CdpJourneySim(baseline, (1 +: run.simCadences).distinct)
+      val liveTicks = Seq.newBuilder[CdpJourneySimRow]
+      val findings  = Seq.newBuilder[CdpJourneyFinding]
       run.epochs shouldBe 14
       val scores = Seq.newBuilder[CdpIdentityScore]
       run
@@ -290,6 +294,10 @@ class CdpGenTest extends UniTest:
           // B: L0's prep, so the same prep outputs; its journey tick's differences are findings
           CdpBenchTest.assertPrepAgree(ref, baseline, e)
           findings ++= CdpJourneyTick.findings(ref, baseline, e)
+          liveTicks ++= CdpJourneySim.report(baseline, e)
+          val vBaseline = baseline.head
+          sim.tick(e)
+          baseline.head shouldBe vBaseline
           oracle.epoch(e)
           CdpOracle.assertAgree(ref.arm, refOutputs, oracle, e)
           arms.foreach(a => scores += a.identityScore(e.epoch))
@@ -327,6 +335,20 @@ class CdpGenTest extends UniTest:
       found.filter(f => f.metric == "entries" && f.differs) shouldBe Nil
       (found.filter(_.metric.startsWith("action:")).map(_.b).sum > 0) shouldBe true
       info(s"cdp-bench journey findings: ${CdpJourneyTick.writeFindings(runId, found)}")
+      // The simulation at cadence 1 is the live tick; at a slower cadence, waits due between
+      // ticks are released late
+      val simulated = sim.rows.toSeq
+      simulated.filter(_.cadence == 1) shouldBe liveTicks.result()
+      val totals            = CdpJourneySim.totals(simulated)
+      def lag(k: Int): Long =
+        totals
+          .collect { case (`k`, _, "wait_lag_sec", n) =>
+            n
+          }
+          .sum
+      (lag(2) > lag(1)) shouldBe true
+      info(s"cdp-bench journey simulation: ${CdpJourneySim.write(runId, simulated)}")
+      sim.close()
       writeMetrics(runId, run, arms :+ baseline, scores.result())
     finally
       (arms :+ baseline).foreach(_.close())

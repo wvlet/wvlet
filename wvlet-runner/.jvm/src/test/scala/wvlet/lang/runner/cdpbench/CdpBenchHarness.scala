@@ -64,8 +64,9 @@ case class CdpEpoch(epoch: Int, prevCutoff: Long, cutoff: Long)
   * over the CRM, then by event time). `retentionVersions` sets the database's retention to that
   * many versions and no days, so automatic expiry deletes retired files during the run (default:
   * the database's 7 days). `journeyDefs` gives the journeys strategy `B`'s tick evaluates (default:
-  * the reminder and recovery journeys as definitions). Every value is recorded with the run's
-  * metrics.
+  * the reminder and recovery journeys as definitions). `simCadences` are the tick cadences, in
+  * epochs, at which the journey simulation runs `B`'s definitions on branches of its database.
+  * Every value is recorded with the run's metrics.
   */
 case class CdpRun(
     fixtureId: String,
@@ -83,7 +84,8 @@ case class CdpRun(
     attributeDefs: Option[Seq[CdpAttributeDef]] = None,
     mergePolicy: String = CdpRun.defaultMergePolicy,
     retentionVersions: Option[Int] = None,
-    journeyDefs: Option[Seq[CdpJourneyDef]] = None
+    journeyDefs: Option[Seq[CdpJourneyDef]] = None,
+    simCadences: Seq[Int] = Seq(2)
 ):
   /** The clock: epoch `b` seals the arrivals in (origin + (b-1) interval, origin + b interval] */
   def clock: Seq[CdpEpoch] =
@@ -108,6 +110,8 @@ case class CdpRun(
 
   def withJourneyDefs(defs: Seq[CdpJourneyDef]): CdpRun = copy(journeyDefs = Some(defs))
   def noJourneyDefs(): CdpRun                           = copy(journeyDefs = None)
+
+  def withSimCadences(cadences: Seq[Int]): CdpRun = copy(simCadences = cadences)
 
   /** The journeys strategy `B`'s tick evaluates (default: the reminder and recovery journeys) */
   def journeys: Seq[CdpJourneyDef] = journeyDefs.getOrElse(CdpJourneyDefs.base(waitSec))
@@ -543,7 +547,7 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
     }
     .getOrElse(Seq.empty)
 
-  private def step(epoch: Int, name: String)(statements: String): Seq[QueryResult] =
+  private[cdpbench] def step(epoch: Int, name: String)(statements: String): Seq[QueryResult] =
     try
       val ((results, c, e), cpu, heap) = CdpResources.measure(execute(statements))
       metrics += CdpStepMetric(arm, epoch, name, "executed", c, e, dbPath, head, cpu, heap)
@@ -1193,7 +1197,7 @@ object CdpBenchArm:
     s"cdp_progress(epoch = ${e.epoch}, cutoff = ${e.cutoff}, phase = '${phase}')"
 
   // `run flow` returns one row per stage; the step fails unless every stage succeeded
-  private def flowSucceeds(call: String): String =
+  private[cdpbench] def flowSucceeds(call: String): String =
     s"""run flow ${call}
        |  | where state != 'success'
        |  test _.size should be 0""".stripMargin
@@ -1251,7 +1255,8 @@ object CdpBenchArm:
     waitSec = 60 * 60,
     capSec = 60 * 60,
     capCount = 1,
-    targetLagSec = 60 * 60
+    targetLagSec = 60 * 60,
+    simCadences = Seq(2, 3)
   )
 
   /**
@@ -1347,7 +1352,8 @@ object CdpBenchArm:
         "retention_versions" -> run.retentionVersions.fold("default")(_.toString),
         "reference"          -> CdpStrategy.reference.name,
         "strategies"         -> strategies.map(_.name).mkString(","),
-        "journeys"           -> run.journeys.map(_.journey).mkString(",")
+        "journeys"           -> run.journeys.map(_.journey).mkString(","),
+        "sim_cadences"       -> run.simCadences.mkString(",")
       ).map((k, v) => s"${k}\t${v}").mkString("", "\n", "\n") +
         strategies
           .map(s =>
