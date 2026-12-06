@@ -126,10 +126,9 @@ class ConnectedComponentsOp(
             keyType
           )
         else
-          val r = ParallelComponentIds.ids(buffered.toIndexedSeq, keyType, runner)
-          // The node dictionaries hold the keys now
+          val all = buffered.toArray
           buffered.clear()
-          r
+          ParallelComponentIds.ids(all, edges, keyType, runner)
       else
         ConnectedComponentsOp.serialIds(pairs(), keyType)
     val nodes = ids.nodes

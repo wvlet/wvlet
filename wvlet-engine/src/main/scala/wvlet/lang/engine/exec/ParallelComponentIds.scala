@@ -28,9 +28,18 @@ private[exec] object ParallelComponentIds:
   /** The non-NULL endpoint pairs of one input batch, whose edges start at `offset` */
   final class Pairs(val src: Vec, val dst: Vec, val size: Int, val offset: Int)
 
-  def ids(pairs: IndexedSeq[Pairs], keyType: PType, runner: TaskRunner): ConnectedComponentsOp.Ids =
-    val edgeCount = pairs.map(_.size).sum
-    val parts     = GroupTable.partitionCount(runner.parallelism)
+  /**
+    * The ids of the `edgeCount` edges of `pairs`, whose entries are cleared once the partitions'
+    * dictionaries hold the keys
+    */
+  def ids(
+      pairs: Array[Pairs],
+      edgeCount: Int,
+      keyType: PType,
+      runner: TaskRunner
+  ): ConnectedComponentsOp.Ids =
+    val offsets = pairs.map(_.offset)
+    val parts   = GroupTable.partitionCount(runner.parallelism)
     // Each batch's endpoint positions by partition
     val splits = new Array[(Array[Array[Int]], Array[Array[Int]])](pairs.size)
     val tasks  = math.min(pairs.size, runner.parallelism * 4)
@@ -82,6 +91,7 @@ private[exec] object ParallelComponentIds:
         (keys, sorted)
       }
 
+    java.util.Arrays.fill(pairs.asInstanceOf[Array[AnyRef]], null)
     val base = new Array[Int](parts + 1)
     var part = 0
     while part < parts do
@@ -132,10 +142,9 @@ private[exec] object ParallelComponentIds:
           out(e) = rank(b + out(e))
           k += 1
       var i = 0
-      while i < pairs.size do
-        val p = pairs(i)
-        remap(splits(i)._1(part), from, p.offset)
-        remap(splits(i)._2(part), to, p.offset)
+      while i < offsets.length do
+        remap(splits(i)._1(part), from, offsets(i))
+        remap(splits(i)._2(part), to, offsets(i))
         i += 1
     }
     ConnectedComponentsOp.Ids(keys, order, ConnectedComponentsOp.Edges(from, to, edgeCount), nodes)
