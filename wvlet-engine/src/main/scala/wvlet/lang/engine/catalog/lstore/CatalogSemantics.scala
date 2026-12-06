@@ -265,9 +265,12 @@ object CatalogSemantics:
       case NoMatchingFileSince(t, base, predicate) =>
         lost(store, t).orElse(
           fileChangeSince(store, t, base).flatMap { _ =>
+            // A file whose rows date from `base` or before holds only rows of files live at
+            // `base`, which the delete read; if one matched, the delete retires its file and
+            // fails on liveness (`WvletFormal/LogCatalog/Rewrite.lean`, `delete_after_rewrites`)
             store
               .ownFiles(t, FileId.after(base))
-              .find((f, p) => fileMayMatch(store, t, f, p, predicate))
+              .find((f, p) => !p.since.exists(_ <= base) && fileMayMatch(store, t, f, p, predicate))
               .map((f, _) =>
                 s"file ${f} added to table ${t} at seq ${f.seq}, after its base ${base}, may match"
               )
@@ -275,7 +278,9 @@ object CatalogSemantics:
                 // A partition set is checked by its merged statistics, without reading it
                 store
                   .ownSets(t, LogId.after(base))
-                  .find((_, e) => mayMatch(e.set.asDataFile, predicate))
+                  .find((_, e) =>
+                    !e.since.exists(_ <= base) && mayMatch(e.set.asDataFile, predicate)
+                  )
                   .map((p, e) =>
                     s"partition set ${e.set.path} added to table ${t} at seq ${p.seq}, after " +
                       s"its base ${base}, may match"
@@ -399,6 +404,58 @@ object CatalogSemantics:
     def live(t: LogId): Either[String, (LogId, TableRow)] = resolve(t).flatMap(id =>
       store.table(id).map(id -> _).toRight(s"table ${id} doesn't exist")
     )
+
+    // Retires live files of table `id`: an inline file's row goes, others get a removal row
+    def retire(id: LogId, fileIds: Seq[FileId]): Either[String, Unit] =
+      var retired = Set.empty[FileId]
+      fileIds
+        .iterator
+        .map { f =>
+          val fid =
+            if f.seq == 0 then
+              FileId(seq, tx, f.op, f.n)
+            else
+              f
+          if retired.contains(fid) then
+            Left(s"file ${fid} is retired twice")
+          else
+            store.liveFile(id, fid) match
+              case Some(FileHold.Inline) =>
+                retired += fid
+                store.setFile(id, fid, None)
+                Right(())
+              case Some(_) =>
+                // A file of a partition set, or inherited: a removal row
+                retired += fid
+                store.addTombstone(id, fid)
+                Right(())
+              case None =>
+                Left(s"file ${fid} isn't live in table ${id}")
+        }
+        .collectFirst { case Left(e) =>
+          e
+        }
+        .toLeft(())
+    end retire
+
+    // The inline files and the partition set that operation `op` added to table `id`
+    def addedItems(
+        id: LogId,
+        op: LogId
+    ): (Seq[(FileId, PartitionRow)], Seq[(LogId, PartitionSetRow)]) = (
+      store.ownFiles(id, FileId(op.seq, op.tx, op.ord, 0)).takeWhile(_._1.opId == op).toSeq,
+      store.ownSets(id, op).takeWhile(_._1 == op).toSeq
+    )
+
+    // The newest seq the rows of a live file date from: a rewritten file's `since`, else its seq.
+    // An inherited file counts its seq, which is never older than its rows
+    def sinceOf(id: LogId, f: FileId): Long = store
+      .ownFiles(id, f)
+      .nextOption()
+      .filter(_._1 == f)
+      .flatMap(_._2.since)
+      .orElse(store.ownSets(id, f.opId).nextOption().filter(_._1 == f.opId).flatMap(_._2.since))
+      .getOrElse(f.seq)
 
     def free(name: String): Either[String, Unit] =
       if name.isEmpty then
@@ -531,37 +588,38 @@ object CatalogSemantics:
             store.setPartitionSet(id, LogId(seq, tx, ord), Some(PartitionSetRow(e, version)))
             touch(id, files = true)
         case RetireFiles(t, fileIds) =>
-          live(t).flatMap { (id, _) =>
-            var retired = Set.empty[FileId]
-            fileIds
-              .iterator
-              .map { f =>
-                val fid =
-                  if f.seq == 0 then
-                    FileId(seq, tx, f.op, f.n)
-                  else
-                    f
-                if retired.contains(fid) then
-                  Left(s"file ${fid} is retired twice")
-                else
-                  store.liveFile(id, fid) match
-                    case Some(FileHold.Inline) =>
-                      retired += fid
-                      store.setFile(id, fid, None)
-                      Right(())
-                    case Some(_) =>
-                      // A file of a partition set, or inherited: a removal row
-                      retired += fid
-                      store.addTombstone(id, fid)
-                      Right(())
-                    case None =>
-                      Left(s"file ${fid} isn't live in table ${id}")
-              }
-              .collectFirst { case Left(e) =>
-                e
-              }
-              .toLeft(touch(id, files = true))
-          }
+          live(t).flatMap((id, _) => retire(id, fileIds).map(_ => touch(id, files = true)))
+        case RewriteFiles(t, fileIds, added) =>
+          for
+            (id, _) <- live(t)
+            _       <- Either.cond(
+              added >= 0 && added < ord,
+              (),
+              s"operation ${added} is not before operation ${ord}"
+            )
+            _ <- Either.cond(
+              fileIds.forall(_.seq != 0),
+              (),
+              "a rewrite retires only files of earlier commits"
+            )
+            addedId       = LogId(seq, tx, added)
+            (files, sets) = addedItems(id, addedId)
+            _ <- Either.cond(
+              files.nonEmpty || sets.nonEmpty,
+              (),
+              s"operation ${added} added no files to table ${id}"
+            )
+            _ <- Either.cond(
+              files.forall(_._2.since.isEmpty) && sets.forall(_._2.since.isEmpty),
+              (),
+              s"the files of operation ${added} are already a rewrite's"
+            )
+            since = fileIds.map(sinceOf(id, _)).maxOption.getOrElse(0L)
+            _ <- retire(id, fileIds)
+          yield
+            files.foreach((f, p) => store.setFile(id, f, Some(p.copy(since = Some(since)))))
+            sets.foreach((p, e) => store.setPartitionSet(id, p, Some(e.copy(since = Some(since)))))
+            touch(id, files = true)
         case RetireAll(t) =>
           live(t).map { (id, _) =>
             val (files, pointers) = store.inheritedItems(id)
@@ -724,20 +782,25 @@ private[lstore] class CatalogApplier(relations: CatalogRelations) extends LogApp
         case DropTable(t) if !t.isRelative =>
           bytesOf(t)
         case RetireFiles(t, fs) if !t.isRelative =>
-          fs.map(f =>
-              before
-                .ownFiles(t, f)
-                .nextOption()
-                .filter(_._1 == f)
-                .fold(CatalogApplier.retiredFileBytes)(_._2.file.bytes)
-            )
-            .sum
+          retiredFileBytes(before, t, fs)
+        case RewriteFiles(t, fs, _) if !t.isRelative =>
+          retiredFileBytes(before, t, fs)
         case _ =>
           0L
       }
       .sum
 
   end retiredBytes
+
+  private def retiredFileBytes(before: CatalogView, t: LogId, fs: Seq[FileId]): Long =
+    fs.map(f =>
+        before
+          .ownFiles(t, f)
+          .nextOption()
+          .filter(_._1 == f)
+          .fold(CatalogApplier.retiredFileBytes)(_._2.file.bytes)
+      )
+      .sum
 
 end CatalogApplier
 

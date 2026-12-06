@@ -738,6 +738,20 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
   private def register[T <: TableSource](t: T): T =
     catalog.register(t)
     t match
+      case _: WarehouseTable if engine.optimizer.isEnabled(Optimization.LogFileRewrite) =>
+        warehouseOf(t.name).foreach {
+          case l: LogWarehouse =>
+            // The write is committed; a failed or conflicting rewrite leaves the small files
+            try
+              if l.rewriteIfDue(t.name).exists(_.version.isDefined) then
+                catalog.register(l.table(t.name))
+            catch
+              case NonFatal(e) =>
+                warn(s"Rewriting the files of ${t.name} failed: ${e.getMessage}")
+          case _ =>
+        }
+      case _ =>
+    t match
       case _: WarehouseTable if engine.optimizer.isEnabled(Optimization.LogCatalogCompaction) =>
         warehouseOf(t.name).foreach {
           case l: LogWarehouse =>
@@ -764,6 +778,8 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
         }
       case _ =>
     t
+
+  end register
 
   private def unqualified(schema: Schema): Schema = schema.mapFields(_.noQualifier)
 

@@ -58,10 +58,13 @@ import wvlet.lang.engine.catalog.TpchSource
 import wvlet.lang.engine.catalog.Warehouse
 import wvlet.lang.engine.catalog.WarehouseTable
 import wvlet.lang.engine.catalog.lstore.BranchUsage
+import wvlet.lang.engine.catalog.lstore.FileRewrite
+import wvlet.lang.engine.catalog.lstore.FileRewriteResult
 import wvlet.lang.engine.catalog.lstore.LogCatalog
 import wvlet.lang.lstore.LogBranches
 import wvlet.lang.engine.catalog.lstore.LogSystemTables
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
+import wvlet.lang.engine.catalog.lstore.RewriteOptions
 import wvlet.lang.engine.vector.Field
 import wvlet.lang.engine.vector.Schema
 import wvlet.lang.engine.catalog.RemoteText
@@ -1183,6 +1186,8 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
     name.toLowerCase match
       case "set_retention" =>
         List(db, name, "ok", setRetention(w, c))
+      case "rewrite_files" =>
+        List(db, name, "ok", rewriteFiles(w, c))
       case other =>
         if c.args.nonEmpty then
           throw StatusCode.INVALID_ARGUMENT.newException(s"${name} takes no arguments", loc)
@@ -1204,7 +1209,11 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
           case "remove_orphans" =>
             List(db, name, "ok", w.removeOrphansNow().toJSON)
           case _ =>
+            // compact_catalog, or its deprecated alias compact
+            if other == "compact" then
+              warn("call compact() is deprecated and will be removed: use call compact_catalog()")
             List(db, name, "ok", w.compactNow().toJSON)
+    end match
 
   end callProcedure
 
@@ -1276,6 +1285,76 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
     JSON.JSONObject(obj).toJSON
 
   end setRetention
+
+  // `call rewrite_files(['<table>'][, sort_by: 'c1,c2', small_bytes: n, target_bytes: n])`: one
+  // table, or every table of the current branch, as JSON
+  private def rewriteFiles(w: LogWarehouse, c: CallTool)(using Context): String =
+    val loc     = c.sourceLocation
+    val allowed = Set("table", "sort_by", "small_bytes", "target_bytes")
+    val args    =
+      c.args
+        .zipWithIndex
+        .map { (a, i) =>
+          val key =
+            a.name match
+              case Some(n) =>
+                n.name.toLowerCase
+              case None if i == 0 =>
+                "table"
+              case None =>
+                throw StatusCode
+                  .INVALID_ARGUMENT
+                  .newException(
+                    "rewrite_files takes a table, then named arguments: sort_by, small_bytes, " +
+                      "target_bytes",
+                    loc
+                  )
+          val value =
+            a.value match
+              case l: Literal =>
+                l.unquotedValue
+              case other =>
+                throw StatusCode
+                  .INVALID_ARGUMENT
+                  .newException(s"Argument ${key} of rewrite_files must be a literal value", loc)
+          key -> value
+        }
+        .toMap
+    args
+      .keys
+      .find(k => !allowed.contains(k))
+      .foreach(k =>
+        throw StatusCode.INVALID_ARGUMENT.newException(s"rewrite_files has no argument ${k}", loc)
+      )
+    def bytes(key: String): Option[Long] = args
+      .get(key)
+      .map(v =>
+        v.toLongOption
+          .filter(_ > 0)
+          .getOrElse(
+            throw StatusCode
+              .INVALID_ARGUMENT
+              .newException(
+                s"Argument ${key} of rewrite_files must be a positive number of bytes: ${v}",
+                loc
+              )
+          )
+      )
+    var options = RewriteOptions()
+    bytes("small_bytes").foreach(b => options = options.withSmallBytes(b))
+    bytes("target_bytes").foreach(b => options = options.withTargetBytes(b))
+    args.get("sort_by").map(FileRewrite.parseSortBy).foreach(s => options = options.withSortBy(s))
+    args.get("table") match
+      case Some(t) =>
+        FileRewriteResult(Seq(w.rewriteFiles(w.keyOf(t), options))).toJSON
+      case None =>
+        if options.sortBy.isDefined then
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException("sort_by needs a table: call rewrite_files('<table>', sort_by: ...)", loc)
+        w.rewriteAllFiles(options).toJSON
+
+  end rewriteFiles
 
   /**
     * Runs the catalog procedures a query calls (`call compact()`, `call <database>.compact()`) and
@@ -1900,7 +1979,16 @@ end WvletEngineSession
 object WvletEngineSession:
 
   /** The procedures of the L-Store catalog, run with `call [<database>.]<name>()` */
-  val procedures: Seq[String] = Seq("compact", "check", "expire", "remove_orphans", "set_retention")
+  val procedures: Seq[String] = Seq(
+    "compact_catalog",
+    "rewrite_files",
+    "check",
+    "expire",
+    "remove_orphans",
+    "set_retention",
+    // A deprecated alias of compact_catalog, kept for one release
+    "compact"
+  )
 
   /** The table key prefix of `show catalogs` / `schemas` / `tables` listings */
   private val ShowKeyPrefix = "$show/"

@@ -289,7 +289,8 @@ create snapshot month_close                -- name the current version
 from orders at snapshot month_close
 create table orders_test clone orders at version 120  -- no data copied
 from system.commits                        -- also system.tables, columns, partitions, partition_stats, partition_sets, partition_set_stats, snapshots, roots, dropped_tables
-call compact()                             -- compact the current database now (call prod.compact() for an imported one)
+call compact_catalog()                     -- compact the catalog now (call prod.compact_catalog() for an imported one; compact() is a deprecated alias)
+call rewrite_files('events', sort_by: 'time')  -- merge small data files (under 32 MB) into sorted ones; no table: every table
 call check()                               -- check the log, data files, and roots (status ok or failed)
 call set_retention(days: 30, versions: 5)  -- keep 30 days of versions (table: 'events' for one table)
 call expire()                              -- delete files no retained version reads (also automatic after writes)
@@ -340,7 +341,7 @@ table names. SQL files read a version with `FOR VERSION AS OF 120`. `wvlet build
 models at one version, and a failed build publishes none. `from system.catalogs` lists imported
 databases and `from system.branches` the branches, with `last_commit_millis` and the
 `own_files` / `own_bytes` only each one holds (what `drop branch` frees). A database compacts its file statistics by
-itself after writes; `call compact()` (or `call prod.compact()`, or `wvlet catalog compact <path>`)
+itself after writes; `call compact_catalog()` (or `call prod.compact_catalog()`, or `wvlet catalog compact-catalog <path>`; `compact` is a deprecated alias)
 does it now, returns one row whose `content` is `{"root":<version>,"tables":[...]}`, changes no
 query result, and can't run in a `transaction` block; `from system.roots` lists what the root
 holds. `call check()` (or `wvlet catalog check <path>`) checks every branch's log, every data

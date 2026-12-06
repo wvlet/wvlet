@@ -125,6 +125,8 @@ class StagedChanges private (
         SetProperties(ref(t), props)
       case RestoreTable(t, name, seq) =>
         RestoreTable(ref(t), name, seq)
+      case RewriteFiles(t, files, added) =>
+        RewriteFiles(ref(t), files.map(ref), added)
 
   /**
     * The folder name of table `t` (a reference) under `data/` and `partition_sets/`, which a

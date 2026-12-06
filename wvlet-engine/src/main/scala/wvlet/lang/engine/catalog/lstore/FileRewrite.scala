@@ -1,0 +1,180 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.engine.catalog.lstore
+
+import wvlet.lang.api.StatusCode
+import wvlet.lang.engine.vector.Batch
+import wvlet.lang.engine.vector.Schema
+import wvlet.lang.engine.vector.ValueOps
+import wvlet.uni.json.JSON
+
+/**
+  * Options of a data compaction (`call rewrite_files()`): files under `smallBytes` are merged, in
+  * file id order, into files of up to `targetBytes` (by the merged files' sizes), sorted by
+  * `sortBy` when given, else by the table property `rewrite.sort_by`
+  */
+case class RewriteOptions(
+    smallBytes: Long = RewriteOptions.DefaultSmallBytes,
+    targetBytes: Long = RewriteOptions.DefaultTargetBytes,
+    sortBy: Option[Seq[String]] = None
+):
+  def withSmallBytes(bytes: Long): RewriteOptions      = copy(smallBytes = bytes)
+  def withTargetBytes(bytes: Long): RewriteOptions     = copy(targetBytes = bytes)
+  def withSortBy(columns: Seq[String]): RewriteOptions = copy(sortBy = Some(columns))
+  def noSortBy(): RewriteOptions                       = copy(sortBy = None)
+
+object RewriteOptions:
+  /** Files under this many bytes are small */
+  val DefaultSmallBytes: Long = 32L * 1024 * 1024
+
+  /** A merged file takes small files up to this many bytes */
+  val DefaultTargetBytes: Long = 128L * 1024 * 1024
+
+  /** A write rewrites its table once the table has more small inline files than this */
+  val DefaultTriggerFiles: Int = 32
+
+  /** The table property naming the columns merged files are sorted by, comma-separated */
+  val SortByProperty: String = "rewrite.sort_by"
+
+/**
+  * What a rewrite did to one table: its live files and bytes before and after, and the version it
+  * committed (None when nothing was merged)
+  */
+case class TableRewrite(
+    table: String,
+    version: Option[Long],
+    filesBefore: Int,
+    bytesBefore: Long,
+    filesAfter: Int,
+    bytesAfter: Long,
+    filesMerged: Int
+):
+  def toJSONValue: JSON.JSONValue = JSON.JSONObject(
+    Seq(
+      "table"        -> JSON.JSONString(table),
+      "version"      -> version.map(JSON.JSONLong(_)).getOrElse(JSON.JSONNull()),
+      "files_before" -> JSON.JSONLong(filesBefore),
+      "files_after"  -> JSON.JSONLong(filesAfter),
+      "bytes_before" -> JSON.JSONLong(bytesBefore),
+      "bytes_after"  -> JSON.JSONLong(bytesAfter),
+      "files_merged" -> JSON.JSONLong(filesMerged)
+    )
+  )
+
+/** The result of `call rewrite_files()` */
+case class FileRewriteResult(tables: Seq[TableRewrite]):
+  /**
+    * `{"tables": [{"table": "events", "version": 12, "files_before": 40, "files_after": 2, ...}]}`
+    */
+  def toJSON: String =
+    JSON.JSONObject(Seq("tables" -> JSON.JSONArray(tables.map(_.toJSONValue).toIndexedSeq))).toJSON
+
+/**
+  * Data compaction of L-Store tables: which files a rewrite merges and how it orders their rows.
+  * [[LogWarehouse.rewriteFiles]] commits each group as `AddFiles` (or a partition set) of one
+  * merged file plus `RewriteFiles` of the group, with no condition (design/engine.md, L-Store)
+  */
+object FileRewrite:
+  /**
+    * The groups of small live files a rewrite merges, in file id order: consecutive small files up
+    * to `targetBytes` each, and only groups of two or more
+    */
+  def groups(
+      files: Seq[(FileId, PartitionRow)],
+      options: RewriteOptions
+  ): Seq[Seq[(FileId, PartitionRow)]] =
+    val small = files.filter(_._2.file.bytes < options.smallBytes).sortBy(_._1)
+    val out   = Seq.newBuilder[Seq[(FileId, PartitionRow)]]
+    var group = Vector.empty[(FileId, PartitionRow)]
+    var bytes = 0L
+    small.foreach { f =>
+      val b = f._2.file.bytes
+      if group.nonEmpty && bytes + b > options.targetBytes then
+        out += group
+        group = Vector.empty
+        bytes = 0L
+      group :+= f
+      bytes += b
+    }
+    if group.nonEmpty then
+      out += group
+    out.result().filter(_.size >= 2)
+
+  /** The number of small inline files of a table, which decides an automatic rewrite */
+  def smallFiles(view: CatalogReader, id: LogId, options: RewriteOptions): Int = view
+    .ownFiles(id)
+    .count(_._2.file.bytes < options.smallBytes)
+
+  /** The sort columns of `sortBy`, checked against the schema */
+  def sortColumns(schema: Schema, sortBy: Seq[String]): Seq[Int] = sortBy.map { c =>
+    val i = schema.names.indexWhere(_.equalsIgnoreCase(c))
+    if i < 0 then
+      throw StatusCode
+        .COLUMN_NOT_FOUND
+        .newException(s"Column ${c} to sort merged files by is not found")
+    i
+  }
+
+  /** Parses the `rewrite.sort_by` property: comma-separated column names */
+  def parseSortBy(value: String): Seq[String] =
+    value.split(",").map(_.trim).filter(_.nonEmpty).toSeq
+
+  private val chunkRows = 64 * 1024
+
+  /**
+    * The rows of `batches` in batches of at most 64K rows, sorted by columns `sortBy` (ascending,
+    * nulls last) when given; the sort is stable, so ties keep their order
+    */
+  def ordered(schema: Schema, batches: Seq[Batch], sortBy: Seq[Int]): Seq[Batch] =
+    val all    = Batch.concat(schema, batches.filter(_.size > 0))
+    val n      = all.size
+    val idx    = Array.range(0, n)
+    val sorted =
+      if sortBy.isEmpty then
+        idx
+      else
+        val cols                  = sortBy.map(all.column)
+        val boxed: Array[Integer] = idx.map(Integer.valueOf)
+        java
+          .util
+          .Arrays
+          .sort(
+            boxed,
+            (a: Integer, b: Integer) =>
+              var c = 0
+              var k = 0
+              while c == 0 && k < cols.size do
+                val v = cols(k)
+                c =
+                  (v.isNull(a), v.isNull(b)) match
+                    case (true, true) =>
+                      0
+                    case (true, false) =>
+                      1
+                    case (false, true) =>
+                      -1
+                    case _ =>
+                      ValueOps.compare(v.get(a), v.get(b))
+                k += 1
+              c
+          )
+        boxed.map(_.intValue)
+    (0 until n by chunkRows).map { from =>
+      val m = math.min(chunkRows, n - from)
+      all.gather(sorted.slice(from, from + m), m)
+    }
+
+  end ordered
+
+end FileRewrite

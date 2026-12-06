@@ -148,6 +148,13 @@ enum CatalogOp:
     */
   case RestoreTable(table: LogId, name: String, seq: Long)
 
+  /**
+    * Retires live files of the table, its own or inherited, as `RetireFiles` does, and states that
+    * the files that operation `added` of the same transaction (an earlier `AddFiles` or
+    * `AttachPartitionSet` of the table) adds hold exactly their rows: a data compaction
+    */
+  case RewriteFiles(table: LogId, files: Seq[FileId], added: Int)
+
   def opName: String =
     this match
       case _: CreateTable =>
@@ -174,6 +181,8 @@ enum CatalogOp:
         "set_properties"
       case _: RestoreTable =>
         "restore_table"
+      case _: RewriteFiles =>
+        "rewrite_files"
 
 end CatalogOp
 
@@ -206,13 +215,20 @@ case class TableRow(
 /** A row of `system.columns` */
 case class ColumnRow(name: String, dataType: String)
 
-/** A row of `system.partitions` */
-case class PartitionRow(file: DataFile, schemaVersion: Int):
+/**
+  * A row of `system.partitions`. `since`, for a file that a `RewriteFiles` added, is the newest seq
+  * its rows date from (a rewritten source's own `since`, else the seq that added the source); it is
+  * kept in memory for commit validation only, never in the log, a root, or the state hash
+  */
+case class PartitionRow(file: DataFile, schemaVersion: Int, since: Option[Long] = None):
   /** The row with its file's statistics left to a root */
   def withoutStats: PartitionRow = copy(file = file.copy(stats = Seq.empty))
 
-/** A row of `system.partition_sets`: a pointer to a partition set of the table */
-case class PartitionSetRow(set: PartitionSet, schemaVersion: Int)
+/**
+  * A row of `system.partition_sets`: a pointer to a partition set of the table, with `since` as in
+  * [[PartitionRow]]
+  */
+case class PartitionSetRow(set: PartitionSet, schemaVersion: Int, since: Option[Long] = None)
 
 /** A row of `system.snapshots` */
 case class SnapshotRow(table: Option[LogId], seq: Long)

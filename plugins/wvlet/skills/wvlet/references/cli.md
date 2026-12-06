@@ -31,7 +31,8 @@
 | `wvlet to_wvlet "<sql>"` | Convert SQL to Wvlet |
 | `wvlet build [-s sel] [--dry-run]` | Build materialized models in dependency order |
 | `wvlet catalog import` | Generate `table` declarations from a live database |
-| `wvlet catalog compact <database path>` | Compact an L-Store database's file statistics into a root and print it (same as `call compact()`) |
+| `wvlet catalog compact-catalog <database path>` | Compact an L-Store database's file statistics into a root and print it (same as `call compact_catalog()`; `compact` is a deprecated alias) |
+| `wvlet catalog rewrite-files <database path> [table]` | Merge an L-Store table's small data files (every table without one) and print files and bytes before and after (same as `call rewrite_files()`) |
 | `wvlet catalog check <database path>` | Check an L-Store database's log, data files, partition sets, and roots; fails on an issue (same as `call check()`) |
 | `wvlet catalog expire <database path>` | Delete the files of L-Store versions past the retention window and print what was deleted (same as `call expire()`) |
 | `wvlet catalog remove-orphans <database path>` | Delete L-Store garbage older than 3 days: files no version names, stale staged changes, dropped branches (same as `call remove_orphans()`) |

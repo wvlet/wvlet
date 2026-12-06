@@ -273,6 +273,9 @@ object LogCatalogModelTest:
         case _: AttachPartitionSet =>
           // Partition sets are checked by LogCatalogConformanceTest against the Lean model
           throw IllegalStateException("This model doesn't generate AttachPartitionSet")
+        case _: RewriteFiles =>
+          // Rewrites are checked by LogCatalogConformanceTest against the Lean model
+          throw IllegalStateException("This model doesn't generate RewriteFiles")
         case CreateTable(name, cols) =>
           Option.when(nameFree(name) && cols.map(_.name).distinct.size == cols.size) {
             val id = LogId(seq, tx, ord)

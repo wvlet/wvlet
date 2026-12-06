@@ -16,6 +16,7 @@ The normative spec of an L-Store database on disk: every file, its encoding, wha
 | `restore-table-1` | `format-1` plus `restore table` of a dropped table under another name and a rollback of a live table: reader feature `restore_table` |
 | `format-1-column-ids` | `restore-table-1`'s writes, then metadata-only column changes (rename, add, widen, drop) with appends between them: reader features `restore_table` and `column_ids` |
 | `format-1-full-root` | `format-1`'s operations with a full root (payload format 3) and its segments |
+| `rewrite-files-1` | `format-1-column-ids`'s writes, then a rewrite of a table's files of every schema version into one sorted by `id`, and an append after it: reader features `restore_table`, `column_ids`, and `rewrite_files` |
 
 ## Layout
 
@@ -57,6 +58,7 @@ Every put is durable before the call returns (synced file and folder). A version
 | Feature | Kind | Adds |
 | --- | --- | --- |
 | `restore_table` | reader | operation tag 12, `RestoreTable`; the first commit with one adds the feature |
+| `rewrite_files` | reader | operation tag 13, `RewriteFiles`; the first commit with one adds the feature |
 | `column_ids` | reader | a table's live files may hold the columns of older schema versions, which readers map by column id (see Data files); a transaction with a `SetSchema` of a table and no `RetireAll` of it after it adds the feature |
 
 ## Batches (`log/<seq>`)
@@ -93,8 +95,11 @@ A table id is `[seq, tx, ord]`: the version, transaction index in the batch, and
 | 10 | `AttachPartitionSet` | table, schema version, path, file count, row count, CRC32 of the set, merged statistics | as `AddFiles`, for the set's path and counts |
 | 11 | `SetProperties` | table, `[[key, value]...]` sorted by key | the table doesn't exist |
 | 12 | `RestoreTable` | table, name, seq | the seq isn't before this one, the table doesn't exist at it, or the name is empty or taken by another table; needs reader feature `restore_table` |
+| 13 | `RewriteFiles` | table, `[file id...]`, ordinal of the add operation | as `RetireFiles`; or a file id has seq 0; or the ordinal isn't an earlier `AddFiles` or `AttachPartitionSet` of the table in the same transaction that added files, or another `RewriteFiles` names it; needs reader feature `rewrite_files` |
 
 - `RestoreTable` makes the table (live or dropped) table `name` again with its row as of `seq`: same id, parent, and properties. When its schema version at `seq` differs from its last one, the columns at `seq` become the next schema version. It frees the table's current name when that differs, and changes no file: a restore whose files differ also retires all and re-adds `seq`'s files, with their paths, in the same transaction.
+
+- `RewriteFiles` retires its files as `RetireFiles` does and states that the files its add operation added hold exactly their rows (a data compaction). Each of those files dates its rows from the newest seq among the retired files, where a file a `RewriteFiles` added counts its own date and an inherited file its seq. Readers apply it as `RetireFiles`; the date is not stored, and only `NoMatchingFileSince` uses it.
 
 - Schema version 1 is the `CreateTable` columns with ids 0..n-1; each `SetSchema` makes the next version. Files keep the schema version they were written with.
 - `AttachPartitionSet`'s file `n` has id `[seq, tx, op, n]`, the same as inline file `n` of an `AddFiles` at that position. Retiring a file of a set, or one a clone inherits, records a removal; `RetireAll` on a clone retires inherited sets whole.
@@ -103,13 +108,13 @@ A table id is `[seq, tx, ord]`: the version, transaction index in the batch, and
 | Tag | Condition | Fields | Holds when, at the version before the commit |
 | --- | --- | --- | --- |
 | 1 | `NoFileChangeSince` | table, base seq | the table exists and its files didn't change after the base |
-| 2 | `NoMatchingFileSince` | table, base seq, `[[column_id, lo, hi]...]` | the table exists, and no file or partition set added after the base may match every range (by its statistics; a set by its merged statistics, a file a root covers by its root sets' merged statistics) |
+| 2 | `NoMatchingFileSince` | table, base seq, `[[column_id, lo, hi]...]` | the table exists, and no file or partition set added after the base may match every range (by its statistics; a set by its merged statistics, a file a root covers by its root sets' merged statistics), except one a `RewriteFiles` added whose rows date from the base or before |
 
 ## Isolation and conflicts
 
 - Commits are serial: version `seq` is the one batch put at `log/<seq>`, and each transaction is validated against the state at `seq - 1` plus the transactions before it in the batch. A read at a version sees exactly the batches up to it (snapshot isolation).
 - Writers declare what they read through conditions, so write skew between tables is possible: two transactions that each read one table and write another both commit.
-- What conflicts: appends (`AddFiles`) never conflict unless the table or schema version is gone. `save to` (`RetireAll` + `AddFiles` under `NoFileChangeSince`) conflicts with any file change after its base. A copy-on-write delete or keyed append (`RetireFiles` + `AddFiles` under `NoMatchingFileSince`) conflicts with a later file that may hold a matching row, or a retire of a file it read. `SetSchema` conflicts with any other schema change. Name changes conflict on names. A conflict is `COMMIT_CONFLICT`; the writer may re-run on the new version.
+- What conflicts: appends (`AddFiles`) never conflict unless the table or schema version is gone. `save to` (`RetireAll` + `AddFiles` under `NoFileChangeSince`) conflicts with any file change after its base. A copy-on-write delete or keyed append (`RetireFiles` + `AddFiles` under `NoMatchingFileSince`) conflicts with a later file that may hold a matching row, or a retire of a file it read. A data compaction (`AddFiles` + `RewriteFiles`, no condition) never conflicts with appends, and with a delete only when both retire the same file: the files it adds hold rows of files live at the delete's base, which the delete read (`WvletFormal/LogCatalog/Rewrite.lean`). `SetSchema` conflicts with any other schema change. Name changes conflict on names. A conflict is `COMMIT_CONFLICT`; the writer may re-run on the new version.
 
 ## Types
 
