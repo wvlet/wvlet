@@ -342,7 +342,7 @@ case class CdpStateMetric(
     dbBytes: Long,
     warehouseBytes: Long,
     dbVersion: Long,
-    dbFiles: Long = 0
+    dbFiles: Long
 )
 
 /**
@@ -1245,9 +1245,10 @@ object CdpBenchArm:
         "target_lag_sec" -> run.targetLagSec,
         "audiences"      ->
           run.audienceRules.map(CdpAudienceRules.names(_).size).getOrElse(run.audiences),
-        "merge_policy" -> run.mergePolicy,
-        "reference"    -> CdpStrategy.reference.name,
-        "strategies"   -> strategies.map(_.name).mkString(",")
+        "merge_policy"       -> run.mergePolicy,
+        "retention_versions" -> run.retentionVersions.fold("default")(_.toString),
+        "reference"          -> CdpStrategy.reference.name,
+        "strategies"         -> strategies.map(_.name).mkString(",")
       ).map((k, v) => s"${k}\t${v}").mkString("", "\n", "\n") +
         strategies
           .map(s =>
