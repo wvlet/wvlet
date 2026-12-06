@@ -779,8 +779,9 @@ private[lstore] class CatalogApplier(relations: CatalogRelations) extends LogApp
     throw StatusCode.UNEXPECTED_STATE.newException("The catalog applies whole batches")
 
   override def applyBatch(batch: LogBatch, seq: Long): Unit =
-    val store = RelationStore(relations, seq)
-    relations.addRetired(retiredBytes(batch, seq))
+    val store          = RelationStore(relations, seq)
+    val (bytes, files) = retired(batch, seq)
+    relations.addRetired(bytes, files)
     batch
       .transactions
       .zipWithIndex
@@ -799,15 +800,16 @@ private[lstore] class CatalogApplier(relations: CatalogRelations) extends LogApp
             .foreach(op => relations.addInlineBytes(LogBatchCodec.encodedSize(op)))
       }
 
-  // The bytes of the inline files that the batch's retires and drops make unreadable at `seq`; a
-  // file of a partition set or an inherited one counts as `retiredFileBytes`
-  private def retiredBytes(batch: LogBatch, seq: Long): Long =
-    lazy val before              = CatalogView(relations, seq - 1)
-    def bytesOf(id: LogId): Long =
+  // The bytes and number of the data files that the batch's retires and drops make unreadable at
+  // `seq`; a file of a partition set or an inherited one counts as `retiredFileBytes`
+  private def retired(batch: LogBatch, seq: Long): (Long, Long) =
+    lazy val before                    = CatalogView(relations, seq - 1)
+    def allOf(id: LogId): (Long, Long) =
       val (inherited, sets) = before.inheritedItems(id)
-      before.ownFiles(id).map(_._2.file.bytes).sum +
-        before.ownSets(id).map(_._2.set.count.toLong).sum * CatalogApplier.retiredFileBytes +
-        (inherited.size + sets.size) * CatalogApplier.retiredFileBytes
+      val own               = before.ownFiles(id).map(_._2.file.bytes).toSeq
+      val inSets            = before.ownSets(id).map(_._2.set.count.toLong).sum
+      val others            = inSets + inherited.size + sets.size
+      (own.sum + others * CatalogApplier.retiredFileBytes, own.size + others)
     batch
       .transactions
       .iterator
@@ -816,19 +818,19 @@ private[lstore] class CatalogApplier(relations: CatalogRelations) extends LogApp
       .map(CatalogCodec.decode)
       .map {
         case RetireAll(t) if !t.isRelative =>
-          bytesOf(t)
+          allOf(t)
         case DropTable(t) if !t.isRelative =>
-          bytesOf(t)
+          allOf(t)
         case RetireFiles(t, fs) if !t.isRelative =>
-          retiredFileBytes(before, t, fs)
+          (retiredFileBytes(before, t, fs), fs.size.toLong)
         case RewriteFiles(t, fs, _) if !t.isRelative =>
-          retiredFileBytes(before, t, fs)
+          (retiredFileBytes(before, t, fs), fs.size.toLong)
         case _ =>
-          0L
+          (0L, 0L)
       }
-      .sum
+      .foldLeft((0L, 0L))((a, b) => (a._1 + b._1, a._2 + b._2))
 
-  end retiredBytes
+  end retired
 
   private def retiredFileBytes(before: CatalogView, t: LogId, fs: Seq[FileId]): Long =
     fs.map(f =>

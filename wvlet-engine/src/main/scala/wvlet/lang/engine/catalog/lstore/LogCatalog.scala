@@ -289,6 +289,9 @@ class LogCatalog private (
     */
   def retiredBytes: Long = relations.retiredBytes
 
+  /** The data files retired or dropped by the batches this process applied */
+  def retiredFiles: Long = relations.retiredFiles
+
   /** The oldest retained versions of this branch */
   def floor: BranchFloor = retention.floorOf(retentionKey)
 

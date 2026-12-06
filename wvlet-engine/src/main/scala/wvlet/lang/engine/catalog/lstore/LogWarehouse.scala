@@ -98,8 +98,8 @@ class MappedLogPart(
   * Once the inline `AddFiles` rows applied since the catalog's last root take more than
   * `compactionBytes` of the log, [[compactIfDue]] writes a root that moves their statistics into
   * root partition sets ([[LogCatalog.compact]]). Once writes retire more than `expiryBytes` of data
-  * files since the last expiry, [[expireIfDue]] deletes the files no retained version reads
-  * ([[LogCatalog.expire]]).
+  * files, or more than `expiryFiles` files, since the last expiry, [[expireIfDue]] deletes the
+  * files no retained version reads ([[LogCatalog.expire]]).
   */
 class LogWarehouse(
     val root: String,
@@ -108,7 +108,8 @@ class LogWarehouse(
     val alias: Option[String] = None,
     val maxInlineFileBytes: Int = LogWarehouse.DefaultMaxInlineFileBytes,
     val compactionBytes: Long = LogWarehouse.DefaultCompactionBytes,
-    val expiryBytes: Long = LogWarehouse.DefaultExpiryBytes
+    val expiryBytes: Long = LogWarehouse.DefaultExpiryBytes,
+    val expiryFiles: Long = LogWarehouse.DefaultExpiryFiles
 ) extends Warehouse:
   private var onBranch: LogCatalog = opened
 
@@ -333,6 +334,7 @@ class LogWarehouse(
     onBranch = onBranch.onBranch(name)
     pinned = onBranch.appliedSeq
     retiredAtExpiry = onBranch.retiredBytes
+    retiredFilesAtExpiry = onBranch.retiredFiles
     listedAt.clear()
     touched = Set.empty
     before
@@ -765,7 +767,7 @@ class LogWarehouse(
         case Some((id, _))
             if FileRewrite.smallFiles(latest, id, RewriteOptions()) >
               RewriteOptions.DefaultTriggerFiles =>
-          Some(rewriteFiles(key))
+          Some(rewriteFiles(key, RewriteOptions().withTiered(true)))
         case _ =>
           None
 
@@ -776,19 +778,25 @@ class LogWarehouse(
 
   // The catalog's retired bytes at the last expiry of this warehouse, or when it opened the
   // branch: the replayed log's retires don't count
-  private var retiredAtExpiry = opened.retiredBytes
+  private var retiredAtExpiry      = opened.retiredBytes
+  private var retiredFilesAtExpiry = opened.retiredFiles
 
   /**
     * Expires versions and deletes their files when writes retired more than [[expiryBytes]] of data
-    * files since the last expiry, outside a transaction block
+    * files, or more than [[expiryFiles]] files, since the last expiry, outside a transaction block
     */
   def expireIfDue(): Option[Expiry] =
-    val c = catalog
-    if inTransaction || c.retiredBytes - synchronized(retiredAtExpiry) <= expiryBytes then
+    val c   = catalog
+    val due = synchronized(
+      c.retiredBytes - retiredAtExpiry > expiryBytes ||
+        c.retiredFiles - retiredFilesAtExpiry > expiryFiles
+    )
+    if inTransaction || !due then
       None
     else
       synchronized {
         retiredAtExpiry = c.retiredBytes
+        retiredFilesAtExpiry = c.retiredFiles
       }
       Some(c.expire())
 
@@ -804,6 +812,7 @@ class LogWarehouse(
     val c = catalog
     synchronized {
       retiredAtExpiry = c.retiredBytes
+      retiredFilesAtExpiry = c.retiredFiles
     }
     c.expire()
 
@@ -1189,6 +1198,9 @@ object LogWarehouse:
 
   /** The data file bytes retired since the last expiry that make a write expire */
   val DefaultExpiryBytes: Long = 256L * 1024 * 1024
+
+  /** The data files retired since the last expiry that make a write expire */
+  val DefaultExpiryFiles: Long = 1000L
 
   /** The inline `AddFiles` log bytes since the last root that make a write compact */
   val DefaultCompactionBytes: Long = 4L * 1024 * 1024

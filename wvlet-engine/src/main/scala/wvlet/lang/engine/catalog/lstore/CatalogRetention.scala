@@ -573,15 +573,16 @@ object CatalogExpiry:
       .toSeq
       .sortBy(r => (r.isSet, r.path))
     // Files an earlier pass deleted are not counted again
-    val stored  = present(storage, gone.map(_.path))
-    val deleted = gone.filter(r => stored.contains(r.path))
-    deleted.foreach(r => storage.delete(r.path))
+    val stored        = present(storage, gone.map(_.path))
+    val deleted       = gone.filter(r => stored.contains(r.path))
     val (sets, files) = deleted.partition(_.isSet)
-    val prev          = before.floorOf(c.retentionKey)
-    val now_          = record.floorOf(c.retentionKey)
-    val names         = c.relations.tables.entries.map((id, vs) => id -> vs.last.row.name).toMap
-    val byTable       = files.groupBy(_.table)
-    val tables        = (names.keySet ++ byTable.keySet)
+    storage.deleteAll(files.map(_.path))
+    storage.deleteAll(sets.map(_.path))
+    val prev    = before.floorOf(c.retentionKey)
+    val now_    = record.floorOf(c.retentionKey)
+    val names   = c.relations.tables.entries.map((id, vs) => id -> vs.last.row.name).toMap
+    val byTable = files.groupBy(_.table)
+    val tables  = (names.keySet ++ byTable.keySet)
       .toSeq
       .sorted
       .flatMap { id =>

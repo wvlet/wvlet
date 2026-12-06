@@ -39,10 +39,19 @@ class LogCatalogExpiryWriteTest extends UniTest:
   )
 
   // A table replaced five times, keeping only its last version, with a 1-byte expiry budget
-  private def replaced(): LogWarehouse =
+  private def replaced(
+      expiryBytes: Long = 1,
+      expiryFiles: Long = LogWarehouse.DefaultExpiryFiles
+  ): LogWarehouse =
     val root =
       s"target/engine-lstore-expiry/${System.nanoTime()}-${scala.util.Random.nextInt(1000000)}"
-    val w = new LogWarehouse(root, LogWarehouse.openOrCreate(root), expiryBytes = 1)
+    val w =
+      new LogWarehouse(
+        root,
+        LogWarehouse.openOrCreate(root),
+        expiryBytes = expiryBytes,
+        expiryFiles = expiryFiles
+      )
     w.setRetention(None, Some(0.0), Some(1))
     (1 to 5).foreach(i => w.replace("t", schema, rows(i)))
     w.refresh()
@@ -72,6 +81,19 @@ class LogCatalogExpiryWriteTest extends UniTest:
     dataFiles(w) shouldBe 1
     ids(w.table("t")) shouldBe Seq(5L)
     w.catalog.floor.floor shouldBe w.catalog.head
+  }
+
+  test("expire after a write that retired more files than the budget, whatever their bytes") {
+    val w = replaced(expiryBytes = Long.MaxValue, expiryFiles = 3)
+    write(WvletEngine(), w)
+    dataFiles(w) shouldBe 1
+    ids(w.table("t")) shouldBe Seq(5L)
+  }
+
+  test("keep files while the retired files stay within both budgets") {
+    val w = replaced(expiryBytes = Long.MaxValue, expiryFiles = 4)
+    write(WvletEngine(), w)
+    dataFiles(w) shouldBe 5
   }
 
   test("never expire with log_catalog_expiry off") {
