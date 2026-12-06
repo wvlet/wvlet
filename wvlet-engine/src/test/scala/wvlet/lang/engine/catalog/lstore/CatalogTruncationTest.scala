@@ -235,6 +235,41 @@ class CatalogTruncationTest extends UniTest:
     LogCatalogCheck.run(storage).issues shouldBe Nil
   }
 
+  test("should let a parent's horizon pass a dropped clone a branch made of its past") {
+    val storage = MemoryLogStorage()
+    val c       = LogCatalog.create(storage)
+    c.commit(Seq(CreateTable("a", Seq(ColumnDef("id", "long")))))
+    val a = c.latest.tableId("a").get
+    for n <- 1 to 4 do
+      c.commit(Seq(AddFiles(a, 1, Seq(file(storage, s"f${n}", n)))))
+    c.createBranch("dev")
+    val dev = c.onBranch("dev")
+    dev.commit(Seq(CloneTable("old", a, 2)))
+    dev.commit(Seq(DropTable(dev.latest.tableId("old").get)))
+    for n <- 5 to 10 do
+      c.commit(Seq(AddFiles(a, 1, Seq(file(storage, s"f${n}", n)))))
+    c.expire(keepLast(2), later)
+    // Capped by the fork at 5, not by the dropped clone's fork at 2
+    c.latest.horizon shouldBe 5
+  }
+
+  test("should report a root a truncated log could open from that doesn't open") {
+    val storage = MemoryLogStorage()
+    val c       = LogCatalog.create(storage)
+    c.commit(Seq(CreateTable("a", Seq(ColumnDef("id", "long")))))
+    val a = c.latest.tableId("a").get
+    for n <- 1 to 8 do
+      c.commit(Seq(AddFiles(a, 1, Seq(file(storage, s"f${n}", n)))))
+    c.expire(keepLast(2), later).logBatches > 0 shouldBe true
+    val first = LogRootCodec.seqs(storage).max
+    c.commit(Seq(AddFiles(a, 1, Seq(file(storage, "g", 99)))))
+    c.compact()
+    storage.delete(LogStorage.rootPath(first))
+    storage.put(LogStorage.rootPath(first), Array[Byte](1, 2, 3))
+    val issues = LogCatalogCheck.run(storage).issues
+    issues.map(i => (i.kind, i.path)) shouldContain ("root", LogStorage.rootPath(first))
+  }
+
   test("should check a truncated database") {
     val storage = MemoryLogStorage()
     val c       = LogCatalog.create(storage)

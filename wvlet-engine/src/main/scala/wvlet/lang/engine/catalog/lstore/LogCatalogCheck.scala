@@ -351,9 +351,22 @@ object LogCatalogCheck:
                 .foreach((_, vs) =>
                   vs.foreach(v => sets(v.row.set.path) = (v.row.set, v.row.schemaVersion))
                 )
+            // Roots a truncated log's reader could have opened from, but that didn't open
+            if start > 1 then
+              rootSeqs
+                .filter(s => s >= start - 1 && s < from)
+                .foreach(s =>
+                  issues +=
+                    CheckIssue(
+                      "root",
+                      LogStorage.rootPath(s),
+                      s"can't be opened as a full root (branch ${branch})"
+                    )
+                )
             val checked = rootSeqs.filter(_ >= from)
             checked.foreach(s => checkRoot(database, storage, branch, s, c, head, hash, issues))
             BranchCheck(branch, head, hash, checked)
+        end match
     end match
 
   end checkBranch

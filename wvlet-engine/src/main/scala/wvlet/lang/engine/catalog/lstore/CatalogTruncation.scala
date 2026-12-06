@@ -17,6 +17,7 @@ import wvlet.lang.engine.catalog.lstore.CatalogOp.SetHorizon
 import wvlet.lang.lstore.LogBranch
 import wvlet.lang.lstore.LogBranches
 import wvlet.lang.lstore.LogStorage
+import wvlet.lang.lstore.RowVersion
 
 /**
   * Log truncation (`design/lstore-format.md`, Log truncation): per branch, commits a horizon at or
@@ -81,12 +82,9 @@ object CatalogTruncation:
     // A reader's snapshots and clones read the parent's past too, at versions its own commit rule
     // checked against its own horizon. Those it inherited are the parent's own pins
     def pins(x: LogCatalog, cap: Long): Seq[Long] =
-      x.relations.snapshots.entries.flatMap(_._2.filter(_.addedSeq > cap).map(_.row.seq)).toSeq ++
-        x.relations
-          .tables
-          .entries
-          .flatMap(_._2.filter(_.addedSeq > cap).flatMap(_.row.forkSeq))
-          .toSeq
+      def own[R](v: RowVersion[R]) = v.isOpen && v.addedSeq > cap
+      x.relations.snapshots.entries.flatMap(_._2.filter(own).map(_.row.seq)).toSeq ++
+        x.relations.tables.entries.flatMap(_._2.filter(own).flatMap(_.row.forkSeq)).toSeq
     val caps = floors(b) ++ readers.flatMap((r, cap) => (cap +: floors(r)) ++ pins(r, cap))
     (caps :+ head).min.max(0L)
 
@@ -102,17 +100,18 @@ object CatalogTruncation:
     // Batches up to the fork are the parent's
     val fork   = branch.fold(0L)(_.forkSeq)
     val prefix = branch.fold("")(br => LogBranches.folder(br.name, br.id))
-    // The branch's own batches below `upTo` older than the grace period, oldest first. Batches are
-    // put in seq order, so the first young one ends the run
-    def deletable(upTo: Long): Seq[String] = b
+    // The branch's own batches older than the grace period, oldest first. Batches are put in seq
+    // order, so the first young one ends the run
+    val aged = b
       .database
       .list(prefix + "log/", limit = Int.MaxValue)
       .filter(p => LogStorage.isLogPath(p.stripPrefix(prefix)))
-      .filter { p =>
-        val seq = LogStorage.seqOf(p.stripPrefix(prefix))
-        seq > fork && seq < upTo
-      }
-      .takeWhile(p => b.database.info(p).exists(_.modifiedMillis < cutoff))
+      .map(p => (LogStorage.seqOf(p.stripPrefix(prefix)), p))
+      .filter(_._1 > fork)
+      .sortBy(_._1)
+      .to(LazyList)
+      .takeWhile((_, p) => b.database.info(p).exists(_.modifiedMillis < cutoff))
+    def deletable(upTo: Long): Seq[String] = aged.takeWhile(_._1 < upTo).map(_._2).toList
     // A horizon is committed only when it lets some batch go. A conflict means another process
     // moved it first, which the horizon read below tells
     if h > b.latest.horizon && deletable(h).nonEmpty then
