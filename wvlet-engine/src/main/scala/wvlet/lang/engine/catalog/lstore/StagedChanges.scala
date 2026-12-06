@@ -123,6 +123,8 @@ class StagedChanges private (
         CloneTable(name, ref(parent), forkSeq)
       case SetProperties(t, props) =>
         SetProperties(ref(t), props)
+      case RestoreTable(t, name, seq) =>
+        RestoreTable(ref(t), name, seq)
 
   /**
     * The folder name of table `t` (a reference) under `data/` and `partition_sets/`, which a

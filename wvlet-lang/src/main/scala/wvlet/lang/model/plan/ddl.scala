@@ -113,6 +113,14 @@ case class UseBranch(name: NameExpr, span: Span) extends DDL
 case class DropBranch(name: NameExpr, span: Span) extends DDL
 
 /**
+  * Restore a table of an L-Store database as a commit that keeps its versions: `restore table t`
+  * (the latest dropped `t`), `restore table t at version 120` (the table named `t` then, dropped or
+  * live), and `as t2` to restore it under another name
+  */
+case class RestoreTable(table: NameExpr, pin: Option[TablePin], as: Option[NameExpr], span: Span)
+    extends DDL
+
+/**
   * A table whose rows are another table's, without copying data: `create table a clone b [at
   * version 120]`. Later changes to either are not visible in the other
   */

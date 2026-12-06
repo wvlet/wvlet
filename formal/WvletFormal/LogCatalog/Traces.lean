@@ -24,7 +24,10 @@ table created at seq 1, then one operation per seq from 2, each an add, an attac
 retire-all, or a clone that later operations go to. For each step the fixture gives whether it
 applies and the visible file ids after it, `expiry` gives for each floor (the operations applied
 at it) the files and partition-set pointers expiry keeps (`Expiry.keepIds` and `Expiry.keepPtrs`,
-which `expire_keeps` and `expire_keeps_ptr` prove hold every one a retained read uses), and `roots` gives for each prefix of the operations
+which `expire_keeps` and `expire_keeps_ptr` prove hold every one a retained read uses), `dropped`
+gives, for the table dropped after the last operation while the drop is protected, the files expiry
+keeps past the drop (`Expiry.dropFloor`, `dropped_keeps`) and the files a restore reads
+(`restore_after_expire`), and `roots` gives for each prefix of the operations
 the root a compaction after it writes (`Roots.rootAt`): its bound (the first operation it doesn't
 cover) and the ids of its live and history files, which `read_root` proves give every read the
 statistics of full replay. `partitionSetPruning` lists `mayMatch` of a pointer over two
@@ -192,7 +195,11 @@ def setCaseJson (name : String) (ops : List (PartitionSets.Op Unit)) : String :=
       jobj [("floor", toString f),
         ("files", jarr ((Expiry.keepIds 2 ops f []).eraseDups.map fun i =>
           jarr [toString i.1, toString i.2])),
-        ("sets", jarr ((Expiry.keepPtrs (PartitionSets.Op.clone :: ops) (f + 1) []).eraseDups.map toString))]))]
+        ("sets", jarr ((Expiry.keepPtrs (PartitionSets.Op.clone :: ops) (f + 1) []).eraseDups.map toString))])),
+    ("dropped", let d := ops.length
+      jobj [("files", jarr ((Expiry.keepIds 2 ops (Expiry.dropFloor (d + 1) d true) []).eraseDups.map
+          fun i => jarr [toString i.1, toString i.2])),
+        ("restored", jids (PartitionSets.runS [] 2 (ops.take d)))])]
 
 def files (k : Nat) : List Unit := List.replicate k ()
 

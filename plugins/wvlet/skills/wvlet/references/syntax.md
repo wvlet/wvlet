@@ -288,12 +288,15 @@ from orders at version 120                 -- read a table as of a version
 create snapshot month_close                -- name the current version
 from orders at snapshot month_close
 create table orders_test clone orders at version 120  -- no data copied
-from system.commits                        -- also system.tables, columns, partitions, partition_stats, partition_sets, partition_set_stats, snapshots, roots
+from system.commits                        -- also system.tables, columns, partitions, partition_stats, partition_sets, partition_set_stats, snapshots, roots, dropped_tables
 call compact()                             -- compact the current database now (call prod.compact() for an imported one)
 call check()                               -- check the log, data files, and roots (status ok or failed)
 call set_retention(days: 30, versions: 5)  -- keep 30 days of versions (table: 'events' for one table)
 call expire()                              -- delete files no retained version reads (also automatic after writes)
 call remove_orphans()                      -- delete garbage older than 3 days: failed writes, stale staging, dropped branches
+restore table orders                       -- restore the latest dropped orders with its versions (as orders_old: another name)
+restore table orders at version 120        -- roll orders back to version 120, as a new version
+call set_retention(dropped_days: 30)       -- keep the latest drop of each name restorable for 30 days (default 7)
 
 import database 'data/prod'                -- name a database by path: alias prod
 create database 'scratch' as dev           -- a new database
@@ -346,7 +349,11 @@ report; a read of a truncated or missing data file fails with `CORRUPTED_DATA_FI
 or branch reads, and reading an expired version fails with `VERSION_EXPIRED`; `show versions` marks
 them `expired`. Expiry also removes garbage older than 3 days (files of failed or discarded writes,
 stale staged changes, dropped branches' logs, superseded roots); `call remove_orphans()` (or
-`wvlet catalog remove-orphans <path>`) does only that. `call q.p()` calls procedure `p` of database `q` when `q` is an imported database, else
+`wvlet catalog remove-orphans <path>`) does only that. `restore table t` restores the latest
+dropped `t` (or `at version n` the table named `t` then, live or dropped) as a new version that
+keeps its history; `from system.dropped_tables` lists what is restorable, and the latest drop of
+each name stays restorable for `dropped_days` (default 7) whatever the window. `restore` is not
+reserved. `call q.p()` calls procedure `p` of database `q` when `q` is an imported database, else
 tool `p` of connector `q`. L-Store runs on every CLI (JVM, npm,
 native) with local folders only, not in the browser playground. Guide: https://wvlet.org/wvlet/docs/engines/wvlet-engine-lstore
 

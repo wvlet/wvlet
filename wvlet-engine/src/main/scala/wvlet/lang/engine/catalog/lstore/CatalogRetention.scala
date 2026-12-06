@@ -27,29 +27,47 @@ import java.nio.charset.StandardCharsets
 
 /**
   * How long versions stay readable: every version committed within the last `days`, and at least
-  * the last `versions` versions. Versions older than both expire, and their files are deleted
+  * the last `versions` versions. Versions older than both expire, and their files are deleted. The
+  * latest drop of each table name stays restorable for `droppedDays` after the drop, whatever
+  * `days` and `versions` keep; 0 turns that off
   */
-case class RetentionPolicy(days: Double = 7.0, versions: Int = 1):
+case class RetentionPolicy(days: Double = 7.0, versions: Int = 1, droppedDays: Double = 7.0):
   require(days >= 0, s"retention days must not be negative: ${days}")
   require(versions >= 1, s"retention must keep at least one version: ${versions}")
+  require(droppedDays >= 0, s"retention dropped_days must not be negative: ${droppedDays}")
 
-  def withDays(d: Double): RetentionPolicy  = copy(days = d)
-  def withVersions(v: Int): RetentionPolicy = copy(versions = v)
-  private[lstore] def windowMillis: Long    = (days * 24 * 3600 * 1000).toLong
-  // Whole days print without a fraction, the same on the JVM and Scala.js
+  def withDays(d: Double): RetentionPolicy        = copy(days = d)
+  def withVersions(v: Int): RetentionPolicy       = copy(versions = v)
+  def withDroppedDays(d: Double): RetentionPolicy = copy(droppedDays = d)
+  private[lstore] def windowMillis: Long          = RetentionPolicy.millisOf(days)
+  private[lstore] def droppedWindowMillis: Long   = RetentionPolicy.millisOf(droppedDays)
+  // Dropped days print only when not the default, so older descriptions stay the same
   override def toString: String =
-    val d =
-      if days == days.floor && days < Long.MaxValue then
-        days.toLong.toString
+    val dropped =
+      if droppedDays == RetentionPolicy().droppedDays then
+        ""
       else
-        days.toString
-    s"${d} days, ${versions} versions"
+        s", ${RetentionPolicy.daysText(droppedDays)} dropped days"
+    s"${RetentionPolicy.daysText(days)} days, ${versions} versions${dropped}"
 
   private[lstore] def toJSON: JSONObject = JSONObject(
-    Seq("days" -> JSONDouble(days), "versions" -> JSONLong(versions))
+    Seq(
+      "days"         -> JSONDouble(days),
+      "versions"     -> JSONLong(versions),
+      "dropped_days" -> JSONDouble(droppedDays)
+    )
   )
 
 object RetentionPolicy:
+  private def millisOf(days: Double): Long = (days * 24 * 3600 * 1000).toLong
+
+  /** Whole days print without a fraction, the same on the JVM and Scala.js */
+  def daysText(days: Double): String =
+    if days == days.floor && days < Long.MaxValue then
+      days.toLong.toString
+    else
+      days.toString
+
   /** Table properties that override the database's policy for one table */
   val DaysProperty     = "retention.days"
   val VersionsProperty = "retention.versions"
@@ -62,7 +80,8 @@ object RetentionPolicy:
       Some(
         RetentionPolicy(
           properties.get(DaysProperty).flatMap(_.toDoubleOption).getOrElse(base.days),
-          properties.get(VersionsProperty).flatMap(_.toIntOption).getOrElse(base.versions)
+          properties.get(VersionsProperty).flatMap(_.toIntOption).getOrElse(base.versions),
+          base.droppedDays
         )
       )
 
@@ -205,9 +224,13 @@ object RetentionRecord:
           LogId(seq, tx.toInt, ord.toInt)
         case _ =>
           throw invalid
-    val m        = obj(JSON.parse(String(bytes, StandardCharsets.UTF_8)))
-    val p        = obj(m.getOrElse("policy", throw invalid))
-    val policy   = RetentionPolicy(num(p("days")), num(p("versions")).toInt)
+    val m      = obj(JSON.parse(String(bytes, StandardCharsets.UTF_8)))
+    val p      = obj(m.getOrElse("policy", throw invalid))
+    val policy = RetentionPolicy(
+      num(p("days")),
+      num(p("versions")).toInt,
+      p.get("dropped_days").map(num).getOrElse(RetentionPolicy().droppedDays)
+    )
     val branches = obj(m.getOrElse("branches", throw invalid)).map { (k, v) =>
       val b      = obj(v)
       val tables =
@@ -290,19 +313,62 @@ object CatalogExpiry:
   /** A file or partition set some version of the log references */
   private[lstore] case class Ref(path: String, table: LogId, bytes: Long, isSet: Boolean)
 
-  /** The floor `policy` gives branch `c` at time `now`, never below `prev` */
-  def floorOf(c: LogCatalog, policy: RetentionPolicy, prev: BranchFloor, now: Long): BranchFloor =
-    val relations = c.relations
-    val head      = c.head
-    val times     = relations
-      .commits
-      .at(head)
-      .scan()
-      .map(_._2)
+  /** A dropped table: its id, its last row, and the version and time of its drop */
+  case class Dropped(id: LogId, row: TableRow, seq: Long, timeMillis: Long)
+
+  /** The time of each version of `c` up to `head`, in version order */
+  private[lstore] def timesOf(c: LogCatalog, head: Long): Seq[(Long, Long)] = c
+    .relations
+    .commits
+    .at(head)
+    .scan()
+    .map(_._2)
+    .toSeq
+    .groupMapReduce(_.seq)(_.timeMillis)(_ max _)
+    .toSeq
+    .sortBy(_._1)
+
+  /** The tables of branch `c` dropped at or before `head` and not restored since, by drop */
+  def dropped(c: LogCatalog, head: Long): Seq[Dropped] =
+    val times = timesOf(c, head).toMap
+    c.relations
+      .tables
+      .entries
+      .flatMap { (id, versions) =>
+        versions
+          .filter(_.addedSeq <= head)
+          .lastOption
+          .filter(v => v.removedSeq <= head)
+          .map(v => Dropped(id, v.row, v.removedSeq, times.getOrElse(v.removedSeq, 0L)))
+      }
       .toSeq
-      .groupMapReduce(_.seq)(_.timeMillis)(_ max _)
-      .toSeq
-      .sortBy(_._1)
+      .sortBy(d => (d.seq, d.id))
+
+  /**
+    * The dropped tables `policy` protects at time `now`: the latest drop of each name, while it is
+    * younger than `dropped_days` (`Expiry.protectedDrops`)
+    */
+  def protectedDrops(drops: Seq[Dropped], policy: RetentionPolicy, now: Long): Seq[Dropped] = drops
+    .groupBy(_.row.name.toLowerCase)
+    .values
+    .map(_.maxBy(d => (d.seq, d.id)))
+    .filter(d => now < d.timeMillis + policy.droppedWindowMillis)
+    .toSeq
+    .sortBy(d => (d.seq, d.id))
+
+  /**
+    * The floor `policy` gives branch `c` up to version `head` at time `now`, never below `prev`. A
+    * protected dropped table's floor stays at most the version before its drop (`Expiry.dropFloor`)
+    */
+  def floorOf(
+      c: LogCatalog,
+      policy: RetentionPolicy,
+      prev: BranchFloor,
+      now: Long,
+      head: Long
+  ): BranchFloor =
+    val relations                           = c.relations
+    val times                               = timesOf(c, head)
     def timeFloor(p: RetentionPolicy): Long = times
       .collectFirst {
         case (seq, t) if t >= now - p.windowMillis =>
@@ -329,8 +395,12 @@ object CatalogExpiry:
             }
         }
         .toMap
-    val tables = (prev.tables.keySet ++ overridden.keySet)
-      .map(id => id -> prev.of(id).max(overridden.getOrElse(id, db)))
+    val protect =
+      protectedDrops(dropped(c, head), policy, now)
+        .map(d => d.id -> (overridden.getOrElse(d.id, db) min (d.seq - 1)))
+        .toMap
+    val tables = (prev.tables.keySet ++ overridden.keySet ++ protect.keySet)
+      .map(id => id -> prev.of(id).max(protect.getOrElse(id, overridden.getOrElse(id, db))))
       .filter(_._2 != db)
       .toMap
     BranchFloor(db, tables)
@@ -443,17 +513,20 @@ object CatalogExpiry:
       }
     out.toMap
 
-  /** The floor `policy` gives each of `branches` at `now`, keyed by its retention key */
+  /**
+    * The floor `policy` gives each of `branches` (with the head it is read at) at `now`, keyed by
+    * its retention key
+    */
   private[lstore] def floorsOf(
-      branches: Seq[LogCatalog],
+      branches: Seq[(LogCatalog, Long)],
       policy: RetentionPolicy,
       current: RetentionRecord,
       now: Long
   ): Map[String, BranchFloor] =
     branches
-      .map { b =>
+      .map { (b, h) =>
         val key = b.retentionKey
-        key -> floorOf(b, policy, current.floorOf(key), now)
+        key -> floorOf(b, policy, current.floorOf(key), now, h)
       }
       .toMap
 
@@ -485,7 +558,7 @@ object CatalogExpiry:
     val record =
       RetentionRecord.update(storage) { current =>
         val p = policy.getOrElse(current.policy)
-        RetentionRecord(p, floorsOf(branches.map(_._1), p, current, now))
+        RetentionRecord(p, floorsOf(branches, p, current, now))
       }
     val keep = branches.flatMap((b, h) => kept(b, record.floorOf(b.retentionKey), h)).toSet
     val refs = branches.flatMap((b, h) => referenced(b, h)).toMap

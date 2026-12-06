@@ -141,6 +141,13 @@ enum CatalogOp:
   /** Sets the table's properties named in `properties`, keeping the others */
   case SetProperties(table: LogId, properties: Map[String, String])
 
+  /**
+    * Makes table `table` (dropped, or live) table `name` again, with its row and schema as of
+    * `seq`. Its files stay as they are: a restore that changes them retires and re-adds them in the
+    * same transaction
+    */
+  case RestoreTable(table: LogId, name: String, seq: Long)
+
   def opName: String =
     this match
       case _: CreateTable =>
@@ -165,6 +172,8 @@ enum CatalogOp:
         "clone_table"
       case _: SetProperties =>
         "set_properties"
+      case _: RestoreTable =>
+        "restore_table"
 
 end CatalogOp
 

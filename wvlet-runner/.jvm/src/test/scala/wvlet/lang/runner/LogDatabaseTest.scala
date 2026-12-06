@@ -284,6 +284,7 @@ class LogDatabaseTest extends UniTest:
       val relations = Seq(
         "columns",
         "commits",
+        "dropped_tables",
         "partition_set_stats",
         "partition_sets",
         "partition_stats",

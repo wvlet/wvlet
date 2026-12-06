@@ -33,7 +33,7 @@ import java.math.BigDecimal as JBigDecimal
   */
 object LogGoldenDatabases:
   /** The golden databases, oldest first; each is a folder of `spec/lstore/` */
-  val releases: Seq[String] = Seq("legacy-0", "format-1", "format-1-expired")
+  val releases: Seq[String] = Seq("legacy-0", "format-1", "format-1-expired", "restore-table-1")
 
   /** The folder of `spec/lstore/<release>` from the test's working folder */
   def folder(release: String): IOPath = Seq(s"spec/lstore/${release}", s"../spec/lstore/${release}")
@@ -65,7 +65,8 @@ object LogGoldenDatabases:
   /**
     * Writes the current golden database into the empty folder `root`: tables of every column type,
     * save, append, delete, alter (add, rename, widen, property), rename and drop, a snapshot,
-    * partition sets, a root with a state hash, a write after the root, and a branch
+    * partition sets, a root with a state hash, a write after the root, a branch, and `restore
+    * table` of a dropped table and of a live one rolled back (feature `restore_table`)
     */
   def write(root: String): Unit =
     FileSystem.createDirectoryIfNotExists(IOPath.parse(root))
@@ -226,6 +227,7 @@ object LogGoldenDatabases:
     )
     w.refresh()
     w.compactNow()
+    val beforeTail = w.catalog.head
     w.append("events", altered, batch(altered, Seq(Seq(6L, "after_root", 6.5, true, "tail"))))
     w.refresh()
 
@@ -237,6 +239,12 @@ object LogGoldenDatabases:
     w.replace("only_dev", one, batch(one, Seq(Seq(42L))), Map.empty)
     w.refresh()
     w.useBranch(LogBranches.Main)
+
+    // The dropped tmp2 under another name, then events rolled back past its last append
+    w.restoreTable("tmp2", None, Some("tmp_restored"))
+    w.refresh()
+    w.restoreTable("events", Some(beforeTail), None)
+    w.refresh()
 
   end write
 

@@ -38,10 +38,15 @@ object CatalogCodec:
     val CloneTable         = 9
     val AttachPartitionSet = 10
     val SetProperties      = 11
+    val RestoreTable       = 12
 
   private object CondTag:
     val NoFileChangeSince   = 1
     val NoMatchingFileSince = 2
+
+  /** The format feature a commit of `op` needs, if any */
+  def featureOf(op: LogOperation): Option[LogFeature] =
+    Option.when(op.tag == OpTag.RestoreTable)(LogFeature.RestoreTable)
 
   /** Whether `op` is an `AddFiles`, whose inline rows a root compacts */
   def isAddFiles(op: LogOperation): Boolean = op.tag == OpTag.AddFiles
@@ -114,6 +119,8 @@ object CatalogCodec:
         )
       case CloneTable(name, parent, forkSeq) =>
         LogOperation(OpTag.CloneTable, Seq(StringValue(name), id(parent), LongValue(forkSeq)))
+      case RestoreTable(t, name, seq) =>
+        LogOperation(OpTag.RestoreTable, Seq(id(t), StringValue(name), LongValue(seq)))
       case SetProperties(t, props) =>
         LogOperation(
           OpTag.SetProperties,
@@ -203,6 +210,8 @@ object CatalogCodec:
         )
       case (OpTag.CloneTable, Seq(StringValue(name), parent, LongValue(forkSeq))) =>
         CloneTable(name, toId(parent), forkSeq)
+      case (OpTag.RestoreTable, Seq(t, StringValue(name), LongValue(seq))) =>
+        RestoreTable(toId(t), name, seq)
       case (OpTag.SetProperties, Seq(t, ArrayValue(props))) =>
         SetProperties(
           toId(t),

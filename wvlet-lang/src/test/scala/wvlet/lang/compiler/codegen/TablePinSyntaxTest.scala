@@ -13,6 +13,7 @@
  */
 package wvlet.lang.compiler.codegen
 
+import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Compiler
@@ -70,10 +71,37 @@ class TablePinSyntaxTest extends UniTest:
         "create branch exp at version 120",
         "use branch exp",
         "drop branch exp",
-        "from orders at branch exp"
+        "from orders at branch exp",
+        "restore table orders",
+        "restore table orders at version 120",
+        "restore table orders as orders_old",
+        "restore table orders at snapshot month_close as orders_old"
       )
     do
       print(s).trim shouldBe s
+  }
+
+  test("should parse restore as a plain name outside restore table") {
+    statements("restore table restore") match
+      case List(r: RestoreTable) =>
+        r.table.fullName shouldBe "restore"
+        r.pin shouldBe None
+        r.as shouldBe None
+      case other =>
+        fail(s"Expected restore table, got ${other}")
+    statements("from restore\nselect restore, x as restore\nrestore table t at version 3") match
+      case List(q: Query, r: RestoreTable) =>
+        pinsOf(q) shouldBe List(None)
+        r.pin shouldBe Some(TablePin.AtVersion(3))
+      case other =>
+        fail(s"Expected a query and restore table, got ${other}")
+    statements("create table restore clone orders") match
+      case List(c: CloneTable) =>
+        c.table.fullName shouldBe "restore"
+      case other =>
+        fail(s"Expected create table ... clone, got ${other}")
+    intercept[WvletLangException](parse("restore table t at branch exp")).statusCode shouldBe
+      StatusCode.SYNTAX_ERROR
   }
 
   test("should parse if not exists after the alias of create database") {

@@ -209,7 +209,8 @@ object GenSQL extends Phase("generate-sql"):
           )
       // L-Store databases, versions, and snapshots exist only on the wvlet engine
       case d @ (
-            _: CreateDatabase | _: CreateSnapshot | _: CreateBranch | _: UseBranch | _: DropBranch
+            _: CreateDatabase | _: CreateSnapshot | _: CreateBranch | _: UseBranch | _: DropBranch |
+            _: RestoreTable
           ) =>
         throw StatusCode
           .NOT_IMPLEMENTED

@@ -379,6 +379,9 @@ object Typer extends Phase("typer") with LogSupport:
           case c: CloneTable =>
             markNamespaceRef(c.table)
             markNamespaceRef(c.source)
+          case r: RestoreTable =>
+            markNamespaceRef(r.table)
+            r.as.foreach(markNamespaceRef)
           case a: AlterTable =>
             markNamespaceRef(a.table)
             if !a.ifExists then

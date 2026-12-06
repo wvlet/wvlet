@@ -32,6 +32,9 @@ case class LogFeature(name: String, reader: Boolean):
   require(LogFeature.isValidName(name), s"Invalid feature name: ${name}")
 
 object LogFeature:
+  /** The `RestoreTable` operation (tag 12) of `restore table` */
+  val RestoreTable: LogFeature = LogFeature("restore_table", reader = true)
+
   def isValidName(name: String): Boolean =
     name.nonEmpty && name.forall(c => c.isLetterOrDigit && c < 128 || c == '_')
 
@@ -91,7 +94,7 @@ object LogProtocol:
 
   /**
     * What a build supports: the highest reader and writer versions, the features it knows, and the
-    * features a transaction needs (none today)
+    * features a transaction needs
     */
   case class Support(
       readerVersion: Int = 1,
@@ -128,7 +131,10 @@ object LogProtocol:
   end Support
 
   /** What this build supports */
-  val current: Support = Support()
+  val current: Support = Support(
+    known = Set(LogFeature.RestoreTable),
+    requiredBy = tx => tx.operations.flatMap(CatalogCodec.featureOf).toSet
+  )
 
   def decode(bytes: Array[Byte]): LogProtocol =
     val text               = String(bytes, StandardCharsets.UTF_8)

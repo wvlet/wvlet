@@ -46,7 +46,7 @@ object WvletParser:
     * They are plain identifiers everywhere else, but a bare occurrence after a query terminates the
     * query block instead of being read as a partial query application
     */
-  val statementHeadSoftKeywords: Set[String] = Set("table", "trait", "reshape")
+  val statementHeadSoftKeywords: Set[String] = Set("table", "trait", "reshape", "restore")
 
   private val databaseFileExtensions = List(".duckdb", ".ddb", ".db", ".sqlite")
 
@@ -1091,6 +1091,9 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
       case WvletToken.IDENTIFIER if t.str == "reshape" =>
         reshapeStatement()
       case WvletToken.IDENTIFIER
+          if t.str == "restore" && scanner.peekAhead(2).lift(1).exists(n => n.str == "table") =>
+        restoreStatement()
+      case WvletToken.IDENTIFIER
           if t.str == "transaction" &&
             scanner.peekAhead(2).lift(1).exists(_.token == WvletToken.L_BRACE) =>
         transactionBlock()
@@ -1099,6 +1102,25 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
     end match
   }
   end statement
+
+  /**
+    * `restore table <name> [at version N | at snapshot s] [as <new name>]`: `restore` and `table`
+    * stay plain identifiers elsewhere
+    */
+  def restoreStatement(): RestoreTable = node {
+    val t    = consume(WvletToken.IDENTIFIER)
+    val _    = consume(WvletToken.IDENTIFIER)
+    val name = qualifiedId()
+    val pin  = tablePin()
+    val as   =
+      scanner.lookAhead().token match
+        case WvletToken.AS =>
+          consume(WvletToken.AS)
+          Some(qualifiedId())
+        case _ =>
+          None
+    RestoreTable(name, pin, as, spanFrom(t))
+  }
 
   /**
     * Schema evolution with the query column operators, enclosed in a block:

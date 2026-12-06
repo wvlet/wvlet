@@ -620,6 +620,42 @@ object CatalogSemantics:
             store.setTable(id, Some(row.copy(properties = row.properties ++ props)))
             touch(id, files = false)
           }
+        case RestoreTable(t, name, at) =>
+          for
+            id <- resolve(t)
+            _  <- Either.cond(at >= 1 && at < seq, (), s"seq ${at} isn't committed")
+            p  <- store.past(at).table(id).toRight(s"table ${id} doesn't exist at seq ${at}")
+            cur = store.table(id)
+            _ <-
+              if cur.exists(_.name == name) then
+                Right(())
+              else
+                free(name)
+            // A dropped table's last row is the one before its drop, the table's last change
+            last <- cur
+              .orElse(store.change(id).flatMap(c => store.past(c.lastChangeSeq - 1).table(id)))
+              .toRight(s"table ${id} doesn't exist")
+          yield
+            // Schema versions only move forward, so an older schema comes back as a new version
+            val version =
+              if p.schemaVersion == last.schemaVersion then
+                last.schemaVersion
+              else
+                store.setColumns(id, last.schemaVersion + 1, store.past(at).schema(id))
+                last.schemaVersion + 1
+            cur.foreach(c => store.setName(c.name, None))
+            store.setName(name, Some(id))
+            store.setTable(
+              id,
+              Some(
+                p.copy(
+                  name = name,
+                  schemaVersion = version,
+                  nextColumnId = p.nextColumnId.max(last.nextColumnId)
+                )
+              )
+            )
+            touch(id, files = false)
     result.left.toOption
 
   end applyOp

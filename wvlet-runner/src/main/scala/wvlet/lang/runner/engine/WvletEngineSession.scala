@@ -1208,7 +1208,8 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
 
   end callProcedure
 
-  // `call set_retention(days: 30, versions: 3[, table: 't'])`: returns the policy as JSON
+  // `call set_retention(days: 30, versions: 3, dropped_days: 7[, table: 't'])`: returns the
+  // policy as JSON
   private def setRetention(w: LogWarehouse, c: CallTool)(using Context): String =
     val loc  = c.sourceLocation
     val args =
@@ -1220,7 +1221,10 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
             .getOrElse(
               throw StatusCode
                 .INVALID_ARGUMENT
-                .newException("set_retention takes named arguments: days, versions, table", loc)
+                .newException(
+                  "set_retention takes named arguments: days, versions, dropped_days, table",
+                  loc
+                )
             )
           val value =
             a.value match
@@ -1235,7 +1239,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
         .toMap
     args
       .keys
-      .find(k => !Set("days", "versions", "table").contains(k))
+      .find(k => !Set("days", "versions", "dropped_days", "table").contains(k))
       .foreach(k =>
         throw StatusCode.INVALID_ARGUMENT.newException(s"set_retention has no argument ${k}", loc)
       )
@@ -1250,12 +1254,24 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
       )
     val days     = number("days", _.toDoubleOption)
     val versions = number("versions", _.toIntOption)
-    if days.isEmpty && versions.isEmpty then
-      throw StatusCode.INVALID_ARGUMENT.newException("set_retention needs days or versions", loc)
+    val dropped  = number("dropped_days", _.toDoubleOption)
+    if days.isEmpty && versions.isEmpty && dropped.isEmpty then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException("set_retention needs days, versions, or dropped_days", loc)
+    if dropped.nonEmpty && args.contains("table") then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          "dropped_days is a policy of the database: call set_retention(dropped_days: N) " +
+            "without table",
+          loc
+        )
     val table = args.get("table").map(t => w.keyOf(t))
-    val p     = w.setRetention(table, days, versions)
+    val p     = w.setRetention(table, days, versions, dropped)
     val obj   =
       Seq("days" -> JSON.JSONDouble(p.days), "versions" -> JSON.JSONLong(p.versions)) ++
+        Option.when(table.isEmpty)("dropped_days" -> JSON.JSONDouble(p.droppedDays)) ++
         args.get("table").map(t => "table" -> JSON.JSONString(t))
     JSON.JSONObject(obj).toJSON
 
@@ -1334,6 +1350,28 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
       throw StatusCode.TABLE_ALREADY_EXISTS.newException(s"Table ${key} already exists")
     writer.forgetSpec(key)
     register(w.cloneTable(key, source, c.pin.map(w.seqOf)))
+
+  private def restoreTable(r: RestoreTable)(using Context): Unit =
+    val key    = tableKey(r.table.fullName)
+    val target = r.as.map(a => tableKey(a.fullName))
+    val w      = requireLog(key, "restore table")
+    target.foreach { t =>
+      if !logOf(t).exists(_ eq w) then
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(
+            s"${r.table.fullName} and ${t} must be in one database: a restore keeps the table's " +
+              "files",
+            r.sourceLocation
+          )
+    }
+    val (restored, freed) = w.restoreTable(key, r.pin.map(w.seqOf), target)
+    freed.foreach { k =>
+      engine.catalog.drop(k)
+      writer.forgetSpec(k)
+    }
+    writer.forgetSpec(restored.name)
+    register(restored)
 
   // ---- Branches of the connector's database ----
 
@@ -1605,6 +1643,9 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
         currentLog("create snapshot").createSnapshot(c.name.leafName)
       case c: CloneTable =>
         cloneTable(c)
+      case r: RestoreTable =>
+        outsideTransaction("restore table")
+        restoreTable(r)
       case c: CreateBranch =>
         val w = currentLog("create branch")
         w.catalog.createBranch(branchName(c.name), c.pin.map(w.seqOf))

@@ -20,6 +20,17 @@ another run keeps is never deleted, and each run's theorems hold for the union.
   older floor never need a file a newer floor deleted.
 - `keepPtrs` / `expire_keeps_ptr`: a partition set whose pointer no retained version holds live
   (an item not retired as a whole) can be deleted: no retained read opens it.
+
+Dropped tables (plans/2026-12-05-lstore-gc-and-undrop.md): a table dropped after its `d`-th
+operation is restored from the read at `d`, the version before the drop. While the drop is the
+latest of its name and younger than `dropped_days` (`protectedDrops`), the table's floor is at most
+`d` (`dropFloor`), whatever the branch floor.
+- `dropped_keeps` / `restore_after_expire`: expiry keeps every file of that read, so a restore
+  reads the same files as before the drop.
+- `dropFloor_mono`: when the protection ends, the table's floor moves forward, never back, so
+  `keep_mono` applies.
+- `protected_one_per_name`: at most one drop of each name is protected, so a name dropped and
+  re-created over and over keeps one dropped copy.
 -/
 import WvletFormal.LogCatalog.Roots
 
@@ -264,5 +275,55 @@ theorem expire_keeps_ptr (ops : List (Op α)) (f : Nat) (pins : List Nat) (N : N
         simp [attaches] at h
   · simp only [keepPtrs, List.mem_append, List.mem_flatMap]
     exact Or.inr ⟨N, hp, hl.1⟩
+
+/-! ### Dropped tables -/
+
+/-- The floor of a table dropped after operation `d`: the branch floor `f`, at most `d` while the
+drop is protected. -/
+def dropFloor (f d : Nat) (protect : Bool) : Nat := if protect then min f d else f
+
+theorem dropFloor_retained (f d : Nat) (pins : List Nat) : Retained (dropFloor f d true) pins d :=
+  Or.inl (Nat.min_le_right f d)
+
+/-- A protected dropped table keeps every file a read before its drop sees. -/
+theorem dropped_keeps (n : Nat) (ops : List (Op α)) (f d : Nat) (pins : List Nat) :
+    ∀ e ∈ runS [] n (ops.take d), e.1 ∈ keepIds n ops (dropFloor f d true) pins :=
+  expire_keeps n ops _ pins d (dropFloor_retained f d pins)
+
+/-- A restore re-adds the files of the read before the drop; every one survives expiry. -/
+theorem restore_after_expire (n : Nat) (ops : List (Op α)) (f d : Nat) (pins : List Nat) :
+    (runS [] n (ops.take d)).filter
+        (fun e => (keepIds n ops (dropFloor f d true) pins).contains e.1) =
+      runS [] n (ops.take d) :=
+  read_after_expire n ops _ pins d (dropFloor_retained f d pins)
+
+/-- A later branch floor never moves a dropped table's floor back, also when the protection ends. -/
+theorem dropFloor_mono (f1 f2 d : Nat) (p q : Bool) (h : f1 ≤ f2) (hpq : q = true → p = true) :
+    dropFloor f1 d p ≤ dropFloor f2 d q := by
+  cases p <;> cases q <;> simp_all [dropFloor] <;> omega
+
+/-- A drop: the table's name, its id, the version that dropped it, and the drop's time. -/
+structure Drop where
+  name : String
+  table : Nat
+  seq : Nat
+  time : Nat
+
+/-- Whether drop `y` comes no later than `x`: by version, then by table id within a version. -/
+def Drop.le (y x : Drop) : Bool := y.seq < x.seq || (y.seq == x.seq && y.table ≤ x.table)
+
+/-- The drops protected at time `now` with window `w`: the latest drop of each name, while recent. -/
+def protectedDrops (drops : List Drop) (now w : Nat) : List Drop :=
+  drops.filter fun x => decide (now < x.time + w) && drops.all fun y => y.name != x.name || y.le x
+
+/-- At most one drop of each name is protected. -/
+theorem protected_one_per_name (drops : List Drop) (now w : Nat) (x y : Drop)
+    (hx : x ∈ protectedDrops drops now w) (hy : y ∈ protectedDrops drops now w)
+    (hn : x.name = y.name) : x.seq = y.seq ∧ x.table = y.table := by
+  simp only [protectedDrops, List.mem_filter, Bool.and_eq_true, List.all_eq_true] at hx hy
+  have hyx := hx.2.2 y hy.1
+  have hxy := hy.2.2 x hx.1
+  simp [Drop.le, hn] at hyx hxy
+  omega
 
 end Wvlet.LogCatalog.Expiry

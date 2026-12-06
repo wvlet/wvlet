@@ -291,6 +291,13 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
         code(c) {
           group(wl("create table", expr(c.table), "clone", expr(c.source)) + pinDoc(c.pin))
         }
+      case r: RestoreTable =>
+        code(r) {
+          group(
+            wl("restore table", expr(r.table)) + pinDoc(r.pin) +
+              r.as.map(a => ws + wl("as", expr(a))).getOrElse(empty)
+          )
+        }
       case c: CreateBranch =>
         code(c) {
           group(wl("create branch", expr(c.name)) + pinDoc(c.pin))
