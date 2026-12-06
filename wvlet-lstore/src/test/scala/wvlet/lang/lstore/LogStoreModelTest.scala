@@ -179,6 +179,21 @@ class LogStoreModelTest extends UniTest:
       StatusCode.UNEXPECTED_STATE
   }
 
+  test("should not take a truncated batch after an unchecked root as the head") {
+    val mem = newStorage()
+    val a   = Node(mem, "a")
+    for i <- 1 to 8 do
+      a.committer.submit(tx(s"t${i}", Seq(put("k", i.toLong))))
+    // Truncation deleted 3 to 6, but this opener starts from an older root at 2 whose batch time
+    // it doesn't know, as when the latest root can't be read
+    (3 to 6).foreach(i => mem.delete(LogStorage.logPath(i)))
+    val b = Node(mem, "b")
+    b.state.adopt(2, Long.MinValue)(())
+    val e = intercept[WvletLangException](b.follower.catchUpProbing())
+    e.statusCode shouldBe StatusCode.UNEXPECTED_STATE
+    e.getMessage shouldContain "truncated"
+  }
+
   test("should open and catch up a recent log without listing") {
     val mem     = newStorage()
     var lists   = 0

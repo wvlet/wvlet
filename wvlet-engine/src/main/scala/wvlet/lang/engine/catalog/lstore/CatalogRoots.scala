@@ -206,7 +206,8 @@ object CatalogRoots extends LogSupport:
       maxSeq: Long
   ): Option[(CatalogRoot, Option[LoadedState])] =
     val load = (r: CatalogRoot) => r.full.map(CatalogSegments.load(_, database))
-    LogRootCodec.hint(storage).filter(_ <= maxSeq) match
+    // Only for the latest root: below a bound, the hint may name an older root than the bound's
+    LogRootCodec.hint(storage).filter(_ => maxSeq == Long.MaxValue) match
       // No root yet: replay from the start, while the log still starts at 1
       case Some(0L) if storage.read(LogStorage.logPath(1)).isDefined =>
         None

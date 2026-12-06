@@ -52,7 +52,7 @@ case class Orphans(files: Int = 0, bytes: Long = 0L, staging: Int = 0, branches:
   */
 object CatalogOrphans extends LogSupport:
   /** Longer than any write or transaction block */
-  val DefaultGraceMillis: Long = 3L * 24 * 3600 * 1000
+  val DefaultGraceMillis: Long = LogStorage.GraceMillis
 
   // Marks a dropped branch's folder; the folder goes once the mark is older than the grace period
   private val droppedMark = "dropped"

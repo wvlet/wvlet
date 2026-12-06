@@ -108,6 +108,9 @@ class Follower(
     val read   = readAll.getOrElse((ps: Seq[String]) => ps.map(storage.read))
     var window = 4.min(maxWindow).max(1)
     var done   = false
+    // The start may be a root the opener couldn't check against truncation (an older one, when the
+    // latest can't be read), so only a recent batch or a listing of its own tells the head
+    listedAt = None
     // Without a root the log must start at 1; only a listing tells an empty log from a truncated one
     var fromStart = state.appliedSeq == 0
     while !done do
@@ -115,18 +118,17 @@ class Follower(
       val found = read((1 to window).map(i => LogStorage.logPath(from + i)))
       val n     = found.takeWhile(_.isDefined).size
       if fromStart && n == 0 then
-        storage
-          .list("log/", None, 1)
-          .filter(LogStorage.isLogPath)
-          .headOption
-          .foreach(p =>
+        val now = clock()
+        storage.list("log/", None, 1).filter(LogStorage.isLogPath).headOption match
+          case Some(p) =>
             throw StatusCode
               .CORRUPTED_LOG_RECORD
               .newException(
                 s"The log has no batch 1 before ${p}: the log was truncated, and no root at or " +
                   s"after version ${LogStorage.seqOf(p) - 1} was adopted"
               )
-          )
+          case None =>
+            listedAt = Some(now)
       fromStart = false
       if found.drop(n).exists(_.isDefined) then
         throw StatusCode
