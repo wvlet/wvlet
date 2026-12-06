@@ -1050,6 +1050,32 @@ case class Concat(left: Relation, right: Relation, span: Span) extends SetOperat
 case class Dedup(child: Relation, span: Span) extends FilteringRelation:
   override def toString = s"Dedup(${child})"
 
+/**
+  * `connected_components(src, dst)`: the connected components of the undirected graph whose edges
+  * are the (src, dst) rows of the child, as one (node, component) row per node, where component is
+  * the smallest node of the node's component. Rows with a NULL endpoint are dropped, so a node
+  * without edges appears only through a self edge (node, node)
+  */
+case class ConnectedComponents(child: Relation, src: Expression, dst: Expression, span: Span)
+    extends UnaryRelation:
+  override def toString = s"ConnectedComponents(${src}, ${dst}, ${child})"
+
+  // A def: the key type is known only after the typer types src
+  override def relationType: RelationType = ProjectedType(
+    Name.typeName(ConnectedComponents.name),
+    List(
+      NamedType(Name.termName(ConnectedComponents.nodeColumn), src.dataType),
+      NamedType(Name.termName(ConnectedComponents.componentColumn), src.dataType)
+    ),
+    child.relationType
+  )
+
+object ConnectedComponents:
+  /** The name of the operator, which a partial query of the same name shadows */
+  val name: String            = "connected_components"
+  val nodeColumn: String      = "node"
+  val componentColumn: String = "component"
+
 case class Intersect(left: Relation, right: Relation, isDistinct: Boolean, span: Span)
     extends SetOperation:
   override def toSQLOp: String =

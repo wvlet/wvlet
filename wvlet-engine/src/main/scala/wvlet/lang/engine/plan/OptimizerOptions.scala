@@ -182,6 +182,14 @@ enum Optimization(val name: String):
     */
   case RoundUnwrappedLiterals extends Optimization("round_unwrapped_literals")
 
+  /**
+    * `connected_components` runs a union-find over the dictionary-encoded nodes, linking the larger
+    * root under the smaller one: one pass over the edges. Off, the same operator propagates the
+    * smallest label along the edges until no label changes, which takes O(diameter) passes
+    * ([[wvlet.lang.engine.exec.ConnectedComponentsOp]])
+    */
+  case UnionFindComponents extends Optimization("union_find_components")
+
   // --- Logical passes over the runtime plan (`Optimizer`) --------------------------------------
 
   /** `(a and b) or (a and c)` => `a and (b or c)` */

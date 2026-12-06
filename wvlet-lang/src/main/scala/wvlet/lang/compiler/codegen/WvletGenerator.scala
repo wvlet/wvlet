@@ -697,6 +697,11 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
           code(p) {
             text("|") + ws + partialQueryCall
           }
+      case c: ConnectedComponents =>
+        relation(c.child) /
+          code(c) {
+            text("|") + ws + text(ConnectedComponents.name) + paren(cl(expr(c.src), expr(c.dst)))
+          }
       case s: Show =>
         code(s) {
           wl("show", s.showType.toString, s.inExpr.map(x => wl("in", expr(x))))

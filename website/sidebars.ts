@@ -35,6 +35,7 @@ const sidebars: SidebarsConfig = {
         'syntax/window',
         'syntax/asof-join',
         'syntax/unnest',
+        'syntax/connected-components',
         'syntax/test-syntax',
         'syntax/stdlib',
         'syntax/stdlib-reference',

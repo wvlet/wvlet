@@ -88,6 +88,7 @@ Keywords are lower-case. Each operator takes the output of the previous line as 
 | `sample` | Random sample | `sample 1000` |
 | `sample rendezvous (p%) by keys` | Sample n% of the key values (all their rows), the same keys in every relation; for joins and differential privacy | `sample rendezvous (10%) by user_id` |
 | `sample rendezvous (k) by keys` | At most k rows per key value, chosen by a seeded row hash (user-contribution bounding; wvlet engine only) | `sample rendezvous (3) by user_id` |
+| `connected_components(src, dst)` | Group linked ids: one `(node, component)` row per node of the undirected graph of the edge rows, `component` being its component's smallest node; rows with a NULL endpoint are dropped, so list a lone id as `(id, id)`; wvlet engine and DuckDB (Trino, Snowflake, Hive fail at compile time) | `from links \| connected_components(email, device)` |
 | `join` / `left join` | Join another relation | `join customers on orders.customer_id = customers.id` |
 | `concat` | Union all rows of another query | `concat { from archived_orders }` |
 | `with` | Name a subquery | `with paid as { from orders where status = 'paid' }` |
