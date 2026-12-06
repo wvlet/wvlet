@@ -74,6 +74,15 @@ class CdpGenStats(params: CdpGenParams):
   var updates: Long           = 0
   var lateUpdates: Long       = 0
   var outOfOrderUpdates: Long = 0
+  var bots: Long              = 0
+  var botEvents: Long         = 0
+  var overtaking: Long        = 0
+  var skewedAccepted: Long    = 0
+  var overDay: Long           = 0
+  var appPrimaryMobile: Long  = 0
+  var appPrimaryOptIns: Long  = 0
+  var webPrimaryMobile: Long  = 0
+  var webPrimaryOptIns: Long  = 0
 
   /** Sealed deliveries per tick of each interval in [[TickIntervals]], over the horizon */
   val ticks: Map[Long, Array[Long]] =
@@ -134,11 +143,24 @@ class CdpGenStats(params: CdpGenParams):
     if opened then
       pushOpens += 1
 
-  def addPushConsent(hasMobile: Boolean, optIn: Boolean): Unit =
+  def addPushConsent(hasMobile: Boolean, appPrimary: Boolean, optIn: Boolean): Unit =
     if hasMobile then
       knownWithMobile += 1
+      if appPrimary then
+        appPrimaryMobile += 1
+      else
+        webPrimaryMobile += 1
       if optIn then
         pushOptIns += 1
+        if appPrimary then
+          appPrimaryOptIns += 1
+        else
+          webPrimaryOptIns += 1
+
+  def addBot(events: Int): Unit =
+    bots += 1
+    botEvents += events
+    behavioural += events
 
   /** The identity conflicts of a known customer */
   def addConflicts(
@@ -185,8 +207,19 @@ class CdpGenStats(params: CdpGenParams):
         latest = math.max(latest, u.updatedSec)
       }
 
-  /** The first delivery of an event that arrives in the stream */
-  def addAccepted(eventSec: Long, firstAt: Long, batched: Boolean): Unit =
+  /**
+    * The first delivery of an event that arrives in the stream. Delays count from the event's true
+    * time, lateness from its recorded time (a skewed device clock moves it). `overtakes` is an
+    * event delivered before an earlier event of its session
+    */
+  def addAccepted(
+      eventSec: Long,
+      recordedSec: Long,
+      firstAt: Long,
+      batched: Boolean,
+      overtakes: Boolean,
+      skewed: Boolean
+  ): Unit =
     streamAccepted += 1
     val delay = firstAt - eventSec
     if delay < 60 then
@@ -195,15 +228,23 @@ class CdpGenStats(params: CdpGenParams):
       withinHalfHour += 1
     if delay > 3600 then
       overHour += 1
+    if delay > 86400 then
+      overDay += 1
     if batched then
       batchedAccepted += 1
+    if overtakes then
+      overtaking += 1
+    if skewed then
+      skewedAccepted += 1
     if firstAt <= horizonEnd then
       acceptedInHorizon += 1
       TickIntervals.foreach { i =>
         val prevCutoff = origin + (firstAt - origin - 1) / i * i
-        if eventSec <= prevCutoff then
+        if recordedSec <= prevCutoff then
           late(i) += 1
       }
+
+  end addAccepted
 
   /** A delivery after the origin: a first delivery or a retry */
   def addDelivery(at: Long): Unit =
@@ -259,6 +300,15 @@ class CdpGenStats(params: CdpGenParams):
     updates += o.updates
     lateUpdates += o.lateUpdates
     outOfOrderUpdates += o.outOfOrderUpdates
+    bots += o.bots
+    botEvents += o.botEvents
+    overtaking += o.overtaking
+    skewedAccepted += o.skewedAccepted
+    overDay += o.overDay
+    appPrimaryMobile += o.appPrimaryMobile
+    appPrimaryOptIns += o.appPrimaryOptIns
+    webPrimaryMobile += o.webPrimaryMobile
+    webPrimaryOptIns += o.webPrimaryOptIns
     TickIntervals.foreach { i =>
       val a = ticks(i)
       val b = o.ticks(i)
@@ -274,7 +324,7 @@ class CdpGenStats(params: CdpGenParams):
     else
       a.toDouble / b
 
-  /** The share of behavioural events of the most active tenth of people */
+  /** The share of people's behavioural events (bots aside) of the most active tenth of people */
   def top10EventShare: Double =
     var left  = math.max(1L, people / 10)
     var taken = 0L
@@ -286,7 +336,7 @@ class CdpGenStats(params: CdpGenParams):
         taken += k * events
         left -= k
       }
-    ratio(taken, behavioural)
+    ratio(taken, behavioural - botEvents)
 
   def emptyTickShare(intervalSec: Long): Double =
     val t = ticks(intervalSec)
@@ -334,7 +384,14 @@ class CdpGenStats(params: CdpGenParams):
       (CdpGen.HistoryDays + params.horizonDays),
     "attribute_updates_per_customer_week" -> ratio(updates, knownPeople) * 7 / params.horizonDays,
     "attribute_update_late_share"         -> ratio(lateUpdates, updates),
-    "attribute_update_out_of_order_share" -> ratio(outOfOrderUpdates, updates)
+    "attribute_update_out_of_order_share" -> ratio(outOfOrderUpdates, updates),
+    "delay_over_1d_share"                 -> ratio(overDay, streamAccepted),
+    "arrival_out_of_order_share"          -> ratio(overtaking, streamAccepted),
+    "skewed_event_share"                  -> ratio(skewedAccepted, streamAccepted),
+    "bot_share"                           -> ratio(bots, people),
+    "bot_event_share"                     -> ratio(botEvents, behavioural),
+    "push_opt_in_rate_app_primary"        -> ratio(appPrimaryOptIns, appPrimaryMobile),
+    "push_opt_in_rate_web_primary"        -> ratio(webPrimaryOptIns, webPrimaryMobile)
   )
 
 end CdpGenStats
@@ -401,7 +458,12 @@ object CdpGenTargets:
     CdpGenTarget("junk_phone_share", 0.01, 0.006, assumption),
     CdpGenTarget("cookie_churns_per_web_device_month", 1.0, 0.1, assumption),
     CdpGenTarget("attribute_updates_per_customer_week", 0.065, 0.012, assumption),
-    CdpGenTarget("attribute_update_late_share", 0.16, 0.05, assumption)
+    CdpGenTarget("attribute_update_late_share", 0.16, 0.05, assumption),
+    CdpGenTarget("delay_over_1d_share", 0.001, 0.0009, s"${assumption}; the late tail"),
+    CdpGenTarget("skewed_event_share", 0.025, 0.015, s"${assumption}; device clock skew"),
+    CdpGenTarget("bot_event_share", 0.05, 0.035, s"${assumption}; crawler traffic"),
+    CdpGenTarget("push_opt_in_rate_app_primary", 0.55, 0.05, s"${assumption}; ${airship}"),
+    CdpGenTarget("push_opt_in_rate_web_primary", 0.30, 0.06, assumption)
   )
 
   /** The scale the targets are checked at: 10K people, generated in memory */
