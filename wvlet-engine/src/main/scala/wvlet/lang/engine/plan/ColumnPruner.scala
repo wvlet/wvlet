@@ -190,7 +190,8 @@ object ColumnPruner:
             VExprs.remap(c.src, m),
             VExprs.remap(c.dst, m),
             c.unionFind,
-            c.schema
+            c.schema,
+            c.parallel
           )
         )
 

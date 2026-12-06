@@ -368,13 +368,15 @@ enum RuntimePlan:
     * The connected components of the undirected graph of the `child` rows with non-NULL endpoints
     * `src` and `dst` (of one type): one row per node, with the node and the smallest node of its
     * component (`columns`). With `unionFind`, computed by a union-find, otherwise by min-label
-    * propagation ([[wvlet.lang.engine.exec.ConnectedComponentsOp]])
+    * propagation; with `parallel`, the node ids are computed in parallel
+    * ([[wvlet.lang.engine.exec.ConnectedComponentsOp]])
     */
   case Components(
       child: RuntimePlan,
       src: BExpr,
       dst: BExpr,
       unionFind: Boolean,
+      parallel: Boolean,
       columns: IndexedSeq[Column]
   )
 
@@ -437,7 +439,7 @@ enum RuntimePlan:
         child.output
       case Sample(child, _) =>
         child.output
-      case Components(_, _, _, _, columns) =>
+      case Components(_, _, _, _, _, columns) =>
         columns
       case Window(child, _, columns) =>
         child.output ++ columns
@@ -477,7 +479,7 @@ enum RuntimePlan:
         Seq(child)
       case Sample(child, _) =>
         Seq(child)
-      case Components(child, _, _, _, _) =>
+      case Components(child, _, _, _, _, _) =>
         Seq(child)
       case Window(child, _, _) =>
         Seq(child)
@@ -619,7 +621,7 @@ enum RuntimePlan:
         s"Sample(${p}%)"
       case Sample(_, SampleSize.Rows(n, _)) =>
         s"Sample(${n} rows)"
-      case Components(_, src, dst, _, _) =>
+      case Components(_, src, dst, _, _, _) =>
         s"ConnectedComponents(${src}, ${dst})"
       case Window(_, calls, _) =>
         s"Window(${calls.mkString(", ")})"

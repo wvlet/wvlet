@@ -91,8 +91,8 @@ object PlanValidator:
           Seq(left, right).foreach(i => checkWidth(b, "SetOp", i, columns))
         case Sample(_, SampleSize.Rows(n, _)) if n < 0 =>
           b += s"Sample(${n} rows) is negative"
-        case Distinct(_) | Sample(_, _)              =>
-        case Components(child, src, dst, _, columns) =>
+        case Distinct(_) | Sample(_, _)                 =>
+        case Components(child, src, dst, _, _, columns) =>
           if columns.size != 2 || columns.exists(_.ptype != src.ptype) then
             b += s"ConnectedComponents columns ${columns.mkString(", ")} differ from its keys"
           checkExprs(b, "ConnectedComponents", Seq(src, dst), child.output)

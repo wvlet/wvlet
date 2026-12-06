@@ -262,6 +262,7 @@ class RuntimeBinder(planner: Planner):
       BExpr.of(src, in.output),
       BExpr.of(dst, in.output),
       planner.enabled(Optimization.UnionFindComponents),
+      planner.enabled(Optimization.ParallelConnectedComponents),
       columns
     )
 

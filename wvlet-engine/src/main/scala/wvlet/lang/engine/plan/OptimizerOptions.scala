@@ -190,6 +190,14 @@ enum Optimization(val name: String):
     */
   case UnionFindComponents extends Optimization("union_find_components")
 
+  /**
+    * `connected_components` encodes its nodes as dense ids in key order with tasks over hash
+    * partitions of the keys: each partition builds its own dictionary and sorts its keys, and a
+    * merge of the sorted partitions, cut into ranges, ranks them. Off, one dictionary and one sort
+    * of every key run on the calling thread ([[wvlet.lang.engine.exec.ParallelComponentIds]])
+    */
+  case ParallelConnectedComponents extends Optimization("parallel_connected_components")
+
   // --- Logical passes over the runtime plan (`Optimizer`) --------------------------------------
 
   /** `(a and b) or (a and c)` => `a and (b or c)` */

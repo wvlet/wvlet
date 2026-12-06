@@ -61,6 +61,7 @@ class OptimizerOptionsTest extends UniTest:
         "unwrap_casts",
         "round_unwrapped_literals",
         "union_find_components",
+        "parallel_connected_components",
         "factor_or",
         "push_down_filters",
         "join_key_filters",
