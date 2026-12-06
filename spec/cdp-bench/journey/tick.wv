@@ -1,0 +1,243 @@
+-- The journey tick of strategy B, in the production shape: every journey defined as data
+-- (journey_defs, journey_stages, journey_steps, journey_branches) is evaluated at the cutoff. State
+-- is one row per journey, customer, and node ('journey', 'stage:<s>', 'step:<s>',
+-- 'milestone:<s>') with entered and left times (-1 while unset) and an outcome. Evaluations run in
+-- the production order: goal, milestones, re-entry, stage assignment (entry), exits, then steps.
+-- Each reads the previous tick's state, so a customer moves at most one step per tick, and an
+-- earlier evaluation claims a customer from the later ones. The candidates merge keeping the
+-- earliest time per node. Re-entry and jumps move a customer's earlier rows to the history table.
+-- The epoch's erased customers lose their state, history, and actions first.
+flow cdp_journey_tick(epoch: int, cutoff: long) = {
+  stage erasing = from cdp.main.batch_erasures
+  stage prior = from cdp.main.journey_tick_state as s
+    | left join erasing as x on s.customer_id = x.customer_id
+    | where x.customer_id is null
+    | select s.journey, s.customer_id, s.node, s.entered_sec, s.left_sec, s.outcome
+  stage prior_history = from cdp.main.journey_tick_history as h
+    | left join erasing as x on h.customer_id = x.customer_id
+    | where x.customer_id is null
+    | select h.epoch, h.journey, h.customer_id, h.kind, h.node, h.entered_sec, h.left_sec,
+        h.outcome
+  stage prior_actions = from cdp.main.journey_tick_actions as a
+    | left join erasing as x on a.customer_id = x.customer_id
+    | where x.customer_id is null
+    | select a.epoch, a.journey, a.customer_id, a.step, a.action
+  -- Each customer's journey row with its current profile
+  stage journeys = from prior as p
+    | left join cdp.main.identity_map as m on m.node = 'c:' + p.customer_id
+    | where p.node = 'journey'
+    | select p.journey, p.customer_id, m.component_id as profile_id, p.entered_sec, p.left_sec
+  stage active = from journeys
+    | where left_sec = -1
+  -- Customers of each journey's entry audience, by the profile's customer id
+  stage entry_customers = from cdp.main.audience_members as a
+    | join cdp.main.journey_defs as d on a.audience = d.entry_audience
+    | join cdp.main.profiles as p on a.profile_id = p.profile_id
+    | where p.customer_id is not null
+    | select distinct d.journey, p.customer_id, p.profile_id
+  -- 1. Goal: an active customer whose profile is in the goal audience leaves the journey
+  stage goal_hits = from active as j
+    | join cdp.main.journey_defs as d on j.journey = d.journey
+    | join cdp.main.audience_members as a
+      on a.audience = d.goal_audience and a.profile_id = j.profile_id
+    | select distinct j.journey, j.customer_id, 'goal' as outcome
+  -- The open stage of each active customer
+  stage open_stages = from prior as o
+    | join cdp.main.journey_stages as g on o.journey = g.journey and o.node = 'stage:' + g.stage
+    | join active as j on o.journey = j.journey and o.customer_id = j.customer_id
+    | where o.left_sec = -1
+    | select o.journey, o.customer_id, j.profile_id, g.stage, g.exit_audience,
+        g.milestone_audience
+  -- 2. Milestones: the first tick at which the profile is in its open stage's milestone audience
+  -- (not for a customer that jumps out of the stage in this tick)
+  stage milestone_rows = from open_stages as s
+    | join cdp.main.audience_members as a
+      on a.audience = s.milestone_audience and a.profile_id = s.profile_id
+    | left join jumps as j on s.journey = j.journey and s.customer_id = j.customer_id
+    | where j.customer_id is null
+    | select s.journey, s.customer_id, 'milestone:' + s.stage as node, cutoff as entered_sec,
+        cutoff as left_sec, '' as outcome
+  -- 3. Re-entry: a customer that left a journey with re-entry after exit, in its entry audience
+  -- again after the re-entry wait
+  stage reentry_candidates = from journeys as j
+    | join cdp.main.journey_defs as d on j.journey = d.journey
+    | join entry_customers as e on j.journey = e.journey and j.customer_id = e.customer_id
+    | where d.reentry = 'after_exit' and j.left_sec >= 0
+      and j.left_sec <= cutoff - d.reentry_wait_sec
+    | select distinct j.journey, j.customer_id, j.profile_id
+  -- ... unless another customer of its profile is in the journey (a merged person runs it once)
+  stage reentrants = from reentry_candidates as r
+    | left join journeys as o
+      on r.journey = o.journey and r.profile_id = o.profile_id and r.customer_id != o.customer_id
+    | where o.customer_id is null
+    | select r.journey, r.customer_id
+  -- 4. Stage assignment: an entry customer whose profile has no customer in the journey (a
+  -- re-entrant's earlier rows don't count) enters the first stage and its first step
+  stage blocked = from journeys as j
+    | left join reentrants as r on j.journey = r.journey and j.customer_id = r.customer_id
+    | where r.customer_id is null
+    | select distinct j.journey, j.profile_id
+  stage entrants = from entry_customers as e
+    | left join blocked as b on e.journey = b.journey and e.profile_id = b.profile_id
+    | join cdp.main.journey_stages as g on e.journey = g.journey
+    | join cdp.main.journey_steps as st on g.journey = st.journey and g.first_step = st.step
+    | where b.profile_id is null and g.stage_order = 0
+    | select e.journey, e.customer_id, g.stage, st.step, st.kind, st.action
+  -- 5. Exits: an active customer not at its goal whose profile is in its stage's exit audience
+  stage exit_hits = from open_stages as s
+    | join cdp.main.audience_members as a
+      on a.audience = s.exit_audience and a.profile_id = s.profile_id
+    | left join goal_hits as g on s.journey = g.journey and s.customer_id = g.customer_id
+    | where g.customer_id is null
+    | select distinct s.journey, s.customer_id, 'exit' as outcome
+  stage claimed = merge goal_hits, exit_hits
+  -- 6. Steps: each unclaimed active customer's open step, if it is ready to move
+  stage open_steps = from prior as o
+    | join cdp.main.journey_steps as st on o.journey = st.journey and o.node = 'step:' + st.step
+    | join active as j on o.journey = j.journey and o.customer_id = j.customer_id
+    | left join claimed as c on o.journey = c.journey and o.customer_id = c.customer_id
+    | where o.left_sec = -1 and c.customer_id is null
+    | select o.journey, o.customer_id, j.profile_id, j.entered_sec as journey_sec, st.stage,
+        st.step, st.kind, o.entered_sec, st.wait_sec, st.until_sec, st.ab_mode, st.period_sec,
+        st.target_stage
+  stage ready = from open_steps
+    | where (kind = 'wait_duration' and entered_sec <= cutoff - wait_sec)
+      or (kind = 'wait_date' and until_sec <= cutoff) or kind = 'decision' or kind = 'ab'
+      or kind = 'activation'
+  -- A/B buckets: a stable hash of the salt, customer, and step into 100 buckets; re-entry mode
+  -- adds the journey entry time, periodic mode the start of the tick's period
+  stage buckets = from ready as r
+    | join cdp.main.journey_defs as d on r.journey = d.journey
+    | where r.kind = 'ab'
+    | select r.journey, r.customer_id, r.step,
+        d.salt + ':' + r.customer_id + ':' + r.step as sticky_key,
+        if r.ab_mode = 'reentry' then ':' + r.journey_sec.to_string
+          else if r.ab_mode = 'periodic' then ':' + (cutoff - cutoff % r.period_sec).to_string
+          else '' as mode_key
+    | select journey, customer_id, step, hash(sticky_key + mode_key) % 100 as bucket
+  -- Each ready step's first matching branch: always, an audience, a profile flag, a milestone of
+  -- the journey reached before this tick, or an A/B bucket range
+  stage branch_matches = from ready as r
+    | join cdp.main.journey_branches as b on r.journey = b.journey and r.step = b.step
+    | left join cdp.main.audience_members as a
+      on b.cond_kind = 'audience' and a.audience = b.cond and a.profile_id = r.profile_id
+    | left join cdp.main.profiles as p on b.cond_kind = 'flag' and p.profile_id = r.profile_id
+    | left join prior as m
+      on b.cond_kind = 'milestone' and m.journey = r.journey and m.customer_id = r.customer_id
+        and m.node = 'milestone:' + b.cond
+    | left join buckets as k
+      on b.cond_kind = 'bucket' and k.journey = r.journey and k.customer_id = r.customer_id
+        and k.step = r.step
+    | where b.cond_kind = 'always' or a.profile_id is not null
+      or (b.cond = 'push_opt_in' and p.push_opt_in = true)
+      or (b.cond = 'email_opt_in' and p.email_opt_in = true) or m.customer_id is not null
+      or (k.bucket >= b.bucket_lo and k.bucket < b.bucket_hi)
+    | select r.journey, r.customer_id, r.step, b.branch_order
+    | group by journey, customer_id, step
+    | agg branch_order.min as branch_order
+  stage moves = from ready as r
+    | join branch_matches as f
+      on r.journey = f.journey and r.customer_id = f.customer_id and r.step = f.step
+    | join cdp.main.journey_branches as b
+      on r.journey = b.journey and r.step = b.step and f.branch_order = b.branch_order
+    | join cdp.main.journey_steps as n on b.journey = n.journey and b.next_step = n.step
+    | select r.journey, r.customer_id, r.journey_sec, r.stage, r.step, r.entered_sec,
+        n.step as next_step, n.kind as next_kind, n.action as next_action
+  -- Jumps: a customer in a jump step moves to the target stage's first step; its stage, step,
+  -- and milestone rows go to the history first
+  stage jumps = from open_steps as o
+    | join cdp.main.journey_stages as g on o.journey = g.journey and o.target_stage = g.stage
+    | join cdp.main.journey_steps as n on g.journey = n.journey and g.first_step = n.step
+    | where o.kind = 'jump'
+    | select o.journey, o.customer_id, g.stage, n.step, n.kind, n.action
+  -- Candidate rows of every evaluation
+  stage closing = from prior as o
+    | join claimed as c on o.journey = c.journey and o.customer_id = c.customer_id
+    | where o.left_sec = -1
+    | select o.journey, o.customer_id, o.node, o.entered_sec, cutoff as left_sec,
+        if o.node = 'journey' then c.outcome else '' as outcome
+  stage entry_rows = from entrants
+    | select journey, customer_id, 'journey' as node, cutoff as entered_sec, -1 as left_sec,
+        '' as outcome
+    concat {
+      from entrants
+      | select journey, customer_id, 'stage:' + stage as node, cutoff as entered_sec,
+          -1 as left_sec, '' as outcome
+    }
+    concat {
+      from entrants
+      | select journey, customer_id, 'step:' + step as node, cutoff as entered_sec,
+          -1 as left_sec, '' as outcome
+    }
+  stage move_rows = from moves
+    | select journey, customer_id, 'step:' + step as node, entered_sec, cutoff as left_sec,
+        '' as outcome
+    concat {
+      from moves
+      | select journey, customer_id, 'step:' + next_step as node, cutoff as entered_sec,
+          if next_kind = 'end' then cutoff else -1 as left_sec, '' as outcome
+    }
+    concat {
+      from moves
+      | where next_kind = 'end'
+      | select journey, customer_id, 'stage:' + stage as node, -1 as entered_sec,
+          cutoff as left_sec, '' as outcome
+    }
+    concat {
+      from moves
+      | where next_kind = 'end'
+      | select journey, customer_id, 'journey' as node, journey_sec as entered_sec,
+          cutoff as left_sec, next_step as outcome
+    }
+  stage jump_rows = from jumps
+    | select journey, customer_id, 'stage:' + stage as node, cutoff as entered_sec,
+        -1 as left_sec, '' as outcome
+    concat {
+      from jumps
+      | select journey, customer_id, 'step:' + step as node, cutoff as entered_sec,
+          -1 as left_sec, '' as outcome
+    }
+  -- Rows that move to the history: every row of a re-entrant, and a jumper's rows but its
+  -- journey row
+  stage archived = from prior as p
+    | left join reentrants as r on p.journey = r.journey and p.customer_id = r.customer_id
+    | left join jumps as j on p.journey = j.journey and p.customer_id = j.customer_id
+    | where r.customer_id is not null or (j.customer_id is not null and p.node != 'journey')
+    | select p.journey, p.customer_id, p.node, p.entered_sec,
+        if r.customer_id is null and p.left_sec = -1 then cutoff else p.left_sec as left_sec,
+        p.outcome, if r.customer_id is null then 'jump' else 'reentry' as kind
+  stage kept = from prior as p
+    | left join archived as a
+      on p.journey = a.journey and p.customer_id = a.customer_id and p.node = a.node
+    | where a.customer_id is null
+    | select p.journey, p.customer_id, p.node, p.entered_sec, p.left_sec, p.outcome
+  -- The earliest-time merge: per node, the earliest set entry and left times
+  stage next_state = merge kept, closing, milestone_rows, entry_rows, move_rows, jump_rows
+    | select journey, customer_id, node, if entered_sec = -1 then null else entered_sec as e,
+        if left_sec = -1 then null else left_sec as l, outcome
+    | group by journey, customer_id, node
+    | agg e.min as e, l.min as l, outcome.max as outcome
+    | select journey, customer_id, node, if e is null then -1 else e as entered_sec,
+        if l is null then -1 else l as left_sec, outcome
+  stage new_history = from archived
+    | select epoch as epoch, journey, customer_id, kind, node, entered_sec, left_sec, outcome
+  stage next_history = merge prior_history, new_history
+  -- An activation step records its action when a customer enters it
+  stage new_actions = from entrants
+    | where kind = 'activation'
+    | select epoch as epoch, journey, customer_id, step, action
+    concat {
+      from moves
+      | where next_kind = 'activation'
+      | select epoch as epoch, journey, customer_id, next_step as step, next_action as action
+    }
+    concat {
+      from jumps
+      | where kind = 'activation'
+      | select epoch as epoch, journey, customer_id, step, action
+    }
+  stage next_actions = merge prior_actions, new_actions
+  stage publish_state = from next_state save to cdp.main.journey_tick_state
+  stage publish_history = from next_history save to cdp.main.journey_tick_history
+  stage publish_actions = from next_actions save to cdp.main.journey_tick_actions
+}
