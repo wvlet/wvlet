@@ -1,0 +1,48 @@
+-- The reminder journey consumes the committed prepared input of one epoch (logical cutoff
+-- `cutoff`). Stage 1 waits wait_sec after entry, and every epoch records the first cutoff after
+-- entry at which the customer's profile was in the goal audience (goal_sec, -1 until then). When
+-- the wait expires, stage 2 branches: a customer that reached the goal converts, otherwise it is
+-- reminded once (a mock activation intent). Customers enter once; leaving the entry audience
+-- doesn't remove a customer from the journey. A customer whose profile already has a customer in
+-- the journey doesn't enter, so a merged person runs the journey once. The epoch's erased
+-- customers lose their state and intents first.
+flow cdp_journey(epoch: int, cutoff: long, wait_sec: long) = {
+  stage erasing = from cdp.main.batch_erasures
+  stage prior = from cdp.main.journey_state as s
+    | left join erasing as x on s.customer_id = x.customer_id
+    | where x.customer_id is null
+    | select s.customer_id, s.state, s.entered_sec, s.wait_until_sec, s.exited_sec, s.goal_sec
+  stage prior_intents = from cdp.main.intents as i
+    | left join erasing as x on i.customer_id = x.customer_id
+    | where x.customer_id is null
+    | select i.epoch, i.customer_id, i.action
+  stage goals = from cdp_journey_goals('reminder')
+  stage checked = from prior as p
+    | left join cdp.main.identity_map as m on m.node = 'c:' + p.customer_id
+    | left join goals as g on m.component_id = g.profile_id
+    | select p.customer_id, p.state, p.entered_sec, p.wait_until_sec, p.exited_sec,
+        if p.state = 'waiting' and p.goal_sec = -1 and g.profile_id is not null then cutoff
+          else p.goal_sec as goal_sec
+  stage due = from checked
+    | where state = 'waiting' and wait_until_sec <= cutoff
+  stage advanced = from due
+    | select customer_id, if goal_sec = -1 then 'reminded' else 'converted' as state,
+        entered_sec, wait_until_sec, cutoff as exited_sec, goal_sec
+  stage kept = from checked
+    | where not (state = 'waiting' and wait_until_sec <= cutoff)
+  stage prior_profiles = from prior as p
+    | join cdp.main.identity_map as m on m.node = 'c:' + p.customer_id
+    | select distinct m.component_id as profile_id
+  stage entered = from cdp_journey_entries('reminder') as c
+    | left join prior_profiles as j on c.profile_id = j.profile_id
+    | where j.profile_id is null
+    | select c.customer_id, 'waiting' as state, cutoff as entered_sec,
+        cutoff + wait_sec as wait_until_sec, -1 as exited_sec, -1 as goal_sec
+  stage next_state = merge kept, advanced, entered
+  stage new_intents = from advanced
+    | where state = 'reminded'
+    | select epoch as epoch, customer_id, 'reminder' as action
+  stage next_intents = merge prior_intents, new_intents
+  stage publish_state = from next_state save to cdp.main.journey_state
+  stage publish_intents = from next_intents save to cdp.main.intents
+}

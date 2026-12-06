@@ -1,0 +1,41 @@
+-- L0 (and the initial map of L1): components of the whole graph at the cutoff
+flow cdp_identity_full = {
+  stage nodes = from cdp_identity_nodes
+  stage edges = from cdp_identity_edges
+  stage label0 = from nodes
+    | select node, node as label
+  stage cand1 = from edges as e
+    | join label0 as l on e.dst = l.node
+    | select e.src as node, l.label
+  stage label1 = merge label0, cand1
+    | group by node
+    | agg label.min as label
+  stage cand2 = from edges as e
+    | join label1 as l on e.dst = l.node
+    | select e.src as node, l.label
+  stage label2 = merge label1, cand2
+    | group by node
+    | agg label.min as label
+  stage cand3 = from edges as e
+    | join label2 as l on e.dst = l.node
+    | select e.src as node, l.label
+  stage label3 = merge label2, cand3
+    | group by node
+    | agg label.min as label
+  stage cand4 = from edges as e
+    | join label3 as l on e.dst = l.node
+    | select e.src as node, l.label
+  stage label4 = merge label3, cand4
+    | group by node
+    | agg label.min as label
+  stage conflicts = from edges as e
+    | join label4 as a on e.src = a.node
+    | join label4 as b on e.dst = b.node
+    | where a.label != b.label
+    | select e.src, e.dst
+  stage id_map = from nodes as n
+    | join label4 as l on n.node = l.node
+    | select n.key_type, n.key_value, n.node, l.label as component_id
+  stage publish_map = from id_map save to cdp.main.identity_map
+  stage publish_conflicts = from conflicts save to cdp.main.identity_conflicts
+}

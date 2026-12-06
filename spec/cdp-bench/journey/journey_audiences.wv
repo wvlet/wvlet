@@ -1,0 +1,14 @@
+-- ---------------------------------------------------------------------------------------------
+-- Journeys: step functions state(b) = f(state(b - 1), prepared inputs(b))
+-- ---------------------------------------------------------------------------------------------
+
+-- Each journey's entry, goal, and exit audiences ('' for none). A customer enters when its
+-- profile is in the entry audience, reaches the goal when its profile is in the goal audience at a
+-- cutoff after its entry, and exits when its profile is in the exit audience. Journeys are keyed by
+-- the profile's customer id, because intents are addressed to customers
+model cdp_journey_audiences = {
+  from [
+    ['reminder', 'cart_known', 'purchased', ''],
+    ['recovery', 'cart_email', 'purchased', 'unsubscribed']
+  ] as t(journey, entry_audience, goal_audience, exit_audience)
+}

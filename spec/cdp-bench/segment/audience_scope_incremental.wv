@@ -1,0 +1,50 @@
+-- L1 scope: the profiles whose membership may have changed. A profile is affected when the epoch
+-- accepted an event or an attribute update of one of its keys, identity moved one of its keys,
+-- merged it away, or rebuilt its component after an erasure, its computed attributes were
+-- recomputed (attribute_scope), or one of its profile
+-- events crossed the edge of a rule window: entered it (event time in (prev_cutoff, cutoff]) or
+-- left it (in (prev_cutoff - w, cutoff - w]). The first epoch has no previous membership, so every
+-- profile is affected
+flow cdp_audience_scope_incremental(epoch: int, prev_cutoff: long, cutoff: long) = {
+  stage event_nodes = from cdp.main.batch_accepted
+    | where customer_id is not null or anonymous_id is not null
+    | select if customer_id is null then 'd:' + anonymous_id else 'c:' + customer_id as node
+  stage attribute_nodes = from cdp.main.attribute_landing
+    | where arrival_sec > prev_cutoff and arrival_sec <= cutoff
+    | select 'c:' + customer_id as node
+  stage changed_nodes = from cdp.main.identity_changes
+    | select node
+  stage touched = merge event_nodes, attribute_nodes, changed_nodes
+    | select distinct node
+  stage touched_profiles = from touched as t
+    | join cdp.main.identity_map as m on t.node = m.node
+    | select distinct m.component_id as profile_id
+  stage merged_away = from cdp.main.identity_changes
+    | select distinct old_component_id as profile_id
+  stage windows = from cdp.main.audience_rules
+    | where kind = 'events' and window_sec > 0
+    | select distinct window_sec
+  -- Window 0 is the cutoff itself: events whose time the epoch reached
+  stage edges = from windows
+    concat {
+      from windows
+      | agg _.count as n
+      | where n > 0
+      | select 0 as window_sec
+    }
+  stage crossed_edge = from cdp.main.profile_events as e
+    | cross join edges as w
+    | where e.event_sec > prev_cutoff - w.window_sec and e.event_sec <= cutoff - w.window_sec
+    | select distinct e.profile_id
+  stage first_epoch = from cdp.main.profiles
+    | where epoch = 1
+    | select profile_id
+  -- The profiles whose computed attributes were recomputed, for computed conditions
+  stage attribute_profiles = from cdp.main.attribute_scope
+    | select profile_id
+  stage rebuilt = from cdp.main.identity_rebuilt
+  stage scope = merge touched_profiles, merged_away, crossed_edge, first_epoch, attribute_profiles,
+      rebuilt
+    | select distinct profile_id
+  stage publish_scope = from scope save to cdp.main.audience_scope
+}
