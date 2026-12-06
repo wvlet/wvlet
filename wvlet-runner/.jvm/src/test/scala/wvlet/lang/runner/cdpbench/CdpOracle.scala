@@ -206,31 +206,56 @@ object CdpOracle:
       case other =>
         other
 
+  /** The audiences the oracle's SQL implements: the base audiences of every run */
+  val audiences: Set[String] = CdpAudienceRules.names(CdpAudienceRules.base(0)).toSet
+
+  // The rows and statistics of the oracle's audiences only; generated audiences are checked by the
+  // strategies agreeing with the reference
+  private def onlyOracleAudiences(name: String, v: Any): Any =
+    (name, v) match
+      case ("audience_members", rows: Seq[?]) =>
+        rows.filter(r => audiences.contains(String.valueOf(r.asInstanceOf[Seq[Any]](0))))
+      case ("audience_changes", rows: Seq[?]) =>
+        rows.filter(r => audiences.contains(String.valueOf(r.asInstanceOf[Seq[Any]](1))))
+      case ("stats", rows: Seq[?]) =>
+        rows.filter {
+          case (m: String, _) if m.startsWith("audience_") =>
+            audiences.exists(a =>
+              m == s"audience_${a}" || m == s"audience_entered_${a}" || m == s"audience_exited_${a}"
+            )
+          case _ =>
+            true
+        }
+      case _ =>
+        v
+
   /**
     * Fail unless the reference's outputs after epoch `e` (`want`, from [[CdpBenchTest.outputs]])
-    * equal the oracle's: every table as sorted rows, and the statistics. Names the first table and
-    * row that differ
+    * equal the oracle's: every table as sorted rows, and the statistics, over the oracle's
+    * audiences. Names the first table and row that differ
     */
   def assertAgree(arm: String, want: Seq[(String, Any)], oracle: CdpOracle, e: CdpEpoch): Unit =
     val have = outputs(oracle)
-    want.foreach { (name, w) =>
-      val got    = sortedRows(w)
-      val expect = sortedRows(
-        have.getOrElse(name, throw AssertionError(s"the oracle has no output ${name}"))
-      )
-      if got != expect then
-        val (g, x) = (asSeq(got), asSeq(expect))
-        val row    = g
-          .diff(x)
-          .headOption
-          .map(r => s"${arm} has ${r}")
-          .orElse(x.diff(g).headOption.map(r => s"the oracle has ${r}"))
-          .getOrElse("in order")
-        throw AssertionError(
-          s"${arm} differs from the oracle at epoch ${e.epoch} in ${name}: ${g.size} vs ${x
-              .size} rows, first difference ${row}"
+    want
+      .map((name, w) => name -> onlyOracleAudiences(name, w))
+      .foreach { (name, w) =>
+        val got    = sortedRows(w)
+        val expect = sortedRows(
+          have.getOrElse(name, throw AssertionError(s"the oracle has no output ${name}"))
         )
-    }
+        if got != expect then
+          val (g, x) = (asSeq(got), asSeq(expect))
+          val row    = g
+            .diff(x)
+            .headOption
+            .map(r => s"${arm} has ${r}")
+            .orElse(x.diff(g).headOption.map(r => s"the oracle has ${r}"))
+            .getOrElse("in order")
+          throw AssertionError(
+            s"${arm} differs from the oracle at epoch ${e.epoch} in ${name}: ${g.size} vs ${x
+                .size} rows, first difference ${row}"
+          )
+      }
 
   private def asSeq(v: Any): Seq[Any] =
     v match

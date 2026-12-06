@@ -636,94 +636,228 @@ flow cdp_window_init = {
 -- Cart customers, audiences, and membership changes
 -- ---------------------------------------------------------------------------------------------
 
--- Audiences are rules over profiles, profile events, and the cart window, as (audience,
--- profile_id) rows:
---   email_reachable: an attribute condition, lifecycle stage new or active and email opt-in
---   cart_recent:     an event count in a window, at least one add_to_cart in
---                    (cutoff - window, cutoff], resolved to profiles through identity
---   reachable:       an Or group, email opt-in, or push opt-in with an app event
---   cart_known:      profiles whose customer has a cart of its own in the window
---   purchased:       an orders event in (cutoff - window, cutoff]
---   unsubscribed:    an email_unsubscribe event later than the profile's latest email opt-in
---                    (a re-opt-in at or after the unsubscribe clears it)
---   cart_email:      audience references, cart_recent and email_reachable, and not
---                    unsubscribed
+-- Audiences are data: each row of audience_rules (loaded at init with the run's rules) is one
+-- value of one condition. An audience is an Or of its groups (`grp`), a group is an And of its
+-- conditions (`cond`), and a condition matches when any of its rows does:
+--   attribute: the profile's `attribute` (lifecycle_stage, country, email_opt_in, push_opt_in, as
+--              text) equals `value`
+--   events:    at least `min_count` profile events of `event_source` ('' for any source, each event
+--              once) and `event_type` ('' for any type) in (cutoff - window_sec, cutoff], or ever
+--              when window_sec is 0; when set, only events whose identity key is of `key_type`
+--              (customer_id or anonymous_id), and only events later than the time of the
+--              profile's `after_attribute` value (email_opt_in; every event when it has none)
+--   audience:  the profile is a member of `ref`
+-- `negate` flips a condition. Every group has a positive condition, and `ref` names only audiences
+-- without references, so groups are evaluated in two levels without the whole population.
+
 -- Every audience the audience flows write, so statistics report an empty audience as 0
 model cdp_audience_names = {
-  from [
-    ['cart_email'],
-    ['cart_known'],
-    ['cart_recent'],
-    ['email_reachable'],
-    ['purchased'],
-    ['reachable'],
-    ['unsubscribed']
-  ] as t(audience)
+  from cdp.main.audience_rules
+  | select distinct audience
 }
 
-model cdp_app_profiles = {
-  from cdp.main.profile_events
-  | where event_source = 'app'
-  | select distinct profile_id
+-- Each strategy evaluates the rules in three steps: a scope flow names the profiles to evaluate in
+-- audience_scope, cdp_audiences_evaluate evaluates every rule for exactly those into
+-- audience_evaluated, and the strategy's audiences flow publishes the members and membership
+-- changes.
+
+-- L0 scope: every profile
+flow cdp_audience_scope_full = {
+  stage scope = from cdp.main.profiles
+    | select profile_id
+  stage publish_scope = from scope save to cdp.main.audience_scope
 }
 
-model cdp_audience_rules(at_cutoff: long, at_window: long) = {
-  from cdp.main.cart_window as w
-  | join cdp.main.identity_map as m
-    on m.node = (if w.key_type = 'customer_id' then 'c:' else 'd:') + w.key_value
-  | select distinct 'cart_recent' as audience, m.component_id as profile_id
-  concat {
-    from cdp.main.profiles
-    | where (lifecycle_stage = 'new' or lifecycle_stage = 'active') and email_opt_in
-    | select 'email_reachable' as audience, profile_id
-  }
-  concat {
-    from cdp.main.profiles as p
-    | left join cdp_app_profiles as a on p.profile_id = a.profile_id
-    | where p.email_opt_in or (p.push_opt_in and a.profile_id is not null)
-    | select 'reachable' as audience, p.profile_id
-  }
-  concat {
-    from cdp.main.cart_window as w
-    | join cdp.main.identity_map as m on m.node = 'c:' + w.key_value
-    | where w.key_type = 'customer_id'
-    | select distinct 'cart_known' as audience, m.component_id as profile_id
-  }
-  concat {
-    from cdp.main.profile_events
-    | where event_source = 'orders' and event_sec > at_cutoff - at_window
-      and event_sec <= at_cutoff
-    | select distinct 'purchased' as audience, profile_id
-  }
-  concat {
-    from cdp.main.profile_events as e
-    | join cdp.main.profiles as p on e.profile_id = p.profile_id
-    | where e.event_source = 'email' and e.event_type = 'email_unsubscribe'
-      and not (p.email_opt_in is not null and p.email_opt_in and p.email_opt_in_sec >= e.event_sec)
-    | select distinct 'unsubscribed' as audience, e.profile_id
-  }
+-- L1 scope: the profiles whose membership may have changed. A profile is affected when the epoch
+-- accepted an event or an attribute update of one of its keys, identity moved one of its keys or
+-- merged it away, or one of its profile events crossed the edge of a rule window: entered it
+-- (event time in (prev_cutoff, cutoff]) or left it (in (prev_cutoff - w, cutoff - w]). The first
+-- epoch has no previous membership, so every profile is affected
+flow cdp_audience_scope_incremental(epoch: int, prev_cutoff: long, cutoff: long) = {
+  stage event_nodes = from cdp.main.batch_accepted
+    | where customer_id is not null or anonymous_id is not null
+    | select if customer_id is null then 'd:' + anonymous_id else 'c:' + customer_id as node
+  stage attribute_nodes = from cdp.main.attribute_landing
+    | where arrival_sec > prev_cutoff and arrival_sec <= cutoff
+    | select 'c:' + customer_id as node
+  stage changed_nodes = from cdp.main.identity_changes
+    | select node
+  stage touched = merge event_nodes, attribute_nodes, changed_nodes
+    | select distinct node
+  stage touched_profiles = from touched as t
+    | join cdp.main.identity_map as m on t.node = m.node
+    | select distinct m.component_id as profile_id
+  stage merged_away = from cdp.main.identity_changes
+    | select distinct old_component_id as profile_id
+  stage windows = from cdp.main.audience_rules
+    | where kind = 'events' and window_sec > 0
+    | select distinct window_sec
+  -- Window 0 is the cutoff itself: events whose time the epoch reached
+  stage edges = from windows
+    concat {
+      from windows
+      | agg _.count as n
+      | where n > 0
+      | select 0 as window_sec
+    }
+  stage crossed_edge = from cdp.main.profile_events as e
+    | cross join edges as w
+    | where e.event_sec > prev_cutoff - w.window_sec and e.event_sec <= cutoff - w.window_sec
+    | select distinct e.profile_id
+  stage first_epoch = from cdp.main.profiles
+    | where epoch = 1
+    | select profile_id
+  stage scope = merge touched_profiles, merged_away, crossed_edge, first_epoch
+    | select distinct profile_id
+  stage publish_scope = from scope save to cdp.main.audience_scope
+}
+
+-- Evaluate every rule for the profiles of audience_scope
+flow cdp_audiences_evaluate(cutoff: long) = {
+  stage rules = from cdp.main.audience_rules
+  stage scope = from cdp.main.audience_scope
+  stage scoped_profiles = from cdp.main.profiles as p
+    | join scope as s on p.profile_id = s.profile_id
+    | select p.profile_id, p.lifecycle_stage, p.country, p.email_opt_in, p.push_opt_in,
+        p.email_opt_in_sec
+  stage attributes = from scoped_profiles
+    | where lifecycle_stage is not null
+    | select profile_id, 'lifecycle_stage' as attribute, lifecycle_stage as value
+    concat {
+      from scoped_profiles
+      | where country is not null
+      | select profile_id, 'country' as attribute, country as value
+    }
+    concat {
+      from scoped_profiles
+      | where email_opt_in is not null
+      | select profile_id, 'email_opt_in' as attribute, email_opt_in.to_string as value
+    }
+    concat {
+      from scoped_profiles
+      | where push_opt_in is not null
+      | select profile_id, 'push_opt_in' as attribute, push_opt_in.to_string as value
+    }
+  stage attribute_matches = from attributes as a
+    | join rules as r on r.attribute = a.attribute and r.value = a.value
+    | where r.kind = 'attribute'
+    | select distinct r.audience, r.grp, r.cond, r.negate, a.profile_id
+  -- Event counts per profile, event source, event type, and rule window; type '' sums the types
+  -- of a source, and source '' counts each event once
+  stage event_rules = from rules
+    | where kind = 'events' and key_type = '' and after_attribute = ''
+  stage windows = from event_rules
+    | select distinct window_sec
+  stage scoped_events = from cdp.main.profile_events as e
+    | join scope as s on e.profile_id = s.profile_id
+    | select e.profile_id, e.event_source, e.event_type, e.event_id, e.event_sec, e.node
+  stage source_events = from scoped_events
+    | select profile_id, event_source, event_type, event_id, event_sec
+  stage any_source_events = from scoped_events
+    | select distinct profile_id, '' as event_source, event_type, event_id, event_sec
+  stage counted_events = merge source_events, any_source_events
+  stage typed_counts = from counted_events as e
+    | cross join windows as w
+    | where w.window_sec = 0 or (e.event_sec > cutoff - w.window_sec and e.event_sec <= cutoff)
+    | select e.profile_id, e.event_source, e.event_type, w.window_sec
+    | group by profile_id, event_source, event_type, window_sec
+    | agg _.count as n
+  stage any_type_counts = from typed_counts
+    | group by profile_id, event_source, window_sec
+    | agg n.sum as n
+    | select profile_id, event_source, '' as event_type, window_sec, n
+  stage event_counts = merge typed_counts, any_type_counts
+  stage event_matches = from event_counts as c
+    | join event_rules as r
+      on r.event_source = c.event_source and r.event_type = c.event_type
+        and r.window_sec = c.window_sec
+    | where c.n >= r.min_count
+    | select distinct r.audience, r.grp, r.cond, r.negate, c.profile_id
+  -- Events conditions with a key type or an attribute-time bound are matched row by row; they are
+  -- few, so the join on wildcards stays small
+  stage bounded_rules = from rules
+    | where kind = 'events' and (key_type != '' or after_attribute != '')
+  stage bounded_matches = from scoped_events as e
+    | join bounded_rules as r
+      on (r.event_source = '' or r.event_source = e.event_source)
+        and (r.event_type = '' or r.event_type = e.event_type)
+    | join scoped_profiles as p on e.profile_id = p.profile_id
+    | where (r.window_sec = 0 or (e.event_sec > cutoff - r.window_sec and e.event_sec <= cutoff))
+        and (r.key_type = '' or (r.key_type = 'customer_id' and e.node.starts_with('c:'))
+          or (r.key_type = 'anonymous_id' and e.node.starts_with('d:')))
+        and (r.after_attribute = '' or p.email_opt_in_sec is null
+          or e.event_sec > p.email_opt_in_sec)
+    | select distinct r.audience, r.grp, r.cond, r.negate, r.min_count, e.profile_id, e.event_id
+    | group by audience, grp, cond, negate, min_count, profile_id
+    | agg _.count as n
+    | where n >= min_count
+    | select audience, grp, cond, negate, profile_id
+  stage base_matches = merge attribute_matches, event_matches, bounded_matches
+  -- A group holds for a profile when it matches every positive condition and no negated one
+  stage positive_conditions = from rules
+    | where not negate
+    | select distinct audience, grp, cond
+    | group by audience, grp
+    | agg _.count as n
+  stage referencing = from rules
+    | where kind = 'audience'
+    | select distinct audience
+  -- Level 0: audiences without references
+  stage base_level = from base_matches as m
+    | left join referencing as x on m.audience = x.audience
+    | where x.audience is null
+    | select m.audience, m.grp, m.cond, m.negate, m.profile_id
+  stage base_hits = from base_level
+    | where not negate
+    | group by audience, grp, profile_id
+    | agg cond.count_distinct as n
+  stage base_vetoes = from base_level
+    | where negate
+    | select distinct audience, grp, profile_id
+  stage base_members = from base_hits as h
+    | join positive_conditions as c on h.audience = c.audience and h.grp = c.grp and h.n = c.n
+    | left join base_vetoes as v
+      on h.audience = v.audience and h.grp = v.grp and h.profile_id = v.profile_id
+    | where v.profile_id is null
+    | select distinct h.audience, h.profile_id
+  -- Level 1: audiences with references, over the level-0 members
+  stage reference_matches = from base_members as m
+    | join rules as r on r.ref = m.audience
+    | where r.kind = 'audience'
+    | select distinct r.audience, r.grp, r.cond, r.negate, m.profile_id
+  stage referencing_matches = from base_matches as m
+    | join referencing as x on m.audience = x.audience
+    | select m.audience, m.grp, m.cond, m.negate, m.profile_id
+  stage ref_level = merge referencing_matches, reference_matches
+  stage ref_hits = from ref_level
+    | where not negate
+    | group by audience, grp, profile_id
+    | agg cond.count_distinct as n
+  stage ref_vetoes = from ref_level
+    | where negate
+    | select distinct audience, grp, profile_id
+  stage ref_members = from ref_hits as h
+    | join positive_conditions as c on h.audience = c.audience and h.grp = c.grp and h.n = c.n
+    | left join ref_vetoes as v
+      on h.audience = v.audience and h.grp = v.grp and h.profile_id = v.profile_id
+    | where v.profile_id is null
+    | select distinct h.audience, h.profile_id
+  stage members = merge base_members, ref_members
+  stage publish_members = from members save to cdp.main.audience_evaluated
 }
 
 -- Cart customers: known customers with a cart of their own in the window (customer ids, for the
--- reminder journey). Audiences: the rules above plus cart_email, written to audience_members.
--- Membership changes: the members that entered or exited an audience since the previous epoch,
--- appended to audience_changes. Membership before the first epoch is empty. Stages run
--- concurrently, so the new members are saved only after the diff has read the previous ones.
+-- reminder journey). Audiences: the evaluated members, written to audience_members. Membership
+-- changes: the members that entered or exited an audience since the previous epoch, appended to
+-- audience_changes. Membership before the first epoch is empty. Stages run concurrently, so the
+-- new members are saved only after the diff has read the previous ones.
 
--- Recompute every audience and diff it with the previous membership
-flow cdp_audiences_full(epoch: int, cutoff: long, window_sec: long) = {
+-- L0: every profile was evaluated; diff with the whole previous membership
+flow cdp_audiences_full(epoch: int) = {
   stage cart_customers = from cdp.main.cart_window
     | where key_type = 'customer_id'
     | select key_value as customer_id
-  stage rules = from cdp_audience_rules(cutoff, window_sec)
-  stage unsubscribed = from rules
-    | where audience = 'unsubscribed'
-  stage cart_email = from rules as c
-    | join rules as r on c.profile_id = r.profile_id
-    | left join unsubscribed as u on c.profile_id = u.profile_id
-    | where c.audience = 'cart_recent' and r.audience = 'email_reachable' and u.profile_id is null
-    | select 'cart_email' as audience, c.profile_id
-  stage members = merge rules, cart_email
+  stage members = from cdp.main.audience_evaluated
   stage prior = from cdp.main.audience_members
   stage entered = from members as m
     | left join prior as p on m.audience = p.audience and m.profile_id = p.profile_id
@@ -741,110 +875,29 @@ flow cdp_audiences_full(epoch: int, cutoff: long, window_sec: long) = {
   stage publish_changes = from changes append to cdp.main.audience_changes
 }
 
--- L1: re-evaluate only the affected profiles and diff them with their previous membership. A
--- profile is affected when the epoch accepted an event or an attribute update of one of its keys,
--- identity moved one of its keys, it was in cart_recent, cart_known, or purchased but its carts or
--- purchases left the window, or identity merged it away. The first epoch has no previous membership, so every profile is affected
-flow cdp_audiences_incremental(epoch: int, prev_cutoff: long, cutoff: long, window_sec: long) = {
+-- L1: keep the members outside the scope, replace the scope's with the evaluated ones, and diff
+-- only the scope
+flow cdp_audiences_incremental(epoch: int) = {
   stage cart_customers = from cdp.main.cart_window
     | where key_type = 'customer_id'
     | select key_value as customer_id
-  stage event_nodes = from cdp.main.batch_accepted
-    | where customer_id is not null or anonymous_id is not null
-    | select if customer_id is null then 'd:' + anonymous_id else 'c:' + customer_id as node
-  stage attribute_nodes = from cdp.main.attribute_landing
-    | where arrival_sec > prev_cutoff and arrival_sec <= cutoff
-    | select 'c:' + customer_id as node
-  stage changed_nodes = from cdp.main.identity_changes
-    | select node
-  stage touched = merge event_nodes, attribute_nodes, changed_nodes
-    | select distinct node
-  stage touched_profiles = from touched as t
-    | join cdp.main.identity_map as m on t.node = m.node
-    | select distinct m.component_id as profile_id
-  stage merged_away = from cdp.main.identity_changes
-    | select distinct old_component_id as profile_id
-  stage window_profiles = from cdp.main.cart_window as w
-    | join cdp.main.identity_map as m
-      on m.node = (if w.key_type = 'customer_id' then 'c:' else 'd:') + w.key_value
-    | select distinct m.component_id as profile_id
-  stage left_window = from cdp.main.audience_members as p
-    | left join window_profiles as w on p.profile_id = w.profile_id
-    | where p.audience = 'cart_recent' and w.profile_id is null
-    | select p.profile_id
-  stage known_cart_profiles = from cdp.main.cart_window as w
-    | join cdp.main.identity_map as m on m.node = 'c:' + w.key_value
-    | where w.key_type = 'customer_id'
-    | select distinct m.component_id as profile_id
-  stage left_known_cart = from cdp.main.audience_members as p
-    | left join known_cart_profiles as w on p.profile_id = w.profile_id
-    | where p.audience = 'cart_known' and w.profile_id is null
-    | select p.profile_id
-  stage purchase_profiles = from cdp.main.profile_events
-    | where event_source = 'orders' and event_sec > cutoff - window_sec and event_sec <= cutoff
-    | select distinct profile_id
-  stage left_purchase = from cdp.main.audience_members as p
-    | left join purchase_profiles as w on p.profile_id = w.profile_id
-    | where p.audience = 'purchased' and w.profile_id is null
-    | select p.profile_id
-  stage first_epoch = from cdp.main.profiles
-    | where epoch = 1
-    | select profile_id
-  stage affected = merge touched_profiles, merged_away, left_window, left_known_cart, left_purchase,
-      first_epoch
-    | select distinct profile_id
-  stage scoped_profiles = from cdp.main.profiles as p
-    | join affected as a on p.profile_id = a.profile_id
-    | select p.profile_id, p.lifecycle_stage, p.email_opt_in, p.push_opt_in, p.email_opt_in_sec
-  stage scoped_events = from cdp.main.profile_events as e
-    | join affected as a on e.profile_id = a.profile_id
-    | select e.event_source, e.event_type, e.profile_id, e.event_sec
-  stage cart_recent = from window_profiles as w
-    | join affected as a on w.profile_id = a.profile_id
-    | select 'cart_recent' as audience, w.profile_id
-  stage email_reachable = from scoped_profiles
-    | where (lifecycle_stage = 'new' or lifecycle_stage = 'active') and email_opt_in
-    | select 'email_reachable' as audience, profile_id
-  stage app_profiles = from scoped_events
-    | where event_source = 'app'
-    | select distinct profile_id
-  stage reachable = from scoped_profiles as p
-    | left join app_profiles as a on p.profile_id = a.profile_id
-    | where p.email_opt_in or (p.push_opt_in and a.profile_id is not null)
-    | select 'reachable' as audience, p.profile_id
-  stage cart_known = from known_cart_profiles as w
-    | join affected as a on w.profile_id = a.profile_id
-    | select 'cart_known' as audience, w.profile_id
-  stage purchased = from purchase_profiles as w
-    | join affected as a on w.profile_id = a.profile_id
-    | select 'purchased' as audience, w.profile_id
-  stage unsubscribed = from scoped_events as e
-    | join scoped_profiles as p on e.profile_id = p.profile_id
-    | where e.event_source = 'email' and e.event_type = 'email_unsubscribe'
-      and not (p.email_opt_in is not null and p.email_opt_in and p.email_opt_in_sec >= e.event_sec)
-    | select distinct 'unsubscribed' as audience, e.profile_id
-  stage cart_email = from cart_recent as c
-    | join email_reachable as r on c.profile_id = r.profile_id
-    | left join unsubscribed as u on c.profile_id = u.profile_id
-    | where u.profile_id is null
-    | select 'cart_email' as audience, c.profile_id
-  stage recomputed = merge email_reachable, cart_recent, reachable, cart_email, cart_known,
-      purchased, unsubscribed
+  stage scope = from cdp.main.audience_scope
+  stage evaluated = from cdp.main.audience_evaluated
   stage prior = from cdp.main.audience_members
-  stage prior_affected = from prior as p
-    | join affected as a on p.profile_id = a.profile_id
+  stage prior_scoped = from prior as p
+    | join scope as s on p.profile_id = s.profile_id
     | select p.audience, p.profile_id
   stage kept = from prior as p
-    | left join affected as a on p.profile_id = a.profile_id
-    | where a.profile_id is null
+    | left join scope as s on p.profile_id = s.profile_id
+    | where s.profile_id is null
     | select p.audience, p.profile_id
-  stage members = merge kept, recomputed
-  stage entered = from recomputed as m
-    | left join prior_affected as p on m.audience = p.audience and m.profile_id = p.profile_id
+  stage members = merge kept, evaluated
+  stage entered = from evaluated as m
+    | left join prior_scoped as p on m.audience = p.audience and m.profile_id = p.profile_id
     | where p.profile_id is null
     | select epoch as epoch, m.audience, m.profile_id, 'entered' as change
-  stage exited = from prior_affected as p
-    | left join recomputed as m on p.audience = m.audience and p.profile_id = m.profile_id
+  stage exited = from prior_scoped as p
+    | left join evaluated as m on p.audience = m.audience and p.profile_id = m.profile_id
     | where m.profile_id is null
     | select epoch as epoch, p.audience, p.profile_id, 'exited' as change
   stage changes = merge entered, exited
@@ -1225,5 +1278,74 @@ model cdp_intent_due(at_epoch: int, at_wait: long) = {
     | where i.epoch = at_epoch
     | select 'recovery' as journey,
         if i.action = 'final_email' then s.next_sec else s.entered_sec + at_wait as due_sec
+  }
+}
+
+-- Run setup, not workload: candidate conditions for generated audiences and how many identity
+-- keys meet each at `at_cutoff`, with each event's key (its customer, or its device when it has
+-- none) and each CRM customer standing in for a profile. `members` of the population row is the
+-- number of keys. The driver curates audiences of chosen sizes from these counts
+model cdp_audience_candidates(at_cutoff: long) = {
+  from cdp_event_nodes
+  | select node
+  concat {
+    from cdp.main.customers
+    | select 'c:' + customer_id as node
+  }
+  | select distinct node
+  | agg _.count as members
+  | select 'population' as kind, '' as attribute, '' as value, '' as event_source,
+      '' as event_type, 0 as window_sec, 0 as min_count, members
+  concat {
+    from cdp.main.customers
+    | where country is not null
+    | select 'country' as attribute, country as value
+    concat {
+      from cdp.main.customers
+      | where lifecycle_stage is not null
+      | select 'lifecycle_stage' as attribute, lifecycle_stage as value
+    }
+    concat {
+      from cdp.main.customers
+      | where email_opt_in is not null
+      | select 'email_opt_in' as attribute, email_opt_in.to_string as value
+    }
+    concat {
+      from cdp.main.customers
+      | where push_opt_in is not null
+      | select 'push_opt_in' as attribute, push_opt_in.to_string as value
+    }
+    | group by attribute, value
+    | agg _.count as members
+    | select 'attribute' as kind, attribute, value, '' as event_source, '' as event_type,
+        0 as window_sec, 0 as min_count, members
+  }
+  concat {
+    from cdp_event_nodes as e
+    | join cdp_event_sources as s
+      on (s.source = '' or e.source = s.source) and (s.event_type = '' or e.event_type = s.event_type)
+    | cross join [[0], [86400], [604800], [2592000]] as w(window_sec)
+    | where e.event_sec <= at_cutoff
+        and (w.window_sec = 0 or e.event_sec > at_cutoff - w.window_sec)
+    | select s.event_source, e.event_type, w.window_sec, e.node
+    concat {
+      from cdp_event_nodes as e
+      | join cdp_event_sources as s
+        on (s.source = '' or e.source = s.source)
+          and (s.event_type = '' or e.event_type = s.event_type)
+      | cross join [[0], [86400], [604800], [2592000]] as w(window_sec)
+      | where e.event_sec <= at_cutoff
+          and (w.window_sec = 0 or e.event_sec > at_cutoff - w.window_sec)
+      | select s.event_source, '' as event_type, w.window_sec, e.node
+    }
+    | group by event_source, event_type, window_sec, node
+    | agg _.count as n
+    | cross join [[1], [2], [3], [5], [10], [20], [50]] as t(min_count)
+    | where n >= t.min_count
+    | select event_source, event_type, window_sec, t.min_count as min_count
+    | group by event_source, event_type, window_sec, min_count
+    | agg _.count as members
+    | select 'events' as kind, '' as attribute, '' as value, event_source, event_type,
+        window_sec, min_count, members
   }
 }

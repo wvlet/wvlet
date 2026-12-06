@@ -212,11 +212,13 @@ class CdpGenTest extends UniTest:
   test("run a generated dataset through every strategy, agreeing after every epoch") {
     val dir      = tmpDir("arms")
     val manifest = CdpDataset.write(ciParams, dir)
-    val run      = generatedRun(dir, 12 * 3600L, 12 * 3600L, 12 * 3600L)
-    val runId    = s"gen-${System.nanoTime()}"
-    val arms     = CdpStrategy.all.map(s => CdpBenchArm(s, newDbPath(runId, s.name), run))
-    val ref      = arms.head
-    val oracle   = CdpOracle(run)
+    // Curated audiences beyond the base seven, so L1 maintains generated rules too; the oracle
+    // checks the base ones
+    val run    = generatedRun(dir, 12 * 3600L, 12 * 3600L, 12 * 3600L).withAudiences(24)
+    val runId  = s"gen-${System.nanoTime()}"
+    val arms   = CdpStrategy.all.map(s => CdpBenchArm(s, newDbPath(runId, s.name), run))
+    val ref    = arms.head
+    val oracle = CdpOracle(run)
     try
       arms.foreach(_.init())
       run.epochs shouldBe 14
