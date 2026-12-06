@@ -15,6 +15,8 @@ Turn a survey of analytical, graph, and streaming benchmarks, incremental-view-m
 
 ## Tracks and PRs
 
+Superseded from 2026-12-06 by [`2026-12-06-cdp-bench-reanchor.md`](2026-12-06-cdp-bench-reanchor.md): W5 becomes J1, W7 becomes U1–U2, and W6 is dropped. Rows that merged stay as they are.
+
 Three tracks run in parallel, one PR per row, in order within a track. Each PR follows the usual gates (`./sbt "runnerJVM/testOnly *CdpBenchTest *CdpGenTest"`, hand-derived tiny expectations, every strategy equal to L0 every epoch) and updates the README and `plans/2026-12-04-cdp-bench.md` done/not-done lists.
 
 ### W: workloads (flows)
