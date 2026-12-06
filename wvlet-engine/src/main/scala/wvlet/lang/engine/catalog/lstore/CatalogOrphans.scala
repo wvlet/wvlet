@@ -210,14 +210,11 @@ object CatalogOrphans extends LogSupport:
   // Retention records but the latest, each once the record after it is older than the grace
   // period: a writer that read it as the latest would have written the next one by then
   private def staleRecords(storage: LogStorage, cutoff: Long): Seq[(String, Long)] =
-    val records = storage.list(RetentionRecord.folder, limit = Int.MaxValue).sorted
+    val records = storage.listInfo(RetentionRecord.folder).toIndexedSeq
     records
       .zip(records.drop(1))
-      .flatMap { (p, next) =>
-        storage
-          .info(next)
-          .filter(_.modifiedMillis < cutoff)
-          .flatMap(_ => storage.info(p).map(i => p -> i.size))
+      .flatMap { case ((p, info), (_, next)) =>
+        next.filter(_.modifiedMillis < cutoff).flatMap(_ => info.map(i => p -> i.size))
       }
 
   /**
