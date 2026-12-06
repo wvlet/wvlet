@@ -148,8 +148,8 @@ class LogFileRewriteTest extends UniTest:
     // Another process opens the database from the root instead of replaying the rewrite
     val other = LogWarehouse(w.root)
     other.catalog.root shouldBe w.catalog.root
-    val view  = other.catalog.latest
-    val t     = view.tableId("t").get
+    val view                    = other.catalog.latest
+    val t                       = view.tableId("t").get
     def dates(v: CatalogReader) = v.files(v.tableId("t").get).map((f, p) => f -> p.since).toMap
     dates(view) shouldBe dates(w.catalog.latest)
     dates(view).values.flatten shouldBe Seq(base)
@@ -161,9 +161,7 @@ class LogFileRewriteTest extends UniTest:
         CatalogCondition.NoMatchingFileSince(
           t,
           base,
-          Seq(
-            ColumnRange(0, LogValue.LongValue(2), LogValue.LongValue(2))
-          )
+          Seq(ColumnRange(0, LogValue.LongValue(2), LogValue.LongValue(2)))
         )
       )
     )
