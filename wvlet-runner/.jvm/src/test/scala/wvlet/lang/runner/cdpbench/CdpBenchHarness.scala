@@ -42,6 +42,7 @@ import java.time.LocalDateTime
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import scala.collection.mutable.ListBuffer
+import scala.jdk.CollectionConverters.*
 
 /**
   * One epoch of the clock: arrivals in (prevCutoff, cutoff] are sealed as epoch `epoch`. Times are
@@ -379,9 +380,9 @@ case class CdpIdentityScore(
 end CdpIdentityScore
 
 /**
-  * Drives the cdp-bench Flows of `spec/cdp-bench/flows` over one L-Store database for one strategy
-  * (an arm of the run). It only offers batches, runs each epoch's flows in transaction blocks, and
-  * records versions and timings; the workload itself is the Flows.
+  * Drives the cdp-bench Flows of the job folders of `spec/cdp-bench` over one L-Store database for
+  * one strategy (an arm of the run). It only offers batches, runs each epoch's flows in transaction
+  * blocks, and records versions and timings; the workload itself is the Flows.
   */
 class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun)
     extends AutoCloseable:
@@ -438,11 +439,7 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
   // compiler for a whole run grows until the heap runs out
   private def newCompiler: Compiler =
     val c = Compiler(
-      CompilerOptions(
-        sourceFolders = CdpBenchArm.flowFolders,
-        workEnv = workEnv,
-        dbType = engine.dbType
-      )
+      CompilerOptions(sourceFolders = Nil, workEnv = workEnv, dbType = engine.dbType)
     )
     c.setDefaultCatalog(catalog)
     c
@@ -483,9 +480,10 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
     * flattened results and the compile and execute times in milliseconds; throws the first error
     */
   def execute(statements: String): (Seq[QueryResult], Double, Double) =
-    val unit = CompilationUnit.fromWvletString(statements)
-    val t0   = System.nanoTime()
-    val res  = newCompiler.compileSingleUnit(unit)
+    val unit  = CompilationUnit.fromWvletString(statements)
+    val flows = CdpBenchArm.flowSources.map(CompilationUnit.fromWvletString).toList
+    val t0    = System.nanoTime()
+    val res   = newCompiler.compileMultipleUnits(flows, unit)
     if res.hasFailures then
       throw res.failureException
     val t1     = System.nanoTime()
@@ -1062,15 +1060,27 @@ object CdpBenchArm:
     "stats"    -> Seq("stats")
   )
 
-  /** The job folders of `spec/cdp-bench`, one `.wv` file per Flow or model, compiled together */
-  val flowFolders: List[String] = List(
-    "pipeline",
-    "unify",
-    "audience",
-    "segment",
-    "journey",
-    "stats"
-  ).map(f => Paths.get(specDir, f).toAbsolutePath.toString)
+  /** The job folders of `spec/cdp-bench`, one `.wv` file per Flow or model */
+  val flowFolders: Seq[String] = Seq("pipeline", "unify", "audience", "segment", "journey", "stats")
+
+  /**
+    * The text of every Flow and model file of the job folders, read once so a step's compile time
+    * excludes file reads. Each statement compiles with all of them in scope
+    */
+  lazy val flowSources: Seq[String] = flowFolders.flatMap { folder =>
+    val dir = Paths.get(specDir, folder)
+    if !Files.isDirectory(dir) then
+      throw IllegalStateException(s"cdp-bench job folder not found: ${dir.toAbsolutePath}")
+    val s = Files.list(dir)
+    try s
+        .iterator()
+        .asScala
+        .filter(_.toString.endsWith(".wv"))
+        .toSeq
+        .sortBy(_.toString)
+        .map(Files.readString(_))
+    finally s.close()
+  }
 
   private def progress(e: CdpEpoch, phase: String): String =
     s"cdp_progress(epoch = ${e.epoch}, cutoff = ${e.cutoff}, phase = '${phase}')"

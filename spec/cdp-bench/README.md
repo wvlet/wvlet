@@ -24,7 +24,7 @@ The terms are generic; other CDPs name the same things differently.
 
 ## Layout
 
-- The Flows and models, one `.wv` file each (named without the `cdp_` prefix), grouped by job like `spec/tpch` and `spec/tpcds`. The driver compiles the folders together, so a file can use the models of another.
+- The Flows and models, one `.wv` file each (named without the `cdp_` prefix), grouped by job like `spec/tpch` and `spec/tpcds`. A file uses the models of other folders, so compile it with all six folders in scope, as the driver does (each step's statements compile together with every file).
   - `pipeline/`: `cdp_init` normalizes a loaded dataset and `cdp_offer` lands an epoch's arrivals (the source simulator). Every strategy's prep starts with `cdp_erasure`, which records the epoch's erasures; `cdp_crm` and `cdp_attribute_updates` are the inputs no erasure removed. The events (`cdp_events_full`, `cdp_events_incremental`), and `cdp_progress`, the last flow of each step.
   - `unify/`: identity (`cdp_identity_full`, `cdp_identity_incremental` over `cdp_identity_nodes` and `cdp_identity_edges`), and `cdp_identity_score` and `cdp_identity_partition`, which score identity against the truth.
   - `audience/`: unified profiles and profile events (a scope flow, `cdp_profile_scope_full` or `cdp_profile_scope_incremental`, then the shared `cdp_profiles_assemble`, then `cdp_profiles_full` or `cdp_profiles_incremental`) and computed attributes (a partials flow, `cdp_attribute_partials_full` or `cdp_attribute_partials_incremental`, then the shared `cdp_attributes_finalize`, then `cdp_attributes_full` or `cdp_attributes_incremental`; L1's init seeds its state with `cdp_attribute_state_init`).
