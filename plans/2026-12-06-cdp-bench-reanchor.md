@@ -22,6 +22,10 @@ A production CDP runs one pipeline per refresh, each job a batch over all inputs
 | 4. Insert statistics | After each audience build, a customer count and then one `count(*)` over each segment's query, one segment at a time, appended with a same-period dedupe that can still double count. | Per-epoch counts and audience sizes in `stats`. | The per-segment count loop as the baseline, one shared pass over all segments as the improvement, and an audit that each (run, segment) has one row. |
 | 5. Journey tick | Runs after each audience build. State is one row per customer with entered/left times per stage and step. Each tick evaluates, in order, goals, milestones, re-entry, stage assignment, exits, then steps in reverse journey order (duration and date waits measured from the tick's time, first-match decisions, A/B splits by a stable hash into 100 buckets, jumps); merges the candidates keeping the earliest time per column; runs integrity checks; then appends history and publishes. A simulation mode predicts step counts without publishing. | Two fixed journeys (`cdp_journey`, `cdp_recovery`) with entry, goal, and exit audiences. | A journey definition as data, the tick's ordered evaluation, earliest-time merge, integrity checks before publication, and journey simulation (step counts per tick over the generated stream, and the effect of the tick cadence on wait release). |
 
+## Target engine
+
+The optimization target is the Wvlet engine over L-Store: every strategy, `B` included, runs there, and costs, sweeps, and per-job reports measure it. DuckDB and other SQL engines are secondary, for public use: the same `.wv` queries compile to their SQL so others can run the benchmark on their engine, and the oracle runs on DuckDB as an independent check. A gap found on another engine is recorded but doesn't steer the work.
+
 ## Strategies, re-read
 
 - `L0` stays the reference: the policies in the README, deterministic and convergent. It is the correctness spec.
@@ -52,7 +56,7 @@ P0 goes first, alone, because every track edits the Flows: split `flows/cdp_benc
 | --- | --- |
 | A0 | The oracle in Wvlet: `oracle/epoch.sql` becomes `oracle/*.wv` query files compiled to DuckDB SQL by Wvlet and run by `CdpOracle` on DuckDB; same outputs, same tests. |
 | A1 | Audience build: `customers` (latest value by time per column over the CRM and attribute updates joined by customer, with an explicit tie rule), `behavior_<source>` per event source, `activities` with a rank cap; `B` rebuilds all three each run, `L1` per behavior. Existing `profiles` and `profile_events` map onto them or are renamed, as the PR decides. |
-| A2 | Segmentation: each rule in `audience_rules` generates one Wvlet query over `customers` and the behaviors; `B` runs one query per segment, `L1` keeps the shared evaluation. The generated queries compile to DuckDB and Trino SQL, and a test checks both dialects return the same members. The time-window semantics (bounded at both ends after truncation, or back from the cutoff only) is a run parameter. |
+| A2 | Segmentation: each rule in `audience_rules` generates one Wvlet query over `customers` and the behaviors; `B` runs one query per segment, `L1` keeps the shared evaluation. The queries run on the Wvlet engine; as a secondary check for public use, they also compile to DuckDB SQL and a test checks the members agree. The time-window semantics (bounded at both ends after truncation, or back from the cutoff only) is a run parameter. |
 | A3 | Insert statistics: `B` counts customers, then each segment's query in turn, appending `(run, segment, size)`; `L1` counts every segment in one pass; an audit that each (run, segment) appears once, including a rule change and a build in the same period. Then a per-job report across `B` and the `L*` strategies. |
 
 ### J: journey tick and simulation
