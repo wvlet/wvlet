@@ -61,6 +61,20 @@ class CdpGenStats(params: CdpGenParams):
   var overHour: Long         = 0
   var batchedAccepted: Long  = 0
 
+  var duplicateAccounts: Long = 0
+  var sharedDevices: Long     = 0
+  var sharedEmails: Long      = 0
+  var recycledPhones: Long    = 0
+  var crmEmails: Long         = 0
+  var junkEmails: Long        = 0
+  var crmPhones: Long         = 0
+  var junkPhones: Long        = 0
+  var webDevices: Long        = 0
+  var cookieChurns: Long      = 0
+  var updates: Long           = 0
+  var lateUpdates: Long       = 0
+  var outOfOrderUpdates: Long = 0
+
   /** Sealed deliveries per tick of each interval in [[TickIntervals]], over the horizon */
   val ticks: Map[Long, Array[Long]] =
     TickIntervals.map(i => i -> Array.fill((params.horizonSec / i).toInt)(0L)).toMap
@@ -126,6 +140,51 @@ class CdpGenStats(params: CdpGenParams):
       if optIn then
         pushOptIns += 1
 
+  /** The identity conflicts of a known customer */
+  def addConflicts(
+      dup: Boolean,
+      sharedDevice: Boolean,
+      sharedEmail: Boolean,
+      recycledPhone: Boolean,
+      hasEmail: Boolean,
+      junkEmail: Boolean,
+      hasPhone: Boolean,
+      junkPhone: Boolean
+  ): Unit =
+    def n(b: Boolean): Long =
+      if b then
+        1L
+      else
+        0L
+    duplicateAccounts += n(dup)
+    sharedDevices += n(sharedDevice)
+    sharedEmails += n(sharedEmail)
+    recycledPhones += n(recycledPhone)
+    crmEmails += n(hasEmail)
+    junkEmails += n(junkEmail)
+    crmPhones += n(hasPhone)
+    junkPhones += n(junkPhone)
+
+  def addChurns(web: Int, churns: Int): Unit =
+    webDevices += web
+    cookieChurns += churns
+
+  /**
+    * The attribute updates of one customer: late ones arrive over an hour after their time, and
+    * out-of-order ones arrive after an update with a later time
+    */
+  def addUpdates(rows: Seq[CdpAttributeUpdate]): Unit =
+    updates += rows.size
+    lateUpdates += rows.count(u => u.receivedSec - u.updatedSec > 3600)
+    var latest = Long.MinValue
+    rows
+      .sortBy(_.receivedSec)
+      .foreach { u =>
+        if u.updatedSec < latest then
+          outOfOrderUpdates += 1
+        latest = math.max(latest, u.updatedSec)
+      }
+
   /** The first delivery of an event that arrives in the stream */
   def addAccepted(eventSec: Long, firstAt: Long, batched: Boolean): Unit =
     streamAccepted += 1
@@ -187,6 +246,19 @@ class CdpGenStats(params: CdpGenParams):
     overHour += o.overHour
     batchedAccepted += o.batchedAccepted
     acceptedInHorizon += o.acceptedInHorizon
+    duplicateAccounts += o.duplicateAccounts
+    sharedDevices += o.sharedDevices
+    sharedEmails += o.sharedEmails
+    recycledPhones += o.recycledPhones
+    crmEmails += o.crmEmails
+    junkEmails += o.junkEmails
+    crmPhones += o.crmPhones
+    junkPhones += o.junkPhones
+    webDevices += o.webDevices
+    cookieChurns += o.cookieChurns
+    updates += o.updates
+    lateUpdates += o.lateUpdates
+    outOfOrderUpdates += o.outOfOrderUpdates
     TickIntervals.foreach { i =>
       val a = ticks(i)
       val b = o.ticks(i)
@@ -250,7 +322,19 @@ class CdpGenStats(params: CdpGenParams):
     "late_share_1h"              -> ratio(late(3600), acceptedInHorizon),
     "empty_tick_share_1m"        -> emptyTickShare(60),
     "empty_tick_share_5m"        -> emptyTickShare(300),
-    "empty_tick_share_1h"        -> emptyTickShare(3600)
+    "empty_tick_share_1h"        -> emptyTickShare(3600),
+    "duplicate_account_share"    -> ratio(duplicateAccounts, knownPeople),
+    "shared_device_share"        -> ratio(sharedDevices, knownPeople),
+    "shared_email_share"         -> ratio(sharedEmails, knownPeople),
+    "recycled_phone_share"       -> ratio(recycledPhones, knownPeople),
+    "junk_email_share"           -> ratio(junkEmails, crmEmails),
+    "junk_phone_share"           -> ratio(junkPhones, crmPhones),
+    "cookie_churns_per_web_device_month" ->
+      ratio(cookieChurns, webDevices) * 30 /
+      (CdpGen.HistoryDays + params.horizonDays),
+    "attribute_updates_per_customer_week" -> ratio(updates, knownPeople) * 7 / params.horizonDays,
+    "attribute_update_late_share"         -> ratio(lateUpdates, updates),
+    "attribute_update_out_of_order_share" -> ratio(outOfOrderUpdates, updates)
   )
 
 end CdpGenStats
@@ -308,7 +392,16 @@ object CdpGenTargets:
     CdpGenTarget("delay_within_1m_share", 0.83, 0.05, assumption),
     CdpGenTarget("delay_within_30m_share", 0.92, 0.04, assumption),
     CdpGenTarget("mobile_batch_share", 0.05, 0.03, assumption),
-    CdpGenTarget("duplicate_rate", 0.015, 0.006, assumption)
+    CdpGenTarget("duplicate_rate", 0.015, 0.006, assumption),
+    CdpGenTarget("duplicate_account_share", 0.03, 0.008, assumption),
+    CdpGenTarget("shared_device_share", 0.04, 0.01, s"${assumption}; household devices"),
+    CdpGenTarget("shared_email_share", 0.016, 0.006, s"${assumption}; household emails"),
+    CdpGenTarget("recycled_phone_share", 0.0105, 0.005, assumption),
+    CdpGenTarget("junk_email_share", 0.005, 0.003, assumption),
+    CdpGenTarget("junk_phone_share", 0.01, 0.006, assumption),
+    CdpGenTarget("cookie_churns_per_web_device_month", 1.0, 0.1, assumption),
+    CdpGenTarget("attribute_updates_per_customer_week", 0.065, 0.012, assumption),
+    CdpGenTarget("attribute_update_late_share", 0.16, 0.05, assumption)
   )
 
   /** The scale the targets are checked at: 10K people, generated in memory */
