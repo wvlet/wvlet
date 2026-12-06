@@ -53,12 +53,12 @@ case class CdpEpoch(epoch: Int, prevCutoff: Long, cutoff: Long)
   * What a cdp-bench run reads and how it runs: a dataset folder (`customers.csv`,
   * `snapshot_events.csv`, `stream_events.csv`) named by `fixtureId`, a clock of `epochs` batches of
   * `intervalSec` from `origin`, and the policy parameters of the workload: the cart window, the
-  * journeys' wait, the frequency cap (at most `capCount` intents per customer in `capSec`), and the
-  * number of recent events kept per profile (`recentN`). `targetLagSec` bounds how stale a stage's
-  * output may get on the replay clock; the run reports how often each strategy meets it.
-  * `audiences` is the number of audiences: the four base ones plus audiences curated from the
-  * dataset's statistics, unless `audienceRules` gives the rules. Every value is recorded with the
-  * run's metrics.
+  * journeys' wait, and the frequency cap (at most `capCount` intents per customer in `capSec`).
+  * `attributeDefs` gives the computed attributes (default: the base ones over the cart window).
+  * `targetLagSec` bounds how stale a stage's output may get on the replay clock; the run reports
+  * how often each strategy meets it. `audiences` is the number of audiences: the four base ones
+  * plus audiences curated from the dataset's statistics, unless `audienceRules` gives the rules.
+  * Every value is recorded with the run's metrics.
   */
 case class CdpRun(
     fixtureId: String,
@@ -70,10 +70,10 @@ case class CdpRun(
     waitSec: Long,
     capSec: Long,
     capCount: Int,
-    recentN: Int,
     targetLagSec: Long,
     audiences: Int = CdpAudienceRules.baseCount,
-    audienceRules: Option[Seq[CdpAudienceRule]] = None
+    audienceRules: Option[Seq[CdpAudienceRule]] = None,
+    attributeDefs: Option[Seq[CdpAttributeDef]] = None
 ):
   /** The clock: epoch `b` seals the arrivals in (origin + (b-1) interval, origin + b interval] */
   def clock: Seq[CdpEpoch] =
@@ -89,12 +89,19 @@ case class CdpRun(
   def withWaitSec(sec: Long): CdpRun          = copy(waitSec = sec)
   def withCapSec(sec: Long): CdpRun           = copy(capSec = sec)
   def withCapCount(n: Int): CdpRun            = copy(capCount = n)
-  def withRecentN(n: Int): CdpRun             = copy(recentN = n)
   def withTargetLagSec(sec: Long): CdpRun     = copy(targetLagSec = sec)
   def withAudiences(n: Int): CdpRun           = copy(audiences = n)
 
   def withAudienceRules(rules: Seq[CdpAudienceRule]): CdpRun = copy(audienceRules = Some(rules))
   def noAudienceRules(): CdpRun                              = copy(audienceRules = None)
+
+  def withAttributeDefs(defs: Seq[CdpAttributeDef]): CdpRun = copy(attributeDefs = Some(defs))
+  def noAttributeDefs(): CdpRun                             = copy(attributeDefs = None)
+
+  /** The computed attributes of the run */
+  def computedAttributes: Seq[CdpAttributeDef] = attributeDefs.getOrElse(
+    CdpComputedAttributes.base(windowSec)
+  )
 
   /**
     * The values a strategy's flows take by parameter name in epoch `e`: the epoch and its cutoffs,
@@ -107,8 +114,7 @@ case class CdpRun(
     "window_sec"  -> windowSec,
     "wait_sec"    -> waitSec,
     "cap_sec"     -> capSec,
-    "cap_count"   -> capCount,
-    "recent_n"    -> recentN
+    "cap_count"   -> capCount
   )
 
 end CdpRun
@@ -148,8 +154,8 @@ case class CdpFlowCall(name: String, params: Seq[String] = Nil):
   *   the flows that maintain the identity map
   * @param profiles
   *   the flows that maintain the unified profiles and profile events
-  * @param activity
-  *   the flows that maintain each profile's recent activity
+  * @param attributes
+  *   the flows that maintain each profile's computed attributes
   * @param window
   *   the flows that maintain the cart window
   * @param audiences
@@ -166,14 +172,14 @@ case class CdpStrategy(
     events: Seq[CdpFlowCall],
     identity: Seq[CdpFlowCall],
     profiles: Seq[CdpFlowCall],
-    activity: Seq[CdpFlowCall],
+    attributes: Seq[CdpFlowCall],
     window: Seq[CdpFlowCall],
     audiences: Seq[CdpFlowCall],
     lazyStats: Boolean
 ):
   /** The flows of every epoch's prep, in order */
   def prepFlows: Seq[CdpFlowCall] =
-    events ++ identity ++ profiles ++ activity ++ window ++ audiences
+    events ++ identity ++ profiles ++ attributes ++ window ++ audiences
 
 object CdpStrategy:
   private def call(name: String, params: String*): CdpFlowCall = CdpFlowCall(name, params)
@@ -182,14 +188,21 @@ object CdpStrategy:
   private val assemble    = call("cdp_profiles_assemble")
   private val evaluate    = call("cdp_audiences_evaluate", "cutoff")
 
-  /** Profiles, profile events, and recent activity rebuilt for every component */
+  /** Profiles and profile events rebuilt for every component */
   private val profilesFull = Seq(
     call("cdp_profile_scope_full"),
     assemble,
     call("cdp_profiles_full")
   )
 
-  private val activityFull = Seq(call("cdp_activity_full", "recent_n"))
+  private val finalize = call("cdp_attributes_finalize")
+
+  /** Computed attributes recomputed for every profile */
+  private val attributesFull = Seq(
+    call("cdp_attribute_partials_full", "cutoff"),
+    finalize,
+    call("cdp_attributes_full")
+  )
 
   /** Full recompute of every stateless application from all inputs at the cutoff: the reference */
   val L0: CdpStrategy = CdpStrategy(
@@ -200,7 +213,7 @@ object CdpStrategy:
     events = Seq(call("cdp_events_full", eventParams*)),
     identity = Seq(call("cdp_identity_full")),
     profiles = profilesFull,
-    activity = activityFull,
+    attributes = attributesFull,
     window = Seq(call("cdp_window_scan", "cutoff", "window_sec")),
     audiences = Seq(call("cdp_audience_scope_full"), evaluate, call("cdp_audiences_full", "epoch")),
     lazyStats = false
@@ -208,14 +221,17 @@ object CdpStrategy:
 
   /**
     * Hand-written incremental Flows: deduplicate by key lookup, relabel only the identity
-    * components an epoch touches, recompute only the profiles and recent activity it touches, and
+    * components an epoch touches, recompute only the profiles it touches, maintain all-time
+    * computed attributes from partials and recompute windowed ones for the affected profiles, and
     * scan the shared events of the window
     */
   val L1: CdpStrategy = CdpStrategy(
     name = "L1",
     level = "L1",
-    description = "incremental events, identity, profiles, and activity, window by scan",
-    initFlows = Seq(call("cdp_identity_full")) ++ profilesFull ++ activityFull,
+    description = "incremental events, identity, profiles, and attributes, window by scan",
+    initFlows =
+      Seq(call("cdp_identity_full")) ++ profilesFull ++ attributesFull :+
+        call("cdp_attribute_state_init"),
     events = Seq(call("cdp_events_incremental", eventParams*)),
     identity = Seq(call("cdp_identity_incremental")),
     profiles = Seq(
@@ -223,7 +239,11 @@ object CdpStrategy:
       assemble,
       call("cdp_profiles_incremental")
     ),
-    activity = Seq(call("cdp_activity_incremental", "recent_n")),
+    attributes = Seq(
+      call("cdp_attribute_partials_incremental", "prev_cutoff", "cutoff"),
+      finalize,
+      call("cdp_attributes_incremental")
+    ),
     window = Seq(call("cdp_window_scan", "cutoff", "window_sec")),
     audiences = Seq(
       call("cdp_audience_scope_incremental", eventParams*),
@@ -574,7 +594,11 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
       .getOrElse(
         CdpAudienceRules.curated(run.audiences.min(CdpAudienceRules.baseCount), run.windowSec, Nil)
       )
-    CdpAudienceRules.validate(audienceRules)
+    CdpComputedAttributes.validate(run.computedAttributes)
+    CdpAudienceRules.validate(
+      audienceRules,
+      CdpComputedAttributes.names(run.computedAttributes).toSet
+    )
     step(0, "init")(s"""transaction {
         |  ${load("customers", "raw_customers")}
         |  ${load("attribute_updates", "raw_attribute_updates")}
@@ -584,6 +608,7 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
         |    save to cdp.main.raw_truth_identities
         |  from '${clockFile}' save to cdp.main.clock
         |  ${CdpAudienceRules.saveStatement(audienceRules).replace("\n", "\n  ")}
+        |  ${CdpComputedAttributes.saveStatement(run.computedAttributes).replace("\n", "\n  ")}
         |  ${calls(CdpFlowCall("cdp_init") +: strategy.initFlows, initEpoch)}
         |}""".stripMargin)
     if curate then
@@ -657,16 +682,10 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
         |  where n > 1
         |  test _.size should be 0
         |
-        |  from cdp.main.profile_activity
-        |  group by profile_id, event_id
+        |  from cdp.main.profile_attributes_computed
+        |  group by profile_id, attribute
         |  agg _.count as n
         |  where n > 1
-        |  test _.size should be 0
-        |
-        |  from cdp.main.profile_activity
-        |  group by profile_id
-        |  agg _.count as n
-        |  where n > ${run.recentN}
         |  test _.size should be 0
         |
         |  from cdp.main.audience_members
@@ -820,8 +839,8 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
           strategy.identity
         case "profiles" =>
           strategy.profiles
-        case "activity" =>
-          strategy.activity
+        case "attributes" =>
+          strategy.attributes
         case "window" =>
           strategy.window
         case "audiences" =>
@@ -985,12 +1004,12 @@ object CdpBenchArm:
 
   /** The output tables of each prep application */
   val prepTables: Seq[(String, Seq[String])] = Seq(
-    "events"    -> Seq("events"),
-    "identity"  -> Seq("identity_map"),
-    "profiles"  -> Seq("profiles", "profile_events"),
-    "activity"  -> Seq("profile_activity"),
-    "window"    -> Seq("cart_window"),
-    "audiences" -> Seq("cart_customers", "audience_members", "audience_changes")
+    "events"     -> Seq("events"),
+    "identity"   -> Seq("identity_map"),
+    "profiles"   -> Seq("profiles", "profile_events"),
+    "attributes" -> Seq("profile_attributes_computed"),
+    "window"     -> Seq("cart_window"),
+    "audiences"  -> Seq("cart_customers", "audience_members", "audience_changes")
   )
 
   /** The output tables of each journey-step application */
@@ -1055,7 +1074,6 @@ object CdpBenchArm:
     waitSec = 60 * 60,
     capSec = 60 * 60,
     capCount = 1,
-    recentN = 3,
     targetLagSec = 60 * 60
   )
 
@@ -1095,7 +1113,6 @@ object CdpBenchArm:
       waitSec = waitSec,
       capSec = capSec.getOrElse(waitSec),
       capCount = 1,
-      recentN = 3,
       targetLagSec = targetLagSec.getOrElse(2 * intervalSec)
     )
 
@@ -1145,7 +1162,7 @@ object CdpBenchArm:
         "wait_sec"       -> run.waitSec,
         "cap_sec"        -> run.capSec,
         "cap_count"      -> run.capCount,
-        "recent_n"       -> run.recentN,
+        "attributes"     -> run.computedAttributes.size,
         "target_lag_sec" -> run.targetLagSec,
         "audiences"      ->
           run.audienceRules.map(CdpAudienceRules.names(_).size).getOrElse(run.audiences),
@@ -1156,8 +1173,8 @@ object CdpBenchArm:
           .map(s =>
             s"strategy.${s.name}\t${s.level}: ${s.description} (events ${names(
                 s.events
-              )}, identity ${names(s.identity)}, profiles ${names(s.profiles)}, activity ${names(
-                s.activity
+              )}, identity ${names(s.identity)}, profiles ${names(s.profiles)}, attributes ${names(
+                s.attributes
               )}, window ${names(s.window)}, stats ${
                 if s.lazyStats then
                   "lazy"

@@ -5,7 +5,7 @@
 -- cutoff; the journeys are step functions over the oracle's own state tables, which persist
 -- across epochs.
 -- Run values are DuckDB variables: epoch, origin, prev_cutoff, cutoff, window_sec, wait_sec,
--- cap_sec, cap_count, recent_n. A change to a policy updates this file in the same PR.
+-- cap_sec, cap_count. A change to a policy updates this file in the same PR.
 
 -- Sealing and duplicates: deliveries with origin < received_at <= cutoff are sealed; the first
 -- delivery of an event id wins, and ids of the snapshot are already accepted
@@ -15,12 +15,12 @@ WITH sealed AS (
   FROM stream_events
   WHERE arrival_sec > getvariable('origin') AND arrival_sec <= getvariable('cutoff')
 )
-SELECT event_id, anonymous_id, customer_id, source, event_type, event_sec, arrival_sec,
-  0 AS sealed_epoch, false AS is_late
+SELECT event_id, anonymous_id, customer_id, source, event_type, product_id, amount, event_sec,
+  arrival_sec, 0 AS sealed_epoch, false AS is_late
 FROM snapshot_events
 UNION ALL
-SELECT s.event_id, s.anonymous_id, s.customer_id, s.source, s.event_type, s.event_sec,
-  s.arrival_sec, c.epoch AS sealed_epoch, s.event_sec <= c.prev_cutoff_sec AS is_late
+SELECT s.event_id, s.anonymous_id, s.customer_id, s.source, s.event_type, s.product_id,
+  s.amount, s.event_sec, s.arrival_sec, c.epoch AS sealed_epoch, s.event_sec <= c.prev_cutoff_sec AS is_late
 FROM sealed AS s
 JOIN clock AS c ON s.arrival_sec > c.prev_cutoff_sec AND s.arrival_sec <= c.cutoff_sec
 WHERE s.rn = 1 AND NOT EXISTS (SELECT 1 FROM snapshot_events AS p WHERE p.event_id = s.event_id);
@@ -118,29 +118,56 @@ WITH event_sources(event_source, source, event_type) AS (
     ('email', 'email', NULL), ('orders', NULL, 'purchase')
 ),
 keyed AS (
-  SELECT event_id, source, event_type, event_sec,
+  SELECT event_id, source, event_type, product_id, amount, event_sec,
     CASE WHEN customer_id IS NULL THEN 'd:' || anonymous_id ELSE 'c:' || customer_id END AS node
   FROM events
   WHERE customer_id IS NOT NULL OR anonymous_id IS NOT NULL
 )
 SELECT s.event_source, m.component_id AS profile_id, k.node, k.event_id, k.event_type,
-  k.event_sec
+  k.product_id, k.amount, k.event_sec
 FROM keyed AS k
 JOIN event_sources AS s
   ON (s.source IS NULL OR s.source = k.source)
   AND (s.event_type IS NULL OR s.event_type = k.event_type)
 JOIN identity_map AS m ON m.node = k.node;
 
--- Recent activity: each profile's recent_n latest events, one row per event, ties on time put the
--- greater event id first
-CREATE OR REPLACE TABLE profile_activity AS
-SELECT * FROM (
-  SELECT profile_id,
-    row_number() OVER (PARTITION BY profile_id ORDER BY event_sec DESC, event_id DESC) AS recency,
-    node, event_id, event_type, event_sec
-  FROM (SELECT DISTINCT profile_id, node, event_id, event_type, event_sec FROM profile_events)
+-- Computed attributes, the base definitions: orders ever, spend ever in cents, first and last
+-- event time, distinct products ever, carts in the window, and the most frequent product in the
+-- window (ties to the smallest id, with its count). A profile has a row when an event counts
+CREATE OR REPLACE TABLE profile_attributes_computed AS
+WITH any_source AS (
+  SELECT DISTINCT profile_id, event_id, event_type, product_id, event_sec FROM profile_events
+),
+in_window AS (
+  SELECT * FROM any_source
+  WHERE event_sec > getvariable('cutoff') - getvariable('window_sec')
+    AND event_sec <= getvariable('cutoff')
+),
+orders AS (SELECT * FROM profile_events WHERE event_source = 'orders'),
+products AS (
+  SELECT profile_id, product_id, count(*) AS n,
+    row_number() OVER (PARTITION BY profile_id ORDER BY count(*) DESC, product_id) AS pos
+  FROM in_window
+  WHERE product_id IS NOT NULL
+  GROUP BY profile_id, product_id
 )
-WHERE recency <= getvariable('recent_n');
+SELECT profile_id, 'orders_ever' AS attribute, count(*) AS num_value, '' AS text_value
+FROM orders GROUP BY profile_id
+UNION ALL
+SELECT profile_id, 'spend_ever', sum(CAST(round(amount * 100) AS BIGINT)), ''
+FROM orders WHERE amount IS NOT NULL GROUP BY profile_id
+UNION ALL
+SELECT profile_id, 'first_seen', min(event_sec), '' FROM any_source GROUP BY profile_id
+UNION ALL
+SELECT profile_id, 'last_seen', max(event_sec), '' FROM any_source GROUP BY profile_id
+UNION ALL
+SELECT profile_id, 'products_ever', count(DISTINCT product_id), ''
+FROM any_source WHERE product_id IS NOT NULL GROUP BY profile_id
+UNION ALL
+SELECT profile_id, 'carts_window', count(*), ''
+FROM in_window WHERE event_type = 'add_to_cart' GROUP BY profile_id
+UNION ALL
+SELECT profile_id, 'top_product', n, product_id FROM products WHERE pos = 1;
 
 -- Cart window: the latest add_to_cart per key in (cutoff - window, cutoff]
 CREATE OR REPLACE TABLE cart_window AS

@@ -264,8 +264,8 @@ object CdpBenchSweep:
         "identity"
       case f if f.startsWith("cdp_profile") =>
         "profiles"
-      case f if f.startsWith("cdp_activity") =>
-        "activity"
+      case f if f.startsWith("cdp_attribute") =>
+        "attributes"
       case f if f.startsWith("cdp_window") =>
         "window"
       case f =>
@@ -276,7 +276,7 @@ object CdpBenchSweep:
     "events",
     "identity",
     "profiles",
-    "activity",
+    "attributes",
     "window",
     "audiences",
     "journey",
@@ -294,8 +294,8 @@ object CdpBenchSweep:
         names(s.identity)
       case "profiles" =>
         names(s.profiles)
-      case "activity" =>
-        names(s.activity)
+      case "attributes" =>
+        names(s.attributes)
       case "window" =>
         names(s.window)
       case "audiences" =>

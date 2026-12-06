@@ -21,8 +21,10 @@ import wvlet.lang.api.StatusCode
   * when any of its rows does. `kind` is `attribute` (the profile's `attribute` equals `value`),
   * `events` (at least `minCount` profile events of `eventSource` and `eventType`, `""` for any, in
   * the last `windowSec` seconds, or ever when 0; only events keyed by a `keyType` identity key when
-  * set, and only events later than the time of the profile's `afterAttribute` value when set), or
-  * `audience` (a member of `ref`); `negate` flips the condition. See spec/cdp-bench/README.md
+  * set, and only events later than the time of the profile's `afterAttribute` value when set),
+  * `computed` (the profile's computed `attribute` has the text value `value`, or at least
+  * `minCount` when `value` is `""`), or `audience` (a member of `ref`); `negate` flips the
+  * condition. See spec/cdp-bench/README.md
   */
 case class CdpAudienceRule(
     audience: String,
@@ -162,11 +164,15 @@ object CdpAudienceRules:
   def names(rules: Seq[CdpAudienceRule]): Seq[String] = rules.map(_.audience).distinct
 
   /**
-    * Refuse rules the evaluation flow can't evaluate: an unknown kind or attribute, a condition
-    * mixing kinds, a group without a positive condition, or a reference to an unknown audience or
-    * to one that has references itself
+    * Refuse rules the evaluation flow can't evaluate: an unknown kind or attribute (`computed`
+    * names one of `computedAttributes`), a condition mixing kinds, a group without a positive
+    * condition, or a reference to an unknown audience or to one that has references itself
     */
-  def validate(rules: Seq[CdpAudienceRule]): Unit =
+  def validate(
+      rules: Seq[CdpAudienceRule],
+      computedAttributes: Set[String] =
+        CdpComputedAttributes.names(CdpComputedAttributes.base(0)).toSet
+  ): Unit =
     def fail(msg: String): Nothing = throw StatusCode.INVALID_ARGUMENT.newException(msg)
     if rules.isEmpty then
       fail("no audience rules")
@@ -197,10 +203,12 @@ object CdpAudienceRules:
           fail(s"audience ${r.audience} counts events of unknown key type ${r.keyType}")
         case "events" if !timedAttributes.contains(r.afterAttribute) =>
           fail(s"audience ${r.audience} bounds events by untimed attribute ${r.afterAttribute}")
+        case "computed" if !computedAttributes.contains(r.attribute) =>
+          fail(s"audience ${r.audience} tests unknown computed attribute ${r.attribute}")
         case "audience" if !known.contains(r.ref) || referencing.contains(r.ref) =>
           fail(s"audience ${r.audience} references ${r.ref}, unknown or itself referencing")
-        case "attribute" | "events" | "audience" =>
-        case other                               =>
+        case "attribute" | "events" | "computed" | "audience" =>
+        case other                                            =>
           fail(s"audience ${r.audience} has unknown condition kind ${other}")
     }
     rules

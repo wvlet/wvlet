@@ -1,5 +1,5 @@
--- cdp-bench: events -> identity -> unified profiles and profile events -> cart window -> cart
--- customers, audiences, and membership changes -> journeys -> statistics.
+-- cdp-bench: events -> identity -> unified profiles and profile events -> computed attributes ->
+-- cart window -> cart customers, audiences, and membership changes -> journeys -> statistics.
 -- See spec/cdp-bench/README.md for the dataset schema, policies, strategies, and the epoch
 -- protocol. Every flow reads and writes the L-Store database imported as `cdp`. The driver loads
 -- a dataset's files into the raw_* tables and the clock, then runs each epoch's prep flows in one
@@ -520,67 +520,231 @@ flow cdp_profiles_incremental = {
 }
 
 -- ---------------------------------------------------------------------------------------------
--- Recent activity: each profile's recent_n most recent profile events, one row per event even
--- when it belongs to several event sources, ranked 1 for the latest; ties on time put the greater
--- event id first
+-- Computed attributes: per-profile values derived from profile events, defined as data in
+-- computed_attribute_defs (loaded at init with the run's definitions). A definition matches the
+-- profile events of `event_source` ('' for any source, each event once) and `event_type` ('' for
+-- any type) in (cutoff - window_sec, cutoff], or ever when window_sec is 0, and computes
+-- `function` over them:
+--   count, first_time, last_time: the number of matching events, the first and last event time
+--   sum:            the sum of `amount` in cents over the matching events with an amount
+--   distinct_count: the number of distinct values of `field` (product_id, event_type, currency)
+--   most_frequent:  the most frequent value of `field` (text_value) and its count (num_value);
+--                   ties go to the smallest value
+-- A profile has a row for an attribute when at least one event matches (with a value of `field`
+-- or an amount, for the functions that read one). Values are integers; times are epoch seconds.
+--
+-- Each strategy computes them in three steps: a partials flow writes the partials of every
+-- attribute for the profiles named in attribute_scope into attribute_partials (per value key: the
+-- field value for distinct_count and most_frequent, '' otherwise), the shared
+-- cdp_attributes_finalize turns them into values, and the strategy's publish flow writes
+-- profile_attributes_computed.
 -- ---------------------------------------------------------------------------------------------
 
--- L0: rank every profile's events
-flow cdp_activity_full(recent_n: int) = {
-  stage profile_event_rows = from cdp.main.profile_events
-    | select distinct profile_id, node, event_id, event_type, event_sec
-  stage ranked = from profile_event_rows
-    | select profile_id,
-        row_number() over (partition by profile_id order by event_sec desc, event_id desc)
-          as recency,
-        node, event_id, event_type, event_sec
-  stage recent = from ranked
-    | where recency <= recent_n
-  stage publish_activity = from recent save to cdp.main.profile_activity
+-- L0: the partials of every profile from all profile events
+flow cdp_attribute_partials_full(cutoff: long) = {
+  stage defs = from cdp.main.computed_attribute_defs
+  stage scope = from cdp.main.profiles
+    | select profile_id
+  stage source_events = from cdp.main.profile_events
+    | select profile_id, event_source, event_id, event_type, product_id, amount, currency,
+        event_sec
+  stage any_source_events = from source_events
+    | select distinct profile_id, '' as event_source, event_id, event_type, product_id, amount,
+        currency, event_sec
+  stage candidate_events = merge source_events, any_source_events
+  stage matched = from candidate_events as e
+    | join defs as d
+      on d.event_source = e.event_source and (d.event_type = '' or d.event_type = e.event_type)
+    | where d.window_sec = 0 or (e.event_sec > cutoff - d.window_sec and e.event_sec <= cutoff)
+    | select d.attribute, d.function, e.profile_id, e.event_sec, e.amount,
+        if d.field = 'product_id' then e.product_id
+        else if d.field = 'event_type' then e.event_type
+        else if d.field = 'currency' then e.currency
+        else null as field_value
+  stage keyed = from matched
+    | where function = 'count' or function = 'first_time' or function = 'last_time'
+        or (function = 'sum' and amount is not null)
+        or ((function = 'distinct_count' or function = 'most_frequent')
+          and field_value is not null)
+    | select attribute, profile_id,
+        if function = 'distinct_count' or function = 'most_frequent' then field_value else ''
+          as key,
+        if function = 'sum' then (amount * 100 + 0.5).to_long else 0 as cents, event_sec
+  stage partials = from keyed
+    | group by attribute, profile_id, key
+    | agg _.count as n, cents.sum as total, event_sec.min as first_sec,
+        event_sec.max as last_sec
+  stage publish_scope = from scope save to cdp.main.attribute_scope
+  stage publish_partials = from partials save to cdp.main.attribute_partials
 }
 
--- L1: the top N of a union is the top N of its parts' top N, so an affected profile re-ranks only
--- its prior activity rows (re-keyed when identity merged their nodes) and the epoch's new events
-flow cdp_activity_incremental(recent_n: int) = {
-  stage changes = from cdp.main.identity_changes
-  stage batch_nodes = from cdp.main.batch_accepted
-    | where customer_id is not null or anonymous_id is not null
-    | select event_id, event_type, source, event_sec,
-        if customer_id is null then 'd:' + anonymous_id else 'c:' + customer_id as node
-  stage new_events = from batch_nodes as e
-    | join cdp_event_sources as s
-      on (s.source = '' or e.source = s.source) and (s.event_type = '' or e.event_type = s.event_type)
-    | join cdp.main.identity_map as m on e.node = m.node
-    | select distinct m.component_id as profile_id, e.node, e.event_id, e.event_type, e.event_sec
-  stage prior = from cdp.main.profile_activity as a
-    | left join changes as c on a.node = c.node
-    | select if c.node is null then a.profile_id else c.component_id as profile_id, a.recency,
-        a.node, a.event_id, a.event_type, a.event_sec, c.node is not null as rekeyed
+-- L1: all-time attributes keep their partials of every profile in attribute_state: the epoch's
+-- profile events add to them, and the rows of a profile merged away move to the profile that
+-- absorbed it (its events moved there too). Windowed attributes are recomputed from profile
+-- events. The scope is the profiles with an event this epoch, the profiles identity merged or
+-- merged away, and the profiles with a profile event that crossed the edge of an attribute window
+-- (event time in (prev_cutoff, cutoff], or in (prev_cutoff - w, cutoff - w] for a window w)
+flow cdp_attribute_partials_incremental(prev_cutoff: long, cutoff: long) = {
+  stage defs = from cdp.main.computed_attribute_defs
+  stage moves = from cdp.main.identity_changes
+    | select distinct old_component_id, component_id
+  stage new_events = from cdp.main.profile_events as p
+    | join cdp.main.batch_accepted as b on p.event_id = b.event_id
+    | select p.profile_id, p.event_source, p.event_id, p.event_type, p.product_id, p.amount,
+        p.currency, p.event_sec
   stage new_profiles = from new_events
     | select profile_id
-  stage rekeyed_profiles = from prior
-    | where rekeyed
-    | select profile_id
-  stage affected = merge new_profiles, rekeyed_profiles
+  stage merged_into = from moves
+    | select component_id as profile_id
+  stage touched = merge new_profiles, merged_into
     | select distinct profile_id
-  stage prior_affected = from prior as p
-    | join affected as f on p.profile_id = f.profile_id
-    | select p.profile_id, p.node, p.event_id, p.event_type, p.event_sec
-  stage candidates = merge prior_affected, new_events
-    | select distinct profile_id, node, event_id, event_type, event_sec
-  stage ranked = from candidates
-    | select profile_id,
-        row_number() over (partition by profile_id order by event_sec desc, event_id desc)
-          as recency,
-        node, event_id, event_type, event_sec
-  stage recomputed = from ranked
-    | where recency <= recent_n
-  stage kept = from prior as p
-    | left join affected as f on p.profile_id = f.profile_id
-    | where f.profile_id is null
-    | select p.profile_id, p.recency, p.node, p.event_id, p.event_type, p.event_sec
-  stage next_activity = merge kept, recomputed
-  stage publish_activity = from next_activity save to cdp.main.profile_activity
+  stage merged_away = from moves
+    | select old_component_id as profile_id
+  stage windows = from defs
+    | where window_sec > 0
+    | select distinct window_sec
+  -- Window 0 is the cutoff itself: events whose time the epoch reached
+  stage edges = from windows
+    concat {
+      from windows
+      | agg _.count as n
+      | where n > 0
+      | select 0 as window_sec
+    }
+  stage crossed_edge = from cdp.main.profile_events as e
+    | cross join edges as w
+    | where e.event_sec > prev_cutoff - w.window_sec and e.event_sec <= cutoff - w.window_sec
+    | select distinct e.profile_id
+  stage scope = merge touched, merged_away, crossed_edge
+    | select distinct profile_id
+  -- The epoch's events feed the all-time attributes, the scope's events the windowed ones
+  stage new_rows = from new_events
+    | select profile_id, event_source, event_id, event_type, product_id, amount, currency,
+        event_sec, true as is_new
+  stage scope_rows = from cdp.main.profile_events as p
+    | join scope as s on p.profile_id = s.profile_id
+    | select p.profile_id, p.event_source, p.event_id, p.event_type, p.product_id, p.amount,
+        p.currency, p.event_sec, false as is_new
+  stage source_events = merge new_rows, scope_rows
+  stage any_source_events = from source_events
+    | select distinct profile_id, '' as event_source, event_id, event_type, product_id, amount,
+        currency, event_sec, is_new
+  stage candidate_events = merge source_events, any_source_events
+  stage matched = from candidate_events as e
+    | join defs as d
+      on d.event_source = e.event_source and (d.event_type = '' or d.event_type = e.event_type)
+    | where (d.window_sec = 0 and e.is_new)
+        or (d.window_sec > 0 and not e.is_new and e.event_sec > cutoff - d.window_sec
+          and e.event_sec <= cutoff)
+    | select d.attribute, d.function, e.is_new, e.profile_id, e.event_sec, e.amount,
+        if d.field = 'product_id' then e.product_id
+        else if d.field = 'event_type' then e.event_type
+        else if d.field = 'currency' then e.currency
+        else null as field_value
+  stage keyed = from matched
+    | where function = 'count' or function = 'first_time' or function = 'last_time'
+        or (function = 'sum' and amount is not null)
+        or ((function = 'distinct_count' or function = 'most_frequent')
+          and field_value is not null)
+    | select is_new, attribute, profile_id,
+        if function = 'distinct_count' or function = 'most_frequent' then field_value else ''
+          as key,
+        if function = 'sum' then (amount * 100 + 0.5).to_long else 0 as cents, event_sec
+  stage grouped = from keyed
+    | group by is_new, attribute, profile_id, key
+    | agg _.count as n, cents.sum as total, event_sec.min as first_sec,
+        event_sec.max as last_sec
+  stage new_partials = from grouped
+    | where is_new
+    | select attribute, profile_id, key, n, total, first_sec, last_sec
+  stage windowed_partials = from grouped
+    | where not is_new
+    | select attribute, profile_id, key, n, total, first_sec, last_sec
+  stage prior_state = from cdp.main.attribute_state as s
+    | left join moves as m on s.profile_id = m.old_component_id
+    | select s.attribute,
+        if m.old_component_id is null then s.profile_id else m.component_id as profile_id,
+        s.key, s.n, s.total, s.first_sec, s.last_sec
+  stage kept_state = from prior_state as s
+    | left join touched as t on s.profile_id = t.profile_id
+    | where t.profile_id is null
+    | select s.attribute, s.profile_id, s.key, s.n, s.total, s.first_sec, s.last_sec
+  stage touched_state = from prior_state as s
+    | join touched as t on s.profile_id = t.profile_id
+    | select s.attribute, s.profile_id, s.key, s.n, s.total, s.first_sec, s.last_sec
+  stage combined_state = merge touched_state, new_partials
+    | group by attribute, profile_id, key
+    | agg n.sum as n, total.sum as total, first_sec.min as first_sec, last_sec.max as last_sec
+  stage next_state = merge kept_state, combined_state
+  stage scope_state = from next_state as s
+    | join scope as c on s.profile_id = c.profile_id
+    | select s.attribute, s.profile_id, s.key, s.n, s.total, s.first_sec, s.last_sec
+  stage partials = merge scope_state, windowed_partials
+  stage publish_state = from next_state save to cdp.main.attribute_state
+  stage publish_scope = from scope save to cdp.main.attribute_scope
+  stage publish_partials = from partials save to cdp.main.attribute_partials
+}
+
+-- The initialization phase of L1 (the backfill): after the full partials of the snapshot, keep
+-- those of the all-time attributes as attribute_state
+flow cdp_attribute_state_init = {
+  stage defs = from cdp.main.computed_attribute_defs
+    | where window_sec = 0
+  stage state = from cdp.main.attribute_partials as p
+    | join defs as d on p.attribute = d.attribute
+    | select p.attribute, p.profile_id, p.key, p.n, p.total, p.first_sec, p.last_sec
+  stage publish_state = from state save to cdp.main.attribute_state
+}
+
+-- Turn the partials of attribute_partials into the values of attributes_finalized
+flow cdp_attributes_finalize = {
+  stage defs = from cdp.main.computed_attribute_defs
+  stage partials = from cdp.main.attribute_partials as p
+    | join defs as d on p.attribute = d.attribute
+    | select p.attribute, d.function, p.profile_id, p.key, p.n, p.total, p.first_sec,
+        p.last_sec
+  stage scalar = from partials
+    | where function != 'most_frequent'
+    | group by attribute, function, profile_id
+    | agg n.sum as n, total.sum as total, first_sec.min as first_sec,
+        last_sec.max as last_sec, _.count as keys
+    | select profile_id, attribute,
+        if function = 'count' then n
+        else if function = 'sum' then total
+        else if function = 'first_time' then first_sec
+        else if function = 'last_time' then last_sec
+        else keys as num_value,
+        '' as text_value
+  stage frequent = from partials
+    | where function = 'most_frequent'
+    | group by attribute, profile_id, key
+    | agg n.sum as n
+    | select profile_id, attribute,
+        row_number() over (partition by profile_id, attribute order by n desc, key) as pos,
+        n, key
+    | where pos = 1
+    | select profile_id, attribute, n as num_value, key as text_value
+  stage computed = merge scalar, frequent
+  stage publish_computed = from computed save to cdp.main.attributes_finalized
+}
+
+-- L0: the finalized values of every profile
+flow cdp_attributes_full = {
+  stage computed = from cdp.main.attributes_finalized
+  stage publish_computed = from computed save to cdp.main.profile_attributes_computed
+}
+
+-- L1: keep the values of the profiles outside the scope, replace the scope's with the finalized
+-- ones (dropping the profiles merged away)
+flow cdp_attributes_incremental = {
+  stage scope = from cdp.main.attribute_scope
+  stage kept = from cdp.main.profile_attributes_computed as c
+    | left join scope as s on c.profile_id = s.profile_id
+    | where s.profile_id is null
+    | select c.profile_id, c.attribute, c.num_value, c.text_value
+  stage computed = from cdp.main.attributes_finalized
+  stage next_computed = merge kept, computed
+  stage publish_computed = from next_computed save to cdp.main.profile_attributes_computed
 }
 
 -- ---------------------------------------------------------------------------------------------
@@ -646,6 +810,8 @@ flow cdp_window_init = {
 --              when window_sec is 0; when set, only events whose identity key is of `key_type`
 --              (customer_id or anonymous_id), and only events later than the time of the
 --              profile's `after_attribute` value (email_opt_in; every event when it has none)
+--   computed:  the profile's computed attribute `attribute` (see computed_attribute_defs) has
+--              the text value `value`, or when `value` is '', a number of at least `min_count`
 --   audience:  the profile is a member of `ref`
 -- `negate` flips a condition. Every group has a positive condition, and `ref` names only audiences
 -- without references, so groups are evaluated in two levels without the whole population.
@@ -670,9 +836,9 @@ flow cdp_audience_scope_full = {
 
 -- L1 scope: the profiles whose membership may have changed. A profile is affected when the epoch
 -- accepted an event or an attribute update of one of its keys, identity moved one of its keys or
--- merged it away, or one of its profile events crossed the edge of a rule window: entered it
--- (event time in (prev_cutoff, cutoff]) or left it (in (prev_cutoff - w, cutoff - w]). The first
--- epoch has no previous membership, so every profile is affected
+-- merged it away, or one of its profile events crossed the edge of a rule or computed attribute
+-- window: entered it (event time in (prev_cutoff, cutoff]) or left it (in (prev_cutoff - w,
+-- cutoff - w]). The first epoch has no previous membership, so every profile is affected
 flow cdp_audience_scope_incremental(epoch: int, prev_cutoff: long, cutoff: long) = {
   stage event_nodes = from cdp.main.batch_accepted
     | where customer_id is not null or anonymous_id is not null
@@ -689,8 +855,13 @@ flow cdp_audience_scope_incremental(epoch: int, prev_cutoff: long, cutoff: long)
     | select distinct m.component_id as profile_id
   stage merged_away = from cdp.main.identity_changes
     | select distinct old_component_id as profile_id
-  stage windows = from cdp.main.audience_rules
+  stage rule_windows = from cdp.main.audience_rules
     | where kind = 'events' and window_sec > 0
+    | select distinct window_sec
+  stage attribute_windows = from cdp.main.computed_attribute_defs
+    | where window_sec > 0
+    | select distinct window_sec
+  stage windows = merge rule_windows, attribute_windows
     | select distinct window_sec
   -- Window 0 is the cutoff itself: events whose time the epoch reached
   stage edges = from windows
@@ -792,7 +963,17 @@ flow cdp_audiences_evaluate(cutoff: long) = {
     | agg _.count as n
     | where n >= min_count
     | select audience, grp, cond, negate, profile_id
-  stage base_matches = merge attribute_matches, event_matches, bounded_matches
+  -- Computed conditions test the profile's computed attribute: its text value, or a number of at
+  -- least min_count
+  stage computed_rules = from rules
+    | where kind = 'computed'
+  stage computed_matches = from cdp.main.profile_attributes_computed as c
+    | join scope as s on c.profile_id = s.profile_id
+    | join computed_rules as r on r.attribute = c.attribute
+    | where (r.value != '' and c.text_value = r.value)
+        or (r.value = '' and c.num_value >= r.min_count)
+    | select distinct r.audience, r.grp, r.cond, r.negate, c.profile_id
+  stage base_matches = merge attribute_matches, event_matches, bounded_matches, computed_matches
   -- A group holds for a profile when it matches every positive condition and no negated one
   stage positive_conditions = from rules
     | where not negate

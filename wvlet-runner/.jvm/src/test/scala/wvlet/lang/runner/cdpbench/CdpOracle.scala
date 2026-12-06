@@ -71,7 +71,9 @@ class CdpOracle(val run: CdpRun) extends AutoCloseable:
       s"""CREATE TABLE ${table}_events AS
          |SELECT event_id::VARCHAR AS event_id, anonymous_id::VARCHAR AS anonymous_id,
          |  customer_id::VARCHAR AS customer_id, source::VARCHAR AS source,
-         |  event_type::VARCHAR AS event_type, ${sec("event_time")} AS event_sec,
+         |  event_type::VARCHAR AS event_type, product_id::VARCHAR AS product_id,
+         |  amount::DOUBLE AS amount, currency::VARCHAR AS currency,
+         |  ${sec("event_time")} AS event_sec,
          |  ${sec("received_at")} AS arrival_sec
          |FROM ${source(s"${table}_events")}""".stripMargin
     exec(s"""CREATE TABLE customers AS
@@ -192,10 +194,7 @@ object CdpOracle:
               rows
         )
       }
-    val activity = CdpBenchTest.groupActivity(
-      oracle.table("profile_activity", Seq("profile_id", "recency", "event_id"))
-    )
-    (tables :+ ("profile_activity" -> activity) :+ ("stats" -> oracle.stats)).toMap
+    (tables :+ ("stats" -> oracle.stats)).toMap
 
   private def sortedRows(v: Any): Any =
     v match
@@ -209,10 +208,15 @@ object CdpOracle:
   /** The audiences the oracle's SQL implements: the base audiences of every run */
   val audiences: Set[String] = CdpAudienceRules.names(CdpAudienceRules.base(0)).toSet
 
-  // The rows and statistics of the oracle's audiences only; generated audiences are checked by the
-  // strategies agreeing with the reference
+  /** The computed attributes the oracle's SQL implements: the base ones of every run */
+  val attributes: Set[String] = CdpComputedAttributes.names(CdpComputedAttributes.base(0)).toSet
+
+  // The rows and statistics of the oracle's audiences and computed attributes only; others are
+  // checked by the strategies agreeing with the reference
   private def onlyOracleAudiences(name: String, v: Any): Any =
     (name, v) match
+      case ("profile_attributes_computed", rows: Seq[?]) =>
+        rows.filter(r => attributes.contains(String.valueOf(r.asInstanceOf[Seq[Any]](1))))
       case ("audience_members", rows: Seq[?]) =>
         rows.filter(r => audiences.contains(String.valueOf(r.asInstanceOf[Seq[Any]](0))))
       case ("audience_changes", rows: Seq[?]) =>
