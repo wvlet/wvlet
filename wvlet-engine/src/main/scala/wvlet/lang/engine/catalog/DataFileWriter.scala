@@ -260,8 +260,22 @@ object DataFileWriter extends LogSupport:
       fieldIds: Seq[Int],
       keyValues: Map[String, String] = Map.empty
   ): Array[Byte] =
+    val out = java.io.ByteArrayOutputStream()
+    writeParquet(out, schema, batches, fieldIds, keyValues)
+    out.toByteArray
+
+  /**
+    * Writes one Parquet file of `batches` to `out`, encoding each batch as the iterator yields it,
+    * with the Parquet `field_id`s and footer key-values as [[parquetBytes]] takes them
+    */
+  def writeParquet(
+      out: java.io.OutputStream,
+      schema: Schema,
+      batches: IterableOnce[Batch],
+      fieldIds: Seq[Int],
+      keyValues: Map[String, String] = Map.empty
+  ): Unit =
     val pschema = withFieldIds(parquetSchemaOf(schema), fieldIds)
-    val out     = java.io.ByteArrayOutputStream()
     writeBatches(
       Parquet.newBatchWriter(
         out,
@@ -272,7 +286,6 @@ object DataFileWriter extends LogSupport:
       schema,
       batches
     )
-    out.toByteArray
 
   /** Parquet write options from the `compression` option */
   private[catalog] def writeOptionsOf(opts: Map[String, Any]): ParquetWriteOptions =

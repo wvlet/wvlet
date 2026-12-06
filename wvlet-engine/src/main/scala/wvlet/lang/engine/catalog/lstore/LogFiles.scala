@@ -27,6 +27,65 @@ object LogFiles:
   )
 
   /**
+    * A stream that passes bytes to `out` through a buffer of `bufferSize` bytes and keeps their
+    * CRC32 and count, combining one CRC per buffer rather than per small write. Closing it closes
+    * `out` once
+    */
+  class ChecksumStream(out: java.io.OutputStream, bufferSize: Int = 1 << 20)
+      extends java.io.OutputStream:
+    private val buf    = new Array[Byte](bufferSize)
+    private var filled = 0
+    private var crc    = 0L
+    private var count  = 0L
+    private var closed = false
+
+    /** The CRC32 of the bytes written so far, as [[checksum]] of them would give */
+    def checksum: Long =
+      drain()
+      crc
+
+    /** The number of bytes written so far */
+    def size: Long = count + filled
+
+    override def write(b: Int): Unit =
+      if filled == buf.length then
+        drain()
+      buf(filled) = b.toByte
+      filled += 1
+
+    override def write(b: Array[Byte], off: Int, len: Int): Unit =
+      if len >= buf.length then
+        drain()
+        pass(b, off, len)
+      else
+        if filled + len > buf.length then
+          drain()
+        System.arraycopy(b, off, buf, filled, len)
+        filled += len
+
+    private def pass(b: Array[Byte], off: Int, len: Int): Unit =
+      if len > 0 then
+        out.write(b, off, len)
+        crc = combine(crc, Integer.toUnsignedLong(CRC32.compute(b, off, len)), len)
+        count += len
+
+    private def drain(): Unit =
+      pass(buf, 0, filled)
+      filled = 0
+
+    override def flush(): Unit =
+      drain()
+      out.flush()
+
+    override def close(): Unit =
+      if !closed then
+        closed = true
+        drain()
+        out.close()
+
+  end ChecksumStream
+
+  /**
     * The CRC32 and size of the bytes `chunks` yields in order, holding one chunk at a time: equal
     * to [[checksum]] of their concatenation
     */

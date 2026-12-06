@@ -56,6 +56,28 @@ class LocalLogStorageTest extends UniTest:
     }
   }
 
+  test("should stream a path into place, read it in chunks, and leave nothing when writing fails") {
+    withStorage { (dir, s) =>
+      s.put("data/t/a.parquet", Array[Byte](9))
+      s.putStream("data/t/a.parquet") { out =>
+        out.write(Array[Byte](1, 2, 3))
+        out.write(4)
+      }
+      s.read("data/t/a.parquet").map(_.toSeq) shouldBe Some(Seq[Byte](1, 2, 3, 4))
+      s.readChunks("data/t/a.parquet", 3).map(_.flatMap(_.toSeq).toSeq) shouldBe
+        Some(Seq[Byte](1, 2, 3, 4))
+      s.readChunks("data/t/none.parquet") shouldBe None
+      intercept[IllegalStateException] {
+        s.putStream("data/t/b.parquet") { out =>
+          out.write(Array[Byte](1))
+          throw IllegalStateException("encoder failed")
+        }
+      }
+      s.read("data/t/b.parquet") shouldBe None
+      FileSystem.list(s"${dir}/${LocalLogStorage.tmpFolder}") shouldBe Seq.empty
+    }
+  }
+
   test("should delete a path, and ignore a missing one") {
     withStorage { (_, s) =>
       s.put("staging/tx", Array[Byte](1))

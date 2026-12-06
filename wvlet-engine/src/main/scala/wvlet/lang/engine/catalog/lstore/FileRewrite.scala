@@ -181,7 +181,13 @@ object FileRewrite:
     * nulls last) when given; the sort is stable, so ties keep their order
     */
   def ordered(schema: Schema, batches: Seq[Batch], sortBy: Seq[Int]): Seq[Batch] =
-    val all    = Batch.concat(schema, batches.filter(_.size > 0))
+    ordered(Batch.concat(schema, batches.filter(_.size > 0)), sortBy).toSeq
+
+  /**
+    * The rows of `all` in batches of at most 64K rows, sorted by columns `sortBy` as [[ordered]]
+    * does, each gathered only when the iterator reaches it
+    */
+  def ordered(all: Batch, sortBy: Seq[Int]): Iterator[Batch] =
     val n      = all.size
     val idx    = Array.range(0, n)
     val sorted =
@@ -214,10 +220,12 @@ object FileRewrite:
               c
           )
         boxed.map(_.intValue)
-    (0 until n by chunkRows).map { from =>
-      val m = math.min(chunkRows, n - from)
-      all.gather(sorted.slice(from, from + m), m)
-    }
+    (0 until n by chunkRows)
+      .iterator
+      .map { from =>
+        val m = math.min(chunkRows, n - from)
+        all.gather(sorted.slice(from, from + m), m)
+      }
 
   end ordered
 

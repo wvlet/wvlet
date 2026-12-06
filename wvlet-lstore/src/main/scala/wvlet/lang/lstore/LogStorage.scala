@@ -50,6 +50,16 @@ trait LogStorage:
     */
   def delete(path: String): Unit
 
+  /**
+    * Writes `path` from the bytes `write` puts to the stream it is given, replacing it, with the
+    * guarantees of [[put]]. A storage that can stream to its destination doesn't hold the bytes
+    * whole; the default collects them and calls [[put]]
+    */
+  def putStream(path: String)(write: java.io.OutputStream => Unit): Unit =
+    val out = java.io.ByteArrayOutputStream()
+    write(out)
+    put(path, out.toByteArray)
+
   /** Removes every path of `paths` that exists, as [[delete]] does one by one */
   def deleteAll(paths: Seq[String]): Unit = paths.foreach(delete)
 

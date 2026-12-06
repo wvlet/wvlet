@@ -501,33 +501,52 @@ class LogWarehouse(
       schema: Schema,
       batches: Seq[Batch]
   ): Seq[DataFile] =
-    val rows = batches.map(_.size.toLong).sum
-    if rows == 0 then
+    val written = batches.filter(_.size > 0)
+    writeFile(tx, t, schema, written, written.iterator)
+
+  /**
+    * Writes one data file of the rows `chunks` yields, whose statistics and row count are those of
+    * `rows` (the same rows in any order), as [[writeFiles]] does. Each chunk is encoded as it comes
+    * and streamed to storage, so only `rows`, one chunk, and the encoder's buffers are in memory
+    */
+  private def writeFile(
+      tx: StagedChanges,
+      t: LogId,
+      schema: Schema,
+      rows: Seq[Batch],
+      chunks: Iterator[Batch]
+  ): Seq[DataFile] =
+    val count = rows.map(_.size.toLong).sum
+    if count == 0 then
       Nil
     else
-      val folder  = tx.tableFolder(t)
-      val rel     = s"data/${folder}/${tx.txId}-${tx.operations.size}.parquet"
-      val written = batches.filter(_.size > 0)
-      val ids     = columnIds(tx.overlay.schema(tx.overlayId(t)), schema)
+      val folder = tx.tableFolder(t)
+      val rel    = s"data/${folder}/${tx.txId}-${tx.operations.size}.parquet"
+      val ids    = columnIds(tx.overlay.schema(tx.overlayId(t)), schema)
       // Each field carries its column id, so reads follow later renames (design/lstore-format.md)
       val fieldIds =
         if ids.forall(_.isDefined) then
           ids.flatten.map(_ + LogTable.FieldIdBase)
         else
           Nil
-      val bytes = DataFileWriter.parquetBytes(
-        schema,
-        written,
-        fieldIds,
+      val stats     = ColumnStatistics.of(schema, ids, rows)
+      val keyValues =
         Option
           .when(fieldIds.nonEmpty)(LogTable.FieldIdBaseKey -> LogTable.FieldIdBase.toString)
           .toMap
-      )
-      catalog.database.put(rel, bytes)
-      val stats = ColumnStatistics.of(schema, ids, written)
-      Seq(DataFile(rel, rows, bytes.length.toLong, stats, Some(LogFiles.checksum(bytes))))
+      var written = Option.empty[LogFiles.ChecksumStream]
+      catalog
+        .database
+        .putStream(rel) { out =>
+          val sum = LogFiles.ChecksumStream(out)
+          written = Some(sum)
+          // The writer closes `sum`, which closes `out`
+          DataFileWriter.writeParquet(sum, schema, chunks, fieldIds, keyValues)
+        }
+      val sum = written.get
+      Seq(DataFile(rel, count, sum.size, stats, Some(sum.checksum)))
 
-  end writeFiles
+  end writeFile
 
   /**
     * The operation adding `files` to table `t` (a reference of `tx`) at schema version `version`:
@@ -737,13 +756,15 @@ class LogWarehouse(
           groups
             .filter(_.forall(f => listed.contains(f._1)))
             .foreach { group =>
-              val source  = tableAt(view, id, row, only = Some(group))
-              val batches = FileRewrite.ordered(schema, source.scan(ScanSpec()).toSeq, cols)
-              val added   = tx.operations.size
+              val source = tableAt(view, id, row, only = Some(group))
+              // The scanned batches go once concatenated; sorted chunks are gathered as written
+              val all   = Batch.concat(schema, source.scan(ScanSpec()).filter(_.size > 0).toSeq)
+              val added = tx.operations.size
               merged += group.size
+              val files = writeFile(tx, t, schema, Seq(all), FileRewrite.ordered(all, cols))
               tx.stage(
                 Seq(
-                  filesOp(tx, t, row.schemaVersion, writeFiles(tx, t, schema, batches)),
+                  filesOp(tx, t, row.schemaVersion, files),
                   RewriteFiles(t, group.map(_._1), added)
                 )
               )
