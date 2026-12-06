@@ -33,6 +33,7 @@
 | `wvlet catalog import` | Generate `table` declarations from a live database |
 | `wvlet catalog compact-catalog <database path>` | Compact an L-Store database's file statistics into a root and print it (same as `call compact_catalog()`; `compact` is a deprecated alias) |
 | `wvlet catalog rewrite-files <database path> [table]` | Merge an L-Store table's small data files (every table without one) and print files and bytes before and after (same as `call rewrite_files()`) |
+| `wvlet catalog export-iceberg <database path> <table> [--at <version>]` | Write a read-only Iceberg view of an L-Store table under `iceberg/<table>/` for DuckDB, Trino, Spark, or Snowflake (same as `call export_iceberg()`) |
 | `wvlet catalog check <database path>` | Check an L-Store database's log, data files, partition sets, and roots; fails on an issue (same as `call check()`) |
 | `wvlet catalog expire <database path>` | Delete the files of L-Store versions past the retention window and print what was deleted (same as `call expire()`) |
 | `wvlet catalog remove-orphans <database path>` | Delete L-Store garbage older than 3 days: files no version names, stale staged changes, dropped branches (same as `call remove_orphans()`) |

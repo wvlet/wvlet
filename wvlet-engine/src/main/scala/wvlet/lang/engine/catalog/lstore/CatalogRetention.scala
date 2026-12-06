@@ -307,8 +307,9 @@ end Expiry
 /**
   * File expiry over every branch of a database (`WvletFormal/LogCatalog/Expiry.lean`). A branch
   * retains each version at or above its floor and each named snapshot's version; a file is kept
-  * when a retained version of any branch reads it, and a partition set when a retained version
-  * holds its pointer live. Expiry is not a commit and changes no read at a retained version.
+  * when a retained version of any branch reads it or an Iceberg export names it (a pin by path,
+  * `export_keeps`), and a partition set when a retained version holds its pointer live. Expiry is
+  * not a commit and changes no read at a retained version.
   */
 object CatalogExpiry:
 
@@ -564,7 +565,11 @@ object CatalogExpiry:
         val p = policy.getOrElse(current.policy)
         RetentionRecord(p, floorsOf(branches, p, current, now))
       }
-    val keep = branches.flatMap((b, h) => kept(b, record.floorOf(b.retentionKey), h)).toSet
+    // Read the exports after recording the floors: an export pins its files before it checks that
+    // its version is retained (IcebergExport.write), so one of the two sees the other
+    val keep =
+      branches.flatMap((b, h) => kept(b, record.floorOf(b.retentionKey), h)).toSet ++
+        IcebergExport.exportedPaths(storage)
     val refs = branches.flatMap((b, h) => referenced(b, h)).toMap
     // Data files before partition sets, so an interrupted pass leaves no unlisted data file
     val gone = refs

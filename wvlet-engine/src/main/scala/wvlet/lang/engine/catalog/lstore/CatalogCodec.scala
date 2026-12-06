@@ -82,6 +82,10 @@ object CatalogCodec:
     else
       Set.empty
 
+  /** Whether `op` adds data files: `AddFiles` or `AttachPartitionSet` */
+  def addsFiles(op: LogOperation): Boolean =
+    op.tag == OpTag.AddFiles || op.tag == OpTag.AttachPartitionSet
+
   /** Whether `op` is an `AddFiles`, whose inline rows a root compacts */
   def isAddFiles(op: LogOperation): Boolean = op.tag == OpTag.AddFiles
 

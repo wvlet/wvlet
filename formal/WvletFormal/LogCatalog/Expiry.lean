@@ -12,7 +12,7 @@ applies the first `N` operations. A database's kept set is the union of the kept
 another run keeps is never deleted, and each run's theorems hold for the union.
 
 - `keepIds`: the files visible at the floor, every file the operations after it add, and the files
-  visible at each pin.
+  visible at each pin: a named snapshot's version, or an Iceberg export's (`export_keeps`).
 - `expire_keeps`: every file a read at a retained version sees is kept, so `read_after_expire`: the
   read over the files left after expiry equals the read without expiry, with pointers too
   (`expire_keeps_tbl`, by `run_vis`).
@@ -101,6 +101,13 @@ theorem read_after_expire (n : Nat) (ops : List (Op α)) (f : Nat) (pins : List 
   apply List.filter_eq_self.mpr
   intro e he
   exact List.contains_iff_mem.mpr (expire_keeps n ops f pins N hr e he)
+
+/-- An Iceberg export of version `p` is a pin: expiry keeps every file the read at `p` sees, at any
+floor, so the export reads the same files until it is replaced. The implementation records the
+read's paths, which stay valid after the log below the floor is truncated. -/
+theorem export_keeps (n : Nat) (ops : List (Op α)) (f p : Nat) (pins : List Nat) :
+    ∀ e ∈ runS [] n (ops.take p), e.1 ∈ keepIds n ops f (p :: pins) :=
+  expire_keeps n ops f (p :: pins) p (Or.inr List.mem_cons_self)
 
 /-- The same with partition-set pointers: the visible files of the pointer bookkeeping are kept. -/
 theorem expire_keeps_tbl (ops : List (Op α)) (f : Nat) (pins : List Nat) (N : Nat)

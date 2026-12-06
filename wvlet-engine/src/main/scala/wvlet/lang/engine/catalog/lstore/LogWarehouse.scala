@@ -512,13 +512,22 @@ class LogWarehouse(
       // Each field carries its column id, so reads follow later renames (design/lstore-format.md)
       val fieldIds =
         if ids.forall(_.isDefined) then
-          ids.flatten
+          ids.flatten.map(_ + LogTable.FieldIdBase)
         else
           Nil
-      val bytes = DataFileWriter.parquetBytes(schema, written, fieldIds)
+      val bytes = DataFileWriter.parquetBytes(
+        schema,
+        written,
+        fieldIds,
+        Option
+          .when(fieldIds.nonEmpty)(LogTable.FieldIdBaseKey -> LogTable.FieldIdBase.toString)
+          .toMap
+      )
       catalog.database.put(rel, bytes)
       val stats = ColumnStatistics.of(schema, ids, written)
       Seq(DataFile(rel, rows, bytes.length.toLong, stats, Some(LogFiles.checksum(bytes))))
+
+  end writeFiles
 
   /**
     * The operation adding `files` to table `t` (a reference of `tx`) at schema version `version`:
@@ -828,6 +837,45 @@ class LogWarehouse(
           "remove_orphans can't run inside a transaction block: call it after the block"
         )
     catalog.removeOrphans()
+
+  // ---- Iceberg export ----
+
+  /**
+    * Writes a read-only Iceberg view of table `key` at `version` (the latest when None, and then
+    * refreshed after writes with the `log_iceberg_export_refresh` toggle) under `iceberg/<table>/`
+    * (`call export_iceberg()`)
+    */
+  def exportIceberg(key: String, version: Option[Long] = None): IcebergExportResult =
+    if inTransaction then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          "export_iceberg can't run inside a transaction block: call it after the block"
+        )
+    val c      = catalog
+    val view   = c.at(version.getOrElse(c.head))
+    val (_, r) = require(view, key)
+    IcebergExport.write(c, root, r.name, version.map(_ => view.seq))
+
+  /** Removes the Iceberg export of table `key`; false when it has none */
+  def dropIcebergExport(key: String): Boolean = IcebergExport.drop(catalog.database, nameOf(key))
+
+  /**
+    * Re-exports table `key` at the latest version when its Iceberg export follows the latest one,
+    * outside a transaction block. None when it has no such export
+    */
+  def refreshIcebergExport(key: String): Option[IcebergExportResult] =
+    val c = catalog
+    if inTransaction || c.branch != wvlet.lang.lstore.LogBranches.Main then
+      None
+    else
+      val view = c.latest
+      lookup(view, key).flatMap { (_, r) =>
+        IcebergExport
+          .read(c.database, r.name)
+          .filter(e => e.follow && e.version < view.seq)
+          .map(_ => IcebergExport.write(c, root, r.name))
+      }
 
   /**
     * Sets the retention policy (`call set_retention(...)`): of the database, or of table `key` as

@@ -383,6 +383,34 @@ call prod.check()     -- an imported database
 
 It reads every branch: the log's checksums and that no version is missing, every data file and partition set any version names (it exists, with the size and checksum its entry records), and every root against reading the log without it. Its row's `status` is `ok` or `failed`, and `content` is a report such as `{"ok":true,"log_records":120,"data_files":340,"partition_sets":2,"branches":[{"branch":"main","version":120,"state_hash":"2598719ba5a05acf","roots":[100]}],"issues":[]}`, with one issue (`kind`, `path`, `detail`) per problem. The state hash summarizes what queries see at the latest version, so two copies of a database at the same version have the same hash on every CLI. From the shell, `wvlet catalog check <database path>` prints the same report and fails when it finds an issue. A check only reads, and it reads every data file, so it takes as long as reading the database.
 
+## Read tables from other engines {#iceberg-export}
+
+DuckDB, Trino, Spark, and Snowflake read Iceberg tables. `export_iceberg` writes a table of the database as a read-only Iceberg table that points at the same data files, so other engines read it without a copy, while writes stay in wvlet:
+
+```wvlet
+call export_iceberg('orders')                  -- the latest version; refreshed after each write
+call export_iceberg('orders', version: 120)    -- a fixed version
+call prod.export_iceberg('orders')             -- a table of an imported database
+call drop_iceberg_export('orders')             -- remove it
+```
+
+The export is the folder `iceberg/orders/` in the database. Its row's `content` gives its `path`, `version`, `files`, and `rows`. Read it from DuckDB:
+
+```sql
+install iceberg; load iceberg;
+select * from iceberg_scan('/data/prod/iceberg/orders');
+```
+
+Other engines take the metadata file the result names (`iceberg/orders/metadata/v<N>.metadata.json`), for example by registering it in their catalog.
+
+- An export without a version follows the table: each write to the table through wvlet rewrites it at the new version. One with a version stays there. Run `export_iceberg` again to move it.
+- Expiry keeps the files an export reads until the export is replaced or dropped, even after that version expires for wvlet queries.
+- Renamed, added, and dropped columns and widened ints read correctly in other engines too, since each data file records its columns' ids. The file statistics go with the export, so other engines also skip files a filter can't match.
+- Only types Iceberg has exactly can be exported: boolean, int, long, double, string, date, timestamp, timestamptz, and decimal. A table with another column type, or whose older files hold an int or long column since widened to double, is refused with an error naming the column. Rewrite the table first: `from orders save to orders`.
+- Tables written before this release number their columns from 0, which Iceberg readers reject. Their export fails until the table is rewritten the same way. Files written from this release on number columns from 1, which adds the format feature `field_id_base` once the database also has [column changes](#columns), so older releases can't open it.
+- Only tables of `main`, not of a branch. Exports are local folders, like the database.
+- From the shell, `wvlet catalog export-iceberg <database path> <table> [--at <version>]` does the same.
+
 ## Limits
 
 - Not in the browser playground, which has no local folders.

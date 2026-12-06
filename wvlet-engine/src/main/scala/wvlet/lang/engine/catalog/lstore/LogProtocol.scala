@@ -41,6 +41,14 @@ object LogFeature:
     */
   val ColumnIds: LogFeature = LogFeature("column_ids", reader = true)
 
+  /**
+    * Data files whose footer key `wvlet.lstore.field_id_base` is 1 carry each column as Parquet
+    * `field_id` column id + 1 (Iceberg readers reject field id 0). Only a read by column id needs
+    * to know it, so it is needed once files are read by id: by a commit that needs `column_ids`, or
+    * that adds files to a database that lists it
+    */
+  val FieldIdBase: LogFeature = LogFeature("field_id_base", reader = true)
+
   /** The `RewriteFiles` operation (tag 13) of `call rewrite_files()` */
   val RewriteFiles: LogFeature = LogFeature("rewrite_files", reader = true)
 
@@ -115,7 +123,8 @@ object LogProtocol:
       readerVersion: Int = 1,
       writerVersion: Int = 1,
       known: Set[LogFeature] = Set.empty,
-      requiredBy: LogTransaction => Set[LogFeature] = _ => Set.empty
+      requiredBy: LogTransaction => Set[LogFeature] = _ => Set.empty,
+      requiredOn: (LogTransaction, LogProtocol) => Set[LogFeature] = (_, _) => Set.empty
   ):
     private def unknown(p: LogProtocol, reader: Boolean): Seq[String] = p
       .features
@@ -150,11 +159,19 @@ object LogProtocol:
     known = Set(
       LogFeature.RestoreTable,
       LogFeature.ColumnIds,
+      LogFeature.FieldIdBase,
       LogFeature.RewriteFiles,
       LogFeature.LogTruncation
     ),
     requiredBy =
-      tx => tx.operations.flatMap(CatalogCodec.featureOf).toSet ++ CatalogCodec.requiredFeatures(tx)
+      tx =>
+        tx.operations.flatMap(CatalogCodec.featureOf).toSet ++ CatalogCodec.requiredFeatures(tx),
+    requiredOn =
+      (tx, p) =>
+        Set(LogFeature.FieldIdBase).filter(_ =>
+          CatalogCodec.requiredFeatures(tx).contains(LogFeature.ColumnIds) ||
+            p.lists(Set(LogFeature.ColumnIds)) && tx.operations.exists(CatalogCodec.addsFiles)
+        )
   )
 
   def decode(bytes: Array[Byte]): LogProtocol =

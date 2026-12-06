@@ -41,7 +41,8 @@ object LogGoldenDatabases:
     "format-1-column-ids",
     "format-1-full-root",
     "rewrite-files-1",
-    "format-1-truncated"
+    "format-1-truncated",
+    "field-id-base-1"
   )
 
   /** The folder of `spec/lstore/<release>` from the test's working folder */
@@ -78,7 +79,8 @@ object LogGoldenDatabases:
     * a dropped table and of a live one rolled back (feature `restore_table`), and metadata-only
     * column changes (rename, add, widen, drop; reader feature `column_ids`) with appends after
     * them, and a rewrite of events' files sorted by id (reader feature `rewrite_files`) with an
-    * append after it
+    * append after it. Data files carry each column as Parquet `field_id` column id + 1 (reader
+    * feature `field_id_base`)
     */
   def write(root: String): Unit =
     FileSystem.createDirectoryIfNotExists(IOPath.parse(root))

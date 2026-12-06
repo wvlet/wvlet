@@ -44,9 +44,10 @@ case class Orphans(files: Int = 0, bytes: Long = 0L, staging: Int = 0, branches:
   * dropped branches, once they are older than the grace period by their storage modification time.
   *
   * Named: every file and partition set the log of a live branch references at any version (expiry
-  * deletes those), the files of a staged changeset still open, each retained root and its partition
-  * sets, and the latest retention record. The grace period protects writes in progress: a write
-  * puts its files before the commit or the staged changeset that names them.
+  * deletes those), the data files an Iceberg export names, the files of a staged changeset still
+  * open, each retained root and its partition sets, and the latest retention record. The grace
+  * period protects writes in progress: a write puts its files before the commit or the staged
+  * changeset that names them.
   */
 object CatalogOrphans extends LogSupport:
   /** Longer than any write or transaction block */
@@ -88,6 +89,8 @@ object CatalogOrphans extends LogSupport:
     val branches = LogBranches.list(storage)
     val named    = collection.mutable.Set.empty[String]
     live.foreach(b => named ++= CatalogExpiry.referenced(b, Long.MaxValue).keys)
+    // Files of Iceberg exports, which a truncated log may no longer reference
+    named ++= IcebergExport.exportedPaths(storage)
     // The roots this process adopted, which its reads use
     live.flatMap(_.root).foreach(r => named ++= setsOf(r))
 

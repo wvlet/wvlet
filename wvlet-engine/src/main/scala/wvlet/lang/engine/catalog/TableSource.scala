@@ -671,6 +671,15 @@ class ParquetSource(
     else
       ParquetFooterCache.Opened(Parquet.open(path), None, false)
 
+  /** The footer key-value metadata of a single file; empty for a folder */
+  private[catalog] lazy val keyValueMetadata: Map[String, String] =
+    if isSingleFile then
+      val f = openFile(footerCache).file
+      try f.keyValueMetadata
+      finally f.close()
+    else
+      Map.empty
+
   private[catalog] lazy val parquetSchema: ParquetSchema =
     if isSingleFile then
       val f = openFile(footerCache).file

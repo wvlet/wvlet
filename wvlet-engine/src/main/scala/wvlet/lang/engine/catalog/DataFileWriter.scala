@@ -251,13 +251,23 @@ object DataFileWriter extends LogSupport:
 
   /**
     * The bytes of one Parquet file of `batches` whose top-level fields carry the Parquet
-    * `field_id`s `fieldIds` (one per column of `schema`; none when empty)
+    * `field_id`s `fieldIds` (one per column of `schema`; none when empty), with the footer
+    * key-value metadata `keyValues`
     */
-  def parquetBytes(schema: Schema, batches: Seq[Batch], fieldIds: Seq[Int]): Array[Byte] =
+  def parquetBytes(
+      schema: Schema,
+      batches: Seq[Batch],
+      fieldIds: Seq[Int],
+      keyValues: Map[String, String] = Map.empty
+  ): Array[Byte] =
     val pschema = withFieldIds(parquetSchemaOf(schema), fieldIds)
     val out     = java.io.ByteArrayOutputStream()
     writeBatches(
-      Parquet.newBatchWriter(out, pschema, writeOptionsOf(Map.empty)),
+      Parquet.newBatchWriter(
+        out,
+        pschema,
+        writeOptionsOf(Map.empty).withKeyValueMetadata(keyValues)
+      ),
       pschema,
       schema,
       batches

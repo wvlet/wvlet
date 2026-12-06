@@ -291,6 +291,7 @@ create table orders_test clone orders at version 120  -- no data copied
 from system.commits                        -- also system.tables, columns, partitions, partition_stats, partition_sets, partition_set_stats, snapshots, roots, dropped_tables
 call compact_catalog()                     -- compact the catalog now (call prod.compact_catalog() for an imported one; compact() is a deprecated alias)
 call rewrite_files('events', sort_by: 'time')  -- merge small data files (under 32 MB) into sorted ones; no table: every table
+call export_iceberg('orders')              -- write iceberg/orders/ for other engines (version: 120 to fix one); call drop_iceberg_export('orders') removes it
 call check()                               -- check the log, data files, and roots (status ok or failed)
 call set_retention(days: 30, versions: 5)  -- keep 30 days of versions (table: 'events' for one table)
 call expire()                              -- delete files no retained version reads (also automatic after writes)
