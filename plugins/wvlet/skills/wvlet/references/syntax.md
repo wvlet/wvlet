@@ -141,6 +141,24 @@ order by id
 test _.rows should be [[2], [3]]
 ```
 
+## Connected components
+
+`connected_components(src, dst)` treats each row as an undirected edge and returns one `(node, component)` row per node, where `component` is the smallest node linked to it directly or through others. Use it to unify ids that share an email or a device.
+
+```wvlet run
+val links(id, other) = [['a@x', 'dev1'], ['b@x', 'dev1'], ['c@y', 'c@y'], ['d@z', null]]
+
+from links
+| connected_components(id, other)
+| order by node
+test _.rows should be [['a@x', 'a@x'], ['b@x', 'a@x'], ['c@y', 'c@y'], ['dev1', 'a@x']]
+```
+
+- Both columns must have one type; cast one if needed. Join the result back to the rows to attach the component.
+- Rows with a NULL endpoint are dropped (`d@z` above); list an id without links as a self edge `(id, id)`.
+- Runs on the wvlet engine (one union-find pass) and DuckDB (a `WITH RECURSIVE ... USING KEY` query whose rounds grow with the longest path). Trino, Snowflake, and Hive fail at compile time.
+- A partial query of your own named `connected_components` takes precedence.
+
 ## Subqueries and named queries
 
 ```wvlet run

@@ -871,6 +871,9 @@ object Parallelizer:
             s.withChild(r(s.child))
           case s: SortOp =>
             SortOp(r(s.child), s.keys, s.limit, runner)
+          case c: ConnectedComponentsOp =>
+            // The edges are read in parallel; the components are computed on one thread
+            c.withChild(r(c.child))
           case d: DistinctOp if onceDistinctUnion(d, runner).isDefined =>
             // UNION (distinct) over pipelines: one two-phase distinct over the union of the
             // inputs' pipelines (nested UNION (distinct) inputs included), whose partials reduce

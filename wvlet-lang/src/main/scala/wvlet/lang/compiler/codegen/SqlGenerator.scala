@@ -530,6 +530,51 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
     else
       body
 
+  /**
+    * Connected components as DuckDB's min-label recursion: each node starts with the smallest of
+    * itself and its neighbors, and each round gives a node the smallest label of its neighbors
+    * changed in the last round when it is smaller than its own, until no label changes. `USING KEY`
+    * keeps one row per node, so a round reads the current labels from `recurring`
+    */
+  private def connectedComponents(c: ConnectedComponents)(using sc: SyntaxContext): Doc =
+    // The Wvlet dialect's SQL is DuckDB's: the engine runs the operator itself
+    if !(dbType == DBType.DuckDB || dbType == DBType.InMemory || dbType == DBType.Wvlet) then
+      throw StatusCode
+        .NOT_IMPLEMENTED
+        .newException(
+          s"${ConnectedComponents.name} needs recursion with aggregation, which ${dbType} " +
+            "lacks: run the query on the Wvlet engine, or repeat a min-label pass query in a " +
+            "`for ... until` loop",
+          ctx.sourceLocationAt(c.span)
+        )
+    val src   = expr(c.src)
+    val dst   = expr(c.dst)
+    val child = relation(c.child, SQLBlock())(using InFromClause)
+    val edges = group(
+      wl("select", cl(src, dst), "from", child, "where", src, "is not null and", dst, "is not null")
+    )
+    val arcs  = text("select a, b from __cc_edge union select b, a from __cc_edge")
+    val start = text("select a, least(a, min(b)) from __cc_arc group by a")
+    val round = text(
+      "select arc.b, min(w.component) from __cc as w join __cc_arc as arc on w.node = arc.a " +
+        "join recurring.__cc as r on r.node = arc.b " +
+        "group by arc.b, r.component having min(w.component) < r.component"
+    )
+    val defs = List(
+      wl("__cc_edge(a, b)", "as", indentedParen(edges)),
+      wl("__cc_arc(a, b)", "as", indentedParen(arcs)),
+      wl(
+        "__cc(node, component)",
+        "using key (node)",
+        "as",
+        indentedParen(start + linebreak + text("union") + linebreak + round)
+      )
+    )
+    wl("with recursive", concat(defs, text(",") + linebreak)) + linebreak +
+      text("select node, component from __cc")
+
+  end connectedComponents
+
   private def notSupported(feature: String): Nothing =
     throw StatusCode.NOT_IMPLEMENTED.newException(s"$feature is not supported for ${dbType}")
 
@@ -1226,6 +1271,13 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           indentedParen(body)
         else
           selectExpr(body)
+      case c: ConnectedComponents =>
+        // Always parenthesized: a WITH may not follow another, as in the body of a `with` query
+        val body = indentedParen(connectedComponents(c))
+        if sc.inFromClause then
+          body
+        else
+          selectAll(body, block)
       case s @ Sample(_, _, Rows(n), _, _, _) if dbType == DBType.Trino =>
         // Trino's TABLESAMPLE takes only a percentage, so draw the rows by a random order
         val child = relation(s.child, SQLBlock())(using InFromClause)

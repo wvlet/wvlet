@@ -178,6 +178,22 @@ object ColumnPruner:
         val (child, _) = prune(d.child, all(d.child))
         identity(DistinctOp(child))
 
+      case c: ConnectedComponentsOp =>
+        val need = mutable.BitSet()
+        VExprs.collectRefs(c.src, need)
+        VExprs.collectRefs(c.dst, need)
+        val (child, kept) = prune(c.child, sorted(need))
+        val m             = mapping(kept, c.child.schema.size)
+        identity(
+          ConnectedComponentsOp(
+            child,
+            VExprs.remap(c.src, m),
+            VExprs.remap(c.dst, m),
+            c.unionFind,
+            c.schema
+          )
+        )
+
       case u: UnionAllOp =>
         // Output position i is position i of every input: each input outputs exactly `required`
         val inputs = u

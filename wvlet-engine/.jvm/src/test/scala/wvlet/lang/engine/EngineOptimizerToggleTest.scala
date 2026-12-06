@@ -517,7 +517,10 @@ class EngineOptimizerToggleTest extends UniTest:
       "Only remote parts of federated statements take build keys; no golden plan has one",
     // RemoteKeyFilterTest (runner) checks the rows read with and without it
     Optimization.RemoteStringKeyFilters ->
-      "Only remote parts of federated statements take string build keys; no golden plan has one"
+      "Only remote parts of federated statements take string build keys; no golden plan has one",
+    // ConnectedComponentsOpTest and ConnectedComponentsQueryTest check both algorithms' rows
+    Optimization.UnionFindComponents ->
+      "Changes how connected_components computes, not the plan; no TPC-H or TPC-DS query has one"
   )
 
   /**

@@ -230,12 +230,40 @@ class RuntimeBinder(planner: Planner):
         setOp(e.left, e.right, intersect = false, all = !e.isDistinct)
       case s: Sample =>
         sample(s)
+      case c: ConnectedComponents =>
+        connectedComponents(c)
       case other =>
         throw StatusCode
           .NOT_IMPLEMENTED
           .newException(s"Unsupported relation in the engine: ${other.nodeName}")
 
   end bindRelation
+
+  /**
+    * The connected components of the edges of `c`'s input. Both endpoints take the type of `src`,
+    * as the typer checks when both types are known
+    */
+  private def connectedComponents(c: ConnectedComponents): RuntimePlan =
+    val in     = bind(c.child)
+    val binder = Binder(planner, BindScope(in.schema))
+    val src    = binder.bind(c.src)
+    val dst    =
+      binder.bind(c.dst) match
+        case d if d.ptype == src.ptype =>
+          d
+        case d =>
+          CastExpr(d, src.ptype)
+    val columns = IndexedSeq(
+      newColumn(Field(ConnectedComponents.nodeColumn, src.ptype)),
+      newColumn(Field(ConnectedComponents.componentColumn, src.ptype))
+    )
+    RuntimePlan.Components(
+      in,
+      BExpr.of(src, in.output),
+      BExpr.of(dst, in.output),
+      planner.enabled(Optimization.UnionFindComponents),
+      columns
+    )
 
   /**
     * A row count or a percentage as a [[RuntimePlan.Sample]]; a row count means rows, and a

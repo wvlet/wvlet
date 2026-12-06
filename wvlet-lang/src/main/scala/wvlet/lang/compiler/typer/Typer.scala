@@ -845,6 +845,17 @@ object Typer extends Phase("typer") with LogSupport:
         n.name.tpe = n.relationType
       case t: TableRef if t.relationType.isResolved =>
         t.name.tpe = t.relationType
+      case c: ConnectedComponents
+          if c.src.dataType.isResolved && c.dst.dataType.isResolved &&
+            c.src.dataType.typeDescription != c.dst.dataType.typeDescription =>
+        // Both endpoints are nodes of one graph, and the output has one node column
+        throw StatusCode
+          .TYPE_ERROR
+          .newException(
+            s"${ConnectedComponents.name} needs both columns of one type, not " +
+              s"${c.src.dataType.typeDescription} and ${c.dst.dataType.typeDescription}: cast one",
+            c.sourceLocation
+          )
       case tf: TableFunctionCall if !tf.relationType.isResolved =>
         // Table functions with a derivable schema, e.g. unnest(array(T)) yields one column
         // of the element type T
@@ -859,6 +870,7 @@ object Typer extends Phase("typer") with LogSupport:
           }
       case _ =>
         ()
+    end match
 
   end typeRelationNode
 

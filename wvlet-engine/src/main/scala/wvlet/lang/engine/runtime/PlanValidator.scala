@@ -91,7 +91,11 @@ object PlanValidator:
           Seq(left, right).foreach(i => checkWidth(b, "SetOp", i, columns))
         case Sample(_, SampleSize.Rows(n, _)) if n < 0 =>
           b += s"Sample(${n} rows) is negative"
-        case Distinct(_) | Sample(_, _)    =>
+        case Distinct(_) | Sample(_, _)              =>
+        case Components(child, src, dst, _, columns) =>
+          if columns.size != 2 || columns.exists(_.ptype != src.ptype) then
+            b += s"ConnectedComponents columns ${columns.mkString(", ")} differ from its keys"
+          checkExprs(b, "ConnectedComponents", Seq(src, dst), child.output)
         case Window(child, calls, columns) =>
           if columns.size != calls.size then
             b += s"Window has ${columns.size} columns for ${calls.size} calls"

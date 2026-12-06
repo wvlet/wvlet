@@ -195,6 +195,7 @@ These operators help you sort and transform your data.
 | [__order by__ `col` __asc__](#order-by) | Sort ascending | `ORDER BY col ASC` |
 | [__dedup__](#dedup) | Remove duplicate rows | `SELECT DISTINCT *` |
 | [__unnest__(`array_col`)](unnest.md) | Expand array to rows | `UNNEST(array_col)` |
+| [__connected_components__(`src`, `dst`)](connected-components.md) | Group linked ids into components | `WITH RECURSIVE` (DuckDB) |
 
 ## Advanced Operations
 

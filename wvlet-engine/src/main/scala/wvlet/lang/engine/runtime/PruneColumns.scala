@@ -74,6 +74,9 @@ object PruneColumns extends Pass:
         p.withChildren(Seq(prune(child, needed, ctx)))
       case Sample(child, _) =>
         p.withChildren(Seq(prune(child, needed, ctx)))
+      case Components(child, src, dst, _, _) =>
+        // The output is new columns: the input needs only the endpoints
+        p.withChildren(Seq(prune(child, (src.refs ++ dst.refs).toSet, ctx)))
       case Aggregate(child, keys, calls, columns) =>
         // An any_value nobody needs is dropped (`dependent_group_keys` adds them for the group
         // keys it no longer groups by): its rows are counted by the other calls and keys

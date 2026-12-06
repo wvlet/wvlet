@@ -742,6 +742,26 @@ object FunctionInliner extends ContextLogSupport:
                 s"'${partialQueryName}' is not a partial query definition${aliasHint(p)}",
                 SourceLocator.locationOf(p)
               )
+      case None if partialQueryName.name == ConnectedComponents.name =>
+        def column(e: Expression): Option[Expression] =
+          e match
+            case a: FunctionArg if a.name.isEmpty =>
+              Some(a.value)
+            case _: FunctionArg =>
+              None
+            case other =>
+              Some(other)
+        p.args.map(column) match
+          case List(Some(src), Some(dst)) =>
+            ConnectedComponents(p.child, src, dst, p.span)
+          case _ =>
+            throw StatusCode
+              .INVALID_ARGUMENT
+              .newException(
+                "connected_components takes two columns, the endpoints of each edge: " +
+                  "connected_components(src, dst)",
+                SourceLocator.locationOf(p)
+              )
       case None =>
         val hint =
           // Wvlet has no union keyword, so `q1 union { q2 }` is parsed as a partial query

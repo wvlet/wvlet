@@ -110,8 +110,10 @@ object ShareSubplans:
       p match
         case RuntimePlan.Scan(source, cols, read, filter) =>
           ("scan", source.key, read, filter, define(cols))
-        case RuntimePlan.Values(_, _) | RuntimePlan.CTERef(_, _) | RuntimePlan.Sample(_, _) =>
-          // A sample draws its own random numbers, so two of them aren't shared
+        case RuntimePlan.Values(_, _) | RuntimePlan.CTERef(_, _) | RuntimePlan.Sample(_, _) |
+            RuntimePlan.Components(_, _, _, _, _) =>
+          // A sample draws its own random numbers, so two of them aren't shared. Two graph
+          // computations over the same edges are rare enough not to be keyed
           throw NoKey()
         case RuntimePlan.Filter(child, cond, _) =>
           val c = canon(child)
