@@ -549,7 +549,11 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         )
     val src   = expr(c.src)
     val dst   = expr(c.dst)
-    val child = relation(c.child, SQLBlock())(using InFromClause)
+    val child =
+      if SqlGenerator.exposed(c.child).isDefined then
+        indentedParen(query(c.child, SQLBlock())(using InStatement))
+      else
+        relation(c.child, SQLBlock())(using InFromClause)
     val edges = group(
       wl("select", cl(src, dst), "from", child, "where", src, "is not null and", dst, "is not null")
     )

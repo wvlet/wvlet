@@ -62,4 +62,18 @@ class EngineConnectedComponentsTest extends UniTest:
         || agg _.count""".stripMargin)
   }
 
+  test("should match DuckDB over a set operation and a limit") {
+    check("""from nation
+        || select n_regionkey as src, n_nationkey as dst
+        |concat {
+        |  from region
+        |  | select r_regionkey as src, r_regionkey as dst
+        |}
+        || connected_components(src, dst)""".stripMargin)
+    check("""from nation
+        || order by n_nationkey
+        || limit 10
+        || connected_components(n_regionkey, n_nationkey)""".stripMargin)
+  }
+
 end EngineConnectedComponentsTest
