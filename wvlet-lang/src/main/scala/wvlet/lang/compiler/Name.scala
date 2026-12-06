@@ -15,8 +15,6 @@ package wvlet.lang.compiler
 
 import wvlet.lang.model.expr.NameExpr
 
-import java.lang.ref.WeakReference
-
 /**
   * Name represents a single leaf string value of term names (e.g., function name, variable, package
   * name) or type names (int, string, or user-defined types).
@@ -90,9 +88,10 @@ object TermName:
   def of(s: String): TermName = Name.termName(s)
 
 object Name:
-  // One TermName per string while anything references it. Weak values let generated names (e.g.,
-  // a relation type's _t<n>) be collected, so long-running processes don't keep every one
-  private val nameTable   = collection.mutable.HashMap.empty[String, WeakReference[TermName]]
+  // One TermName per string while anything references it. On the JVM, values are weak so generated
+  // names (e.g., a relation type's _t<n>) can be collected and long-running processes don't keep
+  // every one
+  private val nameTable   = collection.mutable.HashMap.empty[String, AnyRef]
   private var sweepAtSize = 1024
 
   val NoName     = termName("<NoName>")
@@ -104,14 +103,14 @@ object Name:
       if r == null then
         null
       else
-        r.get()
+        NameRefCompat.get(r)
     if found != null then
       found
     else
       val t = TermName(s)
-      nameTable.update(s, WeakReference(t))
+      nameTable.update(s, NameRefCompat.hold(t))
       if nameTable.size >= sweepAtSize then
-        nameTable.filterInPlace((_, r) => r.get() != null)
+        nameTable.filterInPlace((_, r) => NameRefCompat.get(r) != null)
         sweepAtSize = math.max(1024, nameTable.size * 2)
       t
   }
