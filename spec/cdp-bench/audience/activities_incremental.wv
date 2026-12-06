@@ -1,0 +1,26 @@
+-- L1: re-rank only the profiles of the profile scope and the profiles that lost a listed event to
+-- erasure (an erased event below the cap changes no rank above it); keep the others' activities
+flow cdp_activities_incremental(activity_cap: int) = {
+  stage erased = from cdp.main.batch_erased_events
+    | select event_id
+  stage lost = from cdp.main.activities as a
+    | join erased as x on a.event_id = x.event_id
+    | select a.profile_id
+  stage scope = from cdp.main.profile_scope
+    | select profile_id
+  stage rerank = merge scope, lost
+    | select distinct profile_id
+  stage kept = from cdp.main.activities as a
+    | left join rerank as r on a.profile_id = r.profile_id
+    | where r.profile_id is null
+    | select a.profile_id, a.activity_index, a.behavior, a.event_id, a.event_sec
+  stage ranked = from cdp_profile_events as e
+    | join rerank as r on e.profile_id = r.profile_id
+    | select e.profile_id,
+        dense_rank() over (partition by e.profile_id order by e.event_sec desc) as activity_index,
+        e.event_source as behavior, e.event_id, e.event_sec
+  stage reranked = from ranked
+    | where activity_index <= activity_cap
+  stage next = merge kept, reranked
+  stage publish = from next save to cdp.main.activities
+}

@@ -32,7 +32,7 @@ flow cdp_audience_scope_incremental(epoch: int, prev_cutoff: long, cutoff: long)
       | where n > 0
       | select 0 as window_sec
     }
-  stage crossed_edge = from cdp.main.profile_events as e
+  stage crossed_edge = from cdp_profile_events as e
     | cross join edges as w
     | where e.event_sec > prev_cutoff - w.window_sec and e.event_sec <= cutoff - w.window_sec
     | select distinct e.profile_id

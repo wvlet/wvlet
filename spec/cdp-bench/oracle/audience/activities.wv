@@ -1,0 +1,11 @@
+-- Activities: each profile's events across its behaviors, ranked newest first with equal times
+-- sharing a rank, up to the activity cap (a tie at the cap keeps every tied event)
+with ranked as {
+  from profile_events
+  select profile_id,
+    dense_rank() over (partition by profile_id order by event_sec desc) as activity_index,
+    event_source as behavior, event_id
+}
+from ranked
+where activity_index <= run_activity_cap
+save to activities

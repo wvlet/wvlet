@@ -1,4 +1,5 @@
--- L0: the assembled profiles of every component, and all profile events
+-- L0 and B: the assembled profiles of every component, and every behavior table rebuilt from all
+-- accepted events: one table per event source, each event keyed by the profile of its node
 flow cdp_profiles_full = {
   stage profiles = from cdp.main.profiles_assembled
   stage profile_events = from cdp_event_nodes as e
@@ -7,6 +8,21 @@ flow cdp_profiles_full = {
     | join cdp.main.identity_map as m on e.node = m.node
     | select s.event_source, m.component_id as profile_id, e.node, e.event_id, e.event_type,
         e.product_id, e.amount, e.currency, e.event_sec
+  stage behavior_web = from profile_events
+    | where event_source = 'web'
+    | select profile_id, node, event_id, event_type, product_id, amount, currency, event_sec
+  stage behavior_app = from profile_events
+    | where event_source = 'app'
+    | select profile_id, node, event_id, event_type, product_id, amount, currency, event_sec
+  stage behavior_email = from profile_events
+    | where event_source = 'email'
+    | select profile_id, node, event_id, event_type, product_id, amount, currency, event_sec
+  stage behavior_orders = from profile_events
+    | where event_source = 'orders'
+    | select profile_id, node, event_id, event_type, product_id, amount, currency, event_sec
   stage publish_profiles = from profiles save to cdp.main.profiles
-  stage publish_events = from profile_events save to cdp.main.profile_events
+  stage publish_web = from behavior_web save to cdp.main.behavior_web
+  stage publish_app = from behavior_app save to cdp.main.behavior_app
+  stage publish_email = from behavior_email save to cdp.main.behavior_email
+  stage publish_orders = from behavior_orders save to cdp.main.behavior_orders
 }

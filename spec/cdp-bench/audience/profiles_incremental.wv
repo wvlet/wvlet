@@ -1,6 +1,6 @@
 -- L1: keep the profiles outside the scope, replace the scope's with the assembled ones (dropping
--- the profiles merged away or erased), re-key the profile events of re-keyed nodes, drop the
--- erased ones, and add the epoch's
+-- the profiles merged away or erased), and maintain each behavior table on its own: re-key the
+-- rows of re-keyed nodes, drop the erased events, and add the epoch's events of that behavior
 flow cdp_profiles_incremental = {
   stage changes = from cdp.main.identity_changes
   stage kept = from cdp.main.profiles as p
@@ -16,19 +16,55 @@ flow cdp_profiles_incremental = {
         if customer_id is null then 'd:' + anonymous_id else 'c:' + customer_id as node
   stage erased = from cdp.main.batch_erased_events
     | select event_id
-  stage rekeyed = from cdp.main.profile_events as p
-    | left join changes as c on p.node = c.node
-    | left join erased as x on p.event_id = x.event_id
-    | where x.event_id is null
-    | select p.event_source, if c.node is null then p.profile_id else c.component_id as profile_id,
-        p.node, p.event_id, p.event_type, p.product_id, p.amount, p.currency, p.event_sec
   stage new_events = from event_nodes as e
     | join cdp_event_sources as s
       on (s.source = '' or e.source = s.source) and (s.event_type = '' or e.event_type = s.event_type)
     | join cdp.main.identity_map as m on e.node = m.node
     | select s.event_source, m.component_id as profile_id, e.node, e.event_id, e.event_type,
         e.product_id, e.amount, e.currency, e.event_sec
-  stage next_events = merge rekeyed, new_events
+  stage rekeyed_web = from cdp.main.behavior_web as p
+    | left join changes as c on p.node = c.node
+    | left join erased as x on p.event_id = x.event_id
+    | where x.event_id is null
+    | select if c.node is null then p.profile_id else c.component_id as profile_id, p.node,
+        p.event_id, p.event_type, p.product_id, p.amount, p.currency, p.event_sec
+  stage new_web = from new_events
+    | where event_source = 'web'
+    | select profile_id, node, event_id, event_type, product_id, amount, currency, event_sec
+  stage next_web = merge rekeyed_web, new_web
+  stage rekeyed_app = from cdp.main.behavior_app as p
+    | left join changes as c on p.node = c.node
+    | left join erased as x on p.event_id = x.event_id
+    | where x.event_id is null
+    | select if c.node is null then p.profile_id else c.component_id as profile_id, p.node,
+        p.event_id, p.event_type, p.product_id, p.amount, p.currency, p.event_sec
+  stage new_app = from new_events
+    | where event_source = 'app'
+    | select profile_id, node, event_id, event_type, product_id, amount, currency, event_sec
+  stage next_app = merge rekeyed_app, new_app
+  stage rekeyed_email = from cdp.main.behavior_email as p
+    | left join changes as c on p.node = c.node
+    | left join erased as x on p.event_id = x.event_id
+    | where x.event_id is null
+    | select if c.node is null then p.profile_id else c.component_id as profile_id, p.node,
+        p.event_id, p.event_type, p.product_id, p.amount, p.currency, p.event_sec
+  stage new_email = from new_events
+    | where event_source = 'email'
+    | select profile_id, node, event_id, event_type, product_id, amount, currency, event_sec
+  stage next_email = merge rekeyed_email, new_email
+  stage rekeyed_orders = from cdp.main.behavior_orders as p
+    | left join changes as c on p.node = c.node
+    | left join erased as x on p.event_id = x.event_id
+    | where x.event_id is null
+    | select if c.node is null then p.profile_id else c.component_id as profile_id, p.node,
+        p.event_id, p.event_type, p.product_id, p.amount, p.currency, p.event_sec
+  stage new_orders = from new_events
+    | where event_source = 'orders'
+    | select profile_id, node, event_id, event_type, product_id, amount, currency, event_sec
+  stage next_orders = merge rekeyed_orders, new_orders
   stage publish_profiles = from next_profiles save to cdp.main.profiles
-  stage publish_events = from next_events save to cdp.main.profile_events
+  stage publish_web = from next_web save to cdp.main.behavior_web
+  stage publish_app = from next_app save to cdp.main.behavior_app
+  stage publish_email = from next_email save to cdp.main.behavior_email
+  stage publish_orders = from next_orders save to cdp.main.behavior_orders
 }

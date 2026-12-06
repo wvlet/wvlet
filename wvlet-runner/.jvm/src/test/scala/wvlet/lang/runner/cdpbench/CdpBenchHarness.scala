@@ -66,7 +66,8 @@ case class CdpEpoch(epoch: Int, prevCutoff: Long, cutoff: Long)
   * the database's 7 days). `journeyDefs` gives the journeys strategy `B`'s tick evaluates (default:
   * the reminder and recovery journeys as definitions). `simCadences` are the tick cadences, in
   * epochs, at which the journey simulation runs `B`'s definitions on branches of its database.
-  * Every value is recorded with the run's metrics.
+  * `activityCap` is the number of ranks the activities table keeps per profile. Every value is
+  * recorded with the run's metrics.
   */
 case class CdpRun(
     fixtureId: String,
@@ -85,7 +86,8 @@ case class CdpRun(
     mergePolicy: String = CdpRun.defaultMergePolicy,
     retentionVersions: Option[Int] = None,
     journeyDefs: Option[Seq[CdpJourneyDef]] = None,
-    simCadences: Seq[Int] = Seq(2)
+    simCadences: Seq[Int] = Seq(2),
+    activityCap: Int = CdpRun.defaultActivityCap
 ):
   /** The clock: epoch `b` seals the arrivals in (origin + (b-1) interval, origin + b interval] */
   def clock: Seq[CdpEpoch] =
@@ -104,6 +106,7 @@ case class CdpRun(
   def withTargetLagSec(sec: Long): CdpRun     = copy(targetLagSec = sec)
   def withAudiences(n: Int): CdpRun           = copy(audiences = n)
   def withMergePolicy(p: String): CdpRun      = copy(mergePolicy = p)
+  def withActivityCap(n: Int): CdpRun         = copy(activityCap = n)
 
   def withRetentionVersions(n: Int): CdpRun = copy(retentionVersions = Some(n))
   def noRetentionVersions(): CdpRun         = copy(retentionVersions = None)
@@ -139,7 +142,8 @@ case class CdpRun(
     "wait_sec"     -> waitSec,
     "cap_sec"      -> capSec,
     "cap_count"    -> capCount,
-    "merge_policy" -> s"'${mergePolicy}'"
+    "merge_policy" -> s"'${mergePolicy}'",
+    "activity_cap" -> activityCap
   )
 
 end CdpRun
@@ -148,6 +152,11 @@ object CdpRun:
   /** Attribute merge policies the profile flows implement */
   val mergePolicies: Seq[String] = Seq("event_time", "arrival", "source_priority")
   val defaultMergePolicy: String = "event_time"
+
+  /**
+    * Ranks the activities table keeps per profile by default, as a production audience build does
+    */
+  val defaultActivityCap: Int = 1000
 
 /**
   * One flow a strategy runs, and the run values it takes as arguments, by parameter name: `epoch`,
@@ -228,11 +237,14 @@ object CdpStrategy:
   val erasure: CdpFlowCall = call("cdp_erasure", "prev_cutoff", "cutoff")
   private val evaluate     = call("cdp_audiences_evaluate", "cutoff")
 
-  /** Profiles and profile events rebuilt for every component */
+  /**
+    * Profiles and every behavior table rebuilt for every component, then every profile's activities
+    */
   private val profilesFull = Seq(
     call("cdp_profile_scope_full"),
     assemble,
-    call("cdp_profiles_full")
+    call("cdp_profiles_full"),
+    call("cdp_activities_full", "activity_cap")
   )
 
   private val finalize = call("cdp_attributes_finalize")
@@ -277,7 +289,8 @@ object CdpStrategy:
     profiles = Seq(
       call("cdp_profile_scope_incremental", "prev_cutoff", "cutoff"),
       assemble,
-      call("cdp_profiles_incremental")
+      call("cdp_profiles_incremental"),
+      call("cdp_activities_incremental", "activity_cap")
     ),
     attributes = Seq(
       call("cdp_attribute_partials_incremental", "prev_cutoff", "cutoff"),
@@ -309,14 +322,16 @@ object CdpStrategy:
   )
 
   /**
-    * The baseline: each job in the production shape. The journey step is the tick over journey
-    * definitions; the other jobs run `L0`'s flows until their tracks give them a production shape.
-    * Compared with `L0` after every epoch, a difference in the journeys is a reported finding
+    * The baseline: each job in the production shape, limits included, that the `L*` candidates are
+    * costed against. The audience build rebuilds the profiles, every behavior table, and the
+    * activities in every run, and the journey step is the tick over journey definitions; the other
+    * jobs run `L0`'s flows until their tracks give them a production shape. Compared with `L0`
+    * after every epoch, a difference in the journeys is a reported finding
     */
   val B: CdpStrategy = L0.copy(
     name = "B",
     level = "B",
-    description = "production shape: journey tick over definitions",
+    description = "production shape: full audience build and journey tick over definitions",
     journeyTick = true
   )
 
@@ -761,7 +776,7 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
         |  where n > 1
         |  test _.size should be 0
         |
-        |  from cdp.main.profile_events
+        |  from cdp_profile_events
         |  group by event_source, event_id
         |  agg _.count as n
         |  where n > 1
@@ -1129,9 +1144,17 @@ object CdpBenchArm:
 
   /** The output tables of each prep application */
   val prepTables: Seq[(String, Seq[String])] = Seq(
-    "events"     -> Seq("events"),
-    "identity"   -> Seq("identity_map"),
-    "profiles"   -> Seq("profiles", "profile_events"),
+    "events"   -> Seq("events"),
+    "identity" -> Seq("identity_map"),
+    "profiles" ->
+      Seq(
+        "profiles",
+        "behavior_web",
+        "behavior_app",
+        "behavior_email",
+        "behavior_orders",
+        "activities"
+      ),
     "attributes" -> Seq("profile_attributes_computed"),
     "window"     -> Seq("cart_window"),
     "audiences"  -> Seq("cart_customers", "audience_members", "audience_changes")
@@ -1278,7 +1301,8 @@ object CdpBenchArm:
     capSec = 60 * 60,
     capCount = 1,
     targetLagSec = 60 * 60,
-    simCadences = Seq(2, 3)
+    simCadences = Seq(2, 3),
+    activityCap = 2
   )
 
   /**

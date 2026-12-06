@@ -1,0 +1,5 @@
+-- The web behavior: the profile events of the web event source
+from profile_events
+where event_source = 'web'
+select profile_id, node, event_id, event_type, product_id, amount, event_sec
+save to behavior_web

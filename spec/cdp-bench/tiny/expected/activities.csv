@@ -1,0 +1,44 @@
+epoch,profile_id,activities
+1,c:c001,1:web:e101 2:web:e001
+1,c:c002,1:app:e102 2:app:e002 2:orders:e002
+1,c:c003,1:app:e103 2:app:e003
+1,c:c004,1:web:e004
+1,c:c005,1:web:e005
+1,c:c006,1:app:e006
+1,c:c007,1:email:e007
+1,d:a-e5c3,1:web:e112
+2,c:c001,1:orders:e104 1:web:e104 2:web:e101
+2,c:c002,1:app:e106 2:app:e102
+2,c:c003,1:app:e103 2:app:e003
+2,c:c004,1:web:e105 2:web:e004
+2,c:c005,1:web:e005
+2,c:c006,1:app:e006
+2,c:c007,1:email:e007
+2,d:a-e5c3,1:web:e112
+3,c:c001,1:orders:e104 1:web:e104 2:web:e101
+3,c:c002,1:app:e106 2:app:e102
+3,c:c003,1:app:e103 2:app:e003
+3,c:c004,1:web:e105 2:web:e004
+3,c:c005,1:web:e005
+3,c:c006,1:app:e006
+3,c:c007,1:email:e007
+3,d:a-e5c3,1:web:e112
+4,c:c001,1:orders:e104 1:web:e104 2:web:e101
+4,c:c002,1:app:e106 2:app:e102
+4,c:c003,1:app:e107 1:orders:e107 2:app:e103
+4,c:c004,1:web:e105 2:web:e004
+4,c:c005,1:web:e108 2:web:e113
+4,c:c006,1:app:e006
+4,c:c007,1:email:e007
+5,c:c001,1:orders:e104 1:web:e104 2:web:e101
+5,c:c002,1:app:e106 2:app:e102
+5,c:c003,1:app:e115 2:app:e107 2:orders:e107
+5,c:c004,1:web:e105 2:web:e004
+5,c:c005,1:orders:e109 1:web:e109 2:web:e108
+5,c:c006,1:email:e114 2:app:e006
+6,c:c001,1:orders:e104 1:web:e104 2:web:e101
+6,c:c002,1:app:e106 2:app:e102
+6,c:c004,1:web:e110 2:web:e105
+6,c:c005,1:orders:e109 1:web:e109 2:web:e108
+6,c:c006,1:email:e114 2:app:e006
+6,c:c007,1:app:e115 2:email:e007
