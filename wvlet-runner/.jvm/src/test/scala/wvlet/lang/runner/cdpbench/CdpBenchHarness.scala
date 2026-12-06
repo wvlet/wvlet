@@ -1015,7 +1015,17 @@ object CdpBenchArm:
     val dir = Paths.get(run.dataDir)
     CdpDataset.readManifest(dir).flatMap(CdpDataset.field(_, "fixture_id")) match
       case Some(id) if id == run.fixtureId =>
-      case Some(id)                        =>
+        CdpDataset
+          .tables
+          .find(t => !Files.isDirectory(dir.resolve(t)))
+          .foreach { t =>
+            throw StatusCode
+              .INVALID_ARGUMENT
+              .newException(
+                s"cdp-bench dataset ${dir} has no ${t} table; it predates this version, so regenerate it"
+              )
+          }
+      case Some(id) =>
         throw StatusCode
           .INVALID_ARGUMENT
           .newException(
