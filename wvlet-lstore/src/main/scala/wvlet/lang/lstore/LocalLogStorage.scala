@@ -87,6 +87,23 @@ class LocalLogStorage(val root: IOPath) extends LogStorage:
     finally
       fs.deleteIfExists(tmp)
 
+  // Streams to a synced temporary file, then moves it into place as put does
+  override def putStream(path: String)(write: java.io.OutputStream => Unit): Unit =
+    LogStorage.checkPath(path)
+    val target = resolve(path)
+    val tmp    = tmpDir / ULID.newULIDString
+    try
+      makeFolder(tmpDir)
+      // Writers may close the stream themselves; it syncs and closes once
+      val out = CloseOnce(fs.writeStream(tmp, durable))
+      try write(out)
+      finally out.close()
+      makeFolder(parentOf(target))
+      fs.atomicReplace(tmp, target)
+      fs.syncDirectory(parentOf(target))
+    finally
+      fs.deleteIfExists(tmp)
+
   override def delete(path: String): Unit =
     LogStorage.checkPath(path)
     val target = resolve(path)
@@ -157,3 +174,16 @@ class LocalLogStorage(val root: IOPath) extends LogStorage:
       fs.syncDirectory(parentOf(dir))
 
 end LocalLogStorage
+
+/** `out`, closed at most once however often [[close]] is called */
+private class CloseOnce(out: java.io.OutputStream) extends java.io.OutputStream:
+  private var closed = false
+
+  override def write(b: Int): Unit                             = out.write(b)
+  override def write(b: Array[Byte], off: Int, len: Int): Unit = out.write(b, off, len)
+  override def flush(): Unit                                   = out.flush()
+
+  override def close(): Unit =
+    if !closed then
+      closed = true
+      out.close()

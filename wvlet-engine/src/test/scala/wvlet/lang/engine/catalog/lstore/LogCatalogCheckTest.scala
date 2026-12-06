@@ -238,6 +238,17 @@ class LogCatalogCheckTest extends UniTest:
     for chunk <- Seq(1, 7, 64, 1000, 4096, 10000, 20000) do
       LogFiles.checksumOf(bytes.grouped(chunk)) shouldBe (LogFiles.checksum(bytes), 10000L)
     LogFiles.checksumOf(Iterator.empty) shouldBe (LogFiles.checksum(Array.empty[Byte]), 0L)
+    val out = java.io.ByteArrayOutputStream()
+    // A buffer smaller than some writes and larger than others
+    val sum = LogFiles.ChecksumStream(out, bufferSize = 500)
+    bytes.grouped(333).foreach(sum.write(_))
+    sum.write(bytes.take(1200))
+    sum.write(7)
+    sum.close()
+    sum.close()
+    val all = (bytes ++ bytes.take(1200)) :+ 7.toByte
+    out.toByteArray.toSeq shouldBe all.toSeq
+    (sum.checksum, sum.size) shouldBe (LogFiles.checksum(all), all.length.toLong)
   }
 
   test("should report a gap and a damaged record in the log") {
