@@ -1,0 +1,9 @@
+-- Publish the recovery intents and the next recovery state
+from recovery_new_intents
+append to recovery_intents
+;
+from recovery_state
+delete
+;
+from recovery_next
+append to recovery_state

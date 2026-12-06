@@ -1,0 +1,16 @@
+-- Membership changes: entered when not a member after the previous epoch, exited when no longer
+-- one (a profile merged away exits all its audiences, as it is no longer a profile)
+with entered as {
+  from audience_members
+  select audience, profile_id
+  except { from audience_prior select audience, profile_id }
+}
+with exited as {
+  from audience_prior
+  select audience, profile_id
+  except { from audience_members select audience, profile_id }
+}
+from entered
+select run_epoch as epoch, audience, profile_id, 'entered' as change
+concat { from exited select run_epoch as epoch, audience, profile_id, 'exited' as change }
+append to audience_changes

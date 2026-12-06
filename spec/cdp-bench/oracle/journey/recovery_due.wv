@@ -1,0 +1,7 @@
+-- The active customers whose wait ended and who didn't exit
+from recovery_active as a
+where
+  a.next_sec <= run_cutoff
+  and not exists { from recovery_exits as x where x.customer_id = a.customer_id }
+select a.*
+save to recovery_due

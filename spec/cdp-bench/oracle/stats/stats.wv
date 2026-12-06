@@ -1,0 +1,44 @@
+-- Statistics of the epoch
+with audiences as {
+  from [
+    ['cart_email'],
+    ['cart_known'],
+    ['cart_recent'],
+    ['email_reachable'],
+    ['purchased'],
+    ['reachable'],
+    ['unsubscribed']
+  ] as n(audience)
+}
+from events
+select 'events_total' as metric, count(*) as value
+concat {
+  from stream_events
+  where arrival_sec > run_origin and arrival_sec <= run_cutoff
+  select 'arrivals_sealed', count(*)
+}
+concat { from events where is_late select 'late_events', count(*) }
+concat { from cart_customers select 'cart_customers', count(*) }
+concat { from journey_state group by state select state, count(*) }
+concat { from intents select 'intents_total', count(*) }
+concat { from profiles select 'profiles_total', count(*) }
+concat {
+  from audiences as n
+  left join audience_members as a on a.audience = n.audience
+  group by n.audience
+  select 'audience_' + n.audience, count(a.profile_id)
+}
+concat {
+  from audiences as n
+  cross join [['entered'], ['exited']] as c(change)
+  left join audience_changes as a
+    on a.audience = n.audience and a.change = c.change and a.epoch = run_epoch
+  group by n.audience, c.change
+  select 'audience_' + c.change + '_' + n.audience, count(a.profile_id)
+}
+concat { from identity_map select 'identity_keys', count(*) }
+concat { from identity_map select 'identity_components', count(distinct component_id) }
+concat { from recovery_state group by state select 'recovery_' + state, count(*) }
+concat { from recovery_intents group by status select 'recovery_' + status, count(*) }
+concat { from erasures select 'erased_customers', count(*) }
+save to stats

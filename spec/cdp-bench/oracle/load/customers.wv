@@ -1,0 +1,12 @@
+-- The CRM records, times as UTC epoch seconds
+from raw_customers
+select
+  customer_id.to_string as customer_id,
+  email.to_string as email,
+  phone.to_string as phone,
+  country.to_string as country,
+  lifecycle_stage.to_string as lifecycle_stage,
+  email_opt_in.to_boolean as email_opt_in,
+  push_opt_in.to_boolean as push_opt_in,
+  created_at.to_string.to_timestamp.to_unixtime as created_sec
+save to customers

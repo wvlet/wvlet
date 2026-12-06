@@ -1,0 +1,26 @@
+-- Sealing and duplicates: the first kept delivery of an event id wins, and kept ids of the
+-- snapshot are already accepted. A stream event is sealed in the epoch of its arrival, and late
+-- when its event time is at or before that epoch's previous cutoff
+with sealed as {
+  from kept_deliveries
+  where not from_snapshot
+  select *, row_number() over (partition by event_id order by arrival_sec) as rn
+}
+from kept_deliveries
+where from_snapshot
+select event_id, anonymous_id, customer_id, source, event_type, product_id, amount, event_sec,
+  arrival_sec, 0 as sealed_epoch, false as is_late
+concat {
+  from sealed as s
+  join clock as c on s.arrival_sec > c.prev_cutoff_sec and s.arrival_sec <= c.cutoff_sec
+  where
+    s.rn = 1
+    and not exists {
+      from kept_deliveries as p
+      where p.from_snapshot and p.event_id = s.event_id
+    }
+  select s.event_id, s.anonymous_id, s.customer_id, s.source, s.event_type, s.product_id,
+    s.amount, s.event_sec, s.arrival_sec, c.epoch as sealed_epoch,
+    s.event_sec <= c.prev_cutoff_sec as is_late
+}
+save to events

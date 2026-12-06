@@ -1,0 +1,6 @@
+-- The run's clock, one row per epoch with its cutoff and the previous one. CdpOracle defines
+-- clock_rows from the run before this query
+from clock_rows
+select epoch.to_int as epoch, prev_cutoff_sec.to_long as prev_cutoff_sec,
+  cutoff_sec.to_long as cutoff_sec
+save to clock

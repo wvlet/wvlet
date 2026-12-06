@@ -1,0 +1,22 @@
+-- Identity edges in both directions: from the CRM (customer-email, customer-phone) and from
+-- events with both ids (device-customer)
+with one_way as {
+  from customers_live
+  where email is not null
+  select 'c:' + customer_id as a, 'e:' + email as b
+  concat {
+    from customers_live where phone is not null select 'c:' + customer_id, 'p:' + phone
+  }
+  concat {
+    from events
+    where anonymous_id is not null and customer_id is not null
+    select 'd:' + anonymous_id, 'c:' + customer_id
+  }
+}
+from one_way
+select a, b
+concat {
+  from one_way select b, a
+}
+select distinct a, b
+save to id_edges

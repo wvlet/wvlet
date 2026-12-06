@@ -1,0 +1,22 @@
+-- Profile events: an accepted event is a profile event of every event source it matches, keyed by
+-- the profile of its customer, or of its device when it has none
+with keyed as {
+  from events
+  where customer_id is not null or anonymous_id is not null
+  select event_id, source, event_type, product_id, amount, event_sec,
+    if customer_id is null then 'd:' + anonymous_id else 'c:' + customer_id as node
+}
+from keyed as k
+join [
+  ['web', 'web', null],
+  ['app', 'ios', null],
+  ['app', 'android', null],
+  ['email', 'email', null],
+  ['orders', null, 'purchase']
+] as s(event_source, source, event_type)
+  on (s.source is null or s.source = k.source)
+  and (s.event_type is null or s.event_type = k.event_type)
+join identity_map as m on m.node = k.node
+select s.event_source, m.component_id as profile_id, k.node, k.event_id, k.event_type,
+  k.product_id, k.amount, k.event_sec
+save to profile_events
