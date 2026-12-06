@@ -92,6 +92,34 @@ class LogProtocolTest extends UniTest:
     unsupported(LogCatalog.open(v2)) shouldContain "reader version 2"
   }
 
+  test("should name the wvlet version to upgrade to when a build lacks a feature") {
+    val s = MemoryLogStorage()
+    LogCatalog.create(s, support = knowsBoth.copy(build = "2026.12.1")).enableFeatures(Set(readerF))
+    text(s, "catalog.json") shouldContain """"featureBuilds":{"test_reader":"2026.12.1"}"""
+    unsupported(LogCatalog.open(s)) shouldContain
+      "test_reader; upgrade to wvlet 2026.12.1 or later, which added it"
+    // A later build adding another feature keeps the first one's version
+    LogCatalog.open(s, support = knowsBoth.copy(build = "2026.12.10")).enableFeatures(Set(writerF))
+    LogProtocol.read(s).featureBuilds shouldBe
+      Map("test_reader" -> "2026.12.1", "test_writer" -> "2026.12.10")
+    unsupported(LogCatalog.open(s)) shouldContain "upgrade to wvlet 2026.12.1 or later"
+    val writerOnly = LogProtocol.Support(known = Set(readerF))
+    unsupported(
+      LogCatalog.open(s, support = writerOnly).commit(Seq(CreateTable("t", cols)))
+    ) shouldContain "test_writer; upgrade to wvlet 2026.12.10 or later"
+    // A database whose protocol records no version still names the features
+    s.put("catalog.json", LogProtocol("x", readerFeatures = Seq("test_reader")).encode)
+    s.list("catalog/").foreach(s.delete)
+    unsupported(LogCatalog.open(s)) shouldContain
+      "test_reader; upgrade wvlet to a release that supports them"
+  }
+
+  test("should order wvlet versions by their numbers") {
+    Seq("2026.12.10", "2026.9.0", "2026.12.1-3-g1234-SNAPSHOT", "2026.12.2").sorted(using
+      LogProtocol.versionOrder
+    ) shouldBe Seq("2026.9.0", "2026.12.1-3-g1234-SNAPSHOT", "2026.12.2", "2026.12.10")
+  }
+
   test("should open but not commit to a database with an unknown writer feature") {
     val s = newStorage()
     val c = LogCatalog.create(s, support = knowsBoth)

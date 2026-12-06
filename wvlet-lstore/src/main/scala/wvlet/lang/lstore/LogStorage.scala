@@ -31,6 +31,13 @@ trait LogStorage:
     */
   def putIfAbsent(path: String, bytes: Array[Byte]): Boolean
 
+  /**
+    * The bytes at `path` in chunks of at most about `chunkSize` bytes, read as the iterator
+    * advances, or None when nothing is there. For reading a large file without holding it whole
+    */
+  def readChunks(path: String, chunkSize: Int = 8 << 20): Option[Iterator[Array[Byte]]] = read(path)
+    .map(Iterator.single)
+
   /** Paths starting with `prefix`, sorted, after `after` when given, at most `limit` of them */
   def list(prefix: String, after: Option[String] = None, limit: Int = 1000): Seq[String]
 

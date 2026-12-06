@@ -57,6 +57,11 @@ class LocalLogStorage(val root: IOPath) extends LogStorage:
       case _: NoSuchFileException =>
         None
 
+  override def readChunks(path: String, chunkSize: Int): Option[Iterator[Array[Byte]]] =
+    LogStorage.checkPath(path)
+    val target = resolve(path)
+    Option.when(fs.isFile(target))(fs.readChunks(target, chunkSize))
+
   override def putIfAbsent(path: String, bytes: Array[Byte]): Boolean =
     LogStorage.checkPath(path)
     val target = resolve(path)

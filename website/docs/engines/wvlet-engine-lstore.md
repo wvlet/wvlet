@@ -99,7 +99,7 @@ To find a version, read the database's own catalog. `tables`, `columns`, `partit
 | `system.commits` | Commits: `version`, `author`, `kind`, and `time_millis` |
 | `system.tables` | Tables, with each one's latest `version` and `row_count` |
 | `system.columns` | Columns of each table |
-| `system.partitions` | Data files of each table |
+| `system.partitions` | Data files of each table, with `rows`, `bytes`, and the CRC32 `checksum` that [`check`](#check) verifies (null for files written before databases kept checksums) |
 | `system.partition_stats` | Min, max, and null count of each column of each data file |
 | `system.partition_sets` | Partition sets: Parquet files that list the data files of a large write |
 | `system.partition_set_stats` | Min, max, and null count of each column over each partition set |
@@ -396,7 +396,25 @@ call check()          -- the current database (after use prod)
 call prod.check()     -- an imported database
 ```
 
-It reads every branch: the log's checksums and that no version is missing, every data file and partition set any version names (it exists, with the size and checksum its entry records), and every root against reading the log without it. Its row's `status` is `ok` or `failed`, and `content` is a report such as `{"ok":true,"log_records":120,"data_files":340,"partition_sets":2,"branches":[{"branch":"main","version":120,"state_hash":"2598719ba5a05acf","roots":[100]}],"issues":[]}`, with one issue (`kind`, `path`, `detail`) per problem. The state hash summarizes what queries see at the latest version, so two copies of a database at the same version have the same hash on every CLI. From the shell, `wvlet catalog check <database path>` prints the same report and fails when it finds an issue. A check only reads, and it reads every data file, so it takes as long as reading the database.
+It reads every branch: the log's checksums and that no version is missing, every data file and partition set any version names (it exists, with the size and checksum its entry records), and every root against reading the log without it. Its row's `status` is `ok` or `failed`, and `content` is a report such as `{"ok":true,"log_records":120,"data_files":340,"partition_sets":2,"branches":[{"branch":"main","version":120,"state_hash":"2598719ba5a05acf","roots":[100]}],"issues":[]}`, with one issue (`kind`, `path`, `detail`) per problem. The state hash summarizes what queries see at the latest version, so two copies of a database at the same version have the same hash on every CLI. From the shell, `wvlet catalog check <database path>` prints the same report and fails when it finds an issue. A check only reads. It reads every data file once, a chunk at a time, so it takes about as long as reading the database, with little memory.
+
+## Upgrading wvlet {#upgrade}
+
+A newer wvlet always opens databases that older releases wrote. The reverse doesn't hold once a database uses a feature an older release doesn't know: the database's `catalog.json` lists the feature when the first write that needs it commits, and from then on older releases fail with `UNSUPPORTED_LOG_FORMAT`, naming the features and the release to upgrade to:
+
+```
+This build can't open the database: it uses reader features this build doesn't know: rewrite_files; upgrade to wvlet 2026.12.1 or later, which added it
+```
+
+| Feature | Added by |
+| --- | --- |
+| `field_id_base` | the first write that adds data files |
+| `restore_table` | the first [`restore table`](#restore) |
+| `column_ids` | the first [column change](#columns) that keeps the table's files |
+| `rewrite_files` | the first [merge of small files](#rewrite-files), by `call rewrite_files()` or automatically |
+| `log_truncation` | the first [expiry](#retention-and-expiry) that shortens the log |
+
+Before one of these writes, upgrade every process that opens the database, including scheduled jobs and other machines that share the folder, and restart long-running ones: a process already holding the database open can't tell that the log was shortened. Databases whose features were added before the error named a release report the features only; upgrade to the release that the other processes run. Reading never adds a feature, so opening a database with a newer release leaves it readable by older ones until a write needs a feature.
 
 ## Read tables from other engines {#iceberg-export}
 

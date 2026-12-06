@@ -63,7 +63,8 @@ object LogSystemTables:
         "path"           -> PType.Str,
         "rows"           -> PType.Int64,
         "bytes"          -> PType.Int64,
-        "schema_version" -> PType.Int64
+        "schema_version" -> PType.Int64,
+        "checksum"       -> PType.Int64
       ),
     "partition_stats" ->
       schemaOf(
@@ -172,7 +173,8 @@ object LogSystemTables:
                   p.file.path,
                   p.file.rows,
                   p.file.bytes,
-                  p.schemaVersion.toLong
+                  p.schemaVersion.toLong,
+                  p.file.checksum.getOrElse(null)
                 )
               }
               .toSeq
