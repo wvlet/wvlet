@@ -684,6 +684,7 @@ class LogWarehouse(
     val sortBy    = options.sortBy.orElse(stored).getOrElse(Nil)
     val newSortBy = options.sortBy.filter(s => !stored.contains(s))
     val groups    = FileRewrite.groups(before, options)
+    var merged    = 0
     def summary(view: CatalogReader, version: Option[Long]): TableRewrite =
       val after = view.files(id)
       TableRewrite(
@@ -693,7 +694,7 @@ class LogWarehouse(
         before.map(_._2.file.bytes).sum,
         after.size,
         after.map(_._2.file.bytes).sum,
-        groups.map(_.size).sum
+        merged
       )
     if groups.isEmpty && newSortBy.isEmpty then
       summary(latest, None)
@@ -708,7 +709,15 @@ class LogWarehouse(
               .map((_, c) => Field(c.name, LogWarehouse.ptypeOf(c.dataType)))
               .toIndexedSeq
           )
-          val cols = FileRewrite.sortColumns(schema, sortBy)
+          // A stored sort key skips columns renamed or dropped since; a given one must exist
+          val cols =
+            if options.sortBy.isDefined then
+              FileRewrite.sortColumns(schema, sortBy)
+            else
+              FileRewrite.sortColumns(
+                schema,
+                sortBy.filter(c => schema.names.exists(_.equalsIgnoreCase(c)))
+              )
           newSortBy.foreach(s =>
             tx.stage(Seq(SetProperties(t, Map(RewriteOptions.SortByProperty -> s.mkString(",")))))
           )
@@ -720,6 +729,7 @@ class LogWarehouse(
               val source  = tableAt(view, id, row, only = Some(group))
               val batches = FileRewrite.ordered(schema, source.scan(ScanSpec()).toSeq, cols)
               val added   = tx.operations.size
+              merged += group.size
               tx.stage(
                 Seq(
                   filesOp(tx, t, row.schemaVersion, writeFiles(tx, t, schema, batches)),

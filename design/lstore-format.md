@@ -95,7 +95,7 @@ A table id is `[seq, tx, ord]`: the version, transaction index in the batch, and
 | 10 | `AttachPartitionSet` | table, schema version, path, file count, row count, CRC32 of the set, merged statistics | as `AddFiles`, for the set's path and counts |
 | 11 | `SetProperties` | table, `[[key, value]...]` sorted by key | the table doesn't exist |
 | 12 | `RestoreTable` | table, name, seq | the seq isn't before this one, the table doesn't exist at it, or the name is empty or taken by another table; needs reader feature `restore_table` |
-| 13 | `RewriteFiles` | table, `[file id...]`, ordinal of the add operation | as `RetireFiles`; or a file id has seq 0; or the ordinal isn't an earlier `AddFiles` or `AttachPartitionSet` of the table in the same transaction that added files, or another `RewriteFiles` names it; needs reader feature `rewrite_files` |
+| 13 | `RewriteFiles` | table, `[file id...]`, ordinal of the add operation | as `RetireFiles`; or no file id, or a file id has seq 0; or the ordinal isn't an earlier `AddFiles` or `AttachPartitionSet` of the table in the same transaction that added files, or another `RewriteFiles` names it; needs reader feature `rewrite_files` |
 
 - `RestoreTable` makes the table (live or dropped) table `name` again with its row as of `seq`: same id, parent, and properties. When its schema version at `seq` differs from its last one, the columns at `seq` become the next schema version. It frees the table's current name when that differs, and changes no file: a restore whose files differ also retires all and re-adds `seq`'s files, with their paths, in the same transaction.
 

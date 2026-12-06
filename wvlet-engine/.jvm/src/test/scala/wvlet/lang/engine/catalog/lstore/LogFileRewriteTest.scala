@@ -102,6 +102,31 @@ class LogFileRewriteTest extends UniTest:
     scanned(w.table("t")) shouldBe Seq(1L, 7L, 8L, 9L)
   }
 
+  test("skip a stored sort column renamed since, sorting by the others") {
+    val w = appended(newWarehouse(), 2, 1)
+    w.rewriteFiles("t", RewriteOptions().withSortBy(Seq("id")))
+    w.alter("t", Seq(TableAlteration.RenameColumn("id", "key")), () => Nil, rewriteFiles = false)
+    w.append("t", Schema(IndexedSeq(Field("key", PType.Int64))), rows(0))
+    w.refresh()
+    w.rewriteFiles("t").filesMerged shouldBe 2
+    w.refresh()
+    ids(w.table("t")) shouldBe Seq(0L, 1L, 2L)
+  }
+
+  test("reject a RewriteFiles that retires no file") {
+    val w  = appended(newWarehouse(), 1)
+    val t  = w.catalog.latest.tableId("t").get
+    val tx = w.catalog.begin()
+    intercept[WvletLangException] {
+      tx.stage(
+        Seq(
+          CatalogOp.AddFiles(t, 1, Seq(DataFile("data/x.parquet", 1, 1))),
+          CatalogOp.RewriteFiles(t, Nil, 0)
+        )
+      )
+    }
+  }
+
   test("merge nothing when there are fewer than two small files") {
     val w = appended(newWarehouse(), 1)
     val r = w.rewriteFiles("t")

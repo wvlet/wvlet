@@ -597,6 +597,7 @@ object CatalogSemantics:
               (),
               s"operation ${added} is not before operation ${ord}"
             )
+            _ <- Either.cond(fileIds.nonEmpty, (), "a rewrite retires at least one file")
             _ <- Either.cond(
               fileIds.forall(_.seq != 0),
               (),
