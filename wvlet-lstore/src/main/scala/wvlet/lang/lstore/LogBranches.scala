@@ -182,6 +182,19 @@ private class BranchLogStorage(root: LogStorage, prefix: String, forkSeq: Long, 
 
   private def own(path: String): String = prefix + path
 
+  // The branch's own root hint (a branch without one lists its roots, its parent's included) and
+  // truncation marks, which tell of its own batches
+  private def isOwnFile(path: String): Boolean =
+    path == LogStorage.rootHintPath || path.startsWith("truncation/")
+
+  // Where a path that isn't a log or root of a seq is: the hint and marks are the branch's, the
+  // rest shared
+  private def shared(path: String): String =
+    if isOwnFile(path) then
+      own(path)
+    else
+      path
+
   override def read(path: String): Option[Array[Byte]] =
     ownSeq(path) match
       case Some(seq) if seq <= forkSeq =>
@@ -189,7 +202,7 @@ private class BranchLogStorage(root: LogStorage, prefix: String, forkSeq: Long, 
       case Some(_) =>
         root.read(own(path))
       case None =>
-        root.read(path)
+        root.read(shared(path))
 
   override def putIfAbsent(path: String, bytes: Array[Byte]): Boolean =
     ownSeq(path) match
@@ -203,7 +216,7 @@ private class BranchLogStorage(root: LogStorage, prefix: String, forkSeq: Long, 
       case Some(_) =>
         root.putIfAbsent(own(path), bytes)
       case None =>
-        root.putIfAbsent(path, bytes)
+        root.putIfAbsent(shared(path), bytes)
 
   override def list(prefix: String, after: Option[String], limit: Int): Seq[String] =
     if isOwnPrefix(prefix) then
@@ -220,7 +233,7 @@ private class BranchLogStorage(root: LogStorage, prefix: String, forkSeq: Long, 
       case Some(_) =>
         root.info(own(path))
       case None =>
-        root.info(path)
+        root.info(shared(path))
 
   override def listInfo(prefix: String): Seq[(String, Option[LogFileInfo])] =
     if isOwnPrefix(prefix) then
@@ -233,13 +246,13 @@ private class BranchLogStorage(root: LogStorage, prefix: String, forkSeq: Long, 
       throw StatusCode
         .INVALID_ARGUMENT
         .newException(s"Log and root files can't be replaced: ${path}")
-    root.put(path, bytes)
+    root.put(shared(path), bytes)
 
   override def delete(path: String): Unit =
     if ownSeq(path).isDefined then
       throw StatusCode
         .INVALID_ARGUMENT
         .newException(s"Log and root files can't be deleted: ${path}")
-    root.delete(path)
+    root.delete(shared(path))
 
 end BranchLogStorage

@@ -94,6 +94,19 @@ object LogRootCodec:
       LogRoot(u.unpackLong, u.unpackInt, LogBatchCodec.unpackValue(u))
     )
 
+  /** The seq `root/latest` names, or None when it is missing or unreadable */
+  def hint(storage: LogStorage): Option[Long] = storage
+    .read(LogStorage.rootHintPath)
+    .map(b => String(b, "US-ASCII").trim)
+    .filter(s => s.nonEmpty && s.length <= 19 && s.forall(_.isDigit))
+    .map(_.toLong)
+
+  /** Points `root/latest` at root `seq`, which must be durable */
+  def putHint(storage: LogStorage, seq: Long): Unit = storage.put(
+    LogStorage.rootHintPath,
+    seq.toString.getBytes("US-ASCII")
+  )
+
   /** The seqs of the roots in `storage`, from the latest */
   def seqs(storage: LogStorage): Seq[Long] =
     val found = Seq.newBuilder[Long]

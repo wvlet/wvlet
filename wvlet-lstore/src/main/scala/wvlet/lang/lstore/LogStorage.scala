@@ -85,6 +85,15 @@ end LogStorage
 case class LogFileInfo(size: Long, modifiedMillis: Long)
 
 object LogStorage:
+  /**
+    * How old a file must be before garbage collection or log truncation may delete it. Readers rely
+    * on it: a batch younger than this hasn't been deleted, so neither has any later one
+    */
+  val GraceMillis: Long = 3L * 24 * 3600 * 1000
+
+  /** The hint naming the latest root, so opening reads it instead of listing `root/` */
+  val rootHintPath: String = "root/latest"
+
   /** Log names are fixed width so that listing order is seq order */
   def logPath(seq: Long): String =
     require(seq >= 0, s"seq must not be negative: ${seq}")

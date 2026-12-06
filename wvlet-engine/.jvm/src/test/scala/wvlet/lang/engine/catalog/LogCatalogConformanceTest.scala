@@ -688,7 +688,8 @@ class LogCatalogConformanceTest extends UniTest:
         fail(s"${label}: garbage collection removed ${missing}")
       storage.read("data/orphan.parquet") shouldBe None
       val reopened = LogCatalog.open(storage)
-      storage.list("root/").size shouldBe catalog.root.size
+      storage.list("root/").filter(LogStorage.rootSeqOf(_).isDefined).size shouldBe
+        catalog.root.size
       reopened.root.map(_.seq) shouldBe catalog.root.map(_.seq)
       for (t, _) <- latest.tables do
         reopened.latest.files(t).toSeq shouldBe latest.files(t).toSeq

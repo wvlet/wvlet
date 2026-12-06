@@ -20,6 +20,7 @@ import wvlet.lang.lstore.Committer
 import wvlet.lang.lstore.Follower
 import wvlet.lang.lstore.LogBranch
 import wvlet.lang.lstore.LogBranches
+import wvlet.lang.lstore.LogRootCodec
 import wvlet.lang.lstore.LogState
 import wvlet.lang.lstore.LogStorage
 import wvlet.lang.lstore.LogTransaction
@@ -70,12 +71,16 @@ class LogCatalog private (
   private[lstore] val relations = CatalogRelations(StoredPartitionSets(database))
   private val applier           = CatalogApplier(relations)
   private val state             = LogState(applier)
-  private val follower          = Follower(
+  // Reads several paths of this branch in parallel
+  private val readAll: Option[Seq[String] => Seq[Option[Array[Byte]]]] = Some(paths =>
+    TaskRunner.inParallel(TaskRunner.default, paths.size)(i => storage.read(paths(i)))
+  )
+
+  private val follower = Follower(
     storage,
     state,
-    Some(paths =>
-      TaskRunner.inParallel(TaskRunner.default, paths.size)(i => storage.read(paths(i)))
-    )
+    readAll,
+    unmarked = () => LogCatalog.unmarked(checked)
   )
 
   private val committer = Committer(
@@ -89,7 +94,7 @@ class LogCatalog private (
   // Adopt the latest root before replaying, so replay keeps no statistics the root holds. A full
   // root also gives the state of every relation at its seq, so only later batches are replayed
   CatalogRoots
-    .readFull(storage, database, maxRootSeq)
+    .readFull(storage, database, maxRootSeq, LogCatalog.unmarked(checked), readAll)
     .foreach { (r, loaded) =>
       loaded.foreach { l =>
         state.adopt(r.seq, l.state.timeMillis) {
@@ -107,8 +112,8 @@ class LogCatalog private (
   /** Applies every batch in the log now and returns the latest seq */
   def head: Long = follower.catchUp()
 
-  // Applies the tail after the adopted root with listings and parallel reads, when opening
-  private def openTail(): Long = follower.catchUpListing()
+  // Applies the tail after the adopted root by reading batches by name in parallel, when opening
+  private def openTail(): Long = follower.catchUpProbing()
 
   /** Waits for nothing: catches up and tells whether `seq` is applied, to read one's own writes */
   def catchUpTo(seq: Long): Boolean = follower.catchUpTo(seq)
@@ -240,6 +245,7 @@ class LogCatalog private (
     * so automatic compaction after writes leaves it out
     */
   def compact(stateHash: Boolean = false): Option[CatalogRoot] = compactLock.synchronized:
+    val started                                 = System.currentTimeMillis()
     val (seq, covered, time, revision, retired) = state.exclusive(
       (
         head,
@@ -270,11 +276,16 @@ class LogCatalog private (
         .copy(stateHash = hash, full = Some(full))
       val root =
         if storage.putIfAbsent(LogStorage.rootPath(seq), CatalogRoots.encode(built)) then
+          // Only soon after reading the log up to `seq`: a hint that lands later could point
+          // readers at a root whose next batches truncation already deleted
+          if System.currentTimeMillis() - started < LogStorage.GraceMillis / 2 then
+            LogRootCodec.putHint(storage, seq)
           Some(built)
         else
           CatalogRoots.read(storage, database, seq).filter(_.seq == seq)
       root.foreach(r => state.exclusive(relations.adopt(r, covered)))
       relations.root
+    end if
 
   // ---- Retention ----
 
@@ -389,6 +400,12 @@ class LogCatalog private (
 end LogCatalog
 
 object LogCatalog:
+  /**
+    * Whether a database with protocol `p` may have been truncated without truncation marks: builds
+    * before the marks truncated only databases that list `log_truncation`
+    */
+  private[lstore] def unmarked(p: LogProtocol): Boolean = p.lists(Set(LogFeature.LogTruncation))
+
   val metadataPath = LogProtocol.path
 
   /** Runs independent storage requests, such as an object store's deletes, on the task runner */
@@ -405,6 +422,8 @@ object LogCatalog:
   ): LogCatalog =
     if !LogProtocol.create(storage, ULID.newULIDString) then
       throw StatusCode.INVALID_ARGUMENT.newException("A catalog exists at this location already")
+    // No root yet, so opening replays without listing `root/`
+    LogRootCodec.putHint(storage, 0)
     open(storage, committerId, support = support)
 
   private def readable(p: LogProtocol, support: LogProtocol.Support): LogProtocol =

@@ -19,6 +19,7 @@ import wvlet.lang.engine.catalog.lstore.CatalogOp.*
 import wvlet.lang.lstore.CommitResult
 import wvlet.lang.lstore.LogRootCodec
 import wvlet.lang.lstore.LogStorage
+import wvlet.lang.lstore.LogTruncationMarks
 import wvlet.lang.lstore.LogValue.*
 import wvlet.lang.lstore.MemoryLogStorage
 import wvlet.uni.test.UniTest
@@ -181,6 +182,9 @@ class CatalogTruncationTest extends UniTest:
     c.latest.commits.toSeq.map(_._2.kind) shouldContain "horizon"
     logSeqs(storage).head shouldBe 9
     old.toJSON shouldContain "\"log_batches_deleted\":8"
+    // The mark tells readers the horizon without listing; the pass that deleted nothing left none
+    storage.read(LogTruncationMarks.path(1)).map(String(_, "US-ASCII")) shouldBe Some("9")
+    storage.read(LogTruncationMarks.path(2)) shouldBe None
     // The truncated log opens from the root and takes new commits at the next seq
     val opened = LogCatalog.open(storage)
     opened.commit(Seq(AddFiles(a, 1, Seq(file(storage, "g", 99))))) shouldBe
@@ -235,6 +239,24 @@ class CatalogTruncationTest extends UniTest:
     for s <- 4L to reopened.head do
       reopened.at(s).files(a).map(_._2.file.path) shouldBe dev.at(s).files(a).map(_._2.file.path)
     LogCatalogCheck.run(storage).issues shouldBe Nil
+  }
+
+  test("should keep a branch's truncation marks with its own log") {
+    val storage = newStorage()
+    val c       = LogCatalog.create(storage)
+    c.commit(Seq(CreateTable("a", Seq(ColumnDef("id", "long")))))
+    val a = c.latest.tableId("a").get
+    c.createBranch("dev")
+    val dev = c.onBranch("dev")
+    for n <- 1 to 8 do
+      dev.commit(Seq(AddFiles(a, 1, Seq(file(storage, s"d${n}", n)))))
+    c.expire(keepLast(2), later)
+    dev.latest.horizon > 0 shouldBe true
+    storage.list("branches/").filter(_.contains("/truncation/")).size shouldBe 1
+    storage.list("truncation/") shouldBe Nil
+    val reopened = LogCatalog.open(storage, branch = "dev")
+    reopened.head shouldBe dev.head
+    reopened.latest.files(a).size shouldBe dev.latest.files(a).size
   }
 
   test("should let a parent's horizon pass a dropped clone a branch made of its past") {

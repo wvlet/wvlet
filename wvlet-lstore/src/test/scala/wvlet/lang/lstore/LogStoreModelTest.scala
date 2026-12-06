@@ -97,10 +97,10 @@ class LogStoreModelTest extends UniTest:
       do
         node.at(seq) shouldBe states(seq.toInt)
 
-      // A listing reader, and a reader that adopts a root at each seq and reads only the batches
+      // A probing reader, and a reader that adopts a root at each seq and reads only the batches
       // after it, with the earlier ones deleted
       val listed = Node(mem, "listed")
-      listed.follower.catchUpListing(chunkSize = 7) shouldBe last
+      listed.follower.catchUpProbing(maxWindow = 7) shouldBe last
       for root <- 0L to last by 9 do
         val tail = newStorage()
         mem
@@ -115,7 +115,7 @@ class LogStoreModelTest extends UniTest:
               .relation
               .load(a.relation.entries.map((k, vs) => k -> rootVersions(vs, root)).toSeq)
           )
-        adopted.follower.catchUpListing(chunkSize = 5) shouldBe last
+        adopted.follower.catchUpProbing(maxWindow = 5) shouldBe last
         for
           seq  <- 0L to last;
           node <- Seq(listed, adopted)
@@ -147,13 +147,13 @@ class LogStoreModelTest extends UniTest:
         v
     )
 
-  test("should fail a listing catch-up at a missing batch") {
+  test("should fail an opening catch-up at a missing batch") {
     val mem  = newStorage()
     val node = Node(mem, "a")
     for i <- 1 to 3 do
       node.committer.submit(tx(s"t${i}", Seq(put("k", i.toLong))))
     mem.delete(LogStorage.logPath(2))
-    val e = intercept[WvletLangException](Node(mem, "b").follower.catchUpListing())
+    val e = intercept[WvletLangException](Node(mem, "b").follower.catchUpProbing())
     e.statusCode shouldBe StatusCode.CORRUPTED_LOG_RECORD
   }
 
@@ -173,10 +173,114 @@ class LogStoreModelTest extends UniTest:
     val e = intercept[WvletLangException](f.catchUp())
     e.statusCode shouldBe StatusCode.UNEXPECTED_STATE
     e.getMessage shouldContain "truncated"
-    // A follower whose last listing is recent reads a missing batch as the head
-    val g = Follower(mem, LogState((_, _) => ()), gapCheckMillis = Long.MaxValue)
-    intercept[WvletLangException](g.catchUpListing()).statusCode shouldBe
-      StatusCode.CORRUPTED_LOG_RECORD
+    // An opening follower stops at the gap, and its listing finds the later batch
+    val g = Follower(mem, LogState((_, _) => ()), gapCheckMillis = 0)
+    intercept[WvletLangException](g.catchUpProbing()).statusCode shouldBe
+      StatusCode.UNEXPECTED_STATE
+  }
+
+  test("should not take a truncated batch after an unchecked root as the head") {
+    val mem = newStorage()
+    val a   = Node(mem, "a")
+    for i <- 1 to 8 do
+      a.committer.submit(tx(s"t${i}", Seq(put("k", i.toLong))))
+    // Truncation deleted 3 to 6, but this opener starts from an older root at 2 whose batch time
+    // it doesn't know, as when the latest root can't be read
+    (3 to 6).foreach(i => mem.delete(LogStorage.logPath(i)))
+    val b = Node(mem, "b")
+    b.state.adopt(2, Long.MinValue)(())
+    val e = intercept[WvletLangException](b.follower.catchUpProbing())
+    e.statusCode shouldBe StatusCode.UNEXPECTED_STATE
+    e.getMessage shouldContain "truncated"
+  }
+
+  test("should open and catch up a recent log without listing") {
+    val mem     = newStorage()
+    var lists   = 0
+    val counted =
+      new LogStorage:
+        override def read(path: String)                        = mem.read(path)
+        override def putIfAbsent(path: String, b: Array[Byte]) = mem.putIfAbsent(path, b)
+        override def put(path: String, b: Array[Byte]): Unit   = mem.put(path, b)
+        override def delete(path: String): Unit                = mem.delete(path)
+        override def list(prefix: String, after: Option[String], limit: Int) =
+          lists += 1
+          mem.list(prefix, after, limit)
+    val a = Node(counted, "a")
+    for i <- 1 to 20 do
+      a.committer.submit(tx(s"t${i}", Seq(put("k", i.toLong))))
+    val b = Node(counted, "b")
+    lists = 0
+    b.follower.catchUpProbing() shouldBe 20
+    a.committer.submit(tx("t21", Seq(put("k", 21L))))
+    b.follower.catchUp() shouldBe 21
+    lists shouldBe 0
+  }
+
+  test("should tell a truncated log from its head by the truncation marks, without listing") {
+    val mem     = newStorage()
+    var lists   = 0
+    val counted =
+      new LogStorage:
+        override def read(path: String)                        = mem.read(path)
+        override def putIfAbsent(path: String, b: Array[Byte]) = mem.putIfAbsent(path, b)
+        override def put(path: String, b: Array[Byte]): Unit   = mem.put(path, b)
+        override def delete(path: String): Unit                = mem.delete(path)
+        override def list(prefix: String, after: Option[String], limit: Int) =
+          lists += 1
+          mem.list(prefix, after, limit)
+    val a = Node(mem, "a")
+    for i <- 1 to 8 do
+      a.committer.submit(tx(s"t${i}", Seq(put("k", i.toLong))))
+    LogTruncationMarks.put(mem, 4) shouldBe 1
+    LogTruncationMarks.put(mem, 7) shouldBe 2
+    (3 to 6).foreach(i => mem.delete(LogStorage.logPath(i)))
+    // gapCheckMillis = 0: every missing batch is checked, as after a long idle time
+    def follower(at: Long) =
+      val f = Follower(counted, LogState((_, _) => ()), gapCheckMillis = 0)
+      f.state.adopt(at, Long.MinValue)(())
+      f
+    val e = intercept[WvletLangException](follower(2).catchUpProbing())
+    e.statusCode shouldBe StatusCode.UNEXPECTED_STATE
+    e.getMessage shouldContain "below 7"
+    follower(6).catchUpProbing() shouldBe 8
+    val head = follower(8)
+    head.catchUp() shouldBe 8
+    a.committer.submit(tx("t9", Seq(put("k", 9L))))
+    head.catchUp() shouldBe 9
+    lists shouldBe 0
+  }
+
+  test("should read a truncation mark back when its put reports no create") {
+    val mem = newStorage()
+    // An object store may report a conflict for a put that landed, or for one that didn't
+    var outcomes = List(true, false)
+    val flaky    =
+      new LogStorage:
+        override def read(path: String)                                      = mem.read(path)
+        override def put(path: String, b: Array[Byte]): Unit                 = mem.put(path, b)
+        override def delete(path: String): Unit                              = mem.delete(path)
+        override def list(prefix: String, after: Option[String], limit: Int) = mem.list(
+          prefix,
+          after,
+          limit
+        )
+        override def putIfAbsent(path: String, b: Array[Byte]) =
+          outcomes match
+            case landed :: rest =>
+              outcomes = rest
+              if landed then
+                mem.putIfAbsent(path, b)
+              false
+            case Nil =>
+              mem.putIfAbsent(path, b)
+    LogTruncationMarks.put(flaky, 5) shouldBe 1
+    LogTruncationMarks.put(flaky, 9) shouldBe 2
+    LogTruncationMarks.readAfter(mem, LogTruncationMarks.Empty) shouldBe
+      LogTruncationMarks.Seen(2, 9)
+    mem.put(LogTruncationMarks.path(3), "99999999999999999999".getBytes("US-ASCII"))
+    intercept[WvletLangException](LogTruncationMarks.readAfter(mem, LogTruncationMarks.Empty))
+      .statusCode shouldBe StatusCode.CORRUPTED_LOG_RECORD
   }
 
   test("should validate a transaction against the earlier ones of its batch") {
