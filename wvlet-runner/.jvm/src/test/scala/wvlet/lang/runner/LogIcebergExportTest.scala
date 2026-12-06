@@ -190,4 +190,14 @@ class LogIcebergExportTest extends UniTest:
     }
   }
 
+  test("keep refreshing a following export in its folder after the table is renamed") {
+    withProd { (e, root) =>
+      e.query("from [[1]] as t(id)\nsave to prod.raw")
+      exportAndCheck(e, root, "raw", "id")
+      e.query("use prod\nrename table raw to clean")
+      e.query("from [[2]] as t(id)\nappend to prod.clean")
+      sorted(e.query(s"from '${root}/iceberg/raw'").rows) shouldBe Seq(Seq("1"), Seq("2"))
+    }
+  }
+
 end LogIcebergExportTest

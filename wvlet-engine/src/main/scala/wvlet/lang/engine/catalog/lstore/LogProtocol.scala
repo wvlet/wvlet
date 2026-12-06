@@ -43,9 +43,8 @@ object LogFeature:
 
   /**
     * Data files whose footer key `wvlet.lstore.field_id_base` is 1 carry each column as Parquet
-    * `field_id` column id + 1 (Iceberg readers reject field id 0). Only a read by column id needs
-    * to know it, so it is needed once files are read by id: by a commit that needs `column_ids`, or
-    * that adds files to a database that lists it
+    * `field_id` column id + 1 (Iceberg readers reject field id 0). Builds before it read such a
+    * file by field id as column id, so every commit that adds files needs it
     */
   val FieldIdBase: LogFeature = LogFeature("field_id_base", reader = true)
 
@@ -123,8 +122,7 @@ object LogProtocol:
       readerVersion: Int = 1,
       writerVersion: Int = 1,
       known: Set[LogFeature] = Set.empty,
-      requiredBy: LogTransaction => Set[LogFeature] = _ => Set.empty,
-      requiredOn: (LogTransaction, LogProtocol) => Set[LogFeature] = (_, _) => Set.empty
+      requiredBy: LogTransaction => Set[LogFeature] = _ => Set.empty
   ):
     private def unknown(p: LogProtocol, reader: Boolean): Seq[String] = p
       .features
@@ -165,13 +163,8 @@ object LogProtocol:
     ),
     requiredBy =
       tx =>
-        tx.operations.flatMap(CatalogCodec.featureOf).toSet ++ CatalogCodec.requiredFeatures(tx),
-    requiredOn =
-      (tx, p) =>
-        Set(LogFeature.FieldIdBase).filter(_ =>
-          CatalogCodec.requiredFeatures(tx).contains(LogFeature.ColumnIds) ||
-            p.lists(Set(LogFeature.ColumnIds)) && tx.operations.exists(CatalogCodec.addsFiles)
-        )
+        tx.operations.flatMap(CatalogCodec.featureOf).toSet ++ CatalogCodec.requiredFeatures(tx) ++
+          Set(LogFeature.FieldIdBase).filter(_ => tx.operations.exists(CatalogCodec.addsFiles))
   )
 
   def decode(bytes: Array[Byte]): LogProtocol =

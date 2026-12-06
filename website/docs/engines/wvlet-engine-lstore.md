@@ -403,11 +403,11 @@ select * from iceberg_scan('/data/prod/iceberg/orders');
 
 Other engines take the metadata file the result names (`iceberg/orders/metadata/v<N>.metadata.json`), for example by registering it in their catalog.
 
-- An export without a version follows the table: each write to the table through wvlet rewrites it at the new version. One with a version stays there. Run `export_iceberg` again to move it.
+- An export without a version follows the table: each write to the table through wvlet rewrites it at the new version, in the same folder after the table is renamed. Writes inside a `transaction` block don't refresh it; the next write after the block, or another `export_iceberg`, does. One with a version stays there. Run `export_iceberg` again to move it.
 - Expiry keeps the files an export reads until the export is replaced or dropped, even after that version expires for wvlet queries.
 - Renamed, added, and dropped columns and widened ints read correctly in other engines too, since each data file records its columns' ids. The file statistics go with the export, so other engines also skip files a filter can't match.
 - Only types Iceberg has exactly can be exported: boolean, int, long, double, string, date, timestamp, timestamptz, and decimal. A table with another column type, or whose older files hold an int or long column since widened to double, is refused with an error naming the column. Rewrite the table first: `from orders save to orders`.
-- Tables written before this release number their columns from 0, which Iceberg readers reject. Their export fails until the table is rewritten the same way. Files written from this release on number columns from 1, which adds the format feature `field_id_base` once the database also has [column changes](#columns), so older releases can't open it.
+- Tables written before this release number their columns from 0, which Iceberg readers reject. Their export fails until the table is rewritten the same way. Files written from this release on number columns from 1, which adds the format feature `field_id_base` to the database at its first write, so older releases can't open it.
 - Only tables of `main`, not of a branch. Exports are local folders, like the database.
 - From the shell, `wvlet catalog export-iceberg <database path> <table> [--at <version>]` does the same.
 

@@ -861,21 +861,23 @@ class LogWarehouse(
   def dropIcebergExport(key: String): Boolean = IcebergExport.drop(catalog.database, nameOf(key))
 
   /**
-    * Re-exports table `key` at the latest version when its Iceberg export follows the latest one,
-    * outside a transaction block. None when it has no such export
+    * Re-exports table `key` at the latest version into each of its Iceberg exports that follows the
+    * latest one, found by table id so a renamed table keeps its export, outside a transaction block
     */
-  def refreshIcebergExport(key: String): Option[IcebergExportResult] =
+  def refreshIcebergExport(key: String): Seq[IcebergExportResult] =
     val c = catalog
     if inTransaction || c.branch != wvlet.lang.lstore.LogBranches.Main then
-      None
+      Nil
     else
       val view = c.latest
-      lookup(view, key).flatMap { (_, r) =>
-        IcebergExport
-          .read(c.database, r.name)
-          .filter(e => e.follow && e.version < view.seq)
-          .map(_ => IcebergExport.write(c, root, r.name))
-      }
+      lookup(view, key)
+        .toSeq
+        .flatMap { (id, r) =>
+          IcebergExport
+            .all(c.database)
+            .filter(e => e.table == id.toString && e.follow && e.version < view.seq)
+            .map(e => IcebergExport.write(c, root, r.name, into = Some(e.name)))
+        }
 
   /**
     * Sets the retention policy (`call set_retention(...)`): of the database, or of table `key` as

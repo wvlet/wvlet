@@ -105,14 +105,16 @@ object IcebergExport:
   /**
     * Writes the export of table `name` of catalog `c` at `version` (the latest when None). `root`
     * is the database's folder, which the metadata names the data files under. `follow` marks an
-    * export of the latest version to be refreshed after writes
+    * export of the latest version to be refreshed after writes. `into` names the export's folder,
+    * which keeps the table's name at its first export across renames
     */
   def write(
       c: LogCatalog,
       root: String,
       name: String,
       version: Option[Long] = None,
-      now: Long = System.currentTimeMillis()
+      now: Long = System.currentTimeMillis(),
+      into: Option[String] = None
   ): IcebergExportResult =
     if c.branch != LogBranches.Main then
       throw StatusCode
@@ -120,7 +122,8 @@ object IcebergExport:
         .newException(
           s"export_iceberg exports tables of the main branch only, not of branch ${c.branch}"
         )
-    checkName(name)
+    val exportName = into.getOrElse(name)
+    checkName(exportName)
     val storage   = c.database
     val seq       = version.getOrElse(c.head)
     val view      = c.at(seq)
@@ -168,8 +171,10 @@ object IcebergExport:
     }
 
     val dbPath = absolute(root)
-    checkFieldIds(dbPath, name, files.map(_._2))
-    val folder  = folderOf(name)
+    val prev   = read(storage, exportName)
+    val known  = prev.fold(Set.empty[String])(_.files.toSet)
+    checkFieldIds(dbPath, name, files.map(_._2).filterNot(p => known.contains(p.file.path)))
+    val folder  = folderOf(exportName)
     val tableId = id.toString
     val entries = files.map { (_, p) =>
       val bytes =
@@ -188,8 +193,8 @@ object IcebergExport:
     }
 
     // Pin the files before checking the version is still retained, so an expiry pass either sees
-    // the pin or has moved the floor this check reads (as expiry records floors before deleting)
-    val prev = read(storage, name)
+    // the pin or has moved the floor this check reads (as expiry records floors before deleting).
+    // The replaced export's files stay pinned until the new metadata is current
     val hint = storage
       .read(folder + VersionHint)
       .flatMap(b => String(b, StandardCharsets.UTF_8).trim.toIntOption)
@@ -197,8 +202,11 @@ object IcebergExport:
     val n            = hint.max(prev.map(_.metadataVersion).getOrElse(0)) + 1
     val metadataPath = s"${MetadataDir}v${n}.metadata.json"
     val follow       = version.isEmpty
-    val state        = Exported(tableId, name, seq, follow, n, entries.map(_._1.file.path).distinct)
-    storage.put(folder + ExportFile, state.encode)
+    val state = Exported(tableId, exportName, seq, follow, n, entries.map(_._1.file.path).distinct)
+    storage.put(
+      folder + ExportFile,
+      state.copy(files = (state.files ++ prev.fold(Seq.empty[String])(_.files)).distinct).encode
+    )
     CatalogExpiry.checkRetained(c, Some(id), seq, name)
 
     val location     = fileUri(s"${dbPath}/${folder.stripSuffix("/")}")
@@ -303,6 +311,8 @@ object IcebergExport:
     )
     storage.put(folder + metadataPath, metadata.toJSON.getBytes(StandardCharsets.UTF_8))
     storage.put(folder + VersionHint, n.toString.getBytes(StandardCharsets.UTF_8))
+    if prev.nonEmpty then
+      storage.put(folder + ExportFile, state.encode)
     // The replaced export's metadata files: readers that loaded it read files expiry may delete
     val current = Set(metadataPath, manifestName, listName, VersionHint).map(folder + _)
     storage.deleteAll(

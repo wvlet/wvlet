@@ -167,7 +167,7 @@ class LogCatalog private (
         LogProtocol.finish(database, checked)
         finished = checked.revision
       writableOrFail(checked)
-      val needed = support.requiredBy(tx) ++ support.requiredOn(tx, checked)
+      val needed = support.requiredBy(tx)
       if !checked.lists(needed) then
         checked = LogProtocol.addFeatures(database, needed, support)
       checked

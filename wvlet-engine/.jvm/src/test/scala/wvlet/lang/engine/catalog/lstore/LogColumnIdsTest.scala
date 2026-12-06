@@ -126,14 +126,14 @@ class LogColumnIdsTest extends UniTest:
     val on = evolved(engineOn)
     // One file per write: no alter rewrote a file
     dataFiles(on.root) shouldBe 5
-    on.catalog.protocol.readerFeatures shouldBe Seq("column_ids", "field_id_base")
+    on.catalog.protocol.readerFeatures.sorted shouldBe Seq("column_ids", "field_id_base")
     on.table("t") match
       case l: LogTable =>
         l.mapsColumns shouldBe true
       case other =>
         fail(s"Expected a LogTable: ${other}")
     val off = evolved(engineOff)
-    off.catalog.protocol.readerFeatures shouldBe Nil
+    off.catalog.protocol.readerFeatures shouldBe Seq("field_id_base")
     off.table("t") match
       case l: LogTable =>
         l.mapsColumns shouldBe false
@@ -209,7 +209,7 @@ class LogColumnIdsTest extends UniTest:
     writer.alterTable("t", Seq(AlterOp.SetType("p", PType.Decimal(12, 2))))
     w.refresh()
     rowsOf(w.table("t"), ScanSpec()) shouldBe Seq(Seq(java.math.BigDecimal("1.25")))
-    w.catalog.protocol.readerFeatures shouldBe Nil
+    w.catalog.protocol.readerFeatures shouldBe Seq("field_id_base")
   }
 
   test("map a file without field ids by the names of its schema version") {
