@@ -569,7 +569,7 @@ flow cdp_attribute_partials_full(cutoff: long) = {
     | select attribute, profile_id,
         if function = 'distinct_count' or function = 'most_frequent' then field_value else ''
           as key,
-        if function = 'sum' then (amount * 100 + 0.5).to_long else 0 as cents, event_sec
+        if function = 'sum' then round(amount * 100).to_long else 0 as cents, event_sec
   stage partials = from keyed
     | group by attribute, profile_id, key
     | agg _.count as n, cents.sum as total, event_sec.min as first_sec,
@@ -621,8 +621,13 @@ flow cdp_attribute_partials_incremental(prev_cutoff: long, cutoff: long) = {
   stage new_rows = from new_events
     | select profile_id, event_source, event_id, event_type, product_id, amount, currency,
         event_sec, true as is_new
+  -- Only events inside the longest window can count for a windowed attribute
+  stage longest_window = from windows
+    | agg window_sec.max as window_sec
   stage scope_rows = from cdp.main.profile_events as p
     | join scope as s on p.profile_id = s.profile_id
+    | cross join longest_window as w
+    | where p.event_sec > cutoff - w.window_sec and p.event_sec <= cutoff
     | select p.profile_id, p.event_source, p.event_id, p.event_type, p.product_id, p.amount,
         p.currency, p.event_sec, false as is_new
   stage source_events = merge new_rows, scope_rows
@@ -649,7 +654,7 @@ flow cdp_attribute_partials_incremental(prev_cutoff: long, cutoff: long) = {
     | select is_new, attribute, profile_id,
         if function = 'distinct_count' or function = 'most_frequent' then field_value else ''
           as key,
-        if function = 'sum' then (amount * 100 + 0.5).to_long else 0 as cents, event_sec
+        if function = 'sum' then round(amount * 100).to_long else 0 as cents, event_sec
   stage grouped = from keyed
     | group by is_new, attribute, profile_id, key
     | agg _.count as n, cents.sum as total, event_sec.min as first_sec,
@@ -836,9 +841,10 @@ flow cdp_audience_scope_full = {
 
 -- L1 scope: the profiles whose membership may have changed. A profile is affected when the epoch
 -- accepted an event or an attribute update of one of its keys, identity moved one of its keys or
--- merged it away, or one of its profile events crossed the edge of a rule or computed attribute
--- window: entered it (event time in (prev_cutoff, cutoff]) or left it (in (prev_cutoff - w,
--- cutoff - w]). The first epoch has no previous membership, so every profile is affected
+-- merged it away, its computed attributes were recomputed (attribute_scope), or one of its profile
+-- events crossed the edge of a rule window: entered it (event time in (prev_cutoff, cutoff]) or
+-- left it (in (prev_cutoff - w, cutoff - w]). The first epoch has no previous membership, so every
+-- profile is affected
 flow cdp_audience_scope_incremental(epoch: int, prev_cutoff: long, cutoff: long) = {
   stage event_nodes = from cdp.main.batch_accepted
     | where customer_id is not null or anonymous_id is not null
@@ -855,13 +861,8 @@ flow cdp_audience_scope_incremental(epoch: int, prev_cutoff: long, cutoff: long)
     | select distinct m.component_id as profile_id
   stage merged_away = from cdp.main.identity_changes
     | select distinct old_component_id as profile_id
-  stage rule_windows = from cdp.main.audience_rules
+  stage windows = from cdp.main.audience_rules
     | where kind = 'events' and window_sec > 0
-    | select distinct window_sec
-  stage attribute_windows = from cdp.main.computed_attribute_defs
-    | where window_sec > 0
-    | select distinct window_sec
-  stage windows = merge rule_windows, attribute_windows
     | select distinct window_sec
   -- Window 0 is the cutoff itself: events whose time the epoch reached
   stage edges = from windows
@@ -878,7 +879,10 @@ flow cdp_audience_scope_incremental(epoch: int, prev_cutoff: long, cutoff: long)
   stage first_epoch = from cdp.main.profiles
     | where epoch = 1
     | select profile_id
-  stage scope = merge touched_profiles, merged_away, crossed_edge, first_epoch
+  -- The profiles whose computed attributes were recomputed, for computed conditions
+  stage attribute_profiles = from cdp.main.attribute_scope
+    | select profile_id
+  stage scope = merge touched_profiles, merged_away, crossed_edge, first_epoch, attribute_profiles
     | select distinct profile_id
   stage publish_scope = from scope save to cdp.main.audience_scope
 }

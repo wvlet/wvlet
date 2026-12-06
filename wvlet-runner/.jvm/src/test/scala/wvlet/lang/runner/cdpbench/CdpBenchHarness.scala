@@ -56,7 +56,7 @@ case class CdpEpoch(epoch: Int, prevCutoff: Long, cutoff: Long)
   * journeys' wait, and the frequency cap (at most `capCount` intents per customer in `capSec`).
   * `attributeDefs` gives the computed attributes (default: the base ones over the cart window).
   * `targetLagSec` bounds how stale a stage's output may get on the replay clock; the run reports
-  * how often each strategy meets it. `audiences` is the number of audiences: the four base ones
+  * how often each strategy meets it. `audiences` is the number of audiences: the seven base ones
   * plus audiences curated from the dataset's statistics, unless `audienceRules` gives the rules.
   * Every value is recorded with the run's metrics.
   */
