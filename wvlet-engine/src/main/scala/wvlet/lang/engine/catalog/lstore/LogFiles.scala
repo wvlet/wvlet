@@ -27,6 +27,73 @@ object LogFiles:
   )
 
   /**
+    * The CRC32 and size of the bytes `chunks` yields in order, holding one chunk at a time: equal
+    * to [[checksum]] of their concatenation
+    */
+  def checksumOf(chunks: Iterator[Array[Byte]]): (Long, Long) =
+    var crc  = 0L
+    var size = 0L
+    chunks.foreach { c =>
+      crc = combine(crc, checksum(c), c.length)
+      size += c.length
+    }
+    (crc, size)
+
+  /**
+    * The CRC32 of bytes A followed by bytes B, from the CRC32 `a` of A, `b` of B, and B's length
+    * (zlib's `crc32_combine`): appends `lengthB` zero bytes to `a` by squaring the operator of one
+    * zero bit
+    */
+  def combine(a: Long, b: Long, lengthB: Long): Long =
+    if lengthB <= 0 then
+      a
+    else
+      def times(mat: Array[Long], vec0: Long): Long =
+        var sum = 0L
+        var vec = vec0
+        var i   = 0
+        while vec != 0 do
+          if (vec & 1) != 0 then
+            sum ^= mat(i)
+          vec >>>= 1
+          i += 1
+        sum
+      def square(sq: Array[Long], mat: Array[Long]): Unit =
+        var n = 0
+        while n < 32 do
+          sq(n) = times(mat, mat(n))
+          n += 1
+      val odd  = Array.ofDim[Long](32)
+      val even = Array.ofDim[Long](32)
+      // The operator of one zero bit
+      odd(0) = 0xedb88320L
+      var row = 1L
+      var n   = 1
+      while n < 32 do
+        odd(n) = row
+        row <<= 1
+        n += 1
+      square(even, odd)
+      square(odd, even)
+      var crc  = a
+      var len  = lengthB
+      var done = false
+      while !done do
+        square(even, odd)
+        if (len & 1) != 0 then
+          crc = times(even, crc)
+        len >>= 1
+        if len == 0 then
+          done = true
+        else
+          square(odd, even)
+          if (len & 1) != 0 then
+            crc = times(odd, crc)
+          len >>= 1
+          done = len == 0
+      crc ^ b
+
+  /**
     * Why the file at absolute path `path` doesn't match its entry `f` by existence and size, or
     * None when it does. An entry without a size (0) only needs the file to exist
     */

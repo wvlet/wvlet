@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.catalog.lstore
 
+import wvlet.lang.BuildInfo
 import wvlet.lang.api.StatusCode
 import wvlet.lang.lstore.LogStorage
 import wvlet.lang.lstore.LogTransaction
@@ -62,7 +63,9 @@ object LogFeature:
 
 /**
   * The protocol of a database, in `catalog.json` (`design/lstore-format.md`). `revision` counts the
-  * changes of the protocol; the `catalog.json` written at creation is revision 0
+  * changes of the protocol; the `catalog.json` written at creation is revision 0. `featureBuilds`
+  * maps a feature to the wvlet version that added it, which a build that lacks the feature names as
+  * the one to upgrade to
   */
 case class LogProtocol(
     id: String,
@@ -70,7 +73,8 @@ case class LogProtocol(
     minWriterVersion: Int = 1,
     readerFeatures: Seq[String] = Nil,
     writerFeatures: Seq[String] = Nil,
-    revision: Long = 0
+    revision: Long = 0,
+    featureBuilds: Map[String, String] = Map.empty
 ):
   def features: Seq[LogFeature] =
     readerFeatures.map(LogFeature(_, true)) ++ writerFeatures.map(LogFeature(_, false))
@@ -83,15 +87,30 @@ case class LogProtocol(
       writerFeatures.contains(f.name)
   )
 
-  /** This protocol with `fs` added, at the next revision */
-  def withFeatures(fs: Set[LogFeature]): LogProtocol = copy(
-    readerFeatures = (readerFeatures ++ fs.filter(_.reader).map(_.name)).distinct.sorted,
-    writerFeatures = (writerFeatures ++ fs.filterNot(_.reader).map(_.name)).distinct.sorted,
-    revision = revision + 1
-  )
+  /** This protocol with `fs` added by wvlet version `build`, at the next revision */
+  def withFeatures(fs: Set[LogFeature], build: String = BuildInfo.version): LogProtocol =
+    val added = fs
+      .map(_.name)
+      .filterNot(n => readerFeatures.contains(n) || writerFeatures.contains(n))
+    copy(
+      readerFeatures = (readerFeatures ++ fs.filter(_.reader).map(_.name)).distinct.sorted,
+      writerFeatures = (writerFeatures ++ fs.filterNot(_.reader).map(_.name)).distinct.sorted,
+      revision = revision + 1,
+      featureBuilds = featureBuilds ++ added.map(_ -> build)
+    )
 
   def encode: Array[Byte] =
     def names(ns: Seq[String]) = ns.map(n => s"\"${n}\"").mkString("[", ",", "]")
+    // Older builds ignore keys they don't know
+    val builds =
+      if featureBuilds.isEmpty then
+        ""
+      else
+        featureBuilds
+          .toSeq
+          .sorted
+          .map((f, v) => s""""${f}":${JSONString(v).toJSON}""")
+          .mkString(""","featureBuilds":{""", ",", "}")
     // Builds before the protocol read only `id` and `format`, and open format 1 alone
     val format =
       if features.isEmpty then
@@ -101,7 +120,7 @@ case class LogProtocol(
     val json =
       s"""{"id":"${id}","format":${format},"minReaderVersion":${minReaderVersion},""" +
         s""""minWriterVersion":${minWriterVersion},"readerFeatures":${names(readerFeatures)},""" +
-        s""""writerFeatures":${names(writerFeatures)},"revision":${revision}}"""
+        s""""writerFeatures":${names(writerFeatures)},"revision":${revision}""" + builds + "}"
     json.getBytes(StandardCharsets.UTF_8)
 
 end LogProtocol
@@ -115,19 +134,37 @@ object LogProtocol:
   def claimPath(revision: Long): String = f"${claimPrefix}${revision}%020d.json"
 
   /**
-    * What a build supports: the highest reader and writer versions, the features it knows, and the
-    * features a transaction needs
+    * What a build supports: the highest reader and writer versions, the features it knows, the
+    * features a transaction needs, and its wvlet version, recorded for the features it adds
     */
   case class Support(
       readerVersion: Int = 1,
       writerVersion: Int = 1,
       known: Set[LogFeature] = Set.empty,
-      requiredBy: LogTransaction => Set[LogFeature] = _ => Set.empty
+      requiredBy: LogTransaction => Set[LogFeature] = _ => Set.empty,
+      build: String = BuildInfo.version
   ):
     private def unknown(p: LogProtocol, reader: Boolean): Seq[String] = p
       .features
       .filter(f => f.reader == reader && !known.contains(f))
       .map(_.name)
+
+    // The features `fs` and the wvlet version to upgrade to, when `p` records one for each
+    private def unknownFeatures(p: LogProtocol, fs: Seq[String], kind: String): String =
+      val builds  = fs.flatMap(p.featureBuilds.get)
+      val upgrade =
+        if builds.size == fs.size then
+          s"; upgrade to wvlet ${builds.max(using
+              LogProtocol.versionOrder
+            )} or later, which added ${
+              if fs.size == 1 then
+                "it"
+              else
+                "them"
+            }"
+        else
+          "; upgrade wvlet to a release that supports them"
+      s"it uses ${kind} features this build doesn't know: ${fs.mkString(", ")}${upgrade}"
 
     /** Why this build can't read a database of protocol `p`, if it can't */
     def cannotRead(p: LogProtocol): Option[String] =
@@ -135,9 +172,7 @@ object LogProtocol:
         Some(s"it needs reader version ${p.minReaderVersion} (this build reads ${readerVersion})")
       else
         val fs = unknown(p, reader = true)
-        Option.when(fs.nonEmpty)(
-          s"it uses reader features this build doesn't know: ${fs.mkString(", ")}"
-        )
+        Option.when(fs.nonEmpty)(unknownFeatures(p, fs, "reader"))
 
     /** Why this build can't commit to a database of protocol `p`, if it can't */
     def cannotWrite(p: LogProtocol): Option[String] = cannotRead(p).orElse {
@@ -145,9 +180,7 @@ object LogProtocol:
         Some(s"it needs writer version ${p.minWriterVersion} (this build writes ${writerVersion})")
       else
         val fs = unknown(p, reader = false)
-        Option.when(fs.nonEmpty)(
-          s"it uses writer features this build doesn't know: ${fs.mkString(", ")}"
-        )
+        Option.when(fs.nonEmpty)(unknownFeatures(p, fs, "writer"))
     }
 
   end Support
@@ -166,6 +199,17 @@ object LogProtocol:
         tx.operations.flatMap(CatalogCodec.featureOf).toSet ++ CatalogCodec.requiredFeatures(tx) ++
           Set(LogFeature.FieldIdBase).filter(_ => tx.operations.exists(CatalogCodec.addsFiles))
   )
+
+  /**
+    * Orders wvlet versions such as `2026.12.1` or `2026.12.1-3-abcdef-SNAPSHOT` by their numeric
+    * parts, then by text
+    */
+  val versionOrder: Ordering[String] =
+    given Ordering[Seq[Long]] = Ordering.Implicits.seqOrdering
+    Ordering.by[String, Seq[Long]](numericParts).orElse(Ordering.String)
+
+  private def numericParts(v: String): Seq[Long] =
+    v.takeWhile(c => c.isDigit || c == '.').split('.').filter(_.nonEmpty).map(_.toLong).toSeq
 
   def decode(bytes: Array[Byte]): LogProtocol =
     val text               = String(bytes, StandardCharsets.UTF_8)
@@ -201,6 +245,20 @@ object LogProtocol:
           s
         case _ =>
           invalid()
+    val builds =
+      m.get("featureBuilds") match
+        case None =>
+          Map.empty[String, String]
+        case Some(JSONObject(entries)) =>
+          // Informational only: skip what this build can't read rather than refuse the database
+          entries
+            .collect {
+              case (f, JSONString(v)) if LogFeature.isValidName(f) =>
+                f -> v
+            }
+            .toMap
+        case _ =>
+          Map.empty[String, String]
     if m.contains("minReaderVersion") then
       LogProtocol(
         id,
@@ -208,7 +266,8 @@ object LogProtocol:
         int("minWriterVersion").toInt,
         names(m.getOrElse("readerFeatures", invalid())),
         names(m.getOrElse("writerFeatures", invalid())),
-        int("revision")
+        int("revision"),
+        builds
       )
     else if int("format") == 1 then
       // Written before the protocol: version 1, no features
@@ -281,7 +340,7 @@ object LogProtocol:
       if p.lists(fs) then
         added = Some(p)
       else
-        val next = p.withFeatures(fs)
+        val next = p.withFeatures(fs, support.build)
         if storage.putIfAbsent(claimPath(next.revision), next.encode) then
           added = Some(next)
         else

@@ -19,6 +19,7 @@ The normative spec of an L-Store database on disk: every file, its encoding, wha
 | `rewrite-files-1` | `format-1-full-root`'s writes, then a rewrite of a table's files of every schema version into one sorted by `id`, a full root, and an append after it: reader features `restore_table`, `column_ids`, and `rewrite_files` |
 | `format-1-truncated` | `rewrite-files-1`'s writes, then an expiry past the grace period: a `SetHorizon`, batches below it deleted, and a full root pruned under it: reader features `restore_table`, `column_ids`, `rewrite_files`, and `log_truncation` |
 | `field-id-base-1` | `rewrite-files-1`'s writes with data files whose `field_id`s start at 1: reader features `restore_table`, `column_ids`, `field_id_base`, and `rewrite_files` |
+| `feature-builds-1` | `field-id-base-1`'s writes, by a build that records `featureBuilds` in `catalog.json` |
 
 ## Layout
 
@@ -49,6 +50,8 @@ On an object store (`ObjectLogStorage`: S3, GCS, Azure, or an S3-compatible serv
 ```json
 {"id":"<ulid>","format":1,"minReaderVersion":1,"minWriterVersion":1,"readerFeatures":[],"writerFeatures":[],"revision":0}
 ```
+
+- `featureBuilds` (optional; absent while no feature is listed) maps each feature to the wvlet version that added it, e.g. `"featureBuilds":{"column_ids":"2026.12.1"}`. A writer that adds features records its own version for each new one and keeps the existing entries. A build that lacks a feature names the newest of those versions as the one to upgrade to; a feature without an entry (added before `featureBuilds`) is named without a version. Builds that don't know the key ignore it.
 
 - `id` names the database (`[A-Za-z0-9_]+`, a ULID when created). `revision` counts protocol changes; creation writes 0.
 - `format` is for builds before the protocol, which read only `id` and `format` and open only `format` 1: writers set it to 1 while no feature is listed and 2 once any is. A `catalog.json` without `minReaderVersion` is the legacy form and means version 1 with no features; its `format` must be 1.

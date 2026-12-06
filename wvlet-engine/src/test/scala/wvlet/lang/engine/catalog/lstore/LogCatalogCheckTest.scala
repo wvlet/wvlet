@@ -192,6 +192,54 @@ class LogCatalogCheckTest extends UniTest:
     issues.head.detail shouldContain s"records state hash ${"0" * 16}"
   }
 
+  test("should check an older root at its own version, and the latest one at the head") {
+    val (storage, c) = database()
+    val older        = c.root.get
+    c.compact(stateHash = true)
+    val latest = c.root.get
+    committed(c, AddFiles(t, 1, Seq(stored(storage, "f4", 130, 40, 49))))
+    older.seq < latest.seq shouldBe true
+    val clean = LogCatalogCheck.run(storage)
+    clean.issues shouldBe Nil
+    clean.branches.head.roots shouldBe Seq(older.seq, latest.seq)
+    storage.put(
+      LogStorage.rootPath(older.seq),
+      CatalogRoots.encode(older.copy(stateHash = Some("0" * 16)))
+    )
+    val issues = LogCatalogCheck.run(storage).issues
+    issues.map(i => (i.kind, i.path)) shouldBe Seq(("root", LogStorage.rootPath(older.seq)))
+    issues.head.detail shouldContain s"records state hash ${"0" * 16}"
+    // With the latest root unusable, readers fall back to the older one, checked at the head
+    storage.put(LogStorage.rootPath(older.seq), CatalogRoots.encode(older))
+    val own = latest.full.get.segments.map(_.path).diff(older.full.get.segments.map(_.path))
+    storage.put(own.head, Array[Byte](1))
+    val fallback = LogCatalogCheck.run(storage).issues
+    fallback.map(i => (i.kind, i.path)) shouldBe Seq(("root", LogStorage.rootPath(latest.seq)))
+    fallback.head.detail shouldContain "is ignored by readers"
+  }
+
+  test(
+    "should report a data file deleted after the listing as missing, and skip reading one without a checksum"
+  ) {
+    val storage = MemoryLogStorage()
+    val bytes   = Array.fill[Byte](100)(1)
+    storage.put("data/x.parquet", bytes)
+    LogCatalogCheck.checkDataFile(storage, DataFile("data/x.parquet", 1, 100, Nil, None)) shouldBe
+      None
+    LogCatalogCheck
+      .checkDataFile(storage, DataFile("data/y.parquet", 1, 100, Nil, None))
+      .map(_.detail) shouldBe Some("is missing")
+  }
+
+  test("should compute a file's checksum from its chunks") {
+    val rnd   = scala.util.Random(7)
+    val bytes = Array.ofDim[Byte](10000)
+    rnd.nextBytes(bytes)
+    for chunk <- Seq(1, 7, 64, 1000, 4096, 10000, 20000) do
+      LogFiles.checksumOf(bytes.grouped(chunk)) shouldBe (LogFiles.checksum(bytes), 10000L)
+    LogFiles.checksumOf(Iterator.empty) shouldBe (LogFiles.checksum(Array.empty[Byte]), 0L)
+  }
+
   test("should report a gap and a damaged record in the log") {
     val (storage, c) = database()
     val head         = c.head
