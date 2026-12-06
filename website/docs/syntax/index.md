@@ -430,6 +430,17 @@ for p in (from partitions select dt, region) {
 }
 ```
 
+To stop early, add `until (<query>)`. After each iteration the query runs, with the loop variable bound and the iteration's writes visible, and the loop ends once it returns a row. Reaching the last value without a stop is not an error. This repeats a step until it converges, up to a cap:
+
+```wvlet
+-- At most 20 passes; stop after the first pass that changed nothing
+for i in range(1, 21) until (from passes where pass = i and changed = 0) {
+  run flow merge_pass(pass = i)
+}
+```
+
+`wvlet compile` can't check the condition without running the queries, so it generates every iteration of a loop over constant values and warns.
+
 Iterations run one after another in order, and an error stops the loop. The body can contain any
 statements, including `test` assertions (checked on every iteration; expected values must be
 constants, not the loop variable) and nested `for` loops. To transform the rows of a table, use

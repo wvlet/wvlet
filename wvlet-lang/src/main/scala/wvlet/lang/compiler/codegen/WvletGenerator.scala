@@ -71,8 +71,9 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
           }
         case f: ForLoop =>
           code(f) {
-            group(wl("for", f.variable.name, "in", expr(f.iterable)(using InStatement))) + ws +
-              indentedBrace(concatStmts(f.body))
+            val until = f.until.map(u => wl("until", expr(u)(using InStatement))).toList
+            group(wl("for", f.variable.name, "in", expr(f.iterable)(using InStatement), until)) +
+              ws + indentedBrace(concatStmts(f.body))
           }
         case t: TransactionBlock =>
           code(t) {
