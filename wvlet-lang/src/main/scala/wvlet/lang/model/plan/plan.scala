@@ -23,6 +23,7 @@ import wvlet.lang.model.DataType.EmptyRelationType
 import wvlet.lang.model.DataType.NamedType
 import wvlet.lang.model.DataType.TypeParameter
 import wvlet.lang.model.DataType
+import wvlet.lang.model.expr.SubQueryExpression
 import wvlet.lang.model.RelationType
 import wvlet.lang.model.expr.Attribute
 import wvlet.lang.model.expr.Expression
@@ -165,10 +166,16 @@ case class ValDef(name: TermName, dataType: DataType, expr: Expression, span: Sp
   * expression, or a SubQueryExpression that supplies the values of its single column, or its rows
   * as structs when it has several columns. The body is compiled once; at run time each iteration
   * binds the variable like a `val` in a new child context and executes the body statements in
-  * order.
+  * order. With `until (<query>)`, the query runs after each iteration, and the loop stops early
+  * once it returns a row.
   */
-case class ForLoop(variable: TermName, iterable: Expression, body: List[LogicalPlan], span: Span)
-    extends LanguageStatement:
+case class ForLoop(
+    variable: TermName,
+    iterable: Expression,
+    until: Option[SubQueryExpression],
+    body: List[LogicalPlan],
+    span: Span
+) extends LanguageStatement:
   override def isEmpty: Boolean            = body.isEmpty
   override def children: List[LogicalPlan] = body
 

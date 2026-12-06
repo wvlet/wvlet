@@ -242,4 +242,22 @@ class LogTransactionTest extends UniTest:
     s.hasTable("u") shouldBe false
   }
 
+  test("stop a for-loop in the block on its staged writes, and commit once") {
+    withProd { (e, prod) =>
+      val before = head(prod)
+      e.query("""transaction {
+          |  from [[0, 9]] as t(pass, changed)
+          |  save to prod.main.passes
+          |
+          |  for p in range(1, 10) until (from prod.main.passes where pass = p and changed = 0) {
+          |    from [[p, if p >= 3 then 0 else 1]] as t(pass, changed)
+          |    append to prod.main.passes
+          |  }
+          |}""".stripMargin)
+      head(prod) shouldBe before + 1
+      rows(e, "from prod.main.passes\nselect pass\norder by pass") shouldBe
+        Seq(Seq(0L), Seq(1L), Seq(2L), Seq(3L))
+    }
+  }
+
 end LogTransactionTest

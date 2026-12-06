@@ -109,4 +109,21 @@ class ForLoopTypingTest extends UniTest:
     f.body.head.relationType.fields.map(_.dataType) shouldBe List(DataType.LongType)
   }
 
+  test("type an until query with the loop variable in scope") {
+    val f = compileForLoop("""for i in [1, 2, 3] until (from [[1]] as t(n) where n = i) {
+        |  select i * 10 as v
+        |}""".stripMargin)
+    f.until shouldMatch { case Some(s: SubQueryExpression) =>
+      s.query.relationType.fields.map(_.dataType) shouldBe List(DataType.LongType)
+    }
+  }
+
+  test("reject an until condition that is not a query") {
+    intercept[WvletLangException] {
+      compileForLoop("""for i in [1, 2] until i > 1 {
+          |  select i
+          |}""".stripMargin)
+    }
+  }
+
 end ForLoopTypingTest
