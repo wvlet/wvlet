@@ -442,6 +442,84 @@ class LogCatalogConformanceTest extends UniTest:
             )
   }
 
+  // A copy of `storage` without its log batches below `seq`
+  private def withoutBatchesBelow(storage: MemoryLogStorage, seq: Long): MemoryLogStorage =
+    val copy = MemoryLogStorage()
+    storage
+      .list("", limit = Int.MaxValue)
+      .filterNot(p => LogStorage.isLogPath(p) && LogStorage.seqOf(p) < seq)
+      .foreach(p => copy.putIfAbsent(p, storage.read(p).get))
+    copy
+
+  test("should read every traced case at or above a horizon from a pruned root as the model does") {
+    // Horizon.past_read_root: a root pruned under the horizon, with the batches below it deleted,
+    // reads at every version at or above it what the model reads
+    for (c, index) <- cases.zipWithIndex do
+      val label   = s"case ${index} (${str(c("name"))})"
+      val batches = arr(c("batches")).map(b => arr(b).map(tx => arr(tx).map(op)))
+      val storage = MemoryLogStorage()
+      val catalog = LogCatalog.create(storage)
+      batches.foreach { b =>
+        catalog.commitAll(
+          b.map(ops => catalog.transaction(ops.map(toCatalogOp))) :+ catalog.transaction(Seq.empty)
+        )
+      }
+      val last = catalog.head
+      for h <- 1L to last do
+        val copy   = withoutBatchesBelow(storage, 0L)
+        val writer = LogCatalog.open(copy)
+        writer.commit(Seq(CatalogOp.SetHorizon(h))) shouldBe CommitResult.Committed(last + 1)
+        writer.compact()
+        val reader = LogCatalog.open(withoutBatchesBelow(copy, h))
+        reader.root.map(_.seq) shouldBe Some(last + 1)
+        for r <- arr(c("reads")) do
+          val (seq, want) = expectedRead(r)
+          if seq >= h then
+            val got = sorted(read(reader, seq))
+            if got != sorted(want) then
+              fail(
+                s"${label}: under horizon ${h}, the read at ${seq} is ${got}, but the model " +
+                  s"reads ${sorted(want)}"
+              )
+  }
+
+  test("should accept a read of the past under a horizon as the model's commit rule does") {
+    // Horizon.pastOk: CreateSnapshot, CloneTable, and RestoreTable at a version commit only at or
+    // above the horizon or at a snapshot's version, and a node that opens from the root pruned
+    // under it replays them all
+    for c <- section("horizon") do
+      val (h, pins, at, ok) =
+        (num(c("horizon")), arr(c("pins")).map(num), num(c("seq")), bool(c("ok")))
+      val label   = s"horizon ${h}, pins ${pins}, read at ${at}"
+      val storage = MemoryLogStorage()
+      val catalog = LogCatalog.create(storage)
+      catalog.commit(Seq(CatalogOp.CreateTable("a", Seq(ColumnDef("id", "long")))))
+      val a           = catalog.latest.tableId("a").get
+      def add(n: Int) = CatalogOp.AddFiles(a, 1, Seq(DataFile(s"data/f${n}.parquet", 1, 1)))
+      Seq(add(2), add(3), CatalogOp.RetireAll(a), add(5)).foreach(op => catalog.commit(Seq(op)))
+      if pins.nonEmpty then
+        catalog.commit(pins.map(p => CatalogOp.CreateSnapshot(s"p${p}", None, p)))
+      catalog.commit(Seq(CatalogOp.SetHorizon(h))).isInstanceOf[CommitResult.Committed] shouldBe
+        true
+      for op <- Seq(
+          CatalogOp.CloneTable(s"c", a, at),
+          CatalogOp.RestoreTable(a, "a", at),
+          CatalogOp.CreateSnapshot("x", Some(a), at)
+        )
+      do
+        val accepted = catalog.commit(Seq(op)).isInstanceOf[CommitResult.Committed]
+        if accepted != ok then
+          fail(s"${label}: ${op.opName} is accepted: ${accepted}, but the model says ${ok}")
+      catalog.compact()
+      val reader = LogCatalog.open(withoutBatchesBelow(storage, h))
+      reader.head shouldBe catalog.head
+      for
+        s <- (h to catalog.head) ++ pins
+        if s >= 1
+      do
+        sorted(read(reader, s)) shouldBe sorted(read(catalog, s))
+  }
+
   test("should compact into roots that hold every added file, and read the same, as the model") {
     val sets = section("partitionSets")
     for (c, index) <- sets.zipWithIndex do

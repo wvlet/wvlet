@@ -21,9 +21,10 @@ import wvlet.uni.io.IOPath
 import wvlet.uni.test.UniTest
 
 /**
-  * Open time and heap of a catalog as its log grows, with and without a full root. Runs only with
-  * the marker file `target/lstore-open-probe` holding the commit counts (e.g. `1000,10000`), and
-  * writes the numbers to `target/lstore-open-probe.txt`
+  * Open time and heap of a catalog as its log grows: replaying the log, from a full root, and after
+  * expiry truncated the log and wrote a root pruned under its horizon. Runs only with the marker
+  * file `target/lstore-open-probe` holding the commit counts (e.g. `1000,10000`), and writes the
+  * numbers to `target/lstore-open-probe.txt`
   */
 class LogCatalogOpenProbeTest extends UniTest:
   private val marker = IOPath.parse("target/lstore-open-probe")
@@ -48,33 +49,66 @@ class LogCatalogOpenProbeTest extends UniTest:
       skip("Create target/lstore-open-probe with commit counts to run")
     val counts = String(FileSystem.readBytes(marker), "UTF-8").trim.split(",").map(_.trim.toInt)
     val out    = StringBuilder()
-    for n <- counts do
-      val root = s"target/lstore-open-probe-db/${n}-${System.nanoTime()}"
+    // append: every commit adds a file that stays live. replace: every commit retires the table's
+    // files and adds one (`save to`), so truncation prunes all but the last versions' files
+    for
+      workload <- Seq("append", "replace");
+      n        <- counts
+    do
+      val root = s"target/lstore-open-probe-db/${workload}-${n}-${System.nanoTime()}"
       FileSystem.createDirectoryIfNotExists(IOPath.parse(root))
       val storage = LocalLogStorage(root)
       val c       = LogCatalog.create(storage)
       c.commit(Seq(CreateTable("t", (0 until 20).map(i => ColumnDef(s"c${i}", "long")))))
-      val t = c.latest.tableId("t").get
+      val t             = c.latest.tableId("t").get
+      def write(i: Int) =
+        val add = AddFiles(t, 1, Seq(DataFile(s"data/t/f${i}.parquet", 10, 1000, stats(i))))
+        if workload == "replace" then
+          c.commit(Seq(RetireAll(t), add))
+        else
+          c.commit(Seq(add))
       for i <- 1 to n do
-        c.commit(Seq(AddFiles(t, 1, Seq(DataFile(s"data/t/f${i}.parquet", 10, 1000, stats(i))))))
+        write(i)
       val (_, compactMs) = timed(c.compact())
-      val logBytes       =
+      def logBytes       =
         storage.list("log/", limit = Int.MaxValue).flatMap(storage.info).map(_.size).sum
-      val rootBytes = (
-        storage.list("segments/", limit = Int.MaxValue) ++
-          storage.list("partition_sets/", limit = Int.MaxValue)
-      ).flatMap(storage.info).map(_.size).sum
-      // A few appends after the root, as a reader finds the log
+      // The files of the latest root
+      def rootBytes =
+        c.root
+          .toSeq
+          .flatMap(r =>
+            r.full.toSeq.flatMap(_.segments.map(_.path)) ++
+              r.tables.values.flatMap(_.sets.map(_.set.path))
+          )
+          .distinct
+          .flatMap(storage.info)
+          .map(_.size)
+          .sum
+      val (beforeLog, beforeRoot) = (logBytes, rootBytes)
+      // A few writes after the root, as a reader finds the log
       for i <- n + 1 to n + 10 do
-        c.commit(Seq(AddFiles(t, 1, Seq(DataFile(s"data/t/f${i}.parquet", 10, 1000, stats(i))))))
-      for (label, maxRoot) <- Seq("replay" -> 0L, "full root" -> Long.MaxValue) do
+        write(i)
+      def measure(label: String, maxRoot: Long, log: Long, rootSize: Long, extra: String) =
         val base             = heap()
         val (opened, openMs) = timed(LogCatalog.open(storage, maxRootSeq = maxRoot))
         val used             = heap() - base
         out ++=
-          f"commits ${n}%7d ${label}%-9s open ${openMs}%6d ms heap ${used / 1024 / 1024}%5d MB " +
-            f"log ${logBytes / 1024}%7d KB root ${rootBytes /
-                1024}%7d KB compact ${compactMs}%5d ms" + s" head ${opened.head}\n"
+          f"${workload}%-7s commits ${n}%7d ${label}%-9s open ${openMs}%6d ms heap ${used / 1024 /
+              1024}%5d MB log ${log / 1024}%7d KB root ${rootSize / 1024}%7d KB${extra}" +
+            s" head ${opened.head}\n"
+      measure("replay", 0L, beforeLog, beforeRoot, f" compact ${compactMs}%5d ms")
+      measure("full root", Long.MaxValue, beforeLog, beforeRoot, "")
+      // Expire keeping the last 10 versions, past the grace period: truncation and a pruned root
+      val (e, expireMs) = timed(
+        c.expire(Some(RetentionPolicy(0, 10)), System.currentTimeMillis() + 4L * 24 * 3600 * 1000)
+      )
+      measure(
+        "truncated",
+        Long.MaxValue,
+        logBytes,
+        rootBytes,
+        f" expire ${expireMs}%5d ms batches deleted ${e.logBatches}"
+      )
     end for
     FileSystem.writeBytes(
       IOPath.parse("target/lstore-open-probe.txt"),

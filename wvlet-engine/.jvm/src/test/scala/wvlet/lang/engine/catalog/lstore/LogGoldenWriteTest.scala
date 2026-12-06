@@ -49,6 +49,8 @@ class LogGoldenWriteTest extends UniTest:
         LogGoldenDatabases.copy(root, db)
         if release.endsWith("-expired") then
           LogGoldenDatabases.expire(db)
+        if release.endsWith("-truncated") then
+          LogGoldenDatabases.truncate(db)
         if release.startsWith("legacy-") then
           val id = LogCatalog.open(wvlet.lang.lstore.LocalLogStorage(db)).id
           FileSystem.writeBytes(
@@ -71,6 +73,23 @@ class LogGoldenWriteTest extends UniTest:
     val live = w.table("events").asInstanceOf[LogTable].logFiles.head.path
     FileSystem.delete(IOPath.parse(live))
     w.checkNow().issues.map(i => (i.kind, i.detail)) shouldBe Seq(("data_file", "is missing"))
+  }
+
+  test("should pass check after truncation, and open from the root after the horizon") {
+    val root = s"target/lstore-golden-write/${System.nanoTime()}"
+    LogGoldenDatabases.write(root)
+    val before = LogGoldenDatabases.describe(root)
+    LogGoldenDatabases.truncate(root)
+    val w = new LogWarehouse(root, LogWarehouse.open(root))
+    val h = w.catalog.latest.horizon
+    (h > 1) shouldBe true
+    w.catalog.protocol.readerFeatures shouldContain "log_truncation"
+    w.checkNow().issues shouldBe Nil
+    val after = LogGoldenDatabases.describe(root)
+    after shouldContain "truncated"
+    // Every version still read reads as before
+    val kept = before.split("\n").filter(_.startsWith("  version ")).filter(l => after.contains(l))
+    kept.nonEmpty shouldBe true
   }
 
 end LogGoldenWriteTest

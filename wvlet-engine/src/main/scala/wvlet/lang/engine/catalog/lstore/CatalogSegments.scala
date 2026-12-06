@@ -281,6 +281,8 @@ object CatalogSegments:
           CommitRow(long(s), str(a), str(k), long(t))
   )
 
+  private val horizons = Codec[String, Long](_.horizons, StringValue(_), str, LongValue(_), long)
+
   // Every relation by its segment name; the order is the order of a segment's payload
   private val codecs: Seq[(String, Codec[?, ?])] = Seq(
     "names"          -> names,
@@ -292,7 +294,8 @@ object CatalogSegments:
     "set_tombstones" -> setTombstones,
     "changes"        -> changes,
     "snapshots"      -> snapshots,
-    "commits"        -> commits
+    "commits"        -> commits,
+    "horizon"        -> horizons
   )
 
   // The relations of the `relations` segment; `files` segments hold the per-table ones
@@ -303,20 +306,21 @@ object CatalogSegments:
     "partition_sets",
     "set_tombstones",
     "changes",
-    "snapshots"
+    "snapshots",
+    "horizon"
   )
 
   // ---- Versions as of a seq ----
 
-  /** The versions of `vs` a read at or before `seq` sees, with removals after `seq` undone */
-  private def asOf[R](vs: Seq[RowVersion[R]], seq: Long): Seq[RowVersion[R]] = vs
-    .filter(_.addedSeq <= seq)
-    .map(v =>
-      if v.removedSeq > seq then
-        v.copy(removedSeq = Long.MaxValue)
-      else
-        v
-    )
+  /**
+    * The versions of `vs` a read at or before `seq` sees, with removals after `seq` undone, that
+    * `keep` keeps
+    */
+  private def asOf[R](
+      vs: Seq[RowVersion[R]],
+      seq: Long,
+      keep: RowVersion[R] => Boolean
+  ): Seq[RowVersion[R]] = vs.filter(_.addedSeq <= seq).map(RootPruning.asOf(_, seq)).filter(keep)
 
   private def versionsValue[R](vs: Seq[RowVersion[R]], row: R => LogValue): LogValue = ArrayValue(
     vs.map(v =>
@@ -338,11 +342,12 @@ object CatalogSegments:
   private def entries[K, R](
       codec: Codec[K, R],
       rows: Iterator[(K, Seq[RowVersion[R]])],
-      seq: Long
+      seq: Long,
+      keep: RowVersion[R] => Boolean
   ): Seq[LogValue] =
     rows
       .flatMap { (k, vs) =>
-        val kept = asOf(vs, seq)
+        val kept = asOf(vs, seq, keep)
         Option.when(kept.nonEmpty)(ArrayValue(Seq(codec.key(k), versionsValue(kept, codec.row))))
       }
       .toSeq
@@ -386,9 +391,11 @@ object CatalogSegments:
     .takeWhile(_._1._1 == t)
 
   /**
-    * Writes the segments of the state of `relations` at `seq` (applied) to `database`. A table's
-    * file segment and the commit chunks of `prev`, when it is a full root, are reused when nothing
-    * changed them since `prev`'s seq
+    * Writes the segments of the state of `relations` at `seq` (applied) to `database`, without the
+    * row versions and commits `pruning` drops. A table's file segment and the commit chunks of
+    * `prev`, when it is a full root under the same horizon, are reused when nothing changed them
+    * since `prev`'s seq: the commit rule adds no pin below an unchanged horizon (`Horizon.lean`,
+    * `pins_below_stable`)
     */
   def build(
       relations: CatalogRelations,
@@ -397,22 +404,25 @@ object CatalogSegments:
       timeMillis: Long,
       revision: Long,
       retired: Long,
-      database: LogStorage
+      database: LogStorage,
+      pruning: RootPruning = RootPruning.none
   ): RootState =
     val shared_ = write(
       database,
       seq,
       shared.map(n =>
         val codec = codecOf(n).asInstanceOf[Codec[Any, Any]]
-        n -> entries(codec, codec.relation(relations).entries, seq)
+        n -> entries(codec, codec.relation(relations).entries, seq, pruning.keep)
       )
     )
-    val prevFull = prev.flatMap(r => r.full.map(r.seq -> _))
+    val prevFull = prev
+      .flatMap(r => r.full.map(r.seq -> _))
+      .filter((s, _) => CatalogView(relations, s).horizon == pruning.horizon)
     val tableIds =
       (relations.partitions.entries.map(_._1._1) ++ relations.tombstones.entries.map(_._1._1))
         .toSeq
         .distinct
-    val files = tableIds.map { t =>
+    val files = tableIds.flatMap { t =>
       val reused = prevFull.flatMap { (prevSeq, s) =>
         s.files
           .get(t)
@@ -421,19 +431,19 @@ object CatalogSegments:
               changedIn(ofTable(relations.tombstones, t), prevSeq, seq)
           )
       }
-      t ->
-        reused.getOrElse(
-          write(
-            database,
-            seq,
-            Seq(
-              "partitions" -> entries(partitions, ofTable(relations.partitions, t), seq),
-              "tombstones" -> entries(tombstones, ofTable(relations.tombstones, t), seq)
-            )
+      reused
+        .orElse {
+          val parts = Seq(
+            "partitions" ->
+              entries(partitions, ofTable(relations.partitions, t), seq, pruning.keep),
+            "tombstones" -> entries(tombstones, ofTable(relations.tombstones, t), seq, pruning.keep)
           )
-        )
+          // A table whose every file version is pruned needs no segment
+          Option.when(parts.exists(_._2.nonEmpty))(write(database, seq, parts))
+        }
+        .map(t -> _)
     }
-    // Commits are never removed: chunks before `prev`'s seq stay as they are
+    // Commits are never removed, and pruned only by a horizon: chunks before `prev`'s seq stay
     val (fromSeq, kept) = prevFull.fold((0L, Seq.empty[CommitChunk]))((s, st) => (s, st.commits))
     def chunk(from: Long): CommitChunk = CommitChunk(
       from,
@@ -446,7 +456,8 @@ object CatalogSegments:
             entries(
               commits,
               relations.commits.entries.filter(_._2.headOption.exists(_.addedSeq > from)),
-              seq
+              seq,
+              v => pruning.keepCommit(v.row.seq)
             )
         )
       )

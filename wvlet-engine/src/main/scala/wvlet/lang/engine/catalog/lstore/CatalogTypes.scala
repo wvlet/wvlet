@@ -155,6 +155,13 @@ enum CatalogOp:
     */
   case RewriteFiles(table: LogId, files: Seq[FileId], added: Int)
 
+  /**
+    * Moves the log's horizon to `horizon`: no read of a version below it may start, unless the
+    * version is a snapshot's. Roots prune what only such reads see, and log batches below it can be
+    * deleted (`design/lstore-format.md`, Log truncation)
+    */
+  case SetHorizon(horizon: Long)
+
   def opName: String =
     this match
       case _: CreateTable =>
@@ -183,6 +190,8 @@ enum CatalogOp:
         "restore_table"
       case _: RewriteFiles =>
         "rewrite_files"
+      case _: SetHorizon =>
+        "horizon"
 
 end CatalogOp
 

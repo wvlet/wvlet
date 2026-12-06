@@ -39,9 +39,12 @@ trait LogStorage:
 
   /**
     * Removes `path` when it exists. Like [[put]], never for `log/` or `root/`, except for the
-    * garbage collection of a dropped branch's log and of superseded roots
+    * garbage collection of a dropped branch's log and of superseded roots, and log truncation
     */
   def delete(path: String): Unit
+
+  /** Removes every path of `paths` that exists, as [[delete]] does one by one */
+  def deleteAll(paths: Seq[String]): Unit = paths.foreach(delete)
 
   /**
     * The size and last modification time of `path`, or None when nothing is there or the storage

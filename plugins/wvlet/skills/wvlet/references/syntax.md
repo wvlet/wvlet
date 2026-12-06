@@ -349,7 +349,8 @@ file's size and CRC32, partition sets, and roots, and returns `status` `ok` or `
 report; a read of a truncated or missing data file fails with `CORRUPTED_DATA_FILE`. Versions older than the retention window (7 days, at least the latest version) expire:
 `call expire()` (or `wvlet catalog expire <path>`) deletes the files no retained version, snapshot,
 or branch reads, and reading an expired version fails with `VERSION_EXPIRED`; `show versions` marks
-them `expired`. Expiry also removes garbage older than 3 days (files of failed or discarded writes,
+them `expired`. Expiry also deletes the log entries of expired versions past 3 days (older wvlet
+releases then refuse the database), and removes garbage older than 3 days (files of failed or discarded writes,
 stale staged changes, dropped branches' logs, superseded roots); `call remove_orphans()` (or
 `wvlet catalog remove-orphans <path>`) does only that. `restore table t` restores the latest
 dropped `t` (or `at version n` the table named `t` then, live or dropped) as a new version that

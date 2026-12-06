@@ -127,6 +127,8 @@ class StagedChanges private (
         RestoreTable(ref(t), name, seq)
       case RewriteFiles(t, files, added) =>
         RewriteFiles(ref(t), files.map(ref), added)
+      case SetHorizon(_) =>
+        op
 
   /**
     * The folder name of table `t` (a reference) under `data/` and `partition_sets/`, which a

@@ -268,7 +268,8 @@ case class Expiry(
     floor: Long,
     tables: Seq[TableExpiry],
     partitionSets: Int,
-    orphans: Orphans = Orphans()
+    orphans: Orphans = Orphans(),
+    logBatches: Int = 0
 ):
   def files: Int  = tables.map(_.files).sum
   def bytes: Long = tables.map(_.bytes).sum
@@ -296,7 +297,8 @@ case class Expiry(
               )
               .toIndexedSeq
           ),
-        "partition_sets" -> JSONLong(partitionSets)
+        "partition_sets"      -> JSONLong(partitionSets),
+        "log_batches_deleted" -> JSONLong(logBatches)
       ) ++ orphans.fields
     ).toJSON
 
@@ -538,16 +540,18 @@ object CatalogExpiry:
   /**
     * Advances the floors of every branch of the database of `c` by `policy` (the recorded one when
     * None) at time `now`, then deletes the files and partition sets no retained version of any
-    * branch reads, then the garbage older than the grace period ([[CatalogOrphans]]). The result is
-    * that of branch `c`, counting files deleted from every branch
+    * branch reads, truncates each branch's log below the new floors ([[CatalogTruncation]]), then
+    * deletes the garbage older than the grace period ([[CatalogOrphans]]). The result is that of
+    * branch `c`, counting files and log batches deleted from every branch
     */
   def expire(
       c: LogCatalog,
       policy: Option[RetentionPolicy] = None,
       now: Long = System.currentTimeMillis()
   ): Expiry =
-    val e = expireFiles(c, policy, now)
-    e.copy(orphans = CatalogOrphans.remove(c, now))
+    val e       = expireFiles(c, policy, now)
+    val batches = CatalogTruncation.truncate(c, RetentionRecord.latest(c.database)._2, now)
+    e.copy(logBatches = batches, orphans = CatalogOrphans.remove(c, now))
 
   private def expireFiles(c: LogCatalog, policy: Option[RetentionPolicy], now: Long): Expiry =
     val storage = c.database

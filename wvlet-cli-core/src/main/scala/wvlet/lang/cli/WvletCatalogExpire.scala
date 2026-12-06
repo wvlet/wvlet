@@ -60,8 +60,8 @@ object WvletCatalogExpireCommand:
     val policy = w.catalog.retention.policy
     val header =
       s"Expired ${path} (keeping ${policy}): the oldest readable version is ${result.floor}; " +
-        s"deleted ${result.files} files (${result.bytes} bytes) and ${result.partitionSets} " +
-        s"partition sets\n${orphanLine(result.orphans)}"
+        s"deleted ${result.files} files (${result.bytes} bytes), ${result.partitionSets} " +
+        s"partition sets, and ${result.logBatches} log batches\n${orphanLine(result.orphans)}"
     if result.tables.isEmpty then
       header
     else

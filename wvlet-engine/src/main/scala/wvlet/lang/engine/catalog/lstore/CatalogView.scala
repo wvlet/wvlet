@@ -75,6 +75,8 @@ class CatalogRelations(val setSource: PartitionSetSource = PartitionSetSource.no
   val changes       = LogRelation[LogId, TableChange]("changes")
   val snapshots     = LogRelation[String, SnapshotRow]("system.snapshots")
   val commits       = LogRelation[String, CommitRow]("system.commits")
+  // The log's horizon (`SetHorizon`), under the one key `CatalogRelations.horizonKey`
+  val horizons = LogRelation[String, Long]("horizon")
 
   @volatile
   private var adopted: Option[CatalogRoot] = None
@@ -114,6 +116,10 @@ class CatalogRelations(val setSource: PartitionSetSource = PartitionSetSource.no
     )
 
 end CatalogRelations
+
+object CatalogRelations:
+  /** The key of the one row of the `horizon` relation */
+  val horizonKey = "horizon"
 
 /**
   * Reads the catalog's state. The primitives are per-table lookups; [[files]] and [[columns]] add
@@ -184,7 +190,21 @@ trait CatalogReader:
   }
 
   def snapshot(name: String): Option[SnapshotRow]
+
+  /** Whether a named snapshot is at `seq` */
+  def pinned(seq: Long): Boolean
+
+  /**
+    * Whether transaction `txId` is committed at or above the horizon; commits below it may be gone,
+    * so every node decides retries alike
+    */
   def committed(txId: String): Boolean
+
+  /** The log's horizon: no read of a version below it may start, unless a snapshot is there */
+  def horizon: Long
+
+  /** Whether an operation may read the catalog as of `at`, by the horizon commit rule */
+  def readable(at: Long): Boolean = at >= horizon || pinned(at)
 
   /** The catalog at an earlier, committed seq */
   def past(seq: Long): CatalogView
@@ -375,7 +395,15 @@ class CatalogView(relations: CatalogRelations, val seq: Long) extends CatalogRea
     .at(seq)
     .lookup(name)
 
-  override def committed(txId: String): Boolean = commit(txId).isDefined
+  override def committed(txId: String): Boolean = commit(txId).exists(_.seq >= horizon)
+
+  override def pinned(at: Long): Boolean = snapshots.exists(_._2.seq == at)
+
+  override def horizon: Long = relations
+    .horizons
+    .at(seq)
+    .lookup(CatalogRelations.horizonKey)
+    .getOrElse(0L)
 
   /** The `system.commits` row of transaction `txId` */
   def commit(txId: String): Option[CommitRow] = relations.commits.at(seq).lookup(txId)

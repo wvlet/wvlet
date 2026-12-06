@@ -254,22 +254,25 @@ object CatalogRoots extends LogSupport:
       relations: CatalogRelations,
       prev: Option[CatalogRoot],
       seq: Long,
-      database: LogStorage
+      database: LogStorage,
+      pruning: RootPruning = RootPruning.none
   ): CatalogRoot =
     val prevSeq = prev.fold(0L)(_.seq)
-    val tables  =
+    // A horizon that moved since `prev` prunes the history sets of every table
+    val moved  = pruning.horizon > 0 && CatalogView(relations, prevSeq).horizon != pruning.horizon
+    val tables =
       (relations.partitions.entries.map(_._1._1) ++ relations.partitionSets.entries.map(_._1._1))
         .toSeq
         .distinct
     val parts = tables.flatMap { t =>
       val previous = prev.flatMap(_.tables.get(t))
       val changed  =
-        previous.isEmpty ||
+        previous.isEmpty || moved ||
           relations.changes.at(seq).lookup(t).exists(_.lastFileChangeSeq > prevSeq)
       if !changed then
         previous.map(t -> _)
       else
-        val tr = buildTable(relations, t, previous, prevSeq, seq, database)
+        val tr = buildTable(relations, t, previous, prevSeq, seq, database, pruning, moved)
         Option.when(tr.sets.nonEmpty || tr.absorbed.nonEmpty)(t -> tr)
     }
     CatalogRoot(seq, parts.toMap)
@@ -282,7 +285,9 @@ object CatalogRoots extends LogSupport:
       previous: Option[TableRoot],
       prevSeq: Long,
       seq: Long,
-      database: LogStorage
+      database: LogStorage,
+      pruning: RootPruning,
+      moved: Boolean
   ): TableRoot =
     val source = relations.setSource
     // Earlier live rows, which may have been removed since
@@ -338,11 +343,20 @@ object CatalogRoots extends LogSupport:
     val liveSets = Option.when(live.nonEmpty)(RootSet(write(clustered(live), 0), true)).toSeq
     val prevHist = previous.toSeq.flatMap(_.sets).filterNot(_.live)
     val histSets =
-      if removed.isEmpty then
+      if removed.isEmpty && !moved then
         prevHist
-      else if prevHist.size + 1 > maxHistorySets then
-        val all = prevHist.flatMap(s => source.rootRows(s.set, Nil)) ++ removed
-        Seq(RootSet(write(all.sortBy(_._1), 1), false))
+      else if prevHist.size + 1 > maxHistorySets || moved then
+        // Merging drops the statistics of files no read at or above the horizon sees
+        def kept[R](vs: Seq[wvlet.lang.lstore.RowVersion[R]]) = vs.exists(v =>
+          v.addedSeq <= seq && pruning.keep(RootPruning.asOf(v, seq))
+        )
+        def retained(f: FileId): Boolean =
+          pruning == RootPruning.none || kept(relations.partitions.versions((t, f))) ||
+            kept(relations.partitionSets.versions((t, f.opId)))
+        val all = (prevHist.flatMap(s => source.rootRows(s.set, Nil)) ++ removed).filter((f, _) =>
+          retained(f)
+        )
+        Option.when(all.nonEmpty)(RootSet(write(all.sortBy(_._1), 1), false)).toSeq
       else
         prevHist :+ RootSet(write(removed.sortBy(_._1), 1), false)
     TableRoot(liveSets ++ histSets, previous.toSeq.flatMap(_.absorbed) ++ absorbed.map(_._1))

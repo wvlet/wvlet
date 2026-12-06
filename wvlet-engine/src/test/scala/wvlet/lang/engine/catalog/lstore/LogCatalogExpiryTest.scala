@@ -45,10 +45,17 @@ class LogCatalogExpiryTest extends UniTest:
   private def paths(v: CatalogView, name: String): Seq[String] =
     v.tableNamed(name).toSeq.flatMap((id, _) => v.files(id).map(_._2.file.path)).sorted
 
-  // Every table's files at every version from `from` on
-  private def reads(c: LogCatalog, from: Long): Seq[(Long, String, Seq[String])] =
+  // Every table's files at every version from `from` to `to` (the latest by default); expiry past
+  // the grace period also commits a horizon, a version after them
+  private def reads(c: LogCatalog, from: Long, to: Long = -1L): Seq[(Long, String, Seq[String])] =
     for
-      seq    <- from to c.head
+      seq <-
+        from to (
+          if to < 0 then
+            c.head
+          else
+            to
+        )
       (_, t) <- c.at(seq).tables.toSeq
     yield (seq, t.name, paths(c.at(seq), t.name))
 
@@ -62,13 +69,15 @@ class LogCatalogExpiryTest extends UniTest:
     for i <- 1 to 10 do
       committed(c.commit(Seq(RetireAll(t), AddFiles(t, 1, Seq(file(storage, s"data/${i}"))))))
     val before = reads(c, 9)
+    val head   = c.head
     val r      = c.expire(keepLast(3), now = later)
     r.floor shouldBe 9L
     r.files shouldBe 7
     r.bytes shouldBe 70L
     r.tables.map(t => (t.table, t.versions, t.files)) shouldBe Seq(("t", 8, 7))
     storage.list("data/").sorted shouldBe Seq("data/10", "data/8", "data/9")
-    reads(c, 9) shouldBe before
+    reads(c, 9, head) shouldBe before
+    c.latest.horizon shouldBe 9L
     // A floor never moves back, even when a later policy keeps more
     c.expire(keepLast(100), now = later).floor shouldBe 9L
     c.floor.floor shouldBe 9L
@@ -123,7 +132,7 @@ class LogCatalogExpiryTest extends UniTest:
     val before = reads(c, 5)
     c.expire(keepLast(1), now = later).floor shouldBe 5L
     storage.list("data/").sorted shouldBe Seq("data/1", "data/3")
-    reads(c, 5) shouldBe before
+    reads(c, 5, 5) shouldBe before
   }
 
   test("should keep the files a branch reads, and those of a parent at the fork") {
@@ -184,12 +193,13 @@ class LogCatalogExpiryTest extends UniTest:
     committed(c.commit(Seq(RetireFiles(t, Seq(FileId(2, 0, 0, 0))))))
     c.expire(keepLast(1), now = later)
     storage.list("data/").sorted shouldBe Seq("data/s1")
-    storage.list("partition_sets/").size shouldBe 1
+    // Besides the root partition sets of the root truncation wrote
+    storage.list("partition_sets/").filterNot(_.contains("/root-")).size shouldBe 1
     committed(c.commit(Seq(RetireAll(t))))
     val r = c.expire(keepLast(1), now = later)
     r.partitionSets shouldBe 1
     storage.list("data/") shouldBe Nil
-    storage.list("partition_sets/") shouldBe Nil
+    storage.list("partition_sets/").filterNot(_.contains("/root-")) shouldBe Nil
   }
 
   test("should keep a table's own policy from its properties") {

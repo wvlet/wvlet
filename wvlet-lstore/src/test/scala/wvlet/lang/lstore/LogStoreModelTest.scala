@@ -156,6 +156,28 @@ class LogStoreModelTest extends UniTest:
     e.statusCode shouldBe StatusCode.CORRUPTED_LOG_RECORD
   }
 
+  test("should fail a catch-up that finds the log truncated past its seq") {
+    val mem = MemoryLogStorage()
+    val a   = Node(mem, "a")
+    // Lists on every catch-up that finds no next batch
+    val f = Follower(mem, LogState((_, _) => ()), gapCheckMillis = 0)
+    for i <- 1 to 2 do
+      a.committer.submit(tx(s"t${i}", Seq(put("k", i.toLong))))
+    f.catchUp() shouldBe 2
+    for i <- 3 to 5 do
+      a.committer.submit(tx(s"t${i}", Seq(put("k", i.toLong))))
+    // Truncation deleted batches this follower never read: a writer must not take seq 3
+    mem.delete(LogStorage.logPath(3))
+    mem.delete(LogStorage.logPath(4))
+    val e = intercept[WvletLangException](f.catchUp())
+    e.statusCode shouldBe StatusCode.UNEXPECTED_STATE
+    e.getMessage shouldContain "truncated"
+    // A follower whose last listing is recent reads a missing batch as the head
+    val g = Follower(mem, LogState((_, _) => ()), gapCheckMillis = Long.MaxValue)
+    intercept[WvletLangException](g.catchUpListing()).statusCode shouldBe
+      StatusCode.CORRUPTED_LOG_RECORD
+  }
+
   test("should validate a transaction against the earlier ones of its batch") {
     val n = Node(MemoryLogStorage())
     val r = n

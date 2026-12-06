@@ -88,6 +88,11 @@ class LocalLogStorage(val root: IOPath) extends LogStorage:
     if fs.delete(target) then
       fs.syncDirectory(parentOf(target))
 
+  // Syncs each folder once, not once per file
+  override def deleteAll(paths: Seq[String]): Unit =
+    paths.foreach(LogStorage.checkPath)
+    paths.map(resolve).filter(fs.delete).map(parentOf).distinct.foreach(fs.syncDirectory)
+
   override def info(path: String): Option[LogFileInfo] =
     LogStorage.checkPath(path)
     val target = resolve(path)

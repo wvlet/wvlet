@@ -276,6 +276,9 @@ object LogCatalogModelTest:
         case _: RewriteFiles =>
           // Rewrites are checked by LogCatalogConformanceTest against the Lean model
           throw IllegalStateException("This model doesn't generate RewriteFiles")
+        case _: SetHorizon =>
+          // Horizons are checked by CatalogTruncationTest and LogCatalogConformanceTest
+          throw IllegalStateException("This model doesn't generate SetHorizon")
         case CreateTable(name, cols) =>
           Option.when(nameFree(name) && cols.map(_.name).distinct.size == cols.size) {
             val id = LogId(seq, tx, ord)
