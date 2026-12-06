@@ -1,0 +1,67 @@
+-- ---------------------------------------------------------------------------------------------
+-- Events: the shared deduplicated event table, and the events the epoch accepted
+-- ---------------------------------------------------------------------------------------------
+
+-- L1: drop the epoch's erased deliveries, dedupe the rest against the accepted events that
+-- survive with a key lookup, and add only the new events. Erased accepted events are removed and
+-- recorded in batch_erased_events for the maintained tables downstream
+flow cdp_events_incremental(epoch: int, prev_cutoff: long, cutoff: long) = {
+  stage erasing = from cdp.main.batch_erasures
+  stage batch = from cdp.main.landing
+    | where arrival_sec > prev_cutoff and arrival_sec <= cutoff
+  -- The devices the epoch's erased customers were seen on up to their requests: accepted events
+  -- keep their first delivery's arrival, so they stand for every delivery of the event
+  stage seen_with = from cdp.main.events as e
+    | join erasing as x on e.customer_id = x.customer_id
+    | where e.anonymous_id is not null and e.arrival_sec <= x.erased_sec
+    | select e.anonymous_id, x.erased_sec
+    concat {
+      from batch as b
+      | join erasing as x on b.customer_id = x.customer_id
+      | where b.anonymous_id is not null and b.arrival_sec <= x.erased_sec
+      | select b.anonymous_id, x.erased_sec
+    }
+  stage erased_devices = from seen_with
+    | group by anonymous_id
+    | agg erased_sec.max as erased_sec
+  stage erased = from cdp.main.events as e
+    | left join erasing as x on e.customer_id = x.customer_id
+    | left join erased_devices as v on e.anonymous_id = v.anonymous_id
+    | where (x.customer_id is not null and e.arrival_sec <= x.erased_sec)
+        or (e.customer_id is null and v.anonymous_id is not null and e.arrival_sec <= v.erased_sec)
+    | select e.event_id, e.anonymous_id, e.customer_id, e.event_type, e.event_sec
+  stage kept_batch = from batch as b
+    | left join erasing as x on b.customer_id = x.customer_id
+    | left join erased_devices as v on b.anonymous_id = v.anonymous_id
+    | where (x.customer_id is null or b.arrival_sec > x.erased_sec)
+        and (b.customer_id is not null or v.anonymous_id is null or b.arrival_sec > v.erased_sec)
+    | select b.event_id, b.anonymous_id, b.customer_id, b.session_id, b.source, b.event_type,
+        b.product_id, b.amount, b.currency, b.event_sec, b.arrival_sec
+  stage batch_distinct = from kept_batch
+    | group by event_id, anonymous_id, customer_id, session_id, source, event_type, product_id,
+        amount, currency, event_sec
+    | agg arrival_sec.min as arrival_sec
+  -- Surviving accepted events with an id of this batch: a key lookup, not a scan of the history
+  stage known = from cdp.main.events as e
+    | join batch_distinct as b on e.event_id = b.event_id
+    | left join erased as r on e.event_id = r.event_id
+    | where r.event_id is null
+    | select e.event_id
+  stage accepted = from batch_distinct as b
+    | left join known as k on b.event_id = k.event_id
+    | where k.event_id is null
+    | select b.event_id, b.anonymous_id, b.customer_id, b.session_id, b.source, b.event_type,
+        b.product_id, b.amount, b.currency, b.event_sec, b.arrival_sec,
+        epoch as sealed_epoch, b.event_sec <= prev_cutoff as is_late
+  stage kept_events = from cdp.main.events as e
+    | left join erased as r on e.event_id = r.event_id
+    | where r.event_id is null
+    | select e.event_id, e.anonymous_id, e.customer_id, e.session_id, e.source, e.event_type,
+        e.product_id, e.amount, e.currency, e.event_sec, e.arrival_sec, e.sealed_epoch, e.is_late
+  stage next_events = merge kept_events, accepted
+  stage publish_events = from next_events
+    save to cdp.main.events
+    depends on known
+  stage publish_batch = from accepted save to cdp.main.batch_accepted
+  stage publish_erased = from erased save to cdp.main.batch_erased_events
+}

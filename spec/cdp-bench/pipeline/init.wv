@@ -1,0 +1,66 @@
+-- Normalize the loaded dataset: the snapshot becomes the accepted events, and the stream
+-- becomes the upstream backlog that cdp_offer lands batch by batch
+flow cdp_init = {
+  stage customers_src = from cdp.main.raw_customers
+  stage truth_src = from cdp.main.raw_truth_identities
+  stage snapshot_norm = from cdp.main.raw_snapshot_events
+    | select event_id, anonymous_id, customer_id, session_id, source, event_type, product_id,
+        amount, currency, event_time.to_timestamp.to_unixtime as event_sec,
+        received_at.to_timestamp.to_unixtime as arrival_sec
+  stage stream_norm = from cdp.main.raw_stream_events
+    | select event_id, anonymous_id, customer_id, session_id, source, event_type, product_id,
+        amount, currency, event_time.to_timestamp.to_unixtime as event_sec,
+        received_at.to_timestamp.to_unixtime as arrival_sec
+  stage init_events = from snapshot_norm
+    | select event_id, anonymous_id, customer_id, session_id, source, event_type, product_id,
+        amount, currency, event_sec, arrival_sec, 0 as sealed_epoch, false as is_late
+  stage empty_landing = from stream_norm
+    | where false
+  stage attribute_norm = from cdp.main.raw_attribute_updates
+    | select customer_id, lifecycle_stage, email_opt_in, push_opt_in,
+        updated_at.to_timestamp.to_unixtime as attr_sec,
+        received_at.to_timestamp.to_unixtime as arrival_sec
+  stage empty_attribute_landing = from attribute_norm
+    | where false
+  stage deletion_norm = from cdp.main.raw_deletion_requests
+    | select customer_id, received_at.to_timestamp.to_unixtime as arrival_sec
+  stage empty_deletion_landing = from deletion_norm
+    | where false
+  stage empty_erasures = from [['', 0]] as t(customer_id, erased_sec)
+    | where false
+  stage empty_state = from [['', '', 0, 0, 0, 0]]
+      as t(customer_id, state, entered_sec, wait_until_sec, exited_sec, goal_sec)
+    | where false
+  stage empty_recovery = from [['', '', 0, 0, 0]]
+      as t(customer_id, state, entered_sec, next_sec, exited_sec)
+    | where false
+  stage empty_intents = from [[0, '', '']] as t(epoch, customer_id, action)
+    | where false
+  stage empty_recovery_intents = from [[0, '', '', '']] as t(epoch, customer_id, action, status)
+    | where false
+  stage empty_progress = from [[0, 0, '']] as t(epoch, cutoff_sec, phase)
+    | where false
+  stage empty_members = from [['', '']] as t(audience, profile_id)
+    | where false
+  stage empty_changes = from [[0, '', '', '']] as t(epoch, audience, profile_id, change)
+    | where false
+  stage save_customers = from customers_src save to cdp.main.customers
+  stage save_truth = from truth_src save to cdp.main.truth_identities
+  stage save_snapshot = from snapshot_norm save to cdp.main.snapshot_events
+  stage save_source = from stream_norm save to cdp.main.source_stream
+  stage save_events = from init_events save to cdp.main.events
+  stage save_landing = from empty_landing save to cdp.main.landing
+  stage save_attribute_source = from attribute_norm save to cdp.main.attribute_source
+  stage save_attribute_landing = from empty_attribute_landing save to cdp.main.attribute_landing
+  stage save_deletion_source = from deletion_norm save to cdp.main.deletion_source
+  stage save_deletion_landing = from empty_deletion_landing save to cdp.main.deletion_landing
+  stage save_erasures = from empty_erasures save to cdp.main.erasures
+  stage save_state = from empty_state save to cdp.main.journey_state
+  stage save_recovery = from empty_recovery save to cdp.main.recovery_state
+  stage save_intents = from empty_intents save to cdp.main.intents
+  stage save_recovery_intents = from empty_recovery_intents
+    save to cdp.main.recovery_intents
+  stage save_progress = from empty_progress save to cdp.main.batch_progress
+  stage save_members = from empty_members save to cdp.main.audience_members
+  stage save_changes = from empty_changes save to cdp.main.audience_changes
+}

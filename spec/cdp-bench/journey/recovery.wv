@@ -1,0 +1,86 @@
+-- The cart-recovery journey: entry, goal, and exit audiences from cdp_journey_audiences.
+-- Customers enter once. A customer's goal, exit, and consent are those of its current profile, so
+-- they follow identity merges. In any epoch, a customer whose profile is in the goal audience at a
+-- cutoff after its entry exits as `purchased`, else one in the exit audience exits as `opted_out`.
+-- When the first wait ends, a customer whose profile has push consent gets a `push` intent and the
+-- others an `email` intent, and waits again; when the second wait ends, a `final_email` intent completes the journey. Frequency cap on this
+-- journey's intents: one is `suppressed` when the customer was sent cap_count intents by either
+-- journey in (cutoff - cap_sec, cutoff]; the customer advances either way. The reminder journey's
+-- reminders count but aren't capped. Runs after cdp_journey, so the cap sees that journey's
+-- intents of this epoch. The epoch's erased customers lose their state and intents first.
+flow cdp_recovery(epoch: int, cutoff: long, wait_sec: long, cap_sec: long, cap_count: long) = {
+  stage erasing = from cdp.main.batch_erasures
+  stage prior = from cdp.main.recovery_state as s
+    | left join erasing as x on s.customer_id = x.customer_id
+    | where x.customer_id is null
+    | select s.customer_id, s.state, s.entered_sec, s.next_sec, s.exited_sec
+  stage prior_intents = from cdp.main.recovery_intents as i
+    | left join erasing as x on i.customer_id = x.customer_id
+    | where x.customer_id is null
+    | select i.epoch, i.customer_id, i.action, i.status
+  stage active = from prior
+    | where state = 'waiting' or state = 'nudged'
+  stage active_profiles = from active as a
+    | join cdp.main.identity_map as m on m.node = 'c:' + a.customer_id
+    | select a.customer_id, a.entered_sec, m.component_id as profile_id
+  stage purchased_ids = from active_profiles as a
+    | join cdp_journey_goals('recovery') as g on a.profile_id = g.profile_id
+    | select distinct a.customer_id
+  stage unsubscribed_ids = from active_profiles as a
+    | join cdp_journey_exits('recovery') as x on a.profile_id = x.profile_id
+    | select distinct a.customer_id
+  stage exits = from active as a
+    | left join purchased_ids as p on a.customer_id = p.customer_id
+    | left join unsubscribed_ids as u on a.customer_id = u.customer_id
+    | where p.customer_id is not null or u.customer_id is not null
+    | select a.customer_id,
+        if p.customer_id is null then 'opted_out' else 'purchased' as state,
+        a.entered_sec, a.next_sec, cutoff as exited_sec
+  stage due = from active as a
+    | left join exits as x on a.customer_id = x.customer_id
+    | where x.customer_id is null and a.next_sec <= cutoff
+    | select a.customer_id, a.state, a.entered_sec, a.next_sec, a.exited_sec
+  stage advanced = from due
+    | select customer_id, if state = 'waiting' then 'nudged' else 'completed' as state,
+        entered_sec,
+        if state = 'waiting' then cutoff + wait_sec else next_sec as next_sec,
+        if state = 'waiting' then -1 else cutoff as exited_sec
+  stage candidates = from due as d
+    | join cdp.main.identity_map as m on m.node = 'c:' + d.customer_id
+    | join cdp.main.profiles as c on m.component_id = c.profile_id
+    | select d.customer_id,
+        if d.state = 'nudged' then 'final_email' else if c.push_opt_in then 'push' else 'email'
+          as action
+  stage recent_sent = from cdp.main.intents as i
+    | join cdp.main.clock as k on i.epoch = k.epoch
+    | where k.cutoff_sec > cutoff - cap_sec and k.cutoff_sec <= cutoff
+    | select i.customer_id
+  stage recent_recovery = from prior_intents as i
+    | join cdp.main.clock as k on i.epoch = k.epoch
+    | where i.status = 'sent' and k.cutoff_sec > cutoff - cap_sec and k.cutoff_sec <= cutoff
+    | select i.customer_id
+  stage recent = merge recent_sent, recent_recovery
+    | group by customer_id
+    | agg _.count as n
+  stage new_intents = from candidates as c
+    | left join recent as r on c.customer_id = r.customer_id
+    | select epoch as epoch, c.customer_id, c.action,
+        if r.n is not null and r.n >= cap_count then 'suppressed' else 'sent' as status
+  stage untouched = from prior as p
+    | left join exits as x on p.customer_id = x.customer_id
+    | left join due as d on p.customer_id = d.customer_id
+    | where x.customer_id is null and d.customer_id is null
+    | select p.customer_id, p.state, p.entered_sec, p.next_sec, p.exited_sec
+  stage prior_profiles = from prior as p
+    | join cdp.main.identity_map as m on m.node = 'c:' + p.customer_id
+    | select distinct m.component_id as profile_id
+  stage entered = from cdp_journey_entries('recovery') as a
+    | left join prior_profiles as p on a.profile_id = p.profile_id
+    | where p.profile_id is null
+    | select a.customer_id, 'waiting' as state, cutoff as entered_sec,
+        cutoff + wait_sec as next_sec, -1 as exited_sec
+  stage next_state = merge untouched, exits, advanced, entered
+  stage next_intents = merge prior_intents, new_intents
+  stage publish_state = from next_state save to cdp.main.recovery_state
+  stage publish_intents = from next_intents save to cdp.main.recovery_intents
+}

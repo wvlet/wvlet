@@ -1,0 +1,143 @@
+-- Evaluate every rule for the profiles of audience_scope
+flow cdp_audiences_evaluate(cutoff: long) = {
+  stage rules = from cdp.main.audience_rules
+  stage scope = from cdp.main.audience_scope
+  stage scoped_profiles = from cdp.main.profiles as p
+    | join scope as s on p.profile_id = s.profile_id
+    | select p.profile_id, p.lifecycle_stage, p.country, p.email_opt_in, p.push_opt_in,
+        p.email_opt_in_sec
+  stage attributes = from scoped_profiles
+    | where lifecycle_stage is not null
+    | select profile_id, 'lifecycle_stage' as attribute, lifecycle_stage as value
+    concat {
+      from scoped_profiles
+      | where country is not null
+      | select profile_id, 'country' as attribute, country as value
+    }
+    concat {
+      from scoped_profiles
+      | where email_opt_in is not null
+      | select profile_id, 'email_opt_in' as attribute, email_opt_in.to_string as value
+    }
+    concat {
+      from scoped_profiles
+      | where push_opt_in is not null
+      | select profile_id, 'push_opt_in' as attribute, push_opt_in.to_string as value
+    }
+  stage attribute_matches = from attributes as a
+    | join rules as r on r.attribute = a.attribute and r.value = a.value
+    | where r.kind = 'attribute'
+    | select distinct r.audience, r.grp, r.cond, r.negate, a.profile_id
+  -- Event counts per profile, event source, event type, and rule window; type '' sums the types
+  -- of a source, and source '' counts each event once
+  stage event_rules = from rules
+    | where kind = 'events' and key_type = '' and after_attribute = ''
+  stage windows = from event_rules
+    | select distinct window_sec
+  stage scoped_events = from cdp.main.profile_events as e
+    | join scope as s on e.profile_id = s.profile_id
+    | select e.profile_id, e.event_source, e.event_type, e.event_id, e.event_sec, e.node
+  stage source_events = from scoped_events
+    | select profile_id, event_source, event_type, event_id, event_sec
+  stage any_source_events = from scoped_events
+    | select distinct profile_id, '' as event_source, event_type, event_id, event_sec
+  stage counted_events = merge source_events, any_source_events
+  stage typed_counts = from counted_events as e
+    | cross join windows as w
+    | where w.window_sec = 0 or (e.event_sec > cutoff - w.window_sec and e.event_sec <= cutoff)
+    | select e.profile_id, e.event_source, e.event_type, w.window_sec
+    | group by profile_id, event_source, event_type, window_sec
+    | agg _.count as n
+  stage any_type_counts = from typed_counts
+    | group by profile_id, event_source, window_sec
+    | agg n.sum as n
+    | select profile_id, event_source, '' as event_type, window_sec, n
+  stage event_counts = merge typed_counts, any_type_counts
+  stage event_matches = from event_counts as c
+    | join event_rules as r
+      on r.event_source = c.event_source and r.event_type = c.event_type
+        and r.window_sec = c.window_sec
+    | where c.n >= r.min_count
+    | select distinct r.audience, r.grp, r.cond, r.negate, c.profile_id
+  -- Events conditions with a key type or an attribute-time bound are matched row by row; they are
+  -- few, so the join on wildcards stays small
+  stage bounded_rules = from rules
+    | where kind = 'events' and (key_type != '' or after_attribute != '')
+  stage bounded_matches = from scoped_events as e
+    | join bounded_rules as r
+      on (r.event_source = '' or r.event_source = e.event_source)
+        and (r.event_type = '' or r.event_type = e.event_type)
+    | join scoped_profiles as p on e.profile_id = p.profile_id
+    | where (r.window_sec = 0 or (e.event_sec > cutoff - r.window_sec and e.event_sec <= cutoff))
+        and (r.key_type = '' or (r.key_type = 'customer_id' and e.node.starts_with('c:'))
+          or (r.key_type = 'anonymous_id' and e.node.starts_with('d:')))
+        and (r.after_attribute = '' or p.email_opt_in_sec is null
+          or e.event_sec > p.email_opt_in_sec)
+    | select distinct r.audience, r.grp, r.cond, r.negate, r.min_count, e.profile_id, e.event_id
+    | group by audience, grp, cond, negate, min_count, profile_id
+    | agg _.count as n
+    | where n >= min_count
+    | select audience, grp, cond, negate, profile_id
+  -- Computed conditions test the profile's computed attribute: its text value, or a number of at
+  -- least min_count
+  stage computed_rules = from rules
+    | where kind = 'computed'
+  stage computed_matches = from cdp.main.profile_attributes_computed as c
+    | join scope as s on c.profile_id = s.profile_id
+    | join computed_rules as r on r.attribute = c.attribute
+    | where (r.value != '' and c.text_value = r.value)
+        or (r.value = '' and c.num_value >= r.min_count)
+    | select distinct r.audience, r.grp, r.cond, r.negate, c.profile_id
+  stage base_matches = merge attribute_matches, event_matches, bounded_matches, computed_matches
+  -- A group holds for a profile when it matches every positive condition and no negated one
+  stage positive_conditions = from rules
+    | where not negate
+    | select distinct audience, grp, cond
+    | group by audience, grp
+    | agg _.count as n
+  stage referencing = from rules
+    | where kind = 'audience'
+    | select distinct audience
+  -- Level 0: audiences without references
+  stage base_level = from base_matches as m
+    | left join referencing as x on m.audience = x.audience
+    | where x.audience is null
+    | select m.audience, m.grp, m.cond, m.negate, m.profile_id
+  stage base_hits = from base_level
+    | where not negate
+    | group by audience, grp, profile_id
+    | agg cond.count_distinct as n
+  stage base_vetoes = from base_level
+    | where negate
+    | select distinct audience, grp, profile_id
+  stage base_members = from base_hits as h
+    | join positive_conditions as c on h.audience = c.audience and h.grp = c.grp and h.n = c.n
+    | left join base_vetoes as v
+      on h.audience = v.audience and h.grp = v.grp and h.profile_id = v.profile_id
+    | where v.profile_id is null
+    | select distinct h.audience, h.profile_id
+  -- Level 1: audiences with references, over the level-0 members
+  stage reference_matches = from base_members as m
+    | join rules as r on r.ref = m.audience
+    | where r.kind = 'audience'
+    | select distinct r.audience, r.grp, r.cond, r.negate, m.profile_id
+  stage referencing_matches = from base_matches as m
+    | join referencing as x on m.audience = x.audience
+    | select m.audience, m.grp, m.cond, m.negate, m.profile_id
+  stage ref_level = merge referencing_matches, reference_matches
+  stage ref_hits = from ref_level
+    | where not negate
+    | group by audience, grp, profile_id
+    | agg cond.count_distinct as n
+  stage ref_vetoes = from ref_level
+    | where negate
+    | select distinct audience, grp, profile_id
+  stage ref_members = from ref_hits as h
+    | join positive_conditions as c on h.audience = c.audience and h.grp = c.grp and h.n = c.n
+    | left join ref_vetoes as v
+      on h.audience = v.audience and h.grp = v.grp and h.profile_id = v.profile_id
+    | where v.profile_id is null
+    | select distinct h.audience, h.profile_id
+  stage members = merge base_members, ref_members
+  stage publish_members = from members save to cdp.main.audience_evaluated
+}

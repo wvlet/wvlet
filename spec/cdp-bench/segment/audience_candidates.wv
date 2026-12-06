@@ -1,0 +1,68 @@
+-- Run setup, not workload: candidate conditions for generated audiences and how many identity
+-- keys meet each at `at_cutoff`, with each event's key (its customer, or its device when it has
+-- none) and each CRM customer standing in for a profile. `members` of the population row is the
+-- number of keys. The driver curates audiences of chosen sizes from these counts
+model cdp_audience_candidates(at_cutoff: long) = {
+  from cdp_event_nodes
+  | select node
+  concat {
+    from cdp.main.customers
+    | select 'c:' + customer_id as node
+  }
+  | select distinct node
+  | agg _.count as members
+  | select 'population' as kind, '' as attribute, '' as value, '' as event_source,
+      '' as event_type, 0 as window_sec, 0 as min_count, members
+  concat {
+    from cdp.main.customers
+    | where country is not null
+    | select 'country' as attribute, country as value
+    concat {
+      from cdp.main.customers
+      | where lifecycle_stage is not null
+      | select 'lifecycle_stage' as attribute, lifecycle_stage as value
+    }
+    concat {
+      from cdp.main.customers
+      | where email_opt_in is not null
+      | select 'email_opt_in' as attribute, email_opt_in.to_string as value
+    }
+    concat {
+      from cdp.main.customers
+      | where push_opt_in is not null
+      | select 'push_opt_in' as attribute, push_opt_in.to_string as value
+    }
+    | group by attribute, value
+    | agg _.count as members
+    | select 'attribute' as kind, attribute, value, '' as event_source, '' as event_type,
+        0 as window_sec, 0 as min_count, members
+  }
+  concat {
+    from cdp_event_nodes as e
+    | join cdp_event_sources as s
+      on (s.source = '' or e.source = s.source) and (s.event_type = '' or e.event_type = s.event_type)
+    | cross join [[0], [86400], [604800], [2592000]] as w(window_sec)
+    | where e.event_sec <= at_cutoff
+        and (w.window_sec = 0 or e.event_sec > at_cutoff - w.window_sec)
+    | select s.event_source, e.event_type, w.window_sec, e.node
+    concat {
+      from cdp_event_nodes as e
+      | join cdp_event_sources as s
+        on (s.source = '' or e.source = s.source)
+          and (s.event_type = '' or e.event_type = s.event_type)
+      | cross join [[0], [86400], [604800], [2592000]] as w(window_sec)
+      | where e.event_sec <= at_cutoff
+          and (w.window_sec = 0 or e.event_sec > at_cutoff - w.window_sec)
+      | select s.event_source, '' as event_type, w.window_sec, e.node
+    }
+    | group by event_source, event_type, window_sec, node
+    | agg _.count as n
+    | cross join [[1], [2], [3], [5], [10], [20], [50]] as t(min_count)
+    | where n >= t.min_count
+    | select event_source, event_type, window_sec, t.min_count as min_count
+    | group by event_source, event_type, window_sec, min_count
+    | agg _.count as members
+    | select 'events' as kind, '' as attribute, '' as value, event_source, event_type,
+        window_sec, min_count, members
+  }
+}

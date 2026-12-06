@@ -438,7 +438,11 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
   // compiler for a whole run grows until the heap runs out
   private def newCompiler: Compiler =
     val c = Compiler(
-      CompilerOptions(sourceFolders = Nil, workEnv = workEnv, dbType = engine.dbType)
+      CompilerOptions(
+        sourceFolders = CdpBenchArm.flowFolders,
+        workEnv = workEnv,
+        dbType = engine.dbType
+      )
     )
     c.setDefaultCatalog(catalog)
     c
@@ -475,11 +479,11 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
   def head: Long = LogWarehouse.open(dbDir.toString).head
 
   /**
-    * Compile and run statements after the flow definitions. Returns the flattened results and the
-    * compile and execute times in milliseconds; throws the first error
+    * Compile and run statements with the Flows and models of the job folders in scope. Returns the
+    * flattened results and the compile and execute times in milliseconds; throws the first error
     */
   def execute(statements: String): (Seq[QueryResult], Double, Double) =
-    val unit = CompilationUnit.fromWvletString(s"${flowsText}\n${statements}")
+    val unit = CompilationUnit.fromWvletString(statements)
     val t0   = System.nanoTime()
     val res  = newCompiler.compileSingleUnit(unit)
     if res.hasFailures then
@@ -1058,7 +1062,15 @@ object CdpBenchArm:
     "stats"    -> Seq("stats")
   )
 
-  lazy val flowsText: String = Files.readString(Paths.get(specDir, "flows", "cdp_bench.wv"))
+  /** The job folders of `spec/cdp-bench`, one `.wv` file per Flow or model, compiled together */
+  val flowFolders: List[String] = List(
+    "pipeline",
+    "unify",
+    "audience",
+    "segment",
+    "journey",
+    "stats"
+  ).map(f => Paths.get(specDir, f).toAbsolutePath.toString)
 
   private def progress(e: CdpEpoch, phase: String): String =
     s"cdp_progress(epoch = ${e.epoch}, cutoff = ${e.cutoff}, phase = '${phase}')"

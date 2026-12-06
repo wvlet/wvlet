@@ -1,0 +1,7 @@
+-- The identity node of every accepted event: its customer, or its device when it has none
+model cdp_event_nodes = {
+  from cdp.main.events
+  | where customer_id is not null or anonymous_id is not null
+  | select event_id, event_type, source, product_id, amount, currency, event_sec,
+      if customer_id is null then 'd:' + anonymous_id else 'c:' + customer_id as node
+}

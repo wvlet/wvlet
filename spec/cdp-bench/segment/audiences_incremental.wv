@@ -1,0 +1,32 @@
+-- L1: keep the members outside the scope, replace the scope's with the evaluated ones, and diff
+-- only the scope
+flow cdp_audiences_incremental(epoch: int) = {
+  stage cart_customers = from cdp.main.cart_window
+    | where key_type = 'customer_id'
+    | select key_value as customer_id
+  stage scope = from cdp.main.audience_scope
+  stage evaluated = from cdp.main.audience_evaluated
+  stage prior = from cdp.main.audience_members
+  stage prior_scoped = from prior as p
+    | join scope as s on p.profile_id = s.profile_id
+    | select p.audience, p.profile_id
+  stage kept = from prior as p
+    | left join scope as s on p.profile_id = s.profile_id
+    | where s.profile_id is null
+    | select p.audience, p.profile_id
+  stage members = merge kept, evaluated
+  stage entered = from evaluated as m
+    | left join prior_scoped as p on m.audience = p.audience and m.profile_id = p.profile_id
+    | where p.profile_id is null
+    | select epoch as epoch, m.audience, m.profile_id, 'entered' as change
+  stage exited = from prior_scoped as p
+    | left join evaluated as m on p.audience = m.audience and p.profile_id = m.profile_id
+    | where m.profile_id is null
+    | select epoch as epoch, p.audience, p.profile_id, 'exited' as change
+  stage changes = merge entered, exited
+  stage publish_cart_customers = from cart_customers save to cdp.main.cart_customers
+  stage publish_audiences = from members
+    save to cdp.main.audience_members
+    depends on changes
+  stage publish_changes = from changes append to cdp.main.audience_changes
+}

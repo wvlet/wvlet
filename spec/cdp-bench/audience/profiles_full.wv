@@ -1,0 +1,12 @@
+-- L0: the assembled profiles of every component, and all profile events
+flow cdp_profiles_full = {
+  stage profiles = from cdp.main.profiles_assembled
+  stage profile_events = from cdp_event_nodes as e
+    | join cdp_event_sources as s
+      on (s.source = '' or e.source = s.source) and (s.event_type = '' or e.event_type = s.event_type)
+    | join cdp.main.identity_map as m on e.node = m.node
+    | select s.event_source, m.component_id as profile_id, e.node, e.event_id, e.event_type,
+        e.product_id, e.amount, e.currency, e.event_sec
+  stage publish_profiles = from profiles save to cdp.main.profiles
+  stage publish_events = from profile_events save to cdp.main.profile_events
+}

@@ -1,0 +1,14 @@
+-- The source simulator: events, attribute updates, and deletion requests arriving in
+-- (prev_cutoff, cutoff] land in the landing tables. This is the upstream system writing, not a
+-- benchmark step.
+flow cdp_offer(prev_cutoff: long, cutoff: long) = {
+  stage arrivals = from cdp.main.source_stream
+    | where arrival_sec > prev_cutoff and arrival_sec <= cutoff
+  stage land = from arrivals append to cdp.main.landing
+  stage attribute_arrivals = from cdp.main.attribute_source
+    | where arrival_sec > prev_cutoff and arrival_sec <= cutoff
+  stage land_attributes = from attribute_arrivals append to cdp.main.attribute_landing
+  stage deletion_arrivals = from cdp.main.deletion_source
+    | where arrival_sec > prev_cutoff and arrival_sec <= cutoff
+  stage land_deletions = from deletion_arrivals append to cdp.main.deletion_landing
+}
