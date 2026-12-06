@@ -880,7 +880,7 @@ class CdpGen(val params: CdpGenParams):
         (i until j).foreach { k =>
           val shift = raws(k).eventSec + 1 - dels(k).head
           if shift > 0 then
-            dels(k) = dels(k).map(_ + shift)
+            dels(k) = dels(k).map(t => release(t + shift, r))
         }
         i = j
     var lastHistSession = Long.MinValue
@@ -894,6 +894,7 @@ class CdpGen(val params: CdpGenParams):
       .foreach { i =>
         val e  = raws(i)
         val ds = dels(i)
+        require(ds.head > e.eventSec, s"${e.eventId} delivered before its time")
         if e.customerId != null then
           identified = true
         val isSession = e.source != "email" && e.source != "push"
@@ -952,10 +953,18 @@ class CdpGen(val params: CdpGenParams):
     r.nextDouble() // the class draw of isBot
     val pkey   = key(p)
     val device = s"a-${key(p * 4)}"
-    val n      = r.poisson(BotSessionsPerDay * (HistoryDays + params.horizonDays))
-    val starts = Seq.fill(n)(histStart + r.nextLong(horizonEnd - histStart)).sorted
-    val raws   = ArrayBuffer.empty[Raw]
-    var seq    = 0
+    // Horizon sessions follow the stream rate, as people's do
+    val rate   = params.eventsPerDay * HistoryDays / (params.people * HistorySessionEventsPerPerson)
+    val starts = (
+      Seq.fill(r.poisson(BotSessionsPerDay * HistoryDays))(
+        histStart + r.nextLong(historyEnd - histStart)
+      ) ++
+        Seq.fill(r.poisson(BotSessionsPerDay * params.horizonDays * rate))(
+          origin + r.nextLong(params.horizonSec)
+        )
+    ).sorted
+    val raws = ArrayBuffer.empty[Raw]
+    var seq  = 0
     starts
       .zipWithIndex
       .foreach { (start, k) =>
@@ -984,7 +993,8 @@ class CdpGen(val params: CdpGenParams):
         }
       }
     val arrived = arrive(r, raws.toIndexedSeq, out, stats)
-    stats.addPerson(arrived.behavioural, arrived.streamEvents > 0, raws.nonEmpty, false, false)
+    // Bots stay out of the activity histogram; addBot counts their events
+    stats.addPerson(0, arrived.streamEvents > 0, raws.nonEmpty, false, false)
     stats.addBot(arrived.behavioural)
     out.identities += CdpIdentity("anonymous_id", device, s"P${p}")
     stats.identityKeys += 1

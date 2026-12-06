@@ -160,6 +160,7 @@ class CdpGenStats(params: CdpGenParams):
   def addBot(events: Int): Unit =
     bots += 1
     botEvents += events
+    behavioural += events
 
   /** The identity conflicts of a known customer */
   def addConflicts(
@@ -323,7 +324,7 @@ class CdpGenStats(params: CdpGenParams):
     else
       a.toDouble / b
 
-  /** The share of behavioural events of the most active tenth of people */
+  /** The share of people's behavioural events (bots aside) of the most active tenth of people */
   def top10EventShare: Double =
     var left  = math.max(1L, people / 10)
     var taken = 0L
@@ -335,7 +336,7 @@ class CdpGenStats(params: CdpGenParams):
         taken += k * events
         left -= k
       }
-    ratio(taken, behavioural)
+    ratio(taken, behavioural - botEvents)
 
   def emptyTickShare(intervalSec: Long): Double =
     val t = ticks(intervalSec)
@@ -458,7 +459,7 @@ object CdpGenTargets:
     CdpGenTarget("cookie_churns_per_web_device_month", 1.0, 0.1, assumption),
     CdpGenTarget("attribute_updates_per_customer_week", 0.065, 0.012, assumption),
     CdpGenTarget("attribute_update_late_share", 0.16, 0.05, assumption),
-    CdpGenTarget("delay_over_1d_share", 0.001, 0.0015, s"${assumption}; the late tail"),
+    CdpGenTarget("delay_over_1d_share", 0.001, 0.0009, s"${assumption}; the late tail"),
     CdpGenTarget("skewed_event_share", 0.025, 0.015, s"${assumption}; device clock skew"),
     CdpGenTarget("bot_event_share", 0.05, 0.035, s"${assumption}; crawler traffic"),
     CdpGenTarget("push_opt_in_rate_app_primary", 0.55, 0.05, s"${assumption}; ${airship}"),

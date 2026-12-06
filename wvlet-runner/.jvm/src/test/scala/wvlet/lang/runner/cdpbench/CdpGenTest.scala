@@ -147,8 +147,17 @@ class CdpGenTest extends UniTest:
       .apply("arrival_out_of_order_share")
     val shuffled = p.withOutOfOrderGroup(8)
     (share(shuffled) > 2 * share(p)) shouldBe true
-    val rows = CdpGen(shuffled).generate(0, shuffled.people)
-    (rows.snapshot ++ rows.stream).forall(e => e.eventSec <= e.receivedSec) shouldBe true
+    // Generation refuses a delivery before an event's true time; outages still hold deliveries
+    val gen  = CdpGen(shuffled)
+    val rows = gen.generate(0, shuffled.people)
+    gen
+      .outages
+      .foreach((start, end) =>
+        rows.stream.count(e => e.receivedSec >= start && e.receivedSec < end) shouldBe 0
+      )
+    // A bot's horizon traffic follows the stream rate
+    def botStream(q: CdpGenParams): Long = CdpGen(q).generate(0, q.people).stats.botEvents
+    (botStream(p.withStreamEventsPerDay(10)) < botStream(p)) shouldBe true
   }
 
   test("stitch anonymous devices to customers when they log in, and follow the funnel order") {
