@@ -21,11 +21,11 @@ import java.nio.file.Files
 import java.nio.file.Path
 
 /**
-  * Single-row appends to an L-Store table with the automatic rewrite on and off: live files, open,
-  * planning, and scan time, and storage before and after expiry. Each append makes the calls
-  * `TableWriter.register` makes after a write (rewrite when on, catalog compaction, expiry), with
-  * retention of 0 days and 1 version. Run with `WVLET_LSTORE_APPEND_BENCH=1000,10000`; the result
-  * lines go to `target/lstore-append-bench.txt`
+  * Single-row appends to an L-Store table with the automatic rewrite on and off: live files, data
+  * bytes written, automatic expiries, open, planning, and scan time, and storage before and after
+  * expiry. Each append makes the calls `TableWriter.register` makes after a write (rewrite when on,
+  * catalog compaction, expiry), with retention of 0 days and 1 version. Run with
+  * `WVLET_LSTORE_APPEND_BENCH=1000,10000`; the result lines go to `target/lstore-append-bench.txt`
   */
 class LogSmallAppendBench extends UniTest:
   private val schema = Schema(IndexedSeq(Field("id", PType.Int64), Field("name", PType.Str)))
@@ -65,8 +65,13 @@ class LogSmallAppendBench extends UniTest:
     w.refresh()
     var rewrites   = 0
     var rewriteMs  = 0.0
+    var written    = 0L
+    var expiries   = 0
+    var expiryMs   = 0.0
+    def live       = w.catalog.latest.files(w.catalog.latest.tableId("t").get).toMap
     val appendFrom = System.nanoTime()
     (1 until n).foreach { i =>
+      val before = live
       w.append("t", schema, row(i))
       w.refresh()
       if rewrite then
@@ -74,8 +79,18 @@ class LogSmallAppendBench extends UniTest:
         if w.rewriteIfDue("t").exists(_.version.isDefined) then
           rewrites += 1
           rewriteMs += ms(s)
+      written +=
+        live
+          .collect {
+            case (f, r) if !before.contains(f) =>
+              r.file.bytes
+          }
+          .sum
       w.compactIfDue()
-      w.expireIfDue()
+      val e = System.nanoTime()
+      if w.expireIfDue().isDefined then
+        expiries += 1
+        expiryMs += ms(e)
     }
     val appendMs = ms(appendFrom)
     w.refresh()
@@ -105,6 +120,7 @@ class LogSmallAppendBench extends UniTest:
     val after   = (bytesUnder(root, "data"), filesUnder(root, "data"), bytesUnder(root, ""))
     f"appends=${n} rewrite=${rewrite} live_files=${liveFiles} rewrites=${rewrites} " +
       f"append_ms_avg=${appendMs / (n - 1)}%.2f rewrite_ms_total=${rewriteMs}%.0f " +
+      f"data_bytes_written=${written} auto_expiries=${expiries} auto_expiry_ms=${expiryMs}%.0f " +
       f"open_ms=${median(runs.map(_._1))}%.1f plan_ms=${median(runs.map(_._2))}%.1f " +
       f"scan_ms=${median(runs.map(_._3))}%.1f " +
       f"data_files=${dataFiles} data_bytes=${dataBytes} db_bytes=${allBytes} " +

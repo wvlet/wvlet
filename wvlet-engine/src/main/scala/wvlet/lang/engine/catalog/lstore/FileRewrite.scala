@@ -22,13 +22,17 @@ import wvlet.uni.json.JSON
 /**
   * Options of a data compaction (`call rewrite_files()`): files under `smallBytes` are merged, in
   * file id order, into files of up to `targetBytes` (by the merged files' sizes), sorted by
-  * `sortBy` when given, else by the table property `rewrite.sort_by`
+  * `sortBy` when given, else by the table property `rewrite.sort_by`. `tiered` (the automatic
+  * rewrite) merges an older file only into newer files at least half as large, so a byte is
+  * rewritten a logarithmic number of times as the table grows
   */
 case class RewriteOptions(
     smallBytes: Long = RewriteOptions.DefaultSmallBytes,
     targetBytes: Long = RewriteOptions.DefaultTargetBytes,
-    sortBy: Option[Seq[String]] = None
+    sortBy: Option[Seq[String]] = None,
+    tiered: Boolean = false
 ):
+  def withTiered(enabled: Boolean): RewriteOptions     = copy(tiered = enabled)
   def withSmallBytes(bytes: Long): RewriteOptions      = copy(smallBytes = bytes)
   def withTargetBytes(bytes: Long): RewriteOptions     = copy(targetBytes = bytes)
   def withSortBy(columns: Seq[String]): RewriteOptions = copy(sortBy = Some(columns))
@@ -88,19 +92,57 @@ case class FileRewriteResult(tables: Seq[TableRewrite]):
 object FileRewrite:
   /**
     * The groups of small live files a rewrite merges, in file id order: consecutive small files up
-    * to `targetBytes` each, and only groups of two or more
+    * to `targetBytes` each, and only groups of two or more. A tiered rewrite walks from the newest
+    * file and starts a new group at an older file more than twice the group so far; when that
+    * leaves nothing to merge, it groups as an untiered one does
     */
   def groups(
       files: Seq[(FileId, PartitionRow)],
       options: RewriteOptions
   ): Seq[Seq[(FileId, PartitionRow)]] =
     val small = files.filter(_._2.file.bytes < options.smallBytes).sortBy(_._1)
+    val tiers =
+      if options.tiered then
+        tiered(small, options.targetBytes)
+      else
+        Nil
+    if tiers.nonEmpty then
+      tiers
+    else
+      plain(small, options.targetBytes)
+
+  private def tiered(
+      small: Seq[(FileId, PartitionRow)],
+      targetBytes: Long
+  ): Seq[Seq[(FileId, PartitionRow)]] =
+    val out   = List.newBuilder[Seq[(FileId, PartitionRow)]]
+    var group = List.empty[(FileId, PartitionRow)]
+    var bytes = 0L
+    small
+      .reverseIterator
+      .foreach { f =>
+        val b = f._2.file.bytes
+        if group.nonEmpty && (b > 2 * bytes || bytes + b > targetBytes) then
+          out += group
+          group = Nil
+          bytes = 0L
+        group = f :: group
+        bytes += b
+      }
+    if group.nonEmpty then
+      out += group
+    out.result().reverse.filter(_.size >= 2)
+
+  private def plain(
+      small: Seq[(FileId, PartitionRow)],
+      targetBytes: Long
+  ): Seq[Seq[(FileId, PartitionRow)]] =
     val out   = Seq.newBuilder[Seq[(FileId, PartitionRow)]]
     var group = Vector.empty[(FileId, PartitionRow)]
     var bytes = 0L
     small.foreach { f =>
       val b = f._2.file.bytes
-      if group.nonEmpty && bytes + b > options.targetBytes then
+      if group.nonEmpty && bytes + b > targetBytes then
         out += group
         group = Vector.empty
         bytes = 0L
