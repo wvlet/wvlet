@@ -1125,6 +1125,30 @@ class CdpBenchTest extends UniTest:
     }
   }
 
+  test("refuse journey definitions the tick can't evaluate") {
+    def loop(next: String): CdpJourneyDef = CdpJourneyDef(
+      journey = "loop",
+      entryAudience = "cart_known",
+      stages = Seq(
+        CdpJourneyStage(
+          "a",
+          Seq(
+            CdpJourneyStep("wait", "wait_duration", Seq(CdpJourneyBranch("check")), 60),
+            CdpJourneyStep("check", "decision", Seq(CdpJourneyBranch(next))),
+            CdpJourneyStep("done", "end")
+          )
+        )
+      )
+    )
+    CdpJourneyDefs.validate(Seq(loop("done")))
+    Seq(Seq(loop("wait")) -> "branch back", Seq(loop("nowhere")) -> "not a step", Nil -> "at least")
+      .foreach { (defs, msg) =>
+        intercept[WvletLangException] {
+          CdpJourneyDefs.validate(defs)
+        }.getMessage shouldContain msg
+      }
+  }
+
   test("refuse to publish a journey tick that fails an integrity check") {
     withArm(newRunId("tick-integrity"), CdpStrategy.B) { b =>
       b.init()

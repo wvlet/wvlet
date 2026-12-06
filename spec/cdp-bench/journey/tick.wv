@@ -59,12 +59,18 @@ flow cdp_journey_tick(epoch: int, cutoff: long) = {
         cutoff as left_sec, '' as outcome
   -- 3. Re-entry: a customer that left a journey with re-entry after exit, in its entry audience
   -- again after the re-entry wait
-  stage reentrants = from journeys as j
+  stage reentry_candidates = from journeys as j
     | join cdp.main.journey_defs as d on j.journey = d.journey
     | join entry_customers as e on j.journey = e.journey and j.customer_id = e.customer_id
     | where d.reentry = 'after_exit' and j.left_sec >= 0
       and j.left_sec <= cutoff - d.reentry_wait_sec
-    | select distinct j.journey, j.customer_id
+    | select distinct j.journey, j.customer_id, j.profile_id
+  -- ... unless another customer of its profile is in the journey (a merged person runs it once)
+  stage reentrants = from reentry_candidates as r
+    | left join journeys as o
+      on r.journey = o.journey and r.profile_id = o.profile_id and r.customer_id != o.customer_id
+    | where o.customer_id is null
+    | select r.journey, r.customer_id
   -- 4. Stage assignment: an entry customer whose profile has no customer in the journey (a
   -- re-entrant's earlier rows don't count) enters the first stage and its first step
   stage blocked = from journeys as j

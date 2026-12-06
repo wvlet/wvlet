@@ -171,6 +171,8 @@ object CdpJourneyDefs:
 
   /** Refuse definitions the tick can't evaluate, naming the first problem */
   def validate(defs: Seq[CdpJourneyDef]): Unit =
+    if defs.isEmpty then
+      invalid("a run needs at least one journey")
     if defs.map(_.journey).distinct.size != defs.size then
       invalid("journey names must be unique")
     defs.foreach { d =>
@@ -182,7 +184,11 @@ object CdpJourneyDefs:
       val steps = d.stages.flatMap(g => g.steps.map(g.stage -> _))
       if steps.map(_._2.step).distinct.size != steps.size then
         invalid(where("step names must be unique in a journey"))
+      if d.stages.map(_.stage).distinct.size != d.stages.size then
+        invalid(where("stage names must be unique in a journey"))
       val stageOf = steps.map((g, s) => s.step -> g).toMap
+      // Branches lead forward, so a step is entered once per run of a stage
+      val order = steps.map(_._2.step).zipWithIndex.toMap
       d.stages
         .foreach { g =>
           if g.steps.isEmpty then
@@ -209,6 +215,10 @@ object CdpJourneyDefs:
           .foreach { b =>
             if stageOf.get(b.next) != Some(stage) then
               invalid(at(s"branch to ${b.next}, not a step of stage ${stage}"))
+            if order(b.next) <= order(s.step) then
+              invalid(at(s"branch back to ${b.next}; branches lead to a later step"))
+            if b.condKind == "milestone" && !d.stages.exists(_.stage == b.cond) then
+              invalid(at(s"milestone of unknown stage ${b.cond}"))
             if !condKinds.contains(b.condKind) then
               invalid(at(s"unknown condition ${b.condKind}"))
             if b.condKind == "flag" && !flags.contains(b.cond) then

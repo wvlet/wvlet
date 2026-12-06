@@ -63,9 +63,9 @@ case class CdpEpoch(epoch: Int, prevCutoff: Long, cutoff: Long)
   * (latest by event time), `arrival` (latest by arrival), or `source_priority` (attribute updates
   * over the CRM, then by event time). `retentionVersions` sets the database's retention to that
   * many versions and no days, so automatic expiry deletes retired files during the run (default:
-  * the database's 7 days). `journeyDefs` gives the journeys strategy `B`'s tick evaluates
-  * (default: the reminder and recovery journeys as definitions). Every value is recorded with the
-  * run's metrics.
+  * the database's 7 days). `journeyDefs` gives the journeys strategy `B`'s tick evaluates (default:
+  * the reminder and recovery journeys as definitions). Every value is recorded with the run's
+  * metrics.
   */
 case class CdpRun(
     fixtureId: String,
@@ -1152,11 +1152,14 @@ object CdpBenchArm:
       |left join cdp.main.journey_tick_state as o
       |  on o.journey = j.journey and o.customer_id = j.customer_id and o.left_sec = -1
       |    and o.node != 'journey'
+      |left join cdp.main.journey_steps as st
+      |  on o.journey = st.journey and o.node = 'step:' + st.step
       |where j.node = 'journey' and j.left_sec = -1
-      |select j.journey, j.customer_id, o.node
+      |select j.journey, j.customer_id, if o.node is null then 0 else 1 as open_row,
+      |  if st.step is null then 0 else 1 as open_step
       |group by journey, customer_id
-      |agg node.count as n
-      |where n != 2
+      |agg open_row.sum as n, open_step.sum as steps
+      |where n != 2 or steps != 1
       |test _.size should be 0
       |
       |from cdp.main.journey_tick_state as o
@@ -1343,7 +1346,8 @@ object CdpBenchArm:
         "merge_policy"       -> run.mergePolicy,
         "retention_versions" -> run.retentionVersions.fold("default")(_.toString),
         "reference"          -> CdpStrategy.reference.name,
-        "strategies"         -> strategies.map(_.name).mkString(",")
+        "strategies"         -> strategies.map(_.name).mkString(","),
+        "journeys"           -> run.journeys.map(_.journey).mkString(",")
       ).map((k, v) => s"${k}\t${v}").mkString("", "\n", "\n") +
         strategies
           .map(s =>
