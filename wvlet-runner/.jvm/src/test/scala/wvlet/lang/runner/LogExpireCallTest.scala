@@ -57,7 +57,7 @@ class LogExpireCallTest extends UniTest:
       call(e, "call prod.expire()") shouldContain "\"floor\":1"
       dataFiles(root) shouldBe 5
       call(e, "call prod.set_retention(days: 0, versions: 2)") shouldBe
-        """{"days":0.0,"versions":2}"""
+        """{"days":0.0,"versions":2,"dropped_days":7.0}"""
       val content = call(e, "call prod.expire()")
       content shouldContain "\"floor\":4"
       content shouldContain "\"table\":\"daily\",\"versions\":3,\"files\":3"

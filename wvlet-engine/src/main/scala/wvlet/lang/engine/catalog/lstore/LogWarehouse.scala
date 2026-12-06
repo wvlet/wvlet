@@ -318,6 +318,89 @@ class LogWarehouse(
       tx.stage(Seq(CloneTable(name, tx.ref(parent), at)))
     }
 
+  /**
+    * Restores table `key` (`restore table`) as table `as` (`key` by default), in one commit that
+    * keeps the table's id, so its versions continue: the latest dropped table named `key`, as of
+    * the version before its drop, or with `seq` the table named `key` at version `seq`, dropped or
+    * live. Files that differ from that version's are retired and re-added. Returns the table and
+    * the key of the name it no longer has, when it was live under another name
+    */
+  def restoreTable(
+      key: String,
+      seq: Option[Long],
+      as: Option[String]
+  ): (WarehouseTable, Option[String]) =
+    if inTransaction then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException("restore table can't run inside a transaction block: run it after the block")
+    val c      = catalog
+    val head   = c.head
+    val name   = nameOf(key)
+    val target = as.getOrElse(key)
+    // The table, the version to restore, and the last version it was readable at
+    val (id, at, last) =
+      seq match
+        case Some(s) =>
+          val (id, _) = lookup(c.at(s), key).getOrElse(
+            throw StatusCode
+              .TABLE_NOT_FOUND
+              .newException(s"Table not found at version ${s}: ${key}")
+          )
+          val drop = CatalogExpiry.dropped(c, head).find(_.id == id).map(_.seq - 1)
+          (id, s, drop.getOrElse(head))
+        case None =>
+          val d = CatalogExpiry
+            .dropped(c, head)
+            .filter(_.row.name.equalsIgnoreCase(name))
+            .lastOption
+            .getOrElse(
+              throw StatusCode.TABLE_NOT_FOUND.newException(s"No dropped table named ${key}")
+            )
+          (d.id, d.seq - 1, d.seq - 1)
+    val floor  = c.floor.of(id)
+    val pinned = c.latest.snapshots.exists((_, s) => s.seq == at && s.table.forall(_ == id))
+    if at < floor && !pinned then
+      val oldest =
+        if floor <= last then
+          s"the oldest restorable version is ${floor}"
+        else
+          "no version of it is restorable"
+      throw StatusCode
+        .VERSION_EXPIRED
+        .newException(s"Version ${at} of ${name} has expired: ${oldest}")
+    lookup(current, target).foreach { (other, _) =>
+      if other != id then
+        throw StatusCode
+          .TABLE_ALREADY_EXISTS
+          .newException(
+            s"Table ${target} already exists: restore it under another name with " +
+              s"restore table ${name} as <name>"
+          )
+    }
+    val freed = c.latest.table(id).map(_.name).filterNot(_ == nameOf(target)).map(keyOf)
+    val table =
+      committed(target) { (tx, view) =>
+        val t    = tx.ref(id)
+        val want = c.at(at).files(id)
+        val now  =
+          if view.table(id).isDefined then
+            view.files(id)
+          else
+            c.at(last).files(id)
+        tx.stage(Seq(RestoreTable(t, nameOf(target), at)))
+        if want.map(_._1) != now.map(_._1) then
+          tx.stage(Seq(RetireAll(t)))
+          want
+            .groupBy(_._2.schemaVersion)
+            .toSeq
+            .sortBy(_._1)
+            .foreach((v, fs) => tx.stage(Seq(filesOp(tx, t, v, fs.map(_._2.file)))))
+      }
+    (table, freed)
+
+  end restoreTable
+
   /** The relation `system.<name>` at version `seq`, named `as` in the engine catalog */
   def systemTable(name: String, seq: Long, as: String): Option[MemTable] =
     val c = catalog
@@ -328,7 +411,7 @@ class LogWarehouse(
       else
         CatalogExpiry.checkRetained(c, None, seq, s"${alias.getOrElse(root)}.system.${name}")
         c.at(seq)
-    LogSystemTables.table(name, view, as, c.root)
+    LogSystemTables.table(name, view, as, c.root, LogSystemTables.droppedRows(c, view.seq))
 
   /** `show versions in <key>`: the versions that changed the table, as of this statement */
   def versionsTable(key: String, as: String): MemTable =
@@ -348,8 +431,9 @@ class LogWarehouse(
 
   /** The relation `system.<name>` at the latest version of `branch` */
   def systemTableOnBranch(name: String, branch: String, as: String): Option[MemTable] =
-    val c = catalog.onBranch(branch)
-    LogSystemTables.table(name, c.latest, as, c.root)
+    val c    = catalog.onBranch(branch)
+    val view = c.latest
+    LogSystemTables.table(name, view, as, c.root, LogSystemTables.droppedRows(c, view.seq))
 
   // ---- Writes: each is one transaction ----
 
@@ -578,12 +662,14 @@ class LogWarehouse(
 
   /**
     * Sets the retention policy (`call set_retention(...)`): of the database, or of table `key` as
-    * table properties, which is a commit. Unset fields keep their current value. Returns the policy
+    * table properties, which is a commit. Unset fields keep their current value; `droppedDays` is
+    * the database's only. Returns the policy
     */
   def setRetention(
       key: Option[String],
       days: Option[Double],
-      versions: Option[Int]
+      versions: Option[Int],
+      droppedDays: Option[Double] = None
   ): RetentionPolicy =
     if inTransaction then
       throw StatusCode
@@ -592,7 +678,11 @@ class LogWarehouse(
     val base                                          = catalog.retention.policy
     def policyOf(p: RetentionPolicy): RetentionPolicy =
       try
-        RetentionPolicy(days.getOrElse(p.days), versions.getOrElse(p.versions))
+        RetentionPolicy(
+          days.getOrElse(p.days),
+          versions.getOrElse(p.versions),
+          droppedDays.getOrElse(p.droppedDays)
+        )
       catch
         case e: IllegalArgumentException =>
           throw StatusCode

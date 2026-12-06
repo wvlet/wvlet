@@ -112,7 +112,7 @@ object LogCatalogModelTest:
       else
         Some(tables(rnd.nextInt(tables.size)))
     def name = names(rnd.nextInt(names.size))
-    rnd.nextInt(14) match
+    rnd.nextInt(15) match
       case 11 =>
         // save to: replace every file, unless the files changed since the base
         pick match
@@ -191,6 +191,23 @@ object LogCatalogModelTest:
           Seq.empty
         else
           pick.map((id, _) => CloneTable(s"k${rnd.nextInt(12)}", id, view.seq)).toSeq
+      case 14 =>
+        // A table of an earlier version, dropped or live, under its name then or another one
+        if view.seq <= 1 then
+          Seq.empty
+        else
+          val at     = 1 + rnd.nextInt(view.seq.toInt - 1)
+          val tables = view.past(at).tables.toIndexedSeq
+          if tables.isEmpty then
+            Seq.empty
+          else
+            val (id, t) = tables(rnd.nextInt(tables.size))
+            val n       =
+              if rnd.nextBoolean() then
+                t.name
+              else
+                name
+            Seq(RestoreTable(id, n, at))
       case _ =>
         pick.map((id, _) => RetireAll(id)).toSeq
 
@@ -374,6 +391,37 @@ object LogCatalogModelTest:
           live(t).map((id, row) =>
             copy(tables = tables + (id -> row.copy(properties = row.properties ++ props)))
           )
+        case RestoreTable(t, name, at) =>
+          for
+            id <- res(t)
+            p  <- Option.when(at >= 1 && at < seq)(history(at.toInt).tables.get(id)).flatten
+            cur = tables.get(id)
+            if cur.exists(_.name == name) || nameFree(name)
+            last <- cur.orElse(history.reverseIterator.flatMap(_.tables.get(id)).nextOption())
+          yield
+            val changed = p.schemaVersion != last.schemaVersion
+            val v       =
+              if changed then
+                last.schemaVersion + 1
+              else
+                last.schemaVersion
+            val cols =
+              if changed then
+                columns + ((id, v) -> history(at.toInt).schemaOf(id, p.schemaVersion, history))
+              else
+                columns
+            copy(
+              tables =
+                tables + (
+                  id ->
+                    p.copy(
+                      name = name,
+                      schemaVersion = v,
+                      nextColumnId = p.nextColumnId.max(last.nextColumnId)
+                    )
+                ),
+              columns = cols
+            )
       end match
 
     end applyOp

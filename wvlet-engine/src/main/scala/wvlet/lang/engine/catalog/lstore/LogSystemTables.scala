@@ -28,7 +28,8 @@ import java.time.LocalDate
   * at one catalog version, and the views `partition_stats` and `partition_set_stats` of the column
   * statistics of each data file and each partition set. `partitions` lists every data file, inline
   * or in a partition set. `roots` lists the partition sets of the catalog's latest root, which
-  * holds the statistics of compacted files and changes no other relation
+  * holds the statistics of compacted files and changes no other relation. `dropped_tables` lists
+  * the dropped tables `restore table` can still restore
   */
 object LogSystemTables:
   private def schemaOf(columns: (String, PType)*): Schema = Schema(
@@ -105,7 +106,16 @@ object LogSystemTables:
         "rows"         -> PType.Int64
       ),
     "snapshots" -> schemaOf("name" -> PType.Str, "table_id" -> PType.Str, "version" -> PType.Int64),
-    "commits"   ->
+    "dropped_tables" ->
+      schemaOf(
+        "name"             -> PType.Str,
+        "table_id"         -> PType.Str,
+        "dropped_version"  -> PType.Int64,
+        "dropped_at"       -> PType.TimestampTz,
+        "row_count"        -> PType.Int64,
+        "restorable_until" -> PType.TimestampTz
+      ),
+    "commits" ->
       schemaOf(
         "tx_id"       -> PType.Str,
         "version"     -> PType.Int64,
@@ -117,13 +127,14 @@ object LogSystemTables:
 
   /**
     * Relation `name` of `view`, named `as`; None for an unknown relation. `roots` lists `root`, the
-    * latest root of the catalog `view` reads
+    * latest root of the catalog `view` reads, and `dropped_tables` the rows of `dropped`
     */
   def table(
       name: String,
       view: CatalogView,
       as: String,
-      root: Option[CatalogRoot] = None
+      root: Option[CatalogRoot] = None,
+      dropped: => Seq[Seq[Any]] = Nil
   ): Option[MemTable] = schemas
     .get(name.toLowerCase)
     .map { schema =>
@@ -202,6 +213,8 @@ object LogSystemTables:
             rootRows(root, view)
           case "snapshots" =>
             view.snapshots.map((n, s) => Seq(n, s.table.map(_.toString).orNull, s.seq)).toSeq
+          case "dropped_tables" =>
+            dropped
           case _ =>
             view.commits.map((tx, c) => Seq(tx, c.seq, c.author, c.kind, c.timeMillis)).toSeq
       MemTable(as, schema, Seq(batchOf(schema, rows)), Nil)
@@ -229,6 +242,41 @@ object LogSystemTables:
         s.set.count.toLong,
         s.set.rows
       )
+
+  /**
+    * The rows of `system.dropped_tables`: the tables of branch `c` dropped at or before `head` that
+    * `restore table` can still restore, newest drop first. `restorable_until` is when expiry may
+    * delete the table's files: its drop's `dropped_days` when it is the latest drop of its name, or
+    * the regular window of the version before the drop, whichever is later
+    */
+  def droppedRows(c: LogCatalog, head: Long): Seq[Seq[Any]] =
+    val record = c.retention
+    val policy = record.policy
+    val floor  = record.floorOf(c.retentionKey)
+    val drops  = CatalogExpiry.dropped(c, head)
+    val latest =
+      drops.groupBy(_.row.name.toLowerCase).values.map(_.maxBy(d => (d.seq, d.id)).id).toSet
+    val times = CatalogExpiry.timesOf(c, head).toMap
+    drops
+      .filter(d => floor.of(d.id) < d.seq)
+      .reverse
+      .map { d =>
+        val p       = RetentionPolicy.ofTable(d.row.properties, policy).getOrElse(policy)
+        val regular = times.getOrElse(d.seq - 1, d.timeMillis) + p.windowMillis
+        val until   =
+          if latest.contains(d.id) then
+            regular.max(d.timeMillis + policy.droppedWindowMillis)
+          else
+            regular
+        Seq(
+          d.row.name,
+          d.id.toString,
+          d.seq,
+          d.timeMillis * 1000L,
+          rowsOf(c.at(d.seq - 1), d.id),
+          until * 1000L
+        )
+      }
 
   private def rowsOf(view: CatalogReader, id: LogId): Long = view.files(id).map(_._2.file.rows).sum
 
@@ -294,6 +342,8 @@ object LogSystemTables:
   // The change of a version whose files, or those before it, may have expired
   private def changeByOps(before: CatalogView, row: TableRow, id: LogId, ops: Set[String]): String =
     before.table(id) match
+      case _ if ops("restore_table") =>
+        "restore"
       case None =>
         "create"
       case Some(old) if old.schemaVersion != row.schemaVersion =>
@@ -318,6 +368,8 @@ object LogSystemTables:
       ops: Set[String]
   ): String =
     before.table(id) match
+      case _ if ops("restore_table") =>
+        "restore"
       case None =>
         "create"
       case Some(old) if old.schemaVersion != row.schemaVersion =>

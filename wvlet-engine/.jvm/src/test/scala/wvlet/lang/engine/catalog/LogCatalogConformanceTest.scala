@@ -24,6 +24,7 @@ import wvlet.lang.engine.catalog.lstore.ColumnStats
 import wvlet.lang.engine.catalog.lstore.ColumnDef
 import wvlet.lang.engine.catalog.lstore.DataFile
 import wvlet.lang.engine.catalog.lstore.PartitionSets
+import wvlet.lang.engine.catalog.lstore.RetentionPolicy
 import wvlet.lang.engine.catalog.lstore.RetentionRecord
 import wvlet.lang.engine.catalog.lstore.FileId
 import wvlet.lang.engine.catalog.lstore.LogCatalog
@@ -463,6 +464,60 @@ class LogCatalogConformanceTest extends UniTest:
               s"gives ${wantFiles} and ${wantSets}"
           )
       end for
+    end for
+  }
+
+  test("should keep and restore a protected dropped table's files as the expiry model does") {
+    val sets = section("partitionSets")
+    for (c, index) <- sets.zipWithIndex do
+      val label = s"partition set case ${index} (${str(c("name"))})"
+      runPartitionSets(arr(c("ops")).map(obj), pointers = true, dropSourceOnClone = true)
+      val catalog   = lastCatalog
+      val (id, row) =
+        catalog.latest.tables.toSeq match
+          case Seq(t) =>
+            t
+          case other =>
+            fail(s"${label}: expected one live table, got ${other}")
+      // The model reads at d = the operations applied, version d + 1 here
+      val before = catalog.head
+      catalog.commit(Seq(CatalogOp.DropTable(id))) shouldBe CommitResult.Committed(before + 1)
+      val floor = CatalogExpiry.floorOf(
+        catalog,
+        RetentionPolicy(days = 0, versions = 1),
+        BranchFloor(),
+        // Past every commit, so days: 0 retains only the latest version
+        System.currentTimeMillis() + 1000,
+        catalog.head
+      )
+      floor.floor shouldBe before + 1
+      floor.of(id) shouldBe before
+      val dropped                                = obj(c("dropped"))
+      def pairs(v: JSONValue): Set[(Long, Long)] =
+        arr(v)
+          .map(f =>
+            arr(f).map(num) match
+              case List(o, n) =>
+                (o, n)
+              case other =>
+                fail(s"Expected [op, n]: ${other}")
+          )
+          .toSet
+      val kept = CatalogExpiry
+        .kept(catalog, BranchFloor(before + 1, Map(id -> before)), catalog.head)
+        .filter(_.startsWith("data/"))
+        .map { p =>
+          val List(o, n) =
+            p.stripPrefix("data/").stripSuffix(".parquet").split('-').toList: @unchecked
+          (o.toLong, n.toLong)
+        }
+      if kept != pairs(dropped("files")) then
+        fail(s"${label}: keeps ${kept}, but the model gives ${pairs(dropped("files"))}")
+      catalog.commit(Seq(CatalogOp.RestoreTable(id, row.name, before))) shouldBe
+        CommitResult.Committed(before + 2)
+      val restored = catalog.latest.files(id).map((f, _) => (f.seq, f.n.toLong)).toSet
+      if restored != pairs(dropped("restored")) then
+        fail(s"${label}: restores ${restored}, but the model gives ${pairs(dropped("restored"))}")
     end for
   }
 

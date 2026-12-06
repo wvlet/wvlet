@@ -92,7 +92,7 @@ In SQL files, write `FOR VERSION AS OF`:
 select * from orders FOR VERSION AS OF 120
 ```
 
-To find a version, read the database's own catalog. `tables`, `columns`, `partitions`, `partition_stats`, `partition_sets`, `partition_set_stats`, `snapshots`, and `commits` take `at version` too; `catalogs`, `branches`, and `roots` always show the current state:
+To find a version, read the database's own catalog. `tables`, `columns`, `partitions`, `partition_stats`, `partition_sets`, `partition_set_stats`, `snapshots`, `commits`, and `dropped_tables` take `at version` too; `catalogs`, `branches`, and `roots` always show the current state:
 
 | Table | Lists |
 | --- | --- |
@@ -104,6 +104,7 @@ To find a version, read the database's own catalog. `tables`, `columns`, `partit
 | `system.partition_sets` | Partition sets: Parquet files that list the data files of a large write |
 | `system.partition_set_stats` | Min, max, and null count of each column over each partition set |
 | `system.snapshots` | Named snapshots |
+| `system.dropped_tables` | Dropped tables that [`restore table`](#restore) can still restore |
 | `system.catalogs` | Imported databases, with their path, version, and whether each is current |
 | `system.branches` | Branches (also `show branches`) |
 | `system.roots` | Partition sets of the latest root, which [compaction](#compaction) writes: `root_version`, table, `path`, `state` (`live` or `history`), `files`, and `rows` |
@@ -277,6 +278,7 @@ Every `save to` keeps the table's previous files so older versions stay readable
 
 - A database keeps every version committed in the last 7 days, and at least its latest version. Older versions expire.
 - A named snapshot (`create snapshot`) keeps its version, and a branch keeps what its versions read, so files shared with a branch stay.
+- A dropped table stays [restorable](#restore) for 7 days after its drop, whatever the window, but only the latest drop of each name.
 - After a write, once writes have retired more than 256 MB of data files since the last expiry, the database expires by itself.
 
 To change the policy, or to expire now:
@@ -284,6 +286,7 @@ To change the policy, or to expire now:
 ```wvlet
 call set_retention(days: 30, versions: 5)               -- the database keeps 30 days, and at least 5 versions
 call set_retention(table: 'events', days: 90)           -- one table keeps more (or fewer) of its own versions
+call set_retention(dropped_days: 30)                    -- keep dropped tables restorable for 30 days (0 turns it off)
 call expire()                                           -- expire now (call prod.expire() for an imported database)
 call remove_orphans()                                   -- remove only the garbage (see below)
 ```
@@ -291,6 +294,29 @@ call remove_orphans()                                   -- remove only the garba
 `call expire()` returns one row whose `content` gives the oldest version still readable and, per table, the versions expired and the files and bytes deleted, then the garbage removed, such as `{"floor":120,"tables":[{"table":"orders","versions":3,"files":3,"bytes":5120}],"partition_sets":0,"orphan_files":2,"orphan_bytes":4096,"staging":1,"branches":0}`. A table's own policy counts that table's versions and is stored as table properties (`retention.days`, `retention.versions`). `days: 0` keeps only the last versions. From the shell, `wvlet catalog expire <database path>` does the same and prints a table of what it deleted.
 
 Expiry can't be undone. Reading an expired version, with `at version` or `create table … clone … at version`, fails with `VERSION_EXPIRED` and names the oldest readable version. A long-running reader that holds a version past the window can lose its files, so keep the window longer than your longest query or job, or create a snapshot for a version you need later.
+
+### Restoring tables {#restore}
+
+`restore table` brings back a dropped table, or rolls a table back to an older version. Either way it is a new version, so the table keeps its history:
+
+```wvlet
+from system.dropped_tables                       -- dropped tables you can still restore
+restore table orders                             -- the most recently dropped orders
+restore table orders as orders_old               -- under another name, when orders exists again
+restore table orders at version 120              -- the table named orders at version 120, dropped or not
+```
+
+A restored table keeps its id, so `show versions in orders` and `from orders at version …` continue across the drop, and the restore shows as a `restore` version. `restore table orders at version 120` also undoes a bad `save to` or `delete` of a live table; later versions stay readable. `at snapshot` works too.
+
+`system.dropped_tables` lists each dropped table with its `name`, `table_id`, `dropped_version`, `dropped_at`, `row_count`, and `restorable_until`, the time after which expiry may delete its files. A table dropped and re-created several times appears once per drop, while each is still readable.
+
+How long a dropped table stays restorable:
+
+- The latest drop of each name stays restorable for `dropped_days` (7 days by default) after the drop, even when the database keeps only its latest version (`days: 0`). `call set_retention(dropped_days: 30)` changes it for the database, and `dropped_days: 0` turns it off.
+- A newer drop of the same name replaces that protection: a pipeline that drops and re-creates `orders` every hour keeps one dropped copy, not one per run. The earlier drops stay readable only while the regular window keeps the version before their drop.
+- After that, `restore table` fails with `VERSION_EXPIRED`, naming the oldest version it can restore, if any.
+
+`restore table` can't run inside a `transaction` block. Restoring a table under a name that another table has fails with `TABLE_ALREADY_EXISTS`: add `as <name>`.
 
 ### Garbage collection
 

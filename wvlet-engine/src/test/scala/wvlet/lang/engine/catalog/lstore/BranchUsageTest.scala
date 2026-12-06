@@ -17,6 +17,7 @@ import wvlet.lang.engine.catalog.lstore.CatalogOp.*
 import wvlet.lang.lstore.CommitResult
 import wvlet.lang.lstore.MemoryLogStorage
 import wvlet.uni.test.UniTest
+import wvlet.uni.util.ULID
 
 /**
   * The storage each branch alone holds, and when it was last written, so forgotten branches can be
@@ -27,6 +28,9 @@ class BranchUsageTest extends UniTest:
   private val day  = 24L * 3600 * 1000
   // Past the grace period of everything written during the test
   private def afterGrace = System.currentTimeMillis() + 4 * day
+  // Commit times run ahead of the wall clock when commits share a millisecond, so `days: 0`
+  // expiry and usage use a time past every commit
+  private def later = System.currentTimeMillis() + 1000
 
   private def committed(r: CommitResult): Long =
     r match
@@ -48,26 +52,26 @@ class BranchUsageTest extends UniTest:
     (storage, c, t)
 
   private def own(c: LogCatalog, name: String): (Int, Long) =
-    val u = BranchUsage.of(c)(name)
+    val u = BranchUsage.of(c, later)(name)
     (u.ownFiles, u.ownBytes)
 
   test("should count a branch's own writes, and nothing for a branch with none") {
     val (storage, main, t) = withTable()
-    val before             = System.currentTimeMillis()
     main.createBranch("idle")
     main.createBranch("exp")
     val exp = main.onBranch("exp")
     committed(exp.commit(Seq(AddFiles(t, 1, Seq(file(storage, "data/exp.parquet", 30))))))
-    val usage = BranchUsage.of(main)
+    val usage = BranchUsage.of(main, later)
     usage.keySet shouldBe Set("main", "idle", "exp")
     // The file main wrote before the forks is read by every branch, so no one holds it alone
     own(main, "main") shouldBe (0, 0L)
     own(main, "idle") shouldBe (0, 0L)
     own(main, "exp") shouldBe (1, 30L)
     // A branch with no commits was last written when it was created
-    usage("idle").lastCommitMillis.get >= before shouldBe true
+    val idle = main.branches.find(_.name == "idle").get
+    usage("idle").lastCommitMillis shouldBe Some(ULID(idle.id).epochMillis)
     usage("exp").lastCommitMillis.get >= usage("idle").lastCommitMillis.get shouldBe true
-    usage("main").lastCommitMillis.get <= before shouldBe true
+    usage("main").lastCommitMillis.isDefined shouldBe true
   }
 
   test("should count files main retired that a branch still reads") {
@@ -78,7 +82,7 @@ class BranchUsageTest extends UniTest:
     )
     // Under the default policy main still retains the version that reads data/main.parquet
     own(main, "exp") shouldBe (0, 0L)
-    main.expire(Some(RetentionPolicy(0, 1)))
+    main.expire(Some(RetentionPolicy(0, 1)), later)
     own(main, "main") shouldBe (1, 20L)
     own(main, "exp") shouldBe (1, 100L)
   }
@@ -103,7 +107,7 @@ class BranchUsageTest extends UniTest:
     val seq = committed(exp.commit(Seq(AddFiles(t, 1, Seq(file(storage, "data/e1.parquet", 5))))))
     committed(exp.commit(Seq(CreateSnapshot("s", Some(t), seq))))
     committed(exp.commit(Seq(RetireAll(t))))
-    exp.expire(Some(RetentionPolicy(0, 1)))
+    exp.expire(Some(RetentionPolicy(0, 1)), later)
     // Only the snapshot reads data/e1.parquet now
     own(main, "exp") shouldBe (1, 5L)
   }
@@ -116,7 +120,7 @@ class BranchUsageTest extends UniTest:
     committed(
       main.commit(Seq(RetireAll(t), AddFiles(t, 1, Seq(file(storage, "data/main2.parquet", 20)))))
     )
-    main.expire(Some(RetentionPolicy(0, 1)))
+    main.expire(Some(RetentionPolicy(0, 1)), later)
     own(main, "exp") shouldBe (2, 130L)
     main.dropBranch("exp")
     // The file main retired goes at once; the one written on the branch goes as garbage

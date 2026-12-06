@@ -32,7 +32,7 @@ object BranchUsage:
   def of(c: LogCatalog, now: Long = System.currentTimeMillis()): Map[String, BranchUsage] =
     val record   = c.retention
     val branches = CatalogExpiry.branchesOf(c).map(b => b -> b.head)
-    val floors   = CatalogExpiry.floorsOf(branches.map(_._1), record.policy, record, now)
+    val floors   = CatalogExpiry.floorsOf(branches, record.policy, record, now)
     val keeps    = branches.map((b, h) => (b, h, CatalogExpiry.kept(b, floors(b.retentionKey), h)))
     val holders  = keeps.iterator.flatMap(_._3).toSeq.groupMapReduce(identity)(_ => 1)(_ + _)
     val bytes    =
