@@ -1,0 +1,34 @@
+-- L1: keep the profiles outside the scope, replace the scope's with the assembled ones (dropping
+-- the profiles merged away or erased), re-key the profile events of re-keyed nodes, drop the
+-- erased ones, and add the epoch's
+flow cdp_profiles_incremental = {
+  stage changes = from cdp.main.identity_changes
+  stage kept = from cdp.main.profiles as p
+    | left join cdp.main.profile_scope as s on p.profile_id = s.profile_id
+    | where s.profile_id is null
+    | select p.profile_id, p.customer_id, p.email, p.country, p.lifecycle_stage, p.email_opt_in,
+        p.push_opt_in, p.email_opt_in_sec
+  stage assembled = from cdp.main.profiles_assembled
+  stage next_profiles = merge kept, assembled
+  stage event_nodes = from cdp.main.batch_accepted
+    | where customer_id is not null or anonymous_id is not null
+    | select event_id, event_type, source, product_id, amount, currency, event_sec,
+        if customer_id is null then 'd:' + anonymous_id else 'c:' + customer_id as node
+  stage erased = from cdp.main.batch_erased_events
+    | select event_id
+  stage rekeyed = from cdp.main.profile_events as p
+    | left join changes as c on p.node = c.node
+    | left join erased as x on p.event_id = x.event_id
+    | where x.event_id is null
+    | select p.event_source, if c.node is null then p.profile_id else c.component_id as profile_id,
+        p.node, p.event_id, p.event_type, p.product_id, p.amount, p.currency, p.event_sec
+  stage new_events = from event_nodes as e
+    | join cdp_event_sources as s
+      on (s.source = '' or e.source = s.source) and (s.event_type = '' or e.event_type = s.event_type)
+    | join cdp.main.identity_map as m on e.node = m.node
+    | select s.event_source, m.component_id as profile_id, e.node, e.event_id, e.event_type,
+        e.product_id, e.amount, e.currency, e.event_sec
+  stage next_events = merge rekeyed, new_events
+  stage publish_profiles = from next_profiles save to cdp.main.profiles
+  stage publish_events = from next_events save to cdp.main.profile_events
+}

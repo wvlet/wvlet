@@ -1,0 +1,11 @@
+-- Each strategy evaluates the rules in three steps: a scope flow names the profiles to evaluate in
+-- audience_scope, cdp_audiences_evaluate evaluates every rule for exactly those into
+-- audience_evaluated, and the strategy's audiences flow publishes the members and membership
+-- changes.
+
+-- L0 scope: every profile
+flow cdp_audience_scope_full = {
+  stage scope = from cdp.main.profiles
+    | select profile_id
+  stage publish_scope = from scope save to cdp.main.audience_scope
+}

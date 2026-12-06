@@ -1,0 +1,10 @@
+-- Measurement, not workload: identity as a partition of the mapped keys against the truth's.
+-- Cells are the (component, person) pairs of the keys; `split_persons` have keys in more than one
+-- component, `merging_components` hold keys of more than one person, and `exact_persons` have all
+-- their keys in one component that holds nothing else. Both counts are 0 for an exact partition.
+model cdp_identity_cells = {
+  from cdp.main.identity_map as m
+  | join cdp.main.truth_identities as t
+    on m.key_type = t.key_type and m.key_value = t.key_value
+  | select distinct m.component_id, t.person_id
+}

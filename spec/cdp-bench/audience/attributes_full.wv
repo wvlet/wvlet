@@ -1,0 +1,5 @@
+-- L0: the finalized values of every profile
+flow cdp_attributes_full = {
+  stage computed = from cdp.main.attributes_finalized
+  stage publish_computed = from computed save to cdp.main.profile_attributes_computed
+}
