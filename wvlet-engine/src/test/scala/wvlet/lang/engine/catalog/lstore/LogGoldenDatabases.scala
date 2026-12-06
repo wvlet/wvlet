@@ -287,9 +287,11 @@ object LogGoldenDatabases:
     w.refresh()
 
     // A data compaction (reader feature `rewrite_files`): events' files of every schema version
-    // merge into one at the current schema, sorted by id, and an append after it
+    // merge into one at the current schema, sorted by id; a full root keeps its rows' date, and an
+    // append comes after it
     w.rewriteFiles("events", RewriteOptions().withSortBy(Seq("id")))
     w.refresh()
+    w.compactNow()
     w.append("events", dropped, batch(dropped, Seq(Seq(9L, "rewritten", 9.5, "after", 5L))))
     w.refresh()
 

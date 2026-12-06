@@ -24,6 +24,8 @@ import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.vector.*
+import wvlet.lang.lstore.CommitResult
+import wvlet.lang.lstore.LogValue
 import wvlet.uni.cloud.parquet.ParquetFilter
 import wvlet.uni.test.UniTest
 
@@ -131,6 +133,42 @@ class LogFileRewriteTest extends UniTest:
     )
     w.refresh()
     ids(w.table("t")) shouldBe ((1L to 20000L).filter(_ != 2) ++ Seq(1L, 5L)).sorted
+  }
+
+  test("keep a rewrite's dates in a full root, so a delete from before it commits the same") {
+    val w = newWarehouse()
+    w.replace("t", schema, rows((1L to 20000L)*))
+    w.append("t", schema, rows(1))
+    w.append("t", schema, rows(5))
+    w.refresh()
+    val base  = w.catalog.head
+    val large = w.catalog.latest.files(w.catalog.latest.tableId("t").get).map(_._2.file.bytes).max
+    w.rewriteFiles("t", RewriteOptions().withSmallBytes(large))
+    w.compactNow()
+    // Another process opens the database from the root instead of replaying the rewrite
+    val other = LogWarehouse(w.root)
+    other.catalog.root shouldBe w.catalog.root
+    val view  = other.catalog.latest
+    val t     = view.tableId("t").get
+    def dates(v: CatalogReader) = v.files(v.tableId("t").get).map((f, p) => f -> p.since).toMap
+    dates(view) shouldBe dates(w.catalog.latest)
+    dates(view).values.flatten shouldBe Seq(base)
+    val (bigFile, _) = view.files(t).maxBy(_._2.file.bytes)
+    val tx           = other.catalog.begin()
+    tx.stage(
+      Seq(CatalogOp.RetireFiles(t, Seq(bigFile))),
+      Seq(
+        CatalogCondition.NoMatchingFileSince(
+          t,
+          base,
+          Seq(
+            ColumnRange(0, LogValue.LongValue(2), LogValue.LongValue(2))
+          )
+        )
+      )
+    )
+    tx.commit() shouldMatch { case CommitResult.Committed(_) =>
+    }
   }
 
   test("fail a delete whose file a rewrite merged") {

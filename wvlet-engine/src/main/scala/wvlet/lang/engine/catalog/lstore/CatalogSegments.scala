@@ -99,6 +99,14 @@ object CatalogSegments:
       case other =>
         bad(what, other)
 
+  // A file or partition set row, with the seq its rows date from when a RewriteFiles added it
+  private def sinceFields(v: LogValue, what: String): (Seq[LogValue], Option[Long]) =
+    v match
+      case ArrayValue(xs) if xs.size == 3 =>
+        (xs.take(2), Some(long(xs(2))))
+      case _ =>
+        (fields(v, 2, what), None)
+
   private def setValue(s: PartitionSet): LogValue = ArrayValue(
     Seq(
       StringValue(s.path),
@@ -187,11 +195,15 @@ object CatalogSegments:
     ,
     // The root's partition sets hold the statistics
     p =>
-      ArrayValue(Seq(CatalogCodec.dataFile(p.file.copy(stats = Nil)), LongValue(p.schemaVersion))),
+      ArrayValue(
+        Seq(CatalogCodec.dataFile(p.file.copy(stats = Nil)), LongValue(p.schemaVersion)) ++
+          p.since.map(LongValue(_))
+      ),
     v =>
-      fields(v, 2, "file") match
+      val (xs, since) = sinceFields(v, "file")
+      xs match
         case Seq(f, sv) =>
-          PartitionRow(CatalogCodec.toDataFile(f), long(sv).toInt)
+          PartitionRow(CatalogCodec.toDataFile(f), long(sv).toInt, since)
   )
 
   private val partitionSets = Codec[(LogId, LogId), PartitionSetRow](
@@ -202,11 +214,12 @@ object CatalogSegments:
         case Seq(t, p) =>
           (CatalogCodec.toId(t), CatalogCodec.toId(p))
     ,
-    p => ArrayValue(Seq(setValue(p.set), LongValue(p.schemaVersion))),
+    p => ArrayValue(Seq(setValue(p.set), LongValue(p.schemaVersion)) ++ p.since.map(LongValue(_))),
     v =>
-      fields(v, 2, "partition set row") match
+      val (xs, since) = sinceFields(v, "partition set row")
+      xs match
         case Seq(s, sv) =>
-          PartitionSetRow(toSet(s), long(sv).toInt)
+          PartitionSetRow(toSet(s), long(sv).toInt, since)
   )
 
   private def flag(v: LogValue): Boolean =

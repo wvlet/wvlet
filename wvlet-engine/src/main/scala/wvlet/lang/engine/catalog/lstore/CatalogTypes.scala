@@ -217,8 +217,8 @@ case class ColumnRow(name: String, dataType: String)
 
 /**
   * A row of `system.partitions`. `since`, for a file that a `RewriteFiles` added, is the newest seq
-  * its rows date from (a rewritten source's own `since`, else the seq that added the source); it is
-  * kept in memory for commit validation only, never in the log, a root, or the state hash
+  * its rows date from (a rewritten source's own `since`, else the seq that added the source); commit
+  * validation uses it, full roots' segments keep it, and the log and the state hash never hold it
   */
 case class PartitionRow(file: DataFile, schemaVersion: Int, since: Option[Long] = None):
   /** The row with its file's statistics left to a root */
