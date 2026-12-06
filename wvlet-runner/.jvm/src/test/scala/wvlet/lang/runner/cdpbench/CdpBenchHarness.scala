@@ -1017,7 +1017,9 @@ object CdpBenchArm:
       case Some(id) if id == run.fixtureId =>
         CdpDataset
           .tables
-          .find(t => !Files.isDirectory(dir.resolve(t)))
+          .find(t =>
+            Seq(s"${t}.csv", s"${t}.parquet", t).forall(n => !Files.exists(dir.resolve(n)))
+          )
           .foreach { t =>
             throw StatusCode
               .INVALID_ARGUMENT
