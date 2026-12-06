@@ -167,7 +167,8 @@ object CdpOracle:
   /** A value the reference printed with `String.valueOf`, as [[text]] prints it */
   private def normalize(v: String): String =
     if v.nonEmpty && (v.head.isDigit || v.head == '-') then
-      try text(java.math.BigDecimal(v))
+      try
+        text(java.math.BigDecimal(v))
       catch
         case _: NumberFormatException =>
           v
