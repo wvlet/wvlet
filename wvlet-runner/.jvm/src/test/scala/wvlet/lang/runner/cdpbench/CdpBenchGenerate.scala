@@ -29,6 +29,10 @@ import java.nio.file.Path
   *   - `WVLET_CDP_BENCH_SEED`: the seed (default 1)
   *   - `WVLET_CDP_BENCH_RATE`: behavioural events arriving per day (default: the history's rate)
   *   - `WVLET_CDP_BENCH_HORIZON_DAYS`: the horizon (default 7)
+  *   - `WVLET_CDP_BENCH_OOO_GROUP`: the out-of-order group size (default 1)
+  *   - `WVLET_CDP_BENCH_DELAYED_SHARE`, `WVLET_CDP_BENCH_DELAY_SEC`: delayed events and their extra
+  *     delay (default 0.005 and 21600)
+  *   - `WVLET_CDP_BENCH_TAIL_SHARE`: events arriving one to three days late (default 0.001)
   *   - `WVLET_CDP_BENCH_ROOT`: the folder that holds datasets (default `target`); the dataset goes
   *     to `<root>/cdp-bench-sf<n>`
   *
@@ -62,6 +66,19 @@ object CdpBenchGenerate:
       .env
       .get("WVLET_CDP_BENCH_HORIZON_DAYS")
       .foreach(d => params = params.withHorizonDays(d.toInt))
+    sys
+      .env
+      .get("WVLET_CDP_BENCH_OOO_GROUP")
+      .foreach(g => params = params.withOutOfOrderGroup(g.toInt))
+    sys
+      .env
+      .get("WVLET_CDP_BENCH_DELAYED_SHARE")
+      .foreach(d => params = params.withDelayedShare(d.toDouble))
+    sys.env.get("WVLET_CDP_BENCH_DELAY_SEC").foreach(d => params = params.withDelaySec(d.toLong))
+    sys
+      .env
+      .get("WVLET_CDP_BENCH_TAIL_SHARE")
+      .foreach(t => params = params.withTailShare(t.toDouble))
     params
 
   /**

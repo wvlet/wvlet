@@ -48,6 +48,11 @@ class CdpGenTest extends UniTest:
     CdpGenParams(10).withStreamEventsPerDay(500).withHorizonDays(14).fixtureId shouldBe
       "cdp-bench-sf10-s1-r500-h14"
     CdpGenParams(1.0).people shouldBe 1_000_000L
+    CdpGenParams(1.0)
+      .withOutOfOrderGroup(4)
+      .withDelayedShare(0.01)
+      .withTailShare(0)
+      .fixtureId shouldBe "cdp-bench-sf1-s1-g4-d0.01x21600-t0"
     ciParams.people shouldBe 100L
   }
 
@@ -110,6 +115,40 @@ class CdpGenTest extends UniTest:
     (obs("duplicate_rate") > 0) shouldBe true
     // Mobile batches arrive hours late
     (obs("delay_over_1h_share") > 0.02) shouldBe true
+  }
+
+  test("deliver events late, out of order, from skewed clocks and bots, never before their time") {
+    val obs = calibration.stats.observed.toMap
+    (obs("delay_over_1d_share") > 0) shouldBe true
+    (obs("skewed_event_share") > 0) shouldBe true
+    (calibration.stats.bots > 0) shouldBe true
+    // A skewed clock moves the recorded time, but never past the first delivery
+    (calibration.snapshot ++ calibration.stream).forall(e => e.eventSec <= e.receivedSec) shouldBe
+      true
+    // Bot sessions: anonymous views spaced exactly BotGapSec apart, never a cart
+    val botSessions = (calibration.snapshot ++ calibration.stream)
+      .groupBy(_.sessionId)
+      .values
+      .map(_.distinctBy(_.eventId).sortBy(_.eventSec))
+      .filter(es =>
+        es.size == CdpGen.BotViewsPerSession + 1 &&
+          es.sliding(2).forall(w => w(1).eventSec - w(0).eventSec == CdpGen.BotGapSec)
+      )
+    botSessions.nonEmpty shouldBe true
+    botSessions.flatten.forall(e => e.customerId == null && e.eventType.endsWith("view")) shouldBe
+      true
+    // A larger out-of-order group delivers more events before an earlier event of their session
+    val p                              = CdpGenParams(0.001)
+    def share(q: CdpGenParams): Double = CdpGen(q)
+      .generate(0, q.people)
+      .stats
+      .observed
+      .toMap
+      .apply("arrival_out_of_order_share")
+    val shuffled = p.withOutOfOrderGroup(8)
+    (share(shuffled) > 2 * share(p)) shouldBe true
+    val rows = CdpGen(shuffled).generate(0, shuffled.people)
+    (rows.snapshot ++ rows.stream).forall(e => e.eventSec <= e.receivedSec) shouldBe true
   }
 
   test("stitch anonymous devices to customers when they log in, and follow the funnel order") {
@@ -346,11 +385,11 @@ object CdpGenTest:
   val ciRows: Seq[(String, Long)] = Seq(
     "customers"         -> 68L,
     "attribute_updates" -> 5L,
-    "snapshot_events"   -> 844L,
-    "stream_events"     -> 1954L,
+    "snapshot_events"   -> 840L,
+    "stream_events"     -> 1951L,
     "truth/identities"  -> 389L
   )
 
-  val ciChecksum: String = "4ae20da8af845e8ba1dcb5b7e6498ca5f3816e3c6275ceca393260110e5cc70d"
+  val ciChecksum: String = "cca1a0bf4e2d34ed0f1ffd0bf48f5aafbc310674b4eab0a4694fec7f10e1797b"
 
 end CdpGenTest

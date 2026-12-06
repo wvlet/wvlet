@@ -84,15 +84,30 @@ case class CdpRows(
   * @param streamEventsPerDay
   *   behavioural events arriving per day during the horizon; by default the history's daily rate.
   *   Messages follow their campaign schedule on top
+  * @param outOfOrderGroup
+  *   events of a session (or message) are delivered in groups of this size, in random order within
+  *   each group; 1 keeps the order the delays give
+  * @param delayedShare
+  *   the share of events whose first delivery is held back a further `delaySec`
+  * @param tailShare
+  *   the share of events that arrive one to three days late, later than any policy window
   */
 case class CdpGenParams(
     scaleFactor: Double,
     seed: Long = 1L,
     streamEventsPerDay: Option[Long] = None,
-    horizonDays: Int = CdpGen.DefaultHorizonDays
+    horizonDays: Int = CdpGen.DefaultHorizonDays,
+    outOfOrderGroup: Int = 1,
+    delayedShare: Double = CdpGen.DelayedShare,
+    delaySec: Long = CdpGen.DelaySec,
+    tailShare: Double = CdpGen.TailShare
 ):
   require(scaleFactor > 0, s"scale factor must be positive: ${scaleFactor}")
   require(horizonDays > 0, s"horizon must be at least one day: ${horizonDays}")
+  require(outOfOrderGroup >= 1, s"out-of-order group must be at least 1: ${outOfOrderGroup}")
+  require(delayedShare >= 0 && delayedShare <= 1, s"delayed share out of [0, 1]: ${delayedShare}")
+  require(delaySec >= 0, s"delay must not be negative: ${delaySec}")
+  require(tailShare >= 0 && tailShare <= 1, s"tail share out of [0, 1]: ${tailShare}")
 
   def people: Long = math.max(1L, math.round(scaleFactor * CdpGen.PeoplePerScaleFactor))
 
@@ -103,17 +118,33 @@ case class CdpGenParams(
   def scaleText: String = java.math.BigDecimal.valueOf(scaleFactor).stripTrailingZeros.toPlainString
 
   /**
-    * `cdp-bench-sf<n>-s<seed>`, with `-r<events per day>` and `-h<days>` when they aren't the
-    * defaults
+    * `cdp-bench-sf<n>-s<seed>`, with `-r<events per day>`, `-h<days>`, `-g<out-of-order group>`,
+    * `-d<delayed share>x<delay sec>`, and `-t<tail share>` when they aren't the defaults
     */
   def fixtureId: String =
-    val rate = streamEventsPerDay.map(r => s"-r${r}").getOrElse("")
-    val h    =
+    def num(d: Double): String = java.math.BigDecimal.valueOf(d).stripTrailingZeros.toPlainString
+    val rate                   = streamEventsPerDay.map(r => s"-r${r}").getOrElse("")
+    val h                      =
       if horizonDays == CdpGen.DefaultHorizonDays then
         ""
       else
         s"-h${horizonDays}"
-    s"cdp-bench-sf${scaleText}-s${seed}${rate}${h}"
+    val g =
+      if outOfOrderGroup == 1 then
+        ""
+      else
+        s"-g${outOfOrderGroup}"
+    val d =
+      if delayedShare == CdpGen.DelayedShare && delaySec == CdpGen.DelaySec then
+        ""
+      else
+        s"-d${num(delayedShare)}x${delaySec}"
+    val t =
+      if tailShare == CdpGen.TailShare then
+        ""
+      else
+        s"-t${num(tailShare)}"
+    s"cdp-bench-sf${scaleText}-s${seed}${rate}${h}${g}${d}${t}"
 
   def originSec: Long  = CdpGen.Origin.toEpochSecond(ZoneOffset.UTC)
   def horizonSec: Long = horizonDays * 86400L
@@ -129,6 +160,10 @@ case class CdpGenParams(
   def withStreamEventsPerDay(n: Long): CdpGenParams = copy(streamEventsPerDay = Some(n))
   def noStreamEventsPerDay(): CdpGenParams          = copy(streamEventsPerDay = None)
   def withHorizonDays(days: Int): CdpGenParams      = copy(horizonDays = days)
+  def withOutOfOrderGroup(n: Int): CdpGenParams     = copy(outOfOrderGroup = n)
+  def withDelayedShare(p: Double): CdpGenParams     = copy(delayedShare = p)
+  def withDelaySec(sec: Long): CdpGenParams         = copy(delaySec = sec)
+  def withTailShare(p: Double): CdpGenParams        = copy(tailShare = p)
   def dataDirIn(root: String): java.nio.file.Path   = java
     .nio
     .file
@@ -233,7 +268,10 @@ class CdpGen(val params: CdpGenParams):
       amount: Option[Double],
       currency: String,
       eventSec: Long,
-      batchedAt: Long
+      batchedAt: Long,
+      // The device clock's offset: the recorded event time is eventSec + skewSec, capped at the
+      // first delivery
+      skewSec: Long = 0
   )
 
   /** A person before any activity: the first draws of the person's stream */
@@ -337,7 +375,24 @@ class CdpGen(val params: CdpGenParams):
     else
       -1L
 
+  /** Whether person `p` is a bot: its own stream decides, so others can ask */
+  private def isBot(p: Long): Boolean = CdpRandom.forKey(params.seed, 8, p).bernoulli(BotShare)
+
+  /** The clock offset of device `d` of person `p`: some mobile devices run fast or slow */
+  private def deviceSkew(p: Long, d: Int, dev: Device): Long =
+    if !dev.mobile then
+      0L
+    else
+      val r = CdpRandom.forKey(params.seed, 9, p * 4 + d)
+      if r.bernoulli(SkewedDeviceShare) then
+        StrictMath.rint(r.normal() * SkewSigmaSec).toLong
+      else
+        0L
+
   private def person(p: Long, out: Out, stats: CdpGenStats): Unit =
+    if isBot(p) then
+      bot(p, out, stats)
+      return
     val r = CdpRandom.forKey(params.seed, 1, p)
     // Identity conflicts and attribute updates draw from a second stream. Their outcomes still
     // change the activity stream's draws (logins add events), so a rate change moves the checksum
@@ -351,7 +406,15 @@ class CdpGen(val params: CdpGenParams):
     val deviceWeights = DeviceWeights.take(nDevices)
     val emailOptIn    = email != null && r.bernoulli(EmailOptInRate)
     val hasMobile     = devices.exists(_.mobile)
-    val pushOptIn     = known && hasMobile && r.bernoulli(PushOptInRate)
+    // People whose main device is an app opt in to push more often than web-first people
+    val pushOptIn =
+      known && hasMobile &&
+        r.bernoulli(
+          if devices.head.mobile then
+            PushOptInAppPrimary
+          else
+            PushOptInWebPrimary
+        )
     val signupChannel =
       if r.bernoulli(StoreSignupShare) then
         "store"
@@ -361,7 +424,7 @@ class CdpGen(val params: CdpGenParams):
     // Conflicts: a household's second person may log in on the first's main device and share its
     // email; a phone number may come from another person; junk values replace real ones
     val hh =
-      if known && p % 2 == 1 then
+      if known && p % 2 == 1 && !isBot(p - 1) then
         household(p / 2)
       else
         Household(false, false)
@@ -384,7 +447,7 @@ class CdpGen(val params: CdpGenParams):
     val recycled =
       if known then
         val q = recycledFrom(p)
-        if q >= 0 then
+        if q >= 0 && !isBot(q) then
           profileOf(q).phone
         else
           null
@@ -446,6 +509,8 @@ class CdpGen(val params: CdpGenParams):
           null
       )
     val gen              = Array.fill(nDevices)(0)
+    val skews            = devices.indices.map(d => deviceSkew(p, d, devices(d)))
+    lazy val sharedSkew  = deviceSkew(p - 1, 0, sharedDevice)
     val churned          = ArrayBuffer.empty[String]
     val raws             = ArrayBuffer.empty[Raw]
     var seq              = 0
@@ -474,6 +539,11 @@ class CdpGen(val params: CdpGenParams):
             dev.anonymousId
           else
             churnId(d, gen(d))
+        val skew =
+          if shared then
+            sharedSkew
+          else
+            skews(d)
         val session = s"s${pkey}-${k}"
         val batched =
           if dev.mobile && r.bernoulli(MobileBatchShare) then
@@ -495,7 +565,8 @@ class CdpGen(val params: CdpGenParams):
               amount,
               amount.map(_ => market.currency).orNull,
               t,
-              -1
+              -1,
+              skew
             )
           t += 5 + r.exp(MeanGapSec).toLong
         var cust: String = null
@@ -620,47 +691,10 @@ class CdpGen(val params: CdpGenParams):
           stats.addPush(opened)
         c += 7 * 86400L
     if known then
-      stats.addPushConsent(hasMobile, pushOptIn)
+      stats.addPushConsent(hasMobile, devices.head.mobile, pushOptIn)
 
-    // Arrivals: deliveries of each event; the first delivery decides snapshot or stream
-    var lastHistSession = Long.MinValue
-    var behavioural     = 0
-    var streamEvents    = 0
-    var identified      = false
-    raws.foreach { e =>
-      if e.customerId != null then
-        identified = true
-      val isSession = e.source != "email" && e.source != "push"
-      if isSession then
-        behavioural += 1
-        if e.eventSec < origin then
-          lastHistSession = math.max(lastHistSession, e.eventSec)
-      val ds            = deliveries(r, e)
-      def row(at: Long) = CdpEvent(
-        e.eventId,
-        e.anonymousId,
-        e.customerId,
-        e.sessionId,
-        e.source,
-        e.eventType,
-        e.productId,
-        e.amount,
-        e.currency,
-        e.eventSec,
-        at
-      )
-      if ds.head <= origin then
-        out.snapshot += row(ds.head)
-        stats.snapshotEvents += 1
-      else
-        streamEvents += 1
-        stats.addAccepted(e.eventSec, ds.head, e.batchedAt >= 0)
-      ds.foreach { at =>
-        if at > origin then
-          out.stream += row(at)
-          stats.addDelivery(at)
-      }
-    }
+    val arrived = arrive(r, raws.toIndexedSeq, out, stats)
+    import arrived.*
     stats.addPerson(behavioural, streamEvents > 0, raws.nonEmpty, identified, known)
 
     if known then
@@ -815,6 +849,148 @@ class CdpGen(val params: CdpGenParams):
 
   end updates
 
+  private case class Arrived(
+      behavioural: Int,
+      streamEvents: Int,
+      identified: Boolean,
+      lastHistSession: Long
+  )
+
+  /**
+    * Deliveries of a person's events: the first delivery decides snapshot or stream. With an
+    * out-of-order group above 1, the deliveries of each group of a session's events are shuffled
+    * among them, never before an event's own time
+    */
+  private def arrive(r: CdpRandom, raws: IndexedSeq[Raw], out: Out, stats: CdpGenStats): Arrived =
+    val dels = raws.map(deliveries(r, _)).toArray
+    val g    = params.outOfOrderGroup
+    if g > 1 then
+      var i = 0
+      while i < raws.size do
+        var j = i + 1
+        while j < raws.size && j - i < g && raws(j).sessionId == raws(i).sessionId do
+          j += 1
+        var k = j - 1
+        while k > i do
+          val m = i + r.nextInt(k - i + 1)
+          val t = dels(k)
+          dels(k) = dels(m)
+          dels(m) = t
+          k -= 1
+        (i until j).foreach { k =>
+          val shift = raws(k).eventSec + 1 - dels(k).head
+          if shift > 0 then
+            dels(k) = dels(k).map(_ + shift)
+        }
+        i = j
+    var lastHistSession = Long.MinValue
+    var behavioural     = 0
+    var streamEvents    = 0
+    var identified      = false
+    // The latest first delivery of the earlier events of each session, to count overtaking ones
+    val sessionLatest = scala.collection.mutable.HashMap.empty[String, Long]
+    raws
+      .indices
+      .foreach { i =>
+        val e  = raws(i)
+        val ds = dels(i)
+        if e.customerId != null then
+          identified = true
+        val isSession = e.source != "email" && e.source != "push"
+        if isSession then
+          behavioural += 1
+          if e.eventSec < origin then
+            lastHistSession = math.max(lastHistSession, e.eventSec)
+        val recorded      = math.min(e.eventSec + e.skewSec, ds.head)
+        def row(at: Long) = CdpEvent(
+          e.eventId,
+          e.anonymousId,
+          e.customerId,
+          e.sessionId,
+          e.source,
+          e.eventType,
+          e.productId,
+          e.amount,
+          e.currency,
+          recorded,
+          at
+        )
+        val overtakes = sessionLatest.get(e.sessionId).exists(ds.head < _)
+        sessionLatest(e.sessionId) = math.max(
+          sessionLatest.getOrElse(e.sessionId, ds.head),
+          ds.head
+        )
+        if ds.head <= origin then
+          out.snapshot += row(ds.head)
+          stats.snapshotEvents += 1
+        else
+          streamEvents += 1
+          stats.addAccepted(
+            e.eventSec,
+            recorded,
+            ds.head,
+            e.batchedAt >= 0,
+            overtakes,
+            e.skewSec != 0
+          )
+        ds.foreach { at =>
+          if at > origin then
+            out.stream += row(at)
+            stats.addDelivery(at)
+        }
+      }
+    Arrived(behavioural, streamEvents, identified, lastHistSession)
+
+  end arrive
+
+  /**
+    * A bot: one anonymous web device that crawls product pages around the clock, a session a day of
+    * regularly spaced views that never add to a cart
+    */
+  private def bot(p: Long, out: Out, stats: CdpGenStats): Unit =
+    val r = CdpRandom.forKey(params.seed, 8, p)
+    r.nextDouble() // the class draw of isBot
+    val pkey   = key(p)
+    val device = s"a-${key(p * 4)}"
+    val n      = r.poisson(BotSessionsPerDay * (HistoryDays + params.horizonDays))
+    val starts = Seq.fill(n)(histStart + r.nextLong(horizonEnd - histStart)).sorted
+    val raws   = ArrayBuffer.empty[Raw]
+    var seq    = 0
+    starts
+      .zipWithIndex
+      .foreach { (start, k) =>
+        val session = s"s${pkey}-${k}"
+        (0 to BotViewsPerSession).foreach { v =>
+          seq += 1
+          val (eventType, product) =
+            if v == 0 then
+              ("page_view", null)
+            else
+              ("product_view", s"sku-${1 + r.nextInt(Products)}")
+          raws +=
+            Raw(
+              s"e${pkey}-${seq}",
+              device,
+              null,
+              session,
+              "web",
+              eventType,
+              product,
+              None,
+              null,
+              start + v * BotGapSec,
+              -1
+            )
+        }
+      }
+    val arrived = arrive(r, raws.toIndexedSeq, out, stats)
+    stats.addPerson(arrived.behavioural, arrived.streamEvents > 0, raws.nonEmpty, false, false)
+    stats.addBot(arrived.behavioural)
+    out.identities += CdpIdentity("anonymous_id", device, s"P${p}")
+    stats.identityKeys += 1
+
+  end bot
+
   // Deliveries of one event, in time order: the first, then retries
   private def deliveries(r: CdpRandom, e: Raw): Seq[Long] =
     val first =
@@ -830,7 +1006,18 @@ class CdpGen(val params: CdpGenParams):
           else
             1800 + r.nextLong(3 * 3600L)
         e.eventSec + d
-    val firstAt = release(first, r)
+    // Occasionally delayed events, and a tail later than any policy window
+    val delayed =
+      if r.bernoulli(params.delayedShare) then
+        params.delaySec
+      else
+        0L
+    val tail =
+      if r.bernoulli(params.tailShare) then
+        TailMinSec + r.nextLong(TailSpanSec)
+      else
+        0L
+    val firstAt = release(first + delayed + tail, r)
     if r.bernoulli(RetryRate) then
       val retry = release(firstAt + 10 + r.exp(120.0).toLong, r)
       if r.bernoulli(SecondRetryRate) then
@@ -839,6 +1026,8 @@ class CdpGen(val params: CdpGenParams):
         Seq(firstAt, retry)
     else
       Seq(firstAt)
+
+  end deliveries
 
   // A time in [from, until) drawn with the daily and weekly cycle of the person's local time
   private def diurnal(r: CdpRandom, from: Long, until: Long, offsetSec: Int): Long =
@@ -960,15 +1149,16 @@ object CdpGen:
 
   // Messages
   val EmailOptInRate: Double       = 0.6
-  val PushOptInRate: Double        = 0.5
+  val PushOptInAppPrimary: Double  = 0.55 // people whose main device is an app
+  val PushOptInWebPrimary: Double  = 0.30 // people whose main device is the web
   val CampaignReach: Double        = 0.3
   val EmailOpenRate: Double        = 0.3563
   val EmailClickRate: Double       = 0.0262
   val EmailUnsubscribeRate: Double = 0.0022
   val PushOpenRate: Double         = 0.032
-  val EmailCampaignDow: Int        = 1  // Tuesday
-  val EmailCampaignHour: Int       = 15 // UTC
-  val PushCampaignDow: Int         = 3  // Thursday
+  val EmailCampaignDow: Int        = 1    // Tuesday
+  val EmailCampaignHour: Int       = 15   // UTC
+  val PushCampaignDow: Int         = 3    // Thursday
   val PushCampaignHour: Int        = 18
 
   // Arrivals (assumptions)
@@ -979,6 +1169,19 @@ object CdpGen:
   val RetryRate: Double           = 0.012
   val SecondRetryRate: Double     = 0.25
   val OutagesPerWeek: Double      = 3.0
+  val DelayedShare: Double        = 0.005
+  val DelaySec: Long              = 6 * 3600L
+  val TailShare: Double           = 0.001
+  val TailMinSec: Long            = 86400L
+  val TailSpanSec: Long           = 2 * 86400L
+  val SkewedDeviceShare: Double   = 0.05 // mobile devices whose clock is off
+  val SkewSigmaSec: Double        = 900.0
+
+  // Bots (assumptions): a small share of people crawl product pages
+  val BotShare: Double          = 0.001
+  val BotSessionsPerDay: Double = 1.0
+  val BotViewsPerSession: Int   = 5
+  val BotGapSec: Long           = 2
 
   // Local-hour weights of session starts, and the weekend uplift (assumptions)
   val HourWeights: IndexedSeq[Double] = IndexedSeq(

@@ -52,9 +52,9 @@ The clock isn't part of a dataset: the driver generates it from the run's origin
 
 The generator (`CdpGen`, test scope next to the harness) writes datasets of any scale in the same schema. Data folders are generated, never committed.
 
-- Generate: `WVLET_CDP_BENCH_SF=1 ./sbt "runnerJVM/testOnly *CdpBenchGenerate"` writes `target/cdp-bench-sf1/`, or `<root>/cdp-bench-sf1/` with `WVLET_CDP_BENCH_ROOT=<root>` (bench hosts). Without `WVLET_CDP_BENCH_SF` the class does nothing. Optional: `WVLET_CDP_BENCH_SEED` (default 1), `WVLET_CDP_BENCH_RATE` (behavioural events per day), `WVLET_CDP_BENCH_HORIZON_DAYS` (default 7).
+- Generate: `WVLET_CDP_BENCH_SF=1 ./sbt "runnerJVM/testOnly *CdpBenchGenerate"` writes `target/cdp-bench-sf1/`, or `<root>/cdp-bench-sf1/` with `WVLET_CDP_BENCH_ROOT=<root>` (bench hosts). Without `WVLET_CDP_BENCH_SF` the class does nothing. Optional: `WVLET_CDP_BENCH_SEED` (default 1), `WVLET_CDP_BENCH_RATE` (behavioural events per day), `WVLET_CDP_BENCH_HORIZON_DAYS` (default 7), and the lateness knobs `WVLET_CDP_BENCH_OOO_GROUP` (default 1), `WVLET_CDP_BENCH_DELAYED_SHARE` and `WVLET_CDP_BENCH_DELAY_SEC` (default 0.005 and 21600), and `WVLET_CDP_BENCH_TAIL_SHARE` (default 0.001).
 - Layout: `customers/`, `attribute_updates/`, `snapshot_events/`, `stream_events/`, and `truth/identities/`, each a folder of Parquet files (one per block of 10K people), plus `manifest.json`.
-- Fixture ID: `cdp-bench-sf<n>-s<seed>`, with `-r<events per day>` and `-h<days>` when those aren't the defaults. Until a first release the ID carries no generator version: `CdpGenTest` pins the row counts and checksum of the CI dataset, so a change to generated values updates them in the same PR. The harness refuses a folder whose manifest names another fixture, and a Parquet folder without a manifest.
+- Fixture ID: `cdp-bench-sf<n>-s<seed>`, with `-r<events per day>`, `-h<days>`, `-g<out-of-order group>`, `-d<delayed share>x<delay sec>`, and `-t<tail share>` when those aren't the defaults. Until a first release the ID carries no generator version: `CdpGenTest` pins the row counts and checksum of the CI dataset, so a change to generated values updates them in the same PR. The harness refuses a folder whose manifest names another fixture, and a Parquet folder without a manifest.
 - Manifest: the fixture ID and parameters, row counts, a SHA-256 checksum of all rows, the outage windows, observed statistics, and the target statistics with their sources.
 - Determinism: each person draws from a random stream seeded by (seed, person); outages and campaigns from streams seeded by the seed alone. A range of people generated alone equals the same range of a whole run, and values don't depend on the machine (SplitMix64, `StrictMath`).
 - Scale: sf1 is 1M people and about 10M historical events (7 behavioural events per person over 90 days, plus messages); sf10 and sf100 are proportional. The default arrival rate is the history's daily rate; it is a separate parameter, so a run can use a denser stream than the snapshot's scale.
@@ -70,6 +70,10 @@ The generator (`CdpGen`, test scope next to the harness) writes datasets of any 
 - Truth: a key belongs to the person who owns it: every device of a person (a household member may use one its owner never does), the cookies it churned to, the person's own email and phone, and both CRM accounts with their emails. A shared or recycled key keeps its first owner, and a junk value belongs to no one, so identity merges people and precision falls below 1.
 - Attribute updates: preference-center changes during the horizon (about 0.05 per customer per week, each toggling a consent or moving the lifecycle stage), an `email_opt_in = false` update with each unsubscribe in the horizon, a preference recorded at sign-up that arrives late and ties the CRM record's `created_at`, and two sources that record different stages in the same second. Most arrive within two minutes; 10% arrive 1–24 hours late, so some arrive after a newer update.
 - Arrivals: each delivery arrives at event time + a delay, never at a clock time. 90% of deliveries arrive within a minute, 9% within 30 minutes, and 1% within hours; 12% of mobile sessions upload as one batch 1–12 hours after the session. 1.2% of events are retried (a quarter of those twice). Three outage windows per week (20–120 minutes) hold deliveries back and release them in a burst after the window, which gives empty ticks and a backlog at small intervals. History events that arrive after the origin are late stream events.
+- Lateness knobs (G2): 0.5% of events are held back a further 6 hours (`delayed_share`, `delay_sec`), and 0.1% arrive one to three days late, later than any policy window (`tail_share`). With an out-of-order group above 1, the deliveries of each group of a session's events are shuffled among them, never before an event's own time.
+- Device clocks: 5% of mobile devices run fast or slow (normal, sigma 15 minutes). The recorded `event_time` carries the offset, capped at the first delivery as collectors do; delays and arrivals follow the true time.
+- Bots: 0.1% of people are crawlers, one anonymous web device with a session a day around the clock of six views 2 seconds apart, never a cart. They don't count in the funnel statistics.
+- Correlated attributes: market fixes country, time zone, and currency; lifecycle follows history activity; push opt-in is 55% for people whose main device is an app and 30% for web-first people.
 - Horizon: 7 days from Monday 2026-03-02 00:00 UTC by default; the snapshot holds the 90 days before it, already sealed.
 
 ### Targets
@@ -83,7 +87,7 @@ The manifest lists each target with its tolerance and source; `CdpGenTest` check
 | Checkouts that purchase | 46% | Littledata: 46% median checkout completion |
 | Session conversion | 2.1% | Littledata (1.4% median), Dynamic Yield (2.9%) |
 | Email open / click / unsubscribe per send | 35.6% / 2.6% / 0.22% | [Mailchimp benchmarks](https://mailchimp.com/resources/email-marketing-benchmarks/), all industries |
-| Push opt-in / direct open | 50% / 3.2% | [Airship 2025 benchmarks](https://growth.airship.com/rs/313-QPJ-195/images/Airship-2025-Push-Notification-Benchmarks-EN.pdf): medians 49–60% and 3.1–3.4% |
+| Push opt-in / direct open | 50% (55% app-first, 30% web-first) / 3.2% | [Airship 2025 benchmarks](https://growth.airship.com/rs/313-QPJ-195/images/Airship-2025-Push-Notification-Benchmarks-EN.pdf): medians 49–60% and 3.1–3.4% |
 | Known customers, email opt-in | 70%, 60% | assumption |
 | Anonymous-only active people | 25% | assumption |
 | Snapshot events per person | 10 | the sf1 scale (10M events) |
@@ -94,6 +98,7 @@ The manifest lists each target with its tolerance and source; `CdpGenTest` check
 | Junk CRM emails / phones | 0.5% / 1% | assumption |
 | Cookie churns per web device per month | 1 | assumption |
 | Attribute updates per customer per week, late (over an hour) | 0.065, 16% | assumption |
+| Events over a day late, from a skewed clock, from bots | 0.1%, 2.5%, 5% | assumption |
 
 ## Run parameters
 
