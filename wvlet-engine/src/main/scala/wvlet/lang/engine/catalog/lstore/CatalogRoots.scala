@@ -205,7 +205,8 @@ object CatalogRoots extends LogSupport:
       storage: LogStorage,
       database: LogStorage,
       maxSeq: Long,
-      unmarked: Boolean = true
+      unmarked: Boolean = true,
+      readAll: Option[Seq[String] => Seq[Option[Array[Byte]]]] = None
   ): Option[(CatalogRoot, Option[LoadedState])] =
     val load = (r: CatalogRoot) => r.full.map(CatalogSegments.load(_, database))
     // Only for the latest root: below a bound, the hint may name an older root than the bound's
@@ -215,7 +216,7 @@ object CatalogRoots extends LogSupport:
         None
       case Some(seq) if seq > 0 =>
         readAt(storage, database, seq)(load)
-          .filter((r, _) => followed(storage, r, unmarked))
+          .filter((r, _) => followed(storage, r, unmarked, readAll))
           .orElse(readWith(storage, database, maxSeq)(load))
       case _ =>
         readWith(storage, database, maxSeq)(load)
@@ -227,9 +228,14 @@ object CatalogRoots extends LogSupport:
     * may have been truncated without marks (`unmarked`) and has none holds them when the batch
     * after `r` is there
     */
-  private def followed(storage: LogStorage, r: CatalogRoot, unmarked: Boolean): Boolean =
+  private def followed(
+      storage: LogStorage,
+      r: CatalogRoot,
+      unmarked: Boolean,
+      readAll: Option[Seq[String] => Seq[Option[Array[Byte]]]]
+  ): Boolean =
     r.full.exists(f => System.currentTimeMillis() - f.timeMillis < LogStorage.GraceMillis / 2) || {
-      val marks = LogTruncationMarks.readAfter(storage, LogTruncationMarks.Empty)
+      val marks = LogTruncationMarks.readAfter(storage, LogTruncationMarks.Empty, readAll)
       if marks.count > 0 || !unmarked then
         !marks.deleted(r.seq + 1)
       else

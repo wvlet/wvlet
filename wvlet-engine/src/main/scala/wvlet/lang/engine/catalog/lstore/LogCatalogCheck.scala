@@ -550,9 +550,13 @@ end LogCatalogCheck
   * root at `maxSeq` replays nothing
   */
 private class LogUpTo(base: LogStorage, maxSeq: Long) extends LogStorage:
+  // Truncation marks are hidden too: a later truncation's horizon may be above `maxSeq`, so a
+  // reader at `maxSeq` tells its head by the listing, which hides the later batches
   private def hidden(path: String): Boolean =
     val i = path.lastIndexOf("log/")
-    if i < 0 || i > 0 && path(i - 1) != '/' then
+    if path.startsWith("truncation/") || path.contains("/truncation/") then
+      true
+    else if i < 0 || i > 0 && path(i - 1) != '/' then
       false
     else
       val log = path.substring(i)

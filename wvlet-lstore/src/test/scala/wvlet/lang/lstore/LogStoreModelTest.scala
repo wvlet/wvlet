@@ -251,6 +251,38 @@ class LogStoreModelTest extends UniTest:
     lists shouldBe 0
   }
 
+  test("should read a truncation mark back when its put reports no create") {
+    val mem = newStorage()
+    // An object store may report a conflict for a put that landed, or for one that didn't
+    var outcomes = List(true, false)
+    val flaky    =
+      new LogStorage:
+        override def read(path: String)                                      = mem.read(path)
+        override def put(path: String, b: Array[Byte]): Unit                 = mem.put(path, b)
+        override def delete(path: String): Unit                              = mem.delete(path)
+        override def list(prefix: String, after: Option[String], limit: Int) = mem.list(
+          prefix,
+          after,
+          limit
+        )
+        override def putIfAbsent(path: String, b: Array[Byte]) =
+          outcomes match
+            case landed :: rest =>
+              outcomes = rest
+              if landed then
+                mem.putIfAbsent(path, b)
+              false
+            case Nil =>
+              mem.putIfAbsent(path, b)
+    LogTruncationMarks.put(flaky, 5) shouldBe 1
+    LogTruncationMarks.put(flaky, 9) shouldBe 2
+    LogTruncationMarks.readAfter(mem, LogTruncationMarks.Empty) shouldBe
+      LogTruncationMarks.Seen(2, 9)
+    mem.put(LogTruncationMarks.path(3), "99999999999999999999".getBytes("US-ASCII"))
+    intercept[WvletLangException](LogTruncationMarks.readAfter(mem, LogTruncationMarks.Empty))
+      .statusCode shouldBe StatusCode.CORRUPTED_LOG_RECORD
+  }
+
   test("should validate a transaction against the earlier ones of its batch") {
     val n = Node(newStorage())
     val r = n

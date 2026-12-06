@@ -60,18 +60,36 @@ object LogTruncationMarks:
     result
 
   /**
-    * Puts the next mark, for horizon `horizon`, after the marks `seen` covers; returns its number
+    * Puts the next mark, for horizon `horizon`, after the marks `seen` covers; returns its number.
+    * A put that reports no create is read back, as an object store may report a conflict for a put
+    * that landed or for none at all: the next number is taken only once this one holds another mark
     */
   def put(storage: LogStorage, horizon: Long, seen: Seen = Empty): Long =
-    var n = readAfter(storage, seen).count + 1
-    while !storage.putIfAbsent(path(n), horizon.toString.getBytes("US-ASCII")) do
-      n += 1
+    val bytes = horizon.toString.getBytes("US-ASCII")
+    var n     = readAfter(storage, seen).count + 1
+    var done  = false
+    while !done do
+      if storage.putIfAbsent(path(n), bytes) then
+        done = true
+      else
+        storage.read(path(n)) match
+          case Some(b) if java.util.Arrays.equals(b, bytes) =>
+            done = true
+          case Some(_) =>
+            n += 1
+          case None =>
+            ()
     n
 
   private def decode(bytes: Array[Byte], n: Long): Long =
     val s = String(bytes, "US-ASCII").trim
-    if s.isEmpty || s.length > 19 || !s.forall(_.isDigit) then
-      throw StatusCode.CORRUPTED_LOG_RECORD.newException(s"Truncation mark ${n} is invalid: '${s}'")
-    s.toLong
+    Option
+      .when(s.nonEmpty && s.forall(_.isDigit))(s)
+      .flatMap(_.toLongOption)
+      .getOrElse(
+        throw StatusCode
+          .CORRUPTED_LOG_RECORD
+          .newException(s"Truncation mark ${n} is invalid: '${s}'")
+      )
 
 end LogTruncationMarks

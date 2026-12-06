@@ -71,12 +71,15 @@ class LogCatalog private (
   private[lstore] val relations = CatalogRelations(StoredPartitionSets(database))
   private val applier           = CatalogApplier(relations)
   private val state             = LogState(applier)
-  private val follower          = Follower(
+  // Reads several paths of this branch in parallel
+  private val readAll: Option[Seq[String] => Seq[Option[Array[Byte]]]] = Some(paths =>
+    TaskRunner.inParallel(TaskRunner.default, paths.size)(i => storage.read(paths(i)))
+  )
+
+  private val follower = Follower(
     storage,
     state,
-    Some(paths =>
-      TaskRunner.inParallel(TaskRunner.default, paths.size)(i => storage.read(paths(i)))
-    ),
+    readAll,
     unmarked = () => LogCatalog.unmarked(checked)
   )
 
@@ -91,7 +94,7 @@ class LogCatalog private (
   // Adopt the latest root before replaying, so replay keeps no statistics the root holds. A full
   // root also gives the state of every relation at its seq, so only later batches are replayed
   CatalogRoots
-    .readFull(storage, database, maxRootSeq, LogCatalog.unmarked(checked))
+    .readFull(storage, database, maxRootSeq, LogCatalog.unmarked(checked), readAll)
     .foreach { (r, loaded) =>
       loaded.foreach { l =>
         state.adopt(r.seq, l.state.timeMillis) {
