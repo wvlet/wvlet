@@ -31,15 +31,18 @@ import java.util.concurrent.ConcurrentLinkedQueue
 import scala.jdk.CollectionConverters.*
 
 /**
-  * Commit latency, group-commit throughput, open time as the log grows, and expiry and garbage
-  * collection time of a database on an object store. Runs only with the marker file
-  * `target/lstore-object-probe`, whose `key=value` lines choose the store:
+  * Request latency, commit latency, group-commit throughput, contention between independent
+  * writers, open time as the log grows, and expiry and garbage collection time of a database on an
+  * object store. Runs only with the marker file `target/lstore-object-probe`, whose `key=value`
+  * lines choose the store:
   *   - `store=memory` with `latency=put:25,get:15,...` (milliseconds per request name of
   *     [[MemoryObjectStore]]): an in-memory store with injected latency
   *   - `store=s3://bucket/prefix` (or `gs://`, `az://`), with `profile` and `region` for S3: a real
   *     bucket; each run writes under a new folder of the prefix and deletes it at the end
   *   - `commits` (per client, default 50), `clients` (default `1,8,64`), `logs` (default
-  *     `100,1000`)
+  *     `100,1000`), `writers` (threads building each log, default 16; 1 makes one batch per
+  *     commit), `catalogs` (independent catalogs racing on one log, as separate processes would,
+  *     default `4,16`)
   *
   * Writes the numbers to `target/lstore-object-probe.txt`
   */
@@ -131,6 +134,26 @@ class ObjectStoreProbeTest extends UniTest:
         case _ =>
           (body, "")
 
+    // The latency of each request kind, so the steps below read as round trips
+    locally {
+      val s                              = storage("requests")
+      val n                              = 20
+      val payload                        = Array.fill[Byte](1024)(1)
+      def p50(body: Int => Unit): Double =
+        val ts = (0 until n).map(i => timed(body(i))._2).sorted
+        ts(n / 2)
+      val put   = p50(i => s.put(s"r/p${i}", payload))
+      val cput  = p50(i => s.putIfAbsent(s"r/c${i}", payload))
+      val taken = p50(i => s.putIfAbsent(s"r/c${i}", payload))
+      val get   = p50(i => s.read(s"r/p${i}"))
+      val head  = p50(i => s.info(s"r/p${i}"))
+      val list  = p50(_ => s.list("r/", limit = Int.MaxValue))
+      val del   = p50(i => s.delete(s"r/p${i}"))
+      out ++= f"request p50 (ms, 1 KB): put ${put}%.1f, conditional put ${cput}%.1f " +
+        f"(taken ${taken}%.1f), get ${get}%.1f, head ${head}%.1f, list ${list}%.1f, " +
+        f"delete ${del}%.1f\n"
+    }
+
     // Commit latency and throughput: each client appends one file per commit to its own table
     for n <- clients do
       val c      = LogCatalog.create(storage(s"commit-${n}"))
@@ -162,6 +185,45 @@ class ObjectStoreProbeTest extends UniTest:
       out ++= f"commit clients ${n}%3d: ${sorted.size}%5d commits in ${batches}%5d batches, " +
         f"p50 ${percentile(sorted, 0.5)}%7.1f ms p99 ${percentile(sorted, 0.99)}%7.1f ms, " +
         f"${sorted.size / (elapsed / 1000)}%8.1f commits/s\n"
+    end for
+
+    // Contention: independent catalogs (one committer each, as separate processes) append to one
+    // table, so their puts race on the same log/<seq>; no commit may be lost
+    for k <- ints("catalogs", "4,16") do
+      val s = storage(s"race-${k}")
+      locally {
+        val c = LogCatalog.create(s)
+        c.commit(Seq(CreateTable("t", (0 until 5).map(j => ColumnDef(s"c${j}", "long")))))
+      }
+      val catalogs  = (0 until k).map(_ => LogCatalog.open(s))
+      val t         = catalogs.head.latest.tableId("t").get
+      val latencies = ConcurrentLinkedQueue[Long]()
+      val start     = System.nanoTime()
+      val threads   = catalogs
+        .zipWithIndex
+        .map { (c, w) =>
+          Thread(() =>
+            for i <- 1 to commits do
+              val f  = DataFile(s"data/t/w${w}-f${i}.parquet", 10, 1000, stats(i))
+              val t0 = System.nanoTime()
+              c.commit(Seq(AddFiles(t, 1, Seq(f)))) match
+                case CommitResult.Committed(_) =>
+                  latencies.add(System.nanoTime() - t0)
+                case other =>
+                  throw IllegalStateException(s"commit failed: ${other}")
+          )
+        }
+      threads.foreach(_.start())
+      threads.foreach(_.join())
+      val elapsed = millis(System.nanoTime() - start)
+      val sorted  = latencies.asScala.toIndexedSeq.sorted
+      val files   = LogCatalog.open(s).latest.files(t).size
+      if files != k * commits then
+        throw IllegalStateException(s"${k} catalogs committed ${k * commits} files, found ${files}")
+      out ++= f"race catalogs ${k}%3d: ${sorted.size}%5d commits, " +
+        f"${catalogs.map(_.lostRaces).sum}%5d lost races, " +
+        f"p50 ${percentile(sorted, 0.5)}%7.1f ms p99 ${percentile(sorted, 0.99)}%7.1f ms, " +
+        f"${sorted.size / (elapsed / 1000)}%8.1f commits/s, ${files} files after replay\n"
     end for
 
     // Open time as the log grows: replay, from a full root with 10 batches after it, and after
