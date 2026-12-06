@@ -1,0 +1,140 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.engine.catalog.lstore
+
+import wvlet.lang.engine.catalog.lstore.CatalogOp.SetHorizon
+import wvlet.lang.lstore.LogBranch
+import wvlet.lang.lstore.LogBranches
+import wvlet.lang.lstore.LogStorage
+import wvlet.lang.lstore.RowVersion
+
+/**
+  * Log truncation (`design/lstore-format.md`, Log truncation): per branch, commits a horizon at or
+  * below every floor that reads the branch's log, makes sure a full root at or above it exists for
+  * the branch and every branch that reads its log, then deletes the branch's own batches below the
+  * horizon that are older than the grace period. `log/<horizon>` and later batches stay, so the log
+  * is never empty and its oldest batch shows where it starts.
+  */
+object CatalogTruncation:
+
+  /**
+    * Truncates the log of every branch of the database of `c` at time `now`; returns the batches
+    * deleted. `record` holds the floors the expiry pass just wrote
+    */
+  def truncate(
+      c: LogCatalog,
+      record: RetentionRecord,
+      now: Long,
+      graceMillis: Long = CatalogOrphans.DefaultGraceMillis
+  ): Int =
+    val catalogs = CatalogExpiry.branchesOf(c)
+    val byName   = catalogs.map(b => b.branch -> b).toMap
+    val branches = LogBranches.list(c.database)
+    catalogs
+      .map { b =>
+        val readers = descendants(b.branch, branches).flatMap((d, cap) =>
+          byName.get(d.name).map(_ -> cap)
+        )
+        truncateBranch(b, readers, record, now - graceMillis)
+      }
+      .sum
+
+  /**
+    * The branches that read the log of `branch`, each with the last version of it they read: the
+    * least fork on the way up to it
+    */
+  private def descendants(branch: String, all: Seq[LogBranch]): Seq[(LogBranch, Long)] =
+    val byName = all.map(b => b.name -> b).toMap
+    // The fork into `branch` of `b`'s chain, if it reaches `branch`
+    def capOf(b: LogBranch, cap: Long, depth: Int): Option[Long] =
+      if depth > all.size then
+        None
+      else if b.parent == branch then
+        Some(cap min b.forkSeq)
+      else
+        byName
+          .get(b.parent)
+          .filter(_.id == b.parentId)
+          .flatMap(p => capOf(p, cap min b.forkSeq, depth + 1))
+    all.flatMap(b => capOf(b, Long.MaxValue, 0).map(b -> _))
+
+  /** The highest horizon branch `b` may commit: no read of its log that may still start is below */
+  private[lstore] def horizonFor(
+      b: LogCatalog,
+      readers: Seq[(LogCatalog, Long)],
+      record: RetentionRecord,
+      head: Long
+  ): Long =
+    def floors(x: LogCatalog): Seq[Long] =
+      val f = record.floorOf(x.retentionKey)
+      f.floor +: f.tables.values.toSeq
+    // A reader's snapshots and clones read the parent's past too, at versions its own commit rule
+    // checked against its own horizon. Those it inherited are the parent's own pins
+    def pins(x: LogCatalog, cap: Long): Seq[Long] =
+      def own[R](v: RowVersion[R]) = v.isOpen && v.addedSeq > cap
+      x.relations.snapshots.entries.flatMap(_._2.filter(own).map(_.row.seq)).toSeq ++
+        x.relations.tables.entries.flatMap(_._2.filter(own).flatMap(_.row.forkSeq)).toSeq
+    val caps = floors(b) ++ readers.flatMap((r, cap) => (cap +: floors(r)) ++ pins(r, cap))
+    (caps :+ head).min.max(0L)
+
+  private def truncateBranch(
+      b: LogCatalog,
+      readers: Seq[(LogCatalog, Long)],
+      record: RetentionRecord,
+      cutoff: Long
+  ): Int =
+    val head   = b.head
+    val h      = horizonFor(b, readers, record, head)
+    val branch = LogBranches.read(b.database, b.branch)
+    // Batches up to the fork are the parent's
+    val fork   = branch.fold(0L)(_.forkSeq)
+    val prefix = branch.fold("")(br => LogBranches.folder(br.name, br.id))
+    // The branch's own batches older than the grace period, oldest first. Batches are put in seq
+    // order, so the first young one ends the run
+    val aged = b
+      .database
+      .list(prefix + "log/", limit = Int.MaxValue)
+      .filter(p => LogStorage.isLogPath(p.stripPrefix(prefix)))
+      .map(p => (LogStorage.seqOf(p.stripPrefix(prefix)), p))
+      .filter(_._1 > fork)
+      .sortBy(_._1)
+      .to(LazyList)
+      .takeWhile((_, p) => b.database.info(p).exists(_.modifiedMillis < cutoff))
+    def deletable(upTo: Long): Seq[String] = aged.takeWhile(_._1 < upTo).map(_._2).toList
+    // A horizon is committed only when it lets some batch go. A conflict means another process
+    // moved it first, which the horizon read below tells
+    if h > b.latest.horizon && deletable(h).nonEmpty then
+      b.commit(Seq(SetHorizon(h)), author = "wvlet-expire")
+    val horizon = b.latest.horizon
+    val gone    = deletable(horizon)
+    if gone.isEmpty || !hasRoot(b, horizon) || readers.exists((r, _) => !hasRoot(r, horizon - 1))
+    then
+      0
+    else
+      b.database.deleteAll(gone)
+      gone.size
+
+  end truncateBranch
+
+  // Whether a valid full root at or above `seq` covers branch `b`, writing one at its head if not
+  private def hasRoot(b: LogCatalog, seq: Long): Boolean =
+    def found = CatalogRoots
+      .readFull(b.storage, b.database, Long.MaxValue)
+      .exists((r, loaded) => r.seq >= seq && loaded.isDefined)
+    found || {
+      b.compact()
+      found
+    }
+
+end CatalogTruncation

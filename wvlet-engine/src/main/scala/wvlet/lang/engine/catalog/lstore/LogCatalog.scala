@@ -252,18 +252,20 @@ class LogCatalog private (
       relations.root
     else
       // The hash reads the previous root, if any, which gives the same reads as the new one
-      val hash = Option.when(stateHash)(CatalogStateHash.of(CatalogView(relations, seq)))
-      val full = CatalogSegments.build(
+      val hash    = Option.when(stateHash)(CatalogStateHash.of(CatalogView(relations, seq)))
+      val pruning = RootPruning.of(relations, seq)
+      val full    = CatalogSegments.build(
         relations,
         seq,
         relations.root,
         time,
         revision,
         retired,
-        database
+        database,
+        pruning
       )
       val built = CatalogRoots
-        .build(relations, relations.root, seq, database)
+        .build(relations, relations.root, seq, database, pruning)
         .copy(stateHash = hash, full = Some(full))
       val root =
         if storage.putIfAbsent(LogStorage.rootPath(seq), CatalogRoots.encode(built)) then

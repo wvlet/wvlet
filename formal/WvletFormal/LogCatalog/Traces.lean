@@ -38,6 +38,10 @@ of column 0 the run gives it; for each step the fixture gives whether it is acce
 files and their rows. `partitionSetPruning` lists `mayMatch` of a pointer over two
 files (`PartitionSets.pointerFile`, proved never to skip a pointer holding a matching row) for each pair
 of the pruning grid's statistics and each range on column 0.
+
+`horizon` lists, for horizons 0 to 5, pinned versions (none, a snapshot at 1, snapshots at 2 and 4),
+and past reads at versions 1 to 5, whether the horizon commit rule accepts the read
+(`Horizon.pastOk`, which `validate_root` proves makes validation the same on a pruned root).
 -/
 import WvletFormal.LogCatalog.Commit
 import WvletFormal.LogCatalog.Pruning
@@ -46,6 +50,7 @@ import WvletFormal.LogCatalog.Roots
 import WvletFormal.LogCatalog.Expiry
 import WvletFormal.LogCatalog.Schema
 import WvletFormal.LogCatalog.Rewrite
+import WvletFormal.LogCatalog.Horizon
 
 namespace Wvlet.LogCatalog.Traces
 
@@ -419,6 +424,16 @@ def rewriteGenerated : List (String × List ROp) :=
     [(s!"generated rewrite {i}, then delete {j}", base ++ [.rewrite srcs fs, d]),
       (s!"generated delete {j}, then rewrite {i}", base ++ [d, .rewrite srcs fs])]
 
+/-- Horizons, pinned versions, and past reads of the horizon commit rule (`Horizon.pastOk`). -/
+def horizonCases : List (Nat × List Nat × Nat) :=
+  (List.range 6).flatMap fun h => [[], [1], [2, 4]].flatMap fun pins =>
+    (List.range 5).map fun n => (h, pins, n + 1)
+
+def horizonJson : Nat × List Nat × Nat → String
+  | (h, pins, n) =>
+    jobj [("horizon", toString h), ("pins", jarr (pins.map toString)), ("seq", toString n),
+      ("ok", toString (Horizon.pastOk h pins n))]
+
 /-- The fixture document. -/
 def fixture : String :=
   let cases := (scenarios ++ generated).map fun (n, b) => caseJson n b
@@ -437,7 +452,9 @@ def fixture : String :=
       "    " ++ schemaCaseJson n steps) ++ "\n  ],\n" ++
   "  \"rewriteRuns\": [\n" ++
     ",\n".intercalate ((rewriteScenarios ++ rewriteGenerated).map fun (n, ops) =>
-      "    " ++ rewriteCaseJson n ops) ++ "\n  ]\n" ++
+      "    " ++ rewriteCaseJson n ops) ++ "\n  ],\n" ++
+  "  \"horizon\": [\n" ++
+    ",\n".intercalate (horizonCases.map fun c => "    " ++ horizonJson c) ++ "\n  ]\n" ++
   "}\n"
 
 end Wvlet.LogCatalog.Traces

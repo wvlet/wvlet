@@ -36,6 +36,7 @@ private[lstore] trait CatalogStore extends CatalogReader:
   def retireSet(id: LogId, pointer: LogId): Unit
   def setSnapshot(name: String, row: SnapshotRow): Unit
   def addCommit(txId: String, row: CommitRow): Unit
+  def setHorizon(h: Long): Unit
 
 /** Writes the relations at `seq` while the applier replays its batch; reads see those writes */
 private class RelationStore(relations: CatalogRelations, seq: Long)
@@ -94,6 +95,10 @@ private class RelationStore(relations: CatalogRelations, seq: Long)
     .commits
     .upsert(txId, row, seq)
 
+  override def setHorizon(h: Long): Unit = relations
+    .horizons
+    .upsert(CatalogRelations.horizonKey, h, seq)
+
 end RelationStore
 
 /**
@@ -111,6 +116,7 @@ private class Overlay(base: CatalogView) extends CatalogStore:
   private var retired   = Set.empty[(LogId, LogId)]
   private var snapshots = Map.empty[String, SnapshotRow]
   private var txIds     = Set.empty[String]
+  private var horizon_  = Option.empty[Long]
 
   def fork(): Overlay =
     val o = Overlay(base)
@@ -124,6 +130,7 @@ private class Overlay(base: CatalogView) extends CatalogStore:
     o.retired = retired
     o.snapshots = snapshots
     o.txIds = txIds
+    o.horizon_ = horizon_
     o
 
   override def tableId(name: String): Option[LogId] = names.getOrElse(name, base.tableId(name))
@@ -178,8 +185,14 @@ private class Overlay(base: CatalogView) extends CatalogStore:
     .get(name)
     .orElse(base.snapshot(name))
 
-  override def committed(txId: String): Boolean = txIds.contains(txId) || base.committed(txId)
-  override def past(seq: Long): CatalogView     = base.past(seq)
+  override def committed(txId: String): Boolean =
+    txIds.contains(txId) || base.commit(txId).exists(_.seq >= horizon)
+
+  override def pinned(at: Long): Boolean = snapshots.values.exists(_.seq == at) || base.pinned(at)
+
+  override def horizon: Long                = horizon_.getOrElse(base.horizon)
+  override def setHorizon(h: Long): Unit    = horizon_ = Some(h)
+  override def past(seq: Long): CatalogView = base.past(seq)
 
   override def setName(name: String, id: Option[LogId]): Unit    = names += name     -> id
   override def setTable(id: LogId, row: Option[TableRow]): Unit  = tables += id      -> row
@@ -457,6 +470,13 @@ object CatalogSemantics:
       .orElse(store.ownSets(id, f.opId).nextOption().filter(_._1 == f.opId).flatMap(_._2.since))
       .getOrElse(f.seq)
 
+    // The horizon commit rule (`WvletFormal/LogCatalog/Horizon.lean`, `pastOk`)
+    def readable(at: Long): Either[String, Unit] = Either.cond(
+      store.readable(at),
+      (),
+      s"seq ${at} is below the log's horizon ${store.horizon}"
+    )
+
     def free(name: String): Either[String, Unit] =
       if name.isEmpty then
         Left("the name is empty")
@@ -635,6 +655,7 @@ object CatalogSemantics:
             _ <- Either.cond(name.nonEmpty, (), "the name is empty")
             _ <- store.snapshot(name).map(_ => s"snapshot '${name}' exists").toLeft(())
             _ <- Either.cond(at >= 0 && at < seq, (), s"seq ${at} isn't committed")
+            _ <- readable(at)
             _ <-
               t match
                 case Some(id) if id.isRelative || store.past(at).table(id).isEmpty =>
@@ -646,6 +667,7 @@ object CatalogSemantics:
           for
             _ <- free(name)
             _ <- Either.cond(forkSeq >= 1 && forkSeq < seq, (), s"seq ${forkSeq} isn't committed")
+            _ <- readable(forkSeq)
             p <- Option
               .when(!parent.isRelative)(store.past(forkSeq).table(parent))
               .flatten
@@ -683,8 +705,14 @@ object CatalogSemantics:
           for
             id <- resolve(t)
             _  <- Either.cond(at >= 1 && at < seq, (), s"seq ${at} isn't committed")
+            _  <- readable(at)
             p  <- store.past(at).table(id).toRight(s"table ${id} doesn't exist at seq ${at}")
             cur = store.table(id)
+            _ <-
+              if cur.isDefined then
+                Right(())
+              else
+                store.change(id).fold(Right(()))(c => readable(c.lastChangeSeq - 1))
             _ <-
               if cur.exists(_.name == name) then
                 Right(())
@@ -715,6 +743,15 @@ object CatalogSemantics:
               )
             )
             touch(id, files = false)
+        case SetHorizon(h) =>
+          for
+            _ <- Either.cond(
+              h >= store.horizon,
+              (),
+              s"the horizon can't move back from ${store.horizon} to ${h}"
+            )
+            _ <- Either.cond(h < seq, (), s"seq ${h} isn't committed")
+          yield store.setHorizon(h)
     result.left.toOption
 
   end applyOp

@@ -44,6 +44,12 @@ object LogFeature:
   /** The `RewriteFiles` operation (tag 13) of `call rewrite_files()` */
   val RewriteFiles: LogFeature = LogFeature("rewrite_files", reader = true)
 
+  /**
+    * The `SetHorizon` operation (tag 14), after which log batches below the horizon may be deleted:
+    * a build without it would read the rest of the log as the whole history
+    */
+  val LogTruncation: LogFeature = LogFeature("log_truncation", reader = true)
+
   def isValidName(name: String): Boolean =
     name.nonEmpty && name.forall(c => c.isLetterOrDigit && c < 128 || c == '_')
 
@@ -141,7 +147,12 @@ object LogProtocol:
 
   /** What this build supports */
   val current: Support = Support(
-    known = Set(LogFeature.RestoreTable, LogFeature.ColumnIds, LogFeature.RewriteFiles),
+    known = Set(
+      LogFeature.RestoreTable,
+      LogFeature.ColumnIds,
+      LogFeature.RewriteFiles,
+      LogFeature.LogTruncation
+    ),
     requiredBy =
       tx => tx.operations.flatMap(CatalogCodec.featureOf).toSet ++ CatalogCodec.requiredFeatures(tx)
   )

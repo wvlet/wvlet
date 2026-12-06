@@ -129,10 +129,17 @@ object LogCatalogCheck:
     val records  = mutable.HashSet.empty[String]
     val branches = LogBranches.Main +: LogBranches.list(database).map(_.name)
 
+    // A truncated log starts at its horizon, after a root
+    val truncated =
+      try
+        LogProtocol.read(database).lists(Set(LogFeature.LogTruncation))
+      catch
+        case NonFatal(_) =>
+          false
     val checked = branches.map { name =>
       val storage = LogBranches.storage(database, name)
-      val logOk   = checkLog(storage, name, issues, files, sets, records)
-      checkBranch(database, storage, name, logOk, issues)
+      val first   = checkLog(storage, name, truncated, issues, files, sets, records)
+      checkBranch(database, storage, name, first, issues, files, sets)
     }
     val expired = expiredPaths(database, branches)
     sets
@@ -204,19 +211,31 @@ object LogCatalogCheck:
       case _ =>
         None
 
-  // Reads every log record of the branch, collecting the files and partition sets they name; false
-  // when a record can't be read
+  // Reads every log record of the branch, collecting the files and partition sets they name; the
+  // first seq, or None when a record can't be read. A truncated log may start after seq 1
   private def checkLog(
       storage: LogStorage,
       branch: String,
+      truncated: Boolean,
       issues: mutable.Builder[CheckIssue, Seq[CheckIssue]],
       files: mutable.Map[String, DataFile],
       sets: mutable.Map[String, (PartitionSet, Int)],
       records: mutable.Set[String]
-  ): Boolean =
+  ): Option[Long] =
     val paths = listAll(storage, "log/")
     var ok    = true
-    var prev  = 0L
+    val first = paths
+      .headOption
+      .flatMap(p =>
+        try
+          Some(LogStorage.seqOf(p))
+        catch
+          case NonFatal(_) =>
+            None
+      )
+      .filter(_ => truncated)
+      .getOrElse(1L)
+    var prev = first - 1
     paths.foreach { path =>
       val seq =
         try
@@ -261,38 +280,96 @@ object LogCatalogCheck:
             issues += CheckIssue("log", path, s"on branch ${branch}: ${e.getMessage}")
       end if
     }
-    ok
+    Option.when(ok)(first)
 
   end checkLog
 
-  // Replays the branch without roots for its state hash, then checks each root against it
+  // Replays the branch without roots for its state hash, or from its oldest usable root when the
+  // log is truncated, then checks each later root against it
   private def checkBranch(
       database: LogStorage,
       storage: LogStorage,
       branch: String,
-      logOk: Boolean,
-      issues: mutable.Builder[CheckIssue, Seq[CheckIssue]]
+      first: Option[Long],
+      issues: mutable.Builder[CheckIssue, Seq[CheckIssue]],
+      files: mutable.Map[String, DataFile],
+      sets: mutable.Map[String, (PartitionSet, Int)]
   ): BranchCheck =
     val rootSeqs = LogRootCodec.seqs(storage).sorted
-    if !logOk then
-      BranchCheck(branch, 0L, None, rootSeqs)
-    else
-      val replay =
-        try
-          Some(LogCatalog.open(database, branch = branch, maxRootSeq = 0))
-        catch
-          case NonFatal(e) =>
-            issues +=
-              CheckIssue("state", s"branch ${branch}", s"can't be replayed: ${e.getMessage}")
-            None
-      replay match
-        case None =>
-          BranchCheck(branch, 0L, None, rootSeqs)
-        case Some(c) =>
-          val head = c.head
-          val hash = stateHash(c.at(head), s"branch ${branch}", issues)
-          rootSeqs.foreach(s => checkRoot(database, storage, branch, s, c, head, hash, issues))
-          BranchCheck(branch, head, hash, rootSeqs)
+    first match
+      case None =>
+        BranchCheck(branch, 0L, None, rootSeqs)
+      case Some(start) =>
+        val replay =
+          try
+            if start <= 1 then
+              Some(LogCatalog.open(database, branch = branch, maxRootSeq = 0))
+            else
+              // The oldest root a reader of the truncated log can open from
+              val base = rootSeqs
+                .iterator
+                .filter(_ >= start - 1)
+                .flatMap { s =>
+                  try
+                    val c = LogCatalog.open(database, branch = branch, maxRootSeq = s)
+                    Option.when(c.root.exists(r => r.seq >= start - 1 && r.full.isDefined))(c)
+                  catch
+                    case NonFatal(_) =>
+                      None
+                }
+                .nextOption()
+              if base.isEmpty then
+                issues +=
+                  CheckIssue(
+                    "log",
+                    s"branch ${branch}",
+                    s"starts at version ${start}, and no root at or after version ${start -
+                        1} can be read"
+                  )
+              base
+          catch
+            case NonFatal(e) =>
+              issues +=
+                CheckIssue("state", s"branch ${branch}", s"can't be replayed: ${e.getMessage}")
+              None
+        replay match
+          case None =>
+            BranchCheck(branch, 0L, None, rootSeqs)
+          case Some(c) =>
+            val head = c.head
+            val hash = stateHash(c.at(head), s"branch ${branch}", issues)
+            val from = c.root.filter(_ => start > 1).fold(0L)(_.seq)
+            // Files that deleted batches named: every version the replay holds
+            if start > 1 then
+              c.relations
+                .partitions
+                .entries
+                .foreach((_, vs) => vs.foreach(v => files(v.row.file.path) = v.row.file))
+              c.relations
+                .partitionSets
+                .entries
+                .foreach((_, vs) =>
+                  vs.foreach(v => sets(v.row.set.path) = (v.row.set, v.row.schemaVersion))
+                )
+            // Roots a truncated log's reader could have opened from, but that didn't open
+            if start > 1 then
+              rootSeqs
+                .filter(s => s >= start - 1 && s < from)
+                .foreach(s =>
+                  issues +=
+                    CheckIssue(
+                      "root",
+                      LogStorage.rootPath(s),
+                      s"can't be opened as a full root (branch ${branch})"
+                    )
+                )
+            val checked = rootSeqs.filter(_ >= from)
+            checked.foreach(s => checkRoot(database, storage, branch, s, c, head, hash, issues))
+            BranchCheck(branch, head, hash, checked)
+        end match
+    end match
+
+  end checkBranch
 
   private def checkRoot(
       database: LogStorage,
@@ -358,7 +435,9 @@ object LogCatalogCheck:
             if later.isDefined && headHash.isDefined && later != headHash then
               issue(s"gives reads at version ${head} that differ from full replay")
             def changes(v: CatalogView) = v.tables.map((id, _) => id -> v.change(id)).toSeq
-            if w.commits.toSeq != r.commits.toSeq || changes(w) != changes(r) then
+            // Commits below the horizon may be pruned from a root
+            def commits(v: CatalogView) = v.commits.filter(_._2.seq >= r.horizon).toSeq
+            if commits(w) != commits(r) || changes(w) != changes(r) then
               issue(
                 s"gives commits or table changes at version ${head} that differ from full replay"
               )
@@ -368,6 +447,7 @@ object LogCatalogCheck:
             if r != e
           do
             issue(s"records state hash ${r}, but full replay at its version gives ${e}")
+      end if
     catch
       case NonFatal(e) =>
         issue(s"can't be read: ${e.getMessage}")

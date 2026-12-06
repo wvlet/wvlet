@@ -41,6 +41,7 @@ object CatalogCodec:
     val SetProperties      = 11
     val RestoreTable       = 12
     val RewriteFiles       = 13
+    val SetHorizon         = 14
 
   private object CondTag:
     val NoFileChangeSince   = 1
@@ -53,6 +54,8 @@ object CatalogCodec:
         Some(LogFeature.RestoreTable)
       case OpTag.RewriteFiles =>
         Some(LogFeature.RewriteFiles)
+      case OpTag.SetHorizon =>
+        Some(LogFeature.LogTruncation)
       case _ =>
         None
 
@@ -158,6 +161,8 @@ object CatalogCodec:
         LogOperation(OpTag.CloneTable, Seq(StringValue(name), id(parent), LongValue(forkSeq)))
       case RestoreTable(t, name, seq) =>
         LogOperation(OpTag.RestoreTable, Seq(id(t), StringValue(name), LongValue(seq)))
+      case SetHorizon(h) =>
+        LogOperation(OpTag.SetHorizon, Seq(LongValue(h)))
       case SetProperties(t, props) =>
         LogOperation(
           OpTag.SetProperties,
@@ -251,6 +256,8 @@ object CatalogCodec:
         CloneTable(name, toId(parent), forkSeq)
       case (OpTag.RestoreTable, Seq(t, StringValue(name), LongValue(seq))) =>
         RestoreTable(toId(t), name, seq)
+      case (OpTag.SetHorizon, Seq(LongValue(h))) =>
+        SetHorizon(h)
       case (OpTag.SetProperties, Seq(t, ArrayValue(props))) =>
         SetProperties(
           toId(t),

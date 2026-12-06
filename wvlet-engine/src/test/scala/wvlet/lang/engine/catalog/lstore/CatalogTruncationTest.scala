@@ -1,0 +1,288 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.engine.catalog.lstore
+
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
+import wvlet.lang.engine.catalog.lstore.CatalogOp.*
+import wvlet.lang.lstore.CommitResult
+import wvlet.lang.lstore.LogRootCodec
+import wvlet.lang.lstore.LogStorage
+import wvlet.lang.lstore.LogValue.*
+import wvlet.lang.lstore.MemoryLogStorage
+import wvlet.uni.test.UniTest
+
+import scala.util.Random
+
+/**
+  * Log truncation: expiry commits a horizon, writes a root pruned under it, and deletes the batches
+  * below it. Every read at a retained version stays what the whole log gave
+  * (`FullRoots.read_root_tail_later_floor`), and commit validation decides the same on a node that
+  * opened from the pruned root as on one that replayed everything (`Horizon.validate_root`)
+  */
+class CatalogTruncationTest extends UniTest:
+  private val day = 24L * 3600 * 1000
+
+  // Past the grace period, so every batch below the horizon may go
+  private def later: Long = System.currentTimeMillis() + 4 * day
+
+  private def keepLast(n: Int): Option[RetentionPolicy] = Some(
+    RetentionPolicy(days = 0, versions = n, droppedDays = 0)
+  )
+
+  // A data file stored in `storage`, so `check` finds it with its size and checksum
+  private def file(storage: LogStorage, name: String, lo: Long): DataFile =
+    val path  = s"data/${name}.parquet"
+    val bytes = path.getBytes("UTF-8")
+    storage.putIfAbsent(path, bytes)
+    DataFile(
+      path,
+      10,
+      bytes.length,
+      Seq(ColumnStats(0, LongValue(lo), LongValue(lo + 9), 0)),
+      Some(LogFiles.checksum(bytes))
+    )
+
+  // A random operation on the catalog's latest state, which may be rejected; clones and snapshots
+  // reach back far enough to cross the horizon
+  private def randomOps(c: LogCatalog, r: Random, n: Int): Seq[CatalogOp] =
+    val v                                     = c.latest
+    val tables                                = v.tables.toIndexedSeq
+    def pick[A](xs: IndexedSeq[A]): Option[A] = Option.when(xs.nonEmpty)(xs(r.nextInt(xs.size)))
+    val table                                 = pick(tables)
+    def back: Long                            = (c.head - r.nextInt(12)).max(1L)
+    r.nextInt(12) match
+      case 0 | 1 =>
+        Seq(CreateTable(s"t${n}", Seq(ColumnDef("id", "long"))))
+      case 2 | 3 | 4 =>
+        table
+          .map((id, t) =>
+            AddFiles(
+              id,
+              t.schemaVersion,
+              (0 to r.nextInt(3)).map(k => file(c.database, s"f${n}-${k}", n * 10))
+            )
+          )
+          .toSeq
+      case 5 =>
+        table
+          .flatMap((id, _) =>
+            pick(v.files(id).map(_._1).toIndexedSeq).map(f => RetireFiles(id, Seq(f)))
+          )
+          .toSeq
+      case 6 =>
+        table.map((id, _) => RetireAll(id)).toSeq
+      case 7 =>
+        table.map((id, _) => DropTable(id)).toSeq
+      case 8 =>
+        table.map((id, _) => RenameTable(id, s"r${n}")).toSeq
+      case 9 =>
+        table.map((id, _) => CloneTable(s"c${n}", id, back.max(id.seq))).toSeq
+      case 10 =>
+        Seq(CreateSnapshot(s"s${n}", table.map(_._1), back))
+      case _ =>
+        table.map((id, _) => SetProperties(id, Map("k" -> n.toString))).toSeq
+    end match
+
+  end randomOps
+
+  // What a read at `s` sees; commits only at or above the horizon, which roots keep
+  private def read(c: LogCatalog, s: Long, horizon: Long) =
+    val v = c.at(s)
+    (
+      CatalogStateHash.of(v),
+      v.commits.filter(_._2.seq >= horizon).toSeq,
+      v.snapshots.toSeq,
+      v.sets.toSeq,
+      v.partitions.toSeq.map((k, p) => (k, p.file.path, p.file.rows, p.schemaVersion)),
+      v.tables.toSeq
+    )
+
+  // The versions a read may start at: at or above the horizon, and the snapshots'
+  private def retained(c: LogCatalog): Seq[Long] =
+    val v = c.latest
+    ((v.horizon to c.head) ++ v.snapshots.map(_._2.seq)).distinct.sorted
+
+  private def logSeqs(storage: LogStorage): Seq[Long] = storage
+    .list("log/", limit = Int.MaxValue)
+    .map(LogStorage.seqOf)
+
+  test("should read every retained version after truncation as from the whole log") {
+    for seed <- 1 to 6 do
+      val storage = MemoryLogStorage()
+      // Replays everything and never prunes in memory: the reference
+      val c = LogCatalog.create(storage)
+      // Another node, reopened after each truncation from the pruned root
+      var other = c
+      val r     = Random(seed)
+      for n <- 1 to 80 do
+        // Writers alternate, so a decision that differs between them fails the other's replay
+        val w =
+          if n % 2 == 0 then
+            other
+          else
+            c
+        w.commit(randomOps(w, r, n))
+        if r.nextInt(6) == 0 then
+          c.compact()
+        if n % 20 == 0 then
+          val e = c.expire(keepLast(r.nextInt(8) + 3), later)
+          val h = c.latest.horizon
+          h > 0 shouldBe true
+          logSeqs(storage).head shouldBe h
+          other = LogCatalog.open(storage)
+          other.root.exists(_.seq >= h) shouldBe true
+          for s <- retained(c) do
+            read(other, s, h) shouldBe read(c, s, h)
+          // A read below the horizon that no snapshot pins is refused by commits
+          val below = (1L until h).find(s => !c.latest.pinned(s))
+          below.foreach { s =>
+            val res = other.commit(Seq(CreateSnapshot(s"x${n}", None, s)))
+            res.isInstanceOf[CommitResult.Conflict] shouldBe true
+          }
+      c.head shouldBe other.head
+      for s <- retained(c) do
+        read(other, s, c.latest.horizon) shouldBe read(c, s, c.latest.horizon)
+  }
+
+  test("should keep the batches younger than the grace period, the horizon's batch, and the log") {
+    val storage = MemoryLogStorage()
+    val c       = LogCatalog.create(storage)
+    c.commit(Seq(CreateTable("a", Seq(ColumnDef("id", "long")))))
+    val a = c.latest.tableId("a").get
+    for n <- 1 to 10 do
+      c.commit(Seq(AddFiles(a, 1, Seq(file(storage, s"f${n}", n)))))
+    // Batch times run ahead of the wall clock by a millisecond per commit
+    val young = c.expire(keepLast(3), System.currentTimeMillis() + 60 * 1000)
+    // Within the grace period nothing could go, so no horizon is committed
+    young.logBatches shouldBe 0
+    c.latest.horizon shouldBe 0
+    c.head shouldBe 11
+    logSeqs(storage).head shouldBe 1
+    c.protocol.readerFeatures.contains("log_truncation") shouldBe false
+    // Past it
+    val old = c.expire(keepLast(4), later)
+    old.logBatches shouldBe 8
+    c.latest.horizon shouldBe 9
+    c.protocol.readerFeatures shouldContain "log_truncation"
+    c.latest.commits.toSeq.map(_._2.kind) shouldContain "horizon"
+    logSeqs(storage).head shouldBe 9
+    old.toJSON shouldContain "\"log_batches_deleted\":8"
+    // The truncated log opens from the root and takes new commits at the next seq
+    val opened = LogCatalog.open(storage)
+    opened.commit(Seq(AddFiles(a, 1, Seq(file(storage, "g", 99))))) shouldBe
+      CommitResult.Committed(13)
+    opened.at(10).files(a).size shouldBe c.at(10).files(a).size
+  }
+
+  test("should refuse a horizon that moves back") {
+    val storage = MemoryLogStorage()
+    val c       = LogCatalog.create(storage)
+    for n <- 1 to 5 do
+      c.commit(Seq(CreateTable(s"t${n}", Seq(ColumnDef("id", "long")))))
+    c.commit(Seq(SetHorizon(4))) shouldBe CommitResult.Committed(6)
+    c.commit(Seq(SetHorizon(3))).isInstanceOf[CommitResult.Conflict] shouldBe true
+    c.commit(Seq(SetHorizon(8))).isInstanceOf[CommitResult.Conflict] shouldBe true
+    // A snapshot's version stays readable below the horizon; another version doesn't
+    c.commit(Seq(CreateSnapshot("x", None, 3))).isInstanceOf[CommitResult.Conflict] shouldBe true
+    c.commit(Seq(CreateSnapshot("y", None, 4))) shouldBe CommitResult.Committed(7)
+  }
+
+  test("should refuse to open a truncated log without a root after the gap") {
+    val storage = MemoryLogStorage()
+    val c       = LogCatalog.create(storage)
+    c.commit(Seq(CreateTable("a", Seq(ColumnDef("id", "long")))))
+    for n <- 1 to 6 do
+      c.commit(Seq(SetProperties(c.latest.tableId("a").get, Map("k" -> n.toString))))
+    c.expire(keepLast(2), later).logBatches shouldBe 5
+    LogRootCodec.seqs(storage).foreach(s => storage.delete(LogStorage.rootPath(s)))
+    val e = intercept[WvletLangException](LogCatalog.open(storage))
+    e.statusCode shouldBe StatusCode.CORRUPTED_LOG_RECORD
+    e.getMessage shouldContain "truncated"
+    LogCatalogCheck.run(storage).issues.map(_.detail).mkString shouldContain "no root"
+  }
+
+  test("should keep a branch's fork, floor, and snapshots above its parent's horizon") {
+    val storage = MemoryLogStorage()
+    val c       = LogCatalog.create(storage)
+    c.commit(Seq(CreateTable("a", Seq(ColumnDef("id", "long")))))
+    val a = c.latest.tableId("a").get
+    for n <- 1 to 6 do
+      c.commit(Seq(AddFiles(a, 1, Seq(file(storage, s"f${n}", n)))))
+    c.createBranch("dev", Some(4))
+    val dev = c.onBranch("dev")
+    dev.commit(Seq(AddFiles(a, 1, Seq(file(storage, "d1", 50)))))
+    for n <- 7 to 12 do
+      c.commit(Seq(AddFiles(a, 1, Seq(file(storage, s"f${n}", n)))))
+    c.expire(keepLast(2), later)
+    // Main's horizon stops at the fork; the branch keeps reading its parent's prefix
+    c.latest.horizon shouldBe 4
+    logSeqs(storage).head shouldBe 4
+    val reopened = LogCatalog.open(storage, branch = "dev")
+    for s <- 4L to reopened.head do
+      reopened.at(s).files(a).map(_._2.file.path) shouldBe dev.at(s).files(a).map(_._2.file.path)
+    LogCatalogCheck.run(storage).issues shouldBe Nil
+  }
+
+  test("should let a parent's horizon pass a dropped clone a branch made of its past") {
+    val storage = MemoryLogStorage()
+    val c       = LogCatalog.create(storage)
+    c.commit(Seq(CreateTable("a", Seq(ColumnDef("id", "long")))))
+    val a = c.latest.tableId("a").get
+    for n <- 1 to 4 do
+      c.commit(Seq(AddFiles(a, 1, Seq(file(storage, s"f${n}", n)))))
+    c.createBranch("dev")
+    val dev = c.onBranch("dev")
+    dev.commit(Seq(CloneTable("old", a, 2)))
+    dev.commit(Seq(DropTable(dev.latest.tableId("old").get)))
+    for n <- 5 to 10 do
+      c.commit(Seq(AddFiles(a, 1, Seq(file(storage, s"f${n}", n)))))
+    c.expire(keepLast(2), later)
+    // Capped by the fork at 5, not by the dropped clone's fork at 2
+    c.latest.horizon shouldBe 5
+  }
+
+  test("should report a root a truncated log could open from that doesn't open") {
+    val storage = MemoryLogStorage()
+    val c       = LogCatalog.create(storage)
+    c.commit(Seq(CreateTable("a", Seq(ColumnDef("id", "long")))))
+    val a = c.latest.tableId("a").get
+    for n <- 1 to 8 do
+      c.commit(Seq(AddFiles(a, 1, Seq(file(storage, s"f${n}", n)))))
+    c.expire(keepLast(2), later).logBatches > 0 shouldBe true
+    val first = LogRootCodec.seqs(storage).max
+    c.commit(Seq(AddFiles(a, 1, Seq(file(storage, "g", 99)))))
+    c.compact()
+    storage.delete(LogStorage.rootPath(first))
+    storage.put(LogStorage.rootPath(first), Array[Byte](1, 2, 3))
+    val issues = LogCatalogCheck.run(storage).issues
+    issues.map(i => (i.kind, i.path)) shouldContain ("root", LogStorage.rootPath(first))
+  }
+
+  test("should check a truncated database") {
+    val storage = MemoryLogStorage()
+    val c       = LogCatalog.create(storage)
+    val r       = Random(3)
+    for n <- 1 to 40 do
+      c.commit(randomOps(c, r, n))
+    c.expire(keepLast(5), later).logBatches > 0 shouldBe true
+    for n <- 41 to 50 do
+      c.commit(randomOps(c, r, n))
+    c.compact()
+    val check = LogCatalogCheck.run(storage)
+    check.issues shouldBe Nil
+    check.branches.head.version shouldBe c.head
+  }
+
+end CatalogTruncationTest

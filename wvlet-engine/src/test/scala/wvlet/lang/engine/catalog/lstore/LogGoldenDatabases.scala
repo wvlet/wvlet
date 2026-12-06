@@ -40,7 +40,8 @@ object LogGoldenDatabases:
     "restore-table-1",
     "format-1-column-ids",
     "format-1-full-root",
-    "rewrite-files-1"
+    "rewrite-files-1",
+    "format-1-truncated"
   )
 
   /** The folder of `spec/lstore/<release>` from the test's working folder */
@@ -309,6 +310,20 @@ object LogGoldenDatabases:
     w.refresh()
     w.expireNow()
 
+  /**
+    * Expires the database at `root` written by [[write]] as [[expire]] does, at a time past the
+    * grace period, so the log is truncated too: a horizon is committed, a root pruned under it is
+    * written, and the batches below it are deleted (reader feature `log_truncation`)
+    */
+  def truncate(root: String): Unit =
+    val w = new LogWarehouse(root, LogWarehouse.open(root))
+    w.setRetention(None, Some(0.0), Some(3))
+    w.setRetention(Some("typed"), Some(0.0), Some(1))
+    w.refresh()
+    w.catalog.expire(None, System.currentTimeMillis() + 4L * 24 * 3600 * 1000)
+    // A root pruned under the horizon
+    w.catalog.compact(stateHash = true)
+
   private def rows(t: TableSource): Seq[String] =
     val types = t.schema.fields.map(_.ptype)
     t.scan(ScanSpec())
@@ -343,37 +358,43 @@ object LogGoldenDatabases:
     branches.foreach { b =>
       val c = w.catalog.onBranch(b)
       out ++= s"branch ${b} head ${c.head}\n"
+      // Older golden databases have no horizon, and their descriptions no truncated versions
+      val latest = c.latest
       (1L to c.head).foreach { seq =>
         val view = c.at(seq)
-        out ++= s"  version ${seq} hash ${CatalogStateHash.of(view)}\n"
-        view
-          .tables
-          .map(_._2.name)
-          .toSeq
-          .sorted
-          .foreach { name =>
-            val t =
-              if b == LogBranches.Main then
-                try
-                  w.tableAtVersion(name, seq, name)
-                catch
-                  case e: WvletLangException
-                      if records > 0 && e.statusCode == StatusCode.VERSION_EXPIRED =>
-                    out ++= s"    ${name} expired\n"
-                    null
-              else if seq == c.head then
-                w.tableOnBranch(name, b, name)
-              else
-                null
-            if t != null then
-              out ++=
-                s"    ${name} ${t
-                    .schema
-                    .fields
-                    .map(f => s"${f.name}:${f.ptype.name}")
-                    .mkString(", ")}\n"
-              rows(t).foreach(r => out ++= s"      ${r}\n")
-          }
+        if !latest.readable(seq) then
+          out ++= s"  version ${seq} truncated\n"
+        else
+          out ++= s"  version ${seq} hash ${CatalogStateHash.of(view)}\n"
+          view
+            .tables
+            .map(_._2.name)
+            .toSeq
+            .sorted
+            .foreach { name =>
+              val t =
+                if b == LogBranches.Main then
+                  try
+                    w.tableAtVersion(name, seq, name)
+                  catch
+                    case e: WvletLangException
+                        if records > 0 && e.statusCode == StatusCode.VERSION_EXPIRED =>
+                      out ++= s"    ${name} expired\n"
+                      null
+                else if seq == c.head then
+                  w.tableOnBranch(name, b, name)
+                else
+                  null
+              if t != null then
+                out ++=
+                  s"    ${name} ${t
+                      .schema
+                      .fields
+                      .map(f => s"${f.name}:${f.ptype.name}")
+                      .mkString(", ")}\n"
+                rows(t).foreach(r => out ++= s"      ${r}\n")
+            }
+        end if
       }
     }
     if records > 0 then

@@ -157,9 +157,12 @@ object CatalogOrphans extends LogSupport:
     }
 
   /**
-    * The roots that stay: of each live branch, its latest root, every root at or above its floor,
-    * and every root from the newest one older than the grace period on. A process that opened
-    * before a root was written still reads an older one, so that one stays for the grace period
+    * The roots that stay: of each live branch, its latest root, every root at or above its floor or
+    * its log's horizon, and every root from the newest one older than the grace period on. A
+    * process that opened before a root was written still reads an older one, so that one stays for
+    * the grace period. A branch's roots include its parent's up to its fork, so the parent's root a
+    * branch opens from stays too. After truncation only a root at or above the horizon can be
+    * opened, and the horizon is at most every floor, so the newest such root always stays
     */
   private def keptRoots(
       storage: LogStorage,
@@ -187,11 +190,12 @@ object CatalogOrphans extends LogSupport:
         val seqs    = LogRootCodec.seqs(b.storage)
         val key     = b.retentionKey
         val f       = record.floorOf(key).floor
+        val h       = b.latest.horizon
         val settled = seqs.find(s =>
           location(b.branch, s).flatMap(storage.info).exists(_.modifiedMillis < cutoff)
         )
         seqs
-          .filter(s => s == seqs.head || s >= f || settled.forall(s >= _))
+          .filter(s => s == seqs.head || s >= f || (h > 0 && s >= h) || settled.forall(s >= _))
           .flatMap(s => location(b.branch, s))
       }
       .toSet
