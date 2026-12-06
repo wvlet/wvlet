@@ -104,15 +104,23 @@ class CdpBenchTest extends UniTest:
 
   private def expectedStats(epoch: Int): Seq[String] = expected("stats.csv", epoch).head
 
-  // Expected profiles; an empty field is a null
-  private def expectedProfiles(epoch: Int): Seq[Seq[String]] = expected("profiles.csv", epoch).map(
-    _.map(v =>
-      if v.isEmpty then
-        "null"
-      else
-        v
-    )
-  )
+  // Expected profiles with the email opt-in time as epoch seconds; an empty field is a null
+  private def expectedProfiles(epoch: Int): Seq[Seq[String]] = expected("profiles.csv", epoch).map {
+    row =>
+      (
+        row.init :+ (
+          if row.last.isEmpty then
+            ""
+          else
+            sec(row.last)
+        )
+      ).map(v =>
+        if v.isEmpty then
+          "null"
+        else
+          v
+      )
+  }
 
   // Every epoch in every strategy: each agrees with the reference after each epoch, and the
   // reference matches the expected state
@@ -596,7 +604,8 @@ object CdpBenchTest:
   )
 
   def profiles(a: CdpBenchArm): Seq[Seq[String]] = text(a.rows("""from cdp.main.profiles
-        |select profile_id, customer_id, email, country, lifecycle_stage, email_opt_in, push_opt_in
+        |select profile_id, customer_id, email, country, lifecycle_stage, email_opt_in, push_opt_in,
+        |  email_opt_in_sec
         |order by profile_id""".stripMargin))
 
   /** Profile events as (event source, profile id, its event ids sorted and joined by spaces) */
