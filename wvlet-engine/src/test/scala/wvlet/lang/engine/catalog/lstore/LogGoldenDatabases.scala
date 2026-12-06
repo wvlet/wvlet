@@ -43,7 +43,8 @@ object LogGoldenDatabases:
     "rewrite-files-1",
     "format-1-truncated",
     "field-id-base-1",
-    "feature-builds-1"
+    "feature-builds-1",
+    "root-hint-1"
   )
 
   /** The folder of `spec/lstore/<release>` from the test's working folder */

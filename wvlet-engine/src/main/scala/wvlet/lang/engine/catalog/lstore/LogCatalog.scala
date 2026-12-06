@@ -20,6 +20,7 @@ import wvlet.lang.lstore.Committer
 import wvlet.lang.lstore.Follower
 import wvlet.lang.lstore.LogBranch
 import wvlet.lang.lstore.LogBranches
+import wvlet.lang.lstore.LogRootCodec
 import wvlet.lang.lstore.LogState
 import wvlet.lang.lstore.LogStorage
 import wvlet.lang.lstore.LogTransaction
@@ -107,8 +108,8 @@ class LogCatalog private (
   /** Applies every batch in the log now and returns the latest seq */
   def head: Long = follower.catchUp()
 
-  // Applies the tail after the adopted root with listings and parallel reads, when opening
-  private def openTail(): Long = follower.catchUpListing()
+  // Applies the tail after the adopted root by reading batches by name in parallel, when opening
+  private def openTail(): Long = follower.catchUpProbing()
 
   /** Waits for nothing: catches up and tells whether `seq` is applied, to read one's own writes */
   def catchUpTo(seq: Long): Boolean = follower.catchUpTo(seq)
@@ -240,6 +241,7 @@ class LogCatalog private (
     * so automatic compaction after writes leaves it out
     */
   def compact(stateHash: Boolean = false): Option[CatalogRoot] = compactLock.synchronized:
+    val started                                 = System.currentTimeMillis()
     val (seq, covered, time, revision, retired) = state.exclusive(
       (
         head,
@@ -270,11 +272,16 @@ class LogCatalog private (
         .copy(stateHash = hash, full = Some(full))
       val root =
         if storage.putIfAbsent(LogStorage.rootPath(seq), CatalogRoots.encode(built)) then
+          // Only soon after reading the log up to `seq`: a hint that lands later could point
+          // readers at a root whose next batches truncation already deleted
+          if System.currentTimeMillis() - started < LogStorage.GraceMillis / 2 then
+            LogRootCodec.putHint(storage, seq)
           Some(built)
         else
           CatalogRoots.read(storage, database, seq).filter(_.seq == seq)
       root.foreach(r => state.exclusive(relations.adopt(r, covered)))
       relations.root
+    end if
 
   // ---- Retention ----
 
@@ -405,6 +412,8 @@ object LogCatalog:
   ): LogCatalog =
     if !LogProtocol.create(storage, ULID.newULIDString) then
       throw StatusCode.INVALID_ARGUMENT.newException("A catalog exists at this location already")
+    // No root yet, so opening replays without listing `root/`
+    LogRootCodec.putHint(storage, 0)
     open(storage, committerId, support = support)
 
   private def readable(p: LogProtocol, support: LogProtocol.Support): LogProtocol =

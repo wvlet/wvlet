@@ -126,13 +126,13 @@ class LogCatalogOrphansTest extends UniTest:
     for i <- 1 to 3 do
       committed(c.commit(Seq(AddFiles(t, 1, Seq(file(storage, s"data/${i}.parquet"))))))
       c.compact()
-    val roots = storage.list("root/")
+    val roots = storage.list("root/").filter(LogStorage.rootSeqOf(_).isDefined)
     roots.size shouldBe 3
     val before = c.latest.files(t).map(_._2.file.path).toSeq
     // Every version stays retained: roots at or above the floor stay
     c.removeOrphans(now = afterGrace).files shouldBe 0
     c.expire(Some(RetentionPolicy(0, 1)), now = afterGrace)
-    storage.list("root/") shouldBe roots.takeRight(1)
+    storage.list("root/").filter(LogStorage.rootSeqOf(_).isDefined) shouldBe roots.takeRight(1)
     val kept = CatalogRoots.read(storage, storage, Long.MaxValue).get
     val sets = kept.tables.values.flatMap(_.sets.map(_.set.path)).toSeq.sorted
     storage.list("partition_sets/").filter(_.contains("/root-")).sorted shouldBe sets

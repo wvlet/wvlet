@@ -296,16 +296,16 @@ object LogProtocol:
     val base = decode(bytes)
     latestClaim(storage, base.revision).getOrElse(base)
 
-  private def latestClaim(storage: LogStorage, after: Long): Option[LogProtocol] = storage
-    .list(claimPrefix, Some(claimPath(after)))
-    .lastOption
-    .map(p =>
-      decode(
-        storage
-          .read(p)
-          .getOrElse(throw StatusCode.UNEXPECTED_STATE.newException(s"${p} is missing"))
-      )
-    )
+  // Claims are numbered one after another from catalog.json's revision, so the latest is found by
+  // reading the next ones by name, without listing
+  private def latestClaim(storage: LogStorage, after: Long): Option[LogProtocol] =
+    Iterator
+      .iterate(after + 1)(_ + 1)
+      .map(r => storage.read(claimPath(r)))
+      .takeWhile(_.isDefined)
+      .map(b => decode(b.get))
+      .toSeq
+      .lastOption
 
   /**
     * Makes `catalog.json` hold `p` when a claim got ahead of it, so builds before the protocol see

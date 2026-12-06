@@ -182,6 +182,16 @@ private class BranchLogStorage(root: LogStorage, prefix: String, forkSeq: Long, 
 
   private def own(path: String): String = prefix + path
 
+  // The branch's own root hint; a branch without one lists its roots, its parent's included
+  private def isHint(path: String): Boolean = path == LogStorage.rootHintPath
+
+  // Where a path that isn't a log or root of a seq is: the hint is the branch's, the rest shared
+  private def shared(path: String): String =
+    if isHint(path) then
+      own(path)
+    else
+      path
+
   override def read(path: String): Option[Array[Byte]] =
     ownSeq(path) match
       case Some(seq) if seq <= forkSeq =>
@@ -189,7 +199,7 @@ private class BranchLogStorage(root: LogStorage, prefix: String, forkSeq: Long, 
       case Some(_) =>
         root.read(own(path))
       case None =>
-        root.read(path)
+        root.read(shared(path))
 
   override def putIfAbsent(path: String, bytes: Array[Byte]): Boolean =
     ownSeq(path) match
@@ -220,7 +230,7 @@ private class BranchLogStorage(root: LogStorage, prefix: String, forkSeq: Long, 
       case Some(_) =>
         root.info(own(path))
       case None =>
-        root.info(path)
+        root.info(shared(path))
 
   override def listInfo(prefix: String): Seq[(String, Option[LogFileInfo])] =
     if isOwnPrefix(prefix) then
@@ -233,13 +243,13 @@ private class BranchLogStorage(root: LogStorage, prefix: String, forkSeq: Long, 
       throw StatusCode
         .INVALID_ARGUMENT
         .newException(s"Log and root files can't be replaced: ${path}")
-    root.put(path, bytes)
+    root.put(shared(path), bytes)
 
   override def delete(path: String): Unit =
     if ownSeq(path).isDefined then
       throw StatusCode
         .INVALID_ARGUMENT
         .newException(s"Log and root files can't be deleted: ${path}")
-    root.delete(path)
+    root.delete(shared(path))
 
 end BranchLogStorage

@@ -88,7 +88,8 @@ object CatalogOrphans extends LogSupport:
     // one; the grace period covers files written before the listing and named after it
     val candidates  = Seq("data/", "partition_sets/", "segments/").flatMap(list)
     val branchFiles = list("branches/")
-    val mainRoots   = list("root/")
+    // Roots by seq: `root/latest` is a hint, which every root write replaces
+    val mainRoots = list("root/").filter(LogStorage.rootSeqOf(_).isDefined)
 
     val live     = CatalogExpiry.branchesOf(c)
     val branches = LogBranches.list(storage)
@@ -160,8 +161,10 @@ object CatalogOrphans extends LogSupport:
   // The roots of live branches in their own folders
   private def ownRoots(branchFiles: Seq[String], branches: Seq[LogBranch]): Seq[String] = branches
     .flatMap { b =>
-      val prefix = LogBranches.folder(b.name, b.id) + "root/"
-      branchFiles.filter(_.startsWith(prefix))
+      val folder = LogBranches.folder(b.name, b.id)
+      branchFiles.filter(p =>
+        p.startsWith(folder + "root/") && LogStorage.rootSeqOf(p.stripPrefix(folder)).isDefined
+      )
     }
 
   /**

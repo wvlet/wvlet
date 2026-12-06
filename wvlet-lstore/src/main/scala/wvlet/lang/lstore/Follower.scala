@@ -17,30 +17,35 @@ import wvlet.lang.api.StatusCode
 
 /**
   * Tails `log/` and applies each batch to a [[LogState]] in seq order. A writer reads its own
-  * writes by catching up until `appliedSeq` reaches the seq its commit returned.
+  * writes by catching up until `appliedSeq` reaches the seq its commit returned. It reads batches
+  * by their known names and lists `log/` only to tell the head from a truncated log, which a
+  * missing batch after a recent one can't be (see [[catchUp]]).
   */
 class Follower(
     storage: LogStorage,
     val state: LogState,
     // Reads several log paths, in parallel where the platform can
     readAll: Option[Seq[String] => Seq[Option[Array[Byte]]]] = None,
-    // How often a catch-up that finds no next batch lists `log/` to tell the head from a gap
+    // A missing batch after a batch younger than this, or after a listing this recent that showed
+    // none, is the head; otherwise a listing tells
     gapCheckMillis: Long = Follower.DefaultGapCheckMillis,
     clock: () => Long = () => System.currentTimeMillis()
 ):
-  // When a listing last showed that no batch follows the applied seq. An opener that may start
-  // behind a truncated log lists with catchUpListing first
+  // When a listing last showed that no batch follows the applied seq. An opener starts from a
+  // point the log follows (a root it checked, or none when the log starts at 1), which counts as one
   @volatile
-  private var listedAt = clock()
+  private var listedAt: Option[Long] = Some(clock())
 
   /**
     * Applies every batch after `appliedSeq` that is in the log now, and returns the new
     * `appliedSeq`. Storage errors propagate; batches applied before one stay applied.
     *
     * A missing batch is the head unless the log was truncated past it, which only happens to
-    * batches older than garbage collection's grace period. So when the last listing is older than
-    * `gapCheckMillis`, a missing batch is checked with a listing, and a later batch there fails the
-    * catch-up instead of letting a writer take a deleted seq.
+    * batches older than garbage collection's grace period ([[LogStorage.GraceMillis]]): a batch
+    * after the applied one is no older than it. So when the applied batch is younger than
+    * `gapCheckMillis`, or a listing that recent showed no next batch, a missing batch is the head.
+    * Otherwise it is checked with a listing, and a later batch there fails the catch-up instead of
+    * letting a writer take a deleted seq.
     */
   def catchUp(): Long =
     var next  = state.appliedSeq + 1
@@ -61,10 +66,17 @@ class Follower(
         None
     }
 
-  // Whether the log lists `next` now, after a read found none; fails when it lists a later seq
+  // Commit times may run ahead of the clock in a burst, so a time after `now` is recent too
+  private def recent(time: Long, now: Long): Boolean =
+    gapCheckMillis > 0 && time != Long.MinValue && now - time < gapCheckMillis
+
+  /**
+    * Whether `next`, which a read just found missing, is in the log after all; fails when the log
+    * holds a later seq, as a log truncated past `next - 1` does
+    */
   private def gapAt(next: Long): Boolean =
     val now = clock()
-    if now - listedAt < gapCheckMillis then
+    if recent(state.appliedTimeMillis, now) || listedAt.exists(recent(_, now)) then
       false
     else
       storage
@@ -82,52 +94,62 @@ class Follower(
                 s"batch is ${s}): open the database again"
             )
         case None =>
-          listedAt = now
+          listedAt = Some(now)
           false
 
   /**
-    * Applies the whole tail after `appliedSeq` and returns the new `appliedSeq`: lists `log/` once
-    * and reads its batches `chunkSize` at a time together, instead of one read per seq. For
-    * opening, when the tail may be long; a listing of a local folder walks it, so later catch-ups
-    * use [[catchUp]]. Fails when a listed seq skips one, which means batches are missing
+    * Applies the whole tail after `appliedSeq` and returns the new `appliedSeq`, for opening, when
+    * the tail may be long: reads the next batches by name in windows read together, from 4 up to
+    * `maxWindow` while each window is full, instead of one read per seq or a listing. A batch found
+    * after a missing one in a window means batches are missing; the first missing batch is the head
+    * by [[catchUp]]'s rule
     */
-  def catchUpListing(chunkSize: Int = 1000): Long =
-    val from  = state.appliedSeq
-    val paths = storage
-      .list("log/", Some(LogStorage.logPath(from)), Int.MaxValue)
-      .filter(LogStorage.isLogPath)
-    paths
-      .zipWithIndex
-      .foreach { (p, i) =>
-        if LogStorage.seqOf(p) != from + 1 + i then
-          val why =
-            if i == 0 then
-              ": the log was truncated, and no root at or after version " +
-                s"${LogStorage.seqOf(p) - 1} was adopted"
-            else
-              ""
-          throw StatusCode
-            .CORRUPTED_LOG_RECORD
-            .newException(s"The log has no batch ${from + 1 + i} before ${p}${why}")
-      }
-    val read = readAll.getOrElse((ps: Seq[String]) => ps.map(storage.read))
-    paths
-      .grouped(chunkSize)
-      .foreach { chunk =>
-        read(chunk)
-          .zip(chunk)
-          .foreach { (bytes, p) =>
-            val b = bytes.getOrElse(
-              throw StatusCode.CORRUPTED_LOG_RECORD.newException(s"${p} disappeared while read")
-            )
-            state.applyNext(LogBatchCodec.decode(b), LogStorage.seqOf(p))
-          }
-      }
-    // A batch committed after the listing
-    listedAt = clock()
-    catchUp()
+  def catchUpProbing(maxWindow: Int = 256): Long =
+    val read   = readAll.getOrElse((ps: Seq[String]) => ps.map(storage.read))
+    var window = 4.min(maxWindow).max(1)
+    var done   = false
+    // Without a root the log must start at 1; only a listing tells an empty log from a truncated one
+    var fromStart = state.appliedSeq == 0
+    while !done do
+      val from  = state.appliedSeq
+      val found = read((1 to window).map(i => LogStorage.logPath(from + i)))
+      val n     = found.takeWhile(_.isDefined).size
+      if fromStart && n == 0 then
+        storage
+          .list("log/", None, 1)
+          .filter(LogStorage.isLogPath)
+          .headOption
+          .foreach(p =>
+            throw StatusCode
+              .CORRUPTED_LOG_RECORD
+              .newException(
+                s"The log has no batch 1 before ${p}: the log was truncated, and no root at or " +
+                  s"after version ${LogStorage.seqOf(p) - 1} was adopted"
+              )
+          )
+      fromStart = false
+      if found.drop(n).exists(_.isDefined) then
+        throw StatusCode
+          .CORRUPTED_LOG_RECORD
+          .newException(
+            s"The log has no batch ${from + n + 1} before batch ${from +
+                found.lastIndexWhere(_.isDefined) + 1}"
+          )
+      found
+        .take(n)
+        .zipWithIndex
+        .foreach((b, i) => state.applyNext(LogBatchCodec.decode(b.get), from + 1 + i))
+      if n < window then
+        done = true
+      else
+        window = (window * 2).min(maxWindow)
+    end while
+    if gapAt(state.appliedSeq + 1) then
+      catchUp()
+    else
+      state.appliedSeq
 
-  end catchUpListing
+  end catchUpProbing
 
   /** Catches up and tells whether `appliedSeq` has reached `seq` */
   def catchUpTo(seq: Long): Boolean = state.appliedSeq >= seq || catchUp() >= seq
@@ -135,5 +157,8 @@ class Follower(
 end Follower
 
 object Follower:
-  /** Well below garbage collection's grace period, so a listing sees a gap before a write can */
-  val DefaultGapCheckMillis: Long = 3600L * 1000
+  /**
+    * Half of [[LogStorage.GraceMillis]]: a batch this young can't have been deleted, nor any batch
+    * after it, with a margin for clock skew between writers, readers, and the store
+    */
+  val DefaultGapCheckMillis: Long = LogStorage.GraceMillis / 2
