@@ -6,13 +6,25 @@
 -- Each reads the previous tick's state, so a customer moves at most one step per tick, and an
 -- earlier evaluation claims a customer from the later ones. The candidates merge keeping the
 -- earliest time per node. Re-entry and jumps move a customer's earlier rows to the history table.
--- The epoch's erased customers lose their state, history, and actions first.
-flow cdp_journey_tick(epoch: int, cutoff: long) = {
+-- The epoch's erased customers lose their state, history, and actions first. With scoped, only
+-- the customers in journey_tick_scope are evaluated (L1's incremental tick), and every other
+-- customer's rows are kept as they are; lookups across customers still read every row.
+flow cdp_journey_tick(epoch: int, cutoff: long, scoped: boolean) = {
   stage erasing = from cdp.main.batch_erasures
-  stage prior = from cdp.main.journey_tick_state as s
+  stage prior_all = from cdp.main.journey_tick_state as s
     | left join erasing as x on s.customer_id = x.customer_id
     | where x.customer_id is null
     | select s.journey, s.customer_id, s.node, s.entered_sec, s.left_sec, s.outcome
+  stage scope = from cdp.main.journey_tick_scope
+  -- The rows of the customers this tick evaluates, and the rows it keeps unchanged
+  stage prior = from prior_all as p
+    | left join scope as c on p.customer_id = c.customer_id
+    | where not scoped or c.customer_id is not null
+    | select p.journey, p.customer_id, p.node, p.entered_sec, p.left_sec, p.outcome
+  stage unscoped = from prior_all as p
+    | left join scope as c on p.customer_id = c.customer_id
+    | where scoped and c.customer_id is null
+    | select p.journey, p.customer_id, p.node, p.entered_sec, p.left_sec, p.outcome
   stage prior_history = from cdp.main.journey_tick_history as h
     | left join erasing as x on h.customer_id = x.customer_id
     | where x.customer_id is null
@@ -22,18 +34,23 @@ flow cdp_journey_tick(epoch: int, cutoff: long) = {
     | left join erasing as x on a.customer_id = x.customer_id
     | where x.customer_id is null
     | select a.epoch, a.journey, a.customer_id, a.step, a.action
-  -- Each customer's journey row with its current profile
-  stage journeys = from prior as p
+  -- Each customer's journey row with its current profile: every customer's, and the evaluated
+  stage journeys_all = from prior_all as p
     | left join cdp.main.identity_map as m on m.node = 'c:' + p.customer_id
     | where p.node = 'journey'
     | select p.journey, p.customer_id, m.component_id as profile_id, p.entered_sec, p.left_sec
+  stage journeys = from journeys_all as j
+    | left join scope as c on j.customer_id = c.customer_id
+    | where not scoped or c.customer_id is not null
+    | select j.journey, j.customer_id, j.profile_id, j.entered_sec, j.left_sec
   stage active = from journeys
     | where left_sec = -1
-  -- Customers of each journey's entry audience, by the profile's customer id
+  -- Evaluated customers of each journey's entry audience, by the profile's customer id
   stage entry_customers = from cdp.main.audience_members as a
     | join cdp.main.journey_defs as d on a.audience = d.entry_audience
     | join cdp.main.profiles as p on a.profile_id = p.profile_id
-    | where p.customer_id is not null
+    | left join scope as c on p.customer_id = c.customer_id
+    | where p.customer_id is not null and (not scoped or c.customer_id is not null)
     | select distinct d.journey, p.customer_id, p.profile_id
   -- 1. Goal: an active customer whose profile is in the goal audience leaves the journey
   stage goal_hits = from active as j
@@ -67,13 +84,13 @@ flow cdp_journey_tick(epoch: int, cutoff: long) = {
     | select distinct j.journey, j.customer_id, j.profile_id
   -- ... unless another customer of its profile is in the journey (a merged person runs it once)
   stage reentrants = from reentry_candidates as r
-    | left join journeys as o
+    | left join journeys_all as o
       on r.journey = o.journey and r.profile_id = o.profile_id and r.customer_id != o.customer_id
     | where o.customer_id is null
     | select r.journey, r.customer_id
   -- 4. Stage assignment: an entry customer whose profile has no customer in the journey (a
   -- re-entrant's earlier rows don't count) enters the first stage and its first step
-  stage blocked = from journeys as j
+  stage blocked = from journeys_all as j
     | left join reentrants as r on j.journey = r.journey and j.customer_id = r.customer_id
     | where r.customer_id is null
     | select distinct j.journey, j.profile_id
@@ -212,7 +229,8 @@ flow cdp_journey_tick(epoch: int, cutoff: long) = {
     | where a.customer_id is null
     | select p.journey, p.customer_id, p.node, p.entered_sec, p.left_sec, p.outcome
   -- The earliest-time merge: per node, the earliest set entry and left times
-  stage next_state = merge kept, closing, milestone_rows, entry_rows, move_rows, jump_rows
+  stage next_state = merge kept, closing, milestone_rows, entry_rows, move_rows, jump_rows,
+      unscoped
     | select journey, customer_id, node, if entered_sec = -1 then null else entered_sec as e,
         if left_sec = -1 then null else left_sec as l, outcome
     | group by journey, customer_id, node

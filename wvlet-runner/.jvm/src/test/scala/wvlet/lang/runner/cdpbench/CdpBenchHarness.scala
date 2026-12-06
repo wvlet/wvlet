@@ -196,6 +196,8 @@ case class CdpFlowCall(name: String, params: Seq[String] = Nil):
   * @param journeyTick
   *   the journey step runs the definition-driven tick (`cdp_journey_tick`) in place of the
   *   hand-written journeys
+  * @param journeyScoped
+  *   the tick evaluates only the customers `cdp_journey_tick_scope` names (the incremental tick)
   */
 case class CdpStrategy(
     name: String,
@@ -209,7 +211,8 @@ case class CdpStrategy(
     window: Seq[CdpFlowCall],
     audiences: Seq[CdpFlowCall],
     lazyStats: Boolean,
-    journeyTick: Boolean = false
+    journeyTick: Boolean = false,
+    journeyScoped: Boolean = false
 ):
   /** The flows of every epoch's prep, in order: the shared erasure, then the applications */
   def prepFlows: Seq[CdpFlowCall] =
@@ -315,6 +318,18 @@ object CdpStrategy:
     level = "B",
     description = "production shape: journey tick over definitions",
     journeyTick = true
+  )
+
+  /**
+    * `L1` with the incremental journey tick: `B`'s tick over journey definitions, evaluated only
+    * for the customers whose profiles changed, that the previous tick moved, or whose waits come
+    * due. Its journey tables must equal `B`'s after every epoch; it is costed against `B`
+    */
+  val L1Tick: CdpStrategy = L1.copy(
+    name = "L1-tick",
+    description = "L1 with the journey tick evaluated for changed customers only",
+    journeyTick = true,
+    journeyScoped = true
   )
 
   val baseline: CdpStrategy  = B
@@ -843,8 +858,15 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
 
   // The journey flows of epoch `e`: the definition-driven tick, or the hand-written journeys
   private def journeyCalls(e: CdpEpoch): String =
-    if strategy.journeyTick then
-      flowSucceeds(s"cdp_journey_tick(epoch = ${e.epoch}, cutoff = ${e.cutoff})")
+    if strategy.journeyScoped then
+      Seq(
+        flowSucceeds(
+          s"cdp_journey_tick_scope(prev_cutoff = ${e.prevCutoff}, cutoff = ${e.cutoff})"
+        ),
+        flowSucceeds(s"cdp_journey_tick(epoch = ${e.epoch}, cutoff = ${e.cutoff}, scoped = true)")
+      ).mkString("\n").replace("\n", "\n  ")
+    else if strategy.journeyTick then
+      flowSucceeds(s"cdp_journey_tick(epoch = ${e.epoch}, cutoff = ${e.cutoff}, scoped = false)")
     else
       Seq(
         flowSucceeds(

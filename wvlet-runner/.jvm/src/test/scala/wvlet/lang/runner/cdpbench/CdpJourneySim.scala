@@ -62,7 +62,7 @@ class CdpJourneySim(b: CdpBenchArm, cadences: Seq[Int]):
         case None =>
           s"from cdp.main.${t}\nlimit 0\nsave to cdp.main.${t}"
     val tick = CdpBenchArm.flowSucceeds(
-      s"cdp_journey_tick(epoch = ${e.epoch}, cutoff = ${e.cutoff})"
+      s"cdp_journey_tick(epoch = ${e.epoch}, cutoff = ${e.cutoff}, scoped = false)"
     )
     // Branch statements act on the session's current database
     b.execute(s"use cdp\ncreate branch ${branch}\nuse branch ${branch}")

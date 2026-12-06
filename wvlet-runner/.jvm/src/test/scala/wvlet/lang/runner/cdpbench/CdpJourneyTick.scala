@@ -170,4 +170,36 @@ object CdpJourneyTick:
     )
     p
 
+  /**
+    * Write the incremental tick's cost beside `B`'s as `journey_tick_cost.tsv` in the run's folder:
+    * per epoch, each arm's journey step time in milliseconds (compile and execute), and the scoped
+    * tick's reach as [[CdpBenchTest.tickScope]] gives it
+    */
+  def writeCost(
+      runId: String,
+      b: CdpBenchArm,
+      incremental: CdpBenchArm,
+      scopes: Seq[(Long, Long, Long)]
+  ): Path =
+    def ms(a: CdpBenchArm): Seq[Double] =
+      a.metrics.filter(_.step == "journey").map(m => m.compileMs + m.executeMs).toSeq
+    val p = Paths.get("target", "cdp-bench", runId, "journey_tick_cost.tsv")
+    Files.createDirectories(p.getParent)
+    Files.writeString(
+      p,
+      ms(b)
+        .zip(ms(incremental))
+        .zip(scopes)
+        .zipWithIndex
+        .map { case (((x, y), (scope, state, in)), i) =>
+          f"${i + 1}\t${x}%.1f\t${y}%.1f\t${scope}\t${state}\t${in}"
+        }
+        .mkString(
+          s"epoch\t${b.arm}_ms\t${incremental.arm}_ms\tscope\tstate_customers\tstate_in_scope\n",
+          "\n",
+          "\n"
+        )
+    )
+    p
+
 end CdpJourneyTick
