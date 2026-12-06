@@ -1206,8 +1206,11 @@ object LogWarehouse:
   val DefaultCompactionBytes: Long = 4L * 1024 * 1024
 
   /** The L-Store catalog at `root`, created when it holds none */
-  def apply(root: String, defaultSchema: String = "main"): LogWarehouse =
-    new LogWarehouse(root, openOrCreate(root), defaultSchema)
+  def apply(
+      root: String,
+      defaultSchema: String = "main",
+      s3: S3Settings = S3Settings.default
+  ): LogWarehouse = new LogWarehouse(root, openOrCreate(root, s3 = s3), defaultSchema)
 
   // A local folder is created before the first write; an object store has no folders
   private def makeFolder(root: String): Unit =

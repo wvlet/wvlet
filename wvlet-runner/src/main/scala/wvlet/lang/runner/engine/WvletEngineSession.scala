@@ -208,7 +208,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
       case (Some(root), None) =>
         Some(IcebergWarehouse(root, schemaName, keepSnapshots))
       case (None, Some(root)) =>
-        val w = LogWarehouse(root, schemaName)
+        val w = LogWarehouse(root, schemaName, s3Settings)
         openCatalogs(w.catalog.id) = w.catalog
         Some(w)
       case (None, None) =>
@@ -1403,6 +1403,8 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
         case "profile" =>
           o.withProfile(text)
         case "region" =>
+          if !text.matches("[A-Za-z0-9-]+") then
+            invalid("must be a region name")
           o.withRegion(text)
         case "endpoint" =>
           if !S3Settings.isEndpoint(text) then

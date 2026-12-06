@@ -101,6 +101,9 @@ class LogObjectStoreDatabaseTest extends UniTest:
         e.query(s"create database '${db}' as prod with endpoint: 'ftp://x'")
       ).getMessage shouldContain "http(s) URL"
       intercept[WvletLangException](
+        e.query(s"create database '${db}' as prod with region: 'x.example.com/'")
+      ).getMessage shouldContain "region name"
+      intercept[WvletLangException](
         e.query(s"create database 'target/obj-${newPrefix()}' as loc with profile: 'p'")
       ).getMessage shouldContain "no store options"
       intercept[WvletLangException](e.query(s"create database 'ftp://host/db' as f"))
@@ -115,6 +118,12 @@ class LogObjectStoreDatabaseTest extends UniTest:
         intercept[WvletLangException](
           e.query(s"create database 's3://wvlet-test/${newPrefix()}' as prod")
         ).statusCode shouldBe StatusCode.PERMISSION_DENIED
+        intercept[WvletLangException](
+          e.query(
+            s"create database 's3://wvlet-test/allowed/${newPrefix()}' as p " +
+              "with endpoint: 'https://example.com'"
+          )
+        ).getMessage shouldContain "not accepted from a query"
         e.query(s"create database 's3://wvlet-test/allowed/${newPrefix()}' as ok")
         e.query("from [[1]] as t(id)\nsave to ok.main.t")
         ids(e, "from ok.main.t\nselect id") shouldBe Seq(1L)

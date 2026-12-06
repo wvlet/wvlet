@@ -15,6 +15,7 @@ package wvlet.lang.engine.catalog.lstore
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.compiler.remote.RemoteAccess
+import wvlet.lang.compiler.remote.RemoteAccessPolicy
 import wvlet.lang.engine.catalog.ObjectDatabases
 import wvlet.lang.engine.catalog.RemoteS3
 import wvlet.lang.engine.catalog.S3Settings
@@ -99,8 +100,16 @@ object LogDatabases:
     else
       val uri = objectUri(root)
       RemoteAccess.check(uri.toString)
+      if !options.isEmpty && RemoteAccess.policy != RemoteAccessPolicy.Open then
+        throw StatusCode
+          .PERMISSION_DENIED
+          .newException(
+            "A server opens object-store databases with its own S3 settings; " +
+              s"${DatabaseStoreOptions.names.mkString(", ")} are not accepted from a query"
+          )
       val store = storeFor(uri, options, s3)
       ObjectDatabases.register(uri.toString, store)
+      ObjectDatabases.register(root, store)
       new ObjectLogStorage(store, uri, LogCatalog.parallelCalls)
 
   // The folder URI without a trailing `/`; `azure://` is spelled `az://`
@@ -124,12 +133,22 @@ object LogDatabases:
         u.scheme
     u.copy(scheme = scheme, key = u.key.stripSuffix("/"))
 
+  // One client per bucket and settings, reused by every open of its databases
+  private val stores = scala
+    .collection
+    .mutable
+    .HashMap
+    .empty[(String, DatabaseStoreOptions, S3Settings), ObjectStore]
+
   private def storeFor(uri: ObjectUri, o: DatabaseStoreOptions, s3: S3Settings): ObjectStore =
-    synchronized(testStores.get(s"${uri.scheme}://${uri.bucket}")) match
-      case Some(store) =>
-        store
-      case None =>
-        serviceStore(uri, o, s3)
+    val bucket = s"${uri.scheme}://${uri.bucket}"
+    synchronized {
+      testStores.get(bucket) match
+        case Some(store) =>
+          store
+        case None =>
+          stores.getOrElseUpdate((bucket, o, s3), serviceStore(uri, o, s3))
+    }
 
   private def serviceStore(uri: ObjectUri, o: DatabaseStoreOptions, s3: S3Settings): ObjectStore =
     uri.scheme match
