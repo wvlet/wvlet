@@ -34,6 +34,7 @@ case class CdpJourneySimRow(cadence: Int, epoch: Int, journey: String, metric: S
   */
 class CdpJourneySim(b: CdpBenchArm, cadences: Seq[Int]):
   require(cadences.forall(_ > 0), s"cadences must be positive: ${cadences}")
+  require(cadences.distinct.size == cadences.size, s"cadences must be distinct: ${cadences}")
 
   /** Every simulated tick's report, in order */
   val rows: ListBuffer[CdpJourneySimRow] = ListBuffer.empty
@@ -60,23 +61,24 @@ class CdpJourneySim(b: CdpBenchArm, cadences: Seq[Int]):
            |save to cdp.main.${t}""".stripMargin
         case None =>
           s"from cdp.main.${t}\nlimit 0\nsave to cdp.main.${t}"
+    val tick = CdpBenchArm.flowSucceeds(
+      s"cdp_journey_tick(epoch = ${e.epoch}, cutoff = ${e.cutoff})"
+    )
     // Branch statements act on the session's current database
     b.execute(s"use cdp\ncreate branch ${branch}\nuse branch ${branch}")
     try
       b.step(e.epoch, s"simulate-${k}")(s"""${tables.map(restore).mkString("\n")}
              |transaction {
-             |  run flow cdp_journey_tick(epoch = ${e.epoch}, cutoff = ${e.cutoff})
-             |    | where state != 'success'
-             |    test _.size should be 0
+             |  ${tick.replace("\n", "\n  ")}
              |
              |  ${CdpBenchArm.tickIntegrityChecks.replace("\n", "\n  ")}
              |}""".stripMargin)
       rows ++= CdpJourneySim.report(b, e, k)
+      prev.foreach((p, _) => b.execute(s"drop branch ${p}"))
+      last(k) = (branch, e.cutoff)
     finally
-      b.execute("use branch main")
-    prev.foreach((p, _) => b.execute(s"drop branch ${p}"))
-    b.execute("use database wvlet")
-    last(k) = (branch, e.cutoff)
+      // A failed tick keeps its branch for inspection; the session leaves it either way
+      b.execute("use branch main\nuse database wvlet")
 
   end simulate
 

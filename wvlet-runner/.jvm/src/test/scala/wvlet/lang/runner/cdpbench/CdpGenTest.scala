@@ -277,7 +277,7 @@ class CdpGenTest extends UniTest:
     val oracle   = CdpOracle(run)
     try
       (arms :+ baseline).foreach(_.init())
-      val sim       = CdpJourneySim(baseline, 1 +: run.simCadences)
+      val sim       = CdpJourneySim(baseline, (1 +: run.simCadences).distinct)
       val liveTicks = Seq.newBuilder[CdpJourneySimRow]
       val findings  = Seq.newBuilder[CdpJourneyFinding]
       run.epochs shouldBe 14

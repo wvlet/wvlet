@@ -1197,7 +1197,7 @@ object CdpBenchArm:
     s"cdp_progress(epoch = ${e.epoch}, cutoff = ${e.cutoff}, phase = '${phase}')"
 
   // `run flow` returns one row per stage; the step fails unless every stage succeeded
-  private def flowSucceeds(call: String): String =
+  private[cdpbench] def flowSucceeds(call: String): String =
     s"""run flow ${call}
        |  | where state != 'success'
        |  test _.size should be 0""".stripMargin
