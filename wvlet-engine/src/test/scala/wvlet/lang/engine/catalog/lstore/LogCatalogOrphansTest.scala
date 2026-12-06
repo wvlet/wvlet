@@ -16,6 +16,7 @@ package wvlet.lang.engine.catalog.lstore
 import wvlet.lang.engine.catalog.lstore.CatalogOp.*
 import wvlet.lang.lstore.CommitResult
 import wvlet.lang.lstore.LogBranches
+import wvlet.lang.lstore.LogStorage
 import wvlet.lang.lstore.MemoryLogStorage
 import wvlet.uni.test.UniTest
 
@@ -25,6 +26,8 @@ import wvlet.uni.test.UniTest
   * nothing a log, an open changeset, or a retained root names ever does
   */
 class LogCatalogOrphansTest extends UniTest:
+  protected def newStorage(): LogStorage = MemoryLogStorage()
+
   private val cols = Seq(ColumnDef("id", "long"))
   private val day  = 24L * 3600 * 1000
   // Past the grace period of everything written during the test
@@ -37,12 +40,12 @@ class LogCatalogOrphansTest extends UniTest:
       case other =>
         fail(s"Expected a commit: ${other}")
 
-  private def file(storage: MemoryLogStorage, path: String): DataFile =
+  private def file(storage: LogStorage, path: String): DataFile =
     storage.put(path, Array.fill(10)(1.toByte))
     DataFile(path, 1, 10, Nil)
 
-  private def withTable(): (MemoryLogStorage, LogCatalog, LogId) =
-    val storage = MemoryLogStorage()
+  private def withTable(): (LogStorage, LogCatalog, LogId) =
+    val storage = newStorage()
     val c       = LogCatalog.create(storage)
     committed(c.commit(Seq(CreateTable("t", cols))))
     (storage, c, c.latest.tableId("t").get)

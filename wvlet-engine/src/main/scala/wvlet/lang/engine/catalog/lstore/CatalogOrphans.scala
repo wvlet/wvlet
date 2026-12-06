@@ -15,6 +15,7 @@ package wvlet.lang.engine.catalog.lstore
 
 import wvlet.lang.lstore.LogBranch
 import wvlet.lang.lstore.LogBranches
+import wvlet.lang.lstore.LogFileInfo
 import wvlet.lang.lstore.LogRootCodec
 import wvlet.lang.lstore.LogStorage
 import wvlet.uni.json.JSON.JSONLong
@@ -61,28 +62,32 @@ object CatalogOrphans extends LogSupport:
       now: Long = System.currentTimeMillis(),
       graceMillis: Long = DefaultGraceMillis
   ): Orphans =
-    val storage                         = c.database
-    val cutoff                          = now - graceMillis
-    def old(path: String): Option[Long] = storage
-      .info(path)
+    val storage = c.database
+    val cutoff  = now - graceMillis
+    // Sizes and times come with the listings: one request per folder on an object store
+    val listed = collection.mutable.HashMap.empty[String, Option[LogFileInfo]]
+    def list(prefix: String): Seq[String] =
+      val found = storage.listInfo(prefix)
+      listed ++= found
+      found.map(_._1)
+    def old(path: String): Option[Long] = listed
+      .getOrElse(path, storage.info(path))
       .collect {
         case i if i.modifiedMillis < cutoff =>
           i.size
       }
 
     // Stale staged changesets first: their files become candidates below
-    val staged         = storage.list("staging/", limit = Int.MaxValue)
+    val staged         = list("staging/")
     val (stale, open_) = staged.partition(p => old(p).isDefined)
-    stale.foreach(storage.delete)
+    storage.deleteAll(stale)
     val openTx = open_.map(_.stripPrefix("staging/")).toSet
 
     // List the candidates before reading what names them, so a file written in between is never
     // one; the grace period covers files written before the listing and named after it
-    val candidates = Seq("data/", "partition_sets/", "segments/").flatMap(f =>
-      storage.list(f, limit = Int.MaxValue)
-    )
-    val branchFiles = storage.list("branches/", limit = Int.MaxValue)
-    val mainRoots   = storage.list("root/", limit = Int.MaxValue)
+    val candidates  = Seq("data/", "partition_sets/", "segments/").flatMap(list)
+    val branchFiles = list("branches/")
+    val mainRoots   = list("root/")
 
     val live     = CatalogExpiry.branchesOf(c)
     val branches = LogBranches.list(storage)
@@ -121,14 +126,14 @@ object CatalogOrphans extends LogSupport:
       .flatMap(p => old(p).map(p -> _))
       .sortBy((p, _) => (isRootFile(p), p))
     val (sets, files) = orphans.partition((p, _) => isRootFile(p))
-    files.foreach((p, _) => storage.delete(p))
+    storage.deleteAll(files.map(_._1))
     val rootFiles = roots.toSeq.sorted.flatMap(p => old(p).map(p -> _))
-    rootFiles.foreach((p, _) => storage.delete(p))
-    sets.foreach((p, _) => storage.delete(p))
+    storage.deleteAll(rootFiles.map(_._1))
+    storage.deleteAll(sets.map(_._1))
 
     val records = staleRecords(storage, cutoff)
-    records.foreach((p, _) => storage.delete(p))
-    val (dropped, droppedBytes) = removeDropped(storage, branchFiles, branches, cutoff)
+    storage.deleteAll(records.map(_._1))
+    val (dropped, droppedBytes) = removeDropped(storage, branchFiles, branches, listed, cutoff)
 
     val deleted = files ++ rootFiles ++ sets ++ records
     Orphans(deleted.size + dropped._2, deleted.map(_._2).sum + droppedBytes, stale.size, dropped._1)
@@ -223,6 +228,7 @@ object CatalogOrphans extends LogSupport:
       storage: LogStorage,
       branchFiles: Seq[String],
       branches: Seq[LogBranch],
+      listed: collection.Map[String, Option[LogFileInfo]],
       cutoff: Long
   ): ((Int, Int), Long) =
     val live    = branches.map(b => LogBranches.folder(b.name, b.id)).toSet
@@ -244,16 +250,14 @@ object CatalogOrphans extends LogSupport:
       .sortBy(_._1)
       .foreach { (folder, paths) =>
         val mark = folder + droppedMark
-        storage.info(mark) match
+        listed.getOrElse(mark, storage.info(mark)) match
           case None =>
             storage.putIfAbsent(mark, Array.emptyByteArray)
           case Some(i) if i.modifiedMillis < cutoff =>
             // A re-created branch has a new id, so a dropped folder never becomes live again
             val content = paths.filterNot(_ == mark)
-            content.foreach { p =>
-              storage.info(p).foreach(i => bytes += i.size)
-              storage.delete(p)
-            }
+            content.foreach(p => listed.getOrElse(p, storage.info(p)).foreach(i => bytes += i.size))
+            storage.deleteAll(content)
             storage.delete(mark)
             removed += 1
             files += content.size

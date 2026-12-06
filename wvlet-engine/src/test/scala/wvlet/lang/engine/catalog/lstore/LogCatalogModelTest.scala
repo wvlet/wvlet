@@ -18,6 +18,7 @@ import wvlet.lang.engine.catalog.lstore.CatalogOp.*
 import wvlet.lang.lstore.CommitResult
 import wvlet.lang.lstore.LogTransaction
 import wvlet.lang.lstore.LogValue.*
+import wvlet.lang.lstore.LogStorage
 import wvlet.lang.lstore.MemoryLogStorage
 import wvlet.uni.test.UniTest
 
@@ -30,12 +31,14 @@ import scala.util.Random
   * processes must read every seq as the model does.
   */
 class LogCatalogModelTest extends UniTest:
+  protected def newStorage(): LogStorage = MemoryLogStorage()
+
   import LogCatalogModelTest.*
 
   test("should decide and read every seq as a naive model does") {
     for seed <- 1 to 25 do
       val rnd     = Random(seed)
-      val storage = MemoryLogStorage()
+      val storage = newStorage()
       val procs   = Seq(LogCatalog.create(storage), LogCatalog.open(storage))
       var model   = Vector(NState.empty)
       for step <- 1 to 50 do

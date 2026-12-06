@@ -18,8 +18,10 @@ import wvlet.lang.api.WvletLangException
 import wvlet.uni.test.UniTest
 
 class MemoryLogStorageTest extends UniTest:
+  protected def newStorage(): LogStorage = MemoryLogStorage()
+
   test("should create a path once") {
-    val s = MemoryLogStorage()
+    val s = newStorage()
     s.putIfAbsent("log/1", Array[Byte](1)) shouldBe true
     s.putIfAbsent("log/1", Array[Byte](2)) shouldBe false
     s.read("log/1").map(_.toSeq) shouldBe Some(Seq[Byte](1))
@@ -27,7 +29,7 @@ class MemoryLogStorageTest extends UniTest:
   }
 
   test("should not share arrays with callers") {
-    val s     = MemoryLogStorage()
+    val s     = newStorage()
     val bytes = Array[Byte](1)
     s.put("seg/a", bytes)
     bytes(0) = 9
@@ -36,7 +38,7 @@ class MemoryLogStorageTest extends UniTest:
   }
 
   test("should list by prefix in order, after a path, up to a limit") {
-    val s = MemoryLogStorage()
+    val s = newStorage()
     for seq <- Seq(3L, 1L, 12L, 2L) do
       s.putIfAbsent(LogStorage.logPath(seq), Array.empty)
     s.put("root/1", Array.empty)
@@ -49,7 +51,7 @@ class MemoryLogStorageTest extends UniTest:
   }
 
   test("should delete a path, and ignore a missing one") {
-    val s = MemoryLogStorage()
+    val s = newStorage()
     s.put("staging/tx", Array[Byte](1))
     s.delete("staging/tx")
     s.read("staging/tx") shouldBe None
@@ -63,7 +65,7 @@ class MemoryLogStorageTest extends UniTest:
   }
 
   test("should reject paths that leave the root") {
-    val s = MemoryLogStorage()
+    val s = newStorage()
     for p <- Seq("", "/abs", "a/../b", "./a", "a//b", "a/", "a\\b", ".tmp/x", "log/.DS_Store") do
       val e = intercept[WvletLangException](s.putIfAbsent(p, Array.empty))
       e.statusCode shouldBe StatusCode.INVALID_ARGUMENT

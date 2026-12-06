@@ -17,6 +17,7 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.lstore.CatalogOp.*
 import wvlet.lang.lstore.CommitResult
+import wvlet.lang.lstore.LogStorage
 import wvlet.lang.lstore.MemoryLogStorage
 import wvlet.uni.test.UniTest
 
@@ -27,12 +28,14 @@ import java.nio.charset.StandardCharsets
   * added, and that a writer that checked an older protocol can't slip a commit past a newer one
   */
 class LogProtocolTest extends UniTest:
+  protected def newStorage(): LogStorage = MemoryLogStorage()
+
   private val cols      = Seq(ColumnDef("id", "long"))
   private val readerF   = LogFeature("test_reader", reader = true)
   private val writerF   = LogFeature("test_writer", reader = false)
   private val knowsBoth = LogProtocol.Support(known = Set(readerF, writerF))
 
-  private def text(s: MemoryLogStorage, path: String): String = String(
+  private def text(s: LogStorage, path: String): String = String(
     s.read(path).get,
     StandardCharsets.UTF_8
   )
@@ -50,7 +53,7 @@ class LogProtocolTest extends UniTest:
         fail(s"Expected a commit: ${other}")
 
   test("should write a protocol with no features that builds before the protocol still open") {
-    val s = MemoryLogStorage()
+    val s = newStorage()
     val c = LogCatalog.create(s)
     text(s, "catalog.json") shouldBe
       s"""{"id":"${c
@@ -62,7 +65,7 @@ class LogProtocolTest extends UniTest:
   }
 
   test("should open a catalog.json written before the protocol") {
-    val s = MemoryLogStorage()
+    val s = newStorage()
     s.put("catalog.json", """{"id":"legacy","format":1}""".getBytes(StandardCharsets.UTF_8))
     val c = LogCatalog.open(s)
     c.protocol shouldBe LogProtocol("legacy")
@@ -77,20 +80,20 @@ class LogProtocolTest extends UniTest:
   test(
     "should refuse to open a database with an unknown reader feature or a newer reader version"
   ) {
-    val s = MemoryLogStorage()
+    val s = newStorage()
     LogCatalog.create(s, support = knowsBoth).enableFeatures(Set(readerF))
     text(s, "catalog.json") shouldContain """"format":2"""
     text(s, "catalog.json") shouldContain """"readerFeatures":["test_reader"]"""
     unsupported(LogCatalog.open(s)) shouldContain "reader features this build doesn't know"
     LogCatalog.open(s, support = knowsBoth).protocol.revision shouldBe 1
 
-    val v2 = MemoryLogStorage()
+    val v2 = newStorage()
     v2.put("catalog.json", LogProtocol("x", minReaderVersion = 2).encode)
     unsupported(LogCatalog.open(v2)) shouldContain "reader version 2"
   }
 
   test("should open but not commit to a database with an unknown writer feature") {
-    val s = MemoryLogStorage()
+    val s = newStorage()
     val c = LogCatalog.create(s, support = knowsBoth)
     committed(c.commit(Seq(CreateTable("t", cols))))
     c.enableFeatures(Set(writerF))
@@ -102,7 +105,7 @@ class LogProtocolTest extends UniTest:
   }
 
   test("should add a feature at the first commit that needs it, and record the revision") {
-    val s       = MemoryLogStorage()
+    val s       = newStorage()
     val support = knowsBoth.copy(requiredBy =
       tx => Set(writerF).filter(_ => tx.operations.exists(_.tag == 2))
     )
@@ -121,7 +124,7 @@ class LogProtocolTest extends UniTest:
   }
 
   test("should reject a commit checked under an older protocol than the log has reached") {
-    val s     = MemoryLogStorage()
+    val s     = newStorage()
     val newer = LogCatalog.create(s, support = knowsBoth)
     committed(newer.commit(Seq(CreateTable("t", cols))))
     // Opened before the writer feature was added, so its own check passes
@@ -137,7 +140,7 @@ class LogProtocolTest extends UniTest:
   }
 
   test("should take a claim whose replace of catalog.json didn't finish, without writing on read") {
-    val s      = MemoryLogStorage()
+    val s      = newStorage()
     val c      = LogCatalog.create(s, support = knowsBoth)
     val before = text(s, "catalog.json")
     // A writer that crashed after its claim and before replacing catalog.json
@@ -154,7 +157,7 @@ class LogProtocolTest extends UniTest:
   }
 
   test("should add a feature on top of a claim another writer won") {
-    val s = MemoryLogStorage()
+    val s = newStorage()
     val a = LogCatalog.create(s, support = knowsBoth)
     val b = LogCatalog.open(s, support = knowsBoth)
     a.enableFeatures(Set(readerF))
