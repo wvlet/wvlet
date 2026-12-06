@@ -1025,18 +1025,25 @@ class CdpBenchTest extends UniTest:
   }
 
   // Run strategy B's tick over `defs` on the tiny fixture for the first `epochs` epochs
+  // Run `defs` in B for `epochs` epochs, with L1-tick beside it keeping B's tick exactly
   private def withTick[A](name: String, defs: Seq[CdpJourneyDef], epochs: Int)(
       body: CdpBenchArm => A
   ): A =
-    withArm(newRunId(name), CdpStrategy.B, tinyRun.withJourneyDefs(defs)) { b =>
-      b.init()
-      clock
-        .take(epochs)
-        .foreach { e =>
-          b.offer(e)
-          b.prep(e)
-          b.journey(e)
-        }
+    val run = tinyRun.withJourneyDefs(defs)
+    withArm(newRunId(name), CdpStrategy.B, run) { b =>
+      withArm(newRunId(s"${name}-l1"), CdpStrategy.L1Tick, run) { c =>
+        Seq(b, c).foreach(_.init())
+        clock
+          .take(epochs)
+          .foreach { e =>
+            Seq(b, c).foreach { a =>
+              a.offer(e)
+              a.prep(e)
+              a.journey(e)
+            }
+            assertTickAgree(b, c, e)
+          }
+      }
       body(b)
     }
 
@@ -1157,6 +1164,43 @@ class CdpBenchTest extends UniTest:
         .positions(b)
         .filter(_(7) == tick.toString)
         .map(r => (r(0), r(1), r(6))) shouldBe want.sorted
+    }
+  }
+
+  test("move a customer parked at a periodic A/B step when a new period starts, in L1-tick too") {
+    // One branch takes buckets [0, 50); a customer in a higher bucket stays until a period's
+    // bucket is lower. Buckets of hash('p:<customer>:ab:<period start>') % 100 at 10:00, 11:00,
+    // and 12:00: c001 10, c002 57 13, c003 54 5, c004 10, c005 81 (11:00) 40, c006 28
+    val periodic = CdpJourneyDef(
+      journey = "periodic",
+      entryAudience = "cart_known",
+      salt = "p",
+      stages = Seq(
+        CdpJourneyStage(
+          stage = "a",
+          steps = Seq(
+            CdpJourneyStep(
+              "ab",
+              "ab",
+              Seq(CdpJourneyBranch("in", "bucket", bucketHi = 50)),
+              abMode = "periodic",
+              periodSec = 3600
+            ),
+            CdpJourneyStep("in", "end")
+          )
+        )
+      )
+    )
+    withTick("tick-periodic", Seq(periodic), 6) { b =>
+      // c003 was erased at epoch 6, with its rows
+      CdpJourneyTick.positions(b).map(r => (r(1), r(6), r(7))) shouldBe
+        Seq(
+          ("c001", "in", "10:00"),
+          ("c002", "in", "11:00"),
+          ("c004", "in", "10:30"),
+          ("c005", "in", "12:00"),
+          ("c006", "in", "10:00")
+        ).map((c, o, t) => (c, o, epochSec(s"2026-03-02 ${t}:00").toString))
     }
   }
 
@@ -1425,7 +1469,6 @@ object CdpBenchTest:
     "audience_changes"
   )
 
-  /** Fail unless `b`'s prep outputs equal the reference's after epoch `e` */
   /** The journey tick's tables and their columns */
   val tickColumns: Seq[(String, Seq[String])] = Seq(
     "journey_tick_state" ->
@@ -1462,6 +1505,7 @@ object CdpBenchTest:
       )
     )
 
+  /** Fail unless `b`'s prep outputs equal the reference's after epoch `e` */
   def assertPrepAgree(ref: CdpBenchArm, b: CdpBenchArm, e: CdpEpoch): Unit =
     val want = outputs(ref, e).filter((n, _) => prepOutputs(n))
     outputs(b, e)

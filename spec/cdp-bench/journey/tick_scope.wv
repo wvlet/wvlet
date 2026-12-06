@@ -2,8 +2,9 @@
 -- tick evaluates only them and keeps everyone else's rows. A customer is in scope when its profile
 -- is in audience_scope (its membership, flags, or identity may have changed; under L0's prep that
 -- is every profile), when it is the customer id of such a profile (a possible entrant), when the
--- previous tick at prev_cutoff moved it (it may move once more), or when one of its waits or its
--- re-entry wait comes due in (prev_cutoff, cutoff].
+-- previous tick at prev_cutoff moved it (it may move once more), when one of its waits or its
+-- re-entry wait comes due in (prev_cutoff, cutoff], or when it is at a periodic A/B step whose
+-- period starts anew (a bucket no branch took may now match one).
 flow cdp_journey_tick_scope(prev_cutoff: long, cutoff: long) = {
   stage changed = from cdp.main.audience_scope
     | select profile_id
@@ -33,7 +34,14 @@ flow cdp_journey_tick_scope(prev_cutoff: long, cutoff: long) = {
       and j.left_sec + d.reentry_wait_sec > prev_cutoff
       and j.left_sec + d.reentry_wait_sec <= cutoff
     | select j.customer_id
-  stage scope = merge in_changed_profiles, entrant_candidates, moved, waits_due, reentry_due
+  stage new_periods = from cdp.main.journey_tick_state as o
+    | join cdp.main.journey_steps as st
+      on o.journey = st.journey and o.node = 'step:' + st.step
+    | where o.left_sec = -1 and st.kind = 'ab' and st.ab_mode = 'periodic'
+      and cutoff - cutoff % st.period_sec != prev_cutoff - prev_cutoff % st.period_sec
+    | select o.customer_id
+  stage scope = merge in_changed_profiles, entrant_candidates, moved, waits_due, reentry_due,
+      new_periods
     | select distinct customer_id
   stage publish_scope = from scope save to cdp.main.journey_tick_scope
 }

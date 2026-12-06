@@ -248,7 +248,7 @@ The journey simulation runs `B`'s definitions over the stream at a slower tick c
 
 Strategy `L1-tick` is `L1`'s prep plus `B`'s tick evaluated only for the customers whose journeys can move; its journey tables must equal `B`'s after every epoch, and its cost is compared with `B`'s.
 
-- `cdp_journey_tick_scope` saves `journey_tick_scope`: customers with tick state whose profile is in `audience_scope` (membership, attributes, or identity may have changed), the customer id of each such profile (a possible entrant), customers the previous tick moved (a row entered or left at `prev_cutoff`), and customers with a wait or re-entry wait due in `(prev_cutoff, cutoff]`.
+- `cdp_journey_tick_scope` saves `journey_tick_scope`: customers with tick state whose profile is in `audience_scope` (membership, attributes, or identity may have changed), the customer id of each such profile (a possible entrant), customers the previous tick moved (a row entered or left at `prev_cutoff`), customers with a wait or re-entry wait due in `(prev_cutoff, cutoff]`, and customers at a periodic A/B step whose period starts anew.
 - `cdp_journey_tick(epoch, cutoff, scoped)`: with `scoped`, the evaluations read only the scoped customers' rows and every other row is kept; checks across customers (one customer per profile, entry and re-entry blocking) still read every customer. `B` runs it with `scoped = false`.
 - `journey_tick_cost.tsv`: per epoch, `B`'s and `L1-tick`'s journey step time, the scope size, customers with state, and those in scope. On the tiny fixture every profile changes in every epoch, so the scope is everyone; the generated run shows the skipped customers.
 
