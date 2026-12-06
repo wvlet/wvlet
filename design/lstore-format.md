@@ -38,7 +38,9 @@ All paths are relative to the database folder and use `/`. A storage path must n
 | `retention/<n>.json` | retention record `n` (20 digits, from 1); the latest is the one in force | put-if-absent, never replaced |
 | `staging/<tx_id>` | staged changes of an open transaction | put; removed after commit |
 
-Every put is durable before the call returns (synced file and folder). A version never names a file that isn't durable. Files no version names (failed commits, discarded staging) may exist and are ignored; garbage collection removes them after a grace period ([engine.md](engine.md)), so a writer must commit within that period of writing a file.
+Every put is durable before the call returns (synced file and folder). A version never names a file that isn't durable.
+
+On an object store (`ObjectLogStorage`: S3, GCS, Azure, or an S3-compatible service), a database is a key prefix and each path is a key under it. Put-if-absent is the store's conditional create (S3 and Azure `If-None-Match: *`, GCS `ifGenerationMatch=0`); a put is a plain put, which every store applies atomically, and an acknowledged put is durable. No step renames. A request that times out, loses its connection, is throttled, or fails with a server error may have landed: a writer must read the path back before it decides, as the committer does for `log/<seq>` (same batch id: committed; another: a lost race; none: put the same bytes at the same seq again; after its tries run out, the result is unknown and names the transaction id). Listings return keys in order; keys that aren't valid storage paths are ignored. Files no version names (failed commits, discarded staging) may exist and are ignored; garbage collection removes them after a grace period ([engine.md](engine.md)), so a writer must commit within that period of writing a file.
 
 ## Protocol (`catalog.json`)
 

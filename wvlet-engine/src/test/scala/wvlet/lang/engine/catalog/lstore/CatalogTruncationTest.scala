@@ -32,6 +32,8 @@ import scala.util.Random
   * opened from the pruned root as on one that replayed everything (`Horizon.validate_root`)
   */
 class CatalogTruncationTest extends UniTest:
+  protected def newStorage(): LogStorage = MemoryLogStorage()
+
   private val day = 24L * 3600 * 1000
 
   // Past the grace period, so every batch below the horizon may go
@@ -120,7 +122,7 @@ class CatalogTruncationTest extends UniTest:
 
   test("should read every retained version after truncation as from the whole log") {
     for seed <- 1 to 6 do
-      val storage = MemoryLogStorage()
+      val storage = newStorage()
       // Replays everything and never prunes in memory: the reference
       val c = LogCatalog.create(storage)
       // Another node, reopened after each truncation from the pruned root
@@ -157,7 +159,7 @@ class CatalogTruncationTest extends UniTest:
   }
 
   test("should keep the batches younger than the grace period, the horizon's batch, and the log") {
-    val storage = MemoryLogStorage()
+    val storage = newStorage()
     val c       = LogCatalog.create(storage)
     c.commit(Seq(CreateTable("a", Seq(ColumnDef("id", "long")))))
     val a = c.latest.tableId("a").get
@@ -187,7 +189,7 @@ class CatalogTruncationTest extends UniTest:
   }
 
   test("should refuse a horizon that moves back") {
-    val storage = MemoryLogStorage()
+    val storage = newStorage()
     val c       = LogCatalog.create(storage)
     for n <- 1 to 5 do
       c.commit(Seq(CreateTable(s"t${n}", Seq(ColumnDef("id", "long")))))
@@ -200,7 +202,7 @@ class CatalogTruncationTest extends UniTest:
   }
 
   test("should refuse to open a truncated log without a root after the gap") {
-    val storage = MemoryLogStorage()
+    val storage = newStorage()
     val c       = LogCatalog.create(storage)
     c.commit(Seq(CreateTable("a", Seq(ColumnDef("id", "long")))))
     for n <- 1 to 6 do
@@ -214,7 +216,7 @@ class CatalogTruncationTest extends UniTest:
   }
 
   test("should keep a branch's fork, floor, and snapshots above its parent's horizon") {
-    val storage = MemoryLogStorage()
+    val storage = newStorage()
     val c       = LogCatalog.create(storage)
     c.commit(Seq(CreateTable("a", Seq(ColumnDef("id", "long")))))
     val a = c.latest.tableId("a").get
@@ -236,7 +238,7 @@ class CatalogTruncationTest extends UniTest:
   }
 
   test("should let a parent's horizon pass a dropped clone a branch made of its past") {
-    val storage = MemoryLogStorage()
+    val storage = newStorage()
     val c       = LogCatalog.create(storage)
     c.commit(Seq(CreateTable("a", Seq(ColumnDef("id", "long")))))
     val a = c.latest.tableId("a").get
@@ -254,7 +256,7 @@ class CatalogTruncationTest extends UniTest:
   }
 
   test("should report a root a truncated log could open from that doesn't open") {
-    val storage = MemoryLogStorage()
+    val storage = newStorage()
     val c       = LogCatalog.create(storage)
     c.commit(Seq(CreateTable("a", Seq(ColumnDef("id", "long")))))
     val a = c.latest.tableId("a").get
@@ -271,7 +273,7 @@ class CatalogTruncationTest extends UniTest:
   }
 
   test("should check a truncated database") {
-    val storage = MemoryLogStorage()
+    val storage = newStorage()
     val c       = LogCatalog.create(storage)
     val r       = Random(3)
     for n <- 1 to 40 do

@@ -222,6 +222,12 @@ private class BranchLogStorage(root: LogStorage, prefix: String, forkSeq: Long, 
       case None =>
         root.info(path)
 
+  override def listInfo(prefix: String): Seq[(String, Option[LogFileInfo])] =
+    if isOwnPrefix(prefix) then
+      super.listInfo(prefix)
+    else
+      root.listInfo(prefix)
+
   override def put(path: String, bytes: Array[Byte]): Unit =
     if ownSeq(path).isDefined then
       throw StatusCode

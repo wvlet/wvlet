@@ -100,17 +100,15 @@ object CatalogTruncation:
     // Batches up to the fork are the parent's
     val fork   = branch.fold(0L)(_.forkSeq)
     val prefix = branch.fold("")(br => LogBranches.folder(br.name, br.id))
-    // The branch's own batches older than the grace period, oldest first. Batches are put in seq
-    // order, so the first young one ends the run
+    // The branch's own batches older than the grace period, oldest first (names list in seq
+    // order). Batches are put in seq order, so the first young one ends the run
     val aged = b
       .database
-      .list(prefix + "log/", limit = Int.MaxValue)
-      .filter(p => LogStorage.isLogPath(p.stripPrefix(prefix)))
-      .map(p => (LogStorage.seqOf(p.stripPrefix(prefix)), p))
+      .listInfo(prefix + "log/")
+      .filter((p, _) => LogStorage.isLogPath(p.stripPrefix(prefix)))
+      .map((p, i) => (LogStorage.seqOf(p.stripPrefix(prefix)), p, i))
       .filter(_._1 > fork)
-      .sortBy(_._1)
-      .to(LazyList)
-      .takeWhile((_, p) => b.database.info(p).exists(_.modifiedMillis < cutoff))
+      .takeWhile((_, _, i) => i.exists(_.modifiedMillis < cutoff))
     def deletable(upTo: Long): Seq[String] = aged.takeWhile(_._1 < upTo).map(_._2).toList
     // A horizon is committed only when it lets some batch go. A conflict means another process
     // moved it first, which the horizon read below tells

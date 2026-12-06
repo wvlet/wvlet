@@ -27,6 +27,8 @@ import wvlet.uni.test.UniTest
   * every version, sees the files and statistics of full replay
   */
 class CatalogRootsTest extends UniTest:
+  protected def newStorage(): LogStorage = MemoryLogStorage()
+
   private val t = LogId(1, 0, 0)
 
   // A file whose column 0 holds `lo` to `hi`
@@ -45,7 +47,7 @@ class CatalogRootsTest extends UniTest:
         fail(s"Expected a commit: ${other}")
 
   // A table with ten single-file appends, holding 0..9, 10..19, ...
-  private def appended(storage: LogStorage = MemoryLogStorage()): LogCatalog =
+  private def appended(storage: LogStorage = newStorage()): LogCatalog =
     val c = LogCatalog.create(storage)
     committed(c, CreateTable("t", Seq(ColumnDef("id", "long"))))
     for i <- 0 until 10 do
@@ -121,7 +123,7 @@ class CatalogRootsTest extends UniTest:
   }
 
   test("should absorb small partition sets into the root") {
-    val storage = MemoryLogStorage()
+    val storage = newStorage()
     val c       = appended(storage)
     val fs      = (0 until 3).map(i => file(s"s${i}", 500 + i, 500 + i))
     val bytes   = PartitionSets.encode(t.toString, 1, Seq(0 -> PType.Int64), fs)
@@ -174,7 +176,7 @@ class CatalogRootsTest extends UniTest:
   }
 
   test("should adopt another process's root at the same seq") {
-    val storage = MemoryLogStorage()
+    val storage = newStorage()
     val a       = appended(storage)
     val b       = LogCatalog.open(storage)
     val ra      = a.compact().get

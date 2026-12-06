@@ -19,6 +19,8 @@ import wvlet.uni.test.UniTest
   * whole database, over in-memory storage so they run on every platform
   */
 class LogCatalogCheckTest extends UniTest:
+  protected def newStorage(): LogStorage = MemoryLogStorage()
+
   private val t = LogId(1, 0, 0)
 
   private def hex(bytes: Array[Byte]): String = bytes.map(b => f"${b & 0xff}%02x").mkString
@@ -51,8 +53,8 @@ class LogCatalogCheckTest extends UniTest:
     )
 
   // A table with three inline files, one partition set of two files, a snapshot, and a root
-  private def database(): (MemoryLogStorage, LogCatalog) =
-    val storage = MemoryLogStorage()
+  private def database(): (LogStorage, LogCatalog) =
+    val storage = newStorage()
     val c       = LogCatalog.create(storage)
     committed(c, CreateTable("t", Seq(ColumnDef("id", "long"))))
     for i <- 0 until 3 do

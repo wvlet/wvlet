@@ -28,6 +28,7 @@ import scala.util.Random
   * with the batches up to the root deleted (`read_truncated`)
   */
 class CatalogFullRootsTest extends UniTest:
+  protected def newStorage(): LogStorage = MemoryLogStorage()
 
   private def file(name: String, lo: Long): DataFile = DataFile(
     s"data/${name}.parquet",
@@ -95,8 +96,8 @@ class CatalogFullRootsTest extends UniTest:
   }
 
   // A copy of `storage` without its log batches up to `seq`
-  private def truncated(storage: MemoryLogStorage, seq: Long): MemoryLogStorage =
-    val copy = MemoryLogStorage()
+  private def truncated(storage: LogStorage, seq: Long): LogStorage =
+    val copy = newStorage()
     storage
       .list("", limit = Int.MaxValue)
       .filterNot(p => LogStorage.isLogPath(p) && LogStorage.seqOf(p) <= seq)
@@ -105,7 +106,7 @@ class CatalogFullRootsTest extends UniTest:
 
   test("should read every version from a full root and the tail as from full replay") {
     for seed <- 1 to 8 do
-      val storage = MemoryLogStorage()
+      val storage = newStorage()
       val c       = LogCatalog.create(storage)
       val r       = Random(seed)
       val roots   = Seq.newBuilder[Long]
@@ -126,7 +127,7 @@ class CatalogFullRootsTest extends UniTest:
   }
 
   test("should commit on a catalog opened from a full root as on a replayed one") {
-    val storage = MemoryLogStorage()
+    val storage = newStorage()
     val c       = LogCatalog.create(storage)
     val r       = Random(42)
     for n <- 1 to 30 do
@@ -145,7 +146,7 @@ class CatalogFullRootsTest extends UniTest:
   }
 
   test("should reuse unchanged file segments and commit chunks") {
-    val storage = MemoryLogStorage()
+    val storage = newStorage()
     val c       = LogCatalog.create(storage)
     c.commit(Seq(CreateTable("a", Seq(ColumnDef("id", "long")))))
     c.commit(Seq(CreateTable("b", Seq(ColumnDef("id", "long")))))
@@ -163,7 +164,7 @@ class CatalogFullRootsTest extends UniTest:
   }
 
   test("should fall back to replay when a segment of a full root is missing") {
-    val storage = MemoryLogStorage()
+    val storage = newStorage()
     val c       = LogCatalog.create(storage)
     val r       = Random(7)
     for n <- 1 to 10 do
@@ -176,7 +177,7 @@ class CatalogFullRootsTest extends UniTest:
   }
 
   test("should open a branch from its parent's full root up to the fork") {
-    val storage = MemoryLogStorage()
+    val storage = newStorage()
     val c       = LogCatalog.create(storage)
     val r       = Random(11)
     for n <- 1 to 15 do

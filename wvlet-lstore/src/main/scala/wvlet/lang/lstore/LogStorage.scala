@@ -52,6 +52,16 @@ trait LogStorage:
     */
   def info(path: String): Option[LogFileInfo] = None
 
+  /**
+    * Every path starting with `prefix`, sorted, with what [[info]] would tell of it. An object
+    * store answers from one listing, so garbage collection needs no request per file; other
+    * storages ask [[info]] only for the paths a caller reaches
+    */
+  def listInfo(prefix: String): Seq[(String, Option[LogFileInfo])] = list(
+    prefix,
+    limit = Int.MaxValue
+  ).to(LazyList).map(p => p -> info(p))
+
 end LogStorage
 
 /** The size of a stored file and when it was last written, in epoch milliseconds */

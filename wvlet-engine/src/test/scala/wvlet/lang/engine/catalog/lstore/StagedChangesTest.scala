@@ -42,6 +42,8 @@ class RacingStorage(underlying: LogStorage) extends LogStorage:
     underlying.putIfAbsent(path, bytes)
 
 class StagedChangesTest extends UniTest:
+  protected def newStorage(): LogStorage = MemoryLogStorage()
+
   private val cols = Seq(ColumnDef("x", "int"))
 
   private def file(path: String, lo: Long = 0, hi: Long = 100): DataFile = DataFile(
@@ -71,7 +73,7 @@ class StagedChangesTest extends UniTest:
     .getOrElse(Seq.empty)
 
   /** A catalog with table t holding one file */
-  private def withTable(storage: LogStorage = MemoryLogStorage()): (LogCatalog, LogId) =
+  private def withTable(storage: LogStorage = newStorage()): (LogCatalog, LogId) =
     val c = LogCatalog.create(storage)
     committed(
       c.stage() { tx =>
@@ -136,7 +138,7 @@ class StagedChangesTest extends UniTest:
   }
 
   test("should retry a lost race without the client noticing") {
-    val storage = RacingStorage(MemoryLogStorage())
+    val storage = RacingStorage(newStorage())
     val (c, t)  = withTable(storage)
     val other   = LogCatalog.open(storage)
     val tx      = c.begin()
@@ -152,7 +154,7 @@ class StagedChangesTest extends UniTest:
   }
 
   test("should report a real conflict found after a lost race") {
-    val storage = RacingStorage(MemoryLogStorage())
+    val storage = RacingStorage(newStorage())
     val (c, t)  = withTable(storage)
     val other   = LogCatalog.open(storage)
     val tx      = c.begin()
@@ -220,7 +222,7 @@ class StagedChangesTest extends UniTest:
   }
 
   test("should resume a staged changeset in another process and commit it once") {
-    val storage = MemoryLogStorage()
+    val storage = newStorage()
     val (c, t)  = withTable(storage)
     val tx      = c.begin(author = "agent")
     val i       = tx.stage(Seq(CreateTable("u", cols)))

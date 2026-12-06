@@ -17,6 +17,7 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.lstore.CatalogOp.*
 import wvlet.lang.lstore.CommitResult
+import wvlet.lang.lstore.LogStorage
 import wvlet.lang.lstore.MemoryLogStorage
 import wvlet.lang.engine.vector.PType
 import wvlet.uni.test.UniTest
@@ -26,6 +27,8 @@ import wvlet.uni.test.UniTest
   * branch, and a snapshot stay, while the rest of what older versions read is deleted
   */
 class LogCatalogExpiryTest extends UniTest:
+  protected def newStorage(): LogStorage = MemoryLogStorage()
+
   private val cols = Seq(ColumnDef("id", "long"))
   // Every commit is older than any window at this time
   private val later = Long.MaxValue / 2
@@ -38,7 +41,7 @@ class LogCatalogExpiryTest extends UniTest:
         fail(s"Expected a commit: ${other}")
 
   // Writes a data file to storage and returns its entry
-  private def file(storage: MemoryLogStorage, path: String): DataFile =
+  private def file(storage: LogStorage, path: String): DataFile =
     storage.put(path, Array.fill(10)(1.toByte))
     DataFile(path, 1, 10, Nil)
 
@@ -62,7 +65,7 @@ class LogCatalogExpiryTest extends UniTest:
   private def keepLast(n: Int) = Some(RetentionPolicy(0, n))
 
   test("should keep only the last versions' files of a table replaced again and again") {
-    val storage = MemoryLogStorage()
+    val storage = newStorage()
     val c       = LogCatalog.create(storage)
     committed(c.commit(Seq(CreateTable("t", cols))))
     val t = c.latest.tableId("t").get
@@ -84,7 +87,7 @@ class LogCatalogExpiryTest extends UniTest:
   }
 
   test("should keep versions committed within the window") {
-    val storage = MemoryLogStorage()
+    val storage = newStorage()
     val c       = LogCatalog.create(storage)
     committed(c.commit(Seq(CreateTable("t", cols))))
     val t = c.latest.tableId("t").get
@@ -97,7 +100,7 @@ class LogCatalogExpiryTest extends UniTest:
   }
 
   test("should fail a read below the floor with VERSION_EXPIRED unless a snapshot pins it") {
-    val storage = MemoryLogStorage()
+    val storage = newStorage()
     val c       = LogCatalog.create(storage)
     committed(c.commit(Seq(CreateTable("t", cols))))
     val t = c.latest.tableId("t").get
@@ -120,7 +123,7 @@ class LogCatalogExpiryTest extends UniTest:
   }
 
   test("should keep the files a clone of an old version inherits") {
-    val storage = MemoryLogStorage()
+    val storage = newStorage()
     val c       = LogCatalog.create(storage)
     committed(c.commit(Seq(CreateTable("t", cols))))
     val t = c.latest.tableId("t").get
@@ -136,7 +139,7 @@ class LogCatalogExpiryTest extends UniTest:
   }
 
   test("should keep the files a branch reads, and those of a parent at the fork") {
-    val storage = MemoryLogStorage()
+    val storage = newStorage()
     val main    = LogCatalog.create(storage)
     committed(main.commit(Seq(CreateTable("t", cols))))
     val t = main.latest.tableId("t").get
@@ -156,7 +159,7 @@ class LogCatalogExpiryTest extends UniTest:
   }
 
   test("should start a new branch with its parent's floors") {
-    val storage = MemoryLogStorage()
+    val storage = newStorage()
     val main    = LogCatalog.create(storage)
     committed(main.commit(Seq(CreateTable("t", cols))))
     val t = main.latest.tableId("t").get
@@ -171,7 +174,7 @@ class LogCatalogExpiryTest extends UniTest:
   }
 
   test("should keep a partition set while a retained version holds its pointer") {
-    val storage = MemoryLogStorage()
+    val storage = newStorage()
     val c       = LogCatalog.create(storage)
     committed(c.commit(Seq(CreateTable("t", cols))))
     val t   = c.latest.tableId("t").get
@@ -203,7 +206,7 @@ class LogCatalogExpiryTest extends UniTest:
   }
 
   test("should keep a table's own policy from its properties") {
-    val storage = MemoryLogStorage()
+    val storage = newStorage()
     val c       = LogCatalog.create(storage)
     committed(c.commit(Seq(CreateTable("t", cols), CreateTable("u", cols))))
     val t = c.latest.tableId("t").get
@@ -227,7 +230,7 @@ class LogCatalogExpiryTest extends UniTest:
   }
 
   test("should write retention records put-if-absent, never moving a floor back") {
-    val storage = MemoryLogStorage()
+    val storage = newStorage()
     val a       =
       RetentionRecord.update(storage)(_ =>
         RetentionRecord(branches = Map("main" -> BranchFloor(5)))

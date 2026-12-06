@@ -39,11 +39,12 @@ class RacingStorage(underlying: LogStorage) extends LogStorage:
     underlying.putIfAbsent(path, bytes)
 
 class LogStoreModelTest extends UniTest:
+  protected def newStorage(): LogStorage = MemoryLogStorage()
 
   test("should match a naive store at every seq under random transactions and races") {
     for seed <- 1 to 5 do
       val rand    = Random(seed)
-      val mem     = MemoryLogStorage()
+      val mem     = newStorage()
       val racing  = RacingStorage(mem)
       val a       = Node(racing, "a")
       val b       = Node(mem, "b")
@@ -101,7 +102,7 @@ class LogStoreModelTest extends UniTest:
       val listed = Node(mem, "listed")
       listed.follower.catchUpListing(chunkSize = 7) shouldBe last
       for root <- 0L to last by 9 do
-        val tail = MemoryLogStorage()
+        val tail = newStorage()
         mem
           .list("", limit = Int.MaxValue)
           .filterNot(p => LogStorage.isLogPath(p) && LogStorage.seqOf(p) <= root)
@@ -147,7 +148,7 @@ class LogStoreModelTest extends UniTest:
     )
 
   test("should fail a listing catch-up at a missing batch") {
-    val mem  = MemoryLogStorage()
+    val mem  = newStorage()
     val node = Node(mem, "a")
     for i <- 1 to 3 do
       node.committer.submit(tx(s"t${i}", Seq(put("k", i.toLong))))
@@ -157,7 +158,7 @@ class LogStoreModelTest extends UniTest:
   }
 
   test("should fail a catch-up that finds the log truncated past its seq") {
-    val mem = MemoryLogStorage()
+    val mem = newStorage()
     val a   = Node(mem, "a")
     // Lists on every catch-up that finds no next batch
     val f = Follower(mem, LogState((_, _) => ()), gapCheckMillis = 0)
@@ -179,7 +180,7 @@ class LogStoreModelTest extends UniTest:
   }
 
   test("should validate a transaction against the earlier ones of its batch") {
-    val n = Node(MemoryLogStorage())
+    val n = Node(newStorage())
     val r = n
       .committer
       .submitAll(
@@ -197,7 +198,7 @@ class LogStoreModelTest extends UniTest:
   }
 
   test("should keep batch times strictly increasing when clocks stall or go back") {
-    val storage = MemoryLogStorage()
+    val storage = newStorage()
     val a       = Node(storage, "a", clock = () => 1000L)
     val b       = Node(storage, "b", clock = () => 500L)
     a.committer.submit(tx("t1", Seq(put("x", 1)))) shouldBe Committed(1)
@@ -207,7 +208,7 @@ class LogStoreModelTest extends UniTest:
   }
 
   test("should keep every version of a dropped and recreated key") {
-    val n = Node(MemoryLogStorage())
+    val n = Node(newStorage())
     n.committer.submit(tx("t1", Seq(put("x", 1))))
     n.committer.submit(tx("t2", Seq(delete("x"))))
     n.committer.submit(tx("t3", Seq(put("x", 3))))
@@ -219,7 +220,7 @@ class LogStoreModelTest extends UniTest:
   }
 
   test("should stop replay at an unknown operation tag") {
-    val mem = MemoryLogStorage()
+    val mem = newStorage()
     mem.putIfAbsent(
       LogStorage.logPath(1),
       LogBatchCodec.encode(LogBatch("b", "c", 0, Seq(tx("t", Seq(LogOperation(99, Seq.empty))))))
@@ -233,14 +234,14 @@ class LogStoreModelTest extends UniTest:
   }
 
   test("should resolve a dropped ack by reading the log") {
-    val mem = MemoryLogStorage()
+    val mem = newStorage()
     val n   = Node(FaultyLogStorage(mem, FaultPlan.scripted(None, Some(StorageFault.DropAck))))
     n.committer.submit(tx("t1", Seq(put("x", 1)))) shouldBe Committed(1)
     readLog(mem).map(_._2.transactions.map(_.txId)) shouldBe Seq(Seq("t1"))
   }
 
   test("should put the same bytes again when a delayed put has not landed") {
-    val mem    = MemoryLogStorage()
+    val mem    = newStorage()
     val faulty = FaultyLogStorage(mem, FaultPlan.scripted(None, Some(StorageFault.Delay)))
     val n      = Node(faulty)
     n.committer.submit(tx("t1", Seq(put("x", 1)))) shouldBe Committed(1)
@@ -249,7 +250,7 @@ class LogStoreModelTest extends UniTest:
   }
 
   test("should take its own delayed put that landed for a lost race") {
-    val mem    = MemoryLogStorage()
+    val mem    = newStorage()
     val faulty = FaultyLogStorage(mem, FaultPlan.scripted(None, Some(StorageFault.Delay)))
     val racing = RacingStorage(faulty)
     val n      = Node(racing)
@@ -261,7 +262,7 @@ class LogStoreModelTest extends UniTest:
   }
 
   test("should report unknown when the log can't be reached, and land at most once") {
-    val mem    = MemoryLogStorage()
+    val mem    = newStorage()
     val faulty = FaultyLogStorage(
       mem,
       FaultPlan.scripted(
@@ -276,7 +277,7 @@ class LogStoreModelTest extends UniTest:
   }
 
   test("should stop after a crash and report every later transaction unknown") {
-    val mem = MemoryLogStorage()
+    val mem = newStorage()
     val n   = Node(FaultyLogStorage(mem, FaultPlan.scripted(None, Some(StorageFault.CrashAfter))))
     n.committer.submit(tx("t1", Seq(put("x", 1)))) shouldBe Unknown("t1")
     n.committer.stoppedBy.isDefined shouldBe true

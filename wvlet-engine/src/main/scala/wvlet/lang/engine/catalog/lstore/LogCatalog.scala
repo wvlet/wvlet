@@ -23,6 +23,7 @@ import wvlet.lang.lstore.LogBranches
 import wvlet.lang.lstore.LogState
 import wvlet.lang.lstore.LogStorage
 import wvlet.lang.lstore.LogTransaction
+import wvlet.lang.lstore.ParallelCalls
 import wvlet.uni.util.ULID
 
 import scala.collection.mutable
@@ -389,6 +390,12 @@ end LogCatalog
 
 object LogCatalog:
   val metadataPath = LogProtocol.path
+
+  /** Runs independent storage requests, such as an object store's deletes, on the task runner */
+  val parallelCalls: ParallelCalls =
+    new ParallelCalls:
+      override def apply[A](n: Int)(call: Int => A): IndexedSeq[A] =
+        TaskRunner.inParallel(TaskRunner.default, n)(call)
 
   /** Creates a catalog in empty `storage`; fails when one is there */
   def create(

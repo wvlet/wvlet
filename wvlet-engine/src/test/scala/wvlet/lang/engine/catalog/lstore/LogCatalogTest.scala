@@ -20,10 +20,13 @@ import wvlet.lang.engine.catalog.lstore.CatalogOp.*
 import wvlet.lang.lstore.CommitResult
 import wvlet.lang.lstore.LogOperation
 import wvlet.lang.lstore.LogValue.*
+import wvlet.lang.lstore.LogStorage
 import wvlet.lang.lstore.MemoryLogStorage
 import wvlet.uni.test.UniTest
 
 class LogCatalogTest extends UniTest:
+  protected def newStorage(): LogStorage = MemoryLogStorage()
+
   private val cols = Seq(ColumnDef("id", "int"), ColumnDef("name", "string"))
 
   private def file(path: String, lo: Long = 0, hi: Long = 100): DataFile = DataFile(
@@ -49,7 +52,7 @@ class LogCatalogTest extends UniTest:
 
   /** A catalog with table `t` and one file in it */
   private def withTable(): (LogCatalog, LogId) =
-    val c = LogCatalog.create(MemoryLogStorage())
+    val c = LogCatalog.create(newStorage())
     committed(
       c.commit(
         Seq(CreateTable("t", cols), AddFiles(LogId.created(0), 1, Seq(file("data/1.parquet"))))
@@ -271,7 +274,7 @@ class LogCatalogTest extends UniTest:
   }
 
   test("should create a catalog once and open only an existing one") {
-    val storage = MemoryLogStorage()
+    val storage = newStorage()
     intercept[WvletLangException](LogCatalog.open(storage)).statusCode shouldBe
       StatusCode.CATALOG_NOT_FOUND
     LogCatalog.create(storage)
