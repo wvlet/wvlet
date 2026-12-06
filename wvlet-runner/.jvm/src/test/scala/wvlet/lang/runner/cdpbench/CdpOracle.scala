@@ -68,11 +68,13 @@ class CdpOracle(val run: CdpRun) extends AutoCloseable:
     finally
       st.close()
 
-  // A dataset table as a Wvlet relation: a CSV file, a Parquet file, or a folder of Parquet files,
-  // found the way the harness finds them
+  // A dataset table as a Wvlet relation: a CSV file read as text, a Parquet file, or a folder of
+  // Parquet files, found the way the harness finds them
   private def source(name: String): String =
     val p = CdpBenchArm.dataFile(run.dataDir, name).toAbsolutePath
-    if Files.isDirectory(p) then
+    if p.toString.endsWith(".csv") then
+      s"read_csv('${p}', header = true, all_varchar = true)"
+    else if Files.isDirectory(p) then
       s"'${p}/*.parquet'"
     else
       s"'${p}'"
@@ -118,15 +120,6 @@ class CdpOracle(val run: CdpRun) extends AutoCloseable:
   def tables(columns: Seq[(String, Seq[String])]): Seq[Seq[Seq[String]]] = compile(
     columns.map((name, cols) => s"from ${name}\nselect ${cols.mkString(", ")}").mkString("\n;\n")
   ).map(sql => rows(sql).sortBy(_.mkString("\u0000")))
-
-  /** The rows of an output table, `columns` in order, sorted as text */
-  def table(name: String, columns: Seq[String]): Seq[Seq[String]] =
-    tables(Seq(name -> columns)).head
-
-  /** The statistics of the last epoch, sorted by metric */
-  def stats: Seq[(String, Long)] = table("stats", Seq("metric", "value"))
-    .map(r => r(0) -> r(1).toLong)
-    .sortBy(_._1)
 
   override def close(): Unit = conn.close()
 
@@ -253,9 +246,12 @@ object CdpOracle:
     * [[CdpBenchTest.outputs]], each table's rows sorted
     */
   def outputs(oracle: CdpOracle): Map[String, Any] =
-    val names  = CdpBenchTest.outputColumns
+    val names                 = CdpBenchTest.outputColumns
+    val (tableRows, statRows) = oracle
+      .tables(names :+ ("stats" -> Seq("metric", "value")))
+      .splitAt(names.size)
     val tables = names
-      .zip(oracle.tables(names))
+      .zip(tableRows)
       .map { case ((name, _), rows) =>
         name -> (
           name match
@@ -265,7 +261,9 @@ object CdpOracle:
               rows
         )
       }
-    (tables :+ ("stats" -> oracle.stats)).toMap
+    // The statistics of the last epoch, sorted by metric
+    val stats = statRows.head.map(r => r(0) -> r(1).toLong).sortBy(_._1)
+    (tables :+ ("stats" -> stats)).toMap
 
   private def sortedRows(v: Any): Any =
     v match
