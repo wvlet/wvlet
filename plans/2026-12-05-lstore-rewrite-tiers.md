@@ -19,9 +19,9 @@ Phase 6 of [the L-Store reliability plan](2026-12-05-lstore-reliability.md), aft
 Lane: Express. It changes only the automatic trigger's policy and the expiry path, with no format, syntax, or CLI change. The launch authorization for the L-Store chain covers merging.
 
 - **Tiered automatic rewrite.** `RewriteOptions` gains `tiered`, which `rewriteIfDue` sets.
-  - Small files are walked from newest to oldest. An older file joins the current group only when it's no larger than the group so far (and the target size allows it). Otherwise it starts a new group.
+  - Small files are walked from newest to oldest. An older file joins the current group only when it's at most twice the group so far (and the target size allows it). Otherwise it starts a new group. A simulation picked 2: a strict "no larger" rule shrinks groups until the trigger fires on every append.
   - Groups stay runs of consecutive file ids, so append order is kept.
-  - The result works like a binary counter: each byte is rewritten about log2(N/32) times, and live small files stay at most about 32 + log2(N/32).
+  - Each byte is rewritten a logarithmic number of times, and the trigger keeps live small files at 33 or fewer.
   - When the tiered pass finds nothing to merge, it falls back to the plain grouping, so a due trigger always merges.
   - An explicit `call rewrite_files()` still merges everything, as before.
 - **Expiry trigger counts files too.** A write expires once it retired more than `expiryBytes` (256 MB) or more than `expiryFiles` (1,000) data files since the last expiry.
@@ -29,7 +29,7 @@ Lane: Express. It changes only the automatic trigger's policy and the expiry pat
 - **Batched deletes.** Expiry deletes data files, then partition sets, with `deleteAll`. Files still go before the sets that list them.
 - **Measurement.** Rerun `LogSmallAppendBench` on a Spark (1,000 and 10,000 appends, rewrites on and off). Record data bytes written, live files, automatic expiry runs, and expiry time in the PR and in `design/engine.md`. No targets.
 - **Tests:**
-  - the tiered grouping (binary-counter growth, the fallback, the target cap)
+  - the tiered grouping (logarithmic rewrite cost, the fallback, the target cap)
   - the file-count expiry trigger
   - expiry still deleting files before sets
 - **Docs:** `design/engine.md` (L-Store rewrite and expiry triggers) and the website L-Store page's note on automatic rewrite and expiry.
