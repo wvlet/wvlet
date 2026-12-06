@@ -14,6 +14,7 @@
 package wvlet.lang.engine.catalog.lstore
 
 import wvlet.lang.api.StatusCode
+import wvlet.lang.engine.exec.TaskRunner
 import wvlet.lang.lstore.CommitResult
 import wvlet.lang.lstore.Committer
 import wvlet.lang.lstore.Follower
@@ -68,8 +69,15 @@ class LogCatalog private (
   private[lstore] val relations = CatalogRelations(StoredPartitionSets(database))
   private val applier           = CatalogApplier(relations)
   private val state             = LogState(applier)
-  private val follower          = Follower(storage, state)
-  private val committer         = Committer(
+  private val follower          = Follower(
+    storage,
+    state,
+    Some(paths =>
+      TaskRunner.inParallel(TaskRunner.default, paths.size)(i => storage.read(paths(i)))
+    )
+  )
+
+  private val committer = Committer(
     storage,
     follower,
     CatalogRules(relations, writable),
@@ -77,14 +85,29 @@ class LogCatalog private (
     maxBatch = maxBatch
   )
 
-  // Adopt the latest root before replaying, so replay keeps no statistics the root holds
-  CatalogRoots.read(storage, database, maxRootSeq).foreach(relations.adopt(_, 0L))
+  // Adopt the latest root before replaying, so replay keeps no statistics the root holds. A full
+  // root also gives the state of every relation at its seq, so only later batches are replayed
+  CatalogRoots
+    .readFull(storage, database, maxRootSeq)
+    .foreach { (r, loaded) =>
+      loaded.foreach { l =>
+        state.adopt(r.seq, l.state.timeMillis) {
+          CatalogSegments.restore(l, relations)
+          relations.restoreRetired(l.state.retired)
+          applier.restoreRevision(l.state.revision)
+        }
+      }
+      relations.adopt(r, 0L)
+    }
 
   /** The last applied seq, without reading the log */
   def appliedSeq: Long = state.appliedSeq
 
   /** Applies every batch in the log now and returns the latest seq */
   def head: Long = follower.catchUp()
+
+  // Applies the tail after the adopted root with listings and parallel reads, when opening
+  private def openTail(): Long = follower.catchUpListing()
 
   /** Waits for nothing: catches up and tells whether `seq` is applied, to read one's own writes */
   def catchUpTo(seq: Long): Boolean = follower.catchUpTo(seq)
@@ -216,15 +239,32 @@ class LogCatalog private (
     * so automatic compaction after writes leaves it out
     */
   def compact(stateHash: Boolean = false): Option[CatalogRoot] = compactLock.synchronized:
-    val (seq, covered) = state.exclusive((head, relations.inlineBytes))
+    val (seq, covered, time, revision, retired) = state.exclusive(
+      (
+        head,
+        relations.inlineBytes,
+        state.appliedTimeMillis,
+        applier.protocolRevision,
+        relations.retiredBytes
+      )
+    )
     if seq == 0 || seq > maxRootSeq || relations.root.exists(_.seq >= seq) then
       relations.root
     else
       // The hash reads the previous root, if any, which gives the same reads as the new one
-      val hash  = Option.when(stateHash)(CatalogStateHash.of(CatalogView(relations, seq)))
+      val hash = Option.when(stateHash)(CatalogStateHash.of(CatalogView(relations, seq)))
+      val full = CatalogSegments.build(
+        relations,
+        seq,
+        relations.root,
+        time,
+        revision,
+        retired,
+        database
+      )
       val built = CatalogRoots
         .build(relations, relations.root, seq, database)
-        .copy(stateHash = hash)
+        .copy(stateHash = hash, full = Some(full))
       val root =
         if storage.putIfAbsent(LogStorage.rootPath(seq), CatalogRoots.encode(built)) then
           Some(built)
@@ -314,26 +354,31 @@ class LogCatalog private (
           .read(database, name)
           .getOrElse(throw StatusCode.INVALID_ARGUMENT.newException(s"Branch not found: ${name}"))
           .id
-    val c = family.synchronized {
-      family.get(name) match
-        case Some(c) if c.branchId == id =>
+    def opened = family.synchronized(family.get(name).filter(_.branchId == id))
+    val c      = opened.getOrElse {
+      // Replay the tail outside the lock, and share the catalog only once it opened
+      val c = LogCatalog(
+        database,
+        name,
+        this.id,
+        committerId,
+        maxBatch,
+        family,
+        maxRootSeq,
+        support
+      )
+      c.openTail()
+      family.synchronized(
+        opened.getOrElse {
+          family(name) = c;
           c
-        case _ =>
-          val c = LogCatalog(
-            database,
-            name,
-            this.id,
-            committerId,
-            maxBatch,
-            family,
-            maxRootSeq,
-            support
-          )
-          family(name) = c
-          c
+        }
+      )
     }
     c.head
     c
+
+  end onBranch
 
 end LogCatalog
 
@@ -388,7 +433,7 @@ object LogCatalog:
       support
     )
     family(branch) = catalog
-    catalog.head
+    catalog.openTail()
     catalog
 
   end open

@@ -17,6 +17,8 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.uni.io.CRC32
 import wvlet.uni.msgpack.spi.MessagePack
+import wvlet.uni.msgpack.spi.Packer
+import wvlet.uni.msgpack.spi.Unpacker
 
 /**
   * A root (`root/<seq>`): which files hold the store's derived state up to `seq`. A root is only an
@@ -27,18 +29,15 @@ import wvlet.uni.msgpack.spi.MessagePack
 case class LogRoot(seq: Long, version: Int, payload: LogValue)
 
 /**
-  * The binary form of a [[LogRoot]]: the magic `WVRT`, a MessagePack body (seq, the consumer's
-  * format version, payload), then a big-endian CRC32 of everything before it
+  * A framed record: the magic, a MessagePack body, then a big-endian CRC32 of everything before it,
+  * as roots and segments are stored
   */
-object LogRootCodec:
-  val magic: Array[Byte]  = "WVRT".getBytes("US-ASCII")
+private object LogFrame:
   private val trailerSize = 4
 
-  def encode(root: LogRoot): Array[Byte] =
+  def encode(magic: Array[Byte])(pack: Packer => Unit): Array[Byte] =
     val p = MessagePack.newPacker()
-    p.packLong(root.seq)
-    p.packInt(root.version)
-    LogBatchCodec.packValue(p, root.payload)
+    pack(p)
     val body = p.toByteArray
     val out  = new Array[Byte](magic.length + body.length + trailerSize)
     System.arraycopy(magic, 0, out, 0, magic.length)
@@ -47,11 +46,11 @@ object LogRootCodec:
     LogBatchCodec.writeInt(out, crcPos, CRC32.compute(out, 0, crcPos))
     out
 
-  /** Decodes a root; throws CORRUPTED_LOG_RECORD for bytes that fail the checksum */
-  def decode(bytes: Array[Byte]): LogRoot =
+  /** Unpacks the body with `unpack`; throws CORRUPTED_LOG_RECORD for bytes that fail a check */
+  def decode[A](magic: Array[Byte], what: String, bytes: Array[Byte])(unpack: Unpacker => A): A =
     def corrupted(msg: String) = StatusCode
       .CORRUPTED_LOG_RECORD
-      .newException(s"Corrupted root: ${msg}")
+      .newException(s"Corrupted ${what}: ${msg}")
     if bytes.length < magic.length + trailerSize + 1 then
       throw corrupted(s"${bytes.length} bytes is too short")
     val crcPos = bytes.length - trailerSize
@@ -61,10 +60,10 @@ object LogRootCodec:
       throw corrupted("bad magic")
     val u = MessagePack.newUnpacker(bytes, magic.length, crcPos - magic.length)
     try
-      val root = LogRoot(u.unpackLong, u.unpackInt, LogBatchCodec.unpackValue(u))
+      val a = unpack(u)
       if u.hasNext then
         throw corrupted("trailing bytes")
-      root
+      a
     catch
       case e: WvletLangException =>
         throw e
@@ -72,6 +71,28 @@ object LogRootCodec:
         throw corrupted(e.getMessage)
     finally
       u.close()
+
+end LogFrame
+
+/**
+  * The binary form of a [[LogRoot]]: the magic `WVRT`, a MessagePack body (seq, the consumer's
+  * format version, payload), then a big-endian CRC32 of everything before it
+  */
+object LogRootCodec:
+  val magic: Array[Byte] = "WVRT".getBytes("US-ASCII")
+
+  def encode(root: LogRoot): Array[Byte] =
+    LogFrame.encode(magic) { p =>
+      p.packLong(root.seq)
+      p.packInt(root.version)
+      LogBatchCodec.packValue(p, root.payload)
+    }
+
+  /** Decodes a root; throws CORRUPTED_LOG_RECORD for bytes that fail the checksum */
+  def decode(bytes: Array[Byte]): LogRoot =
+    LogFrame.decode(magic, "root", bytes)(u =>
+      LogRoot(u.unpackLong, u.unpackInt, LogBatchCodec.unpackValue(u))
+    )
 
   /** The seqs of the roots in `storage`, from the latest */
   def seqs(storage: LogStorage): Seq[Long] =
@@ -86,3 +107,25 @@ object LogRootCodec:
     found.result().sorted.reverse
 
 end LogRootCodec
+
+/**
+  * A segment of a root (`segments/<name>`): rows of the consumer's relations that a root names with
+  * the segment's CRC32. The binary form is the magic `WVSG`, a MessagePack body (the consumer's
+  * format version, payload), then a big-endian CRC32 of everything before it
+  */
+object LogSegmentCodec:
+  val magic: Array[Byte] = "WVSG".getBytes("US-ASCII")
+
+  def encode(version: Int, payload: LogValue): Array[Byte] =
+    LogFrame.encode(magic) { p =>
+      p.packInt(version)
+      LogBatchCodec.packValue(p, payload)
+    }
+
+  /**
+    * The format version and payload; throws CORRUPTED_LOG_RECORD for bytes that fail the checksum
+    */
+  def decode(bytes: Array[Byte]): (Int, LogValue) =
+    LogFrame.decode(magic, "root segment", bytes)(u => (u.unpackInt, LogBatchCodec.unpackValue(u)))
+
+end LogSegmentCodec

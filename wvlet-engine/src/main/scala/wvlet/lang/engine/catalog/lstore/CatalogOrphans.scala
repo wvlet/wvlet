@@ -40,8 +40,8 @@ case class Orphans(files: Int = 0, bytes: Long = 0L, staging: Int = 0, branches:
 
 /**
   * Garbage collection of a database: deletes the files under `data/`, `partition_sets/`,
-  * `staging/`, `root/`, and `retention/` that nothing names, and the logs and roots of dropped
-  * branches, once they are older than the grace period by their storage modification time.
+  * `segments/`, `staging/`, `root/`, and `retention/` that nothing names, and the logs and roots of
+  * dropped branches, once they are older than the grace period by their storage modification time.
   *
   * Named: every file and partition set the log of a live branch references at any version (expiry
   * deletes those), the files of a staged changeset still open, each retained root and its partition
@@ -78,7 +78,7 @@ object CatalogOrphans extends LogSupport:
 
     // List the candidates before reading what names them, so a file written in between is never
     // one; the grace period covers files written before the listing and named after it
-    val candidates = Seq("data/", "partition_sets/").flatMap(f =>
+    val candidates = Seq("data/", "partition_sets/", "segments/").flatMap(f =>
       storage.list(f, limit = Int.MaxValue)
     )
     val branchFiles = storage.list("branches/", limit = Int.MaxValue)
@@ -108,16 +108,19 @@ object CatalogOrphans extends LogSupport:
                 None
           }
         }
+    def isRootFile(path: String): Boolean =
+      path.startsWith("partition_sets/") || path.startsWith("segments/")
     def isNamed(path: String): Boolean =
       named.contains(path) || isStaged(path, openTx) ||
-        (path.startsWith("partition_sets/") && rootSets.forall(_.contains(path)))
+        (isRootFile(path) && rootSets.forall(_.contains(path)))
 
-    // Data files before roots and partition sets, so an interrupted pass leaves no unlisted file
+    // Data files before roots and the files of roots, so an interrupted pass leaves no unlisted
+    // file
     val orphans = candidates
       .filterNot(isNamed)
       .flatMap(p => old(p).map(p -> _))
-      .sortBy((p, _) => (p.startsWith("partition_sets/"), p))
-    val (sets, files) = orphans.partition(_._1.startsWith("partition_sets/"))
+      .sortBy((p, _) => (isRootFile(p), p))
+    val (sets, files) = orphans.partition((p, _) => isRootFile(p))
     files.foreach((p, _) => storage.delete(p))
     val rootFiles = roots.toSeq.sorted.flatMap(p => old(p).map(p -> _))
     rootFiles.foreach((p, _) => storage.delete(p))
@@ -132,8 +135,10 @@ object CatalogOrphans extends LogSupport:
 
   end remove
 
+  // The partition sets and segments a root names
   private def setsOf(r: CatalogRoot): Set[String] =
-    r.tables.values.flatMap(_.sets.map(_.set.path)).toSet
+    r.tables.values.flatMap(_.sets.map(_.set.path)).toSet ++
+      r.full.toSeq.flatMap(_.segments.map(_.path))
 
   // A file a staged changeset still open wrote: `<tx_id>-<n>.parquet` in a table's folder, or any
   // file in the folder `<tx_id>.<op>` of a table it creates

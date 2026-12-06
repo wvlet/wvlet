@@ -291,7 +291,7 @@ object LogCatalogCheck:
         case Some(c) =>
           val head = c.head
           val hash = stateHash(c.at(head), s"branch ${branch}", issues)
-          rootSeqs.foreach(s => checkRoot(database, storage, branch, s, c, issues))
+          rootSeqs.foreach(s => checkRoot(database, storage, branch, s, c, head, hash, issues))
           BranchCheck(branch, head, hash, rootSeqs)
 
   private def checkRoot(
@@ -300,6 +300,8 @@ object LogCatalogCheck:
       branch: String,
       seq: Long,
       replay: LogCatalog,
+      head: Long,
+      headHash: Option[String],
       issues: mutable.Builder[CheckIssue, Seq[CheckIssue]]
   ): Unit =
     val path                        = LogStorage.rootPath(seq)
@@ -309,20 +311,34 @@ object LogCatalogCheck:
       val root = CatalogRoots.decode(
         storage.read(path).getOrElse(throw IllegalStateException("vanished while listed"))
       )
-      val broken = root
-        .tables
-        .values
-        .flatMap(_.sets)
-        .map(_.set)
-        .flatMap { s =>
-          database.read(s.path) match
-            case None =>
-              Some(s"its partition set ${s.path} is missing")
-            case Some(bytes) if PartitionSets.checksum(bytes) != s.checksum =>
-              Some(s"its partition set ${s.path} fails its checksum")
-            case _ =>
-              None
-        }
+      val broken =
+        root
+          .tables
+          .values
+          .flatMap(_.sets)
+          .map(_.set)
+          .flatMap { s =>
+            database.read(s.path) match
+              case None =>
+                Some(s"its partition set ${s.path} is missing")
+              case Some(bytes) if PartitionSets.checksum(bytes) != s.checksum =>
+                Some(s"its partition set ${s.path} fails its checksum")
+              case _ =>
+                None
+          } ++
+          root
+            .full
+            .toSeq
+            .flatMap(_.segments)
+            .flatMap { s =>
+              database.read(s.path) match
+                case None =>
+                  Some(s"its segment ${s.path} is missing")
+                case Some(bytes) if PartitionSets.checksum(bytes) != s.checksum =>
+                  Some(s"its segment ${s.path} fails its checksum")
+                case _ =>
+                  None
+            }
       if broken.nonEmpty then
         broken.foreach(why => issue(s"is ignored by readers: ${why}"))
       else
@@ -334,6 +350,18 @@ object LogCatalogCheck:
           val actual   = stateHash(withRoot.at(seq), path, issues)
           if expected.isDefined && actual.isDefined && expected != actual then
             issue(s"gives reads at its version that differ from full replay")
+          // A full root replaces replay up to its seq, so the latest version must match too,
+          // including the commits and changes that commit validation reads
+          if root.full.isDefined then
+            val (w, r) = (withRoot.at(head), replay.at(head))
+            val later  = stateHash(w, path, issues)
+            if later.isDefined && headHash.isDefined && later != headHash then
+              issue(s"gives reads at version ${head} that differ from full replay")
+            def changes(v: CatalogView) = v.tables.map((id, _) => id -> v.change(id)).toSeq
+            if w.commits.toSeq != r.commits.toSeq || changes(w) != changes(r) then
+              issue(
+                s"gives commits or table changes at version ${head} that differ from full replay"
+              )
           for
             e <- expected
             r <- root.stateHash

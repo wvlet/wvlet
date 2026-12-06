@@ -96,6 +96,31 @@ class LogStoreModelTest extends UniTest:
       do
         node.at(seq) shouldBe states(seq.toInt)
 
+      // A listing reader, and a reader that adopts a root at each seq and reads only the batches
+      // after it, with the earlier ones deleted
+      val listed = Node(mem, "listed")
+      listed.follower.catchUpListing(chunkSize = 7) shouldBe last
+      for root <- 0L to last by 9 do
+        val tail = MemoryLogStorage()
+        mem
+          .list("", limit = Int.MaxValue)
+          .filterNot(p => LogStorage.isLogPath(p) && LogStorage.seqOf(p) <= root)
+          .foreach(p => tail.putIfAbsent(p, mem.read(p).get))
+        val adopted = Node(tail, "adopted")
+        adopted
+          .state
+          .adopt(root, Long.MinValue)(
+            adopted
+              .relation
+              .load(a.relation.entries.map((k, vs) => k -> rootVersions(vs, root)).toSeq)
+          )
+        adopted.follower.catchUpListing(chunkSize = 5) shouldBe last
+        for
+          seq  <- 0L to last;
+          node <- Seq(listed, adopted)
+        do
+          node.at(seq) shouldBe states(seq.toInt)
+
       val placed = log.flatMap((seq, batch) => batch.transactions.map(_.txId -> seq))
       placed.map(_._1).distinct.size shouldBe placed.size
       val seqOf = placed.toMap
@@ -109,6 +134,26 @@ class LogStoreModelTest extends UniTest:
             fail(s"No fault was injected, but ${t.txId} is unknown")
       a.committer.lostRaces > 0 shouldBe true
       results.result().exists(_._2.isInstanceOf[Conflict]) shouldBe true
+  }
+
+  // The versions of a key a root at `seq` holds: those added by then, with later removals undone
+  private def rootVersions(vs: Seq[RowVersion[Long]], seq: Long): Seq[RowVersion[Long]] = vs
+    .filter(_.addedSeq <= seq)
+    .map(v =>
+      if v.removedSeq > seq then
+        v.copy(removedSeq = Long.MaxValue)
+      else
+        v
+    )
+
+  test("should fail a listing catch-up at a missing batch") {
+    val mem  = MemoryLogStorage()
+    val node = Node(mem, "a")
+    for i <- 1 to 3 do
+      node.committer.submit(tx(s"t${i}", Seq(put("k", i.toLong))))
+    mem.delete(LogStorage.logPath(2))
+    val e = intercept[WvletLangException](Node(mem, "b").follower.catchUpListing())
+    e.statusCode shouldBe StatusCode.CORRUPTED_LOG_RECORD
   }
 
   test("should validate a transaction against the earlier ones of its batch") {

@@ -60,6 +60,11 @@ object LogStorage:
     require(seq >= 0, s"seq must not be negative: ${seq}")
     f"log/${seq}%020d"
 
+  /** Whether `path` was made by [[logPath]] */
+  def isLogPath(path: String): Boolean =
+    val digits = path.stripPrefix("log/")
+    path.startsWith("log/") && digits.nonEmpty && digits.forall(_.isDigit)
+
   /** The seq of a path made by [[logPath]] */
   def seqOf(logPath: String): Long =
     val digits = logPath.stripPrefix("log/")

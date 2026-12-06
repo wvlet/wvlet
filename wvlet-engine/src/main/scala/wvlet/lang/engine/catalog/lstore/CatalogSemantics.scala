@@ -676,6 +676,9 @@ private[lstore] class CatalogApplier(relations: CatalogRelations) extends LogApp
 
   def protocolRevision: Long = revision
 
+  /** Starts from the revision a full root recorded, before any batch is applied */
+  private[lstore] def restoreRevision(r: Long): Unit = revision = r
+
   override def apply(tx: LogTransaction, seq: Long): Unit =
     throw StatusCode.UNEXPECTED_STATE.newException("The catalog applies whole batches")
 

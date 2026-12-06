@@ -276,11 +276,11 @@ where column_name = 'order_date'
 
 Files written before the database kept statistics are always read.
 
-A statement whose data files would take more than 64 KB of catalog rows lists them in a partition set, a Parquet file under `partition_sets/` in the database folder, instead of one catalog row per file. The catalog keeps the min and max over each partition set, so a filter skips whole partition sets without reading them. `system.partitions` lists the data files either way. As a database grows by many small writes, it moves the statistics of older files into Parquet files under `partition_sets/`, named by a file under `root/`, so the catalog stays small in memory; this changes no query result and isn't a version.
+A statement whose data files would take more than 64 KB of catalog rows lists them in a partition set, a Parquet file under `partition_sets/` in the database folder, instead of one catalog row per file. The catalog keeps the min and max over each partition set, so a filter skips whole partition sets without reading them. `system.partitions` lists the data files either way. As a database grows by many small writes, it moves the statistics of older files into Parquet files under `partition_sets/`, named by a file under `root/`, so the catalog stays small in memory; this changes no query result and isn't a version. A root also holds the whole catalog as of its version under `segments/`, so opening the database reads the latest root and only the commits after it instead of every commit since the database was created.
 
 ### Compaction
 
-A database compacts by itself after a write once the statistics written since the last root take more than 4 MB of the log. To compact now, for example after a bulk load or before handing a database to readers, call `compact` on the database:
+A database compacts by itself after a write once the statistics written since the last root take more than 4 MB of the log. Each compaction writes a root, which later opens of the database start from. To compact now, for example after a bulk load or before handing a database to readers, call `compact` on the database:
 
 ```wvlet
 call compact()          -- the current database (after use prod)
