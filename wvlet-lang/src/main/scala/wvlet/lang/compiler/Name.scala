@@ -42,8 +42,12 @@ sealed abstract class Name(val name: String) derives CanEqual:
 end Name
 
 case class TermName private[compiler] (override val name: String) extends Name(name):
-  private lazy val _typeName = TypeName(name)
-  def toTypeName: TypeName   = _typeName
+  private lazy val _typeName =
+    val t = TypeName(name)
+    t.termName = this
+    t
+
+  def toTypeName: TypeName = _typeName
 
   def toSQLAttributeName: String =
     if !NameExpr.requiresQuotation(name) then
@@ -65,9 +69,17 @@ case class TermName private[compiler] (override val name: String) extends Name(n
   override def isTypeName: Boolean = false
 
 case class TypeName private[compiler] (override val name: String) extends Name(name):
+  // Keeps the interned term name reachable while this type name is, so Name.typeName(name)
+  // returns this same instance
+  private[compiler] var termName: TermName = null
+
   override def isTermName: Boolean = false
   override def isTypeName: Boolean = true
-  def toTermName: TermName         = Name.termName(name)
+  def toTermName: TermName         =
+    if termName != null then
+      termName
+    else
+      Name.termName(name)
 
 object TypeName:
   def of(s: String): TypeName = Name.typeName(s)
@@ -76,13 +88,38 @@ object TermName:
   def of(s: String): TermName = Name.termName(s)
 
 object Name:
-  // Manages a set of unique TermName objects
-  private val nameTable = collection.mutable.Map.empty[String, TermName]
+  // One TermName per string while anything references it. On the JVM, values are weak so generated
+  // names (e.g., a relation type's _t<n>) can be collected and long-running processes don't keep
+  // every one
+  private val nameTable   = collection.mutable.HashMap.empty[String, AnyRef]
+  private var sweepAtSize = 1024
 
   val NoName     = termName("<NoName>")
   val NoTypeName = typeName("<NoType>")
 
-  def termName(s: String): TermName = nameTable.getOrElseUpdate(s, TermName(s))
+  def termName(s: String): TermName = nameTable.synchronized {
+    val r     = nameTable.getOrElse(s, null)
+    val found =
+      if r == null then
+        null
+      else
+        NameRefCompat.get(r)
+    if found != null then
+      found
+    else
+      val t = TermName(s)
+      nameTable.update(s, NameRefCompat.hold(t))
+      if nameTable.size >= sweepAtSize then
+        nameTable.filterInPlace((_, r) => NameRefCompat.get(r) != null)
+        sweepAtSize = math.max(1024, nameTable.size * 2)
+      t
+  }
+
+  /** Strings with an entry in the name table, including ones whose name was collected */
+  private[compiler] def tableSize: Int = nameTable.synchronized(nameTable.size)
+
   def typeName(s: String): TypeName =
     // derive type name from term name
     termName(s).toTypeName
+
+end Name
