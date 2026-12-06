@@ -52,6 +52,7 @@ object CdpDataset:
   val tables: Seq[String] = Seq(
     "customers",
     "attribute_updates",
+    "deletion_requests",
     "snapshot_events",
     "stream_events",
     "truth/identities"
@@ -106,6 +107,8 @@ object CdpDataset:
     "received_at"     -> PType.Str
   )
 
+  private val deletionSchema = schema("customer_id" -> PType.Str, "received_at" -> PType.Str)
+
   private val identitySchema = schema(
     "key_type"  -> PType.Str,
     "key_value" -> PType.Str,
@@ -135,6 +138,11 @@ object CdpDataset:
       else
         values.map(_.isEmpty).toArray
     )
+
+  private def deletionBatch(rows: IndexedSeq[CdpDeletionRequest]): Batch = Batch(
+    Array(strs(rows)(_.customerId), strs(rows)(d => timeText(d.receivedSec))),
+    rows.size
+  )
 
   private def updateBatch(rows: IndexedSeq[CdpAttributeUpdate]): Batch = Batch(
     Array(
@@ -209,6 +217,10 @@ object CdpDataset:
     def event(t: String)(e: CdpEvent): String = e.productIterator.map(f).mkString(s"${t}|", "|", "")
     rows.customers.iterator.map(_.productIterator.map(f).mkString("customers|", "|", "")) ++
       rows.updates.iterator.map(_.productIterator.map(f).mkString("attribute_updates|", "|", "")) ++
+      rows
+        .deletions
+        .iterator
+        .map(_.productIterator.map(f).mkString("deletion_requests|", "|", "")) ++
       rows.snapshot.iterator.map(event("snapshot_events")) ++
       rows.stream.iterator.map(event("stream_events")) ++
       rows.identities.iterator.map(_.productIterator.map(f).mkString("identities|", "|", ""))
@@ -232,6 +244,7 @@ object CdpDataset:
         DataFileWriter.write(path.toString, s, Seq(batch))
     write("customers", customerSchema, customerBatch(rows.customers))
     write("attribute_updates", attributeUpdateSchema, updateBatch(rows.updates))
+    write("deletion_requests", deletionSchema, deletionBatch(rows.deletions))
     write("snapshot_events", eventSchema, eventBatch(rows.snapshot))
     write("stream_events", eventSchema, eventBatch(rows.stream))
     write("truth/identities", identitySchema, identityBatch(rows.identities))
@@ -266,6 +279,7 @@ object CdpDataset:
               val counts = Seq(
                 rows.customers.size.toLong,
                 rows.updates.size.toLong,
+                rows.deletions.size.toLong,
                 rows.snapshot.size.toLong,
                 rows.stream.size.toLong,
                 rows.identities.size.toLong
@@ -285,15 +299,15 @@ object CdpDataset:
         checksum(results.map(_._1)),
         stats.observed
       )
-      // A dataset without updates still has the table, as one file with no rows
-      val updates = tmp.resolve("attribute_updates")
-      if !Files.exists(updates) then
-        Files.createDirectories(updates)
-        DataFileWriter.write(
-          updates.resolve("part-00000.parquet").toString,
-          attributeUpdateSchema,
-          Seq.empty
-        )
+      // A dataset without updates or deletion requests still has the table, as one file with no
+      // rows
+      Seq("attribute_updates" -> attributeUpdateSchema, "deletion_requests" -> deletionSchema)
+        .foreach { (table, s) =>
+          val folder = tmp.resolve(table)
+          if !Files.exists(folder) then
+            Files.createDirectories(folder)
+            DataFileWriter.write(folder.resolve("part-00000.parquet").toString, s, Seq.empty)
+        }
       Files.writeString(tmp.resolve(manifestFile), toJson(manifest, gen))
       Files.createDirectories(dir.getParent)
       Files.move(tmp, dir, StandardCopyOption.ATOMIC_MOVE)
@@ -363,6 +377,7 @@ object CdpDataset:
        |  "delayed_share": ${num(p.delayedShare)},
        |  "delay_sec": ${p.delaySec},
        |  "tail_share": ${num(p.tailShare)},
+       |  "deletion_rate": ${num(p.deletionRate)},
        |  "block_people": ${CdpGen.BlockPeople},
        |  "blocks": ${p.blocks},
        |  "checksum": ${q(m.checksum)},

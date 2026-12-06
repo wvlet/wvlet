@@ -31,7 +31,7 @@ class CdpGenTest extends UniTest:
     * The dataset CI generates to files: 100 people, with an arrival rate above the history's so a
     * one-week run sees carts, journeys, retries, and late events
     */
-  private val ciParams = CdpGenParams(scaleFactor = 0.0001).withStreamEventsPerDay(300)
+  private val ciParams = CdpBenchSweep.ciParams
 
   private def tmpDir(name: String): Path =
     val p = Paths.get("target", "cdp-bench-gen-test", s"${name}-${System.nanoTime()}")
@@ -44,7 +44,7 @@ class CdpGenTest extends UniTest:
 
   test("name a dataset by scale, seed, and non-default parameters") {
     CdpGenParams(1.0).fixtureId shouldBe "cdp-bench-sf1-s1"
-    ciParams.withSeed(7).fixtureId shouldBe "cdp-bench-sf0.0001-s7-r300"
+    ciParams.withSeed(7).fixtureId shouldBe "cdp-bench-sf0.0001-s7-r300-x0.05"
     CdpGenParams(10).withStreamEventsPerDay(500).withHorizonDays(14).fixtureId shouldBe
       "cdp-bench-sf10-s1-r500-h14"
     CdpGenParams(1.0).people shouldBe 1_000_000L
@@ -69,6 +69,7 @@ class CdpGenTest extends UniTest:
     whole.identities.filter(i => inPart.contains(i.personId)) shouldBe part.identities
     val partCustomers = part.customers.map(_.customerId).toSet
     whole.updates.filter(u => partCustomers.contains(u.customerId)) shouldBe part.updates
+    whole.deletions.filter(d => partCustomers.contains(d.customerId)) shouldBe part.deletions
     val partEvents = part.snapshot.map(_.eventId).toSet ++ part.stream.map(_.eventId)
     whole.snapshot.filter(e => partEvents.contains(e.eventId)) shouldBe part.snapshot
     whole.stream.filter(e => partEvents.contains(e.eventId)) shouldBe part.stream
@@ -224,6 +225,10 @@ class CdpGenTest extends UniTest:
     calibration.updates.forall(u => ids.contains(u.customerId)) shouldBe true
     (calibration.customers.map(_.email).count(CdpGen.JunkEmails.contains) > 1) shouldBe true
     ci.updates.nonEmpty shouldBe true
+    // The CI dataset has deletion requests, each for one of its customers
+    ci.deletions.nonEmpty shouldBe true
+    val ciIds = ci.customers.map(_.customerId).toSet
+    ci.deletions.forall(d => ciIds.contains(d.customerId)) shouldBe true
   }
 
   test("write Parquet files and a manifest with pinned row counts and checksum") {
@@ -302,7 +307,7 @@ class CdpGenTest extends UniTest:
       (score.precision > 0.8 && score.precision < 1.0) shouldBe true
       (score.recall > 0.5 && score.recall < 1.0) shouldBe true
       // Freshness of both stages of every epoch, with lags measured from arrival and event time;
-      // L1 appends events without rewriting them
+      // L1 rewrites events without the erased ones in every epoch that sealed data
       arms.foreach { a =>
         a.freshness.size shouldBe 2 * run.epochs
         a.freshness.forall(f => f.endToEndLag.zip(f.pipelineLag).forall(_ >= _)) shouldBe true
@@ -310,8 +315,8 @@ class CdpGenTest extends UniTest:
       (ref.freshness.map(_.pipelineLag.size).sum > 0) shouldBe true
       arms(1)
         .maintenance
-        .filter(m => m.table == "events" && m.epoch > 0)
-        .forall(m => m.rowsDeleted == 0 && m.rowsCarried > 0) shouldBe true
+        .filter(m => m.table == "events" && m.refreshAction == "incremental")
+        .forall(m => m.rowsCarried == 0 && m.rowsInserted == m.rowsTotal) shouldBe true
       writeMetrics(runId, run, arms, scores.result())
     finally
       arms.foreach(_.close())
@@ -394,11 +399,12 @@ object CdpGenTest:
   val ciRows: Seq[(String, Long)] = Seq(
     "customers"         -> 68L,
     "attribute_updates" -> 5L,
+    "deletion_requests" -> 6L,
     "snapshot_events"   -> 840L,
     "stream_events"     -> 1951L,
     "truth/identities"  -> 389L
   )
 
-  val ciChecksum: String = "cca1a0bf4e2d34ed0f1ffd0bf48f5aafbc310674b4eab0a4694fec7f10e1797b"
+  val ciChecksum: String = "a5369cd74a16da10a822feb5eddfbadefaaae1b1c7294ceceb3c1a3e8a61a06c"
 
 end CdpGenTest

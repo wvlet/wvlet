@@ -33,6 +33,8 @@ import java.nio.file.Path
   *   - `WVLET_CDP_BENCH_DELAYED_SHARE`, `WVLET_CDP_BENCH_DELAY_SEC`: delayed events and their extra
   *     delay (default 0.005 and 21600)
   *   - `WVLET_CDP_BENCH_TAIL_SHARE`: events arriving one to three days late (default 0.001)
+  *   - `WVLET_CDP_BENCH_DELETION_RATE`: deletion requests per known customer and week (default
+  *     0.001)
   *   - `WVLET_CDP_BENCH_ROOT`: the folder that holds datasets (default `target`); the dataset goes
   *     to `<root>/cdp-bench-sf<n>`
   *
@@ -79,7 +81,13 @@ object CdpBenchGenerate:
       .env
       .get("WVLET_CDP_BENCH_TAIL_SHARE")
       .foreach(t => params = params.withTailShare(t.toDouble))
+    sys
+      .env
+      .get("WVLET_CDP_BENCH_DELETION_RATE")
+      .foreach(r => params = params.withDeletionRate(r.toDouble))
     params
+
+  end paramsFromEnv
 
   /**
     * The dataset folder of `params` under `WVLET_CDP_BENCH_ROOT` (default `target`), generated when

@@ -4,4 +4,4 @@ epoch,true_positive_pairs,predicted_pairs,truth_pairs,persons,components,split_p
 3,28,28,37,6,8,2,0,4
 4,31,31,37,6,7,1,0,5
 5,37,37,37,6,6,0,0,6
-6,37,37,37,6,6,0,0,6
+6,30,30,30,6,6,0,0,6

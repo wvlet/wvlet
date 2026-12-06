@@ -51,13 +51,12 @@ epoch,event_source,profile_id,event_ids
 5,web,c:c004,e004 e105
 5,web,c:c005,e005 e108 e109 e112 e113
 6,app,c:c002,e002 e102 e106
-6,app,c:c003,e003 e103 e107 e115
 6,app,c:c006,e006
-6,email,c:c003,e007
+6,app,c:c007,e115
 6,email,c:c006,e114
+6,email,c:c007,e007
 6,orders,c:c001,e104
 6,orders,c:c002,e002
-6,orders,c:c003,e107
 6,orders,c:c005,e109
 6,web,c:c001,e001 e101 e104
 6,web,c:c004,e004 e105 e110

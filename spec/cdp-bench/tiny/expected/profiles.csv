@@ -38,7 +38,7 @@ epoch,profile_id,customer_id,email,country,lifecycle_stage,email_opt_in,push_opt
 5,c:c006,c006,,DE,active,false,false,2025-09-14 09:12:56
 6,c:c001,c001,c001@example.com,US,active,true,true,2025-11-03 14:22:05
 6,c:c002,c002,c002@example.com,US,active,true,false,2025-12-19 02:10:44
-6,c:c003,c003,c007@example.com,JP,active,true,false,2026-03-01 09:00:00
 6,c:c004,c004,c004@example.net,JP,active,true,false,2026-03-02 11:20:00
 6,c:c005,c005,c005@example.org,DE,new,true,true,2026-03-01 18:30:00
 6,c:c006,c006,,DE,active,false,false,2025-09-14 09:12:56
+6,c:c007,c007,c007@example.com,JP,active,true,false,2026-03-01 09:00:00
