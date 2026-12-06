@@ -61,7 +61,9 @@ case class CdpEpoch(epoch: Int, prevCutoff: Long, cutoff: Long)
   * plus audiences curated from the dataset's statistics, unless `audienceRules` gives the rules.
   * `mergePolicy` picks an attribute's value across sources and merged customers: `event_time`
   * (latest by event time), `arrival` (latest by arrival), or `source_priority` (attribute updates
-  * over the CRM, then by event time). Every value is recorded with the run's metrics.
+  * over the CRM, then by event time). `retentionVersions` sets the database's retention to that
+  * many versions and no days, so automatic expiry deletes retired files during the run (default:
+  * the database's 7 days). Every value is recorded with the run's metrics.
   */
 case class CdpRun(
     fixtureId: String,
@@ -77,7 +79,8 @@ case class CdpRun(
     audiences: Int = CdpAudienceRules.baseCount,
     audienceRules: Option[Seq[CdpAudienceRule]] = None,
     attributeDefs: Option[Seq[CdpAttributeDef]] = None,
-    mergePolicy: String = CdpRun.defaultMergePolicy
+    mergePolicy: String = CdpRun.defaultMergePolicy,
+    retentionVersions: Option[Int] = None
 ):
   /** The clock: epoch `b` seals the arrivals in (origin + (b-1) interval, origin + b interval] */
   def clock: Seq[CdpEpoch] =
@@ -96,6 +99,9 @@ case class CdpRun(
   def withTargetLagSec(sec: Long): CdpRun     = copy(targetLagSec = sec)
   def withAudiences(n: Int): CdpRun           = copy(audiences = n)
   def withMergePolicy(p: String): CdpRun      = copy(mergePolicy = p)
+
+  def withRetentionVersions(n: Int): CdpRun = copy(retentionVersions = Some(n))
+  def noRetentionVersions(): CdpRun         = copy(retentionVersions = None)
 
   def withAudienceRules(rules: Seq[CdpAudienceRule]): CdpRun = copy(audienceRules = Some(rules))
   def noAudienceRules(): CdpRun                              = copy(audienceRules = None)
@@ -324,8 +330,8 @@ case class CdpStageMetric(name: String, state: String, ms: Option[Long], rows: O
 
 /**
   * The size of an arm after an epoch: arrivals sealed in the epoch, events accepted (the delta),
-  * events in state, bytes on disk of the database and of the run-scoped warehouse, and the head
-  * version
+  * events in state, bytes and files on disk of the database, bytes of the run-scoped warehouse, and
+  * the head version
   */
 case class CdpStateMetric(
     strategy: String,
@@ -335,7 +341,8 @@ case class CdpStateMetric(
     events: Long,
     dbBytes: Long,
     warehouseBytes: Long,
-    dbVersion: Long
+    dbVersion: Long,
+    dbFiles: Long = 0
 )
 
 /**
@@ -568,7 +575,8 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
       events = count("from cdp.main.events"),
       dbBytes = folderBytes(dbDir),
       warehouseBytes = folderBytes(warehouseDir),
-      dbVersion = head
+      dbVersion = head,
+      dbFiles = folderFiles(dbDir)
     )
     stateMetrics += m
     m
@@ -609,6 +617,7 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
     def load(name: String, table: String): String =
       s"from '${dataFile(run.dataDir, name).toAbsolutePath}' save to cdp.main.${table}"
     execute(s"create database '${dbDir}' as cdp")
+    run.retentionVersions.foreach(n => execute(s"call cdp.set_retention(days: 0, versions: ${n})"))
     // Given or base rules are part of the init version; curated ones need the normalized
     // snapshot, so they are saved at one more version, before the first epoch
     val curate = run.audienceRules.isEmpty && run.audiences > CdpAudienceRules.baseCount
@@ -1100,6 +1109,15 @@ object CdpBenchArm:
       case other =>
         Seq(other)
 
+  /** The number of files under a folder; 0 when it doesn't exist */
+  def folderFiles(dir: Path): Long =
+    if !Files.exists(dir) then
+      0L
+    else
+      val s = Files.walk(dir)
+      try s.filter(Files.isRegularFile(_)).count()
+      finally s.close()
+
   /** Bytes of the files under a folder; 0 when it doesn't exist */
   def folderBytes(dir: Path): Long =
     if !Files.exists(dir) then
@@ -1278,10 +1296,10 @@ object CdpBenchArm:
     Files.writeString(
       p.resolveSibling("state.tsv"),
       (
-        "strategy\tepoch\tarrivals\taccepted\tevents\tdb_bytes\twarehouse_bytes\tdb_version" +:
+        "strategy\tepoch\tarrivals\taccepted\tevents\tdb_bytes\twarehouse_bytes\tdb_version\tdb_files" +:
           states.map(m =>
             s"${m.strategy}\t${m.epoch}\t${m.arrivals}\t${m.accepted}\t${m.events}\t${m
-                .dbBytes}\t${m.warehouseBytes}\t${m.dbVersion}"
+                .dbBytes}\t${m.warehouseBytes}\t${m.dbVersion}\t${m.dbFiles}"
           )
       ).mkString("", "\n", "\n")
     )
