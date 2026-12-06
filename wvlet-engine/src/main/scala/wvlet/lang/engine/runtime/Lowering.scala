@@ -498,9 +498,16 @@ object Lowering:
           PercentageSampleOp(lower(child), p, seed)
         case Sample(child, SampleSize.Rows(n, seed)) =>
           SampleOp(lower(child), n, seed)
-        case Components(child, src, dst, unionFind, _) =>
+        case Components(child, src, dst, unionFind, parallel, _) =>
           val pos = positions(child)
-          ConnectedComponentsOp(lower(child), expr(src, pos), expr(dst, pos), unionFind, p.schema)
+          ConnectedComponentsOp(
+            lower(child),
+            expr(src, pos),
+            expr(dst, pos),
+            unionFind,
+            p.schema,
+            parallel
+          )
         case Window(child, calls, _) =>
           val pos = positions(child)
           val ws  = calls.map { c =>

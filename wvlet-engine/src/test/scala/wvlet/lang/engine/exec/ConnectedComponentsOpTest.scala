@@ -22,11 +22,17 @@ import scala.util.Random
 
 /**
   * Connected components of random graphs (chains, stars, hubs, self loops, NULL endpoints) equal a
-  * naive closure, for integer and string keys, with union-find and with min-label propagation
+  * naive closure, for integer and string keys, with union-find and with min-label propagation, with
+  * node ids computed on one thread and in hash partitions
   */
 class ConnectedComponentsOpTest extends UniTest:
 
   import ConnectedComponentsOpTest.*
+
+  /** Runs each task when it is submitted, but partitions as if tasks ran four at a time */
+  private object FourAtATime extends TaskRunner:
+    def parallelism: Int                               = 4
+    def submit[A](task: () => A): TaskRunner.Handle[A] = TaskRunner.Sequential.submit(task)
 
   /** The smallest node reachable from each node, by a search from every node */
   private def closure[K](edges: Seq[(K, K)])(using ord: Ordering[K]): Map[K, K] =
@@ -54,7 +60,8 @@ class ConnectedComponentsOpTest extends UniTest:
       edges: Seq[(Any, Any)],
       ptype: PType,
       unionFind: Boolean,
-      batchSize: Int
+      batchSize: Int,
+      parallel: Boolean = false
   ): Seq[(Any, Any)] =
     val schema  = Schema(IndexedSeq(Field("src", ptype), Field("dst", ptype)))
     val batches =
@@ -72,10 +79,15 @@ class ConnectedComponentsOpTest extends UniTest:
       ColRef(0, ptype, "src"),
       ColRef(1, ptype, "dst"),
       unionFind,
-      Schema(IndexedSeq(Field("node", ptype), Field("component", ptype)))
+      Schema(IndexedSeq(Field("node", ptype), Field("component", ptype))),
+      parallel,
+      FourAtATime,
+      minParallelRows = 0
     )
     try op.drain().flatMap(b => (0 until b.size).map(i => (b.column(0).get(i), b.column(1).get(i))))
     finally op.close()
+
+  end run
 
   /** Check both algorithms against the closure, with keys `key(n)` of node number n */
   private def check[K](edges: Seq[Edge], ptype: PType, key: Int => K)(using ord: Ordering[K]) =
@@ -88,8 +100,11 @@ class ConnectedComponentsOpTest extends UniTest:
     for
       unionFind <- Seq(true, false)
       batchSize <- Seq(7, 1024)
+      parallel  <- Seq(false, true)
     do
-      val rows = run(keyed, ptype, unionFind, batchSize).map((n, c) => (n.asInstanceOf[K], c))
+      val rows = run(keyed, ptype, unionFind, batchSize, parallel).map((n, c) =>
+        (n.asInstanceOf[K], c)
+      )
       // One row per node, in node order
       rows.map(_._1) shouldBe expected.keys.toSeq.sorted
       rows.toMap shouldBe expected
@@ -112,11 +127,14 @@ class ConnectedComponentsOpTest extends UniTest:
   test("should return no rows for edges without two endpoints") {
     run(Seq((null, 1L), (2L, null), (null, null)), PType.Int64, unionFind = true, 2) shouldBe Nil
     run(Nil, PType.Int64, unionFind = false, 2) shouldBe Nil
+    run(Seq((null, 1L), (2L, null)), PType.Int64, unionFind = true, 1, parallel = true) shouldBe Nil
+    run(Nil, PType.Int64, unionFind = true, 2, parallel = true) shouldBe Nil
   }
 
   test("should list an isolated node through its self edge") {
-    run(Seq((5L, 5L), (3L, 4L)), PType.Int64, unionFind = true, 1) shouldBe
-      Seq((3L, 3L), (4L, 3L), (5L, 5L))
+    for parallel <- Seq(false, true) do
+      run(Seq((5L, 5L), (3L, 4L)), PType.Int64, unionFind = true, 1, parallel) shouldBe
+        Seq((3L, 3L), (4L, 3L), (5L, 5L))
   }
 
 end ConnectedComponentsOpTest

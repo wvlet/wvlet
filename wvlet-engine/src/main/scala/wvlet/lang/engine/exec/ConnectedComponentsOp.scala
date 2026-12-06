@@ -26,25 +26,53 @@ import wvlet.lang.engine.vector.*
   * a union-find over the ids links the larger root under the smaller one and halves paths: one pass
   * over the edges. Otherwise each edge gives both endpoints the smaller of their labels until no
   * label changes (min-label propagation), with the same output after O(diameter) passes.
+  *
+  * With `parallel` and a `runner` of more than one thread, the dictionary and the sort run as tasks
+  * over hash partitions of the keys ([[ParallelComponentIds]]) once the input has at least
+  * `minParallelRows` edges.
   */
 class ConnectedComponentsOp(
     val child: Operator,
     val src: VExpr,
     val dst: VExpr,
     val unionFind: Boolean,
-    val schema: Schema
+    val schema: Schema,
+    val parallel: Boolean = false,
+    runner: TaskRunner = TaskRunner.Sequential,
+    minParallelRows: Int = SortOp.MinParallelRows
 ) extends Operator:
   private var result: Iterator[Batch]  = null
   override def children: Seq[Operator] = Seq(child)
-  override def name: String            = "ConnectedComponents"
-  override protected def details       = s"(${src.sig}, ${dst.sig})"
+
+  override def name: String =
+    if parallel && runner.parallelism > 1 then
+      s"ConnectedComponents[parallelism=${runner.parallelism}]"
+    else
+      "ConnectedComponents"
+
+  override protected def details = s"(${src.sig}, ${dst.sig})"
 
   def withChild(c: Operator): ConnectedComponentsOp = ConnectedComponentsOp(
     c,
     src,
     dst,
     unionFind,
-    schema
+    schema,
+    parallel,
+    runner,
+    minParallelRows
+  )
+
+  /** This operator, computing its node ids as tasks of `r` when `parallel` */
+  def withRunner(r: TaskRunner): ConnectedComponentsOp = ConnectedComponentsOp(
+    child,
+    src,
+    dst,
+    unionFind,
+    schema,
+    parallel,
+    r,
+    minParallelRows
   )
 
   def next(): Batch =
@@ -55,13 +83,14 @@ class ConnectedComponentsOp(
     else
       null
 
-  private def components(): Iterator[Batch] =
-    val keyType = schema(0).ptype
-    val dict    = GroupTable(IndexedSeq(keyType))
-    val edges   = ConnectedComponentsOp.Edges()
-    var b       = child.next()
-    while b != null do
+  /** The (src, dst) values of each child batch's rows with both endpoints, and their count */
+  private def pairs(): Iterator[(Vec, Vec, Int)] = Iterator
+    .continually {
       QueryToken.check()
+      child.next()
+    }
+    .takeWhile(_ != null)
+    .flatMap { b =>
       val s     = src.eval(b)
       val d     = dst.eval(b)
       val n     = b.size
@@ -73,21 +102,90 @@ class ConnectedComponentsOp(
           keep(i) = true
           count += 1
         i += 1
-      if count > 0 then
-        val (sv, dv) =
-          if count == n then
-            (s, d)
-          else
-            (s.filter(keep, count), d.filter(keep, count))
-        // Copy each call's ids before the next call, which may reuse the array
-        edges.addFrom(dict.groupIds(Array(sv), count), count)
-        edges.addTo(dict.groupIds(Array(dv), count), count)
-      b = child.next()
-    end while
+      if count == 0 then
+        None
+      else if count == n then
+        Some((s, d, n))
+      else
+        Some((s.filter(keep, count), d.filter(keep, count), count))
+    }
 
-    val nodes = dict.numGroups
+  private def components(): Iterator[Batch] =
+    val keyType = schema(0).ptype
+    val ids     =
+      if parallel && runner.parallelism > 1 then
+        val buffered = scala.collection.mutable.ArrayBuffer.empty[ParallelComponentIds.Pairs]
+        var edges    = 0
+        pairs().foreach { (s, d, n) =>
+          buffered += ParallelComponentIds.Pairs(s, d, n, edges)
+          edges += n
+        }
+        if edges < minParallelRows then
+          ConnectedComponentsOp.serialIds(
+            buffered.iterator.map(p => (p.src, p.dst, p.size)),
+            keyType
+          )
+        else
+          val r = ParallelComponentIds.ids(buffered.toIndexedSeq, keyType, runner)
+          // The node dictionaries hold the keys now
+          buffered.clear()
+          r
+      else
+        ConnectedComponentsOp.serialIds(pairs(), keyType)
+    val nodes = ids.nodes
     if nodes == 0 then
       return Iterator.empty
+    val root =
+      if unionFind then
+        ConnectedComponentsOp.unionFind(ids.edges, nodes)
+      else
+        ConnectedComponentsOp.minLabels(ids.edges, nodes)
+    val keys  = ids.keys
+    val order = ids.order
+    Iterator
+      .range(0, nodes, Batch.DefaultSize)
+      .map { lo =>
+        val hi        = math.min(nodes, lo + Batch.DefaultSize)
+        val node      = java.util.Arrays.copyOfRange(order, lo, hi)
+        val component = new Array[Int](hi - lo)
+        var k         = 0
+        while k < hi - lo do
+          component(k) = order(root(lo + k))
+          k += 1
+        Batch(Array(keys.gather(node, hi - lo), keys.gather(component, hi - lo)), hi - lo)
+      }
+
+  end components
+
+end ConnectedComponentsOp
+
+object ConnectedComponentsOp:
+  /**
+    * The keys of the nodes (`keys`), the key index of each node id (`order`), and the edges between
+    * node ids, which follow key order
+    */
+  private[exec] final class Ids(
+      val keys: Vec,
+      val order: Array[Int],
+      val edges: Edges,
+      val nodes: Int
+  )
+
+  /**
+    * Node ids on the calling thread: one [[GroupTable]] over the endpoints, then a sort of its
+    * distinct keys
+    */
+  private[exec] def serialIds(pairs: Iterator[(Vec, Vec, Int)], keyType: PType): Ids =
+    val dict  = GroupTable(IndexedSeq(keyType))
+    val edges = Edges()
+    pairs.foreach { (s, d, n) =>
+      // Copy each call's ids before the next call, which may reuse the array
+      edges.addFrom(dict.groupIds(Array(s), n), n)
+      edges.addTo(dict.groupIds(Array(d), n), n)
+    }
+    val nodes = dict.numGroups
+    if nodes == 0 then
+      return Ids(null, Array.emptyIntArray, edges, 0)
     val keys  = dict.keyVectors()(0)
     val order = SortOp.sortRange(
       SortOp.comparator(Array(keys), Seq(SortKey(ColRef(0, keyType, "node"), true, false))),
@@ -101,31 +199,17 @@ class ConnectedComponentsOp(
       rank(order(r)) = r
       r += 1
     edges.remap(rank)
-    val sorted = keys.gather(order, nodes)
-    val root   =
-      if unionFind then
-        ConnectedComponentsOp.unionFind(edges, nodes)
-      else
-        ConnectedComponentsOp.minLabels(edges, nodes)
-    Iterator
-      .range(0, nodes, Batch.DefaultSize)
-      .map { lo =>
-        val hi        = math.min(nodes, lo + Batch.DefaultSize)
-        val component = sorted.gather(java.util.Arrays.copyOfRange(root, lo, hi), hi - lo)
-        Batch(Array(sorted.slice(lo, hi), component), hi - lo)
-      }
+    Ids(keys, order, edges, nodes)
 
-  end components
+  end serialIds
 
-end ConnectedComponentsOp
-
-object ConnectedComponentsOp:
-  /** Edges as two growing arrays of endpoint ids */
-  private[exec] final class Edges:
-    var from: Array[Int] = new Array[Int](1024)
-    var to: Array[Int]   = new Array[Int](1024)
-    var size: Int        = 0
-    private var toSize   = 0
+  /** Edges as two growing arrays of endpoint ids: `from(e)` - `to(e)` for e until `size` */
+  private[exec] final class Edges(
+      var from: Array[Int] = new Array[Int](1024),
+      var to: Array[Int] = new Array[Int](1024),
+      var size: Int = 0
+  ):
+    private var toSize = size
 
     private def grown(a: Array[Int], n: Int): Array[Int] =
       if n <= a.length then
