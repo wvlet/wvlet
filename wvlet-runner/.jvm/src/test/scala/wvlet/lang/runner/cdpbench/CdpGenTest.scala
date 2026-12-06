@@ -267,24 +267,29 @@ class CdpGenTest extends UniTest:
     val manifest = CdpDataset.write(ciParams, dir)
     // Curated audiences beyond the base seven, so L1 maintains generated rules too; the oracle
     // checks the base ones
-    val run    = generatedRun(dir, 12 * 3600L, 12 * 3600L, 12 * 3600L).withAudiences(24)
-    val runId  = s"gen-${System.nanoTime()}"
-    val arms   = CdpStrategy.all.map(s => CdpBenchArm(s, newDbPath(runId, s.name), run))
-    val ref    = arms.head
-    val oracle = CdpOracle(run)
+    val run      = generatedRun(dir, 12 * 3600L, 12 * 3600L, 12 * 3600L).withAudiences(24)
+    val runId    = s"gen-${System.nanoTime()}"
+    val arms     = CdpStrategy.all.map(s => CdpBenchArm(s, newDbPath(runId, s.name), run))
+    val ref      = arms.head
+    val baseline = CdpBenchArm(CdpStrategy.B, newDbPath(runId, CdpStrategy.B.name), run)
+    val oracle   = CdpOracle(run)
     try
-      arms.foreach(_.init())
+      (arms :+ baseline).foreach(_.init())
+      val findings = Seq.newBuilder[CdpJourneyFinding]
       run.epochs shouldBe 14
       val scores = Seq.newBuilder[CdpIdentityScore]
       run
         .clock
         .foreach { e =>
-          arms.foreach { a =>
+          (arms :+ baseline).foreach { a =>
             a.offer(e)
             a.prep(e)
             a.journey(e)
           }
           val refOutputs = CdpBenchTest.assertAgree(ref, arms.tail, e)
+          // B: L0's prep, so the same prep outputs; its journey tick's differences are findings
+          CdpBenchTest.assertPrepAgree(ref, baseline, e)
+          findings ++= CdpJourneyTick.findings(ref, baseline, e)
           oracle.epoch(e)
           CdpOracle.assertAgree(ref.arm, refOutputs, oracle, e)
           arms.foreach(a => scores += a.identityScore(e.epoch))
@@ -317,9 +322,14 @@ class CdpGenTest extends UniTest:
         .maintenance
         .filter(m => m.table == "events" && m.refreshAction == "incremental")
         .forall(m => m.rowsCarried == 0 && m.rowsInserted == m.rowsTotal) shouldBe true
-      writeMetrics(runId, run, arms, scores.result())
+      // Entries agree by construction; B issued actions and reached outcomes
+      val found = findings.result()
+      found.filter(f => f.metric == "entries" && f.differs) shouldBe Nil
+      (found.filter(_.metric.startsWith("action:")).map(_.b).sum > 0) shouldBe true
+      info(s"cdp-bench journey findings: ${CdpJourneyTick.writeFindings(runId, found)}")
+      writeMetrics(runId, run, arms :+ baseline, scores.result())
     finally
-      arms.foreach(_.close())
+      (arms :+ baseline).foreach(_.close())
       oracle.close()
     end try
   }

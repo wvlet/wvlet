@@ -63,7 +63,9 @@ case class CdpEpoch(epoch: Int, prevCutoff: Long, cutoff: Long)
   * (latest by event time), `arrival` (latest by arrival), or `source_priority` (attribute updates
   * over the CRM, then by event time). `retentionVersions` sets the database's retention to that
   * many versions and no days, so automatic expiry deletes retired files during the run (default:
-  * the database's 7 days). Every value is recorded with the run's metrics.
+  * the database's 7 days). `journeyDefs` gives the journeys strategy `B`'s tick evaluates
+  * (default: the reminder and recovery journeys as definitions). Every value is recorded with the
+  * run's metrics.
   */
 case class CdpRun(
     fixtureId: String,
@@ -80,7 +82,8 @@ case class CdpRun(
     audienceRules: Option[Seq[CdpAudienceRule]] = None,
     attributeDefs: Option[Seq[CdpAttributeDef]] = None,
     mergePolicy: String = CdpRun.defaultMergePolicy,
-    retentionVersions: Option[Int] = None
+    retentionVersions: Option[Int] = None,
+    journeyDefs: Option[Seq[CdpJourneyDef]] = None
 ):
   /** The clock: epoch `b` seals the arrivals in (origin + (b-1) interval, origin + b interval] */
   def clock: Seq[CdpEpoch] =
@@ -102,6 +105,12 @@ case class CdpRun(
 
   def withRetentionVersions(n: Int): CdpRun = copy(retentionVersions = Some(n))
   def noRetentionVersions(): CdpRun         = copy(retentionVersions = None)
+
+  def withJourneyDefs(defs: Seq[CdpJourneyDef]): CdpRun = copy(journeyDefs = Some(defs))
+  def noJourneyDefs(): CdpRun                           = copy(journeyDefs = None)
+
+  /** The journeys strategy `B`'s tick evaluates (default: the reminder and recovery journeys) */
+  def journeys: Seq[CdpJourneyDef] = journeyDefs.getOrElse(CdpJourneyDefs.base(waitSec))
 
   def withAudienceRules(rules: Seq[CdpAudienceRule]): CdpRun = copy(audienceRules = Some(rules))
   def noAudienceRules(): CdpRun                              = copy(audienceRules = None)
@@ -180,6 +189,9 @@ case class CdpFlowCall(name: String, params: Seq[String] = Nil):
   *   and membership changes
   * @param lazyStats
   *   statistics are computed when read instead of appended in every journey step
+  * @param journeyTick
+  *   the journey step runs the definition-driven tick (`cdp_journey_tick`) in place of the
+  *   hand-written journeys
   */
 case class CdpStrategy(
     name: String,
@@ -192,7 +204,8 @@ case class CdpStrategy(
     attributes: Seq[CdpFlowCall],
     window: Seq[CdpFlowCall],
     audiences: Seq[CdpFlowCall],
-    lazyStats: Boolean
+    lazyStats: Boolean,
+    journeyTick: Boolean = false
 ):
   /** The flows of every epoch's prep, in order: the shared erasure, then the applications */
   def prepFlows: Seq[CdpFlowCall] =
@@ -288,6 +301,19 @@ object CdpStrategy:
     lazyStats = true
   )
 
+  /**
+    * The baseline: each job in the production shape. The journey step is the tick over journey
+    * definitions; the other jobs run `L0`'s flows until their tracks give them a production shape.
+    * Compared with `L0` after every epoch, a difference in the journeys is a reported finding
+    */
+  val B: CdpStrategy = L0.copy(
+    name = "B",
+    level = "B",
+    description = "production shape: journey tick over definitions",
+    journeyTick = true
+  )
+
+  val baseline: CdpStrategy  = B
   val reference: CdpStrategy = L0
   val all: Seq[CdpStrategy]  = Seq(L0, L1, L1Retract, L1Lazy)
 
@@ -627,6 +653,7 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
         CdpAudienceRules.curated(run.audiences.min(CdpAudienceRules.baseCount), run.windowSec, Nil)
       )
     CdpComputedAttributes.validate(run.computedAttributes)
+    CdpJourneyDefs.validate(run.journeys)
     CdpAudienceRules.validate(
       audienceRules,
       CdpComputedAttributes.names(run.computedAttributes).toSet
@@ -642,6 +669,7 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
         |  from '${clockFile}' save to cdp.main.clock
         |  ${CdpAudienceRules.saveStatement(audienceRules).replace("\n", "\n  ")}
         |  ${CdpComputedAttributes.saveStatement(run.computedAttributes).replace("\n", "\n  ")}
+        |  ${CdpJourneyDefs.saveStatement(run.journeys).replace("\n", "\n  ")}
         |  ${calls(CdpFlowCall("cdp_init") +: strategy.initFlows, initEpoch)}
         |}""".stripMargin)
     if curate then
@@ -776,13 +804,7 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
         |  where epoch = ${e.epoch} and phase = 'prepared'
         |  test _.size should be 1
         |
-        |  ${flowSucceeds(
-          s"cdp_journey(epoch = ${e.epoch}, cutoff = ${e.cutoff}, wait_sec = ${run.waitSec})"
-        )}
-        |  ${flowSucceeds(
-          s"cdp_recovery(epoch = ${e.epoch}, cutoff = ${e.cutoff}, wait_sec = ${run
-              .waitSec}, cap_sec = ${run.capSec}, cap_count = ${run.capCount})"
-        )}
+        |  ${journeyCalls(e)}
         |  ${
           if strategy.lazyStats then
             ""
@@ -791,45 +813,7 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
         }
         |  ${flowSucceeds(progress(e, "journey"))}
         |
-        |  from cdp.main.intents
-        |  group by customer_id, action
-        |  agg _.count as n
-        |  where n > 1
-        |  test _.size should be 0
-        |
-        |  from cdp.main.recovery_intents
-        |  group by customer_id, action
-        |  agg _.count as n
-        |  where n > 1
-        |  test _.size should be 0
-        |
-        |  from cdp.main.journey_state
-        |  group by customer_id
-        |  agg _.count as n
-        |  where n > 1
-        |  test _.size should be 0
-        |
-        |  from cdp.main.recovery_state
-        |  group by customer_id
-        |  agg _.count as n
-        |  where n > 1
-        |  test _.size should be 0
-        |
-        |  from cdp.main.journey_state as s
-        |  join cdp.main.identity_map as m on m.node = 'c:' + s.customer_id
-        |  where s.state = 'waiting'
-        |  group by m.component_id
-        |  agg _.count as n
-        |  where n > 1
-        |  test _.size should be 0
-        |
-        |  from cdp.main.recovery_state as s
-        |  join cdp.main.identity_map as m on m.node = 'c:' + s.customer_id
-        |  where s.state = 'waiting' or s.state = 'nudged'
-        |  group by m.component_id
-        |  agg _.count as n
-        |  where n > 1
-        |  test _.size should be 0
+        |  ${journeyAudits}
         |  ${extraAudit}
         |}""".stripMargin
     )
@@ -852,6 +836,71 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
     head
 
   end journey
+
+  // The journey flows of epoch `e`: the definition-driven tick, or the hand-written journeys
+  private def journeyCalls(e: CdpEpoch): String =
+    if strategy.journeyTick then
+      flowSucceeds(s"cdp_journey_tick(epoch = ${e.epoch}, cutoff = ${e.cutoff})")
+    else
+      Seq(
+        flowSucceeds(
+          s"cdp_journey(epoch = ${e.epoch}, cutoff = ${e.cutoff}, wait_sec = ${run.waitSec})"
+        ),
+        flowSucceeds(
+          s"cdp_recovery(epoch = ${e.epoch}, cutoff = ${e.cutoff}, wait_sec = ${run
+              .waitSec}, cap_sec = ${run.capSec}, cap_count = ${run.capCount})"
+        )
+      ).mkString("\n").replace("\n", "\n  ")
+
+  // Audits of the journey block before it publishes: the tick's integrity checks, or the
+  // hand-written journeys' audits
+  private def journeyAudits: String =
+    val audits =
+      if strategy.journeyTick then
+        tickIntegrityChecks
+      else
+        """from cdp.main.intents
+        |group by customer_id, action
+        |agg _.count as n
+        |where n > 1
+        |test _.size should be 0
+        |
+        |from cdp.main.recovery_intents
+        |group by customer_id, action
+        |agg _.count as n
+        |where n > 1
+        |test _.size should be 0
+        |
+        |from cdp.main.journey_state
+        |group by customer_id
+        |agg _.count as n
+        |where n > 1
+        |test _.size should be 0
+        |
+        |from cdp.main.recovery_state
+        |group by customer_id
+        |agg _.count as n
+        |where n > 1
+        |test _.size should be 0
+        |
+        |from cdp.main.journey_state as s
+        |join cdp.main.identity_map as m on m.node = 'c:' + s.customer_id
+        |where s.state = 'waiting'
+        |group by m.component_id
+        |agg _.count as n
+        |where n > 1
+        |test _.size should be 0
+        |
+        |from cdp.main.recovery_state as s
+        |join cdp.main.identity_map as m on m.node = 'c:' + s.customer_id
+        |where s.state = 'waiting' or s.state = 'nudged'
+        |group by m.component_id
+        |agg _.count as n
+        |where n > 1
+        |test _.size should be 0""".stripMargin
+    audits.replace("\n", "\n  ")
+
+  end journeyAudits
 
   // (arrival, event) times of the events the last prep accepted
   private def accepted(): Seq[(Long, Long)] = rows(
@@ -883,7 +932,7 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
           strategy.window
         case "audiences" =>
           strategy.audiences
-        case "journey" | "recovery" =>
+        case "journey" | "recovery" | "journey_tick" =>
           return "incremental"
         case _ =>
           return "full"
@@ -1064,9 +1113,10 @@ object CdpBenchArm:
 
   /** The output tables of each journey-step application */
   val journeyTables: Seq[(String, Seq[String])] = Seq(
-    "journey"  -> Seq("journey_state", "intents"),
-    "recovery" -> Seq("recovery_state", "recovery_intents"),
-    "stats"    -> Seq("stats")
+    "journey"      -> Seq("journey_state", "intents"),
+    "recovery"     -> Seq("recovery_state", "recovery_intents"),
+    "journey_tick" -> Seq("journey_tick_state", "journey_tick_history", "journey_tick_actions"),
+    "stats"        -> Seq("stats")
   )
 
   /** The job folders of `spec/cdp-bench`, one `.wv` file per Flow or model */
@@ -1090,6 +1140,51 @@ object CdpBenchArm:
         .map(Files.readString(_))
     finally s.close()
   }
+
+  /**
+    * The journey tick's integrity checks, run before the journey block publishes: an active
+    * customer has one open stage and one open step, an open stage or step belongs to an active
+    * journey, no row entered before its journey, one active customer per profile and journey, and
+    * an action at most once per epoch, customer, and step
+    */
+  val tickIntegrityChecks: String =
+    """from cdp.main.journey_tick_state as j
+      |left join cdp.main.journey_tick_state as o
+      |  on o.journey = j.journey and o.customer_id = j.customer_id and o.left_sec = -1
+      |    and o.node != 'journey'
+      |where j.node = 'journey' and j.left_sec = -1
+      |select j.journey, j.customer_id, o.node
+      |group by journey, customer_id
+      |agg node.count as n
+      |where n != 2
+      |test _.size should be 0
+      |
+      |from cdp.main.journey_tick_state as o
+      |left join cdp.main.journey_tick_state as j
+      |  on o.journey = j.journey and o.customer_id = j.customer_id and j.node = 'journey'
+      |    and j.left_sec = -1
+      |where o.node != 'journey' and o.left_sec = -1 and j.customer_id is null
+      |test _.size should be 0
+      |
+      |from cdp.main.journey_tick_state as o
+      |join cdp.main.journey_tick_state as j
+      |  on o.journey = j.journey and o.customer_id = j.customer_id and j.node = 'journey'
+      |where o.entered_sec != -1 and o.entered_sec < j.entered_sec
+      |test _.size should be 0
+      |
+      |from cdp.main.journey_tick_state as j
+      |join cdp.main.identity_map as m on m.node = 'c:' + j.customer_id
+      |where j.node = 'journey' and j.left_sec = -1
+      |group by j.journey, m.component_id
+      |agg _.count as n
+      |where n > 1
+      |test _.size should be 0
+      |
+      |from cdp.main.journey_tick_actions
+      |group by epoch, journey, customer_id, step
+      |agg _.count as n
+      |where n > 1
+      |test _.size should be 0""".stripMargin
 
   private def progress(e: CdpEpoch, phase: String): String =
     s"cdp_progress(epoch = ${e.epoch}, cutoff = ${e.cutoff}, phase = '${phase}')"

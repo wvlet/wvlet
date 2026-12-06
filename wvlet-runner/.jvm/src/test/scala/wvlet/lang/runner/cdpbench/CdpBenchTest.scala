@@ -64,6 +64,37 @@ class CdpBenchTest extends UniTest:
       Seq(id, state, sec(entered), sec(next), sec(exited))
     }
 
+  // Expected positions of B's journey tick, times as epoch seconds, empty when unset
+  private def expectedTick(epoch: Int): Seq[Seq[String]] = expected("journey_tick.csv", epoch).map {
+    row =>
+      def t(s: String): String =
+        if s.isEmpty then
+          ""
+        else
+          epochSec(s).toString
+      val Seq(journey, customer, entered, step, stepAt, milestone, outcome, left) = row
+      Seq(journey, customer, t(entered), step, t(stepAt), t(milestone), outcome, t(left))
+  }
+
+  // B's differences from the reference on the tiny fixture, derived from the expected files: a
+  // customer moves one step per tick, so decisions and actions come a tick after the reference's,
+  // and the recovery email isn't capped
+  private val expectedFindings: Seq[(Int, String, String, Long, Long)] = Seq(
+    (3, "reminder", "action:reminder", 2L, 0L),
+    (3, "reminder", "outcome:converted", 1L, 0L),
+    (3, "reminder", "outcome:reminded", 2L, 0L),
+    (4, "recovery", "action:email", 1L, 0L),
+    (4, "reminder", "outcome:converted", 0L, 1L),
+    (4, "reminder", "outcome:reminded", 2L, 0L),
+    (5, "recovery", "action:email", 0L, 1L),
+    (5, "reminder", "action:reminder", 0L, 2L),
+    (5, "reminder", "outcome:reminded", 0L, 2L),
+    (6, "recovery", "action:final_email", 1L, 0L),
+    (6, "recovery", "outcome:completed", 1L, 0L),
+    (6, "reminder", "outcome:converted", 1L, 0L),
+    (6, "reminder", "outcome:reminded", 0L, 2L)
+  )
+
   // Expected components as (component, sorted nodes)
   private def expectedIdentity(epoch: Int): Seq[Seq[String]] = expected("identity.csv", epoch)
 
@@ -132,12 +163,14 @@ class CdpBenchTest extends UniTest:
   // Every epoch in every strategy: each agrees with the reference after each epoch, and the
   // reference matches the expected state
   private def runAndCheck(run: CdpRun, runId: String): Unit =
-    val arms   = CdpStrategy.all.map(s => CdpBenchArm(s, newDbPath(runId, s.name), run))
-    val oracle = CdpOracle(run)
+    val arms     = CdpStrategy.all.map(s => CdpBenchArm(s, newDbPath(runId, s.name), run))
+    val baseline = CdpBenchArm(CdpStrategy.B, newDbPath(runId, CdpStrategy.B.name), run)
+    val oracle   = CdpOracle(run)
     try
       val ref = arms.head
       arms.head.strategy shouldBe CdpStrategy.reference
-      arms.foreach(_.init())
+      (arms :+ baseline).foreach(_.init())
+      val findings        = Seq.newBuilder[CdpJourneyFinding]
       val prepVersions    = Map.newBuilder[Int, Long]
       val journeyVersions = Map.newBuilder[Int, Long]
       journeyVersions += 0 -> ref.head
@@ -154,10 +187,18 @@ class CdpBenchTest extends UniTest:
             prepVersions += e.epoch    -> vPrep
             journeyVersions += e.epoch -> (vPrep + 1)
         }
+        baseline.offer(e)
+        val vBaseline = baseline.prep(e)
+        baseline.journey(e) shouldBe vBaseline + 1
 
         // Every strategy agrees with the reference after every epoch
 
         val refOutputs = assertAgree(ref, arms.tail, e)
+        // B runs L0's prep, so its prep outputs agree; its journey tick matches the hand-derived
+        // state, and its differences from the reference's journeys are reported findings
+        assertPrepAgree(ref, baseline, e)
+        CdpJourneyTick.positions(baseline) shouldBe expectedTick(e.epoch)
+        findings ++= CdpJourneyTick.findings(ref, baseline, e)
         // ... and the reference agrees with the independent oracle
         oracle.epoch(e)
         CdpOracle.assertAgree(ref.arm, refOutputs, oracle, e)
@@ -193,6 +234,13 @@ class CdpBenchTest extends UniTest:
       intents(ref) shouldBe readCsv("tiny/expected/intents.csv")._2
       recoveryIntents(ref) shouldBe readCsv("tiny/expected/recovery_intents.csv")._2
       audienceChanges(ref) shouldBe readCsv("tiny/expected/audience_changes.csv")._2
+      CdpJourneyTick.actions(baseline) shouldBe readCsv("tiny/expected/journey_tick_actions.csv")._2
+      // Entries agree by construction; other differences are findings of the journey job
+      val found = findings.result()
+      found.filter(f => f.metric == "entries" && f.differs) shouldBe Nil
+      found.filter(_.differs).map(f => (f.epoch, f.journey, f.metric, f.reference, f.b)) shouldBe
+        expectedFindings
+      info(s"cdp-bench journey findings: ${CdpJourneyTick.writeFindings(runId, found)}")
 
       // Every epoch's committed outputs stay readable at their versions: the journey of epoch
       // b read the cart customers of Vprep(b) and the journey state of Vjourney(b - 1)
@@ -212,10 +260,10 @@ class CdpBenchTest extends UniTest:
 
       checkFreshness(arms)
       checkMaintenance(arms)
-      val path = writeMetrics(runId, run, arms, scores.result())
+      val path = writeMetrics(runId, run, arms :+ baseline, scores.result())
       info(s"cdp-bench step metrics: ${path}")
     finally
-      arms.foreach(_.close())
+      (arms :+ baseline).foreach(_.close())
       oracle.close()
     end try
 
@@ -941,6 +989,168 @@ class CdpBenchTest extends UniTest:
     }
   }
 
+  // Run strategy B's tick over `defs` on the tiny fixture for the first `epochs` epochs
+  private def withTick[A](name: String, defs: Seq[CdpJourneyDef], epochs: Int)(
+      body: CdpBenchArm => A
+  ): A =
+    withArm(newRunId(name), CdpStrategy.B, tinyRun.withJourneyDefs(defs)) { b =>
+      b.init()
+      clock
+        .take(epochs)
+        .foreach { e =>
+          b.offer(e)
+          b.prep(e)
+          b.journey(e)
+        }
+      body(b)
+    }
+
+  test("evaluate a journey definition with a date wait, a milestone, a jump, and re-entry") {
+    def t(hhmm: String): String = epochSec(s"2026-03-02 ${hhmm}:00").toString
+    // Stage a waits until 10:30, then jumps to stage b, which pings and ends. A customer that
+    // ended enters again while its cart is known
+    val trial = CdpJourneyDef(
+      journey = "trial",
+      entryAudience = "cart_known",
+      reentry = "after_exit",
+      stages = Seq(
+        CdpJourneyStage(
+          stage = "a",
+          milestoneAudience = "purchased",
+          steps = Seq(
+            CdpJourneyStep(
+              "hold",
+              "wait_date",
+              Seq(CdpJourneyBranch("hop")),
+              untilSec = t("10:30").toLong
+            ),
+            CdpJourneyStep("hop", "jump", targetStage = "b")
+          )
+        ),
+        CdpJourneyStage(
+          stage = "b",
+          steps = Seq(
+            CdpJourneyStep("ping", "activation", Seq(CdpJourneyBranch("fin")), action = "ping"),
+            CdpJourneyStep("fin", "end")
+          )
+        )
+      )
+    )
+    withTick("tick-trial", Seq(trial), 6) { b =>
+      // Entered at 09:30 and 10:00, released at 10:30, jumped at 11:00 (pinged), and ended at
+      // 11:30; c003 was erased at 12:00, c004 entered again at 12:00 with its cart, and c005
+      // (entered at 11:00) jumped at 12:00
+      CdpJourneyTick.positions(b) shouldBe
+        Seq(
+          Seq("trial", "c001", t("09:30"), "", "", "", "fin", t("11:30")),
+          Seq("trial", "c002", t("10:00"), "", "", "", "fin", t("11:30")),
+          Seq("trial", "c004", t("12:00"), "hold", t("12:00"), "", "", ""),
+          Seq("trial", "c005", t("11:00"), "ping", t("12:00"), "", "", ""),
+          Seq("trial", "c006", t("09:30"), "", "", "", "fin", t("11:30"))
+        )
+      CdpJourneyTick.actions(b) shouldBe
+        Seq("c001", "c002", "c004", "c006").map(c => Seq("4", "trial", c, "ping", "ping")) :+
+        Seq("6", "trial", "c005", "ping", "ping")
+      // A jump moves the stage-a rows (with c001's and c005's purchase milestones); re-entry
+      // moves every row of the earlier run
+      val stageA = Seq("stage:a", "step:hold", "step:hop")
+      CdpJourneyTick.history(b).map(r => (r(0), r(2), r(3), r(4))) shouldBe (
+        ("milestone:a" +: stageA).map(n => ("4", "c001", "jump", n)) ++
+          Seq("c002", "c004", "c006").flatMap(c => stageA.map(n => ("4", c, "jump", n))) ++
+          Seq("journey", "stage:b", "step:fin", "step:ping").map(n =>
+            ("6", "c004", "reentry", n)
+          ) ++
+          ("milestone:a" +: stageA).map(n => ("6", "c005", "jump", n))
+      )
+    }
+  }
+
+  test(
+    "split a journey into A/B buckets by a stable hash in sticky, re-entry, and periodic modes"
+  ) {
+    def split(mode: String): CdpJourneyDef = CdpJourneyDef(
+      journey = s"split_${mode}",
+      entryAudience = "cart_known",
+      salt = "s",
+      stages = Seq(
+        CdpJourneyStage(
+          stage = "a",
+          steps = Seq(
+            CdpJourneyStep(
+              "ab",
+              "ab",
+              Seq(
+                CdpJourneyBranch("low", "bucket", bucketHi = 50),
+                CdpJourneyBranch("high", "bucket", bucketLo = 50)
+              ),
+              abMode = mode,
+              periodSec = 3600
+            ),
+            CdpJourneyStep("low", "end"),
+            CdpJourneyStep("high", "end")
+          )
+        )
+      )
+    )
+    val modes = Seq("sticky", "reentry", "periodic")
+    withTick("tick-split", modes.map(split), 2) { b =>
+      // The epoch-1 entrants (09:30) split at epoch 2 (10:00) by the bucket of their hash key
+      val entered                   = epochSec("2026-03-02 09:30:00")
+      val tick                      = epochSec("2026-03-02 10:00:00")
+      def bucket(key: String): Long =
+        b.rows(s"from [[1]] as t(x) select hash('${key}') % 100 as b").head.head.toString.toLong
+      val want =
+        for
+          mode     <- modes
+          customer <- Seq("c001", "c003", "c006")
+        yield
+          val suffix =
+            mode match
+              case "reentry" =>
+                s":${entered}"
+              case "periodic" =>
+                s":${tick - tick % 3600}"
+              case _ =>
+                ""
+          val side =
+            if bucket(s"s:${customer}:ab${suffix}") < 50 then
+              "low"
+            else
+              "high"
+          (s"split_${mode}", customer, side)
+      CdpJourneyTick
+        .positions(b)
+        .filter(_(7) == tick.toString)
+        .map(r => (r(0), r(1), r(6))) shouldBe want.sorted
+    }
+  }
+
+  test("refuse to publish a journey tick that fails an integrity check") {
+    withArm(newRunId("tick-integrity"), CdpStrategy.B) { b =>
+      b.init()
+      val e1 = clock.head
+      b.offer(e1)
+      b.prep(e1)
+      b.journey(e1)
+      // An open step of a customer with no journey row
+      b.execute("""from cdp.main.journey_tick_state
+          |concat {
+          |  from [['reminder', 'c999', 'step:wait', 0, -1, '']]
+          |    as t(journey, customer_id, node, entered_sec, left_sec, outcome)
+          |}
+          |save to cdp.main.journey_tick_state""".stripMargin)
+      val e2 = clock(1)
+      b.offer(e2)
+      val vPrep  = b.prep(e2)
+      val before = CdpJourneyTick.positions(b)
+      intercept[WvletLangException] {
+        b.journey(e2)
+      }
+      b.head shouldBe vPrep
+      CdpJourneyTick.positions(b) shouldBe before
+    }
+  }
+
   test("count anonymous carts as events but keep them out of the cart customers") {
     withArm(newRunId("anonymous")) { inc =>
       inc.init()
@@ -1142,6 +1352,30 @@ object CdpBenchTest:
         }
     }
     want
+
+  /** The outputs of the prep step, which B computes with L0's flows */
+  val prepOutputs: Set[String] = Set(
+    "events",
+    "identity_map",
+    "cart_window",
+    "cart_customers",
+    "profiles",
+    "profile_events",
+    "profile_attributes_computed",
+    "audience_members",
+    "audience_changes"
+  )
+
+  /** Fail unless `b`'s prep outputs equal the reference's after epoch `e` */
+  def assertPrepAgree(ref: CdpBenchArm, b: CdpBenchArm, e: CdpEpoch): Unit =
+    val want = outputs(ref, e).filter((n, _) => prepOutputs(n))
+    outputs(b, e)
+      .filter((n, _) => prepOutputs(n))
+      .zip(want)
+      .foreach { case ((name, got), (_, w)) =>
+        if got != w then
+          throw AssertionError(s"${b.arm} differs from ${ref.arm} at epoch ${e.epoch} in ${name}")
+      }
 
   /** The tables and columns of [[outputs]], for fingerprints */
   val outputColumns: Seq[(String, Seq[String])] = Seq(

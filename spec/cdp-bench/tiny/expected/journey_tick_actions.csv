@@ -1,0 +1,5 @@
+epoch,journey,customer_id,step,action
+4,reminder,c006,remind,reminder
+5,recovery,c002,email,email
+5,reminder,c002,remind,reminder
+5,reminder,c004,remind,reminder
