@@ -243,8 +243,18 @@ object DataFileWriter extends LogSupport:
     * The bytes of one Parquet file of `batches`, written as [[write]] writes a `.parquet` path, for
     * a caller that stores the file itself (L-Store writes data files through its durable storage)
     */
-  def parquetBytes(schema: Schema, batches: Seq[Batch]): Array[Byte] =
-    val pschema = parquetSchemaOf(schema)
+  def parquetBytes(schema: Schema, batches: Seq[Batch]): Array[Byte] = parquetBytes(
+    schema,
+    batches,
+    Nil
+  )
+
+  /**
+    * The bytes of one Parquet file of `batches` whose top-level fields carry the Parquet
+    * `field_id`s `fieldIds` (one per column of `schema`; none when empty)
+    */
+  def parquetBytes(schema: Schema, batches: Seq[Batch], fieldIds: Seq[Int]): Array[Byte] =
+    val pschema = withFieldIds(parquetSchemaOf(schema), fieldIds)
     val out     = java.io.ByteArrayOutputStream()
     writeBatches(
       Parquet.newBatchWriter(out, pschema, writeOptionsOf(Map.empty)),
@@ -269,6 +279,25 @@ object DataFileWriter extends LogSupport:
       b.optional(f.name, parquetTypeOf(f))
     }
     .build()
+
+  /**
+    * `pschema` with `ids` as the `field_id`s of its top-level fields, in order (unchanged if empty)
+    */
+  private def withFieldIds(pschema: ParquetSchema, ids: Seq[Int]): ParquetSchema =
+    if ids.isEmpty then
+      pschema
+    else
+      require(ids.size == pschema.fields.size, s"${ids.size} field ids for ${pschema.fields.size}")
+      val children = pschema
+        .fields
+        .zip(ids)
+        .map {
+          case (p: ParquetField.Primitive, id) =>
+            p.copy(fieldId = Some(id))
+          case (g: ParquetField.Group, id) =>
+            g.copy(fieldId = Some(id))
+        }
+      ParquetSchema(pschema.root.copy(children = children))
 
   /** An engine batch as a uni column batch of `pschema` (from [[parquetSchemaOf]]) */
   private[catalog] def columnBatchOf(

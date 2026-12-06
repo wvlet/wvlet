@@ -29,7 +29,18 @@ import wvlet.lang.engine.catalog.lstore.RetentionRecord
 import wvlet.lang.engine.catalog.lstore.FileId
 import wvlet.lang.engine.catalog.lstore.LogCatalog
 import wvlet.lang.engine.catalog.lstore.LogId
+import wvlet.lang.engine.catalog.lstore.LogWarehouse
+import wvlet.lang.engine.TableWriter
+import wvlet.lang.engine.TableWriter.AlterOp
+import wvlet.lang.engine.TableWriter.ColumnSpec
+import wvlet.lang.engine.WvletEngine
+import wvlet.lang.engine.plan.Optimization
+import wvlet.lang.engine.plan.OptimizerOptions
+import wvlet.lang.engine.vector.Batch
+import wvlet.lang.engine.vector.Field
 import wvlet.lang.engine.vector.PType
+import wvlet.lang.engine.vector.Schema
+import wvlet.lang.engine.vector.Vec
 import wvlet.lang.lstore.CommitResult
 import wvlet.lang.lstore.LogBranches
 import wvlet.lang.lstore.LogValue
@@ -79,6 +90,10 @@ case class CatalogRead(tables: Seq[(LogId, String)], files: Seq[(LogId, LogId)])
   * accept the operations the model accepts and list the files it lists after each step, in its
   * order, and so must a follower. The `partitionSetPruning` cases check a pointer's merged
   * statistics ([[PartitionSets.merge]]) against the model's `pointerFile`.
+  *
+  * The `schemaRuns` replay the schema model's writes and changes through [[LogWarehouse]] and
+  * [[TableWriter.alterTable]], with `log_metadata_schema_changes` on (files read by column id) and
+  * off (every change rewrites the files), and compare the columns and rows after every step.
   */
 class LogCatalogConformanceTest extends UniTest:
 
@@ -612,6 +627,103 @@ class LogCatalogConformanceTest extends UniTest:
         fail(
           s"partition set pruning case ${index}: mayMatch is ${got}, but the model gives ${!got}"
         )
+  }
+
+  // A model value of column type `t`: write k's column id i holds 100 * k + i
+  private def valueOf(t: PType, v: JSONValue): Any =
+    v match
+      case JSONNull() =>
+        null
+      case _ =>
+        val n = num(v)
+        t match
+          case PType.Int32 =>
+            n.toInt
+          case PType.Int64 =>
+            n
+          case PType.Float64 =>
+            n.toDouble
+          case _ =>
+            s"s${n}"
+
+  private def ptypeOf(name: String): PType = LogWarehouse.ptypeOf(name)
+
+  test("should read files of every schema version as the schema model does") {
+    val runs = section("schemaRuns")
+    (runs.size > 60) shouldBe true
+    for
+      c            <- runs;
+      metadataOnly <- Seq(true, false)
+    do
+      val label  = s"${str(c("name"))} (metadata-only: ${metadataOnly})"
+      val engine =
+        if metadataOnly then
+          WvletEngine()
+        else
+          WvletEngine().withOptimizer(
+            OptimizerOptions().withDisabled(Optimization.LogMetadataSchemaChanges)
+          )
+      val root =
+        s"target/engine-lstore-schema-runs/${System.nanoTime()}-${scala
+            .util
+            .Random
+            .nextInt(1000000)}"
+      val w      = new LogWarehouse(root, LogWarehouse.openOrCreate(root))
+      val writer = TableWriter(engine, Some(w))
+      var schema = Schema(IndexedSeq(Field("a", PType.Int64), Field("b", PType.Int32)))
+      w.replace("t", schema, Nil)
+      w.refresh()
+      var writes = 0
+      for (st, after) <- arr(c("steps")).map(obj).zip(arr(c("after")).map(obj)) do
+        if bool(after("applied")) then
+          def alter(op: AlterOp): Unit =
+            engine.catalog.register(w.table("t"))
+            writer.alterTable("t", Seq(op))
+          str(st("step")) match
+            case "write" =>
+              // Column id i of write k holds 100 * k + i: ids from the catalog's current schema
+              val ids  = w.catalog.latest.schema(w.catalog.latest.tableNamed("t").get._1).map(_._1)
+              val cols = schema
+                .fields
+                .zip(ids)
+                .map((f, i) =>
+                  Vec.fromValues(f.ptype, Seq(valueOf(f.ptype, JSONLong(100L * writes + i))))
+                )
+              w.append("t", schema, Seq(Batch(cols.toArray, 1)))
+              writes += 1
+            case "add" =>
+              alter(AlterOp.AddColumn(ColumnSpec(str(st("name")), ptypeOf(str(st("type"))))))
+            case "drop" =>
+              alter(AlterOp.DropColumn(str(st("name"))))
+            case "rename" =>
+              alter(AlterOp.RenameColumn(str(st("from")), str(st("to"))))
+            case "widen" =>
+              alter(AlterOp.SetType(str(st("name")), ptypeOf(str(st("type")))))
+            case other =>
+              fail(s"Unknown schema step: ${other}")
+          w.refresh()
+        val columns = arr(after("columns")).map(col =>
+          arr(col) match
+            case List(n, t) =>
+              (str(n), ptypeOf(str(t)))
+            case other =>
+              fail(s"Expected [name, type]: ${other}")
+        )
+        val t = w.table("t")
+        schema = Schema(columns.map((n, p) => Field(n, p)).toIndexedSeq)
+        t.schema.fields.map(f => (f.name, f.ptype)) shouldBe columns
+        val want = arr(after("rows")).map(r =>
+          arr(r).zip(columns).map((v, col) => valueOf(col._2, v))
+        )
+        val got = t
+          .scan(ScanSpec())
+          .toSeq
+          .flatMap(b => (0 until b.size).map(i => b.row(i).toList))
+          .sortBy(_.head.asInstanceOf[Long])
+        if got != want then
+          fail(s"${label}: got ${got}, but the model gives ${want}")
+      end for
+    end for
   }
 
 end LogCatalogConformanceTest

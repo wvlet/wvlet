@@ -91,9 +91,15 @@ trait Warehouse:
 
   /**
     * Schema changes that keep each column's values, and table properties. `rows` gives the table's
-    * rows in the altered shape, for a warehouse that rewrites the data on a column change
+    * rows in the altered shape, for a warehouse that rewrites the data on a column change; without
+    * `rewriteFiles`, a warehouse that reads its files by column id commits only the new schema
     */
-  def alter(key: String, changes: Seq[TableAlteration], rows: () => Seq[Batch]): WarehouseTable
+  def alter(
+      key: String,
+      changes: Seq[TableAlteration],
+      rows: () => Seq[Batch],
+      rewriteFiles: Boolean = true
+  ): WarehouseTable
 
   /** Moves table `key` to `to`, both keys of this warehouse */
   def rename(key: String, to: String): WarehouseTable

@@ -33,7 +33,13 @@ import java.math.BigDecimal as JBigDecimal
   */
 object LogGoldenDatabases:
   /** The golden databases, oldest first; each is a folder of `spec/lstore/` */
-  val releases: Seq[String] = Seq("legacy-0", "format-1", "format-1-expired", "restore-table-1")
+  val releases: Seq[String] = Seq(
+    "legacy-0",
+    "format-1",
+    "format-1-expired",
+    "restore-table-1",
+    "format-1-column-ids"
+  )
 
   /** The folder of `spec/lstore/<release>` from the test's working folder */
   def folder(release: String): IOPath = Seq(s"spec/lstore/${release}", s"../spec/lstore/${release}")
@@ -65,8 +71,9 @@ object LogGoldenDatabases:
   /**
     * Writes the current golden database into the empty folder `root`: tables of every column type,
     * save, append, delete, alter (add, rename, widen, property), rename and drop, a snapshot,
-    * partition sets, a root with a state hash, a write after the root, a branch, and `restore
-    * table` of a dropped table and of a live one rolled back (feature `restore_table`)
+    * partition sets, a root with a state hash, a write after the root, a branch, `restore table` of
+    * a dropped table and of a live one rolled back (feature `restore_table`), and metadata-only
+    * column changes (rename, add, widen, drop; reader feature `column_ids`) with appends after them
     */
   def write(root: String): Unit =
     FileSystem.createDirectoryIfNotExists(IOPath.parse(root))
@@ -244,6 +251,35 @@ object LogGoldenDatabases:
     w.restoreTable("tmp2", None, Some("tmp_restored"))
     w.refresh()
     w.restoreTable("events", Some(beforeTail), None)
+    w.refresh()
+
+    // Metadata-only column changes: events keeps its files and reads them by column id
+    w.alter(
+      "events",
+      Seq(
+        TableAlteration.RenameColumn("note", "memo"),
+        TableAlteration.AddColumn(Field("rank", PType.Int32))
+      ),
+      () => Nil,
+      rewriteFiles = false
+    )
+    w.refresh()
+    val ranked = Schema(
+      altered.fields.updated(4, Field("memo", PType.Str)) :+ Field("rank", PType.Int32)
+    )
+    w.append("events", ranked, batch(ranked, Seq(Seq(7L, "ranked", 7.5, false, "m", 3))))
+    w.refresh()
+    w.alter(
+      "events",
+      Seq(TableAlteration.WidenColumn("rank", PType.Int64), TableAlteration.DropColumn("flag")),
+      () => Nil,
+      rewriteFiles = false
+    )
+    w.refresh()
+    val dropped = Schema(
+      ranked.fields.filterNot(_.name == "flag").updated(4, Field("rank", PType.Int64))
+    )
+    w.append("events", dropped, batch(dropped, Seq(Seq(8L, "widened", 8.5, "last", 4L))))
     w.refresh()
 
   end write

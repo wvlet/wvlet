@@ -530,7 +530,9 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
                     name,
                     changes.result() :+
                       TableAlteration.SetProperty(SpecProperty, spec.map(specToJson).getOrElse("")),
-                    () => rows()
+                    () => rows(),
+                    rewriteFiles =
+                      !engine.optimizer.isEnabled(Optimization.LogMetadataSchemaChanges)
                   )
                 )
             case _ =>

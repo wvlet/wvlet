@@ -248,6 +248,23 @@ The rule: `import` gives a name, `use` switches to a name that exists, and versi
 - `use database`, writes, and snapshots of an imported database need the wvlet engine to be the active connector.
 - `wvlet run` runs `transaction` blocks only on the wvlet engine.
 
+## Change columns {#columns}
+
+`reshape` (or SQL `alter table`) adds, drops, and renames columns of an L-Store table, or widens a column's type (`int` to `long`), without rewriting its data files: the change is one small commit however large the table is.
+
+```wvlet
+reshape events {
+  rename note as memo
+  add rank: int        -- NULL in existing rows
+  exclude flag         -- drop a column
+}
+```
+
+- Each data file records the id of every column it holds, so files written before a change still read correctly: a renamed column keeps its values, an added one is NULL in older rows, and a widened one is read in the new type. `from events at version 120` still reads the columns that version had.
+- File statistics follow the column, so a filter on a renamed column still skips files.
+- Changes that need new values in existing rows still rewrite the files: an added column with a default or `not null`, and a type change other than a widening (`cast id as string`).
+- Once a database has such a change, wvlet releases before this one can't open it (`UNSUPPORTED_LOG_FORMAT`); databases without one stay readable by them.
+
 ## File statistics
 
 The database records the min, max, and null count of each column of every data file it writes. A query with a filter reads only the files whose values can match, without opening the others, and `explain` shows how many it kept (`catalog files: 1 of 3`). To see the statistics:

@@ -297,6 +297,7 @@ call remove_orphans()                      -- delete garbage older than 3 days: 
 restore table orders                       -- restore the latest dropped orders with its versions (as orders_old: another name)
 restore table orders at version 120        -- roll orders back to version 120, as a new version
 call set_retention(dropped_days: 30)       -- keep the latest drop of each name restorable for 30 days (default 7)
+reshape orders { rename note as memo }     -- add/drop/rename/widen columns: no data file is rewritten
 
 import database 'data/prod'                -- name a database by path: alias prod
 create database 'scratch' as dev           -- a new database

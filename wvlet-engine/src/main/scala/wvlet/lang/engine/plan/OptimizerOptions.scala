@@ -680,6 +680,14 @@ enum Optimization(val name: String):
   case LogCatalogExpiry extends Optimization("log_catalog_expiry")
 
   /**
+    * `alter table` adds, drops, renames, or widens an L-Store table's columns by committing only
+    * the new schema: data files keep the columns they were written with and are read by column id
+    * (Parquet `field_id`, or the file's schema version), and the database gets the reader feature
+    * `column_ids`. Off, every column change rewrites all the table's files
+    */
+  case LogMetadataSchemaChanges extends Optimization("log_metadata_schema_changes")
+
+  /**
     * The conjuncts of a filter directly over a single-file Parquet scan that uni's row filter
     * evaluates exactly move into the scan ([[wvlet.lang.engine.catalog.ScanSpec.rowFilter]]), most
     * selective first: uni decodes their columns first and the other columns only for the matching

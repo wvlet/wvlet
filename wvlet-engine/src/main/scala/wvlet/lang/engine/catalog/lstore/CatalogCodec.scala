@@ -18,6 +18,7 @@ import wvlet.lang.engine.catalog.lstore.CatalogOp.*
 import wvlet.lang.engine.catalog.lstore.CatalogCondition.*
 import wvlet.lang.lstore.LogCondition
 import wvlet.lang.lstore.LogOperation
+import wvlet.lang.lstore.LogTransaction
 import wvlet.lang.lstore.LogValue
 import wvlet.lang.lstore.LogValue.*
 
@@ -47,6 +48,29 @@ object CatalogCodec:
   /** The format feature a commit of `op` needs, if any */
   def featureOf(op: LogOperation): Option[LogFeature] =
     Option.when(op.tag == OpTag.RestoreTable)(LogFeature.RestoreTable)
+
+  /**
+    * The format features a transaction needs: `column_ids` when it changes a table's schema without
+    * retiring all its files (a metadata-only schema change), so files of older schema versions stay
+    */
+  def requiredFeatures(tx: LogTransaction): Set[LogFeature] =
+    val ops = tx
+      .operations
+      .filter(o => o.tag == OpTag.SetSchema || o.tag == OpTag.RetireAll)
+      .map(decode)
+    // A schema change keeps files of the older version unless all the table's files retire after it
+    val keepsFiles = ops
+      .zipWithIndex
+      .exists {
+        case (SetSchema(t, _, _), i) =>
+          !ops.drop(i + 1).contains(RetireAll(t))
+        case _ =>
+          false
+      }
+    if keepsFiles then
+      Set(LogFeature.ColumnIds)
+    else
+      Set.empty
 
   /** Whether `op` is an `AddFiles`, whose inline rows a root compacts */
   def isAddFiles(op: LogOperation): Boolean = op.tag == OpTag.AddFiles

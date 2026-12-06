@@ -35,6 +35,12 @@ object LogFeature:
   /** The `RestoreTable` operation (tag 12) of `restore table` */
   val RestoreTable: LogFeature = LogFeature("restore_table", reader = true)
 
+  /**
+    * A table's files may hold the columns of an older schema version (a metadata-only schema
+    * change), which readers map to the table's columns by column id (`design/lstore-format.md`)
+    */
+  val ColumnIds: LogFeature = LogFeature("column_ids", reader = true)
+
   def isValidName(name: String): Boolean =
     name.nonEmpty && name.forall(c => c.isLetterOrDigit && c < 128 || c == '_')
 
@@ -132,8 +138,9 @@ object LogProtocol:
 
   /** What this build supports */
   val current: Support = Support(
-    known = Set(LogFeature.RestoreTable),
-    requiredBy = tx => tx.operations.flatMap(CatalogCodec.featureOf).toSet
+    known = Set(LogFeature.RestoreTable, LogFeature.ColumnIds),
+    requiredBy =
+      tx => tx.operations.flatMap(CatalogCodec.featureOf).toSet ++ CatalogCodec.requiredFeatures(tx)
   )
 
   def decode(bytes: Array[Byte]): LogProtocol =
