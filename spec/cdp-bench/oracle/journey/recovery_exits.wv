@@ -1,0 +1,25 @@
+-- A customer whose profile is in the goal audience exits as purchased, else in the exit audience
+-- as opted_out
+with checked as {
+  from recovery_active as r
+  select
+    r.*,
+    exists {
+      from audience_members as a
+      join journey_audiences as d on d.journey = 'recovery'
+      join identity_map as m on m.node = 'c:' + r.customer_id
+      where a.profile_id = m.component_id and a.audience = d.goal_audience
+    } as purchased,
+    exists {
+      from audience_members as a
+      join journey_audiences as d on d.journey = 'recovery'
+      join identity_map as m on m.node = 'c:' + r.customer_id
+      where a.profile_id = m.component_id and a.audience = d.exit_audience
+    } as unsubscribed
+}
+from checked
+where purchased or unsubscribed
+select customer_id,
+  if purchased then 'purchased' else 'opted_out' as state,
+  entered_sec, next_sec, run_cutoff as exited_sec
+save to recovery_exits

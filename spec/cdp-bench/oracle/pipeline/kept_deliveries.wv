@@ -1,0 +1,15 @@
+-- The deliveries erasure keeps: not an erased customer's, nor an erased device's anonymous ones
+from deliveries as d
+where
+  not exists {
+    from erasures as x
+    where x.customer_id = d.customer_id and d.arrival_sec <= x.erased_sec
+  }
+  and not (
+    d.customer_id is null and exists {
+      from erased_devices as v
+      where v.anonymous_id = d.anonymous_id and d.arrival_sec <= v.erased_sec
+    }
+  )
+select d.*
+save to kept_deliveries

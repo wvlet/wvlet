@@ -1,0 +1,6 @@
+-- Publish the next reminder state
+from journey_state
+delete
+;
+from journey_next
+append to journey_state

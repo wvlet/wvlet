@@ -1,0 +1,7 @@
+-- Journey audiences: entry, goal, and exit of each journey. Journeys are keyed by the customer id
+-- of the entry audience's profiles; goal and exit read the customer's current profile
+from [
+  ['reminder', 'cart_known', 'purchased', null],
+  ['recovery', 'cart_email', 'purchased', 'unsubscribed']
+] as t(journey, entry_audience, goal_audience, exit_audience)
+save to journey_audiences

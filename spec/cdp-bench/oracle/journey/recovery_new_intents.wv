@@ -1,0 +1,30 @@
+-- The first wait ends with a push (push consent) or email intent, the second with a final_email.
+-- Frequency cap: intents of either journey sent by cutoffs in (cutoff - cap, cutoff]; the
+-- reminder journey's reminders of this epoch count
+with recent as {
+  from intents as i
+  join clock as k on i.epoch = k.epoch
+  where k.cutoff_sec > run_cutoff - run_cap_sec and k.cutoff_sec <= run_cutoff
+  select i.customer_id
+  concat {
+    from recovery_intents as i
+    join clock as k on i.epoch = k.epoch
+    where
+      i.status = 'sent'
+      and k.cutoff_sec > run_cutoff - run_cap_sec
+      and k.cutoff_sec <= run_cutoff
+    select i.customer_id
+  }
+}
+from recovery_due as d
+join profiles as p on p.profile_id = d.profile_id
+select
+  run_epoch as epoch,
+  d.customer_id,
+  if d.state = 'nudged' then 'final_email' else if p.push_opt_in then 'push' else 'email'
+    as action,
+  if { from recent as r where r.customer_id = d.customer_id select count(*) } >= run_cap_count
+  then 'suppressed'
+  else 'sent'
+  as status
+save to recovery_new_intents

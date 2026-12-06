@@ -1,0 +1,21 @@
+-- The next reminder state: a customer of the entry audience enters and waits unless its profile
+-- already has a customer in the journey (a merged person runs a journey once). Customers enter
+-- once
+from journey_checked
+where not (state = 'waiting' and wait_until_sec <= run_cutoff)
+concat { from journey_advanced }
+concat {
+  from audience_members as a
+  join journey_audiences as d on d.journey = 'reminder' and a.audience = d.entry_audience
+  join profiles as p on p.profile_id = a.profile_id
+  where
+    p.customer_id is not null
+    and not exists {
+      from journey_state as j
+      join identity_map as m on m.node = 'c:' + j.customer_id
+      where m.component_id = p.profile_id
+    }
+  select p.customer_id, 'waiting' as state, run_cutoff as entered_sec,
+    run_cutoff + run_wait_sec as wait_until_sec, -1 as exited_sec, -1 as goal_sec
+}
+save to journey_next

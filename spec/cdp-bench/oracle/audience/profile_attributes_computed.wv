@@ -1,0 +1,55 @@
+-- Computed attributes, the base definitions: orders ever, spend ever in cents, first and last
+-- event time, distinct products ever, carts in the window, and the most frequent product in the
+-- window (ties to the smallest id, with its count). A profile has a row when an event counts
+with any_source as {
+  from profile_events select distinct profile_id, event_id, event_type, product_id, event_sec
+}
+with in_window as {
+  from any_source
+  where event_sec > run_cutoff - run_window_sec and event_sec <= run_cutoff
+}
+with orders as {
+  from profile_events where event_source = 'orders'
+}
+with products as {
+  from in_window
+  where product_id is not null
+  group by profile_id, product_id
+  select profile_id, product_id, count(*) as n
+}
+with top_products as {
+  from products
+  select profile_id, product_id, n,
+    row_number() over (partition by profile_id order by n desc, product_id) as pos
+}
+from orders
+group by profile_id
+select profile_id, 'orders_ever' as attribute, count(*) as num_value, '' as text_value
+concat {
+  from orders
+  where amount is not null
+  group by profile_id
+  select profile_id, 'spend_ever', sum(round(amount * 100).to_long), ''
+}
+concat {
+  from any_source group by profile_id select profile_id, 'first_seen', min(event_sec), ''
+}
+concat {
+  from any_source group by profile_id select profile_id, 'last_seen', max(event_sec), ''
+}
+concat {
+  from any_source
+  where product_id is not null
+  group by profile_id
+  select profile_id, 'products_ever', count(distinct product_id), ''
+}
+concat {
+  from in_window
+  where event_type = 'add_to_cart'
+  group by profile_id
+  select profile_id, 'carts_window', count(*), ''
+}
+concat {
+  from top_products where pos = 1 select profile_id, 'top_product', n, product_id
+}
+save to profile_attributes_computed

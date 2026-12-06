@@ -1,0 +1,63 @@
+-- The seven base audiences
+with cart_recent as {
+  from cart_window as w
+  join identity_map as m
+    on m.node = if w.key_type = 'customer_id' then 'c:' + w.key_value else 'd:' + w.key_value
+  select distinct m.component_id as profile_id
+}
+with email_reachable as {
+  from profiles
+  where lifecycle_stage in ('new', 'active') and email_opt_in
+  select profile_id
+}
+with reachable as {
+  from profiles as p
+  where
+    p.email_opt_in
+    or (
+      p.push_opt_in and exists {
+        from profile_events as e
+        where e.profile_id = p.profile_id and e.event_source = 'app'
+      }
+    )
+  select p.profile_id
+}
+with cart_known as {
+  from cart_customers as c
+  join identity_map as m on m.node = 'c:' + c.customer_id
+  select distinct m.component_id as profile_id
+}
+with purchased as {
+  from profile_events
+  where
+    event_source = 'orders'
+    and event_sec > run_cutoff - run_window_sec
+    and event_sec <= run_cutoff
+  select distinct profile_id
+}
+-- An unsubscribe later than the profile's email_opt_in value when that value is true; a re-opt-in
+-- at or after the unsubscribe clears it
+with unsubscribed as {
+  from profile_events as e
+  join profiles as p on p.profile_id = e.profile_id
+  where
+    e.event_source = 'email'
+    and e.event_type = 'email_unsubscribe'
+    and not coalesce(p.email_opt_in and p.email_opt_in_sec >= e.event_sec, false)
+  select distinct e.profile_id
+}
+with cart_email as {
+  from cart_recent
+  select profile_id
+  intersect { from email_reachable select profile_id }
+  except { from unsubscribed select profile_id }
+}
+from email_reachable
+select 'email_reachable' as audience, profile_id
+concat { from cart_recent select 'cart_recent', profile_id }
+concat { from reachable select 'reachable', profile_id }
+concat { from cart_email select 'cart_email', profile_id }
+concat { from cart_known select 'cart_known', profile_id }
+concat { from purchased select 'purchased', profile_id }
+concat { from unsubscribed select 'unsubscribed', profile_id }
+save to audience_members

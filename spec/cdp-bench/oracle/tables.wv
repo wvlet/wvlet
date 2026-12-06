@@ -1,0 +1,43 @@
+-- The oracle's state tables, which persist across epochs. Every oracle unit starts with these
+-- declarations, so `append to` inserts into them
+table journey_state = {
+  customer_id: string
+  state: string
+  entered_sec: long
+  wait_until_sec: long
+  exited_sec: long
+  goal_sec: long
+}
+
+table intents = {
+  epoch: int
+  customer_id: string
+  action: string
+}
+
+table audience_members = {
+  audience: string
+  profile_id: string
+}
+
+table audience_changes = {
+  epoch: int
+  audience: string
+  profile_id: string
+  change: string
+}
+
+table recovery_state = {
+  customer_id: string
+  state: string
+  entered_sec: long
+  next_sec: long
+  exited_sec: long
+}
+
+table recovery_intents = {
+  epoch: int
+  customer_id: string
+  action: string
+  status: string
+}

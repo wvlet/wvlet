@@ -13,6 +13,14 @@
  */
 package wvlet.lang.runner.cdpbench
 
+import wvlet.lang.compiler.CompilationUnit
+import wvlet.lang.compiler.Compiler
+import wvlet.lang.compiler.CompilerOptions
+import wvlet.lang.compiler.DBType
+import wvlet.lang.compiler.Symbol
+import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.compiler.codegen.GenSQL
+
 import java.nio.file.Files
 import java.nio.file.Paths
 import java.sql.Connection
@@ -21,17 +29,24 @@ import java.time.ZoneOffset
 import scala.collection.mutable.ListBuffer
 
 /**
-  * An independent oracle of a cdp-bench run: the README policies as hand-written DuckDB SQL
-  * (`spec/cdp-bench/oracle/epoch.sql`) over the dataset's own files, in an in-memory DuckDB. It
-  * shares nothing with the Flows but the files, so a policy bug that every strategy shares shows up
-  * as a disagreement with the reference. Journeys keep their state in the oracle's own tables, so
-  * epochs must run in order.
+  * An independent oracle of a cdp-bench run: the README policies as Wvlet queries (one `.wv` file
+  * per step under `spec/cdp-bench/oracle/`), compiled to DuckDB SQL by Wvlet's SQL generator and
+  * run in an in-memory DuckDB through JDBC, over the dataset's own files. It shares nothing with
+  * the Flows but the files and the language: not the Flow executor, the engine, or L-Store, so a
+  * policy bug that every strategy shares shows up as a disagreement with the reference. Journeys
+  * keep their state in the oracle's own tables, so epochs must run in order.
   */
 class CdpOracle(val run: CdpRun) extends AutoCloseable:
   import CdpOracle.*
 
   private val conn: Connection = DriverManager.getConnection("jdbc:duckdb:")
   private var lastEpoch        = 0
+  // The identity rounds are the same SQL every epoch
+  private lazy val (labelStep, labelsChanged, labelsAdvance) = (
+    compile(read("unify/id_labels_step.wv")),
+    compile(read("unify/id_labels_changed.wv")),
+    compile(read("unify/id_labels_advance.wv"))
+  )
 
   load()
 
@@ -40,8 +55,8 @@ class CdpOracle(val run: CdpRun) extends AutoCloseable:
     try st.execute(sql)
     finally st.close()
 
-  /** Rows of a query, each value as text (see [[text]]) */
-  def rows(sql: String): Seq[Seq[String]] =
+  // Rows of a query, each value as text (see [[text]])
+  private def rows(sql: String): Seq[Seq[String]] =
     val st = conn.createStatement()
     try
       val rs  = st.executeQuery(sql)
@@ -53,90 +68,63 @@ class CdpOracle(val run: CdpRun) extends AutoCloseable:
     finally
       st.close()
 
-  // A dataset table as a DuckDB relation, with every column as text: a CSV file, a Parquet file,
-  // or a folder of Parquet files, found the way the harness finds them
-  private def source(name: String, dir: String = run.dataDir): String =
-    val p = CdpBenchArm.dataFile(dir, name).toAbsolutePath
-    if p.toString.endsWith(".csv") then
-      s"read_csv('${p}', header = true, all_varchar = true)"
-    else if Files.isDirectory(p) then
-      s"read_parquet('${p}/*.parquet')"
+  // A dataset table as a Wvlet relation: a CSV file, a Parquet file, or a folder of Parquet files,
+  // found the way the harness finds them
+  private def source(name: String): String =
+    val p = CdpBenchArm.dataFile(run.dataDir, name).toAbsolutePath
+    if Files.isDirectory(p) then
+      s"'${p}/*.parquet'"
     else
-      s"read_parquet('${p}')"
-
-  private def sec(col: String): String = s"epoch(${col}::VARCHAR::TIMESTAMP)::BIGINT"
+      s"'${p}'"
 
   private def load(): Unit =
-    def event(table: String) =
-      s"""CREATE TABLE ${table}_events AS
-         |SELECT event_id::VARCHAR AS event_id, anonymous_id::VARCHAR AS anonymous_id,
-         |  customer_id::VARCHAR AS customer_id, source::VARCHAR AS source,
-         |  event_type::VARCHAR AS event_type, product_id::VARCHAR AS product_id,
-         |  amount::DOUBLE AS amount, currency::VARCHAR AS currency,
-         |  ${sec("event_time")} AS event_sec,
-         |  ${sec("received_at")} AS arrival_sec
-         |FROM ${source(s"${table}_events")}""".stripMargin
-    exec(s"""CREATE TABLE customers AS
-         |SELECT customer_id::VARCHAR AS customer_id, email::VARCHAR AS email,
-         |  phone::VARCHAR AS phone, country::VARCHAR AS country,
-         |  lifecycle_stage::VARCHAR AS lifecycle_stage, email_opt_in::BOOLEAN AS email_opt_in,
-         |  push_opt_in::BOOLEAN AS push_opt_in, ${sec("created_at")} AS created_sec
-         |FROM ${source("customers")}""".stripMargin)
-    exec(s"""CREATE TABLE attribute_updates AS
-         |SELECT customer_id::VARCHAR AS customer_id, lifecycle_stage::VARCHAR AS lifecycle_stage,
-         |  email_opt_in::BOOLEAN AS email_opt_in, push_opt_in::BOOLEAN AS push_opt_in,
-         |  ${sec("updated_at")} AS attr_sec, ${sec("received_at")} AS arrival_sec
-         |FROM ${source("attribute_updates")}""".stripMargin)
-    exec(s"""CREATE TABLE deletion_requests AS
-         |SELECT customer_id::VARCHAR AS customer_id, ${sec("received_at")} AS arrival_sec
-         |FROM ${source("deletion_requests")}""".stripMargin)
-    exec(event("snapshot"))
-    exec(event("stream"))
-    exec("CREATE TABLE clock(epoch INTEGER, prev_cutoff_sec BIGINT, cutoff_sec BIGINT)")
-    exec(
-      run
-        .clock
-        .map(e => s"(${e.epoch}, ${e.prevCutoff}, ${e.cutoff})")
-        .mkString("INSERT INTO clock VALUES ", ", ", "")
-    )
-    exec("""CREATE TABLE journey_state(customer_id VARCHAR, state VARCHAR, entered_sec BIGINT,
-        |  wait_until_sec BIGINT, exited_sec BIGINT, goal_sec BIGINT)""".stripMargin)
-    exec("CREATE TABLE intents(epoch INTEGER, customer_id VARCHAR, action VARCHAR)")
-    exec("CREATE TABLE audience_members(audience VARCHAR, profile_id VARCHAR)")
-    exec(
-      "CREATE TABLE audience_changes(epoch INTEGER, audience VARCHAR, profile_id VARCHAR, change VARCHAR)"
-    )
-    exec("""CREATE TABLE recovery_state(customer_id VARCHAR, state VARCHAR, entered_sec BIGINT,
-        |  next_sec BIGINT, exited_sec BIGINT)""".stripMargin)
-    exec(
-      "CREATE TABLE recovery_intents(epoch INTEGER, customer_id VARCHAR, action VARCHAR, status VARCHAR)"
-    )
-
-  end load
+    val raw   = sources.map(t => s"from ${source(t)}\nsave to raw_${t}")
+    val clock = run
+      .clock
+      .map(e => s"[${e.epoch}, ${e.prevCutoff}, ${e.cutoff}]")
+      .mkString("val clock_rows(epoch, prev_cutoff_sec, cutoff_sec) = [", ", ", "]")
+    compile(
+      (
+        raw ++
+          (sources.map(t => read(s"load/${t}.wv")) :+ s"${clock}\n${read("load/clock.wv")}") :+
+          read("load/state.wv")
+      ).mkString("\n;\n"),
+      withTables = true
+    ).foreach(exec)
 
   /** Compute the outputs after epoch `e`, which must be the next epoch of the clock */
   def epoch(e: CdpEpoch): Unit =
     if e.epoch != lastEpoch + 1 then
       throw IllegalStateException(s"oracle at epoch ${lastEpoch} can't run epoch ${e.epoch}")
-    val values = run.values(e) + ("origin" -> run.origin.toEpochSecond(ZoneOffset.UTC))
+    val values  = run.values(e) + ("origin" -> run.origin.toEpochSecond(ZoneOffset.UTC))
+    val prelude = values.map((k, v) => s"val run_${k} = ${v}").mkString("\n")
+    def unit(files: Seq[String]) = compile(
+      s"${prelude}\n${files.map(read).mkString("\n;\n")}",
+      withTables = true
+    )
+    val (beforeIdentity, afterIdentity) = (unit(identitySteps), unit(epochSteps))
     // A failed epoch may have advanced the journeys' state, so the oracle refuses to go on
     lastEpoch = -1
-    values.foreach {
-      case (k, v: String) =>
-        exec(s"SET VARIABLE ${k} = ${v}")
-      case (k, v) =>
-        exec(s"SET VARIABLE ${k} = ${v}::BIGINT")
-    }
-    epochSql.foreach(exec)
+    beforeIdentity.foreach(exec)
+    // Identity components to a fixpoint: Wvlet has no recursive query, so the rounds run here
+    labelStep.foreach(exec)
+    while rows(labelsChanged.last).head.head.toLong > 0 do
+      labelsAdvance.foreach(exec)
+      labelStep.foreach(exec)
+    afterIdentity.foreach(exec)
     lastEpoch = e.epoch
 
+  /** The rows of output tables, `columns` in order, each table's rows sorted as text */
+  def tables(columns: Seq[(String, Seq[String])]): Seq[Seq[Seq[String]]] = compile(
+    columns.map((name, cols) => s"from ${name}\nselect ${cols.mkString(", ")}").mkString("\n;\n")
+  ).map(sql => rows(sql).sortBy(_.mkString("\u0000")))
+
   /** The rows of an output table, `columns` in order, sorted as text */
-  def table(name: String, columns: Seq[String]): Seq[Seq[String]] = rows(
-    s"SELECT ${columns.mkString(", ")} FROM ${name}"
-  ).sortBy(_.mkString("\u0000"))
+  def table(name: String, columns: Seq[String]): Seq[Seq[String]] =
+    tables(Seq(name -> columns)).head
 
   /** The statistics of the last epoch, sorted by metric */
-  def stats: Seq[(String, Long)] = rows("SELECT metric, value FROM stats")
+  def stats: Seq[(String, Long)] = table("stats", Seq("metric", "value"))
     .map(r => r(0) -> r(1).toLong)
     .sortBy(_._1)
 
@@ -145,15 +133,90 @@ class CdpOracle(val run: CdpRun) extends AutoCloseable:
 end CdpOracle
 
 object CdpOracle:
-  /** The oracle's statements, run in order every epoch */
-  lazy val epochSql: Seq[String] =
-    val text = Files.readString(Paths.get(CdpBenchArm.specDir, "oracle", "epoch.sql"))
-    text
-      .split("\n")
-      .filterNot(_.trim.startsWith("--"))
-      .mkString("\n")
-      .split(";")
-      .map(_.trim)
+  /** The dataset tables the oracle reads, each normalized by `load/<table>.wv` */
+  val sources: Seq[String] = Seq(
+    "customers",
+    "attribute_updates",
+    "deletion_requests",
+    "snapshot_events",
+    "stream_events"
+  )
+
+  /** The steps of an epoch up to the identity rounds, in order */
+  val identitySteps: Seq[String] = Seq(
+    "pipeline/erasures.wv",
+    "pipeline/deliveries.wv",
+    "pipeline/erased_devices.wv",
+    "pipeline/kept_deliveries.wv",
+    "pipeline/events.wv",
+    "pipeline/customers_live.wv",
+    "pipeline/sealed_updates.wv",
+    "unify/id_nodes.wv",
+    "unify/id_edges.wv",
+    "unify/id_labels.wv"
+  )
+
+  /** The steps of an epoch after the identity rounds, in order */
+  val epochSteps: Seq[String] = Seq(
+    "unify/identity_map.wv",
+    "audience/profiles.wv",
+    "audience/profile_events.wv",
+    "audience/profile_attributes_computed.wv",
+    "segment/cart_window.wv",
+    "segment/cart_customers.wv",
+    "segment/audience_prior.wv",
+    "segment/audience_members.wv",
+    "segment/audience_changes.wv",
+    "journey/journey_audiences.wv",
+    "journey/epoch_erasures.wv",
+    "journey/erase_journeys.wv",
+    "journey/journey_checked.wv",
+    "journey/journey_advanced.wv",
+    "journey/journey_intents.wv",
+    "journey/journey_next.wv",
+    "journey/journey_state.wv",
+    "journey/recovery_active.wv",
+    "journey/recovery_exits.wv",
+    "journey/recovery_due.wv",
+    "journey/recovery_new_intents.wv",
+    "journey/recovery_next.wv",
+    "journey/recovery_state.wv",
+    "stats/stats.wv"
+  )
+
+  private val oracleDir = Paths.get(CdpBenchArm.specDir, "oracle")
+
+  private def read(file: String): String = Files.readString(oracleDir.resolve(file))
+
+  private lazy val stateTables: String = read("tables.wv")
+
+  /**
+    * The DuckDB statements of a Wvlet unit, in order. `withTables` declares the state tables first,
+    * so `append to` inserts into them. A fresh compiler per unit: a compiler keeps every unit it
+    * compiled, and the run values are top-level vals that differ by epoch
+    */
+  def compile(wv: String, withTables: Boolean = false): Seq[String] =
+    val unit = CompilationUnit.fromWvletString(
+      if withTables then
+        s"${stateTables}\n${wv}"
+      else
+        wv
+    )
+    val compiler = Compiler(
+      CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(), dbType = DBType.DuckDB)
+    )
+    val result = compiler.compileSingleUnit(unit)
+    if result.hasFailures then
+      throw result.failureException
+    val ctx = result
+      .context
+      .withCompilationUnit(unit)
+      .withDebugRun(false)
+      .newContext(Symbol.NoSymbol)
+    GenSQL
+      .generateSQL(unit)(using ctx)
+      .split("\n;\n")
+      .map(_.stripSuffix("\n;").trim)
       .filter(_.nonEmpty)
       .toSeq
 
@@ -190,10 +253,10 @@ object CdpOracle:
     * [[CdpBenchTest.outputs]], each table's rows sorted
     */
   def outputs(oracle: CdpOracle): Map[String, Any] =
-    val tables = CdpBenchTest
-      .outputColumns
-      .map { (name, cols) =>
-        val rows = oracle.table(name, cols)
+    val names  = CdpBenchTest.outputColumns
+    val tables = names
+      .zip(oracle.tables(names))
+      .map { case ((name, _), rows) =>
         name -> (
           name match
             case "profile_events" =>

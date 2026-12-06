@@ -1,0 +1,5 @@
+-- A reminder intent per reminded customer
+from journey_advanced
+where state = 'reminded'
+select run_epoch as epoch, customer_id, 'reminder' as action
+append to intents

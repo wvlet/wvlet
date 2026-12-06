@@ -1,0 +1,22 @@
+-- Reminder journey: while waiting, goal_sec records the first cutoff at which the customer's
+-- profile was in the goal audience
+from journey_state as j
+select
+  j.customer_id,
+  j.state,
+  j.entered_sec,
+  j.wait_until_sec,
+  j.exited_sec,
+  if
+    j.state = 'waiting'
+    and j.goal_sec = -1
+    and exists {
+      from audience_members as a
+      join journey_audiences as d on d.journey = 'reminder'
+      join identity_map as m on m.node = 'c:' + j.customer_id
+      where a.profile_id = m.component_id and a.audience = d.goal_audience
+    }
+  then run_cutoff
+  else j.goal_sec
+  as goal_sec
+save to journey_checked

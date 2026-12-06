@@ -1,0 +1,11 @@
+-- One round: a node's next label is the smallest of its own and its neighbors' labels
+from id_labels as l
+select l.node as node, l.label as label
+concat {
+  from id_edges as e
+  join id_labels as n on n.node = e.b
+  select e.a as node, n.label as label
+}
+group by node
+select node, min(label) as label
+save to id_labels_next

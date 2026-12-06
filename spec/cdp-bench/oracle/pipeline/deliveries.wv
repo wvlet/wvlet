@@ -1,0 +1,10 @@
+-- Every event delivery sealed by the cutoff: the snapshot, then the stream arrivals in
+-- (origin, cutoff]
+from snapshot_events
+select *, true as from_snapshot
+concat {
+  from stream_events
+  where arrival_sec > run_origin and arrival_sec <= run_cutoff
+  select *, false as from_snapshot
+}
+save to deliveries

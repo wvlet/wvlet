@@ -1,0 +1,14 @@
+-- The snapshot events, times as UTC epoch seconds
+from raw_snapshot_events
+select
+  event_id.to_string as event_id,
+  anonymous_id.to_string as anonymous_id,
+  customer_id.to_string as customer_id,
+  source.to_string as source,
+  event_type.to_string as event_type,
+  product_id.to_string as product_id,
+  amount.to_double as amount,
+  currency.to_string as currency,
+  event_time.to_string.to_timestamp.to_unixtime as event_sec,
+  received_at.to_string.to_timestamp.to_unixtime as arrival_sec
+save to snapshot_events

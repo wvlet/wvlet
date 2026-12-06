@@ -1,0 +1,5 @@
+-- The customers erased in this epoch
+from erasures
+where erased_sec > run_prev_cutoff
+select customer_id
+save to epoch_erasures
