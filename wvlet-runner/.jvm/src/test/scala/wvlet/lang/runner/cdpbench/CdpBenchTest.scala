@@ -300,6 +300,63 @@ class CdpBenchTest extends UniTest:
     (after.rows, after.bytes) shouldBe (12L, 120L)
   }
 
+  test("sustainable speed-up and crossover change-set fraction from epoch costs") {
+    import CdpCapacity.*
+    // Ready every 10 s: a 12 s epoch delays the next, which catches up
+    queueDelays(IndexedSeq(5.0, 12.0, 5.0, 5.0), 10.0) shouldBe IndexedSeq(0.0, 0.0, 2.0, 0.0)
+    // Epochs of 2 s at a 10 s interval sustain a stream 5 times faster, not 6
+    val twoSec = IndexedSeq.fill(20)(2.0)
+    sustains(twoSec, 10.0, 5.0) shouldBe true
+    sustains(twoSec, 10.0, 6.0) shouldBe false
+    speedup(twoSec, 10.0).map(math.round) shouldBe Some(5L)
+    speedup(IndexedSeq.empty, 10.0) shouldBe None
+    // A backlog that keeps growing isn't sustained even when p95 fits: 19 short epochs and a long
+    // last one leave the last epoch waiting
+    val tail = IndexedSeq.fill(19)(1.0) :+ 30.0
+    speedup(tail, 10.0).forall(k => queueDelays(tail, 10.0 / k).last <= 10.0 / k) shouldBe true
+
+    crossover(Seq(0.01 -> 0.2, 0.1 -> 0.5, 1.0 -> 1.5)).get shouldBe "32%"
+    crossover(Seq(0.01 -> 0.2, 0.1 -> 0.5)) shouldBe Some("> 10%")
+    crossover(Seq(0.01 -> 1.2, 0.1 -> 1.5)) shouldBe Some("<= 1.00%")
+    crossover(Nil) shouldBe None
+    geometricMean(Seq(0.25, 1.0)).map(v => math.round(v * 100)) shouldBe Some(50L)
+
+    // The report of two scales: rows of the reference and L1 at two intervals each
+    def row(f: String, sf: Double, i: Long, s: String, a: String, ms: Double, frac: Double) =
+      CdpSweepRow(f, sf, 300, i, 7 * i, 7, s, a, 0, ms, Some(ms), ms, frac, Some(i / ms), 0.5)
+    val rows =
+      for
+        (f, sf) <- Seq("sf-a" -> 0.0001, "sf-b" -> 0.001)
+        (i, fr) <- Seq(3600L -> 0.01, 86400L -> 0.2)
+        s       <- Seq("L0", "L1")
+        a       <- CdpBenchSweep.applications :+ "epoch"
+      yield row(
+        f,
+        sf,
+        i,
+        s,
+        a,
+        if s == "L0" then
+          100.0
+        else if i == 3600L then
+          30.0
+        else
+          150.0
+        ,
+        fr
+      )
+    val md = CdpBenchSweep.capacityMarkdown(rows, withRatios = true)
+    md shouldContain
+      "| sf0.0001, 300 events/day | 1h | L1 | 120 | 30.0 | 120 | 60.0 | yes | events (30.0 s) |"
+    md shouldContain "| sf0.001, 300 events/day | L1 | events | 1.00%–20% | 0.30–1.50 | 5.74% |"
+    md shouldContain "| geo mean |"
+    // Rows read back from sweep.tsv as written
+    val tsv = Files.createTempFile("sweep", ".tsv")
+    Files.writeString(tsv, (CdpSweepRow.header +: rows.map(_.toTsv)).mkString("", "\n", "\n"))
+    CdpSweepRow.read(tsv).map(r => (r.fixtureId, r.intervalSec, r.strategy, r.application)) shouldBe
+      rows.map(r => (r.fixtureId, r.intervalSec, r.strategy, r.application))
+  }
+
   test(
     "run every epoch in every strategy, agree with the reference, and match the expected state"
   ) {

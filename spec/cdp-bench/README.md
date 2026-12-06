@@ -123,13 +123,16 @@ Definitions:
 
 ## Interval sweep
 
-`WVLET_CDP_BENCH_SWEEP=all ./sbt "runnerJVM/testOnly *CdpBenchSweep"` runs every strategy over one dataset at 24h, 1h, 30m, 5m, and 1m (or a comma list such as `24h,1h`); without the variable the class does nothing. The dataset is the CI one unless `WVLET_CDP_BENCH_SF` (and the generator's other variables) name another, generated when missing.
+`WVLET_CDP_BENCH_SWEEP=all ./sbt "runnerJVM/testOnly *CdpBenchSweep"` runs every strategy over one dataset at 7d, 2d, 24h, 1h, 30m, 5m, and 1m (or a comma list such as `24h,1h`); without the variable the class does nothing. The dataset is the CI one unless `WVLET_CDP_BENCH_SF` (and the generator's other variables) name another, generated when missing.
 
 - Policy at every interval: cart window 24h, frequency cap 24h, journey wait `max(1h, interval)`.
-- Horizon: the dataset's 7 days at 24h, 1h, and 30m; 1 day at 5m; 6 hours at 1m. Override with `WVLET_CDP_BENCH_SWEEP_HORIZON=1m=6h,5m=1d`.
+- Horizon: the dataset's 7 days at 7d, 24h, 1h, and 30m; 6 days at 2d; 1 day at 5m; 6 hours at 1m. Override with `WVLET_CDP_BENCH_SWEEP_HORIZON=1m=6h,5m=1d`. The 7d and 2d intervals batch most of the horizon at once, for large change-set fractions.
 - Every strategy is checked against `L0` after every epoch by a fingerprint of each output table (row count and a sum of row hashes over the values as text) and the statistics; a disagreement fails the run.
 - `WVLET_CDP_BENCH_STRATEGIES=L1` limits the strategies (`L0` always runs); `WVLET_CDP_BENCH_SWEEP_KEEP=1` keeps the databases, which are deleted after each interval by default.
-- Output: each interval's TSV files under `target/cdp-bench/<sweep>/<interval>/`, and `summary.md` and `sweep.tsv` (init, epoch 1, steady median, and per-stream-hour cost per strategy and application; ratios to `L0`; the crossover interval) after every interval.
+- Output: each interval's TSV files (freshness and maintenance included) under `target/cdp-bench/<sweep>/<interval>/`, and `summary.md` and `sweep.tsv` after every interval: per strategy and application, init, epoch 1, steady median, and per-stream-hour cost; ratios to `L0` with their geometric mean; the crossover interval; the sustainable rate; and the crossover change-set fraction.
+- Sustainable rate: `k*` is the largest speed-up of the recorded stream at which the steady epochs (from epoch 2) take at most the interval at p95 and the backlog stays under one interval, computed on the replay clock from the measured epoch costs. Arrivals come `k*` times faster while each batch stays the same, so one run gives the answer without re-running at other rates. The report gives the maximum epochs per hour and arrivals per second at `k*`, says whether the run's own interval is sustained (`k* >= 1`), and names the bottleneck application (the lowest `k*` of its own flows). A denser stream changes the batches: sweep another dataset with `WVLET_CDP_BENCH_RATE`.
+- Crossover change-set fraction: a cell's change-set fraction is the median over steady epochs of the epoch's accepted events over the events in state. Per application and incremental strategy, the crossover is the fraction where the steady cost ratio to `L0` reaches 1, interpolated on log fraction between the cells around it; `> f` means the strategy wins at every fraction run.
+- Report: `WVLET_CDP_BENCH_SWEEP_REPORT=<sweep dir>,<sweep dir> ./sbt "runnerJVM/testOnly *CdpBenchSweep"` runs nothing and merges the `sweep.tsv` of finished sweeps (other scales or arrival rates) into `target/cdp-bench/report-<time>/report.md` and `report.tsv`: application × strategy × interval × scale. The geometric mean of the steady ratios is shown only next to the per-application ratios.
 
 ## Oracle
 

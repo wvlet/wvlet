@@ -31,7 +31,7 @@ import java.time.format.DateTimeFormatter
   * WVLET_CDP_BENCH_SWEEP=24h,1h WVLET_CDP_BENCH_SF=1 ./sbt "runnerJVM/testOnly *CdpBenchSweep"
   * }}}
   *
-  *   - `WVLET_CDP_BENCH_SWEEP`: `all` (24h, 1h, 30m, 5m, 1m) or a comma list of intervals
+  *   - `WVLET_CDP_BENCH_SWEEP`: `all` (7d, 2d, 24h, 1h, 30m, 5m, 1m) or a comma list of intervals
   *   - `WVLET_CDP_BENCH_SF` and the other variables of [[CdpBenchGenerate]] name the dataset,
   *     generated when missing; without `WVLET_CDP_BENCH_SF`, the CI dataset (100 people)
   *   - `WVLET_CDP_BENCH_SWEEP_HORIZON`: horizons per interval, e.g. `1m=6h,5m=1d`, over the
@@ -42,6 +42,9 @@ import java.time.format.DateTimeFormatter
   *
   * Each interval writes the run's TSV files to `target/cdp-bench/<sweep>/<interval>/`, and the
   * sweep writes `summary.md` and `sweep.tsv` to `target/cdp-bench/<sweep>/` after every interval.
+  *
+  * `WVLET_CDP_BENCH_SWEEP_REPORT=<sweep dir>,<sweep dir>` runs nothing: it merges the `sweep.tsv`
+  * of finished sweeps (other scales or arrival rates) into `target/cdp-bench/report-<time>/`.
   */
 class CdpBenchSweep extends UniTest:
   import CdpBenchSweep.*
@@ -80,9 +83,24 @@ class CdpBenchSweep extends UniTest:
             val horizon = horizons.getOrElse(interval, 7 * 86400L)
             val cell    = runCell(sweepId, dataDir, interval, horizon, strategies)
             cells += cell
-            val path = writeSummary(sweepId, params.fixtureId, strategies, cells.result())
+            val path = writeSummary(sweepId, params, strategies, cells.result())
             info(f"${label(interval)}: ${cell.run.epochs} epochs in ${cell.wallSec}%.0f s; ${path}")
           }
+  }
+
+  test("merge finished sweeps into one report of application, strategy, interval, and scale") {
+    sys.env.get("WVLET_CDP_BENCH_SWEEP_REPORT") match
+      case None =>
+        ignore("Set WVLET_CDP_BENCH_SWEEP_REPORT=<sweep dir>,... to merge finished sweeps")
+      case Some(dirs) =>
+        val rows = dirs
+          .split(",")
+          .map(_.trim)
+          .filter(_.nonEmpty)
+          .toSeq
+          .flatMap(d => CdpSweepRow.read(Paths.get(d, "sweep.tsv")))
+        val path = writeReport(rows)
+        info(s"cdp-bench report of ${rows.map(_.fixtureId).distinct.mkString(", ")}: ${path}")
   }
 
   /** One interval: every strategy over the horizon, checked against the reference every epoch */
@@ -132,7 +150,9 @@ class CdpBenchSweep extends UniTest:
         strategies,
         arms.flatMap(_.metrics),
         flows = arms.flatMap(_.flowMetrics),
-        states = arms.flatMap(_.stateMetrics)
+        states = arms.flatMap(_.stateMetrics),
+        freshness = arms.flatMap(_.freshness),
+        maintenance = arms.flatMap(_.maintenance)
       )
       ok = true
       CdpSweepCell(
@@ -163,15 +183,18 @@ case class CdpSweepCell(
 )
 
 object CdpBenchSweep:
-  val defaultIntervals: Seq[Long] = Seq(86400L, 3600L, 1800L, 300L, 60L)
+  /** 7d and 2d batch most of the horizon at once, for large change-set fractions */
+  val defaultIntervals: Seq[Long] = Seq(7 * 86400L, 2 * 86400L, 86400L, 3600L, 1800L, 300L, 60L)
 
   /** The horizon of each interval: the dataset's week down to 30 minutes, then shorter */
   val defaultHorizonSec: Map[Long, Long] = Map(
-    86400L -> 7 * 86400L,
-    3600L  -> 7 * 86400L,
-    1800L  -> 7 * 86400L,
-    300L   -> 86400L,
-    60L    -> 6 * 3600L
+    7 * 86400L -> 7 * 86400L,
+    2 * 86400L -> 6 * 86400L,
+    86400L     -> 7 * 86400L,
+    3600L      -> 7 * 86400L,
+    1800L      -> 7 * 86400L,
+    300L       -> 86400L,
+    60L        -> 6 * 3600L
   )
 
   /** The cart window and frequency cap at every interval; the wait is max(1h, interval) */
@@ -280,7 +303,7 @@ object CdpBenchSweep:
   /** Step totals in report order: `epoch` is prep + journey + lazy stats reads */
   val stepTotals: Seq[String] = Seq("prep step", "journey step", "epoch")
 
-  private def median(xs: Seq[Double]): Option[Double] =
+  def median(xs: Seq[Double]): Option[Double] =
     if xs.isEmpty then
       None
     else
@@ -294,9 +317,16 @@ object CdpBenchSweep:
 
   /**
     * Cost of one strategy and application (or step total) in one cell: the init cost, epoch 1, the
-    * median of the later epochs, and the mean cost per hour of stream
+    * median of the later epochs, the mean cost per hour of stream, and each epoch's cost from epoch
+    * 1
     */
-  case class Cost(initMs: Double, firstMs: Double, steadyMs: Option[Double], perHourMs: Double)
+  case class Cost(
+      initMs: Double,
+      firstMs: Double,
+      steadyMs: Option[Double],
+      perHourMs: Double,
+      epochMs: IndexedSeq[Double]
+  )
 
   /** Milliseconds per epoch (index 0 = init) of each application and step total */
   def costs(cell: CdpSweepCell, strategy: String): Map[String, Cost] =
@@ -306,9 +336,9 @@ object CdpBenchSweep:
       Cost(
         f(0),
         epochs.headOption.getOrElse(0),
-        median(epochs.drop(1)), {
-          epochs.sum / (n * cell.run.intervalSec / 3600.0)
-        }
+        median(epochs.drop(1)),
+        epochs.sum / (n * cell.run.intervalSec / 3600.0),
+        epochs.toIndexedSeq
       )
     val flowMs =
       cell
@@ -382,11 +412,12 @@ object CdpBenchSweep:
     */
   def writeSummary(
       sweepId: String,
-      fixtureId: String,
+      params: CdpGenParams,
       strategies: Seq[CdpStrategy],
       cells: Seq[CdpSweepCell]
   ): Path =
-    val dir = Paths.get("target", "cdp-bench", sweepId)
+    val fixtureId = params.fixtureId
+    val dir       = Paths.get("target", "cdp-bench", sweepId)
     Files.createDirectories(dir)
     val ref     = CdpStrategy.reference.name
     val ordered = cells.sortBy(_.run.intervalSec)
@@ -443,8 +474,8 @@ object CdpBenchSweep:
         "reference's Flow for that application, so its ratio only shows the effect of its state's " +
         "layout.\n\n"
     val incremental = strategies.filterNot(_.name == ref)
-    md ++= s"| strategy | interval | ${columns.mkString(" | ")} |\n"
-    md ++= s"|---|---|${columns.map(_ => "---").mkString("|")}|\n"
+    md ++= s"| strategy | interval | ${columns.mkString(" | ")} | geo mean |\n"
+    md ++= s"|---|---|${columns.map(_ => "---").mkString("|")}|---|\n"
     def ratio(c: CdpSweepCell, s: String, a: String): Option[Double] =
       for
         x <- cost(c)(s)(a).steadyMs
@@ -453,10 +484,14 @@ object CdpBenchSweep:
       yield x / y
     incremental.foreach { s =>
       ordered.foreach { c =>
+        val own = applications.filter(a => flowOf(s, a) != flowOf(CdpStrategy.reference, a))
         md ++=
           s"| ${s.name} | ${label(c.run.intervalSec)} | ${columns
               .map(a => ratio(c, s.name, a).map(r => f"${r}%.2f").getOrElse("n/a"))
-              .mkString(" | ")} |\n"
+              .mkString(" | ")} | ${CdpCapacity
+              .geometricMean(own.flatMap(a => ratio(c, s.name, a)))
+              .map(r => f"${r}%.2f")
+              .getOrElse("n/a")} |\n"
       }
       md ++=
         s"| ${s.name} | **crossover** | ${columns
@@ -471,27 +506,251 @@ object CdpBenchSweep:
             }
             .mkString(" | ")} |\n"
     }
+    md ++=
+      "\nGeo mean: the geometric mean of the steady ratios over the applications whose Flow differs " +
+        "from L0's; read it with the columns, never alone.\n"
+    val sweepRows = rows(params, strategies, ordered)
+    md ++= capacityMarkdown(sweepRows, withRatios = false)
     Files.writeString(dir.resolve("summary.md"), md.result())
-
-    val tsv = Seq.newBuilder[String]
-    tsv +=
-      "interval_sec\thorizon_sec\tepochs\tstrategy\tapplication\tinit_ms\tfirst_ms\tsteady_ms\tper_hour_ms"
-    ordered.foreach { c =>
-      strategies.foreach { s =>
-        columns.foreach { a =>
-          val x = cost(c)(s.name)(a)
-          tsv +=
-            f"${c.run.intervalSec}\t${c.run.intervalSec * c.run.epochs}\t${c.run.epochs}\t${s
-                .name}\t${a}\t${x.initMs}%.1f\t${x.firstMs}%.1f\t${x
-                .steadyMs
-                .map(v => f"${v}%.1f")
-                .getOrElse("")}\t${x.perHourMs}%.1f"
-        }
-      }
-    }
-    Files.writeString(dir.resolve("sweep.tsv"), tsv.result().mkString("", "\n", "\n"))
+    Files.writeString(
+      dir.resolve("sweep.tsv"),
+      (CdpSweepRow.header +: sweepRows.map(_.toTsv)).mkString("", "\n", "\n")
+    )
     dir.resolve("summary.md")
 
   end writeSummary
+
+  /**
+    * The rows of `sweep.tsv` for the cells run so far: per strategy and application (and step
+    * total), the costs, the cell's change-set fraction, and the sustainable speed-up of the steady
+    * epochs (epoch 2 on; epoch 1 when it is the only one)
+    */
+  def rows(
+      params: CdpGenParams,
+      strategies: Seq[CdpStrategy],
+      cells: Seq[CdpSweepCell]
+  ): Seq[CdpSweepRow] = cells.flatMap { c =>
+    val refStates = c.states.filter(m => m.strategy == CdpStrategy.reference.name && m.events > 0)
+    def fractions(ms: Seq[CdpStateMetric]) = ms.map(m => m.accepted.toDouble / m.events)
+    val fraction                           = median(fractions(refStates.filter(_.epoch > 1)))
+      .orElse(median(fractions(refStates)))
+      .getOrElse(0.0)
+    val horizon  = c.run.intervalSec * c.run.epochs
+    val arrivals = refStates.map(_.arrivals).sum.toDouble / horizon
+    strategies.flatMap { s =>
+      val cost = costs(c, s.name)
+      (applications ++ stepTotals).map { a =>
+        val x      = cost(a)
+        val steady =
+          (
+            if x.epochMs.size > 1 then
+              x.epochMs.drop(1)
+            else
+              x.epochMs
+          ).map(_ / 1000)
+        CdpSweepRow(
+          params.fixtureId,
+          params.scaleFactor,
+          params.eventsPerDay,
+          c.run.intervalSec,
+          horizon,
+          c.run.epochs,
+          s.name,
+          a,
+          x.initMs,
+          x.firstMs,
+          x.steadyMs,
+          x.perHourMs,
+          fraction,
+          CdpCapacity.speedup(steady, c.run.intervalSec.toDouble),
+          arrivals
+        )
+      }
+    }
+  }
+
+  private def scaleLabel(r: CdpSweepRow): String =
+    s"sf${java.math.BigDecimal.valueOf(r.scaleFactor).stripTrailingZeros.toPlainString}, ${r
+        .eventsPerDay} events/day"
+
+  private def fmtK(k: Option[Double]): String =
+    k match
+      case Some(v) if v >= 1e5 =>
+        f"${v}%.2g"
+      case Some(v) if v >= 100 =>
+        f"${v}%.0f"
+      case Some(v) if v >= 10 =>
+        f"${v}%.1f"
+      case Some(v) =>
+        f"${v}%.2f"
+      case None =>
+        "n/a"
+
+  /**
+    * Markdown of the sustainable rate per scale, interval, and strategy, the crossover change-set
+    * fraction per scale, application, and incremental strategy, and (with `withRatios`) the steady
+    * ratios to the reference with their geometric mean
+    */
+  def capacityMarkdown(rows: Seq[CdpSweepRow], withRatios: Boolean): String =
+    val ref    = CdpStrategy.reference.name
+    val md     = StringBuilder()
+    val scales = rows
+      .map(r => (r.scaleFactor, r.eventsPerDay, r.fixtureId))
+      .distinct
+      .sorted
+      .map(_._3)
+    val byKey = rows.map(r => (r.fixtureId, r.intervalSec, r.strategy, r.application) -> r).toMap
+    val names = rows.map(_.strategy).distinct
+    def cellsOf(f: String): Seq[Long] =
+      rows.filter(_.fixtureId == f).map(_.intervalSec).distinct.sorted
+    def sample(f: String): CdpSweepRow          = rows.find(_.fixtureId == f).get
+    def typical(r: CdpSweepRow): Option[Double] = r
+      .steadyMs
+      .orElse(Option.when(r.epochs == 1)(r.firstMs))
+    def ratio(f: String, i: Long, s: String, a: String): Option[Double] =
+      for
+        x <- byKey.get((f, i, s, a)).flatMap(typical)
+        y <- byKey.get((f, i, ref, a)).flatMap(typical)
+        if y > 0
+      yield x / y
+    def sameFlow(s: String, a: String): Boolean =
+      !stepTotals.contains(a) &&
+        CdpStrategy
+          .all
+          .find(_.name == s)
+          .exists(st => flowOf(st, a) == flowOf(CdpStrategy.reference, a))
+
+    md ++= "\n## Sustainable rate\n\n"
+    md ++=
+      "k*: the largest speed-up of the recorded stream at which the steady epochs take at most the " +
+        "interval at p95 and the backlog stays under one interval, from the measured epoch costs " +
+        "on the replay clock (the batches stay the same, only arrivals come faster). Min interval " +
+        "(interval / k*), max epochs/h, and max arrivals/s are the rates at k*; sustained means " +
+        "k* >= 1. Bottleneck: the application with the lowest k* of its own flows, with its min " +
+        "interval.\n\n"
+    md ++=
+      "| scale | interval | strategy | epoch k* | min interval s | max epochs/h | max arrivals/s | sustained | bottleneck |\n"
+    md ++= "|---|---|---|---|---|---|---|---|---|\n"
+    scales.foreach { f =>
+      cellsOf(f).foreach { i =>
+        names.foreach { s =>
+          byKey
+            .get((f, i, s, "epoch"))
+            .foreach { r =>
+              val bottleneck = applications
+                .flatMap(a => byKey.get((f, i, s, a)))
+                .filter(x => typical(x).exists(_ > 0))
+                .flatMap(x => x.kStar.map(x.application -> _))
+                .minByOption(_._2)
+                .map((a, k) => s"${a} (${fmtK(Some(i / k))} s)")
+                .getOrElse("n/a")
+              md ++=
+                s"| ${scaleLabel(r)} | ${label(i)} | ${s} | ${fmtK(r.kStar)} | ${fmtK(
+                    r.kStar.map(i / _)
+                  )} | ${fmtK(r.maxEpochsPerHour)} | ${fmtK(r.maxArrivalsPerSec)} | ${
+                    if r.kStar.exists(_ >= 1) then
+                      "yes"
+                    else
+                      "no"
+                  } | ${bottleneck} |\n"
+            }
+        }
+      }
+    }
+
+    md ++= "\n## Crossover change-set fraction\n\n"
+    md ++=
+      "Change-set fraction of a cell: the median over steady epochs of the epoch's accepted events " +
+        "over the events in state. Crossover: the fraction where the steady cost ratio to L0 " +
+        "reaches 1 (epoch 1 for a single-epoch cell), interpolated on log fraction; `> f` when the " +
+        "strategy wins at every fraction run, `<= f` when it wins at none. Applications that run " +
+        "L0's Flow are left out.\n\n"
+    md ++= "| scale | strategy | application | fractions run | steady ratios | crossover |\n"
+    md ++= "|---|---|---|---|---|---|\n"
+    scales.foreach { f =>
+      names
+        .filterNot(_ == ref)
+        .foreach { s =>
+          (applications ++ stepTotals)
+            .filterNot(a => sameFlow(s, a))
+            .foreach { a =>
+              val points = cellsOf(f).flatMap(i =>
+                for
+                  r <- byKey.get((f, i, s, a))
+                  x <- ratio(f, i, s, a)
+                yield r.changeFraction -> x
+              )
+              if points.nonEmpty then
+                val fs = points.map(_._1)
+                val rs = points.map(_._2)
+                md ++=
+                  s"| ${scaleLabel(sample(f))} | ${s} | ${a} | ${CdpCapacity.percent(
+                      fs.min
+                    )}–${CdpCapacity.percent(fs.max)} | ${f"${rs.min}%.2f"}–${f"${rs
+                        .max}%.2f"} | ${CdpCapacity.crossover(points).getOrElse("n/a")} |\n"
+            }
+        }
+    }
+
+    if withRatios then
+      val columns = applications ++ stepTotals
+      md ++= "\n## Steady ratio to L0\n\n"
+      md ++=
+        "Geo mean: over the applications whose Flow differs from L0's; read it with the columns, " +
+          "never alone.\n\n"
+      md ++= s"| scale | interval | strategy | ${columns.mkString(" | ")} | geo mean |\n"
+      md ++= s"|---|---|---|${columns.map(_ => "---").mkString("|")}|---|\n"
+      scales.foreach { f =>
+        cellsOf(f).foreach { i =>
+          names
+            .filterNot(_ == ref)
+            .foreach { s =>
+              val own = applications.filterNot(a => sameFlow(s, a))
+              md ++=
+                s"| ${scaleLabel(sample(f))} | ${label(i)} | ${s} | ${columns
+                    .map(a => ratio(f, i, s, a).map(r => f"${r}%.2f").getOrElse("n/a"))
+                    .mkString(" | ")} | ${CdpCapacity
+                    .geometricMean(own.flatMap(a => ratio(f, i, s, a)))
+                    .map(r => f"${r}%.2f")
+                    .getOrElse("n/a")} |\n"
+            }
+        }
+      }
+    end if
+    md.result()
+
+  end capacityMarkdown
+
+  /**
+    * Merge the rows of finished sweeps into `report.md` (application × strategy × interval × scale)
+    * and `report.tsv` under `target/cdp-bench/report-<time>/`
+    */
+  def writeReport(rows: Seq[CdpSweepRow]): Path =
+    val dir = Paths.get(
+      "target",
+      "cdp-bench",
+      s"report-${LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"))}"
+    )
+    Files.createDirectories(dir)
+    val md = StringBuilder()
+    md ++= "# cdp-bench report\n\n"
+    md ++= s"Window ${label(WindowSec)}, cap ${label(CapSec)}, wait max(1h, interval).\n\n"
+    rows
+      .groupBy(_.fixtureId)
+      .toSeq
+      .sortBy(_._2.head.scaleFactor)
+      .foreach { (f, rs) =>
+        md ++=
+          s"- ${f}: intervals ${rs.map(_.intervalSec).distinct.sorted.map(label).mkString(", ")}\n"
+      }
+    md ++= capacityMarkdown(rows, withRatios = true)
+    Files.writeString(dir.resolve("report.md"), md.result())
+    Files.writeString(
+      dir.resolve("report.tsv"),
+      (CdpSweepRow.header +: rows.map(_.toTsv)).mkString("", "\n", "\n")
+    )
+    dir.resolve("report.md")
+
+  end writeReport
 
 end CdpBenchSweep
