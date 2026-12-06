@@ -1,0 +1,44 @@
+epoch,profile_id,attributes
+1,c:c001,carts_window=1 first_seen=07:00:14 last_seen=09:05:12 products_ever=1 top_product=sku-1042:1
+1,c:c002,first_seen=07:30:41 last_seen=09:10:33 orders_ever=1 products_ever=1 spend_ever=1999
+1,c:c003,carts_window=1 first_seen=08:00:09 last_seen=09:25:48 products_ever=1 top_product=sku-4501:1
+1,c:c004,first_seen=08:15:30 last_seen=08:15:30 products_ever=1
+1,c:c005,first_seen=08:50:02 last_seen=08:50:02
+1,c:c006,carts_window=1 first_seen=08:40:55 last_seen=08:40:55 products_ever=1 top_product=sku-3307:1
+1,c:c007,first_seen=08:20:00 last_seen=08:20:00
+1,d:a-e5c3,carts_window=1 first_seen=09:15:05 last_seen=09:15:05 products_ever=1 top_product=sku-2210:1
+2,c:c001,carts_window=1 first_seen=07:00:14 last_seen=09:45:20 orders_ever=1 products_ever=1 spend_ever=4250 top_product=sku-1042:2
+2,c:c002,carts_window=1 first_seen=07:30:41 last_seen=09:29:40 orders_ever=1 products_ever=2 spend_ever=1999 top_product=sku-1077:1
+2,c:c003,carts_window=1 first_seen=08:00:09 last_seen=09:25:48 products_ever=1 top_product=sku-4501:1
+2,c:c004,carts_window=1 first_seen=08:15:30 last_seen=09:50:16 products_ever=1 top_product=sku-2210:1
+2,c:c005,first_seen=08:50:02 last_seen=08:50:02
+2,c:c006,first_seen=08:40:55 last_seen=08:40:55 products_ever=1
+2,c:c007,first_seen=08:20:00 last_seen=08:20:00
+2,d:a-e5c3,carts_window=1 first_seen=09:15:05 last_seen=09:15:05 products_ever=1 top_product=sku-2210:1
+3,c:c001,first_seen=07:00:14 last_seen=09:45:20 orders_ever=1 products_ever=1 spend_ever=4250 top_product=sku-1042:1
+3,c:c002,first_seen=07:30:41 last_seen=09:29:40 orders_ever=1 products_ever=2 spend_ever=1999
+3,c:c003,first_seen=08:00:09 last_seen=09:25:48 products_ever=1
+3,c:c004,carts_window=1 first_seen=08:15:30 last_seen=09:50:16 products_ever=1 top_product=sku-2210:1
+3,c:c005,first_seen=08:50:02 last_seen=08:50:02
+3,c:c006,first_seen=08:40:55 last_seen=08:40:55 products_ever=1
+3,c:c007,first_seen=08:20:00 last_seen=08:20:00
+3,d:a-e5c3,first_seen=09:15:05 last_seen=09:15:05 products_ever=1
+4,c:c001,first_seen=07:00:14 last_seen=09:45:20 orders_ever=1 products_ever=1 spend_ever=4250
+4,c:c002,first_seen=07:30:41 last_seen=09:29:40 orders_ever=1 products_ever=2 spend_ever=1999
+4,c:c003,first_seen=08:00:09 last_seen=10:40:31 orders_ever=1 products_ever=1 spend_ever=480000 top_product=sku-4501:1
+4,c:c004,first_seen=08:15:30 last_seen=09:50:16 products_ever=1
+4,c:c005,carts_window=1 first_seen=08:50:02 last_seen=10:50:44 products_ever=2 top_product=sku-5120:1
+4,c:c006,first_seen=08:40:55 last_seen=08:40:55 products_ever=1
+4,c:c007,first_seen=08:20:00 last_seen=08:20:00
+5,c:c001,first_seen=07:00:14 last_seen=09:45:20 orders_ever=1 products_ever=1 spend_ever=4250
+5,c:c002,first_seen=07:30:41 last_seen=09:29:40 orders_ever=1 products_ever=2 spend_ever=1999
+5,c:c003,first_seen=08:00:09 last_seen=11:10:00 orders_ever=1 products_ever=1 spend_ever=480000 top_product=sku-4501:1
+5,c:c004,first_seen=08:15:30 last_seen=09:50:16 products_ever=1
+5,c:c005,carts_window=1 first_seen=08:50:02 last_seen=11:20:27 orders_ever=1 products_ever=2 spend_ever=3590 top_product=sku-5120:2
+5,c:c006,first_seen=08:40:55 last_seen=11:05:10 products_ever=1
+6,c:c001,first_seen=07:00:14 last_seen=09:45:20 orders_ever=1 products_ever=1 spend_ever=4250
+6,c:c002,first_seen=07:30:41 last_seen=09:29:40 orders_ever=1 products_ever=2 spend_ever=1999
+6,c:c003,first_seen=08:00:09 last_seen=11:10:00 orders_ever=1 products_ever=1 spend_ever=480000
+6,c:c004,carts_window=1 first_seen=08:15:30 last_seen=11:50:03 products_ever=1 top_product=sku-2210:1
+6,c:c005,first_seen=08:50:02 last_seen=11:20:27 orders_ever=1 products_ever=2 spend_ever=3590 top_product=sku-5120:1
+6,c:c006,first_seen=08:40:55 last_seen=11:05:10 products_ever=1

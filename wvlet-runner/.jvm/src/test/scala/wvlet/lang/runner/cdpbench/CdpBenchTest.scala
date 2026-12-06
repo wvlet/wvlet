@@ -18,6 +18,7 @@ import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
 import java.nio.file.Paths
+import java.time.ZoneOffset
 
 /**
   * The cdp-bench tiny fixture (spec/cdp-bench/tiny) through its Flows: each epoch's prep and
@@ -163,7 +164,7 @@ class CdpBenchTest extends UniTest:
         components(ref) shouldBe expectedIdentity(e.epoch)
         profiles(ref) shouldBe expectedProfiles(e.epoch)
         profileEvents(ref) shouldBe expected("profile_events.csv", e.epoch)
-        profileActivity(ref) shouldBe expected("profile_activity.csv", e.epoch)
+        attributesShown(ref) shouldBe expected("profile_attributes_computed.csv", e.epoch)
         // Every audience has a size, entered, and exited statistics row, an empty one too
         val audienceStats = ref.stats(e).map(_._1).filter(_.startsWith("audience_"))
         audienceStats shouldBe audienceMetrics.sorted
@@ -490,7 +491,8 @@ class CdpBenchTest extends UniTest:
 
   test("evaluate audience rules given as data, the same in L0 and L1") {
     // The base audiences plus one audience per rule shape, with members derived by hand for the
-    // last epoch (cutoff 12:00) from expected/profiles.csv and profile_events.csv
+    // last epoch (cutoff 12:00) from expected/profiles.csv, profile_events.csv, and
+    // profile_attributes_computed.csv
     val w     = 60 * 60L
     val extra = Seq(
       // An Or of two groups: country JP, or country DE and lifecycle new
@@ -529,7 +531,11 @@ class CdpBenchTest extends UniTest:
       ),
       // A negated reference
       CdpAudienceRule("web_elsewhere", 1, 1, "audience", ref = "web_three"),
-      CdpAudienceRule("web_elsewhere", 1, 2, "audience", negate = true, ref = "jp_or_de_new")
+      CdpAudienceRule("web_elsewhere", 1, 2, "audience", negate = true, ref = "jp_or_de_new"),
+      // A computed attribute of at least a number: 40.00 or more spent ever, in cents
+      CdpAudienceRule("big_spender", 1, 1, "computed", attribute = "spend_ever", minCount = 4000),
+      // A computed attribute's text: the most frequent product in the window
+      CdpAudienceRule("fan_2210", 1, 1, "computed", attribute = "top_product", value = "sku-2210")
     )
     val run   = tinyRun.withAudienceRules(CdpAudienceRules.base(w) ++ extra)
     val runId = newRunId("rules")
@@ -552,6 +558,9 @@ class CdpBenchTest extends UniTest:
           expected("audience_members.csv", 6)
         audienceMembers(ref).filterNot(m => base.contains(m.head)) shouldBe
           Seq(
+            Seq("big_spender", "c:c001"),
+            Seq("big_spender", "c:c003"),
+            Seq("fan_2210", "c:c004"),
             Seq("jp_or_de_new", "c:c003"),
             Seq("jp_or_de_new", "c:c004"),
             Seq("jp_or_de_new", "c:c005"),
@@ -564,7 +573,7 @@ class CdpBenchTest extends UniTest:
           )
         // Every audience has a churn row, an empty one too
         ref.stats(clock.last).map(_._1).count(_.startsWith("audience_entered_")) shouldBe
-          CdpAudienceRules.baseCount + 5
+          CdpAudienceRules.baseCount + 7
       }
     }
   }
@@ -594,6 +603,34 @@ class CdpBenchTest extends UniTest:
       CdpAudienceRules.validate(
         base :+ CdpAudienceRule("by_phone", 1, 1, "attribute", attribute = "phone", value = "x")
       )
+    }
+    // A computed attribute the run doesn't define
+    intercept[WvletLangException] {
+      CdpAudienceRules.validate(
+        base :+ CdpAudienceRule("loyal", 1, 1, "computed", attribute = "visits", minCount = 3)
+      )
+    }
+  }
+
+  test("refuse computed attributes the flows can't compute") {
+    val base = CdpComputedAttributes.base(3600L)
+    CdpComputedAttributes.validate(base)
+    CdpComputedAttributes.names(base).size shouldBe CdpComputedAttributes.functions.size + 1
+    // A repeated name
+    intercept[WvletLangException] {
+      CdpComputedAttributes.validate(base :+ CdpAttributeDef("last_seen", "count"))
+    }
+    // A function that reads no field, given one
+    intercept[WvletLangException] {
+      CdpComputedAttributes.validate(base :+ CdpAttributeDef("n", "count", field = "product_id"))
+    }
+    // A sum of a text field
+    intercept[WvletLangException] {
+      CdpComputedAttributes.validate(base :+ CdpAttributeDef("s", "sum", field = "currency"))
+    }
+    // An unknown function
+    intercept[WvletLangException] {
+      CdpComputedAttributes.validate(base :+ CdpAttributeDef("m", "median", field = "amount"))
     }
   }
 
@@ -827,18 +864,41 @@ object CdpBenchTest:
       Seq(s, p, rows.map(_(2)).sorted.mkString(" "))
     }
 
-  /** Recent activity as (profile id, its event ids from the latest, joined by spaces) */
-  def profileActivity(a: CdpBenchArm): Seq[Seq[String]] = groupActivity(
-    text(a.rows("""from cdp.main.profile_activity
-        |select profile_id, recency, event_id""".stripMargin))
+  /** Computed attributes as (profile id, attribute, number, text) rows */
+  def attributesComputed(a: CdpBenchArm): Seq[Seq[String]] = text(
+    a.rows("""from cdp.main.profile_attributes_computed
+        |select profile_id, attribute, num_value, text_value
+        |order by profile_id, attribute""".stripMargin)
   )
 
-  /** (profile id, recency, event id) rows as [[profileActivity]] shows them */
-  def groupActivity(rows: Seq[Seq[String]]): Seq[Seq[String]] = rows
-    .groupBy(_(0))
-    .toSeq
-    .sortBy(_._1)
-    .map((p, rows) => Seq(p, rows.sortBy(_(1).toInt).map(_(2)).mkString(" ")))
+  /**
+    * Computed attributes as the expected files show them: (profile id, its `attribute=value` pairs
+    * by attribute, joined by spaces), with times as UTC `HH:mm:ss` and a most frequent value as
+    * `value:count`
+    */
+  def attributesShown(a: CdpBenchArm): Seq[Seq[String]] =
+    val functions = a.run.computedAttributes.map(d => d.attribute -> d.function).toMap
+    val time      = java.time.format.DateTimeFormatter.ofPattern("HH:mm:ss")
+    attributesComputed(a)
+      .groupBy(_(0))
+      .toSeq
+      .sortBy(_._1)
+      .map { (p, rows) =>
+        val values = rows
+          .sortBy(_(1))
+          .map { r =>
+            val v =
+              functions(r(1)) match
+                case "first_time" | "last_time" =>
+                  java.time.LocalDateTime.ofEpochSecond(r(2).toLong, 0, ZoneOffset.UTC).format(time)
+                case "most_frequent" =>
+                  s"${r(3)}:${r(2)}"
+                case _ =>
+                  r(2)
+            s"${r(1)}=${v}"
+          }
+        Seq(p, values.mkString(" "))
+      }
 
   def audienceMembers(a: CdpBenchArm): Seq[Seq[String]] = text(
     a.rows(
@@ -888,20 +948,20 @@ object CdpBenchTest:
 
   /** Every output a strategy must agree on with the reference after epoch `e`, by name */
   def outputs(a: CdpBenchArm, e: CdpEpoch): Seq[(String, Any)] = Seq(
-    "events"           -> events(a),
-    "identity_map"     -> identityMap(a),
-    "cart_window"      -> cartWindow(a),
-    "cart_customers"   -> cartCustomers(a),
-    "profiles"         -> profiles(a),
-    "profile_events"   -> profileEvents(a),
-    "profile_activity" -> profileActivity(a),
-    "audience_members" -> audienceMembers(a),
-    "audience_changes" -> audienceChanges(a),
-    "journey_state"    -> journeyState(a),
-    "intents"          -> intents(a),
-    "recovery_state"   -> recoveryState(a),
-    "recovery_intents" -> recoveryIntents(a),
-    "stats"            -> a.stats(e)
+    "events"                      -> events(a),
+    "identity_map"                -> identityMap(a),
+    "cart_window"                 -> cartWindow(a),
+    "cart_customers"              -> cartCustomers(a),
+    "profiles"                    -> profiles(a),
+    "profile_events"              -> profileEvents(a),
+    "profile_attributes_computed" -> attributesComputed(a),
+    "audience_members"            -> audienceMembers(a),
+    "audience_changes"            -> audienceChanges(a),
+    "journey_state"               -> journeyState(a),
+    "intents"                     -> intents(a),
+    "recovery_state"              -> recoveryState(a),
+    "recovery_intents"            -> recoveryIntents(a),
+    "stats"                       -> a.stats(e)
   )
 
   /**
@@ -951,10 +1011,11 @@ object CdpBenchTest:
         "push_opt_in",
         "email_opt_in_sec"
       ),
-    "profile_events"   -> Seq("event_source", "profile_id", "event_id"),
-    "audience_members" -> Seq("audience", "profile_id"),
-    "audience_changes" -> Seq("epoch", "audience", "profile_id", "change"),
-    "journey_state"    ->
+    "profile_events"              -> Seq("event_source", "profile_id", "event_id"),
+    "profile_attributes_computed" -> Seq("profile_id", "attribute", "num_value", "text_value"),
+    "audience_members"            -> Seq("audience", "profile_id"),
+    "audience_changes"            -> Seq("epoch", "audience", "profile_id", "change"),
+    "journey_state"               ->
       Seq("customer_id", "state", "entered_sec", "wait_until_sec", "exited_sec", "goal_sec"),
     "intents"          -> Seq("epoch", "customer_id", "action"),
     "recovery_state"   -> Seq("customer_id", "state", "entered_sec", "next_sec", "exited_sec"),
