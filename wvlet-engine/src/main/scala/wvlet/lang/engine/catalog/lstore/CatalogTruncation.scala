@@ -17,6 +17,7 @@ import wvlet.lang.engine.catalog.lstore.CatalogOp.SetHorizon
 import wvlet.lang.lstore.LogBranch
 import wvlet.lang.lstore.LogBranches
 import wvlet.lang.lstore.LogStorage
+import wvlet.lang.lstore.LogTruncationMarks
 import wvlet.lang.lstore.RowVersion
 
 /**
@@ -120,6 +121,8 @@ object CatalogTruncation:
     then
       0
     else
+      // Before any batch goes, so readers tell the gap from the head without listing
+      LogTruncationMarks.put(b.storage, horizon)
       b.database.deleteAll(gone)
       gone.size
 

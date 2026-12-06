@@ -17,6 +17,7 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.lstore.LogRoot
 import wvlet.lang.lstore.LogRootCodec
 import wvlet.lang.lstore.LogStorage
+import wvlet.lang.lstore.LogTruncationMarks
 import wvlet.lang.lstore.LogValue
 import wvlet.lang.lstore.LogValue.*
 import wvlet.uni.log.LogSupport
@@ -203,7 +204,8 @@ object CatalogRoots extends LogSupport:
   private[lstore] def readFull(
       storage: LogStorage,
       database: LogStorage,
-      maxSeq: Long
+      maxSeq: Long,
+      unmarked: Boolean = true
   ): Option[(CatalogRoot, Option[LoadedState])] =
     val load = (r: CatalogRoot) => r.full.map(CatalogSegments.load(_, database))
     // Only for the latest root: below a bound, the hint may name an older root than the bound's
@@ -213,7 +215,7 @@ object CatalogRoots extends LogSupport:
         None
       case Some(seq) if seq > 0 =>
         readAt(storage, database, seq)(load)
-          .filter((r, _) => followed(storage, r))
+          .filter((r, _) => followed(storage, r, unmarked))
           .orElse(readWith(storage, database, maxSeq)(load))
       case _ =>
         readWith(storage, database, maxSeq)(load)
@@ -221,11 +223,18 @@ object CatalogRoots extends LogSupport:
   /**
     * Whether the log still holds every batch after root `r`, so a reader can start from it without
     * listing: truncation deletes only batches older than the grace period, so it holds them when
-    * the root's batch is young, and else when the batch after it is there
+    * the root's batch is young, and else when no truncation mark is above `r.seq + 1`. A log that
+    * may have been truncated without marks (`unmarked`) and has none holds them when the batch
+    * after `r` is there
     */
-  private def followed(storage: LogStorage, r: CatalogRoot): Boolean =
-    r.full.exists(f => System.currentTimeMillis() - f.timeMillis < LogStorage.GraceMillis / 2) ||
-      storage.read(LogStorage.logPath(r.seq + 1)).isDefined
+  private def followed(storage: LogStorage, r: CatalogRoot, unmarked: Boolean): Boolean =
+    r.full.exists(f => System.currentTimeMillis() - f.timeMillis < LogStorage.GraceMillis / 2) || {
+      val marks = LogTruncationMarks.readAfter(storage, LogTruncationMarks.Empty)
+      if marks.count > 0 || !unmarked then
+        !marks.deleted(r.seq + 1)
+      else
+        storage.read(LogStorage.logPath(r.seq + 1)).isDefined
+    }
 
   private def readWith[A](storage: LogStorage, database: LogStorage, maxSeq: Long)(
       load: CatalogRoot => A

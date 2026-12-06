@@ -182,12 +182,15 @@ private class BranchLogStorage(root: LogStorage, prefix: String, forkSeq: Long, 
 
   private def own(path: String): String = prefix + path
 
-  // The branch's own root hint; a branch without one lists its roots, its parent's included
-  private def isHint(path: String): Boolean = path == LogStorage.rootHintPath
+  // The branch's own root hint (a branch without one lists its roots, its parent's included) and
+  // truncation marks, which tell of its own batches
+  private def isOwnFile(path: String): Boolean =
+    path == LogStorage.rootHintPath || path.startsWith("truncation/")
 
-  // Where a path that isn't a log or root of a seq is: the hint is the branch's, the rest shared
+  // Where a path that isn't a log or root of a seq is: the hint and marks are the branch's, the
+  // rest shared
   private def shared(path: String): String =
-    if isHint(path) then
+    if isOwnFile(path) then
       own(path)
     else
       path
@@ -213,7 +216,7 @@ private class BranchLogStorage(root: LogStorage, prefix: String, forkSeq: Long, 
       case Some(_) =>
         root.putIfAbsent(own(path), bytes)
       case None =>
-        root.putIfAbsent(path, bytes)
+        root.putIfAbsent(shared(path), bytes)
 
   override def list(prefix: String, after: Option[String], limit: Int): Seq[String] =
     if isOwnPrefix(prefix) then

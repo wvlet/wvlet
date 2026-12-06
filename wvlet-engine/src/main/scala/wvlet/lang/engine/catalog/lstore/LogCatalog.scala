@@ -76,7 +76,8 @@ class LogCatalog private (
     state,
     Some(paths =>
       TaskRunner.inParallel(TaskRunner.default, paths.size)(i => storage.read(paths(i)))
-    )
+    ),
+    unmarked = () => LogCatalog.unmarked(checked)
   )
 
   private val committer = Committer(
@@ -90,7 +91,7 @@ class LogCatalog private (
   // Adopt the latest root before replaying, so replay keeps no statistics the root holds. A full
   // root also gives the state of every relation at its seq, so only later batches are replayed
   CatalogRoots
-    .readFull(storage, database, maxRootSeq)
+    .readFull(storage, database, maxRootSeq, LogCatalog.unmarked(checked))
     .foreach { (r, loaded) =>
       loaded.foreach { l =>
         state.adopt(r.seq, l.state.timeMillis) {
@@ -396,6 +397,12 @@ class LogCatalog private (
 end LogCatalog
 
 object LogCatalog:
+  /**
+    * Whether a database with protocol `p` may have been truncated without truncation marks: builds
+    * before the marks truncated only databases that list `log_truncation`
+    */
+  private[lstore] def unmarked(p: LogProtocol): Boolean = p.lists(Set(LogFeature.LogTruncation))
+
   val metadataPath = LogProtocol.path
 
   /** Runs independent storage requests, such as an object store's deletes, on the task runner */

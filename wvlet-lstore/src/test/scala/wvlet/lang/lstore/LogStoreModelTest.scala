@@ -217,6 +217,40 @@ class LogStoreModelTest extends UniTest:
     lists shouldBe 0
   }
 
+  test("should tell a truncated log from its head by the truncation marks, without listing") {
+    val mem     = newStorage()
+    var lists   = 0
+    val counted =
+      new LogStorage:
+        override def read(path: String)                        = mem.read(path)
+        override def putIfAbsent(path: String, b: Array[Byte]) = mem.putIfAbsent(path, b)
+        override def put(path: String, b: Array[Byte]): Unit   = mem.put(path, b)
+        override def delete(path: String): Unit                = mem.delete(path)
+        override def list(prefix: String, after: Option[String], limit: Int) =
+          lists += 1
+          mem.list(prefix, after, limit)
+    val a = Node(mem, "a")
+    for i <- 1 to 8 do
+      a.committer.submit(tx(s"t${i}", Seq(put("k", i.toLong))))
+    LogTruncationMarks.put(mem, 4) shouldBe 1
+    LogTruncationMarks.put(mem, 7) shouldBe 2
+    (3 to 6).foreach(i => mem.delete(LogStorage.logPath(i)))
+    // gapCheckMillis = 0: every missing batch is checked, as after a long idle time
+    def follower(at: Long) =
+      val f = Follower(counted, LogState((_, _) => ()), gapCheckMillis = 0)
+      f.state.adopt(at, Long.MinValue)(())
+      f
+    val e = intercept[WvletLangException](follower(2).catchUpProbing())
+    e.statusCode shouldBe StatusCode.UNEXPECTED_STATE
+    e.getMessage shouldContain "below 7"
+    follower(6).catchUpProbing() shouldBe 8
+    val head = follower(8)
+    head.catchUp() shouldBe 8
+    a.committer.submit(tx("t9", Seq(put("k", 9L))))
+    head.catchUp() shouldBe 9
+    lists shouldBe 0
+  }
+
   test("should validate a transaction against the earlier ones of its batch") {
     val n = Node(newStorage())
     val r = n

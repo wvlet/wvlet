@@ -44,7 +44,7 @@ object LogGoldenDatabases:
     "format-1-truncated",
     "field-id-base-1",
     "feature-builds-1",
-    "root-hint-1"
+    "format-1-marks-truncated"
   )
 
   /** The folder of `spec/lstore/<release>` from the test's working folder */
