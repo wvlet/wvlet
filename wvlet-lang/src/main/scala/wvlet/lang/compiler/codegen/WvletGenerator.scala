@@ -688,6 +688,11 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
           }
       case e: EmptyRelation =>
         empty
+      case c: CastAs =>
+        relation(c.child) /
+          code(c) {
+            group(wl("cast", "as", expr(c.target)))
+          }
       case p: PartialQueryApply =>
         val partialQueryCall =
           if p.args.isEmpty then
@@ -947,6 +952,16 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
             case None =>
               group(wl(keyword, text(t.name.name) + typeParams, defContexts, parent, sep)) +
                 indentedBrace(concat(t.elems.map(e => group(expr(e))), linebreak))
+        case e: ExtendDef =>
+          group(
+            wl(
+              "extend",
+              expr(e.name),
+              "as",
+              text(e.traitName.fullName) + bracket(text(e.typeArg.wvExpr)),
+              "= "
+            )
+          ) + indentedBrace(concat(e.defs.map(d => group(expr(d))), linebreak))
         case p: PartialQueryDef =>
           val params =
             if p.params.isEmpty then

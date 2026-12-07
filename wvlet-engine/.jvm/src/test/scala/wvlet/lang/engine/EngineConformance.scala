@@ -172,6 +172,16 @@ class EngineConformance(
         case Some(rel) =>
           compare(query, GenSQL.expand(rel, summon[Context]), ordered = ordered)
 
+  /** The rows of a single-query Wvlet source on this conformance's engine */
+  def engineRows(query: String): Seq[IndexedSeq[Any]] =
+    val unit = CompilationUnit.fromWvletString(query)
+    val r    = queryCompiler.compileSingleUnit(unit)
+    if r.hasFailures then
+      throw IllegalArgumentException(r.failureReport.map(_._2).mkString)
+    given Context = r.context
+    val rel       = EngineTPCHBench.queryOf(unit).get
+    engine.execute(GenSQL.expand(rel, summon[Context])).rows.map(_.toIndexedSeq).toSeq
+
   /**
     * Compare one query's rows on `target` (this conformance's engine by default) with DuckDB's, as
     * multisets, or in order with `ordered` (for queries whose ORDER BY keys are a total order). A

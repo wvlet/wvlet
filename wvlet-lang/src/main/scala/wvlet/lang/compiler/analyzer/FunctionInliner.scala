@@ -670,6 +670,10 @@ object FunctionInliner extends ContextLogSupport:
     end match
   end inlineFunctionApply
 
+  /** True if a definition of this name is in scope, which shadows a built-in operator */
+  def isDefinedInScope(name: String)(using context: Context): Boolean =
+    lookupType(Name.termName(name), context).isDefined
+
   /**
     * Inline the body of the partial query referenced by the given PartialQueryApply.
     * `activeQueries` tracks the partial-query symbols currently being inlined (innermost first) so
@@ -742,6 +746,17 @@ object FunctionInliner extends ContextLogSupport:
                 s"'${partialQueryName}' is not a partial query definition${aliasHint(p)}",
                 SourceLocator.locationOf(p)
               )
+      case None if BuiltinPartialQueries.names.contains(partialQueryName.name) =>
+        val d = BuiltinPartialQueries.find(partialQueryName.name).get
+        if d.params.length != p.args.length then
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(
+              s"${partialQueryName} takes ${d.params.length} arguments " +
+                s"(${d.params.map(_.name).mkString(", ")}), but ${p.args.length} were provided",
+              SourceLocator.locationOf(p)
+            )
+        inlinePartialQueryBody(p.child, substituteParams(d.body, d.params, p.args))
       case None if partialQueryName.name == ConnectedComponents.name =>
         def column(e: Expression): Option[Expression] =
           e match

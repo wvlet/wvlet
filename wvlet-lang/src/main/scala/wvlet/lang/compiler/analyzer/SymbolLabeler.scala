@@ -62,6 +62,7 @@ object SymbolLabeler extends Phase("symbol-labeler"):
     // Drop any symbols of a previous compilation of this unit (e.g., after a reload) from the
     // global index before the re-labeling below registers the new definitions
     context.global.symbolIndex.remove(unit)
+    TypeClasses.forget(unit)(using context)
     label(unit.unresolvedPlan, context)
     unit
 
@@ -106,6 +107,9 @@ object SymbolLabeler extends Phase("symbol-labeler"):
           ctx
         case p: PartialQueryDef =>
           registerPartialQueryDef(p)(using ctx)
+          ctx
+        case e: ExtendDef =>
+          TypeClasses.register(e)(using ctx)
           ctx
         case v: ValDef =>
           val sym = Symbol(ctx.global.newSymbolId, v.span)

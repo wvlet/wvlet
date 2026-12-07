@@ -196,6 +196,8 @@ These operators help you sort and transform your data.
 | [__dedup__](#dedup) | Remove duplicate rows | `SELECT DISTINCT *` |
 | [__unnest__(`array_col`)](unnest.md) | Expand array to rows | `UNNEST(array_col)` |
 | [__connected_components__(`src`, `dst`)](connected-components.md) | Group linked ids into components | `WITH RECURSIVE` (DuckDB) |
+| [__interval_depth__(`start`, `end`)](intervals.md) | Number of open intervals at each start or end | Window running sum |
+| [__interval_merge__(`start`, `end`)](intervals.md) | Merge overlapping intervals into covered ranges | Window gaps-and-islands |
 
 ## Advanced Operations
 

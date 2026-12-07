@@ -159,6 +159,54 @@ test _.rows should be [['a@x', 'a@x'], ['b@x', 'a@x'], ['c@y', 'c@y'], ['dev1', 
 - Runs on the wvlet engine (one union-find pass) and DuckDB (a `WITH RECURSIVE ... USING KEY` query whose rounds grow with the longest path). Trino, Snowflake, and Hive fail at compile time.
 - A partial query of your own named `connected_components` takes precedence.
 
+## Intervals
+
+`interval_depth(start, end)` returns how many `[start, end)` intervals are open from each distinct start or end (`at`) until the next one; `interval_merge(start, end)` returns the ranges they cover.
+
+```wvlet run
+val jobs(started_at, ended_at) = [[1, 5], [3, 7], [7, 9], [null, 2]]
+
+from jobs
+| interval_depth(started_at, ended_at)
+| order by at
+test _.rows should be [[1, 1], [3, 2], [5, 1], [7, 1], [9, 0]]
+```
+
+```wvlet run
+val jobs(started_at, ended_at) = [[1, 5], [3, 7], [7, 9], [11, 12]]
+
+from jobs
+| interval_merge(started_at, ended_at)
+| order by start_at
+test _.rows should be [[1, 9, 3], [11, 12, 1]]
+```
+
+- Intervals are half-open: one ending at 7 and one starting at 7 don't overlap, but they merge into one range. Rows with a NULL bound or `end <= start` are dropped.
+- Both run on every engine and over the whole input; filter to one group (e.g. one account) first for per-group results.
+- A partial query of your own with the same name takes precedence.
+
+### Name the columns once
+
+`extend X as interval[A]` or `extend X as edge[A]` maps rows to the columns these operators take, so they need no arguments. Rows get the mapping from a table, model, or `val` table named X, or from `cast as X`, which holds until `select`, `join`, or `agg`.
+
+```wvlet run
+extend job_run as interval[long] = {
+  def interval_start = created_at
+  def interval_end = created_at + elapsed
+}
+
+val runs(created_at, elapsed) = [[1, 4], [3, 4], [9, 1]]
+
+from runs
+cast as job_run
+interval_merge
+| order by start_at
+test _.rows should be [[1, 7, 2], [9, 10, 1]]
+```
+
+- `edge[A]` has `edge_src` and `edge_dst` for `connected_components`; `interval[A]` has `interval_start` and `interval_end`, and `A` must be orderable.
+- Each def must use the rows' columns and have type `A`; explicit arguments still work.
+
 ## Subqueries and named queries
 
 ```wvlet run

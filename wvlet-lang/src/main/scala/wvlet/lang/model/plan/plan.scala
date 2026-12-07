@@ -203,6 +203,28 @@ case class PartialQueryDef(name: TermName, params: List[DefArg], body: Relation,
     extends LanguageStatement
 
 /**
+  * A named mapping of rows to a built-in type class, such as `edge[A]` or `interval[A]`:
+  * `extend job_run as interval[timestamp] = { def interval_start = created_at; ... }`. When `name`
+  * is a table, its rows get the mapping; `cast as name` gives it to the rows of a query.
+  *
+  * @param name
+  *   The mapping name, which may also name a table
+  * @param traitName
+  *   The type class, e.g., edge or interval
+  * @param typeArg
+  *   The type argument A, which each def must have
+  * @param defs
+  *   One def per member of the type class, an expression over the input columns
+  */
+case class ExtendDef(
+    name: NameExpr,
+    traitName: NameExpr,
+    typeArg: DataType,
+    defs: List[FunctionDef],
+    span: Span
+) extends LanguageStatement
+
+/**
   * FlowDef represents a data flow/workflow definition.
   *
   * A flow is a collection of named stages that define a data pipeline with branching, merging, and

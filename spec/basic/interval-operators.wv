@@ -1,0 +1,41 @@
+-- Open intervals at each boundary: [1, 5) and [3, 7) overlap on [3, 5), [7, 9) touches [3, 7),
+-- and rows with a NULL bound or an empty interval are dropped
+from [[1, 5], [3, 7], [7, 9], [null, 3], [4, null], [6, 6], [8, 2]] as iv_jobs(started_at, ended_at)
+| interval_depth(started_at, ended_at)
+| order by at
+test _.columns should be ['at', 'depth']
+test _.rows should be [[1, 1], [3, 2], [5, 1], [7, 1], [9, 0]]
+;
+
+-- Equal and nested intervals
+from [[1, 10], [1, 10], [2, 3], [10, 12]] as iv_nested(started_at, ended_at)
+| interval_depth(started_at, ended_at)
+| order by at
+test _.rows should be [[1, 2], [2, 3], [3, 2], [10, 1], [12, 0]]
+;
+
+-- Peak concurrency over timestamps
+from [
+  ['2026-01-01 00:00:00'::timestamp, '2026-01-01 01:00:00'::timestamp],
+  ['2026-01-01 00:30:00'::timestamp, '2026-01-01 02:00:00'::timestamp],
+  ['2026-01-01 00:45:00'::timestamp, '2026-01-01 00:50:00'::timestamp]
+] as iv_sessions(started_at, ended_at)
+| interval_depth(started_at, ended_at)
+| agg depth.max as peak
+test _.rows should be [[3]]
+;
+
+-- Covered ranges: overlapping and touching intervals merge, a gap starts a new range
+from [[1, 5], [3, 7], [7, 9], [10, 11], [12, 20], [13, 14], [null, 3], [6, 6]] as iv_spans(s, e)
+| interval_merge(s, e)
+| order by start_at
+test _.columns should be ['start_at', 'end_at', 'intervals']
+test _.rows should be [[1, 9, 3], [10, 11, 1], [12, 20, 2]]
+;
+
+-- Duplicate intervals fall in one range
+from [[1, 2], [5, 6], [5, 6], [5, 6], [6, 8]] as iv_dups(s, e)
+| interval_merge(s, e)
+| order by start_at
+test _.rows should be [[1, 2, 1], [5, 8, 4]]
+;

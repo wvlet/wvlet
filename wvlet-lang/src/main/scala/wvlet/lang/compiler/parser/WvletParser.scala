@@ -1088,6 +1088,8 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
         tableShapeDef()
       case WvletToken.IDENTIFIER if t.str == "trait" =>
         traitDef()
+      case WvletToken.IDENTIFIER if isExtendHead =>
+        extendDef()
       case WvletToken.IDENTIFIER if t.str == "reshape" =>
         reshapeStatement()
       case WvletToken.IDENTIFIER
@@ -1308,6 +1310,62 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
         consume(WvletToken.R_BRACE)
         TypeDef(name, Nil, scopes, parents, elems, spanFrom(t), isTableDef = true)
     end match
+  }
+
+  /** `extend <name> as ...`: `extend` is a soft keyword, a plain identifier elsewhere */
+  private def isExtendHead: Boolean =
+    val la = scanner.peekAhead(10)
+    // The name may be qualified: extend s.jobs as ...
+    var i = 1
+    while la.lift(i).exists(_.token.isIdentifier) &&
+      la.lift(i + 1).exists(_.token == WvletToken.DOT)
+    do
+      i += 2
+    la.headOption.exists(_.str == "extend") && la.lift(i).exists(_.token.isIdentifier) &&
+    la.lift(i + 1).exists(_.token == WvletToken.AS)
+
+  /**
+    * {{{
+    * extendDef := 'extend' qualifiedId 'as' identifier '[' type ']' '=' '{' funDef* '}'
+    * }}}
+    */
+  def extendDef(): ExtendDef = node {
+    val t         = consume(WvletToken.IDENTIFIER) // the `extend` soft keyword
+    val name      = qualifiedId()
+    val _         = consume(WvletToken.AS)
+    val traitName = identifier()
+    val typeArg   =
+      scanner.lookAhead().token match
+        case WvletToken.L_BRACKET =>
+          consume(WvletToken.L_BRACKET)
+          val id = identifier()
+          val tp = typeParams()
+          consume(WvletToken.R_BRACKET)
+          DataType.parse(id.fullName, tp)
+        case _ =>
+          throw StatusCode
+            .SYNTAX_ERROR
+            .newException(
+              s"extend ${name.fullName} as ${traitName.fullName} needs a type argument, " +
+                s"e.g., ${traitName.fullName}[long]",
+              t.sourceLocation
+            )
+    consume(WvletToken.EQ)
+    consume(WvletToken.L_BRACE)
+    val elems = typeElems()
+    consume(WvletToken.R_BRACE)
+    val defs = elems.map {
+      case f: FunctionDef =>
+        f
+      case other =>
+        throw StatusCode
+          .SYNTAX_ERROR
+          .newException(
+            s"An extend body has def members only, e.g., def ${traitName.fullName}_... = <column>",
+            t.sourceLocation
+          )
+    }
+    ExtendDef(name, traitName, typeArg, defs, spanFrom(t))
   }
 
   /**
@@ -2825,6 +2883,15 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
         flowEndExpr(input)
       case WvletToken.R_ARROW =>
         flowJumpExpr(input)
+      case WvletToken.IDENTIFIER
+          if t.str == "cast" && scanner.peekAhead(2).lift(1).exists(_.token == WvletToken.AS) =>
+        consume(WvletToken.IDENTIFIER)
+        consume(WvletToken.AS)
+        val target = qualifiedId()
+        CastAs(input, target, spanFrom(t))
+      case WvletToken.IDENTIFIER if isExtendHead =>
+        // A next `extend <name> as ...` statement ends the query
+        input
       case id if id.isIdentifier && WvletParser.statementHeadSoftKeywords.contains(t.str) =>
         // Soft statement heads (`table <name> = { ... }`, `reshape <name> { ... }`) terminate
         // the query: they start a new statement, never a partial query application
@@ -3386,6 +3453,14 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
         case _ =>
           unexpected(t)
 
+    def frameBound(n: Long): FrameBound =
+      if n == 0 then
+        FrameBound.CurrentRow
+      else if n < 0 then
+        FrameBound.Preceding(-n)
+      else
+        FrameBound.Following(n)
+
     def windowFrame(): Option[WindowFrame] =
       val t = scanner.lookAhead()
       t.token match
@@ -3398,11 +3473,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
               case WvletToken.COMMA =>
                 FrameBound.UnboundedPreceding
               case _ =>
-                val n = integer()
-                if n == 0 then
-                  FrameBound.CurrentRow
-                else
-                  FrameBound.Preceding(-n)
+                frameBound(integer())
 
           consume(WvletToken.COMMA)
 
@@ -3412,11 +3483,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
               case WvletToken.R_BRACKET =>
                 FrameBound.UnboundedFollowing
               case _ =>
-                val n = integer()
-                if n == 0 then
-                  FrameBound.CurrentRow
-                else
-                  FrameBound.Following(n)
+                frameBound(integer())
           consume(WvletToken.R_BRACKET)
           Some(WindowFrame(FrameType.RowsFrame, frameStart, frameEnd, spanFrom(t)))
         case _ =>
