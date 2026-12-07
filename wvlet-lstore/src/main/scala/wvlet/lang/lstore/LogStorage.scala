@@ -120,6 +120,14 @@ object LogStorage:
     */
   val GraceMillis: Long = 3L * 24 * 3600 * 1000
 
+  /**
+    * Waits a random time below `maxMillis`, so writers that lost a race on one path don't retry in
+    * step. Returns at once on Scala.js, which can't block
+    */
+  def jitter(maxMillis: Long): Unit =
+    if maxMillis > 0 then
+      CommitterCompat.sleep(scala.util.Random.nextLong(maxMillis))
+
   /** The hint naming the latest root, so opening reads it instead of listing `root/` */
   val rootHintPath: String = "root/latest"
 

@@ -14,6 +14,7 @@
 package wvlet.lang.engine.catalog.lstore
 
 import wvlet.lang.engine.catalog.lstore.CatalogOp.*
+import wvlet.lang.engine.vector.*
 import wvlet.lang.lstore.CommitResult
 import wvlet.lang.lstore.LogFileInfo
 import wvlet.lang.lstore.LogValue.LongValue
@@ -38,7 +39,7 @@ class S3CompatibleStoreTest extends UniTest with wvlet.uni.log.LogSupport:
   private val prefix   = sys.env.get("WVLET_LSTORE_S3_TEST")
   private val endpoint = sys.env.get("WVLET_LSTORE_S3_ENDPOINT")
 
-  private class Counted(s: ObjectLogStorage, uri: String)
+  private class Counted(s: ObjectLogStorage, val uri: String)
       extends ObjectLogStorage(s.store, ObjectUri.parse(uri), LogCatalog.parallelCalls):
     val listings = AtomicInteger()
     override def list(prefix: String, after: Option[String], limit: Int): Seq[String] =
@@ -166,6 +167,34 @@ class S3CompatibleStoreTest extends UniTest with wvlet.uni.log.LogSupport:
       s.info("data/t/f5.parquet").isDefined shouldBe true
       c.removeOrphans(later).files shouldBe 0
       LogCatalog.open(s).latest.files(t).map(_._2.file.path) shouldBe Seq("data/t/f5.parquet")
+    }
+  }
+
+  test("should index racing Iceberg exports and refresh them to the latest version, unlisted") {
+    withDatabase { s =>
+      val schema                   = Schema(IndexedSeq(Field("a", PType.Int64)))
+      def rows(v: Long)            = Seq(Batch(Array(Vec.fromValues(PType.Int64, Seq(v))), 1))
+      def warehouse(c: LogCatalog) = new LogWarehouse(s.uri, c)
+      val w                        = warehouse(LogCatalog.create(s))
+      w.replace("t", schema, rows(0))
+      w.refresh()
+      w.exportIceberg("t")
+      val ws    = (0 until 3).map(_ => warehouse(LogCatalog.open(s)))
+      val table = w.catalog.latest.tableId("t").get.toString
+      LogCatalog.parallelCalls(ws.size)(i =>
+        IcebergExport.write(ws(i).catalog, s.uri, "t", into = Some(s"t${i}"))
+      )
+      IcebergExport.ofTable(s, "", table).map(_.name).sorted shouldBe Seq("t", "t0", "t1", "t2")
+
+      s.listings.set(0)
+      LogCatalog.parallelCalls(ws.size) { i =>
+        ws(i).append("t", schema, rows(i + 1L))
+        ws(i).refresh()
+        ws(i).refreshIcebergExport("t")
+      }
+      s.listings.get() shouldBe 0
+      val head = w.catalog.head
+      IcebergExport.ofTable(s, "", table).map(_.version).distinct shouldBe Seq(head)
     }
   }
 

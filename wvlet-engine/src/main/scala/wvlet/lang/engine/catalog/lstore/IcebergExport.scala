@@ -93,8 +93,6 @@ object IcebergExport:
   /** The export folder of table `name` in `scope` */
   def folderOf(scope: String, name: String): String = s"${scope}${Folder}${name.toLowerCase}/"
 
-  private def indexOf(scope: String, table: String): String = s"${scope}${IndexFolder}${table}.json"
-
   /** Iceberg's type for an L-Store column type, if it maps exactly */
   def icebergType(dataType: String): Option[String] =
     dataType.toLowerCase match
@@ -133,6 +131,36 @@ object IcebergExport:
       now: Long = System.currentTimeMillis(),
       into: Option[String] = None
   ): IcebergExportResult =
+    var result = Option.empty[IcebergExportResult]
+    var taken  = 0
+    var tries  = 0
+    while result.isEmpty do
+      tries += 1
+      attempt(c, root, name, version, now, into, taken, last = tries >= MaxTries) match
+        case Right(r) =>
+          result = Some(r)
+        case Left(n) =>
+          taken = taken.max(n)
+          // Racing exports of one folder take turns
+          LogStorage.jitter(20L * tries)
+    result.get
+
+  // How many times an export claims a metadata version before it gives up on concurrent exports
+  private val MaxTries = 16
+
+  // One try of `write`: Left(n) when another export took metadata version n, or (for a following
+  // export) claimed a newer one before this try's metadata became current, so the export retries
+  // above it at the latest version; on the last try, it fails instead or keeps this try's export
+  private def attempt(
+      c: LogCatalog,
+      root: String,
+      name: String,
+      version: Option[Long],
+      now: Long,
+      into: Option[String],
+      taken: Int,
+      last: Boolean
+  ): Either[Int, IcebergExportResult] =
     val scope      = scopeOf(c)
     val exportName = into.getOrElse(name)
     checkName(exportName)
@@ -211,7 +239,7 @@ object IcebergExport:
       .read(folder + VersionHint)
       .flatMap(b => String(b, StandardCharsets.UTF_8).trim.toIntOption)
       .getOrElse(0)
-    val n            = hint.max(prev.map(_.metadataVersion).getOrElse(0)) + 1
+    val n            = hint.max(prev.map(_.metadataVersion).getOrElse(0)).max(taken) + 1
     val metadataPath = s"${MetadataDir}v${n}.metadata.json"
     val follow       = version.isEmpty
     val state = Exported(tableId, exportName, seq, follow, n, entries.map(_._1.file.path).distinct)
@@ -225,8 +253,10 @@ object IcebergExport:
     )
     CatalogExpiry.checkRetained(c, Some(id), seq, name)
     // The folder now holds this table's export: a dropped table that had it no longer refreshes it
-    prev.filter(_.table != tableId).foreach(p => unindex(storage, scope, p.table, exportName))
-    index(storage, scope, tableId, exportName)
+    prev
+      .filter(_.table != tableId)
+      .foreach(p => updateIndex(storage, scope, p.table)(_.filterNot(_ == exportName)))
+    updateIndex(storage, scope, tableId)(names => (names :+ exportName).distinct)
 
     val location     = uriOf(dbPath, folder.stripSuffix("/"))
     val snapshotId   = seq
@@ -250,7 +280,17 @@ object IcebergExport:
       schemaId,
       schemaJson
     )
-    storage.put(folder + manifestName, manifest)
+    // The manifest claims metadata version n: only its writer writes the manifest list and the
+    // metadata of n. Equal bytes are an export of the same version and files, so finding them is
+    // success too
+    if !storage.putOwnIfAbsent(folder + manifestName, manifest) then
+      if last then
+        throw StatusCode
+          .COMMIT_CONFLICT
+          .newException(
+            s"Concurrent Iceberg exports of ${name} took ${MaxTries} metadata versions: retry"
+          )
+      return Left(n)
     val rows = entries.map(_._1.file.rows).sum
     val list = manifestListBytes(
       Option.when(entries.nonEmpty)(
@@ -337,17 +377,26 @@ object IcebergExport:
     prev
       .filter(_.metadataVersion != n)
       .foreach(p => storage.deleteAll(metadataFiles(p).map(folder + _)))
-    IcebergExportResult(
-      row.name,
-      s"${dbPath}/${folder.stripSuffix("/")}",
-      seq,
-      s"${dbPath}/${folder}${metadataPath}",
-      entries.size,
-      rows,
-      follow
-    )
+    // A following export of another version that claimed n + 1 meanwhile may have made its
+    // metadata current before this try did: export the latest version again above it, so the last
+    // export to finish is the newest. One with an equal manifest exported the same files
+    val newer = storage.read(folder + s"${MetadataDir}${n + 1}-m0.avro")
+    if follow && !last && newer.exists(m => !java.util.Arrays.equals(m, manifest)) then
+      Left(n + 1)
+    else
+      Right(
+        IcebergExportResult(
+          row.name,
+          s"${dbPath}/${folder.stripSuffix("/")}",
+          seq,
+          s"${dbPath}/${folder}${metadataPath}",
+          entries.size,
+          rows,
+          follow
+        )
+      )
 
-  end write
+  end attempt
 
   // The metadata files an export wrote, named by its metadata version and exported version
   private def metadataFiles(e: Exported): Seq[String] = Seq(
@@ -368,7 +417,7 @@ object IcebergExport:
       case Some(e) =>
         // The metadata first, so no reader starts on an export whose files are released
         storage.deleteAll((VersionHint +: metadataFiles(e)).map(folder + _))
-        unindex(storage, scope, e.table, name)
+        updateIndex(storage, scope, e.table)(_.filterNot(_ == name))
         storage.delete(folder + ExportFile)
         true
 
@@ -381,11 +430,11 @@ object IcebergExport:
     * The exports of table id `table` in `scope`, found by its index without listing: those whose
     * folder the table has kept
     */
-  def ofTable(storage: LogStorage, scope: String, table: String): Seq[Exported] = indexed(
-    storage,
-    scope,
-    table
-  ).flatMap(read(storage, scope, _)).filter(_.table == table)
+  def ofTable(storage: LogStorage, scope: String, table: String): Seq[Exported] = Index
+    .latest(storage, scope, table)
+    .names
+    .flatMap(read(storage, scope, _))
+    .filter(_.table == table)
 
   /** Every export in each of `scopes`, by listing their export folders (for maintenance) */
   def all(storage: LogStorage, scopes: Seq[String]): Seq[Exported] = scopes
@@ -406,48 +455,102 @@ object IcebergExport:
 
   // ---- The index: exports/<table id>.json ----
 
-  private def indexed(storage: LogStorage, scope: String, table: String): Seq[String] = storage
-    .read(indexOf(scope, table))
-    .map { bytes =>
-      val text = String(bytes, StandardCharsets.UTF_8)
+  /**
+    * Changes the index of table id `table` in `scope` to `f` of its folder names: a put-if-absent
+    * claim of the next revision, `exports/<table id>/<revision>.json`, then a replace of
+    * `exports/<table id>.json` with it. A lost claim reads the winner and applies `f` on top, so
+    * concurrent exports of one table all stay indexed
+    */
+  private def updateIndex(storage: LogStorage, scope: String, table: String)(
+      f: Seq[String] => Seq[String]
+  ): Unit =
+    var done = false
+    while !done do
+      val current = Index.latest(storage, scope, table)
+      val names   = f(current.names).distinct.sorted
+      if names == current.names then
+        done = true
+      else
+        val next = Index(current.revision + 1, names)
+        // Another writer's equal bytes are an equal index, so finding them is success too
+        if storage.putOwnIfAbsent(Index.claimOf(scope, table, next.revision), next.encode) then
+          Index.finish(storage, scope, table, next)
+          done = true
+
+  /**
+    * The index of a table id's exports at `revision`. `exports/<table id>.json` is the latest one a
+    * writer finished; the claims `exports/<table id>/<revision>.json` after it may be newer
+    */
+  private[lstore] case class Index(revision: Long, names: Seq[String]):
+    def encode: Array[Byte] = JSONObject(
+      Seq(
+        "iceberg"  -> JSONArray(names.map(JSONString(_)).toIndexedSeq),
+        "revision" -> JSONLong(revision)
+      )
+    ).toJSON.getBytes(StandardCharsets.UTF_8)
+
+  private[lstore] object Index:
+    def pathOf(scope: String, table: String): String = s"${scope}${IndexFolder}${table}.json"
+
+    def claimOf(scope: String, table: String, revision: Long): String =
+      f"${scope}${IndexFolder}${table}/${revision}%020d.json"
+
+    /**
+      * The latest index: `exports/<table id>.json`, then the claims after its revision, read by
+      * name until one is missing, without listing. An index written before revisions is revision 0
+      */
+    def latest(storage: LogStorage, scope: String, table: String): Index =
+      val base = storage.read(pathOf(scope, table)).map(decode(_, pathOf(scope, table)))
+      Iterator
+        .iterate(base.fold(1L)(_.revision + 1))(_ + 1)
+        .map(r => storage.read(claimOf(scope, table, r)).map(decode(_, claimOf(scope, table, r))))
+        .takeWhile(_.isDefined)
+        .map(_.get)
+        .foldLeft(base.getOrElse(Index(0, Nil)))((_, next) => next)
+
+    // Replaces exports/<table id>.json with a newer claim; a stale replace only makes readers read
+    // more claims, as they start from its revision
+    def finish(storage: LogStorage, scope: String, table: String, index: Index): Unit =
+      val onDisk = storage.read(pathOf(scope, table)).map(decode(_, pathOf(scope, table)))
+      if onDisk.forall(_.revision < index.revision) then
+        storage.put(pathOf(scope, table), index.encode)
+
+    def decode(bytes: Array[Byte], path: String): Index =
+      val text    = String(bytes, StandardCharsets.UTF_8)
+      def invalid = StatusCode
+        .UNSUPPORTED_LOG_FORMAT
+        .newException(s"Invalid export index ${path}: ${text}")
       JSON.parse(text) match
         case JSONObject(fields) =>
-          fields
-            .collectFirst { case ("iceberg", JSONArray(xs)) =>
-              xs.collect { case JSONString(s) =>
-                s
-              }
-            }
-            .getOrElse(Nil)
+          val m     = fields.toMap
+          val names =
+            m.get("iceberg") match
+              case Some(JSONArray(xs)) =>
+                xs.map {
+                  case JSONString(s) =>
+                    s
+                  case _ =>
+                    throw invalid
+                }
+              case None =>
+                Nil
+              case _ =>
+                throw invalid
+          val revision =
+            m.get("revision") match
+              case Some(JSONLong(r)) if r >= 0 =>
+                r
+              case None =>
+                0L
+              case _ =>
+                throw invalid
+          Index(revision, names)
         case _ =>
-          throw StatusCode
-            .UNSUPPORTED_LOG_FORMAT
-            .newException(s"Invalid export index ${indexOf(scope, table)}: ${text}")
-    }
-    .getOrElse(Nil)
+          throw invalid
 
-  // Replaces the index; concurrent exports of one table may race, which only skips a refresh of
-  // the export that lost until it is exported again
-  private def putIndex(storage: LogStorage, scope: String, table: String, names: Seq[String]) =
-    if names.isEmpty then
-      storage.delete(indexOf(scope, table))
-    else
-      storage.put(
-        indexOf(scope, table),
-        JSONObject(Seq("iceberg" -> JSONArray(names.sorted.map(JSONString(_)).toIndexedSeq)))
-          .toJSON
-          .getBytes(StandardCharsets.UTF_8)
-      )
+    end decode
 
-  private def index(storage: LogStorage, scope: String, table: String, name: String): Unit =
-    val names = indexed(storage, scope, table)
-    if !names.contains(name) then
-      putIndex(storage, scope, table, names :+ name)
-
-  private def unindex(storage: LogStorage, scope: String, table: String, name: String): Unit =
-    val names = indexed(storage, scope, table)
-    if names.contains(name) then
-      putIndex(storage, scope, table, names.filterNot(_ == name))
+  end Index
 
   /** The state of an export, `iceberg/<table>/export.json` */
   case class Exported(
