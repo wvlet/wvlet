@@ -275,7 +275,7 @@ class LogCatalog private (
         .build(relations, relations.root, seq, database, pruning)
         .copy(stateHash = hash, full = Some(full))
       val root =
-        if storage.putIfAbsent(LogStorage.rootPath(seq), CatalogRoots.encode(built)) then
+        if storage.putOwnIfAbsent(LogStorage.rootPath(seq), CatalogRoots.encode(built)) then
           // Only soon after reading the log up to `seq`: a hint that lands later could point
           // readers at a root whose next batches truncation already deleted
           if System.currentTimeMillis() - started < LogStorage.GraceMillis / 2 then

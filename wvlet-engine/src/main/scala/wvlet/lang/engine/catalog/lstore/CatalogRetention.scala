@@ -207,7 +207,8 @@ object RetentionRecord:
     while written.isEmpty do
       val (n, current) = latest(storage)
       val next         = current.merge(f(current))
-      if storage.putIfAbsent(path(n + 1), next.encode) then
+      // Another writer's equal bytes are an equal record, so finding them is success too
+      if storage.putOwnIfAbsent(path(n + 1), next.encode) then
         written = Some(next)
     written.get
 

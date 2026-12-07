@@ -145,6 +145,44 @@ class ObjectLogStorageTest extends UniTest:
     readLog(db).map(_._2.transactions.map(_.txId)) shouldBe Seq(Seq("t1"), Seq("t2"))
   }
 
+  test("should report its own put when the answer was lost") {
+    val store = MemoryObjectStore()
+    val db    = ObjectLogStorage(store, "s3://bucket/db")
+    var lose  = 1
+    store.afterWrite =
+      (call, _) =>
+        if call == "putIfAbsent" && lose > 0 then
+          lose -= 1
+          timeout()
+    db.putOwnIfAbsent("segments/1-a.seg", Array[Byte](1, 2)) shouldBe true
+    // Another writer's object
+    db.putOwnIfAbsent("segments/1-a.seg", Array[Byte](3)) shouldBe false
+    db.read("segments/1-a.seg").map(_.toSeq) shouldBe Some(Seq[Byte](1, 2))
+  }
+
+  test("should propagate the I/O error once the tries run out") {
+    val store = MemoryObjectStore()
+    val db    = ObjectLogStorage(store, "s3://bucket/db")
+    store.beforeRequest = (_, _) => unavailable()
+    intercept[IOException](db.putOwnIfAbsent("segments/1-a.seg", Array[Byte](1), tries = 2))
+    store.requests.getOrElse("putIfAbsent", 0L) shouldBe 2L
+  }
+
+  test("should create a branch once when its put landed but the answer was lost") {
+    val store = MemoryObjectStore()
+    val db    = ObjectLogStorage(store, "s3://bucket/db")
+    var lose  = 1
+    store.afterWrite =
+      (call, uri) =>
+        if call == "putIfAbsent" && uri.key.endsWith("branch.json") && lose > 0 then
+          lose -= 1
+          timeout()
+    val b = LogBranches.create(db, "dev", LogBranches.Main, 0)
+    LogBranches.read(db, "dev") shouldBe Some(b)
+    intercept[WvletLangException](LogBranches.create(db, "dev", LogBranches.Main, 0))
+      .getMessage shouldContain "exists already"
+  }
+
   test("should put the same bytes at the same seq when a failed put did not land") {
     val store = MemoryObjectStore()
     val db    = ObjectLogStorage(store, "s3://bucket/db")

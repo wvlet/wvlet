@@ -370,7 +370,7 @@ object CatalogSegments:
     )
     val bytes = LogSegmentCodec.encode(formatVersion, payload)
     val path  = s"segments/${seq}-${ULID.newULIDString}.seg"
-    if !database.putIfAbsent(path, bytes) then
+    if !database.putOwnIfAbsent(path, bytes) then
       throw StatusCode.UNEXPECTED_STATE.newException(s"${path} exists already")
     SegmentRef(path, PartitionSets.checksum(bytes), parts.map(_._2.size.toLong).sum)
 

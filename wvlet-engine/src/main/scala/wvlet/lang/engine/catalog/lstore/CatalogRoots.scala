@@ -376,7 +376,7 @@ object CatalogRoots extends LogSupport:
     def write(rows: Seq[(FileId, PartitionRow)], n: Int): PartitionSet =
       val path  = s"partition_sets/${t}/root-${seq}-${ULID.newULIDString}-${n}.parquet"
       val bytes = PartitionSets.encodeRoot(t.toString, rows, Some(rowGroupBytes))
-      if !database.putIfAbsent(path, bytes) then
+      if !database.putOwnIfAbsent(path, bytes) then
         throw StatusCode.UNEXPECTED_STATE.newException(s"${path} exists already")
       val columns = rows.flatMap(_._2.file.stats.map(_.columnId)).distinct.sorted
       PartitionSets.pointer(path, bytes, columns, rows.map(_._2.file))
