@@ -30,6 +30,14 @@ Run one spec file with `./sbt "runnerJVM/testOnly *RunnerSpecBasic -- spec:basic
 - Agent docs and the bundled skill have their own snippet and freshness tests; see [agent docs](agent-docs.md).
 - Compiler performance: compare before and after with `WVLET_TYPER_BENCH=1 ./sbt "langJVM/testOnly *TyperBench"` (a log-only timing probe, ignored without the variable).
 
+## L-Store on an S3 API
+
+`S3CompatibleStoreTest` (engine, JVM) runs L-Store against a real S3 API: conditional puts with racing writers, commits of catalogs racing on one log, open and commit without listing (from a root and after truncation), expiry, and garbage collection. It runs only when `WVLET_LSTORE_S3_TEST` (`s3://bucket/prefix`) and `WVLET_LSTORE_S3_ENDPOINT` are set, with credentials from the AWS environment, and deletes what it writes.
+
+- CI's "L-Store on S3" job runs it against [versitygw](https://github.com/versity/versitygw) (an S3 gateway over a local folder, pinned by version and SHA-256 in `test.yml`) when L-Store, the build, or the workflow changes. It fails if the test skips. MinIO no longer publishes binaries or images.
+- Locally: start a versitygw release binary with `ROOT_ACCESS_KEY=k ROOT_SECRET_KEY=s versitygw --port 127.0.0.1:7070 posix <dir>` and `mkdir <dir>/lstore-test`, then run `AWS_ACCESS_KEY_ID=k AWS_SECRET_ACCESS_KEY=s AWS_REGION=us-east-1 WVLET_LSTORE_S3_TEST=s3://lstore-test/ci WVLET_LSTORE_S3_ENDPOINT=http://127.0.0.1:7070 ./sbt "engineJVM/testOnly *S3CompatibleStoreTest"` (unset `AWS_PROFILE`).
+- Timing and real AWS buckets are `ObjectStoreProbeTest`'s; see [the engine page](engine.md).
+
 ## Verification modes
 
 `VerificationModesTest` (JVM) reruns spec/basic and TPC-H in other execution modes: parallel at any size, sequential, spilling, without pruning, unoptimized, with random sets of optimizations off, and over other Parquet layouts. Each result must have the same raw values as the default mode (`RawRows`: types, value classes, scales, the sign of zero) in the same order of the ORDER BY columns, and the same rows as DuckDB. Each select item or aggregate computed alone must equal its column of the whole query (`Decomposition`).
