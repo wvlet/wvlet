@@ -1,0 +1,6 @@
+-- Each accepted event with the canonical id of its customer, else of its device
+from events as e
+left join id_lookup as c on c.id_type = 'customer_id' and c.id = e.customer_id
+left join id_lookup as d on d.id_type = 'anonymous_id' and d.id = e.anonymous_id
+select e.event_id, e.anonymous_id, e.customer_id, coalesce(c.canonical_id, d.canonical_id) as canonical_id
+save to events_enriched

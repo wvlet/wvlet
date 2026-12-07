@@ -1,0 +1,21 @@
+-- When each identifier was first seen: the CRM record's creation time or an accepted event's time,
+-- the earliest
+with seen as {
+  from customers_live select 'c:' + customer_id as node, created_sec as seen_sec
+  concat {
+    from customers_live where email is not null select 'e:' + email, created_sec
+  }
+  concat {
+    from customers_live where phone is not null select 'p:' + phone, created_sec
+  }
+  concat {
+    from events where customer_id is not null select 'c:' + customer_id, event_sec
+  }
+  concat {
+    from events where anonymous_id is not null select 'd:' + anonymous_id, event_sec
+  }
+}
+from seen
+group by node
+agg seen_sec.min as first_seen_sec
+save to first_seen

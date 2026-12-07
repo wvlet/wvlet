@@ -298,6 +298,7 @@ class CdpGenTest extends UniTest:
       val scopes    = Seq.newBuilder[(Long, Long, Long)]
       run.epochs shouldBe 14
       val scores = Seq.newBuilder[CdpIdentityScore]
+      val churn  = Seq.newBuilder[(Int, Long, Long)]
       run
         .clock
         .foreach { e =>
@@ -321,6 +322,8 @@ class CdpGenTest extends UniTest:
           oracle.epoch(e)
           CdpOracle.assertAgree(ref.arm, refOutputs, oracle, e)
           arms.foreach(a => scores += a.identityScore(e.epoch))
+          val u = ref.unifyEpoch(e)
+          churn += ((e.epoch, u.canonicalChanged, u.persistentChanged))
         }
       // The run saw the stream's duplicates, late events, journey transitions, and identity links
       val last  = run.clock.last
@@ -354,6 +357,9 @@ class CdpGenTest extends UniTest:
       val found = findings.result()
       found.filter(f => f.metric == "entries" && f.differs) shouldBe Nil
       (found.filter(_.metric.startsWith("action:")).map(_.b).sum > 0) shouldBe true
+      // Identifiers whose canonical or persistent id changed since the previous epoch, in L0
+      val changes = churn.result()
+      info(s"cdp-bench id changes (epoch, canonical, persistent): ${changes.mkString(" ")}")
       info(s"cdp-bench journey findings: ${CdpJourneyTick.writeFindings(runId, found)}")
       // The simulation at cadence 1 is the live tick; at a slower cadence, waits due between
       // ticks are released late
