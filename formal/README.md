@@ -55,6 +55,15 @@ Machine-checked models of Wvlet behavior where example-based tests sample poorly
   leave their site ship; and aggregating one input of an inner join first (eager partial
   aggregation, `FederationAggregation`), grouped by that input's join and grouping keys, keeps
   every group's `sum`, `count`, `min`, `max`, and `avg`.
+- The exchange protocol of distributed execution ([design/distributed.md](../design/distributed.md),
+  no shipping code yet): one (producer task, bucket) edge with producer attempts, memory and spool
+  tiers, the durability levels, sequence-token pulls, and first-commit-wins commits. With
+  deterministic output the consumer holds each page exactly once and in order across retries,
+  replays, stale fetches, attempt switches, and spills; no tier loses an unreleased page; `local`
+  and `durable` never answer *gone*; the first commit is never replaced. Moving or re-planning
+  buckets nobody has read keeps every bucket with one consumer. Not modeled: write-behind that
+  lags the ack (the persist-before-release rule is assumed), several consumers of one bucket, hot
+  bucket splits by producer task, leases, re-splits, and coordinator recovery.
 
 Lean cannot verify Scala directly: a proof covers the code only as far as the replayed
 fixtures agree with it.
@@ -82,6 +91,7 @@ lake exe join-key-filter-traces # regenerate the join-key filter conformance fix
 lake exe factor-or-traces   # regenerate the OR factoring conformance fixture
 lake exe log-catalog-traces # regenerate the L-Store catalog conformance fixture
 lake exe federation-pushdown-traces # regenerate the federated pushdown conformance fixture
+lake exe exchange-traces    # regenerate the exchange protocol conformance fixture
 ```
 
 ## Layout
@@ -158,6 +168,11 @@ lake exe federation-pushdown-traces # regenerate the federated pushdown conforma
 | `WvletFormal/Federation/Ship.lean` | `ship`: bottom-up, a join's right input (inner, LEFT, semi, anti), else its left input (inner, semi, anti), becomes `Plan.ship s c` when the other input runs on SQL connector `s`, `s` runs the join, the input runs whole on another site, its rows may leave their sites (`ships`: engine rows always, a source's or connector's only with `shipRows`), and they fit; `federateShipping`: `pushdown`, `ship`, then `cut` | `ship_sound`, `federateShipping_sound`: shipping keeps the rows; `label_shipJoin_left`, `label_shipJoin_right`: a shipped join runs on the receiving site; `federateShipping_maximal`: the cut stays maximal; `ship_allowed`: every shipment holds only rows allowed to leave their sites |
 | `WvletFormal/Federation/Eager.lean` | `Monoid` and `Agg`: a decomposable aggregate as a commutative monoid with a value per row; `partialAgg`: one representative row and folded value per key; `eagerLeft`/`eagerRight`: the partial rows joined with the other input; `eagerSide`: which input to aggregate first and its keys (inner joins with `group by`, decomposable aggregates over one input, a condition reading no other column of it) | `regroup`: folding each row's value as often as its key says equals folding each partial value as often; `eager_left`, `eager_right`: every group's aggregate is kept, NULLs included; `groups_left`, `groups_right`: the eager plan has rows in exactly the join's groups; `eagerSide_left`, `eagerSide_right`: `eagerSide`'s choice meets their conditions |
 | `WvletFormal/Federation/Traces.lean`, `FederationPushdownTraces.lean` | — | exports the federated pushdown conformance fixture |
+| `WvletFormal/Exchange/Protocol.lean` | `Level` (`none`, `local`, `durable`); `Attempt`: `produce` (never waits; memory up to `cap`, else or also the spool), `spill`, `lose`, `ack`, `serve` (contiguous readable pages from a token); `accept`: the consumer takes only the page at its token; `Event.apply`: start, produce, spill, lose, fetch with a token at or below the consumer's, consumer loss, `putIfAbsent` commit; `Det`: every attempt produces the same pages | — |
+| `WvletFormal/Exchange/Safety.lean` | `AInv`, `Inv`: the attempt and system invariants | `exactly_once_in_order`, `complete`: the consumer holds pages `0 .. next - 1` once each, in order; `no_page_lost`: an alive attempt serves every unreleased page, and every page under `local` / `durable`; `never_gone`; `fetch_progress`; `produce_never_blocks`; `marker_stable`, `committed_finished`: the first commit wins, by a finished attempt |
+| `WvletFormal/Exchange/Necessity.lean` | concrete runs | `det_needed`: without `Det`, an attempt switch gives a mix of attempts; `none_consumer_loss_gone` / `local_consumer_loss_replays`; `stale_fetch_resends`: the consumer must skip pages below its token |
+| `WvletFormal/Exchange/Replan.lean` | `Stage`: a bucket → consumer assignment and the reads; `read`, `move` (only an unread bucket), `replan` (only before any read) | `one_consumer`: every bucket is read by one consumer; `each_bucket_once`: under any assignment, a bucket is in exactly one consumer's bucket list; `unguarded_move_duplicates` |
+| `WvletFormal/Exchange/Traces.lean`, `ExchangeTraces.lean` | — | exports the exchange protocol conformance fixture |
 
 ## Keeping the model and the code in sync
 
@@ -335,13 +350,20 @@ behavior as traces:
   and shipping and the cut of each shipping statement against `FederationShipping.ship` (the
   runner has no semi or anti join node, so the 3 statements with one are skipped), and the input
   and keys of each aggregation against `FederationAggregation.plan`.
+- `lake exe exchange-traces` writes
+  `wvlet-engine/.jvm/src/test/resources/wvlet/lang/engine/distributed/exchange-traces.json`: 48
+  pseudo-random walks of 24 events and 18 scripted runs (consumer loss, attempt switch, producer
+  loss and re-run, spill tiers, speculative commits) over the three durability levels, with each
+  event's response and the whole state after it, and 30 walks of bucket reads, moves, and re-plans.
+  `ExchangeConformanceTest` (engineJVM) replays them against `ExchangeReference`, a reference
+  state machine in the test sources; the shipping exchange replaces it when it lands.
 - The `Formal` workflow checks the proofs and fails when a committed fixture is stale.
 
 When you change an activity state transition, a coercion rule in `TypeInference`, an operator
 typing rule in `TyperRules`, the build
 ordering in `ModelOrder`, a folding rule in `SQLBlock.accepts`, a rule in `RewriteExpr`, a name-lookup rule, where `PushDownFilters` moves a conjunct over a join, how the engine binds NOT IN, how
 `FactorOr` factors an `or` (or a `sig` it compares conjuncts by), how the engine decorrelates
-EXISTS, IN, and scalar subqueries, or how a federated statement is split, update the model first, fix the proofs, regenerate the fixture, and then change the Scala code until the
+EXISTS, IN, and scalar subqueries, how a federated statement is split, or the exchange protocol, update the model first, fix the proofs, regenerate the fixture, and then change the Scala code until the
 conformance test passes.
 
 ## Known gaps of the typer model
