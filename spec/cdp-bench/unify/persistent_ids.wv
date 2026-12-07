@@ -1,0 +1,18 @@
+-- Persistent ids: each identifier's group is named by its identifier seen first (then the
+-- smallest), so a group keeps its id when it grows or merges with a younger group. The groups are
+-- the canonical groups of the identity map, so a run whose passes were capped splits them alike.
+flow cdp_unify_persistent_ids = {
+  stage seen = from cdp.main.identity_map as m
+    | join cdp.main.unify_first_seen as f on m.node = f.node
+    | select m.component_id, m.node, f.first_seen_sec
+  stage ranked = from seen
+    | select component_id, node,
+        row_number() over (partition by component_id order by first_seen_sec, node) as pos
+  stage oldest = from ranked
+    | where pos = 1
+    | select component_id, node as persistent_id
+  stage lookup = from cdp.main.identity_map as m
+    | join oldest as o on m.component_id = o.component_id
+    | select m.key_value as id, m.key_type as id_type, o.persistent_id
+  stage publish_lookup = from lookup save to cdp.main.persistent_id_lookup
+}

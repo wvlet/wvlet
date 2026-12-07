@@ -988,6 +988,34 @@ class CdpBenchTest extends UniTest:
     }
   }
 
+  test("keep persistent ids through merges and report which ids change") {
+    // Canonical and persistent ids change together on the tiny fixture. Epoch 4: anonymous device
+    // a-e5c3 logs in as c005 and joins its group. Epoch 5: device a-c18f links c007 (created
+    // 2026-03-01) to c003 (created 2026-02-27), so c007's two identifiers move to c003's group,
+    // whose oldest identifier is c:c003 (its email has the same creation time and sorts after it).
+    // Epoch 6 erases c003, so c007's group, now with the device, is named by c:c007 again
+    withArm(newRunId("unify-persistent"), CdpStrategy.L0) { a =>
+      a.init()
+      val changed = clock.map { e =>
+        a.offer(e)
+        a.prep(e)
+        a.journey(e)
+        val u = a.unifyEpoch(e)
+        (u.canonicalChanged, u.persistentChanged)
+      }
+      changed shouldBe Seq((0L, 0L), (0L, 0L), (0L, 0L), (1L, 1L), (2L, 2L), (3L, 3L))
+      text(a.rows("""from cdp.main.persistent_id_lookup
+          |where persistent_id = 'c:c007'
+          |select id
+          |order by id""".stripMargin)).map(_.head) shouldBe
+        Seq("a-c18f", "c007", "c007@example.com")
+      text(a.rows("""from cdp.main.unify_master
+          |where canonical_id = 'c:c007'
+          |select persistent_id, customer_id, ids""".stripMargin)) shouldBe
+        Seq(Seq("c:c007", "c007", "3"))
+    }
+  }
+
   test("refuse a replayed epoch without publishing anything") {
     withArm(newRunId("replay")) { inc =>
       inc.init()
@@ -1495,6 +1523,22 @@ object CdpBenchTest:
         |select id, id_type, canonical_id
         |order by id_type, id""".stripMargin))
 
+  def persistentIds(a: CdpBenchArm): Seq[Seq[String]] = text(
+    a.rows("""from cdp.main.persistent_id_lookup
+      |select id, id_type, persistent_id
+      |order by id_type, id""".stripMargin)
+  )
+
+  def eventsEnriched(a: CdpBenchArm): Seq[Seq[String]] = text(
+    a.rows("""from cdp.main.events_enriched
+      |select event_id, anonymous_id, customer_id, canonical_id
+      |order by event_id""".stripMargin)
+  )
+
+  def unifyMaster(a: CdpBenchArm): Seq[Seq[String]] = text(a.rows("""from cdp.main.unify_master
+      |select canonical_id, persistent_id, customer_id, ids, first_seen_sec
+      |order by canonical_id""".stripMargin))
+
   def sourceKeyStats(a: CdpBenchArm): Seq[Seq[String]] = text(
     a.rows("""from cdp_unify_source_key_stats
       |select source, key_type, key_rows, distinct_ids
@@ -1536,6 +1580,9 @@ object CdpBenchTest:
       "id_lookup"              -> idLookup(a),
       "unify_source_key_stats" -> sourceKeyStats(a),
       "unify_result_key_stats" -> resultKeyStats(a),
+      "persistent_id_lookup"   -> persistentIds(a),
+      "events_enriched"        -> eventsEnriched(a),
+      "unify_master"           -> unifyMaster(a),
       "cart_window"            -> cartWindow(a),
       "cart_customers"         -> cartCustomers(a),
       "profiles"               -> profiles(a)
@@ -1584,6 +1631,9 @@ object CdpBenchTest:
       "id_lookup",
       "unify_source_key_stats",
       "unify_result_key_stats",
+      "persistent_id_lookup",
+      "events_enriched",
+      "unify_master",
       "cart_window",
       "cart_customers",
       "profiles",
@@ -1652,9 +1702,12 @@ object CdpBenchTest:
         "sealed_epoch",
         "is_late"
       ),
-    "identity_map"   -> Seq("key_type", "key_value", "node", "component_id"),
-    "id_lookup"      -> Seq("id", "id_type", "canonical_id"),
-    "cart_window"    -> Seq("key_type", "key_value", "last_sec"),
+    "identity_map"         -> Seq("key_type", "key_value", "node", "component_id"),
+    "id_lookup"            -> Seq("id", "id_type", "canonical_id"),
+    "persistent_id_lookup" -> Seq("id", "id_type", "persistent_id"),
+    "events_enriched"      -> Seq("event_id", "anonymous_id", "customer_id", "canonical_id"),
+    "unify_master" -> Seq("canonical_id", "persistent_id", "customer_id", "ids", "first_seen_sec"),
+    "cart_window"  -> Seq("key_type", "key_value", "last_sec"),
     "cart_customers" -> Seq("customer_id"),
     "profiles"       ->
       Seq(

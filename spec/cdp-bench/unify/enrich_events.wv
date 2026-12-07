@@ -1,0 +1,10 @@
+-- Enrichment: every accepted event with the canonical id of its customer id, or of its device id
+-- when it has no customer id
+flow cdp_unify_enrich_events = {
+  stage enriched = from cdp.main.events as e
+    | left join cdp.main.identity_map as c on 'c:' + e.customer_id = c.node
+    | left join cdp.main.identity_map as d on 'd:' + e.anonymous_id = d.node
+    | select e.event_id, e.anonymous_id, e.customer_id, e.source, e.event_type, e.event_sec,
+        e.arrival_sec, coalesce(c.component_id, d.component_id) as canonical_id
+  stage publish_enriched = from enriched save to cdp.main.events_enriched
+}

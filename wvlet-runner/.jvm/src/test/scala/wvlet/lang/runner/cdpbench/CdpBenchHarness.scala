@@ -280,15 +280,21 @@ object CdpStrategy:
     Some(cap)
   )
 
-  private val idLookup = call("cdp_unify_id_lookup")
+  /**
+    * The unification job's outputs after the identity map, the same full Flows in every strategy:
+    * the lookup, first sightings, persistent ids, enriched events, and the master table
+    */
+  private val unifyOutputs = Seq(
+    call("cdp_unify_id_lookup"),
+    call("cdp_unify_first_seen"),
+    call("cdp_unify_persistent_ids"),
+    call("cdp_unify_enrich_events"),
+    call("cdp_unify_master")
+  )
 
   /** Unification of the whole graph: extract, passes up to `cap`, and the identity map */
-  private def unify(cap: String): Seq[CdpFlowCall] = Seq(
-    call("cdp_unify_extract"),
-    passes(cap),
-    call("cdp_unify_lookup"),
-    idLookup
-  )
+  private def unify(cap: String): Seq[CdpFlowCall] =
+    Seq(call("cdp_unify_extract"), passes(cap), call("cdp_unify_lookup")) ++ unifyOutputs
 
   /**
     * Profiles and every behavior table rebuilt for every component, then every profile's activities
@@ -338,12 +344,12 @@ object CdpStrategy:
       unify("fixpoint_passes") ++ profilesFull ++ attributesFull :+
         call("cdp_attribute_state_init"),
     events = Seq(call("cdp_events_incremental", eventParams*)),
-    identity = Seq(
-      call("cdp_identity_incremental_seed"),
-      passes("fixpoint_passes"),
-      call("cdp_identity_incremental_finish"),
-      idLookup
-    ),
+    identity =
+      Seq(
+        call("cdp_identity_incremental_seed"),
+        passes("fixpoint_passes"),
+        call("cdp_identity_incremental_finish")
+      ) ++ unifyOutputs,
     profiles = Seq(
       call("cdp_profile_scope_incremental", "prev_cutoff", "cutoff"),
       assemble,
@@ -471,8 +477,9 @@ case class CdpStateMetric(
 
 /**
   * The unification job of one prepared epoch: identifiers and identity edges (each once),
-  * components with the largest and the 99th-percentile size, unification passes, and the wall time
-  * of the unification flows against the whole prep step
+  * components with the largest and the 99th-percentile size, unification passes, the identifiers
+  * kept from the previous epoch whose canonical or persistent id changed, and the wall time of the
+  * unification flows against the whole prep step
   */
 case class CdpUnifyEpoch(
     vertices: Long = 0,
@@ -481,6 +488,8 @@ case class CdpUnifyEpoch(
     maxComponent: Long = 0,
     p99Component: Long = 0,
     passes: Long = 0,
+    canonicalChanged: Long = 0,
+    persistentChanged: Long = 0,
     unifyMs: Long = 0,
     prepMs: Double = 0
 )
@@ -722,9 +731,24 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
     stateMetrics += m
     m
 
+  // Each identifier's canonical and persistent id after the previous recorded epoch
+  private var lastIds: Map[(String, String), (String, String)] = Map.empty
+
   /** The unification job's shape and cost in epoch `e` (after its prep) */
   def unifyEpoch(e: CdpEpoch): CdpUnifyEpoch =
     def count(q: String): Long = rows(s"${q}\nagg _.count as n").head.head.toString.toLong
+    val ids                    =
+      rows("""from cdp.main.id_lookup as l
+        |join cdp.main.persistent_id_lookup as p on l.id = p.id and l.id_type = p.id_type
+        |select l.id_type, l.id, l.canonical_id, p.persistent_id""".stripMargin)
+        .map(r => (r(0).toString, r(1).toString) -> (r(2).toString, r(3).toString))
+        .toMap
+    val kept                                  = ids.keySet.intersect(lastIds.keySet).toSeq
+    val (canonicalChanged, persistentChanged) = (
+      kept.count(k => ids(k)._1 != lastIds(k)._1).toLong,
+      kept.count(k => ids(k)._2 != lastIds(k)._2).toLong
+    )
+    lastIds = ids
     // Component sizes as a histogram (size, components), smallest first
     val sizes = rows("""from cdp.main.identity_map
         |group by component_id
@@ -745,6 +769,8 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
       maxComponent = sizes.lastOption.map(_._1).getOrElse(0L),
       p99Component = p99,
       passes = count(s"from cdp.main.unify_passes\nwhere epoch = ${e.epoch}"),
+      canonicalChanged = canonicalChanged,
+      persistentChanged = persistentChanged,
       unifyMs =
         flowMetrics
           .filter(f =>
@@ -1287,7 +1313,15 @@ object CdpBenchArm:
   /** The output tables of each prep application */
   val prepTables: Seq[(String, Seq[String])] = Seq(
     "events"   -> Seq("events"),
-    "identity" -> Seq("identity_map", "id_lookup"),
+    "identity" ->
+      Seq(
+        "identity_map",
+        "id_lookup",
+        "unify_first_seen",
+        "persistent_id_lookup",
+        "events_enriched",
+        "unify_master"
+      ),
     "profiles" ->
       Seq(
         "profiles",
@@ -1594,14 +1628,15 @@ object CdpBenchArm:
         (
           "strategy\tepoch\tarrivals\taccepted\tevents\tdb_bytes\twarehouse_bytes\tdb_version\t" +
             "db_files\tunify_vertices\tunify_edges\tunify_components\tunify_max_component\t" +
-            "unify_p99_component\tunify_passes\tunify_ms\tprep_ms"
+            "unify_p99_component\tunify_passes\tcanonical_changed\tpersistent_changed\t" +
+            "unify_ms\tprep_ms"
         ) +:
           states.map { m =>
             val u = m.unify
             s"${m.strategy}\t${m.epoch}\t${m.arrivals}\t${m.accepted}\t${m.events}\t${m
                 .dbBytes}\t${m.warehouseBytes}\t${m.dbVersion}\t${m.dbFiles}\t${u.vertices}\t${u
                 .edges}\t${u.components}\t${u.maxComponent}\t${u.p99Component}\t${u.passes}\t${u
-                .unifyMs}\t${u.prepMs}"
+                .canonicalChanged}\t${u.persistentChanged}\t${u.unifyMs}\t${u.prepMs}"
           }
       ).mkString("", "\n", "\n")
     )
