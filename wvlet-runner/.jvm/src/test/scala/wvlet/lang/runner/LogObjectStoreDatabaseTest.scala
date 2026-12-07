@@ -20,6 +20,7 @@ import wvlet.lang.compiler.remote.RemoteAccessPolicy
 import wvlet.lang.embedded.WvletEmbed
 import wvlet.lang.engine.catalog.lstore.LogDatabases
 import wvlet.lang.lstore.MemoryObjectStore
+import wvlet.uni.cloud.storage.ObjectUri
 import wvlet.uni.test.UniTest
 
 /** L-Store databases on object stores, attached by URI, over in-memory stores */
@@ -36,6 +37,20 @@ class LogObjectStoreDatabaseTest extends UniTest:
     val e = WvletEmbed.open(".")
     try body(e)
     finally e.close()
+
+  // The data file paths an export's export.json lists
+  private def exportedFiles(json: String): Seq[String] =
+    wvlet.uni.json.JSON.parse(json) match
+      case wvlet.uni.json.JSON.JSONObject(fields) =>
+        fields
+          .collectFirst { case ("files", wvlet.uni.json.JSON.JSONArray(xs)) =>
+            xs.collect { case wvlet.uni.json.JSON.JSONString(f) =>
+              f
+            }
+          }
+          .getOrElse(Nil)
+      case _ =>
+        Nil
 
   private def ids(e: WvletEmbed, q: String): Seq[Any] = e.query(q).rows.map(_.head)
 
@@ -59,6 +74,43 @@ class LogObjectStoreDatabaseTest extends UniTest:
     withEmbed { e =>
       e.query(s"import database '${db}/' as prod")
       ids(e, "from prod.main.events\nselect id\norder by id") shouldBe Seq(1L, 3L)
+    }
+  }
+
+  test("export Iceberg tables on S3 and refresh them without listing") {
+    val db                         = s"s3://wvlet-test/${newPrefix()}"
+    def text(path: String): String = String(s3.get(ObjectUri.parse(s"${db}/${path}")), "UTF-8")
+    def metadata(): String         =
+      val n = text("iceberg/events/metadata/version-hint.text").trim
+      text(s"iceberg/events/metadata/v${n}.metadata.json")
+    withEmbed { e =>
+      e.query(s"create database '${db}' as prod")
+      e.query("from [[1, 'a']] as t(id, name)\nsave to prod.main.events")
+      val exported = e.query("call prod.export_iceberg('events')\nselect status, content").rows
+      exported.head.head shouldBe "ok"
+      exported.head(1).toString shouldContain s"\"path\":\"${db}/iceberg/events\""
+      metadata() shouldContain s"\"location\":\"${db}/iceberg/events\""
+      // Writes and blocks refresh the export by its index, with no listing
+      s3.resetRequests()
+      e.query("from [[2, 'b']] as t(id, name)\nappend to prod.main.events")
+      e.query("transaction {\n  from [[3, 'c']] as t(id, name)\n  append to prod.main.events\n}")
+      s3.requests.getOrElse("list", 0L) shouldBe 0L
+      metadata() shouldContain "\"wvlet.lstore.version\":\"3\""
+      text("iceberg/events/export.json") shouldContain s"\"version\":3"
+      // The manifest names the data files by their S3 URIs
+      val files = exportedFiles(text("iceberg/events/export.json"))
+      files.size shouldBe 3
+      // Expiry keeps the exported files; a dropped export releases them
+      e.query("from [[9, 'z']] as t(id, name)\nsave to prod.main.events")
+      e.query("call prod.drop_iceberg_export('events')")
+      e.query("call prod.export_iceberg('events', version: 3)")
+      e.query("call prod.set_retention(days: 0, versions: 1)")
+      e.query("call prod.expire()\nselect status").rows shouldBe Seq(Seq("ok"))
+      files.foreach(f => s3.keys shouldContain s"${db}/${f}")
+      s3.resetRequests()
+      e.query("call prod.drop_iceberg_export('events')")
+      s3.requests.getOrElse("list", 0L) shouldBe 0L
+      s3.keys.exists(_.startsWith(s"${db}/iceberg/events/metadata/")) shouldBe false
     }
   }
 

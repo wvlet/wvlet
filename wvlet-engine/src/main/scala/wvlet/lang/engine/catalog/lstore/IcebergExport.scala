@@ -16,8 +16,11 @@ package wvlet.lang.engine.catalog.lstore
 import wvlet.lang.api.StatusCode
 import wvlet.lang.lstore.LogBranches
 import wvlet.lang.lstore.LogStorage
+import wvlet.lang.lstore.ObjectLogStorage
 import wvlet.lang.lstore.LogValue
 import wvlet.lang.lstore.LogValue.*
+import wvlet.uni.cloud.parquet.ByteSource
+import wvlet.uni.cloud.parquet.Parquet
 import wvlet.uni.io.IOPath
 import wvlet.uni.json.JSON
 import wvlet.uni.json.JSON.JSONArray
@@ -65,18 +68,32 @@ case class IcebergExportResult(
   *
   * `export.json` records the table, version, whether the export follows the latest version, and the
   * data file paths: expiry and garbage collection keep those files until the export is replaced or
-  * dropped ([[exportedPaths]]).
+  * dropped ([[exportedPaths]]). `exports/<table id>.json` names the export folders of each table,
+  * so a refresh after a commit finds them without listing.
+  *
+  * A branch's exports and index are under its folder `branches/<name>/<id>/` (its scope); main's
+  * are at the database's top.
   */
 object IcebergExport:
   val Folder = "iceberg/"
 
   private val ExportFile  = "export.json"
+  private val IndexFolder = "exports/"
   private val DecimalType = """decimal\(\s*(\d+)\s*,\s*(\d+)\s*\)""".r
   private val MetadataDir = "metadata/"
   private val VersionHint = "metadata/version-hint.text"
 
-  /** The export folder of table `name` */
-  def folderOf(name: String): String = s"${Folder}${name.toLowerCase}/"
+  /** The folder under which the exports of catalog `c`'s branch live: empty for main */
+  def scopeOf(c: LogCatalog): String =
+    if c.branch == LogBranches.Main then
+      ""
+    else
+      LogBranches.folder(c.branch, c.branchId)
+
+  /** The export folder of table `name` in `scope` */
+  def folderOf(scope: String, name: String): String = s"${scope}${Folder}${name.toLowerCase}/"
+
+  private def indexOf(scope: String, table: String): String = s"${scope}${IndexFolder}${table}.json"
 
   /** Iceberg's type for an L-Store column type, if it maps exactly */
   def icebergType(dataType: String): Option[String] =
@@ -116,12 +133,7 @@ object IcebergExport:
       now: Long = System.currentTimeMillis(),
       into: Option[String] = None
   ): IcebergExportResult =
-    if c.branch != LogBranches.Main then
-      throw StatusCode
-        .NOT_IMPLEMENTED
-        .newException(
-          s"export_iceberg exports tables of the main branch only, not of branch ${c.branch}"
-        )
+    val scope      = scopeOf(c)
     val exportName = into.getOrElse(name)
     checkName(exportName)
     val storage   = c.database
@@ -171,10 +183,15 @@ object IcebergExport:
     }
 
     val dbPath = absolute(root)
-    val prev   = read(storage, exportName)
+    val prev   = read(storage, scope, exportName)
     val known  = prev.fold(Set.empty[String])(_.files.toSet)
-    checkFieldIds(dbPath, name, files.map(_._2).filterNot(p => known.contains(p.file.path)))
-    val folder  = folderOf(exportName)
+    checkFieldIds(
+      storage,
+      dbPath,
+      name,
+      files.map(_._2).filterNot(p => known.contains(p.file.path))
+    )
+    val folder  = folderOf(scope, exportName)
     val tableId = id.toString
     val entries = files.map { (_, p) =>
       val bytes =
@@ -208,8 +225,11 @@ object IcebergExport:
       state.copy(files = (state.files ++ prev.fold(Seq.empty[String])(_.files)).distinct).encode
     )
     CatalogExpiry.checkRetained(c, Some(id), seq, name)
+    // The folder now holds this table's export: a dropped table that had it no longer refreshes it
+    prev.filter(_.table != tableId).foreach(p => unindex(storage, scope, p.table, exportName))
+    index(storage, scope, tableId, exportName)
 
-    val location     = fileUri(s"${dbPath}/${folder.stripSuffix("/")}")
+    val location     = uriOf(dbPath, folder.stripSuffix("/"))
     val snapshotId   = seq
     val manifestName = s"${MetadataDir}${n}-m0.avro"
     val listName     = s"${MetadataDir}snap-${snapshotId}-${n}.avro"
@@ -313,11 +333,11 @@ object IcebergExport:
     storage.put(folder + VersionHint, n.toString.getBytes(StandardCharsets.UTF_8))
     if prev.nonEmpty then
       storage.put(folder + ExportFile, state.encode)
-    // The replaced export's metadata files: readers that loaded it read files expiry may delete
-    val current = Set(metadataPath, manifestName, listName, VersionHint).map(folder + _)
-    storage.deleteAll(
-      storage.list(folder + MetadataDir, limit = Int.MaxValue).filterNot(current.contains)
-    )
+    // The replaced export's metadata files, by name: readers that loaded it read files expiry may
+    // delete
+    prev
+      .filter(_.metadataVersion != n)
+      .foreach(p => storage.deleteAll(metadataFiles(p).map(folder + _)))
     IcebergExportResult(
       row.name,
       s"${dbPath}/${folder.stripSuffix("/")}",
@@ -330,32 +350,105 @@ object IcebergExport:
 
   end write
 
-  /** Removes the export of table `name`, releasing its files to expiry. False when it has none */
-  def drop(storage: LogStorage, name: String): Boolean =
-    checkName(name)
-    val folder = folderOf(name)
-    val files  = storage.list(folder, limit = Int.MaxValue)
-    if files.isEmpty then
-      false
-    else
-      // The metadata first, so no reader starts on an export whose files are released
-      storage.deleteAll(files.filterNot(_ == folder + ExportFile))
-      storage.delete(folder + ExportFile)
-      true
+  // The metadata files an export wrote, named by its metadata version and exported version
+  private def metadataFiles(e: Exported): Seq[String] = Seq(
+    s"${MetadataDir}v${e.metadataVersion}.metadata.json",
+    s"${MetadataDir}${e.metadataVersion}-m0.avro",
+    s"${MetadataDir}snap-${e.version}-${e.metadataVersion}.avro"
+  )
 
-  /** The export of table `name`, if any */
-  def read(storage: LogStorage, name: String): Option[Exported] = storage
-    .read(folderOf(name) + ExportFile)
+  /**
+    * Removes the export `name` in `scope`, releasing its files to expiry. False when it has none
+    */
+  def drop(storage: LogStorage, scope: String, name: String): Boolean =
+    checkName(name)
+    val folder = folderOf(scope, name)
+    read(storage, scope, name) match
+      case None =>
+        false
+      case Some(e) =>
+        // The metadata first, so no reader starts on an export whose files are released
+        storage.deleteAll((VersionHint +: metadataFiles(e)).map(folder + _))
+        unindex(storage, scope, e.table, name)
+        storage.delete(folder + ExportFile)
+        true
+
+  /** The export `name` in `scope`, if any */
+  def read(storage: LogStorage, scope: String, name: String): Option[Exported] = storage
+    .read(folderOf(scope, name) + ExportFile)
     .map(Exported.decode)
 
-  /** Every export of the database */
-  def all(storage: LogStorage): Seq[Exported] = storage
-    .list(Folder, limit = Int.MaxValue)
-    .filter(_.endsWith(s"/${ExportFile}"))
-    .flatMap(p => storage.read(p).map(Exported.decode))
+  /**
+    * The exports of table id `table` in `scope`, found by its index without listing: those whose
+    * folder the table has kept
+    */
+  def ofTable(storage: LogStorage, scope: String, table: String): Seq[Exported] = indexed(
+    storage,
+    scope,
+    table
+  ).flatMap(read(storage, scope, _)).filter(_.table == table)
 
-  /** The data files some export names: expiry and garbage collection keep them */
-  def exportedPaths(storage: LogStorage): Set[String] = all(storage).flatMap(_.files).toSet
+  /** Every export in each of `scopes`, by listing their export folders (for maintenance) */
+  def all(storage: LogStorage, scopes: Seq[String]): Seq[Exported] = scopes
+    .distinct
+    .flatMap { scope =>
+      storage
+        .list(scope + Folder, limit = Int.MaxValue)
+        .filter(_.endsWith(s"/${ExportFile}"))
+        .flatMap(p => storage.read(p).map(Exported.decode))
+    }
+
+  /**
+    * The data files some export of `scopes` names: expiry and garbage collection keep them. A
+    * dropped branch's exports go with its folder
+    */
+  def exportedPaths(storage: LogStorage, scopes: Seq[String]): Set[String] =
+    all(storage, scopes).flatMap(_.files).toSet
+
+  // ---- The index: exports/<table id>.json ----
+
+  private def indexed(storage: LogStorage, scope: String, table: String): Seq[String] = storage
+    .read(indexOf(scope, table))
+    .map { bytes =>
+      val text = String(bytes, StandardCharsets.UTF_8)
+      JSON.parse(text) match
+        case JSONObject(fields) =>
+          fields
+            .collectFirst { case ("iceberg", JSONArray(xs)) =>
+              xs.collect { case JSONString(s) =>
+                s
+              }
+            }
+            .getOrElse(Nil)
+        case _ =>
+          throw StatusCode
+            .UNSUPPORTED_LOG_FORMAT
+            .newException(s"Invalid export index ${indexOf(scope, table)}: ${text}")
+    }
+    .getOrElse(Nil)
+
+  // Replaces the index; concurrent exports of one table may race, which only skips a refresh of
+  // the export that lost until it is exported again
+  private def putIndex(storage: LogStorage, scope: String, table: String, names: Seq[String]) =
+    if names.isEmpty then
+      storage.delete(indexOf(scope, table))
+    else
+      storage.put(
+        indexOf(scope, table),
+        JSONObject(Seq("iceberg" -> JSONArray(names.sorted.map(JSONString(_)).toIndexedSeq)))
+          .toJSON
+          .getBytes(StandardCharsets.UTF_8)
+      )
+
+  private def index(storage: LogStorage, scope: String, table: String, name: String): Unit =
+    val names = indexed(storage, scope, table)
+    if !names.contains(name) then
+      putIndex(storage, scope, table, names :+ name)
+
+  private def unindex(storage: LogStorage, scope: String, table: String, name: String): Unit =
+    val names = indexed(storage, scope, table)
+    if names.contains(name) then
+      putIndex(storage, scope, table, names.filterNot(_ == name))
 
   /** The state of an export, `iceberg/<table>/export.json` */
   case class Exported(
@@ -435,27 +528,50 @@ object IcebergExport:
 
   // Fails unless every file with field ids numbers them from LogTable.FieldIdBase, as Iceberg
   // readers map them; files without field ids are read by the name mapping
-  private def checkFieldIds(dbPath: String, name: String, files: Seq[PartitionRow]): Unit = files
-    .foreach { p =>
-      val f = wvlet.uni.cloud.parquet.Parquet.open(s"${dbPath}/${p.file.path}")
-      try
-        val base = f.keyValueMetadata.get(LogTable.FieldIdBaseKey).flatMap(_.toIntOption)
-        if f.schema.fields.exists(_.fieldId.isDefined) && !base.contains(LogTable.FieldIdBase) then
-          throw StatusCode
-            .NOT_IMPLEMENTED
-            .newException(
-              s"Data file ${p.file.path} of ${name} numbers its columns from field id 0, which " +
-                s"Iceberg readers reject: rewrite the table first (from ${name} save to ${name})"
-            )
-      finally
-        f.close()
-    }
+  private def checkFieldIds(
+      storage: LogStorage,
+      dbPath: String,
+      name: String,
+      files: Seq[PartitionRow]
+  ): Unit = files.foreach { p =>
+    val f =
+      storage match
+        case o: ObjectLogStorage =>
+          // Ranged reads of the footer, as the file may be large
+          val uri      = o.rootUri.copy(key = s"${o.rootUri.key.stripSuffix("/")}/${p.file.path}")
+          val fileSize =
+            if p.file.bytes > 0 then
+              p.file.bytes
+            else
+              o.store.head(uri).map(_.size).getOrElse(0L)
+          Parquet.open(
+            new ByteSource:
+              def name: String                                 = uri.toString
+              def size: Long                                   = fileSize
+              def read(offset: Long, length: Int): Array[Byte] = o
+                .store
+                .getRange(uri, offset, length.toLong)
+          )
+        case _ =>
+          Parquet.open(s"${dbPath}/${p.file.path}")
+    try
+      val base = f.keyValueMetadata.get(LogTable.FieldIdBaseKey).flatMap(_.toIntOption)
+      if f.schema.fields.exists(_.fieldId.isDefined) && !base.contains(LogTable.FieldIdBase) then
+        throw StatusCode
+          .NOT_IMPLEMENTED
+          .newException(
+            s"Data file ${p.file.path} of ${name} numbers its columns from field id 0, which " +
+              s"Iceberg readers reject: rewrite the table first (from ${name} save to ${name})"
+          )
+    finally
+      f.close()
+  }
 
   private def checkName(name: String): Unit =
     if name.isEmpty || name.startsWith(".") || name.exists(c => c == '/' || c == '\\' || c == ':')
     then
       throw StatusCode.INVALID_ARGUMENT.newException(s"Table ${name} can't name an export folder")
-    LogStorage.checkPath(folderOf(name) + ExportFile)
+    LogStorage.checkPath(folderOf("", name) + ExportFile)
 
   // Iceberg v2 promotes int to long and widens a decimal's precision at the same scale; it can't
   // read a file's column as any other type
@@ -470,14 +586,25 @@ object IcebergExport:
       case _ =>
         false
 
+  // The database's folder: an absolute local path, or the URI of an object-store prefix
   private def absolute(root: String): String =
-    val p = IOPath.parse(root)
-    val a =
-      if p.isAbsolute then
-        p
-      else
-        IOPath.currentDir.resolve(p)
-    a.normalize.posixPath.stripSuffix("/")
+    if LogDatabases.isObjectStore(root) then
+      root.stripSuffix("/")
+    else
+      val p = IOPath.parse(root)
+      val a =
+        if p.isAbsolute then
+          p
+        else
+          IOPath.currentDir.resolve(p)
+      a.normalize.posixPath.stripSuffix("/")
+
+  // The URI Iceberg metadata names `rel` of the database at `dbPath` by
+  private def uriOf(dbPath: String, rel: String): String =
+    if LogDatabases.isObjectStore(dbPath) then
+      s"${dbPath}/${rel}"
+    else
+      fileUri(s"${dbPath}/${rel}")
 
   /** A `file:` URI for an absolute local path, as Iceberg metadata records local files */
   private def fileUri(path: String): String =
@@ -640,7 +767,7 @@ object IcebergExport:
         None,
         Seq(
           0, // data
-          fileUri(s"${dbPath}/${p.file.path}"),
+          uriOf(dbPath, p.file.path),
           "PARQUET",
           Nil,
           p.file.rows,

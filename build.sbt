@@ -807,7 +807,12 @@ lazy val runner = crossProject(JVMPlatform, JSPlatform, NativePlatform)
         ("io.trino" % "trino-exchange-filesystem" % TRINO_VERSION % Test).jar(),
         ("io.trino" % "trino-memory"              % TRINO_VERSION % Test)
           .exclude("io.trino" % "trino-tpch")
-          .jar()
+          .jar(),
+        // Reads L-Store Iceberg exports in LogIcebergExportTrinoTest
+        ("io.trino" % "trino-iceberg" % TRINO_VERSION % Test)
+          .exclude("io.trino" % "trino-hive")
+          .jar(),
+        ("io.trino" % "trino-hive" % TRINO_VERSION % Test).jar()
         //        // Add Spark as a reference impl (Scala 2)
         //        "org.apache.spark" %% "spark-sql" % "3.5.1" % Test excludeAll (
         //          // exclude sbt-parser-combinators as it conflicts with Scala 3

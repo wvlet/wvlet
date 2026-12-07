@@ -46,6 +46,25 @@ class TestTrinoServer() extends AutoCloseable with LogSupport:
     trino.createCatalog("memory", "memory")
     this
 
+  /**
+    * Adds the `iceberg` catalog over a file metastore in `metastore`, reading local `file:` paths,
+    * with `register_table` enabled
+    */
+  def withIcebergPlugin(metastore: java.nio.file.Path): TestTrinoServer =
+    trino.installPlugin(io.trino.plugin.iceberg.IcebergPlugin())
+    trino.createCatalog(
+      "iceberg",
+      "iceberg",
+      Map(
+        "iceberg.catalog.type"                     -> "TESTING_FILE_METASTORE",
+        "hive.metastore.catalog.dir"               -> s"file://${metastore.toAbsolutePath}",
+        "fs.local.enabled"                         -> "true",
+        "local.location"                           -> "/",
+        "iceberg.register-table-procedure.enabled" -> "true"
+      ).asJava
+    )
+    this
+
   def address: String = trino.getAddress.toString
 
   override def close(): Unit =
