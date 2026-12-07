@@ -211,8 +211,8 @@ object IcebergExport:
     }
 
     val dbPath  = absolute(root)
-    val prev    = read(storage, scope, exportName)
-    val known   = prev.fold(Set.empty[String])(_.files.toSet)
+    val before  = read(storage, scope, exportName)
+    val known   = before.fold(Set.empty[String])(_.files.toSet)
     val folder  = folderOf(scope, exportName)
     val tableId = id.toString
     val entries = files.map { (_, p) =>
@@ -232,19 +232,45 @@ object IcebergExport:
     }
     checkFieldIds(storage, dbPath, name, entries.filterNot((p, _) => known.contains(p.file.path)))
 
+    val hint         = readHint(storage, folder)
+    val n            = hint.max(before.map(_.metadataVersion).getOrElse(0)).max(taken) + 1
+    val location     = uriOf(dbPath, folder.stripSuffix("/"))
+    val snapshotId   = seq
+    val manifestName = s"${MetadataDir}${n}-m0.avro"
+    val listName     = s"${MetadataDir}snap-${snapshotId}-${n}.avro"
+    val metadataPath = s"${MetadataDir}v${n}.metadata.json"
+    val schemaId     = row.schemaVersion
+    val schemaJson   = icebergSchema(schemaId, columns, typeOf)
+    val manifest     = manifestBytes(
+      columns,
+      typeOf,
+      fileCols,
+      entries,
+      dbPath,
+      seq,
+      schemaId,
+      schemaJson
+    )
+    // The manifest claims metadata version n before anything else is written: only its writer pins
+    // files for n and writes its manifest list and metadata. Equal bytes are an export of the same
+    // version and files, so finding them is success too
+    if !storage.putOwnIfAbsent(folder + manifestName, manifest) then
+      if last then
+        throw StatusCode
+          .COMMIT_CONFLICT
+          .newException(
+            s"Concurrent Iceberg exports of ${name} took ${MaxTries} metadata versions: retry"
+          )
+      return Left(n)
+
+    // Read after the claim, so an export that finished before it is the one this replaces
+    val prev   = read(storage, scope, exportName)
+    val follow = version.isEmpty
+    val state  = Exported(tableId, exportName, seq, follow, n, entries.map(_._1.file.path).distinct)
     // Pin the files before checking the version is still retained, so an expiry pass either sees
     // the pin or has moved the floor this check reads (as expiry records floors before deleting).
-    // The replaced export's files stay pinned until the new metadata is current
-    val hint = storage
-      .read(folder + VersionHint)
-      .flatMap(b => String(b, StandardCharsets.UTF_8).trim.toIntOption)
-      .getOrElse(0)
-    val n            = hint.max(prev.map(_.metadataVersion).getOrElse(0)).max(taken) + 1
-    val metadataPath = s"${MetadataDir}v${n}.metadata.json"
-    val follow       = version.isEmpty
-    val state = Exported(tableId, exportName, seq, follow, n, entries.map(_._1.file.path).distinct)
     // Until the new metadata is written, export.json names the replaced export's version and
-    // metadata, so a failed export leaves them deletable by name
+    // metadata, so a failed export leaves them deletable by name, and their files pinned
     val pinned =
       prev.fold(state)(p => state.copy(version = p.version, metadataVersion = p.metadataVersion))
     storage.put(
@@ -258,39 +284,12 @@ object IcebergExport:
       .foreach(p => updateIndex(storage, scope, p.table)(_.filterNot(_ == exportName)))
     updateIndex(storage, scope, tableId)(names => (names :+ exportName).distinct)
 
-    val location     = uriOf(dbPath, folder.stripSuffix("/"))
-    val snapshotId   = seq
-    val manifestName = s"${MetadataDir}${n}-m0.avro"
-    val listName     = s"${MetadataDir}snap-${snapshotId}-${n}.avro"
-    val schemaId     = row.schemaVersion
-    val schemaJson   = icebergSchema(schemaId, columns, typeOf)
     // Every schema version, so readers know the field ids of dropped columns that older files hold
     // and map those files by id (uni reads a file by id only when every id in it is known)
     val history = (1 until row.schemaVersion).map { v =>
       val cols = view.columns(id, v).filter((_, c) => icebergType(c.dataType).isDefined)
       icebergSchema(v, cols, cols.map((cid, c) => cid -> icebergType(c.dataType).get).toMap)
     }
-    val manifest = manifestBytes(
-      columns,
-      typeOf,
-      fileCols,
-      entries,
-      dbPath,
-      seq,
-      schemaId,
-      schemaJson
-    )
-    // The manifest claims metadata version n: only its writer writes the manifest list and the
-    // metadata of n. Equal bytes are an export of the same version and files, so finding them is
-    // success too
-    if !storage.putOwnIfAbsent(folder + manifestName, manifest) then
-      if last then
-        throw StatusCode
-          .COMMIT_CONFLICT
-          .newException(
-            s"Concurrent Iceberg exports of ${name} took ${MaxTries} metadata versions: retry"
-          )
-      return Left(n)
     val rows = entries.map(_._1.file.rows).sum
     val list = manifestListBytes(
       Option.when(entries.nonEmpty)(
@@ -369,6 +368,12 @@ object IcebergExport:
       )
     )
     storage.put(folder + metadataPath, metadata.toJSON.getBytes(StandardCharsets.UTF_8))
+    // An export above n that finished meanwhile is current: export the latest version again above
+    // it rather than make this one current (this try's pin may have replaced its export.json)
+    val current = readHint(storage, folder)
+    if current > n && !last then
+      storage.deleteAll(Seq(folder + metadataPath, folder + listName))
+      return Left(current)
     storage.put(folder + VersionHint, n.toString.getBytes(StandardCharsets.UTF_8))
     if prev.nonEmpty then
       storage.put(folder + ExportFile, state.encode)
@@ -397,6 +402,11 @@ object IcebergExport:
       )
 
   end attempt
+
+  private def readHint(storage: LogStorage, folder: String): Int = storage
+    .read(folder + VersionHint)
+    .flatMap(b => String(b, StandardCharsets.UTF_8).trim.toIntOption)
+    .getOrElse(0)
 
   // The metadata files an export wrote, named by its metadata version and exported version
   private def metadataFiles(e: Exported): Seq[String] = Seq(
