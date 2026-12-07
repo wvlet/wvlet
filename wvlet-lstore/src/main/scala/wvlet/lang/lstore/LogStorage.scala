@@ -32,6 +32,35 @@ trait LogStorage:
   def putIfAbsent(path: String, bytes: Array[Byte]): Boolean
 
   /**
+    * [[putIfAbsent]] for a writer whose `bytes` are its own (they hold an id no other writer uses):
+    * true when `path` holds `bytes` after the call, also when an earlier try whose answer was lost,
+    * or that the store sent again, created it; false when another writer's object is there. An
+    * `IOException` puts the same bytes again, up to `tries` times, then propagates
+    */
+  def putOwnIfAbsent(path: String, bytes: Array[Byte], tries: Int = 3): Boolean =
+    var result = Option.empty[Boolean]
+    var left   = tries
+    while result.isEmpty do
+      try
+        if putIfAbsent(path, bytes) then
+          result = Some(true)
+        else
+          read(path) match
+            case Some(found) =>
+              result = Some(java.util.Arrays.equals(found, bytes))
+            case None =>
+              // Deleted since the put: put again
+              left -= 1
+              if left <= 0 then
+                result = Some(false)
+      catch
+        case e: java.io.IOException =>
+          left -= 1
+          if left <= 0 then
+            throw e
+    result.get
+
+  /**
     * The bytes at `path` in chunks of at most about `chunkSize` bytes, read as the iterator
     * advances, or None when nothing is there. For reading a large file without holding it whole
     */

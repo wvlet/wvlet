@@ -85,7 +85,8 @@ object LogBranches:
       else
         require(storage, parent).id
     val branch = LogBranch(name, ULID.newULIDString, parent, parentId, forkSeq)
-    if !storage.putIfAbsent(metadataPath(name), encode(branch)) then
+    // The id makes the bytes this create's own, so a retry that finds them reports success
+    if !storage.putOwnIfAbsent(metadataPath(name), encode(branch)) then
       throw StatusCode.INVALID_ARGUMENT.newException(s"Branch ${name} exists already")
     branch
 
