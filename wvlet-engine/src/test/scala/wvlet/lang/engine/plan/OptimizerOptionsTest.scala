@@ -60,6 +60,7 @@ class OptimizerOptionsTest extends UniTest:
         "fold_bound_constants",
         "unwrap_casts",
         "round_unwrapped_literals",
+        "unwrap_date_casts",
         "union_find_components",
         "parallel_connected_components",
         "factor_or",

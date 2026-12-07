@@ -2,8 +2,10 @@ package wvlet.standard
 
 -- Values with a unit: data sizes, elapsed times, and counts. A unit on a number (n.megabytes,
 -- t.millis) or a conversion from text ('2.5GB'.to_data_size) gives a typed value. A data_size is a
--- number of bytes, and a duration is SQL's INTERVAL (a plain number of seconds on engines without
--- one). The units and the text follow wvlet.uni.util.DataSize, ElapsedTime, and Count.
+-- number of bytes, and a duration is SQL's INTERVAL. Durations have variants for DuckDB (and the
+-- wvlet engine) and Trino only: Snowflake's INTERVAL columns are in preview, and Hive can't read an
+-- interval back as a number. The units and the text follow wvlet.uni.util.DataSize, ElapsedTime,
+-- and Count.
 
 trait data_size = {
   -- Convert this size to a number of bytes (dropping a fraction) or of a larger unit of 1024s
