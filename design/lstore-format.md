@@ -21,6 +21,7 @@ The normative spec of an L-Store database on disk: every file, its encoding, wha
 | `field-id-base-1` | `rewrite-files-1`'s writes with data files whose `field_id`s start at 1: reader features `restore_table`, `column_ids`, `field_id_base`, and `rewrite_files` |
 | `feature-builds-1` | `field-id-base-1`'s writes, by a build that records `featureBuilds` in `catalog.json` |
 | `format-1-marks-truncated` | `format-1-truncated`'s writes and expiry, by a build that keeps `root/latest` and puts a truncation mark before deleting batches: readers open from the hinted root and tell the log's start from the mark, without listing |
+| `format-1-retired-bytes-truncated` | `format-1-marks-truncated`'s writes and expiry, by a build that records each branch's `retired_bytes` in the retention record |
 
 ## Layout
 
@@ -201,7 +202,7 @@ A format 3 root is a full root: `state` is `[time_millis, protocol_revision, ret
 {"policy":{"days":7.0,"versions":1,"dropped_days":7.0},"branches":{"main":{"floor":13,"tables":[["4.0.0",15]]},"dev/<branch_id>":{"floor":14,"tables":[]}}}
 ```
 
-- The latest `retention/<n>.json` holds the database's policy and, per branch (`main`, or `<name>/<branch_id>`), the catalog floor and the tables (by id) whose floor differs. No record means the default policy and floor 0. A writer puts record `n + 1` merged with record `n`, so no floor moves back, and retries on a lost race. Older records are removed only by garbage collection, after the grace period.
+- The latest `retention/<n>.json` holds the database's policy and, per branch (`main`, or `<name>/<branch_id>`), the catalog floor, the tables (by id) whose floor differs, and optionally `retired_bytes`: the branch's retired data file bytes when the latest expiry pass recorded it, from which writers count toward their next automatic pass (absent means 0; readers that don't know it ignore it, and a merge keeps the larger value). No record means the default policy and floor 0. A writer puts record `n + 1` merged with record `n`, so no floor moves back, and retries on a lost race. Older records are removed only by garbage collection, after the grace period.
 - A table's policy can be overridden by its properties `retention.days` and `retention.versions` (a `SetProperties` commit).
 - `dropped_days` (absent means 7) protects the latest drop of each table name, by name case-insensitively, then by drop version and table id, while the drop's batch time is within `dropped_days`: that table's floor stays at most the version before its drop. A newer drop of the name supersedes the protection. A build that doesn't know `dropped_days` ignores the key and expires such tables by the regular window, and since floors never move back, the protection is then lost.
 - A version below a table's floor, and not named by a snapshot, is expired: a read of it fails with `VERSION_EXPIRED`, and its files may be gone. An expiry pass writes its floors before deleting any file, and deletes only files no retained version of any branch reads and no Iceberg export names ([engine.md](engine.md) has the kept set). `check` doesn't report a missing file that no retained version reads.

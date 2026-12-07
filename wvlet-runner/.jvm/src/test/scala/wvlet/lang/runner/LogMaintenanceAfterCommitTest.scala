@@ -100,6 +100,24 @@ class LogMaintenanceAfterCommitTest extends UniTest:
     run(dir, p, "from m\ntest _.rows should be [[5]]")
   }
 
+  test("count retired bytes across build processes toward the budget") {
+    val dir = newFolder()
+    run(dir, profile(expiryBytes = None), keepLatest)
+    buildLoop(dir, profile(expiryBytes = None), 1)
+    val fileBytes = Files.size(
+      Files
+        .walk(Paths.get(dir, "db", "data"))
+        .iterator()
+        .asScala
+        .find(_.toString.endsWith(".parquet"))
+        .get
+    )
+    // Each build retires one file, less than the budget; three of them pass it
+    val p = profile(expiryBytes = Some(fileBytes * 5 / 2))
+    buildLoop(dir, p, 8)
+    dataFiles(dir) shouldBe 3
+  }
+
   test("keep every copy while the retired bytes stay within the budget") {
     val dir = newFolder()
     val p   = profile(expiryBytes = None)

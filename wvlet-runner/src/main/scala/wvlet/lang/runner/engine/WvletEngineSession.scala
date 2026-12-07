@@ -171,6 +171,14 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
         )
     }
 
+  // The retired data that makes a write expire old versions of an L-Store database
+  private def expiryBudget(key: String, default: Long): Long = property(key, "a positive integer")(
+    _.toLongOption.filter(_ >= 1)
+  ).getOrElse(default)
+
+  private val expiryBytes = expiryBudget("lstoreExpiryBytes", LogWarehouse.DefaultExpiryBytes)
+  private val expiryFiles = expiryBudget("lstoreExpiryFiles", LogWarehouse.DefaultExpiryFiles)
+
   /**
     * The persistent tables: Iceberg tables in the folder of the connector's `warehouse` property,
     * or an L-Store database in the folder of its `lstore` property
@@ -241,14 +249,6 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
   private def booleanProperty(key: String): Boolean = property(key, "true or false")(
     _.toBooleanOption
   ).getOrElse(false)
-
-  // The retired data that makes a write expire old versions of an L-Store database
-  private def expiryBudget(key: String, default: Long): Long = property(key, "a positive integer")(
-    _.toLongOption.filter(_ >= 1)
-  ).getOrElse(default)
-
-  private lazy val expiryBytes = expiryBudget("lstoreExpiryBytes", LogWarehouse.DefaultExpiryBytes)
-  private lazy val expiryFiles = expiryBudget("lstoreExpiryFiles", LogWarehouse.DefaultExpiryFiles)
 
   // The TPC-H (prepareTPCH) and TPC-DS (prepareTPCDS) tables, generated while they're scanned. A
   // name that a dataDir / tables entry or the other benchmark also registers is an error
@@ -528,13 +528,15 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
     val tables    = db.map(_.stagedTables).getOrElse(Nil)
     var committed = false
     try
-      try logWarehouses
-          .filter(w => w.inTransaction && !db.exists(_ eq w))
-          .foreach(_.endTransaction(publish = false))
-      finally db.foreach(w => committed = w.endTransaction(publish).isDefined)
-    finally refreshWarehouse()
-    if committed then
-      db.foreach(writer.maintain(_, tables))
+      try
+        try logWarehouses
+            .filter(w => w.inTransaction && !db.exists(_ eq w))
+            .foreach(_.endTransaction(publish = false))
+        finally db.foreach(w => committed = w.endTransaction(publish).isDefined)
+      finally refreshWarehouse()
+    finally
+      if committed then
+        db.foreach(writer.maintain(_, tables))
 
   // Statements that attach or pin databases, or name a committed version, run outside blocks
   private def outsideTransaction(what: String): Unit =
@@ -1633,20 +1635,25 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
     * and registers the tables as committed. A database that fails to commit discards the ones after
     * it. Each committed database then runs its after-write maintenance once
     */
-  def finishBuild(publish: Boolean): Unit = synchronized {
-    val logs      = logWarehouses.filter(_.inTransaction)
-    val tables    = logs.map(w => w -> w.stagedTables).toMap
-    val committed = Seq.newBuilder[LogWarehouse]
-    try
-      try logs.foreach(w =>
-          if w.endTransaction(publish).isDefined then
-            committed += w
-        )
-      finally logs.filter(_.inTransaction).foreach(_.endTransaction(publish = false))
-    finally refreshWarehouse()
-    // Once per database after the build commits, not per model
-    committed.result().foreach(w => writer.maintain(w, tables(w)))
-  }
+  def finishBuild(publish: Boolean): Unit =
+    val maintenance = mutable.ArrayBuffer.empty[() => Unit]
+    try commitBuild(publish, maintenance)
+    finally maintenance.foreach(_())
+
+  // Ends the build's transactions and adds the maintenance of each database that committed to
+  // `maintenance`, which the caller runs once every session committed
+  private def commitBuild(publish: Boolean, maintenance: mutable.Buffer[() => Unit]): Unit =
+    synchronized {
+      val logs   = logWarehouses.filter(_.inTransaction)
+      val tables = logs.map(w => w -> w.stagedTables).toMap
+      try
+        try logs.foreach { w =>
+            if w.endTransaction(publish).isDefined then
+              maintenance += (() => writer.maintain(w, tables(w)))
+          }
+        finally logs.filter(_.inTransaction).foreach(_.endTransaction(publish = false))
+      finally refreshWarehouse()
+    }
 
   /** Names of the registered tables */
   def tableNames: Seq[String] = engine.catalog.tableNames
@@ -2136,21 +2143,25 @@ object WvletEngineSession:
 
   /**
     * Ends the builds of `sessions` ([[WvletEngineSession.finishBuild]]). A failed commit discards
-    * the builds not finished yet, then propagates
+    * the builds not finished yet, then propagates. The databases that committed run their
+    * after-write maintenance once every session is done
     */
   def finishBuilds(sessions: Seq[WvletEngineSession], publish: Boolean): Unit =
+    val maintenance = mutable.ArrayBuffer.empty[() => Unit]
     try
-      sessions.foreach(_.finishBuild(publish))
-    catch
-      case e: Throwable =>
-        sessions.foreach(s =>
-          try
-            s.finishBuild(publish = false)
-          catch
-            case cleanup: Throwable =>
-              e.addSuppressed(cleanup)
-        )
-        throw e
+      try
+        sessions.foreach(_.commitBuild(publish, maintenance))
+      catch
+        case e: Throwable =>
+          sessions.foreach(s =>
+            try
+              s.commitBuild(publish = false, maintenance)
+            catch
+              case cleanup: Throwable =>
+                e.addSuppressed(cleanup)
+          )
+          throw e
+    finally maintenance.foreach(_())
 
   val GpuDevice: String = "gpu"
   val CpuDevice: String = "cpu"
