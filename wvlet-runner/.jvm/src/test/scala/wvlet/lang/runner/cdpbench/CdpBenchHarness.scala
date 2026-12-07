@@ -1395,6 +1395,7 @@ object CdpBenchArm:
         "audiences"      ->
           run.audienceRules.map(CdpAudienceRules.names(_).size).getOrElse(run.audiences),
         "merge_policy"       -> run.mergePolicy,
+        "activity_cap"       -> run.activityCap,
         "retention_versions" -> run.retentionVersions.fold("default")(_.toString),
         "reference"          -> CdpStrategy.reference.name,
         "strategies"         -> strategies.map(_.name).mkString(","),

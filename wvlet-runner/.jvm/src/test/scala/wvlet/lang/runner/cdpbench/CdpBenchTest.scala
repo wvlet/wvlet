@@ -1487,17 +1487,18 @@ object CdpBenchTest:
     want
 
   /** The outputs of the prep step, which B computes with L0's flows */
-  val prepOutputs: Set[String] = Set(
-    "events",
-    "identity_map",
-    "cart_window",
-    "cart_customers",
-    "profiles",
-    "activities",
-    "profile_attributes_computed",
-    "audience_members",
-    "audience_changes"
-  ) ++ behaviors.map(b => s"behavior_${b}")
+  val prepOutputs: Set[String] =
+    Set(
+      "events",
+      "identity_map",
+      "cart_window",
+      "cart_customers",
+      "profiles",
+      "activities",
+      "profile_attributes_computed",
+      "audience_members",
+      "audience_changes"
+    ) ++ behaviors.map(b => s"behavior_${b}")
 
   /** The journey tick's tables and their columns */
   val tickColumns: Seq[(String, Seq[String])] = Seq(
