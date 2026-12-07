@@ -212,12 +212,9 @@ class CdpGenTest extends UniTest:
         s"more than one person, ${rounds} rounds of min-label propagation to converge"
     )
     (mixed > 0) shouldBe true
-    // The CI dataset's final graph converges within the flows' rounds (the run below audits every
-    // epoch); larger scales need more (plan's not-done list)
-    val ci                 = CdpGen(ciParams).generate(0, ciParams.people)
-    val (_, ciRounds, ci2) = CdpGenTest.components(CdpGenTest.identityGraph(ci), ci.identities)
+    val ci          = CdpGen(ciParams).generate(0, ciParams.people)
+    val (_, _, ci2) = CdpGenTest.components(CdpGenTest.identityGraph(ci), ci.identities)
     (ci2 > 0) shouldBe true
-    (ciRounds <= CdpGenTest.flowRounds) shouldBe true
     // Duplicate accounts, shared and junk keys, and updates that arrive late and out of order
     val obs = calibration.stats.observed.toMap
     (obs("attribute_update_out_of_order_share") > 0) shouldBe true
@@ -229,6 +226,21 @@ class CdpGenTest extends UniTest:
     ci.deletions.nonEmpty shouldBe true
     val ciIds = ci.customers.map(_.customerId).toSet
     ci.deletions.forall(d => ciIds.contains(d.customerId)) shouldBe true
+  }
+
+  test("report what a unification pass cap loses at the calibration scale") {
+    val (g, edges)    = CdpUnifyModel.graph(calibration)
+    val (stats, caps) = CdpUnifyModel.report(g, edges, 12)
+    info(s"unification at the calibration scale: ${stats}")
+    caps.foreach(c => info(s"  ${c}"))
+    // A cap at the fixpoint loses nothing; one pass leaves edges unconverged, and each more pass
+    // leaves no more of them
+    caps
+      .filter(_.cap >= stats.passesToFixpoint)
+      .forall(c => c.unconvergedEdges == 0 && c.splitPersons == 0) shouldBe true
+    (caps.head.unconvergedEdges > 0) shouldBe true
+    caps.map(_.unconvergedEdges).sliding(2).forall(p => p(0) >= p(1)) shouldBe true
+    (stats.passesToFixpoint <= CdpRun.defaultFixpointPasses) shouldBe true
   }
 
   test("write Parquet files and a manifest with pinned row counts and checksum") {
@@ -373,9 +385,6 @@ class CdpGenTest extends UniTest:
 end CdpGenTest
 
 object CdpGenTest:
-  /** Rounds of min-label propagation in `cdp_identity_full` */
-  val flowRounds: Int = 4
-
   /** The identity graph of all rows as `cdp_identity_edges` builds it at the last epoch */
   def identityGraph(rows: CdpRows): Map[String, Seq[String]] =
     val edges = Seq.newBuilder[(String, String)]

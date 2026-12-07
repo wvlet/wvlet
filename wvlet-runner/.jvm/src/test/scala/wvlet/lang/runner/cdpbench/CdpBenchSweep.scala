@@ -270,7 +270,7 @@ object CdpBenchSweep:
     flow match
       case f if f.startsWith("cdp_events") =>
         "events"
-      case f if f.startsWith("cdp_identity") =>
+      case f if f.startsWith("cdp_identity") || f.startsWith("cdp_unify") =>
         "identity"
       case f if f.startsWith("cdp_profile") =>
         "profiles"

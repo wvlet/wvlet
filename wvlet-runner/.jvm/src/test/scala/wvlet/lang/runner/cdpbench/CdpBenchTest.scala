@@ -929,6 +929,65 @@ class CdpBenchTest extends UniTest:
     }
   }
 
+  test("cap unification passes in the baseline and report what the cap loses") {
+    // Every epoch converges in one pass but epoch 5, where device a-c18f links c003 and c007:
+    // pass 1 moves c007 under c003, pass 2 moves e:c007@example.com, and pass 3 adds nothing. A
+    // cap of 1 leaves e:c007@example.com on c:c007: one unconverged edge, one split person
+    withArm(newRunId("unify-l0"), CdpStrategy.L0) { ref =>
+      withArm(newRunId("unify-b3"), CdpStrategy.B) { b3 =>
+        withArm(newRunId("unify-b1"), CdpStrategy.B, tinyRun.withMergeIterations(1)) { b1 =>
+          val arms = Seq(ref, b3, b1)
+          arms.foreach(_.init())
+          clock.foreach { e =>
+            arms.foreach { a =>
+              a.offer(e)
+              a.prep(e)
+              a.journey(e)
+            }
+            assertPrepAgree(ref, b3, e)
+            val unconverged =
+              if e.epoch == 5 then
+                1
+              else
+                0
+            unconvergedEdges(b1) shouldBe unconverged
+            splitPersons(ref, b1) shouldBe unconverged
+          }
+          def passes(a: CdpBenchArm): Seq[Seq[String]] = text(a.rows("""from cdp.main.unify_passes
+              |select epoch, pass, updated_count
+              |order by epoch, pass""".stripMargin))
+          passes(ref) shouldBe
+            (1 to 6).flatMap { epoch =>
+              if epoch == 5 then
+                Seq(Seq("5", "1", "1"), Seq("5", "2", "1"), Seq("5", "3", "0"))
+              else
+                Seq(Seq(epoch.toString, "1", "0"))
+            }
+          passes(b3) shouldBe passes(ref)
+          passes(b1).filter(_.head == "5") shouldBe Seq(Seq("5", "1", "1"))
+        }
+      }
+    }
+  }
+
+  test("lead each source row by the key priority given as run data") {
+    // Email first: the six CRM records with an email lead by it, so pass 1 moves each email under
+    // its customer (led by the customer's events), pass 2 moves the three phones under those
+    // emails, and pass 3 adds nothing. The components keep their smallest leader, the customer
+    val run = tinyRun.withKeyPriority(Seq("email", "customer_id", "phone", "anonymous_id"))
+    withArm(newRunId("unify-email-first"), CdpStrategy.L0, run) { a =>
+      a.init()
+      val e = clock.head
+      a.offer(e)
+      a.prep(e)
+      components(a) shouldBe expectedIdentity(e.epoch)
+      text(a.rows("""from cdp.main.unify_passes
+          |select epoch, pass, updated_count
+          |order by pass""".stripMargin)) shouldBe
+        Seq(Seq("1", "1", "6"), Seq("1", "2", "3"), Seq("1", "3", "0"))
+    }
+  }
+
   test("refuse a replayed epoch without publishing anything") {
     withArm(newRunId("replay")) { inc =>
       inc.init()
@@ -1432,6 +1491,31 @@ object CdpBenchTest:
         |select key_type, key_value, node, component_id
         |order by node""".stripMargin))
 
+  def idLookup(a: CdpBenchArm): Seq[Seq[String]] = text(a.rows("""from cdp.main.id_lookup
+        |select id, id_type, canonical_id
+        |order by id_type, id""".stripMargin))
+
+  def sourceKeyStats(a: CdpBenchArm): Seq[Seq[String]] = text(
+    a.rows("""from cdp_unify_source_key_stats
+      |select source, key_type, key_rows, distinct_ids
+      |order by source, key_type""".stripMargin)
+  )
+
+  def resultKeyStats(a: CdpBenchArm): Seq[Seq[String]] = text(
+    a.rows("""from cdp_unify_result_key_stats
+      |select id_type, ids, canonical_ids, max_ids_per_canonical
+      |order by id_type""".stripMargin)
+  )
+
+  /** Identity edges whose ends have different canonical ids (each edge once) */
+  def unconvergedEdges(a: CdpBenchArm): Long =
+    a.rows("from cdp.main.identity_conflicts\nagg _.count as n").head.head.toString.toLong / 2
+
+  /** Components of the reference that a strategy's identity map splits over several ids */
+  def splitPersons(ref: CdpBenchArm, a: CdpBenchArm): Long =
+    val ids = identityMap(a).map(r => r(2) -> r(3)).toMap
+    identityMap(ref).groupBy(_(3)).values.count(c => c.map(r => ids(r(2))).distinct.size > 1)
+
   /** Components as (component id, its nodes sorted and joined by spaces), ordered by id */
   def components(a: CdpBenchArm): Seq[Seq[String]] = identityMap(a)
     .groupBy(_(3))
@@ -1447,11 +1531,14 @@ object CdpBenchTest:
   def outputs(a: CdpBenchArm, e: CdpEpoch): Seq[(String, Any)] =
     // In pipeline order, so the first table that differs is the closest to the cause
     Seq(
-      "events"         -> events(a),
-      "identity_map"   -> identityMap(a),
-      "cart_window"    -> cartWindow(a),
-      "cart_customers" -> cartCustomers(a),
-      "profiles"       -> profiles(a)
+      "events"                 -> events(a),
+      "identity_map"           -> identityMap(a),
+      "id_lookup"              -> idLookup(a),
+      "unify_source_key_stats" -> sourceKeyStats(a),
+      "unify_result_key_stats" -> resultKeyStats(a),
+      "cart_window"            -> cartWindow(a),
+      "cart_customers"         -> cartCustomers(a),
+      "profiles"               -> profiles(a)
     ) ++ behaviors.map(b => s"behavior_${b}" -> behavior(a, b)) ++
       Seq(
         "activities"                  -> activities(a),
@@ -1486,11 +1573,17 @@ object CdpBenchTest:
     }
     want
 
-  /** The outputs of the prep step, which B computes with L0's flows */
+  /**
+    * The outputs of the prep step. B computes them with L0's flows but caps unification, so they
+    * equal L0's wherever its cap reaches the fixpoint (the tiny and CI datasets)
+    */
   val prepOutputs: Set[String] =
     Set(
       "events",
       "identity_map",
+      "id_lookup",
+      "unify_source_key_stats",
+      "unify_result_key_stats",
       "cart_window",
       "cart_customers",
       "profiles",
@@ -1560,6 +1653,7 @@ object CdpBenchTest:
         "is_late"
       ),
     "identity_map"   -> Seq("key_type", "key_value", "node", "component_id"),
+    "id_lookup"      -> Seq("id", "id_type", "canonical_id"),
     "cart_window"    -> Seq("key_type", "key_value", "last_sec"),
     "cart_customers" -> Seq("customer_id"),
     "profiles"       ->
