@@ -54,17 +54,27 @@ class LogCatalog private (
     // Roots after this seq are ignored; 0 ignores every root
     maxRootSeq: Long,
     // The format versions and features this build supports
-    support: LogProtocol.Support
+    support: LogProtocol.Support,
+    // What opening already read: the protocol, and `root/latest` with its root
+    openedProtocol: Option[LogProtocol] = None,
+    rootHint: Option[CatalogRoots.RootHint] = None
 ):
   /** The storage of this branch: its log, and the database's other files */
   val storage: LogStorage = LogBranches.storage(database, branch)
 
   // Tells a branch from a dropped one of the same name; empty for main
-  private[lstore] val branchId: String = LogBranches.read(database, branch).fold("")(_.id)
+  private[lstore] val branchId: String =
+    if branch == LogBranches.Main then
+      ""
+    else
+      LogBranches.read(database, branch).fold("")(_.id)
 
   // The protocol this catalog checked last; commits re-read it when the log shows a newer one
   @volatile
-  private var checked: LogProtocol = LogCatalog.readable(LogProtocol.read(database), support)
+  private var checked: LogProtocol = LogCatalog.readable(
+    openedProtocol.getOrElse(LogProtocol.read(database)),
+    support
+  )
 
   // The revision whose replace of catalog.json this catalog made sure of
   private var finished = 0L
@@ -97,7 +107,7 @@ class LogCatalog private (
   // Adopt the latest root before replaying, so replay keeps no statistics the root holds. A full
   // root also gives the state of every relation at its seq, so only later batches are replayed
   CatalogRoots
-    .readFull(storage, database, maxRootSeq, LogCatalog.unmarked(checked), readAll)
+    .readFull(storage, database, maxRootSeq, LogCatalog.unmarked(checked), readAll, rootHint)
     .foreach { (r, loaded) =>
       loaded.foreach { l =>
         state.adopt(r.seq, l.state.timeMillis) {
@@ -463,18 +473,43 @@ object LogCatalog:
       support: LogProtocol.Support = LogProtocol.current,
       backoff: CommitBackoff = CommitBackoff()
   ): LogCatalog =
-    val id      = readable(LogProtocol.read(storage), support).id
+    // `root/latest` and its root are read together with the protocol
+    val prefetch = branch == LogBranches.Main && maxRootSeq == Long.MaxValue
+    val reads    =
+      parallelCalls(
+        if prefetch then
+          2
+        else
+          1
+      ) {
+        case 0 =>
+          Left(LogProtocol.read(storage))
+        case _ =>
+          Right(CatalogRoots.readHint(storage))
+      }
+    val protocol = readable(
+      reads
+        .collectFirst { case Left(p) =>
+          p
+        }
+        .get,
+      support
+    )
     val family  = mutable.HashMap.empty[String, LogCatalog]
     val catalog = LogCatalog(
       storage,
       branch,
-      id,
+      protocol.id,
       committerId,
       maxBatch,
       backoff,
       family,
       maxRootSeq,
-      support
+      support,
+      Some(protocol),
+      reads.collectFirst { case Right(h) =>
+        h
+      }
     )
     family(branch) = catalog
     catalog.openTail()
