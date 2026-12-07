@@ -23,6 +23,7 @@ import scala.collection.mutable.ArrayBuffer
   */
 object ExchangeReference:
 
+  /** Durability levels: `none`, `local`, and `durable`. */
   enum Level:
     case None,
       Local,
@@ -38,6 +39,7 @@ object ExchangeReference:
         case "durable" =>
           Level.Durable
 
+  /** A producer's answer to an event; `NoAnswer` for events that send none. */
   enum Response:
     case NoAnswer
     case Pages(seqs: List[Int])
@@ -61,7 +63,6 @@ object ExchangeReference:
         val fitsInMem = mem.size < cap
         if fitsInMem then
           mem += seq
-        // Under local and durable every page is written behind; under none only overflow spools
         if level != Level.None || !fitsInMem then
           spool += seq
         produced += 1
@@ -93,6 +94,10 @@ object ExchangeReference:
 
   end Attempt
 
+  /**
+    * One (producer task, bucket) edge: the task's attempts, the consumer's token and pages, and the
+    * task's commit marker. Each method applies one event of the Lean model.
+    */
   class Edge(val level: Level, pages: Int, cap: Int, batch: Int):
     val attempts: ArrayBuffer[Attempt] = ArrayBuffer.empty
     var next: Int                      = 0
@@ -119,7 +124,7 @@ object ExchangeReference:
     def fetch(a: Int, token: Int): Response =
       attempt(a) match
         case Some(x) if !failed && token <= next =>
-          if !x.alive && level != Level.Durable then
+          if !x.alive && !(level == Level.Durable && marker.contains(a)) then
             Response.Unknown
           else if token < x.released then
             failed = true
@@ -127,7 +132,6 @@ object ExchangeReference:
           else
             x.ack(token)
             val seqs = x.serve(token, batch)
-            // Accept only the page at the token; skip duplicates and gaps
             seqs.foreach { seq =>
               if seq == next then
                 received += seq
@@ -156,7 +160,10 @@ object ExchangeReference:
 
   end Edge
 
-  /** A consumer stage over virtual buckets, re-planned by the coordinator. */
+  /**
+    * A consumer stage over virtual buckets, re-planned by the coordinator. Each method returns
+    * whether the operation was accepted.
+    */
   class Stage(init: List[Int]):
     val assign: ArrayBuffer[Int]       = ArrayBuffer.from(init)
     val reads: ArrayBuffer[(Int, Int)] = ArrayBuffer.empty

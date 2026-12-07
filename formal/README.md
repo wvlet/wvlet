@@ -61,7 +61,9 @@ Machine-checked models of Wvlet behavior where example-based tests sample poorly
   deterministic output the consumer holds each page exactly once and in order across retries,
   replays, stale fetches, attempt switches, and spills; no tier loses an unreleased page; `local`
   and `durable` never answer *gone*; the first commit is never replaced. Moving or re-planning
-  buckets nobody has read keeps every bucket with one consumer.
+  buckets nobody has read keeps every bucket with one consumer. Not modeled: write-behind that
+  lags the ack (the persist-before-release rule is assumed), several consumers of one bucket, hot
+  bucket splits by producer task, leases, re-splits, and coordinator recovery.
 
 Lean cannot verify Scala directly: a proof covers the code only as far as the replayed
 fixtures agree with it.
@@ -169,7 +171,7 @@ lake exe exchange-traces    # regenerate the exchange protocol conformance fixtu
 | `WvletFormal/Exchange/Protocol.lean` | `Level` (`none`, `local`, `durable`); `Attempt`: `produce` (never waits; memory up to `cap`, else or also the spool), `spill`, `lose`, `ack`, `serve` (contiguous readable pages from a token); `accept`: the consumer takes only the page at its token; `Event.apply`: start, produce, spill, lose, fetch with a token at or below the consumer's, consumer loss, `putIfAbsent` commit; `Det`: every attempt produces the same pages | — |
 | `WvletFormal/Exchange/Safety.lean` | `AInv`, `Inv`: the attempt and system invariants | `exactly_once_in_order`, `complete`: the consumer holds pages `0 .. next - 1` once each, in order; `no_page_lost`: an alive attempt serves every unreleased page, and every page under `local` / `durable`; `never_gone`; `fetch_progress`; `produce_never_blocks`; `marker_stable`, `committed_finished`: the first commit wins, by a finished attempt |
 | `WvletFormal/Exchange/Necessity.lean` | concrete runs | `det_needed`: without `Det`, an attempt switch gives a mix of attempts; `none_consumer_loss_gone` / `local_consumer_loss_replays`; `stale_fetch_resends`: the consumer must skip pages below its token |
-| `WvletFormal/Exchange/Replan.lean` | `Stage`: a bucket → consumer assignment and the reads; `read`, `move` (only an unread bucket), `replan` (only before any read) | `one_consumer`: every bucket is read by one consumer; `each_bucket_once`: any assignment gives each bucket to exactly one consumer; `unguarded_move_duplicates` |
+| `WvletFormal/Exchange/Replan.lean` | `Stage`: a bucket → consumer assignment and the reads; `read`, `move` (only an unread bucket), `replan` (only before any read) | `one_consumer`: every bucket is read by one consumer; `each_bucket_once`: under any assignment, a bucket is in exactly one consumer's bucket list; `unguarded_move_duplicates` |
 | `WvletFormal/Exchange/Traces.lean`, `ExchangeTraces.lean` | — | exports the exchange protocol conformance fixture |
 
 ## Keeping the model and the code in sync

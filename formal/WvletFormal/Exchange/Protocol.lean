@@ -10,10 +10,14 @@ spill tiers, durability levels, lost producers and consumers, and first-commit-w
 - An attempt holds its unacknowledged pages in memory (`mem`, at most `cap` pages) and in a spool
   (`spool`: local disk, or the object store under `durable`). The producer never blocks: a page
   that doesn't fit in memory goes to the spool, and `spill` moves the oldest memory page there.
+- Write-behind is atomic with producing a page; the rule that an ack releases memory only after the
+  copy is persisted is assumed, not modeled.
 - Under `none` (`Level.volatile`) a page goes to the spool only on overflow, and an ack releases
   memory and spool below the token (`released`). Under `local` and `durable` every page is also
   written behind to the spool, and an ack releases only memory.
-- A lost attempt loses its memory, and its spool unless the spool is the object store.
+- A lost attempt loses its memory, and its spool unless the spool is the object store. A fetch from
+  a lost attempt answers *unknown*, except from the committed attempt under `durable`, whose output
+  is read from the object store.
 - A fetch carries a token `t ≤ next`: an older token is a retried or duplicate request. It acks the
   pages below `t` and answers the contiguous readable pages from `t`, at most `batch`. The consumer
   accepts a page only when its seq equals `next`, and skips any other.
@@ -151,7 +155,7 @@ inductive Response where
   | pages (seqs : List Nat)
   /-- The pages from the token were released (`none` only): the query retries. -/
   | gone
-  /-- The attempt was lost and its pages with it: ask the coordinator for another attempt. -/
+  /-- The attempt was lost: ask the coordinator for a live attempt or the committed output. -/
   | unknown
   | commit (won : Bool)
   deriving DecidableEq, Repr
@@ -170,7 +174,7 @@ def Event.apply (c : Config) (gen : Nat → Nat → Nat) (e : Event) (s : Sys) :
       | none => (.none, s)
       | some x =>
         if s.next < t then (.none, s)
-        else if !x.alive && c.level != .durable then (.unknown, s)
+        else if !x.alive && !(c.level == .durable && s.marker == some a) then (.unknown, s)
         else if t < x.released then (.gone, { s with failed := true })
         else
           let x' := x.ack c t

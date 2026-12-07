@@ -7,7 +7,8 @@ fetches, and commits:
 - `exactly_once_in_order`: with deterministic output, the consumer holds each page exactly once,
   in order, across retries, replays, attempt switches, and spill tiers.
 - `no_page_lost`: an alive attempt can serve every page it produced and hasn't released, from
-  memory or its spool, and under `local` / `durable` every page it produced.
+  memory or its spool, and under `local` / `durable` every page it produced. Only
+  `exactly_once_in_order` needs deterministic output; the others hold for any producer.
 - `never_gone`: under `local` and `durable`, no fetch answers *gone*.
 - `fetch_progress` and `produce_never_blocks`: a fetch at the consumer's token from an attempt
   that has the page advances the consumer; producing never waits for the consumer.
@@ -284,13 +285,13 @@ theorem serve_lt {c : Config} {x : Attempt} (h : AInv c x) (t : Nat) :
 
 /-- The invariant of reachable systems. -/
 structure Inv (c : Config) (gen : Nat → Nat → Nat) (s : Sys) : Prop where
-  prefix_ : s.received = (List.range s.next).map (gen 0)
+  prefix_ : Det gen → s.received = (List.range s.next).map (gen 0)
   next_le : s.next ≤ c.pages
   attempts : ∀ x ∈ s.attempts, AInv c x
   marker : ∀ a, s.marker = some a → ∃ x, s.attempts[a]? = some x ∧ x.produced = c.pages
 
 theorem Inv.init (c : Config) (gen : Nat → Nat → Nat) : Inv c gen Sys.init where
-  prefix_ := rfl
+  prefix_ := fun _ => rfl
   next_le := Nat.zero_le _
   attempts := by simp [Sys.init]
   marker := by simp [Sys.init]
@@ -333,7 +334,7 @@ theorem ack_produced (c : Config) (t : Nat) (x : Attempt) : (x.ack c t).produced
   · split <;> rfl
   · rfl
 
-theorem Inv.step {c : Config} {gen : Nat → Nat → Nat} (hdet : Det gen) {s : Sys} (e : Event)
+theorem Inv.step {c : Config} {gen : Nat → Nat → Nat} {s : Sys} (e : Event)
     (hinv : Inv c gen s) : Inv c gen (e.step c gen s) := by
   unfold Event.step Event.apply
   split
@@ -368,11 +369,12 @@ theorem Inv.step {c : Config} {gen : Nat → Nat → Nat} (hdet : Det gen) {s : 
             · exact { hinv with }
             · have hu := hinv.update a (Attempt.ack c t) (fun y hy => (hinv.attempts y hy).ack t)
                 (fun y hy => (ack_produced c t y).trans hy)
-              have hg : gen a = gen 0 := funext fun v => hdet a 0 v
               refine ⟨?_, ?_, hu.attempts, hu.marker⟩
-              · simp only
+              · intro hdet
+                have hg : gen a = gen 0 := funext fun v => hdet a 0 v
+                simp only
                 rw [hg]
-                exact foldl_accept_prefix (gen 0) _ (s.next, s.received) hinv.prefix_
+                exact foldl_accept_prefix (gen 0) _ (s.next, s.received) (hinv.prefix_ hdet)
               · simp only
                 apply foldl_accept_le _ c.pages _ _ _ hinv.next_le
                 intro v hv
@@ -380,7 +382,7 @@ theorem Inv.step {c : Config} {gen : Nat → Nat → Nat} (hdet : Det gen) {s : 
                 have := (hax.ack t).produced_le
                 omega
     | loseConsumer =>
-      exact ⟨rfl, Nat.zero_le _, hinv.attempts, hinv.marker⟩
+      exact ⟨fun _ => rfl, Nat.zero_le _, hinv.attempts, hinv.marker⟩
     | commit a =>
       simp only
       split
@@ -398,10 +400,10 @@ theorem Inv.step {c : Config} {gen : Nat → Nat → Nat} (hdet : Det gen) {s : 
 
 variable {c : Config} {gen : Nat → Nat → Nat} {s : Sys}
 
-theorem Reachable.inv (hdet : Det gen) (h : Reachable c gen s) : Inv c gen s := by
+theorem Reachable.inv (h : Reachable c gen s) : Inv c gen s := by
   induction h with
   | init => exact Inv.init c gen
-  | step e _ ih => exact ih.step hdet e
+  | step e _ ih => exact ih.step e
 
 /--
 The consumer holds each page exactly once, in order, whatever the interleaving of retries,
@@ -409,7 +411,7 @@ replays, stale fetches, attempt switches, spills, and losses.
 -/
 theorem exactly_once_in_order (hdet : Det gen) (h : Reachable c gen s) :
     s.received = (List.range s.next).map (gen 0) :=
-  (h.inv hdet).prefix_
+  h.inv.prefix_ hdet
 
 /-- A consumer at the last token holds every page, as any one attempt produces them. -/
 theorem complete (hdet : Det gen) (h : Reachable c gen s) (hn : s.next = c.pages) (a : Nat) :
@@ -421,14 +423,14 @@ theorem complete (hdet : Det gen) (h : Reachable c gen s) (hn : s.next = c.pages
 
 /--
 No page is lost to spilling or acks: an alive attempt can serve every page it produced and has not
-released, and under `local` and `durable` every page it produced, also after it is lost under
-`durable`.
+released, and under `local` and `durable` every page it produced; under `durable` the object store
+keeps them after a loss, for the committed attempt's output.
 -/
-theorem no_page_lost (hdet : Det gen) (h : Reachable c gen s) (x : Attempt) (hx : x ∈ s.attempts) :
+theorem no_page_lost (h : Reachable c gen s) (x : Attempt) (hx : x ∈ s.attempts) :
     (x.alive = true → ∀ v, x.released ≤ v → v < x.produced → x.readable v = true) ∧
     (c.level ≠ .volatile → x.alive = true ∨ c.level = .durable →
       ∀ v < x.produced, x.readable v = true) := by
-  have hax := (h.inv hdet).attempts x hx
+  have hax := h.inv.attempts x hx
   constructor
   · intro ha v hr hv
     rcases hax.tiers ha v hr hv with q | q <;> simp [Attempt.readable, q]
@@ -436,9 +438,9 @@ theorem no_page_lost (hdet : Det gen) (h : Reachable c gen s) (x : Attempt) (hx 
     simp [Attempt.readable, (hax.writeBehind hl).2 hs v hv]
 
 /-- Under `local` and `durable`, no fetch answers *gone*: a lost consumer always replays. -/
-theorem never_gone (hdet : Det gen) (hl : c.level ≠ .volatile) (h : Reachable c gen s)
+theorem never_gone (hl : c.level ≠ .volatile) (h : Reachable c gen s)
     (e : Event) : (e.apply c gen s).1 ≠ .gone := by
-  have hinv := h.inv hdet
+  have hinv := h.inv
   unfold Event.apply
   split
   · simp
@@ -466,11 +468,11 @@ theorem never_gone (hdet : Det gen) (hl : c.level ≠ .volatile) (h : Reachable 
     | _ => simp
 
 /-- A fetch at the consumer's token from an attempt that has that page advances the consumer. -/
-theorem fetch_progress (hdet : Det gen) (h : Reachable c gen s) (hf : s.failed = false)
+theorem fetch_progress (h : Reachable c gen s) (hf : s.failed = false)
     {a : Nat} {x : Attempt} (hx : s.attempts[a]? = some x) (ha : x.alive = true)
     (hn : s.next < x.produced) (hr : x.released ≤ s.next) (hb : 0 < c.batch) :
     s.next < ((Event.fetch a s.next).step c gen s).next := by
-  have hinv := h.inv hdet
+  have hinv := h.inv
   have hax := (hinv.attempts x (List.mem_of_getElem? hx)).ack s.next
   have halive : (x.ack c s.next).alive = true := by
     unfold Attempt.ack; simp only [ha, ite_true]; split <;> rfl
@@ -535,8 +537,8 @@ theorem marker_stable {a : Nat} (e : Event) (hm : s.marker = some a) :
     | _ => exact hm
 
 /-- The committed attempt produced every page, so its output is the task's whole output. -/
-theorem committed_finished (hdet : Det gen) (h : Reachable c gen s) {a : Nat}
+theorem committed_finished (h : Reachable c gen s) {a : Nat}
     (hm : s.marker = some a) : ∃ x, s.attempts[a]? = some x ∧ x.produced = c.pages :=
-  (h.inv hdet).marker a hm
+  h.inv.marker a hm
 
 end Wvlet.Exchange

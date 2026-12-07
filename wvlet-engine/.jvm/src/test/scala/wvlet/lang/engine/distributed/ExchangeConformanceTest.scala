@@ -106,6 +106,17 @@ class ExchangeConformanceTest extends UniTest:
   test("exchange edges follow the model") {
     val walks = arr(fixture("walks")).map(obj)
     walks.size shouldBe 66
+    val kinds =
+      walks
+        .groupBy(_.str("level"))
+        .view
+        .mapValues(
+          _.flatMap(w => arr(w("steps")).map(s => obj(obj(s)("response")).str("kind"))).toSet
+        )
+        .toMap
+    kinds("none") shouldBe Set("none", "pages", "gone", "unknown", "commit")
+    kinds("local") shouldBe Set("none", "pages", "unknown", "commit")
+    kinds("durable") shouldBe Set("none", "pages", "unknown", "commit")
     walks.foreach { w =>
       val edge = Edge(Level.of(w.str("level")), w.int("pages"), w.int("cap"), w.int("batch"))
       arr(w("steps"))

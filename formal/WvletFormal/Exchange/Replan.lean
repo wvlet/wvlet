@@ -8,9 +8,9 @@ has read nothing.
 
 - `one_consumer`: every bucket is read by one consumer only, whatever moves and re-plans happen;
   with `exactly_once_in_order` per (producer task, bucket) edge, each row reaches the stage once.
-- `each_bucket_once`: any assignment into `k` consumers gives each bucket to exactly one of them,
-  so the stage's output, the union of its consumers', doesn't depend on the assignment a re-plan
-  picks.
+- `each_bucket_once`: a bucket whose consumer is below `k` is in exactly one of the bucket lists of
+  consumers `0 .. k - 1`, whatever assignment a re-plan picked.
+- Splitting a hot bucket by producer task is not modeled: here a bucket has one consumer.
 - `unguarded_move_duplicates`: moving a bucket after a consumer read it makes two consumers read it.
 -/
 namespace Wvlet.Exchange.Replan
@@ -25,7 +25,7 @@ structure Stage where
 inductive Op where
   /-- The bucket's consumer fetches a page of it. -/
   | read (b : Nat)
-  /-- Move a bucket to another consumer: to an idle worker, or to coalesce or split. -/
+  /-- Move a bucket to another consumer: to an idle worker, or to coalesce. -/
   | move (b c : Nat)
   /-- Re-plan the whole stage with a new assignment. -/
   | replan (assign : List Nat)
@@ -106,7 +106,7 @@ theorem filter_range_ge (v k : Nat) (h : k ≤ v) :
     rw [List.range_succ, List.filter_append, ih (by omega)]
     simp; omega
 
-/-- Any assignment into `k` consumers gives each bucket to exactly one of them. -/
+/-- A bucket assigned below `k` is in exactly one of the bucket lists of consumers `0 .. k - 1`. -/
 theorem each_bucket_once (assign : List Nat) (k b : Nat) (h : assign.getD b 0 < k) :
     ((List.range k).filter (fun c => decide (assign.getD b 0 = c))).length = 1 := by
   generalize assign.getD b 0 = v at h

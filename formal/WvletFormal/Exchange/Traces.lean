@@ -78,7 +78,7 @@ def pick (s : Sys) (r : Nat) : Event :=
     | 6 => .spill a
     | 7 => .lose a
     | 8 | 9 | 10 | 11 => .fetch a s.next
-    | 12 => .fetch a (s.next - (r / 64) % 2)
+    | 12 => .fetch a (if (r / 64) % 3 = 0 then s.next + 1 else s.next - (r / 64) % 2)
     | 13 => .loseConsumer
     | _ => .commit a
 
@@ -128,7 +128,7 @@ def pickOp (r : Nat) : Op :=
   match r % 8 with
   | 0 | 1 | 2 => .read ((r / 8) % 5)
   | 3 | 4 | 5 => .move ((r / 8) % 5) ((r / 64) % 3)
-  | _ => .replan ((List.range 4).map fun i => (r / (8 * (i + 1))) % 3)
+  | _ => .replan ((List.range (if (r / 512) % 4 = 0 then 3 else 4)).map fun i => (r / (8 * (i + 1))) % 3)
 
 open Replan in
 def replanTrace (seed : Nat) : String :=
