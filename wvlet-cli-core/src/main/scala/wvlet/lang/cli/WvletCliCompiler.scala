@@ -43,8 +43,6 @@ class WvletCliCompiler(opt: WvletCliCompileOption, profile: Profile) extends Log
       Compiler.parseOnly(options)
     else
       val compiler = Compiler(options)
-      // Without DuckDB (Native without libduckdb, Node.js), the engine types data files from
-      // Parquet footers and CSV values
       if WvletEngineSession.isInProcess(engine) then
         WvletEngineSession.typeFilesWithEngine(compiler, opt.workFolder)
       compiler
