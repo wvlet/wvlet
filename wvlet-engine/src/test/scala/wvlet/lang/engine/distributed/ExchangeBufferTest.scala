@@ -27,6 +27,8 @@ class MemorySpool extends ExchangeSpool:
   def bytesWritten                             = pages.iterator.map(_.length.toLong).sum
   def flush(): Unit                            = flushes += 1
   def delete(): Unit                           = deleted = true
+  var index: SpoolIndex                        = null
+  def writeIndex(i: SpoolIndex): Unit          = index = i
   def write(page: ExchangePage): SpoolLocation = synchronized {
     pages += page.bytes.clone()
     SpoolLocation(0, pages.size - 1, page.size)

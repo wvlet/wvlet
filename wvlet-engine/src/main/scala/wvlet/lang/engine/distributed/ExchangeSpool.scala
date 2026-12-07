@@ -44,5 +44,8 @@ trait ExchangeSpool:
   /** Make every appended page durable (flush a file, upload a pending segment) */
   def flush(): Unit
 
+  /** Flush, then write the bucket offset index of a finished attempt next to its pages */
+  def writeIndex(index: SpoolIndex): Unit
+
   /** Delete the spool's data. Idempotent */
   def delete(): Unit
