@@ -246,7 +246,7 @@ import database 'gs://my-bucket/warehouse/events' as events
 - `s3://`, `gs://`, and `az://<container>/<path>` work, with every feature of a local database: versions, branches, `transaction` blocks, `check`, `expire`, and `rewrite_files`. Concurrent writers from any number of processes commit safely; each commit is one conditional write.
 - Credentials never go in a query. On S3, `profile` names an AWS profile in `~/.aws/config` (SSO profiles too); without it, the AWS environment and default profile are used. `region`, `endpoint` (an S3-compatible service such as MinIO or R2), and `path_style: true` set how to reach the bucket. GCS and Azure use their default credentials (Application Default Credentials, and the Azure environment).
 - A commit on S3 takes a few tens of milliseconds, so prefer fewer, larger writes, or group them in a `transaction` block; many concurrent writers share commits and reach thousands of commits per second.
-- `wvlet catalog check`, `expire`, `remove-orphans`, `compact-catalog`, and `rewrite-files` take the URI too (`wvlet catalog check s3://my-bucket/warehouse/prod`), with the AWS environment's credentials (`AWS_PROFILE`).
+- `wvlet catalog check`, `expire`, `remove-orphans`, `compact-catalog`, `rewrite-files`, and `export-iceberg` take the URI too, and `--profile` names the AWS profile as `profile` does (`wvlet catalog check s3://my-bucket/warehouse/prod --profile analytics`); without it, they use the AWS environment's credentials (`AWS_PROFILE`).
 - A `wvlet server` opens only databases under its `--allow-remote` prefixes, with its own S3 settings: it refuses `profile`, `region`, `endpoint`, and `path_style` in a query.
 
 ## Which engine runs what

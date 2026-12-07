@@ -2,6 +2,10 @@ package wvlet.lang.cli
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
+import wvlet.lang.engine.catalog.lstore.DatabaseStoreOptions
+import wvlet.lang.engine.catalog.lstore.LogDatabases
+import wvlet.lang.engine.catalog.lstore.LogWarehouse
+import wvlet.lang.lstore.MemoryObjectStore
 import wvlet.uni.io.IO
 import wvlet.uni.io.IOPath
 import wvlet.uni.io.ListOptions
@@ -73,6 +77,20 @@ class WvletCatalogCompactTest extends UniTest:
     runCli("catalog", "export-iceberg", db, "orders", "--at", "1") shouldContain
       "Exported orders at version 1"
     runCli("run", s"from '${db}/iceberg/orders'") shouldContain "1"
+  }
+
+  test("should open an s3:// database with --profile, and refuse it for a local folder") {
+    LogDatabases.setStore("s3://cli-profile", MemoryObjectStore())
+    val db = "s3://cli-profile/warehouse/prod"
+    LogWarehouse.create(db, DatabaseStoreOptions.default.withProfile("analytics"))
+    runCli("catalog", "check", "--profile", "analytics", db) shouldContain "OK"
+    runCli("catalog", "expire", db, "--profile", "analytics") shouldContain s"Expired ${db}"
+    val local = newDatabase()
+    runCli("run", s"create database '${local}' as d\nfrom [[1]] as t(id)\nsave to d.main.orders")
+    val e = intercept[WvletLangException] {
+      WvletCatalogCompactCommand.compact(local, WvletCatalogCompactCommand.options(Some("p")))
+    }
+    e.getMessage shouldContain "takes no store options"
   }
 
   test("should check a database, and fail when a data file is truncated") {
