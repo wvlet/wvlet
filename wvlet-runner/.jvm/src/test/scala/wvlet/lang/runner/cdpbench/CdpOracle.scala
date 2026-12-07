@@ -121,6 +121,9 @@ class CdpOracle(val run: CdpRun) extends AutoCloseable:
     columns.map((name, cols) => s"from ${name}\nselect ${cols.mkString(", ")}").mkString("\n;\n")
   ).map(sql => rows(sql).sortBy(_.mkString("\u0000")))
 
+  /** The rows of a Wvlet query over the oracle's tables, each value as text */
+  def query(wv: String): Seq[Seq[String]] = rows(compile(wv).last)
+
   override def close(): Unit = conn.close()
 
 end CdpOracle

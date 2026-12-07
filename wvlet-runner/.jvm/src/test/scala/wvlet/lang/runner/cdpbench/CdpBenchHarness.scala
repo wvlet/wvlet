@@ -66,7 +66,8 @@ case class CdpEpoch(epoch: Int, prevCutoff: Long, cutoff: Long)
   * the database's 7 days). `journeyDefs` gives the journeys strategy `B`'s tick evaluates (default:
   * the reminder and recovery journeys as definitions). `simCadences` are the tick cadences, in
   * epochs, at which the journey simulation runs `B`'s definitions on branches of its database.
-  * `activityCap` is the number of ranks the activities table keeps per profile. Every value is
+  * `activityCap` is the number of ranks the activities table keeps per profile. `segmentWindow` is
+  * the time-window semantics of `B`'s segment queries (see [[CdpSegmentQueries]]). Every value is
   * recorded with the run's metrics.
   */
 case class CdpRun(
@@ -90,7 +91,8 @@ case class CdpRun(
     activityCap: Int = CdpRun.defaultActivityCap,
     keyPriority: Seq[String] = CdpRun.defaultKeyPriority,
     mergeIterations: Int = CdpRun.defaultMergeIterations,
-    fixpointPasses: Int = CdpRun.defaultFixpointPasses
+    fixpointPasses: Int = CdpRun.defaultFixpointPasses,
+    segmentWindow: String = "cutoff"
 ):
   /** The clock: epoch `b` seals the arrivals in (origin + (b-1) interval, origin + b interval] */
   def clock: Seq[CdpEpoch] =
@@ -110,6 +112,7 @@ case class CdpRun(
   def withAudiences(n: Int): CdpRun              = copy(audiences = n)
   def withMergePolicy(p: String): CdpRun         = copy(mergePolicy = p)
   def withActivityCap(n: Int): CdpRun            = copy(activityCap = n)
+  def withSegmentWindow(m: String): CdpRun       = copy(segmentWindow = m)
   def withKeyPriority(keys: Seq[String]): CdpRun =
     // Extraction joins every identifier to its key's priority, so a missing key type would drop
     // its identifiers from the graph
@@ -269,6 +272,12 @@ object CdpStrategy:
   private val eventParams = Seq("epoch", "prev_cutoff", "cutoff")
   private val assemble    = call("cdp_profiles_assemble", "merge_policy")
 
+  /**
+    * Not a flow: one generated query per audience ([[CdpSegmentQueries]]) saves the members to
+    * `audience_evaluated`, as a production segmentation job runs each segment's query
+    */
+  val segments: CdpFlowCall = CdpFlowCall("segment_queries")
+
   /** Records the epoch's erasures; every strategy runs it first */
   val erasure: CdpFlowCall = call("cdp_erasure", "prev_cutoff", "cutoff")
   private val evaluate     = call("cdp_audiences_evaluate", "cutoff")
@@ -390,17 +399,19 @@ object CdpStrategy:
     * costed against. Unification stops after `merge_iterations` passes even when the graph hasn't
     * converged, the audience build rebuilds the profiles, every behavior table, and the activities
     * in every run, and the journey step is the tick over journey definitions; the other jobs run
-    * `L0`'s flows until their tracks give them a production shape. Compared with `L0` after every
-    * epoch, its differences are reported findings, not failures
+    * `L0`'s flows until their tracks give them a production shape. Segmentation runs one generated
+    * query per audience ([[segments]]). Compared with `L0` after every epoch, its differences are
+    * reported findings, not failures
     */
   val B: CdpStrategy = L0.copy(
     name = "B",
     level = "B",
     description =
       "production shape: unification capped at merge_iterations passes, full audience build, " +
-        "and journey tick over definitions",
+        "a query per segment, and journey tick over definitions",
     identity = unify("merge_iterations"),
     converges = false,
+    audiences = Seq(segments, call("cdp_audiences_full", "epoch")),
     journeyTick = true
   )
 
@@ -813,6 +824,7 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
               .mergePolicies
               .mkString(", ")}"
         )
+    CdpSegmentQueries.validateMode(run.segmentWindow)
     val clockFile = Paths.get(s"${dbPath}-clock.csv").toAbsolutePath
     Files.writeString(
       clockFile,
@@ -977,6 +989,8 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
     flows
       .map { f =>
         f.repeat match
+          case None if f == CdpStrategy.segments =>
+            CdpSegmentQueries.evaluateStatements(audienceRules, e.cutoff, run.segmentWindow)
           case None =>
             flowSucceeds(f.bind(values))
           case Some(cap) =>
@@ -1572,6 +1586,7 @@ object CdpBenchArm:
           run.audienceRules.map(CdpAudienceRules.names(_).size).getOrElse(run.audiences),
         "merge_policy"       -> run.mergePolicy,
         "activity_cap"       -> run.activityCap,
+        "segment_window"     -> run.segmentWindow,
         "retention_versions" -> run.retentionVersions.fold("default")(_.toString),
         "reference"          -> CdpStrategy.reference.name,
         "strategies"         -> strategies.map(_.name).mkString(","),
