@@ -33,7 +33,8 @@ Lane: Standard, inside row U2 of the re-anchor plan, which the user approved wit
 ### U2b: `B`'s high-water-mark runs
 
 - `B` runs a full refresh at epoch 1 and in any epoch with an erasure, and an incremental run otherwise.
-- An incremental run extracts edges only from CRM records and accepted events after `B`'s saved mark (`unify_marks(epoch, mark_sec)`), adds them to the previous graph, and runs at most `merge_iterations_incremental` passes (default 2).
+- An incremental run extracts edges only from the accepted events that arrived after `B`'s saved mark (`unify_marks(epoch, since_sec, mark_sec, source_rows)`), adds them to the previous graph, and runs at most `merge_iterations_incremental` passes (default 2). The CRM is loaded once at init, so only a full run reads it.
+- The extraction decides the mode from data (the last mark and the epoch's `batch_erasures`), since the erasures are computed in the same prep transaction; `cdp_unify_extract(epoch, incremental)` is one Flow for both modes, so `L0` and `B` share the ranking.
 - The extraction reads only the rows after the mark, which is the cost difference measured against `L0`'s full extraction.
 - Findings: per epoch, rows read by the extraction, passes, and unconverged edges against `L0`.
 

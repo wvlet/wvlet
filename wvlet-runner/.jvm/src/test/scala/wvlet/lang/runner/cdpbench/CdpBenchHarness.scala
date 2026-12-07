@@ -91,6 +91,7 @@ case class CdpRun(
     activityCap: Int = CdpRun.defaultActivityCap,
     keyPriority: Seq[String] = CdpRun.defaultKeyPriority,
     mergeIterations: Int = CdpRun.defaultMergeIterations,
+    mergeIterationsIncremental: Int = CdpRun.defaultMergeIterationsIncremental,
     fixpointPasses: Int = CdpRun.defaultFixpointPasses,
     segmentWindow: String = "cutoff"
 ):
@@ -122,8 +123,9 @@ case class CdpRun(
     )
     copy(keyPriority = keys)
 
-  def withMergeIterations(n: Int): CdpRun = copy(mergeIterations = n)
-  def withFixpointPasses(n: Int): CdpRun  = copy(fixpointPasses = n)
+  def withMergeIterations(n: Int): CdpRun            = copy(mergeIterations = n)
+  def withMergeIterationsIncremental(n: Int): CdpRun = copy(mergeIterationsIncremental = n)
+  def withFixpointPasses(n: Int): CdpRun             = copy(fixpointPasses = n)
 
   /** A Wvlet statement that saves the key priority to `cdp.main.unify_keys` (1 leads first) */
   def keyPriorityStatement: String =
@@ -157,17 +159,18 @@ case class CdpRun(
     * and the policy parameters. Init runs with epoch 0, whose cutoffs are the origin
     */
   def values(e: CdpEpoch): Map[String, Any] = Map(
-    "epoch"            -> e.epoch,
-    "prev_cutoff"      -> e.prevCutoff,
-    "cutoff"           -> e.cutoff,
-    "window_sec"       -> windowSec,
-    "wait_sec"         -> waitSec,
-    "cap_sec"          -> capSec,
-    "cap_count"        -> capCount,
-    "merge_policy"     -> s"'${mergePolicy}'",
-    "activity_cap"     -> activityCap,
-    "merge_iterations" -> mergeIterations,
-    "fixpoint_passes"  -> fixpointPasses
+    "epoch"                        -> e.epoch,
+    "prev_cutoff"                  -> e.prevCutoff,
+    "cutoff"                       -> e.cutoff,
+    "window_sec"                   -> windowSec,
+    "wait_sec"                     -> waitSec,
+    "cap_sec"                      -> capSec,
+    "cap_count"                    -> capCount,
+    "merge_policy"                 -> s"'${mergePolicy}'",
+    "activity_cap"                 -> activityCap,
+    "merge_iterations"             -> mergeIterations,
+    "merge_iterations_incremental" -> mergeIterationsIncremental,
+    "fixpoint_passes"              -> fixpointPasses
   )
 
 end CdpRun
@@ -188,6 +191,9 @@ object CdpRun:
   /** The baseline's unification pass cap */
   val defaultMergeIterations: Int = 3
 
+  /** Unification passes of `B`'s incremental runs, as production caps them */
+  val defaultMergeIterationsIncremental: Int = 2
+
   /** The reference's bound on unification passes; reaching it fails the convergence audit */
   val defaultFixpointPasses: Int = 64
 
@@ -195,19 +201,29 @@ object CdpRun:
   * One flow a strategy runs, and the run values it takes as arguments, by parameter name: `epoch`,
   * `prev_cutoff`, `cutoff`, and the policy parameters of [[CdpRun.values]]. A flow with `repeat` is
   * a unification pass, run up to the run value it names (passes `1, 2, …`) and stopped after a pass
-  * that added no edge
+  * that added no edge, or, with `incrementalRepeat`, after as many passes as that run value names
+  * when the epoch's extraction was incremental (`unify_marks`)
   */
-case class CdpFlowCall(name: String, params: Seq[String] = Nil, repeat: Option[String] = None):
-  /** The call with its arguments bound from `values` */
+case class CdpFlowCall(
+    name: String,
+    params: Seq[String] = Nil,
+    repeat: Option[String] = None,
+    args: Map[String, Any] = Map.empty,
+    incrementalRepeat: Option[String] = None
+):
+  /** The call with its arguments bound from `args`, then `values` */
   def bind(values: Map[String, Any]): String =
     if params.isEmpty then
       name
     else
       params
         .map { p =>
-          val v = values.getOrElse(
+          val v = args.getOrElse(
             p,
-            throw StatusCode.INVALID_ARGUMENT.newException(s"${name} takes unknown value ${p}")
+            values.getOrElse(
+              p,
+              throw StatusCode.INVALID_ARGUMENT.newException(s"${name} takes unknown value ${p}")
+            )
           )
           s"${p} = ${v}"
         }
@@ -286,11 +302,15 @@ object CdpStrategy:
   val erasure: CdpFlowCall = call("cdp_erasure", "prev_cutoff", "cutoff")
   private val evaluate     = call("cdp_audiences_evaluate", "cutoff")
 
-  /** Unification passes up to the run value `cap` */
-  private def passes(cap: String): CdpFlowCall = CdpFlowCall(
+  /**
+    * Unification passes up to the run value `cap`, or `incrementalCap` after an incremental
+    * extraction
+    */
+  private def passes(cap: String, incrementalCap: Option[String] = None): CdpFlowCall = CdpFlowCall(
     "cdp_unify_pass",
     Seq("epoch", "pass"),
-    Some(cap)
+    Some(cap),
+    incrementalRepeat = incrementalCap
   )
 
   /**
@@ -305,20 +325,31 @@ object CdpStrategy:
     call("cdp_unify_master")
   )
 
-  /** Unification of the whole graph: extract, passes up to `cap`, and the identity map */
-  private def unify(cap: String): Seq[CdpFlowCall] =
-    Seq(call("cdp_unify_extract"), passes(cap), call("cdp_unify_lookup")) ++ unifyOutputs
+  /**
+    * Extraction of the unification graph from every source row, or, when `incremental`, of the
+    * events after the last run's high-water mark into the previous graph
+    */
+  private def extract(incremental: Boolean): CdpFlowCall = CdpFlowCall(
+    "cdp_unify_extract",
+    Seq("epoch", "incremental"),
+    args = Map("incremental" -> incremental)
+  )
+
+  /**
+    * Unification of the whole graph: extract, passes up to `cap`, and the identity map. With
+    * `incrementalCap`, the extraction is incremental and its passes stop at that run value
+    */
+  private def unify(cap: String, incrementalCap: Option[String] = None): Seq[CdpFlowCall] =
+    Seq(extract(incrementalCap.isDefined), passes(cap, incrementalCap), call("cdp_unify_lookup")) ++
+      unifyOutputs
 
   /**
     * Unification of the whole graph with the connected-components operator: extract, one
     * `connected_components` step, the identity map, and the job's other outputs
     */
   private val unifyComponents: Seq[CdpFlowCall] =
-    Seq(
-      call("cdp_unify_extract"),
-      call("cdp_unify_components", "epoch"),
-      call("cdp_unify_lookup")
-    ) ++ unifyOutputs
+    Seq(extract(false), call("cdp_unify_components", "epoch"), call("cdp_unify_lookup")) ++
+      unifyOutputs
 
   /**
     * Profiles and every behavior table rebuilt for every component, then every profile's activities
@@ -411,20 +442,22 @@ object CdpStrategy:
 
   /**
     * The baseline: each job in the production shape, limits included, that the `L*` candidates are
-    * costed against. Unification stops after `merge_iterations` passes even when the graph hasn't
-    * converged, the audience build rebuilds the profiles, every behavior table, and the activities
-    * in every run, and the journey step is the tick over journey definitions; the other jobs run
-    * `L0`'s flows until their tracks give them a production shape. Segmentation runs one generated
-    * query per audience ([[segments]]). Compared with `L0` after every epoch, its differences are
-    * reported findings, not failures
+    * costed against. Unification runs in full at the first epoch and after an erasure, and
+    * otherwise extracts only the events after its high-water mark into the previous graph; it stops
+    * after `merge_iterations` passes (`merge_iterations_incremental` after an incremental
+    * extraction) even when the graph hasn't converged. The audience build rebuilds the profiles,
+    * every behavior table, and the activities in every run, and the journey step is the tick over
+    * journey definitions; the other jobs run `L0`'s flows until their tracks give them a production
+    * shape. Segmentation runs one generated query per audience ([[segments]]). Compared with `L0`
+    * after every epoch, its differences are reported findings, not failures
     */
   val B: CdpStrategy = L0.copy(
     name = "B",
     level = "B",
     description =
-      "production shape: unification capped at merge_iterations passes, full audience build, " +
-        "a query per segment, and journey tick over definitions",
-    identity = unify("merge_iterations"),
+      "production shape: high-water-mark unification capped at merge_iterations passes, " +
+        "full audience build, a query per segment, and journey tick over definitions",
+    identity = unify("merge_iterations", Some("merge_iterations_incremental")),
     converges = false,
     audiences = Seq(segments, call("cdp_audiences_full", "epoch")),
     journeyTick = true,
@@ -517,9 +550,10 @@ case class CdpStateMetric(
 
 /**
   * The unification job of one prepared epoch: identifiers and identity edges (each once),
-  * components with the largest and the 99th-percentile size, unification passes, the identifiers
-  * kept from the previous epoch whose canonical or persistent id changed, and the wall time of the
-  * unification flows against the whole prep step
+  * components with the largest and the 99th-percentile size, unification passes, whether the
+  * extraction was incremental and the source rows it read (CRM records and event pairs), the
+  * identifiers kept from the previous epoch whose canonical or persistent id changed, and the wall
+  * time of the unification flows against the whole prep step
   */
 case class CdpUnifyEpoch(
     vertices: Long = 0,
@@ -528,6 +562,8 @@ case class CdpUnifyEpoch(
     maxComponent: Long = 0,
     p99Component: Long = 0,
     passes: Long = 0,
+    incremental: Boolean = false,
+    sourceRows: Long = 0,
     canonicalChanged: Long = 0,
     persistentChanged: Long = 0,
     unifyMs: Long = 0,
@@ -796,6 +832,10 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
         |group by n
         |agg _.count as c
         |order by n""".stripMargin).map(r => (r(0).toString.toLong, r(1).toString.toLong))
+    val mark =
+      rows(s"""from cdp.main.unify_marks
+        |where epoch = ${e.epoch}
+        |select since_sec >= 0, source_rows""".stripMargin).headOption
     val components = sizes.map(_._2).sum
     val p99        = sizes
       .scanLeft((0L, 0L))((acc, s) => (s._1, acc._2 + s._2))
@@ -809,6 +849,8 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
       maxComponent = sizes.lastOption.map(_._1).getOrElse(0L),
       p99Component = p99,
       passes = count(s"from cdp.main.unify_passes\nwhere epoch = ${e.epoch}"),
+      incremental = mark.exists(_(0).toString.toBoolean),
+      sourceRows = mark.map(_(1).toString.toLong).getOrElse(0L),
       canonicalChanged = canonicalChanged,
       persistentChanged = persistentChanged,
       unifyMs =
@@ -1024,9 +1066,16 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
             flowSucceeds(f.bind(values))
           case Some(cap) =>
             val pass = flowSucceeds(f.bind(values + ("pass" -> "p"))).replace("\n", "\n    ")
+            val stop =
+              f.incrementalRepeat
+                .fold("u.updated_count = 0")(c =>
+                  s"""(u.updated_count = 0 or p >= ${values(c)} and u.epoch in (
+                     |      from cdp.main.unify_marks where since_sec >= 0 select epoch
+                     |    ))""".stripMargin
+                )
             s"""for p in range(1, ${values(cap)} + 1) until (
-               |    from cdp.main.unify_passes
-               |    where epoch = ${e.epoch} and pass = p and updated_count = 0
+               |    from cdp.main.unify_passes as u
+               |    where u.epoch = ${e.epoch} and u.pass = p and ${stop}
                |  ) {
                |    ${pass}
                |  }""".stripMargin
@@ -1737,15 +1786,16 @@ object CdpBenchArm:
         (
           "strategy\tepoch\tarrivals\taccepted\tevents\tdb_bytes\twarehouse_bytes\tdb_version\t" +
             "db_files\tunify_vertices\tunify_edges\tunify_components\tunify_max_component\t" +
-            "unify_p99_component\tunify_passes\tcanonical_changed\tpersistent_changed\t" +
-            "unify_ms\tprep_ms"
+            "unify_p99_component\tunify_passes\tunify_incremental\tunify_source_rows\t" +
+            "canonical_changed\tpersistent_changed\t" + "unify_ms\tprep_ms"
         ) +:
           states.map { m =>
             val u = m.unify
             s"${m.strategy}\t${m.epoch}\t${m.arrivals}\t${m.accepted}\t${m.events}\t${m
                 .dbBytes}\t${m.warehouseBytes}\t${m.dbVersion}\t${m.dbFiles}\t${u.vertices}\t${u
                 .edges}\t${u.components}\t${u.maxComponent}\t${u.p99Component}\t${u.passes}\t${u
-                .canonicalChanged}\t${u.persistentChanged}\t${u.unifyMs}\t${u.prepMs}"
+                .incremental}\t${u.sourceRows}\t${u.canonicalChanged}\t${u.persistentChanged}\t${u
+                .unifyMs}\t${u.prepMs}"
           }
       ).mkString("", "\n", "\n")
     )

@@ -958,7 +958,8 @@ class CdpBenchTest extends UniTest:
   test("cap unification passes in the baseline and report what the cap loses") {
     // Every epoch converges in one pass but epoch 5, where device a-c18f links c003 and c007:
     // pass 1 moves c007 under c003, pass 2 moves e:c007@example.com, and pass 3 adds nothing. A
-    // cap of 1 leaves e:c007@example.com on c:c007: one unconverged edge, one split person
+    // cap of 1 leaves e:c007@example.com on c:c007: one unconverged edge, one split person. B's
+    // epoch 5 is incremental, so it stops after pass 2, converged without knowing it
     withArm(newRunId("unify-l0"), CdpStrategy.L0) { ref =>
       withArm(newRunId("unify-b3"), CdpStrategy.B) { b3 =>
         withArm(newRunId("unify-b1"), CdpStrategy.B, tinyRun.withMergeIterations(1)) { b1 =>
@@ -989,8 +990,25 @@ class CdpBenchTest extends UniTest:
               else
                 Seq(Seq(epoch.toString, "1", "0"))
             }
-          passes(b3) shouldBe passes(ref)
+          passes(b3) shouldBe passes(ref).filterNot(_ == Seq("5", "3", "0"))
           passes(b1).filter(_.head == "5") shouldBe Seq(Seq("5", "1", "1"))
+          // B refreshes in full at epoch 1 and at epoch 6, which erases c003; epochs 2-5 read
+          // only the event pairs that arrived after the last mark
+          def marks(a: CdpBenchArm): Seq[Seq[String]] = text(a.rows("""from cdp.main.unify_marks
+              |where epoch > 0
+              |select epoch, since_sec >= 0 as incremental, source_rows
+              |order by epoch""".stripMargin))
+          marks(b3).map(_.take(2)) shouldBe
+            (1 to 6).map(epoch => Seq(epoch.toString, (epoch != 1 && epoch != 6).toString))
+          marks(ref).map(_(1)).distinct shouldBe Seq("false")
+          marks(b3)
+            .zip(marks(ref))
+            .foreach { (b, r) =>
+              if b(1) == "true" then
+                b(2).toLong < r(2).toLong shouldBe true
+              else
+                b(2) shouldBe r(2)
+            }
         }
       }
     }
