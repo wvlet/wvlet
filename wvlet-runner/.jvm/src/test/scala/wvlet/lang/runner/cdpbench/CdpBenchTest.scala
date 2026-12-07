@@ -1445,13 +1445,16 @@ object CdpBenchTest:
 
   /** Every output a strategy must agree on with the reference after epoch `e`, by name */
   def outputs(a: CdpBenchArm, e: CdpEpoch): Seq[(String, Any)] =
-    behaviors.map(b => s"behavior_${b}" -> behavior(a, b)) ++ Seq("activities" -> activities(a)) ++
+    // In pipeline order, so the first table that differs is the closest to the cause
+    Seq(
+      "events"         -> events(a),
+      "identity_map"   -> identityMap(a),
+      "cart_window"    -> cartWindow(a),
+      "cart_customers" -> cartCustomers(a),
+      "profiles"       -> profiles(a)
+    ) ++ behaviors.map(b => s"behavior_${b}" -> behavior(a, b)) ++
       Seq(
-        "events"                      -> events(a),
-        "identity_map"                -> identityMap(a),
-        "cart_window"                 -> cartWindow(a),
-        "cart_customers"              -> cartCustomers(a),
-        "profiles"                    -> profiles(a),
+        "activities"                  -> activities(a),
         "profile_attributes_computed" -> attributesComputed(a),
         "audience_members"            -> audienceMembers(a),
         "audience_changes"            -> audienceChanges(a),
