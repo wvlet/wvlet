@@ -102,6 +102,21 @@ class TypeClassMappingSqlTest extends UniTest:
     sql(q) shouldContain "started_at < ended_at"
   }
 
+  test("should parse a qualified mapping name and match the table by its parts") {
+    val q =
+      """extend t as edge[long] = {
+        |  def edge_src = b
+        |  def edge_dst = a
+        |}
+        |extend s.t as edge[long] = {
+        |  def edge_src = a
+        |  def edge_dst = b
+        |}
+        |val t(a, b) = [[1, 2], [2, 3]]
+        |from t connected_components""".stripMargin
+    sql(q) shouldBe sql("val t(a, b) = [[1, 2], [2, 3]]\nfrom t connected_components(b, a)")
+  }
+
   test("should end a cast's mapping at select") {
     val e = error(s"${link}${edges}\ncast as link\nselect a, b\nconnected_components")
     e.statusCode shouldBe StatusCode.INVALID_ARGUMENT

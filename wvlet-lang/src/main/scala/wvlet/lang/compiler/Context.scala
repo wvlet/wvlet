@@ -33,6 +33,9 @@ import wvlet.uni.log.LogSupport
 import java.util.concurrent.ConcurrentHashMap
 import scala.jdk.CollectionConverters.*
 
+/** An `extend` mapping and the compilation unit that defines it */
+case class TypeClassMapping(definition: ExtendDef, unit: CompilationUnit)
+
 /**
   * GlobalContext is a shared context for all compilation units in the same compilation run.
   *
@@ -41,9 +44,6 @@ import scala.jdk.CollectionConverters.*
   * @param sourceFolders
   * @param workingFolder
   */
-/** An `extend` mapping and the compilation unit that defines it */
-case class TypeClassMapping(definition: ExtendDef, unit: CompilationUnit)
-
 case class GlobalContext(compilerOptions: CompilerOptions):
   // Used for specifying a context file to lookup queries, types, and models
   private var contextUnit: Option[CompilationUnit] = None

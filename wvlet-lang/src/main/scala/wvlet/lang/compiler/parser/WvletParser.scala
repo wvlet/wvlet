@@ -1312,21 +1312,17 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
     end match
   }
 
-  /**
-    * Parse a trait definition — a method interface attached to a type (#2001):
-    * {{{
-    *   trait <name> [in <dialect>] [extends <type>] = { <def members> }
-    * }}}
-    * Traits share the TypeDef machinery (isTrait = true), so same-name definitions merge per
-    * dialect exactly like `type` definitions do. A trait never describes storage: column fields are
-    * rejected, and `in` accepts only single-part dialect scopes, never `<catalog>.<schema>` table
-    * bindings. `trait` is a soft keyword, matched only at statement head.
-    */
   /** `extend <name> as ...`: `extend` is a soft keyword, a plain identifier elsewhere */
   private def isExtendHead: Boolean =
-    val la = scanner.peekAhead(3)
-    la.headOption.exists(_.str == "extend") && la.lift(1).exists(_.token.isIdentifier) &&
-    la.lift(2).exists(_.token == WvletToken.AS)
+    val la = scanner.peekAhead(10)
+    // The name may be qualified: extend s.jobs as ...
+    var i = 1
+    while la.lift(i).exists(_.token.isIdentifier) &&
+      la.lift(i + 1).exists(_.token == WvletToken.DOT)
+    do
+      i += 2
+    la.headOption.exists(_.str == "extend") && la.lift(i).exists(_.token.isIdentifier) &&
+    la.lift(i + 1).exists(_.token == WvletToken.AS)
 
   /**
     * {{{
@@ -1372,6 +1368,16 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
     ExtendDef(name, traitName, typeArg, defs, spanFrom(t))
   }
 
+  /**
+    * Parse a trait definition — a method interface attached to a type (#2001):
+    * {{{
+    *   trait <name> [in <dialect>] [extends <type>] = { <def members> }
+    * }}}
+    * Traits share the TypeDef machinery (isTrait = true), so same-name definitions merge per
+    * dialect exactly like `type` definitions do. A trait never describes storage: column fields are
+    * rejected, and `in` accepts only single-part dialect scopes, never `<catalog>.<schema>` table
+    * bindings. `trait` is a soft keyword, matched only at statement head.
+    */
   def traitDef(): TypeDef = node {
     val t       = consume(WvletToken.IDENTIFIER) // the `trait` soft keyword
     val name    = Name.typeName(identifier().leafName)

@@ -59,7 +59,8 @@ object TypeClasses:
     name match
       case ConnectedComponents.name =>
         Some(edge)
-      case "interval_depth" | "interval_merge" =>
+      case n if BuiltinPartialQueries.names.contains(n) =>
+        // Every built-in partial query takes (interval_start, interval_end)
         Some(interval)
       case _ =>
         None
@@ -113,6 +114,12 @@ object TypeClasses:
 
   end register
 
+  /** Drop the mappings of a previous compilation of this unit, e.g., after an edit */
+  def forget(unit: CompilationUnit)(using ctx: Context): Unit = ctx
+    .global
+    .typeClassMappings
+    .filterInPlace((_, m) => m.unit ne unit)
+
   private def key(name: NameExpr): String = name.fullName.toLowerCase
 
   /** The mappings declared with the given name, for any type class */
@@ -136,13 +143,16 @@ object TypeClasses:
     // `extend jobs` and `extend s.jobs` both match the table s.jobs
     def byName(nameParts: List[String]): Option[TypeClassMapping] =
       val parts = nameParts.map(_.toLowerCase)
+      // The most qualified match wins: extend s.jobs over extend jobs
       ctx
         .global
         .typeClassMappings
-        .collectFirst {
+        .collect {
           case ((n, t), m) if t == tc.name && parts.endsWith(n.split("\\.").toList) =>
-            m
+            n.split("\\.").length -> m
         }
+        .maxByOption(_._1)
+        .map(_._2)
 
     def loop(r: Relation): Option[TypeClassMapping] =
       r match
