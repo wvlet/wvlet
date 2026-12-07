@@ -155,7 +155,7 @@ where active = true
 save as view active_users
 
 from users
-where last_login < current_date() - '1 year':interval
+where last_login < current_date() - '1 year':duration
 update status = 'dormant', updated_at = now()
 ```
 

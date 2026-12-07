@@ -860,8 +860,14 @@ case class LongLiteral(value: Long, override val stringValue: String, span: Span
 case class GenericLiteral(literalType: DataType, value: Literal, span: Span)
     extends Literal
     with LeafExpression:
-  override def stringValue: String                = value.stringValue
-  override def sqlExpr                            = s"${literalType.typeName} ${value.sqlExpr}"
+  override def stringValue: String = value.stringValue
+  override def sqlExpr             =
+    literalType match
+      case DataType.DurationType =>
+        s"${DataType.DurationType.sqlExpr} ${value.sqlExpr}"
+      case _ =>
+        s"${literalType.typeName} ${value.sqlExpr}"
+
   override protected def structuralType: DataType = literalType
 
 case class BinaryLiteral(binary: String, span: Span) extends Literal with LeafExpression:

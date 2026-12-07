@@ -1290,7 +1290,7 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
           text(s.stringValue)
         case i: IntervalLiteral =>
           val s = StringLiteral.fromString(i.stringValue, i.span)
-          expr(s) + text(":interval")
+          expr(s) + text(":duration")
         case d: DurationLiteral =>
           text(d.stringValue)
         case g: GenericLiteral =>

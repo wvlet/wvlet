@@ -202,7 +202,7 @@ Since `table` and `trait` are kinds of type, a declaration can compose others wi
 
 ```wvlet
 type timestamped = { created_at: timestamp, updated_at: timestamp }
-trait auditable = { def is_recent: boolean = created_at > now() - interval '7 days' }
+trait auditable = { def is_recent: boolean = created_at > now() - '7 days':duration }
 
 table events extends timestamped, auditable = {
   id: int

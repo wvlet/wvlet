@@ -13,7 +13,6 @@
  */
 package wvlet.lang.engine.vector
 
-import wvlet.lang.compiler.Name
 import wvlet.lang.model.DataType
 
 /**
@@ -128,8 +127,8 @@ object PType:
   /** The type of unsigned 64-bit integers (UBIGINT) */
   val UInt64: Decimal = Decimal(20, 0)
 
-  /** The compiler's type of interval values: `interval`, with no fields */
-  val IntervalDataType: DataType = DataType.GenericType(Name.typeName("interval"))
+  /** The compiler's type of interval values */
+  val IntervalDataType: DataType = DataType.DurationType
 
   /** Map a compiler DataType to the engine's physical type */
   def fromDataType(dt: DataType): PType =
@@ -162,7 +161,7 @@ object PType:
         Null
       case n: DataType.NamedType =>
         fromDataType(n.dataType)
-      case other if other.typeName.name.equalsIgnoreCase("interval") =>
+      case DataType.DurationType =>
         IntervalT
       case _ =>
         AnyT

@@ -641,7 +641,7 @@ A stage can run on a different connector of the active profile with `in <connect
 ```sql
 flow daily = {
   -- Runs on the profile's default engine
-  stage extract = from td.www_access | where time > current_date - interval '1 day'
+  stage extract = from td.www_access | where time > current_date - '1 day':duration
 
   -- Runs on the local DuckDB connector
   stage report in local = from extract | select count(*) as pv

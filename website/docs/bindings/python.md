@@ -106,7 +106,7 @@ Models in Wvlet are like CTEs but more intuitive:
 sql = compile("""
 model ActiveUsers = {
   from users 
-  where last_login > current_date - interval '30' day
+  where last_login > current_date - '30 days':duration
   select user_id, email
 }
 
