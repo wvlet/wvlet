@@ -2307,7 +2307,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
           case WvletToken.COLON =>
             consume(WvletToken.COLON)
             val typeName = identifier()
-            Some(DataType.parse(typeName.fullName))
+            Some(DataTypeParser.parseWvlet(typeName.fullName))
           case _ =>
             None
       else

@@ -162,7 +162,7 @@ const sql = compiler.compile(`
 const sql = compiler.compile(`
   with recent_orders as (
     from orders
-    where created_at > current_date - interval '7 days'
+    where created_at > current_date - '7 days':duration
     select *
   )
   from recent_orders

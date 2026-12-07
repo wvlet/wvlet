@@ -23,12 +23,12 @@ test _.rows should be [
 -- Text to numbers in a unit. Text that is not of the kind gives NULL in the try_ form
 from [
   [1, '2.5GB'], [2, '10 kB'], [3, '-1.5MB'], [4, '1024'], [5, '1,234'], [6, '1.5M'], [7, '2.5h'],
-  [8, '10 ms'], [9, '1e3us'], [10, '59.995s'], [11, '9007199254740993'], [12, '5mb'], [13, ''], [14, null],
+  [8, '10 ms'], [9, '1e3us'], [10, '59.995s'], [11, '9007199254740993'], [12, '5mb'], [13, ''], [14, null], [15, '1e20s'],
 ] as texts(id, s)
 select
   id,
   s.try_to_data_size.to_bytes as bytes,
-  s.try_to_duration as secs,
+  s.try_to_duration.to_seconds as secs,
   s.try_to_duration.pretty as elapsed,
   s.try_to_count as cnt,
 order by id
@@ -48,6 +48,7 @@ test _.rows should be [
   [12, null, null, null, null],
   [13, null, null, null, null],
   [14, null, null, null, null],
+  [15, null, null, null, null],
 ]
 
 -- The strict forms, which fail on other text
@@ -66,7 +67,7 @@ test _.rows should be [
 -- A value keeps its unit in the next stage and after an aggregation
 from [['a', 1500], ['a', 3000], ['b', 500]] as events(k, n)
 select k, n, n.millis as elapsed
-where elapsed > 1
+where elapsed > 1.seconds
 select elapsed.pretty as shown, elapsed.to_millis as ms
 order by ms
 
@@ -76,9 +77,9 @@ test _.rows should be [
 ]
 
 from [[1500], [3000]] as ev(n)
-agg n.sum.millis.pretty as a, n.millis.sum.pretty as b, n.sum.bytes.pretty as c, n.sum.pretty_count as d
+agg n.sum.millis.pretty as a, n.millis.max.pretty as b, n.sum.bytes.pretty as c, n.sum.pretty_count as d
 
-test _.rows should be [['4.50s', '4.50s', '4.39kB', '4.50K']]
+test _.rows should be [['4.50s', '3.00s', '4.39kB', '4.50K']]
 
 from [['a', 1500], ['a', 3000], ['b', 500]] as ev(k, n)
 group by k

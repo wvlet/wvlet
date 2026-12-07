@@ -257,6 +257,8 @@ object DataType extends LogSupport:
             "double"
       case StringType =>
         "varchar"
+      case DurationType =>
+        DurationType.sqlExpr
       case other =>
         other.typeName.toString.toLowerCase
 
@@ -492,12 +494,6 @@ object DataType extends LogSupport:
 
     override def isResolved: Boolean = typeParams.forall(_.isResolved)
 
-  case class IntervalDayTimeType(from: String, to: String)
-      extends DataType(Name.typeName("interval"), Nil):
-    override def toString: String = s"interval from ${from} to ${to}"
-
-    override def isResolved: Boolean = true
-
   enum TimestampField:
     case TIME      extends TimestampField
     case TIMESTAMP extends TimestampField
@@ -536,6 +532,7 @@ object DataType extends LogSupport:
     StringType,
     JsonType,
     DateType,
+    DurationType,
     BinaryType
   )
 
@@ -588,10 +585,10 @@ object DataType extends LogSupport:
     primitiveTypeTable.map(_._1.name) ++ knownGenericTypeNames.map(_.name) ++
       // decimal and time are parsed with dedicated grammar rules, so they are not in the
       // primitive type table, but they must not be mistaken for type variables when they
-      // appear nested in type parameters, e.g., array(decimal(10,2)). record and interval
-      // have no dedicated grammar (they parse as GenericType), but recognizing the names
-      // keeps nested forms like array(record(int,string)) parseable
-      Set("array", "map", "row", "struct", "decimal", "time", "record", "interval")
+      // appear nested in type parameters, e.g., array(decimal(10,2)). record has no dedicated
+      // grammar (it parses as GenericType), but recognizing the name keeps nested forms like
+      // array(record(int,string)) parseable
+      Set("array", "map", "row", "struct", "decimal", "time", "record")
   ).toSet
 
   def isKnownTypeName(s: String): Boolean = knownTypeNames.contains(s)
@@ -669,7 +666,15 @@ object DataType extends LogSupport:
         case _ =>
           throw IllegalArgumentException(s"Invalid DecimalType parameters (${precision}, ${scale})")
 
-  case object JsonType   extends PrimitiveType("json")
+  case object JsonType extends PrimitiveType("json")
+
+  /**
+    * A length of time, such as `'7 days':duration`. SQL engines call it INTERVAL, so SQL type names
+    * `interval` map here and generated SQL renders it as `interval`
+    */
+  case object DurationType extends PrimitiveType("duration"):
+    override def sqlExpr: String = "interval"
+
   case object BinaryType extends PrimitiveType("binary")
 
   case class ArrayType(elemType: DataType) extends DataType(Name.typeName("array"), List(elemType)):

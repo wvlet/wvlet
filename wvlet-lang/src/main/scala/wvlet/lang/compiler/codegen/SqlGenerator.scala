@@ -838,7 +838,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
             case r: RenameColumnOp =>
               wl("rename", "column", expr(r.oldName), "to", expr(r.newName))
             case c: AlterColumnSetDataTypeOp =>
-              wl("alter", expr(c.column), "type", c.dataType.typeName.toString)
+              wl("alter", expr(c.column), "type", c.dataType.sqlExpr)
             case c: AlterColumnDropNotNullOp =>
               wl("alter", "column", expr(c.column), "drop", "not", "null")
             case c: AlterColumnSetDefaultOp =>

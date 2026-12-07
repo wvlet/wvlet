@@ -99,12 +99,12 @@ Each operator, its options, and expressions are in [references/syntax.md](refere
 
 - Aggregations: `_.count` (rows), `x.count` (not NULL), `x.sum`, `x.avg`, `x.min`, `x.max`, `x.count_distinct`,
   `x.max_by(y)`, `x.to_array`; SQL calls such as `sum(x)` and `count(*)` work too.
-- Units: `n.bytes.pretty` (`1.46MB`), `t.millis.pretty` (`1.50s`), `n.pretty_count` (`1.50M`); convert with `n.megabytes.to_gigabytes`; read text with `'2.5GB'.to_data_size.to_bytes`, `'2.5h'.to_duration.to_minutes`, `'1.5M'.to_count` (`try_to_*` gives NULL on other text). Calculate and aggregate before adding the unit: `x.sum.bytes.pretty`.
+- Units: `n.bytes.pretty` (`1.46MB`), `t.millis.pretty` (`1.50s`), `n.pretty_count` (`1.50M`); convert with `n.megabytes.to_gigabytes`; read text with `'2.5GB'.to_data_size.to_bytes`, `'2.5h'.to_duration.to_minutes`, `'1.5M'.to_count` (`try_to_*` gives NULL on other text). Calculate and aggregate before adding the unit: `x.sum.bytes.pretty`. Elapsed times are `duration` values (SQL's interval): compare them with durations (`t > 1.seconds`).
 - Ids: `uuid`, `uuidv7` (time-ordered), `nanoid(10)` (new per row); `uuidv7.to_base62` (22 characters) and `s.from_base62`; `s.to_uuid` for a string column. NanoId and Base62 run on the wvlet engine only.
 - Conditions: `in (...)`, `not in`, `between a and b`, `like`, `is null`, `is not null`,
   `and`, `or`, `not`, `exists { ... }`.
 - Values: `[1, 2]` (1-origin index `a[1]`), `{k: 1}`, `map {'a': 1}`, `'2026-01-01'::date`,
-  `'7 days':interval`, `s"id-${id}"`, `x -> x + 1`.
+  `'7 days':duration`, `s"id-${id}"`, `x -> x + 1`.
 - Window: `row_number() over (partition by k order by ts desc)`, frames `rows [,0]`.
 - Raw SQL escape hatch: `sql"..."` as an expression, `from sql"select ..."` as a relation,
   `from sql"..." in td` to send it to connector `td` of the profile.

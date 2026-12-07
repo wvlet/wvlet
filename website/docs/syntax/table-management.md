@@ -126,7 +126,7 @@ type timestamped = {
 }
 
 trait auditable = {
-  def is_recent: boolean = created_at > now() - interval '7 days'
+  def is_recent: boolean = created_at > now() - '7 days':duration
 }
 
 table events extends timestamped, auditable = {
@@ -301,7 +301,7 @@ The `update` operator follows the same pattern as `delete`: select the rows firs
 
 ```wvlet
 from users
-where last_login < current_date() - '1 year':interval
+where last_login < current_date() - '1 year':duration
 update status = 'dormant', updated_at = now()
 ```
 
