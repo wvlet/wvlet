@@ -731,10 +731,10 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
     stateMetrics += m
     m
 
-  /** The unification job's shape and cost in epoch `e` (after its prep) */
   // Each identifier's canonical and persistent id after the previous recorded epoch
   private var lastIds: Map[(String, String), (String, String)] = Map.empty
 
+  /** The unification job's shape and cost in epoch `e` (after its prep) */
   def unifyEpoch(e: CdpEpoch): CdpUnifyEpoch =
     def count(q: String): Long = rows(s"${q}\nagg _.count as n").head.head.toString.toLong
     val ids                    =
