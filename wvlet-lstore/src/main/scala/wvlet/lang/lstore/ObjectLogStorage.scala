@@ -147,6 +147,8 @@ class ObjectLogStorage(
     try
       body
     catch
+      case e: Exception if ObjectLogStorage.isThrottled(e) =>
+        throw LogThrottledException(s"${what} of ${uriOf(path)} was throttled: ${e.getMessage}", e)
       case e: Exception if ObjectLogStorage.isTransient(e) =>
         throw IOException(s"${what} of ${uriOf(path)} failed: ${e.getMessage}", e)
       case e: StorageException =>
@@ -167,19 +169,24 @@ object ObjectLogStorage:
       parallel: ParallelCalls = ParallelCalls.sequential
   ): ObjectLogStorage = new ObjectLogStorage(store, ObjectUri.parse(uri), parallel)
 
-  private val transientCodes = Set(
+  private val throttleCodes = Set(
     "SlowDown",
     "Throttling",
     "ThrottlingException",
-    "RequestTimeout",
-    "RequestTimeTooSkewed",
-    "InternalError",
     "ServiceUnavailable",
     "ServerBusy",
-    "OperationTimedOut",
-    "rateLimitExceeded",
-    "backendError"
+    "rateLimitExceeded"
   )
+
+  private val transientCodes =
+    throttleCodes ++
+      Set(
+        "RequestTimeout",
+        "RequestTimeTooSkewed",
+        "InternalError",
+        "OperationTimedOut",
+        "backendError"
+      )
 
   /**
     * Whether `e` leaves a request's outcome unknown, or may pass when it is sent again: no answer
@@ -195,6 +202,17 @@ object ObjectLogStorage:
         (s.statusCode.isEmpty && causedByTransient(s))
       case h: HttpException =>
         h.isRetryable || h.statusCode.isEmpty || h.statusCode.contains(429)
+      case _ =>
+        false
+
+  /** Whether the store refused `e`'s request to slow its sender down: HTTP 429 or 503, or a code */
+  def isThrottled(e: Throwable): Boolean =
+    e match
+      case s: StorageException =>
+        s.statusCode.exists(c => c == 429 || c == 503) || throttleCodes.contains(s.code) ||
+        (s.statusCode.isEmpty && Option(s.getCause).exists(c => (c ne s) && isThrottled(c)))
+      case h: HttpException =>
+        h.statusCode.exists(c => c == 429 || c == 503)
       case _ =>
         false
 

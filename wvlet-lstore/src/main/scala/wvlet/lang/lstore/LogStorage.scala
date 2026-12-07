@@ -35,11 +35,20 @@ trait LogStorage:
     * [[putIfAbsent]] for a writer whose `bytes` are its own (they hold an id no other writer uses):
     * true when `path` holds `bytes` after the call, also when an earlier try whose answer was lost,
     * or that the store sent again, created it; false when another writer's object is there. An
-    * `IOException` puts the same bytes again, up to `tries` times, then propagates
+    * `IOException` puts the same bytes again, up to `tries` times, then propagates. After a
+    * [[LogThrottledException]], it first `wait`s a random time below a bound that doubles from
+    * [[LogStorage.ThrottleBackoffMillis]] with each throttled try, for up to
+    * [[LogStorage.ThrottledTries]] throttled tries besides `tries`
     */
-  def putOwnIfAbsent(path: String, bytes: Array[Byte], tries: Int = 3): Boolean =
-    var result = Option.empty[Boolean]
-    var left   = tries
+  def putOwnIfAbsent(
+      path: String,
+      bytes: Array[Byte],
+      tries: Int = 3,
+      wait: Long => Unit = CommitterCompat.sleep
+  ): Boolean =
+    var result    = Option.empty[Boolean]
+    var left      = tries
+    var throttled = 0
     while result.isEmpty do
       try
         if putIfAbsent(path, bytes) then
@@ -54,11 +63,17 @@ trait LogStorage:
               if left <= 0 then
                 result = Some(false)
       catch
+        case e: LogThrottledException if throttled < LogStorage.ThrottledTries =>
+          // Throttled tries don't count toward `tries`, so the wait can grow to its longest bound
+          wait(LogStorage.throttleWait(throttled))
+          throttled += 1
         case e: java.io.IOException =>
           left -= 1
           if left <= 0 then
             throw e
     result.get
+
+  end putOwnIfAbsent
 
   /**
     * The bytes at `path` in chunks of at most about `chunkSize` bytes, read as the iterator
@@ -110,6 +125,13 @@ trait LogStorage:
 
 end LogStorage
 
+/**
+  * A request the store throttled (S3 `SlowDown`, HTTP 429 or 503): it may have landed, like any
+  * `IOException`, and the store asks writers to slow down before they send it again
+  */
+class LogThrottledException(message: String, cause: Throwable)
+    extends java.io.IOException(message, cause)
+
 /** The size of a stored file and when it was last written, in epoch milliseconds */
 case class LogFileInfo(size: Long, modifiedMillis: Long)
 
@@ -127,6 +149,20 @@ object LogStorage:
   def jitter(maxMillis: Long): Unit =
     if maxMillis > 0 then
       CommitterCompat.sleep(scala.util.Random.nextLong(maxMillis))
+
+  /** The first bound of the random wait after a throttled request, doubled for each later one */
+  val ThrottleBackoffMillis: Long = 100L
+
+  /** The longest bound of the wait after a throttled request */
+  val ThrottleBackoffMaxMillis: Long = 2000L
+
+  /** How many throttled tries a put waits out before throttling counts as a failed try */
+  val ThrottledTries: Int = 6
+
+  /** A random wait below the bound for the `n`th throttled try in a row (from 0) */
+  private[lstore] def throttleWait(n: Int): Long =
+    val bound = (ThrottleBackoffMillis << n.min(16)).min(ThrottleBackoffMaxMillis)
+    scala.util.Random.nextLong(bound)
 
   /** The hint naming the latest root, so opening reads it instead of listing `root/` */
   val rootHintPath: String = "root/latest"

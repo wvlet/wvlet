@@ -163,9 +163,41 @@ class ObjectLogStorageTest extends UniTest:
   test("should propagate the I/O error once the tries run out") {
     val store = MemoryObjectStore()
     val db    = ObjectLogStorage(store, "s3://bucket/db")
-    store.beforeRequest = (_, _) => unavailable()
+    store.beforeRequest = (_, _) => timeout()
     intercept[IOException](db.putOwnIfAbsent("segments/1-a.seg", Array[Byte](1), tries = 2))
     store.requests.getOrElse("putIfAbsent", 0L) shouldBe 2L
+  }
+
+  test("should wait a growing jitter between tries the store throttles, and none after a timeout") {
+    val store = MemoryObjectStore()
+    val db    = ObjectLogStorage(store, "s3://bucket/db")
+    var fail  = 3
+    store.beforeRequest =
+      (call, _) =>
+        if call == "putIfAbsent" && fail > 0 then
+          fail -= 1
+          if fail == 0 then
+            timeout()
+          else
+            throw StorageException("SlowDown", "503 Slow Down", Some(503))
+    val waits = Seq.newBuilder[Long]
+    db.putOwnIfAbsent("segments/1-a.seg", Array[Byte](1), tries = 4, wait = waits += _) shouldBe
+      true
+    val waited = waits.result()
+    waited.size shouldBe 2
+    waited(0) < LogStorage.ThrottleBackoffMillis shouldBe true
+    waited(1) < 2 * LogStorage.ThrottleBackoffMillis shouldBe true
+    // Throttled tries don't use up `tries`: the wait grows to its longest bound before it fails
+    val longer = Seq.newBuilder[Long]
+    store.beforeRequest = (_, _) => throw StorageException("Throttling", "429", Some(429))
+    intercept[LogThrottledException] {
+      db.putOwnIfAbsent("segments/2-a.seg", Array[Byte](1), tries = 2, wait = longer += _)
+    }
+    longer.result().size shouldBe LogStorage.ThrottledTries
+    // A throttle the store wraps without a status is still one
+    ObjectLogStorage.isThrottled(
+      StorageException("Error", "wrapped", None, StorageException("SlowDown", "503", Some(503)))
+    ) shouldBe true
   }
 
   test("should create a branch once when its put landed but the answer was lost") {
