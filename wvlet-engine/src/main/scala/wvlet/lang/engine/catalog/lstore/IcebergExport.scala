@@ -182,15 +182,9 @@ object IcebergExport:
       }
     }
 
-    val dbPath = absolute(root)
-    val prev   = read(storage, scope, exportName)
-    val known  = prev.fold(Set.empty[String])(_.files.toSet)
-    checkFieldIds(
-      storage,
-      dbPath,
-      name,
-      files.map(_._2).filterNot(p => known.contains(p.file.path))
-    )
+    val dbPath  = absolute(root)
+    val prev    = read(storage, scope, exportName)
+    val known   = prev.fold(Set.empty[String])(_.files.toSet)
     val folder  = folderOf(scope, exportName)
     val tableId = id.toString
     val entries = files.map { (_, p) =>
@@ -208,6 +202,7 @@ object IcebergExport:
             )
       (p, bytes)
     }
+    checkFieldIds(storage, dbPath, name, entries.filterNot((p, _) => known.contains(p.file.path)))
 
     // Pin the files before checking the version is still retained, so an expiry pass either sees
     // the pin or has moved the floor this check reads (as expiry records floors before deleting).
@@ -220,9 +215,13 @@ object IcebergExport:
     val metadataPath = s"${MetadataDir}v${n}.metadata.json"
     val follow       = version.isEmpty
     val state = Exported(tableId, exportName, seq, follow, n, entries.map(_._1.file.path).distinct)
+    // Until the new metadata is written, export.json names the replaced export's version and
+    // metadata, so a failed export leaves them deletable by name
+    val pinned =
+      prev.fold(state)(p => state.copy(version = p.version, metadataVersion = p.metadataVersion))
     storage.put(
       folder + ExportFile,
-      state.copy(files = (state.files ++ prev.fold(Seq.empty[String])(_.files)).distinct).encode
+      pinned.copy(files = (state.files ++ prev.fold(Seq.empty[String])(_.files)).distinct).encode
     )
     CatalogExpiry.checkRetained(c, Some(id), seq, name)
     // The folder now holds this table's export: a dropped table that had it no longer refreshes it
@@ -532,18 +531,13 @@ object IcebergExport:
       storage: LogStorage,
       dbPath: String,
       name: String,
-      files: Seq[PartitionRow]
-  ): Unit = files.foreach { p =>
+      files: Seq[(PartitionRow, Long)]
+  ): Unit = files.foreach { (p, fileSize) =>
     val f =
       storage match
         case o: ObjectLogStorage =>
           // Ranged reads of the footer, as the file may be large
-          val uri      = o.rootUri.copy(key = s"${o.rootUri.key.stripSuffix("/")}/${p.file.path}")
-          val fileSize =
-            if p.file.bytes > 0 then
-              p.file.bytes
-            else
-              o.store.head(uri).map(_.size).getOrElse(0L)
+          val uri = o.uriOf(p.file.path)
           Parquet.open(
             new ByteSource:
               def name: String                                 = uri.toString

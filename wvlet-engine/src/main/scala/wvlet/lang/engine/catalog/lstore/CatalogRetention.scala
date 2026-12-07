@@ -189,7 +189,21 @@ object RetentionRecord:
       storage: LogStorage,
       known: Option[(Long, RetentionRecord)] = None
   ): (Long, RetentionRecord) =
-    var current = known.getOrElse(listed(storage))
+    known match
+      case None =>
+        probe(storage, listed(storage))
+      case Some(k) =>
+        val found = probe(storage, k)
+        // Garbage collection removes a record once a newer one is past the grace period: when `n`
+        // itself is gone, the records after it may be too, so list again
+        if found._1 == k._1 && k._1 > 0 && storage.read(path(k._1)).isEmpty then
+          probe(storage, listed(storage))
+        else
+          found
+
+  // The latest record at or after `from`, reading the numbers after it until one is missing
+  private def probe(storage: LogStorage, from: (Long, RetentionRecord)): (Long, RetentionRecord) =
+    var current = from
     var next    = storage.read(path(current._1 + 1))
     while next.isDefined do
       current = (current._1 + 1, decode(next.get))

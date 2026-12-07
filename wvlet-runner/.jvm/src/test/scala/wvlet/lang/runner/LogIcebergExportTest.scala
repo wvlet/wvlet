@@ -178,12 +178,19 @@ class LogIcebergExportTest extends UniTest:
       val path = s"${root}/iceberg/daily"
       e.query(s"from '${path}'").rows shouldBe Seq(Seq(2L))
       duckdb(path, "id").foreach(sorted(_) shouldBe Seq(Seq("2")))
+      // An export of an expired version fails and leaves the current export as it was
+      intercept[WvletLangException] {
+        call(e, "call prod.export_iceberg('daily', version: 1)")
+      }
+      sorted(e.query(s"from '${path}'").rows) shouldBe Seq(Seq("2"))
       // Replacing the export releases the old version's file
       exportAndCheck(e, root, "daily", "id")
       call(e, "call prod.expire()")
       e.query(s"from '${path}'").rows shouldBe Seq(Seq(4L))
       call(e, "call prod.drop_iceberg_export('daily')") shouldContain "\"dropped\":true"
       Files.exists(Paths.get(path, "export.json")) shouldBe false
+      // Every metadata file of the replaced and dropped exports is gone, found by name
+      Files.list(Paths.get(path, "metadata")).count() shouldBe 0L
     }
   }
 
