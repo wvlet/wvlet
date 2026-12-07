@@ -20,7 +20,7 @@ Coordinator and workers run the same build: a fragment carries the codec version
 
 ## Exchange data
 
-- A page is a header plus a `SpillBlocks` payload of engine vectors. The header holds a magic number, the codec version, query, stage, producer task, bucket, sequence number, row count, payload length, and a CRC32C of the payload. A reader rejects a page whose checksum or version doesn't match. Arrow appears only at user-facing boundaries.
+- A page is a header plus a `SpillBlocks` payload of engine vectors. The header holds a magic number, the codec version, query, stage, producer task, bucket, sequence number, row count, payload length, and a CRC32C of those fields and the payload, so a damaged key fails like a damaged row. A reader rejects a page whose checksum or version doesn't match (`ExchangePage`, `CORRUPTED_EXCHANGE_PAGE`). Arrow appears only at user-facing boundaries.
 - Each producer task partitions its rows into B virtual buckets, fixed when the producer stage is planned. Consumers read sets of buckets, so the coordinator can map buckets to consumers late (see [Re-planning](#re-planning)).
 - Sequence numbers count pages per (producer task, bucket) from 0 without gaps.
 - A spool is one data file per attempt plus a bucket offset index (bucket, seq, offset, length for each page), never a file per bucket. Coordinator metadata and object counts stay O(producers + consumers). On an object store the file is a series of immutable segment objects, and the index the commit writes lists each page's segment. Under `none` the spool holds only overflow pages and is released by acks, so its index is never a recovery point.

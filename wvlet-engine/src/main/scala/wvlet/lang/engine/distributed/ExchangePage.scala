@@ -33,7 +33,8 @@ final case class PageKey(query: String, stage: Int, task: Int, bucket: Int, seq:
   * bytes sit in a producer's memory buffer, in a spool, and on the wire.
   *
   * Header (big-endian): magic `WVXP`, codec version (int), query (int length + UTF-8), stage, task,
-  * bucket (ints), seq (long), rows (int), payload length (int), and the CRC32C of the payload (int)
+  * bucket (ints), seq (long), rows (int), payload length (int), and the CRC32C (int) of the header
+  * fields before it and the payload
   */
 final class ExchangePage private (
     val key: PageKey,
@@ -79,9 +80,19 @@ object ExchangePage:
     buf.putLong(key.seq)
     buf.putInt(c.size)
     buf.putInt(payload.length)
-    buf.putInt(Crc32c.of(payload))
+    buf.putInt(0)
     buf.put(payload)
-    ExchangePage(key, c.size, buf.array(), header)
+    val bytes = buf.array()
+    ByteBuffer.wrap(bytes).putInt(header - 4, checksum(bytes, header))
+    ExchangePage(key, c.size, bytes, header)
+
+  // The CRC32C of the header fields before the checksum, then the payload from `offset`
+  private def checksum(bytes: Array[Byte], offset: Int): Int = Crc32c.update(
+    Crc32c.of(bytes, 0, offset - 4),
+    bytes,
+    offset,
+    bytes.length - offset
+  )
 
   /**
     * The page in `bytes`, after checking its magic number, codec version, length, and checksum.
@@ -112,10 +123,13 @@ object ExchangePage:
     val length = buf.getInt()
     val crc    = buf.getInt()
     val offset = buf.position()
-    if rows < 0 || length != bytes.length - offset then
+    if length != bytes.length - offset then
       corrupted(s"${key} has ${bytes.length - offset} payload bytes, not ${length}")
-    if Crc32c.of(bytes, offset, length) != crc then
+    if checksum(bytes, offset) != crc then
       corrupted(s"${key} failed its checksum")
+    // The checksum passed: a row count other than the block's is a writer's bug
+    if length < 4 || ByteBuffer.wrap(bytes).getInt(offset) != rows then
+      corrupted(s"${key} says ${rows} rows, not its block's")
     ExchangePage(key, rows, bytes, offset)
 
   end read

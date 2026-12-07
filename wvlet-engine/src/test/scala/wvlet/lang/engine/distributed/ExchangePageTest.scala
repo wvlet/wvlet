@@ -79,15 +79,17 @@ class ExchangePageTest extends UniTest:
     ExchangePage.encode(key, batch).bytes.toSeq shouldBe ExchangePage.encode(key, batch).bytes.toSeq
   }
 
-  test("should reject a page whose payload or checksum changed") {
-    val bytes = ExchangePage.encode(key, batch).bytes
-    // Every payload byte, and the checksum field itself
-    val payloadStart = headerLength(bytes)
-    (payloadStart - 4 until bytes.length).foreach { i =>
-      val damaged = bytes.clone()
-      damaged(i) = (damaged(i) ^ 0x10).toByte
-      expectCorrupted(damaged) shouldContain "checksum"
-    }
+  test("should reject a page whose key, row count, payload, or checksum changed") {
+    val bytes   = ExchangePage.encode(key, batch).bytes
+    val payload = headerLength(bytes)
+    // The query, stage, task, bucket, seq, rows, checksum, and payload: all but the payload length
+    (12 until bytes.length)
+      .filterNot(i => i >= payload - 8 && i < payload - 4)
+      .foreach { i =>
+        val damaged = bytes.clone()
+        damaged(i) = (damaged(i) ^ 0x10).toByte
+        expectCorrupted(damaged) shouldContain "checksum"
+      }
   }
 
   test("should reject another codec version, a missing header, and a truncated page") {

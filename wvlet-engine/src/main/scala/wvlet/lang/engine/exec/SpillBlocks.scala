@@ -54,8 +54,9 @@ object SpillBlocks:
     */
   def encode(b: Batch, latin1Strings: Boolean = true): Array[Byte] =
     val cols = b.columns.map(dedup)
-    // The Latin-1 bytes of each column's strings, the values of an any column, or null
-    val latin1 = cols.map {
+    // Bytes made before the block: the Latin-1 bytes of a column's strings, the values of an any
+    // column, or null
+    val pre = cols.map {
       case o: ObjVec if o.ptype == PType.AnyT =>
         SpillValues.encode(o.size, o.get)
       case v =>
@@ -67,7 +68,7 @@ object SpillBlocks:
     var bytes = 8L
     var i     = 0
     while i < cols.length do
-      bytes += columnBytes(cols(i), latin1(i))
+      bytes += columnBytes(cols(i), pre(i))
       i += 1
     require(bytes <= Int.MaxValue, s"A spill block of ${bytes} bytes is too large")
     val buf = ByteBuffer.allocate(bytes.toInt)
@@ -75,7 +76,7 @@ object SpillBlocks:
     buf.putInt(cols.length)
     i = 0
     while i < cols.length do
-      putColumn(buf, cols(i), latin1(i))
+      putColumn(buf, cols(i), pre(i))
       i += 1
     buf.array()
 
@@ -161,7 +162,7 @@ object SpillBlocks:
       case _ =>
         null
 
-  private def columnBytes(v: Vec, latin1: Array[Byte]): Long =
+  private def columnBytes(v: Vec, pre: Array[Byte]): Long =
     val n     = v.size.toLong
     val nulls =
       if v.nulls != null then
@@ -180,15 +181,15 @@ object SpillBlocks:
           8L * n
         case s: StrVec if s.holdsEntries =>
           val e = entriesOf(s)
-          4L + strBytes(e, e.length, latin1) + 4L * n
+          4L + strBytes(e, e.length, pre) + 4L * n
         case s: StrVec =>
-          strBytes(s.values, s.size, latin1)
+          strBytes(s.values, s.size, pre)
         case o: ObjVec if o.ptype == PType.Null =>
           0L
         case o: ObjVec if o.ptype == PType.IntervalT =>
           17L * n
         case o: ObjVec if o.ptype == PType.AnyT =>
-          4L + latin1.length
+          4L + pre.length
         case o: ObjVec =>
           var total = 0L
           var i     = 0
@@ -229,7 +230,7 @@ object SpillBlocks:
     else
       Array.empty
 
-  private def putColumn(buf: ByteBuffer, v: Vec, latin1: Array[Byte]): Unit =
+  private def putColumn(buf: ByteBuffer, v: Vec, pre: Array[Byte]): Unit =
     val tag =
       v match
         case _: BoolVec =>
@@ -241,12 +242,12 @@ object SpillBlocks:
         case _: DoubleVec =>
           TDouble
         case s: StrVec if s.holdsEntries =>
-          if latin1 != null then
+          if pre != null then
             TEntriesLatin1
           else
             TEntries
         case _: StrVec =>
-          if latin1 != null then
+          if pre != null then
             TStrLatin1
           else
             TStr
@@ -296,15 +297,15 @@ object SpillBlocks:
       case s: StrVec if s.holdsEntries =>
         val e = entriesOf(s)
         buf.putInt(e.length)
-        putStrings(buf, e, e.length, latin1)
+        putStrings(buf, e, e.length, pre)
         buf.asIntBuffer().put(s.codes, 0, s.size)
         skip(buf, 4L * s.size)
       case s: StrVec =>
-        putStrings(buf, s.values, s.size, latin1)
+        putStrings(buf, s.values, s.size, pre)
       case o: ObjVec if o.ptype == PType.Null =>
       case o: ObjVec if o.ptype == PType.AnyT =>
-        buf.putInt(latin1.length)
-        buf.put(latin1)
+        buf.putInt(pre.length)
+        buf.put(pre)
       case o: ObjVec if o.ptype == PType.IntervalT =>
         var i = 0
         while i < o.size do
@@ -467,9 +468,10 @@ object SpillBlocks:
           i += 1
         ObjVec(t, a, nulls)
       case TAny =>
-        val bytes = new Array[Byte](buf.getInt())
-        buf.get(bytes)
-        ObjVec(t, SpillValues.decode(bytes, n), nulls)
+        val len    = buf.getInt()
+        val values = SpillValues.decode(buf.array(), buf.arrayOffset() + buf.position(), len, n)
+        skip(buf, len)
+        ObjVec(t, values, nulls)
       case TBigDec =>
         val a = new Array[AnyRef](n)
         var i = 0

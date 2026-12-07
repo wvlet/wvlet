@@ -57,9 +57,9 @@ object SpillValues:
     out.flush()
     bytes.toByteArray
 
-  /** `n` values from `bytes`, written by [[encode]] */
-  def decode(bytes: Array[Byte], n: Int): Array[AnyRef] =
-    val in  = DataInputStream(ByteArrayInputStream(bytes))
+  /** `n` values from the `length` bytes of `bytes` at `offset`, written by [[encode]] */
+  def decode(bytes: Array[Byte], offset: Int, length: Int, n: Int): Array[AnyRef] =
+    val in  = DataInputStream(ByteArrayInputStream(bytes, offset, length))
     val out = new Array[AnyRef](n)
     var i   = 0
     while i < n do
