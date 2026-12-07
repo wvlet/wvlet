@@ -33,6 +33,9 @@ enum FetchResult:
   /** A page at or after the token was released by an ack (level `none` only): the query retries */
   case Gone
 
+  /** The attempt asked for is lost: the consumer asks for a live attempt or the committed output */
+  case UnknownAttempt
+
 /**
   * The pages of one producer attempt, per bucket, numbered from 0 in the order they are added, and
   * served by seq whichever tier holds them (`design/distributed.md`, Backpressure and spill).

@@ -1,0 +1,186 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.engine.distributed
+
+import wvlet.lang.api.StatusCode
+import wvlet.lang.engine.catalog.ScanSpec
+import wvlet.lang.engine.catalog.TableSource
+import wvlet.lang.engine.vector.*
+
+/** Where a consumer fetches pages of one producer task: a live attempt, or committed output */
+trait PageFetcher:
+  /** Pages of `bucket` from `token` on, up to about `maxBytes`, acknowledging those below it */
+  def fetch(bucket: Int, token: Long, maxBytes: Long): FetchResult
+
+  /** The consumer read all it needs: a final acknowledgement */
+  def done(): Unit = ()
+
+object PageFetcher:
+  /** Fetch from attempt `buffer` in this process, as `consumer` */
+  def of(buffer: ExchangeBuffer, consumer: String): PageFetcher =
+    new PageFetcher:
+      def fetch(bucket: Int, token: Long, maxBytes: Long): FetchResult = buffer.fetch(
+        consumer,
+        bucket,
+        token,
+        maxBytes
+      )
+
+      override def done(): Unit = buffer.finishReader(consumer)
+
+  /** Fetch from a committed attempt's spooled output */
+  def of(output: CommittedOutput): PageFetcher =
+    (bucket: Int, token: Long, maxBytes: Long) => output.fetch(bucket, token, maxBytes)
+
+/**
+  * The producers of an exchange input, as the coordinator knows them: where to fetch each task's
+  * pages now. Asked again when an attempt is lost
+  */
+trait ExchangeProducers:
+  def fetcher(task: ProducerTask): PageFetcher
+
+/**
+  * Reads the pages of `buckets` from each producer task of `tasks`, one (task, bucket) stream after
+  * another, exactly once and in seq order (`design/distributed.md`, Pull protocol).
+  *
+  * Each stream keeps `next`, the seq it needs: a page with seq == next is accepted, one below is a
+  * duplicate (a retry, a replay, or another attempt) and skipped, and one above is a gap, so the
+  * reader fetches again from `next`. On an unknown attempt it asks `producers` for another fetcher
+  * and keeps `next`, which relies on replayable producers (Determinism). `idle` runs when a live
+  * producer has no page ready yet.
+  */
+final class ExchangeReader(
+    schema: Schema,
+    tasks: IndexedSeq[ProducerTask],
+    buckets: IndexedSeq[Int],
+    producers: ExchangeProducers,
+    maxBytes: Long = ExchangeReader.DefaultFetchBytes,
+    idle: () => Unit = () => ()
+):
+  private val streams =
+    for
+      t <- tasks
+      b <- buckets
+    yield (t, b)
+
+  private var current              = 0
+  private var fetcher: PageFetcher = null
+  private var next                 = 0L
+  private var pending              = Iterator.empty[ExchangePage]
+  // The stream ends once `next` reaches this token of a finished producer (-1: not known yet)
+  private var endAt = -1L
+
+  /** Pages skipped as duplicates, and fetches refused for a gap: for tests and statistics */
+  var duplicates: Long = 0L
+  var gaps: Long       = 0L
+
+  /** The seq the current stream needs next */
+  def nextSeq: Long = next
+
+  /** The rows of the next accepted page, or None after the last stream */
+  def nextBatch(): Option[Batch] =
+    var out: Option[Batch] = None
+    while out.isEmpty && current < streams.length do
+      if pending.hasNext then
+        out = accept(pending.next())
+      else if endAt >= 0 && next >= endAt then
+        endStream()
+      else
+        fetchMore()
+    out
+
+  /** All rows, page by page */
+  def batches: Iterator[Batch] = Iterator.continually(nextBatch()).takeWhile(_.isDefined).map(_.get)
+
+  private def accept(page: ExchangePage): Option[Batch] =
+    val (task, bucket) = streams(current)
+    val k              = page.key
+    if k.query != task.query || k.stage != task.stage || k.task != task.task || k.bucket != bucket
+    then
+      throw StatusCode
+        .CORRUPTED_EXCHANGE_PAGE
+        .newException(s"Read page ${k} for ${task.pageKey(bucket, next)}")
+    if k.seq == next then
+      next += 1
+      Some(page.batch(schema))
+    else if k.seq < next then
+      duplicates += 1
+      None
+    else
+      // A gap: drop the rest of this answer and fetch from `next` again
+      gaps += 1
+      pending = Iterator.empty
+      None
+
+  private def fetchMore(): Unit =
+    val (task, bucket) = streams(current)
+    if fetcher == null then
+      fetcher = producers.fetcher(task)
+    fetcher.fetch(bucket, next, maxBytes) match
+      case FetchResult.Pages(pages, after, finished) =>
+        pending = pages.iterator
+        endAt =
+          if finished then
+            after
+          else
+            -1L
+        if pages.isEmpty && !finished then
+          idle()
+      case FetchResult.UnknownAttempt =>
+        fetcher = producers.fetcher(task)
+        endAt = -1L
+      case FetchResult.Gone =>
+        throw StatusCode
+          .QUERY_EXECUTION_FAILURE
+          .newException(
+            s"Exchange page ${task.pageKey(bucket, next)} was released; the query must run again"
+          )
+
+  private def endStream(): Unit =
+    val (task, _) = streams(current)
+    current += 1
+    next = 0L
+    endAt = -1L
+    pending = Iterator.empty
+    if current >= streams.length || streams(current)._1 != task then
+      fetcher.done()
+      fetcher = null
+
+end ExchangeReader
+
+object ExchangeReader:
+  /** Bytes asked per fetch */
+  final val DefaultFetchBytes: Long = 8L << 20
+
+/**
+  * A consumer task's input from an exchange: the rows of `buckets` from every producer task in
+  * `tasks`, read by an [[ExchangeReader]] per scan
+  */
+final class ExchangeSource(
+    val name: String,
+    val schema: Schema,
+    tasks: IndexedSeq[ProducerTask],
+    buckets: IndexedSeq[Int],
+    producers: ExchangeProducers,
+    maxBytes: Long = ExchangeReader.DefaultFetchBytes,
+    idle: () => Unit = () => ()
+) extends TableSource:
+  def scan(spec: ScanSpec): Iterator[Batch] =
+    val reader = ExchangeReader(schema, tasks, buckets, producers, maxBytes, idle)
+    spec.columns match
+      case None =>
+        reader.batches
+      case Some(cols) =>
+        val idx = cols.map(c => schema.names.indexOf(c)).toArray
+        reader.batches.map(_.select(idx))

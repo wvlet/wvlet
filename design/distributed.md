@@ -32,6 +32,7 @@ Coordinator and workers run the same build: a fragment carries the codec version
 - Sequence numbers count pages per (producer task, bucket) from 0 without gaps.
 - A spool is one data file per attempt plus a bucket offset index (bucket, seq, offset, length for each page), never a file per bucket. Coordinator metadata and object counts stay O(producers + consumers). On an object store the file is a series of immutable segment objects, and the index the commit writes lists each page's segment. Under `none` the spool holds only overflow pages and is released by acks, so its index is never a recovery point.
 - Attempt output lives under `<query>/<stage>/<task>/<attempt>/`. Only the commit marker is shared by attempts (see [Commit](#task-commit)).
+- Code (`wvlet.lang.engine.distributed`): `ExchangePartitioning` and `ExchangeSink` cut a producer's rows into pages, `ExchangeBuffer` numbers, serves, spills, and releases them, `ObjectStoreSpool` and `LocalExchangeSpool` (JVM and Native) are the spools, `SpoolIndex` the offset index, `CommitMarkers` the markers, and `ExchangeReader` / `ExchangeSource` the consumer, reading a live attempt or a `CommittedOutput`. Tests: `./sbt "engineJVM/testOnly wvlet.lang.engine.distributed.*"`, and the shared ones on `engineJS`.
 
 ## Pull protocol
 
