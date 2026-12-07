@@ -20,6 +20,7 @@ jobs:
       pull-requests: read
     outputs:
       src: ${{ steps.filter.outputs.src }}
+      lstore: ${{ steps.filter.outputs.lstore }}
       highlighters: ${{ steps.filter.outputs.highlighters }}
     steps:
       - uses: actions/checkout@v7
@@ -49,6 +50,14 @@ jobs:
               # The bundled AI-agent skill is compiled and run by SkillSnippetTest
               - 'plugins/**'
               - 'website/docs/for-ai-agents.md'
+            lstore:
+              - '.github/workflows/test.yml'
+              - 'project/**'
+              - '**.sbt'
+              - SCALA_VERSION
+              - 'wvlet-lstore/**'
+              - 'wvlet-engine/src/main/scala/wvlet/lang/engine/catalog/lstore/**'
+              - 'wvlet-engine/.jvm/src/test/scala/wvlet/lang/engine/catalog/lstore/**'
             highlighters:
               - '.github/workflows/test.yml'
               - 'highlightjs-wvlet/**'
@@ -219,6 +228,52 @@ jobs:
           check_name: Test Report Scala Native
           annotate_only: true
           detailed_summary: true
+  # L-Store on a real S3 API: versitygw, an S3 gateway over a local folder
+  test_lstore_s3:
+    name: L-Store on S3
+    needs: changes
+    if: ${{ needs.changes.outputs.lstore == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      VERSITYGW_VERSION: v1.11.0
+      VERSITYGW_SHA256: 1f075c9dc92fef232f5b3c7465711ddc5e1b062b2b6df4a3bd246a4be5b35b52
+      AWS_ACCESS_KEY_ID: lstoretest
+      AWS_SECRET_ACCESS_KEY: lstoretestsecret
+      AWS_REGION: us-east-1
+      WVLET_LSTORE_S3_TEST: s3://lstore-test/ci
+      WVLET_LSTORE_S3_ENDPOINT: http://127.0.0.1:7070
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: 'temurin'
+          java-version: '25'
+      - uses: ./.github/actions/sbt-cache
+      - name: Start versitygw
+        run: |
+          name=versitygw_${VERSITYGW_VERSION}_Linux_x86_64
+          curl -sSfL -o /tmp/vgw.tar.gz \
+            "https://github.com/versity/versitygw/releases/download/${VERSITYGW_VERSION}/${name}.tar.gz"
+          echo "${VERSITYGW_SHA256}  /tmp/vgw.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/vgw.tar.gz -C /tmp
+          mkdir -p /tmp/vgw-root/lstore-test
+          ROOT_ACCESS_KEY="${AWS_ACCESS_KEY_ID}" ROOT_SECRET_KEY="${AWS_SECRET_ACCESS_KEY}" \
+            nohup "/tmp/${name}/versitygw" --port 127.0.0.1:7070 posix /tmp/vgw-root > /tmp/vgw.log 2>&1 &
+          for i in $(seq 1 30); do
+            curl -sf -o /dev/null --aws-sigv4 "aws:amz:${AWS_REGION}:s3" \
+              --user "${AWS_ACCESS_KEY_ID}:${AWS_SECRET_ACCESS_KEY}" "${WVLET_LSTORE_S3_ENDPOINT}/lstore-test" && exit 0
+            sleep 1
+          done
+          cat /tmp/vgw.log
+          exit 1
+      - name: L-Store S3 test
+        # shell: bash adds pipefail. A skipped or missing test would mean the job checked nothing
+        shell: bash
+        run: |
+          ./sbt "engineJVM/testOnly *S3CompatibleStoreTest" | tee /tmp/lstore-s3.log
+          grep -Eq "[1-9][0-9]* tests, [1-9][0-9]* passed" /tmp/lstore-s3.log
+          ! grep -q "skipped" /tmp/lstore-s3.log
   # One job for both packages: each takes seconds to test, so a second runner costs more than it saves
   highlighters:
     name: Syntax highlighters
@@ -280,6 +335,7 @@ jobs:
       - test_js
       - test_playground
       - test_native
+      - test_lstore_s3
       - doc
       - vscode
       - highlighters
