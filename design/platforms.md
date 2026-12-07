@@ -22,6 +22,7 @@ This page owns how cross-platform modules split shared and platform code, and ho
 - Native builds need clang, llvm, and libstdc++-12-dev. `wvcLib/nativeLink` builds the C library (`wvc-lib`, tested with `cd wvc-lib && make test`); `wvc/nativeLink` builds the standalone compiler.
 - Native binaries do not link libduckdb. `wvlet_duckdb_loader.c` in wvlet-lang loads it at run time, so building needs no DuckDB headers.
 - DuckDB-backed features (file schema inference, the duckdb connector) work when libduckdb is installed (`brew install duckdb`, `/usr/local/lib` or Homebrew paths, the loader's search path, or `WVLET_LIBDUCKDB=<path>`), and report "libduckdb is not available" otherwise.
+- Without libduckdb, queries on the in-process engine (`wvlet run -t wvlet`, the REPL, builds) still type Parquet and CSV columns: the compiler's catalog asks `WvletEngine.fileSchema`, which reads Parquet footers through uni and scans CSV values. DuckDB keeps precedence when loaded. Compiling SQL for another dialect gets no file types without libduckdb.
 - CI's Scala Native job runs without libduckdb. A shared test that needs DuckDB skips itself with `if !DuckDB.canExecute then ignore(...)` (or `DuckDB.isAvailable` for schema inference). DuckDB is tested on the JVM and Scala.js jobs.
 - No CI job runs the native DuckDB bindings. After changing them, run `./sbt "langNative/testOnly *DuckDB*"` locally with libduckdb installed.
 
