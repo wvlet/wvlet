@@ -14,6 +14,7 @@
 package wvlet.lang.engine.catalog
 
 import wvlet.lang.compiler.SourceIO
+import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.engine.exec.QueryToken
 import wvlet.lang.engine.vector.*
 import wvlet.uni.io.IOPath
@@ -202,6 +203,11 @@ class JsonSource(
 ) extends TableSource:
   override def key: Any = ("json", path, held.map(System.identityHashCode))
 
+  override def descriptor: Option[SourceDescriptor] =
+    Option.when(held.isEmpty && (beforeRows eq TextSource.anySize) && !RemoteAccess.isRemote(path))(
+      SourceDescriptor.Json(name, path)
+    )
+
   private lazy val loaded: (Schema, Batch) =
     val bytes = held.getOrElse {
       if path.endsWith(".gz") then
@@ -250,6 +256,11 @@ class CsvSource(
     beforeRows: (Int, Int) => Unit = TextSource.anySize
 ) extends TableSource:
   override def key: Any = ("csv", path, held.map(System.identityHashCode))
+
+  override def descriptor: Option[SourceDescriptor] =
+    Option.when(held.isEmpty && (beforeRows eq TextSource.anySize) && !RemoteAccess.isRemote(path))(
+      SourceDescriptor.Csv(name, path)
+    )
 
   private lazy val loaded: (Schema, Batch) =
     val records = CsvSource.withRecords(path, held)(_.toIndexedSeq)

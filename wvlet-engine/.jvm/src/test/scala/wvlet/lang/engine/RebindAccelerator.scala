@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine
 
+import wvlet.lang.engine.catalog.SourceDescriptor
 import wvlet.lang.engine.exec.Operator
 import wvlet.lang.engine.expr.*
 import wvlet.lang.engine.plan.VExprs
@@ -24,16 +25,20 @@ import java.util.concurrent.atomic.AtomicLong
 import scala.jdk.CollectionConverters.*
 
 /**
-  * Runs every runtime plan with the function of each [[RowFn]] made again from its [[FnRef]], as a
-  * worker process would, so that a query returns its rows only if every reference makes a function
-  * that behaves as the original. Records the kinds of the functions it can't make again
+  * Runs every runtime plan with the function of each [[RowFn]] made again from its [[FnRef]], and
+  * the source of each scan opened again from its descriptor, as a worker process would, so that a
+  * query returns its rows only if every reference makes a function that behaves as the original and
+  * every descriptor opens the same data. Records the kinds of functions and the sources it can't
+  * make again
   */
 class RebindAccelerator extends PlanAccelerator:
   def name: String = "rebind"
 
-  private val opaque  = ConcurrentHashMap.newKeySet[String]()
-  private val rebound = AtomicLong()
-  private val entries = ConcurrentHashMap.newKeySet[String]()
+  private val opaque   = ConcurrentHashMap.newKeySet[String]()
+  private val rebound  = AtomicLong()
+  private val entries  = ConcurrentHashMap.newKeySet[String]()
+  private val sources  = ConcurrentHashMap.newKeySet[String]()
+  private val reopened = AtomicLong()
 
   /** The kinds and signatures of the row functions without a resolvable reference */
   def opaqueFunctions: Set[String] = opaque.asScala.toSet
@@ -41,12 +46,18 @@ class RebindAccelerator extends PlanAccelerator:
   /** The registry entries of the row functions made again */
   def reboundEntries: Set[String] = entries.asScala.toSet
 
+  /** The classes of the scanned sources without a descriptor */
+  def opaqueSources: Set[String] = sources.asScala.toSet
+
+  /** The number of scanned sources opened again from their descriptors */
+  def reopenedCount: Long = reopened.get()
+
   /** The number of row functions made again */
   def reboundCount: Long = rebound.get()
 
   def accelerate(p: RuntimePlan, cpu: RuntimePlan => Operator): Option[Operator] =
     val memo = java.util.HashMap[RowFn, RowFn]()
-    Some(cpu(RebindAccelerator.mapExprs(p, rebind(_, memo))))
+    Some(cpu(reopen(RebindAccelerator.mapExprs(p, rebind(_, memo)))))
 
   private def rebind(e: VExpr, memo: java.util.HashMap[RowFn, RowFn]): VExpr =
     e match
@@ -89,6 +100,23 @@ class RebindAccelerator extends PlanAccelerator:
             if hasRowFn(other) then
               opaque.add(s"unmappable: ${other.getClass.getSimpleName}")
             other
+
+  // Every scan reads a source opened again from its descriptor, as a worker process would open it
+  private def reopen(p: RuntimePlan): RuntimePlan =
+    p.withChildren(p.children.map(reopen)) match
+      case s: RuntimePlan.Scan =>
+        s.source.descriptor match
+          case Some(d) =>
+            val o = SourceDescriptor.open(d)
+            if o.key != s.source.key then
+              throw AssertionError(s"${d} opened ${o.key}, not ${s.source.key}")
+            reopened.incrementAndGet()
+            s.copy(source = o)
+          case None =>
+            sources.add(s.source.getClass.getSimpleName)
+            s
+      case other =>
+        other
 
   private def keyedTraits(f: Array[Any] => Any): Option[(PType, Boolean)] =
     f match
