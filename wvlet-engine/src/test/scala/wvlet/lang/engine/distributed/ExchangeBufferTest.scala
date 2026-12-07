@@ -140,12 +140,15 @@ class ExchangeBufferTest extends UniTest:
       r.next shouldBe buf.pages(p)
       r.pages.map(_.key.seq) shouldBe (0L until buf.pages(p))
       r.pages.map(_.key.bucket).distinct shouldBe Seq(p)
-      r.pages.dropRight(1).foreach(_.rows >= 100 shouldBe true)
+      r.pages.dropRight(1).map(_.rows).distinct shouldBe Seq(100)
     }
     val all = (0 until 2).flatMap(p => keysOf(pagesOf(buf.fetch("c", p, 0L, Long.MaxValue)).pages))
     all.sorted shouldBe (0L until 500L)
-    // Another attempt over the same input makes the same pages
-    val again = run()
+    // Another attempt over the same rows in other batch sizes makes the same pages
+    val again = buffer(buckets = 2)
+    val sink  = ExchangeSink(schema, part, again, pageRows = 100)
+    (0L until 500L).grouped(37).foreach(keys => sink.add(batch(keys)))
+    sink.finish()
     (0 until 2).foreach { p =>
       val a = pagesOf(buf.fetch("c", p, 0L, Long.MaxValue)).pages.map(_.bytes.toSeq)
       a shouldBe pagesOf(again.fetch("c", p, 0L, Long.MaxValue)).pages.map(_.bytes.toSeq)
@@ -182,6 +185,17 @@ class ExchangeBufferTest extends UniTest:
     buf.fetch("b", 0, 1L, Long.MaxValue) shouldBe FetchResult.Gone
     buf.finishReader("a")
     buf.finishReader("b")
+    buf.memoryBytes shouldBe 0L
+    // Pages added after every reader finished are released at once
+    buf.add(0, batch(Seq(9L)))
+    buf.memoryBytes shouldBe 0L
+  }
+
+  test("should keep a reader's final ack that came before its bucket's readers were set") {
+    val buf = buffer()
+    buf.add(0, batch(Seq(0L)))
+    buf.finishReader("a")
+    buf.setReaders(0, Set("a"))
     buf.memoryBytes shouldBe 0L
   }
 

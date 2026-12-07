@@ -19,11 +19,11 @@ import scala.collection.mutable.ArrayBuffer
 
 /**
   * The output end of a producer task: routes each batch's rows to buckets by `partitioning` and
-  * cuts each bucket's rows into pages of at least `pageRows` rows (the last page of a bucket may
+  * cuts each bucket's rows into pages of exactly `pageRows` rows (the last page of a bucket may
   * have fewer) in `buffer`.
   *
-  * Page cuts depend only on the rows and their order, so a replayable task's attempts make the same
-  * pages (`design/distributed.md`, Determinism). Used by one thread
+  * Page cuts depend only on the rows and their order, not on input batch sizes, so a replayable
+  * task's attempts make the same pages (`design/distributed.md`, Determinism). Used by one thread
   */
 final class ExchangeSink(
     schema: Schema,
@@ -57,8 +57,22 @@ final class ExchangeSink(
           pending(p) += piece
           pendingRows(p) += rows.length
           if pendingRows(p) >= pageRows then
-            emit(p)
+            emitFull(p)
         p += 1
+
+  // Every full page of the bucket's rows; the rest stays pending
+  private def emitFull(p: Int): Unit =
+    val all  = Batch.concat(schema, pending(p).toSeq)
+    var from = 0
+    while all.size - from >= pageRows do
+      buffer.add(p, all.slice(from, from + pageRows))
+      from += pageRows
+    pending(p).clear()
+    val rest = all.size - from
+    // A copy, so the pending rows don't hold the whole concatenation
+    if rest > 0 then
+      pending(p) += all.gather(Array.tabulate(rest)(from + _), rest)
+    pendingRows(p) = all.size - from
 
   private def emit(p: Int): Unit =
     buffer.add(p, Batch.concat(schema, pending(p).toSeq))

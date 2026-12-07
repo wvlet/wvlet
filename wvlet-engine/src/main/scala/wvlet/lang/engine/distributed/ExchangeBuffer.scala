@@ -66,7 +66,7 @@ final class ExchangeBuffer(
 
   private val writeBehind = durability != ExchangeDurability.None
 
-  private final class Bucket:
+  private final class Bucket(val index: Int):
     // The seq of the next page added
     var produced = 0L
     val memory   = mutable.LongMap.empty[ExchangePage]
@@ -80,9 +80,9 @@ final class ExchangeBuffer(
     var rows                 = 0L
     var bytes                = 0L
 
-  private val state = Array.fill(buckets)(Bucket())
-  // Pages in memory, oldest first (entries of pages that left memory are skipped)
-  private val order       = mutable.Queue.empty[(Int, Long)]
+  private val state = Array.tabulate(buckets)(Bucket(_))
+  // Pages in memory, oldest first
+  private val order       = mutable.LinkedHashSet.empty[(Int, Long)]
   private var inMemory    = 0L
   private var fullSince   = -1L
   private var hasReaders  = false
@@ -114,11 +114,13 @@ final class ExchangeBuffer(
     val page = ExchangePage.encode(task.pageKey(bucket, seq), b, latin1Strings)
     synchronized {
       bk.memory(seq) = page
-      order.enqueue((bucket, seq))
+      order += ((bucket, seq))
       inMemory += page.size
       bk.produced = seq + 1
       bk.rows += page.rows
       bk.bytes += page.size
+      // Every reader may already be past it (a reader that finished early)
+      release(bk)
     }
     if writeBehind then
       val loc = spool.write(page)
@@ -180,8 +182,6 @@ final class ExchangeBuffer(
           case scala.None =>
     }
     synchronized {
-      while order.nonEmpty && !state(order.head._1).memory.contains(order.head._2) do
-        order.dequeue()
       if inMemory <= memoryLimitBytes then
         fullSince = -1L
     }
@@ -190,6 +190,7 @@ final class ExchangeBuffer(
     bk.memory.remove(seq) match
       case Some(p) =>
         inMemory -= p.size
+        order -= ((bk.index, seq))
       case scala.None =>
 
   /** The producer added its last page */
@@ -230,10 +231,10 @@ final class ExchangeBuffer(
 
   /** `consumer` read everything it needs: acknowledges every page of its buckets */
   def finishReader(consumer: String): Unit = synchronized {
+    // Every bucket, as its readers may not be set yet; only readers' tokens release pages
     state.foreach { bk =>
-      if bk.readers != null && bk.readers.contains(consumer) then
-        bk.tokens(consumer) = Long.MaxValue
-        release(bk)
+      bk.tokens(consumer) = Long.MaxValue
+      release(bk)
     }
   }
 
