@@ -323,7 +323,7 @@ call prod.rewrite_files()                       -- every table of an imported da
 
 A rewrite is a version: `show versions` lists it as `rewrite`, and `at version` reads before it still see the old files. Those files stay until [expiry](#retention-and-expiry) removes them, once no retained version reads them. A rewrite never conflicts with appends; a `delete` that runs at the same time fails only when it touches one of the merged files, and it can run again. It can't run inside a `transaction` block. From the shell, `wvlet catalog rewrite-files <database path> [table]` does the same and prints a table of files and bytes before and after.
 
-After a write leaves a table with more than 32 small files, the database rewrites that table by itself. These automatic rewrites merge the newest small files and leave much larger older files alone until enough new data has built up, so a frequently appended table doesn't copy its whole history on every rewrite. The first rewrite adds the format feature `rewrite_files` to the database, so builds older than this release can no longer open it.
+After a write leaves a table with more than 32 small files, the database rewrites that table by itself (after a `transaction` block or a `wvlet build`, once it commits). These automatic rewrites merge the newest small files and leave much larger older files alone until enough new data has built up, so a frequently appended table doesn't copy its whole history on every rewrite. The first rewrite adds the format feature `rewrite_files` to the database, so builds older than this release can no longer open it.
 
 ### Retention and expiry
 
@@ -332,7 +332,7 @@ Every `save to` keeps the table's previous files so older versions stay readable
 - A database keeps every version committed in the last 7 days, and at least its latest version. Older versions expire.
 - A named snapshot (`create snapshot`) keeps its version, and a branch keeps what its versions read, so files shared with a branch stay.
 - A dropped table stays [restorable](#restore) for 7 days after its drop, whatever the window, but only the latest drop of each name.
-- After a write, once writes have retired more than 256 MB or more than 1,000 data files since the last expiry, the database expires by itself.
+- After a write, once writes have retired more than 256 MB or more than 1,000 data files since the last expiry, the database expires by itself. A `transaction` block or a `wvlet build` checks once, after its commit. The `wvlet` connector properties `lstoreExpiryBytes` and `lstoreExpiryFiles` change the two limits.
 
 To change the policy, or to expire now:
 

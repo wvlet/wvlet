@@ -208,7 +208,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
       case (Some(root), None) =>
         Some(IcebergWarehouse(root, schemaName, keepSnapshots))
       case (None, Some(root)) =>
-        val w = LogWarehouse(root, schemaName, s3Settings)
+        val w = LogWarehouse(root, schemaName, s3Settings, expiryBytes, expiryFiles)
         openCatalogs(w.catalog.id) = w.catalog
         Some(w)
       case (None, None) =>
@@ -241,6 +241,14 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
   private def booleanProperty(key: String): Boolean = property(key, "true or false")(
     _.toBooleanOption
   ).getOrElse(false)
+
+  // The retired data that makes a write expire old versions of an L-Store database
+  private def expiryBudget(key: String, default: Long): Long = property(key, "a positive integer")(
+    _.toLongOption.filter(_ >= 1)
+  ).getOrElse(default)
+
+  private lazy val expiryBytes = expiryBudget("lstoreExpiryBytes", LogWarehouse.DefaultExpiryBytes)
+  private lazy val expiryFiles = expiryBudget("lstoreExpiryFiles", LogWarehouse.DefaultExpiryFiles)
 
   // The TPC-H (prepareTPCH) and TPC-DS (prepareTPCDS) tables, generated while they're scanned. A
   // name that a dataDir / tables entry or the other benchmark also registers is an error
@@ -511,17 +519,22 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
           attempt(retries - 1)
     attempt(WvletEngineSession.TransactionRetries)
 
-  // Commits or discards what the open block staged, then registers the tables as committed
+  // Commits or discards what the open block staged, registers the tables as committed, then runs
+  // the after-write maintenance of a committed block once
   private def endTransaction(publish: Boolean): Unit =
     val db = transactionDb
     inTransaction = false
     transactionDb = None
+    val tables    = db.map(_.stagedTables).getOrElse(Nil)
+    var committed = false
     try
       try logWarehouses
           .filter(w => w.inTransaction && !db.exists(_ eq w))
           .foreach(_.endTransaction(publish = false))
-      finally db.foreach(_.endTransaction(publish))
+      finally db.foreach(w => committed = w.endTransaction(publish).isDefined)
     finally refreshWarehouse()
+    if committed then
+      db.foreach(writer.maintain(_, tables))
 
   // Statements that attach or pin databases, or name a committed version, run outside blocks
   private def outsideTransaction(what: String): Unit =
@@ -1082,7 +1095,17 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
     checkAlias(alias)
     val name   = alias.toLowerCase
     val shared = synchronized(openCatalogs.getOrElseUpdate(catalog.id, catalog))
-    install(name, new LogWarehouse(root, shared, "main", Some(name)))
+    install(
+      name,
+      new LogWarehouse(
+        root,
+        shared,
+        "main",
+        Some(name),
+        expiryBytes = expiryBytes,
+        expiryFiles = expiryFiles
+      )
+    )
 
   // The database that names without a catalog part resolve in: one imported, after `use <alias>`
   @volatile
@@ -1608,14 +1631,21 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
   /**
     * Commits the staged writes at one version per database when `publish`, otherwise discards them,
     * and registers the tables as committed. A database that fails to commit discards the ones after
-    * it
+    * it. Each committed database then runs its after-write maintenance once
     */
   def finishBuild(publish: Boolean): Unit = synchronized {
-    val logs = logWarehouses.filter(_.inTransaction)
+    val logs      = logWarehouses.filter(_.inTransaction)
+    val tables    = logs.map(w => w -> w.stagedTables).toMap
+    val committed = Seq.newBuilder[LogWarehouse]
     try
-      try logs.foreach(_.endTransaction(publish))
+      try logs.foreach(w =>
+          if w.endTransaction(publish).isDefined then
+            committed += w
+        )
       finally logs.filter(_.inTransaction).foreach(_.endTransaction(publish = false))
     finally refreshWarehouse()
+    // Once per database after the build commits, not per model
+    committed.result().foreach(w => writer.maintain(w, tables(w)))
   }
 
   /** Names of the registered tables */

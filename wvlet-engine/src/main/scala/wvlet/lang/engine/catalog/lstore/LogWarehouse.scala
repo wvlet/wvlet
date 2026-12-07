@@ -959,6 +959,9 @@ class LogWarehouse(
   /** Whether a transaction block stages the writes */
   def inTransaction: Boolean = synchronized(staged.isDefined)
 
+  /** Keys of the tables the open transaction block wrote, dropped, or renamed, sorted */
+  def stagedTables: Seq[String] = synchronized(touched.toSeq.sorted.map(keyOf))
+
   /**
     * Starts staging every write in one changeset on the latest version, until [[endTransaction]]
     */
@@ -1280,8 +1283,17 @@ object LogWarehouse:
   def apply(
       root: String,
       defaultSchema: String = "main",
-      s3: S3Settings = S3Settings.default
-  ): LogWarehouse = new LogWarehouse(root, openOrCreate(root, s3 = s3), defaultSchema)
+      s3: S3Settings = S3Settings.default,
+      expiryBytes: Long = DefaultExpiryBytes,
+      expiryFiles: Long = DefaultExpiryFiles
+  ): LogWarehouse =
+    new LogWarehouse(
+      root,
+      openOrCreate(root, s3 = s3),
+      defaultSchema,
+      expiryBytes = expiryBytes,
+      expiryFiles = expiryFiles
+    )
 
   // A local folder is created before the first write; an object store has no folders
   private def makeFolder(root: String): Unit =

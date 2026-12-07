@@ -17,6 +17,7 @@ Set these in the `properties` of a `"type": "wvlet"` connector:
 | `tables` | Object mapping table names to paths |
 | `warehouse` | Folder that keeps tables across sessions; unset, they are in memory |
 | `lstore` | Folder of an L-Store database that keeps tables across sessions, instead of `warehouse` |
+| `lstoreExpiryBytes`, `lstoreExpiryFiles` | Retired data file bytes (default 256 MB) or files (default 1,000) since the last expiry that make a write [expire old L-Store versions](wvlet-engine-lstore.md#retention-and-expiry) |
 | `keepSnapshots` | Number of newest snapshots to keep per warehouse table; unset, every snapshot is kept |
 | `prepareTPCH`, `tpchScaleFactor` | Register [generated TPC-H tables](wvlet-engine-sample-data.md#unqualified-table-names) |
 | `prepareTPCDS`, `tpcdsScaleFactor` | Register [generated TPC-DS tables](wvlet-engine-sample-data.md#unqualified-table-names) |
