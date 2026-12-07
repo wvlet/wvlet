@@ -100,5 +100,7 @@ A task is *replayable* when every attempt over its fragment and splits produces 
 
 ## Tests
 
+- The exchange protocol (pull, accept rule, tiers, durability levels, commits, bucket re-planning) has a Lean model; a change to it updates the model first (see [formal verification](formal-verification.md)).
+
 - Conformance against DuckDB, the local engine's oracle, on an in-JVM cluster (N engines, exchange through a temporary directory or `MemoryObjectStore`) in CI, then multi-process workers on several machines.
 - Fault injection: kill a worker mid-stage, drop or duplicate a commit, restart the coordinator under `durable`; results stay unchanged.
