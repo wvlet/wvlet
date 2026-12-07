@@ -989,6 +989,16 @@ class CdpBenchTest extends UniTest:
       a.offer(e)
       a.prep(e)
       components(a) shouldBe expectedIdentity(e.epoch)
+      // The operator labels components by their smallest node; L2-uf must still follow leaders
+      withArm(newRunId("unify-email-first-uf"), CdpStrategy.L2UF, run) { uf =>
+        uf.init()
+        uf.offer(e)
+        uf.prep(e)
+        def lookup(x: CdpBenchArm): Seq[Seq[String]] = text(x.rows("""from cdp.main.id_lookup
+            |select id_type, id, canonical_id
+            |order by id_type, id""".stripMargin))
+        lookup(uf) shouldBe lookup(a)
+      }
       text(a.rows("""from cdp.main.unify_passes
           |select epoch, pass, updated_count
           |order by pass""".stripMargin)) shouldBe
