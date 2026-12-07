@@ -23,7 +23,7 @@ test _.rows should be [
 -- Text to numbers in a unit. Text that is not of the kind gives NULL in the try_ form
 from [
   [1, '2.5GB'], [2, '10 kB'], [3, '-1.5MB'], [4, '1024'], [5, '1,234'], [6, '1.5M'], [7, '2.5h'],
-  [8, '10 ms'], [9, '1e3us'], [10, '59.995s'], [11, '9007199254740993'], [12, '5mb'], [13, ''], [14, null],
+  [8, '10 ms'], [9, '1e3us'], [10, '59.995s'], [11, '9007199254740993'], [12, '5mb'], [13, ''], [14, null], [15, '1e20s'],
 ] as texts(id, s)
 select
   id,
@@ -48,6 +48,7 @@ test _.rows should be [
   [12, null, null, null, null],
   [13, null, null, null, null],
   [14, null, null, null, null],
+  [15, null, null, null, null],
 ]
 
 -- The strict forms, which fail on other text

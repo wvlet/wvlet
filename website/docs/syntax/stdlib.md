@@ -162,7 +162,7 @@ A unit on a number says what the number is, `pretty` shows it as readable text, 
 | `s.to_data_size`, `s.to_duration`, `s.to_count` | Read text: `'2.5GB'.to_data_size.to_bytes`, `'2.5h'.to_duration.to_minutes`, `'1.5M'.to_count`. Units are case-sensitive (`kB`, `ms`, `K`). Other text is an error |
 | `s.try_to_data_size`, `s.try_to_duration`, `s.try_to_count` | The same, with NULL for other text |
 
-A data size is a number of bytes in the results, exact up to 2^53 bytes. An elapsed time is a `duration`, the same type as `'7 days':duration` and SQL INTERVAL columns, with microsecond precision (milliseconds on Trino). Compare durations with durations (`elapsed > 1.seconds`), and add them to timestamps. Calculate first, then add the unit: `min`, `max`, and `avg` keep the unit, but SQL engines don't sum intervals, so write `elapsed_ms.sum.millis`, or `elapsed.to_seconds.sum` for durations:
+A data size is a number of bytes in the results, exact up to 2^53 bytes. An elapsed time is a `duration`, the same type as `'7 days':duration` and SQL INTERVAL columns, with microsecond precision (milliseconds on Trino). Compare durations with durations (`elapsed > 1.seconds`), and add them to timestamps. Calculate first, then add the unit: `min`, `max`, and `avg` keep the unit, but DuckDB doesn't sum intervals, so write `elapsed_ms.sum.millis`, or `elapsed.to_seconds.sum` for durations:
 
 ```wvlet
 from requests
