@@ -1,0 +1,284 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.engine.expr
+
+import wvlet.lang.api.StatusCode
+import wvlet.lang.engine.plan.TypeCasts
+import wvlet.lang.engine.vector.*
+
+import scala.collection.immutable.ListMap
+
+/**
+  * The registry of the row functions that the binder and the planner's passes make outside
+  * [[ScalarFunctions]]: each entry makes a function of its parameters, which are plain values
+  * (strings, numbers, booleans, types, intervals, and sequences of them), so that a [[FnRef.Named]]
+  * holding them makes the same function in another process
+  */
+object RowFns:
+  private type Entry = Seq[Any] => (Array[Any] => Any)
+
+  /**
+    * A row function named `name` over `args`, whose function the entry `entry` makes of `params`
+    */
+  def apply(name: String, args: Seq[VExpr], ptype: PType, nullSafe: Boolean = false)(
+      entry: String,
+      params: Any*
+  ): RowFn =
+    val ps = params.toList
+    RowFn(name, args, ptype, resolve(entry, ps), nullSafe, FnRef.Named(entry, ps))
+
+  /** The function the entry `entry` makes of `params` */
+  def resolve(entry: String, params: Seq[Any]): Array[Any] => Any =
+    entries.get(entry) match
+      case Some(make) =>
+        make(params)
+      case None =>
+        throw StatusCode.NOT_IMPLEMENTED.newException(s"Unknown row function entry: ${entry}")
+
+  /** The names of the entries */
+  def entryNames: Set[String] = entries.keySet
+
+  private def str(p: Any): String        = p.asInstanceOf[String]
+  private def bool(p: Any): Boolean      = p.asInstanceOf[Boolean]
+  private def ptype(p: Any): PType       = p.asInstanceOf[PType]
+  private def seq[A](p: Any): Seq[A]     = p.asInstanceOf[Seq[A]]
+  private def interval(p: Any): Interval = p.asInstanceOf[Interval]
+
+  /** Micros of a date, timestamp, or timestamp string value */
+  private def timestampMicros(t: PType, v: Any): Long =
+    t match
+      case PType.Date =>
+        v.asInstanceOf[Int].toLong * ValueOps.MicrosPerDay
+      case PType.Str =>
+        ValueOps.parseTimestamp(v.asInstanceOf[String])
+      case _ =>
+        ValueOps.toLong(v)
+
+  private def toMicros(t: PType, v: Any): Long =
+    t match
+      case PType.Date =>
+        v.asInstanceOf[Int].toLong * ValueOps.MicrosPerDay
+      case _ =>
+        v.asInstanceOf[Long]
+
+  /** Add an interval to a timestamp's microseconds */
+  private def addToTimestamp(micros: Long, iv: Interval): Long =
+    ValueOps.addMonthsToTimestamp(micros, iv.months) + iv.days * ValueOps.MicrosPerDay + iv.micros
+
+  /** The concatenation of values of `types`, with NULL as an empty string */
+  private def concatStrings(types: Array[PType]): Array[Any] => Any =
+    a =>
+      val sb = StringBuilder()
+      var i  = 0
+      while i < a.length do
+        val x = a(i)
+        if x != null then
+          sb.append(ValueOps.toStr(x, types(i)))
+        i += 1
+      sb.toString
+
+  /** The error of a field or function `name` that a value of type `typeName` doesn't have */
+  private[engine] def fieldError(name: String, typeName: String): Exception = StatusCode
+    .INVALID_ARGUMENT
+    .newException(
+      s"Unknown field or function '${name}' for a value of type ${typeName}. If it is a function, check its name, arguments, and the type of the value"
+    )
+
+  private def tupleIn(key: String, negate: Boolean, rows: Seq[IndexedSeq[Any]]): Array[Any] => Any =
+    val exact = rows.filter(_.forall(_ != null)).toSet
+    KeyedFn.ofSubquery(key) { a =>
+      val t       = a.toIndexedSeq
+      val in: Any =
+        if t.forall(_ != null) && exact.contains(t) then
+          true
+        else
+          // NULL when some row could match except for NULLs
+          val unknown = rows.exists(r =>
+            r.indices.forall(i => r(i) == null || t(i) == null || r(i) == t(i))
+          )
+          if unknown then
+            null
+          else
+            false
+      in match
+        case b: Boolean if negate =>
+          !b
+        case other =>
+          other
+    }
+
+  private def addInterval(iv: Interval, t: PType, outType: PType): Array[Any] => Any =
+    KeyedFn(iv) { a =>
+      t match
+        case PType.Date =>
+          val d = ValueOps.addMonths(a(0).asInstanceOf[Int], iv.months) + iv.days
+          if outType == PType.Date then
+            d + (iv.micros / ValueOps.MicrosPerDay).toInt
+          else
+            d.toLong * ValueOps.MicrosPerDay + iv.micros
+        case _ =>
+          addToTimestamp(a(0).asInstanceOf[Long], iv)
+    }
+
+  private def extract(field: String, t: PType, year: Boolean): Array[Any] => Any =
+    val f: Array[Any] => Any =
+      a =>
+        ScalarFunctions
+          .build(field, Seq(Materialized(Vec.constant(t, a(0), 1))))
+          .get
+          .eval(Batch.ofRows(1))
+          .get(0)
+    if year then
+      DateBucket("year")(f)
+    else
+      f
+
+  private val entries: Map[String, Entry] = Map(
+    "grouping" -> { p =>
+      val bits = seq[Int](p(0))
+      KeyedFn(bits*) { v =>
+        val mask = v(0).asInstanceOf[Long]
+        bits.foldLeft(0L)((acc, k) => (acc << 1) | ((mask >> k) & 1L))
+      }
+    },
+    "integer_range_cast" -> { p =>
+      val r       = TypeCasts.rangeNamed(str(p(0)))
+      val from    = ptype(p(1))
+      val tryCast = bool(p(2))
+      args => r.cast(args(0), from, tryCast)
+    },
+    "interval_negate" -> (_ => a => a(0).asInstanceOf[Interval].negate),
+    "concat_strings"  -> (p => concatStrings(seq[PType](p(0)).toArray)),
+    "to_list"         -> (_ => x => x.toList),
+    "element_at"      -> { _ => x =>
+      x(0) match
+        case s: Seq[?] =>
+          val i = ValueOps.toLong(x(1)).toInt
+          if i >= 1 && i <= s.size then
+            s(i - 1)
+          else
+            null
+        case m: Map[?, ?] =>
+          m.asInstanceOf[Map[Any, Any]].getOrElse(x(1), null)
+        case _ =>
+          null
+    },
+    "struct" -> { p =>
+      val names = seq[String](p(0))
+      KeyedFn(names*)(x => ListMap.from(names.zip(x)))
+    },
+    "map" -> { p =>
+      val n = p(0).asInstanceOf[Int]
+      x => ListMap.from((0 until n).map(i => x(i) -> x(n + i)))
+    },
+    "extract"  -> (p => extract(str(p(0)), ptype(p(1)), bool(p(2)))),
+    "to_local" -> (_ => a => TimeZones.toLocal(a(0).asInstanceOf[Long], a(1).asInstanceOf[String])),
+    "to_instant" ->
+      (_ => a => TimeZones.toInstant(a(0).asInstanceOf[Long], a(1).asInstanceOf[String])),
+    "struct_field" -> { p =>
+      val name = str(p(0))
+      a =>
+        a(0) match
+          case m: Map[?, ?] =>
+            m.asInstanceOf[Map[Any, Any]].getOrElse(name, null)
+          case null =>
+            null
+          case _: Seq[?] =>
+            throw fieldError(name, "array")
+          case other =>
+            throw fieldError(name, other.getClass.getSimpleName)
+    },
+    "interval_add" -> { p =>
+      val sub = bool(p(0))
+      KeyedFn(sub) { a =>
+        val x = a(0).asInstanceOf[Interval]
+        val y = a(1).asInstanceOf[Interval]
+        if sub then
+          x.minus(y)
+        else
+          x.plus(y)
+      }
+    },
+    "date_add_days" -> { p =>
+      val sign = p(0).asInstanceOf[Int]
+      KeyedFn(sign)(a => a(0).asInstanceOf[Int] + sign * ValueOps.toInt(a(1)))
+    },
+    "date_diff_days" -> (_ => a => (a(0).asInstanceOf[Int] - a(1).asInstanceOf[Int]).toLong),
+    "timestamp_diff" -> { p =>
+      val lt = ptype(p(0))
+      val rt = ptype(p(1))
+      a => Interval.difference(Math.subtractExact(toMicros(lt, a(0)), toMicros(rt, a(1))))
+    },
+    "interval_mul" ->
+      (_ => a => Interval.times(a(0).asInstanceOf[Interval], a(1).asInstanceOf[Long])),
+    "interval_mul_double" -> { p =>
+      val divide = bool(p(0))
+      KeyedFn(divide) { a =>
+        val i = a(0).asInstanceOf[Interval]
+        val d = a(1).asInstanceOf[Double]
+        if divide then
+          Interval.divide(i, d)
+        else
+          Interval.times(i, d)
+      }
+    },
+    "add_interval"         -> (p => addInterval(interval(p(0)), ptype(p(1)), ptype(p(2)))),
+    "add_dynamic_interval" -> { p =>
+      val negate = bool(p(0))
+      KeyedFn(negate) { a =>
+        val iv0 = a(1).asInstanceOf[Interval]
+        val iv  =
+          if negate then
+            iv0.negate
+          else
+            iv0
+        addToTimestamp(a(0).asInstanceOf[Long], iv)
+      }
+    },
+    "like" -> { p =>
+      val negate = bool(p(0))
+      KeyedFn(negate) { a =>
+        LikeMatcher.compile(ValueOps.toStr(a(1)), false, None)(ValueOps.toStr(a(0))) != negate
+      }
+    },
+    "date_sub" -> { p =>
+      val part = str(p(0))
+      val t1   = ptype(p(1))
+      val t2   = ptype(p(2))
+      KeyedFn(part) { a =>
+        DateTimeFunctions.dateSub(part, timestampMicros(t1, a(0)), timestampMicros(t2, a(1)))
+      }
+    },
+    "date_add_unit" -> { p =>
+      val unit = str(p(0))
+      val t    = ptype(p(1))
+      KeyedFn(unit)(a => ScalarFunctions.addInterval(t, a(1), unit, ValueOps.toLong(a(0))))
+    },
+    "interval_of" -> { p =>
+      val unit = str(p(0))
+      KeyedFn(unit)(a => Interval.of(unit, a(0).asInstanceOf[Double]))
+    },
+    "tuple_in"     -> (p => tupleIn(str(p(0)), bool(p(1)), seq[IndexedSeq[Any]](p(2)))),
+    "interval_avg" -> { _ => a =>
+      if a(1).asInstanceOf[Long] == 0L then
+        null
+      else
+        Interval.average(a(0).asInstanceOf[Interval], a(1).asInstanceOf[Long])
+    },
+    "rendezvous_sample" ->
+      (p => DuckDBHash.sampleFn(p(0).asInstanceOf[Double], p(1).asInstanceOf[Long])),
+    "rendezvous_row_hash" -> (p => DuckDBHash.rowHashFn(p(0).asInstanceOf[Long]))
+  )
+
+end RowFns

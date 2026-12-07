@@ -14,6 +14,7 @@
 package wvlet.lang.engine.expr
 
 import wvlet.lang.api.StatusCode
+import wvlet.lang.engine.plan.VExprs
 import wvlet.lang.engine.vector.*
 
 import java.math.BigDecimal as JBigDecimal
@@ -31,12 +32,90 @@ object ScalarFunctions:
   /** A function: the numbers of arguments it takes, all of which `build` reads */
   private case class Function(counts: ArgCount, build: Builder)
 
-  def lookup(name: String, args: Seq[VExpr]): Option[VExpr] = registry
+  def lookup(name: String, args: Seq[VExpr]): Option[VExpr] = build(name, args).map(
+    withRefs(name, args, _)
+  )
+
+  /** [[lookup]] without the [[FnRef]]s of its row functions, for calls evaluated per row */
+  private[expr] def build(name: String, args: Seq[VExpr]): Option[VExpr] = registry
     .get(name.toLowerCase)
     .map { f =>
       f.counts.check(name, args.size)
       KeyedFn.withConstants(f.build(args), args)
     }
+
+  /**
+    * The function of the `index`-th row function that `lookup(name, args)` creates, as
+    * [[FnRef.Scalar]] records it
+    */
+  def functionAt(name: String, args: Seq[VExpr], index: Int): Array[Any] => Any =
+    def find(e: VExpr): Option[RowFn] =
+      e match
+        case r: RowFn if isRefOf(r.ref, name, args, index) =>
+          Some(r)
+        case _ if args.exists(_ eq e) =>
+          None
+        case _ =>
+          e.children
+            .iterator
+            .map(find)
+            .collectFirst { case Some(r) =>
+              r
+            }
+    lookup(name, args).flatMap(find) match
+      case Some(r) =>
+        r.f
+      case None =>
+        throw StatusCode
+          .NOT_IMPLEMENTED
+          .newException(s"No row function ${index} in ${name}(${args.map(_.sig).mkString(",")})")
+
+  private def isRefOf(ref: FnRef, name: String, args: Seq[VExpr], index: Int): Boolean =
+    ref match
+      case FnRef.Scalar(n, a, i) =>
+        i == index && (a eq args) && n == name
+      case _ =>
+        false
+
+  /**
+    * `e`, the expression of `lookup(name, args)`, whose new row functions without a reference
+    * record the call ([[FnRef.Scalar]]), numbered in pre-order
+    */
+  private def withRefs(name: String, args: Seq[VExpr], e: VExpr): VExpr =
+    def isArg(x: VExpr): Boolean  = args.exists(_ eq x)
+    def hasNew(x: VExpr): Boolean =
+      !isArg(x) && (x.isInstanceOf[RowFn] || x.children.exists(hasNew))
+    if !hasNew(e) then
+      e
+    else
+      var next                  = 0
+      def loop(x: VExpr): VExpr =
+        if isArg(x) then
+          x
+        else
+          val withRef =
+            x match
+              case r: RowFn =>
+                val index = next
+                next += 1
+                if r.ref eq FnRef.Unregistered then
+                  r.copy(ref = FnRef.Scalar(name, args, index))
+                else
+                  r
+              case other =>
+                other
+          if withRef.children.exists(hasNew) then
+            try
+              VExprs.mapChildren(withRef, loop)
+            catch
+              // A kind of expression that mapChildren can't copy keeps its functions unregistered
+              case _: IllegalStateException =>
+                withRef
+          else
+            withRef
+      loop(e)
+
+  end withRefs
 
   def isDefined(name: String): Boolean = registry.contains(name.toLowerCase)
 

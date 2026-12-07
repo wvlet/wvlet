@@ -23,7 +23,7 @@ import wvlet.lang.model.DataType.TimestampField
 import java.math.BigDecimal as JBigDecimal
 
 /** Casts to the SQL types that the engine holds in a wider physical type */
-private[plan] object TypeCasts:
+private[engine] object TypeCasts:
   /** An integer type with fewer values than the physical type holding them */
   final case class IntegerRange(name: String, min: JBigDecimal, max: JBigDecimal, ptype: PType):
     /** The non-NULL value `v` of type `from`; a value out of the range is NULL for a try_cast */
@@ -75,6 +75,9 @@ private[plan] object TypeCasts:
     // The type of hash(x)
     range("ubigint", "0", "18446744073709551615", PType.decimal(20, 0))
   )
+
+  /** The range of the integer type `name`, as [[IntegerRange.name]] names it */
+  def rangeNamed(name: String): IntegerRange = ranges(name)
 
   def integerRange(t: DataType): Option[IntegerRange] =
     t match

@@ -100,22 +100,23 @@ object DuckDBHash:
     * carries the rate and seed, since passes match expressions by signature
     */
   def rendezvousSample(keys: Seq[VExpr], percentage: Double, seed: Long): VExpr =
+    RowFns(s"rendezvous_sample[${percentage}%,seed=${seed}]", keys, PType.Bool)(
+      "rendezvous_sample",
+      percentage,
+      seed
+    )
+
+  private[expr] def sampleFn(percentage: Double, seed: Long): Array[Any] => Any =
     val threshold = RendezvousSampling.threshold(percentage)
     val shift     = 64 - RendezvousSampling.HashBits
     val seedHash  = murmurHash64(seed)
-    RowFn(
-      s"rendezvous_sample[${percentage}%,seed=${seed}]",
-      keys,
-      PType.Bool,
-      { row =>
-        var h = seedHash
-        var i = 0
-        while i < row.length do
-          h = combineHash(h, hash(row(i)))
-          i += 1
-        (h >>> shift) < threshold
-      }
-    )
+    row =>
+      var h = seedHash
+      var i = 0
+      while i < row.length do
+        h = combineHash(h, hash(row(i)))
+        i += 1
+      (h >>> shift) < threshold
 
   /**
     * The order of rows within a key of a rendezvous sample of `k` rows per key: `hash(seed,
@@ -123,20 +124,19 @@ object DuckDBHash:
     * passes match expressions by signature
     */
   def rendezvousRowHash(columns: Seq[VExpr], seed: Long): VExpr =
-    val seedHash = murmurHash64(seed)
-    RowFn(
-      s"rendezvous_row_hash[seed=${seed}]",
-      columns,
-      PType.Int64,
-      { row =>
-        var h = seedHash
-        var i = 0
-        while i < row.length do
-          h = combineHash(h, hash(row(i)))
-          i += 1
-        h
-      },
-      nullSafe = true
+    RowFns(s"rendezvous_row_hash[seed=${seed}]", columns, PType.Int64, nullSafe = true)(
+      "rendezvous_row_hash",
+      seed
     )
+
+  private[expr] def rowHashFn(seed: Long): Array[Any] => Any =
+    val seedHash = murmurHash64(seed)
+    row =>
+      var h = seedHash
+      var i = 0
+      while i < row.length do
+        h = combineHash(h, hash(row(i)))
+        i += 1
+      h
 
 end DuckDBHash

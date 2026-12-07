@@ -363,7 +363,7 @@ object Binder:
   def listElementType(e: VExpr): PType =
     e match
       // A list that a volatile lambda makes isn't evaluated: one draw may be all NULL
-      case RowFn(_, _, _, k: KeyedFn, _) if !e.isConstant =>
+      case RowFn(_, _, _, k: KeyedFn, _, _) if !e.isConstant =>
         k.elementType
       case _ if !e.isConstant && !e.isInstanceOf[Const] =>
         PType.AnyT
@@ -654,15 +654,7 @@ class Binder(
             error(s"grouping() argument is not a grouping key: ${arg}", f)
       }
       .toIndexedSeq
-    RowFn(
-      "grouping",
-      Seq(a.keyRef(gid)),
-      PType.Int64,
-      KeyedFn(bits*) { v =>
-        val mask = v(0).asInstanceOf[Long]
-        bits.foldLeft(0L)((acc, k) => (acc << 1) | ((mask >> k) & 1L))
-      }
-    )
+    RowFns("grouping", Seq(a.keyRef(gid)), PType.Int64)("grouping", bits)
 
   private def keyNameIsUnambiguous(a: AggContext, k: Int, name: String): Boolean = true
 
@@ -733,18 +725,6 @@ class Binder(
     * Concatenate argument values as strings, with NULL as an empty string. Each value is formatted
     * by its argument type, so integers stay integers on Scala.js.
     */
-  private def concatStrings(args: Seq[VExpr]): Array[Any] => String =
-    val types = args.map(_.ptype).toArray
-    a =>
-      val sb = StringBuilder()
-      var i  = 0
-      while i < a.length do
-        val x = a(i)
-        if x != null then
-          sb.append(ValueOps.toStr(x, types(i)))
-        i += 1
-      sb.toString
-
   private val foldBoundConstants = planner.enabled(Optimization.FoldBoundConstants)
   private val unwrapCasts        = planner.enabled(Optimization.UnwrapCasts)
   private val roundLiterals      = planner.enabled(Optimization.RoundUnwrappedLiterals)
@@ -827,17 +807,17 @@ class Binder(
           case _ if range.nonEmpty =>
             val r = range.get
             // The whole cast is one call, so that nothing unwraps it without its range check
-            val f = RowFn(
-              s"${
-                  if c.tryCast then
-                    "try_"
-                  else
-                    ""
-                }cast_${r.name}",
-              Seq(child),
-              t,
-              args => r.cast(args(0), child.ptype, c.tryCast)
-            )
+            val f =
+              RowFns(
+                s"${
+                    if c.tryCast then
+                      "try_"
+                    else
+                      ""
+                  }cast_${r.name}",
+                Seq(child),
+                t
+              )("integer_range_cast", r.name, child.ptype, c.tryCast)
             child match
               case Const(null, _) =>
                 Const(null, t)
@@ -870,12 +850,7 @@ class Binder(
               case Const(v, t) if v != null =>
                 Const(Kernels.negate(Vec.constant(t, v, 1)).get(0), t)
               case _ if child.ptype == PType.IntervalT =>
-                RowFn(
-                  "interval_negate",
-                  Seq(child),
-                  PType.IntervalT,
-                  a => a(0).asInstanceOf[Interval].negate
-                )
+                RowFns("interval_negate", Seq(child), PType.IntervalT)("interval_negate")
               case _ =>
                 Negate(child)
           case _ =>
@@ -961,7 +936,10 @@ class Binder(
       case s: InterpolatedString =>
         // A string interpolation s"...": concatenation with NULL as an empty string
         val parts = s.parts.map(bindExpr)
-        RowFn("string_interpolation", parts, PType.Str, concatStrings(parts), nullSafe = true)
+        RowFns("string_interpolation", parts, PType.Str, nullSafe = true)(
+          "concat_strings",
+          parts.map(_.ptype)
+        )
       case f: FunctionApply if f.window.isDefined =>
         planner.windowRef(this, f)
       case w: WindowApply =>
@@ -970,40 +948,18 @@ class Binder(
         bindFunction(f)
       case a: ArrayConstructor =>
         val vs = a.values.map(bindExpr)
-        RowFn("array", vs, PType.AnyT, x => x.toList, nullSafe = true)
+        RowFns("array", vs, PType.AnyT, nullSafe = true)("to_list")
       case l: ListExpr =>
         val vs = l.exprs.map(bindExpr)
-        RowFn("list", vs, PType.AnyT, x => x.toList, nullSafe = true)
+        RowFns("list", vs, PType.AnyT, nullSafe = true)("to_list")
       case a: ArrayAccess =>
         val arr = bind(a.arrayExpr)
         val idx = bind(a.index)
-        RowFn(
-          "array_access",
-          Seq(arr, idx),
-          PType.AnyT,
-          x =>
-            x(0) match
-              case s: Seq[?] =>
-                val i = ValueOps.toLong(x(1)).toInt
-                if i >= 1 && i <= s.size then
-                  s(i - 1)
-                else
-                  null
-              case m: Map[?, ?] =>
-                m.asInstanceOf[Map[Any, Any]].getOrElse(x(1), null)
-              case _ =>
-                null
-        )
+        RowFns("array_access", Seq(arr, idx), PType.AnyT)("element_at")
       case s: StructValue =>
         val names = s.fields.map(_.name)
         val vs    = s.fields.map(f => bind(f.value))
-        RowFn(
-          "struct",
-          vs,
-          PType.AnyT,
-          KeyedFn(names*)(x => scala.collection.immutable.ListMap.from(names.zip(x))),
-          nullSafe = true
-        )
+        RowFns("struct", vs, PType.AnyT, nullSafe = true)("struct", names)
       case m: MapValue =>
         val ks = m
           .entries
@@ -1016,34 +972,14 @@ class Binder(
                 bind(k)
           }
         val vs = m.entries.map(e => bind(e.value))
-        RowFn(
-          "map",
-          ks ++ vs,
-          PType.AnyT,
-          x =>
-            val n = ks.size
-            scala.collection.immutable.ListMap.from((0 until n).map(i => x(i) -> x(n + i)))
-          ,
-          nullSafe = true
-        )
+        RowFns("map", ks ++ vs, PType.AnyT, nullSafe = true)("map", ks.size)
       case x: Extract =>
-        val child                      = bind(x.expr)
-        val t                          = child.ptype
-        val extract: Array[Any] => Any =
-          a =>
-            ScalarFunctions
-              .lookup(x.interval.name, Seq(Materialized(Vec.constant(t, a(0), 1))))
-              .get
-              .eval(Batch.ofRows(1))
-              .get(0)
-        RowFn(
-          s"extract_${x.interval.name}",
-          Seq(child),
-          PType.Int64,
-          if x.interval == IntervalField.Year then
-            DateBucket("year")(extract)
-          else
-            extract
+        val child = bind(x.expr)
+        RowFns(s"extract_${x.interval.name}", Seq(child), PType.Int64)(
+          "extract",
+          x.interval.name,
+          child.ptype,
+          x.interval == IntervalField.Year
         )
       case _: CurrentDate =>
         Const((currentMicros() / ValueOps.MicrosPerDay).toInt, PType.Date)
@@ -1077,16 +1013,6 @@ class Binder(
 
   private def currentMicros(): Long = planner.queryMicros
 
-  /** Micros of a date, timestamp, or timestamp string value */
-  private def timestampMicros(t: PType, v: Any): Long =
-    t match
-      case PType.Date =>
-        v.asInstanceOf[Int].toLong * ValueOps.MicrosPerDay
-      case PType.Str =>
-        ValueOps.parseTimestamp(v.asInstanceOf[String])
-      case _ =>
-        ValueOps.toLong(v)
-
   /**
     * `x AT TIME ZONE zone`, as in DuckDB: a plain timestamp is read as wall-clock time in the zone
     * and becomes an instant (TIMESTAMPTZ); an instant becomes its wall-clock time in the zone
@@ -1095,21 +1021,11 @@ class Binder(
     val z = castTo(zone, PType.Str)
     x.ptype match
       case PType.TimestampTz =>
-        RowFn(
-          "timezone",
-          Seq(x, z),
-          PType.Timestamp,
-          a => TimeZones.toLocal(a(0).asInstanceOf[Long], a(1).asInstanceOf[String])
-        )
+        RowFns("timezone", Seq(x, z), PType.Timestamp)("to_local")
       case PType.Null =>
         Const(null, PType.TimestampTz)
       case _ =>
-        RowFn(
-          "timezone",
-          Seq(castTo(x, PType.Timestamp), z),
-          PType.TimestampTz,
-          a => TimeZones.toInstant(a(0).asInstanceOf[Long], a(1).asInstanceOf[String])
-        )
+        RowFns("timezone", Seq(castTo(x, PType.Timestamp), z), PType.TimestampTz)("to_instant")
 
   private def resultType(t: PType): PType =
     if t == PType.Null then
@@ -1183,29 +1099,10 @@ class Binder(
     * a call of an unknown method `s.foo` that the compiler left as is
     */
   private def structField(e: VExpr, name: String): VExpr =
-    def fail(typeName: String) =
-      throw StatusCode
-        .INVALID_ARGUMENT
-        .newException(
-          s"Unknown field or function '${name}' for a value of type ${typeName}. If it is a function, check its name, arguments, and the type of the value"
-        )
+    def fail(typeName: String) = throw RowFns.fieldError(name, typeName)
     e.ptype match
       case PType.AnyT | PType.Null =>
-        RowFn(
-          s"field_${name}",
-          Seq(e),
-          PType.AnyT,
-          a =>
-            a(0) match
-              case m: Map[?, ?] =>
-                m.asInstanceOf[Map[Any, Any]].getOrElse(name, null)
-              case null =>
-                null
-              case _: Seq[?] =>
-                fail("array")
-              case other =>
-                fail(other.getClass.getSimpleName)
-        )
+        RowFns(s"field_${name}", Seq(e), PType.AnyT)("struct_field", name)
       case t =>
         fail(t.toDataType.typeName.name)
 
@@ -1250,19 +1147,7 @@ class Binder(
     (l.ptype, r.ptype) match
       case (PType.IntervalT, PType.IntervalT) if addOrSub =>
         val sub = aop == ArithOp.Sub
-        RowFn(
-          "interval_add",
-          Seq(l, r),
-          PType.IntervalT,
-          KeyedFn(sub) { a =>
-            val x = a(0).asInstanceOf[Interval]
-            val y = a(1).asInstanceOf[Interval]
-            if sub then
-              x.minus(y)
-            else
-              x.plus(y)
-          }
-        )
+        RowFns("interval_add", Seq(l, r), PType.IntervalT)("interval_add", sub)
       // date/timestamp +- interval
       case (t, PType.IntervalT) if addOrSub && isIntervalBase(t) =>
         r match
@@ -1298,44 +1183,25 @@ class Binder(
             )
           case (PType.Str, _) | (_, PType.Str) if aop == ArithOp.Add =>
             // Wvlet string concatenation: NULL is an empty string
-            RowFn("string_concat", Seq(l, r), PType.Str, concatStrings(Seq(l, r)), nullSafe = true)
+            RowFns("string_concat", Seq(l, r), PType.Str, nullSafe = true)(
+              "concat_strings",
+              Seq(l.ptype, r.ptype)
+            )
           case (PType.Date, t) if t.isIntegral && (aop == ArithOp.Add || aop == ArithOp.Sub) =>
             val sign =
               if aop == ArithOp.Add then
                 1
               else
                 -1
-            RowFn(
-              "date_add_days",
-              Seq(l, r),
-              PType.Date,
-              KeyedFn(sign)(a => a(0).asInstanceOf[Int] + sign * ValueOps.toInt(a(1)))
-            )
+            RowFns("date_add_days", Seq(l, r), PType.Date)("date_add_days", sign)
           case (t, PType.Date) if t.isIntegral && aop == ArithOp.Add =>
-            RowFn(
-              "date_add_days",
-              Seq(r, l),
-              PType.Date,
-              KeyedFn(1)(a => a(0).asInstanceOf[Int] + ValueOps.toInt(a(1)))
-            )
+            RowFns("date_add_days", Seq(r, l), PType.Date)("date_add_days", 1)
           case (PType.Date, PType.Date) if aop == ArithOp.Sub =>
-            RowFn(
-              "date_diff_days",
-              Seq(l, r),
-              PType.Int64,
-              a => (a(0).asInstanceOf[Int] - a(1).asInstanceOf[Int]).toLong
-            )
+            RowFns("date_diff_days", Seq(l, r), PType.Int64)("date_diff_days")
           case (a, b)
               if (a.isTimestamp || a == PType.Date) &&
                 (b.isTimestamp || b == PType.Date) && aop == ArithOp.Sub =>
-            val lt = l.ptype
-            val rt = r.ptype
-            RowFn(
-              "timestamp_diff",
-              Seq(l, r),
-              PType.IntervalT,
-              a => Interval.difference(Math.subtractExact(toMicros(lt, a(0)), toMicros(rt, a(1))))
-            )
+            RowFns("timestamp_diff", Seq(l, r), PType.IntervalT)("timestamp_diff", l.ptype, r.ptype)
           case (a, b) if a.isNumeric && b.isNumeric =>
             Arith(aop, l, r, arithType(aop, a, b))
           case (a, b) =>
@@ -1346,43 +1212,18 @@ class Binder(
 
   end bindArith
 
-  private def toMicros(t: PType, v: Any): Long =
-    t match
-      case PType.Date =>
-        v.asInstanceOf[Int].toLong * ValueOps.MicrosPerDay
-      case _ =>
-        v.asInstanceOf[Long]
-
   /** Whether an interval is added to values of this type (as a timestamp, for a string) */
   private def isIntervalBase(t: PType): Boolean = t == PType.Date || t.isTimestamp || t == PType.Str
 
   /** interval * n, or interval / n, as DuckDB: exact per field for an integer factor */
   private def scaleInterval(interval: VExpr, n: VExpr, divide: Boolean): VExpr =
     if !divide && n.ptype.isIntegral then
-      RowFn(
-        "interval_mul",
-        Seq(interval, castTo(n, PType.Int64)),
-        PType.IntervalT,
-        a => Interval.times(a(0).asInstanceOf[Interval], a(1).asInstanceOf[Long])
-      )
+      RowFns("interval_mul", Seq(interval, castTo(n, PType.Int64)), PType.IntervalT)("interval_mul")
     else
-      RowFn(
+      RowFns("interval_mul_double", Seq(interval, castTo(n, PType.Float64)), PType.IntervalT)(
         "interval_mul_double",
-        Seq(interval, castTo(n, PType.Float64)),
-        PType.IntervalT,
-        KeyedFn(divide) { a =>
-          val i = a(0).asInstanceOf[Interval]
-          val d = a(1).asInstanceOf[Double]
-          if divide then
-            Interval.divide(i, d)
-          else
-            Interval.times(i, d)
-        }
+        divide
       )
-
-  /** Add an interval to a timestamp's microseconds */
-  private def addToTimestamp(micros: Long, iv: Interval): Long =
-    ValueOps.addMonthsToTimestamp(micros, iv.months) + iv.days * ValueOps.MicrosPerDay + iv.micros
 
   private def addInterval(base: VExpr, iv: Interval): VExpr =
     val t =
@@ -1397,22 +1238,7 @@ class Binder(
         PType.Timestamp
       else
         t
-    RowFn(
-      "add_interval",
-      Seq(b),
-      outType,
-      KeyedFn(iv) { a =>
-        t match
-          case PType.Date =>
-            val d = ValueOps.addMonths(a(0).asInstanceOf[Int], iv.months) + iv.days
-            if outType == PType.Date then
-              d + (iv.micros / ValueOps.MicrosPerDay).toInt
-            else
-              d.toLong * ValueOps.MicrosPerDay + iv.micros
-          case _ =>
-            addToTimestamp(a(0).asInstanceOf[Long], iv)
-      }
-    )
+    RowFns("add_interval", Seq(b), outType)("add_interval", iv, t, outType)
 
   /** base +- an interval computed per row */
   private def addDynamicInterval(base: VExpr, interval: VExpr, negate: Boolean): VExpr =
@@ -1423,20 +1249,7 @@ class Binder(
         case other =>
           other
     val b = castTo(base, t)
-    RowFn(
-      "add_interval",
-      Seq(b, interval),
-      t,
-      KeyedFn(negate) { a =>
-        val iv0 = a(1).asInstanceOf[Interval]
-        val iv  =
-          if negate then
-            iv0.negate
-          else
-            iv0
-        addToTimestamp(a(0).asInstanceOf[Long], iv)
-      }
-    )
+    RowFns("add_interval", Seq(b, interval), t)("add_dynamic_interval", negate)
 
   private def decimalOf(t: PType): PType.Decimal =
     t match
@@ -1683,7 +1496,8 @@ class Binder(
           KeyedFn.ofLambda(lambdaText, isVolatile, readsContext = readsContext) { a =>
             val elems = asList(a(0))
             compiled.computeIfAbsent(elementTypeOf(elems), t => compile(t)._3)(elems, initOf(a))
-          }
+          },
+          ref = FnRef.Opaque("lambda")
         )
       case elemType =>
         val (ptype, elements, eval) = compile(elemType)
@@ -1693,7 +1507,8 @@ class Binder(
           ptype,
           KeyedFn.ofLambda(lambdaText, isVolatile, elements, readsContext)(a =>
             eval(asList(a(0)), initOf(a))
-          )
+          ),
+          ref = FnRef.Opaque("lambda")
         )
     end match
 
@@ -1765,7 +1580,8 @@ class Binder(
               yStatic
           )
           compiled.computeIfAbsent(types, t => compile(t._1, t._2)._2)(l1, l2)
-        }
+        },
+        ref = FnRef.Opaque("lambda")
       )
     else
       val (elements, eval) = compile(xStatic, yStatic)
@@ -1775,7 +1591,8 @@ class Binder(
         PType.AnyT,
         KeyedFn.ofLambda(lambdaText, isVolatile, elements, readsContext)(a =>
           eval(asList(xs, a(0)), asList(ys, a(1)))
-        )
+        ),
+        ref = FnRef.Opaque("lambda")
       )
     end if
 
@@ -1800,14 +1617,7 @@ class Binder(
       case Const(null, _) =>
         Const(null, PType.Bool)
       case r =>
-        RowFn(
-          "like",
-          Seq(l, r),
-          PType.Bool,
-          KeyedFn(negate) { a =>
-            LikeMatcher.compile(ValueOps.toStr(a(1)), false, None)(ValueOps.toStr(a(0))) != negate
-          }
-        )
+        RowFns("like", Seq(l, r), PType.Bool)("like", negate)
 
   private def bindCase(c: CaseExpr): VExpr =
     val whens = c
@@ -1874,15 +1684,11 @@ class Binder(
               v.toString
             case _ =>
               error("date_sub requires a constant part", f)
-        val t1 = args(1).ptype
-        val t2 = args(2).ptype
-        RowFn(
+        RowFns("date_sub", Seq(args(1), args(2)), PType.Int64)(
           "date_sub",
-          Seq(args(1), args(2)),
-          PType.Int64,
-          KeyedFn(part) { a =>
-            DateTimeFunctions.dateSub(part, timestampMicros(t1, a(0)), timestampMicros(t2, a(1)))
-          }
+          part,
+          args(1).ptype,
+          args(2).ptype
         )
       case "date_add" if args.size == 3 =>
         // Trino-style date_add(unit, n, date)
@@ -1893,12 +1699,7 @@ class Binder(
             case _ =>
               error("date_add requires a constant unit", f)
         val t = args(2).ptype
-        RowFn(
-          "date_add",
-          Seq(args(1), args(2)),
-          t,
-          KeyedFn(unit)(a => ScalarFunctions.addInterval(t, a(1), unit, ValueOps.toLong(a(0))))
-        )
+        RowFns("date_add", Seq(args(1), args(2)), t)("date_add_unit", unit, t)
       case IntervalFunction =>
         val unit =
           args(1) match
@@ -1917,12 +1718,7 @@ class Binder(
               PType.IntervalT
             )
           case n =>
-            RowFn(
-              "interval",
-              Seq(castTo(n, PType.Float64)),
-              PType.IntervalT,
-              KeyedFn(unit)(a => intervalOf(unit, a(0).asInstanceOf[Double]))
-            )
+            RowFns("interval", Seq(castTo(n, PType.Float64)), PType.IntervalT)("interval_of", unit)
       case "zip_with" if f.args.exists(_.value.isInstanceOf[LambdaExpr]) =>
         bindZipWith(f, receiverArgs ++ argList)
       case _ if LambdaFunctions.contains(name) && f.args.exists(_.value.isInstanceOf[LambdaExpr]) =>

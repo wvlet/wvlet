@@ -189,7 +189,7 @@ private[runtime] object WindowPartitions:
   /** The date or timestamp column and the unit, when `e` is the column's calendar bucket */
   private def bucketOf(e: VExpr): Option[(ColRef, String)] =
     e match
-      case RowFn(_, Seq(c: ColRef), _, b: DateBucket, _)
+      case RowFn(_, Seq(c: ColRef), _, b: DateBucket, _, _)
           if isDate(c.ptype) && unitOrder.contains(b.unit) &&
             (c.ptype != PType.Date || unitOrder.indexOf(b.unit) >= unitOrder.indexOf("day")) =>
         Some((c, b.unit))

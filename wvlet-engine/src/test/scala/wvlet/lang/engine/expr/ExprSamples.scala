@@ -271,7 +271,8 @@ object ExprSamples:
           of("f.elementType")(
             keyed(key + "c", t = PType.Int64),
             keyed(key + "c", t = PType.Int32)
-          ) ++ of("nullSafe")(x.copy(nullSafe = !x.nullSafe))
+          ) ++ of("nullSafe")(x.copy(nullSafe = !x.nullSafe)) ++
+          of("ref")(x.copy(ref = FnRef.Named("to_list", Nil)))
       case x: CastExpr =>
         of("child")(x.copy(child = otherChild(x.child))) ++
           of("ptype")(otherTypes(x.ptype).map(t => x.copy(ptype = t))*) ++
@@ -393,6 +394,7 @@ object ExprSamples:
   /** The fields that aren't part of an id, each with the reason */
   val excluded: Map[String, String] = Map(
     "ColRef.name"               -> "the index is the column",
+    "RowFn.ref"                 -> "how f is made, which f tells apart",
     "IsNullExpr.deferred"       -> "a way to evaluate",
     "InList.substringRegions"   -> "a way to evaluate",
     "InList.values order"       -> "a set",
