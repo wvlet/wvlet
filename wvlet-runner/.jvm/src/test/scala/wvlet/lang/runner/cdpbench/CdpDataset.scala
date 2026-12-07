@@ -322,7 +322,7 @@ object CdpDataset:
 
   end write
 
-  private def deleteTree(p: Path): Unit =
+  private[cdpbench] def deleteTree(p: Path): Unit =
     if Files.exists(p) then
       val files = Files.walk(p)
       try files.sorted(java.util.Comparator.reverseOrder()).forEach(Files.delete(_))
