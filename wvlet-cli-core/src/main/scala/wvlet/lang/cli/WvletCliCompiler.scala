@@ -11,6 +11,7 @@ import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.Symbol
 import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.runner.engine.WvletEngineSession
 import wvlet.uni.log.LogSupport
 
 /**
@@ -41,7 +42,12 @@ class WvletCliCompiler(opt: WvletCliCompileOption, profile: Profile) extends Log
     if parseOnly then
       Compiler.parseOnly(options)
     else
-      Compiler(options)
+      val compiler = Compiler(options)
+      // Without DuckDB (Native without libduckdb, Node.js), the engine types data files from
+      // Parquet footers and CSV values
+      if WvletEngineSession.isInProcess(engine) then
+        WvletEngineSession.typeFilesWithEngine(compiler, opt.workFolder)
+      compiler
 
   private def getInputUnit(forSQL: Boolean): CompilationUnit =
     (opt.file, opt.query) match
