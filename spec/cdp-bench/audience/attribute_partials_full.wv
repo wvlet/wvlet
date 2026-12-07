@@ -24,7 +24,7 @@ flow cdp_attribute_partials_full(cutoff: long) = {
   stage defs = from cdp.main.computed_attribute_defs
   stage scope = from cdp.main.profiles
     | select profile_id
-  stage source_events = from cdp.main.profile_events
+  stage source_events = from cdp_profile_events
     | select profile_id, event_source, event_id, event_type, product_id, amount, currency,
         event_sec
   stage any_source_events = from source_events

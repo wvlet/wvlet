@@ -34,7 +34,7 @@ flow cdp_audiences_evaluate(cutoff: long) = {
     | where kind = 'events' and key_type = '' and after_attribute = ''
   stage windows = from event_rules
     | select distinct window_sec
-  stage scoped_events = from cdp.main.profile_events as e
+  stage scoped_events = from cdp_profile_events as e
     | join scope as s on e.profile_id = s.profile_id
     | select e.profile_id, e.event_source, e.event_type, e.event_id, e.event_sec, e.node
   stage source_events = from scoped_events

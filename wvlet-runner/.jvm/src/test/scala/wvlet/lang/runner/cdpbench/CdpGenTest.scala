@@ -266,10 +266,11 @@ class CdpGenTest extends UniTest:
     val dir      = tmpDir("arms")
     val manifest = CdpDataset.write(ciParams, dir)
     // Curated audiences beyond the base seven, so L1 maintains generated rules too; the oracle
-    // checks the base ones
+    // checks the base ones. A small activity cap, so merges and erasures change ranks at the cap
     val run = generatedRun(dir, 12 * 3600L, 12 * 3600L, 12 * 3600L)
       .withAudiences(24)
       .withSimCadences(Seq(2, 4))
+      .withActivityCap(3)
     val runId    = s"gen-${System.nanoTime()}"
     val arms     = CdpStrategy.all.map(s => CdpBenchArm(s, newDbPath(runId, s.name), run))
     val ref      = arms.head

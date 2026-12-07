@@ -1,0 +1,22 @@
+-- The profile events of every behavior: the union of the behavior tables, one row per behavior
+-- and event, with the behavior as event_source
+model cdp_profile_events = {
+  from cdp.main.behavior_web
+  | select 'web' as event_source, profile_id, node, event_id, event_type, product_id, amount,
+      currency, event_sec
+  concat {
+    from cdp.main.behavior_app
+    | select 'app' as event_source, profile_id, node, event_id, event_type, product_id, amount,
+        currency, event_sec
+  }
+  concat {
+    from cdp.main.behavior_email
+    | select 'email' as event_source, profile_id, node, event_id, event_type, product_id, amount,
+        currency, event_sec
+  }
+  concat {
+    from cdp.main.behavior_orders
+    | select 'orders' as event_source, profile_id, node, event_id, event_type, product_id, amount,
+        currency, event_sec
+  }
+}

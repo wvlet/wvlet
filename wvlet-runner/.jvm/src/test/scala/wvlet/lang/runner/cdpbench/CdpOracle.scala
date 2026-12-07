@@ -154,6 +154,11 @@ object CdpOracle:
     "unify/identity_map.wv",
     "audience/profiles.wv",
     "audience/profile_events.wv",
+    "audience/behavior_web.wv",
+    "audience/behavior_app.wv",
+    "audience/behavior_email.wv",
+    "audience/behavior_orders.wv",
+    "audience/activities.wv",
     "audience/profile_attributes_computed.wv",
     "segment/cart_window.wv",
     "segment/cart_customers.wv",
@@ -242,25 +247,15 @@ object CdpOracle:
       v
 
   /**
-    * The oracle's outputs after the last epoch, by the names and in the shapes of
-    * [[CdpBenchTest.outputs]], each table's rows sorted
+    * The oracle's outputs after the last epoch, by the names of [[CdpBenchTest.outputs]], each
+    * table's rows sorted
     */
   def outputs(oracle: CdpOracle): Map[String, Any] =
     val names                 = CdpBenchTest.outputColumns
     val (tableRows, statRows) = oracle
       .tables(names :+ ("stats" -> Seq("metric", "value")))
       .splitAt(names.size)
-    val tables = names
-      .zip(tableRows)
-      .map { case ((name, _), rows) =>
-        name -> (
-          name match
-            case "profile_events" =>
-              CdpBenchTest.groupProfileEvents(rows)
-            case _ =>
-              rows
-        )
-      }
+    val tables = names.map(_._1).zip(tableRows)
     // The statistics of the last epoch, sorted by metric
     val stats = statRows.head.map(r => r(0) -> r(1).toLong).sortBy(_._1)
     (tables :+ ("stats" -> stats)).toMap

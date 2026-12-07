@@ -13,7 +13,7 @@ flow cdp_attribute_partials_incremental(prev_cutoff: long, cutoff: long) = {
     | left join rebuilt as r on c.old_component_id = r.profile_id
     | where r.profile_id is null
     | select distinct c.old_component_id, c.component_id
-  stage new_events = from cdp.main.profile_events as p
+  stage new_events = from cdp_profile_events as p
     | join cdp.main.batch_accepted as b on p.event_id = b.event_id
     | select p.profile_id, p.event_source, p.event_id, p.event_type, p.product_id, p.amount,
         p.currency, p.event_sec
@@ -36,7 +36,7 @@ flow cdp_attribute_partials_incremental(prev_cutoff: long, cutoff: long) = {
       | where n > 0
       | select 0 as window_sec
     }
-  stage crossed_edge = from cdp.main.profile_events as e
+  stage crossed_edge = from cdp_profile_events as e
     | cross join edges as w
     | where e.event_sec > prev_cutoff - w.window_sec and e.event_sec <= cutoff - w.window_sec
     | select distinct e.profile_id
@@ -50,7 +50,7 @@ flow cdp_attribute_partials_incremental(prev_cutoff: long, cutoff: long) = {
     | select e.profile_id, e.event_source, e.event_id, e.event_type, e.product_id, e.amount,
         e.currency, e.event_sec, true as is_new
     concat {
-      from cdp.main.profile_events as p
+      from cdp_profile_events as p
       | join rebuilt as r on p.profile_id = r.profile_id
       | select p.profile_id, p.event_source, p.event_id, p.event_type, p.product_id, p.amount,
           p.currency, p.event_sec, true as is_new
@@ -58,7 +58,7 @@ flow cdp_attribute_partials_incremental(prev_cutoff: long, cutoff: long) = {
   -- Only events inside the longest window can count for a windowed attribute
   stage longest_window = from windows
     | agg window_sec.max as window_sec
-  stage scope_rows = from cdp.main.profile_events as p
+  stage scope_rows = from cdp_profile_events as p
     | join scope as s on p.profile_id = s.profile_id
     | cross join longest_window as w
     | where p.event_sec > cutoff - w.window_sec and p.event_sec <= cutoff

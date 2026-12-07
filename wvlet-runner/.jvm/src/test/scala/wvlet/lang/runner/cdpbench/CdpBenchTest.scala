@@ -227,6 +227,7 @@ class CdpBenchTest extends UniTest:
         components(ref) shouldBe expectedIdentity(e.epoch)
         profiles(ref) shouldBe expectedProfiles(e.epoch)
         profileEvents(ref) shouldBe expected("profile_events.csv", e.epoch)
+        activitiesShown(ref) shouldBe expected("activities.csv", e.epoch)
         attributesShown(ref) shouldBe expected("profile_attributes_computed.csv", e.epoch)
         // Every audience has a size, entered, and exited statistics row, an empty one too
         val audienceStats = ref.stats(e).map(_._1).filter(_.startsWith("audience_"))
@@ -1322,9 +1323,34 @@ object CdpBenchTest:
 
   /** Profile events as (event source, profile id, its event ids sorted and joined by spaces) */
   def profileEvents(a: CdpBenchArm): Seq[Seq[String]] = groupProfileEvents(
-    text(a.rows("""from cdp.main.profile_events
+    text(a.rows("""from cdp_profile_events
         |select event_source, profile_id, event_id""".stripMargin))
   )
+
+  /** The event sources of the audience build, one behavior table each */
+  val behaviors: Seq[String] = Seq("web", "app", "email", "orders")
+
+  /** A behavior table as (profile id, event id) rows */
+  def behavior(a: CdpBenchArm, name: String): Seq[Seq[String]] = text(
+    a.rows(
+      s"from cdp.main.behavior_${name}\nselect profile_id, event_id\norder by profile_id, event_id"
+    )
+  )
+
+  /** Activities as (profile id, activity index, behavior, event id) rows */
+  def activities(a: CdpBenchArm): Seq[Seq[String]] = text(a.rows("""from cdp.main.activities
+        |select profile_id, activity_index, behavior, event_id
+        |order by profile_id, activity_index, behavior, event_id""".stripMargin))
+
+  /**
+    * Activities as (profile id, its activities as `index:behavior:event_id` joined by spaces), as
+    * `expected/activities.csv` lists them
+    */
+  def activitiesShown(a: CdpBenchArm): Seq[Seq[String]] = activities(a)
+    .groupBy(_(0))
+    .toSeq
+    .sortBy(_._1)
+    .map((p, rows) => Seq(p, rows.map(r => s"${r(1)}:${r(2)}:${r(3)}").mkString(" ")))
 
   /** (event source, profile id, event id) rows as [[profileEvents]] shows them */
   def groupProfileEvents(rows: Seq[Seq[String]]): Seq[Seq[String]] = rows
@@ -1418,22 +1444,26 @@ object CdpBenchTest:
         |order by key_type, key_value""".stripMargin))
 
   /** Every output a strategy must agree on with the reference after epoch `e`, by name */
-  def outputs(a: CdpBenchArm, e: CdpEpoch): Seq[(String, Any)] = Seq(
-    "events"                      -> events(a),
-    "identity_map"                -> identityMap(a),
-    "cart_window"                 -> cartWindow(a),
-    "cart_customers"              -> cartCustomers(a),
-    "profiles"                    -> profiles(a),
-    "profile_events"              -> profileEvents(a),
-    "profile_attributes_computed" -> attributesComputed(a),
-    "audience_members"            -> audienceMembers(a),
-    "audience_changes"            -> audienceChanges(a),
-    "journey_state"               -> journeyState(a),
-    "intents"                     -> intents(a),
-    "recovery_state"              -> recoveryState(a),
-    "recovery_intents"            -> recoveryIntents(a),
-    "stats"                       -> a.stats(e)
-  )
+  def outputs(a: CdpBenchArm, e: CdpEpoch): Seq[(String, Any)] =
+    // In pipeline order, so the first table that differs is the closest to the cause
+    Seq(
+      "events"         -> events(a),
+      "identity_map"   -> identityMap(a),
+      "cart_window"    -> cartWindow(a),
+      "cart_customers" -> cartCustomers(a),
+      "profiles"       -> profiles(a)
+    ) ++ behaviors.map(b => s"behavior_${b}" -> behavior(a, b)) ++
+      Seq(
+        "activities"                  -> activities(a),
+        "profile_attributes_computed" -> attributesComputed(a),
+        "audience_members"            -> audienceMembers(a),
+        "audience_changes"            -> audienceChanges(a),
+        "journey_state"               -> journeyState(a),
+        "intents"                     -> intents(a),
+        "recovery_state"              -> recoveryState(a),
+        "recovery_intents"            -> recoveryIntents(a),
+        "stats"                       -> a.stats(e)
+      )
 
   /**
     * Fail unless every arm's outputs equal the reference's after epoch `e`, naming the first table
@@ -1457,17 +1487,18 @@ object CdpBenchTest:
     want
 
   /** The outputs of the prep step, which B computes with L0's flows */
-  val prepOutputs: Set[String] = Set(
-    "events",
-    "identity_map",
-    "cart_window",
-    "cart_customers",
-    "profiles",
-    "profile_events",
-    "profile_attributes_computed",
-    "audience_members",
-    "audience_changes"
-  )
+  val prepOutputs: Set[String] =
+    Set(
+      "events",
+      "identity_map",
+      "cart_window",
+      "cart_customers",
+      "profiles",
+      "activities",
+      "profile_attributes_computed",
+      "audience_members",
+      "audience_changes"
+    ) ++ behaviors.map(b => s"behavior_${b}")
 
   /** The journey tick's tables and their columns */
   val tickColumns: Seq[(String, Seq[String])] = Seq(
@@ -1542,7 +1573,11 @@ object CdpBenchTest:
         "push_opt_in",
         "email_opt_in_sec"
       ),
-    "profile_events"              -> Seq("event_source", "profile_id", "event_id"),
+    "behavior_web"                -> Seq("profile_id", "event_id"),
+    "behavior_app"                -> Seq("profile_id", "event_id"),
+    "behavior_email"              -> Seq("profile_id", "event_id"),
+    "behavior_orders"             -> Seq("profile_id", "event_id"),
+    "activities"                  -> Seq("profile_id", "activity_index", "behavior", "event_id"),
     "profile_attributes_computed" -> Seq("profile_id", "attribute", "num_value", "text_value"),
     "audience_members"            -> Seq("audience", "profile_id"),
     "audience_changes"            -> Seq("epoch", "audience", "profile_id", "change"),
