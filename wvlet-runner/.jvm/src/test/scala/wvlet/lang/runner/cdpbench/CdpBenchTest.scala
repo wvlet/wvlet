@@ -179,7 +179,8 @@ class CdpBenchTest extends UniTest:
       val prepVersions    = Map.newBuilder[Int, Long]
       val journeyVersions = Map.newBuilder[Int, Long]
       journeyVersions += 0 -> ref.head
-      val scores = Seq.newBuilder[CdpIdentityScore]
+      val scores   = Seq.newBuilder[CdpIdentityScore]
+      val segments = Seq.newBuilder[CdpSegmentWindowRow]
       clock.foreach { e =>
         arms.foreach { a =>
           a.offer(e)
@@ -206,8 +207,9 @@ class CdpBenchTest extends UniTest:
         // Every strategy agrees with the reference after every epoch
 
         val refOutputs = assertAgree(ref, arms.tail, e)
-        // B runs L0's prep, so its prep outputs agree; its journey tick matches the hand-derived
-        // state, and its differences from the reference's journeys are reported findings
+        // B's prep outputs agree: its segment queries follow the policy's window; its journey tick
+        // matches the hand-derived state, and its differences from the reference's journeys are
+        // reported findings
         assertPrepAgree(ref, baseline, e)
         CdpJourneyTick.positions(baseline) shouldBe expectedTick(e.epoch)
         // The incremental tick evaluates only its scope and keeps B's tick exactly
@@ -218,6 +220,8 @@ class CdpBenchTest extends UniTest:
         // ... and the reference agrees with the independent oracle
         oracle.epoch(e)
         CdpOracle.assertAgree(ref.arm, refOutputs, oracle, e)
+        // B's segment queries give the same members on L-Store and DuckDB in every window mode
+        segments ++= CdpSegmentCheck.agree(baseline, oracle, e)
         arms.foreach(a => scores += a.identityScore(e.epoch))
 
         // ... and the reference matches the independently derived expected state
@@ -258,6 +262,14 @@ class CdpBenchTest extends UniTest:
       found.filter(_.differs).map(f => (f.epoch, f.journey, f.metric, f.reference, f.b)) shouldBe
         expectedFindings
       info(s"cdp-bench journey findings: ${CdpJourneyTick.writeFindings(runId, found)}")
+      info(
+        s"cdp-bench segment windows: ${CdpSegmentCheck.write(
+            runId,
+            segments.result(),
+            baseline,
+            clock.last.cutoff
+          )}"
+      )
       val simulated = sim.rows.toSeq
       simulated.filter(_.cadence == 1) shouldBe liveTicks.result()
       simulated
