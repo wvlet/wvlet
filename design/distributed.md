@@ -1,0 +1,101 @@
+# Distributed execution
+
+Distributed execution runs one query over a coordinator and many workers. Little code exists yet: this page holds the contracts that the later work builds on (serializable plan fragments, exchange files and operators, an in-JVM cluster, adaptive re-planning, multi-process workers, durable mode). A PR that changes a contract revises its bullet here.
+
+- A worker is the existing `WvletEngine`. A task runs one stage fragment over one slice of input on the morsel engine, with its spilling, runtime filters, and memory limits. There is no second execution engine.
+- The coordinator owns the plan as a DAG of stages, cut from the `RuntimePlan` at exchange points, and re-plans stages that have not started (see [Re-planning](#re-planning)).
+- Exchanges stream from worker to worker by default. Materialization is a property of an exchange (its [durability level](#durability-levels)), not of the schedule: a stage-by-stage schedule is only for jobs larger than the cluster.
+- A query runs on the local engine unless its pruned input passes a size threshold, or it is raced against a local run. Constructs the distributed planner doesn't support keep the whole query on one node; the list of them is documented for users.
+
+## Plan fragments
+
+The coordinator ships each task a serialized `RuntimePlan` fragment, never SQL text, so retries and re-planning decisions run exactly as planned. The codec covers:
+
+- The `RuntimePlan` nodes of one stage, with exchange sources and sinks as leaves and roots.
+- Expressions without closures: every `RowFn` / `KeyedFn` is a function name in a registry plus typed arguments. Constants carry their type (`Const.value: Any` alone does not round-trip).
+- Source descriptors in place of live objects: a Parquet file with its row-group range, an Iceberg data file with its delete files and snapshot id, an L-Store table version with its files, an exchange input (stage, buckets, producer tasks). No `TableSource`, `SharedCTE`, or `ScanSplits` closure is serialized.
+- The settings that change results or plans: optimizer toggles, the session time zone, memory limits.
+
+Coordinator and workers run the same build: a fragment carries the codec version, and a worker rejects another version. A fragment round-trips when its decoded plan explains identically to the original; the gate is a round-trip test over every spec and TPC query.
+
+## Exchange data
+
+- A page is a header plus a `SpillBlocks` payload of engine vectors. The header holds a magic number, the codec version, query, stage, producer task, bucket, sequence number, row count, payload length, and a CRC32C of the payload. A reader rejects a page whose checksum or version doesn't match. Arrow appears only at user-facing boundaries.
+- Each producer task partitions its rows into B virtual buckets, fixed when the producer stage is planned. Consumers read sets of buckets, so the coordinator can map buckets to consumers late (see [Re-planning](#re-planning)).
+- Sequence numbers count pages per (producer task, bucket) from 0 without gaps.
+- Each attempt writes one data file per task plus a bucket offset index (bucket, seq, offset, length for each page), never a file per bucket. Coordinator metadata and object counts stay O(producers + consumers). On an object store the file is a series of immutable segment objects, and the index the commit writes lists each page's segment.
+- Attempt output lives under `<query>/<stage>/<task>/<attempt>/`. Only the commit marker is shared by attempts (see [Commit](#task-commit)).
+
+## Pull protocol
+
+Consumers pull pages from producers over plain HTTP (Trino-style long poll):
+
+- `GET /exchange/<query>/<stage>/<task>/<attempt>/<bucket>/<token>` returns pages with seq ≥ token, contiguous and in seq order, up to a byte limit. It waits up to a timeout when no page is ready yet, and answers with the next token and whether the task has finished with no page left.
+- The token acknowledges every page below it. Re-sending the same or an older token is allowed and returns pages again: requests are idempotent.
+- The consumer keeps `next`, the seq it needs. It accepts a page only when its seq equals `next`, skips a page below `next` (a duplicate after a retry, a replay, or an attempt switch), and refetches on a gap. This rule alone gives exactly-once, in-order pages; it relies on [deterministic output](#determinism).
+- A consumer may switch to another attempt of the same task at any time (after a producer loss, or to a speculative attempt) and keeps its `next`.
+- Answers other than pages: *gone* when an acknowledged page was released (`none` level only; the query retries), *unknown attempt* when the attempt was lost (the consumer asks the coordinator for a live attempt or the committed output).
+- A consumer that finishes sends a final acknowledgement, which releases the producer's buffers under `none`.
+
+## Backpressure and spill
+
+Producers never block on slow consumers.
+
+- Each attempt buffers unacknowledged pages in memory per bucket. When a buffer stays full past a short threshold, or the consumer stage isn't scheduled yet, the producer keeps running and moves pages to a spool: local disk, or the object store under `durable`.
+- A page keeps its seq in every tier. The page server reads memory, then local disk, then the object store, and answers in seq order whichever tiers hold the pages.
+- A finished task holds no memory and no task slot: its remaining pages are spooled and served by the worker process, not the task.
+- Spooled output is a recovery point, and spool sizes reach the coordinator as early stage statistics.
+- An edge whose producer would otherwise run ahead of a runtime filter (probe-side scans during a long join build) chooses per edge between waiting for the filter and spooling; this is an `Optimization` toggle.
+
+## Durability levels
+
+Chosen per query; the levels differ in what an acknowledgement releases and what a loss costs.
+
+| Level | Pages live in | An ack releases | Lost consumer | Lost producer | Lost coordinator |
+| --- | --- | --- | --- | --- | --- |
+| `none` | memory, overflow on local disk | memory and spool | query retry (*gone*) | re-run, duplicates skipped | query fails |
+| `local` | memory, write-behind to the producer's local disk | memory only | replays from the producer's spool | re-run from its splits, duplicates skipped | query fails |
+| `durable` | memory, write-behind to the object store | memory only | replays from the object store | only running tasks are lost | resumes from committed stages |
+
+- Write-behind is a tee off the consumer's critical path; it never delays serving a page from memory.
+- Spool data under `local` is served by each worker from its own disk; there is no separate shuffle service. Losing a worker under `local` means re-running its tasks; workers that may disappear (spot instances) need `durable`.
+
+## Determinism
+
+Every attempt of a task over the same fragment and splits produces the same pages: same buckets, same page boundaries, same seq numbers, same rows in the same order. Retry, replay, attempt switching, and first-commit-wins all depend on it.
+
+- `MorselOp` emits results in part order, and page cuts depend only on that order.
+- A fragment with a non-deterministic function (`random`, `uuid`, …) is not replayable: consumers read its output only from the committed attempt, never while it streams, and it never re-runs after its first commit.
+
+## Task commit
+
+- An attempt that finishes writes its offset index and statistics (rows, bytes, and key ranges per bucket, heavy-hitter sketches) under its own prefix, then commits with `putIfAbsent` on `<query>/<stage>/<task>/_commit`, naming the attempt. The first commit wins; a later one sees the marker and abandons its output.
+- The coordinator reads the task's output and statistics only from the committed attempt. Duplicate, late, and speculative attempts never change it.
+- Abandoned attempts' prefixes are deleted after the query, or by a sweep under `durable`.
+- To re-split a task (out of memory, or skew), the coordinator first claims the task's marker with a *superseded* record, so no old attempt can commit, then schedules the finer tasks under new task ids.
+
+## Leases and retry
+
+- Workers pull tasks from the coordinator and hold a lease renewed by heartbeat, using the lease and fencing model of `ItemStore` / `TaskQueue` / `TaskApi`. Tasks are sized from data (row-group bytes, measured bucket bytes), many more than workers.
+- Unlike activity items, task attempts are idempotent: an expired lease starts a new attempt at once, and a straggler may get a speculative attempt while the first keeps running.
+- A heartbeat from an attempt whose task committed or was superseded is answered with *cancel*.
+- A task that runs out of attempts fails the query.
+
+## Re-planning
+
+- The coordinator re-plans only stages that haven't started: no task leased and no page fetched. It does so at natural barriers, when a join build, a final aggregation's input, or a sort's input finishes, using the committed statistics.
+- A bucket some consumer has fetched a page of stays with that consumer. Buckets nobody has read may move: to an idle worker, coalesced with small ones, or split when a heavy hitter makes them hot (the other join side is then copied to each split).
+- Above a finished build, the switch between broadcast and partitioned joins, join order, and the final aggregation's partition count may change.
+- Each rule is an `Optimization` toggle with an A/B, as in the local engine.
+
+## Scope of v1
+
+- Workers are plain processes started over ssh; Kubernetes comes later.
+- One distributed query runs at a time per cluster. `QueryService` admission queues the rest; fair sharing between distributed queries comes later.
+- Under `durable`, the coordinator's state (the stage DAG, re-planning decisions, and task commits) lives in the same object store as the exchange, as `putIfAbsent` objects, so a new coordinator rebuilds it from a listing. No separate database or catalog log is needed.
+- `save to` and CTAS run their reads distributed and write the result on the coordinator. Distributed writes come later, with each task's files committed by first-commit-wins and added in one catalog commit.
+
+## Tests
+
+- Conformance against DuckDB, the local engine's oracle, on an in-JVM cluster (N engines, exchange through a temporary directory or `MemoryObjectStore`) in CI, then multi-process workers, then the DGX Sparks.
+- Fault injection: kill a worker mid-stage, drop or duplicate a commit, restart the coordinator under `durable`; results stay unchanged.
