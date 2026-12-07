@@ -211,6 +211,12 @@ class CdpBenchTest extends UniTest:
         // matches the hand-derived state, and its differences from the reference's journeys are
         // reported findings
         assertPrepAgree(ref, baseline, e)
+        // Every strategy's insert statistics are the reference's checked statistics, B's count
+        // loop included
+        val wantStatistics = statisticsOf(ref.stats(e))
+        (arms :+ baseline :+ l1Tick).foreach(a =>
+          insertStatistics(a, e.epoch) shouldBe wantStatistics
+        )
         CdpJourneyTick.positions(baseline) shouldBe expectedTick(e.epoch)
         // The incremental tick evaluates only its scope and keeps B's tick exactly
         assertPrepAgree(ref, l1Tick, e)
@@ -1028,6 +1034,44 @@ class CdpBenchTest extends UniTest:
     }
   }
 
+  test("count each segment once per build, and report B's double count after a rule change") {
+    // purchased counts orders ever instead of in the window
+    val changed = CdpAudienceRules
+      .base(tinyRun.windowSec)
+      .map(r =>
+        if r.audience == "purchased" then
+          r.withWindowSec(0)
+        else
+          r
+      )
+    def rows(a: CdpBenchArm, q: String): Seq[Seq[String]] = text(a.rows(q))
+    val ruleChange                                        =
+      "from cdp.main.segment_statistics\nwhere job = 'rule_change'\nselect epoch, segment, size"
+    val runs = Seq(CdpStrategy.B, CdpStrategy.L0).map { s =>
+      withArm(newRunId(s"statistics-${s.name}"), s) { a =>
+        a.init()
+        val Seq(e1, e2) = clock.take(2)
+        a.offer(e1)
+        a.prep(e1)
+        a.journey(e1)
+        a.offer(e2)
+        a.prep(e2)
+        // A rule edit while the second build runs: in its period, after the first build's
+        // statistics
+        a.changeRules(changed, e2.cutoff)
+        a.journey(e2)
+        (a.auditStatistics(), rows(a, ruleChange))
+      }
+    }
+    val Seq((bAudit, bChange), (l0Audit, l0Change)) = runs
+    // B appends the rule change's count to the first build, then its dedupe skips the segment
+    // in the second build; L0 replaces the row, and its one pass counts every segment
+    bAudit shouldBe Seq((1, "purchased", 2L), (2, "purchased", 0L))
+    l0Audit shouldBe Nil
+    bChange shouldBe l0Change
+    bChange.map(_.take(2)) shouldBe Seq(Seq("1", "purchased"))
+  }
+
   test("refuse a replayed epoch without publishing anything") {
     withArm(newRunId("replay")) { inc =>
       inc.init()
@@ -1631,6 +1675,33 @@ object CdpBenchTest:
         }
     }
     want
+
+  /**
+    * An arm's insert statistics of run `epoch`: the customer counts, and each segment's size,
+    * sorted
+    */
+  def insertStatistics(a: CdpBenchArm, epoch: Int): (Seq[Long], Seq[(String, Long)]) =
+    val customers = a
+      .rows(s"from cdp.main.audience_statistics\nwhere epoch = ${epoch}\nselect size")
+      .map(_.head.toString.toLong)
+    val segments =
+      a.rows(s"from cdp.main.segment_statistics\nwhere epoch = ${epoch}\nselect segment, size")
+        .map(r => (r(0).toString, r(1).toString.toLong))
+        .sorted
+    (customers, segments)
+
+  /** The insert statistics an epoch's statistics imply: the profiles, and each audience's size */
+  def statisticsOf(stats: Seq[(String, Long)]): (Seq[Long], Seq[(String, Long)]) = (
+    stats.filter(_._1 == "profiles_total").map(_._2),
+    stats
+      .collect {
+        case (m, v)
+            if m.startsWith("audience_") && !m.startsWith("audience_entered_") &&
+              !m.startsWith("audience_exited_") =>
+          (m.stripPrefix("audience_"), v)
+      }
+      .sorted
+  )
 
   /**
     * The outputs of the prep step. B computes them with L0's flows but caps unification, so they

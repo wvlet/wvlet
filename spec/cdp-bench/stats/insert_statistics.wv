@@ -1,0 +1,17 @@
+-- Insert statistics after each audience build: the customer count in audience_statistics and each
+-- segment's size in segment_statistics, one row per (epoch, segment). The L* strategies count
+-- every segment in one pass over the evaluated members; B counts each segment's query in turn
+-- (see CdpInsertStatistics).
+flow cdp_insert_statistics(epoch: int, cutoff: long) = {
+  stage customers = from cdp.main.profiles
+    | agg _.count as size
+    | select epoch as epoch, size, cutoff as created_sec
+  stage segments = from cdp_audience_names as n
+    | left join cdp.main.audience_members as a on n.audience = a.audience
+    | select n.audience as segment, a.profile_id
+    | group by segment
+    | agg profile_id.count as size
+    | select epoch as epoch, segment, size, 'build' as job, cutoff as created_sec
+  stage publish_customers = from customers append to cdp.main.audience_statistics
+  stage publish_segments = from segments append to cdp.main.segment_statistics
+}

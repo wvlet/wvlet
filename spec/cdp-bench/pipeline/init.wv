@@ -55,6 +55,11 @@ flow cdp_init = {
     | where false
   stage empty_changes = from [[0, '', '', '']] as t(epoch, audience, profile_id, change)
     | where false
+  stage empty_audience_statistics = from [[0, 0, 0]] as t(epoch, size, created_sec)
+    | where false
+  stage empty_segment_statistics = from [[0, '', 0, '', 0]]
+      as t(epoch, segment, size, job, created_sec)
+    | where false
   stage save_customers = from customers_src save to cdp.main.customers
   stage save_truth = from truth_src save to cdp.main.truth_identities
   stage save_snapshot = from snapshot_norm save to cdp.main.snapshot_events
@@ -78,4 +83,8 @@ flow cdp_init = {
   stage save_progress = from empty_progress save to cdp.main.batch_progress
   stage save_members = from empty_members save to cdp.main.audience_members
   stage save_changes = from empty_changes save to cdp.main.audience_changes
+  stage save_audience_statistics = from empty_audience_statistics
+    save to cdp.main.audience_statistics
+  stage save_segment_statistics = from empty_segment_statistics
+    save to cdp.main.segment_statistics
 }
