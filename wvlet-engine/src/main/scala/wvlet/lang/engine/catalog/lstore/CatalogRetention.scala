@@ -180,8 +180,38 @@ object RetentionRecord:
   private def numberOf(path: String): Option[Long] =
     path.stripPrefix(folder).stripSuffix(".json").toLongOption
 
-  /** The latest record and its number; the default policy and no floors when there is none */
-  def latest(storage: LogStorage): (Long, RetentionRecord) =
+  /**
+    * The latest record and its number; the default policy and no floors when there is none. From
+    * `known`, a record read before, it reads `n + 1`, `n + 2`, ... until one is missing, without
+    * listing: records are never replaced and each is written at the number after the latest
+    */
+  def latest(
+      storage: LogStorage,
+      known: Option[(Long, RetentionRecord)] = None
+  ): (Long, RetentionRecord) =
+    known match
+      case None =>
+        probe(storage, listed(storage))
+      case Some(k) =>
+        val found = probe(storage, k)
+        // Garbage collection removes a record once a newer one is past the grace period: when `n`
+        // itself is gone, the records after it may be too, so list again
+        if found._1 == k._1 && k._1 > 0 && storage.read(path(k._1)).isEmpty then
+          probe(storage, listed(storage))
+        else
+          found
+
+  // The latest record at or after `from`, reading the numbers after it until one is missing
+  private def probe(storage: LogStorage, from: (Long, RetentionRecord)): (Long, RetentionRecord) =
+    var current = from
+    var next    = storage.read(path(current._1 + 1))
+    while next.isDefined do
+      current = (current._1 + 1, decode(next.get))
+      next = storage.read(path(current._1 + 1))
+    current
+
+  // The latest record by listing
+  private def listed(storage: LogStorage): (Long, RetentionRecord) =
     storage
       .list(folder, limit = Int.MaxValue)
       .flatMap(p => numberOf(p).map(_ -> p))
@@ -193,8 +223,8 @@ object RetentionRecord:
           case Some(bytes) =>
             (n, decode(bytes))
           case None =>
-            // Replaced since the listing
-            latest(storage)
+            // Removed since the listing
+            listed(storage)
 
   /**
     * Writes the record `f` makes from the latest one, merged so no floor moves back, retrying when
@@ -586,7 +616,7 @@ object CatalogExpiry:
     // its version is retained (IcebergExport.write), so one of the two sees the other
     val keep =
       branches.flatMap((b, h) => kept(b, record.floorOf(b.retentionKey), h)).toSet ++
-        IcebergExport.exportedPaths(storage)
+        IcebergExport.exportedPaths(storage, branches.map((b, _) => IcebergExport.scopeOf(b)))
     val refs = branches.flatMap((b, h) => referenced(b, h)).toMap
     // Data files before partition sets, so an interrupted pass leaves no unlisted data file
     val gone = refs

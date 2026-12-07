@@ -58,7 +58,7 @@ class LogCatalog private (
   val storage: LogStorage = LogBranches.storage(database, branch)
 
   // Tells a branch from a dropped one of the same name; empty for main
-  private val branchId: String = LogBranches.read(database, branch).fold("")(_.id)
+  private[lstore] val branchId: String = LogBranches.read(database, branch).fold("")(_.id)
 
   // The protocol this catalog checked last; commits re-read it when the log shows a newer one
   @volatile
@@ -293,7 +293,14 @@ class LogCatalog private (
   private[lstore] def retentionKey: String = RetentionRecord.branchKey(branch, branchId)
 
   /** The database's retention policy and the floor of each branch */
-  def retention: RetentionRecord = RetentionRecord.latest(database)._2
+  def retention: RetentionRecord =
+    val r = RetentionRecord.latest(database, retentionSeen)
+    retentionSeen = Some(r)
+    r._2
+
+  // The latest retention record this catalog read: later ones are read past it, without listing
+  @volatile
+  private var retentionSeen: Option[(Long, RetentionRecord)] = None
 
   /**
     * The bytes of data files retired or dropped by the batches this catalog applied, replay

@@ -434,14 +434,22 @@ install iceberg; load iceberg;
 select * from iceberg_scan('/data/prod/iceberg/orders');
 ```
 
-Other engines take the metadata file the result names (`iceberg/orders/metadata/v<N>.metadata.json`), for example by registering it in their catalog.
+Other engines take the metadata file the result names (`iceberg/orders/metadata/v<N>.metadata.json`) by registering it in their catalog. In Trino, with `iceberg.register-table-procedure.enabled=true` in the Iceberg catalog:
 
-- An export without a version follows the table: each write to the table through wvlet rewrites it at the new version, in the same folder after the table is renamed. Writes inside a `transaction` block don't refresh it; the next write after the block, or another `export_iceberg`, does. One with a version stays there. Run `export_iceberg` again to move it.
+```sql
+call iceberg.system.register_table(schema_name => 'lstore', table_name => 'orders',
+  table_location => 's3://bucket/prod/iceberg/orders', metadata_file_name => 'v3.metadata.json');
+```
+
+Each refresh writes a new metadata file and deletes the one it replaces, so re-register the table (or point the catalog at the newest file) after the export moves.
+
+- An export without a version follows the table: each write to the table through wvlet rewrites it at the new version, in the same folder after the table is renamed. A `transaction` block or `wvlet build` refreshes it once, when it commits. One with a version stays there. Run `export_iceberg` again to move it.
 - Expiry keeps the files an export reads until the export is replaced or dropped, even after that version expires for wvlet queries.
 - Renamed, added, and dropped columns and widened ints read correctly in other engines too, since each data file records its columns' ids. The file statistics go with the export, so other engines also skip files a filter can't match.
 - Only types Iceberg has exactly can be exported: boolean, int, long, double, string, date, timestamp, timestamptz, and decimal. A table with another column type, or whose older files hold an int or long column since widened to double, is refused with an error naming the column. Rewrite the table first: `from orders save to orders`.
 - Tables written before this release number their columns from 0, which Iceberg readers reject. Their export fails until the table is rewritten the same way. Files written from this release on number columns from 1, which adds the format feature `field_id_base` to the database at its first write, so older releases can't open it.
-- Only tables of `main`, not of a branch. Exports are local folders, like the database.
+- On a branch (`use branch exp`), the export goes under the branch's folder, `branches/exp/<branch id>/iceberg/orders/`, apart from main's: writes on the branch refresh it, and dropping the branch drops it. Its `path` is in the result.
+- Databases on S3, GCS, or Azure export there too, and the metadata names the data files by their `s3://` (`gs://`, `az://`) URIs. Refreshing an export after a write reads only objects it can name, with no listing.
 - From the shell, `wvlet catalog export-iceberg <database path> <table> [--at <version>]` does the same.
 
 ## Limits

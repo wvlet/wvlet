@@ -66,7 +66,8 @@ class ObjectLogStorage(
   /** The URI of the database's folder, such as `s3://bucket/prefix/db` */
   val rootUri: ObjectUri = root.copy(key = base.stripSuffix("/"))
 
-  private def uriOf(path: String): ObjectUri = root.copy(key = s"${base}${path}")
+  /** The URI of `path` of the database */
+  def uriOf(path: String): ObjectUri = root.copy(key = s"${base}${path}")
 
   override def read(path: String): Option[Array[Byte]] =
     LogStorage.checkPath(path)

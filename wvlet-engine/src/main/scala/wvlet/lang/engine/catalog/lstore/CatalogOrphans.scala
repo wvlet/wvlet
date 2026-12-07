@@ -96,7 +96,7 @@ object CatalogOrphans extends LogSupport:
     val named    = collection.mutable.Set.empty[String]
     live.foreach(b => named ++= CatalogExpiry.referenced(b, Long.MaxValue).keys)
     // Files of Iceberg exports, which a truncated log may no longer reference
-    named ++= IcebergExport.exportedPaths(storage)
+    named ++= IcebergExport.exportedPaths(storage, live.map(IcebergExport.scopeOf))
     // The roots this process adopted, which its reads use
     live.flatMap(_.root).foreach(r => named ++= setsOf(r))
 

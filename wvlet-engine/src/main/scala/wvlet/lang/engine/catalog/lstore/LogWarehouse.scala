@@ -888,25 +888,28 @@ class LogWarehouse(
     val (_, r) = require(view, key)
     IcebergExport.write(c, root, r.name, version.map(_ => view.seq))
 
-  /** Removes the Iceberg export of table `key`; false when it has none */
-  def dropIcebergExport(key: String): Boolean = IcebergExport.drop(catalog.database, nameOf(key))
+  /** Removes the Iceberg export of table `key` on this branch; false when it has none */
+  def dropIcebergExport(key: String): Boolean =
+    val c = catalog
+    IcebergExport.drop(c.database, IcebergExport.scopeOf(c), nameOf(key))
 
   /**
-    * Re-exports table `key` at the latest version into each of its Iceberg exports that follows the
-    * latest one, found by table id so a renamed table keeps its export, outside a transaction block
+    * Re-exports table `key` at the latest version into each of its Iceberg exports on this branch
+    * that follows the latest one, outside a transaction block. Exports are found by table id in the
+    * branch's export index, with no listing, so a renamed table keeps its export
     */
   def refreshIcebergExport(key: String): Seq[IcebergExportResult] =
-    val c = catalog
-    if inTransaction || c.branch != wvlet.lang.lstore.LogBranches.Main then
+    if inTransaction then
       Nil
     else
+      val c    = catalog
       val view = c.latest
       lookup(view, key)
         .toSeq
         .flatMap { (id, r) =>
           IcebergExport
-            .all(c.database)
-            .filter(e => e.table == id.toString && e.follow && e.version < view.seq)
+            .ofTable(c.database, IcebergExport.scopeOf(c), id.toString)
+            .filter(e => e.follow && e.version < view.seq)
             .map(e => IcebergExport.write(c, root, r.name, into = Some(e.name)))
         }
 

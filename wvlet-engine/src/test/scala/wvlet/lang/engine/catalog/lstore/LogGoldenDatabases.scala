@@ -45,7 +45,8 @@ object LogGoldenDatabases:
     "field-id-base-1",
     "feature-builds-1",
     "format-1-marks-truncated",
-    "format-1-retired-bytes-truncated"
+    "format-1-retired-bytes-truncated",
+    "iceberg-export-1"
   )
 
   /** The folder of `spec/lstore/<release>` from the test's working folder */
@@ -54,11 +55,17 @@ object LogGoldenDatabases:
     .find(FileSystem.isDirectory)
     .getOrElse(throw IllegalStateException(s"spec/lstore/${release} is missing"))
 
-  /** Copies every file of the database at `from` to the empty folder `to` */
+  /**
+    * Copies every file of the database at `from` to the empty folder `to`, except the Iceberg
+    * metadata of exports, which names files by absolute paths of `from`
+    */
   def copy(from: String, to: String): Unit =
     val src = LocalLogStorage(from)
     val dst = LocalLogStorage(to)
-    src.list("", limit = Int.MaxValue).foreach(p => dst.put(p, src.read(p).get))
+    src
+      .list("", limit = Int.MaxValue)
+      .filterNot(p => p.contains(IcebergExport.Folder) && p.contains("/metadata/"))
+      .foreach(p => dst.put(p, src.read(p).get))
 
   private def batch(schema: Schema, rows: Seq[Seq[Any]]): Seq[Batch] = Seq(
     Batch(
@@ -301,6 +308,13 @@ object LogGoldenDatabases:
     w.append("events", dropped, batch(dropped, Seq(Seq(9L, "rewritten", 9.5, "after", 5L))))
     w.refresh()
 
+    // Iceberg exports: events on main, following the latest version, and only_dev on branch dev
+    // under the branch's folder, each listed in its scope's index exports/<table id>.json
+    w.exportIceberg("events")
+    w.useBranch("dev")
+    w.exportIceberg("only_dev")
+    w.useBranch(LogBranches.Main)
+
   end write
 
   /**
@@ -426,6 +440,21 @@ object LogGoldenDatabases:
             ""
         out ++= s"root ${r.seq} hash ${r.stateHash.getOrElse("none")}${full}\n"
       }
+    // Older golden databases have no Iceberg exports, and their descriptions no export lines
+    val storage = w.catalog.database
+    branches.foreach { b =>
+      val scope = IcebergExport.scopeOf(w.catalog.onBranch(b))
+      IcebergExport
+        .all(storage, Seq(scope))
+        .sortBy(_.name)
+        .foreach { e =>
+          val missing = e.files.count(f => storage.read(f).isEmpty)
+          val indexed = IcebergExport.ofTable(storage, scope, e.table).exists(_.name == e.name)
+          out ++=
+            s"export ${b} ${e.name} table ${e.table} version ${e.version} follow ${e.follow} " +
+              s"files ${e.files.size} missing ${missing} indexed ${indexed}\n"
+        }
+    }
     val check = w.checkNow()
     out ++=
       s"check records ${check.logRecords} data_files ${check.dataFiles} partition_sets ${check

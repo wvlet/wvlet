@@ -51,6 +51,17 @@ class LogIcebergExportTest extends UniTest:
     rows.head(1) shouldBe "ok"
     rows.head(2).toString
 
+  private def pathOf(content: String): String =
+    wvlet.uni.json.JSON.parse(content) match
+      case wvlet.uni.json.JSON.JSONObject(fields) =>
+        fields
+          .collectFirst { case ("path", wvlet.uni.json.JSON.JSONString(p)) =>
+            p
+          }
+          .getOrElse(fail(s"no path in ${content}"))
+      case _ =>
+        fail(s"not an object: ${content}")
+
   private def normalize(v: Any): Any =
     v match
       case i: java.lang.Integer =>
@@ -167,12 +178,19 @@ class LogIcebergExportTest extends UniTest:
       val path = s"${root}/iceberg/daily"
       e.query(s"from '${path}'").rows shouldBe Seq(Seq(2L))
       duckdb(path, "id").foreach(sorted(_) shouldBe Seq(Seq("2")))
+      // An export of an expired version fails and leaves the current export as it was
+      intercept[WvletLangException] {
+        call(e, "call prod.export_iceberg('daily', version: 1)")
+      }
+      sorted(e.query(s"from '${path}'").rows) shouldBe Seq(Seq("2"))
       // Replacing the export releases the old version's file
       exportAndCheck(e, root, "daily", "id")
       call(e, "call prod.expire()")
       e.query(s"from '${path}'").rows shouldBe Seq(Seq(4L))
       call(e, "call prod.drop_iceberg_export('daily')") shouldContain "\"dropped\":true"
       Files.exists(Paths.get(path, "export.json")) shouldBe false
+      // Every metadata file of the replaced and dropped exports is gone, found by name
+      Files.list(Paths.get(path, "metadata")).count() shouldBe 0L
     }
   }
 
@@ -197,6 +215,66 @@ class LogIcebergExportTest extends UniTest:
       e.query("use prod\nrename table raw to clean")
       e.query("from [[2]] as t(id)\nappend to prod.clean")
       sorted(e.query(s"from '${root}/iceberg/raw'").rows) shouldBe Seq(Seq("1"), Seq("2"))
+    }
+  }
+
+  test("refresh a following export once a transaction block commits") {
+    withProd { (e, root) =>
+      e.query("from [[1]] as t(id)\nsave to prod.logs")
+      exportAndCheck(e, root, "logs", "id")
+      e.query("""transaction {
+          |  from [[2]] as t(id)
+          |  append to prod.logs
+          |
+          |  from [[3]] as t(id)
+          |  append to prod.logs
+          |}""".stripMargin)
+      val path = s"${root}/iceberg/logs"
+      sorted(e.query(s"from '${path}'").rows) shouldBe Seq(Seq("1"), Seq("2"), Seq("3"))
+      duckdb(path, "id").foreach(sorted(_) shouldBe Seq(Seq("1"), Seq("2"), Seq("3")))
+      // A block whose test fails is discarded and leaves the export as it was
+      try
+        e.query("""transaction {
+            |  from [[4]] as t(id)
+            |  append to prod.logs
+            |
+            |  from prod.logs
+            |  test _.size should be 0
+            |}""".stripMargin)
+      catch
+        case _: WvletLangException =>
+      e.query("from prod.logs").rows.size shouldBe 3
+      sorted(e.query(s"from '${path}'").rows) shouldBe Seq(Seq("1"), Seq("2"), Seq("3"))
+    }
+  }
+
+  test("export a table of a branch under the branch's folder, apart from main's export") {
+    withProd { (e, root) =>
+      e.query("from [[1]] as t(id)\nsave to prod.s")
+      exportAndCheck(e, root, "s", "id")
+      e.query("use prod")
+      e.query("create branch exp")
+      e.query("use branch exp")
+      e.query("from [[2]] as t(id)\nappend to s")
+      val content = call(e, "call prod.export_iceberg('s')")
+      val path    = pathOf(content)
+      path shouldContain s"${root}/branches/exp/"
+      sorted(e.query(s"from '${path}'").rows) shouldBe Seq(Seq("1"), Seq("2"))
+      duckdb(path, "id").foreach(sorted(_) shouldBe Seq(Seq("1"), Seq("2")))
+      // Writes on the branch refresh its export, not main's
+      e.query("from [[3]] as t(id)\nappend to s")
+      sorted(e.query(s"from '${path}'").rows) shouldBe Seq(Seq("1"), Seq("2"), Seq("3"))
+      sorted(e.query(s"from '${root}/iceberg/s'").rows) shouldBe Seq(Seq("1"))
+      // Expiry keeps the files of the branch export's version, even after the branch moves on
+      e.query("from [[9]] as t(id)\nsave to s")
+      call(e, "call prod.drop_iceberg_export('s')") shouldContain "\"dropped\":true"
+      call(e, "call prod.export_iceberg('s', version: 3)")
+      e.query("from [[10]] as t(id)\nsave to s")
+      call(e, "call prod.set_retention(days: 0, versions: 1)")
+      call(e, "call prod.expire()")
+      sorted(e.query(s"from '${path}'").rows) shouldBe Seq(Seq("1"), Seq("2"), Seq("3"))
+      e.query("use branch main")
+      sorted(e.query(s"from '${root}/iceberg/s'").rows) shouldBe Seq(Seq("1"))
     }
   }
 
