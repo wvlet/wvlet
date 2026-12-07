@@ -13,7 +13,6 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.engine.catalog.BenchmarkKeys
 import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
@@ -34,19 +33,8 @@ class EngineTPCDSTest extends UniTest:
     */
   private val knownGaps: Set[Int] = Set()
 
-  private val (dataDir, tables) = EngineTPCDSTest.prepareData(EngineTPCDSTest.scaleFactor)
-
-  private def newConformance(specPath: String) = EngineConformance(
-    specPath,
-    tables.map(t => s"create view ${t} as select * from '${dataDir}/${t}.parquet'"),
-    engine =>
-      tables.foreach(t =>
-        engine.catalog.registerParquet(t, s"${dataDir}/${t}.parquet", BenchmarkKeys.tpcds(t))
-      )
-  )
-
-  private val wv  = newConformance("spec/tpcds")
-  private val sql = newConformance("spec/sql/tpc-ds")
+  private val wv  = EngineConformance.tpcds("spec/tpcds")
+  private val sql = EngineConformance.tpcds("spec/sql/tpc-ds")
 
   override def afterAll: Unit =
     wv.close()

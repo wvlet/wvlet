@@ -575,7 +575,11 @@ object EngineConformance:
     * `declaredKeys`, the engine's tables declare TPC-H's primary keys
     * ([[wvlet.lang.engine.catalog.BenchmarkKeys]])
     */
-  def tpch(optimizer: plan.OptimizerOptions, declaredKeys: Boolean = false): EngineConformance =
+  def tpch(
+      optimizer: plan.OptimizerOptions,
+      declaredKeys: Boolean = false,
+      accelerator: Option[runtime.PlanAccelerator] = None
+  ): EngineConformance =
     val tables = EngineTPCHBench.tables
     EngineConformance(
       "spec/tpch",
@@ -592,7 +596,33 @@ object EngineConformance:
                 Nil
             )
         ),
-      optimizer
+      optimizer,
+      accelerator
+    )
+
+  /**
+    * A conformance over the TPC-DS tables of [[EngineTPCDSTest.scaleFactor]] that DuckDB's tpcds
+    * extension generates, for the queries in `specPath`
+    */
+  def tpcds(
+      specPath: String,
+      accelerator: Option[runtime.PlanAccelerator] = None
+  ): EngineConformance =
+    val (dataDir, tables) = EngineTPCDSTest.prepareData(EngineTPCDSTest.scaleFactor)
+    EngineConformance(
+      specPath,
+      tables.map(t => s"create view ${t} as select * from '${dataDir}/${t}.parquet'"),
+      engine =>
+        tables.foreach(t =>
+          engine
+            .catalog
+            .registerParquet(
+              t,
+              s"${dataDir}/${t}.parquet",
+              wvlet.lang.engine.catalog.BenchmarkKeys.tpcds(t)
+            )
+        ),
+      accelerator = accelerator
     )
 
 end EngineConformance

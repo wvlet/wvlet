@@ -752,10 +752,9 @@ trait PlannerSubqueries:
     val types   = targets.indices.map(i => PType.compared(targets(i).ptype, op.schema(i).ptype))
     val cols    = types.indices.map(i => Kernels.comparedIn(b.columns(i), types(i)))
     val rows    = (0 until b.size).map(r => cols.map(_.get(r)))
-    val exact   = rows.filter(_.forall(_ != null)).toSet
     // The subquery's text, as bindings of it may read other rows (random(), a limit)
     val key = MD5.hex(KeyedFn.textOf(sub))
-    RowFn(
+    RowFns(
       if negate then
         "tuple_not_in"
       else
@@ -763,28 +762,8 @@ trait PlannerSubqueries:
       ,
       targets.indices.map(i => comparedIn(targets(i), types(i))),
       PType.Bool,
-      KeyedFn.ofSubquery(key) { a =>
-        val t       = a.toIndexedSeq
-        val in: Any =
-          if t.forall(_ != null) && exact.contains(t) then
-            true
-          else
-            // NULL when some row could match except for NULLs
-            val unknown = rows.exists(r =>
-              r.indices.forall(i => r(i) == null || t(i) == null || r(i) == t(i))
-            )
-            if unknown then
-              null
-            else
-              false
-        in match
-          case b: Boolean if negate =>
-            !b
-          case other =>
-            other
-      },
       nullSafe = true
-    )
+    )("tuple_in", key, negate, rows)
 
   end bindTupleInSubquery
 
