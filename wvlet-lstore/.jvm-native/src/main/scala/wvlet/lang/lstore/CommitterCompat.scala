@@ -21,3 +21,5 @@ private[lstore] object CommitterCompat:
     new CommitSignal:
       override def fire(): Unit  = latch.countDown()
       override def await(): Unit = latch.await()
+
+  def sleep(millis: Long): Unit = Thread.sleep(millis)

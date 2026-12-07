@@ -72,7 +72,9 @@ object KeyValueLog:
       storage: LogStorage,
       committerId: String = "test",
       maxBatch: Int = 256,
-      clock: () => Long = () => System.currentTimeMillis()
+      clock: () => Long = () => System.currentTimeMillis(),
+      backoff: CommitBackoff = CommitBackoff(),
+      sleep: Long => Unit = _ => ()
   ):
     val relation = LogRelation[String, Long]("kv")
     val state    = LogState { (tx, seq) =>
@@ -101,7 +103,9 @@ object KeyValueLog:
       rules,
       committerId,
       maxBatch = maxBatch,
-      clock = clock
+      clock = clock,
+      backoff = backoff,
+      sleep = sleep
     )
 
     /** Values visible at `seq` */

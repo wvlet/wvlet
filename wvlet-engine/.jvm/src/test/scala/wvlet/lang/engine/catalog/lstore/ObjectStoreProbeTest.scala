@@ -14,6 +14,7 @@
 package wvlet.lang.engine.catalog.lstore
 
 import wvlet.lang.engine.catalog.lstore.CatalogOp.*
+import wvlet.lang.lstore.CommitBackoff
 import wvlet.lang.lstore.CommitResult
 import wvlet.lang.lstore.MemoryObjectStore
 import wvlet.lang.lstore.ObjectLogStorage
@@ -42,7 +43,8 @@ import scala.jdk.CollectionConverters.*
   *   - `commits` (per client, default 50), `clients` (default `1,8,64`), `logs` (default
   *     `100,1000`), `writers` (threads building each log, default 16; 1 makes one batch per
   *     commit), `catalogs` (independent catalogs racing on one log, as separate processes would,
-  *     default `4,16`)
+  *     default `4,16`), `backoffs` (the racing committers' [[CommitBackoff]]s to compare, `;`
+  *     separated `jitter,window` milliseconds or `none`, default the default backoff)
   *
   * Writes the numbers to `target/lstore-object-probe.txt`
   */
@@ -189,13 +191,31 @@ class ObjectStoreProbeTest extends UniTest:
 
     // Contention: independent catalogs (one committer each, as separate processes) append to one
     // table, so their puts race on the same log/<seq>; no commit may be lost
-    for k <- ints("catalogs", "4,16") do
-      val s = storage(s"race-${k}")
+    val backoffs =
+      conf
+        .get("backoffs")
+        .fold(Seq(CommitBackoff()))(
+          _.split(";")
+            .map(_.trim)
+            .map {
+              case "none" =>
+                CommitBackoff.none
+              case b =>
+                val Array(jitter, window) = b.split(",").map(_.trim.toLong)
+                CommitBackoff(jitter, window)
+            }
+            .toSeq
+        )
+    for
+      backoff <- backoffs;
+      k       <- ints("catalogs", "4,16")
+    do
+      val s = storage(s"race-${k}-${backoff.jitterMillis}-${backoff.windowMillis}")
       locally {
         val c = LogCatalog.create(s)
         c.commit(Seq(CreateTable("t", (0 until 5).map(j => ColumnDef(s"c${j}", "long")))))
       }
-      val catalogs  = (0 until k).map(_ => LogCatalog.open(s))
+      val catalogs  = (0 until k).map(_ => LogCatalog.open(s, backoff = backoff))
       val t         = catalogs.head.latest.tableId("t").get
       val latencies = ConcurrentLinkedQueue[Long]()
       val start     = System.nanoTime()
@@ -220,10 +240,12 @@ class ObjectStoreProbeTest extends UniTest:
       val files   = LogCatalog.open(s).latest.files(t).size
       if files != k * commits then
         throw IllegalStateException(s"${k} catalogs committed ${k * commits} files, found ${files}")
-      out ++= f"race catalogs ${k}%3d: ${sorted.size}%5d commits, " +
-        f"${catalogs.map(_.lostRaces).sum}%5d lost races, " +
-        f"p50 ${percentile(sorted, 0.5)}%7.1f ms p99 ${percentile(sorted, 0.99)}%7.1f ms, " +
-        f"${sorted.size / (elapsed / 1000)}%8.1f commits/s, ${files} files after replay\n"
+      out ++=
+        f"race catalogs ${k}%3d backoff ${backoff.jitterMillis}%4d,${backoff
+            .windowMillis}%5d ms: " + f"${sorted.size}%5d commits, " +
+          f"${catalogs.map(_.lostRaces).sum}%5d lost races, " +
+          f"p50 ${percentile(sorted, 0.5)}%7.1f ms p99 ${percentile(sorted, 0.99)}%7.1f ms, " +
+          f"${sorted.size / (elapsed / 1000)}%8.1f commits/s, ${files} files after replay\n"
     end for
 
     // Open time as the log grows: replay, from a full root with 10 batches after it, and after

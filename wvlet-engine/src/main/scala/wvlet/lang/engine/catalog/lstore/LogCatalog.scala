@@ -15,6 +15,7 @@ package wvlet.lang.engine.catalog.lstore
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.engine.exec.TaskRunner
+import wvlet.lang.lstore.CommitBackoff
 import wvlet.lang.lstore.CommitResult
 import wvlet.lang.lstore.Committer
 import wvlet.lang.lstore.Follower
@@ -47,6 +48,7 @@ class LogCatalog private (
     val id: String,
     committerId: String,
     maxBatch: Int,
+    backoff: CommitBackoff,
     // The opened catalogs of the database's branches, shared by all of them
     family: mutable.Map[String, LogCatalog],
     // Roots after this seq are ignored; 0 ignores every root
@@ -88,7 +90,8 @@ class LogCatalog private (
     follower,
     CatalogRules(relations, writable),
     committerId,
-    maxBatch = maxBatch
+    maxBatch = maxBatch,
+    backoff = backoff
   )
 
   // Adopt the latest root before replaying, so replay keeps no statistics the root holds. A full
@@ -387,6 +390,7 @@ class LogCatalog private (
         this.id,
         committerId,
         maxBatch,
+        backoff,
         family,
         maxRootSeq,
         support
@@ -456,7 +460,8 @@ object LogCatalog:
       maxBatch: Int = 256,
       branch: String = LogBranches.Main,
       maxRootSeq: Long = Long.MaxValue,
-      support: LogProtocol.Support = LogProtocol.current
+      support: LogProtocol.Support = LogProtocol.current,
+      backoff: CommitBackoff = CommitBackoff()
   ): LogCatalog =
     val id      = readable(LogProtocol.read(storage), support).id
     val family  = mutable.HashMap.empty[String, LogCatalog]
@@ -466,6 +471,7 @@ object LogCatalog:
       id,
       committerId,
       maxBatch,
+      backoff,
       family,
       maxRootSeq,
       support
