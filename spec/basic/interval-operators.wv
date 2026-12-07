@@ -32,3 +32,10 @@ from [[1, 5], [3, 7], [7, 9], [10, 11], [12, 20], [13, 14], [null, 3], [6, 6]] a
 test _.columns should be ['start_at', 'end_at', 'intervals']
 test _.rows should be [[1, 9, 3], [10, 11, 1], [12, 20, 2]]
 ;
+
+-- Duplicate intervals fall in one range
+from [[1, 2], [5, 6], [5, 6], [5, 6], [6, 8]] as iv_dups(s, e)
+| interval_merge(s, e)
+| order by start_at
+test _.rows should be [[1, 2, 1], [5, 8, 4]]
+;

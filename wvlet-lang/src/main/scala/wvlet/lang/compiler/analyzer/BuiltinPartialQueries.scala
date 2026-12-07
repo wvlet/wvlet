@@ -59,7 +59,7 @@ object BuiltinPartialQueries:
         |      __interval_s,
         |      __interval_e,
         |      (if __interval_prev_end is null or __interval_s > __interval_prev_end then 1 else 0)
-        |        .sum over (order by __interval_s, __interval_e rows [, 0]) as __interval_range
+        |        .sum over (order by __interval_s, __interval_e) as __interval_range
         |  | group by __interval_range
         |  | select
         |      __interval_s.min as start_at,
