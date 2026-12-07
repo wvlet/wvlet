@@ -1099,12 +1099,7 @@ class Binder(
     * a call of an unknown method `s.foo` that the compiler left as is
     */
   private def structField(e: VExpr, name: String): VExpr =
-    def fail(typeName: String) =
-      throw StatusCode
-        .INVALID_ARGUMENT
-        .newException(
-          s"Unknown field or function '${name}' for a value of type ${typeName}. If it is a function, check its name, arguments, and the type of the value"
-        )
+    def fail(typeName: String) = throw RowFns.fieldError(name, typeName)
     e.ptype match
       case PType.AnyT | PType.Null =>
         RowFns(s"field_${name}", Seq(e), PType.AnyT)("struct_field", name)

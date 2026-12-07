@@ -71,7 +71,11 @@ class RebindAccelerator extends PlanAccelerator:
           VExprs.mapChildren(other, rebind(_, memo))
         catch
           case _: IllegalStateException =>
+            if hasRowFn(other) then
+              opaque.add(s"unmappable: ${other.getClass.getSimpleName}")
             other
+
+  private def hasRowFn(e: VExpr): Boolean = e.isInstanceOf[RowFn] || e.children.exists(hasRowFn)
 
 end RebindAccelerator
 

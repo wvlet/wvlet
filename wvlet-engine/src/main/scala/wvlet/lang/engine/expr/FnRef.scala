@@ -32,14 +32,6 @@ enum FnRef:
   /** The function that the registry entry `entry` of [[RowFns]] makes of `params` */
   case Named(entry: String, params: Seq[Any])
 
-  /** Whether [[FnRef.resolve]] can make the function */
-  def isResolvable: Boolean =
-    this match
-      case Opaque(_) =>
-        false
-      case _ =>
-        true
-
 end FnRef
 
 object FnRef:

@@ -56,7 +56,7 @@ object RowFns:
   private def interval(p: Any): Interval = p.asInstanceOf[Interval]
 
   /** Micros of a date, timestamp, or timestamp string value */
-  private[engine] def timestampMicros(t: PType, v: Any): Long =
+  private def timestampMicros(t: PType, v: Any): Long =
     t match
       case PType.Date =>
         v.asInstanceOf[Int].toLong * ValueOps.MicrosPerDay
@@ -88,7 +88,8 @@ object RowFns:
         i += 1
       sb.toString
 
-  private def fieldError(name: String, typeName: String) = StatusCode
+  /** The error of a field or function `name` that a value of type `typeName` doesn't have */
+  private[engine] def fieldError(name: String, typeName: String): Exception = StatusCode
     .INVALID_ARGUMENT
     .newException(
       s"Unknown field or function '${name}' for a value of type ${typeName}. If it is a function, check its name, arguments, and the type of the value"

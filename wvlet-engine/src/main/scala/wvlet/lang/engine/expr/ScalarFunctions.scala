@@ -98,10 +98,10 @@ object ScalarFunctions:
               case r: RowFn =>
                 val index = next
                 next += 1
-                if r.ref.isResolvable then
-                  r
-                else
+                if r.ref eq FnRef.Unregistered then
                   r.copy(ref = FnRef.Scalar(name, args, index))
+                else
+                  r
               case other =>
                 other
           if withRef.children.exists(hasNew) then

@@ -159,6 +159,9 @@ object IdDisagreements:
 
   private def field(cls: String, name: String, a: Any, b: Any): Seq[String] =
     (a, b) match
+      // Neither == nor the id reads how a function is made
+      case _ if cls == "RowFn" && name == "ref" =>
+        Nil
       case (x: VExpr, y: VExpr) =>
         differences(x, y)
       case (x: Vec, y: Vec) =>
