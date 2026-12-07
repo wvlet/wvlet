@@ -19,8 +19,8 @@ Lane: Standard. This adds a new user-facing operator, its SQL output, and moves 
 
 ### User flow
 
-- A user with a `(parent, child)` or `(from, to)` table writes `from org | reachable(manager_id, employee_id)` to get every (start, node, depth) pair: each manager, everyone below them, and how many levels down.
-- To start the walk from chosen nodes, they add `where start = 'alice'` (or `start in (...)`). The compiler moves that filter into the walk's starting nodes, so the walk explores only from those nodes and doesn't compute the whole closure first. Without it, the output is the full closure, which can be very large on a graph with hubs; the docs say so up front.
+- A user with a `(parent, child)` or `(from, to)` table writes `from org | reachable(manager_id, employee_id)` to get every (origin, node, depth) pair: each manager, everyone below them, and how many levels down.
+- To start the walk from chosen nodes, they add `where origin = 'alice'` (or `origin in (...)`). The compiler moves that filter into the walk's starting nodes, so the walk explores only from those nodes and doesn't compute the whole closure first. Without it, the output is the full closure, which can be very large on a graph with hubs; the docs say so up front.
 - `reachable(src, dst, max_depth = 3)` stops after 3 hops.
 - With an `extend reports_to as edge[string]` mapping, `from reports_to reachable` needs no arguments, as with `connected_components`.
 - To check the result, users read the rows or compare with `connected_components`. Errors name the operator: endpoints of different types, an unsupported engine (Hive), or Trino/Snowflake without `max_depth` (see below).
@@ -28,7 +28,7 @@ Lane: Standard. This adds a new user-facing operator, its SQL output, and moves 
 ### Semantics
 
 - Edges are directed, `src → dst`. Rows with a NULL endpoint are dropped, as in `connected_components`.
-- Output columns: `start`, `node` (the endpoint type) and `depth` (long). There is one row per (start, node) pair reachable by a path of length ≥ 1, and `depth` is the shortest path length. A node reaches itself only through a cycle.
+- Output columns: `origin`, `node` (the endpoint type) and `depth` (long). There is one row per (origin, node) pair reachable by a path of length ≥ 1, and `depth` is the shortest path length. A node reaches itself only through a cycle.
 - Cycles are safe: each pair appears once, at its shortest depth.
 - `max_depth` is an optional named argument and must be a positive integer literal. The inlining case for `reachable` accepts it; today's `connected_components` case rejects named arguments.
 
@@ -36,7 +36,7 @@ Lane: Standard. This adds a new user-facing operator, its SQL output, and moves 
 
 - A shared graph build: the endpoints get dense ids through the dictionary code `connected_components` already uses, moved into a reusable helper. The build then adds a CSR adjacency list (offsets plus targets) for operators that walk the graph. `connected_components` keeps its plan text, output and toggles.
 - `ReachableOp` runs one BFS per starting node over the CSR, with a reused visited array, and emits rows in (start, depth, node) order. BFS gives the shortest depth directly.
-- Starting nodes default to every `src`. A compiler rewrite before SQL generation and engine binding folds a `where` directly above the operator, if it reads only `start`, into the `Reachable` node's seed condition. Both backends then read the seed from the node, so `SqlGenerator.relation`'s Filter-to-FoldOp mapping (Lean-gated `SqlFold`) and the engine's `PushDownFilters` stay unchanged.
+- Starting nodes default to every `src`. A compiler rewrite before SQL generation and engine binding folds a `where` directly above the operator, if it reads only `origin`, into the `Reachable` node's seed condition. Both backends then read the seed from the node, so `SqlGenerator.relation`'s Filter-to-FoldOp mapping (Lean-gated `SqlFold`) and the engine's `PushDownFilters` stay unchanged.
 - BFS from different starting nodes runs as parallel tasks on the JVM.
 - New `Optimization` toggles, listed in `OptimizerOptionsTest`:
   - `reachable_seeds`: off makes the engine apply the seed condition as a filter after a full walk, for A/B and as a correctness check.
@@ -45,8 +45,8 @@ Lane: Standard. This adds a new user-facing operator, its SQL output, and moves 
 
 ### SQL generation
 
-- DuckDB, Trino, Snowflake: `WITH RECURSIVE w(start, node, depth) AS (seed edges UNION ALL step)`, then `group by start, node` with `min(depth)`. The seed condition goes into the seed query.
-- DuckDB without `max_depth` uses `USING KEY (start, node)`, keeping the smallest depth so cycles end.
+- DuckDB, Trino, Snowflake: `WITH RECURSIVE w(origin, node, depth) AS (seed edges UNION ALL step)`, then `group by origin, node` with `min(depth)`. The seed condition goes into the seed query.
+- DuckDB without `max_depth` uses `USING KEY (origin, node)`, keeping the smallest depth so cycles end.
 - Trino and Snowflake without `max_depth`: a cyclic graph would recurse until the engine's limit. Two options:
   - (a) require `max_depth` on these engines, with an error that says so;
   - (b) add a path-based visited check (`NOT contains(path, node)`), which ends on cycles but costs more per row.
@@ -59,7 +59,7 @@ Lane: Standard. This adds a new user-facing operator, its SQL output, and moves 
 - A new **Graphs** category in `website/sidebars.ts`. Pages keep their files and URLs: the sidebar can group pages without moving them, so no redirects or link updates are needed.
   - `syntax/graphs.md`: the `edge[A]` mapping, when to use which operator, and an engine-support table.
   - `syntax/connected-components.md`: unchanged URL, now listed under Graphs.
-  - `syntax/reachable.md`: the new operator, with a warning that the full closure grows quadratically per component and a recommendation to filter on `start` or set `max_depth` on large graphs.
+  - `syntax/reachable.md`: the new operator, with a warning that the full closure grows quadratically per component and a recommendation to filter on `origin` or set `max_depth` on large graphs.
 - Update `for-ai-agents.md` and the bundled skill in the same PR.
 - Tests: SQL golden tests per dialect; engine results checked against DuckDB's on random graphs (chains, trees, cycles, self loops, NULL endpoints); a `spec/basic` case.
 

@@ -79,20 +79,20 @@ class ReachableQueryTest extends UniTest:
   }
 
   test("should stop at max_depth") {
-    rows(s"${org} | reachable(manager, report, max_depth = 2) | where start = 'ann'") shouldBe
+    rows(s"${org} | reachable(manager, report, max_depth = 2) | where origin = 'ann'") shouldBe
       Seq("ann|bob|1", "ann|cat|1", "ann|dan|2")
   }
 
-  test("should walk only from the nodes a filter on start keeps") {
+  test("should walk only from the nodes a filter on origin keeps") {
     rows(
-      s"${org} | reachable(manager, report) | where start in ('bob', 'zed') and depth > 1"
+      s"${org} | reachable(manager, report) | where origin in ('bob', 'zed') and depth > 1"
     ) shouldBe Seq("bob|eve|2")
   }
 
   test("should end on cycles and list a start that a cycle returns to") {
     rows("""from [[1, 2], [2, 3], [3, 1], [3, 4]] as e(src, dst)
         || reachable(src, dst)
-        || where start = 1""".stripMargin) shouldBe Seq("1|1|3", "1|2|1", "1|3|2", "1|4|3")
+        || where origin = 1""".stripMargin) shouldBe Seq("1|1|3", "1|2|1", "1|3|2", "1|4|3")
   }
 
   test("should take its columns from an edge mapping") {

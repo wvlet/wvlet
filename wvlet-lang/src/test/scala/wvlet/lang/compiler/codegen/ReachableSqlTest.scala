@@ -45,7 +45,7 @@ class ReachableSqlTest extends UniTest:
     val q = sql(s"${edges} | reachable(src, dst)", DBType.DuckDB)
     debug(q)
     q shouldContain "with recursive"
-    q shouldContain "__rc(start, node, depth) using key (start, node)"
+    q shouldContain "__rc(origin, node, depth) using key (origin, node)"
     q shouldContain "recurring.__rc"
     q shouldContain "where src is not null and dst is not null"
     q.contains("w.depth <") shouldBe false
@@ -56,17 +56,22 @@ class ReachableSqlTest extends UniTest:
     q shouldContain "and w.depth < 3"
   }
 
-  test("should fold a filter on start into the seed rows") {
-    val q = sql(s"${edges} | reachable(src, dst) | where start = 'a' and depth > 1", DBType.DuckDB)
+  test("should fold a filter on origin into the seed rows") {
+    val q = sql(s"${edges} | reachable(src, dst) | where origin = 'a' and depth > 1", DBType.DuckDB)
     debug(q)
-    q shouldContain "from __rc_edge where start = 'a'"
+    q shouldContain "from __rc_edge where origin = 'a'"
     q shouldContain "depth > 1"
   }
 
   test("should keep a filter that reads other columns above the walks") {
-    val q = sql(s"${edges} | reachable(src, dst) | where start = node", DBType.DuckDB)
+    val q = sql(s"${edges} | reachable(src, dst) | where origin = node", DBType.DuckDB)
     q.contains("from __rc_edge where") shouldBe false
-    q shouldContain "where start = node"
+    q shouldContain "where origin = node"
+  }
+
+  test("should keep a method call on another column above the walks") {
+    val q = sql(s"${edges} | reachable(src, dst) | where origin = node.lower()", DBType.DuckDB)
+    q.contains("from __rc_edge where") shouldBe false
   }
 
   test("should compile to a depth-bounded union all for Trino and Snowflake") {
@@ -74,7 +79,7 @@ class ReachableSqlTest extends UniTest:
       val q = sql(s"${edges} | reachable(src, dst, max_depth = 5)", dbType)
       q shouldContain "union all"
       q shouldContain "where w.depth < 5"
-      q shouldContain "min(depth) as depth from __rc group by start, node"
+      q shouldContain "min(depth) as depth from __rc group by origin, node"
       q.contains("using key") shouldBe false
   }
 

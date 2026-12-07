@@ -284,7 +284,7 @@ class RuntimeBinder(planner: Planner):
         case d =>
           CastExpr(d, src.ptype)
     val columns = IndexedSeq(
-      newColumn(Field(Reachable.startColumn, src.ptype)),
+      newColumn(Field(Reachable.originColumn, src.ptype)),
       newColumn(Field(Reachable.nodeColumn, src.ptype)),
       newColumn(Field(Reachable.depthColumn, PType.Int64))
     )

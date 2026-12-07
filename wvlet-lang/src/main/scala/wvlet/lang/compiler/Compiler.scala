@@ -73,7 +73,7 @@ object Compiler extends LogSupport:
     */
   def transformPhases: List[Phase] = List(
     RewriteExpr,          // Rewrite expressions in the logical plan
-    FoldReachableSeeds,   // Start reachable's walks only at the nodes a where on start keeps
+    FoldReachableSeeds,   // Start reachable's walks only at the nodes a where on origin keeps
     TrinoRewritePivot,    // Rewrite pivot to group-by for engines not supporting pivot functions
     HiveRewriteFunctions, // Rewrite functions for Hive compatibility
     HiveRewriteUnnest,    // Rewrite UNNEST to LATERAL VIEW for Hive

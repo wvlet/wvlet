@@ -161,19 +161,19 @@ test _.rows should be [['a@x', 'a@x'], ['b@x', 'a@x'], ['c@y', 'c@y'], ['dev1', 
 
 ## Reachable
 
-`reachable(src, dst)` follows each row from `src` to `dst` and returns one `(start, node, depth)` row per pair of nodes linked by one or more steps, where `depth` is the shortest number of steps. Use it for org charts, bills of materials, and lineage.
+`reachable(src, dst)` follows each row from `src` to `dst` and returns one `(origin, node, depth)` row per pair of nodes linked by one or more steps, where `depth` is the shortest number of steps. Use it for org charts, bills of materials, and lineage.
 
 ```wvlet run
 val org(manager, employee) = [['ann', 'bob'], ['bob', 'cat'], ['cat', 'ann'], ['dan', null]]
 
 from org
 | reachable(manager, employee, max_depth = 5)
-| where start = 'ann'
+| where origin = 'ann'
 | order by depth
 test _.rows should be [['ann', 'bob', 1], ['ann', 'cat', 2], ['ann', 'ann', 3]]
 ```
 
-- A `where` on `start` right after it picks the start nodes before walking; without one, every linked pair is returned, which can be huge.
+- A `where` on `origin` right after it picks the start nodes before walking; without one, every linked pair is returned, which can be huge.
 - `max_depth = n` stops after n steps. Cycles end; a start lists itself only when a cycle returns to it.
 - Rows with a NULL endpoint are dropped. Both columns must have one type.
 - Runs on the wvlet engine, DuckDB, and Trino and Snowflake with `max_depth` (whose recursion limits are 10 and 100 rounds by default). Hive fails at compile time.

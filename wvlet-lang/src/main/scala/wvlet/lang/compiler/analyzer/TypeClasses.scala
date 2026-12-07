@@ -65,6 +65,14 @@ object TypeClasses:
       case _ =>
         None
 
+  /** The named arguments, other than its columns, that an operator taking a mapping accepts */
+  def optionsOf(name: String): Set[String] =
+    name match
+      case Reachable.name =>
+        Set(Reachable.maxDepthArg)
+      case _ =>
+        Set.empty
+
   /** Check an `extend` statement's shape and record it for later lookups */
   def register(e: ExtendDef)(using ctx: Context): Unit =
     def error(msg: String, span: wvlet.lang.api.Span = e.span) = StatusCode

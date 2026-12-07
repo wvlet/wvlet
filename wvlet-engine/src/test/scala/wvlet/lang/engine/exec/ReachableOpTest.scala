@@ -34,7 +34,7 @@ class ReachableOpTest extends UniTest:
     def parallelism: Int                               = 4
     def submit[A](task: () => A): TaskRunner.Handle[A] = TaskRunner.Sequential.submit(task)
 
-  /** (start, node, depth) of every pair, by a search from every node */
+  /** (origin, node, depth) of every pair, by a search from every node */
   private def expected[K](edges: Seq[(K, K)], limit: Int): Set[(K, K, Long)] =
     val adj = mutable.Map.empty[K, List[K]]
     edges.foreach((a, b) => adj(a) = b :: adj.getOrElse(a, Nil))
@@ -85,7 +85,7 @@ class ReachableOpTest extends UniTest:
       ColRef(1, ptype, "dst"),
       seed,
       maxDepth,
-      Schema(IndexedSeq(Field("start", ptype), Field("node", ptype), Field("depth", PType.Int64))),
+      Schema(IndexedSeq(Field("origin", ptype), Field("node", ptype), Field("depth", PType.Int64))),
       parallel,
       FourAtATime,
       minParallelRows = 0
@@ -131,7 +131,7 @@ class ReachableOpTest extends UniTest:
 
   test("should walk only from the start nodes the seed keeps") {
     val edges = Seq[(Any, Any)]((1L, 2L), (2L, 3L), (3L, 1L), (4L, 5L))
-    val seed  = Compare(CmpOp.Eq, ColRef(0, PType.Int64, "start"), Const(2L, PType.Int64))
+    val seed  = Compare(CmpOp.Eq, ColRef(0, PType.Int64, "origin"), Const(2L, PType.Int64))
     for parallel <- Seq(false, true) do
       run(edges, PType.Int64, None, Some(seed), 1024, parallel) shouldBe
         Seq((2L, 3L, 1L), (2L, 1L, 2L), (2L, 2L, 3L))

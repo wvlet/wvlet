@@ -83,7 +83,7 @@ The usual order is `from` → `where` → `add` → `group by` → `agg` → `wh
 | `order by`, `limit` | `order by total desc, id limit 10` |
 | `dedup`, `sample` | `dedup`, `sample 1000`, `sample 10%`, `sample rendezvous (10%) by user_id` |
 | `connected_components` (ID unification) | `from links \| connected_components(email, device)` gives `(node, component)` |
-| `reachable` (hierarchies, lineage) | `from org \| reachable(manager, employee) \| where start = 'ann'` gives `(start, node, depth)`; `max_depth = n` limits the steps |
+| `reachable` (hierarchies, lineage) | `from org \| reachable(manager, employee) \| where origin = 'ann'` gives `(origin, node, depth)`; `max_depth = n` limits the steps |
 | `interval_depth`, `interval_merge` | `from jobs \| interval_depth(started_at, ended_at)` gives `(at, depth)`; `interval_merge` gives `(start_at, end_at, intervals)` |
 | `extend X as interval[A]` / `edge[A]`, `cast as X` | Name the columns once: `extend job_run as interval[timestamp] = { def interval_start = created_at; def interval_end = finished_at }`, then `from runs cast as job_run interval_depth` |
 | `join` (`left`, `right`, `full`, `cross`, `asof`) | `join customers on orders.customer_id = customers.id` |

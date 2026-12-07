@@ -50,7 +50,7 @@ class EngineReachableTest extends UniTest:
       check(query(ReachableOpTest.graph(rnd), n => ids(n).toString, "reachable(src, dst)"))
   }
 
-  test("should match DuckDB for string keys, a depth limit, and a filter on start") {
+  test("should match DuckDB for string keys, a depth limit, and a filter on origin") {
     for seed <- 0 until 4 do
       val rnd = Random(seed)
       val g   = ReachableOpTest.graph(rnd)
@@ -59,7 +59,7 @@ class EngineReachableTest extends UniTest:
         query(
           g,
           n => s"'id-${n * 31 % 2003}'",
-          "reachable(src, dst) | where start < 'id-5' and depth >= 2"
+          "reachable(src, dst) | where origin < 'id-5' and depth >= 2"
         )
       )
   }

@@ -529,7 +529,7 @@ class EngineOptimizerToggleTest extends UniTest:
       "The golden-plan TPC-H and TPC-DS queries compare dates with date literals",
     // ReachableQueryTest checks the rows with and without it
     Optimization.ReachableSeeds ->
-      "Changes where reachable applies a filter on start; no TPC-H or TPC-DS query has one",
+      "Changes where reachable applies a filter on origin; no TPC-H or TPC-DS query has one",
     // ReachableOpTest checks the parallel searches' rows
     Optimization.ParallelReachable ->
       "Changes how reachable computes; no TPC-H or TPC-DS query has one"

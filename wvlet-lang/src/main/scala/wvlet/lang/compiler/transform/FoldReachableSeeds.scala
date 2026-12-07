@@ -18,7 +18,7 @@ import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
 
 /**
-  * Fold the conjuncts of a `where` directly above `reachable` that read only its `start` column
+  * Fold the conjuncts of a `where` directly above `reachable` that read only its `origin` column
   * into the operator's seed condition, so that the walks begin only at the start nodes they hold
   * for, instead of the whole closure being computed and then filtered. SQL generation and the
   * engine both read the seed from the [[Reachable]] node.
@@ -50,7 +50,7 @@ object FoldReachableSeeds extends Phase("fold-reachable-seeds"):
         List(other)
 
   /**
-    * Whether `e` reads no column but `start` and no subquery, so it can be evaluated on the start
+    * Whether `e` reads no column but `origin` and no subquery, so it can be evaluated on the start
     * values alone
     */
   private def readsOnlyStart(e: Expression): Boolean =
@@ -58,13 +58,20 @@ object FoldReachableSeeds extends Phase("fold-reachable-seeds"):
     def ok(x: Expression): Boolean =
       x match
         case i: Identifier =>
-          val isStart = i.leafName == Reachable.startColumn
+          val isStart = i.leafName == Reachable.originColumn
           start ||= isStart
           isStart
         case _: Literal =>
           true
         case f: FunctionApply =>
-          f.window.isEmpty && f.filter.isEmpty && f.args.forall(a => ok(a.value))
+          // A bare function name; a method call's receiver (`node.lower()`) is a DotRef
+          val base =
+            f.base match
+              case _: Identifier =>
+                true
+              case b =>
+                ok(b)
+          base && f.window.isEmpty && f.filter.isEmpty && f.args.forall(a => ok(a.value))
         case _: SubQueryExpression | _: InRelation | _: NotInRelation | _: TupleInRelation |
             _: TupleNotInRelation | _: Exists | _: DotRef | _: ContextInputRef | _: LambdaExpr |
             _: Window =>

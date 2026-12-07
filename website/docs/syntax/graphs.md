@@ -9,12 +9,12 @@ When each row links two ids (a manager and a report, a part and its component, a
 | Operator | Question it answers | Returns |
 |----------|--------------------|---------|
 | [`connected_components(src, dst)`](connected-components.md) | Which ids are linked, directly or through others? For example, all the emails and devices of one customer. | `(node, component)` |
-| [`reachable(src, dst)`](reachable.md) | What is below or downstream of each node, and how many steps away? For example, everyone in a manager's org. | `(start, node, depth)` |
+| [`reachable(src, dst)`](reachable.md) | What is below or downstream of each node, and how many steps away? For example, everyone in a manager's org. | `(origin, node, depth)` |
 
 ```wvlet
 from reports_to
 | reachable(manager, employee)
-| where start = 'ann'
+| where origin = 'ann'
 ```
 
 - `connected_components` treats each row as an undirected link; `reachable` follows each row from `src` to `dst`.

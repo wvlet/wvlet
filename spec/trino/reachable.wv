@@ -1,7 +1,7 @@
 -- reachable on Trino: a depth-bounded UNION ALL recursion that takes each pair's shortest depth
 from [['ann', 'bob'], ['ann', 'cat'], ['bob', 'dan'], ['dan', 'eve'], ['eve', 'ann']] as rc_org(manager, report)
 | reachable(manager, report, max_depth = 5)
-| where start = 'ann'
+| where origin = 'ann'
 | order by depth, node
 test _.rows should be [['ann', 'bob', 1], ['ann', 'cat', 1], ['ann', 'dan', 2], ['ann', 'eve', 3], ['ann', 'ann', 4]]
 ;

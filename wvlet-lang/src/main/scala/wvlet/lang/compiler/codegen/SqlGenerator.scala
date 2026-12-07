@@ -582,7 +582,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
   /**
     * The walks of `reachable` as a recursive query: the seed rows are the edges (depth 1) whose
     * start the seed condition keeps, and each round extends the walks of the last round by one
-    * edge. On DuckDB, `USING KEY (start, node)` keeps one row per pair and a round adds only pairs
+    * edge. On DuckDB, `USING KEY (origin, node)` keeps one row per pair and a round adds only pairs
     * not found yet (from `recurring`), so cycles end and each depth is the shortest. Trino and
     * Snowflake have no keyed recursion: their rounds stop at `max_depth`, which they require, and
     * the result takes the smallest depth of each pair
@@ -628,29 +628,29 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       else
         empty
       ,
-      "start, node, cast(1 as bigint) from __rc_edge",
+      "origin, node, cast(1 as bigint) from __rc_edge",
       r.seed.map(c => wl("where", expr(c)))
     )
     val bound = r.maxDepth.map(d => text(s"w.depth < ${d}"))
     val step  =
       if keyed then
         wl(
-          "select distinct w.start, e.node, w.depth + 1 from __rc as w",
-          "join __rc_edge as e on w.node = e.start",
-          "left join recurring.__rc as r on r.start = w.start and r.node = e.node",
+          "select distinct w.origin, e.node, w.depth + 1 from __rc as w",
+          "join __rc_edge as e on w.node = e.origin",
+          "left join recurring.__rc as r on r.origin = w.origin and r.node = e.node",
           "where r.node is null",
           bound.map(b => wl("and", b))
         )
       else
         wl(
-          "select w.start, e.node, w.depth + 1 from __rc as w",
-          "join __rc_edge as e on w.node = e.start",
+          "select w.origin, e.node, w.depth + 1 from __rc as w",
+          "join __rc_edge as e on w.node = e.origin",
           bound.map(b => wl("where", b))
         )
     val walks = wl(
-      "__rc(start, node, depth)",
+      "__rc(origin, node, depth)",
       if keyed then
-        "using key (start, node)"
+        "using key (origin, node)"
       else
         empty
       ,
@@ -665,12 +665,12 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           ) + linebreak + step
       )
     )
-    val defs = List(wl("__rc_edge(start, node)", "as", indentedParen(edges)), walks)
+    val defs = List(wl("__rc_edge(origin, node)", "as", indentedParen(edges)), walks)
     val out  =
       if keyed then
-        text("select start, node, depth from __rc")
+        text("select origin, node, depth from __rc")
       else
-        text("select start, node, min(depth) as depth from __rc group by start, node")
+        text("select origin, node, min(depth) as depth from __rc group by origin, node")
     wl("with recursive", concat(defs, text(",") + linebreak)) + linebreak + out
 
   end reachable

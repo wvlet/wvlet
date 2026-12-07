@@ -18,7 +18,7 @@ import wvlet.lang.engine.vector.*
 
 /**
   * The walks of the directed graph whose edges are the rows of `child` with both endpoints (`src` →
-  * `dst`) non-NULL: one (start, node, depth) row per pair of nodes linked by a path of one or more
+  * `dst`) non-NULL: one (origin, node, depth) row per pair of nodes linked by a path of one or more
   * edges, where depth is the length of the shortest such path, up to `maxDepth`.
   *
   * The nodes get dense ids in key order and out-edge arrays ([[GraphBuild]]); a breadth-first
@@ -51,7 +51,7 @@ class ReachableOp(
 
   override protected def details: String =
     val depth = maxDepth.map(d => s", max_depth=${d}").getOrElse("")
-    val start = seed.map(s => s", start: ${s.sig}").getOrElse("")
+    val start = seed.map(s => s", origin: ${s.sig}").getOrElse("")
     s"(${src.sig}, ${dst.sig}${depth}${start})"
 
   def withChild(c: Operator): ReachableOp = ReachableOp(
@@ -109,6 +109,12 @@ class ReachableOp(
         1
     // Each chunk's searches finish before its rows are emitted, so the output stays in start order
     val chunk = math.max(1, ReachableOp.StartsPerTask * tasks)
+    // One searcher per task, kept across chunks: its arrays are as long as the node count
+    val searchers                              = new Array[ReachableOp.Searcher](tasks)
+    def searcher(t: Int): ReachableOp.Searcher =
+      if searchers(t) == null then
+        searchers(t) = ReachableOp.Searcher(adj, nodes)
+      searchers(t)
     Iterator
       .range(0, starts.length, chunk)
       .flatMap { lo =>
@@ -121,10 +127,10 @@ class ReachableOp(
               // Contiguous ranges keep the start order across tasks
               val from = lo + (hi - lo) * t / n
               val to   = lo + (hi - lo) * (t + 1) / n
-              ReachableOp.search(adj, nodes, starts, from, to, limit)
+              searcher(t).search(starts, from, to, limit)
             }
           else
-            IndexedSeq(ReachableOp.search(adj, nodes, starts, lo, hi, limit))
+            IndexedSeq(searcher(0).search(starts, lo, hi, limit))
         parts.iterator.flatMap(_.batches(ids))
       }
 
@@ -193,55 +199,53 @@ object ReachableOp:
       }
 
   /**
-    * Breadth-first searches from `starts(from)` until `starts(to)`, following at most `limit`
-    * edges. A visit stamp per node, reset by bumping the stamp, lets every search reuse one array
+    * Breadth-first searches over `adj`. A visit stamp per node, reset by bumping the stamp, lets
+    * every search reuse one array
     */
-  private def search(
-      adj: GraphBuild.Adjacency,
-      nodes: Int,
-      starts: Array[Int],
-      from: Int,
-      to: Int,
-      limit: Int
-  ): Walks =
-    val seen   = new Array[Int](nodes)
-    val queue  = new Array[Int](nodes)
-    val origin = IntBuffer()
-    val found  = IntBuffer()
-    val depths = IntBuffer()
-    var stamp  = 0
-    var i      = from
-    while i < to do
-      val s = starts(i)
-      stamp += 1
-      // The start is marked only when a path returns to it, so a cycle lists it at depth >= 1
-      var head  = 0
-      var tail  = 0
-      var level = 0
-      queue(tail) = s
-      tail += 1
-      while head < tail && level < limit do
-        level += 1
-        val end = tail
-        while head < end do
-          val u = queue(head)
-          head += 1
-          var e = adj.offsets(u)
-          while e < adj.offsets(u + 1) do
-            val v = adj.targets(e)
-            if seen(v) != stamp then
-              seen(v) = stamp
-              origin.add(s)
-              found.add(v)
-              depths.add(level)
-              if v != s then
-                queue(tail) = v
-                tail += 1
-            e += 1
-      i += 1
-    Walks(origin.result(), found.result(), depths.result())
+  private final class Searcher(adj: GraphBuild.Adjacency, nodes: Int):
+    private val seen  = new Array[Int](nodes)
+    private val queue = new Array[Int](nodes)
+    private var stamp = 0
 
-  end search
+    /** The searches from `starts(from)` until `starts(to)`, following at most `limit` edges */
+    def search(starts: Array[Int], from: Int, to: Int, limit: Int): Walks =
+      val origin = IntBuffer()
+      val found  = IntBuffer()
+      val depths = IntBuffer()
+      var i      = from
+      while i < to do
+        val s = starts(i)
+        stamp += 1
+        // The start is marked only when a path returns to it, so a cycle lists it at depth >= 1
+        var head  = 0
+        var tail  = 0
+        var level = 0
+        queue(tail) = s
+        tail += 1
+        while head < tail && level < limit do
+          level += 1
+          val end = tail
+          while head < end do
+            val u = queue(head)
+            head += 1
+            var e = adj.offsets(u)
+            while e < adj.offsets(u + 1) do
+              val v = adj.targets(e)
+              if seen(v) != stamp then
+                seen(v) = stamp
+                origin.add(s)
+                found.add(v)
+                depths.add(level)
+                if v != s then
+                  queue(tail) = v
+                  tail += 1
+              e += 1
+        i += 1
+      Walks(origin.result(), found.result(), depths.result())
+
+    end search
+
+  end Searcher
 
   /** A growing array of ints */
   private final class IntBuffer:

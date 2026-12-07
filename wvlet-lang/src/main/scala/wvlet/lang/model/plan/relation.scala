@@ -1072,14 +1072,14 @@ case class ConnectedComponents(child: Relation, src: Expression, dst: Expression
 
 /**
   * `reachable(src, dst)`: the walks of the directed graph whose edges are the (src, dst) rows of
-  * the child, as one (start, node, depth) row per pair of nodes linked by a path of one or more
+  * the child, as one (origin, node, depth) row per pair of nodes linked by a path of one or more
   * edges, where depth is the length of the shortest such path. Rows with a NULL endpoint are
   * dropped.
   *
   * @param maxDepth
   *   The longest path to follow, if any
   * @param seed
-  *   A condition over the `start` column that limits the walks to the start nodes it holds for,
+  *   A condition over the `origin` column that limits the walks to the start nodes it holds for,
   *   folded in from a filter above this relation
   */
 case class Reachable(
@@ -1095,7 +1095,7 @@ case class Reachable(
   override def relationType: RelationType = ProjectedType(
     Name.typeName(Reachable.name),
     List(
-      NamedType(Name.termName(Reachable.startColumn), src.dataType),
+      NamedType(Name.termName(Reachable.originColumn), src.dataType),
       NamedType(Name.termName(Reachable.nodeColumn), src.dataType),
       NamedType(Name.termName(Reachable.depthColumn), DataType.LongType)
     ),
@@ -1104,11 +1104,11 @@ case class Reachable(
 
 object Reachable:
   /** The name of the operator, which a partial query of the same name shadows */
-  val name: String        = "reachable"
-  val startColumn: String = "start"
-  val nodeColumn: String  = "node"
-  val depthColumn: String = "depth"
-  val maxDepthArg: String = "max_depth"
+  val name: String         = "reachable"
+  val originColumn: String = "origin"
+  val nodeColumn: String   = "node"
+  val depthColumn: String  = "depth"
+  val maxDepthArg: String  = "max_depth"
 
 /**
   * `cast as X`: gives the input rows the type-class mapping X of an `extend X as ...` statement, so

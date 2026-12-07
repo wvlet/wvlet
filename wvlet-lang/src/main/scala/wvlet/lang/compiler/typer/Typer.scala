@@ -918,7 +918,7 @@ object Typer extends Phase("typer") with LogSupport:
           )
       mappings.foreach(checkMapping(_, c.child, "cast as"))
       c
-    case p: PartialQueryApply if p.args.forall(isNamedArg) && isTypeClassOperator(p) =>
+    case p: PartialQueryApply if p.args.forall(isOptionArg(p, _)) && isTypeClassOperator(p) =>
       val name = p.partialQueryRef.leafName
       val tc   = TypeClasses.ofOperator(name).get
       val m    = TypeClasses
@@ -956,10 +956,13 @@ object Typer extends Phase("typer") with LogSupport:
 
   end structuralResolutionRule
 
-  private def isNamedArg(e: Expression): Boolean =
+  /** An argument other than the columns, such as `max_depth = n` of `reachable` */
+  private def isOptionArg(p: PartialQueryApply, e: Expression): Boolean =
     e match
       case a: FunctionArg =>
-        a.name.isDefined || a.paramName.isDefined
+        a.name
+          .orElse(a.paramName)
+          .exists(n => TypeClasses.optionsOf(p.partialQueryRef.leafName).contains(n.name))
       case _ =>
         false
 

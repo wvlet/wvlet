@@ -208,7 +208,7 @@ enum Optimization(val name: String):
   case ParallelConnectedComponents extends Optimization("parallel_connected_components")
 
   /**
-    * `reachable` walks only from the start nodes a `where` on its `start` column keeps, instead of
+    * `reachable` walks only from the start nodes a `where` on its `origin` column keeps, instead of
     * from every node with the filter applied to the walks ([[wvlet.lang.engine.exec.ReachableOp]])
     */
   case ReachableSeeds extends Optimization("reachable_seeds")

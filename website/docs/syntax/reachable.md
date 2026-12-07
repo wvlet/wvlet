@@ -16,40 +16,40 @@ val reports_to(manager, employee) = [
 
 from reports_to
 | reachable(manager, employee)
-order by start, depth, node
+order by origin, depth, node
 ```
 
 ```
-┌───────┬────────┬───────┐
-│ start │  node  │ depth │
-│string │ string │ long  │
-├───────┼────────┼───────┤
-│ ann   │ bob    │     1 │
-│ ann   │ cat    │     1 │
-│ ann   │ dan    │     2 │
-│ ann   │ eve    │     3 │
-│ bob   │ dan    │     1 │
-│ bob   │ eve    │     2 │
-│ dan   │ eve    │     1 │
-├───────┴────────┴───────┤
-│ 7 rows                 │
-└────────────────────────┘
+┌────────┬────────┬───────┐
+│ origin │  node  │ depth │
+│ string │ string │ long  │
+├────────┼────────┼───────┤
+│ ann    │ bob    │     1 │
+│ ann    │ cat    │     1 │
+│ ann    │ dan    │     2 │
+│ ann    │ eve    │     3 │
+│ bob    │ dan    │     1 │
+│ bob    │ eve    │     2 │
+│ dan    │ eve    │     1 │
+├────────┴────────┴───────┤
+│ 7 rows                  │
+└─────────────────────────┘
 ```
 
 ## Start from chosen nodes
 
-Add a `where` on `start` right after `reachable` to walk only from those nodes:
+Add a `where` on `origin` right after `reachable` to walk only from those nodes:
 
 ```wvlet
 from reports_to
 | reachable(manager, employee)
-| where start = 'ann'
+| where origin = 'ann'
 ```
 
 The condition picks where the walk begins, so the query never computes the walks from the other nodes. Conditions on other columns, such as `depth > 1`, filter the rows afterwards.
 
 :::warning Large graphs
-Without a condition on `start`, `reachable` returns every pair of linked nodes. In a large or densely linked graph this can be far more rows than edges: a chain of 10,000 nodes alone gives about 50 million pairs. Filter on `start`, or limit the steps with `max_depth`, when you don't need all pairs.
+Without a condition on `origin`, `reachable` returns every pair of linked nodes. In a large or densely linked graph this can be far more rows than edges: a chain of 10,000 nodes alone gives about 50 million pairs. Filter on `origin`, or limit the steps with `max_depth`, when you don't need all pairs.
 :::
 
 ## Limit the steps
@@ -63,7 +63,7 @@ from reports_to
 
 ## What it returns
 
-- One row per pair of nodes linked by one or more steps: `start`, `node`, and `depth`, the number of steps on the shortest way from `start` to `node` (a `long`).
+- One row per pair of nodes linked by one or more steps: `origin`, `node`, and `depth`, the number of steps on the shortest way from `origin` to `node` (a `long`).
 - A start node appears as its own `node` only when the links lead back to it, at the length of that cycle. Cycles never repeat the walk.
 - Rows with a NULL in either column are dropped.
 - Both columns must have one type. Cast one of them if they differ, for example `reachable(parent_id::string, child_id)`.

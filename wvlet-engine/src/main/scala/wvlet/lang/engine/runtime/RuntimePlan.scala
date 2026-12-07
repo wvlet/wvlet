@@ -382,8 +382,8 @@ enum RuntimePlan:
 
   /**
     * The walks of the directed graph of the `child` rows with non-NULL endpoints `src` → `dst` (of
-    * one type): one (start, node, depth) row per pair linked by a path of one or more edges, with
-    * the shortest path's length, up to `maxDepth`. `seed`, over the start column (`columns.head`),
+    * one type): one (origin, node, depth) row per pair linked by a path of one or more edges, with
+    * the shortest path's length, up to `maxDepth`. `seed`, over the origin column (`columns.head`),
     * keeps the start nodes to walk from; with `parallel`, the searches run in parallel
     * ([[wvlet.lang.engine.exec.ReachableOp]])
     */
@@ -648,7 +648,7 @@ enum RuntimePlan:
         s"ConnectedComponents(${src}, ${dst})"
       case Reach(_, src, dst, seed, maxDepth, _, _) =>
         val depth = maxDepth.map(d => s", max_depth=${d}").getOrElse("")
-        val start = seed.map(s => s", start: ${s}").getOrElse("")
+        val start = seed.map(s => s", origin: ${s}").getOrElse("")
         s"Reachable(${src}, ${dst}${depth}${start})"
       case Window(_, calls, _) =>
         s"Window(${calls.mkString(", ")})"

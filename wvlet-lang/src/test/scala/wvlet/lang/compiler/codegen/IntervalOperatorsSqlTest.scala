@@ -67,6 +67,15 @@ class IntervalOperatorsSqlTest extends UniTest:
     q shouldContain "started_at * 10 < ended_at * 10"
   }
 
+  test("should take the bounds as named arguments") {
+    val q = sql(
+      s"${jobs} | interval_depth(interval_start = started_at, interval_end = ended_at)",
+      DBType.DuckDB
+    )
+    q shouldContain "started_at"
+    q shouldContain "ended_at"
+  }
+
   test("should prefer a partial query of the same name") {
     val q = sql(
       s"""def interval_depth(a: any, b: any) = select a as mine
