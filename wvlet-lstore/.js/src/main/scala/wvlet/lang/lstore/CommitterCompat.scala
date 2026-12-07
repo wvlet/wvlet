@@ -24,3 +24,6 @@ private[lstore] object CommitterCompat:
       override def await(): Unit =
         if !fired then
           throw StatusCode.UNEXPECTED_STATE.newException("A commit result is missing")
+
+  // One thread can't wait for another committer; JS commits go straight on
+  def sleep(millis: Long): Unit = ()

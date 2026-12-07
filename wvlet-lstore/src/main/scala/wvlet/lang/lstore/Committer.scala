@@ -33,6 +33,21 @@ enum CommitResult:
   case Unknown(txId: String)
 
 /** The consumer's validation: the log store only knows that a transaction passes or fails */
+/**
+  * The wait of a contended committer: one that saw another committer's batch (a lost race, or a
+  * catch-up that applied batches it didn't write) within the last `windowMillis` waits a uniformly
+  * random time below `jitterMillis` before it catches up and puts. Winners wait too, so the one
+  * that won last, already caught up, doesn't keep winning while the others starve; an uncontended
+  * committer never waits
+  */
+case class CommitBackoff(jitterMillis: Long = 50, windowMillis: Long = 1000):
+  def withJitterMillis(ms: Long): CommitBackoff = copy(jitterMillis = ms)
+  def withWindowMillis(ms: Long): CommitBackoff = copy(windowMillis = ms)
+
+object CommitBackoff:
+  /** No wait: a loser catches up and tries the next seq at once */
+  val none: CommitBackoff = CommitBackoff(0, 0)
+
 trait CommitRules:
   /**
     * None when `tx` may commit on top of the state at `baseSeq` followed by `earlier`, the
@@ -48,7 +63,9 @@ trait CommitRules:
   *
   * For each batch it catches up the follower, validates each transaction against the state at
   * `seq - 1` plus the transactions accepted before it, and puts `log/<seq>` if absent:
-  *   - a lost race replays the winner through the follower, validates again, and tries `seq + 1`
+  *   - a lost race replays the winner through the follower, validates again, and tries the next
+  *     seq; while other committers' batches keep showing up, each try first waits a jittered
+  *     [[CommitBackoff]]
   *   - an I/O error is resolved by reading `log/<seq>`: our batch id means committed, another means
   *     a lost race, nothing means the same bytes are put again at the same seq. After `maxTries`
   *     unresolved tries the batch's transactions are reported Unknown
@@ -63,7 +80,9 @@ class Committer(
     val committerId: String = ULID.newULIDString,
     maxBatch: Int = 256,
     maxTries: Int = 10,
-    clock: () => Long = () => System.currentTimeMillis()
+    clock: () => Long = () => System.currentTimeMillis(),
+    backoff: CommitBackoff = CommitBackoff(),
+    sleep: Long => Unit = CommitterCompat.sleep
 ):
   private class Pending(val tx: LogTransaction):
     private val signal = CommitterCompat.newSignal()
@@ -91,6 +110,11 @@ class Committer(
 
   @volatile
   private var races = 0L
+
+  // The latest seq this committer knew of, and when it last saw another committer's batch; only
+  // the draining caller reads and writes them
+  private var known       = -1L
+  private var contendedAt = System.nanoTime() - Long.MaxValue / 2
 
   /** The error that stopped this committer, if any */
   def stoppedBy: Option[Throwable] = Option(failure)
@@ -157,6 +181,10 @@ class Committer(
     var live  = group
     var tries = 0
     while live.nonEmpty do
+      if backoff.jitterMillis > 0 &&
+        (System.nanoTime() - contendedAt) / 1000000 < backoff.windowMillis
+      then
+        sleep((scala.util.Random.nextDouble() * backoff.jitterMillis).toLong)
       val base =
         try
           follower.catchUp()
@@ -169,6 +197,11 @@ class Committer(
           live.foreach(p => p.complete(CommitResult.Unknown(p.tx.txId)))
           live = Seq.empty
       else
+        if base > known then
+          // Batches this committer didn't write
+          if known >= 0 then
+            contendedAt = System.nanoTime()
+          known = base
         var accepted = Vector.empty[Pending]
         var txs      = Vector.empty[LogTransaction]
         live.foreach { p =>
@@ -188,10 +221,12 @@ class Committer(
           put(seq, batch) match
             case PutOutcome.Won =>
               follower.state.applyNext(batch, seq)
+              known = seq
               live.foreach(_.complete(CommitResult.Committed(seq)))
               live = Seq.empty
             case PutOutcome.Lost =>
               races += 1
+              contendedAt = System.nanoTime()
             case PutOutcome.Unresolved =>
               live.foreach(p => p.complete(CommitResult.Unknown(p.tx.txId)))
               live = Seq.empty
