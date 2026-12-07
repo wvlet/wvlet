@@ -57,8 +57,10 @@ class ExchangeSpoolTest extends UniTest:
     store.keys.size shouldBe 3
     small.read(locs(4)).key.seq shouldBe 4L
     small.bytesWritten shouldBe 5L * one
-    small.delete()
-    store.keys shouldBe Seq.empty
+    // Another spool of the attempt (a sweep) deletes what this one wrote, and nothing else
+    store.put(ObjectUri("bucket", "exchange/q1/2/5/01"), Array[Byte](1))
+    spool.delete()
+    store.keys shouldBe Seq("s3://bucket/exchange/q1/2/5/01")
   }
 
   test("should round-trip a spool index and reject a damaged one") {

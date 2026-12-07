@@ -16,6 +16,7 @@ package wvlet.lang.engine.distributed
 import wvlet.lang.api.StatusCode
 import wvlet.uni.cloud.storage.ObjectStore
 import wvlet.uni.cloud.storage.ObjectUri
+import wvlet.uni.cloud.storage.StorageException
 
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.ConcurrentHashMap
@@ -103,8 +104,11 @@ final class ObjectStoreCommitMarkers(store: ObjectStore, root: ObjectUri) extend
       CommitRecord.decode(store.get(uri))
 
   def committed(task: ProducerTask): Option[CommitRecord] =
-    val uri = markerOf(task)
-    store.head(uri).map(_ => CommitRecord.decode(store.get(uri)))
+    try
+      Some(CommitRecord.decode(store.get(markerOf(task))))
+    catch
+      case e: StorageException if e.isNotFound =>
+        None
 
 /** Paths of exchange output: `<query>/<stage>/<task>/<attempt>/` */
 object ExchangePaths:

@@ -34,7 +34,6 @@ final class ObjectStoreSpool(
   private var written = 0L
   // Segments being uploaded, readable from memory until the upload lands
   private val uploading = mutable.LongMap.empty[Array[Byte]]
-  private var uploaded  = List.empty[ObjectUri]
 
   def bytesWritten: Long = synchronized(written)
 
@@ -81,7 +80,14 @@ final class ObjectStoreSpool(
   // Called by the writing thread only
   private def upload(): Unit =
     val (n, bytes) = synchronized {
-      val b = java.util.Arrays.copyOf(pending, size)
+      // A full buffer goes as it is; a fresh one takes its place
+      val b =
+        if size == pending.length then
+          val full = pending
+          pending = new Array[Byte](full.length)
+          full
+        else
+          java.util.Arrays.copyOf(pending, size)
       val n = segment
       uploading(n) = b
       segment += 1
@@ -91,7 +97,6 @@ final class ObjectStoreSpool(
     store.put(segmentUri(n), bytes)
     synchronized {
       uploading.remove(n)
-      uploaded = segmentUri(n) :: uploaded
     }
 
   def flush(): Unit =
@@ -102,14 +107,11 @@ final class ObjectStoreSpool(
     flush()
     store.put(indexUri, index.encode)
 
-  def delete(): Unit =
-    val segments = synchronized {
-      val s = uploaded
-      uploaded = Nil
-      s
-    }
-    segments.foreach(store.delete)
-    store.delete(indexUri)
+  /** Delete every object under the prefix, also those another spool of this attempt wrote */
+  def delete(): Unit = store
+    .list(prefix.copy(key = s"${prefix.key.stripSuffix("/")}/"), recursive = true)
+    .filterNot(_.isDirectory)
+    .foreach(o => store.delete(o.uri))
 
 end ObjectStoreSpool
 
@@ -128,8 +130,6 @@ object ObjectStoreSpool:
 
   /** The committed index of `attempt` of `task` under `root` */
   def readIndex(store: ObjectStore, root: ObjectUri, task: ProducerTask, attempt: Int): SpoolIndex =
-    SpoolIndex.decode(
-      store.get(ExchangePaths.under(root, s"${ExchangePaths.attemptPath(task, attempt)}/index"))
-    )
+    SpoolIndex.decode(store.get(ObjectStoreSpool(store, root, task, attempt).indexUri))
 
 end ObjectStoreSpool
