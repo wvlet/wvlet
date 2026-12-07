@@ -14,6 +14,7 @@
 package wvlet.lang.cli
 
 import wvlet.lang.compiler.Name
+import wvlet.lang.engine.catalog.lstore.DatabaseStoreOptions
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
 import wvlet.lang.engine.catalog.lstore.Orphans
 import wvlet.lang.model.DataType
@@ -21,6 +22,7 @@ import wvlet.lang.model.DataType.NamedType
 import wvlet.lang.runner.TableRows
 import wvlet.uni.cli.launcher.argument
 import wvlet.uni.cli.launcher.command
+import wvlet.uni.cli.launcher.option
 
 import scala.collection.immutable.ListMap
 
@@ -35,8 +37,12 @@ trait WvletCatalogExpireCommand:
   )
   def expire(
       @argument(description = "The L-Store database folder, or its s3://, gs://, or az:// URI")
-      path: String
-  ): Unit = print(WvletCatalogExpireCommand.expire(path))
+      path: String,
+      @option(prefix = "--profile", description = "The AWS profile of an s3:// database")
+      profile: Option[String] = None
+  ): Unit = print(
+    WvletCatalogExpireCommand.expire(path, WvletCatalogCompactCommand.options(profile))
+  )
 
   @command(description =
     "Remove the garbage of an L-Store database: files nothing names, stale staged changes, " +
@@ -44,8 +50,12 @@ trait WvletCatalogExpireCommand:
   )
   def `remove-orphans`(
       @argument(description = "The L-Store database folder, or its s3://, gs://, or az:// URI")
-      path: String
-  ): Unit = print(WvletCatalogExpireCommand.removeOrphans(path))
+      path: String,
+      @option(prefix = "--profile", description = "The AWS profile of an s3:// database")
+      profile: Option[String] = None
+  ): Unit = print(
+    WvletCatalogExpireCommand.removeOrphans(path, WvletCatalogCompactCommand.options(profile))
+  )
 
 object WvletCatalogExpireCommand:
   /**
@@ -53,9 +63,9 @@ object WvletCatalogExpireCommand:
     * keeps, and returns the report: the new floor and, per table, the versions expired and the
     * files and bytes deleted
     */
-  def expire(path: String): String =
+  def expire(path: String, options: DatabaseStoreOptions = DatabaseStoreOptions.default): String =
     val root   = path.stripSuffix("/")
-    val w      = new LogWarehouse(root, LogWarehouse.open(root))
+    val w      = new LogWarehouse(root, LogWarehouse.open(root, options))
     val result = w.expireNow()
     val policy = w.catalog.retention.policy
     val header =
@@ -90,9 +100,12 @@ object WvletCatalogExpireCommand:
   end expire
 
   /** Removes the garbage of the L-Store database at `path` and returns the report */
-  def removeOrphans(path: String): String =
+  def removeOrphans(
+      path: String,
+      options: DatabaseStoreOptions = DatabaseStoreOptions.default
+  ): String =
     val root = path.stripSuffix("/")
-    val w    = new LogWarehouse(root, LogWarehouse.open(root))
+    val w    = new LogWarehouse(root, LogWarehouse.open(root, options))
     s"Removed the garbage of ${path}: ${orphanLine(w.removeOrphansNow())}"
 
   private def orphanLine(o: Orphans): String =

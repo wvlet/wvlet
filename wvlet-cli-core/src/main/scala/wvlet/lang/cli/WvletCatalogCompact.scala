@@ -16,6 +16,7 @@ package wvlet.lang.cli
 import wvlet.lang.api.StatusCode
 import wvlet.lang.compiler.Name
 import wvlet.lang.engine.catalog.lstore.CatalogCheck
+import wvlet.lang.engine.catalog.lstore.DatabaseStoreOptions
 import wvlet.lang.engine.catalog.lstore.FileRewriteResult
 import wvlet.lang.engine.catalog.lstore.LogCatalog
 import wvlet.lang.engine.catalog.lstore.LogCatalogCheck
@@ -43,16 +44,22 @@ trait WvletCatalogCompactCommand:
   @command(description = "Compact an L-Store database's catalog: move file statistics into a root")
   def `compact-catalog`(
       @argument(description = "The L-Store database folder, or its s3://, gs://, or az:// URI")
-      path: String
-  ): Unit = print(WvletCatalogCompactCommand.compact(path))
+      path: String,
+      @option(prefix = "--profile", description = "The AWS profile of an s3:// database")
+      profile: Option[String] = None
+  ): Unit = print(
+    WvletCatalogCompactCommand.compact(path, WvletCatalogCompactCommand.options(profile))
+  )
 
   @command(description = "Deprecated alias of compact-catalog, to be removed in the next release")
   def compact(
       @argument(description = "The L-Store database folder, or its s3://, gs://, or az:// URI")
-      path: String
+      path: String,
+      @option(prefix = "--profile", description = "The AWS profile of an s3:// database")
+      profile: Option[String] = None
   ): Unit =
     System.err.println("wvlet catalog compact is deprecated: use wvlet catalog compact-catalog")
-    print(WvletCatalogCompactCommand.compact(path))
+    print(WvletCatalogCompactCommand.compact(path, WvletCatalogCompactCommand.options(profile)))
 
   @command(description =
     "Rewrite an L-Store table's small data files into larger sorted ones (all tables without one)"
@@ -61,29 +68,48 @@ trait WvletCatalogCompactCommand:
       @argument(description = "The L-Store database folder, or its s3://, gs://, or az:// URI")
       path: String,
       @argument(description = "The table to rewrite (default: every table)")
-      table: Option[String] = None
-  ): Unit = print(WvletCatalogCompactCommand.rewriteFiles(path, table))
+      table: Option[String] = None,
+      @option(prefix = "--profile", description = "The AWS profile of an s3:// database")
+      profile: Option[String] = None
+  ): Unit = print(
+    WvletCatalogCompactCommand.rewriteFiles(
+      path,
+      table,
+      WvletCatalogCompactCommand.options(profile)
+    )
+  )
 
   @command(description =
     "Write a read-only Iceberg view of an L-Store table under iceberg/<table>/ in the database"
   )
   def `export-iceberg`(
-      @argument(description = "The L-Store database folder")
+      @argument(description = "The L-Store database folder, or its s3://, gs://, or az:// URI")
       path: String,
       @argument(description = "The table to export")
       table: String,
       @option(prefix = "--at", description = "The version to export (default: the latest)")
-      at: Option[String] = None
-  ): Unit = print(WvletCatalogCompactCommand.exportIceberg(path, table, at))
+      at: Option[String] = None,
+      @option(prefix = "--profile", description = "The AWS profile of an s3:// database")
+      profile: Option[String] = None
+  ): Unit = print(
+    WvletCatalogCompactCommand.exportIceberg(
+      path,
+      table,
+      at,
+      WvletCatalogCompactCommand.options(profile)
+    )
+  )
 
   @command(description =
     "Check an L-Store database: log checksums, data files and their checksums, and roots"
   )
   def check(
       @argument(description = "The L-Store database folder, or its s3://, gs://, or az:// URI")
-      path: String
+      path: String,
+      @option(prefix = "--profile", description = "The AWS profile of an s3:// database")
+      profile: Option[String] = None
   ): Unit =
-    val result = WvletCatalogCompactCommand.check(path)
+    val result = WvletCatalogCompactCommand.check(path, WvletCatalogCompactCommand.options(profile))
     print(result.report(path))
     if !result.ok then
       val code =
@@ -103,13 +129,17 @@ trait WvletCatalogCompactCommand:
 end WvletCatalogCompactCommand
 
 object WvletCatalogCompactCommand:
+  /** The store options of `--profile`, an AWS profile as `with profile:` names one */
+  def options(profile: Option[String]): DatabaseStoreOptions =
+    profile.fold(DatabaseStoreOptions.default)(DatabaseStoreOptions.default.withProfile)
+
   /**
     * Compacts the L-Store database at `path` at its latest version, and returns the report: the
     * root's version, the tables rewritten, and the rows of `system.roots`
     */
-  def compact(path: String): String =
+  def compact(path: String, options: DatabaseStoreOptions = DatabaseStoreOptions.default): String =
     val root   = path.stripSuffix("/")
-    val w      = new LogWarehouse(root, LogWarehouse.open(root))
+    val w      = new LogWarehouse(root, LogWarehouse.open(root, options))
     val result = w.compactNow()
     val header =
       result.root match
@@ -140,9 +170,13 @@ object WvletCatalogCompactCommand:
     * Rewrites the small data files of `table` (or of every table) of the L-Store database at
     * `path`, and returns the report: a line and a table of files and bytes before and after
     */
-  def rewriteFiles(path: String, table: Option[String]): String =
+  def rewriteFiles(
+      path: String,
+      table: Option[String],
+      options: DatabaseStoreOptions = DatabaseStoreOptions.default
+  ): String =
     val root   = path.stripSuffix("/")
-    val w      = new LogWarehouse(root, LogWarehouse.open(root))
+    val w      = new LogWarehouse(root, LogWarehouse.open(root, options))
     val result =
       table match
         case Some(t) =>
@@ -194,7 +228,12 @@ object WvletCatalogCompactCommand:
     * Exports `table` of the L-Store database at `path` at version `at` (the latest when None) as
     * Iceberg metadata, and returns the report: where it is and what it holds
     */
-  def exportIceberg(path: String, table: String, at: Option[String]): String =
+  def exportIceberg(
+      path: String,
+      table: String,
+      at: Option[String],
+      options: DatabaseStoreOptions = DatabaseStoreOptions.default
+  ): String =
     val version = at.map(v =>
       v.toLongOption
         .filter(_ > 0)
@@ -203,7 +242,7 @@ object WvletCatalogCompactCommand:
         )
     )
     val root = path.stripSuffix("/")
-    val w    = new LogWarehouse(root, LogWarehouse.open(root))
+    val w    = new LogWarehouse(root, LogWarehouse.open(root, options))
     val r    = w.exportIceberg(table, version)
     s"${r}\nRead it with iceberg_scan('${r.path}') or from ${r.metadata}\n"
 
@@ -211,10 +250,16 @@ object WvletCatalogCompactCommand:
     * Checks the L-Store database at `path`, every branch; reads only. It reads the storage without
     * opening the catalog, so a damaged log is reported rather than failing the open
     */
-  def check(path: String): CatalogCheck =
-    val storage = LogDatabases.storage(path.stripSuffix("/"))
+  def check(
+      path: String,
+      options: DatabaseStoreOptions = DatabaseStoreOptions.default
+  ): CatalogCheck =
+    val storage = LogDatabases.storage(path.stripSuffix("/"), options)
     if !LogCatalog.exists(storage) then
-      LogWarehouse.open(path.stripSuffix("/")) // fails with the usual "No L-Store database" error
+      LogWarehouse.open(
+        path.stripSuffix("/"),
+        options
+      ) // fails with the usual "No L-Store database" error
     LogCatalogCheck.run(storage)
 
 end WvletCatalogCompactCommand
@@ -228,5 +273,5 @@ class WvletCatalogCoreCommand(opts: WvletCliGlobalOption)
     with WvletCatalogExpireCommand:
   @command(description = "Show the usage of catalog commands", isDefault = true)
   def help: Unit = println(
-    "Usage: wvlet catalog (compact-catalog|rewrite-files|export-iceberg|check|expire|remove-orphans) <database path> (catalog import and diff are in the JVM CLI)"
+    "Usage: wvlet catalog (compact-catalog|rewrite-files|export-iceberg|check|expire|remove-orphans) <database path> [--profile <AWS profile>] (catalog import and diff are in the JVM CLI)"
   )

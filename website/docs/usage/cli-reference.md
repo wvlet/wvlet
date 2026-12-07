@@ -101,9 +101,17 @@ wvlet catalog import --profile production
 wvlet catalog import --profile production --schema sales
 ```
 
+### L-Store databases {#lstore-commands}
+
+The `wvlet catalog` commands from `compact-catalog` on take an L-Store database folder, or its `s3://`, `gs://`, or `az://` URI. For an `s3://` database, their `--profile <name>` names an AWS profile, not a wvlet profile as in `catalog import`: the profile in `~/.aws/config` (SSO profiles too), as `with profile:` does in a query; without it, the AWS environment and default profile are used.
+
+```bash
+wvlet catalog check s3://my-bucket/warehouse/prod --profile analytics
+```
+
 ### `wvlet catalog compact-catalog`
 
-Compact an L-Store database's catalog at its latest version: move the statistics of the data files written since the last compaction into a root, and print the root's version, the tables it rewrote, and the rows of `system.roots`. It changes no query result and no data file, and it is the same as `call compact_catalog()` in a query. `wvlet catalog compact` is a deprecated alias, removed in the next release. It works on every CLI (JVM, npm, and native), on local folders. See [L-Store](../engines/wvlet-engine-lstore.md#compaction).
+Compact an L-Store database's catalog at its latest version: move the statistics of the data files written since the last compaction into a root, and print the root's version, the tables it rewrote, and the rows of `system.roots`. It changes no query result and no data file, and it is the same as `call compact_catalog()` in a query. `wvlet catalog compact` is a deprecated alias, removed in the next release. It works on every CLI (JVM, npm, and native). See [L-Store](../engines/wvlet-engine-lstore.md#compaction).
 
 ```bash
 wvlet catalog compact-catalog data/prod
@@ -111,7 +119,7 @@ wvlet catalog compact-catalog data/prod
 
 ### `wvlet catalog rewrite-files`
 
-Merge the small data files (under 32 MB) of an L-Store table, or of every table when none is given, into larger ones, sorted by the table's `rewrite.sort_by` property when it has one, and print each table's files and bytes before and after. It commits a new version, and it is the same as `call rewrite_files()` in a query. It works on every CLI (JVM, npm, and native), on local folders. See [L-Store](../engines/wvlet-engine-lstore.md#rewrite-files).
+Merge the small data files (under 32 MB) of an L-Store table, or of every table when none is given, into larger ones, sorted by the table's `rewrite.sort_by` property when it has one, and print each table's files and bytes before and after. It commits a new version, and it is the same as `call rewrite_files()` in a query. It works on every CLI (JVM, npm, and native). See [L-Store](../engines/wvlet-engine-lstore.md#rewrite-files).
 
 ```bash
 wvlet catalog rewrite-files data/prod events
@@ -119,7 +127,7 @@ wvlet catalog rewrite-files data/prod events
 
 ### `wvlet catalog export-iceberg`
 
-Write a read-only Iceberg view of an L-Store table, at its latest version or at `--at <version>`, under `iceberg/<table>/` in the database, pointing at the table's data files, and print where it is. DuckDB (`iceberg_scan`), Trino, Spark, and Snowflake can then read the table. It is the same as `call export_iceberg()` in a query. It works on every CLI (JVM, npm, and native), on local folders. See [L-Store](../engines/wvlet-engine-lstore.md#iceberg-export).
+Write a read-only Iceberg view of an L-Store table, at its latest version or at `--at <version>`, under `iceberg/<table>/` in the database, pointing at the table's data files, and print where it is. DuckDB (`iceberg_scan`), Trino, Spark, and Snowflake can then read the table. It is the same as `call export_iceberg()` in a query. It works on every CLI (JVM, npm, and native). See [L-Store](../engines/wvlet-engine-lstore.md#iceberg-export).
 
 ```bash
 wvlet catalog export-iceberg data/prod orders
@@ -128,7 +136,7 @@ wvlet catalog export-iceberg data/prod orders --at 120
 
 ### `wvlet catalog check`
 
-Check an L-Store database: the log's checksums and versions, every data file and partition set its versions name (each exists, with the size and checksum the catalog records), and each root, on every branch. It prints the latest version and state hash of each branch and any issues, and fails when it finds one. It only reads, and it is the same as `call check()` in a query. It works on every CLI (JVM, npm, and native), on local folders. See [L-Store](../engines/wvlet-engine-lstore.md#check).
+Check an L-Store database: the log's checksums and versions, every data file and partition set its versions name (each exists, with the size and checksum the catalog records), and each root, on every branch. It prints the latest version and state hash of each branch and any issues, and fails when it finds one. It only reads, and it is the same as `call check()` in a query. It works on every CLI (JVM, npm, and native). See [L-Store](../engines/wvlet-engine-lstore.md#check).
 
 ```bash
 wvlet catalog check data/prod
@@ -136,7 +144,7 @@ wvlet catalog check data/prod
 
 ### `wvlet catalog expire`
 
-Expire the versions of an L-Store database that its retention policy no longer keeps (7 days by default, set with `call set_retention(...)`), delete the data files and partition sets that no retained version reads and the garbage older than 3 days, and print the oldest readable version and, per table, the versions expired and the files and bytes deleted. It is the same as `call expire()` in a query, and works on every CLI (JVM, npm, and native), on local folders. See [L-Store](../engines/wvlet-engine-lstore.md#retention-and-expiry).
+Expire the versions of an L-Store database that its retention policy no longer keeps (7 days by default, set with `call set_retention(...)`), delete the data files and partition sets that no retained version reads and the garbage older than 3 days, and print the oldest readable version and, per table, the versions expired and the files and bytes deleted. It is the same as `call expire()` in a query, and works on every CLI (JVM, npm, and native). See [L-Store](../engines/wvlet-engine-lstore.md#retention-and-expiry).
 
 ```bash
 wvlet catalog expire data/prod
@@ -144,7 +152,7 @@ wvlet catalog expire data/prod
 
 ### `wvlet catalog remove-orphans`
 
-Remove the garbage of an L-Store database that is older than 3 days: data files and partition sets no version names (left by failed or discarded writes), stale staged changes of transaction blocks, the logs and roots of dropped branches, superseded roots, and old retention records. It prints the files and bytes deleted, the staged changes discarded, and the dropped branches removed. `wvlet catalog expire` does this too; this command skips expiring versions. It is the same as `call remove_orphans()` in a query, and works on every CLI (JVM, npm, and native), on local folders. See [L-Store](../engines/wvlet-engine-lstore.md#garbage-collection).
+Remove the garbage of an L-Store database that is older than 3 days: data files and partition sets no version names (left by failed or discarded writes), stale staged changes of transaction blocks, the logs and roots of dropped branches, superseded roots, and old retention records. It prints the files and bytes deleted, the staged changes discarded, and the dropped branches removed. `wvlet catalog expire` does this too; this command skips expiring versions. It is the same as `call remove_orphans()` in a query, and works on every CLI (JVM, npm, and native). See [L-Store](../engines/wvlet-engine-lstore.md#garbage-collection).
 
 ```bash
 wvlet catalog remove-orphans data/prod

@@ -81,7 +81,7 @@ class WvletCatalogCommand(opts: WvletCliGlobalOption)
   @command(description = "Show the usage of catalog commands", isDefault = true)
   def help: Unit = info(
     "Usage: wvlet catalog (import|diff) [--profile p] [--catalog c] [--schema s], " +
-      "or wvlet catalog (compact-catalog|rewrite-files|export-iceberg|check|expire|remove-orphans) <database path>"
+      "or wvlet catalog (compact-catalog|rewrite-files|export-iceberg|check|expire|remove-orphans) <database path> [--profile <AWS profile>]"
   )
 
   private def handleError[U](body: => U): U =
