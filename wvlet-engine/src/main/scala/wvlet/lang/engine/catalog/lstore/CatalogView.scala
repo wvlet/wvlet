@@ -101,18 +101,17 @@ class CatalogRelations(val setSource: PartitionSetSource = PartitionSetSource.no
   @volatile
   private var retiredCount = 0L
 
-  /**
-    * The data files retired or dropped by the batches this process applied: kept in memory only,
-    * for the expiry trigger
-    */
+  /** The data files retired or dropped by the batches applied, replay included */
   def retiredFiles: Long = retiredCount
 
   private[lstore] def addRetired(n: Long, files: Long = 0L): Unit =
     retired += n
     retiredCount += files
 
-  /** Starts from the bytes a full root recorded, before any batch is applied */
-  private[lstore] def restoreRetired(n: Long): Unit = retired = n
+  /** Starts from the bytes and files a full root recorded, before any batch is applied */
+  private[lstore] def restoreRetired(n: Long, files: Long): Unit =
+    retired = n
+    retiredCount = files
 
   /**
     * Makes `r` the root, then drops the inline statistics of the files it covers. A reader that

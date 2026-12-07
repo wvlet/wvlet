@@ -88,13 +88,15 @@ object RetentionPolicy:
 /**
   * The oldest retained version of a branch: `floor` for the whole catalog, and per table where a
   * table's policy gives another one. Reads below a table's floor fail with `VERSION_EXPIRED`.
-  * `retiredBytes` is the branch's retired data file bytes at the head the latest expiry pass
-  * covered (0 before one records it), from which writes count toward the next pass
+  * `retiredBytes` and `retiredFiles` are the branch's retired data file bytes and files at the head
+  * the latest expiry pass covered (0 before one records them), from which writes count toward the
+  * next pass
   */
 case class BranchFloor(
     floor: Long = 0L,
     tables: Map[LogId, Long] = Map.empty,
-    retiredBytes: Long = 0L
+    retiredBytes: Long = 0L,
+    retiredFiles: Long = 0L
 ):
   def of(table: LogId): Long = tables.getOrElse(table, floor)
 
@@ -105,7 +107,8 @@ case class BranchFloor(
     BranchFloor(
       f,
       keys.map(k => k -> of(k).max(other.of(k))).filter(_._2 != f).toMap,
-      retiredBytes.max(other.retiredBytes)
+      retiredBytes.max(other.retiredBytes),
+      retiredFiles.max(other.retiredFiles)
     )
 
 /**
@@ -151,7 +154,10 @@ case class RetentionRecord(
                             .toIndexedSeq
                         )
                     ) ++
-                      Option.when(b.retiredBytes > 0)("retired_bytes" -> JSONLong(b.retiredBytes))
+                      Option.when(b.retiredBytes > 0)(
+                        "retired_bytes" -> JSONLong(b.retiredBytes)
+                      ) ++
+                      Option.when(b.retiredFiles > 0)("retired_files" -> JSONLong(b.retiredFiles))
                   )
               }
           )
@@ -292,7 +298,8 @@ object RetentionRecord:
         BranchFloor(
           num(b("floor")).toLong,
           tables,
-          b.get("retired_bytes").map(num(_).toLong).getOrElse(0L)
+          b.get("retired_bytes").map(num(_).toLong).getOrElse(0L),
+          b.get("retired_files").map(num(_).toLong).getOrElse(0L)
         )
     }
     RetentionRecord(policy, branches)
@@ -576,7 +583,11 @@ object CatalogExpiry:
     branches
       .map { (b, h) =>
         val key = b.retentionKey
-        key -> floorOf(b, policy, current.floorOf(key), now, h).copy(retiredBytes = b.retiredBytes)
+        key ->
+          floorOf(b, policy, current.floorOf(key), now, h).copy(
+            retiredBytes = b.retiredBytes,
+            retiredFiles = b.retiredFiles
+          )
       }
       .toMap
 

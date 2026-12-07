@@ -41,18 +41,20 @@ class LogMaintenanceAfterCommitTest extends UniTest:
     IO.createDirectoryIfNotExists(IO.path(dir))
     IO.currentDirectory.resolve(dir).posixPath
 
-  private def profile(expiryBytes: Option[Long]): Profile = Profile(
-    "test",
-    List(
-      ConnectorConfig(
-        name = "wvlet",
-        `type` = "wvlet",
-        default = true,
-        properties =
-          Map("lstore" -> "db") ++ expiryBytes.map(b => "lstoreExpiryBytes" -> b.toString)
+  private def profile(expiryBytes: Option[Long], expiryFiles: Option[Long] = None): Profile =
+    Profile(
+      "test",
+      List(
+        ConnectorConfig(
+          name = "wvlet",
+          `type` = "wvlet",
+          default = true,
+          properties =
+            Map("lstore" -> "db") ++ expiryBytes.map(b => "lstoreExpiryBytes" -> b.toString) ++
+              expiryFiles.map(n => "lstoreExpiryFiles" -> n.toString)
+        )
       )
     )
-  )
 
   private def run(dir: String, profile: Profile, statements: String*): Unit =
     val runner = PlanScriptRunner(
@@ -116,6 +118,16 @@ class LogMaintenanceAfterCommitTest extends UniTest:
     val p = profile(expiryBytes = Some(fileBytes * 5 / 2))
     buildLoop(dir, p, 8)
     dataFiles(dir) shouldBe 3
+  }
+
+  test("count retired files across build processes toward the file budget") {
+    val dir = newFolder()
+    run(dir, profile(expiryBytes = None), keepLatest)
+    // Each build after the first retires one file: the 3rd and 6th pass a budget of 2, so the 7th
+    // leaves 2 files. Counted per process, no build would expire, leaving 8
+    val p = profile(expiryBytes = None, expiryFiles = Some(2))
+    buildLoop(dir, p, 8)
+    dataFiles(dir) shouldBe 2
   }
 
   test("keep every copy while the retired bytes stay within the budget") {
