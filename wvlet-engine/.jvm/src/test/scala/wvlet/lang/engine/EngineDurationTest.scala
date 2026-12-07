@@ -21,4 +21,13 @@ class EngineDurationTest extends UniTest:
     )
   }
 
+  test("date arithmetic with duration literals matches DuckDB") {
+    check(
+      "from [['2024-01-31'], ['2024-02-29'], [null]] as t(s)\n" +
+        "select s, s.to_date + '1 day':duration as a, s.to_date - '1 month':duration as b, " +
+        "s.to_date + '2 years':duration as c, s.to_date + '6 hours':duration as d, " +
+        "s.to_date - '30 minutes':duration as e, '2024-01-01':date + '1 day':duration as f"
+    )
+  }
+
 end EngineDurationTest

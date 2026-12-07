@@ -78,11 +78,9 @@ class FnRefTest extends UniTest:
 
     val iv  = Interval(1, 2, 0L)
     val add =
-      RowFns("add_interval", Seq(ColRef(0, PType.Date, "d")), PType.Date)(
+      RowFns("add_interval", Seq(ColRef(0, PType.Timestamp, "t")), PType.Timestamp)(
         "add_interval",
-        iv,
-        PType.Date,
-        PType.Date
+        iv
       )
     add.copy(f = FnRef.resolve(add.ref)).sig shouldBe add.sig
   }

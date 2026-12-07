@@ -97,4 +97,29 @@ class EngineBoundExprSimplifierTest extends UniTest:
     rows(engine, decimalQuery) shouldBe rows(without(Optimization.UnwrapCasts), decimalQuery)
   }
 
+  private val dateQueries = Seq(
+    "select count(*) from lineitem where l_shipdate <= date '1998-12-01' - interval '90' day",
+    "select count(*) from lineitem where l_shipdate < date '1996-01-01' + interval '3' month",
+    "select count(*) from lineitem where l_shipdate >= date '1996-01-01' + interval '36' hour",
+    "select count(*) from lineitem where l_shipdate > date '1996-01-01' + interval '36' hour",
+    "select count(*) from lineitem where date '1996-01-01' + interval '1' year > l_shipdate",
+    "select count(*) from lineitem where l_shipdate = date '1996-01-01' + interval '1' year"
+  )
+
+  test("should filter the scan by a date column compared with a date plus an interval") {
+    dateQueries.map(scanFilters(engine, _)) shouldBe
+      Seq(
+        Seq(Some("Compare(l_shipdate,LtEq,1998-09-02)")),
+        Seq(Some("Compare(l_shipdate,Lt,1996-04-01)")),
+        Seq(Some("Compare(l_shipdate,GtEq,1996-01-03)")),
+        Seq(Some("Compare(l_shipdate,Gt,1996-01-02)")),
+        Seq(Some("Compare(l_shipdate,Lt,1997-01-01)")),
+        Seq(Some("Compare(l_shipdate,Eq,1997-01-01)"))
+      )
+    dateQueries.foreach { q =>
+      scanFilters(without(Optimization.UnwrapDateCasts), q) shouldBe Seq(None)
+      rows(engine, q) shouldBe rows(without(Optimization.UnwrapDateCasts), q)
+    }
+  }
+
 end EngineBoundExprSimplifierTest

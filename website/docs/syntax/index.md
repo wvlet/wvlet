@@ -325,7 +325,7 @@ One of the major difference from traditional SQL is that wvlet uses single or do
 | `1`, `2`, ...                                         | Refers to 1-origin column index for `order by` clause                                                                                                    |
 | `expr`::`type`                                        | Type cast the value to the target type. Equivalent to cast(`expr` as `type`) in SQL                                                                      |
 | '2025-01-01'::date                                    | Cast the string to a date value                                                                                                                          |
-| '1 year':duration, '30 days':duration                 | A duration (SQL's interval) value. Supports units: day, days, hour, hours, minute, minutes, second, seconds, month, months, year, years, etc.        |
+| '1 year':duration, '30 days':duration                 | A duration (SQL's interval) value. Supports units: day, days, hour, hours, minute, minutes, second, seconds, month, months, year, years, etc. A date plus a duration is a timestamp on the wvlet engine and DuckDB, and a date on Trino        |
 
 :::note Type Annotations vs Type Casting
 Single colon `:` is used for **type annotations** in declarations (e.g., `param: int`, `val name: string`), while double colon `::` is used for **runtime type casting** (e.g., `value::int`, `'2025-01-01'::date`).

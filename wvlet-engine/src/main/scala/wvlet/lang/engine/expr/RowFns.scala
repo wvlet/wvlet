@@ -118,19 +118,6 @@ object RowFns:
           other
     }
 
-  private def addInterval(iv: Interval, t: PType, outType: PType): Array[Any] => Any =
-    KeyedFn(iv) { a =>
-      t match
-        case PType.Date =>
-          val d = ValueOps.addMonths(a(0).asInstanceOf[Int], iv.months) + iv.days
-          if outType == PType.Date then
-            d + (iv.micros / ValueOps.MicrosPerDay).toInt
-          else
-            d.toLong * ValueOps.MicrosPerDay + iv.micros
-        case _ =>
-          addToTimestamp(a(0).asInstanceOf[Long], iv)
-    }
-
   private def extract(field: String, t: PType, year: Boolean): Array[Any] => Any =
     val f: Array[Any] => Any =
       a =>
@@ -233,7 +220,10 @@ object RowFns:
           Interval.times(i, d)
       }
     },
-    "add_interval"         -> (p => addInterval(interval(p(0)), ptype(p(1)), ptype(p(2)))),
+    "add_interval" -> { p =>
+      val iv = interval(p(0))
+      KeyedFn(iv)(a => addToTimestamp(a(0).asInstanceOf[Long], iv))
+    },
     "add_dynamic_interval" -> { p =>
       val negate = bool(p(0))
       KeyedFn(negate) { a =>

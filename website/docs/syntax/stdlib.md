@@ -173,7 +173,7 @@ agg
   _.count.pretty_count as requests
 ```
 
-These functions run on the wvlet engine, DuckDB, and Trino.
+These functions run on the wvlet engine, DuckDB, and Trino. Elapsed times don't work on Snowflake or Hive yet: Snowflake's INTERVAL column type is still a preview feature, and Hive can't turn an interval back into a number.
 
 ## Array Functions
 

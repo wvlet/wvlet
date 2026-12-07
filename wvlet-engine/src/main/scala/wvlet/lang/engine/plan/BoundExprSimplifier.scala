@@ -87,6 +87,37 @@ object BoundExprSimplifier:
       case _ =>
         Compare(op, l, r)
 
+  /**
+    * `cast(d as timestamp) op k` for a date `d` and a timestamp literal `k` as `d op k'` with a
+    * date literal k'. A date is a timestamp at midnight, so k' is k's day when k is midnight;
+    * otherwise `d > k` and `d <= k` use k's day, and `d >= k` and `d < k` the next day. Equality
+    * with a literal off midnight stays cast
+    */
+  def unwrapDateCompare(op: CmpOp, l: VExpr, r: VExpr): Option[VExpr] =
+    def dateOf(op: CmpOp, micros: Long): Option[Int] =
+      val day      = Math.floorDiv(micros, ValueOps.MicrosPerDay)
+      val midnight = Math.floorMod(micros, ValueOps.MicrosPerDay) == 0
+      val d        =
+        op match
+          case _ if midnight =>
+            Some(day)
+          case CmpOp.Gt | CmpOp.Le =>
+            Some(day)
+          case CmpOp.Ge | CmpOp.Lt =>
+            Some(day + 1)
+          case _ =>
+            None
+      d.filter(x => x.isValidInt).map(_.toInt)
+    (l, r) match
+      case (CastExpr(x, PType.Timestamp, false), Const(v: Long, PType.Timestamp))
+          if x.ptype == PType.Date =>
+        dateOf(op, v).map(k => Compare(op, x, Const(k, PType.Date)))
+      case (Const(v: Long, PType.Timestamp), CastExpr(x, PType.Timestamp, false))
+          if x.ptype == PType.Date =>
+        dateOf(op.flip, v).map(k => Compare(op, Const(k, PType.Date), x))
+      case _ =>
+        None
+
   private def unwrapped(op: CmpOp, x: VExpr, t: PType, v: Any, round: Boolean): Option[Any] =
     narrowed(x.ptype, t, v).orElse(
       if round then

@@ -523,7 +523,10 @@ class EngineOptimizerToggleTest extends UniTest:
       "Changes how connected_components computes, not the plan; no TPC-H or TPC-DS query has one",
     // ConnectedComponentsOpTest checks the parallel ids' rows
     Optimization.ParallelConnectedComponents ->
-      "Changes how connected_components computes; no TPC-H or TPC-DS query has one"
+      "Changes how connected_components computes; no TPC-H or TPC-DS query has one",
+    // EngineBoundExprSimplifierTest checks its scan filters and rows
+    Optimization.UnwrapDateCasts ->
+      "TPC-H and TPC-DS compare dates with date literals, not a date plus an interval"
   )
 
   /**

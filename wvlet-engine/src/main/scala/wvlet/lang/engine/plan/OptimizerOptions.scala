@@ -183,6 +183,14 @@ enum Optimization(val name: String):
   case RoundUnwrappedLiterals extends Optimization("round_unwrapped_literals")
 
   /**
+    * A comparison of a date cast to a timestamp with a timestamp literal (`l_shipdate <= date
+    * '1998-12-01' - interval '90' day`, a timestamp as in DuckDB) compares the date with a date
+    * literal: the same day at midnight, or the day rounded towards the side that keeps the result
+    * ([[BoundExprSimplifier.unwrapDateCompare]])
+    */
+  case UnwrapDateCasts extends Optimization("unwrap_date_casts")
+
+  /**
     * `connected_components` runs a union-find over the dictionary-encoded nodes, linking the larger
     * root under the smaller one: one pass over the edges. Off, the same operator propagates the
     * smallest label along the edges until no label changes, which takes O(diameter) passes

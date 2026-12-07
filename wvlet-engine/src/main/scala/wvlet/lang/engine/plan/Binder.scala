@@ -728,6 +728,7 @@ class Binder(
   private val foldBoundConstants = planner.enabled(Optimization.FoldBoundConstants)
   private val unwrapCasts        = planner.enabled(Optimization.UnwrapCasts)
   private val roundLiterals      = planner.enabled(Optimization.RoundUnwrappedLiterals)
+  private val unwrapDateCasts    = planner.enabled(Optimization.UnwrapDateCasts)
 
   /** Bind an expression, folded by [[BoundExprSimplifier]] when `fold_bound_constants` is on */
   def bindExpr(e: Expression): VExpr =
@@ -1123,10 +1124,20 @@ class Binder(
           PType.compared(a, b)
     if t == PType.AnyT then
       Compare(op, l, r)
-    else if unwrapCasts then
-      BoundExprSimplifier.unwrapCompare(op, comparedIn(l, t), comparedIn(r, t), roundLiterals)
     else
-      Compare(op, comparedIn(l, t), comparedIn(r, t))
+      val cl            = comparedIn(l, t)
+      val cr            = comparedIn(r, t)
+      val dateUnwrapped =
+        if unwrapDateCasts then
+          BoundExprSimplifier.unwrapDateCompare(op, cl, cr)
+        else
+          None
+      dateUnwrapped.getOrElse {
+        if unwrapCasts then
+          BoundExprSimplifier.unwrapCompare(op, cl, cr, roundLiterals)
+        else
+          Compare(op, cl, cr)
+      }
 
   def bindArith(op: BinaryExprType, l: VExpr, r: VExpr): VExpr =
     val aop =
@@ -1228,17 +1239,11 @@ class Binder(
   private def addInterval(base: VExpr, iv: Interval): VExpr =
     val t =
       base.ptype match
-        case PType.Str =>
+        case PType.Date | PType.Str =>
           PType.Timestamp
         case other =>
           other
-    val b       = castTo(base, t)
-    val outType =
-      if t == PType.Date && iv.micros % ValueOps.MicrosPerDay != 0 then
-        PType.Timestamp
-      else
-        t
-    RowFns("add_interval", Seq(b), outType)("add_interval", iv, t, outType)
+    RowFns("add_interval", Seq(castTo(base, t)), t)("add_interval", iv)
 
   /** base +- an interval computed per row */
   private def addDynamicInterval(base: VExpr, interval: VExpr, negate: Boolean): VExpr =
