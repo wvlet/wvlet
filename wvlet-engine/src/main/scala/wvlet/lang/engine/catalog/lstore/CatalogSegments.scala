@@ -473,16 +473,14 @@ object CatalogSegments:
 
   end build
 
-  /** Reads and decodes every segment of `state` from `database`; fails on a missing or bad one */
-  private[lstore] def load(state: RootState, database: LogStorage): LoadedState =
+  /** Decodes every segment of `state`, read by `read`; fails on a missing or bad one */
+  private[lstore] def load(state: RootState, read: String => Option[Array[Byte]]): LoadedState =
     val all = state
       .segments
       .flatMap { ref =>
-        val bytes = database
-          .read(ref.path)
-          .getOrElse(
-            throw StatusCode.UNEXPECTED_STATE.newException(s"Root segment ${ref.path} is missing")
-          )
+        val bytes = read(ref.path).getOrElse(
+          throw StatusCode.UNEXPECTED_STATE.newException(s"Root segment ${ref.path} is missing")
+        )
         if PartitionSets.checksum(bytes) != ref.checksum then
           throw StatusCode
             .CORRUPTED_LOG_RECORD
