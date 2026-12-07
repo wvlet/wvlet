@@ -738,61 +738,51 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
   private def register[T <: TableSource](t: T): T =
     catalog.register(t)
     t match
-      case _: WarehouseTable if engine.optimizer.isEnabled(Optimization.LogFileRewrite) =>
+      case _: WarehouseTable =>
         warehouseOf(t.name).foreach {
-          case l: LogWarehouse =>
-            // The write is committed; a failed or conflicting rewrite leaves the small files
-            try
-              if l.rewriteIfDue(t.name).exists(_.version.isDefined) then
-                catalog.register(l.table(t.name))
-            catch
-              case NonFatal(e) =>
-                warn(s"Rewriting the files of ${t.name} failed: ${e.getMessage}")
-          case _ =>
-        }
-      case _ =>
-    t match
-      case _: WarehouseTable if engine.optimizer.isEnabled(Optimization.LogIcebergExportRefresh) =>
-        warehouseOf(t.name).foreach {
-          case l: LogWarehouse =>
-            // The write is committed; a failed refresh leaves the export at its older version
-            try
-              l.refreshIcebergExport(t.name)
-            catch
-              case NonFatal(e) =>
-                warn(s"Refreshing the Iceberg export of ${t.name} failed: ${e.getMessage}")
-          case _ =>
-        }
-      case _ =>
-    t match
-      case _: WarehouseTable if engine.optimizer.isEnabled(Optimization.LogCatalogCompaction) =>
-        warehouseOf(t.name).foreach {
-          case l: LogWarehouse =>
-            // The write is committed; a failed root only leaves the statistics inline
-            try
-              l.compactIfDue()
-            catch
-              case NonFatal(e) =>
-                warn(s"Compaction of ${t.name} failed: ${e.getMessage}")
-          case _ =>
-        }
-      case _ =>
-    t match
-      case _: WarehouseTable if engine.optimizer.isEnabled(Optimization.LogCatalogExpiry) =>
-        warehouseOf(t.name).foreach {
-          case l: LogWarehouse =>
-            // The write is committed; a failed pass leaves files for the next one
-            try
-              l.expireIfDue()
-            catch
-              case NonFatal(e) =>
-                warn(s"Expiry after writing ${t.name} failed: ${e.getMessage}")
+          case l: LogWarehouse if !l.inTransaction =>
+            maintain(l, Seq(t.name))
           case _ =>
         }
       case _ =>
     t
 
   end register
+
+  /**
+    * The after-write maintenance of L-Store database `l` once a write to `tables` committed:
+    * rewrites their small files, refreshes their Iceberg exports, then compacts the catalog and
+    * expires old versions when due, each behind its toggle. A write calls it per statement; a
+    * transaction block or a build calls it once after its commit. A failure only logs a warning,
+    * since the write is committed
+    */
+  def maintain(l: LogWarehouse, tables: Seq[String]): Unit =
+    def attempt(what: String)(body: => Unit): Unit =
+      try
+        body
+      catch
+        case NonFatal(e) =>
+          warn(s"${what} failed: ${e.getMessage}")
+    val enabled = engine.optimizer.isEnabled
+    tables.foreach { name =>
+      if enabled(Optimization.LogFileRewrite) then
+        // A failed or conflicting rewrite leaves the small files
+        attempt(s"Rewriting the files of ${name}") {
+          if l.rewriteIfDue(name).exists(_.version.isDefined) then
+            catalog.register(l.table(name))
+        }
+      if enabled(Optimization.LogIcebergExportRefresh) then
+        // A failed refresh leaves the export at its older version
+        attempt(s"Refreshing the Iceberg export of ${name}")(l.refreshIcebergExport(name))
+    }
+    if enabled(Optimization.LogCatalogCompaction) then
+      // A failed root only leaves the statistics inline
+      attempt(s"Compaction of ${l.alias.getOrElse(l.root)}")(l.compactIfDue())
+    if enabled(Optimization.LogCatalogExpiry) then
+      // A failed pass leaves files for the next one
+      attempt(s"Expiry of ${l.alias.getOrElse(l.root)}")(l.expireIfDue())
+
+  end maintain
 
   private def unqualified(schema: Schema): Schema = schema.mapFields(_.noQualifier)
 

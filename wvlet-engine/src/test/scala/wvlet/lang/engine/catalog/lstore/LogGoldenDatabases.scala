@@ -44,7 +44,8 @@ object LogGoldenDatabases:
     "format-1-truncated",
     "field-id-base-1",
     "feature-builds-1",
-    "format-1-marks-truncated"
+    "format-1-marks-truncated",
+    "format-1-retired-bytes-truncated"
   )
 
   /** The folder of `spec/lstore/<release>` from the test's working folder */
@@ -409,7 +410,10 @@ object LogGoldenDatabases:
         .sortBy(_._1)
         .foreach { (k, f) =>
           val tables = f.tables.toSeq.sortBy(_._1).map((t, n) => s" ${t}=${n}").mkString
-          out ++= s"  floor ${k} ${f.floor}${tables}\n"
+          // Records before retired_bytes describe none
+          val retired =
+            Option.when(f.retiredBytes > 0)(s" retired_bytes=${f.retiredBytes}").mkString
+          out ++= s"  floor ${k} ${f.floor}${tables}${retired}\n"
         }
     // Older golden databases have statistics-only roots, and their descriptions no "full"
     w.catalog

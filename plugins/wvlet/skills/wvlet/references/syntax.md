@@ -360,7 +360,7 @@ call rewrite_files('events', sort_by: 'time')  -- merge small data files (under 
 call export_iceberg('orders')              -- write iceberg/orders/ for other engines (version: 120 to fix one); call drop_iceberg_export('orders') removes it
 call check()                               -- check the log, data files, and roots (status ok or failed)
 call set_retention(days: 30, versions: 5)  -- keep 30 days of versions (table: 'events' for one table)
-call expire()                              -- delete files no retained version reads (also automatic after writes)
+call expire()                              -- delete files no retained version reads (also automatic after writes, blocks, builds)
 call remove_orphans()                      -- delete garbage older than 3 days: failed writes, stale staging, dropped branches
 restore table orders                       -- restore the latest dropped orders with its versions (as orders_old: another name)
 restore table orders at version 120        -- roll orders back to version 120, as a new version
