@@ -32,7 +32,6 @@ enum CommitResult:
     */
   case Unknown(txId: String)
 
-/** The consumer's validation: the log store only knows that a transaction passes or fails */
 /**
   * The wait of a contended committer: one that saw another committer's batch (a lost race, or a
   * catch-up that applied batches it didn't write) within the last `windowMillis` waits a uniformly
@@ -48,6 +47,7 @@ object CommitBackoff:
   /** No wait: a loser catches up and tries the next seq at once */
   val none: CommitBackoff = CommitBackoff(0, 0)
 
+/** The consumer's validation: the log store only knows that a transaction passes or fails */
 trait CommitRules:
   /**
     * None when `tx` may commit on top of the state at `baseSeq` followed by `earlier`, the

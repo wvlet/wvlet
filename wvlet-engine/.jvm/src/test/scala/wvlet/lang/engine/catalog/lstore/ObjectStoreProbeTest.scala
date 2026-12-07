@@ -210,7 +210,7 @@ class ObjectStoreProbeTest extends UniTest:
       backoff <- backoffs;
       k       <- ints("catalogs", "4,16")
     do
-      val s = storage(s"race-${k}-${backoff.jitterMillis}")
+      val s = storage(s"race-${k}-${backoff.jitterMillis}-${backoff.windowMillis}")
       locally {
         val c = LogCatalog.create(s)
         c.commit(Seq(CreateTable("t", (0 until 5).map(j => ColumnDef(s"c${j}", "long")))))

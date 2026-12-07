@@ -41,8 +41,9 @@ class CommitBackoffTest extends UniTest:
   test("should wait less than the jitter after another committer's batch") {
     val s  = MemoryLogStorage()
     val ra = Recorded()
-    val a  = ra.node(s, "a")
-    val b  = Recorded().node(s, "b")
+    // A long window, so a slow machine still counts the next try as contended
+    val a = ra.node(s, "a", CommitBackoff(windowMillis = 60000))
+    val b = Recorded().node(s, "b")
     a.committer.submit(tx("t1", Seq(put("x", 1)))) shouldBe Committed(1)
     b.committer.submit(tx("t2", Seq(put("x", 2)))) shouldBe Committed(2)
     ra.waits.size shouldBe 0
