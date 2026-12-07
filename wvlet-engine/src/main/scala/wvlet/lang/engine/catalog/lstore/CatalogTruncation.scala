@@ -39,9 +39,9 @@ object CatalogTruncation:
       now: Long,
       graceMillis: Long = CatalogOrphans.DefaultGraceMillis
   ): Int =
-    val catalogs = CatalogExpiry.branchesOf(c)
-    val byName   = catalogs.map(b => b.branch -> b).toMap
     val branches = LogBranches.list(c.database)
+    val catalogs = CatalogExpiry.branchesOf(c, branches)
+    val byName   = catalogs.map(b => b.branch -> b).toMap
     catalogs
       .map { b =>
         val readers = descendants(b.branch, branches).flatMap((d, cap) =>
@@ -97,7 +97,11 @@ object CatalogTruncation:
   ): Int =
     val head   = b.head
     val h      = horizonFor(b, readers, record, head)
-    val branch = LogBranches.read(b.database, b.branch)
+    val branch =
+      if b.branch == LogBranches.Main then
+        None
+      else
+        LogBranches.read(b.database, b.branch)
     // Batches up to the fork are the parent's
     val fork   = branch.fold(0L)(_.forkSeq)
     val prefix = branch.fold("")(br => LogBranches.folder(br.name, br.id))

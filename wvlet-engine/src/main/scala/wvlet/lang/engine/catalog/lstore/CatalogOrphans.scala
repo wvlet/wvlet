@@ -67,10 +67,6 @@ object CatalogOrphans extends LogSupport:
     val cutoff  = now - graceMillis
     // Sizes and times come with the listings: one request per folder on an object store
     val listed = collection.mutable.HashMap.empty[String, Option[LogFileInfo]]
-    def list(prefix: String): Seq[String] =
-      val found = storage.listInfo(prefix)
-      listed ++= found
-      found.map(_._1)
     def old(path: String): Option[Long] = listed
       .getOrElse(path, storage.info(path))
       .collect {
@@ -78,31 +74,50 @@ object CatalogOrphans extends LogSupport:
           i.size
       }
 
+    // List the candidates before reading what names them, so a file written in between is never
+    // one; the grace period covers files written before the listing and named after it
+    val folders = IndexedSeq(
+      "staging/",
+      "data/",
+      "partition_sets/",
+      "segments/",
+      "branches/",
+      "root/"
+    )
+    val found = LogCatalog.parallelCalls(folders.size)(i => storage.listInfo(folders(i)).toList)
+    found.foreach(listed ++= _)
+    val paths       = folders.zip(found.map(_.map(_._1))).toMap
+    val staged      = paths("staging/")
+    val branchFiles = paths("branches/")
+    val rootFiles   = paths("root/")
+
     // Stale staged changesets first: their files become candidates below
-    val staged         = list("staging/")
     val (stale, open_) = staged.partition(p => old(p).isDefined)
     storage.deleteAll(stale)
     val openTx = open_.map(_.stripPrefix("staging/")).toSet
 
-    // List the candidates before reading what names them, so a file written in between is never
-    // one; the grace period covers files written before the listing and named after it
-    val candidates  = Seq("data/", "partition_sets/", "segments/").flatMap(list)
-    val branchFiles = list("branches/")
+    val candidates = Seq("data/", "partition_sets/", "segments/").flatMap(paths)
     // Roots by seq: `root/latest` is a hint, which every root write replaces
-    val mainRoots = list("root/").filter(LogStorage.rootSeqOf(_).isDefined)
+    val mainRoots = rootFiles.filter(LogStorage.rootSeqOf(_).isDefined)
 
-    val live     = CatalogExpiry.branchesOf(c)
-    val branches = LogBranches.list(storage)
-    val named    = collection.mutable.Set.empty[String]
+    // Branches from the same listing as their files: `branch.json` is put before a branch's files
+    val (branches, records) = CatalogExpiry.both(
+      LogBranches.listed(storage, branchFiles),
+      storage.listInfo(RetentionRecord.folder).toIndexedSeq
+    )
+    val live  = CatalogExpiry.branchesOf(c, branches)
+    val named = collection.mutable.Set.empty[String]
     live.foreach(b => named ++= CatalogExpiry.referenced(b, Long.MaxValue).keys)
     // Files of Iceberg exports, which a truncated log may no longer reference
     named ++= IcebergExport.exportedPaths(storage, live.map(IcebergExport.scopeOf))
     // The roots this process adopted, which its reads use
     live.flatMap(_.root).foreach(r => named ++= setsOf(r))
 
-    val record   = RetentionRecord.latest(storage)._2
+    val record   = RetentionRecord.latestOf(storage, records.map(_._1))._2
     val allRoots = mainRoots ++ ownRoots(branchFiles, branches)
-    val roots    = allRoots.toSet -- keptRoots(storage, live, branches, record, cutoff)
+    val roots    =
+      allRoots.toSet --
+        keptRoots(storage, live, branches, record, cutoff, LogRootCodec.seqsOf(rootFiles))
     // Root partition sets of every root that stays; None when one can't be read
     val rootSets =
       allRoots
@@ -131,15 +146,15 @@ object CatalogOrphans extends LogSupport:
       .sortBy((p, _) => (isRootFile(p), p))
     val (sets, files) = orphans.partition((p, _) => isRootFile(p))
     storage.deleteAll(files.map(_._1))
-    val rootFiles = roots.toSeq.sorted.flatMap(p => old(p).map(p -> _))
-    storage.deleteAll(rootFiles.map(_._1))
+    val rootFiles_ = roots.toSeq.sorted.flatMap(p => old(p).map(p -> _))
+    storage.deleteAll(rootFiles_.map(_._1))
     storage.deleteAll(sets.map(_._1))
 
-    val records = staleRecords(storage, cutoff)
-    storage.deleteAll(records.map(_._1))
+    val staleRecords_ = staleRecords(records, cutoff)
+    storage.deleteAll(staleRecords_.map(_._1))
     val (dropped, droppedBytes) = removeDropped(storage, branchFiles, branches, listed, cutoff)
 
-    val deleted = files ++ rootFiles ++ sets ++ records
+    val deleted = files ++ rootFiles_ ++ sets ++ staleRecords_
     Orphans(deleted.size + dropped._2, deleted.map(_._2).sum + droppedBytes, stale.size, dropped._1)
 
   end remove
@@ -180,7 +195,8 @@ object CatalogOrphans extends LogSupport:
       live: Seq[LogCatalog],
       branches: Seq[LogBranch],
       record: RetentionRecord,
-      cutoff: Long
+      cutoff: Long,
+      mainSeqs: Seq[Long]
   ): Set[String] =
     val byName = branches.map(b => b.name -> b).toMap
     // Where root `seq` of branch `name` is stored: a branch's roots up to its fork are its parent's
@@ -198,7 +214,11 @@ object CatalogOrphans extends LogSupport:
           }
     live
       .flatMap { b =>
-        val seqs    = LogRootCodec.seqs(b.storage)
+        val seqs =
+          if b.branch == LogBranches.Main then
+            mainSeqs
+          else
+            LogRootCodec.seqs(b.storage)
         val key     = b.retentionKey
         val f       = record.floorOf(key).floor
         val h       = b.latest.horizon
@@ -215,13 +235,14 @@ object CatalogOrphans extends LogSupport:
 
   // Retention records but the latest, each once the record after it is older than the grace
   // period: a writer that read it as the latest would have written the next one by then
-  private def staleRecords(storage: LogStorage, cutoff: Long): Seq[(String, Long)] =
-    val records = storage.listInfo(RetentionRecord.folder).toIndexedSeq
-    records
-      .zip(records.drop(1))
-      .flatMap { case ((p, info), (_, next)) =>
-        next.filter(_.modifiedMillis < cutoff).flatMap(_ => info.map(i => p -> i.size))
-      }
+  private def staleRecords(
+      records: IndexedSeq[(String, Option[LogFileInfo])],
+      cutoff: Long
+  ): Seq[(String, Long)] = records
+    .zip(records.drop(1))
+    .flatMap { case ((p, info), (_, next)) =>
+      next.filter(_.modifiedMillis < cutoff).flatMap(_ => info.map(i => p -> i.size))
+    }
 
   /**
     * Marks the folder of each dropped branch, and removes those marked before the grace period.
