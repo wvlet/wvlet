@@ -46,7 +46,8 @@ object LogGoldenDatabases:
     "feature-builds-1",
     "format-1-marks-truncated",
     "format-1-retired-bytes-truncated",
-    "iceberg-export-1"
+    "iceberg-export-1",
+    "iceberg-export-2"
   )
 
   /** The folder of `spec/lstore/<release>` from the test's working folder */
@@ -312,6 +313,9 @@ object LogGoldenDatabases:
     // under the branch's folder, each listed in its scope's index exports/<table id>.json
     w.exportIceberg("events")
     w.useBranch("dev")
+    w.exportIceberg("only_dev")
+    // Each index change claims the next revision: dev's index is at revision 3
+    w.dropIcebergExport("only_dev")
     w.exportIceberg("only_dev")
     w.useBranch(LogBranches.Main)
 

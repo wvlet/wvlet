@@ -129,6 +129,71 @@ class LogIcebergExportTest extends UniTest:
       }
     }
 
+  private def text(w: LogWarehouse, path: String): String = String(
+    w.catalog.database.read(path).getOrElse(fail(s"${path} is missing")),
+    "UTF-8"
+  )
+
+  test("index every racing export of one table and refresh a shared one to the latest version") {
+    val root = newRoot()
+    val w    = new LogWarehouse(root, LogWarehouse.openOrCreate(root))
+    val s    = schemaOf(a)
+    w.replace("t", s, batchOf(s, Seq(0L)))
+    w.refresh()
+    w.exportIceberg("t")
+    val ws = (0 until 4).map(_ => new LogWarehouse(root, LogWarehouse.open(root)))
+    // Each export claims the next revision of exports/<table id>.json, so none is lost
+    LogCatalog.parallelCalls(ws.size)(i =>
+      IcebergExport.write(ws(i).catalog, root, "t", into = Some(s"t${i}"))
+    )
+    val storage = w.catalog.database
+    val table   = w.catalog.latest.tableId("t").get.toString
+    IcebergExport.ofTable(storage, "", table).map(_.name).sorted shouldBe
+      ("t" +: ws.indices.map(i => s"t${i}")).sorted
+
+    // Writers racing on one table refresh each following export; the last to finish is the latest
+    LogCatalog.parallelCalls(ws.size) { i =>
+      ws(i).append("t", s, batchOf(s, Seq(i + 1L)))
+      ws(i).refresh()
+      ws(i).refreshIcebergExport("t")
+    }
+    val head = w.catalog.head
+    IcebergExport
+      .ofTable(storage, "", table)
+      .foreach { e =>
+        e.version shouldBe head
+        val folder = s"iceberg/${e.name}/metadata/"
+        text(w, s"${folder}version-hint.text").trim shouldBe e.metadataVersion.toString
+        text(w, s"${folder}v${e.metadataVersion}.metadata.json") shouldContain
+          s"\"wvlet.lstore.version\":\"${head}\""
+        duckdb(s"${root}/iceberg/${e.name}", "a").foreach(_ shouldBe (0L to 4L).map(Seq(_)))
+      }
+  }
+
+  test("export above a metadata version or index revision another writer took") {
+    val root = newRoot()
+    val w    = new LogWarehouse(root, LogWarehouse.openOrCreate(root))
+    val s    = schemaOf(a)
+    w.replace("t", s, batchOf(s, Seq(1L)))
+    w.refresh()
+    val storage = w.catalog.database
+    val table   = w.catalog.latest.tableId("t").get.toString
+    // Another writer claimed metadata version 1 and index revision 1 (naming folder `other`)
+    storage.put("iceberg/t/metadata/1-m0.avro", Array[Byte](1))
+    storage.put(
+      f"exports/${table}/${1}%020d.json",
+      """{"iceberg":["other"],"revision":1}""".getBytes
+    )
+    val r = w.exportIceberg("t")
+    r.metadata shouldContain "/iceberg/t/metadata/v2.metadata.json"
+    IcebergExport.read(storage, "", "t").map(_.metadataVersion) shouldBe Some(2)
+    text(w, s"exports/${table}.json") shouldBe """{"iceberg":["other","t"],"revision":2}"""
+    duckdb(r.path, "a").foreach(_ shouldBe Seq(Seq(1L)))
+    // Dropping the export takes it out of the index, which stays with its revision
+    w.dropIcebergExport("t") shouldBe true
+    text(w, s"exports/${table}.json") shouldBe """{"iceberg":["other"],"revision":3}"""
+  }
+
   test("read files of every schema version through Iceberg by field id") {
     val w        = evolved()
     val columns  = Seq("a", "bb", "d", "c")
