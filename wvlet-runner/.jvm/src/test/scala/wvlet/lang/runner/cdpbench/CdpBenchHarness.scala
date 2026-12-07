@@ -298,14 +298,14 @@ object CdpStrategy:
 
   /**
     * Unification of the whole graph with the connected-components operator: extract, one
-    * `connected_components` step, and the identity map
+    * `connected_components` step, the identity map, and the job's other outputs
     */
-  private val unifyComponents: Seq[CdpFlowCall] = Seq(
-    call("cdp_unify_extract"),
-    call("cdp_unify_components", "epoch"),
-    call("cdp_unify_lookup"),
-    idLookup
-  )
+  private val unifyComponents: Seq[CdpFlowCall] =
+    Seq(
+      call("cdp_unify_extract"),
+      call("cdp_unify_components", "epoch"),
+      call("cdp_unify_lookup")
+    ) ++ unifyOutputs
 
   /**
     * Profiles and every behavior table rebuilt for every component, then every profile's activities
