@@ -36,6 +36,7 @@ const sidebars: SidebarsConfig = {
         'syntax/asof-join',
         'syntax/unnest',
         'syntax/connected-components',
+        'syntax/intervals',
         'syntax/test-syntax',
         'syntax/stdlib',
         'syntax/stdlib-reference',

@@ -3386,6 +3386,14 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
         case _ =>
           unexpected(t)
 
+    def frameBound(n: Long): FrameBound =
+      if n == 0 then
+        FrameBound.CurrentRow
+      else if n < 0 then
+        FrameBound.Preceding(-n)
+      else
+        FrameBound.Following(n)
+
     def windowFrame(): Option[WindowFrame] =
       val t = scanner.lookAhead()
       t.token match
@@ -3398,11 +3406,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
               case WvletToken.COMMA =>
                 FrameBound.UnboundedPreceding
               case _ =>
-                val n = integer()
-                if n == 0 then
-                  FrameBound.CurrentRow
-                else
-                  FrameBound.Preceding(-n)
+                frameBound(integer())
 
           consume(WvletToken.COMMA)
 
@@ -3412,11 +3416,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
               case WvletToken.R_BRACKET =>
                 FrameBound.UnboundedFollowing
               case _ =>
-                val n = integer()
-                if n == 0 then
-                  FrameBound.CurrentRow
-                else
-                  FrameBound.Following(n)
+                frameBound(integer())
           consume(WvletToken.R_BRACKET)
           Some(WindowFrame(FrameType.RowsFrame, frameStart, frameEnd, spanFrom(t)))
         case _ =>

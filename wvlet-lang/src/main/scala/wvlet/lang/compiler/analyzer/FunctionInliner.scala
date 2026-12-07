@@ -742,6 +742,17 @@ object FunctionInliner extends ContextLogSupport:
                 s"'${partialQueryName}' is not a partial query definition${aliasHint(p)}",
                 SourceLocator.locationOf(p)
               )
+      case None if BuiltinPartialQueries.names.contains(partialQueryName.name) =>
+        val d = BuiltinPartialQueries.find(partialQueryName.name).get
+        if d.params.length != p.args.length then
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(
+              s"${partialQueryName} takes ${d.params.length} arguments " +
+                s"(${d.params.map(_.name).mkString(", ")}), but ${p.args.length} were provided",
+              SourceLocator.locationOf(p)
+            )
+        inlinePartialQueryBody(p.child, substituteParams(d.body, d.params, p.args))
       case None if partialQueryName.name == ConnectedComponents.name =>
         def column(e: Expression): Option[Expression] =
           e match
