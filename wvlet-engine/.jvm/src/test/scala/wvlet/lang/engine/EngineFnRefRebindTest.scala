@@ -13,6 +13,8 @@
  */
 package wvlet.lang.engine
 
+import wvlet.lang.compiler.*
+import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.uni.test.UniTest
 
@@ -50,6 +52,43 @@ class EngineFnRefRebindTest extends UniTest:
         }
     }
 
+  // Lambdas over constant lists fold at plan time, so the spec queries reach none: a constant list
+  // with a column's initial value keeps a bound lambda, and a column's list binds on first use.
+  // DuckDB rejects the arrow lambdas its SQL would have, so each query gives its value per key
+  private val lambdaQueries: Seq[(String, Long => Long)] = Seq(
+    "list_reduce([1, 2, 3], lambda a, b: a + b, n)" -> (6 + _),
+    "list_reduce([1, 2], lambda a, b: a + list_reduce([10, 20], lambda p, q: p * q, b), n)" ->
+      (600 + _),
+    "list_reduce(list_filter([n, n], lambda x: x > 2), lambda a, b: a + b, 0)" -> { n =>
+      if n > 2 then
+        2 * n
+      else
+        0
+    },
+    "list_reduce(zip_with([n], [n], lambda x, y: x * y), lambda a, b: a + b, 0)" -> (n => n * n)
+  )
+
+  test("should make lambdas over lists again") {
+    val tpch     = suites.toMap.apply("tpch")
+    val compiler = Compiler(
+      CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv("."), dbType = DBType.Wvlet)
+    )
+    for (call, expected) <- lambdaQueries do
+      val q         = s"select n, ${call} as s from (select n_nationkey as n from nation) as t"
+      val unit      = CompilationUnit(SourceFile.fromString("q.sql", q))
+      val result    = compiler.compileSingleUnit(unit)
+      given Context = result.context
+      val rel       = EngineTPCHBench.queryOf(unit).getOrElse(fail(s"No query in ${q}"))
+      val rows      = tpch.engine.execute(GenSQL.expand(rel, summon[Context])).rows.toList
+      rows.size shouldBe 25
+      rows.foreach { r =>
+        val n = r(0).asInstanceOf[Number].longValue
+        r(1).asInstanceOf[Number].longValue shouldBe expected(n)
+      }
+    rebind.reboundEntries shouldContain "list_reduce_lambda"
+    rebind.opaqueFunctions.exists(_.startsWith("dynamic_lambda: ")) shouldBe true
+  }
+
   test("should make every row function again but the known opaque kinds") {
     debug(s"${rebind.reboundCount} row functions made again; opaque: ${rebind.opaqueFunctions}")
     rebind.reboundCount > 0 shouldBe true
@@ -61,4 +100,4 @@ end EngineFnRefRebindTest
 
 object EngineFnRefRebindTest:
   /** Kinds of row functions that no registry entry makes yet. This list must only shrink */
-  val opaqueKinds: Set[String] = Set("lambda")
+  val opaqueKinds: Set[String] = Set("dynamic_lambda")

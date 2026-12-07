@@ -23,7 +23,8 @@ import scala.collection.immutable.ListMap
   * The registry of the row functions that the binder and the planner's passes make outside
   * [[ScalarFunctions]]: each entry makes a function of its parameters, which are plain values
   * (strings, numbers, booleans, types, intervals, and sequences of them), so that a [[FnRef.Named]]
-  * holding them makes the same function in another process
+  * holding them makes the same function in another process. Lambda entries ([[LambdaFns]]) also
+  * take the bound lambda body as a [[VExpr]]
   */
 object RowFns:
   private type Entry = Seq[Any] => (Array[Any] => Any)
@@ -278,7 +279,10 @@ object RowFns:
     },
     "rendezvous_sample" ->
       (p => DuckDBHash.sampleFn(p(0).asInstanceOf[Double], p(1).asInstanceOf[Long])),
-    "rendezvous_row_hash" -> (p => DuckDBHash.rowHashFn(p(0).asInstanceOf[Long]))
+    "rendezvous_row_hash" -> (p => DuckDBHash.rowHashFn(p(0).asInstanceOf[Long])),
+    "list_lambda"         -> LambdaFns.overList,
+    "list_reduce_lambda"  -> LambdaFns.reduce,
+    "zip_with_lambda"     -> LambdaFns.zipWith
   )
 
 end RowFns

@@ -32,9 +32,13 @@ class RebindAccelerator extends PlanAccelerator:
 
   private val opaque  = ConcurrentHashMap.newKeySet[String]()
   private val rebound = AtomicLong()
+  private val entries = ConcurrentHashMap.newKeySet[String]()
 
   /** The kinds and signatures of the row functions without a resolvable reference */
   def opaqueFunctions: Set[String] = opaque.asScala.toSet
+
+  /** The registry entries of the row functions made again */
+  def reboundEntries: Set[String] = entries.asScala.toSet
 
   /** The number of row functions made again */
   def reboundCount: Long = rebound.get()
@@ -56,8 +60,16 @@ class RebindAccelerator extends PlanAccelerator:
               case FnRef.Opaque(reason) =>
                 opaque.add(s"${reason}: ${r.name}")
                 r.copy(args = args)
-              case ref =>
-                val x = r.copy(args = args, f = FnRef.resolve(ref))
+              case original =>
+                // Lambda entries hold their bound bodies, whose functions are made again too
+                val ref =
+                  original match
+                    case FnRef.Named(entry, params) =>
+                      entries.add(entry)
+                      FnRef.Named(entry, params.map(rebindParam(_, memo)))
+                    case other =>
+                      other
+                val x = r.copy(args = args, f = FnRef.resolve(ref), ref = ref)
                 if x.sig != r.copy(args = args).sig || x.isVolatile != r.isVolatile then
                   throw AssertionError(s"${ref} made ${x.sig}, not ${r.sig}")
                 rebound.incrementAndGet()
@@ -74,6 +86,15 @@ class RebindAccelerator extends PlanAccelerator:
             if hasRowFn(other) then
               opaque.add(s"unmappable: ${other.getClass.getSimpleName}")
             other
+
+  private def rebindParam(p: Any, memo: java.util.HashMap[RowFn, RowFn]): Any =
+    p match
+      case e: VExpr =>
+        rebind(e, memo)
+      case xs: Seq[?] =>
+        xs.map(rebindParam(_, memo))
+      case other =>
+        other
 
   private def hasRowFn(e: VExpr): Boolean = e.isInstanceOf[RowFn] || e.children.exists(hasRowFn)
 

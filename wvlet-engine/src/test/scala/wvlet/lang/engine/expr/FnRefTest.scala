@@ -87,6 +87,47 @@ class FnRefTest extends UniTest:
     add.copy(f = FnRef.resolve(add.ref)).sig shouldBe add.sig
   }
 
+  test("should make lambda calls over lists of their bound bodies") {
+    val xs                     = ColRef(0, PType.AnyT, "xs")
+    val x                      = ColRef(0, PType.Int64, "x")
+    val acc                    = ColRef(0, PType.Int64, "acc")
+    val y                      = ColRef(1, PType.Int64, "y")
+    val plus                   = Arith(ArithOp.Add, x, Const(1L, PType.Int64), PType.Int64)
+    def common(name: String)   = Seq(name, PType.AnyT, s"text-${name}", false, false)
+    def again(r: RowFn): RowFn =
+      val x = r.copy(f = FnRef.resolve(r.ref))
+      x.sig shouldBe r.sig
+      x
+    val transform =
+      RowFns("list_transform", Seq(xs), PType.AnyT)(
+        "list_lambda",
+        (common("list_transform") ++ Seq(plus, PType.Int64))*
+      )
+    evalRow(again(transform), List(1L, 2L)) shouldBe List(2L, 3L)
+    val filter =
+      RowFns("list_filter", Seq(xs), PType.AnyT)(
+        "list_lambda",
+        (common("list_filter") ++ Seq(Compare(CmpOp.Gt, x, Const(1L, PType.Int64)), PType.Int64))*
+      )
+    evalRow(again(filter), List(1L, 2L, 3L)) shouldBe List(2L, 3L)
+    val sum    = Arith(ArithOp.Add, acc, y, PType.Int64)
+    val reduce =
+      RowFns("list_reduce", Seq(xs), PType.Int64)(
+        "list_reduce_lambda",
+        (common("list_reduce") ++ Seq(sum, PType.Int64, PType.Int64, PType.Int64, false))*
+      )
+    evalRow(again(reduce), List(1L, 2L, 3L)) shouldBe 6L
+    val zip =
+      RowFns("zip_with", Seq(xs, xs), PType.AnyT)(
+        "zip_with_lambda",
+        (
+          Seq(PType.AnyT, PType.AnyT, "text-zip", false, false) ++
+            Seq(Arith(ArithOp.Add, acc, y, PType.Int64), PType.Int64, PType.Int64)
+        )*
+      )
+    evalRow(again(zip), List(1L, 2L), List(10L, 20L)) shouldBe List(11L, 22L)
+  }
+
   test("should reject functions that can't be made again") {
     intercept[WvletLangException] {
       FnRef.resolve(FnRef.Opaque("lambda"))
