@@ -29,3 +29,10 @@
 
 - `duration '7 days'` prefix literal: a new keyword-style form; the `'value':type` form already exists and needs no grammar change.
 - Unit-suffixed `7d` in expressions: clashes with identifiers and leaves months/years out; can come later.
+
+## Revision (2026-12-06): unify with the units `duration`
+
+- Review found `trait duration` in `wvlet-stdlib/module/standard/units.wv` (elapsed time as double seconds; `.millis`, `.seconds`, `to_duration`, `.to_minutes`, `.pretty`).
+- User decision: unify `duration` on SQL INTERVAL, split into PRs: (1) engine interval values (session `engine-interval-values`, worktree `.claude/worktrees/hidden-mapping-planck`), (2) this PR moves the units trait onto INTERVAL, (3) #2906.
+- Units are documented for the wvlet engine, DuckDB, and Trino only; the engine-neutral defs keep double seconds, and no `in snowflake` / `in hive` variants are added (they need a Snowflake account run).
+- A duration no longer compares to a plain number: `elapsed > 1` becomes `elapsed > 1.seconds`.

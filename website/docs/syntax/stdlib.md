@@ -155,14 +155,14 @@ A unit on a number says what the number is, `pretty` shows it as readable text, 
 | Function | Description |
 |----------|-------------|
 | `n.bytes`, `n.kilobytes`, ... `n.petabytes` | A data size. Units are powers of 1024 |
-| `t.nanos`, `t.micros`, `t.millis`, `t.seconds`, `t.minutes`, `t.hours`, `t.days` | An elapsed time |
+| `t.nanos`, `t.micros`, `t.millis`, `t.seconds`, `t.minutes`, `t.hours`, `t.days` | An elapsed time, a `duration` (SQL's INTERVAL) |
 | `x.pretty` | Text in the largest unit that fits: `1536000.bytes.pretty` → `1.46MB`, `1500.millis.pretty` → `1.50s` |
 | `n.pretty_count` | Text of a count: `1500000.pretty_count` → `1.50M` (K, M, B, T, Q; powers of 1000) |
 | `x.to_bytes`, ... / `x.to_millis`, ... | Convert to a number in a unit: `2560.megabytes.to_gigabytes` → `2.5` |
 | `s.to_data_size`, `s.to_duration`, `s.to_count` | Read text: `'2.5GB'.to_data_size.to_bytes`, `'2.5h'.to_duration.to_minutes`, `'1.5M'.to_count`. Units are case-sensitive (`kB`, `ms`, `K`). Other text is an error |
 | `s.try_to_data_size`, `s.try_to_duration`, `s.try_to_count` | The same, with NULL for other text |
 
-A value with a unit is a plain number in the results: bytes for a data size and seconds for an elapsed time. Data sizes are exact up to 2^53 bytes. Calculate first, then add the unit. An aggregation keeps the unit, so `elapsed_ms.sum.millis.pretty` and `elapsed_ms.millis.sum.pretty` give the same text:
+A data size is a number of bytes in the results, exact up to 2^53 bytes. An elapsed time is a `duration`, the same type as `'7 days':duration` and SQL INTERVAL columns, with microsecond precision (milliseconds on Trino). Compare durations with durations (`elapsed > 1.seconds`), and add them to timestamps. Calculate first, then add the unit: `min`, `max`, and `avg` keep the unit, but SQL engines don't sum intervals, so write `elapsed_ms.sum.millis`, or `elapsed.to_seconds.sum` for durations:
 
 ```wvlet
 from requests

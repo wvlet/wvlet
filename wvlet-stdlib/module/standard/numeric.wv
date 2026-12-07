@@ -102,6 +102,16 @@ trait numeric = {
 }
 
 trait numeric in duckdb = {
+  -- Read this number as an elapsed time in the given unit, an INTERVAL of whole microseconds. NaN,
+  -- infinity, and values past the INTERVAL range give NULL
+  def nanos: duration = sql"to_microseconds(cast(round(case when abs(cast(${this} as double) * 1e-3) < 9.2e18 then cast(${this} as double) * 1e-3 end) as bigint))"
+  def micros: duration = sql"to_microseconds(cast(round(case when abs(cast(${this} as double) * 1e0) < 9.2e18 then cast(${this} as double) * 1e0 end) as bigint))"
+  def millis: duration = sql"to_microseconds(cast(round(case when abs(cast(${this} as double) * 1e3) < 9.2e18 then cast(${this} as double) * 1e3 end) as bigint))"
+  def seconds: duration = sql"to_microseconds(cast(round(case when abs(cast(${this} as double) * 1e6) < 9.2e18 then cast(${this} as double) * 1e6 end) as bigint))"
+  def minutes: duration = sql"to_microseconds(cast(round(case when abs(cast(${this} as double) * 6e7) < 9.2e18 then cast(${this} as double) * 6e7 end) as bigint))"
+  def hours: duration = sql"to_microseconds(cast(round(case when abs(cast(${this} as double) * 3.6e9) < 9.2e18 then cast(${this} as double) * 3.6e9 end) as bigint))"
+  def days: duration = sql"to_microseconds(cast(round(case when abs(cast(${this} as double) * 8.64e10) < 9.2e18 then cast(${this} as double) * 8.64e10 end) as bigint))"
+
   -- Human-readable text of a count in thousands (K), millions (M), billions (B), trillions (T), or
   -- quadrillions (Q), with two decimals unless the value is whole
   -- @example 1500000.pretty_count
@@ -109,6 +119,16 @@ trait numeric in duckdb = {
 }
 
 trait numeric in trino = {
+  -- Read this number as an elapsed time in the given unit, an INTERVAL of milliseconds. NaN,
+  -- infinity, and values past the INTERVAL range give NULL
+  def nanos: duration = sql"interval '0.001' second * round(case when abs(cast(${this} as double) * 1e-6) < 9.2e18 then cast(${this} as double) * 1e-6 end)"
+  def micros: duration = sql"interval '0.001' second * round(case when abs(cast(${this} as double) * 1e-3) < 9.2e18 then cast(${this} as double) * 1e-3 end)"
+  def millis: duration = sql"interval '0.001' second * round(case when abs(cast(${this} as double) * 1e0) < 9.2e18 then cast(${this} as double) * 1e0 end)"
+  def seconds: duration = sql"interval '0.001' second * round(case when abs(cast(${this} as double) * 1e3) < 9.2e18 then cast(${this} as double) * 1e3 end)"
+  def minutes: duration = sql"interval '0.001' second * round(case when abs(cast(${this} as double) * 6e4) < 9.2e18 then cast(${this} as double) * 6e4 end)"
+  def hours: duration = sql"interval '0.001' second * round(case when abs(cast(${this} as double) * 3.6e6) < 9.2e18 then cast(${this} as double) * 3.6e6 end)"
+  def days: duration = sql"interval '0.001' second * round(case when abs(cast(${this} as double) * 8.64e7) < 9.2e18 then cast(${this} as double) * 8.64e7 end)"
+
   -- Human-readable text of a count in thousands (K), millions (M), billions (B), trillions (T), or
   -- quadrillions (Q), with two decimals unless the value is whole
   def pretty_count: string = sql"case when abs(cast(${this} as double)) > cast('1e308' as double) then null when abs(cast(${this} as double)) >= 1000000000000000e0 then concat(case when cast(${this} as double) < 0 then '-' else '' end, case when (abs(cast(${this} as double)) / 1000000000000000e0) = floor((abs(cast(${this} as double)) / 1000000000000000e0)) then format('%.0f',(abs(cast(${this} as double)) / 1000000000000000e0)) else format('%.2f',floor((abs(cast(${this} as double)) / 1000000000000000e0) * 100 + 0.500000001e0) / 100) end, 'Q') when abs(cast(${this} as double)) >= 1000000000000e0 then concat(case when cast(${this} as double) < 0 then '-' else '' end, case when (abs(cast(${this} as double)) / 1000000000000e0) = floor((abs(cast(${this} as double)) / 1000000000000e0)) then format('%.0f',(abs(cast(${this} as double)) / 1000000000000e0)) else format('%.2f',floor((abs(cast(${this} as double)) / 1000000000000e0) * 100 + 0.500000001e0) / 100) end, 'T') when abs(cast(${this} as double)) >= 1000000000e0 then concat(case when cast(${this} as double) < 0 then '-' else '' end, case when (abs(cast(${this} as double)) / 1000000000e0) = floor((abs(cast(${this} as double)) / 1000000000e0)) then format('%.0f',(abs(cast(${this} as double)) / 1000000000e0)) else format('%.2f',floor((abs(cast(${this} as double)) / 1000000000e0) * 100 + 0.500000001e0) / 100) end, 'B') when abs(cast(${this} as double)) >= 1000000e0 then concat(case when cast(${this} as double) < 0 then '-' else '' end, case when (abs(cast(${this} as double)) / 1000000e0) = floor((abs(cast(${this} as double)) / 1000000e0)) then format('%.0f',(abs(cast(${this} as double)) / 1000000e0)) else format('%.2f',floor((abs(cast(${this} as double)) / 1000000e0) * 100 + 0.500000001e0) / 100) end, 'M') when abs(cast(${this} as double)) >= 1000e0 then concat(case when cast(${this} as double) < 0 then '-' else '' end, case when (abs(cast(${this} as double)) / 1000e0) = floor((abs(cast(${this} as double)) / 1000e0)) then format('%.0f',(abs(cast(${this} as double)) / 1000e0)) else format('%.2f',floor((abs(cast(${this} as double)) / 1000e0) * 100 + 0.500000001e0) / 100) end, 'K') when abs(cast(${this} as double)) >= 0 then concat(case when cast(${this} as double) <= -0.005e0 then '-' else '' end, case when abs(cast(${this} as double)) = floor(abs(cast(${this} as double))) then format('%.0f',abs(cast(${this} as double))) else format('%.2f',floor(abs(cast(${this} as double)) * 100 + 0.500000001e0) / 100) end, '') end"

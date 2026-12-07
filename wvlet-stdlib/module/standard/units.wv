@@ -1,9 +1,9 @@
 package wvlet.standard
 
 -- Values with a unit: data sizes, elapsed times, and counts. A unit on a number (n.megabytes,
--- t.millis) or a conversion from text ('2.5GB'.to_data_size) gives a typed value, which is a plain
--- number in SQL: bytes for data_size and seconds for duration. The units and the text follow
--- wvlet.uni.util.DataSize, ElapsedTime, and Count.
+-- t.millis) or a conversion from text ('2.5GB'.to_data_size) gives a typed value. A data_size is a
+-- number of bytes, and a duration is SQL's INTERVAL (a plain number of seconds on engines without
+-- one). The units and the text follow wvlet.uni.util.DataSize, ElapsedTime, and Count.
 
 trait data_size = {
   -- Convert this size to a number of bytes (dropping a fraction) or of a larger unit of 1024s
@@ -38,9 +38,17 @@ trait data_size in duckdb = {
 }
 
 trait duration in duckdb = {
+  -- An INTERVAL as a number of the given unit (a month counts 30 days, a year 365.25)
+  def to_nanos: double = sql"(epoch(${this}) * 1e9)"
+  def to_micros: double = sql"(epoch(${this}) * 1e6)"
+  def to_millis: double = sql"(epoch(${this}) * 1e3)"
+  def to_seconds: double = sql"epoch(${this})"
+  def to_minutes: double = sql"(epoch(${this}) / 60e0)"
+  def to_hours: double = sql"(epoch(${this}) / 3600e0)"
+  def to_days: double = sql"(epoch(${this}) / 86400e0)"
   -- Human-readable text with two decimals in the largest unit that fits (ns, us, ms, s, m, h, d)
   -- @example 1500.millis.pretty
-  def pretty: string = sql"case when abs(cast(${this} as double)) > cast('1e308' as double) then null when abs(cast(${this} as double)) / 86400e0 > 0.9999e0 then concat(case when cast(${this} as double) < 0 then '-' else '' end, printf('%.2f',floor((abs(cast(${this} as double)) / 86400e0) * 100 + 0.500000001e0) / 100), 'd') when abs(cast(${this} as double)) / 3600e0 > 0.9999e0 then concat(case when cast(${this} as double) < 0 then '-' else '' end, printf('%.2f',floor((abs(cast(${this} as double)) / 3600e0) * 100 + 0.500000001e0) / 100), 'h') when abs(cast(${this} as double)) / 60e0 > 0.9999e0 then concat(case when cast(${this} as double) < 0 then '-' else '' end, printf('%.2f',floor((abs(cast(${this} as double)) / 60e0) * 100 + 0.500000001e0) / 100), 'm') when abs(cast(${this} as double)) > 0.9999e0 then concat(case when cast(${this} as double) < 0 then '-' else '' end, printf('%.2f',floor((abs(cast(${this} as double))) * 100 + 0.500000001e0) / 100), 's') when abs(cast(${this} as double)) * 1e3 > 0.9999e0 then concat(case when cast(${this} as double) < 0 then '-' else '' end, printf('%.2f',floor((abs(cast(${this} as double)) * 1e3) * 100 + 0.500000001e0) / 100), 'ms') when abs(cast(${this} as double)) * 1e6 > 0.9999e0 then concat(case when cast(${this} as double) < 0 then '-' else '' end, printf('%.2f',floor((abs(cast(${this} as double)) * 1e6) * 100 + 0.500000001e0) / 100), 'us') when abs(cast(${this} as double)) >= 0 then concat(case when cast(${this} as double) * 1e9 <= -0.005e0 then '-' else '' end, printf('%.2f',floor((abs(cast(${this} as double)) * 1e9) * 100 + 0.500000001e0) / 100), 'ns') end"
+  def pretty: string = sql"case when abs(epoch(${this})) > cast('1e308' as double) then null when abs(epoch(${this})) / 86400e0 > 0.9999e0 then concat(case when epoch(${this}) < 0 then '-' else '' end, printf('%.2f',floor((abs(epoch(${this})) / 86400e0) * 100 + 0.500000001e0) / 100), 'd') when abs(epoch(${this})) / 3600e0 > 0.9999e0 then concat(case when epoch(${this}) < 0 then '-' else '' end, printf('%.2f',floor((abs(epoch(${this})) / 3600e0) * 100 + 0.500000001e0) / 100), 'h') when abs(epoch(${this})) / 60e0 > 0.9999e0 then concat(case when epoch(${this}) < 0 then '-' else '' end, printf('%.2f',floor((abs(epoch(${this})) / 60e0) * 100 + 0.500000001e0) / 100), 'm') when abs(epoch(${this})) > 0.9999e0 then concat(case when epoch(${this}) < 0 then '-' else '' end, printf('%.2f',floor((abs(epoch(${this}))) * 100 + 0.500000001e0) / 100), 's') when abs(epoch(${this})) * 1e3 > 0.9999e0 then concat(case when epoch(${this}) < 0 then '-' else '' end, printf('%.2f',floor((abs(epoch(${this})) * 1e3) * 100 + 0.500000001e0) / 100), 'ms') when abs(epoch(${this})) * 1e6 > 0.9999e0 then concat(case when epoch(${this}) < 0 then '-' else '' end, printf('%.2f',floor((abs(epoch(${this})) * 1e6) * 100 + 0.500000001e0) / 100), 'us') when abs(epoch(${this})) >= 0 then concat(case when epoch(${this}) * 1e9 <= -0.005e0 then '-' else '' end, printf('%.2f',floor((abs(epoch(${this})) * 1e9) * 100 + 0.500000001e0) / 100), 'ns') end"
 }
 
 trait data_size in trino = {
@@ -50,6 +58,14 @@ trait data_size in trino = {
 }
 
 trait duration in trino = {
+  -- An INTERVAL as a number of the given unit
+  def to_nanos: double = sql"((cast(to_milliseconds(${this}) as double) / 1e3) * 1e9)"
+  def to_micros: double = sql"((cast(to_milliseconds(${this}) as double) / 1e3) * 1e6)"
+  def to_millis: double = sql"((cast(to_milliseconds(${this}) as double) / 1e3) * 1e3)"
+  def to_seconds: double = sql"(cast(to_milliseconds(${this}) as double) / 1e3)"
+  def to_minutes: double = sql"((cast(to_milliseconds(${this}) as double) / 1e3) / 60e0)"
+  def to_hours: double = sql"((cast(to_milliseconds(${this}) as double) / 1e3) / 3600e0)"
+  def to_days: double = sql"((cast(to_milliseconds(${this}) as double) / 1e3) / 86400e0)"
   -- Human-readable text with two decimals in the largest unit that fits (ns, us, ms, s, m, h, d)
-  def pretty: string = sql"case when abs(cast(${this} as double)) > cast('1e308' as double) then null when abs(cast(${this} as double)) / 86400e0 > 0.9999e0 then concat(case when cast(${this} as double) < 0 then '-' else '' end, format('%.2f',floor((abs(cast(${this} as double)) / 86400e0) * 100 + 0.500000001e0) / 100), 'd') when abs(cast(${this} as double)) / 3600e0 > 0.9999e0 then concat(case when cast(${this} as double) < 0 then '-' else '' end, format('%.2f',floor((abs(cast(${this} as double)) / 3600e0) * 100 + 0.500000001e0) / 100), 'h') when abs(cast(${this} as double)) / 60e0 > 0.9999e0 then concat(case when cast(${this} as double) < 0 then '-' else '' end, format('%.2f',floor((abs(cast(${this} as double)) / 60e0) * 100 + 0.500000001e0) / 100), 'm') when abs(cast(${this} as double)) > 0.9999e0 then concat(case when cast(${this} as double) < 0 then '-' else '' end, format('%.2f',floor((abs(cast(${this} as double))) * 100 + 0.500000001e0) / 100), 's') when abs(cast(${this} as double)) * 1e3 > 0.9999e0 then concat(case when cast(${this} as double) < 0 then '-' else '' end, format('%.2f',floor((abs(cast(${this} as double)) * 1e3) * 100 + 0.500000001e0) / 100), 'ms') when abs(cast(${this} as double)) * 1e6 > 0.9999e0 then concat(case when cast(${this} as double) < 0 then '-' else '' end, format('%.2f',floor((abs(cast(${this} as double)) * 1e6) * 100 + 0.500000001e0) / 100), 'us') when abs(cast(${this} as double)) >= 0 then concat(case when cast(${this} as double) * 1e9 <= -0.005e0 then '-' else '' end, format('%.2f',floor((abs(cast(${this} as double)) * 1e9) * 100 + 0.500000001e0) / 100), 'ns') end"
+  def pretty: string = sql"case when abs((cast(to_milliseconds(${this}) as double) / 1e3)) > cast('1e308' as double) then null when abs((cast(to_milliseconds(${this}) as double) / 1e3)) / 86400e0 > 0.9999e0 then concat(case when (cast(to_milliseconds(${this}) as double) / 1e3) < 0 then '-' else '' end, format('%.2f',floor((abs((cast(to_milliseconds(${this}) as double) / 1e3)) / 86400e0) * 100 + 0.500000001e0) / 100), 'd') when abs((cast(to_milliseconds(${this}) as double) / 1e3)) / 3600e0 > 0.9999e0 then concat(case when (cast(to_milliseconds(${this}) as double) / 1e3) < 0 then '-' else '' end, format('%.2f',floor((abs((cast(to_milliseconds(${this}) as double) / 1e3)) / 3600e0) * 100 + 0.500000001e0) / 100), 'h') when abs((cast(to_milliseconds(${this}) as double) / 1e3)) / 60e0 > 0.9999e0 then concat(case when (cast(to_milliseconds(${this}) as double) / 1e3) < 0 then '-' else '' end, format('%.2f',floor((abs((cast(to_milliseconds(${this}) as double) / 1e3)) / 60e0) * 100 + 0.500000001e0) / 100), 'm') when abs((cast(to_milliseconds(${this}) as double) / 1e3)) > 0.9999e0 then concat(case when (cast(to_milliseconds(${this}) as double) / 1e3) < 0 then '-' else '' end, format('%.2f',floor((abs((cast(to_milliseconds(${this}) as double) / 1e3))) * 100 + 0.500000001e0) / 100), 's') when abs((cast(to_milliseconds(${this}) as double) / 1e3)) * 1e3 > 0.9999e0 then concat(case when (cast(to_milliseconds(${this}) as double) / 1e3) < 0 then '-' else '' end, format('%.2f',floor((abs((cast(to_milliseconds(${this}) as double) / 1e3)) * 1e3) * 100 + 0.500000001e0) / 100), 'ms') when abs((cast(to_milliseconds(${this}) as double) / 1e3)) * 1e6 > 0.9999e0 then concat(case when (cast(to_milliseconds(${this}) as double) / 1e3) < 0 then '-' else '' end, format('%.2f',floor((abs((cast(to_milliseconds(${this}) as double) / 1e3)) * 1e6) * 100 + 0.500000001e0) / 100), 'us') when abs((cast(to_milliseconds(${this}) as double) / 1e3)) >= 0 then concat(case when (cast(to_milliseconds(${this}) as double) / 1e3) * 1e9 <= -0.005e0 then '-' else '' end, format('%.2f',floor((abs((cast(to_milliseconds(${this}) as double) / 1e3)) * 1e9) * 100 + 0.500000001e0) / 100), 'ns') end"
 }
