@@ -30,6 +30,7 @@ The engine reads Parquet and Iceberg with its own Scala readers, so no platform 
 - `save to`, `append to`, and `delete` on tables, and `save to` / `append to` Parquet, CSV, JSON files and [Iceberg tables](wvlet-engine-tables.md#iceberg-tables), such as `save to 'lake/events' with format: 'iceberg'`.
 - `create table`, `drop table`, `truncate`, `create` / `drop schema`, `reshape` (or SQL `alter table`), and `rename table`.
 - Persistent tables as Iceberg tables in a warehouse folder; see [Tables and Files](wvlet-engine-tables.md).
+- Interval values in columns, as DuckDB's `INTERVAL`: `to_seconds(x)`, `to_days(n)` and the other `to_*` functions, `'1 day'::interval`, and `timestamp - timestamp` make them. They compare, sort, and group as DuckDB normalizes them (`1 month` = `30 days` = `720 hours`), add to each other and to dates and timestamps, multiply and divide by numbers, take `min`, `max`, `avg`, and `epoch(x)` for seconds, and print as DuckDB does (`1 day 12:00:00`). As in DuckDB, `sum` of intervals is an error; use `sum(epoch(x))`.
 
 Not supported yet, and reported as errors: views, recursive CTEs, `update`, `execute`, table functions such as `read_csv(...)`, and some engine-specific functions. Map values run, but some map results can differ from DuckDB's. For these, use `-t duckdb` or a DuckDB profile.
 

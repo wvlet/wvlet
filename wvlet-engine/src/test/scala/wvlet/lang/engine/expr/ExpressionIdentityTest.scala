@@ -15,7 +15,7 @@ package wvlet.lang.engine.expr
 
 import wvlet.lang.engine.exec.SortKey
 import wvlet.lang.engine.exec.WindowCall
-import wvlet.lang.engine.plan.Interval
+import wvlet.lang.engine.vector.Interval
 import wvlet.lang.engine.vector.*
 import wvlet.uni.test.UniTest
 
@@ -148,8 +148,8 @@ class ExpressionIdentityTest extends UniTest:
     val zeros  = Seq[Any](0.0, -0.0)
     val words  = Seq[Any](true, "true", null, "null", Double.NaN, "NaN", "", "a", "a,b")
     val nested = Seq[Any](Seq("a", "b"), Seq(1), Seq("1"), Seq(Seq(1)), Map(1 -> 2), Map("1" -> 2))
-    val texts  = Seq[Any]("[1]", "[a,b]", "{1:2}", "Interval(0,1)")
-    val intervals = Seq[Any](Interval(0, 1L), Interval(0, 2L), Interval(1, 1L))
+    val texts  = Seq[Any]("[1]", "[a,b]", "{1:2}", "Interval(0,0,1)")
+    val intervals = Seq[Any](Interval(0, 0, 1L), Interval(0, 0, 2L), Interval(1, 0, 1L))
     val bytes     = Seq[Any](Array[Byte](1, 2), Array[Byte](1, 3))
     val values    = ones ++ zeros ++ words ++ nested ++ texts ++ intervals ++ bytes
     for wrap <- Seq[Any => Any](identity, Seq(_), v => Map("k" -> v), v => Map(v -> 1)) do

@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.vector
 
+import wvlet.lang.compiler.Name
 import wvlet.lang.model.DataType
 
 /**
@@ -26,8 +27,8 @@ import wvlet.lang.model.DataType
   *   - Decimal: [[LongVec]] of unscaled values, or [[ObjVec]] of `java.math.BigDecimal` when the
   *     unscaled values do not fit in a Long
   *   - Str: [[StrVec]]
-  *   - Null (the type of an untyped NULL literal), Any (lists, maps, structs, intervals):
-  *     [[ObjVec]]
+  *   - Interval: [[ObjVec]] of [[Interval]]
+  *   - Null (the type of an untyped NULL literal), Any (lists, maps, structs): [[ObjVec]]
   */
 sealed trait PType:
   def name: String
@@ -69,6 +70,8 @@ sealed trait PType:
         DataType.TimestampType(DataType.TimestampField.TIMESTAMP, withTimeZone = false)
       case PType.TimestampTz =>
         DataType.TimestampType(DataType.TimestampField.TIMESTAMP, withTimeZone = true)
+      case PType.IntervalT =>
+        PType.IntervalDataType
       case PType.Null =>
         DataType.NullType
       case PType.AnyT =>
@@ -102,6 +105,10 @@ object PType:
   case object TimestampTz extends PType:
     val name = "timestamptz"
 
+  /** An [[Interval]]: months, days, and microseconds, as DuckDB's INTERVAL */
+  case object IntervalT extends PType:
+    val name = "interval"
+
   case object Null extends PType:
     val name = "null"
 
@@ -120,6 +127,9 @@ object PType:
 
   /** The type of unsigned 64-bit integers (UBIGINT) */
   val UInt64: Decimal = Decimal(20, 0)
+
+  /** The compiler's type of interval values: `interval`, with no fields */
+  val IntervalDataType: DataType = DataType.GenericType(Name.typeName("interval"))
 
   /** Map a compiler DataType to the engine's physical type */
   def fromDataType(dt: DataType): PType =
@@ -152,6 +162,8 @@ object PType:
         Null
       case n: DataType.NamedType =>
         fromDataType(n.dataType)
+      case other if other.typeName.name.equalsIgnoreCase("interval") =>
+        IntervalT
       case _ =>
         AnyT
 
@@ -200,6 +212,8 @@ object PType:
         x
       case (Str, Bool) | (Bool, Str) =>
         Bool
+      case (Str, IntervalT) | (IntervalT, Str) =>
+        IntervalT
       case _ =>
         AnyT
 

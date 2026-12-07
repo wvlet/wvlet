@@ -14,7 +14,7 @@
 package wvlet.lang.engine.logictest
 
 import wvlet.lang.engine.generated.Rows
-import wvlet.lang.engine.plan.Interval
+import wvlet.lang.engine.vector.Interval
 
 import java.util.regex.Pattern
 import scala.util.matching.Regex
@@ -306,7 +306,7 @@ object DuckDBDialect extends SltDialect:
   private val IntervalPart = "(-?\\d+) (year|month|day)s?".r
   private val IntervalTime = "(-?)(\\d+):(\\d\\d):(\\d\\d)(?:\\.(\\d+))?".r.unanchored
 
-  /** DuckDB keeps days apart from the time, the engine doesn't */
+  /** Days and the time as one count of microseconds, as equal intervals compare */
   def interval(text: String): Any =
     val parts = IntervalPart.findAllMatchIn(text).map(m => m.group(2) -> m.group(1).toLong).toMap
     val time  =
@@ -336,8 +336,8 @@ object DuckDBDialect extends SltDialect:
       .map((r, vs) =>
         r.zip(vs)
           .map {
-            case (_, Interval(months, micros)) =>
-              interval(months, micros)
+            case (_, Interval(months, days, micros)) =>
+              interval(months, days * 86400000000L + micros)
             case (v, _) =>
               v
           }

@@ -392,6 +392,9 @@ object EngineConformance:
     // its DST gaps: read plain timestamps as LocalDateTime
     if rs.getMetaData.getColumnType(i) == java.sql.Types.TIMESTAMP then
       normalizeJdbc(rs.getObject(i, classOf[java.time.LocalDateTime]))
+    // Intervals compare by DuckDB's text, which the engine's intervals print alike
+    else if rs.getMetaData.getColumnTypeName(i) == "INTERVAL" then
+      Option(rs.getString(i)).map(Tagged("interval", _)).orNull
     else
       normalizeJdbc(rs.getObject(i))
 
@@ -533,6 +536,8 @@ object EngineConformance:
           Tagged("timestamp", ValueOps.formatTimestamp(v.asInstanceOf[Long]))
         case PType.TimestampTz =>
           Tagged("timestamptz", ValueOps.formatTimestampTz(v.asInstanceOf[Long]))
+        case PType.IntervalT =>
+          Tagged("interval", v.toString)
         case PType.AnyT =>
           v match
             // Dynamically typed values (e.g., unnested list elements)

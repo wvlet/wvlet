@@ -210,6 +210,11 @@ object Aggregates:
         PType.Int64
       case "sum" | "sum_if" =>
         argTypes.headOption match
+          case Some(PType.IntervalT) =>
+            // As DuckDB, which has no sum of intervals: sum their epoch seconds instead
+            throw StatusCode
+              .NOT_IMPLEMENTED
+              .newException(s"${name}(interval) is not supported; use sum(epoch(x)) instead")
           case Some(PType.Int32 | PType.Int64 | PType.Bool) =>
             PType.Int64
           case Some(d: PType.Decimal) =>
@@ -226,6 +231,8 @@ object Aggregates:
           case Some(PType.Date) | Some(PType.Timestamp) | Some(PType.TimestampTz)
               if name.toLowerCase == "median" =>
             argTypes.head
+          case Some(PType.IntervalT) if Set("avg", "mean").contains(name.toLowerCase) =>
+            PType.IntervalT
           case _ =>
             PType.Float64
       case "min" | "max" | "arbitrary" | "any_value" | "first" | "last" | "quantile_disc" |
@@ -271,6 +278,8 @@ object Aggregates:
         DistinctAccumulator(CountNonNull())
       case "sum" =>
         out match
+          case PType.IntervalT =>
+            IntervalSum()
           case PType.Int64 =>
             SumLong()
           case d: PType.Decimal =>
@@ -281,6 +290,8 @@ object Aggregates:
         SumIf(accumulator("sum", argTypes.take(1), out))
       case "product" =>
         Product()
+      case "avg" | "mean" if out == PType.IntervalT =>
+        IntervalAvg()
       case "avg" | "mean" =>
         Avg()
       case "min" =>
@@ -1649,10 +1660,11 @@ final class DistinctAccumulator(inner: Accumulator) extends Accumulator:
     var i    = 0
     while i < n do
       val key: Any =
+        // Values equal as they compare (intervals by their normalized form) are one value
         if args.length == 1 then
-          (groups(i), args(0).get(i))
+          (groups(i), Doubles.boxedKey(args(0).get(i)))
         else
-          (groups(i), args.toSeq.map(_.get(i)))
+          (groups(i), args.toSeq.map(a => Doubles.boxedKey(a.get(i))))
       if seen.add(key) then
         keep(k) = i
         k += 1

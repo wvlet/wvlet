@@ -35,12 +35,15 @@ private[engine] object Doubles:
   inline def keyBits(x: Double): Long = java.lang.Double.doubleToLongBits(x + 0.0)
 
   /**
-    * A boxed key that `equals` and `hashCode` compare as doubles compare; other values as they are
+    * A boxed key that `equals` and `hashCode` compare as doubles compare, and intervals as they
+    * compare ([[Interval.key]]); other values as they are
     */
   def boxedKey(x: Any): AnyRef =
     x match
       case d: Double =>
         java.lang.Double.valueOf(d + 0.0)
+      case i: Interval =>
+        Interval.key(i)
       case other =>
         other.asInstanceOf[AnyRef]
 

@@ -19,7 +19,7 @@ import wvlet.lang.engine.exec.FrameSpec
 import wvlet.lang.engine.exec.SortDir
 import wvlet.lang.engine.exec.SortKey
 import wvlet.lang.engine.exec.WindowCall
-import wvlet.lang.engine.plan.Interval
+import wvlet.lang.engine.vector.Interval
 import wvlet.lang.engine.runtime.CommonSubexpressions
 import wvlet.lang.engine.vector.*
 import wvlet.uni.test.UniTest
@@ -154,11 +154,11 @@ class ExprIdTest extends UniTest:
       null,
       "null",
       "",
-      Interval(0, 1L),
-      Interval(1, 0L),
-      Interval(0, 2L),
-      Interval(1, 1L),
-      Interval(0, 0L),
+      Interval(0, 0, 1L),
+      Interval(1, 0, 0L),
+      Interval(0, 0, 2L),
+      Interval(1, 0, 1L),
+      Interval(0, 0, 0L),
       Nil,
       Seq(null),
       Seq(1),
