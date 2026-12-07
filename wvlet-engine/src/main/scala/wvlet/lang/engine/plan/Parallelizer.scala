@@ -1033,6 +1033,9 @@ private[plan] object TwoPhaseAgg:
             c.args.headOption.map(_.ptype) match
               case Some(d: PType.Decimal) =>
                 Aggregates.resultType("sum", Seq(d))
+              // An internal sum of intervals, which avg divides as DuckDB does
+              case Some(PType.IntervalT) =>
+                PType.IntervalT
               case _ =>
                 PType.Float64
           val s = add(c.copy(name = "sum", distinct = false, ptype = sumType, order = Nil))
@@ -1063,6 +1066,17 @@ private[plan] object TwoPhaseAgg:
       else
         CastExpr(e, t)
     src match
+      case IndexedSeq(s, n) if c.ptype == PType.IntervalT =>
+        RowFn(
+          "interval_avg",
+          Seq(s, as(n, PType.Int64)),
+          PType.IntervalT,
+          a =>
+            if a(1).asInstanceOf[Long] == 0L then
+              null
+            else
+              Interval.average(a(0).asInstanceOf[Interval], a(1).asInstanceOf[Long])
+        )
       case IndexedSeq(s, n) =>
         as(Arith(ArithOp.Div, as(s, PType.Float64), as(n, PType.Float64), PType.Float64), c.ptype)
       case IndexedSeq(i) =>

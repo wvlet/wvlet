@@ -1244,8 +1244,57 @@ object ScalarFunctions:
     // Seconds since the epoch with the fraction, a DOUBLE as in DuckDB
     reg("epoch")(exactly(1)) { args =>
       val t = args.head.ptype
-      fn("epoch", args, PType.Float64)(a => toMicros(t, a(0)).toDouble / ValueOps.MicrosPerSecond)
+      if t == PType.IntervalT then
+        fn("epoch", args, PType.Float64)(a => Interval.epochSeconds(a(0).asInstanceOf[Interval]))
+      else
+        fn("epoch", args, PType.Float64)(a => toMicros(t, a(0)).toDouble / ValueOps.MicrosPerSecond)
     }
+    def toInterval(name: String, argType: PType)(f: Any => Interval): Unit =
+      reg(name)(exactly(1)) { args =>
+        val x = args.head
+        if !(x.ptype.isNumeric || x.ptype == PType.Null) ||
+          (argType != PType.Float64 && !(x.ptype.isIntegral || x.ptype == PType.Null))
+        then
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(
+              s"${name} of ${x.ptype} is not supported; pass ${
+                  if argType == PType.Float64 then
+                    "a number"
+                  else
+                    "an integer"
+                }"
+            )
+        val arg =
+          if x.ptype == argType then
+            x
+          else
+            CastExpr(x, argType)
+        fn(name, Seq(arg), PType.IntervalT)(a => f(a(0)))
+      }
+    toInterval("to_seconds", PType.Float64)(v =>
+      Interval.ofFraction(v.asInstanceOf[Double], Interval.MicrosPerSec, "seconds")
+    )
+    toInterval("to_milliseconds", PType.Float64)(v =>
+      Interval.ofFraction(v.asInstanceOf[Double], Interval.MicrosPerMilli, "milliseconds")
+    )
+    toInterval("to_microseconds", PType.Int64)(v => Interval.ofMicros(v.asInstanceOf[Long]))
+    toInterval("to_minutes", PType.Int64)(v =>
+      Interval.ofUnits(v.asInstanceOf[Long], Interval.MicrosPerMin)
+    )
+    toInterval("to_hours", PType.Int64)(v =>
+      Interval.ofUnits(v.asInstanceOf[Long], Interval.MicrosPerHour)
+    )
+    toInterval("to_days", PType.Int64)(v => Interval.ofDays(v.asInstanceOf[Long], 1))
+    toInterval("to_weeks", PType.Int64)(v =>
+      Interval.ofDays(v.asInstanceOf[Long], Interval.DaysPerWeek)
+    )
+    toInterval("to_months", PType.Int64)(v => Interval.ofMonths(v.asInstanceOf[Long], 1))
+    toInterval("to_quarters", PType.Int64)(v => Interval.ofMonths(v.asInstanceOf[Long], 3))
+    toInterval("to_years", PType.Int64)(v => Interval.ofMonths(v.asInstanceOf[Long], 12))
+    toInterval("to_decades", PType.Int64)(v => Interval.ofMonths(v.asInstanceOf[Long], 120))
+    toInterval("to_centuries", PType.Int64)(v => Interval.ofMonths(v.asInstanceOf[Long], 1200))
+    toInterval("to_millennia", PType.Int64)(v => Interval.ofMonths(v.asInstanceOf[Long], 12000))
     reg("dayname")(exactly(1)) { args =>
       val t = args.head.ptype
       fn("dayname", args, PType.Str)(a => DateTimeFunctions.dayName(toMicros(t, a(0))))

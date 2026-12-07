@@ -26,8 +26,8 @@ import java.nio.ByteBuffer
   * as batch entries as the entries and the codes, and BigDecimal decimals as scale and unscaled
   * bytes. A column's strings are Latin-1 bytes when those read back as the same strings
   * (`latin1_spill_strings`), else UTF-16 chars, which keep any String exactly. The column types
-  * come from the schema on read. Lists, maps, structs, and intervals (`AnyT`) are not spillable
-  * ([[spillable]]).
+  * come from the schema on read. Intervals are a presence byte and 16 bytes each. Lists, maps, and
+  * structs (`AnyT`) are not spillable ([[spillable]]).
   */
 object SpillBlocks:
   private final val TBool    = 0
@@ -41,6 +41,7 @@ object SpillBlocks:
   // TStr and TEntries with the strings as Latin-1 bytes
   private final val TStrLatin1     = 8
   private final val TEntriesLatin1 = 9
+  private final val TInterval      = 10
 
   /** Whether batches of `schema` can be written as blocks */
   def spillable(schema: Schema): Boolean = schema.types.forall(_ != PType.AnyT)
@@ -176,6 +177,8 @@ object SpillBlocks:
           strBytes(s.values, s.size, latin1)
         case o: ObjVec if o.ptype == PType.Null =>
           0L
+        case o: ObjVec if o.ptype == PType.IntervalT =>
+          17L * n
         case o: ObjVec =>
           var total = 0L
           var i     = 0
@@ -239,6 +242,8 @@ object SpillBlocks:
             TStr
         case o: ObjVec if o.ptype == PType.Null =>
           TNull
+        case o: ObjVec if o.ptype == PType.IntervalT =>
+          TInterval
         case _: ObjVec =>
           TBigDec
     buf.put(tag.toByte)
@@ -284,8 +289,23 @@ object SpillBlocks:
         skip(buf, 4L * s.size)
       case s: StrVec =>
         putStrings(buf, s.values, s.size, latin1)
-      case o: ObjVec if o.ptype == PType.Null =>
-      case o: ObjVec                          =>
+      case o: ObjVec if o.ptype == PType.Null      =>
+      case o: ObjVec if o.ptype == PType.IntervalT =>
+        var i = 0
+        while i < o.size do
+          o.values(i) match
+            case iv: Interval =>
+              buf.put(1.toByte)
+              buf.putInt(iv.months)
+              buf.putInt(iv.days)
+              buf.putLong(iv.micros)
+            case _ =>
+              buf.put(0.toByte)
+              buf.putInt(0)
+              buf.putInt(0)
+              buf.putLong(0L)
+          i += 1
+      case o: ObjVec =>
         var i = 0
         while i < o.size do
           o.values(i) match
@@ -419,6 +439,18 @@ object SpillBlocks:
         StrVec.ofEntries(e, codes, nulls, n)
       case TNull =>
         Vec.nullVec(t, n)
+      case TInterval =>
+        val a = new Array[AnyRef](n)
+        var i = 0
+        while i < n do
+          val present = buf.get() != 0
+          val months  = buf.getInt()
+          val days    = buf.getInt()
+          val micros  = buf.getLong()
+          if present then
+            a(i) = Interval(months, days, micros)
+          i += 1
+        ObjVec(t, a, nulls)
       case TBigDec =>
         val a = new Array[AnyRef](n)
         var i = 0

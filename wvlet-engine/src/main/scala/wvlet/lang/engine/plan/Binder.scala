@@ -33,15 +33,6 @@ import wvlet.lang.model.plan.Relation
 import java.math.BigDecimal as JBigDecimal
 import scala.collection.mutable
 
-/** An interval value: months plus microseconds */
-case class Interval(months: Int, micros: Long):
-  def negate: Interval          = Interval(-months, -micros)
-  override def toString: String =
-    if months != 0 && micros == 0 then
-      s"${months} months"
-    else
-      s"${micros / ValueOps.MicrosPerSecond} seconds"
-
 /**
   * Columns visible to an expression. Column indexes resolve to `offset + i`; when a name is not
   * found here, the parent scope (an enclosing query) is searched
@@ -507,26 +498,17 @@ object Binder:
 
   def intervalOf(i: IntervalLiteral): Interval =
     val raw = i.value.trim
-    // The value may carry its own unit: interval '3 days'
-    val parts       = raw.split("\\s+")
-    val (num, unit) =
-      if parts.length >= 2 then
-        (parts(0), parts(1))
-      else
-        (raw, i.startField.name)
-    val n =
-      try
-        num.toDouble
-      catch
-        case _: NumberFormatException =>
-          throw StatusCode.INVALID_ARGUMENT.newException(s"Invalid interval: ${i.value}")
-    val sign =
-      if i.sign == Sign.Negative then
-        -1
-      else
-        1
-    val v = intervalOf(unit, n)
-    if sign < 0 then
+    val v   =
+      raw.toDoubleOption match
+        case Some(n) =>
+          intervalOf(i.startField.name, n)
+        case None =>
+          Interval
+            .tryParse(raw)
+            .getOrElse(
+              throw StatusCode.INVALID_ARGUMENT.newException(s"Invalid interval: ${i.value}")
+            )
+    if i.sign == Sign.Negative then
       v.negate
     else
       v
@@ -534,26 +516,7 @@ object Binder:
   end intervalOf
 
   /** An interval of `n` units */
-  def intervalOf(unit: String, n: Double): Interval =
-    unit.toLowerCase.stripSuffix("s") match
-      case "year" =>
-        Interval((n * 12).toInt, 0)
-      case "quarter" =>
-        Interval((n * 3).toInt, 0)
-      case "month" =>
-        Interval(n.toInt, 0)
-      case "week" =>
-        Interval(0, (n * 7 * ValueOps.MicrosPerDay).toLong)
-      case "day" =>
-        Interval(0, (n * ValueOps.MicrosPerDay).toLong)
-      case "hour" =>
-        Interval(0, (n * 3600 * ValueOps.MicrosPerSecond).toLong)
-      case "minute" =>
-        Interval(0, (n * 60 * ValueOps.MicrosPerSecond).toLong)
-      case "second" =>
-        Interval(0, (n * ValueOps.MicrosPerSecond).toLong)
-      case other =>
-        throw StatusCode.INVALID_ARGUMENT.newException(s"Unsupported interval unit: ${other}")
+  def intervalOf(unit: String, n: Double): Interval = Interval.of(unit, n)
 
 end Binder
 
@@ -852,7 +815,7 @@ class Binder(
       case t: TimestampLiteral =>
         Const(ValueOps.parseTimestamp(t.value), PType.Timestamp)
       case i: IntervalLiteral =>
-        Const(intervalOf(i), PType.AnyT)
+        Const(intervalOf(i), PType.IntervalT)
       case j: JsonLiteral =>
         Const(j.value, PType.Str)
       case c: Cast =>
@@ -906,6 +869,13 @@ class Binder(
                 Const(v.negate, t)
               case Const(v, t) if v != null =>
                 Const(Kernels.negate(Vec.constant(t, v, 1)).get(0), t)
+              case _ if child.ptype == PType.IntervalT =>
+                RowFn(
+                  "interval_negate",
+                  Seq(child),
+                  PType.IntervalT,
+                  a => a(0).asInstanceOf[Interval].negate
+                )
               case _ =>
                 Negate(child)
           case _ =>
@@ -1276,21 +1246,46 @@ class Binder(
           ArithOp.IntDiv
         case BinaryExprType.Modulus =>
           ArithOp.Mod
-    (l, r) match
+    val addOrSub = aop == ArithOp.Add || aop == ArithOp.Sub
+    (l.ptype, r.ptype) match
+      case (PType.IntervalT, PType.IntervalT) if addOrSub =>
+        val sub = aop == ArithOp.Sub
+        RowFn(
+          "interval_add",
+          Seq(l, r),
+          PType.IntervalT,
+          KeyedFn(sub) { a =>
+            val x = a(0).asInstanceOf[Interval]
+            val y = a(1).asInstanceOf[Interval]
+            if sub then
+              x.minus(y)
+            else
+              x.plus(y)
+          }
+        )
       // date/timestamp +- interval
-      case (_, Const(iv: Interval, _)) if aop == ArithOp.Add || aop == ArithOp.Sub =>
-        val i =
-          if aop == ArithOp.Sub then
-            iv.negate
-          else
-            iv
-        addInterval(l, i)
-      case (Const(iv: Interval, _), _) if aop == ArithOp.Add =>
-        addInterval(r, iv)
-      case (_, RowFn("interval", _, _, _, _)) if aop == ArithOp.Add || aop == ArithOp.Sub =>
-        addDynamicInterval(l, r, negate = aop == ArithOp.Sub)
-      case (RowFn("interval", _, _, _, _), _) if aop == ArithOp.Add =>
-        addDynamicInterval(r, l, negate = false)
+      case (t, PType.IntervalT) if addOrSub && isIntervalBase(t) =>
+        r match
+          case Const(iv: Interval, _) =>
+            addInterval(
+              l,
+              if aop == ArithOp.Sub then
+                iv.negate
+              else
+                iv
+            )
+          case _ =>
+            addDynamicInterval(l, r, negate = aop == ArithOp.Sub)
+      case (PType.IntervalT, t) if aop == ArithOp.Add && isIntervalBase(t) =>
+        l match
+          case Const(iv: Interval, _) =>
+            addInterval(r, iv)
+          case _ =>
+            addDynamicInterval(r, l, negate = false)
+      case (PType.IntervalT, t) if t.isNumeric && (aop == ArithOp.Mul || aop == ArithOp.Div) =>
+        scaleInterval(l, r, divide = aop == ArithOp.Div)
+      case (t, PType.IntervalT) if t.isNumeric && aop == ArithOp.Mul =>
+        scaleInterval(r, l, divide = false)
       case _ =>
         (l.ptype, r.ptype) match
           case (PType.Null, _) | (_, PType.Null) =>
@@ -1338,8 +1333,8 @@ class Binder(
             RowFn(
               "timestamp_diff",
               Seq(l, r),
-              PType.AnyT,
-              a => Interval(0, toMicros(lt, a(0)) - toMicros(rt, a(1)))
+              PType.IntervalT,
+              a => Interval.difference(Math.subtractExact(toMicros(lt, a(0)), toMicros(rt, a(1))))
             )
           case (a, b) if a.isNumeric && b.isNumeric =>
             Arith(aop, l, r, arithType(aop, a, b))
@@ -1358,6 +1353,37 @@ class Binder(
       case _ =>
         v.asInstanceOf[Long]
 
+  /** Whether an interval is added to values of this type (as a timestamp, for a string) */
+  private def isIntervalBase(t: PType): Boolean = t == PType.Date || t.isTimestamp || t == PType.Str
+
+  /** interval * n, or interval / n, as DuckDB: exact per field for an integer factor */
+  private def scaleInterval(interval: VExpr, n: VExpr, divide: Boolean): VExpr =
+    if !divide && n.ptype.isIntegral then
+      RowFn(
+        "interval_mul",
+        Seq(interval, castTo(n, PType.Int64)),
+        PType.IntervalT,
+        a => Interval.times(a(0).asInstanceOf[Interval], a(1).asInstanceOf[Long])
+      )
+    else
+      RowFn(
+        "interval_mul_double",
+        Seq(interval, castTo(n, PType.Float64)),
+        PType.IntervalT,
+        KeyedFn(divide) { a =>
+          val i = a(0).asInstanceOf[Interval]
+          val d = a(1).asInstanceOf[Double]
+          if divide then
+            Interval.divide(i, d)
+          else
+            Interval.times(i, d)
+        }
+      )
+
+  /** Add an interval to a timestamp's microseconds */
+  private def addToTimestamp(micros: Long, iv: Interval): Long =
+    ValueOps.addMonthsToTimestamp(micros, iv.months) + iv.days * ValueOps.MicrosPerDay + iv.micros
+
   private def addInterval(base: VExpr, iv: Interval): VExpr =
     val t =
       base.ptype match
@@ -1375,16 +1401,16 @@ class Binder(
       "add_interval",
       Seq(b),
       outType,
-      KeyedFn(iv.months, iv.micros) { a =>
+      KeyedFn(iv) { a =>
         t match
           case PType.Date =>
-            val d = ValueOps.addMonths(a(0).asInstanceOf[Int], iv.months)
+            val d = ValueOps.addMonths(a(0).asInstanceOf[Int], iv.months) + iv.days
             if outType == PType.Date then
               d + (iv.micros / ValueOps.MicrosPerDay).toInt
             else
               d.toLong * ValueOps.MicrosPerDay + iv.micros
           case _ =>
-            ValueOps.addMonthsToTimestamp(a(0).asInstanceOf[Long], iv.months) + iv.micros
+            addToTimestamp(a(0).asInstanceOf[Long], iv)
       }
     )
 
@@ -1408,7 +1434,7 @@ class Binder(
             iv0.negate
           else
             iv0
-        ValueOps.addMonthsToTimestamp(a(0).asInstanceOf[Long], iv.months) + iv.micros
+        addToTimestamp(a(0).asInstanceOf[Long], iv)
       }
     )
 
@@ -1884,17 +1910,17 @@ class Binder(
         intervalOf(unit, 0)
         args(0) match
           case Const(null, _) =>
-            Const(null, PType.Null)
+            Const(null, PType.IntervalT)
           case Const(v, t) =>
             Const(
               intervalOf(unit, ValueOps.toDouble(ValueOps.cast(v, t, PType.Float64))),
-              PType.AnyT
+              PType.IntervalT
             )
           case n =>
             RowFn(
               "interval",
               Seq(castTo(n, PType.Float64)),
-              PType.AnyT,
+              PType.IntervalT,
               KeyedFn(unit)(a => intervalOf(unit, a(0).asInstanceOf[Double]))
             )
       case "zip_with" if f.args.exists(_.value.isInstanceOf[LambdaExpr]) =>

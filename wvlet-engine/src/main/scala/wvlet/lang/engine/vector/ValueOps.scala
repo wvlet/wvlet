@@ -242,6 +242,12 @@ object ValueOps:
               v
             case _ =>
               throw castError(v, "timestamp with time zone")
+        case PType.IntervalT =>
+          from match
+            case PType.Str =>
+              Interval.parse(v.asInstanceOf[String])
+            case _ =>
+              throw castError(v, "interval")
         case _ =>
           v
 
@@ -492,6 +498,8 @@ object ValueOps:
         java.lang.Boolean.compare(x, y)
       case (x: JBigDecimal, y: JBigDecimal) =>
         x.compareTo(y)
+      case (x: Interval, y: Interval) =>
+        Interval.compare(x, y)
       case (x: Int, y: Long) =>
         java.lang.Long.compare(x.toLong, y)
       case (x: Long, y: Int) =>
@@ -549,6 +557,8 @@ object ValueOps:
           formatTimestampTz(v.asInstanceOf[Long])
         case _: PType.Decimal =>
           v.asInstanceOf[JBigDecimal].toPlainString
+        case PType.IntervalT =>
+          v.toString
         case _ =>
           externalNested(v)
 

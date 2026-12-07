@@ -14,7 +14,7 @@
 package wvlet.lang.engine.expr
 
 import wvlet.lang.engine.exec.FrameSpec
-import wvlet.lang.engine.plan.Interval
+import wvlet.lang.engine.vector.Interval
 import wvlet.lang.engine.vector.PType
 
 import java.math.BigDecimal as JBigDecimal
@@ -158,7 +158,7 @@ object IdKey:
 
   private def interval(i: Interval): IdKey = Group(
     Kind.Interval,
-    Vector(Leaf(Kind.Int, i.months), Leaf(Kind.Long, i.micros))
+    Vector(Leaf(Kind.Int, i.months), Leaf(Kind.Int, i.days), Leaf(Kind.Long, i.micros))
   )
 
   /**
