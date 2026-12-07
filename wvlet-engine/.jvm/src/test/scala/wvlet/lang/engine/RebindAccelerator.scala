@@ -17,6 +17,7 @@ import wvlet.lang.engine.exec.Operator
 import wvlet.lang.engine.expr.*
 import wvlet.lang.engine.plan.VExprs
 import wvlet.lang.engine.runtime.*
+import wvlet.lang.engine.vector.PType
 
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
@@ -70,7 +71,9 @@ class RebindAccelerator extends PlanAccelerator:
                     case other =>
                       other
                 val x = r.copy(args = args, f = FnRef.resolve(ref), ref = ref)
-                if x.sig != r.copy(args = args).sig || x.isVolatile != r.isVolatile then
+                if x.sig != r.copy(args = args).sig || x.isVolatile != r.isVolatile ||
+                  keyedTraits(x.f) != keyedTraits(r.f)
+                then
                   throw AssertionError(s"${ref} made ${x.sig}, not ${r.sig}")
                 rebound.incrementAndGet()
                 x
@@ -86,6 +89,13 @@ class RebindAccelerator extends PlanAccelerator:
             if hasRowFn(other) then
               opaque.add(s"unmappable: ${other.getClass.getSimpleName}")
             other
+
+  private def keyedTraits(f: Array[Any] => Any): Option[(PType, Boolean)] =
+    f match
+      case k: KeyedFn =>
+        Some((k.elementType, k.readsContext))
+      case _ =>
+        None
 
   private def rebindParam(p: Any, memo: java.util.HashMap[RowFn, RowFn]): Any =
     p match
