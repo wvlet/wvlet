@@ -271,7 +271,7 @@ jobs:
         # shell: bash adds pipefail. A skipped or missing test would mean the job checked nothing
         shell: bash
         run: |
-          ./sbt "engineJVM/testOnly *S3CompatibleStoreTest" | tee /tmp/lstore-s3.log
+          ./sbt "engineJVM/testOnly *S3Compatible*Test" | tee /tmp/lstore-s3.log
           grep -Eq "[1-9][0-9]* tests, [1-9][0-9]* passed" /tmp/lstore-s3.log
           ! grep -q "skipped" /tmp/lstore-s3.log
   # One job for both packages: each takes seconds to test, so a second runner costs more than it saves
