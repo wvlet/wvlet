@@ -165,15 +165,17 @@ class CdpBenchTest extends UniTest:
   private def runAndCheck(run: CdpRun, runId: String): Unit =
     val arms     = CdpStrategy.all.map(s => CdpBenchArm(s, newDbPath(runId, s.name), run))
     val baseline = CdpBenchArm(CdpStrategy.B, newDbPath(runId, CdpStrategy.B.name), run)
+    val l1Tick   = CdpBenchArm(CdpStrategy.L1Tick, newDbPath(runId, CdpStrategy.L1Tick.name), run)
     val oracle   = CdpOracle(run)
     try
       val ref = arms.head
       arms.head.strategy shouldBe CdpStrategy.reference
-      (arms :+ baseline).foreach(_.init())
+      (arms :+ baseline :+ l1Tick).foreach(_.init())
       // Cadence 1 simulates the live tick on branches, which checks the simulation is the tick
       val sim             = CdpJourneySim(baseline, (1 +: run.simCadences).distinct)
       val liveTicks       = Seq.newBuilder[CdpJourneySimRow]
       val findings        = Seq.newBuilder[CdpJourneyFinding]
+      val scopes          = Seq.newBuilder[(Long, Long, Long)]
       val prepVersions    = Map.newBuilder[Int, Long]
       val journeyVersions = Map.newBuilder[Int, Long]
       journeyVersions += 0 -> ref.head
@@ -197,6 +199,9 @@ class CdpBenchTest extends UniTest:
         // A simulated tick never publishes to main
         sim.tick(e)
         baseline.head shouldBe vBaseline + 1
+        l1Tick.offer(e)
+        l1Tick.prep(e)
+        l1Tick.journey(e)
 
         // Every strategy agrees with the reference after every epoch
 
@@ -205,6 +210,10 @@ class CdpBenchTest extends UniTest:
         // state, and its differences from the reference's journeys are reported findings
         assertPrepAgree(ref, baseline, e)
         CdpJourneyTick.positions(baseline) shouldBe expectedTick(e.epoch)
+        // The incremental tick evaluates only its scope and keeps B's tick exactly
+        assertPrepAgree(ref, l1Tick, e)
+        assertTickAgree(baseline, l1Tick, e)
+        scopes += tickScope(l1Tick)
         findings ++= CdpJourneyTick.findings(ref, baseline, e)
         // ... and the reference agrees with the independent oracle
         oracle.epoch(e)
@@ -257,6 +266,16 @@ class CdpBenchTest extends UniTest:
         readCsv("tiny/expected/journey_simulation.csv")._2
       info(s"cdp-bench journey simulation: ${CdpJourneySim.write(runId, simulated)}")
       sim.close()
+      // Every tiny profile changes in every epoch, so the scope covers everyone; the generated
+      // run shows what the scope skips
+      info(
+        s"cdp-bench journey tick cost: ${CdpJourneyTick.writeCost(
+            runId,
+            baseline,
+            l1Tick,
+            scopes.result()
+          )}"
+      )
 
       // Every epoch's committed outputs stay readable at their versions: the journey of epoch
       // b read the cart customers of Vprep(b) and the journey state of Vjourney(b - 1)
@@ -276,10 +295,10 @@ class CdpBenchTest extends UniTest:
 
       checkFreshness(arms)
       checkMaintenance(arms)
-      val path = writeMetrics(runId, run, arms :+ baseline, scores.result())
+      val path = writeMetrics(runId, run, arms :+ baseline :+ l1Tick, scores.result())
       info(s"cdp-bench step metrics: ${path}")
     finally
-      (arms :+ baseline).foreach(_.close())
+      (arms :+ baseline :+ l1Tick).foreach(_.close())
       oracle.close()
     end try
 
@@ -1006,18 +1025,25 @@ class CdpBenchTest extends UniTest:
   }
 
   // Run strategy B's tick over `defs` on the tiny fixture for the first `epochs` epochs
+  // Run `defs` in B for `epochs` epochs, with L1-tick beside it keeping B's tick exactly
   private def withTick[A](name: String, defs: Seq[CdpJourneyDef], epochs: Int)(
       body: CdpBenchArm => A
   ): A =
-    withArm(newRunId(name), CdpStrategy.B, tinyRun.withJourneyDefs(defs)) { b =>
-      b.init()
-      clock
-        .take(epochs)
-        .foreach { e =>
-          b.offer(e)
-          b.prep(e)
-          b.journey(e)
-        }
+    val run = tinyRun.withJourneyDefs(defs)
+    withArm(newRunId(name), CdpStrategy.B, run) { b =>
+      withArm(newRunId(s"${name}-l1"), CdpStrategy.L1Tick, run) { c =>
+        Seq(b, c).foreach(_.init())
+        clock
+          .take(epochs)
+          .foreach { e =>
+            Seq(b, c).foreach { a =>
+              a.offer(e)
+              a.prep(e)
+              a.journey(e)
+            }
+            assertTickAgree(b, c, e)
+          }
+      }
       body(b)
     }
 
@@ -1138,6 +1164,43 @@ class CdpBenchTest extends UniTest:
         .positions(b)
         .filter(_(7) == tick.toString)
         .map(r => (r(0), r(1), r(6))) shouldBe want.sorted
+    }
+  }
+
+  test("move a customer parked at a periodic A/B step when a new period starts, in L1-tick too") {
+    // One branch takes buckets [0, 50); a customer in a higher bucket stays until a period's
+    // bucket is lower. Buckets of hash('p:<customer>:ab:<period start>') % 100 at 10:00, 11:00,
+    // and 12:00: c001 10, c002 57 13, c003 54 5, c004 10, c005 81 (11:00) 40, c006 28
+    val periodic = CdpJourneyDef(
+      journey = "periodic",
+      entryAudience = "cart_known",
+      salt = "p",
+      stages = Seq(
+        CdpJourneyStage(
+          stage = "a",
+          steps = Seq(
+            CdpJourneyStep(
+              "ab",
+              "ab",
+              Seq(CdpJourneyBranch("in", "bucket", bucketHi = 50)),
+              abMode = "periodic",
+              periodSec = 3600
+            ),
+            CdpJourneyStep("in", "end")
+          )
+        )
+      )
+    )
+    withTick("tick-periodic", Seq(periodic), 6) { b =>
+      // c003 was erased at epoch 6, with its rows
+      CdpJourneyTick.positions(b).map(r => (r(1), r(6), r(7))) shouldBe
+        Seq(
+          ("c001", "in", "10:00"),
+          ("c002", "in", "11:00"),
+          ("c004", "in", "10:30"),
+          ("c005", "in", "12:00"),
+          ("c006", "in", "10:00")
+        ).map((c, o, t) => (c, o, epochSec(s"2026-03-02 ${t}:00").toString))
     }
   }
 
@@ -1405,6 +1468,42 @@ object CdpBenchTest:
     "audience_members",
     "audience_changes"
   )
+
+  /** The journey tick's tables and their columns */
+  val tickColumns: Seq[(String, Seq[String])] = Seq(
+    "journey_tick_state" ->
+      Seq("journey", "customer_id", "node", "entered_sec", "left_sec", "outcome"),
+    "journey_tick_history" ->
+      Seq("epoch", "journey", "customer_id", "kind", "node", "entered_sec", "left_sec", "outcome"),
+    "journey_tick_actions" -> Seq("epoch", "journey", "customer_id", "step", "action")
+  )
+
+  /** Assert the journey tick's tables of `c` equal `b`'s after epoch `e`, row for row */
+  def assertTickAgree(b: CdpBenchArm, c: CdpBenchArm, e: CdpEpoch): Unit = tickColumns.foreach {
+    (t, cols) =>
+      def rows(a: CdpBenchArm): Seq[Seq[String]] = a
+        .rows(s"from cdp.main.${t}\nselect ${cols.mkString(", ")}")
+        .map(_.map(String.valueOf))
+        .sortBy(_.mkString("\t"))
+      if rows(c) != rows(b) then
+        throw AssertionError(s"${c.arm} differs from ${b.arm} at epoch ${e.epoch} in ${t}")
+  }
+
+  /**
+    * The last scoped tick's reach: (customers in its scope, customers with tick state before it,
+    * those of them in its scope). Read after the tick, so state customers are those with rows then
+    */
+  def tickScope(c: CdpBenchArm): (Long, Long, Long) =
+    def n(q: String): Long = c.rows(s"${q}\nagg _.count as n").head.head.toString.toLong
+    val state              = "from cdp.main.journey_tick_state\nselect distinct customer_id"
+    (
+      n("from cdp.main.journey_tick_scope"),
+      n(state),
+      n(
+        "from cdp.main.journey_tick_state as s\njoin cdp.main.journey_tick_scope as c" +
+          " on s.customer_id = c.customer_id\nselect distinct s.customer_id"
+      )
+    )
 
   /** Fail unless `b`'s prep outputs equal the reference's after epoch `e` */
   def assertPrepAgree(ref: CdpBenchArm, b: CdpBenchArm, e: CdpEpoch): Unit =

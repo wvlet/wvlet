@@ -47,6 +47,8 @@ flow cdp_init = {
   stage empty_tick_actions = from [[0, '', '', '', '']]
       as t(epoch, journey, customer_id, step, action)
     | where false
+  stage empty_tick_scope = from [['']] as t(customer_id)
+    | where false
   stage empty_progress = from [[0, 0, '']] as t(epoch, cutoff_sec, phase)
     | where false
   stage empty_members = from [['', '']] as t(audience, profile_id)
@@ -72,6 +74,7 @@ flow cdp_init = {
   stage save_tick_state = from empty_tick_state save to cdp.main.journey_tick_state
   stage save_tick_history = from empty_tick_history save to cdp.main.journey_tick_history
   stage save_tick_actions = from empty_tick_actions save to cdp.main.journey_tick_actions
+  stage save_tick_scope = from empty_tick_scope save to cdp.main.journey_tick_scope
   stage save_progress = from empty_progress save to cdp.main.batch_progress
   stage save_members = from empty_members save to cdp.main.audience_members
   stage save_changes = from empty_changes save to cdp.main.audience_changes

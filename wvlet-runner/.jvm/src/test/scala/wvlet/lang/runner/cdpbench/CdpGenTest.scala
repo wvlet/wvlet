@@ -274,18 +274,21 @@ class CdpGenTest extends UniTest:
     val arms     = CdpStrategy.all.map(s => CdpBenchArm(s, newDbPath(runId, s.name), run))
     val ref      = arms.head
     val baseline = CdpBenchArm(CdpStrategy.B, newDbPath(runId, CdpStrategy.B.name), run)
+    val l1Tick   = CdpBenchArm(CdpStrategy.L1Tick, newDbPath(runId, CdpStrategy.L1Tick.name), run)
+    val ticks    = Seq(baseline, l1Tick)
     val oracle   = CdpOracle(run)
     try
-      (arms :+ baseline).foreach(_.init())
+      (arms ++ ticks).foreach(_.init())
       val sim       = CdpJourneySim(baseline, (1 +: run.simCadences).distinct)
       val liveTicks = Seq.newBuilder[CdpJourneySimRow]
       val findings  = Seq.newBuilder[CdpJourneyFinding]
+      val scopes    = Seq.newBuilder[(Long, Long, Long)]
       run.epochs shouldBe 14
       val scores = Seq.newBuilder[CdpIdentityScore]
       run
         .clock
         .foreach { e =>
-          (arms :+ baseline).foreach { a =>
+          (arms ++ ticks).foreach { a =>
             a.offer(e)
             a.prep(e)
             a.journey(e)
@@ -298,6 +301,10 @@ class CdpGenTest extends UniTest:
           val vBaseline = baseline.head
           sim.tick(e)
           baseline.head shouldBe vBaseline
+          // L1-tick: L1's prep, and B's tick evaluated for its scope only, equal to B's
+          CdpBenchTest.assertPrepAgree(ref, l1Tick, e)
+          CdpBenchTest.assertTickAgree(baseline, l1Tick, e)
+          scopes += CdpBenchTest.tickScope(l1Tick)
           oracle.epoch(e)
           CdpOracle.assertAgree(ref.arm, refOutputs, oracle, e)
           arms.foreach(a => scores += a.identityScore(e.epoch))
@@ -349,9 +356,15 @@ class CdpGenTest extends UniTest:
       (lag(2) > lag(1)) shouldBe true
       info(s"cdp-bench journey simulation: ${CdpJourneySim.write(runId, simulated)}")
       sim.close()
-      writeMetrics(runId, run, arms :+ baseline, scores.result())
+      // After the first epoch, the scoped tick skips customers whose journeys can't move
+      val reach = scopes.result()
+      (reach.tail.map(_._3).sum < reach.tail.map(_._2).sum) shouldBe true
+      info(
+        s"cdp-bench journey tick cost: ${CdpJourneyTick.writeCost(runId, baseline, l1Tick, reach)}"
+      )
+      writeMetrics(runId, run, arms ++ ticks, scores.result())
     finally
-      (arms :+ baseline).foreach(_.close())
+      (arms ++ ticks).foreach(_.close())
       oracle.close()
     end try
   }
