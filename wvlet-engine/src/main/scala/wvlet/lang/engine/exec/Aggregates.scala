@@ -211,7 +211,6 @@ object Aggregates:
       case "sum" | "sum_if" =>
         argTypes.headOption match
           case Some(PType.IntervalT) =>
-            // As DuckDB, which has no sum of intervals: sum their epoch seconds instead
             throw StatusCode
               .NOT_IMPLEMENTED
               .newException(s"${name}(interval) is not supported; use sum(epoch(x)) instead")
@@ -1660,7 +1659,6 @@ final class DistinctAccumulator(inner: Accumulator) extends Accumulator:
     var i    = 0
     while i < n do
       val key: Any =
-        // Values equal as they compare (intervals by their normalized form) are one value
         if args.length == 1 then
           (groups(i), Doubles.boxedKey(args(0).get(i)))
         else

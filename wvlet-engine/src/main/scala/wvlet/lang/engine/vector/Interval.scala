@@ -87,8 +87,6 @@ object Interval:
     else
       key(a).compare(key(b))
 
-  // --- constructors ------------------------------------------------------------------------
-
   /** An interval of only microseconds, as DuckDB's `to_microseconds` */
   def ofMicros(micros: Long): Interval = Interval(0, 0, micros)
 
@@ -141,8 +139,6 @@ object Interval:
       case None =>
         throw StatusCode.INVALID_ARGUMENT.newException(s"Unsupported interval unit: ${unit}")
 
-  // --- arithmetic --------------------------------------------------------------------------
-
   /** interval * integer, exactly per field */
   def times(i: Interval, n: Long): Interval =
     try
@@ -189,7 +185,6 @@ object Interval:
       throw StatusCode.INVALID_ARGUMENT.newException("Division by zero")
     times(i, 1.0 / d)
 
-  // PostgreSQL's TSROUND: round to whole microseconds
   private def tsRound(d: Double): Double = Math.rint(d * MicrosPerSec) / MicrosPerSec
 
   /**
@@ -217,8 +212,6 @@ object Interval:
       years.toLong * 31557600L +
         (months.toLong * DaysPerMonth + i.days) * 86400L + i.micros / MicrosPerSec
     secs.toDouble + (i.micros % MicrosPerSec).toDouble / MicrosPerSec
-
-  // --- text --------------------------------------------------------------------------------
 
   def format(i: Interval): String =
     val sb                               = StringBuilder()
@@ -281,8 +274,6 @@ object Interval:
     catch
       case _: ArithmeticException =>
         None
-
-  // --- helpers -----------------------------------------------------------------------------
 
   private[vector] def outOfRange(msg: String) = StatusCode.INVALID_ARGUMENT.newException(msg)
 
@@ -419,7 +410,6 @@ private class IntervalParser(s: String):
 
   end parse
 
-  // One number and its unit, or a time (HH:MM[:SS[.f]]) ending the text
   private def number(negative: Boolean): Boolean =
     val start = pos
     while pos < len && s.charAt(pos).isDigit do
@@ -468,7 +458,6 @@ private class IntervalParser(s: String):
   end number
 
   private def time(start: Int, negative: Boolean): Boolean =
-    // [-]H+:MM[:SS[.ffffff]] to the end of the text
     val text   = s.substring(start).trim
     val fields = text.split(":", -1)
     if fields.length < 2 || fields.length > 3 then

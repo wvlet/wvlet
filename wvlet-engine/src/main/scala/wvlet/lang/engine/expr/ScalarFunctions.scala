@@ -1249,7 +1249,6 @@ object ScalarFunctions:
       else
         fn("epoch", args, PType.Float64)(a => toMicros(t, a(0)).toDouble / ValueOps.MicrosPerSecond)
     }
-    // Intervals of a number of units, as DuckDB's to_seconds and friends
     def toInterval(name: String, argType: PType)(f: Any => Interval): Unit =
       reg(name)(exactly(1)) { args =>
         val x = args.head

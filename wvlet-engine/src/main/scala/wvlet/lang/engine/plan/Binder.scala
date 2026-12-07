@@ -498,7 +498,6 @@ object Binder:
 
   def intervalOf(i: IntervalLiteral): Interval =
     val raw = i.value.trim
-    // interval '90' day, or text carrying its own units: interval '3 days 04:00:00'
     val v =
       raw.toDoubleOption match
         case Some(n) =>
