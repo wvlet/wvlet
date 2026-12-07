@@ -218,6 +218,34 @@ class LogIcebergExportTest extends UniTest:
     }
   }
 
+  test("refresh a following export after reshape and rename, before any write") {
+    withProd { (e, root) =>
+      def latest(table: String): Long =
+        e.query(s"from prod.system.tables where name = '${table}' select version")
+          .rows
+          .head
+          .head
+          .toString
+          .toLong
+      def exported(): String = String(
+        Files.readAllBytes(Paths.get(root, "iceberg/events/export.json")),
+        "UTF-8"
+      )
+      e.query("from [[1, 'x']] as t(id, note)\nsave to prod.events")
+      exportAndCheck(e, root, "events", "id, note")
+      e.query("reshape prod.events {\n  rename note as memo\n  add rank: int\n}")
+      exported() shouldContain s"\"version\":${latest("events")}"
+      sorted(e.query(s"from '${root}/iceberg/events' select id, memo, rank").rows) shouldBe
+        Seq(Seq("1", "x", "null"))
+      e.query("reshape prod.events {\n  cast rank as long\n}")
+      exported() shouldContain s"\"version\":${latest("events")}"
+      e.query("use prod\nrename table events to clean")
+      exported() shouldContain s"\"version\":${latest("clean")}"
+      sorted(e.query(s"from '${root}/iceberg/events' select id, memo, rank").rows) shouldBe
+        Seq(Seq("1", "x", "null"))
+    }
+  }
+
   test("refresh a following export once a transaction block commits") {
     withProd { (e, root) =>
       e.query("from [[1]] as t(id)\nsave to prod.logs")
