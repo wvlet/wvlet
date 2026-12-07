@@ -1,0 +1,44 @@
+-- The unification graph: each source row (a CRM record, or a distinct customer and device pair of
+-- the events) sorts its identifiers by key priority (`unify_keys`, run data); the first non-empty
+-- one leads the row, and every identifier of the row, the leader too, is written as its follower.
+-- Nodes are typed keys (`c:` customer id, `d:` anonymous device id, `e:` email, `p:` phone).
+flow cdp_unify_extract = {
+  stage keys = from cdp.main.unify_keys
+  stage crm_ids = from cdp_crm
+    | select 'r:' + customer_id as row_id, 'customer_id' as key_type, 'c:' + customer_id as node
+    concat {
+      from cdp_crm
+      | where email is not null
+      | select 'r:' + customer_id as row_id, 'email' as key_type, 'e:' + email as node
+    }
+    concat {
+      from cdp_crm
+      | where phone is not null
+      | select 'r:' + customer_id as row_id, 'phone' as key_type, 'p:' + phone as node
+    }
+  stage event_rows = from cdp.main.events
+    | where customer_id is not null or anonymous_id is not null
+    | select distinct customer_id, anonymous_id
+  stage event_ids = from event_rows
+    | where customer_id is not null
+    | select 'v:' + customer_id + '|' + anonymous_id as row_id, 'customer_id' as key_type,
+        'c:' + customer_id as node
+    concat {
+      from event_rows
+      | where anonymous_id is not null
+      | select 'v:' + customer_id + '|' + anonymous_id as row_id, 'anonymous_id' as key_type,
+          'd:' + anonymous_id as node
+    }
+  stage ids = merge crm_ids, event_ids
+  stage ranked = from ids as i
+    | join keys as k on i.key_type = k.key_type
+    | select i.row_id as row_id, i.node as node,
+        row_number() over (partition by i.row_id order by k.priority, i.node) as pos
+  stage leaders = from ranked
+    | where pos = 1
+    | select row_id, node as leader
+  stage graph = from ranked as r
+    | join leaders as l on r.row_id = l.row_id
+    | select distinct r.node as follower, l.leader as leader
+  stage publish_graph = from graph save to cdp.main.unify_graph
+}

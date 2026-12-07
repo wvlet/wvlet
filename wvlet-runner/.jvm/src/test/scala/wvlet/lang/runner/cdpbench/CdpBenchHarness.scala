@@ -87,26 +87,45 @@ case class CdpRun(
     retentionVersions: Option[Int] = None,
     journeyDefs: Option[Seq[CdpJourneyDef]] = None,
     simCadences: Seq[Int] = Seq(2),
-    activityCap: Int = CdpRun.defaultActivityCap
+    activityCap: Int = CdpRun.defaultActivityCap,
+    keyPriority: Seq[String] = CdpRun.defaultKeyPriority,
+    mergeIterations: Int = CdpRun.defaultMergeIterations,
+    fixpointPasses: Int = CdpRun.defaultFixpointPasses
 ):
   /** The clock: epoch `b` seals the arrivals in (origin + (b-1) interval, origin + b interval] */
   def clock: Seq[CdpEpoch] =
     val start = origin.toEpochSecond(ZoneOffset.UTC)
     (1 to epochs).map(b => CdpEpoch(b, start + (b - 1) * intervalSec, start + b * intervalSec))
 
-  def withFixtureId(id: String): CdpRun       = copy(fixtureId = id)
-  def withDataDir(dir: String): CdpRun        = copy(dataDir = dir)
-  def withOrigin(time: LocalDateTime): CdpRun = copy(origin = time)
-  def withIntervalSec(sec: Long): CdpRun      = copy(intervalSec = sec)
-  def withEpochs(n: Int): CdpRun              = copy(epochs = n)
-  def withWindowSec(sec: Long): CdpRun        = copy(windowSec = sec)
-  def withWaitSec(sec: Long): CdpRun          = copy(waitSec = sec)
-  def withCapSec(sec: Long): CdpRun           = copy(capSec = sec)
-  def withCapCount(n: Int): CdpRun            = copy(capCount = n)
-  def withTargetLagSec(sec: Long): CdpRun     = copy(targetLagSec = sec)
-  def withAudiences(n: Int): CdpRun           = copy(audiences = n)
-  def withMergePolicy(p: String): CdpRun      = copy(mergePolicy = p)
-  def withActivityCap(n: Int): CdpRun         = copy(activityCap = n)
+  def withFixtureId(id: String): CdpRun          = copy(fixtureId = id)
+  def withDataDir(dir: String): CdpRun           = copy(dataDir = dir)
+  def withOrigin(time: LocalDateTime): CdpRun    = copy(origin = time)
+  def withIntervalSec(sec: Long): CdpRun         = copy(intervalSec = sec)
+  def withEpochs(n: Int): CdpRun                 = copy(epochs = n)
+  def withWindowSec(sec: Long): CdpRun           = copy(windowSec = sec)
+  def withWaitSec(sec: Long): CdpRun             = copy(waitSec = sec)
+  def withCapSec(sec: Long): CdpRun              = copy(capSec = sec)
+  def withCapCount(n: Int): CdpRun               = copy(capCount = n)
+  def withTargetLagSec(sec: Long): CdpRun        = copy(targetLagSec = sec)
+  def withAudiences(n: Int): CdpRun              = copy(audiences = n)
+  def withMergePolicy(p: String): CdpRun         = copy(mergePolicy = p)
+  def withActivityCap(n: Int): CdpRun            = copy(activityCap = n)
+  def withKeyPriority(keys: Seq[String]): CdpRun =
+    // Extraction joins every identifier to its key's priority, so a missing key type would drop
+    // its identifiers from the graph
+    require(
+      keys.sorted == CdpRun.defaultKeyPriority.sorted,
+      s"key priority must order exactly ${CdpRun.defaultKeyPriority.mkString(", ")}"
+    )
+    copy(keyPriority = keys)
+
+  def withMergeIterations(n: Int): CdpRun = copy(mergeIterations = n)
+  def withFixpointPasses(n: Int): CdpRun  = copy(fixpointPasses = n)
+
+  /** A Wvlet statement that saves the key priority to `cdp.main.unify_keys` (1 leads first) */
+  def keyPriorityStatement: String =
+    val rows = keyPriority.zipWithIndex.map((k, i) => s"['${k}', ${i + 1}]").mkString(", ")
+    s"from [${rows}] as t(key_type, priority)\nsave to cdp.main.unify_keys"
 
   def withRetentionVersions(n: Int): CdpRun = copy(retentionVersions = Some(n))
   def noRetentionVersions(): CdpRun         = copy(retentionVersions = None)
@@ -135,15 +154,17 @@ case class CdpRun(
     * and the policy parameters. Init runs with epoch 0, whose cutoffs are the origin
     */
   def values(e: CdpEpoch): Map[String, Any] = Map(
-    "epoch"        -> e.epoch,
-    "prev_cutoff"  -> e.prevCutoff,
-    "cutoff"       -> e.cutoff,
-    "window_sec"   -> windowSec,
-    "wait_sec"     -> waitSec,
-    "cap_sec"      -> capSec,
-    "cap_count"    -> capCount,
-    "merge_policy" -> s"'${mergePolicy}'",
-    "activity_cap" -> activityCap
+    "epoch"            -> e.epoch,
+    "prev_cutoff"      -> e.prevCutoff,
+    "cutoff"           -> e.cutoff,
+    "window_sec"       -> windowSec,
+    "wait_sec"         -> waitSec,
+    "cap_sec"          -> capSec,
+    "cap_count"        -> capCount,
+    "merge_policy"     -> s"'${mergePolicy}'",
+    "activity_cap"     -> activityCap,
+    "merge_iterations" -> mergeIterations,
+    "fixpoint_passes"  -> fixpointPasses
   )
 
 end CdpRun
@@ -158,11 +179,22 @@ object CdpRun:
     */
   val defaultActivityCap: Int = 1000
 
+  /** Identifier types in the order a source row picks its leader */
+  val defaultKeyPriority: Seq[String] = Seq("customer_id", "email", "phone", "anonymous_id")
+
+  /** The baseline's unification pass cap */
+  val defaultMergeIterations: Int = 3
+
+  /** The reference's bound on unification passes; reaching it fails the convergence audit */
+  val defaultFixpointPasses: Int = 64
+
 /**
   * One flow a strategy runs, and the run values it takes as arguments, by parameter name: `epoch`,
-  * `prev_cutoff`, `cutoff`, and the policy parameters of [[CdpRun.values]]
+  * `prev_cutoff`, `cutoff`, and the policy parameters of [[CdpRun.values]]. A flow with `repeat` is
+  * a unification pass, run up to the run value it names (passes `1, 2, …`) and stopped after a pass
+  * that added no edge
   */
-case class CdpFlowCall(name: String, params: Seq[String] = Nil):
+case class CdpFlowCall(name: String, params: Seq[String] = Nil, repeat: Option[String] = None):
   /** The call with its arguments bound from `values` */
   def bind(values: Map[String, Any]): String =
     if params.isEmpty then
@@ -178,7 +210,7 @@ case class CdpFlowCall(name: String, params: Seq[String] = Nil):
         }
         .mkString(s"${name}(", ", ", ")")
 
-  override def toString: String = name
+  override def toString: String = repeat.fold(name)(cap => s"${name}*${cap}")
 
 /**
   * A named way to compute the cdp-bench applications: the Flows that fill each step, in order.
@@ -207,6 +239,9 @@ case class CdpFlowCall(name: String, params: Seq[String] = Nil):
   *   hand-written journeys
   * @param journeyScoped
   *   the tick evaluates only the customers `cdp_journey_tick_scope` names (the incremental tick)
+  * @param converges
+  *   unification runs to its fixpoint, so prep audits that no identity edge's ends disagree; the
+  *   baseline caps its passes and reports its unconverged edges instead
   */
 case class CdpStrategy(
     name: String,
@@ -221,7 +256,8 @@ case class CdpStrategy(
     audiences: Seq[CdpFlowCall],
     lazyStats: Boolean,
     journeyTick: Boolean = false,
-    journeyScoped: Boolean = false
+    journeyScoped: Boolean = false,
+    converges: Boolean = true
 ):
   /** The flows of every epoch's prep, in order: the shared erasure, then the applications */
   def prepFlows: Seq[CdpFlowCall] =
@@ -236,6 +272,23 @@ object CdpStrategy:
   /** Records the epoch's erasures; every strategy runs it first */
   val erasure: CdpFlowCall = call("cdp_erasure", "prev_cutoff", "cutoff")
   private val evaluate     = call("cdp_audiences_evaluate", "cutoff")
+
+  /** Unification passes up to the run value `cap` */
+  private def passes(cap: String): CdpFlowCall = CdpFlowCall(
+    "cdp_unify_pass",
+    Seq("epoch", "pass"),
+    Some(cap)
+  )
+
+  private val idLookup = call("cdp_unify_id_lookup")
+
+  /** Unification of the whole graph: extract, passes up to `cap`, and the identity map */
+  private def unify(cap: String): Seq[CdpFlowCall] = Seq(
+    call("cdp_unify_extract"),
+    passes(cap),
+    call("cdp_unify_lookup"),
+    idLookup
+  )
 
   /**
     * Profiles and every behavior table rebuilt for every component, then every profile's activities
@@ -263,7 +316,7 @@ object CdpStrategy:
     description = "full recompute",
     initFlows = Nil,
     events = Seq(call("cdp_events_full", eventParams*)),
-    identity = Seq(call("cdp_identity_full")),
+    identity = unify("fixpoint_passes"),
     profiles = profilesFull,
     attributes = attributesFull,
     window = Seq(call("cdp_window_scan", "cutoff", "window_sec")),
@@ -282,10 +335,15 @@ object CdpStrategy:
     level = "L1",
     description = "incremental events, identity, profiles, and attributes, window by scan",
     initFlows =
-      Seq(call("cdp_identity_full")) ++ profilesFull ++ attributesFull :+
+      unify("fixpoint_passes") ++ profilesFull ++ attributesFull :+
         call("cdp_attribute_state_init"),
     events = Seq(call("cdp_events_incremental", eventParams*)),
-    identity = Seq(call("cdp_identity_incremental")),
+    identity = Seq(
+      call("cdp_identity_incremental_seed"),
+      passes("fixpoint_passes"),
+      call("cdp_identity_incremental_finish"),
+      idLookup
+    ),
     profiles = Seq(
       call("cdp_profile_scope_incremental", "prev_cutoff", "cutoff"),
       assemble,
@@ -323,15 +381,20 @@ object CdpStrategy:
 
   /**
     * The baseline: each job in the production shape, limits included, that the `L*` candidates are
-    * costed against. The audience build rebuilds the profiles, every behavior table, and the
-    * activities in every run, and the journey step is the tick over journey definitions; the other
-    * jobs run `L0`'s flows until their tracks give them a production shape. Compared with `L0`
-    * after every epoch, a difference in the journeys is a reported finding
+    * costed against. Unification stops after `merge_iterations` passes even when the graph hasn't
+    * converged, the audience build rebuilds the profiles, every behavior table, and the activities
+    * in every run, and the journey step is the tick over journey definitions; the other jobs run
+    * `L0`'s flows until their tracks give them a production shape. Compared with `L0` after every
+    * epoch, its differences are reported findings, not failures
     */
   val B: CdpStrategy = L0.copy(
     name = "B",
     level = "B",
-    description = "production shape: full audience build and journey tick over definitions",
+    description =
+      "production shape: unification capped at merge_iterations passes, full audience build, " +
+        "and journey tick over definitions",
+    identity = unify("merge_iterations"),
+    converges = false,
     journeyTick = true
   )
 
@@ -402,7 +465,24 @@ case class CdpStateMetric(
     dbBytes: Long,
     warehouseBytes: Long,
     dbVersion: Long,
-    dbFiles: Long
+    dbFiles: Long,
+    unify: CdpUnifyEpoch = CdpUnifyEpoch()
+)
+
+/**
+  * The unification job of one prepared epoch: identifiers and identity edges (each once),
+  * components with the largest and the 99th-percentile size, unification passes, and the wall time
+  * of the unification flows against the whole prep step
+  */
+case class CdpUnifyEpoch(
+    vertices: Long = 0,
+    edges: Long = 0,
+    components: Long = 0,
+    maxComponent: Long = 0,
+    p99Component: Long = 0,
+    passes: Long = 0,
+    unifyMs: Long = 0,
+    prepMs: Double = 0
 )
 
 /**
@@ -636,10 +716,51 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
       dbBytes = folderBytes(dbDir),
       warehouseBytes = folderBytes(warehouseDir),
       dbVersion = head,
-      dbFiles = folderFiles(dbDir)
+      dbFiles = folderFiles(dbDir),
+      unify = unifyEpoch(e)
     )
     stateMetrics += m
     m
+
+  /** The unification job's shape and cost in epoch `e` (after its prep) */
+  def unifyEpoch(e: CdpEpoch): CdpUnifyEpoch =
+    def count(q: String): Long = rows(s"${q}\nagg _.count as n").head.head.toString.toLong
+    // Component sizes as a histogram (size, components), smallest first
+    val sizes = rows("""from cdp.main.identity_map
+        |group by component_id
+        |agg _.count as n
+        |group by n
+        |agg _.count as c
+        |order by n""".stripMargin).map(r => (r(0).toString.toLong, r(1).toString.toLong))
+    val components = sizes.map(_._2).sum
+    val p99        = sizes
+      .scanLeft((0L, 0L))((acc, s) => (s._1, acc._2 + s._2))
+      .find(_._2 >= math.ceil(components * 0.99))
+      .map(_._1)
+      .getOrElse(0L)
+    CdpUnifyEpoch(
+      vertices = sizes.map((n, c) => n * c).sum,
+      edges = count("from cdp_identity_edges") / 2,
+      components = components,
+      maxComponent = sizes.lastOption.map(_._1).getOrElse(0L),
+      p99Component = p99,
+      passes = count(s"from cdp.main.unify_passes\nwhere epoch = ${e.epoch}"),
+      unifyMs =
+        flowMetrics
+          .filter(f =>
+            f.epoch == e.epoch && f.step == "prep" &&
+              (f.flow.startsWith("cdp_unify") || f.flow.startsWith("cdp_identity"))
+          )
+          .map(_.runMs)
+          .sum,
+      prepMs =
+        metrics
+          .filter(m => m.epoch == e.epoch && m.step == "prep")
+          .map(m => m.compileMs + m.executeMs)
+          .sum
+    )
+
+  end unifyEpoch
 
   /**
     * A fingerprint of a table: its row count and the sum of a hash of each row's values as text,
@@ -701,6 +822,7 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
         |  from '${dataFile(s"${run.dataDir}/truth", "identities").toAbsolutePath}'
         |    save to cdp.main.raw_truth_identities
         |  from '${clockFile}' save to cdp.main.clock
+        |  ${run.keyPriorityStatement.replace("\n", "\n  ")}
         |  ${CdpAudienceRules.saveStatement(audienceRules).replace("\n", "\n  ")}
         |  ${CdpComputedAttributes.saveStatement(run.computedAttributes).replace("\n", "\n  ")}
         |  ${CdpJourneyDefs.saveStatement(run.journeys).replace("\n", "\n  ")}
@@ -736,6 +858,13 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
     )
     lastSealed = landed("landing") + landed("attribute_landing")
 
+  // A capped baseline publishes its unconverged edges; the others must converge
+  private def convergenceAudit: String =
+    if strategy.converges then
+      "from cdp.main.identity_conflicts\n  test _.size should be 0"
+    else
+      ""
+
   /**
     * Seal and prepare one epoch in one transaction: accept the arrivals, maintain identity, the
     * profiles, and the cart window, and update the cart customers, audiences, and membership
@@ -756,8 +885,7 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
         |  where n > 1
         |  test _.size should be 0
         |
-        |  from cdp.main.identity_conflicts
-        |  test _.size should be 0
+        |  ${convergenceAudit}
         |
         |  from cdp.main.events as e
         |  join cdp.main.erasures as x on e.customer_id = x.customer_id
@@ -820,7 +948,21 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
   /** Each flow call bound to the run values of epoch `e`, with its success audit */
   private def calls(flows: Seq[CdpFlowCall], e: CdpEpoch): String =
     val values = run.values(e)
-    flows.map(f => flowSucceeds(f.bind(values))).mkString("\n  ")
+    flows
+      .map { f =>
+        f.repeat match
+          case None =>
+            flowSucceeds(f.bind(values))
+          case Some(cap) =>
+            val pass = flowSucceeds(f.bind(values + ("pass" -> "p"))).replace("\n", "\n    ")
+            s"""for p in range(1, ${values(cap)} + 1) until (
+               |    from cdp.main.unify_passes
+               |    where epoch = ${e.epoch} and pass = p and updated_count = 0
+               |  ) {
+               |    ${pass}
+               |  }""".stripMargin
+      }
+      .mkString("\n  ")
 
   /**
     * Run the journeys of one prepared epoch, and its statistics unless the strategy computes them
@@ -1145,7 +1287,7 @@ object CdpBenchArm:
   /** The output tables of each prep application */
   val prepTables: Seq[(String, Seq[String])] = Seq(
     "events"   -> Seq("events"),
-    "identity" -> Seq("identity_map"),
+    "identity" -> Seq("identity_map", "id_lookup"),
     "profiles" ->
       Seq(
         "profiles",
@@ -1449,11 +1591,18 @@ object CdpBenchArm:
     Files.writeString(
       p.resolveSibling("state.tsv"),
       (
-        "strategy\tepoch\tarrivals\taccepted\tevents\tdb_bytes\twarehouse_bytes\tdb_version\tdb_files" +:
-          states.map(m =>
+        (
+          "strategy\tepoch\tarrivals\taccepted\tevents\tdb_bytes\twarehouse_bytes\tdb_version\t" +
+            "db_files\tunify_vertices\tunify_edges\tunify_components\tunify_max_component\t" +
+            "unify_p99_component\tunify_passes\tunify_ms\tprep_ms"
+        ) +:
+          states.map { m =>
+            val u = m.unify
             s"${m.strategy}\t${m.epoch}\t${m.arrivals}\t${m.accepted}\t${m.events}\t${m
-                .dbBytes}\t${m.warehouseBytes}\t${m.dbVersion}\t${m.dbFiles}"
-          )
+                .dbBytes}\t${m.warehouseBytes}\t${m.dbVersion}\t${m.dbFiles}\t${u.vertices}\t${u
+                .edges}\t${u.components}\t${u.maxComponent}\t${u.p99Component}\t${u.passes}\t${u
+                .unifyMs}\t${u.prepMs}"
+          }
       ).mkString("", "\n", "\n")
     )
     write(

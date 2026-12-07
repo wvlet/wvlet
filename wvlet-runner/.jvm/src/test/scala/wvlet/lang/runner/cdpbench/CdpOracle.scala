@@ -152,6 +152,9 @@ object CdpOracle:
   /** The steps of an epoch after the identity rounds, in order */
   val epochSteps: Seq[String] = Seq(
     "unify/identity_map.wv",
+    "unify/id_lookup.wv",
+    "unify/unify_result_key_stats.wv",
+    "unify/unify_source_key_stats.wv",
     "audience/profiles.wv",
     "audience/profile_events.wv",
     "audience/behavior_web.wv",
@@ -251,7 +254,13 @@ object CdpOracle:
     * table's rows sorted
     */
   def outputs(oracle: CdpOracle): Map[String, Any] =
-    val names                 = CdpBenchTest.outputColumns
+    val names =
+      CdpBenchTest.outputColumns ++
+        Seq(
+          "unify_source_key_stats" -> Seq("source", "key_type", "key_rows", "distinct_ids"),
+          "unify_result_key_stats" ->
+            Seq("id_type", "ids", "canonical_ids", "max_ids_per_canonical")
+        )
     val (tableRows, statRows) = oracle
       .tables(names :+ ("stats" -> Seq("metric", "value")))
       .splitAt(names.size)

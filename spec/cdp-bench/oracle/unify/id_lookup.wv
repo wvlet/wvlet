@@ -1,0 +1,4 @@
+-- Every identifier with its canonical id: the identity map's rows reshaped
+from identity_map
+select key_value as id, key_type as id_type, component_id as canonical_id
+save to id_lookup
