@@ -67,6 +67,10 @@ object Interval:
       c
 
   def key(i: Interval): Key =
+    val (months, days, micros) = normalize(i)
+    Key(months, days, micros)
+
+  private def normalize(i: Interval): (Long, Long, Long) =
     var micros    = i.micros
     var carryDays = micros / MicrosPerDay
     micros -= carryDays * MicrosPerDay
@@ -79,11 +83,13 @@ object Interval:
     if days < 0 then
       carryMonths -= 1
       days += DaysPerMonth
-    Key(i.months.toLong + carryMonths, days, micros)
+    (i.months.toLong + carryMonths, days, micros)
 
   def compare(a: Interval, b: Interval): Int =
     if a == b then
       0
+    else if a.days == b.days && a.months == b.months then
+      java.lang.Long.compare(a.micros, b.micros)
     else
       key(a).compare(key(b))
 
@@ -272,7 +278,7 @@ object Interval:
     try
       IntervalParser(s).parse()
     catch
-      case _: ArithmeticException =>
+      case _: ArithmeticException | _: NumberFormatException =>
         None
 
   private[vector] def outOfRange(msg: String) = StatusCode.INVALID_ARGUMENT.newException(msg)

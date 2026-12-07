@@ -232,6 +232,10 @@ object Aggregates:
             argTypes.head
           case Some(PType.IntervalT) if Set("avg", "mean").contains(name.toLowerCase) =>
             PType.IntervalT
+          case Some(PType.IntervalT) =>
+            throw StatusCode
+              .NOT_IMPLEMENTED
+              .newException(s"${name}(interval) is not supported; use ${name}(epoch(x)) instead")
           case _ =>
             PType.Float64
       case "min" | "max" | "arbitrary" | "any_value" | "first" | "last" | "quantile_disc" |

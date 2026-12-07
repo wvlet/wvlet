@@ -57,9 +57,10 @@ class IntervalTest extends UniTest:
   }
 
   test("should reject text that is not an interval") {
-    Seq("abc", "+1 day", "P1Y2M3DT4H5M6S", "", "1 fortnight").foreach { s =>
-      Interval.tryParse(s) shouldBe None
-    }
+    Seq("abc", "+1 day", "P1Y2M3DT4H5M6S", "", "1 fortnight", "99999999999999999999 seconds")
+      .foreach { s =>
+        Interval.tryParse(s) shouldBe None
+      }
     intercept[WvletLangException] {
       Interval.parse("abc")
     }
