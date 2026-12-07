@@ -69,10 +69,7 @@ cast as shared_device
 connected_components
 ```
 
-- `edge[A]` has two members, `edge_src` and `edge_dst`, both of type `A`. Each def is an expression over the columns.
-- `cast as shared_device` gives the rows the mapping without changing them. It holds through `where`, `order by`, and `limit`, and ends at `select`, `join`, or `agg`.
-- When the name of a mapping is a table, a model, or a `val` table, its rows have the mapping without a cast: `from links connected_components`.
-- The same mapping form gives interval operators their columns; see [intervals](intervals.md#name-the-interval-columns-once).
+The mapping works the same for every graph operator; see [graphs](graphs.md#name-the-edge-columns-once).
 
 ## Engines
 

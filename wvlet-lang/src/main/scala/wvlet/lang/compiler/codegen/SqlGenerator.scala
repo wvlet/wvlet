@@ -579,6 +579,102 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
 
   end connectedComponents
 
+  /**
+    * The walks of `reachable` as a recursive query: the seed rows are the edges (depth 1) whose
+    * start the seed condition keeps, and each round extends the walks of the last round by one
+    * edge. On DuckDB, `USING KEY (start, node)` keeps one row per pair and a round adds only pairs
+    * not found yet (from `recurring`), so cycles end and each depth is the shortest. Trino and
+    * Snowflake have no keyed recursion: their rounds stop at `max_depth`, which they require, and
+    * the result takes the smallest depth of each pair
+    */
+  private def reachable(r: Reachable)(using sc: SyntaxContext): Doc =
+    val keyed = dbType == DBType.DuckDB || dbType == DBType.InMemory || dbType == DBType.Wvlet
+    if !keyed && !(dbType == DBType.Trino || dbType == DBType.Snowflake) then
+      throw StatusCode
+        .NOT_IMPLEMENTED
+        .newException(
+          s"${Reachable.name} needs recursive queries, which ${dbType} lacks: run the query on " +
+            "the Wvlet engine, DuckDB, Trino, or Snowflake",
+          ctx.sourceLocationAt(r.span)
+        )
+    if !keyed && r.maxDepth.isEmpty then
+      val limit =
+        if dbType == DBType.Trino then
+          "the session property max_recursion_depth (default 10)"
+        else
+          "the parameter MAX_RECURSIONS (default 100)"
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          s"${Reachable.name} on ${dbType} needs ${Reachable.maxDepthArg}: " +
+            s"${Reachable.name}(src, dst, ${Reachable.maxDepthArg} = n), as a cycle would " +
+            s"otherwise repeat until ${limit} stops it",
+          ctx.sourceLocationAt(r.span)
+        )
+    val src   = expr(r.src)
+    val dst   = expr(r.dst)
+    val child =
+      if SqlGenerator.exposed(r.child).isDefined then
+        indentedParen(query(r.child, SQLBlock())(using InStatement))
+      else
+        relation(r.child, SQLBlock())(using InFromClause)
+    val edges = group(
+      wl("select", cl(src, dst), "from", child, "where", src, "is not null and", dst, "is not null")
+    )
+    val seed = wl(
+      "select",
+      if keyed then
+        "distinct"
+      else
+        empty
+      ,
+      "start, node, cast(1 as bigint) from __rc_edge",
+      r.seed.map(c => wl("where", expr(c)))
+    )
+    val bound = r.maxDepth.map(d => text(s"w.depth < ${d}"))
+    val step  =
+      if keyed then
+        wl(
+          "select distinct w.start, e.node, w.depth + 1 from __rc as w",
+          "join __rc_edge as e on w.node = e.start",
+          "left join recurring.__rc as r on r.start = w.start and r.node = e.node",
+          "where r.node is null",
+          bound.map(b => wl("and", b))
+        )
+      else
+        wl(
+          "select w.start, e.node, w.depth + 1 from __rc as w",
+          "join __rc_edge as e on w.node = e.start",
+          bound.map(b => wl("where", b))
+        )
+    val walks = wl(
+      "__rc(start, node, depth)",
+      if keyed then
+        "using key (start, node)"
+      else
+        empty
+      ,
+      "as",
+      indentedParen(
+        seed + linebreak +
+          text(
+            if keyed then
+              "union"
+            else
+              "union all"
+          ) + linebreak + step
+      )
+    )
+    val defs = List(wl("__rc_edge(start, node)", "as", indentedParen(edges)), walks)
+    val out  =
+      if keyed then
+        text("select start, node, depth from __rc")
+      else
+        text("select start, node, min(depth) as depth from __rc group by start, node")
+    wl("with recursive", concat(defs, text(",") + linebreak)) + linebreak + out
+
+  end reachable
+
   private def notSupported(feature: String): Nothing =
     throw StatusCode.NOT_IMPLEMENTED.newException(s"$feature is not supported for ${dbType}")
 
@@ -1275,6 +1371,12 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           indentedParen(body)
         else
           selectExpr(body)
+      case r: Reachable =>
+        val body = indentedParen(reachable(r))
+        if sc.inFromClause then
+          body
+        else
+          selectAll(body, block)
       case c: ConnectedComponents =>
         // Always parenthesized: a WITH may not follow another, as in the body of a `with` query
         val body = indentedParen(connectedComponents(c))

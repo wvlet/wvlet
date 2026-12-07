@@ -129,6 +129,9 @@ object Stats:
       case Components(child, _, _, _, _, _) =>
         // One node per edge, as identifiers repeat across edges
         rows(child)
+      case Reach(child, _, _, _, _, _, _) =>
+        // Unknown: from one row per edge to the square of the nodes
+        rows(child)
       case Unnest(child, _, _, _, _) =>
         // As CardinalityEstimator does for UnnestOp: the rows of its input
         rows(child)
@@ -240,7 +243,7 @@ object Stats:
         case Values(_, _) | Sort(_, _, _) | Limit(_, _, _) | Aggregate(_, _, _, _) |
             InnerJoins(_, _) | Union(_, _) | SetOp(_, _, _, _, _) | Distinct(_) | Window(_, _, _) |
             Unnest(_, _, _, _, _) | AsOfJoin(_, _, _, _, _, _, _, _) |
-            Components(_, _, _, _, _, _) =>
+            Components(_, _, _, _, _, _) | Reach(_, _, _, _, _, _, _) =>
           // As CardinalityEstimator does over operators
           None
     trace(p, id)

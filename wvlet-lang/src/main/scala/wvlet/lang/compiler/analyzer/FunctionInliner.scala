@@ -777,6 +777,8 @@ object FunctionInliner extends ContextLogSupport:
                   "connected_components(src, dst)",
                 SourceLocator.locationOf(p)
               )
+      case None if partialQueryName.name == Reachable.name =>
+        reachable(p)
       case None =>
         val hint =
           // Wvlet has no union keyword, so `q1 union { q2 }` is parsed as a partial query
@@ -792,6 +794,58 @@ object FunctionInliner extends ContextLogSupport:
           )
     end match
   end resolvePartialQuery
+
+  /**
+    * `reachable(src, dst)` or `reachable(src, dst, max_depth = n)` as a [[Reachable]] relation,
+    * where n is a positive integer literal
+    */
+  private def reachable(p: PartialQueryApply)(using ctx: Context): Relation =
+    def error(msg: String) = StatusCode
+      .INVALID_ARGUMENT
+      .newException(msg, SourceLocator.locationOf(p))
+    val usage = s"${Reachable.name}(src, dst [, ${Reachable.maxDepthArg} = n])"
+    val args  = p
+      .args
+      .map {
+        case a: FunctionArg =>
+          a.bindTo(List(Name.termName(Reachable.maxDepthArg)))
+        case other =>
+          other
+      }
+    val (named, positional) = args.partition {
+      case a: FunctionArg =>
+        a.name.isDefined
+      case _ =>
+        false
+    }
+    val columns = positional.map {
+      case a: FunctionArg =>
+        a.value
+      case other =>
+        other
+    }
+    var maxDepth: Option[Long] = None
+    named.foreach {
+      case a: FunctionArg if a.name.exists(_.name == Reachable.maxDepthArg) =>
+        a.value match
+          case l: LongLiteral if l.value > 0 =>
+            maxDepth = Some(l.value)
+          case _ =>
+            throw error(s"${Reachable.maxDepthArg} must be a positive integer: ${usage}")
+      case a: FunctionArg =>
+        throw error(s"${Reachable.name} has no argument ${a.name.get.name}: ${usage}")
+      case _ =>
+        ()
+    }
+    columns match
+      case List(src, dst) =>
+        Reachable(p.child, src, dst, maxDepth, None, p.span)
+      case _ =>
+        throw error(
+          s"${Reachable.name} takes two columns, the start and end of each edge: ${usage}"
+        )
+
+  end reachable
 
   /**
     * A SQL-style implicit alias (`select c1 total`) is parsed as a partial query application, since

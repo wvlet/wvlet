@@ -526,7 +526,13 @@ class EngineOptimizerToggleTest extends UniTest:
       "Changes how connected_components computes; no TPC-H or TPC-DS query has one",
     // EngineBoundExprSimplifierTest checks its scan filters and rows
     Optimization.UnwrapDateCasts ->
-      "The golden-plan TPC-H and TPC-DS queries compare dates with date literals"
+      "The golden-plan TPC-H and TPC-DS queries compare dates with date literals",
+    // ReachableQueryTest checks the rows with and without it
+    Optimization.ReachableSeeds ->
+      "Changes where reachable applies a filter on start; no TPC-H or TPC-DS query has one",
+    // ReachableOpTest checks the parallel searches' rows
+    Optimization.ParallelReachable ->
+      "Changes how reachable computes; no TPC-H or TPC-DS query has one"
   )
 
   /**

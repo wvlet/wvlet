@@ -35,7 +35,12 @@ const sidebars: SidebarsConfig = {
         'syntax/window',
         'syntax/asof-join',
         'syntax/unnest',
-        'syntax/connected-components',
+        {
+          type: 'category',
+          label: 'Graphs',
+          link: {type: 'doc', id: 'syntax/graphs'},
+          items: ['syntax/connected-components', 'syntax/reachable'],
+        },
         'syntax/intervals',
         'syntax/test-syntax',
         'syntax/stdlib',

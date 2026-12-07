@@ -508,6 +508,17 @@ object Lowering:
             p.schema,
             parallel
           )
+        case Reach(child, src, dst, seed, maxDepth, parallel, columns) =>
+          val pos = positions(child)
+          ReachableOp(
+            lower(child),
+            expr(src, pos),
+            expr(dst, pos),
+            seed.map(s => expr(s, positions(columns.take(1)))),
+            maxDepth,
+            p.schema,
+            parallel
+          )
         case Window(child, calls, _) =>
           val pos = positions(child)
           val ws  = calls.map { c =>

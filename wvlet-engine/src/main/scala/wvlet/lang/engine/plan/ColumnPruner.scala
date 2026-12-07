@@ -178,6 +178,24 @@ object ColumnPruner:
         val (child, _) = prune(d.child, all(d.child))
         identity(DistinctOp(child))
 
+      case r: ReachableOp =>
+        val need = mutable.BitSet()
+        VExprs.collectRefs(r.src, need)
+        VExprs.collectRefs(r.dst, need)
+        val (child, kept) = prune(r.child, sorted(need))
+        val m             = mapping(kept, r.child.schema.size)
+        identity(
+          ReachableOp(
+            child,
+            VExprs.remap(r.src, m),
+            VExprs.remap(r.dst, m),
+            r.seed,
+            r.maxDepth,
+            r.schema,
+            r.parallel
+          )
+        )
+
       case c: ConnectedComponentsOp =>
         val need = mutable.BitSet()
         VExprs.collectRefs(c.src, need)

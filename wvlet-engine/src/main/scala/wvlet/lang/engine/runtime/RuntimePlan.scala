@@ -381,6 +381,23 @@ enum RuntimePlan:
   )
 
   /**
+    * The walks of the directed graph of the `child` rows with non-NULL endpoints `src` → `dst` (of
+    * one type): one (start, node, depth) row per pair linked by a path of one or more edges, with
+    * the shortest path's length, up to `maxDepth`. `seed`, over the start column (`columns.head`),
+    * keeps the start nodes to walk from; with `parallel`, the searches run in parallel
+    * ([[wvlet.lang.engine.exec.ReachableOp]])
+    */
+  case Reach(
+      child: RuntimePlan,
+      src: BExpr,
+      dst: BExpr,
+      seed: Option[BExpr],
+      maxDepth: Option[Long],
+      parallel: Boolean,
+      columns: IndexedSeq[Column]
+  )
+
+  /**
     * Window functions over `child`: its columns, then one column per call (`columns`), computed
     * over the call's partition of the input rows
     */
@@ -441,6 +458,8 @@ enum RuntimePlan:
         child.output
       case Components(_, _, _, _, _, columns) =>
         columns
+      case Reach(_, _, _, _, _, _, columns) =>
+        columns
       case Window(child, _, columns) =>
         child.output ++ columns
       case u: Unnest =>
@@ -480,6 +499,8 @@ enum RuntimePlan:
       case Sample(child, _) =>
         Seq(child)
       case Components(child, _, _, _, _, _) =>
+        Seq(child)
+      case Reach(child, _, _, _, _, _, _) =>
         Seq(child)
       case Window(child, _, _) =>
         Seq(child)
@@ -525,6 +546,8 @@ enum RuntimePlan:
           s.copy(child = cs(0))
         case c: Components =>
           c.copy(child = cs(0))
+        case r: Reach =>
+          r.copy(child = cs(0))
         case w: Window =>
           w.copy(child = cs(0))
         case u: Unnest =>
@@ -623,6 +646,10 @@ enum RuntimePlan:
         s"Sample(${n} rows)"
       case Components(_, src, dst, _, _, _) =>
         s"ConnectedComponents(${src}, ${dst})"
+      case Reach(_, src, dst, seed, maxDepth, _, _) =>
+        val depth = maxDepth.map(d => s", max_depth=${d}").getOrElse("")
+        val start = seed.map(s => s", start: ${s}").getOrElse("")
+        s"Reachable(${src}, ${dst}${depth}${start})"
       case Window(_, calls, _) =>
         s"Window(${calls.mkString(", ")})"
       case Unnest(_, lists, _, outer, _) =>
