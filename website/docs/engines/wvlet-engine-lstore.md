@@ -443,7 +443,7 @@ call iceberg.system.register_table(schema_name => 'lstore', table_name => 'order
 
 Each refresh writes a new metadata file and deletes the one it replaces, so re-register the table (or point the catalog at the newest file) after the export moves.
 
-- An export without a version follows the table: each write to the table through wvlet rewrites it at the new version, in the same folder after the table is renamed. A `transaction` block or `wvlet build` refreshes it once, when it commits. One with a version stays there. Run `export_iceberg` again to move it.
+- An export without a version follows the table: each write to the table through wvlet, `reshape` / `alter table` and `rename table` included, rewrites it at the new version, in the same folder after the table is renamed. A `transaction` block or `wvlet build` refreshes it once, when it commits. One with a version stays there. Run `export_iceberg` again to move it.
 - Expiry keeps the files an export reads until the export is replaced or dropped, even after that version expires for wvlet queries.
 - Renamed, added, and dropped columns and widened ints read correctly in other engines too, since each data file records its columns' ids. The file statistics go with the export, so other engines also skip files a filter can't match.
 - Only types Iceberg has exactly can be exported: boolean, int, long, double, string, date, timestamp, timestamptz, and decimal. A table with another column type, or whose older files hold an int or long column since widened to double, is refused with an error naming the column. Rewrite the table first: `from orders save to orders`.
