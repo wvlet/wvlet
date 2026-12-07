@@ -248,6 +248,14 @@ class CdpBenchTest extends UniTest:
         // From epoch 5, c007 has merged into c003 and the partition is exact
         s.exactPartition shouldBe (e.epoch >= 5)
       }
+      // L2-uf unifies each epoch in one connected-components step, and agrees with L0 above
+      arms
+        .filter(_.strategy == CdpStrategy.L2UF)
+        .foreach { uf =>
+          text(uf.rows("""from cdp.main.unify_passes
+            |select epoch, pass
+            |order by epoch""".stripMargin)) shouldBe clock.map(e => Seq(e.epoch.toString, "1"))
+        }
       intents(ref) shouldBe readCsv("tiny/expected/intents.csv")._2
       recoveryIntents(ref) shouldBe readCsv("tiny/expected/recovery_intents.csv")._2
       audienceChanges(ref) shouldBe readCsv("tiny/expected/audience_changes.csv")._2
