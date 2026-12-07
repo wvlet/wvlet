@@ -20,14 +20,17 @@ import wvlet.lang.engine.vector.*
 private[engine] object CollectionArguments:
 
   /** The value of `arg` as a list. NULL stays null */
-  def list(name: String, arg: VExpr, v: Any): Seq[Any] =
+  def list(name: String, arg: VExpr, v: Any): Seq[Any] = list(name, arg.ptype, v)
+
+  /** The value of an argument of type `argType` as a list. NULL stays null */
+  def list(name: String, argType: PType, v: Any): Seq[Any] =
     v match
       case null =>
         null
       case s: Seq[?] =>
         s
       case _ =>
-        mismatch(name, "list", arg, v)
+        mismatch(name, "list", argType, v)
 
   /** The value of `arg` as a map. NULL stays null */
   def map(name: String, arg: VExpr, v: Any): Map[Any, Any] =
@@ -37,15 +40,15 @@ private[engine] object CollectionArguments:
       case m: Map[?, ?] =>
         m.asInstanceOf[Map[Any, Any]]
       case _ =>
-        mismatch(name, "map", arg, v)
+        mismatch(name, "map", arg.ptype, v)
 
-  private def mismatch(name: String, expected: String, arg: VExpr, v: Any): Nothing =
+  private def mismatch(name: String, expected: String, argType: PType, v: Any): Nothing =
     throw StatusCode
       .INVALID_ARGUMENT
-      .newException(s"${name} needs a ${expected}, but got a value of type ${typeName(arg, v)}")
+      .newException(s"${name} needs a ${expected}, but got a value of type ${typeName(argType, v)}")
 
-  private def typeName(arg: VExpr, v: Any): String =
-    (arg.ptype, v) match
+  private def typeName(argType: PType, v: Any): String =
+    (argType, v) match
       case (PType.AnyT, _: Seq[?]) =>
         "list"
       case (PType.AnyT, _: Map[?, ?]) =>

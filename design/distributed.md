@@ -13,6 +13,10 @@ The coordinator ships each task a serialized `RuntimePlan` fragment, never SQL t
 
 - The `RuntimePlan` nodes of one stage, with exchange sources and sinks as leaves and roots.
 - Expressions without closures: every `RowFn` / `KeyedFn` is a function name in a registry plus typed arguments. Constants carry their type (`Const.value: Any` alone does not round-trip).
+  - Each `RowFn` carries an `FnRef` (`expr/FnRef.scala`), outside its equality, hash, and `ExprId`: `Scalar(name, args, index)` replays `ScalarFunctions.lookup`, and `Named(entry, params)` makes the function from a `RowFns` entry. `FnRef.resolve` gives the same behavior, `KeyedFn` key, element type, and volatility.
+  - `Named` params are strings, numbers, booleans, `PType`, `Interval`, sequences of them, tuple-IN row values, and, for lambda entries (`expr/LambdaFns.scala`), the lambda body bound as a `VExpr`.
+  - `Opaque(kind)` marks a function no entry makes. The only kind is `dynamic_lambda`: a lambda over a list whose element type is unknown at plan time (a column's list) binds its body on first use per element type, so a fragment holding one stays on one node.
+  - Gate: `EngineFnRefRebindTest` runs spec/basic, TPC-H, TPC-DS, and lambda queries with every function re-made from its reference (`RebindAccelerator`, a test `PlanAccelerator`), and fails on an opaque kind outside its list, which only shrinks.
 - Source descriptors in place of live objects: a Parquet file with its row-group range, an Iceberg data file with its delete files and snapshot id, an L-Store table version with its files, an exchange input (stage, buckets, producer tasks). No `TableSource`, `SharedCTE`, or `ScanSplits` closure is serialized.
 - The settings that change results or plans: optimizer toggles, the session time zone, memory limits.
 

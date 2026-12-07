@@ -1426,90 +1426,46 @@ class Binder(
       val schema = Schema(lambda.args.zip(types).map((p, t) => Field(p.leafName, t)).toIndexedSeq)
       Binder(planner, BindScope(schema)).bind(lambda.body)
 
-    // The result type, the type of the result's elements, and the evaluator over one list and the initial value (null without one),
-    // for lists of the given element type
-    def compile(elemType: PType): (PType, PType, (Seq[Any], Any) => Any) =
+    // The result type, the registry entry, and its parameters after the common ones, for lists of
+    // the given element type
+    def compile(elemType: PType): (PType, String, Seq[Any]) =
       name match
-        case "list_filter" | "array_filter" | "filter" =>
-          val body = bodyOver(Seq(elemType))
-          (
-            PType.AnyT,
-            elemType,
-            (elems, _) =>
-              val mask = Kernels.trueMask(
-                body.eval(Batch(Array(Vec.fromValues(elemType, elems)), elems.size))
-              )
-              elems.indices.filter(mask(_)).map(elems).toList
-          )
         case _ if isReduce =>
           // The accumulator takes the common type of the seed (the initial value, or the first
           // element) and the body result
           val seedType = init.map(_.ptype).getOrElse(elemType)
           val accType  = PType.common(seedType, bodyOver(Seq(seedType, elemType)).ptype)
           val body     = bodyOver(Seq(accType, elemType))
-          def fold(seed: Any, rest: Seq[Any]): Any =
-            rest.foldLeft(seed) { (acc, x) =>
-              val row = Batch(
-                Array(Vec.fromValues(accType, Seq(acc)), Vec.fromValues(elemType, Seq(x))),
-                1
-              )
-              ValueOps.cast(body.eval(row).get(0), body.ptype, accType)
-            }
-          (
-            accType,
-            PType.AnyT,
-            (elems, initValue) =>
-              if init.isDefined then
-                fold(ValueOps.cast(initValue, seedType, accType), elems)
-              else if elems.isEmpty then
-                throw StatusCode.INVALID_ARGUMENT.newException(s"${name} of an empty list")
-              else
-                fold(ValueOps.cast(elems.head, elemType, accType), elems.tail)
-          )
+          (accType, "list_reduce_lambda", Seq(body, seedType, accType, elemType, init.isDefined))
         case _ =>
-          val body = bodyOver(Seq(elemType))
-          (
-            PType.AnyT,
-            body.ptype,
-            (elems, _) =>
-              val out = body.eval(Batch(Array(Vec.fromValues(elemType, elems)), elems.size))
-              (0 until elems.size).map(out.get).toList
-          )
+          (PType.AnyT, "list_lambda", Seq(bodyOver(Seq(elemType)), elemType))
 
-    def asList(v: Any): Seq[Any]   = CollectionArguments.list(name, list, v)
-    val inputs                     = list +: init.toSeq
-    val lambdaText                 = KeyedFn.textOf(lambda)
-    val isVolatile                 = Binder.callsVolatile(lambda.body)
-    def readsContext               = Binder.readsContext(lambda.body)
-    def initOf(a: Array[Any]): Any =
-      if init.isDefined then
-        a(1)
-      else
-        null
+    val inputs       = list +: init.toSeq
+    val lambdaText   = KeyedFn.textOf(lambda)
+    val isVolatile   = Binder.callsVolatile(lambda.body)
+    val readsContext = Binder.readsContext(lambda.body)
+    val common       = Seq(name, list.ptype, lambdaText, isVolatile, readsContext)
     listElementType(list) match
       case PType.AnyT if !list.isConstant && !list.isInstanceOf[Const] =>
-        val compiled = java.util.concurrent.ConcurrentHashMap[PType, (Seq[Any], Any) => Any]()
+        val compiled = java.util.concurrent.ConcurrentHashMap[PType, Array[Any] => Any]()
         RowFn(
           name,
           inputs,
           PType.AnyT,
           KeyedFn.ofLambda(lambdaText, isVolatile, readsContext = readsContext) { a =>
-            val elems = asList(a(0))
-            compiled.computeIfAbsent(elementTypeOf(elems), t => compile(t)._3)(elems, initOf(a))
+            val elems = CollectionArguments.list(name, list, a(0))
+            compiled.computeIfAbsent(
+              elementTypeOf(elems),
+              t =>
+                val (_, entry, params) = compile(t)
+                RowFns.resolve(entry, common ++ params)
+            )(a)
           },
-          ref = FnRef.Opaque("lambda")
+          ref = FnRef.Opaque("dynamic_lambda")
         )
       case elemType =>
-        val (ptype, elements, eval) = compile(elemType)
-        RowFn(
-          name,
-          inputs,
-          ptype,
-          KeyedFn.ofLambda(lambdaText, isVolatile, elements, readsContext)(a =>
-            eval(asList(a(0)), initOf(a))
-          ),
-          ref = FnRef.Opaque("lambda")
-        )
+        val (ptype, entry, params) = compile(elemType)
+        RowFns(name, inputs, ptype)(entry, (common ++ params)*)
     end match
 
   end bindLambdaCall
@@ -1528,71 +1484,53 @@ class Binder(
           error("zip_with expects two lists and a lambda", f)
     if lambda.args.size != 2 then
       error("zip_with expects a lambda with 2 parameter(s)", f)
-    val xs                                                                        = bind(xsArg)
-    val ys                                                                        = bind(ysArg)
-    def compile(xType: PType, yType: PType): (PType, (Seq[Any], Seq[Any]) => Any) =
+    val xs                                            = bind(xsArg)
+    val ys                                            = bind(ysArg)
+    def compile(xType: PType, yType: PType): Seq[Any] =
       val schema = Schema(
         IndexedSeq(Field(lambda.args(0).leafName, xType), Field(lambda.args(1).leafName, yType))
       )
-      val body                                = Binder(planner, BindScope(schema)).bind(lambda.body)
-      def eval(a: Seq[Any], b: Seq[Any]): Any =
-        val n   = a.size max b.size
-        val out = body.eval(
-          Batch(
-            Array(Vec.fromValues(xType, a.padTo(n, null)), Vec.fromValues(yType, b.padTo(n, null))),
-            n
-          )
-        )
-        (0 until n).map(out.get).toList
-      (body.ptype, eval)
+      Seq(Binder(planner, BindScope(schema)).bind(lambda.body), xType, yType)
 
-    def asList(x: VExpr, v: Any): Seq[Any]     = CollectionArguments.list("zip_with", x, v)
-    val lambdaText                             = KeyedFn.textOf(lambda)
-    val isVolatile                             = Binder.callsVolatile(lambda.body)
-    def readsContext                           = Binder.readsContext(lambda.body)
-    val xStatic                                = listElementType(xs)
-    val yStatic                                = listElementType(ys)
+    val lambdaText   = KeyedFn.textOf(lambda)
+    val isVolatile   = Binder.callsVolatile(lambda.body)
+    val readsContext = Binder.readsContext(lambda.body)
+    val common       = Seq(xs.ptype, ys.ptype, lambdaText, isVolatile, readsContext)
+    val xStatic      = listElementType(xs)
+    val yStatic      = listElementType(ys)
     def isDynamic(e: VExpr, t: PType): Boolean =
       t == PType.AnyT && !e.isConstant && !e.isInstanceOf[Const]
     val xDynamic = isDynamic(xs, xStatic)
     val yDynamic = isDynamic(ys, yStatic)
     if xDynamic || yDynamic then
-      val compiled = java
-        .util
-        .concurrent
-        .ConcurrentHashMap[(PType, PType), (Seq[Any], Seq[Any]) => Any]()
+      val compiled = java.util.concurrent.ConcurrentHashMap[(PType, PType), Array[Any] => Any]()
       RowFn(
         "zip_with",
         Seq(xs, ys),
         PType.AnyT,
         KeyedFn.ofLambda(lambdaText, isVolatile, readsContext = readsContext) { a =>
-          val l1    = asList(xs, a(0))
-          val l2    = asList(ys, a(1))
           val types = (
             if xDynamic then
-              elementTypeOf(l1)
+              elementTypeOf(CollectionArguments.list("zip_with", xs, a(0)))
             else
               xStatic
             ,
             if yDynamic then
-              elementTypeOf(l2)
+              elementTypeOf(CollectionArguments.list("zip_with", ys, a(1)))
             else
               yStatic
           )
-          compiled.computeIfAbsent(types, t => compile(t._1, t._2)._2)(l1, l2)
+          compiled.computeIfAbsent(
+            types,
+            t => RowFns.resolve("zip_with_lambda", common ++ compile(t._1, t._2))
+          )(a)
         },
-        ref = FnRef.Opaque("lambda")
+        ref = FnRef.Opaque("dynamic_lambda")
       )
     else
-      val (elements, eval) = compile(xStatic, yStatic)
-      RowFn(
-        "zip_with",
-        Seq(xs, ys),
-        PType.AnyT,
-        KeyedFn.ofLambda(lambdaText, isVolatile, elements, readsContext)(a =>
-          eval(asList(xs, a(0)), asList(ys, a(1)))
-        ),
-        ref = FnRef.Opaque("lambda")
+      RowFns("zip_with", Seq(xs, ys), PType.AnyT)(
+        "zip_with_lambda",
+        (common ++ compile(xStatic, yStatic))*
       )
     end if
 
