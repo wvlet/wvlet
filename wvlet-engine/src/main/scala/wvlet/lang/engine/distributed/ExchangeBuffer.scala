@@ -295,7 +295,8 @@ final class ExchangeBuffer(
   def fetch(consumer: String, bucket: Int, token: Long, maxBytes: Long): FetchResult =
     val bk    = state(bucket)
     val found = synchronized {
-      if token > bk.produced then
+      // A consumer that switched from another attempt may be ahead of this one: it waits
+      if token > bk.produced && finishedAll then
         throw StatusCode
           .UNEXPECTED_STATE
           .newException(s"Fetching ${task.pageKey(bucket, token)} beyond ${bk.produced} pages")

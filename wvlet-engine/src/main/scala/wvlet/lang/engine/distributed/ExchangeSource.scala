@@ -57,8 +57,9 @@ trait ExchangeProducers:
   * Each stream keeps `next`, the seq it needs: a page with seq == next is accepted, one below is a
   * duplicate (a retry, a replay, or another attempt) and skipped, and one above is a gap, so the
   * reader fetches again from `next`. On an unknown attempt it asks `producers` for another fetcher
-  * and keeps `next`, which relies on replayable producers (Determinism). `idle` runs when a live
-  * producer has no page ready yet.
+  * and keeps `next`, which relies on replayable producers (Determinism). A reader that stops early
+  * calls [[close]] for the final acknowledgements. `idle` runs when a live producer has no page
+  * ready yet.
   */
 final class ExchangeReader(
     schema: Schema,
@@ -66,7 +67,7 @@ final class ExchangeReader(
     buckets: IndexedSeq[Int],
     producers: ExchangeProducers,
     maxBytes: Long = ExchangeReader.DefaultFetchBytes,
-    idle: () => Unit = () => ()
+    idle: () => Unit
 ):
   private val streams =
     for
@@ -99,6 +100,23 @@ final class ExchangeReader(
       else
         fetchMore()
     out
+
+  /** Send the final acknowledgement to every producer task not read to the end */
+  def close(): Unit =
+    if current < streams.length then
+      if fetcher != null then
+        fetcher.done()
+      streams
+        .drop(current)
+        .map(_._1)
+        .distinct
+        .foreach { t =>
+          if fetcher == null || t != streams(current)._1 then
+            producers.fetcher(t).done()
+        }
+      current = streams.length
+      fetcher = null
+      pending = Iterator.empty
 
   /** All rows, page by page */
   def batches: Iterator[Batch] = Iterator.continually(nextBatch()).takeWhile(_.isDefined).map(_.get)
@@ -165,7 +183,8 @@ object ExchangeReader:
 
 /**
   * A consumer task's input from an exchange: the rows of `buckets` from every producer task in
-  * `tasks`, read by an [[ExchangeReader]] per scan
+  * `tasks`, read by an [[ExchangeReader]] per scan. A consumer task scans it once: under `none` the
+  * scan's final acknowledgements release the pages, and a second scan fails as *gone*
   */
 final class ExchangeSource(
     val name: String,
@@ -174,7 +193,7 @@ final class ExchangeSource(
     buckets: IndexedSeq[Int],
     producers: ExchangeProducers,
     maxBytes: Long = ExchangeReader.DefaultFetchBytes,
-    idle: () => Unit = () => ()
+    idle: () => Unit
 ) extends TableSource:
   def scan(spec: ScanSpec): Iterator[Batch] =
     val reader = ExchangeReader(schema, tasks, buckets, producers, maxBytes, idle)

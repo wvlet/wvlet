@@ -65,6 +65,8 @@ class ExchangeSourceTest extends UniTest:
       case other =>
         fail(s"Expected pages, got ${other}")
 
+  private val noIdle: () => Unit = () => ()
+
   private def producersOf(f: ProducerTask => PageFetcher): ExchangeProducers = t => f(t)
 
   test("should read the buckets of every producer task, in task, bucket, and seq order") {
@@ -77,7 +79,8 @@ class ExchangeSourceTest extends UniTest:
       tasks,
       IndexedSeq(1, 3),
       producersOf(t => PageFetcher.of(buffers(t), "c")),
-      maxBytes = 1
+      maxBytes = 1,
+      idle = noIdle
     )
     keysOf(source.scan(ScanSpec())) shouldBe want
     // The final acks released what the consumer read
@@ -92,7 +95,8 @@ class ExchangeSourceTest extends UniTest:
       schema,
       IndexedSeq(task),
       IndexedSeq(0),
-      _ => PageFetcher.of(buf, "c")
+      _ => PageFetcher.of(buf, "c"),
+      idle = noIdle
     )
     val rows =
       source
@@ -139,7 +143,8 @@ class ExchangeSourceTest extends UniTest:
                   FetchResult.UnknownAttempt
                 else
                   live.fetch("c", bucket, token, 1L)
-        )
+        ),
+        idle = noIdle
       )
       keysOf(reader.batches) shouldBe want(b)
     }
@@ -162,7 +167,13 @@ class ExchangeSourceTest extends UniTest:
           case other =>
             other
     (0 until 4).foreach { b =>
-      val reader = ExchangeReader(schema, IndexedSeq(task), IndexedSeq(b), _ => flaky)
+      val reader = ExchangeReader(
+        schema,
+        IndexedSeq(task),
+        IndexedSeq(b),
+        _ => flaky,
+        idle = noIdle
+      )
       keysOf(reader.batches) shouldBe expected(attempts(0), b)
     }
   }
@@ -185,7 +196,13 @@ class ExchangeSourceTest extends UniTest:
             buf.fetch("c", bucket, token + 1, 1L)
           case _ =>
             buf.fetch("c", bucket, token, Long.MaxValue)
-    val reader = ExchangeReader(schema, IndexedSeq(task), IndexedSeq(0), _ => fetcher)
+    val reader = ExchangeReader(
+      schema,
+      IndexedSeq(task),
+      IndexedSeq(0),
+      _ => fetcher,
+      idle = noIdle
+    )
     keysOf(reader.batches) shouldBe expected(buf, 0)
     reader.duplicates shouldBe 1L
     reader.gaps shouldBe 1L
@@ -196,8 +213,13 @@ class ExchangeSourceTest extends UniTest:
     val buf  = produce(task, 100, readers = Set("a"))
     buf.ack("a", 0, 2L)
     val gone = intercept[WvletLangException] {
-      ExchangeReader(schema, IndexedSeq(task), IndexedSeq(0), _ => PageFetcher.of(buf, "b"))
-        .nextBatch()
+      ExchangeReader(
+        schema,
+        IndexedSeq(task),
+        IndexedSeq(0),
+        _ => PageFetcher.of(buf, "b"),
+        idle = noIdle
+      ).nextBatch()
     }
     gone.statusCode shouldBe StatusCode.QUERY_EXECUTION_FAILURE
     val other = intercept[WvletLangException] {
@@ -205,10 +227,61 @@ class ExchangeSourceTest extends UniTest:
         schema,
         IndexedSeq(task),
         IndexedSeq(1),
-        _ => (_, t, m) => buf.fetch("c", 2, t, m)
+        _ => (_, t, m) => buf.fetch("c", 2, t, m),
+        idle = noIdle
       ).nextBatch()
     }
     other.statusCode shouldBe StatusCode.CORRUPTED_EXCHANGE_PAGE
+  }
+
+  test("should wait for a replacement attempt that is behind, keeping next") {
+    val task  = ProducerTask("q", 6, 0)
+    val first = produce(task, 100)
+    // A retry that has produced nothing yet, then produces everything while the reader waits
+    val retry  = ExchangeBuffer(task, 4, ExchangeDurability.None, null, Long.MaxValue, 0L)
+    var calls  = 0
+    var idles  = 0
+    val reader = ExchangeReader(
+      schema,
+      IndexedSeq(task),
+      IndexedSeq(0),
+      _ =>
+        calls += 1
+        if calls == 1 then
+          (b, t, m) =>
+            if t >= 2 then
+              FetchResult.UnknownAttempt
+            else
+              first.fetch("c", b, t, 1L)
+        else
+          PageFetcher.of(retry, "c")
+      ,
+      idle =
+        () =>
+          idles += 1
+          if idles == 3 then
+            val sink = ExchangeSink(schema, part, retry, pageRows = 7)
+            (0L until 100L).grouped(25).foreach(keys => sink.add(batch(keys)))
+            sink.finish()
+    )
+    keysOf(reader.batches) shouldBe expected(first, 0)
+    idles shouldBe 3
+  }
+
+  test("should send the final acks when a reader stops early") {
+    val tasks   = IndexedSeq(ProducerTask("q", 7, 0), ProducerTask("q", 7, 1))
+    val buffers = tasks.map(t => t -> produce(t, 100, readers = Set("c"))).toMap
+    val reader  = ExchangeReader(
+      schema,
+      tasks,
+      IndexedSeq(0, 1),
+      t => PageFetcher.of(buffers(t), "c"),
+      idle = noIdle
+    )
+    reader.nextBatch().isDefined shouldBe true
+    reader.close()
+    reader.nextBatch() shouldBe None
+    buffers.values.foreach(_.memoryBytes shouldBe 0L)
   }
 
 end ExchangeSourceTest
