@@ -27,7 +27,8 @@ import java.nio.ByteBuffer
   * bytes. A column's strings are Latin-1 bytes when those read back as the same strings
   * (`latin1_spill_strings`), else UTF-16 chars, which keep any String exactly. The column types
   * come from the schema on read. Intervals are a presence byte and 16 bytes each. Lists, maps, and
-  * structs (`AnyT`) are not spillable ([[spillable]]).
+  * structs (`AnyT`) are their [[SpillValues]] bytes: exchange pages carry them, while operators
+  * still don't spill them ([[spillable]]).
   */
 object SpillBlocks:
   private final val TBool    = 0
@@ -42,8 +43,9 @@ object SpillBlocks:
   private final val TStrLatin1     = 8
   private final val TEntriesLatin1 = 9
   private final val TInterval      = 10
+  private final val TAny           = 11
 
-  /** Whether batches of `schema` can be written as blocks */
+  /** Whether operators spill batches of `schema` ([[encode]] takes any schema) */
   def spillable(schema: Schema): Boolean = schema.types.forall(_ != PType.AnyT)
 
   /**
@@ -52,13 +54,16 @@ object SpillBlocks:
     */
   def encode(b: Batch, latin1Strings: Boolean = true): Array[Byte] =
     val cols = b.columns.map(dedup)
-    // The Latin-1 bytes of each column's strings, or null for UTF-16 and other columns
-    val latin1 = cols.map(v =>
-      if latin1Strings then
-        latin1Of(v)
-      else
-        null
-    )
+    // The Latin-1 bytes of each column's strings, the values of an any column, or null
+    val latin1 = cols.map {
+      case o: ObjVec if o.ptype == PType.AnyT =>
+        SpillValues.encode(o.size, o.get)
+      case v =>
+        if latin1Strings then
+          latin1Of(v)
+        else
+          null
+    }
     var bytes = 8L
     var i     = 0
     while i < cols.length do
@@ -75,8 +80,11 @@ object SpillBlocks:
     buf.array()
 
   /** The batch of `schema` written as `bytes` by [[encode]] */
-  def decode(schema: Schema, bytes: Array[Byte]): Batch =
-    val buf = ByteBuffer.wrap(bytes)
+  def decode(schema: Schema, bytes: Array[Byte]): Batch = decode(schema, bytes, 0, bytes.length)
+
+  /** The batch of `schema` written by [[encode]] as the `length` bytes of `bytes` from `offset` */
+  def decode(schema: Schema, bytes: Array[Byte], offset: Int, length: Int): Batch =
+    val buf = ByteBuffer.wrap(bytes, offset, length)
     val n   = buf.getInt()
     val nc  = buf.getInt()
     require(nc == schema.size, s"A spill block of ${nc} columns read as ${schema.size}")
@@ -179,6 +187,8 @@ object SpillBlocks:
           0L
         case o: ObjVec if o.ptype == PType.IntervalT =>
           17L * n
+        case o: ObjVec if o.ptype == PType.AnyT =>
+          4L + latin1.length
         case o: ObjVec =>
           var total = 0L
           var i     = 0
@@ -244,6 +254,8 @@ object SpillBlocks:
           TNull
         case o: ObjVec if o.ptype == PType.IntervalT =>
           TInterval
+        case o: ObjVec if o.ptype == PType.AnyT =>
+          TAny
         case _: ObjVec =>
           TBigDec
     buf.put(tag.toByte)
@@ -289,7 +301,10 @@ object SpillBlocks:
         skip(buf, 4L * s.size)
       case s: StrVec =>
         putStrings(buf, s.values, s.size, latin1)
-      case o: ObjVec if o.ptype == PType.Null      =>
+      case o: ObjVec if o.ptype == PType.Null =>
+      case o: ObjVec if o.ptype == PType.AnyT =>
+        buf.putInt(latin1.length)
+        buf.put(latin1)
       case o: ObjVec if o.ptype == PType.IntervalT =>
         var i = 0
         while i < o.size do
@@ -451,6 +466,10 @@ object SpillBlocks:
             a(i) = Interval(months, days, micros)
           i += 1
         ObjVec(t, a, nulls)
+      case TAny =>
+        val bytes = new Array[Byte](buf.getInt())
+        buf.get(bytes)
+        ObjVec(t, SpillValues.decode(bytes, n), nulls)
       case TBigDec =>
         val a = new Array[AnyRef](n)
         var i = 0

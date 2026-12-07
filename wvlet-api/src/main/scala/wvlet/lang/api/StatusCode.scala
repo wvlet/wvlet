@@ -100,6 +100,9 @@ enum StatusCode(statusType: StatusType):
   case CORRUPTED_LOG_RECORD extends StatusCode(StatusType.InternalError)
   // A data file that a catalog names is missing, or its size or checksum differs from its entry
   case CORRUPTED_DATA_FILE extends StatusCode(StatusType.InternalError)
+  // An exchange page between distributed tasks failed its checksum, is truncated, or has another
+  // codec version
+  case CORRUPTED_EXCHANGE_PAGE extends StatusCode(StatusType.InternalError)
 
   case RESOURCE_EXHAUSTED extends StatusCode(StatusType.ResourceExhausted)
 
