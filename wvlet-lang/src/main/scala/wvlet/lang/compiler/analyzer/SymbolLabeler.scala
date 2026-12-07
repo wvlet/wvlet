@@ -107,6 +107,9 @@ object SymbolLabeler extends Phase("symbol-labeler"):
         case p: PartialQueryDef =>
           registerPartialQueryDef(p)(using ctx)
           ctx
+        case e: ExtendDef =>
+          TypeClasses.register(e)(using ctx)
+          ctx
         case v: ValDef =>
           val sym = Symbol(ctx.global.newSymbolId, v.span)
           // For table value constants (val t(id, name) = [[...]]), the declared schema has no

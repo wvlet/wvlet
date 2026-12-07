@@ -111,4 +111,21 @@ class EngineIntervalOperatorsTest extends UniTest:
         || agg _.count as ranges, intervals.sum as items""".stripMargin)
   }
 
+  test("should take the columns of a mapping") {
+    val shipping =
+      """extend shipping as interval[date] = {
+                     |  def interval_start = l_shipdate
+                     |  def interval_end = l_receiptdate
+                     |}
+                     |""".stripMargin
+    check(s"""${shipping}from lineitem
+             |cast as shipping
+             |interval_depth
+             |agg depth.max as peak, _.count as boundaries""".stripMargin)
+    check(s"""${shipping.replace("shipping", "lineitem")}from lineitem
+             |where l_shipmode = 'AIR'
+             |interval_merge
+             |agg _.count as ranges, intervals.sum as items""".stripMargin)
+  }
+
 end EngineIntervalOperatorsTest

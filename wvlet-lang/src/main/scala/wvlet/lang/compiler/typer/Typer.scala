@@ -34,6 +34,8 @@ import wvlet.lang.compiler.analyzer.AggregationResolver
 import wvlet.lang.compiler.analyzer.FunctionInliner
 import wvlet.lang.compiler.analyzer.RelationRefResolver
 import wvlet.lang.compiler.analyzer.TableBindings
+import wvlet.lang.compiler.analyzer.TypeClasses
+import wvlet.lang.compiler.TypeClassMapping
 import wvlet.lang.compiler.transform.FlowParams
 import wvlet.lang.model.expr.ArithmeticBinaryExpr
 import wvlet.lang.model.expr.ConditionalExpression
@@ -894,6 +896,41 @@ object Typer extends Phase("typer") with LogSupport:
       RemoteAccess.checkReference(f.filePath)
       // Data files (json/jsonl/csv/tsv/parquet, optionally compressed); other paths stay as-is
       RelationRefResolver.resolveDataFileRef(f).getOrElse(f)
+    case c: CastAs =>
+      val mappings = TypeClasses.mappingsNamed(c.target)
+      if mappings.isEmpty then
+        throw StatusCode
+          .TYPE_CLASS_MAPPING_NOT_FOUND
+          .newException(
+            s"No mapping named ${c.target.fullName}: define one with " +
+              s"extend ${c.target.fullName} as <type class>[A] = { ... }",
+            c.sourceLocation
+          )
+      mappings.foreach(checkMapping(_, c.child, "cast as"))
+      c
+    case p: PartialQueryApply if p.args.isEmpty && isTypeClassOperator(p) =>
+      val name = p.partialQueryRef.leafName
+      val tc   = TypeClasses.ofOperator(name).get
+      val m    = TypeClasses
+        .mappingOf(p.child, tc)
+        .getOrElse {
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(
+              s"${name} takes ${tc.members.length} columns, " +
+                s"${name}(${tc.members.mkString(", ")}), or rows with an ${tc.name} mapping: " +
+                s"extend X as ${tc.name}[A] = { ${tc
+                    .members
+                    .map(m => s"def ${m} = ...")
+                    .mkString("; ")} }, " + s"where X is the table, or cast as X before ${name}",
+              p.sourceLocation
+            )
+        }
+      checkMapping(m, p.child, name)
+      val args = tc
+        .members
+        .map(member => m.definition.defs.find(_.name.name == member).flatMap(_.expr).get)
+      prepareRelation(FunctionInliner.resolvePartialQuery(p.copy(args = args)))
     case p: PartialQueryApply =>
       // The inlined body is spliced above the already-resolved child and is not revisited by
       // the enclosing bottom-up traversal, so resolve and type the body recursively
@@ -908,6 +945,35 @@ object Typer extends Phase("typer") with LogSupport:
       }
 
   end structuralResolutionRule
+
+  /** A call of a built-in operator that can take its columns from a type-class mapping */
+  private def isTypeClassOperator(p: PartialQueryApply)(using ctx: Context): Boolean =
+    val name = p.partialQueryRef.leafName
+    TypeClasses.ofOperator(name).isDefined && !FunctionInliner.isDefinedInScope(name)
+
+  private def checkMapping(m: TypeClassMapping, input: Relation, at: String)(using
+      ctx: Context
+  ): Unit =
+    val inputType = input.relationType
+    TypeClasses.check(m, inputType, at) { e =>
+      typeExpression(e)(using ctx.withInputType(inputType))
+    }
+
+  /**
+    * Remove `cast as X` nodes once the operators that take their columns from X are inlined: the
+    * cast changes no rows, so SQL generation and the engine never see it
+    */
+  private def removeCasts(plan: LogicalPlan): LogicalPlan =
+    var hasCast = false
+    plan.traverse { case _: CastAs =>
+      hasCast = true
+    }
+    if hasCast then
+      plan.transformUp { case c: CastAs =>
+        c.child
+      }
+    else
+      plan
 
   // Namespace references (schema/connector names in `use`) carry no value type; NullType marks
   // them resolved for typing-coverage purposes
@@ -1047,7 +1113,7 @@ object Typer extends Phase("typer") with LogSupport:
   private def typeStatements(statements: List[LogicalPlan], startCtx: Context): List[LogicalPlan] =
     var currentCtx = startCtx
     statements.map { stmt =>
-      val typedStmt = typePlan(stmt)(using currentCtx)
+      val typedStmt = removeCasts(typePlan(stmt)(using currentCtx))
       // Update context for imports
       currentCtx = updateContextForStatement(typedStmt, currentCtx)
       // Point the symbol to the typed tree so later references (e.g. ModelScan) see it

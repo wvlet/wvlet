@@ -185,6 +185,28 @@ test _.rows should be [[1, 9, 3], [11, 12, 1]]
 - Both run on every engine and over the whole input; filter to one group (e.g. one account) first for per-group results.
 - A partial query of your own with the same name takes precedence.
 
+### Name the columns once
+
+`extend X as interval[A]` or `extend X as edge[A]` maps rows to the columns these operators take, so they need no arguments. Rows get the mapping from a table, model, or `val` table named X, or from `cast as X`, which holds until `select`, `join`, or `agg`.
+
+```wvlet run
+extend job_run as interval[long] = {
+  def interval_start = created_at
+  def interval_end = created_at + elapsed
+}
+
+val runs(created_at, elapsed) = [[1, 4], [3, 4], [9, 1]]
+
+from runs
+cast as job_run
+interval_merge
+| order by start_at
+test _.rows should be [[1, 7, 2], [9, 10, 1]]
+```
+
+- `edge[A]` has `edge_src` and `edge_dst` for `connected_components`; `interval[A]` has `interval_start` and `interval_end`, and `A` must be orderable.
+- Each def must use the rows' columns and have type `A`; explicit arguments still work.
+
 ## Subqueries and named queries
 
 ```wvlet run

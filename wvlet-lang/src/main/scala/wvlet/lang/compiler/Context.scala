@@ -26,6 +26,7 @@ import wvlet.lang.compiler.typer.TyperState
 import wvlet.lang.model.RelationType
 import wvlet.lang.model.Type
 import wvlet.lang.model.expr.NameExpr
+import wvlet.lang.model.plan.ExtendDef
 import wvlet.lang.model.plan.Import
 import wvlet.uni.log.LogSupport
 
@@ -40,6 +41,9 @@ import scala.jdk.CollectionConverters.*
   * @param sourceFolders
   * @param workingFolder
   */
+/** An `extend` mapping and the compilation unit that defines it */
+case class TypeClassMapping(definition: ExtendDef, unit: CompilationUnit)
+
 case class GlobalContext(compilerOptions: CompilerOptions):
   // Used for specifying a context file to lookup queries, types, and models
   private var contextUnit: Option[CompilationUnit] = None
@@ -96,6 +100,10 @@ case class GlobalContext(compilerOptions: CompilerOptions):
   // recorded by SymbolLabeler. A non-empty set means an imported static catalog is active for
   // those locations, so DDL statements can warn on targets the snapshot does not know (#1999)
   val declaredTableBindings = scala.collection.mutable.Set.empty[(String, String)]
+
+  // `extend <name> as <type class>[A] = {...}` mappings, keyed by (lower-cased name, type class),
+  // with the unit that defines each, recorded by SymbolLabeler
+  val typeClassMappings = scala.collection.mutable.Map.empty[(String, String), TypeClassMapping]
 
   // Schemas inferred for `from '<file>'` references, validated by file mtime, so interactive
   // recompiles (LSP, REPL) do not re-open DuckDB or re-parse JSON for unchanged files

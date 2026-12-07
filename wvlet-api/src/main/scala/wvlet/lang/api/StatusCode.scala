@@ -48,6 +48,8 @@ enum StatusCode(statusType: StatusType):
   case STAGE_NOT_FOUND         extends StatusCode(StatusType.UserError)
   case FLOW_NOT_FOUND          extends StatusCode(StatusType.UserError)
   case MODEL_NOT_FOUND         extends StatusCode(StatusType.UserError)
+  // No `extend <name> as <type class>[A]` statement for a `cast as <name>`
+  case TYPE_CLASS_MAPPING_NOT_FOUND extends StatusCode(StatusType.UserError)
   // A function the target engine does not bind (e.g. a DuckDB-only function on the wvlet engine)
   case FUNCTION_NOT_FOUND                extends StatusCode(StatusType.UserError)
   case INVALID_MODEL_CONFIG              extends StatusCode(StatusType.UserError)

@@ -670,6 +670,10 @@ object FunctionInliner extends ContextLogSupport:
     end match
   end inlineFunctionApply
 
+  /** True if a definition of this name is in scope, which shadows a built-in operator */
+  def isDefinedInScope(name: String)(using context: Context): Boolean =
+    lookupType(Name.termName(name), context).isDefined
+
   /**
     * Inline the body of the partial query referenced by the given PartialQueryApply.
     * `activeQueries` tracks the partial-query symbols currently being inlined (innermost first) so

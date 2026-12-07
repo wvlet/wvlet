@@ -1070,6 +1070,15 @@ case class ConnectedComponents(child: Relation, src: Expression, dst: Expression
     child.relationType
   )
 
+/**
+  * `cast as X`: gives the input rows the type-class mapping X of an `extend X as ...` statement, so
+  * an operator such as `connected_components` can take its columns from X. The Typer checks the
+  * mapping against the input and removes this node; it never reaches SQL generation.
+  */
+case class CastAs(child: Relation, target: NameExpr, span: Span) extends UnaryRelation:
+  override def toString                   = s"CastAs[${target.fullName}](${child})"
+  override def relationType: RelationType = child.relationType
+
 object ConnectedComponents:
   /** The name of the operator, which a partial query of the same name shadows */
   val name: String            = "connected_components"
