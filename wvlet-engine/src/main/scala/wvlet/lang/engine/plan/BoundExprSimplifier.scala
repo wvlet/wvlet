@@ -31,6 +31,8 @@ import java.math.BigDecimal as JBigDecimal
   *     expression with literals compares the expression itself, with the literals converted to its
   *     type, when every literal converts exactly. With `round_unwrapped_literals`, a cast that only
   *     adds fraction digits also unwraps, with an inexact literal rounded ([[rounded]]).
+  *   - `unwrap_date_casts` ([[unwrapDateCompare]]): a date cast to a timestamp compared with a
+  *     timestamp literal compares the date with a date literal.
   */
 object BoundExprSimplifier:
 

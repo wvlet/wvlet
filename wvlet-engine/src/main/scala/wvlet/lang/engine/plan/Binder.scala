@@ -1236,23 +1236,21 @@ class Binder(
         divide
       )
 
+  /** The type of `base + interval`, as in DuckDB: a date or a string is added as a timestamp */
+  private def intervalBaseType(t: PType): PType =
+    t match
+      case PType.Date | PType.Str =>
+        PType.Timestamp
+      case other =>
+        other
+
   private def addInterval(base: VExpr, iv: Interval): VExpr =
-    val t =
-      base.ptype match
-        case PType.Date | PType.Str =>
-          PType.Timestamp
-        case other =>
-          other
+    val t = intervalBaseType(base.ptype)
     RowFns("add_interval", Seq(castTo(base, t)), t)("add_interval", iv)
 
   /** base +- an interval computed per row */
   private def addDynamicInterval(base: VExpr, interval: VExpr, negate: Boolean): VExpr =
-    val t =
-      base.ptype match
-        case PType.Date | PType.Str =>
-          PType.Timestamp
-        case other =>
-          other
+    val t = intervalBaseType(base.ptype)
     val b = castTo(base, t)
     RowFns("add_interval", Seq(b, interval), t)("add_dynamic_interval", negate)
 

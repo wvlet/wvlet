@@ -526,7 +526,7 @@ class EngineOptimizerToggleTest extends UniTest:
       "Changes how connected_components computes; no TPC-H or TPC-DS query has one",
     // EngineBoundExprSimplifierTest checks its scan filters and rows
     Optimization.UnwrapDateCasts ->
-      "TPC-H and TPC-DS compare dates with date literals, not a date plus an interval"
+      "The golden-plan TPC-H and TPC-DS queries compare dates with date literals"
   )
 
   /**
