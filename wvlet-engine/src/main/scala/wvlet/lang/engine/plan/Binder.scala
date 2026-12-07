@@ -498,7 +498,7 @@ object Binder:
 
   def intervalOf(i: IntervalLiteral): Interval =
     val raw = i.value.trim
-    val v =
+    val v   =
       raw.toDoubleOption match
         case Some(n) =>
           intervalOf(i.startField.name, n)
