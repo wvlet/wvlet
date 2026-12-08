@@ -109,6 +109,9 @@ final class ExchangeBuffer(
   /** Pages of `bucket` held in the spool, in seq order */
   def spooledSeqs(bucket: Int): Seq[Long] = synchronized(state(bucket).spooled.keys.toSeq.sorted)
 
+  /** Pages of `bucket` below this seq were released by acks (`none` only; 0 otherwise) */
+  def released(bucket: Int): Long = synchronized(state(bucket).released)
+
   /** Add the rows of `b` as the next page of `bucket` */
   def add(bucket: Int, b: Batch): Unit =
     require(!finishedAll, "Adding a page after the producer finished")

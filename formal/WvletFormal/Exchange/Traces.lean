@@ -5,7 +5,8 @@ Conformance traces of the exchange protocol and bucket re-planning, exported as 
 test can replay them. Pages carry their seq as content (deterministic output).
 
 - `walks`: pseudo-random event sequences per durability level, plus scripted runs (attempt
-  switches, losses under each level, stale fetches, duplicate commits). After each event: the
+  switches, losses under each level, stale fetches, duplicate commits, memory overflow that
+  moves the oldest page out, pages produced below the acked token). After each event: the
   response, and the whole state (attempts, the consumer's token and pages, marker, failure).
 - `replans`: pseudo-random reads, moves, and re-plans of a stage over 4 buckets and 3 consumers,
   with whether each was accepted and the state after it.
@@ -111,6 +112,12 @@ def scripted : List String :=
           .produce 1, .fetch 1 2, .produce 1, .fetch 1 2, .commit 1, .commit 0],
       traceJson s!"spill-tiers-{l.name}" (walkConfig l)
         [.start, .produce 0, .produce 0, .produce 0, .spill 0, .fetch 0 0, .fetch 0 2, .fetch 0 0],
+      traceJson s!"spill-oldest-{l.name}" ⟨l, 5, 2, 2⟩
+        [.start, .produce 0, .produce 0, .produce 0, .produce 0, .fetch 0 0, .fetch 0 2,
+          .produce 0, .spill 0, .fetch 0 4, .fetch 0 2],
+      traceJson s!"ack-ahead-{l.name}" ⟨l, 3, 2, 2⟩
+        [.start, .start, .produce 1, .produce 1, .fetch 1 0, .fetch 0 2, .produce 0, .produce 0,
+          .produce 0, .fetch 0 1, .fetch 0 2],
       traceJson s!"speculative-commit-{l.name}" (walkConfig l)
         [.start, .start, .produce 0, .produce 1, .produce 1, .produce 0, .produce 1, .produce 0,
           .commit 1, .commit 0, .fetch 0 0, .fetch 1 2, .lose 1, .fetch 1 0] ]
