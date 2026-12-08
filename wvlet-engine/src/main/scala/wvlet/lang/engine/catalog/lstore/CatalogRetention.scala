@@ -186,6 +186,33 @@ object RetentionRecord:
 
   def path(n: Long): String = f"${folder}${n}%020d.json"
 
+  /**
+    * The hint naming the number of a record a writer put, so readers find the latest without
+    * listing. It is outside `retention/`, so no listing of the records sees it
+    */
+  val hintPath = "retention-latest"
+
+  /** The record number `retention-latest` names, or None when it is missing or unreadable */
+  def hint(storage: LogStorage): Option[Long] = LogStorage
+    .readNumber(storage, hintPath)
+    .filter(_ > 0)
+
+  // A plain put, so racing writers may leave an older number: readers read on from it
+  private def putHint(storage: LogStorage, n: Long): Unit =
+    try
+      LogStorage.putNumber(storage, hintPath, n)
+    catch
+      case _: java.io.IOException =>
+      // Readers that find no usable hint list `retention/`
+
+  /**
+    * Puts record 1 with the default policy and no floors, and the hint naming it, at a database's
+    * creation, so its readers never list `retention/`
+    */
+  def create(storage: LogStorage): Unit =
+    if storage.putOwnIfAbsent(path(1), RetentionRecord().encode) then
+      putHint(storage, 1)
+
   private def numberOf(path: String): Option[Long] =
     path.stripPrefix(folder).stripSuffix(".json").toLongOption
 
@@ -200,7 +227,9 @@ object RetentionRecord:
   ): (Long, RetentionRecord) =
     known match
       case None =>
-        probe(storage, listed(storage))
+        // Records from the hinted one are dense, since each is put at the number after the latest
+        val hinted = hint(storage).flatMap(n => storage.read(path(n)).map(b => (n, decode(b))))
+        probe(storage, hinted.getOrElse(listed(storage)))
       case Some(k) =>
         val found = probe(storage, k)
         // Garbage collection removes a record once a newer one is past the grace period: when `n`
@@ -255,6 +284,7 @@ object RetentionRecord:
       val next = current.merge(f(current))
       // Another writer's equal bytes are an equal record, so finding them is success too
       if storage.putOwnIfAbsent(path(n + 1), next.encode) then
+        putHint(storage, n + 1)
         written = Some(next)
     written.get
 

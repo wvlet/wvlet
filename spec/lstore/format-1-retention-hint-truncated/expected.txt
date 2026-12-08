@@ -1,0 +1,204 @@
+branch main head 24
+  version 1 truncated
+  version 2 truncated
+  version 3 truncated
+  version 4 truncated
+  version 5 truncated
+  version 6 truncated
+  version 7 truncated
+  version 8 hash 2a748168ff25b139
+    events id:long, name:string, points:double, flag:boolean, note:string
+      [1, alpha, 1.5, true, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, true, null]
+      [4, null, null, null, null]
+      [5, , 3.5, false, null]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [-7, 1969-12-31, 1969-12-31 23:59:59.123456, null, -0.01, null]
+      [1, 2024-10-04, 2023-11-14 22:13:20.123456, 2023-11-14 22:13:20.123456+00, 12.50, 1.0000]
+  version 9 truncated
+  version 10 truncated
+  version 11 hash 061a779f5e132aef
+    events expired
+    logs expired
+    tmp2 expired
+    typed expired
+  version 12 hash 43a39c5ea900623f
+    events expired
+    logs expired
+    typed expired
+  version 13 hash a8fa6ddee7d61478
+    events expired
+    logs expired
+    typed expired
+  version 14 hash 1e4d90a8e70be98e
+    events expired
+    logs expired
+    typed expired
+  version 15 hash a5ca879a2a0b705b
+    events expired
+    logs expired
+    tmp_restored expired
+    typed expired
+  version 16 hash 0f2f5dab384aee44
+    events expired
+    logs expired
+    tmp_restored expired
+    typed expired
+  version 17 hash 0f083a05790d0771
+    events expired
+    logs expired
+    tmp_restored expired
+    typed expired
+  version 18 hash 1d96ad40e6ab2c66
+    events expired
+    logs expired
+    tmp_restored expired
+    typed expired
+  version 19 hash 68d87f43aa2a5489
+    events expired
+    logs expired
+    tmp_restored expired
+    typed expired
+  version 20 hash 7de8e07d856e1f16
+    events expired
+    logs expired
+    tmp_restored expired
+    typed expired
+  version 21 hash 3a2b6c63a1d679ad
+    events id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    tmp_restored id:long
+      [7]
+    typed expired
+  version 22 hash c9c5260eadd17704
+    events id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    tmp_restored id:long
+      [7]
+    typed expired
+  version 23 hash 95536a79b79fd34d
+    events id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    tmp_restored id:long
+      [7]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
+  version 24 hash 95536a79b79fd34d
+    events id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    tmp_restored id:long
+      [7]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
+branch dev head 16
+  version 1 hash 2cab6bdfed3bc163
+  version 2 hash 0b56198e1b20e08d
+  version 3 hash c63ac1bd769af6d4
+  version 4 hash c5e33fc30cb3fbeb
+  version 5 hash afe92d2fa885dcda
+  version 6 hash 430b05b683128201
+  version 7 hash 889793dab5e58858
+  version 8 hash 2a748168ff25b139
+  version 9 hash 43a39c5ea900623f
+  version 10 hash 5b1e5e886cdd3c1e
+  version 11 hash 061a779f5e132aef
+  version 12 hash 43a39c5ea900623f
+  version 13 hash a8fa6ddee7d61478
+  version 14 hash 1e4d90a8e70be98e
+  version 15 hash 1b00e5ff0f86dacf
+  version 16 hash 18fbcc214c247298
+    events id:long, name:string, points:double, flag:boolean, note:string
+      [1, alpha, 1.5, true, null]
+      [100, dev, 0.5, false, branch]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, true, null]
+      [4, null, null, null, null]
+      [5, , 3.5, false, null]
+      [6, after_root, 6.5, true, tail]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    only_dev id:long
+      [42]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
+retention 0 days, 3 versions
+  floor dev/01m99mhhkexv17x6hgsvxej181 14 10.0.0=11 retired_bytes=4304 retired_files=6
+  floor main 21 4.0.0=23 retired_bytes=8342 retired_files=11
+root 24 hash 95536a79b79fd34d full retired_files=11
+export main events table 1.0.0 version 22 follow true files 2 missing 0 indexed true
+export dev only_dev table 16.0.0 version 16 follow true files 1 missing 0 indexed true
+check records 16 data_files 17 partition_sets 2 issues 0

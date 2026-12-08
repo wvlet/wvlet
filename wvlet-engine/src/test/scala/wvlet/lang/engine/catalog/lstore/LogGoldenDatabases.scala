@@ -48,7 +48,8 @@ object LogGoldenDatabases:
     "format-1-retired-bytes-truncated",
     "iceberg-export-1",
     "iceberg-export-2",
-    "format-1-retired-files-truncated"
+    "format-1-retired-files-truncated",
+    "format-1-retention-hint-truncated"
   )
 
   /** The folder of `spec/lstore/<release>` from the test's working folder */

@@ -447,6 +447,7 @@ object LogCatalog:
       throw StatusCode.INVALID_ARGUMENT.newException("A catalog exists at this location already")
     // No root yet, so opening replays without listing `root/`
     LogRootCodec.putHint(storage, 0)
+    RetentionRecord.create(storage)
     open(storage, committerId, support = support)
 
   private def readable(p: LogProtocol, support: LogProtocol.Support): LogProtocol =

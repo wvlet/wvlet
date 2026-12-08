@@ -164,6 +164,19 @@ object LogStorage:
     val bound = (ThrottleBackoffMillis << n.min(16)).min(ThrottleBackoffMaxMillis)
     scala.util.Random.nextLong(bound)
 
+  /** The number a hint file at `path` holds as ASCII digits; None when missing or unreadable */
+  def readNumber(storage: LogStorage, path: String): Option[Long] = storage
+    .read(path)
+    .map(b => String(b, "US-ASCII").trim)
+    .filter(s => s.nonEmpty && s.length <= 18 && s.forall(_.isDigit))
+    .map(_.toLong)
+
+  /** Puts `n` as ASCII digits at `path`, a hint file */
+  def putNumber(storage: LogStorage, path: String, n: Long): Unit = storage.put(
+    path,
+    n.toString.getBytes("US-ASCII")
+  )
+
   /** The hint naming the latest root, so opening reads it instead of listing `root/` */
   val rootHintPath: String = "root/latest"
 
