@@ -131,7 +131,14 @@ object ParserBench:
   def main(args: Array[String]): Unit =
     // Keep compiler warnings (e.g., unknown tables in parse+type) out of the report
     Logger.setDefaultLogLevel(LogLevel.ERROR)
-    ParserBench.commandLine = args.mkString(" ")
+    ParserBench.commandLine = args
+      .map(a =>
+        if a.exists(_.isWhitespace) then
+          s"'${a}'"
+        else
+          a
+      )
+      .mkString(" ")
     Launcher.of[ParserBench].execute(args)
 
   private var commandLine: String = ""
@@ -166,7 +173,12 @@ class ParserBench():
       @option(prefix = "-t,--threads", description = "comma-separated thread counts")
       threads: String = "",
       @option(prefix = "--skip-type", description = "skip the parse+type measurement")
-      skipType: Boolean = false
+      skipType: Boolean = false,
+      @option(
+        prefix = "--parsers",
+        description = "comma-separated parser names to run (default: all)"
+      )
+      parsers: String = ""
   ): Unit =
     val repoRoot = findRepoRoot(repoDir)
     val spec     = repoRoot.resolve("spec")
@@ -181,11 +193,16 @@ class ParserBench():
     val warmupNanos  = TimeUnit.SECONDS.toNanos(warmupSec)
     val measureNanos = TimeUnit.SECONDS.toNanos(measureSec)
 
+    val parserNames = parsers.split(",").map(_.trim).filter(_.nonEmpty).toSet
+    def pick(ps: Seq[BenchParser]): Seq[BenchParser] = ps.filter(p =>
+      parserNames.isEmpty || parserNames(p.name)
+    )
+
     def typed(isSql: Boolean) =
       if skipType then
         None
       else
-        Some(WvletTypedParser(isSql, emptyDir))
+        pick(Seq(WvletTypedParser(isSql, emptyDir))).headOption
 
     val selected  = suites.split(",").map(_.trim).filter(_.nonEmpty).toSet
     val suiteList = ArrayBuffer.empty[Suite]
@@ -194,24 +211,29 @@ class ParserBench():
         Suite(
           "tpch-sql",
           readQueries(spec.resolve("sql/tpc-h"), ".sql"),
-          Seq(WvletSqlParser, TrinoAntlrParser),
+          pick(Seq(WvletSqlParser, TrinoAntlrParser)),
           typed(true)
         )
       suiteList +=
-        Suite("tpch-wv", readQueries(spec.resolve("tpch"), ".wv"), Seq(WvletWvParser), typed(false))
+        Suite(
+          "tpch-wv",
+          readQueries(spec.resolve("tpch"), ".wv"),
+          pick(Seq(WvletWvParser)),
+          typed(false)
+        )
     if selected("tpcds") then
       suiteList +=
         Suite(
           "tpcds-sql",
           readQueries(spec.resolve("sql/tpc-ds"), ".sql"),
-          Seq(WvletSqlParser, TrinoAntlrParser),
+          pick(Seq(WvletSqlParser, TrinoAntlrParser)),
           typed(true)
         )
       suiteList +=
         Suite(
           "tpcds-wv",
           readQueries(spec.resolve("tpcds"), ".wv"),
-          Seq(WvletWvParser),
+          pick(Seq(WvletWvParser)),
           typed(false)
         )
     if queryLog.nonEmpty then
@@ -219,7 +241,7 @@ class ParserBench():
         Suite(
           "query-log",
           readQueryLog(queryLog, sqlColumn, where, limit),
-          Seq(WvletSqlParser, TrinoAntlrParser),
+          pick(Seq(WvletSqlParser, TrinoAntlrParser)),
           typed(true)
         )
 
