@@ -35,7 +35,14 @@ trait PhysicalSteps:
   private[engine] def lower(p: RuntimePlan, inSet: Boolean = false): Operator =
     MemoryContext.withCurrent(memory)(lowered(p, inSet))
 
-  private def lowered(p: RuntimePlan, inSet: Boolean): Operator = Lowering(
+  /**
+    * The physically optimized operators of a distributed query's stage fragment, lowered without
+    * the accelerator: what a worker runs for one task
+    */
+  private[engine] def fragment(p: RuntimePlan): Operator =
+    MemoryContext.withCurrent(memory)(optimizePhysical(lowered(p, inSet = false, offload = false)))
+
+  private def lowered(p: RuntimePlan, inSet: Boolean, offload: Boolean = true): Operator = Lowering(
     p,
     joinFilters = enabled(Optimization.RuntimeJoinFilters),
     rowJoinFilters = enabled(Optimization.RowJoinFilters),
@@ -44,7 +51,7 @@ trait PhysicalSteps:
     remoteStringKeyFilters = enabled(Optimization.RemoteStringKeyFilters),
     presizeAggs = enabled(Optimization.PresizeAggregates),
     inSet = inSet,
-    accelerator = accelerator.filter(_ => enabled(Optimization.GpuOffload)),
+    accelerator = accelerator.filter(_ => offload && enabled(Optimization.GpuOffload)),
     footerCache = enabled(Optimization.ParquetFooterCache),
     windowTopN = enabled(Optimization.WindowTopN),
     windowKernels = enabled(Optimization.RunningWindowKernels),

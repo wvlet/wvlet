@@ -236,6 +236,15 @@ class WvletEngine(
   def runtimePlan(r: Relation)(using ctx: Context): wvlet.lang.engine.runtime.RuntimePlan =
     newPlanner.runtimePlan(lowerShow(r))
 
+  /**
+    * The operators a worker runs for one task of a distributed query: the stage fragment `p`, bound
+    * to the task's inputs, lowered and physically optimized as a query's plan, without an
+    * accelerator. Call it under the task's memory context
+    */
+  private[engine] def fragmentOperator(p: wvlet.lang.engine.runtime.RuntimePlan): Operator =
+    given Context = Context.NoContext
+    Planner(catalog, DefaultResolver(), optimizer, None).fragment(p)
+
   /** SHOW statements become their SQL queries over information_schema (or a VALUES list) */
   private def lowerShow(r: Relation)(using ctx: Context): Relation = r
     .transformUp { case s: Show =>

@@ -24,7 +24,7 @@ The coordinator ships each task a serialized `RuntimePlan` fragment, never SQL t
 - The settings that change results or plans: optimizer toggles, the session time zone, memory limits.
 - The codec (`distributed/FragmentCodec.scala`, `FragmentWriter`, `FragmentReader`) writes a magic number and `FragmentCodec.Version`, then the plan tree: nodes and expressions by tag, types (`PType`, decimals with precision and scale), columns, constants and `InList` values as `SpillValues` (each value with its class), `Values` rows and `Materialized` vectors as `SpillBlocks` with their vector types, Parquet row-group filters (dates and timestamps as `java.time` values), `FnRef`s (decoding re-makes the function), and source descriptors (decoding re-opens the source). Registry params keep `List` and `IndexedSeq` apart, since entries cast to them.
   - What can't leave its process is a reference into `LocalObjects`: a source without a descriptor, a `CTERef`'s `SharedCTE`, an `Opaque` function, a key-set filter (`ParquetFilter.In`), and an expression kind the codec doesn't know. `LocalObjects.none`, for a fragment bound to another process, rejects them. A stage cut reads a `CTERef` as its CTE's body, inlined per reader, so a cut plan holds none.
-  - Not encoded yet: the settings above. An exchange input decodes to an `ExchangeInput` placeholder, which a worker binds to its task's buckets; a stage's output partitioning and its task's buckets travel with the task, not in the fragment.
+  - Not encoded yet: the settings above. An exchange input decodes to an `ExchangeInput` placeholder, which a worker binds to its task's buckets (`TaskBinder`); a stage's output partitioning and its task's buckets travel with the task, not in the fragment.
   - Gate: `EngineFnRefRebindTest` runs every plan of spec/basic, TPC-H and TPC-DS decoded from its fragment (in the same process, with a `LocalObjects.table()`), checks that it explains identically, and matches DuckDB; local references may only be of the kinds in `localKinds` (in-memory sources, shared CTEs, dynamic lambdas), which only shrinks. `FragmentCodecTest` (JVM and JS) checks each expression kind, byte-identical re-encoding, version rejection, and that a worker-bound fragment rejects local objects.
 
 Coordinator and workers run the same build: a fragment carries the codec version, and a worker rejects another version. A fragment round-trips when its decoded plan explains identically to the original; the gate is a round-trip test over every spec and TPC query.
@@ -36,7 +36,7 @@ Coordinator and workers run the same build: a fragment carries the codec version
 - Rows are hashed by key below aggregations, DISTINCT, partitioned windows (the keys every call partitions by), set operations, and hash and ASOF joins, so a task sees every row of its keys. Keys that aren't output columns are computed in the producer stage. Hash buckets are a power of two, at least the consumer's task count; consumer task j of T reads buckets b with b % T = j.
 - A join whose output is per left row (inner, left, semi, anti, cross) may broadcast its right input instead and keep its left input in its stage. RIGHT and FULL joins never broadcast: every task would emit the unmatched build rows.
 - Sorts, limits, samples, windows without a common partition key, keyless aggregations, graph operators, and other joins gather their input into one task.
-- A stage whose rows can be in any task runs `tasks` tasks; one that must run in one task (a keyless aggregation, which emits a row over no input) runs one. A leaf's slice: a scan's parts (row groups) whose index modulo the task count is the task, VALUES and gathered inputs in task 0 only. Only operators that emit nothing over no input may sit above a task-0 leaf in a stage of several tasks.
+- A stage whose rows can be in any task runs `tasks` tasks; one that must run in one task (a keyless aggregation, which emits a row over no input) runs one. A leaf's slice: a scan's parts (row groups) whose index modulo the task count is the task (`SlicedSource`), VALUES and gathered inputs in task 0 only. Only operators that emit nothing over no input may sit above a task-0 leaf in a stage of several tasks.
 - A stage is replayable when it is only scans, VALUES, filters, projections, unnests, and unions without volatile functions. Aggregations and joins are not, until their output order is shown to be deterministic.
 - Optional choices are toggles: `distributed_broadcast_joins` (below an estimated row count), `distributed_partial_aggregation` (count, sum, min, max, bool_and/or, any_value, and avg as a sum and a count, also run in the producer tasks), and `distributed_partial_limits` (LIMIT and top-N also run in the producer tasks).
 - Tests: `StageCutterTest` (shapes and toggles).
@@ -107,6 +107,16 @@ A task is *replayable* when every attempt over its fragment and splits produces 
 - A heartbeat from an attempt whose task committed or was superseded is answered with *cancel*.
 - A task that runs out of attempts fails the query.
 
+## In-process cluster
+
+`LocalCluster` (JVM and Native) runs a `StagePlan` on N in-process `WvletEngine` workers at durability `none`; `ClusterAccelerator` is the planner's entry point (it takes the root of every plan the planner lowers). This is milestone D3: multi-process workers (D5) change the transport and the control plane, not these rules.
+
+- Every task of every stage is queued at once, producers first, so a consumer is leased only after every task it reads; producers never wait, so the schedule can't deadlock. A worker thread waiting for a producer task without a live attempt runs queued tasks that read no exchange itself, so consumers holding every slot can't starve a re-run.
+- Every task decodes its stage's fragment before it runs, as a remote worker would. A fragment that can't leave the process (an in-memory source, a key-set filter, a dynamic lambda) is encoded against the query's `LocalTable`, and `ClusterPlan.processBound` says why; such a stage can't run in another process.
+- The commit marker lives in the coordinator: the first attempt to finish wins, and a committed attempt lost with its worker before its consumers finished is cleared.
+- A worker that misses heartbeats for `leaseMillis` loses its attempts that some consumer still needs. A replayable task without exchange inputs runs again, and its consumers skip the pages they read; any other loss runs the query again (`queryAttempts`). The coordinator reads the whole result before returning a row, so a query run again returns each row once.
+- Shared CTEs are recomputed by each reader's stages (`recomputesSharedCTEs`), so the planner doesn't compute them at plan time.
+
 ## Re-planning
 
 - The coordinator re-plans at natural barriers, when a join build, a final aggregation's input, or a sort's input finishes, using the committed statistics. Streaming stages above a barrier may already hold leases but have fetched nothing, since the barrier emits nothing before it finishes.
@@ -125,5 +135,5 @@ A task is *replayable* when every attempt over its fragment and splits produces 
 ## Tests
 
 - The exchange protocol (pull, accept rule, tiers, durability levels, commits, bucket re-planning) has a Lean model; a change to it updates the model first (see [formal verification](formal-verification.md)).
-- Conformance against DuckDB, the local engine's oracle, on an in-JVM cluster (N engines, exchange through a temporary directory or `MemoryObjectStore`) in CI, then multi-process workers on several machines.
-- Fault injection: kill a worker mid-stage, drop or duplicate a commit, restart the coordinator under `durable`; results stay unchanged.
+- Conformance against DuckDB, the local engine's oracle: `LocalClusterConformanceTest` runs TPC-H (2 workers, every join partitioned, scans dealt in 1000-row chunks) and TPC-DS (4 workers, small joins broadcast, scans sliced by row group) with small pages in CI; multi-process workers on several machines come next.
+- Fault injection: kill a worker mid-stage, drop or duplicate a commit, restart the coordinator under `durable`; results stay unchanged. `LocalClusterTest` kills a worker running a replayable leaf task (the task runs again) and one running a consumer task (the query runs again).
