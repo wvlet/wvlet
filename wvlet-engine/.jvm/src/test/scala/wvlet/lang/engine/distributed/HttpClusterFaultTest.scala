@@ -15,6 +15,7 @@ package wvlet.lang.engine.distributed
 
 import wvlet.lang.engine.EngineConformance
 import wvlet.lang.engine.WvletEngine
+import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.uni.test.UniTest
 
@@ -39,7 +40,12 @@ class HttpClusterFaultTest extends UniTest:
     .withLeaseMillis(300)
 
   private def withCluster[A](f: (HttpCluster, IndexedSeq[HttpClusterWorker]) => A): A =
-    val cluster = HttpCluster(WvletEngine(), options, "127.0.0.1", 0, token)
+    // Stage 0, whose task a test kills, is a probe side that distributed_adaptive_broadcast
+    // would merge into its join
+    val coordinator = WvletEngine(optimizer =
+      OptimizerOptions().withDisabled(Optimization.DistributedAdaptiveBroadcast)
+    )
+    val cluster = HttpCluster(coordinator, options, "127.0.0.1", 0, token)
     val workers =
       IndexedSeq.tabulate(options.workers) { i =>
         HttpClusterWorker(

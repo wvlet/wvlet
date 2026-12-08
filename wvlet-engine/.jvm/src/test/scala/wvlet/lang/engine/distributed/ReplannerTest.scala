@@ -125,12 +125,16 @@ class ReplannerTest extends UniTest:
     val c     = plan.consumerOf(build.id).get._1
     val probe = Replanner.splitInput(c).get
     (probe != build.id) shouldBe true
-    // An aggregation's buckets may only move whole
-    plan
+    // A merging aggregation's buckets may only move whole; a partial one above a join may split
+    val aggregating = plan
       .stages
       .filter(s => s.inputs.exists(_.mode == ExchangeMode.Hash))
       .filter(s => all(s.plan).exists(_.isInstanceOf[RuntimePlan.Aggregate]))
-      .foreach(s => Replanner.splitInput(s) shouldBe None)
+    aggregating.nonEmpty shouldBe true
+    aggregating.foreach { s =>
+      val joins = all(s.plan).exists(_.isInstanceOf[RuntimePlan.Join])
+      Replanner.splitInput(s).nonEmpty shouldBe joins
+    }
 
     // Bucket 1 of the probe is hot
     def stats(s: Int): StageOutputStats =

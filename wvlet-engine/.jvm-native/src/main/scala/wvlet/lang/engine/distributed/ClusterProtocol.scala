@@ -31,7 +31,8 @@ final case class WorkerInfo(id: String, address: String)
   *   - `inputs`: for each producer stage the task reads, its (producer task, bucket) streams in
   *     read order
   *   - `readers`: the consumers of each output bucket, so the attempt's buffer knows when a page is
-  *     released
+  *     released; None while the consumer stage is not planned yet (it waits for a re-planning
+  *     barrier), and the readers come later in a heartbeat reply
   *   - `pageRows` and `chunkRows`: page and scan-chunk sizes, fixed per query so that every attempt
   *     makes the same pages
   */
@@ -42,7 +43,7 @@ final case class TaskLease(
     tasks: Int,
     output: ExchangePartitioning,
     inputs: Map[Int, IndexedSeq[(Int, Int)]],
-    readers: IndexedSeq[Set[String]],
+    readers: Option[IndexedSeq[Set[String]]],
     durability: ExchangeDurability,
     pageRows: Int,
     chunkRows: Option[Int]
@@ -61,8 +62,15 @@ enum ProducerLocation:
   /** The query stopped; `retry` says it runs again */
   case Stopped(message: String, retry: Boolean)
 
-/** The coordinator's answer to a heartbeat: the queries whose tasks the worker stops and forgets */
-final case class HeartbeatReply(endedQueries: Set[String], known: Boolean = true)
+/**
+  * The coordinator's answer to a heartbeat: the queries whose tasks the worker stops and forgets,
+  * and the readers of each output bucket of attempts leased before their consumer stage was planned
+  */
+final case class HeartbeatReply(
+    endedQueries: Set[String],
+    known: Boolean = true,
+    readers: Map[AttemptId, IndexedSeq[Set[String]]] = Map.empty
+)
 
 /**
   * The control plane between workers and the coordinator (`design/distributed.md`, Leases and

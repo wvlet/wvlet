@@ -1633,6 +1633,23 @@ enum Optimization(val name: String):
   /** In a distributed query, a LIMIT and a top-N also run in the producer tasks before gathering */
   case DistributedPartialLimits extends Optimization("distributed_partial_limits")
 
+  /**
+    * In a distributed query, a partitioned join that could broadcast its build side, whose build is
+    * estimated small enough to be a candidate, holds its probe stage until the build commits; when
+    * the build's actual rows are few, every join task reads the build whole and the probe stage
+    * merges into the join's stage, so probe rows are not hashed
+    * ([[wvlet.lang.engine.distributed.Replanner.broadcastSwitch]])
+    */
+  case DistributedAdaptiveBroadcast extends Optimization("distributed_adaptive_broadcast")
+
+  /**
+    * In a distributed query, a stage that reads hashed inputs whose producers end in an aggregation
+    * or a sort (so it can't read a row before they finish) is planned when they commit: its buckets
+    * map to tasks from their measured bytes, coalescing small buckets and splitting a hot bucket of
+    * a join's probe side by producer task ([[wvlet.lang.engine.distributed.Replanner.reads]])
+    */
+  case DistributedAdaptiveBuckets extends Optimization("distributed_adaptive_buckets")
+
 end Optimization
 
 object Optimization:

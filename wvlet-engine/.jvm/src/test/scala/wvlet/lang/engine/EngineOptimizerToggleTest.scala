@@ -516,6 +516,11 @@ class EngineOptimizerToggleTest extends UniTest:
       "Only the stage cut of a distributed query reads it, not the local plan",
     Optimization.DistributedPartialLimits ->
       "Only the stage cut of a distributed query reads it, not the local plan",
+    // LocalClusterReplanTest forces each rewrite and checks the rows with and without it
+    Optimization.DistributedAdaptiveBroadcast ->
+      "Only a distributed query's stage cut and coordinator read it, not the local plan",
+    Optimization.DistributedAdaptiveBuckets ->
+      "Only a distributed query's coordinator reads it, not the local plan",
     // NestedLoopJoinTest checks the output batches with and without the flag
     Optimization.BoundNestedLoops ->
       "Changes the size of nested-loop joins' output batches, not the plan",

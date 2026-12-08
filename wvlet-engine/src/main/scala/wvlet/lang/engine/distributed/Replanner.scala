@@ -94,10 +94,40 @@ object Replanner:
     }
 
   /**
+    * The probe stage and the consumer stage of the join that reads stage `build` by hash, when
+    * [[broadcastSwitch]] can switch it
+    */
+  def probeStage(plan: StagePlan, build: Int): Option[(Int, Int)] = plan
+    .consumerOf(build)
+    .collect { case (c, ExchangeMode.Hash) =>
+      c
+    }
+    .flatMap(c => probeOf(c.plan, build).map(_ -> c.id))
+
+  /**
+    * Whether `stage` emits a row only after reading all its input: its fragment ends in an
+    * aggregation or a sort (under projections and filters), so its consumer reads nothing from it
+    * before it finishes, and waiting for its statistics costs no overlap
+    */
+  def endsInBarrier(stage: QueryStage): Boolean =
+    def walk(p: RuntimePlan): Boolean =
+      p match
+        case x: Project =>
+          walk(x.child)
+        case f: Filter =>
+          walk(f.child)
+        case _: Aggregate | _: Sort =>
+          true
+        case _ =>
+          false
+    walk(stage.plan)
+
+  /**
     * The stage whose hashed buckets may be split by producer task in `stage`: the input on the
-    * probe side of every join from the root down to it (through filters, projections, and unnests),
-    * where each join's output is per probe row and its build side reads only hashed and broadcast
-    * inputs, which each consumer of a split reads whole
+    * probe side of every join from the root down to it (through filters, projections, unnests, and
+    * the partial aggregations, DISTINCTs, and limits the cut puts above a join), where each join's
+    * output is per probe row and its build side reads only hashed and broadcast inputs, which each
+    * consumer of a split reads whole
     */
   def splitInput(stage: QueryStage): Option[Int] =
     def walk(p: RuntimePlan): Option[Int] =
@@ -112,6 +142,17 @@ object Replanner:
           walk(u.child)
         case j: Join if perLeftRow(j.kind) && onlyExchanges(j.right) =>
           walk(j.left)
+        // A partial aggregation, DISTINCT, or limit above a join: its consumer merges the
+        // tasks' results, so any split of its input rows is fine. One directly over a hashed input
+        // is the merge itself, which must see every row of its keys
+        case a: Aggregate if hashedInput(a.child).isEmpty =>
+          walk(a.child)
+        case d: Distinct if hashedInput(d.child).isEmpty =>
+          walk(d.child)
+        case l: Limit if hashedInput(l.child).isEmpty =>
+          walk(l.child)
+        case s: Sort if s.limit.nonEmpty && hashedInput(s.child).isEmpty =>
+          walk(s.child)
         case j: AsOfJoin if perLeftRow(j.kind) && onlyExchanges(j.right) =>
           walk(j.left)
         case _ =>

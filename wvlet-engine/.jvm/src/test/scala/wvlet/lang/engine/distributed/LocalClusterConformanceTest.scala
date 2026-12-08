@@ -15,14 +15,18 @@ package wvlet.lang.engine.distributed
 
 import wvlet.lang.engine.EngineConformance
 import wvlet.lang.engine.WvletEngine
+import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.uni.test.UniTest
 
 /**
   * TPC-H and TPC-DS on an in-process cluster ([[LocalCluster]]) must return DuckDB's rows, with
   * small pages so that every exchange carries many: TPC-H on 2 workers with every join partitioned
-  * and scans dealt to tasks in chunks of 1000 rows, TPC-DS on 4 workers with small joins broadcast
-  * and scans sliced by row group
+  * by the cut and scans dealt to tasks in chunks of 1000 rows, TPC-DS on 4 workers with small joins
+  * broadcast and scans sliced by row group. Re-planning is on: TPC-H switches builds of at most
+  * 2000 rows to broadcast, waits for join inputs (so a hot probe bucket would split), and maps
+  * buckets to tasks of 64 KB; TPC-DS maps buckets above aggregations to tasks of 256 KB. TPC-H also
+  * runs with both re-planning toggles off
   */
 class LocalClusterConformanceTest extends UniTest:
 
@@ -35,11 +39,36 @@ class LocalClusterConformanceTest extends UniTest:
       .withBroadcastRows(0)
       .withPageRows(256)
       .withChunkRows(1000)
+      .withAdaptiveBroadcastRows(2000)
+      .withWaitForJoinInputs(true)
+      .withMinTaskBytes(64L << 10)
+  )
+
+  private val staticEngine = WvletEngine(optimizer =
+    OptimizerOptions()
+      .withDisabled(Optimization.DistributedAdaptiveBroadcast)
+      .withDisabled(Optimization.DistributedAdaptiveBuckets)
+  )
+
+  private val staticCluster = LocalCluster(
+    staticEngine,
+    ClusterOptions()
+      .withWorkers(2)
+      .withTasks(3)
+      .withBuckets(4)
+      .withBroadcastRows(0)
+      .withPageRows(256)
+      .withChunkRows(1000)
   )
 
   private val tpcdsCluster = LocalCluster(
     WvletEngine(),
-    ClusterOptions().withWorkers(4).withTasks(4).withBuckets(8).withPageRows(512)
+    ClusterOptions()
+      .withWorkers(4)
+      .withTasks(4)
+      .withBuckets(8)
+      .withPageRows(512)
+      .withMinTaskBytes(256L << 10)
   )
 
   private val suites = Seq(
@@ -49,6 +78,12 @@ class LocalClusterConformanceTest extends UniTest:
         declaredKeys = true,
         accelerator = Some(ClusterAccelerator(tpchCluster))
       ),
+    "tpch-static" ->
+      EngineConformance.tpch(
+        OptimizerOptions(),
+        declaredKeys = true,
+        accelerator = Some(ClusterAccelerator(staticCluster))
+      ),
     "tpcds" ->
       EngineConformance.tpcds("spec/tpcds", accelerator = Some(ClusterAccelerator(tpcdsCluster)))
   )
@@ -56,6 +91,7 @@ class LocalClusterConformanceTest extends UniTest:
   override def afterAll: Unit =
     suites.foreach(_._2.close())
     tpchCluster.close()
+    staticCluster.close()
     tpcdsCluster.close()
 
   for
@@ -84,6 +120,21 @@ class LocalClusterConformanceTest extends UniTest:
     )
     tpchCluster.stats.stagesPlanned.get() > tpchCluster.stats.queries.get() shouldBe true
     tpcdsCluster.stats.stagesPlanned.get() > tpcdsCluster.stats.queries.get() shouldBe true
+  }
+
+  test("should re-plan at barriers with re-planning on, and never with it off") {
+    val on = Seq(tpchCluster.stats, tpcdsCluster.stats)
+    debug(
+      on.map(s =>
+          s"${s.broadcastSwitches.get()} broadcast switches, ${s.bucketReplans.get()} bucket " +
+            s"re-plans, ${s.bucketSplits.get()} splits"
+        )
+        .mkString("; ")
+    )
+    tpchCluster.stats.broadcastSwitches.get() > 0L shouldBe true
+    on.forall(_.bucketReplans.get() > 0L) shouldBe true
+    staticCluster.stats.broadcastSwitches.get() shouldBe 0L
+    staticCluster.stats.bucketReplans.get() shouldBe 0L
   }
 
 end LocalClusterConformanceTest
