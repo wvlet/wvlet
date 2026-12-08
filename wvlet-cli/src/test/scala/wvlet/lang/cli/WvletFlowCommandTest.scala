@@ -86,7 +86,7 @@ class WvletFlowCommandTest extends UniTest:
     runs.map(_.state) shouldBe List("success")
     runs.head.stages.map(_.state) shouldBe List("success", "success")
     // Stage tables persist in the project's L-Store database
-    Files.isDirectory(dir.resolve("target/lstore")) shouldBe true
+    Files.isDirectory(dir.resolve("target/lstore/main")) shouldBe true
     Files.exists(dir.resolve("target/warehouse")) shouldBe false
   }
 
@@ -96,7 +96,7 @@ class WvletFlowCommandTest extends UniTest:
     Files.writeString(dir.resolve("p.wv"), "from [[1]] as t(x)")
     val profile = WvletFlowOption(workFolder = dir.toString).resolveProfile
     profile.defaultEngine.`type` shouldBe "wvlet"
-    profile.defaultEngine.properties.get("lstore") shouldBe
+    profile.defaultEngine.properties.get("lstoreSchemas") shouldBe
       Some(dir.toAbsolutePath.resolve("target/lstore").toString)
     profile.defaultEngine.properties.get("warehouse") shouldBe None
 
@@ -104,7 +104,7 @@ class WvletFlowCommandTest extends UniTest:
     val duckdb =
       WvletFlowOption(workFolder = dir.toString, targetDBType = Some("duckdb")).resolveProfile
     duckdb.defaultEngine.`type` shouldBe "duckdb"
-    duckdb.defaultEngine.properties.get("lstore") shouldBe None
+    duckdb.defaultEngine.properties.get("lstoreSchemas") shouldBe None
   }
 
   test("reject -t together with --profile") {

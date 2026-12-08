@@ -57,7 +57,7 @@ class SharedBuildTest extends UniTest:
   test("build table models on the wvlet engine into the L-Store database in target/lstore") {
     val dir     = project(twoTables)
     val profile = WvletBuildOption(workFolder = dir).resolveProfile
-    profile.defaultEngine.properties.get("lstore") shouldBe Some(WorkEnv(dir).lstoreFolder)
+    profile.defaultEngine.properties.get("lstoreSchemas") shouldBe Some(WorkEnv(dir).lstoreFolder)
     profile.defaultEngine.properties.get("warehouse") shouldBe None
 
     cli.build(WvletBuildOption(workFolder = dir))
@@ -102,6 +102,35 @@ class SharedBuildTest extends UniTest:
     }
     e.statusCode shouldBe StatusCode.MODEL_NOT_FOUND
     e.getMessage shouldContain "shared_src"
+  }
+
+  test("build models of other schemas into one L-Store database per schema") {
+    val dir = project("""model marts_src with { materialized: 'table', schema: 'marts' } = {
+        |  from [[1, 'a'], [2, 'b']] as t(id, name)
+        |}
+        |
+        |model marts_names with { materialized: 'table' } = {
+        |  from marts.marts_src
+        |  select name
+        |}
+        |""".stripMargin)
+    cli.build(WvletBuildOption(workFolder = dir))
+    val root = WorkEnv(dir).lstoreFolder
+    IO.isDirectory(IO.path(root, "main")) shouldBe true
+    IO.isDirectory(IO.path(root, "marts")) shouldBe true
+    // A new session opens the schema's database, so a later selection finds the upstream model
+    val session = sessionOf(WvletBuildOption(workFolder = dir).resolveProfile.defaultEngine, dir)
+    session.rowCount("marts.marts_src") shouldBe Some(2L)
+    session.rowCount("marts_names") shouldBe Some(2L)
+    cli.build(WvletBuildOption(workFolder = dir).withSelect("marts_names"))
+  }
+
+  test("keep the tables of each --schema in its own L-Store database") {
+    val dir = project(twoTables)
+    cli.build(WvletBuildOption(workFolder = dir).withSchema("dev"))
+    val prod = WvletBuildOption(workFolder = dir).withSchema("prod")
+    sessionOf(prod.resolveProfile.defaultEngine, dir).hasTable("shared_src") shouldBe false
+    IO.isDirectory(IO.path(WorkEnv(dir).lstoreFolder, "dev")) shouldBe true
   }
 
   test("build on a wvlet connector that sets its own lstore") {

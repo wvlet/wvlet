@@ -621,10 +621,12 @@ Flows are triggered explicitly with the `run flow` statement or the `wvlet flow`
 Flows run on the in-process [wvlet engine](../engines/wvlet-engine.md) by default, and on DuckDB
 and Trino, selected with `--profile` like regular queries or with `-t <engine>` (e.g.
 `wvlet flow run F -t duckdb`) without a profile file. On the engine, stages run as plans, with
-activations, notifications, and tables of other connectors. Stage tables persist in an L-Store
-database in the project's `target/lstore` folder (or the `lstore` or Iceberg `warehouse` of the
-profile's `wvlet` connector), so a resumed run reads the tables of its successful stages, and
-`wvlet flow session clean` drops them. A running scheduler doesn't see tables another process creates after it starts. The engine has no
+activations, notifications, and tables of other connectors. Stage tables persist in the L-Store
+databases in the project's `target/lstore` folder, one per schema (or in the storage the profile's
+`wvlet` connector sets), so a resumed run reads the tables of its successful stages, and
+`wvlet flow session clean` drops them. Two processes writing one Iceberg `warehouse` at the same
+time are not coordinated, and a running scheduler doesn't see tables another process creates after
+it starts. The engine has no
 views yet (`materialized: 'view'` models need a SQL engine such as `-t duckdb`), and its statements
 can't be stopped mid-run (a timeout still fails the stage). Stage materialization adapts to the engine automatically (e.g. Trino catalogs
 without `create or replace table` get an explicit drop-and-create), and stage timeouts and

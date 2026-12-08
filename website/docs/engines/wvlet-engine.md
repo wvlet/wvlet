@@ -46,7 +46,7 @@ wvlet run "from 'data/orders.parquet' where o_totalprice > 1000 limit 10"
 wvlet run -f report.wv
 ```
 
-`wvlet build` and `wvlet flow run <flow>` run model builds and flow stages on the engine by default. Their tables persist in an L-Store database in the project's `target/lstore` unless the profile's `wvlet` connector sets an `lstore` or a `warehouse`; see [Engine Support](../syntax/flow.md#engine-support).
+`wvlet build` and `wvlet flow run <flow>` run model builds and flow stages on the engine by default. Their tables persist in L-Store databases in the project's `target/lstore`, one per schema, unless the profile's `wvlet` connector sets its own storage; see [Engine Support](../syntax/flow.md#engine-support).
 
 With a Trino or Snowflake profile, a query that reads only local files also runs on the engine.
 

@@ -473,6 +473,11 @@ class ProfileTest extends UniTest:
       Seq(
         ConnectorConfig(name = "plain", `type` = "wvlet", default = true),
         ConnectorConfig(name = "log", `type` = "wvlet", properties = Map("lstore" -> "db")),
+        ConnectorConfig(
+          name = "schemas",
+          `type` = "wvlet",
+          properties = Map("lstoreSchemas" -> "dbs")
+        ),
         ConnectorConfig(name = "iceberg", `type` = "wvlet", properties = Map("warehouse" -> "wh")),
         ConnectorConfig(name = "remote", `type` = "wvlet", host = Some("localhost")),
         ConnectorConfig(name = "duckdb", `type` = "duckdb")
@@ -480,8 +485,9 @@ class ProfileTest extends UniTest:
     ).withDefaultLStore("/work/target/lstore")
     profile.connectors.map(c => c.name -> c.properties) shouldBe
       Seq(
-        "plain"   -> Map("lstore" -> "/work/target/lstore"),
+        "plain"   -> Map("lstoreSchemas" -> "/work/target/lstore"),
         "log"     -> Map("lstore" -> "db"),
+        "schemas" -> Map("lstoreSchemas" -> "dbs"),
         "iceberg" -> Map("warehouse" -> "wh"),
         "remote"  -> Map.empty,
         "duckdb"  -> Map.empty

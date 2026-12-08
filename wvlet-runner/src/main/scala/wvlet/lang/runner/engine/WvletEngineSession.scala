@@ -101,8 +101,12 @@ import scala.util.control.NonFatal
   *
   * With a `warehouse` folder, tables persist as Apache Iceberg tables at
   * `<warehouse>/<schema>/<table>` (schemas are sub-folders), as in a DuckDB database file; the next
-  * session reads them back. Without one, `create table` and `save to <table>` keep tables in memory
-  * for this session only.
+  * session reads them back. With `lstore`, they persist in one L-Store database, which has no
+  * schemas. With `lstoreSchemas`, a folder of L-Store databases, one per schema
+  * (`<lstoreSchemas>/<schema>`), they persist in the database of their schema: the connector's
+  * schema and the existing ones open with the session, and a write to a new schema creates its
+  * database. Without any of them, `create table` and `save to <table>` keep tables in memory for
+  * this session only.
   */
 class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSupport:
   private val s3Settings: S3Settings =
@@ -179,54 +183,147 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
   private val expiryBytes = expiryBudget("lstoreExpiryBytes", LogWarehouse.DefaultExpiryBytes)
   private val expiryFiles = expiryBudget("lstoreExpiryFiles", LogWarehouse.DefaultExpiryFiles)
 
+  // The folder of a storage property (`warehouse`, `lstore`, `lstoreSchemas`), created if missing
+  private def storageFolder(key: String): Option[String] = config
+    .properties
+    .get(key)
+    .map { dir =>
+      val root = resolvePath(dir.toString)
+      if key == "lstore" && RemoteAccess.isRemote(root) then
+        root.stripSuffix("/")
+      else if RemoteAccess.isRemote(root) then
+        throw StatusCode
+          .NOT_IMPLEMENTED
+          .newException(
+            s"${key} of connector '${config.name}' must be a local folder: " +
+              RemoteFiles.display(root)
+          )
+      else
+        if SourceIO.existsFile(root) && !SourceIO.isDirectory(root) then
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(s"${key} of connector '${config.name}' is not a folder: ${root}")
+        wvlet.uni.io.FileSystem.createDirectoryIfNotExists(wvlet.uni.io.IOPath.parse(root))
+        root
+    }
+
+  // The folder of one L-Store database per schema (`lstoreSchemas`)
+  private val schemaDatabaseRoot: Option[String] = storageFolder("lstoreSchemas")
+
+  // The L-Store databases of the schemas other than the connector's, by lower-case schema name
+  private val schemaDatabases = mutable.LinkedHashMap.empty[String, LogWarehouse]
+
   /**
     * The persistent tables: Iceberg tables in the folder of the connector's `warehouse` property,
-    * or an L-Store database in the folder of its `lstore` property
+    * an L-Store database in the folder of its `lstore` property, or the database of the connector's
+    * schema in the folder of its `lstoreSchemas` property
     */
   val warehouse: Option[Warehouse] =
-    def folder(key: String): Option[String] = config
-      .properties
-      .get(key)
-      .map { dir =>
-        val root = resolvePath(dir.toString)
-        if key == "lstore" && RemoteAccess.isRemote(root) then
-          root.stripSuffix("/")
-        else if RemoteAccess.isRemote(root) then
-          throw StatusCode
-            .NOT_IMPLEMENTED
-            .newException(
-              s"${key} of connector '${config.name}' must be a local folder: " +
-                RemoteFiles.display(root)
-            )
-        else
-          if SourceIO.existsFile(root) && !SourceIO.isDirectory(root) then
-            throw StatusCode
-              .INVALID_ARGUMENT
-              .newException(s"${key} of connector '${config.name}' is not a folder: ${root}")
-          wvlet.uni.io.FileSystem.createDirectoryIfNotExists(wvlet.uni.io.IOPath.parse(root))
-          root
-      }
-    (folder("warehouse"), folder("lstore")) match
-      case (Some(_), Some(_)) =>
-        throw StatusCode
-          .INVALID_ARGUMENT
-          .newException(
-            s"Connector '${config.name}' sets both warehouse and lstore; keep only one of them"
-          )
-      case (Some(root), None) =>
+    val storages = Seq(
+      "warehouse"     -> storageFolder("warehouse"),
+      "lstore"        -> storageFolder("lstore"),
+      "lstoreSchemas" -> schemaDatabaseRoot
+    ).collect { case (key, Some(root)) =>
+      key -> root
+    }
+    storages match
+      case Nil =>
+        None
+      case ("warehouse", root) :: Nil =>
         Some(IcebergWarehouse(root, schemaName, keepSnapshots))
-      case (None, Some(root)) =>
+      case ("lstore", root) :: Nil =>
         val w = LogWarehouse(root, schemaName, s3Settings, expiryBytes, expiryFiles)
         openCatalogs(w.catalog.id) = w.catalog
         Some(w)
-      case (None, None) =>
-        None
+      case ("lstoreSchemas", root) :: Nil =>
+        val w = LogWarehouse(
+          schemaDatabasePath(root, schemaName),
+          schemaName,
+          s3Settings,
+          expiryBytes,
+          expiryFiles
+        )
+        openCatalogs(w.catalog.id) = w.catalog
+        Some(w)
+      case _ =>
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(
+            s"Connector '${config.name}' sets both ${storages.map(_._1).mkString(" and ")}; keep " +
+              "only one of them"
+          )
 
   end warehouse
+
+  // The L-Store database folder of `schema` under the `lstoreSchemas` folder
+  private def schemaDatabasePath(root: String, schema: String): String =
+    if !schema.matches("[A-Za-z0-9_]+") then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          s"Schema ${schema} of connector '${config
+              .name}' can't name an L-Store database folder: " + "use letters, digits, and _"
+        )
+    s"${root}/${schema.toLowerCase}"
+
+  /**
+    * The L-Store database of `schema` under the `lstoreSchemas` folder, for a schema other than the
+    * connector's. With `create`, a missing database is created. A database opened inside a build or
+    * a transaction block stages its writes like the others
+    */
+  private def schemaDatabase(schema: String, create: Boolean): Option[LogWarehouse] =
+    schemaDatabaseRoot
+      .filter(_ => isOtherSchema(schema))
+      .flatMap { root =>
+        synchronized {
+          val name = schema.toLowerCase
+          schemaDatabases
+            .get(name)
+            .orElse {
+              val path = schemaDatabasePath(root, name)
+              Option.when(create || LogWarehouse.exists(path, s3 = s3Settings)) {
+                val opened = LogWarehouse.openOrCreate(path, s3 = s3Settings)
+                val w      =
+                  new LogWarehouse(
+                    path,
+                    openCatalogs.getOrElseUpdate(opened.id, opened),
+                    name,
+                    schemaKeys = true,
+                    expiryBytes = expiryBytes,
+                    expiryFiles = expiryFiles
+                  )
+                if building || inTransaction then
+                  w.beginTransaction()
+                schemaDatabases(name) = w
+                catalog.createSchema(
+                  Catalog.TableSchema(Some(catalogName), name),
+                  Catalog.CreateMode.CREATE_IF_NOT_EXISTS
+                )
+                w.tables.foreach(register)
+                w
+              }
+            }
+        }
+      }
+
+  // Whether `schema` names a database of the `lstoreSchemas` folder other than the connector's
+  private def isOtherSchema(schema: String): Boolean =
+    schemaDatabaseRoot.isDefined && !schema.equalsIgnoreCase(schemaName) &&
+      !schema.equalsIgnoreCase(WvletEngineSession.SystemSchema) && !schema.startsWith("$")
+
+  // Opens the databases of the schemas that the `lstoreSchemas` folder holds
+  private def openSchemaDatabases(): Unit = schemaDatabaseRoot.foreach { root =>
+    SourceIO
+      .listFiles(root)
+      .map(_.toString.stripSuffix("/").split("/").last)
+      .filter(n => n.matches("[a-z0-9_]+") && isOtherSchema(n))
+      .foreach(schemaDatabase(_, create = false))
+  }
 
   registerConfiguredTables()
   registerBenchmarkTables()
   registerWarehouseTables()
+  openSchemaDatabases()
 
   // A rejected s3Endpoint may hold keys, so it is not printed
   private def property[A](key: String, expected: String)(parse: String => Option[A]): Option[A] =
@@ -428,17 +525,18 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
   private val writer = TableWriter(engine, writerWarehouse)
 
   // Registers the warehouse tables that other writers changed since the last statement
-  private def refreshWarehouse(): Unit = (warehouse.toSeq ++ attached.values).foreach { w =>
-    val (changed, dropped) = w.refresh()
-    dropped.foreach { name =>
-      engine.catalog.drop(name)
-      writer.forgetSpec(name)
+  private def refreshWarehouse(): Unit = (warehouse.toSeq ++ schemaDatabaseList ++ attached.values)
+    .foreach { w =>
+      val (changed, dropped) = w.refresh()
+      dropped.foreach { name =>
+        engine.catalog.drop(name)
+        writer.forgetSpec(name)
+      }
+      changed.foreach { t =>
+        writer.forgetSpec(t.name)
+        register(t)
+      }
     }
-    changed.foreach { t =>
-      writer.forgetSpec(t.name)
-      register(t)
-    }
-  }
 
   // Report engine-internal binding errors as user errors with a status code
   private def guarded[A](body: => A): A =
@@ -468,7 +566,9 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
       .toSeq
       .collect { case l: LogWarehouse =>
         l
-      } ++ attached.values
+      } ++ schemaDatabaseList ++ attached.values
+
+  private def schemaDatabaseList: Seq[LogWarehouse] = synchronized(schemaDatabases.values.toSeq)
 
   // Database `w`, which a write to `key` in the open transaction block stages into
   private def staging(w: LogWarehouse, key: String): LogWarehouse =
@@ -668,6 +768,8 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
               .newException(s"Unknown database ${a} in ${key}: attach it with use '<path>' as ${a}")
           )
         )
+      case s :: _ :: Nil if isOtherSchema(s) =>
+        schemaDatabase(s, create = true)
       case _ =>
         warehouse
 
@@ -676,6 +778,8 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
     key.split("\\.").toList match
       case a :: _ :: _ :: Nil =>
         attached.get(a.toLowerCase)
+      case s :: _ :: Nil if isOtherSchema(s) =>
+        schemaDatabase(s, create = false)
       case _ =>
         warehouse.collect { case l: LogWarehouse =>
           l
@@ -794,10 +898,12 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
           sc
       }
     val created = synchronized(schemas.toSeq)
-    (schemaName +: (created ++ warehouse.toSeq.flatMap(_.schemas) ++ ofTables))
-      .map(_.toLowerCase)
-      .distinct
-      .sorted
+    (
+      schemaName +: (
+        created ++ warehouse.toSeq.flatMap(_.schemas) ++ schemaDatabaseList.map(_.defaultSchema) ++
+          ofTables
+      )
+    ).map(_.toLowerCase).distinct.sorted
 
   // `show tables in [c.]system`: the relations of database `db`, the tables of a user schema
   // named `system`, and, when unqualified, the session's own
@@ -1621,14 +1727,19 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
     * Other databases write as they go
     */
   def beginBuild(): Unit = synchronized {
+    building = true
     val logs = logWarehouses
     try
       logs.foreach(_.beginTransaction())
     catch
       case e: Throwable =>
+        building = false
         logs.filter(_.inTransaction).foreach(_.endTransaction(publish = false))
         throw e
   }
+
+  // Whether a build is open, so a schema database opened during it stages its writes too
+  private var building = false
 
   /**
     * Commits the staged writes at one version per database when `publish`, otherwise discards them,
@@ -1644,6 +1755,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
   // `maintenance`, which the caller runs once every session committed
   private def commitBuild(publish: Boolean, maintenance: mutable.Buffer[() => Unit]): Unit =
     synchronized {
+      building = false
       val logs   = logWarehouses.filter(_.inTransaction)
       val tables = logs.map(w => w -> w.stagedTables).toMap
       try
@@ -1923,7 +2035,10 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
             )
         if hasSchema(name) && !c.ifNotExists then
           throw StatusCode.SCHEMA_ALREADY_EXISTS.newException(s"Schema ${name} already exists")
-        warehouse.foreach(_.createSchema(name))
+        if isOtherSchema(name) then
+          schemaDatabase(name, create = true)
+        else
+          warehouse.foreach(_.createSchema(name))
         schemas += name.toLowerCase
         catalog.createSchema(
           Catalog.TableSchema(Some(catalogName), name),
@@ -1971,7 +2086,8 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
   }
 
   private def hasSchema(name: String): Boolean =
-    schemas.contains(name.toLowerCase) || warehouse.exists(_.hasSchema(name))
+    schemas.contains(name.toLowerCase) || warehouse.exists(_.hasSchema(name)) ||
+      schemaDatabase(name, create = false).isDefined
 
   // An `alter table` operation as the engine's
   private def alterOpOf(key: String, op: AlterTableOps)(using Context): TableWriter.AlterOp =

@@ -76,6 +76,41 @@ class WvletBuildCommandTest extends UniTest:
       List("success", "success")
   }
 
+  test("build a model of another schema in one transaction with the rest of the build") {
+    val dir = Files.createTempDirectory("wvlet-build-schema")
+    Files.writeString(
+      dir.resolve("models.wv"),
+      """model schema_src with { materialized: 'table', schema: 'marts' } = {
+        |  from [[1, 'a'], [2, 'b']] as t(id, name)
+        |}
+        |
+        |model schema_broken with { materialized: 'table' } = {
+        |  from schema_no_such_table
+        |}
+        |""".stripMargin
+    )
+    def engine = WvletBuildOption(workFolder = dir.toString).resolveProfile.defaultEngine
+    intercept[WvletLangException] {
+      WvletMain.main(s"build -w ${dir}")
+    }
+    // The failed build commits nothing, also to the database of schema marts
+    wvlet
+      .lang
+      .runner
+      .engine
+      .WvletEngineSession(engine, dir.toString)
+      .hasTable("marts.schema_src") shouldBe false
+
+    WvletMain.main(s"build -s schema_src -w ${dir}")
+    Files.isDirectory(dir.resolve("target/lstore/marts")) shouldBe true
+    wvlet
+      .lang
+      .runner
+      .engine
+      .WvletEngineSession(engine, dir.toString)
+      .rowCount("marts.schema_src") shouldBe Some(2L)
+  }
+
   test("report an unknown model in a selection") {
     val e = intercept[WvletLangException] {
       WvletMain.main(s"build -s no_such_model -w ${projectDir}")

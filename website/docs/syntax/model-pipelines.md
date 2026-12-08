@@ -90,15 +90,18 @@ directly or through ephemeral models. `wvlet build` reports such a cycle as a pa
 cycle.
 
 `wvlet build` takes `-w <folder>`, `-t <engine>`, `-p, --profile`, `--catalog`, `--schema`, and, on the JVM CLI, `--run-store`, as [`wvlet flow`](flow.md#wvlet-flow-cli) does. Builds run on the
-in-process [wvlet engine](../engines/wvlet-engine.md) by default. The built tables persist in an
-[L-Store database](../engines/wvlet-engine-tables.md#lstore-databases) in the project's
-`target/lstore` folder, so later builds of a selection find their upstream models. A build commits
-the tables it writes together at its end, as one version of the database, so a failed build
-publishes none of them. A `wvlet` connector of a profile can set its own `lstore` folder instead, or
-a `warehouse` folder to keep Iceberg tables. When the work folder has no `.wv` file directly in it,
-the folder is `~/.cache/wvlet/target/lstore`, which all such work folders share: give a project
-whose files are only in subfolders an `lstore` of its own. `target/` is disposable: `append to`
-models whose history can't be rebuilt need an explicit `lstore` or `warehouse`.
+in-process [wvlet engine](../engines/wvlet-engine.md) by default. The built tables persist in
+[L-Store databases](../engines/wvlet-engine-tables.md#lstore-databases) in the project's
+`target/lstore` folder, one per schema: `target/lstore/main` for the default schema, and
+`target/lstore/marts` for models with `schema: 'marts'`. Later builds of a selection find their
+upstream models there. A build commits the tables it writes together at its end, as one version of
+each database it wrote, so a failed build publishes none of them. `--schema dev` builds the default
+schema's models into `target/lstore/dev`. A `wvlet` connector of a profile can set its own `lstore`
+(one database, which has no schemas) or `lstoreSchemas` folder instead, or a `warehouse` folder to
+keep Iceberg tables. When the work folder has no `.wv` file directly in it, the folder is
+`~/.cache/wvlet/target/lstore`, which all such work folders share: give a project whose files are
+only in subfolders an `lstoreSchemas` of its own. `target/` is disposable: `append to` models whose
+history can't be rebuilt need explicit storage.
 
 Builds before L-Store became the default kept Iceberg tables in `target/warehouse`. Builds no longer
 read them, so the first build after upgrading builds every materialized model again, and a
@@ -124,7 +127,7 @@ The npm and Native `wvlet` build the same models into the same `target/lstore`, 
 - A model can't read a model built on another `engine:`; the JVM CLI copies such tables between engines.
 - Engines are the wvlet engine, DuckDB, and Trino; Snowflake and other JDBC connectors need the JVM CLI.
 
-The built tables are read by later builds. To query them with `wvlet run` or the REPL, use a profile whose `wvlet` connector sets `lstore` to the build's folder; `-t duckdb` builds into an in-memory database that is gone when the command ends, so persist DuckDB builds with a profile that sets a database `path`.
+The built tables are read by later builds. To query them with `wvlet run` or the REPL, use a profile whose `wvlet` connector sets `lstoreSchemas` to the build's folder; `-t duckdb` builds into an in-memory database that is gone when the command ends, so persist DuckDB builds with a profile that sets a database `path`.
 
 To recover from a failure, fix the model and run `wvlet build` again, or rerun only the failed part
 with a selector such as `wvlet build -s failed_model+`.
