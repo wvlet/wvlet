@@ -1,0 +1,163 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.engine.distributed
+
+/** One attempt of a task, numbered from 1 */
+final case class AttemptId(query: String, stage: Int, task: Int, attempt: Int):
+  def producer: ProducerTask    = ProducerTask(query, stage, task)
+  override def toString: String = s"${query}/${stage}/${task}/${attempt}"
+
+/** A worker as the coordinator knows it: its id, and where its pages are served */
+final case class WorkerInfo(id: String, address: String)
+
+/**
+  * A task attempt leased to a worker: everything the worker needs to run it without the rest of the
+  * plan.
+  *
+  *   - `fragment`: the stage's encoded fragment; `locals`, the objects it refers to, when the
+  *     worker runs in the coordinator's process ([[LocalObjects.none]] otherwise)
+  *   - `tasks`: the stage's task count; `output`, how the task cuts its rows into buckets
+  *   - `inputs`: for each producer stage the task reads, the producer's task count and the buckets
+  *     this task reads
+  *   - `readers`: the consumers of each output bucket, so the attempt's buffer knows when a page is
+  *     released
+  *   - `pageRows` and `chunkRows`: page and scan-chunk sizes, fixed per query so that every attempt
+  *     makes the same pages
+  */
+final case class TaskLease(
+    attempt: AttemptId,
+    fragment: Array[Byte],
+    locals: LocalObjects,
+    tasks: Int,
+    output: ExchangePartitioning,
+    inputs: Map[Int, (Int, IndexedSeq[Int])],
+    readers: IndexedSeq[Set[String]],
+    durability: ExchangeDurability,
+    pageRows: Int,
+    chunkRows: Option[Int]
+):
+  /** The consumer id this attempt's task reads its inputs as */
+  def consumer: String = ClusterCoordinator.consumerId(attempt.stage, attempt.task)
+
+/** Where a producer task's pages can be fetched now */
+enum ProducerLocation:
+  /** From `attempt` on `worker` */
+  case At(worker: WorkerInfo, attempt: Int)
+
+  /** No live attempt yet (it is queued, or runs again after a lost worker): ask again */
+  case Wait
+
+  /** The query stopped; `retry` says it runs again */
+  case Stopped(message: String, retry: Boolean)
+
+/** The coordinator's answer to a heartbeat: the queries whose tasks the worker stops and forgets */
+final case class HeartbeatReply(endedQueries: Set[String], known: Boolean = true)
+
+/**
+  * The control plane between workers and the coordinator (`design/distributed.md`, Leases and
+  * retry). [[ClusterCoordinator]] implements it; a worker in the coordinator's process calls it
+  * directly, and a worker in another process through a client of the same calls.
+  */
+trait CoordinatorApi:
+  /** A worker joins the cluster (again, after it was declared lost) */
+  def register(worker: WorkerInfo): Unit
+
+  /** The worker is alive; the reply names the queries it stops */
+  def heartbeat(worker: String): HeartbeatReply
+
+  /**
+    * Lease the next queued task, waiting up to `waitMillis` for one. With `leafOnly`, only a task
+    * that reads no exchange, which a consumer waiting for a lost producer may run on its own thread
+    */
+  def lease(worker: String, leafOnly: Boolean, waitMillis: Long): Option[TaskLease]
+
+  /**
+    * Where to fetch `task`'s pages, waiting up to `waitMillis` for a live attempt. `avoid` is an
+    * attempt the caller found lost (0: none): it is not answered again
+    */
+  def locate(task: ProducerTask, avoid: Int, waitMillis: Long): ProducerLocation
+
+  /**
+    * The attempt finished with `stats` per output bucket; the first attempt of a task to complete
+    * commits
+    */
+  def complete(worker: String, attempt: AttemptId, stats: IndexedSeq[BucketStats]): Unit
+
+  /** The attempt failed with `error`; with `retry`, the query runs again */
+  def fail(worker: String, attempt: AttemptId, error: Throwable, retry: Boolean): Unit
+
+end CoordinatorApi
+
+/** How a consumer reaches a producer attempt's pages: in this process, or over the network */
+trait PageTransport:
+  /**
+    * A fetcher of the pages of `task`'s attempt `attempt` on `worker`, read as `consumer`. A worker
+    * that can't be reached answers [[FetchResult.UnknownAttempt]]
+    */
+  def fetcher(worker: WorkerInfo, task: ProducerTask, attempt: Int, consumer: String): PageFetcher
+
+/** A task's query stopped, or its worker died: the task ends without reporting */
+final class TaskStopped extends Exception("stopped", null, false, false)
+
+/**
+  * The producers of a consumer's exchange inputs, found through the coordinator: each fetcher reads
+  * the attempt [[CoordinatorApi.locate]] names now. An attempt that answers
+  * [[FetchResult.UnknownAttempt]] (its worker died) is avoided until the coordinator names another.
+  * While a task has no live attempt, `help` may run other work and says whether it did; `check`
+  * throws when the consumer must stop.
+  */
+final class LocatingProducers(
+    api: CoordinatorApi,
+    transport: PageTransport,
+    consumer: String,
+    waitMillis: Long,
+    help: () => Boolean,
+    check: () => Unit
+) extends ExchangeProducers:
+  private val avoid = java.util.concurrent.ConcurrentHashMap[ProducerTask, Integer]()
+
+  def fetcher(task: ProducerTask): PageFetcher =
+    var loc: ProducerLocation.At = null
+    var wait                     = 0L
+    while loc == null do
+      check()
+      val lost = Option(avoid.get(task)).fold(0)(_.intValue)
+      api.locate(task, lost, wait) match
+        case at: ProducerLocation.At =>
+          loc = at
+        case ProducerLocation.Wait =>
+          wait =
+            if help() then
+              0L
+            else
+              waitMillis
+        case _: ProducerLocation.Stopped =>
+          check()
+          throw TaskStopped()
+    val at = loc
+    val f  = transport.fetcher(at.worker, task, at.attempt, consumer)
+    new PageFetcher:
+      def fetch(bucket: Int, token: Long, maxBytes: Long): FetchResult =
+        f.fetch(bucket, token, maxBytes) match
+          case FetchResult.UnknownAttempt =>
+            avoid.put(task, at.attempt)
+            FetchResult.UnknownAttempt
+          case r =>
+            r
+
+      override def done(): Unit = f.done()
+
+  end fetcher
+
+end LocatingProducers
