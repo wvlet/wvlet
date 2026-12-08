@@ -51,7 +51,8 @@ class Planner(
     catalog: EngineCatalog,
     sources: SourceResolver,
     private[engine] val options: OptimizerOptions = OptimizerOptions(),
-    private[plan] val accelerator: Option[PlanAccelerator] = None
+    private[plan] val accelerator: Option[PlanAccelerator] = None,
+    private[plan] val taskRunner: TaskRunner = TaskRunner.default
 )(using ctx: Context)
     extends LogSupport
     with PhysicalSteps

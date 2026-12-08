@@ -121,6 +121,7 @@ A task is *replayable* when every attempt over its fragment and splits produces 
 - The commit marker lives in the coordinator: the first attempt to finish wins, and a committed attempt lost with its worker before its consumers finished is cleared.
 - A worker that misses heartbeats for `leaseMillis` loses its attempts that some consumer still needs. A replayable task without exchange inputs runs again, and its consumers skip the pages they read; any other loss runs the query again (`queryAttempts`). The coordinator reads the whole result before returning a row, so a query run again returns each row once.
 - Shared CTEs are recomputed by each reader's stages (`recomputesSharedCTEs`), so the planner doesn't compute them at plan time.
+- A worker runs its tasks' operators on the process's shared pool, or with `ClusterOptions.workerThreads` on a pool of its own, as a worker process would. `QueryCluster.counters` reports exchange pages, rows and bytes of committed attempts (from their bucket statistics), fragment encode and decode time, worker time in `ExchangeSink` and in exchange fetches, and each worker's peak of buffered pages. `WVLET_ENGINE_BENCH_CLUSTER` times a bench's queries on the local engine and on clusters of N workers with the same threads in total ([benchmark guide](../website/docs/development/benchmark.md)).
 
 ## Re-planning
 

@@ -64,6 +64,26 @@ class LocalClusterTest extends UniTest:
     finally cluster.close()
   }
 
+  test("should run workers on pools of their own and count exchange pages") {
+    val local   = rows(engine(), "q3")
+    val e       = engine()
+    val cluster = LocalCluster(
+      e,
+      ClusterOptions().withWorkers(2).withWorkerThreads(2).withBroadcastRows(0).withChunkRows(500)
+    )
+    try
+      rows(e.withAccelerator(ClusterAccelerator(cluster)), "q3") shouldBe local
+      val c = cluster.counters.toMap
+      (c("pages") > 0) shouldBe true
+      (c("page_bytes") > 0) shouldBe true
+      (c("page_rows") > 0) shouldBe true
+      (c("sink_nanos") > 0) shouldBe true
+      (c("fragment_decode_nanos") > 0) shouldBe true
+      c("result_rows") shouldBe local.size.toLong
+    finally
+      cluster.close()
+  }
+
   test("should run a lost worker's replayable tasks again") {
     val local   = rows(engine(), "q3")
     val e       = engine()
