@@ -8,13 +8,15 @@ import wvlet.uni.test.UniTest
 
 /** SQL typed literals for times have the types DuckDB and Trino give them */
 class SqlTimestampLiteralTest extends UniTest:
-  private def literalTypes(sql: String): List[DataType] =
-    val plan  = SqlParser(CompilationUnit.fromSqlString(sql)).parse()
-    var types = List.empty[DataType]
-    plan.traverseExpressions { case g: GenericLiteral =>
-      types = types :+ g.literalType
+  private def literalTypes(sql: String): List[DataType] = SqlParser(
+    CompilationUnit.fromSqlString(sql)
+  ).parse()
+    .collectExpressions { case _: GenericLiteral =>
+      true
     }
-    types
+    .collect { case g: GenericLiteral =>
+      g.literalType
+    }
 
   test("should type a timestamp literal as a timestamp without a time zone") {
     literalTypes("select timestamp '2024-02-29 12:00:00'") shouldBe

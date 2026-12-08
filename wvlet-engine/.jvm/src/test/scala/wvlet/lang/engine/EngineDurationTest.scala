@@ -21,9 +21,7 @@ class EngineDurationTest extends UniTest:
     val compiled  = compiler.compileSingleUnit(unit)
     given Context = compiled.context
     val q         = EngineTPCHBench.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
-    val r         = conformance.compare(query, GenSQL.expand(q, summon[Context]))
-    if !r.matched then
-      fail(s"${r.message}\n${query}")
+    conformance.assertMatches(query, GenSQL.expand(q, summon[Context]))
 
   test("timestamp arithmetic with duration literals matches DuckDB") {
     check(
