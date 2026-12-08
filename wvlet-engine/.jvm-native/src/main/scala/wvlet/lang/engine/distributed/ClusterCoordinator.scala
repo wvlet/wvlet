@@ -225,7 +225,8 @@ class ClusterCoordinator(
           isLeaf
         else
           _ => true
-      if waitMillis > 0 && !queue.exists(pick) then
+      def leasable = !closed && workers.get(worker).exists(!_.lost) && queue.exists(pick)
+      if waitMillis > 0 && !leasable then
         lock.wait(waitMillis)
       val w = workers.get(worker).filter(!_.lost)
       val i = queue.indexWhere(pick)

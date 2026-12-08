@@ -89,7 +89,15 @@ class ClusterWorker(
   private val outputs = ConcurrentHashMap[AttemptId, AttemptOutput]()
   private val running = ConcurrentHashMap[AttemptId, RunningTask]()
   // Attempts this worker dropped (their query ended, or the coordinator declared it lost)
-  private val dropped = ConcurrentHashMap.newKeySet[String]()
+  // (the most recent ones only, as a worker serves many queries)
+  private val dropped = java
+    .util
+    .Collections
+    .newSetFromMap(
+      new java.util.LinkedHashMap[String, java.lang.Boolean]:
+        override def removeEldestEntry(e: java.util.Map.Entry[String, java.lang.Boolean]): Boolean =
+          size() > ClusterWorker.DroppedKept
+    )
 
   private val threads =
     IndexedSeq.tabulate(options.slots) { i =>
@@ -129,7 +137,7 @@ class ClusterWorker(
         case Some(o) =>
           Right(o)
         case None =>
-          Left(dropped.contains(attempt.query) || dropped.contains(attempt.toString))
+          Left(isDropped(attempt))
 
   private final class RunningTask(val lease: TaskLease):
     @volatile
@@ -182,13 +190,16 @@ class ClusterWorker(
       case _: InterruptedException =>
         ()
 
+  private def isDropped(a: AttemptId): Boolean = dropped.synchronized(
+    dropped.contains(a.query) || dropped.contains(a.toString)
+  )
+
   private def dropQuery(query: String): Unit =
-    if !dropped.contains(query) then
-      dropped.add(query)
+    if dropped.synchronized(dropped.add(query)) then
       (running.keys.asScala ++ outputs.keys.asScala).filter(_.query == query).foreach(dropAttempt)
 
   private def dropAttempt(a: AttemptId): Unit =
-    dropped.add(a.toString)
+    dropped.synchronized(dropped.add(a.toString))
     Option(running.get(a)).foreach(_.stop())
     Option(outputs.remove(a)).foreach(_.signal())
 
@@ -207,7 +218,11 @@ class ClusterWorker(
     val rt  = RunningTask(lease)
     running.put(a, rt)
     outputs.put(a, out)
+    // Its query may have ended while the lease was on its way
+    if isDropped(a) then
+      dropAttempt(a)
     try
+      rt.check()
       onTaskStart(a)
       val plan = TaskBinder.bind(FragmentCodec.decode(lease.fragment, lease.locals), slice(rt))
       runPlan(rt, out, plan)
@@ -284,3 +299,7 @@ class ClusterWorker(
     }
 
 end ClusterWorker
+
+object ClusterWorker:
+  /** How many dropped queries and attempts a worker remembers, to answer *unknown attempt* */
+  final val DroppedKept = 4096
