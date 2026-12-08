@@ -709,9 +709,15 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
             text("|") + ws + text(ConnectedComponents.name) + paren(cl(expr(c.src), expr(c.dst)))
           }
       case s: Show =>
-        code(s) {
-          wl("show", s.showType.toString, s.inExpr.map(x => wl("in", expr(x))))
-        }
+        val show =
+          code(s) {
+            wl("show", s.showType.toString, s.inExpr.map(x => wl("in", expr(x))))
+          }
+        s.likePattern match
+          case Some(p) =>
+            show / wl("where", "name", "like", expr(p))
+          case None =>
+            show
       case r: RunFlow =>
         code(r) {
           val call =
@@ -1259,6 +1265,13 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
             s += wl("order by", cl(w.orderBy.map(x => expr(x))))
           w.frame
             .foreach { f =>
+              if f.frameType == FrameType.RangeFrame then
+                throw StatusCode
+                  .NOT_IMPLEMENTED
+                  .newException(
+                    "RANGE window frames have no Wvlet syntax yet",
+                    ctx.sourceLocationAt(f.span)
+                  )
               s += text(f.frameType.expr) + "[" + f.start.wvExpr + "," + f.end.wvExpr + "]"
             }
           wl("over", paren(wl(s.result())))

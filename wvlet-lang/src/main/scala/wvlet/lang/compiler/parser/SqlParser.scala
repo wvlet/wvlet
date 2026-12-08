@@ -1913,23 +1913,28 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
     val t = scanner.lookAhead()
     t.token match
       case SqlToken.LIMIT =>
-        limitOver(offset(input), t)
+        val n = rowCount()
+        limitOver(offset(input), n, t)
       case SqlToken.OFFSET =>
         // `OFFSET o LIMIT l` and `OFFSET o FETCH FIRST n ROWS ONLY`
         val skipped = offset(input)
         val t2      = scanner.lookAhead()
         t2.token match
           case SqlToken.LIMIT | SqlToken.FETCH =>
-            limitOver(skipped, t2)
+            limitOver(skipped, rowCount(), t2)
           case _ =>
             skipped
       case SqlToken.FETCH =>
-        limitOver(input, t)
+        limitOver(input, rowCount(), t)
       case _ =>
         input
 
-  private def limitOver(input: Relation, t: TokenData[SqlToken]): Relation =
-    rowCount() match
+  private def limitOver(
+      input: Relation,
+      rowCount: Option[LongLiteral],
+      t: TokenData[SqlToken]
+  ): Relation =
+    rowCount match
       case Some(n) =>
         Limit(input, n, spanFrom(t))
       case None =>
@@ -3329,7 +3334,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
           Nil
 
     def windowFrame(): Option[WindowFrame] =
-      def bracketWindowFrame(): WindowFrame =
+      def bracketWindowFrame(frameType: FrameType): WindowFrame =
         val t                      = consume(SqlToken.L_BRACKET)
         val frameStart: FrameBound =
           val t = scanner.lookAhead()
@@ -3361,7 +3366,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
             case _ =>
               unexpected(t)
         consume(SqlToken.R_BRACKET)
-        WindowFrame(FrameType.RowsFrame, frameStart, frameEnd, spanFrom(t))
+        WindowFrame(frameType, frameStart, frameEnd, spanFrom(t))
       end bracketWindowFrame
 
       def frameBound(): FrameBound =
@@ -3437,7 +3442,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
           val t = scanner.lookAhead()
           t.token match
             case SqlToken.L_BRACKET =>
-              Some(bracketWindowFrame())
+              Some(bracketWindowFrame(frameType))
             case _ =>
               Some(sqlWindowFrame(frameType))
         case _ =>

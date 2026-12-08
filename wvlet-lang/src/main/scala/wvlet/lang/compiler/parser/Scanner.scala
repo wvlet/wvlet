@@ -604,7 +604,7 @@ abstract class ScannerBase[Token](sourceFile: SourceFile, config: ScannerConfig)
         current.token = tokenTypeInfo.tripleQuoteString
       else
         getRawStringLiteral(resultingToken)
-    else if ch == SU then
+    else if ch == SU && isAtEnd then
       reportError(
         "Unclosed multi-line string literal",
         offset,

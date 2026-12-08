@@ -3,6 +3,7 @@ package wvlet.lang.compiler.parser
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.CompilationUnit
+import wvlet.lang.compiler.codegen.WvletGenerator
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
 import wvlet.uni.test.UniTest
@@ -140,10 +141,26 @@ class SqlTrinoStatementsTest extends UniTest:
     }
   }
 
+  test("should keep the LIKE filter of SHOW TABLES in Wvlet") {
+    val wv = WvletGenerator().print(parse("show tables from s1 like 'a%'"))
+    wv shouldContain "where name like 'a%'"
+    WvletParser(CompilationUnit.fromWvletString(wv)).parse()
+  }
+
+  test("should reject RANGE frames in Wvlet, which has no syntax for them") {
+    val plan = parse(
+      "select sum(x) over (order by x range between unbounded preceding and current row) from t"
+    )
+    intercept[WvletLangException](WvletGenerator().print(plan)).statusCode shouldBe
+      StatusCode.NOT_IMPLEMENTED
+  }
+
   test("should read LIMIT ALL as no limit") {
     queryOf("select 1 limit all") shouldMatch { case _: Project =>
     }
     queryOf("select 1 offset 1 limit all") shouldMatch { case _: Offset =>
+    }
+    queryOf("select * from t limit all offset 1") shouldMatch { case _: Offset =>
     }
   }
 
