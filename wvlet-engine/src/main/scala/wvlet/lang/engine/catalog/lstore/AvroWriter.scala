@@ -96,19 +96,36 @@ object AvroWriter:
       bytes(out, v.getBytes(StandardCharsets.UTF_8))
     }
     long(out, 0)
-    val sync = new Array[Byte](16)
-    scala.util.Random.nextBytes(sync)
+    val body = ByteArrayOutputStream()
+    records.foreach(value(body, schema, _))
+    val content = body.toByteArray
+    // A sync marker of the content rather than a random one, so racing exports of one version
+    // write equal files and a writer can tell its own manifest from another export's
+    val sync = syncOf(out.toByteArray, content)
     out.write(sync)
     if records.nonEmpty then
-      val body = ByteArrayOutputStream()
-      records.foreach(value(body, schema, _))
       long(out, records.size.toLong)
-      long(out, body.size().toLong)
-      out.write(body.toByteArray)
+      long(out, content.length.toLong)
+      out.write(content)
       out.write(sync)
     out.toByteArray
 
   end write
+
+  // 16 bytes of two 64-bit FNV-1a hashes, with different offset bases, of the header and records
+  private def syncOf(header: Array[Byte], content: Array[Byte]): Array[Byte] =
+    def fnv(basis: Long): Long =
+      var h = basis
+      for b <- header.iterator ++ content.iterator do
+        h = (h ^ (b & 0xff)) * 0x100000001b3L
+      h
+    val sync = new Array[Byte](16)
+    for
+      (h, k) <- Seq(fnv(0xcbf29ce484222325L), fnv(0x84222325cbf29ce4L)).zipWithIndex;
+      i      <- 0 until 8
+    do
+      sync(k * 8 + i) = (h >>> (8 * i)).toByte
+    sync
 
   // Zig-zag variable-length long
   private def long(out: ByteArrayOutputStream, v: Long): Unit =
