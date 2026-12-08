@@ -15,6 +15,7 @@ package wvlet.lang.engine
 
 import wvlet.lang.compiler.*
 import wvlet.lang.engine.plan.Optimization
+import wvlet.lang.model.plan.Relation
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.uni.test.UniTest
 
@@ -68,6 +69,26 @@ class EngineGroupingSetsTest extends UniTest:
     // The NULL keys outside a set and the grouping id are added after aggregating
     """Agg[^\n]*keys=\[[^\]]*lit\(""".r.findFirstIn(plan) shouldBe None
     plan shouldContain "lit(null:string)"
+  }
+
+  test("GROUP BY DISTINCT drops duplicate grouping sets") {
+    val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
+    def compiled(groupBy: String): (Relation, Context) =
+      val unit = CompilationUnit.fromSqlString(
+        s"select l_returnflag, count(*) as c from 'spec/tpch/data/lineitem.parquet' ${groupBy}"
+      )
+      val r = compiler.compileSingleUnit(unit)
+      (EngineTPCHBench.queryOf(unit).getOrElse(fail("No query")), r.context)
+    // ROLLUP(a) twice gives the sets (a), (a), (a), (); DISTINCT keeps (a), (), as ROLLUP(a)
+    val (expected, expectedCtx) = compiled("group by rollup(l_returnflag)")
+    val (q, ctx)  = compiled("group by distinct rollup(l_returnflag), rollup(l_returnflag)")
+    val reference = conformance.referenceOf(expected)(using expectedCtx)
+    val r         =
+      conformance.compareTo(reference, "group by distinct")(
+        conformance.engine.execute(q)(using ctx)
+      )
+    if !r.matched || r.message.startsWith("skipped") then
+      fail(r.message)
   }
 
 end EngineGroupingSetsTest

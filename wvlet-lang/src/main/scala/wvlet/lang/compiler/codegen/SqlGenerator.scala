@@ -32,6 +32,36 @@ import wvlet.lang.model.plan.SamplingMethod.reservoir
 import scala.collection.immutable.ListMap
 
 object SqlGenerator:
+  /** Databases that set a table comment with a separate `COMMENT ON TABLE t IS '...'` */
+  val commentOnDBTypes: Set[DBType] = Set(
+    DBType.DuckDB,
+    DBType.PostgreSQL,
+    DBType.Redshift,
+    DBType.Oracle
+  )
+
+  def commentOnTableSQL(tableName: String, comment: String): String =
+    s"comment on table ${tableName} is '${comment.replace("'", "''")}'"
+
+  /**
+    * The inline `COMMENT '...'` clause of CREATE TABLE in the given database, or None if it uses
+    * COMMENT ON instead
+    */
+  def inlineTableCommentSQL(dbType: DBType, comment: String): Option[String] =
+    val literal = s"'${comment.replace("'", "''")}'"
+    if commentOnDBTypes.contains(dbType) then
+      None
+    else
+      dbType match
+        case DBType.Trino | DBType.Hive | DBType.MySQL | DBType.Generic =>
+          Some(s"comment ${literal}")
+        case DBType.Snowflake =>
+          Some(s"comment = ${literal}")
+        case _ =>
+          throw StatusCode
+            .NOT_IMPLEMENTED
+            .newException(s"Table COMMENT is not supported for ${dbType}")
+
   /**
     * Stdlib member methods that lower to SQL operators (`x.like(p)` -> `x like p`) when the call
     * reaches codegen un-inlined. Kept in sync with the operator-shaped defs in
@@ -131,6 +161,7 @@ object SqlGenerator:
       isDistinct: Boolean = false,
       whereFilter: List[Filter] = Nil,
       groupingKeys: List[GroupingKey] = Nil,
+      groupByDistinct: Boolean = false,
       aggregated: Boolean = false,
       having: List[Filter] = Nil,
       orderBy: List[SortItem] = Nil,
@@ -678,6 +709,27 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
   private def notSupported(feature: String): Nothing =
     throw StatusCode.NOT_IMPLEMENTED.newException(s"$feature is not supported for ${dbType}")
 
+  private def sqlStringLiteral(s: String): String = s"'${s.replace("'", "''")}'"
+
+  /** The `COMMENT '...'` clause of CREATE TABLE, for databases that write it inline */
+  private def inlineTableComment(comment: Option[String]): Option[Doc] = comment.flatMap(c =>
+    SqlGenerator.inlineTableCommentSQL(dbType, c).map(text)
+  )
+
+  /**
+    * The CREATE TABLE statement followed by `COMMENT ON TABLE`, for databases without an inline
+    * table comment
+    */
+  private def withCommentOn(create: Doc, table: Expression, comment: Option[String])(using
+      sc: SyntaxContext
+  ): Doc =
+    comment match
+      case Some(c) if SqlGenerator.commentOnDBTypes.contains(dbType) =>
+        create + text(";") + linebreak +
+          group(wl("comment on table", expr(table), "is", sqlStringLiteral(c)))
+      case _ =>
+        create
+
   /**
     * Render `* exclude (...) rename (...)` for a column operator over an input with unknown
     * columns, or report that the target SQL has no such star modifier
@@ -826,7 +878,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
             None
           else
             Some(paren(cl(c.tableElems.map(x => expr(x)))))
-        group(
+        val create = group(
           wl(
             "create",
             Option.when(c.replace)("or replace"),
@@ -836,9 +888,11 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
             else
               None
             ,
-            expr(c.table) + columns
+            expr(c.table) + columns,
+            inlineTableComment(c.comment)
           )
         )
+        withCommentOn(create, c.table, c.comment)
       case d: DropView =>
         group(
           wl(
@@ -1017,8 +1071,8 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
   def update(u: Update)(using sc: SyntaxContext): Doc =
     u match
       case c: CreateTableAs =>
-        val sql = query(c.child, SQLBlock())(using InStatement)
-        group(
+        val sql    = query(c.child, SQLBlock())(using InStatement)
+        val create = group(
           wl(
             "create",
             "table",
@@ -1028,10 +1082,12 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
               None
             ,
             expr(c.target),
+            inlineTableComment(c.comment),
             "as",
             linebreak + sql
           )
         )
+        withCommentOn(create, c.target, c.comment)
       case i: InsertInto =>
         val columns =
           if i.columns.isEmpty then
@@ -1630,6 +1686,10 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
               NoSpan
             )
         )
+        s.likePattern
+          .foreach { p =>
+            cond += Like(UnquotedIdentifier("column_name", NoSpan), p, None, NoSpan)
+          }
 
         val conds     = cond.result()
         val wherePart =
@@ -1767,12 +1827,13 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
               cl("function_name as name", "description"),
               "from",
               "duckdb_functions()",
+              s.likePattern.map(p => wl("where", "function_name", "like", expr(p))),
               "order by name"
             )
             selectExpr(sql)
           case DBType.Trino =>
             // Trino supports SHOW FUNCTIONS directly
-            val sql = wl("show functions")
+            val sql = wl("show functions", s.likePattern.map(p => wl("like", expr(p))))
             selectExpr(sql)
           case _ =>
             // Fallback for other databases - return empty result with proper schema
@@ -1937,13 +1998,21 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
     if accepted then
       s.child match
         case g: GroupBy =>
-          relation(g.child, merged.copy(selectItems = s.selectItems, groupingKeys = g.groupingKeys))
+          relation(
+            g.child,
+            merged.copy(
+              selectItems = s.selectItems,
+              groupingKeys = g.groupingKeys,
+              groupByDistinct = g.distinct
+            )
+          )
         case h @ Filter(g: GroupBy, _, _) =>
           relation(
             g.child,
             merged.copy(
               selectItems = s.selectItems,
               groupingKeys = g.groupingKeys,
+              groupByDistinct = g.distinct,
               having = h :: merged.having
             )
           )
@@ -2188,7 +2257,14 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         val cond = Expression.concatWithAnd(block.whereFilter.map(_.filterExpr))
         s += group(wl("where", indented(expr(cond))))
       if block.groupingKeys.nonEmpty then
-        s += group(wl("group by", indented(cl(block.groupingKeys.map(x => expr(x))))))
+        val distinct =
+          if !block.groupByDistinct then
+            None
+          else if dbType == DBType.Trino then
+            Some("distinct")
+          else
+            notSupported("GROUP BY DISTINCT over grouping sets")
+        s += group(wl("group by", distinct, indented(cl(block.groupingKeys.map(x => expr(x))))))
       if block.having.nonEmpty then
         val cond = Expression.concatWithAnd(block.having.map(_.filterExpr))
         s += group(wl("having", indented(expr(cond))))
@@ -2274,8 +2350,12 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         block.selectItems
 
     if block.accepts(FoldOp.Group) then
-      val newBlock = block.copy(selectItems = selectItems, groupingKeys = g.groupingKeys)
-      val d        = relation(g.child, newBlock)
+      val newBlock = block.copy(
+        selectItems = selectItems,
+        groupingKeys = g.groupingKeys,
+        groupByDistinct = g.distinct
+      )
+      val d = relation(g.child, newBlock)
       d
     else
       // Start a new SELECT block, which fills in the default select items
@@ -2474,8 +2554,26 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
                   text(id.unquotedValue)
                 case other =>
                   expr(other)
-            val args = paren(cl(f.args.map(x => expr(x))))
-            val stem = base + args
+            val isListAgg =
+              f.base match
+                case id: Identifier =>
+                  id.unquotedValue.equalsIgnoreCase("listagg")
+                case _ =>
+                  false
+            val stem =
+              if isListAgg && f.args.exists(_.orderBy.nonEmpty) &&
+                (dbType == DBType.Trino || dbType == DBType.Snowflake)
+              then
+                // Trino and Snowflake order LISTAGG with WITHIN GROUP, not inside its arguments
+                val ordering = f.args.flatMap(_.orderBy)
+                val args     = paren(cl(f.args.map(a => expr(a.copy(orderBy = Nil)))))
+                wl(
+                  base + args,
+                  "within group",
+                  paren(wl("order by", cl(ordering.map(x => expr(x)))))
+                )
+              else
+                base + paren(cl(f.args.map(x => expr(x))))
             // Add FILTER clause if present
             val withFilter = f
               .filter
@@ -2723,6 +2821,41 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
             bracket(cl(a.values.map(expr(_))))
       case r: RowConstructor =>
         paren(cl(r.values.map(expr(_))))
+      case l: ListAggOverflowTruncate =>
+        if dbType != DBType.Trino then
+          notSupported("LISTAGG ... ON OVERFLOW TRUNCATE")
+        val countDoc =
+          if l.withCount then
+            "with count"
+          else
+            "without count"
+        wl(expr(l.separator), "on overflow truncate", l.filler.map(x => expr(x)), countDoc)
+      case j: JsonPathFunction =>
+        if dbType != DBType.Trino then
+          notSupported(s"${j.functionName.toUpperCase} with non-default SQL/JSON clauses")
+        def behavior(b: JsonBehavior, default: Option[Expression], on: String): Option[Doc] =
+          if b == JsonBehavior.Null then
+            None
+          else
+            Some(wl(b.sqlExpr, default.map(x => expr(x)), "on", on))
+        val clauses =
+          List(
+            j.returning
+              .map { r =>
+                // Trino has no string type
+                val typeName =
+                  if r == DataType.StringType then
+                    "varchar"
+                  else
+                    r.sqlExpr
+                wl("returning", typeName)
+              },
+            Option.when(j.wrapper != JsonWrapper.Without)(text(j.wrapper.sqlExpr)),
+            Option.when(j.omitQuotes)(text("omit quotes")),
+            behavior(j.onEmpty, j.onEmptyDefault, "empty"),
+            behavior(j.onError, j.onErrorDefault, "error")
+          ).flatten
+        text(j.functionName) + paren(wl(expr(j.input) + ",", expr(j.path), clauses))
       case j: JsonObjectConstructor =>
         // Special handling for JSON_OBJECT based on database type
         dbType match

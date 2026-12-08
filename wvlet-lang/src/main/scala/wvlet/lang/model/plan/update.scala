@@ -98,7 +98,9 @@ case class CreateTableAs(
     child: Relation,
     properties: List[(NameExpr, Expression)] = Nil,
     partitionWriteOptions: List[PartitionWriteOption] = Nil,
-    span: Span
+    span: Span,
+    // The table's `COMMENT '...'`
+    comment: Option[String] = None
 ) extends Save:
   override def relationType: RelationType = EmptyRelationType
   // CreateTableAs is semantically DDL (creates schema), kept under Save/Update for JDBC routing

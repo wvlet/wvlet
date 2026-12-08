@@ -128,7 +128,7 @@ private[engine] object SharedScans extends LogSupport:
           unsafe = true
         case f: Filter =>
           f.child match
-            case GroupBy(in: Filter, _, _) =>
+            case GroupBy(in: Filter, _, _, _) =>
               f.filterExpr
                 .traverseExpressions { case q: SubQueryExpression =>
                   havingInputs.put(q.query, in)

@@ -1144,15 +1144,43 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
             consume(next.token)
             return CloneTable(tbl, qualifiedName(), None, spanFrom(t))
 
+          // CREATE TABLE AS takes column names only: (a, b, ...)
+          val columnAliases: Option[List[NamedType]] =
+            if scanner.lookAhead().token == SqlToken.L_PAREN && (
+                scanner.peekTokens(3) match
+                  case List(_, id, SqlToken.COMMA | SqlToken.R_PAREN) =>
+                    id.isIdentifier
+                  case _ =>
+                    false
+              )
+            then
+              consume(SqlToken.L_PAREN)
+              val names = namedTypes()
+              consume(SqlToken.R_PAREN)
+              Some(names)
+            else
+              None
+
           // Parse optional column definitions: (col1 type1, col2 type2, ...)
           val columnDefs =
-            if scanner.lookAhead().token == SqlToken.L_PAREN then
+            if columnAliases.isEmpty && scanner.lookAhead().token == SqlToken.L_PAREN then
               consume(SqlToken.L_PAREN)
               val elems = tableElems()
               consume(SqlToken.R_PAREN)
               elems
             else
               Nil
+
+          val comment =
+            if scanner.lookAhead().token == SqlToken.COMMENT then
+              consume(SqlToken.COMMENT)
+              literal() match
+                case s: StringLiteral =>
+                  Some(s.unquotedValue)
+                case other =>
+                  unexpected(other, "COMMENT must be followed by a string literal")
+            else
+              None
 
           // Parse optional WITH properties: WITH (prop1 = val1, prop2 = val2, ...)
           val properties =
@@ -1168,10 +1196,35 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
           // Parse optional AS SELECT clause
           scanner.lookAhead().token match
             case SqlToken.AS =>
-              consume(SqlToken.AS)
+              val asToken = consume(SqlToken.AS)
+              if columnDefs.nonEmpty then
+                unexpected(
+                  asToken,
+                  "CREATE TABLE AS takes column names only, without types or other attributes"
+                )
               val q                           = withDataClause(query())
               val (childRelation, allOptions) = extractAllPartitionOptions(q)
-              CreateTableAs(tbl, createMode, childRelation, properties, allOptions, spanFrom(t))
+              // `create table t (a, b) as q` names the columns of q
+              val child =
+                columnAliases.fold(childRelation) { names =>
+                  AliasedRelation(
+                    childRelation,
+                    UnquotedIdentifier(tbl.leafName, tbl.span),
+                    Some(names),
+                    spanFrom(t)
+                  )
+                }
+              CreateTableAs(
+                tbl,
+                createMode,
+                child,
+                properties,
+                allOptions,
+                spanFrom(t),
+                comment = comment
+              )
+            case _ if columnAliases.nonEmpty =>
+              unexpected(scanner.lookAhead(), "Expected AS after the column names of CREATE TABLE")
             case _ =>
               // No AS SELECT clause - create table with columns and/or properties
               CreateTable(
@@ -1179,8 +1232,10 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
                 createMode == CreateMode.IfNotExists,
                 columnDefs,
                 properties,
-                spanFrom(t)
+                spanFrom(t),
+                comment = comment
               )
+          end match
       end match
     end parseCreateStatement
 
@@ -1766,8 +1821,17 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
       case SqlToken.GROUP =>
         consume(SqlToken.GROUP)
         consume(SqlToken.BY)
-        val items = groupByItemList()
-        GroupBy(input, items, spanFrom(t))
+        val distinct = consumeIfExist(SqlToken.DISTINCT)
+        val items    = groupByItemList()
+        // DISTINCT removes duplicate grouping sets, so it changes nothing without ROLLUP, CUBE, or
+        // GROUPING SETS
+        val hasSets = items.exists {
+          case _: GroupingSets | _: Cube | _: Rollup =>
+            true
+          case _ =>
+            false
+        }
+        GroupBy(input, items, spanFrom(t), distinct = distinct && hasSets)
       case _ =>
         input
 
@@ -1809,6 +1873,12 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
         Rollup(keys, spanFrom(t)) :: moreGroupByItems()
       case _ if startsClauseAfterRelation =>
         Nil
+      case SqlToken.L_PAREN if scanner.parenHasTopLevelComma() =>
+        // `(a, b)` is a grouping set of its keys, the same as `a, b`
+        consume(SqlToken.L_PAREN)
+        val keys = expressionList().map(e => UnresolvedGroupingKey(NameExpr.EmptyName, e, e.span))
+        consume(SqlToken.R_PAREN)
+        keys ++ moreGroupByItems()
       case id if id.isIdentifier =>
         val item = selectItem()
         val key  = UnresolvedGroupingKey(item.nameExpr, item.expr, spanFrom(t))
@@ -2066,11 +2136,12 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
         end match
       case SqlToken.FUNCTIONS =>
         consume(SqlToken.FUNCTIONS)
-        Show(ShowType.functions, EmptyName, None, spanFrom(t))
+        Show(ShowType.functions, EmptyName, likePattern(), spanFrom(t))
       case SqlToken.GRANTS =>
         consume(SqlToken.GRANTS)
         val onExpr =
           if consumeIfExist(SqlToken.ON) then
+            consumeIfExist(SqlToken.TABLE)
             qualifiedName()
           else
             EmptyName
@@ -2135,7 +2206,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
               // Handle "SHOW COLUMNS FROM table" syntax
               consume(SqlToken.FROM)
               val tableName = qualifiedName()
-              Show(ShowType.columns, tableName, None, spanFrom(t))
+              Show(ShowType.columns, tableName, likePattern(), spanFrom(t))
             case _ =>
               unexpected(name)
         catch
@@ -2607,6 +2678,191 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
 
   end functionArg
 
+  private def isWord(word: String): Boolean =
+    val t = scanner.lookAhead()
+    (t.token.isIdentifier || t.token.isKeyword) && t.str.equalsIgnoreCase(word)
+
+  private def consumeWordIf(word: String): Boolean =
+    if isWord(word) then
+      consumeToken()
+      true
+    else
+      false
+
+  private def consumeWord(word: String): Unit =
+    if !consumeWordIf(word) then
+      unexpected(scanner.lookAhead(), s"Expected ${word.toUpperCase}")
+
+  /**
+    * `sep ON OVERFLOW ERROR | TRUNCATE [filler] WITH|WITHOUT COUNT` after the separator of LISTAGG.
+    * ERROR is the default
+    */
+  private def listAggOverflow(args: List[FunctionArg]): List[FunctionArg] =
+    if scanner.lookAhead().token != SqlToken.ON || args.isEmpty then
+      args
+    else
+      val t = consume(SqlToken.ON)
+      consumeWord("overflow")
+      if consumeWordIf("error") then
+        args
+      else
+        consumeWord("truncate")
+        val filler =
+          if scanner.lookAhead().token.isStringLiteral then
+            Some(literal())
+          else
+            None
+        val withCount =
+          if consumeIfExist(SqlToken.WITH) then
+            true
+          else
+            consume(SqlToken.WITHOUT)
+            false
+        consumeWord("count")
+        val sep = args.last
+        args.init :+
+          sep.copy(value = ListAggOverflowTruncate(sep.value, filler, withCount, spanFrom(t)))
+
+  /**
+    * `WITHIN GROUP (ORDER BY ...)` after an aggregate's arguments, the same as an ORDER BY after
+    * its last argument
+    */
+  private def withinGroup(args: List[FunctionArg]): List[FunctionArg] =
+    val t = scanner.lookAhead()
+    if isWord("within") && (
+        scanner.peekTokens(3) match
+          case List(_, SqlToken.GROUP, SqlToken.L_PAREN) =>
+            true
+          case _ =>
+            false
+      )
+    then
+      consumeToken()
+      consume(SqlToken.GROUP)
+      consume(SqlToken.L_PAREN)
+      consume(SqlToken.ORDER)
+      consume(SqlToken.BY)
+      val items = sortItems()
+      consume(SqlToken.R_PAREN)
+      if args.isEmpty || args.exists(_.orderBy.nonEmpty) then
+        unexpected(t, "WITHIN GROUP needs arguments without their own ORDER BY")
+      args.init :+ args.last.copy(orderBy = items)
+    else
+      args
+
+  /** The ERROR | NULL | DEFAULT v | EMPTY ARRAY | EMPTY OBJECT of `... ON EMPTY|ERROR` */
+  private def jsonBehavior(): Option[(JsonBehavior, Option[Expression])] =
+    val t = scanner.lookAhead()
+    t.token match
+      case SqlToken.NULL =>
+        consume(SqlToken.NULL)
+        Some((JsonBehavior.Null, None))
+      case SqlToken.DEFAULT =>
+        consume(SqlToken.DEFAULT)
+        Some((JsonBehavior.Default, Some(expression())))
+      case _ if isWord("error") =>
+        consumeToken()
+        Some((JsonBehavior.Error, None))
+      case _ if isWord("empty") =>
+        consumeToken()
+        if consumeIfExist(SqlToken.ARRAY) then
+          Some((JsonBehavior.EmptyArray, None))
+        else
+          consumeWord("object")
+          Some((JsonBehavior.EmptyObject, None))
+      case _ =>
+        None
+
+  /**
+    * The arguments and clauses of JSON_VALUE or JSON_QUERY. A call whose clauses are all defaults
+    * is an ordinary function call
+    */
+  private def jsonPathCall(name: Expression, isQuery: Boolean, t: TokenData[SqlToken]): Expression =
+    val inputStart = scanner.lookAhead()
+    val input      = expression()
+    // FORMAT JSON is the default for a character string input
+    if consumeIfExist(SqlToken.FORMAT) then
+      consume(SqlToken.JSON)
+      if isWord("encoding") then
+        unexpected(scanner.lookAhead(), "FORMAT JSON ENCODING is not supported")
+    val inputArg  = FunctionArg(None, input, false, Nil, spanFrom(inputStart))
+    val _         = consume(SqlToken.COMMA)
+    val pathStart = scanner.lookAhead()
+    val path      = expression()
+    val pathArg   = FunctionArg(None, path, false, Nil, spanFrom(pathStart))
+
+    val returning =
+      if consumeWordIf("returning") then
+        val tpe = typeName()
+        if isQuery && consumeIfExist(SqlToken.FORMAT) then
+          consume(SqlToken.JSON)
+        Some(tpe)
+      else
+        None
+
+    var wrapper = JsonWrapper.Without
+    if isQuery then
+      if consumeIfExist(SqlToken.WITHOUT) then
+        consumeIfExist(SqlToken.ARRAY)
+        consumeWord("wrapper")
+      else if consumeIfExist(SqlToken.WITH) then
+        wrapper =
+          if consumeWordIf("conditional") then
+            JsonWrapper.WithConditional
+          else
+            consumeWordIf("unconditional")
+            JsonWrapper.With
+        consumeIfExist(SqlToken.ARRAY)
+        consumeWord("wrapper")
+
+    val omitQuotes =
+      if isQuery && (isWord("keep") || isWord("omit")) then
+        val omit = isWord("omit")
+        consumeToken()
+        consumeWord("quotes")
+        if consumeIfExist(SqlToken.ON) then
+          consumeWord("scalar")
+          consumeWord("string")
+        omit
+      else
+        false
+
+    var onEmpty: (JsonBehavior, Option[Expression]) = (JsonBehavior.Null, None)
+    var onError: (JsonBehavior, Option[Expression]) = (JsonBehavior.Null, None)
+    var behavior                                    = jsonBehavior()
+    while behavior.nonEmpty do
+      consume(SqlToken.ON)
+      if consumeWordIf("empty") then
+        onEmpty = behavior.get
+      else
+        consumeWord("error")
+        onError = behavior.get
+      behavior = jsonBehavior()
+
+    val isDefault =
+      returning.forall(r =>
+        r == DataType.StringType || (r.typeName.name == "varchar" && r.typeParams.isEmpty)
+      ) && wrapper == JsonWrapper.Without && !omitQuotes && onEmpty._1 == JsonBehavior.Null &&
+        onError._1 == JsonBehavior.Null
+    if isDefault then
+      FunctionApply(name, List(inputArg, pathArg), None, None, None, spanFrom(t))
+    else
+      JsonPathFunction(
+        isQuery,
+        input,
+        path,
+        returning,
+        wrapper,
+        omitQuotes,
+        onEmpty._1,
+        onEmpty._2,
+        onError._1,
+        onError._2,
+        spanFrom(t)
+      )
+
+  end jsonPathCall
+
   def primaryExpression(): Expression =
     def primaryExpressionRest(expr: Expression): Expression =
       val t = scanner.lookAhead()
@@ -2636,15 +2892,40 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
                 case other =>
                   false
 
+            val jsonPathQuery: Option[Boolean] =
+              functionName match
+                case id: Identifier if id.unquotedValue.equalsIgnoreCase("json_value") =>
+                  Some(false)
+                case id: Identifier if id.unquotedValue.equalsIgnoreCase("json_query") =>
+                  Some(true)
+                case _ =>
+                  None
+
             if isJsonObject then
               val params              = jsonParams()
               val jsonObjectModifiers = parseJsonObjectModifiers()
               val jsonObj = JsonObjectConstructor(params, jsonObjectModifiers, spanFrom(t))
               consume(SqlToken.R_PAREN)
               primaryExpressionRest(jsonObj)
-            else
-              val args = functionArgs()
+            else if jsonPathQuery.nonEmpty && scanner.lookAhead().token != SqlToken.R_PAREN then
+              val e = jsonPathCall(functionName, jsonPathQuery.get, t)
               consume(SqlToken.R_PAREN)
+              primaryExpressionRest(e)
+            else
+              val isListAgg =
+                functionName match
+                  case id: Identifier =>
+                    id.unquotedValue.equalsIgnoreCase("listagg")
+                  case _ =>
+                    false
+              val argsBeforeWithinGroup =
+                val parsed = functionArgs()
+                if isListAgg then
+                  listAggOverflow(parsed)
+                else
+                  parsed
+              consume(SqlToken.R_PAREN)
+              val args = withinGroup(argsBeforeWithinGroup)
 
               // Check for IGNORE/RESPECT NULLS clause (Trino style)
               val nullTreatment = parseNullTreatment()
@@ -3211,7 +3492,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
     consume(SqlToken.L_PAREN)
     val fieldNode = identifier()
     val field     = IntervalField
-      .unapply(fieldNode.leafName)
+      .extractField(fieldNode.leafName)
       .getOrElse {
         throw StatusCode
           .SYNTAX_ERROR

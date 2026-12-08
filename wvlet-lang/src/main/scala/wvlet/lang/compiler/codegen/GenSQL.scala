@@ -253,10 +253,10 @@ object GenSQL extends Phase("generate-sql"):
         )
       case c: CreateTable if c.replace && !context.dbType.supportCreateOrReplace =>
         // Engines without CREATE OR REPLACE decompose it into an explicit drop + create
-        List(
-          withHeader(s"drop table if exists ${c.table.fullName}", c.sourceLocation),
-          withHeader(gen.print(c.copy(replace = false)), c.sourceLocation)
-        )
+        withHeader(s"drop table if exists ${c.table.fullName}", c.sourceLocation) ::
+          createTableSQL(c.copy(replace = false), gen)
+      case c: CreateTable =>
+        createTableSQL(c, gen)
       case a: AlterTable if a.operations.size > 1 =>
         // A reshape block carries multiple operations; emit one ALTER TABLE statement per
         // operation so each runs as its own SQL statement
@@ -272,6 +272,19 @@ object GenSQL extends Phase("generate-sql"):
     end match
 
   end generateDDLSQL
+
+  /** CREATE TABLE, then `COMMENT ON TABLE` for databases without an inline table comment */
+  private def createTableSQL(c: CreateTable, gen: SqlGenerator)(using
+      context: Context
+  ): List[String] =
+    c.comment match
+      case Some(comment) if SqlGenerator.commentOnDBTypes.contains(context.dbType) =>
+        List(
+          withHeader(gen.print(c.copy(comment = None)), c.sourceLocation),
+          withHeader(SqlGenerator.commentOnTableSQL(c.table.fullName, comment), c.sourceLocation)
+        )
+      case _ =>
+        List(withHeader(gen.print(c), c.sourceLocation))
 
   /**
     * The effective write target and declared columns for an `append to`/`save to` table name. A
@@ -458,8 +471,22 @@ object GenSQL extends Phase("generate-sql"):
             case CreateMode.NoOverwrite =>
               "create table"
 
-        val ctasSQL = withHeader(s"${ctasCmd} ${c.targetName} as\n${baseSQL.sql}", c.sourceLocation)
+        val comment = c
+          .comment
+          .flatMap(SqlGenerator.inlineTableCommentSQL(context.dbType, _))
+          .map(" " + _)
+          .getOrElse("")
+        val ctasSQL = withHeader(
+          s"${ctasCmd} ${c.targetName}${comment} as\n${baseSQL.sql}",
+          c.sourceLocation
+        )
         statements += ctasSQL
+        c.comment
+          .filter(_ => SqlGenerator.commentOnDBTypes.contains(context.dbType))
+          .foreach { comment =>
+            statements +=
+              withHeader(SqlGenerator.commentOnTableSQL(c.targetName, comment), c.sourceLocation)
+          }
       case c: CreateView =>
         val baseSQL = generateSQLFromRelation(c.inputRelation, addHeader = false)
         val cmd     =

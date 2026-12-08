@@ -21,6 +21,34 @@ class SqlScanner(sourceFile: SourceFile, config: ScannerConfig = ScannerConfig()
     val s     = SqlScanner(sourceFile, config.copy(startFrom = start, skipComments = true))
     List.fill(n)(s.nextToken().token)
 
+  /**
+    * True if the next token is `(` and its parenthesized group has a comma at its top level, as in
+    * `(a, b)` but not `(a + b)` or `(f(a, b))`. Call this after `lookAhead()`
+    */
+  def parenHasTopLevelComma(): Boolean =
+    val start = lookAhead().span.start
+    val s     = SqlScanner(sourceFile, config.copy(startFrom = start, skipComments = true))
+    if s.nextToken().token != SqlToken.L_PAREN then
+      false
+    else
+      @annotation.tailrec
+      def loop(depth: Int): Boolean =
+        s.nextToken().token match
+          case SqlToken.EOF =>
+            false
+          case SqlToken.L_PAREN | SqlToken.L_BRACKET =>
+            loop(depth + 1)
+          case SqlToken.R_PAREN | SqlToken.R_BRACKET =>
+            if depth == 0 then
+              false
+            else
+              loop(depth - 1)
+          case SqlToken.COMMA if depth == 0 =>
+            true
+          case _ =>
+            loop(depth)
+      loop(0)
+
   override protected def getNextToken(lastToken: SqlToken): Unit =
     if next.token == SqlToken.EMPTY then
       current.lastOffset = lastCharOffset

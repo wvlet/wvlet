@@ -652,8 +652,17 @@ end ShiftColumns
   * @param having
   * @param nodeLocation
   */
-case class GroupBy(child: Relation, groupingKeys: List[GroupingKey], span: Span)
-    extends UnaryRelation:
+/**
+  * @param distinct
+  *   `GROUP BY DISTINCT`: drop duplicate grouping sets. Set only when the keys contain ROLLUP,
+  *   CUBE, or GROUPING SETS, since it changes nothing otherwise
+  */
+case class GroupBy(
+    child: Relation,
+    groupingKeys: List[GroupingKey],
+    span: Span,
+    distinct: Boolean = false
+) extends UnaryRelation:
   override def toString: String = s"GroupBy[${groupingKeys.mkString(",")}](${child})"
 
   override lazy val relationType: RelationType = AggregationType(

@@ -84,12 +84,10 @@ class DataTypeParserTest extends UniTest:
 
   test("parse decimal") {
     parse("decimal") shouldBe DataType.DecimalType(IntConstant(18), IntConstant(3))
+    parse("decimal(10)") shouldBe DataType.DecimalType(IntConstant(10), IntConstant(0))
   }
 
   test("invalid decimal types") {
-    intercept[WvletLangException] {
-      parse("decimal(10)")
-    }
     intercept[WvletLangException] {
       parse("decimal(10,2,3)")
     }
