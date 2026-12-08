@@ -1570,6 +1570,18 @@ object CdpBenchArm:
     .toEpochSecond(ZoneOffset.UTC)
 
   /**
+    * Whether to run the cdp-bench tests that take minutes each (every strategy over a fixture or a
+    * generated dataset): only when `WVLET_CDP_BENCH_FULL` is set, as the Spark gates do, so CI runs
+    * the quick checks
+    */
+  def fullTests: Boolean = sys.env.contains("WVLET_CDP_BENCH_FULL")
+
+  /** Skip the calling test unless [[fullTests]] */
+  def requireFullTests(ignore: String => Unit): Unit =
+    if !fullTests then
+      ignore("set WVLET_CDP_BENCH_FULL=1 to run this minutes-long cdp-bench test")
+
+  /**
     * The tiny fixture with the parameters its expected files are derived for: six epochs of 30
     * minutes from 09:00, a 60-minute cart window, a 60-minute journey wait, and a cap of one intent
     * per customer in 60 minutes

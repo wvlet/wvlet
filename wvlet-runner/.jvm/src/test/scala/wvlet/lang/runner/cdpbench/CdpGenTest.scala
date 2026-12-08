@@ -275,6 +275,7 @@ class CdpGenTest extends UniTest:
   }
 
   test("run a generated dataset through every strategy, agreeing after every epoch") {
+    requireFullTests(ignore)
     val dir      = tmpDir("arms")
     val manifest = CdpDataset.write(ciParams, dir)
     // Curated audiences beyond the base seven, so L1 maintains generated rules too; the oracle
