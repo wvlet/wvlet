@@ -103,8 +103,8 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
     * @return
     */
   private def attachComments(l: LogicalPlan): LogicalPlan =
-    val allNodes =
-      l.collectAllNodes.filter(_.span.nonEmpty).sortBy(x => (x.span.start, -x.span.end)).toList
+    val comments      = scanner.getCommentTokens()
+    lazy val allNodes = l.nodesInSourceOrder
 
     def attachComments(
         comments: List[TokenData[WvletToken]],
@@ -164,8 +164,8 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
             attachComments(remainingComments, rest, n)
     end attachComments
 
-    if allNodes.nonEmpty then
-      val sortedComments = scanner.getCommentTokens().sortBy(_.span.end)(using Ordering.Int)
+    if comments.nonEmpty && allNodes.nonEmpty then
+      val sortedComments = comments.sortBy(_.span.end)(using Ordering.Int)
       attachComments(sortedComments, allNodes.tail, allNodes.head)
 
     l

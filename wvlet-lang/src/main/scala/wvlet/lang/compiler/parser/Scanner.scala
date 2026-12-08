@@ -187,6 +187,9 @@ abstract class ScannerBase[Token](sourceFile: SourceFile, config: ScannerConfig)
       if c < ' ' then
         fetchLineEnd()
 
+  /** Whether the scan passed the end of input; a SU character can also appear in quoted text */
+  protected def isAtEnd: Boolean = charOffset > length
+
   /**
     * Fetch the next raw character including CR and LF
     */
@@ -549,7 +552,7 @@ abstract class ScannerBase[Token](sourceFile: SourceFile, config: ScannerConfig)
             case _ => // End of the string
               current.token = tokenTypeInfo.singleQuoteString
               current.str = flushTokenString()
-        case SU =>
+        case SU if isAtEnd =>
           // Unclosed string literal
           consume('\'')
         case _ =>
@@ -578,7 +581,7 @@ abstract class ScannerBase[Token](sourceFile: SourceFile, config: ScannerConfig)
   protected def getBackQuoteString(): Unit =
     // Regular backquote string
     consume('`')
-    while ch != '`' && ch != SU do
+    while ch != '`' && !(ch == SU && isAtEnd) do
       putChar(ch)
       nextChar()
     consume('`')
@@ -586,7 +589,7 @@ abstract class ScannerBase[Token](sourceFile: SourceFile, config: ScannerConfig)
     current.str = flushTokenString()
 
   protected def getStringLiteral(): Unit =
-    while ch != '"' && ch != SU do
+    while ch != '"' && !(ch == SU && isAtEnd) do
       putChar(ch)
       nextChar()
     consume('"')
@@ -601,7 +604,7 @@ abstract class ScannerBase[Token](sourceFile: SourceFile, config: ScannerConfig)
         current.token = tokenTypeInfo.tripleQuoteString
       else
         getRawStringLiteral(resultingToken)
-    else if ch == SU then
+    else if ch == SU && isAtEnd then
       reportError(
         "Unclosed multi-line string literal",
         offset,

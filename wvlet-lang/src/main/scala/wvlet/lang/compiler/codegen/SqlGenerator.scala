@@ -1534,6 +1534,10 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
               NoSpan
             )
         }
+        s.likePattern
+          .foreach { p =>
+            cond += Like(UnquotedIdentifier("table_name", NoSpan), p, None, NoSpan)
+          }
 
         val conds = cond.result()
         val body  =
@@ -1569,6 +1573,10 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
               NoSpan
             )
         }
+        s.likePattern
+          .foreach { p =>
+            cond += Like(UnquotedIdentifier("schema_name", NoSpan), p, None, NoSpan)
+          }
         val conds = cond.result()
         val body  =
           if conds.size == 0 then
