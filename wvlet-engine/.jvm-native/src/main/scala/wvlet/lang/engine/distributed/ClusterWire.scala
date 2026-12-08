@@ -1,0 +1,279 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.engine.distributed
+
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
+
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.DataInputStream
+import java.io.DataOutputStream
+
+/**
+  * The binary messages of the cluster's control plane ([[CoordinatorApi]]) and of page fetches
+  * ([[FetchResult]]), as sent over HTTP. Each message starts with [[ClusterWire.Version]]; a peer
+  * of another build is rejected, as fragments are.
+  */
+object ClusterWire:
+  final val Version: Int = 1
+
+  /** Write a message with `f` */
+  def write(f: DataOutputStream => Unit): Array[Byte] =
+    val bytes = ByteArrayOutputStream()
+    val out   = DataOutputStream(bytes)
+    out.writeInt(Version)
+    f(out)
+    out.flush()
+    bytes.toByteArray
+
+  /** Read a message written by [[write]] with `f` */
+  def read[A](bytes: Array[Byte])(f: DataInputStream => A): A =
+    val in = DataInputStream(ByteArrayInputStream(bytes))
+    val v  = in.readInt()
+    if v != Version then
+      throw StatusCode
+        .NOT_IMPLEMENTED
+        .newException(
+          s"Cluster message version ${v} is not ${Version}: workers and coordinator must run the same build"
+        )
+    f(in)
+
+  def writeAttempt(out: DataOutputStream, a: AttemptId): Unit =
+    out.writeUTF(a.query)
+    out.writeInt(a.stage)
+    out.writeInt(a.task)
+    out.writeInt(a.attempt)
+
+  def readAttempt(in: DataInputStream): AttemptId = AttemptId(
+    in.readUTF(),
+    in.readInt(),
+    in.readInt(),
+    in.readInt()
+  )
+
+  def writeTask(out: DataOutputStream, t: ProducerTask): Unit =
+    out.writeUTF(t.query)
+    out.writeInt(t.stage)
+    out.writeInt(t.task)
+
+  def readTask(in: DataInputStream): ProducerTask = ProducerTask(
+    in.readUTF(),
+    in.readInt(),
+    in.readInt()
+  )
+
+  def writeWorker(out: DataOutputStream, w: WorkerInfo): Unit =
+    out.writeUTF(w.id)
+    out.writeUTF(w.address)
+
+  def readWorker(in: DataInputStream): WorkerInfo = WorkerInfo(in.readUTF(), in.readUTF())
+
+  private def writeInts(out: DataOutputStream, xs: Seq[Int]): Unit =
+    out.writeInt(xs.size)
+    xs.foreach(out.writeInt)
+
+  private def readInts(in: DataInputStream): IndexedSeq[Int] =
+    IndexedSeq.fill(in.readInt())(in.readInt())
+
+  def writePartitioning(out: DataOutputStream, p: ExchangePartitioning): Unit =
+    p match
+      case ExchangePartitioning.Hash(keys, buckets) =>
+        out.writeByte(0)
+        writeInts(out, keys)
+        out.writeInt(buckets)
+      case ExchangePartitioning.Broadcast =>
+        out.writeByte(1)
+      case ExchangePartitioning.Gather =>
+        out.writeByte(2)
+      case r: ExchangePartitioning.Range =>
+        throw StatusCode
+          .NOT_IMPLEMENTED
+          .newException(s"Range partitioning can't be sent to another process yet: ${r}")
+
+  def readPartitioning(in: DataInputStream): ExchangePartitioning =
+    in.readByte() match
+      case 0 =>
+        val keys = readInts(in)
+        ExchangePartitioning.Hash(keys, in.readInt())
+      case 1 =>
+        ExchangePartitioning.Broadcast
+      case 2 =>
+        ExchangePartitioning.Gather
+      case t =>
+        throw StatusCode.UNEXPECTED_STATE.newException(s"Unknown partitioning tag ${t}")
+
+  /** A lease for a worker in another process: its fragment must not refer to local objects */
+  def writeLease(out: DataOutputStream, l: TaskLease): Unit =
+    writeAttempt(out, l.attempt)
+    out.writeInt(l.fragment.length)
+    out.write(l.fragment)
+    out.writeInt(l.tasks)
+    writePartitioning(out, l.output)
+    out.writeInt(l.inputs.size)
+    l.inputs
+      .toSeq
+      .sortBy(_._1)
+      .foreach { (stage, streams) =>
+        out.writeInt(stage)
+        out.writeInt(streams.size)
+        streams.foreach { (task, bucket) =>
+          out.writeInt(task)
+          out.writeInt(bucket)
+        }
+      }
+    out.writeInt(l.readers.size)
+    l.readers
+      .foreach { r =>
+        out.writeInt(r.size)
+        r.toSeq.sorted.foreach(out.writeUTF)
+      }
+    out.writeByte(l.durability.ordinal)
+    out.writeInt(l.pageRows)
+    out.writeInt(l.chunkRows.getOrElse(-1))
+
+  def readLease(in: DataInputStream): TaskLease =
+    val attempt  = readAttempt(in)
+    val fragment = new Array[Byte](in.readInt())
+    in.readFully(fragment)
+    val tasks  = in.readInt()
+    val output = readPartitioning(in)
+    val inputs =
+      Seq
+        .fill(in.readInt()) {
+          val stage = in.readInt()
+          stage -> IndexedSeq.fill(in.readInt())((in.readInt(), in.readInt()))
+        }
+        .toMap
+    val readers = IndexedSeq.fill(in.readInt())(Seq.fill(in.readInt())(in.readUTF()).toSet)
+    TaskLease(
+      attempt,
+      fragment,
+      LocalObjects.none,
+      tasks,
+      output,
+      inputs,
+      readers,
+      ExchangeDurability.fromOrdinal(in.readByte()),
+      in.readInt(),
+      Some(in.readInt()).filter(_ >= 0)
+    )
+
+  def writeStats(out: DataOutputStream, stats: IndexedSeq[BucketStats]): Unit =
+    out.writeInt(stats.size)
+    stats.foreach { s =>
+      out.writeInt(s.bucket)
+      out.writeLong(s.pages)
+      out.writeLong(s.rows)
+      out.writeLong(s.bytes)
+    }
+
+  def readStats(in: DataInputStream): IndexedSeq[BucketStats] =
+    IndexedSeq.fill(in.readInt())(
+      BucketStats(in.readInt(), in.readLong(), in.readLong(), in.readLong())
+    )
+
+  def writeLocation(out: DataOutputStream, l: ProducerLocation): Unit =
+    l match
+      case ProducerLocation.At(w, attempt) =>
+        out.writeByte(0)
+        writeWorker(out, w)
+        out.writeInt(attempt)
+      case ProducerLocation.Wait =>
+        out.writeByte(1)
+      case ProducerLocation.Stopped(message, retry) =>
+        out.writeByte(2)
+        writeText(out, message)
+        out.writeBoolean(retry)
+
+  def readLocation(in: DataInputStream): ProducerLocation =
+    in.readByte() match
+      case 0 =>
+        ProducerLocation.At(readWorker(in), in.readInt())
+      case 1 =>
+        ProducerLocation.Wait
+      case _ =>
+        ProducerLocation.Stopped(readText(in), in.readBoolean())
+
+  def writeHeartbeat(out: DataOutputStream, r: HeartbeatReply): Unit =
+    out.writeInt(r.endedQueries.size)
+    r.endedQueries.toSeq.sorted.foreach(out.writeUTF)
+    out.writeBoolean(r.known)
+
+  def readHeartbeat(in: DataInputStream): HeartbeatReply =
+    val ended = Seq.fill(in.readInt())(in.readUTF()).toSet
+    HeartbeatReply(ended, in.readBoolean())
+
+  /** A task failure: its status code and message, re-made as a [[WvletLangException]] */
+  def writeError(out: DataOutputStream, e: Throwable): Unit =
+    val code =
+      e match
+        case w: WvletLangException =>
+          w.statusCode
+        case _ =>
+          StatusCode.QUERY_EXECUTION_FAILURE
+    out.writeUTF(code.name)
+    writeText(out, s"${Option(e.getMessage).getOrElse(e.getClass.getName)}")
+
+  def readError(in: DataInputStream): WvletLangException =
+    val name = in.readUTF()
+    val code = StatusCode.values.find(_.name == name).getOrElse(StatusCode.QUERY_EXECUTION_FAILURE)
+    code.newException(readText(in))
+
+  /** Text longer than writeUTF's 64 KB limit (error messages, plans) */
+  def writeText(out: DataOutputStream, s: String): Unit =
+    val b = s.getBytes(java.nio.charset.StandardCharsets.UTF_8)
+    out.writeInt(b.length)
+    out.write(b)
+
+  def readText(in: DataInputStream): String =
+    val b = new Array[Byte](in.readInt())
+    in.readFully(b)
+    String(b, java.nio.charset.StandardCharsets.UTF_8)
+
+  /** A fetch answer: pages as their checked bytes ([[ExchangePage.read]] verifies each) */
+  def writeFetch(out: DataOutputStream, r: FetchResult): Unit =
+    r match
+      case FetchResult.Pages(pages, next, finished) =>
+        out.writeByte(0)
+        out.writeLong(next)
+        out.writeBoolean(finished)
+        out.writeInt(pages.size)
+        pages.foreach { p =>
+          out.writeInt(p.size)
+          out.write(p.bytes)
+        }
+      case FetchResult.Gone =>
+        out.writeByte(1)
+      case FetchResult.UnknownAttempt =>
+        out.writeByte(2)
+
+  def readFetch(in: DataInputStream): FetchResult =
+    in.readByte() match
+      case 0 =>
+        val next     = in.readLong()
+        val finished = in.readBoolean()
+        val pages    =
+          IndexedSeq.fill(in.readInt()) {
+            val b = new Array[Byte](in.readInt())
+            in.readFully(b)
+            ExchangePage.read(b)
+          }
+        FetchResult.Pages(pages, next, finished)
+      case 1 =>
+        FetchResult.Gone
+      case _ =>
+        FetchResult.UnknownAttempt
+
+end ClusterWire

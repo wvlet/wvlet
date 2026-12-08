@@ -1,0 +1,388 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.engine.distributed
+
+import com.sun.net.httpserver.HttpExchange
+import com.sun.net.httpserver.HttpServer
+import wvlet.lang.api.StatusCode
+import wvlet.uni.log.LogSupport
+
+import java.io.DataInputStream
+import java.io.DataOutputStream
+import java.net.InetSocketAddress
+import java.net.URI
+import java.net.URLDecoder
+import java.net.URLEncoder
+import java.net.http.HttpClient
+import java.net.http.HttpRequest
+import java.net.http.HttpResponse
+import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
+import java.time.Duration
+import java.util.concurrent.Executors
+
+/**
+  * Plain HTTP for a cluster whose workers run in other processes (`design/distributed.md`, Pull
+  * protocol): JDK's HTTP server and client, binary bodies ([[ClusterWire]]), and a shared secret in
+  * the [[ClusterHttp.TokenHeader]] header of every request.
+  */
+object ClusterHttp:
+  final val TokenHeader = "X-Wvlet-Cluster-Token"
+
+  /** The answer to a request: a status and a body */
+  final case class Reply(status: Int, body: Array[Byte])
+
+  object Reply:
+    def ok(f: DataOutputStream => Unit): Reply = Reply(200, ClusterWire.write(f))
+
+  def encode(s: String): String = URLEncoder.encode(s, StandardCharsets.UTF_8)
+  def decode(s: String): String = URLDecoder.decode(s, StandardCharsets.UTF_8)
+
+  /** The query parameters of `uri` */
+  def params(uri: URI): Map[String, String] =
+    Option(uri.getRawQuery)
+      .toSeq
+      .flatMap(_.split('&'))
+      .flatMap { kv =>
+        kv.split("=", 2) match
+          case Array(k, v) =>
+            Some(decode(k) -> decode(v))
+          case _ =>
+            None
+      }
+      .toMap
+
+  /**
+    * An HTTP server on `host:port` (port 0: any free port) that checks the shared `token` and
+    * passes each request's method, path segments, query parameters, and body to `handle`. Long
+    * polls hold a thread each, so requests run on a cached thread pool.
+    */
+  final class Server(
+      host: String,
+      port: Int,
+      token: String,
+      name: String,
+      handle: (String, IndexedSeq[String], Map[String, String], Array[Byte]) => Reply
+  ) extends AutoCloseable
+      with LogSupport:
+    private val server   = HttpServer.create(InetSocketAddress(host, port), 128)
+    private val executor = Executors.newCachedThreadPool { r =>
+      val t = Thread(r, s"wvlet-${name}-http")
+      t.setDaemon(true)
+      t
+    }
+
+    private val expected = token.getBytes(StandardCharsets.UTF_8)
+
+    server.createContext("/", (ex: HttpExchange) => serve(ex))
+    server.setExecutor(executor)
+    server.start()
+
+    /** The port the server listens on */
+    def boundPort: Int = server.getAddress.getPort
+
+    private def serve(ex: HttpExchange): Unit =
+      try
+        val sent = Option(ex.getRequestHeaders.getFirst(TokenHeader))
+          .map(_.getBytes(StandardCharsets.UTF_8))
+          .getOrElse(Array.emptyByteArray)
+        val reply =
+          if !MessageDigest.isEqual(sent, expected) then
+            Reply(401, Array.emptyByteArray)
+          else
+            val body = ex.getRequestBody.readAllBytes()
+            val path = ex.getRequestURI.getRawPath.split('/').filter(_.nonEmpty).map(decode)
+            try
+              handle(ex.getRequestMethod, path.toIndexedSeq, params(ex.getRequestURI), body)
+            catch
+              case e: Exception =>
+                warn(s"${name} failed to answer ${ex.getRequestURI}: ${e}")
+                Reply(500, ClusterWire.write(out => ClusterWire.writeError(out, e)))
+        ex.getResponseHeaders.set("Content-Type", "application/octet-stream")
+        ex.sendResponseHeaders(
+          reply.status,
+          if reply.body.isEmpty then
+            -1
+          else
+            reply.body.length
+        )
+        if reply.body.nonEmpty then
+          ex.getResponseBody.write(reply.body)
+      catch
+        case e: java.io.IOException =>
+          debug(s"${name}: ${e.getMessage}")
+      finally
+        ex.close()
+
+    def close(): Unit =
+      server.stop(0)
+      executor.shutdownNow()
+
+  end Server
+
+  /** A client of [[Server]]s, sending the shared `token` */
+  final class Client(token: String, connectTimeoutMillis: Long = 5_000):
+    private val client = HttpClient
+      .newBuilder()
+      .connectTimeout(Duration.ofMillis(connectTimeoutMillis))
+      .version(HttpClient.Version.HTTP_1_1)
+      .build()
+
+    /**
+      * Send `body` to `uri` with `method`, waiting up to `timeoutMillis` for the answer. A failed
+      * request throws an IOException; an answer other than 200 throws the error in its body
+      */
+    def send(method: String, uri: URI, body: Array[Byte], timeoutMillis: Long): Array[Byte] =
+      val req = HttpRequest
+        .newBuilder(uri)
+        .timeout(Duration.ofMillis(timeoutMillis))
+        .header(TokenHeader, token)
+        .method(method, HttpRequest.BodyPublishers.ofByteArray(body))
+        .build()
+      val res = client.send(req, HttpResponse.BodyHandlers.ofByteArray())
+      res.statusCode() match
+        case 200 =>
+          res.body()
+        case 401 =>
+          throw StatusCode
+            .PERMISSION_DENIED
+            .newException(s"${uri.getHost}:${uri.getPort} refused the cluster token")
+        case s if res.body().nonEmpty =>
+          throw ClusterWire.read(res.body())(ClusterWire.readError)
+        case s =>
+          throw java.io.IOException(s"HTTP ${s} from ${uri}")
+
+  end Client
+
+end ClusterHttp
+
+/**
+  * Serves a [[CoordinatorApi]] to workers in other processes: `POST /cluster/<call>` with the
+  * call's arguments in a [[ClusterWire]] body.
+  */
+final class CoordinatorServer(api: CoordinatorApi, host: String, port: Int, token: String)
+    extends AutoCloseable:
+  import ClusterHttp.Reply
+  import ClusterWire.*
+
+  private val server = ClusterHttp.Server(host, port, token, "coordinator", handle)
+
+  def boundPort: Int = server.boundPort
+
+  private def handle(
+      method: String,
+      path: IndexedSeq[String],
+      params: Map[String, String],
+      body: Array[Byte]
+  ): Reply =
+    def in[A](f: DataInputStream => A): A = read(body)(f)
+    path match
+      case IndexedSeq("cluster", "register") =>
+        api.register(in(readWorker))
+        Reply.ok(_ => ())
+      case IndexedSeq("cluster", "heartbeat") =>
+        val r = api.heartbeat(in(_.readUTF()))
+        Reply.ok(writeHeartbeat(_, r))
+      case IndexedSeq("cluster", "lease") =>
+        val (worker, leafOnly, wait) = in(i => (i.readUTF(), i.readBoolean(), i.readLong()))
+        val lease                    = api.lease(worker, leafOnly, wait)
+        Reply.ok { out =>
+          out.writeBoolean(lease.isDefined)
+          lease.foreach(writeLease(out, _))
+        }
+      case IndexedSeq("cluster", "locate") =>
+        val (task, avoid, wait) = in(i => (readTask(i), i.readInt(), i.readLong()))
+        val loc                 = api.locate(task, avoid, wait)
+        Reply.ok(writeLocation(_, loc))
+      case IndexedSeq("cluster", "complete") =>
+        val (worker, attempt, stats) = in(i => (i.readUTF(), readAttempt(i), readStats(i)))
+        api.complete(worker, attempt, stats)
+        Reply.ok(_ => ())
+      case IndexedSeq("cluster", "fail") =>
+        val (worker, attempt, error, retry) = in(i =>
+          (i.readUTF(), readAttempt(i), readError(i), i.readBoolean())
+        )
+        api.fail(worker, attempt, error, retry)
+        Reply.ok(_ => ())
+      case _ =>
+        Reply(404, Array.emptyByteArray)
+    end match
+
+  end handle
+
+  def close(): Unit = server.close()
+
+end CoordinatorServer
+
+/** A [[CoordinatorApi]] in another process, at `uri` (`http://host:port`) */
+final class HttpCoordinatorClient(uri: String, token: String, timeoutMillis: Long = 30_000)
+    extends CoordinatorApi:
+  import ClusterWire.*
+
+  private val client = ClusterHttp.Client(token)
+  private val base   = uri.stripSuffix("/")
+
+  private def call[A](name: String, waitMillis: Long = 0)(f: DataOutputStream => Unit)(
+      reply: DataInputStream => A
+  ): A =
+    val bytes = client.send(
+      "POST",
+      URI(s"${base}/cluster/${name}"),
+      write(f),
+      timeoutMillis + waitMillis
+    )
+    read(bytes)(reply)
+
+  def register(worker: WorkerInfo): Unit = call("register")(writeWorker(_, worker))(_ => ())
+
+  def heartbeat(worker: String): HeartbeatReply =
+    call("heartbeat")(_.writeUTF(worker))(readHeartbeat)
+
+  def lease(worker: String, leafOnly: Boolean, waitMillis: Long): Option[TaskLease] =
+    call("lease", waitMillis) { out =>
+      out.writeUTF(worker)
+      out.writeBoolean(leafOnly)
+      out.writeLong(waitMillis)
+    } { in =>
+      if in.readBoolean() then
+        Some(readLease(in))
+      else
+        None
+    }
+
+  def locate(task: ProducerTask, avoid: Int, waitMillis: Long): ProducerLocation =
+    call("locate", waitMillis) { out =>
+      writeTask(out, task)
+      out.writeInt(avoid)
+      out.writeLong(waitMillis)
+    }(readLocation)
+
+  def complete(worker: String, attempt: AttemptId, stats: IndexedSeq[BucketStats]): Unit =
+    call("complete") { out =>
+      out.writeUTF(worker)
+      writeAttempt(out, attempt)
+      writeStats(out, stats)
+    }(_ => ())
+
+  def fail(worker: String, attempt: AttemptId, error: Throwable, retry: Boolean): Unit =
+    call("fail") { out =>
+      out.writeUTF(worker)
+      writeAttempt(out, attempt)
+      writeError(out, error)
+      out.writeBoolean(retry)
+    }(_ => ())
+
+end HttpCoordinatorClient
+
+/**
+  * Serves the pages of a worker's attempts to consumers in other processes
+  * (`design/distributed.md`, Pull protocol):
+  *
+  *   - `GET /exchange/<query>/<stage>/<task>/<attempt>/<bucket>/<token>?consumer=<id>&maxBytes=<n>`
+  *     answers pages from the token on, waiting up to `waitMillis` for one
+  *   - `POST /exchange/<query>/<stage>/<task>/<attempt>/done?consumer=<id>` is a consumer's final
+  *     acknowledgement
+  */
+final class WorkerServer(
+    outputs: AttemptId => Either[Boolean, AttemptOutput],
+    host: String,
+    port: Int,
+    token: String,
+    waitMillis: Long
+) extends AutoCloseable:
+  import ClusterHttp.Reply
+
+  private val server = ClusterHttp.Server(host, port, token, "worker", handle)
+
+  def boundPort: Int = server.boundPort
+
+  private def handle(
+      method: String,
+      path: IndexedSeq[String],
+      params: Map[String, String],
+      body: Array[Byte]
+  ): Reply =
+    path match
+      case IndexedSeq("exchange", q, s, t, a, b, tok) if method == "GET" =>
+        val consumer = params.getOrElse("consumer", "")
+        val maxBytes = params
+          .get("maxBytes")
+          .map(_.toLong)
+          .getOrElse(ExchangeReader.DefaultFetchBytes)
+        val r =
+          outputs(AttemptId(q, s.toInt, t.toInt, a.toInt)) match
+            case Right(out) =>
+              out.fetch(consumer, b.toInt, tok.toLong, maxBytes, waitMillis)
+            case Left(true) =>
+              FetchResult.UnknownAttempt
+            case Left(false) =>
+              // Leased but not started yet: the consumer asks again
+              Thread.sleep(math.min(waitMillis, 10L))
+              FetchResult.Pages(IndexedSeq.empty, tok.toLong, false)
+        Reply.ok(ClusterWire.writeFetch(_, r))
+      case IndexedSeq("exchange", q, s, t, a, "done") =>
+        val consumer = params.getOrElse("consumer", "")
+        outputs(AttemptId(q, s.toInt, t.toInt, a.toInt)).foreach(_.buffer.finishReader(consumer))
+        Reply.ok(_ => ())
+      case _ =>
+        Reply(404, Array.emptyByteArray)
+
+  def close(): Unit = server.close()
+
+end WorkerServer
+
+/**
+  * Fetches pages from [[WorkerServer]]s. A worker that can't be reached answers
+  * [[FetchResult.UnknownAttempt]], so the consumer asks the coordinator where the task runs now
+  */
+final class HttpPageTransport(token: String, waitMillis: Long)
+    extends PageTransport
+    with LogSupport:
+  private val client = ClusterHttp.Client(token)
+
+  def fetcher(worker: WorkerInfo, task: ProducerTask, attempt: Int, consumer: String): PageFetcher =
+    import ClusterHttp.encode
+    val base =
+      s"${worker.address.stripSuffix("/")}/exchange/${encode(task.query)}/${task.stage}/${task
+          .task}/${attempt}"
+    new PageFetcher:
+      def fetch(bucket: Int, token: Long, maxBytes: Long): FetchResult =
+        try
+          val bytes = client.send(
+            "GET",
+            URI(s"${base}/${bucket}/${token}?consumer=${encode(consumer)}&maxBytes=${maxBytes}"),
+            Array.emptyByteArray,
+            waitMillis + 30_000
+          )
+          ClusterWire.read(bytes)(ClusterWire.readFetch)
+        catch
+          case e: java.io.IOException =>
+            debug(s"Worker ${worker.id} is unreachable: ${e}")
+            FetchResult.UnknownAttempt
+
+      override def done(): Unit =
+        try
+          client.send(
+            "POST",
+            URI(s"${base}/done?consumer=${encode(consumer)}"),
+            Array.emptyByteArray,
+            10_000
+          )
+        catch
+          case e: java.io.IOException =>
+            debug(s"Worker ${worker.id} is unreachable: ${e}")
+
+  end fetcher
+
+end HttpPageTransport

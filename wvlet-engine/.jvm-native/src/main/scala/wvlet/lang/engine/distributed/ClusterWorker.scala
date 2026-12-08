@@ -29,7 +29,7 @@ import scala.jdk.CollectionConverters.*
   * The output of one attempt on its worker: its [[ExchangeBuffer]], and fetches that wait for the
   * next page (the long poll of the pull protocol)
   */
-final class AttemptOutput(val buffer: ExchangeBuffer):
+final class AttemptOutput(val buffer: ExchangeBuffer, val spool: Option[ExchangeSpool] = None):
   private val monitor = Object()
   @volatile
   private var version = 0L
@@ -78,7 +78,8 @@ class ClusterWorker(
     engine: WvletEngine,
     coordinator: CoordinatorApi,
     transport: PageTransport,
-    options: ClusterOptions
+    options: ClusterOptions,
+    spoolDir: Option[java.io.File] = None
 ) extends AutoCloseable
     with LogSupport:
 
@@ -125,6 +126,9 @@ class ClusterWorker(
   heartbeat.setDaemon(true)
 
   def isAlive: Boolean = alive
+
+  /** Page bytes this worker's attempts spilled to their spools */
+  val spilledBytes = java.util.concurrent.atomic.AtomicLong()
 
   /** Register with the coordinator and start leasing tasks */
   def start(): Unit =
@@ -222,20 +226,25 @@ class ClusterWorker(
   private def dropAttempt(a: AttemptId): Unit =
     dropped.synchronized(dropped.add(a.toString))
     Option(running.get(a)).foreach(_.stop())
-    Option(outputs.remove(a)).foreach(_.signal())
+    Option(outputs.remove(a)).foreach { o =>
+      o.signal()
+      o.spool.foreach(_.delete())
+    }
 
   private def run(lease: TaskLease): Unit =
-    val a      = lease.attempt
+    val a = lease.attempt
+    // Pages that consumers don't take in time spill here, so the producer never waits
+    val spool  = spoolDir.map(d => LocalExchangeSpool(d.getPath, a.producer, a.attempt))
     val buffer = ExchangeBuffer(
       a.producer,
       lease.output.buckets,
       lease.durability,
-      null,
+      spool.orNull,
       options.bufferBytes,
       options.spillAfterMillis
     )
     lease.readers.zipWithIndex.foreach((r, b) => buffer.setReaders(b, r))
-    val out = AttemptOutput(buffer)
+    val out = AttemptOutput(buffer, spool)
     val rt  = RunningTask(lease)
     running.put(a, rt)
     outputs.put(a, out)
@@ -255,6 +264,7 @@ class ClusterWorker(
         IndexedSeq.tabulate(lease.output.buckets)(b =>
           BucketStats(b, buffer.pages(b), buffer.rows(b), buffer.bytes(b))
         )
+      spool.foreach(sp => spilledBytes.addAndGet(sp.bytesWritten))
       coordinator.complete(info.id, a, buckets)
     catch
       case _: TaskStopped =>

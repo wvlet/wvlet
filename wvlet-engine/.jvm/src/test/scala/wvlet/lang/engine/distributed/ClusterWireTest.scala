@@ -1,0 +1,91 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.engine.distributed
+
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
+import wvlet.lang.engine.vector.*
+import wvlet.uni.test.UniTest
+
+/** [[ClusterWire]] messages read back as written */
+class ClusterWireTest extends UniTest:
+  private def roundTrip[A](
+      write: (java.io.DataOutputStream, A) => Unit,
+      read: java.io.DataInputStream => A
+  )(a: A): A = ClusterWire.read(ClusterWire.write(write(_, a)))(read)
+
+  test("should send a task lease") {
+    val l = TaskLease(
+      AttemptId("q1", 2, 3, 1),
+      Array[Byte](1, 2, 3),
+      LocalObjects.none,
+      4,
+      ExchangePartitioning.Hash(IndexedSeq(0, 2), 16),
+      Map(0 -> IndexedSeq((0, 1), (2, 1), (1, 5)), 1 -> IndexedSeq((0, 0))),
+      IndexedSeq(Set("3.0", "3.1"), Set.empty),
+      ExchangeDurability.None,
+      256,
+      Some(1000)
+    )
+    val r = roundTrip(ClusterWire.writeLease, ClusterWire.readLease)(l)
+    r.copy(fragment = l.fragment) shouldBe l
+    r.fragment.toSeq shouldBe l.fragment.toSeq
+    roundTrip(ClusterWire.writeLease, ClusterWire.readLease)(
+      l.copy(output = ExchangePartitioning.Gather, chunkRows = None)
+    ).chunkRows shouldBe None
+  }
+
+  test("should send locations, heartbeats, statistics, and errors") {
+    val locs = Seq(
+      ProducerLocation.At(WorkerInfo("w1", "http://h:1"), 2),
+      ProducerLocation.Wait,
+      ProducerLocation.Stopped("lost", retry = true)
+    )
+    locs.foreach(l => roundTrip(ClusterWire.writeLocation, ClusterWire.readLocation)(l) shouldBe l)
+    val hb = HeartbeatReply(Set("q1", "q2"), known = false)
+    roundTrip(ClusterWire.writeHeartbeat, ClusterWire.readHeartbeat)(hb) shouldBe hb
+    val stats = IndexedSeq(BucketStats(0, 1, 2, 3), BucketStats(1, 4, 5, 6))
+    roundTrip(ClusterWire.writeStats, ClusterWire.readStats)(stats) shouldBe stats
+    val e =
+      roundTrip(ClusterWire.writeError, ClusterWire.readError)(
+        StatusCode.SYNTAX_ERROR.newException("too big")
+      )
+    e.statusCode shouldBe StatusCode.SYNTAX_ERROR
+    e.getMessage shouldContain "too big"
+  }
+
+  test("should send pages as checked bytes") {
+    val b    = Batch(Array(LongVec(PType.Int64, Array(1L, 2L, 3L), null)), 3)
+    val page = ExchangePage.encode(PageKey("q1", 0, 1, 2, 5), b)
+    roundTrip(ClusterWire.writeFetch, ClusterWire.readFetch)(
+      FetchResult.Pages(IndexedSeq(page), 6, finished = true)
+    ) match
+      case FetchResult.Pages(IndexedSeq(p), 6, true) =>
+        p.key shouldBe page.key
+        p.bytes.toSeq shouldBe page.bytes.toSeq
+      case other =>
+        fail(s"Unexpected ${other}")
+    roundTrip(ClusterWire.writeFetch, ClusterWire.readFetch)(FetchResult.Gone) shouldBe
+      FetchResult.Gone
+  }
+
+  test("should reject a message of another version") {
+    val bytes = ClusterWire.write(_.writeUTF("x"))
+    bytes(3) = 99
+    intercept[WvletLangException] {
+      ClusterWire.read(bytes)(_.readUTF())
+    }.statusCode shouldBe StatusCode.NOT_IMPLEMENTED
+  }
+
+end ClusterWireTest
