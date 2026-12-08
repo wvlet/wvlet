@@ -1,0 +1,134 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.engine.distributed
+
+import wvlet.lang.engine.EngineConformance
+import wvlet.lang.engine.WvletEngine
+import wvlet.lang.engine.plan.Optimization
+import wvlet.lang.engine.plan.OptimizerOptions
+import wvlet.uni.test.UniTest
+
+import java.io.File
+
+/**
+  * TPC-H and TPC-DS on 3 worker processes (child JVMs started by [[WorkerLauncher.LocalProcess]])
+  * must return DuckDB's rows, and a worker process that dies in the middle of a query must not
+  * change them.
+  */
+class MultiProcessClusterTest extends UniTest:
+  private val token  = "multi-process-token"
+  private val logDir = File("target/multi-process-cluster")
+
+  private def withCluster[A](
+      options: ClusterOptions,
+      haltOnTask: Option[String] = None,
+      optimizer: OptimizerOptions = OptimizerOptions()
+  )(f: (HttpCluster, Seq[LaunchedWorker]) => A): A =
+    val coordinator = WvletEngine(optimizer = optimizer)
+    val cluster     = HttpCluster(coordinator, options, "127.0.0.1", 0, token)
+    try
+      val launcher = WorkerLauncher.LocalProcess(jvmOptions = Seq("-Xmx1g"))
+      val configs  = (0 until options.workers).map { i =>
+        val c = ClusterWorkerConfig(s"http://127.0.0.1:${cluster.boundPort}")
+          .withId(s"p${cluster.boundPort}-${i}")
+          .withHost("127.0.0.1")
+          .withAdvertisedHost("127.0.0.1")
+          .withSlots(options.slots)
+          .withHeartbeatMillis(options.heartbeatMillis)
+          .withSpoolDir(File(logDir, s"spool-${cluster.boundPort}-${i}").getAbsolutePath)
+        // Whichever worker takes the task's first attempt halts; the next attempt runs elsewhere
+        launcher -> haltOnTask.fold(c)(c.withHaltOnTask)
+      }
+      val workers = WorkerLauncher.startAll(cluster, configs, token, logDir)
+      try f(cluster, workers)
+      finally workers.foreach(_.stop())
+    finally
+      cluster.close()
+
+  test("should run TPC-H and TPC-DS on worker processes") {
+    withCluster(
+      ClusterOptions()
+        .withWorkers(3)
+        .withSlots(2)
+        .withTasks(3)
+        .withBuckets(8)
+        .withPageRows(512)
+        .withBufferBytes(64 << 10)
+        .withSpillAfterMillis(10)
+    ) { (cluster, workers) =>
+      val suites = Seq(
+        EngineConformance.tpch(
+          OptimizerOptions(),
+          declaredKeys = true,
+          accelerator = Some(ClusterAccelerator(cluster))
+        ),
+        EngineConformance.tpcds("spec/tpcds", accelerator = Some(ClusterAccelerator(cluster)))
+      )
+      try
+        val mismatches =
+          for
+            c    <- suites
+            unit <- c.units
+            r    <- c.run(unit)
+            if !r.matched
+          yield s"${r.name}: ${r.message}"
+        if mismatches.nonEmpty then
+          fail(mismatches.mkString("\n"))
+      finally
+        suites.foreach(_.close())
+      workers.forall(_.isAlive) shouldBe true
+      cluster.stats.lostWorkers.get() shouldBe 0L
+      cluster.stats.tasks.get() > cluster.stats.queries.get() shouldBe true
+    }
+  }
+
+  test("should finish a query when a worker process dies running a leaf task") {
+    withCluster(
+      ClusterOptions()
+        .withWorkers(3)
+        .withSlots(1)
+        .withTasks(3)
+        .withBuckets(4)
+        .withBroadcastRows(0)
+        .withPageRows(100)
+        .withChunkRows(500)
+        .withHeartbeatMillis(50)
+        .withLeaseMillis(1_000),
+      haltOnTask = Some("0.1"),
+      // Stage 0 of q3, whose task halts, is a probe side that distributed_adaptive_broadcast
+      // would merge into its join
+      optimizer = OptimizerOptions().withDisabled(Optimization.DistributedAdaptiveBroadcast)
+    ) { (cluster, workers) =>
+      val tpch = EngineConformance.tpch(
+        OptimizerOptions(),
+        declaredKeys = true,
+        accelerator = Some(ClusterAccelerator(cluster))
+      )
+      try
+        val unit = tpch.units.find(_.sourceFile.fileName == "q3.wv").get
+        tpch
+          .run(unit)
+          .foreach { r =>
+            if !r.matched then
+              fail(s"${r.name}: ${r.message}")
+          }
+      finally
+        tpch.close()
+      workers.count(!_.isAlive) shouldBe 1
+      cluster.stats.lostWorkers.get() shouldBe 1L
+      cluster.stats.taskRetries.get() + cluster.stats.queryRetries.get() >= 1L shouldBe true
+    }
+  }
+
+end MultiProcessClusterTest

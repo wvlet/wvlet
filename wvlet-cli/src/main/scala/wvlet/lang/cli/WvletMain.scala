@@ -24,6 +24,7 @@ object WvletMain:
   private def launcher: Launcher = Launcher
     .of[WvletMain]
     .addModule[WvletFlowCommand]("flow", "Manage and run flows")
+    .addModule[WvletClusterCommand]("cluster", "Run a worker of a distributed query cluster")
     .addModule[WvletCatalogCommand](
       "catalog",
       "Import database table schemas as Wvlet type definitions, or compact L-Store databases"

@@ -275,6 +275,9 @@ class ClusterCoordinator(
     }
     monitor.interrupt()
 
+  /** Workers registered and not lost */
+  def liveWorkers: Int = lock.synchronized(workers.values.count(!_.lost))
+
   // CoordinatorApi
 
   def register(worker: WorkerInfo): Unit = lock.synchronized {
