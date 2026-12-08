@@ -1085,8 +1085,15 @@ lazy val labs = project
     buildSettings,
     noPublish,
     // Override noPublish setting to allow IDEA import
-    ideSkipProject                     := false,
-    name                               := "wvlet-labs",
-    libraryDependencies += "org.duckdb" % "duckdb_jdbc" % DUCKDB_JDBC_VERSION
+    ideSkipProject := false,
+    name           := "wvlet-labs",
+    libraryDependencies ++=
+      Seq(
+        "org.duckdb" % "duckdb_jdbc" % DUCKDB_JDBC_VERSION,
+        // Baseline for ParserBench; kept in this unpublished module so it never reaches lang
+        "io.trino" % "trino-parser" % TRINO_VERSION
+      ),
+    Compile / run / fork := true,
+    Compile / run / javaOptions ++= Seq("-Xms4g", "-Xmx4g")
   )
   .dependsOn(lang.jvm)
