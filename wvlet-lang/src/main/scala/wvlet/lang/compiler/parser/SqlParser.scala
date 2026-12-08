@@ -1144,7 +1144,6 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
             consume(next.token)
             return CloneTable(tbl, qualifiedName(), None, spanFrom(t))
 
-          // CREATE TABLE AS takes column names only: (a, b, ...)
           val columnAliases: Option[List[NamedType]] =
             if scanner.lookAhead().token == SqlToken.L_PAREN && (
                 scanner.peekTokens(3) match
@@ -1204,7 +1203,6 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
                 )
               val q                           = withDataClause(query())
               val (childRelation, allOptions) = extractAllPartitionOptions(q)
-              // `create table t (a, b) as q` names the columns of q
               val child =
                 columnAliases.fold(childRelation) { names =>
                   AliasedRelation(
@@ -1823,8 +1821,6 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
         consume(SqlToken.BY)
         val distinct = consumeIfExist(SqlToken.DISTINCT)
         val items    = groupByItemList()
-        // DISTINCT removes duplicate grouping sets, so it changes nothing without ROLLUP, CUBE, or
-        // GROUPING SETS
         val hasSets = items.exists {
           case _: GroupingSets | _: Cube | _: Rollup =>
             true
@@ -1874,7 +1870,6 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
       case _ if startsClauseAfterRelation =>
         Nil
       case SqlToken.L_PAREN if scanner.parenHasTopLevelComma() =>
-        // `(a, b)` is a grouping set of its keys, the same as `a, b`
         consume(SqlToken.L_PAREN)
         val keys = expressionList().map(e => UnresolvedGroupingKey(NameExpr.EmptyName, e, e.span))
         consume(SqlToken.R_PAREN)

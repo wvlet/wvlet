@@ -2564,7 +2564,6 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
               if isListAgg && f.args.exists(_.orderBy.nonEmpty) &&
                 (dbType == DBType.Trino || dbType == DBType.Snowflake)
               then
-                // Trino and Snowflake order LISTAGG with WITHIN GROUP, not inside its arguments
                 val ordering = f.args.flatMap(_.orderBy)
                 val args     = paren(cl(f.args.map(a => expr(a.copy(orderBy = Nil)))))
                 wl(
