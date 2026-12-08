@@ -532,11 +532,10 @@ class ParserBench():
     val cpu = Option(cmd(Seq("sysctl", "-n", "machdep.cpu.brand_string")))
       .filter(_.nonEmpty)
       .orElse(
-        cmd(Seq("sh", "-c", "grep -m1 'model name' /proc/cpuinfo | cut -d: -f2"))
-          .split("\n")
-          .headOption
-          .map(_.trim)
-          .filter(_.nonEmpty)
+        // lscpu also names ARM cores, which /proc/cpuinfo leaves out; big.LITTLE parts list both
+        Option(
+          cmd(Seq("sh", "-c", "lscpu | sed -n 's/^Model name: *//p' | sort -u | paste -sd+ -"))
+        ).filter(_.nonEmpty)
       )
       .getOrElse(System.getProperty("os.arch"))
     val rt  = ManagementFactory.getRuntimeMXBean
