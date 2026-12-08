@@ -65,7 +65,7 @@ Consumers pull pages from producers over plain HTTP (Trino-style long poll):
 
 Producers never block on slow consumers.
 
-- Each attempt buffers unacknowledged pages in memory per bucket. When a buffer stays full past a short threshold, or the consumer stage isn't scheduled yet, the producer keeps running and moves pages to a spool: local disk, or the object store under `durable`.
+- Each attempt buffers unacknowledged pages in memory per bucket. When a buffer stays full past a short threshold, or the consumer stage isn't scheduled yet, the producer keeps running and moves its oldest pages to a spool (local disk, or the object store under `durable`); a new page always enters memory. A page produced below a token every reader already sent is released as it is made.
 - A page keeps its seq in every tier. The page server reads memory, then local disk, then the object store, and answers in seq order whichever tiers hold the pages.
 - A finished task holds no memory and no task slot: its remaining pages are spooled and served by the worker process, not the task.
 - Under `local` and `durable`, spooled output is a recovery point. Spool sizes reach the coordinator as early stage statistics.
@@ -95,7 +95,7 @@ A task is *replayable* when every attempt over its fragment and splits produces 
 
 ## Task commit
 
-- An attempt that finishes writes its offset index (under `local` and `durable`) and statistics (rows, bytes, and key ranges per bucket, heavy-hitter sketches) under its own prefix, then commits with `putIfAbsent` on the task's marker, naming the attempt. The first commit wins; a later one sees the marker and abandons its output. Under `durable` the marker is the object `<query>/<stage>/<task>/_commit`; under `none` and `local` it lives in the coordinator's memory with the same `putIfAbsent` rule.
+- An attempt that finishes writes its offset index (under `local` and `durable`) and statistics (rows, bytes, and key ranges per bucket, heavy-hitter sketches) under its own prefix, then commits with `putIfAbsent` on the task's marker, naming the attempt. The first commit wins; a later one sees the marker and abandons its output, while a retried commit of the winner sees its own record and wins again. Under `durable` the marker is the object `<query>/<stage>/<task>/_commit`; under `none` and `local` it lives in the coordinator's memory with the same `putIfAbsent` rule.
 - The coordinator reads the task's output and statistics only from the committed attempt. Duplicate, late, and speculative attempts never change it.
 - Abandoned attempts' prefixes are deleted after the query, or by a sweep under `durable`.
 - To re-split a task (out of memory, or skew), the coordinator first claims the task's marker with a *superseded* record, so no old attempt can commit, then schedules the finer tasks under new task ids. The finer tasks number their pages afresh, so a task is re-split only while no consumer has fetched a page of it; otherwise its consumers restart too.
