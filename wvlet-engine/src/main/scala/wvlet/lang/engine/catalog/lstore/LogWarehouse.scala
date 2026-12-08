@@ -976,6 +976,30 @@ class LogWarehouse(
   /** Whether a transaction block stages the writes */
   def inTransaction: Boolean = synchronized(staged.isDefined)
 
+  /** The version the open transaction block reads, plus what it stages */
+  def transactionBase: Option[Long] = synchronized(staged).map(_.base)
+
+  /**
+    * The catalog state of table `key` that the next statement reads: the staged changes inside a
+    * transaction block, otherwise the latest version
+    */
+  def tableState(key: String): Option[LogWarehouse.TableState] =
+    val view = current
+    lookup(view, key).map { (id, row) =>
+      LogWarehouse.TableState(
+        id.toString,
+        row.schemaVersion,
+        view.change(id).map(_.lastFileChangeSeq).getOrElse(id.seq),
+        row.properties
+      )
+    }
+
+  /** Adds `properties` to table `key`, staged inside a transaction block */
+  def setProperties(key: String, properties: Map[String, String]): WarehouseTable =
+    committed(key) { (tx, view) =>
+      tx.stage(Seq(SetProperties(tx.ref(require(view, key)._1), properties)))
+    }
+
   /** Keys of the tables the open transaction block wrote, dropped, or renamed, sorted */
   def stagedTables: Seq[String] = synchronized(touched.toSeq.sorted.map(keyOf))
 
@@ -1267,6 +1291,27 @@ class LogWarehouse(
 end LogWarehouse
 
 object LogWarehouse:
+
+  /**
+    * The catalog state of a table
+    *
+    * @param tableId
+    *   The table's catalog id, or its provisional id when the open transaction created it
+    * @param schemaVersion
+    *   The version of its schema
+    * @param lastFileChange
+    *   The version of its last file change, or the provisional version of the open transaction when
+    *   it changed the table's files
+    * @param properties
+    *   The table's properties
+    */
+  case class TableState(
+      tableId: String,
+      schemaVersion: Int,
+      lastFileChange: Long,
+      properties: Map[String, String]
+  )
+
   /**
     * The outcome of [[LogWarehouse.compactNow]]: the version of the latest root (None for an empty
     * database) and the tables whose root sets differ from the previous root's

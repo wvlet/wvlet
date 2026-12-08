@@ -111,6 +111,54 @@ class WvletBuildCommandTest extends UniTest:
       .rowCount("marts.schema_src") shouldBe Some(2L)
   }
 
+  test("skip incremental models whose sources are unchanged on the flow executor") {
+    import wvlet.lang.compiler.DBType
+    import wvlet.lang.compiler.WorkEnv
+    import wvlet.lang.runner.FlowRunStore
+    import wvlet.lang.runner.ModelBuildLauncher
+    import wvlet.lang.runner.ModelBuildPlan
+    val dir = Files.createTempDirectory("wvlet-build-incremental")
+    Files.writeString(
+      dir.resolve("models.wv"),
+      """model inc_src with { materialized: 'table' } = {
+        |  from [[1, 'a'], [2, 'b'], [3, 'a']] as t(id, name)
+        |}
+        |
+        |model inc_counts with { materialized: 'incremental' } = {
+        |  from inc_src
+        |  group by name
+        |  agg _.count as n
+        |}
+        |""".stripMargin
+    )
+    val workEnv = WorkEnv(dir.toString)
+    def build(select: List[String], fullRefresh: Boolean = false, target: Option[String] = None) =
+      val opt     = WvletBuildOption(workFolder = dir.toString, targetDBType = target)
+      val profile = opt.resolveProfile
+      val plan    = ModelBuildPlan.plan(
+        dir.toString,
+        workEnv,
+        select,
+        profile.defaultEngine.dbType,
+        inProcess = target.isEmpty
+      )
+      val store  = FlowRunStore.forWorkEnv(workEnv)
+      val result =
+        try ModelBuildLauncher.execute(plan, profile, workEnv, store, fullRefresh)
+        finally store.close()
+      result.hasError shouldBe false
+      result.stageResult("inc_counts").flatMap(_.action)
+
+    build(Nil) shouldBe Some("full (first build)")
+    build(List("inc_counts")) shouldBe Some("no data")
+    build(Nil) shouldBe Some("full (inc_src changed)")
+    build(List("inc_counts"), fullRefresh = true) shouldBe Some("full (--full-refresh)")
+    WvletMain.main(s"build --full-refresh -s inc_counts -w ${dir}")
+    WvletMain.main(s"build --dry-run -s inc_counts -w ${dir}")
+    // SQL engines have no change feed
+    build(Nil, target = Some("duckdb")) shouldBe Some("full (no change feed on duckdb)")
+  }
+
   test("report an unknown model in a selection") {
     val e = intercept[WvletLangException] {
       WvletMain.main(s"build -s no_such_model -w ${projectDir}")

@@ -67,7 +67,7 @@ class WvletCli(opts: WvletCliGlobalOption) extends WvletCliCommands:
       workEnv: WorkEnv
   ): FlowExecutionResult =
     val builder = ModelBuilder(profile, workEnv)
-    try builder.build(plan)
+    try builder.build(plan, opt.fullRefresh)
     finally builder.close()
 
   // Run records are a JVM CLI feature

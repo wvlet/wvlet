@@ -65,6 +65,12 @@ import wvlet.lang.engine.catalog.lstore.LogCatalog
 import wvlet.lang.lstore.LogBranches
 import wvlet.lang.engine.catalog.lstore.LogSystemTables
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
+import wvlet.lang.compiler.pipeline.IncrementalBuild
+import wvlet.lang.compiler.pipeline.IncrementalModel
+import wvlet.lang.compiler.pipeline.IncrementalSources
+import wvlet.lang.compiler.pipeline.IncrementalState
+import wvlet.lang.compiler.pipeline.RefreshAction
+import wvlet.lang.compiler.pipeline.SourceState
 import wvlet.lang.engine.catalog.lstore.RewriteOptions
 import wvlet.lang.engine.vector.Field
 import wvlet.lang.engine.vector.Schema
@@ -1735,8 +1741,10 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
     * does but over any number of databases, until [[finishBuild]]. Reads see the staged writes.
     * Other databases write as they go
     */
-  def beginBuild(): Unit = synchronized {
+  def beginBuild(incremental: IncrementalBuild = IncrementalBuild.empty): Unit = synchronized {
     building = true
+    incrementalBuild = incremental
+    refreshActions.clear()
     val logs = logWarehouses
     try
       logs.foreach(_.beginTransaction())
@@ -1749,6 +1757,13 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
 
   // Whether a build is open, so a schema database opened during it stages its writes too
   private var building = false
+
+  // The incremental models of the open build, and the action each took
+  private var incrementalBuild = IncrementalBuild.empty
+  private val refreshActions   = mutable.LinkedHashMap.empty[String, RefreshAction]
+
+  /** The action of each incremental model the last build saved, by target name */
+  def buildActions: Map[String, RefreshAction] = synchronized(refreshActions.toMap)
 
   /**
     * Commits the staged writes at one version per database when `publish`, otherwise discards them,
@@ -1808,6 +1823,14 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
     * data file path
     */
   def save(save: Save)(using ctx: Context): Unit =
+    save match
+      case s: SaveTo if building && synchronized(incrementalBuild).modelOf(s.targetName).nonEmpty =>
+        saveIncremental(s, synchronized(incrementalBuild))
+      case _ =>
+        saveStatement(save)
+
+  // Runs a save statement
+  private def saveStatement(save: Save)(using ctx: Context): Unit =
     def tableName(s: Save): String = tableKey(s.targetName)
     guarded {
       GenSQL.bindSaveTarget(pinReads(save)) match
@@ -1853,7 +1876,137 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
             )
     }
 
-  end save
+  end saveStatement
+
+  // Builds an incremental model: skips it when its sources are unchanged, otherwise rebuilds it and
+  // stages its refresh state in the build's transaction
+  private def saveIncremental(s: SaveTo, build: IncrementalBuild)(using Context): Unit =
+    val model           = build.modelOf(s.targetName).get
+    val (action, state) = guarded(refreshOf(s.child, model, build.fullRefresh, create = true))
+    if action != RefreshAction.NoData then
+      saveStatement(s)
+      val key = tableKey(s.targetName)
+      for
+        st <- state
+        w  <- logOf(key)
+        t  <- w.tableState(key)
+      do
+        w.setProperties(key, st.withTable(tableVersionOf(t)).properties)
+    synchronized {
+      // A retried stage finds the state its failed attempt staged: keep that attempt's action
+      if !(action == RefreshAction.NoData && refreshActions.contains(model.targetName)) then
+        refreshActions(model.targetName) = action
+    }
+
+  private def tableVersionOf(t: LogWarehouse.TableState): String = IncrementalState.tableVersion(
+    t.tableId,
+    t.schemaVersion,
+    t.lastFileChange
+  )
+
+  /**
+    * The action a build takes for incremental `model`, whose query is `body`, and the state a full
+    * rebuild records (None when the model's table isn't in an L-Store database). Table keys in
+    * `rebuilt` count as changed, so a dry run can account for the models built before this one.
+    * With `create`, a missing schema database of the model is created, as its write would
+    */
+  def refreshOf(
+      body: Relation,
+      model: IncrementalModel,
+      fullRefresh: Boolean,
+      rebuilt: Set[String] = Set.empty,
+      create: Boolean = false
+  ): (RefreshAction, Option[IncrementalState]) =
+    val key = tableKey(model.targetName)
+    incrementalTarget(key, create) match
+      case Left(reason) =>
+        (RefreshAction.Full(reason), None)
+      case Right(db) =>
+        val read = IncrementalSources
+          .of(body)
+          .flatMap { names =>
+            names.foldLeft[Either[String, List[(String, SourceState)]]](Right(Nil)) { (acc, name) =>
+              acc.flatMap(states => sourceStateOf(name, db).map(states :+ (name, _)))
+            }
+          }
+          // One table read under two names is one source
+          .map(_.distinctBy(_._2.name))
+        val table    = db.flatMap(_.tableState(key))
+        val recorded = table.flatMap(t => IncrementalState.fromProperties(t.properties))
+        val action   =
+          recorded match
+            case _ if fullRefresh =>
+              RefreshAction.Full("--full-refresh")
+            case None =>
+              RefreshAction.Full("first build")
+            case Some(r) if r.rules != IncrementalState.RulesVersion =>
+              RefreshAction.Full("new refresh rules")
+            case Some(r) if r.fingerprint != model.fingerprint =>
+              RefreshAction.Full("definition changed")
+            case Some(r) if !table.map(tableVersionOf).contains(r.table) =>
+              RefreshAction.Full("table changed since its build")
+            case Some(r) =>
+              read match
+                case Left(reason) =>
+                  RefreshAction.Full(reason)
+                case Right(states) =>
+                  val before  = r.sources.map(s => s.name -> s).toMap
+                  val changed = states.collect {
+                    case (name, s) if rebuilt.contains(s.name) || !before.get(s.name).contains(s) =>
+                      name
+                  }
+                  if changed.nonEmpty then
+                    RefreshAction.Full(s"${changed.mkString(", ")} changed")
+                  else if states.size != before.size then
+                    RefreshAction.Full("sources changed")
+                  else
+                    RefreshAction.NoData
+        val state = db.map { w =>
+          IncrementalState(
+            model.fingerprint,
+            IncrementalState.RulesVersion,
+            w.transactionBase.getOrElse(w.pinnedSeq),
+            read.map(_.map(_._2)).getOrElse(Nil),
+            System.currentTimeMillis()
+          )
+        }
+        (action, state)
+    end match
+
+  end refreshOf
+
+  // The L-Store database an incremental model's table is in (None when the schema database doesn't
+  // exist yet), or why the model can only be rebuilt fully
+  private def incrementalTarget(
+      key: String,
+      create: Boolean
+  ): Either[String, Option[LogWarehouse]] =
+    key.split("\\.").toList match
+      case a :: _ :: _ :: Nil =>
+        attached.get(a.toLowerCase).map(Some(_)).toRight(s"no change feed on ${a}")
+      case s :: _ :: Nil if isOtherSchema(s) =>
+        Right(schemaDatabase(s, create))
+      case _ =>
+        warehouse match
+          case Some(l: LogWarehouse) =>
+            Right(Some(l))
+          case Some(_) =>
+            Left("no change feed on Iceberg tables")
+          case None =>
+            Left("no change feed on in-memory tables")
+
+  // The state of source table `name` in database `db`, or why the model can't follow its changes
+  private def sourceStateOf(name: String, db: Option[LogWarehouse]): Either[String, SourceState] =
+    val key = tableKey(name)
+    logOf(key) match
+      case Some(l) if db.exists(_ eq l) =>
+        l.tableState(key)
+          .map(t => SourceState(key.toLowerCase, t.tableId, t.schemaVersion, t.lastFileChange))
+          .toRight(s"${name} isn't an L-Store table")
+      case Some(_) =>
+        Left(s"${name} is in another database")
+      case None =>
+        Left(s"${name} isn't an L-Store table")
 
   /**
     * Write every row of a table to a local data file. `options` are the file writer options
@@ -1867,6 +2020,11 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
         options
       )
     }
+
+  /** The properties of L-Store table `name`, empty for other tables */
+  def tableProperties(name: String): Map[String, String] =
+    val key = tableKey(name)
+    logOf(key).flatMap(_.tableState(key)).map(_.properties).getOrElse(Map.empty)
 
   /** Whether a table of this name is registered (in memory, in the warehouse, or from files) */
   def hasTable(name: String): Boolean = engine.catalog.find(tableKey(name)).isDefined

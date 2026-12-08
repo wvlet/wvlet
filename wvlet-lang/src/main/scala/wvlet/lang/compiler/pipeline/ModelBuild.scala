@@ -35,6 +35,12 @@ enum Materialization(val configName: String):
   /** Persisted as a table, replaced on every build */
   case Table extends Materialization("table")
 
+  /**
+    * Persisted as a table that a build refreshes only when its sources changed, recording its
+    * refresh state in the table's properties
+    */
+  case Incremental extends Materialization("incremental")
+
 object Materialization:
   def fromName(name: String): Option[Materialization] = values.find(_.configName == name)
 
@@ -61,6 +67,8 @@ case class ModelBuildSpec(
     stageConfig: List[ConfigItem]
 ):
   def isMaterialized: Boolean = materialization != Materialization.Ephemeral
+
+  def isIncremental: Boolean = materialization == Materialization.Incremental
 
   /** The relation name the model is persisted to */
   def targetName(modelName: String): String =
@@ -156,7 +164,7 @@ object ModelBuildSpec:
       )
     if !spec.isMaterialized && (schema.nonEmpty || alias.nonEmpty || engine.nonEmpty) then
       throw invalid(
-        "schema, alias, and engine apply only to materialized models. Add materialized: 'table' or 'view'",
+        "schema, alias, and engine apply only to materialized models. Add materialized: 'table', 'incremental', or 'view'",
         m,
         m.span
       )

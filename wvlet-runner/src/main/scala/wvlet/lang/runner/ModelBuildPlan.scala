@@ -25,12 +25,20 @@ import wvlet.lang.compiler.Symbol
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.compiler.pipeline.BuildModel
+import wvlet.lang.compiler.pipeline.IncrementalBuild
+import wvlet.lang.compiler.pipeline.IncrementalModel
+import wvlet.lang.compiler.pipeline.IncrementalState
+import wvlet.lang.compiler.pipeline.RefreshAction
+import wvlet.lang.api.v1.flow.StageState
+import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.compiler.pipeline.ModelBuildPlanner
 import wvlet.lang.compiler.pipeline.ModelGraph
 import wvlet.lang.model.plan.FlowDef
 import wvlet.lang.model.plan.ModelDef
 import wvlet.lang.runner.engine.WvletEngineSession
 import wvlet.uni.io.IO
+
+import scala.collection.mutable
 
 /**
   * The models of a work folder, planned for `wvlet build`. Shared by the JVM build (which runs the
@@ -71,6 +79,91 @@ case class ModelBuildPlan(
     }
 
   /**
+    * The selected `incremental` models, each with the fingerprint of its build statements, and
+    * whether `--full-refresh` rebuilds them
+    */
+  def incrementalBuild(fullRefresh: Boolean): IncrementalBuild =
+    val models = sqlStatements.collect {
+      case (m, statements) if m.spec.isIncremental =>
+        m.targetName ->
+          IncrementalModel(m.name, m.targetName, IncrementalState.fingerprintOf(statements))
+    }
+    IncrementalBuild(models.toMap, fullRefresh)
+
+  /**
+    * The action a build would take for each selected `incremental` model, by model name, without
+    * building: a model counts its upstream models that the build rebuilds as changed
+    */
+  def dryRunActions(
+      profile: Profile,
+      workEnv: WorkEnv,
+      fullRefresh: Boolean
+  ): Map[String, RefreshAction] =
+    val build = incrementalBuild(fullRefresh)
+    if build.isEmpty then
+      Map.empty
+    else
+      val sessions = mutable.Map.empty[ConnectorConfig, WvletEngineSession]
+      val rebuilt  = mutable.Set.empty[String]
+      selected
+        .flatMap { m =>
+          val config  = ModelBuildPlan.engineOf(profile, m)
+          val session =
+            Option.when(WvletEngineSession.isInProcess(config))(
+              sessions.getOrElseUpdate(config, WvletEngineSession(config, workEnv.path))
+            )
+          val action = build
+            .modelOf(m.targetName)
+            .map { model =>
+              session match
+                case Some(s) =>
+                  s.refreshOf(
+                      ModelBuildPlanner.readPersisted(m.model.child, graph),
+                      model,
+                      fullRefresh,
+                      rebuilt.toSet
+                    )
+                    ._1
+                case None =>
+                  RefreshAction.Full(s"no change feed on ${config.`type`}")
+            }
+          if !action.contains(RefreshAction.NoData) then
+            session.foreach(s => rebuilt += s.tableKey(m.targetName).toLowerCase)
+          action.map(m.name -> _)
+        }
+        .toMap
+    end if
+
+  end dryRunActions
+
+  /**
+    * The build result with the action of each incremental model that was built: the one its engine
+    * session recorded, or a full rebuild on an engine without a change feed. `engineOf` gives the
+    * connector a model was built on
+    */
+  def withRefreshActions(
+      result: FlowExecutionResult,
+      actions: Map[String, RefreshAction],
+      engineOf: BuildModel => ConnectorConfig
+  ): FlowExecutionResult =
+    val incremental = selected.filter(_.spec.isIncremental).map(m => m.name -> m).toMap
+    result.copy(stageResults =
+      result
+        .stageResults
+        .map { r =>
+          incremental.get(r.name).filter(_ => r.state == StageState.Success) match
+            case Some(m) =>
+              val action = actions.getOrElse(
+                m.targetName,
+                RefreshAction.Full(s"no change feed on ${engineOf(m).`type`}")
+              )
+              r.copy(action = Some(action.describe))
+            case None =>
+              r
+        }
+    )
+
+  /**
     * Fail when the selection reads a materialized model that is neither selected nor built yet.
     * `isBuilt` tells whether a model's target relation is readable on its engine
     */
@@ -88,6 +181,22 @@ case class ModelBuildPlan(
 end ModelBuildPlan
 
 object ModelBuildPlan:
+
+  /** The connector of `profile` that model `m` is built on: its `engine:`, or the default engine */
+  def engineOf(profile: Profile, m: BuildModel): ConnectorConfig = m
+    .spec
+    .engine
+    .map { name =>
+      profile
+        .connectors
+        .find(_.name == name)
+        .getOrElse(
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(s"Connector '${name}' of model ${m.name} is not defined in the profile")
+        )
+    }
+    .getOrElse(profile.defaultEngine)
 
   /**
     * Compile the work folder and plan a build of the selected models. The wvlet engine types the

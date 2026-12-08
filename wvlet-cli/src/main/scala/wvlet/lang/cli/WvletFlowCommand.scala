@@ -170,7 +170,7 @@ class WvletFlowCommand(opts: WvletCliGlobalOption) extends LogSupport:
       workEnv: WorkEnv
   ): FlowExecutionResult =
     Control.withResource(newRunStore(opt.runStore, workEnv)) { store =>
-      ModelBuildLauncher.execute(plan, profile, workEnv, store)
+      ModelBuildLauncher.execute(plan, profile, workEnv, store, opt.fullRefresh)
     }
 
   /** Create the run store selected with --run-store (or the WVLET_FLOW_STORE environment) */

@@ -254,8 +254,16 @@ case class WvletBuildOption(
       description = "Models to build (comma-separated): m, m+ (with downstream), +m (with upstream)"
     )
     select: Option[String] = None,
-    @option(prefix = "--dry-run", description = "Print the build order and SQL without running")
+    @option(
+      prefix = "--dry-run",
+      description = "Print the build order, SQL, and incremental model actions without running"
+    )
     dryRun: Boolean = false,
+    @option(
+      prefix = "--full-refresh",
+      description = "Rebuild incremental models fully, even when their sources are unchanged"
+    )
+    fullRefresh: Boolean = false,
     @option(prefix = "-p,--profile", description = "Profile to use")
     profile: Option[String] = None,
     @option(
@@ -274,20 +282,21 @@ case class WvletBuildOption(
     )
     runStore: Option[String] = None
 ):
-  def withWorkFolder(folder: String): WvletBuildOption   = copy(workFolder = folder)
-  def withSelect(select: String): WvletBuildOption       = copy(select = Some(select))
-  def noSelect(): WvletBuildOption                       = copy(select = None)
-  def withDryRun(dryRun: Boolean): WvletBuildOption      = copy(dryRun = dryRun)
-  def withProfile(profile: String): WvletBuildOption     = copy(profile = Some(profile))
-  def noProfile(): WvletBuildOption                      = copy(profile = None)
-  def withTargetDBType(dbType: String): WvletBuildOption = copy(targetDBType = Some(dbType))
-  def noTargetDBType(): WvletBuildOption                 = copy(targetDBType = None)
-  def withCatalog(catalog: String): WvletBuildOption     = copy(catalog = Some(catalog))
-  def noCatalog(): WvletBuildOption                      = copy(catalog = None)
-  def withSchema(schema: String): WvletBuildOption       = copy(schema = Some(schema))
-  def noSchema(): WvletBuildOption                       = copy(schema = None)
-  def withRunStore(storeType: String): WvletBuildOption  = copy(runStore = Some(storeType))
-  def noRunStore(): WvletBuildOption                     = copy(runStore = None)
+  def withWorkFolder(folder: String): WvletBuildOption        = copy(workFolder = folder)
+  def withSelect(select: String): WvletBuildOption            = copy(select = Some(select))
+  def noSelect(): WvletBuildOption                            = copy(select = None)
+  def withDryRun(dryRun: Boolean): WvletBuildOption           = copy(dryRun = dryRun)
+  def withFullRefresh(fullRefresh: Boolean): WvletBuildOption = copy(fullRefresh = fullRefresh)
+  def withProfile(profile: String): WvletBuildOption          = copy(profile = Some(profile))
+  def noProfile(): WvletBuildOption                           = copy(profile = None)
+  def withTargetDBType(dbType: String): WvletBuildOption      = copy(targetDBType = Some(dbType))
+  def noTargetDBType(): WvletBuildOption                      = copy(targetDBType = None)
+  def withCatalog(catalog: String): WvletBuildOption          = copy(catalog = Some(catalog))
+  def noCatalog(): WvletBuildOption                           = copy(catalog = None)
+  def withSchema(schema: String): WvletBuildOption            = copy(schema = Some(schema))
+  def noSchema(): WvletBuildOption                            = copy(schema = None)
+  def withRunStore(storeType: String): WvletBuildOption       = copy(runStore = Some(storeType))
+  def noRunStore(): WvletBuildOption                          = copy(runStore = None)
 
   /**
     * The profile of the build: `-p`, `-t`, or the in-process wvlet engine, whose tables persist in
