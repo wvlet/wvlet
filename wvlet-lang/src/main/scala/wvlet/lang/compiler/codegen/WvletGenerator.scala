@@ -179,8 +179,13 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
       case _ =>
         false
 
+  private def tableCommentNotImplemented: Nothing =
+    throw StatusCode.NOT_IMPLEMENTED.newException("A table COMMENT can't be converted to Wvlet")
+
   private def ddl(d: DDL)(using sc: SyntaxContext): Doc =
     d match
+      case c: CreateTable if c.comment.nonEmpty =>
+        tableCommentNotImplemented
       case c: CreateSchema =>
         code(c) {
           val opts =
@@ -353,6 +358,8 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
 
   private def update(u: Update)(using sc: SyntaxContext): Doc =
     u match
+      case c: CreateTableAs if c.comment.nonEmpty =>
+        tableCommentNotImplemented
       case c: CreateTableAs if c.createMode == CreateMode.Replace =>
         val query  = relation(c.child)(using InStatement)
         val target = expr(c.target)
@@ -427,6 +434,10 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
         relation(h.child)
       case p: Project =>
         unary(p, "select", p.selectItems)
+      case g: GroupBy if g.distinct =>
+        throw StatusCode
+          .NOT_IMPLEMENTED
+          .newException("GROUP BY DISTINCT over grouping sets can't be converted to Wvlet")
       case g: GroupBy =>
         unary(g, "group by", g.groupingKeys)
       case a: Agg =>
@@ -723,13 +734,22 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
             text("|") + ws + text(ConnectedComponents.name) + paren(cl(expr(c.src), expr(c.dst)))
           }
       case s: Show =>
+        if s.showType == ShowType.grants && !s.inExpr.isEmpty then
+          throw StatusCode
+            .NOT_IMPLEMENTED
+            .newException("SHOW GRANTS ON an object can't be converted to Wvlet")
         val show =
           code(s) {
             wl("show", s.showType.toString, s.inExpr.map(x => wl("in", expr(x))))
           }
+        val nameColumn =
+          if s.showType == ShowType.columns then
+            "column_name"
+          else
+            "name"
         s.likePattern match
           case Some(p) =>
-            show / wl("where", "name", "like", expr(p))
+            show / wl("where", nameColumn, "like", expr(p))
           case None =>
             show
       case r: RunFlow =>
@@ -1260,6 +1280,29 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
           val base   = expr(w.base)
           val window = expr(w.window)
           wl(base, window)
+        case f: FunctionArg if f.orderBy.nonEmpty =>
+          throw StatusCode
+            .NOT_IMPLEMENTED
+            .newException(
+              "An aggregate's ORDER BY or WITHIN GROUP can't be converted to Wvlet",
+              ctx.sourceLocationAt(f.span)
+            )
+        case l: ListAggOverflowTruncate =>
+          throw StatusCode
+            .NOT_IMPLEMENTED
+            .newException(
+              "LISTAGG ... ON OVERFLOW TRUNCATE can't be converted to Wvlet",
+              ctx.sourceLocationAt(l.span)
+            )
+        case j: JsonPathFunction =>
+          throw StatusCode
+            .NOT_IMPLEMENTED
+            .newException(
+              s"${j
+                  .functionName
+                  .toUpperCase} with non-default SQL/JSON clauses can't be converted to Wvlet",
+              ctx.sourceLocationAt(j.span)
+            )
         case f: FunctionArg =>
           val v =
             if f.isDistinct then

@@ -39,9 +39,9 @@ WITH (
 FROM (VALUES (1, 'a', 'x'), (2, 'b', 'y')) AS t(col1, col2, col3)
 ;
 
--- Test all combinations: columns + WITH properties + AS SELECT
+-- Test all combinations: column names + WITH properties + AS SELECT
 CREATE TABLE test_table_all_clauses (
-  processed_col string
+  processed_col
 ) WITH (
    partition_by = ARRAY['date'],
    format = 'PARQUET'

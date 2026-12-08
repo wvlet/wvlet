@@ -3,7 +3,11 @@ package wvlet.lang.compiler.parser
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.CompilationUnit
+import wvlet.lang.compiler.DBType
+import wvlet.lang.compiler.codegen.CodeFormatterConfig
+import wvlet.lang.compiler.codegen.SqlGenerator
 import wvlet.lang.compiler.codegen.WvletGenerator
+import wvlet.lang.model.DataType
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
 import wvlet.uni.test.UniTest
@@ -25,6 +29,21 @@ class SqlTrinoStatementsTest extends UniTest:
         q.child
       case other =>
         fail(s"Unexpected plan: ${other}")
+
+  private def sql(db: DBType, query: String): String = SqlGenerator(
+    CodeFormatterConfig(sqlDBType = db)
+  ).print(parse(query))
+
+  private def notImplemented(f: => Any): Unit =
+    intercept[WvletLangException](f).statusCode shouldBe StatusCode.NOT_IMPLEMENTED
+
+  private def firstExpr[A](sql: String)(pf: PartialFunction[Expression, A]): A =
+    val found = List.newBuilder[A]
+    statement(sql).traverseExpressions {
+      case e if pf.isDefinedAt(e) =>
+        found += pf(e)
+    }
+    found.result().headOption.getOrElse(fail(s"No matching expression in ${sql}"))
 
   private def windowFrame(sql: String): WindowFrame =
     val frames = List.newBuilder[WindowFrame]
@@ -187,6 +206,166 @@ class SqlTrinoStatementsTest extends UniTest:
         l += s
     }
     l.result().map(_.unquotedValue) shouldContain "\u001a"
+  }
+
+  test("should keep the table and column comments of CREATE TABLE") {
+    statement("create table t (x int comment 'c1') comment 'it''s t'") shouldMatch {
+      case c: CreateTable =>
+        c.comment shouldBe Some("it's t")
+        c.tableElems shouldMatch { case List(cd: ColumnDef) =>
+          cd.comment shouldBe Some("c1")
+        }
+    }
+    val q = "create table t (x int) comment 'tc'"
+    sql(DBType.Trino, q) shouldContain "comment 'tc'"
+    sql(DBType.Snowflake, q) shouldContain "comment = 'tc'"
+    sql(DBType.DuckDB, q) shouldContain "comment on table t is 'tc'"
+    notImplemented(WvletGenerator().print(parse(q)))
+  }
+
+  test("should keep the table comment of CREATE TABLE AS") {
+    statement("create table t comment 'tc' with (format = 'ORC') as select 1 as x") shouldMatch {
+      case c: CreateTableAs =>
+        c.comment shouldBe Some("tc")
+        c.properties.size shouldBe 1
+    }
+    val q = "create or replace table t comment 'tc' as select 1 as x"
+    sql(DBType.Trino, q) shouldContain "t comment 'tc' as"
+    sql(DBType.DuckDB, q) shouldContain "comment on table t is 'tc'"
+    notImplemented(WvletGenerator().print(parse(q)))
+  }
+
+  test("should name the columns of CREATE TABLE AS") {
+    statement("create table t (a, b) as select 1, 2") shouldMatch { case c: CreateTableAs =>
+      c.child shouldMatch { case a: AliasedRelation =>
+        a.columnNames.map(_.map(_.name.name)) shouldBe Some(List("a", "b"))
+      }
+    }
+    sql(DBType.DuckDB, "create table t (a, b) as select 1, 2") shouldContain "as t(a, b)"
+  }
+
+  test("should reject typed columns before AS in CREATE TABLE AS") {
+    intercept[WvletLangException](parse("create table t (a int) as select 1")).statusCode shouldBe
+      StatusCode.SYNTAX_ERROR
+    intercept[WvletLangException](parse("create table t (a, b int) as select 1, 2"))
+      .statusCode shouldBe StatusCode.SYNTAX_ERROR
+  }
+
+  test("should read a parenthesized GROUP BY key list as its keys") {
+    queryOf("select a, b, count(*) from t group by (a, b), c") shouldMatch { case p: Project =>
+      p.child shouldMatch { case g: GroupBy =>
+        g.groupingKeys.map(_.child.toString).size shouldBe 3
+      }
+    }
+    queryOf("select count(*) from t group by (a + b) * 2") shouldMatch { case p: Project =>
+      p.child shouldMatch { case g: GroupBy =>
+        g.groupingKeys shouldMatch { case List(k) =>
+          k.child shouldMatch { case _: ArithmeticBinaryExpr =>
+          }
+        }
+      }
+    }
+  }
+
+  test("should read GROUP BY DISTINCT") {
+    def groupBy(q: String): GroupBy =
+      queryOf(q) match
+        case p: Project =>
+          p.child.asInstanceOf[GroupBy]
+        case other =>
+          fail(s"Unexpected plan: ${other}")
+    // No grouping sets: the same as GROUP BY
+    groupBy("select a, count(*) from t group by distinct (a, b)").distinct shouldBe false
+    val q = "select a, count(*) from t group by distinct a, rollup (b)"
+    groupBy(q).distinct shouldBe true
+    sql(DBType.Trino, q) shouldContain "group by distinct"
+    notImplemented(sql(DBType.DuckDB, q))
+    notImplemented(WvletGenerator().print(parse(q)))
+  }
+
+  test("should drop JSON_VALUE and JSON_QUERY clauses that restate the defaults") {
+    firstExpr(
+      "select json_value(j format json, 'lax $.a' returning varchar null on error) from t"
+    ) { case f: FunctionApply =>
+      f.args.size
+    } shouldBe 2
+    firstExpr(
+      "select json_query(j format json, 'lax $.a' without array wrapper keep quotes null on empty) from t"
+    ) { case f: FunctionApply =>
+      f.args.size
+    } shouldBe 2
+  }
+
+  test("should keep JSON_VALUE and JSON_QUERY clauses that change the result") {
+    val q =
+      "select json_query(j format json, 'lax $.a' with array wrapper omit quotes on scalar string " +
+        "default 'x' on error) from t"
+    firstExpr(q) { case j: JsonPathFunction =>
+      j
+    } shouldMatch { case j: JsonPathFunction =>
+      j.isQuery shouldBe true
+      j.wrapper shouldBe JsonWrapper.With
+      j.omitQuotes shouldBe true
+      j.onError shouldBe JsonBehavior.Default
+    }
+    sql(DBType.Trino, q) shouldContain
+      "json_query(j, 'lax $.a' with array wrapper omit quotes default 'x' on error)"
+    notImplemented(sql(DBType.DuckDB, q))
+    notImplemented(WvletGenerator().print(parse(q)))
+    firstExpr("select json_value(j, 'lax $.a' error on empty) from t") { case j: JsonPathFunction =>
+      j.onEmpty
+    } shouldBe JsonBehavior.Error
+  }
+
+  test("should read LISTAGG with WITHIN GROUP and ON OVERFLOW") {
+    val q = "select listagg(v, ',' on overflow error) within group (order by v) from t"
+    sql(DBType.Trino, q) shouldContain "listagg(v, ',') within group (order by v)"
+    sql(DBType.DuckDB, q) shouldContain "listagg(v, ',' order by v)"
+    notImplemented(WvletGenerator().print(parse(q)))
+
+    val truncate =
+      "select listagg(v, ',' on overflow truncate '..' without count) within group (order by v) " +
+        "from t"
+    firstExpr(truncate) { case l: ListAggOverflowTruncate =>
+      l.withCount
+    } shouldBe false
+    sql(DBType.Trino, truncate) shouldContain "',' on overflow truncate '..' without count"
+    notImplemented(sql(DBType.DuckDB, truncate))
+  }
+
+  test("should read WITHIN GROUP only for LISTAGG") {
+    // Its ordered value is the first argument, unlike percentile_cont(0.5) within group (...)
+    intercept[WvletLangException](
+      parse("select percentile_cont(0.5) within group (order by x) from t")
+    ).statusCode shouldBe StatusCode.SYNTAX_ERROR
+  }
+
+  test("should read SHOW GRANTS ON TABLE and the LIKE of SHOW COLUMNS and SHOW FUNCTIONS") {
+    statement("show grants on table s1.t") shouldMatch { case s: Show =>
+      s.showType shouldBe ShowType.grants
+      s.inExpr.fullName shouldBe "s1.t"
+    }
+    sql(DBType.Trino, "show columns from t like 'a%'") shouldContain "column_name like 'a%'"
+    val wv = WvletGenerator().print(parse("show columns from t like 'a%'"))
+    wv shouldContain "where column_name like 'a%'"
+    WvletParser(CompilationUnit.fromWvletString(wv)).parse()
+    sql(DBType.Trino, "show functions like 'a%'") shouldContain "show functions like 'a%'"
+    sql(DBType.DuckDB, "show functions like 'a%'") shouldContain "function_name like 'a%'"
+  }
+
+  test("should read decimal(p) with scale 0") {
+    firstExpr("select cast(x as decimal(10)) from t") { case c: Cast =>
+      c.castType
+    } shouldBe DataType.DecimalType(DataType.IntConstant(10), DataType.IntConstant(0))
+  }
+
+  test("should read Trino's EXTRACT field abbreviations") {
+    firstExpr("select extract(dow from d) from t") { case e: Extract =>
+      e.interval
+    } shouldBe IntervalField.DayOfWeek
+    firstExpr("select extract(day_of_month from d) from t") { case e: Extract =>
+      e.interval
+    } shouldBe IntervalField.Day
   }
 
 end SqlTrinoStatementsTest

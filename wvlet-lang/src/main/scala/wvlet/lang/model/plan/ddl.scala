@@ -72,7 +72,9 @@ case class CreateTable(
     properties: List[(NameExpr, Expression)] = Nil,
     span: Span,
     // `create or replace table t`: drop-and-recreate, following SQL semantics exactly
-    replace: Boolean = false
+    replace: Boolean = false,
+    // The table's `COMMENT '...'`
+    comment: Option[String] = None
 ) extends DDL
 
 case class DropTable(table: NameExpr, ifExists: Boolean, span: Span) extends DDL

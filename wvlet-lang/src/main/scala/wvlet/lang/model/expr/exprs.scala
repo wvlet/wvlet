@@ -928,9 +928,21 @@ case class DurationLiteral(value: Long, unit: DurationUnit, span: Span) extends 
   def toMillis: Long                     = unit.toMillis(value)
 
 object IntervalField:
+  private val aliases: Map[String, IntervalField] = Map(
+    "dow"          -> DayOfWeek,
+    "doy"          -> DayOfYear,
+    "yow"          -> YearOfWeek,
+    "day_of_month" -> Day
+  )
+
   def unapply(name: String): Option[IntervalField] = IntervalField
     .values
     .find(_.name.equalsIgnoreCase(name))
+
+  /** A field of EXTRACT, which also accepts Trino's abbreviations such as DOW and DAY_OF_MONTH */
+  def extractField(name: String): Option[IntervalField] = unapply(name).orElse(
+    aliases.get(name.toLowerCase)
+  )
 
 enum IntervalField(val name: String):
   override def toString: String = name
@@ -1011,6 +1023,68 @@ case class JsonObjectConstructor(
     span: Span
 ) extends Expression:
   override def children: Seq[Expression] = jsonParams
+
+/**
+  * The separator argument of LISTAGG with `ON OVERFLOW TRUNCATE [filler] WITH|WITHOUT COUNT`. `ON
+  * OVERFLOW ERROR` is the default and leaves the separator as is
+  */
+case class ListAggOverflowTruncate(
+    separator: Expression,
+    filler: Option[Expression],
+    withCount: Boolean,
+    span: Span
+) extends Expression:
+  override def children: Seq[Expression]          = Seq(separator) ++ filler
+  override protected def structuralType: DataType = separator.dataType
+
+/** What a SQL/JSON function returns when the path matches nothing or fails */
+enum JsonBehavior(val sqlExpr: String):
+  case Null        extends JsonBehavior("null")
+  case Error       extends JsonBehavior("error")
+  case EmptyArray  extends JsonBehavior("empty array")
+  case EmptyObject extends JsonBehavior("empty object")
+  // DEFAULT <value>, whose value is held by the function
+  case Default extends JsonBehavior("default")
+
+/** The array wrapper of JSON_QUERY's result */
+enum JsonWrapper(val sqlExpr: String):
+  case Without         extends JsonWrapper("without array wrapper")
+  case WithConditional extends JsonWrapper("with conditional array wrapper")
+  case With            extends JsonWrapper("with array wrapper")
+
+/**
+  * JSON_VALUE or JSON_QUERY with SQL/JSON clauses that differ from their defaults. A call whose
+  * clauses are all defaults is an ordinary function call
+  *
+  * @param isQuery
+  *   JSON_QUERY if true, else JSON_VALUE
+  * @param onEmptyDefault
+  *   the value of `DEFAULT v ON EMPTY`
+  * @param onErrorDefault
+  *   the value of `DEFAULT v ON ERROR`
+  */
+case class JsonPathFunction(
+    isQuery: Boolean,
+    input: Expression,
+    path: Expression,
+    returning: Option[DataType],
+    wrapper: JsonWrapper,
+    omitQuotes: Boolean,
+    onEmpty: JsonBehavior,
+    onEmptyDefault: Option[Expression],
+    onError: JsonBehavior,
+    onErrorDefault: Option[Expression],
+    span: Span
+) extends Expression:
+  def functionName: String =
+    if isQuery then
+      "json_query"
+    else
+      "json_value"
+
+  override def children: Seq[Expression] = Seq(input, path) ++ onEmptyDefault ++ onErrorDefault
+
+  override protected def structuralType: DataType = returning.getOrElse(DataType.StringType)
 
 case class JsonParam(key: Expression, value: Expression, span: Span) extends Expression:
   override def children: Seq[Expression] = Seq(key, value)

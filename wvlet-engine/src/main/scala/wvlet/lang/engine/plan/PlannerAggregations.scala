@@ -102,7 +102,12 @@ trait PlannerAggregations:
     val inOp                    = builder.op(in)
     val scope                   = BindScope(inOp.schema)
     val binder                  = Binder(this, scope)
-    val (keyDefs, groupingSets) = expandGroupingSets(groupBy.map(_.groupingKeys).getOrElse(Nil))
+    val (keyDefs, expandedSets) = expandGroupingSets(groupBy.map(_.groupingKeys).getOrElse(Nil))
+    val groupingSets            =
+      if groupBy.exists(_.distinct) then
+        expandedSets.map(_.distinct)
+      else
+        expandedSets
     // Grouping keys; `group by 1` and `group by <select alias>` refer to select items
     val baseKeyExprs =
       keyDefs

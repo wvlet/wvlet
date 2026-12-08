@@ -133,8 +133,15 @@ object DataTypeParser extends LogSupport:
         if params.size == 0 then
           // Use the default precision and scale of DuckDb
           DecimalType(IntConstant(18), IntConstant(3))
+        else if params.size == 1 then
+          // decimal(p) has scale 0 in Trino and DuckDB
+          params(0) match
+            case p: TypeParameter =>
+              DecimalType(p, IntConstant(0))
+            case _ =>
+              throw unexpected(s"Invalid decimal type parameters: ${params}")
         else if params.size != 2 then
-          throw unexpected(s"decimal type requires two parameters: ${params}")
+          throw unexpected(s"decimal type requires one or two parameters: ${params}")
         else
           (params(0), params(1)) match
             case (p: TypeParameter, s: TypeParameter) =>
@@ -143,6 +150,7 @@ object DataTypeParser extends LogSupport:
               throw unexpected(s"Invalid decimal type parameters: ${params}")
       case _ =>
         GenericType(Name.typeName(typeName), params)
+    end match
 
   end toDataType
 
