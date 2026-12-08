@@ -1206,7 +1206,6 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
 
       entityType match
         case SqlToken.SCHEMA =>
-          // RESTRICT is the default: the schema must be empty
           val next    = scanner.lookAhead()
           val cascade = next.token.isIdentifier && next.str.equalsIgnoreCase("cascade")
           if cascade || (next.token.isIdentifier && next.str.equalsIgnoreCase("restrict")) then
@@ -1914,51 +1913,39 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
     val t = scanner.lookAhead()
     t.token match
       case SqlToken.LIMIT =>
-        rowCountOrAll() match
-          case Some(limit) =>
-            Limit(offset(input), limit, spanFrom(t))
-          case None =>
-            offset(input)
+        limitOver(offset(input), t)
       case SqlToken.OFFSET =>
         // `OFFSET o LIMIT l` and `OFFSET o FETCH FIRST n ROWS ONLY`
         val skipped = offset(input)
         val t2      = scanner.lookAhead()
         t2.token match
           case SqlToken.LIMIT | SqlToken.FETCH =>
-            rowCountOrAll() match
-              case Some(limit) =>
-                Limit(skipped, limit, spanFrom(t2))
-              case None =>
-                skipped
+            limitOver(skipped, t2)
           case _ =>
             skipped
       case SqlToken.FETCH =>
-        val limit = rowCount()
-        Limit(input, limit, spanFrom(t))
+        limitOver(input, t)
       case _ =>
         input
 
-  /** The row count of LIMIT or FETCH, or None for `LIMIT ALL` */
-  private def rowCountOrAll(): Option[LongLiteral] =
-    val t = scanner.lookAhead()
-    if t.token == SqlToken.LIMIT then
-      consume(SqlToken.LIMIT)
-      if consumeIfExist(SqlToken.ALL) then
-        None
-      else
-        val n = consume(SqlToken.INTEGER_LITERAL)
-        Some(LongLiteral(n.str.toLong, n.str, n.span))
-    else
-      Some(rowCount())
+  private def limitOver(input: Relation, t: TokenData[SqlToken]): Relation =
+    rowCount() match
+      case Some(n) =>
+        Limit(input, n, spanFrom(t))
+      case None =>
+        input
 
-  /** The row count of `LIMIT n` or `FETCH (FIRST | NEXT) [n] (ROW | ROWS) ONLY` */
-  private def rowCount(): LongLiteral =
+  /**
+    * The row count of `LIMIT n` or `FETCH (FIRST | NEXT) [n] (ROW | ROWS) ONLY`, or None for `LIMIT
+    * ALL`
+    */
+  private def rowCount(): Option[LongLiteral] =
     def integer(): LongLiteral =
       val n = consume(SqlToken.INTEGER_LITERAL)
       LongLiteral(n.str.toLong, n.str, n.span)
 
     if consumeIfExist(SqlToken.LIMIT) then
-      integer()
+      Option.unless(consumeIfExist(SqlToken.ALL))(integer())
     else
       val t = consume(SqlToken.FETCH)
       if !consumeIfExist(SqlToken.FIRST) then
@@ -1971,7 +1958,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
       if !consumeIfExist(SqlToken.ROWS) then
         consume(SqlToken.ROW)
       consume(SqlToken.ONLY)
-      n
+      Some(n)
 
   def offset(input: Relation): Relation =
     val t = scanner.lookAhead()
