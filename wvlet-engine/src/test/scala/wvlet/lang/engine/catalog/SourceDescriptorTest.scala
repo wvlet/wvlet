@@ -14,13 +14,13 @@
 package wvlet.lang.engine.catalog
 
 import wvlet.lang.engine.vector.*
+import wvlet.uni.io.IOPath
 import wvlet.uni.test.UniTest
 
 class SourceDescriptorTest extends UniTest:
   private def reopened(s: TableSource): TableSource =
     val d = s.descriptor.getOrElse(fail(s"No descriptor of ${s.name}"))
     val o = SourceDescriptor.open(d)
-    o.key shouldBe s.key
     o.descriptor shouldBe Some(d)
     o
 
@@ -45,6 +45,22 @@ class SourceDescriptorTest extends UniTest:
     reopened(JsonSource("p", "spec/basic/person.json"))
     reopened(CsvSource("p", "spec/basic/people.csv"))
     BenchmarkCatalogs.find("tpch.tiny.nation").foreach(reopened)
+  }
+
+  test("should hold absolute paths") {
+    val relative = SourceDescriptor.absolute("data/t.parquet")
+    relative.endsWith("/data/t.parquet") shouldBe true
+    IOPath.parse(relative).isAbsolute shouldBe true
+    SourceDescriptor.absolute("/data/t.parquet") shouldBe "/data/t.parquet"
+    ParquetSource("t", "data/t.parquet")
+      .descriptor
+      .map(_.asInstanceOf[SourceDescriptor.Parquet].path) shouldBe Some(relative)
+  }
+
+  test("should open generated tables of known benchmark catalogs only") {
+    BenchmarkCatalogs.table("TPCH", 0.01, "Nation").map(_.key) shouldBe
+      BenchmarkCatalogs.find("tpch.tiny.nation").map(_.key)
+    BenchmarkCatalogs.table("foo", 0.01, "nation") shouldBe None
   }
 
   test("should have no descriptor for data a path doesn't identify") {

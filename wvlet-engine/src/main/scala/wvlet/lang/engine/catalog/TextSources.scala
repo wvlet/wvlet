@@ -205,7 +205,7 @@ class JsonSource(
 
   override def descriptor: Option[SourceDescriptor] =
     Option.when(held.isEmpty && (beforeRows eq TextSource.anySize) && !RemoteAccess.isRemote(path))(
-      SourceDescriptor.Json(name, path)
+      SourceDescriptor.Json(name, SourceDescriptor.absolute(path))
     )
 
   private lazy val loaded: (Schema, Batch) =
@@ -259,7 +259,7 @@ class CsvSource(
 
   override def descriptor: Option[SourceDescriptor] =
     Option.when(held.isEmpty && (beforeRows eq TextSource.anySize) && !RemoteAccess.isRemote(path))(
-      SourceDescriptor.Csv(name, path)
+      SourceDescriptor.Csv(name, SourceDescriptor.absolute(path))
     )
 
   private lazy val loaded: (Schema, Batch) =

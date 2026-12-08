@@ -14,11 +14,12 @@
 package wvlet.lang.engine.catalog
 
 import wvlet.lang.api.StatusCode
+import wvlet.uni.io.IOPath
 
 /**
   * A [[TableSource]] as values, which another process of the same build, with the same files,
-  * re-opens into a source that reads the same data ([[SourceDescriptor.open]]): the re-opened
-  * source has the same [[TableSource.key]]
+  * re-opens into a source that reads the same data ([[SourceDescriptor.open]]). Paths are absolute,
+  * so the process may run in another working directory
   */
 enum SourceDescriptor:
   /**
@@ -49,6 +50,13 @@ enum SourceDescriptor:
 end SourceDescriptor
 
 object SourceDescriptor:
+  /** `path` from the working directory when it is relative */
+  private[catalog] def absolute(path: String): String =
+    if IOPath.parse(path).isAbsolute then
+      path
+    else
+      IOPath.currentDir.resolve(path).path
+
   /** A source that reads the data `d` describes */
   def open(d: SourceDescriptor): TableSource =
     d match

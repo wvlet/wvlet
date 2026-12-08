@@ -213,9 +213,9 @@ trait TableSource:
   def key: Any = this
 
   /**
-    * The values from which another process of the same build re-opens a source of the same [[key]]
-    * ([[SourceDescriptor.open]]). None for a source it can't re-open: data held in memory, remote
-    * files without a pinned version, and sources that hold more than their path
+    * The values from which another process of the same build re-opens a source reading the same
+    * data ([[SourceDescriptor.open]]). None for a source it can't re-open: data held in memory,
+    * remote files without a pinned version, and sources that hold more than their path
     */
   def descriptor: Option[SourceDescriptor] = None
 
@@ -374,17 +374,16 @@ class ParquetSource(
     else
       ("parquet", path)
 
-  // Subclasses hold more than these values (a catalog version's statistics, a warehouse), and
-  // files of an object-store database are read through a store registered in this process
+  // Subclasses hold more than these values (a catalog version's statistics, a warehouse)
   override def descriptor: Option[SourceDescriptor] =
     Option.when(
       getClass == classOf[ParquetSource] && !RemoteAccess.isRemote(path) &&
-        !files.exists(_.exists(f => RemoteAccess.isRemote(f) || ObjectDatabases.contains(f)))
+        !files.exists(_.exists(RemoteAccess.isRemote))
     ) {
       SourceDescriptor.Parquet(
         name,
-        path,
-        files,
+        SourceDescriptor.absolute(path),
+        files.map(_.map(SourceDescriptor.absolute)),
         footerCache,
         declaredKeys,
         folderFiles,

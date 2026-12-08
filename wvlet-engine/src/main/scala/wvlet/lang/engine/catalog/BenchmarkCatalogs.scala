@@ -84,7 +84,9 @@ object BenchmarkCatalogs:
 
   /** The generated table `table` of `catalog` at the scale factor `sf` */
   private[catalog] def table(catalog: String, sf: Double, table: String): Option[TableSource] =
-    tablesOf(catalog, sf).get(table.toLowerCase)
+    Option
+      .when(isBenchmark(catalog))(catalog.toLowerCase)
+      .flatMap(c => tablesOf(c, sf).get(table.toLowerCase))
 
   /**
     * The generated table that `fullName` (`catalog.schema.table`) names, or None when it isn't a

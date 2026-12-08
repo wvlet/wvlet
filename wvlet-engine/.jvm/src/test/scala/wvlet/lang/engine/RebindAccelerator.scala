@@ -108,8 +108,8 @@ class RebindAccelerator extends PlanAccelerator:
         s.source.descriptor match
           case Some(d) =>
             val o = SourceDescriptor.open(d)
-            if o.key != s.source.key then
-              throw AssertionError(s"${d} opened ${o.key}, not ${s.source.key}")
+            if o.descriptor != Some(d) || o.schema != s.source.schema then
+              throw AssertionError(s"${d} opened ${o.descriptor} of ${o.schema}")
             reopened.incrementAndGet()
             s.copy(source = o)
           case None =>
