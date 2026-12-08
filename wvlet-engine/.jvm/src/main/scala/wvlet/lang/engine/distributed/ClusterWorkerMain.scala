@@ -73,6 +73,9 @@ end ClusterWorkerConfig
 object ClusterWorkerConfig:
   final val TokenEnv = "WVLET_CLUSTER_TOKEN"
 
+  /** The flag that makes a worker read its token from stdin and exit when stdin closes */
+  final val TokenFromStdin = "--token-from-stdin"
+
   def localHostName: String =
     try
       java.net.InetAddress.getLocalHost.getHostName
@@ -98,7 +101,6 @@ object ClusterWorkerConfig:
     val coordinator = kv.getOrElse("coordinator", bad("--coordinator <url> is required"))
     val base        = ClusterWorkerConfig(coordinator)
     kv.removed("coordinator")
-      .removed("token-from-stdin")
       .foldLeft(base) { case (c, (k, v)) =>
         k match
           case "id" =>
@@ -129,14 +131,14 @@ end ClusterWorkerConfig
   * A worker process of an [[HttpCluster]]: joins the coordinator and runs tasks until it is
   * stopped. Prints `wvlet-worker <id> <url>` once it serves pages.
   *
-  * The token comes from `WVLET_CLUSTER_TOKEN`, or with `--token-from-stdin true` from the first
-  * line of stdin; the process then exits when stdin closes (its launcher stopped, or its ssh
-  * connection dropped).
+  * The token comes from `WVLET_CLUSTER_TOKEN`, or with `--token-from-stdin` from the first line of
+  * stdin; the process then exits when stdin closes (its launcher stopped, or its ssh connection
+  * dropped).
   */
 object ClusterWorkerMain extends LogSupport:
   def main(args: Array[String]): Unit =
     val config    = ClusterWorkerConfig.parse(args.toSeq)
-    val fromStdin = args.sliding(2).exists(_.toSeq == Seq("--token-from-stdin", "true"))
+    val fromStdin = args.contains(ClusterWorkerConfig.TokenFromStdin)
     val token     =
       if fromStdin then
         val in   = java.io.BufferedReader(java.io.InputStreamReader(System.in))

@@ -132,7 +132,12 @@ class ClusterWorker(
 
   /** Register with the coordinator and start leasing tasks */
   def start(): Unit =
-    coordinator.register(info)
+    try
+      coordinator.register(info)
+    catch
+      case e: java.io.IOException =>
+        // The heartbeat registers once the coordinator answers
+        warn(s"Worker ${info.id} can't reach the coordinator yet: ${e}")
     heartbeat.start()
     threads.foreach(_.start())
 
@@ -176,8 +181,8 @@ class ClusterWorker(
         coordinator.lease(info.id, leafOnly = false, options.heartbeatMillis).foreach(run)
       catch
         case e: Throwable if alive =>
-          warn(s"Worker ${info.id} failed to lease a task: ${e.getMessage}")
-          Thread.sleep(options.heartbeatMillis)
+          warn(s"Worker ${info.id} failed to lease a task: ${e}")
+          Thread.sleep(math.max(options.heartbeatMillis, 1_000L))
         case _: Throwable =>
           ()
 
@@ -207,7 +212,7 @@ class ClusterWorker(
               coordinator.register(info)
         catch
           case e: Exception if !e.isInstanceOf[InterruptedException] =>
-            warn(s"Worker ${info.id} heartbeat failed: ${e.getMessage}")
+            warn(s"Worker ${info.id} heartbeat failed: ${e}")
         Thread.sleep(options.heartbeatMillis)
     catch
       case _: InterruptedException =>

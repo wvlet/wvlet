@@ -50,7 +50,7 @@ trait WorkerLauncher:
 
   protected def start(config: ClusterWorkerConfig, token: String, log: File): LaunchedWorker =
     Option(log.getParentFile).foreach(_.mkdirs())
-    val pb = ProcessBuilder(command(config.args :+ "--token-from-stdin" :+ "true")*)
+    val pb = ProcessBuilder(command(config.args :+ ClusterWorkerConfig.TokenFromStdin)*)
       .redirectErrorStream(true)
       .redirectOutput(ProcessBuilder.Redirect.appendTo(log))
     val p = pb.start()

@@ -40,6 +40,7 @@
 | `wvlet catalog <command> s3://… --profile <aws-profile>` | Run an L-Store `catalog` command on an `s3://` database with an AWS profile, as `with profile:` does in a query |
 | `wvlet flow run <flow>` | Run a `flow` pipeline |
 | `wvlet flow session list`, `wvlet flow session show <run_id>` | List recorded flow runs; show each stage's state, attempts, duration, and row count. A missing value was not recorded: it is unknown, not 0 |
+| `wvlet cluster worker --coordinator http://<host>:<port> [--slots n] [--advertise host] [--spool-dir d]` | JVM CLI: join a distributed engine cluster as a worker process; token in `WVLET_CLUSTER_TOKEN` or on stdin with `--token-from-stdin` (exits when stdin closes) |
 | `wvlet skill [file]`, `wvlet skill files` | Print this skill (or a reference) as shipped with the installed version |
 | `wvlet skill install [--agent claude,codex,pi] [--global]` | Install or update this skill for coding agents; `list` and `remove --yes` manage it |
 | `wvlet repl`, `wvlet repl -c "<query>"` | REPL, or run one query and exit; `wv` is an alias on the JVM CLI; `! <command>` in the REPL runs a shell command |
