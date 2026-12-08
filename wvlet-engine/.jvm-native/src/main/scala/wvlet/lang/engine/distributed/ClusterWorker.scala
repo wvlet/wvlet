@@ -198,6 +198,7 @@ class ClusterWorker(
           val reply = coordinator.heartbeat(info.id)
           if alive then
             reply.endedQueries.foreach(dropQuery)
+            reply.readers.foreach(setReaders)
             if !reply.known then
               // Declared lost: every attempt here was given to another worker
               warn(s"Worker ${info.id} was declared lost; registering again")
@@ -216,6 +217,18 @@ class ClusterWorker(
     val bytes = outputs.values.asScala.map(_.buffer.memoryBytes).sum
     stats.exchangePeakBytes.accumulateAndGet(bytes, math.max)
 
+  // Readers that came before their attempt's lease reached a task thread
+  private val earlyReaders = ConcurrentHashMap[AttemptId, IndexedSeq[Set[String]]]()
+
+  private def setReaders(a: AttemptId, readers: IndexedSeq[Set[String]]): Unit =
+    if !isDropped(a) then
+      earlyReaders.put(a, readers)
+    Option(outputs.get(a)).foreach { o =>
+      Option(earlyReaders.remove(a)).foreach(
+        _.zipWithIndex.foreach((r, b) => o.buffer.setReaders(b, r))
+      )
+    }
+
   private def isDropped(a: AttemptId): Boolean = dropped.synchronized(
     dropped.contains(a.query) || dropped.contains(a.toString)
   )
@@ -231,6 +244,7 @@ class ClusterWorker(
       o.signal()
       o.spool.foreach(_.delete())
     }
+    earlyReaders.remove(a)
 
   private def run(lease: TaskLease): Unit =
     val a = lease.attempt
@@ -244,11 +258,14 @@ class ClusterWorker(
       options.bufferBytes,
       options.spillAfterMillis
     )
-    lease.readers.zipWithIndex.foreach((r, b) => buffer.setReaders(b, r))
+    lease.readers.foreach(_.zipWithIndex.foreach((r, b) => buffer.setReaders(b, r)))
     val out = AttemptOutput(buffer, spool)
     val rt  = RunningTask(lease)
     running.put(a, rt)
     outputs.put(a, out)
+    Option(earlyReaders.remove(a)).foreach(
+      _.zipWithIndex.foreach((r, b) => buffer.setReaders(b, r))
+    )
     // Its query may have ended while the lease was on its way
     if isDropped(a) then
       dropAttempt(a)

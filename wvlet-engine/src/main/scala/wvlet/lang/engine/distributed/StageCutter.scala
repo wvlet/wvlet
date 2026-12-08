@@ -73,7 +73,8 @@ object CutOptions:
   def of(o: OptimizerOptions): CutOptions = CutOptions(
     broadcastJoins = o.isEnabled(Optimization.DistributedBroadcastJoins),
     partialAggregation = o.isEnabled(Optimization.DistributedPartialAggregation),
-    partialLimits = o.isEnabled(Optimization.DistributedPartialLimits)
+    partialLimits = o.isEnabled(Optimization.DistributedPartialLimits),
+    adaptiveBroadcast = o.isEnabled(Optimization.DistributedAdaptiveBroadcast)
   )
 
 /**

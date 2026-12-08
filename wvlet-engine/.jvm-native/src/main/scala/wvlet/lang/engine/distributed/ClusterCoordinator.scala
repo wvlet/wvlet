@@ -29,7 +29,13 @@ import scala.collection.mutable
   * over tasks), worker heartbeats every `heartbeatMillis` and a worker lost after `leaseMillis`
   * without one, `taskAttempts` attempts per task and `queryAttempts` per query. `workerThreads`
   * gives each worker a pool of its own of that many threads for its operators (by default the
-  * process's shared pool), as a worker process would have
+  * process's shared pool), as a worker process would have.
+  *
+  * Re-planning (`design/distributed.md`, Re-planning): a join's build estimated at most
+  * `adaptiveEstimateRows` rows is a broadcast candidate, switched to broadcast when it has at most
+  * `adaptiveBroadcastRows` rows; re-planned buckets map to tasks of at least `minTaskBytes` each;
+  * with `waitForJoinInputs`, a partitioned join also waits for its streaming inputs to commit so
+  * that a hot probe bucket can split (the per-edge choice of waiting over streaming)
   */
 final case class ClusterOptions(
     workers: Int = 2,
@@ -45,27 +51,35 @@ final case class ClusterOptions(
     queryAttempts: Int = 2,
     bufferBytes: Long = 256L << 20,
     spillAfterMillis: Long = 1_000,
-    workerThreads: Option[Int] = None
+    workerThreads: Option[Int] = None,
+    adaptiveBroadcastRows: Double = 100_000,
+    adaptiveEstimateRows: Double = 10_000_000,
+    minTaskBytes: Long = 16L << 20,
+    waitForJoinInputs: Boolean = false
 ):
   require(workers > 0 && slots > 0, s"A cluster needs a worker slot: ${workers} x ${slots}")
   require(workerThreads.forall(_ > 0), s"A worker needs a thread: ${workerThreads}")
 
-  def withWorkers(n: Int): ClusterOptions             = copy(workers = n)
-  def withSlots(n: Int): ClusterOptions               = copy(slots = n)
-  def withTasks(n: Int): ClusterOptions               = copy(tasks = n)
-  def withBuckets(n: Int): ClusterOptions             = copy(buckets = n)
-  def withBroadcastRows(rows: Double): ClusterOptions = copy(broadcastRows = rows)
-  def withPageRows(n: Int): ClusterOptions            = copy(pageRows = n)
-  def withChunkRows(n: Int): ClusterOptions           = copy(chunkRows = Some(n))
-  def noChunkRows(): ClusterOptions                   = copy(chunkRows = None)
-  def withHeartbeatMillis(ms: Long): ClusterOptions   = copy(heartbeatMillis = ms)
-  def withLeaseMillis(ms: Long): ClusterOptions       = copy(leaseMillis = ms)
-  def withTaskAttempts(n: Int): ClusterOptions        = copy(taskAttempts = n)
-  def withQueryAttempts(n: Int): ClusterOptions       = copy(queryAttempts = n)
-  def withBufferBytes(n: Long): ClusterOptions        = copy(bufferBytes = n)
-  def withSpillAfterMillis(ms: Long): ClusterOptions  = copy(spillAfterMillis = ms)
-  def withWorkerThreads(n: Int): ClusterOptions       = copy(workerThreads = Some(n))
-  def noWorkerThreads(): ClusterOptions               = copy(workerThreads = None)
+  def withWorkers(n: Int): ClusterOptions                     = copy(workers = n)
+  def withSlots(n: Int): ClusterOptions                       = copy(slots = n)
+  def withTasks(n: Int): ClusterOptions                       = copy(tasks = n)
+  def withBuckets(n: Int): ClusterOptions                     = copy(buckets = n)
+  def withBroadcastRows(rows: Double): ClusterOptions         = copy(broadcastRows = rows)
+  def withPageRows(n: Int): ClusterOptions                    = copy(pageRows = n)
+  def withChunkRows(n: Int): ClusterOptions                   = copy(chunkRows = Some(n))
+  def noChunkRows(): ClusterOptions                           = copy(chunkRows = None)
+  def withHeartbeatMillis(ms: Long): ClusterOptions           = copy(heartbeatMillis = ms)
+  def withLeaseMillis(ms: Long): ClusterOptions               = copy(leaseMillis = ms)
+  def withTaskAttempts(n: Int): ClusterOptions                = copy(taskAttempts = n)
+  def withQueryAttempts(n: Int): ClusterOptions               = copy(queryAttempts = n)
+  def withBufferBytes(n: Long): ClusterOptions                = copy(bufferBytes = n)
+  def withSpillAfterMillis(ms: Long): ClusterOptions          = copy(spillAfterMillis = ms)
+  def withAdaptiveBroadcastRows(rows: Double): ClusterOptions = copy(adaptiveBroadcastRows = rows)
+  def withAdaptiveEstimateRows(rows: Double): ClusterOptions  = copy(adaptiveEstimateRows = rows)
+  def withMinTaskBytes(n: Long): ClusterOptions               = copy(minTaskBytes = n)
+  def withWaitForJoinInputs(b: Boolean): ClusterOptions       = copy(waitForJoinInputs = b)
+  def withWorkerThreads(n: Int): ClusterOptions               = copy(workerThreads = Some(n))
+  def noWorkerThreads(): ClusterOptions                       = copy(workerThreads = None)
 
 end ClusterOptions
 
@@ -111,6 +125,11 @@ final class ClusterStats:
   val pageBytes           = AtomicLong()
   val fragmentEncodeNanos = AtomicLong()
   val resultRows          = AtomicLong()
+  // Re-planning: joins switched to broadcast, stages whose buckets were mapped from statistics,
+  // and buckets split by producer task
+  val broadcastSwitches = AtomicLong()
+  val bucketReplans     = AtomicLong()
+  val bucketSplits      = AtomicLong()
 
   /** Every counter by name */
   def counters: Seq[(String, Long)] = Seq(
@@ -125,7 +144,10 @@ final class ClusterStats:
     "page_rows"             -> pageRows.get,
     "page_bytes"            -> pageBytes.get,
     "fragment_encode_nanos" -> fragmentEncodeNanos.get,
-    "result_rows"           -> resultRows.get
+    "result_rows"           -> resultRows.get,
+    "broadcast_switches"    -> broadcastSwitches.get,
+    "bucket_replans"        -> bucketReplans.get,
+    "bucket_splits"         -> bucketSplits.get
   )
 
 end ClusterStats
@@ -177,6 +199,15 @@ class ClusterCoordinator(
     .withTasks(options.tasks)
     .withBuckets(options.buckets)
     .withBroadcastRows(options.broadcastRows)
+    .withAdaptiveBroadcastRows(options.adaptiveEstimateRows)
+
+  private val adaptiveBroadcast = engine
+    .optimizer
+    .isEnabled(wvlet.lang.engine.plan.Optimization.DistributedAdaptiveBroadcast)
+
+  private val adaptiveBuckets = engine
+    .optimizer
+    .isEnabled(wvlet.lang.engine.plan.Optimization.DistributedAdaptiveBuckets)
 
   private val lock     = Object()
   private val queue    = mutable.ArrayBuffer.empty[Pending]
@@ -196,20 +227,20 @@ class ClusterCoordinator(
     val start  = System.nanoTime()
     val locals = LocalObjects.table()
     val bound  = mutable.Map.empty[Int, String]
-    val bytes  = stages
-      .stages
-      .map { s =>
-        try
-          FragmentCodec.encode(s.plan, LocalObjects.none)
-        catch
-          case e: WvletLangException if e.statusCode == StatusCode.NOT_IMPLEMENTED =>
-            bound(s.id) = e.getMessage
-            FragmentCodec.encode(s.plan, locals)
-      }
+    val bytes  = stages.stages.map(encode(_, locals, bound))
     stats.fragmentEncodeNanos.addAndGet(System.nanoTime() - start)
     stats.stagesPlanned.addAndGet(stages.stages.size)
     stats.processBound.addAndGet(bound.size)
     ClusterPlan(stages, bytes, locals, bound.toMap)
+
+  // A stage's fragment as bytes, referring to `locals` (noted in `bound`) when it can't leave
+  private def encode(s: QueryStage, locals: LocalTable, bound: mutable.Map[Int, String]) =
+    try
+      FragmentCodec.encode(s.plan, LocalObjects.none)
+    catch
+      case e: WvletLangException if e.statusCode == StatusCode.NOT_IMPLEMENTED =>
+        bound(s.id) = e.getMessage
+        FragmentCodec.encode(s.plan, locals)
 
   /** Run a planned query and return its rows, running it again after a retryable failure */
   def execute(plan: ClusterPlan): IndexedSeq[Batch] =
@@ -257,7 +288,10 @@ class ClusterCoordinator(
     workers.get(worker) match
       case Some(w) if !w.lost =>
         w.lastHeartbeat = System.currentTimeMillis()
-        HeartbeatReply(stop)
+        // Readers of ended or failed queries' attempts are dropped with them
+        val readers = w.readerUpdates.toMap.filter((a, _) => !stop.contains(a.query))
+        w.readerUpdates.clear()
+        HeartbeatReply(stop, readers = readers)
       case _ =>
         // A lost worker's attempts were given to others: it registers again before leasing
         HeartbeatReply(stop, known = false)
@@ -317,6 +351,8 @@ class ClusterCoordinator(
                   stats.pageBytes.addAndGet(b.bytes)
                 }
             }
+          if !run.isDone then
+            run.advance()
         }
       lock.notifyAll()
     }
@@ -333,12 +369,7 @@ class ClusterCoordinator(
       if closed then
         throw StatusCode.QUERY_CANCELLED.newException("The cluster is closed")
       runs += run
-      // Producers first: a consumer is leased only after every task it reads was
-      for
-        s <- plan.stages.stages
-        t <- 0 until s.tasks
-      do
-        queue += Pending(run, s.id, t)
+      run.init()
       lock.notifyAll()
     }
     run
@@ -360,13 +391,16 @@ class ClusterCoordinator(
   private case class Pending(run: QueryRun, stage: Int, task: Int)
 
   // A queued task that reads no exchange, so it never waits for another task
-  private def isLeaf(p: Pending): Boolean = p.run.plan.stages.stages(p.stage).inputs.isEmpty
+  private def isLeaf(p: Pending): Boolean = p.run.stages.stages(p.stage).inputs.isEmpty
 
   private final class WorkerState(val info: WorkerInfo):
     @volatile
     var lastHeartbeat = System.currentTimeMillis()
 
     var lost = false
+
+    // Readers decided after this worker leased their attempts, sent with the next heartbeat
+    val readerUpdates = mutable.LinkedHashMap.empty[AttemptId, IndexedSeq[Set[String]]]
 
   /** One attempt of a task, on a worker */
   private final class Attempt(val number: Int, val worker: WorkerState):
@@ -384,10 +418,20 @@ class ClusterCoordinator(
 
     def attemptOf(n: Int): Option[Attempt] = Option(current).filter(_.number == n)
 
-  private final class QueryRun(val id: String, val plan: ClusterPlan):
-    private def stages                 = plan.stages
+  private final class QueryRun(val id: String, initial: ClusterPlan):
+    // The plan as re-planned so far: stages not yet queued may change at a barrier
+    var plan: ClusterPlan              = initial
+    def stages: StagePlan              = plan.stages
     val tasks: Array[Array[TaskState]] =
       stages.stages.map(s => Array.fill(s.tasks)(TaskState())).toArray
+
+    // Re-planning state, guarded by the lock: the build stages of broadcast candidates, stages
+    // waiting to map their buckets from statistics, the bucket assignments made, and the stages
+    // whose tasks are queued
+    private val pendingBroadcast = mutable.LinkedHashSet.empty[Int]
+    private val unmapped         = mutable.LinkedHashSet.empty[Int]
+    private val assignments      = mutable.Map.empty[Int, BucketAssignment]
+    private val queued           = mutable.Set.empty[Int]
 
     @volatile
     private var failure: Throwable = null
@@ -399,6 +443,148 @@ class ClusterCoordinator(
     private var resultRead = false
 
     def isDone: Boolean = failure != null || resultRead
+
+    /** Find the re-planning barriers and queue every stage that waits for none. With the lock */
+    def init(): Unit =
+      if adaptiveBroadcast then
+        stages
+          .stages
+          .filter(_.broadcastCandidate)
+          .filter(b => Replanner.probeStage(stages, b.id).nonEmpty)
+          .foreach(b => pendingBroadcast += b.id)
+      if adaptiveBuckets then
+        stages.stages.filter(waitsForStatistics).foreach(s => unmapped += s.id)
+      advance()
+
+    // A stage that maps its buckets once its hashed producers commit: when it can't read a row
+    // before then anyway, or when a hot probe bucket may split and the cluster waits for joins
+    private def waitsForStatistics(s: QueryStage): Boolean =
+      val hashed = Replanner.hashedInputs(s)
+      hashed.nonEmpty && (
+        hashed.forall(p => Replanner.endsInBarrier(stages.stages(p))) ||
+          options.waitForJoinInputs && Replanner.splitInput(s).nonEmpty
+      )
+
+    // A stage whose plan may still change: its tasks wait
+    private def held(stage: Int): Boolean = unmapped.contains(stage) || inBroadcast(stage)
+
+    // The probe and join stages of the pending broadcast candidates. Computed from the current
+    // plan, as an earlier switch may have merged a candidate's join stage into another
+    private def broadcastStages: Iterator[(Int, Int, Int)] = pendingBroadcast
+      .iterator
+      .flatMap(b => Replanner.probeStage(stages, b).map((probe, c) => (b, probe, c)))
+
+    private def inBroadcast(stage: Int): Boolean = broadcastStages.exists((_, probe, c) =>
+      probe == stage || c == stage
+    )
+
+    private def committed(stage: Int): Boolean = tasks(stage).forall(_.committed >= 0)
+
+    private def outputStats(stage: Int): StageOutputStats =
+      val ts = tasks(stage).toIndexedSeq.map(_.stats)
+      StageOutputStats(ts.map(_.map(_.rows)), ts.map(_.map(_.bytes)))
+
+    /**
+      * Make the re-planning decisions whose barriers passed, then queue every stage that no longer
+      * waits and whose inputs are queued (producers first, so a consumer is leased only after every
+      * task it reads was). Called with the lock held
+      */
+    def advance(): Unit =
+      var changed = queued.size < stages.stages.size
+      while changed do
+        changed = false
+        // Each candidate's probe and join stages from the current plan: an earlier switch may
+        // have merged its join stage into another, or reshaped it so that it is no longer one
+        pendingBroadcast
+          .toSeq
+          .foreach { build =>
+            Replanner.probeStage(stages, build) match
+              case None =>
+                pendingBroadcast -= build
+                changed = true
+              case Some((probe, c)) if committed(build) =>
+                pendingBroadcast -= build
+                changed = true
+                if outputStats(build).totalRows <= options.adaptiveBroadcastRows then
+                  switchToBroadcast(build, probe, c)
+                decided(c)
+                decided(probe)
+              case _ =>
+          }
+        unmapped
+          .toSeq
+          .foreach { s =>
+            val stage = stages.stages(s)
+            if !inBroadcast(s) && Replanner.hashedInputs(stage).forall(committed) then
+              unmapped -= s
+              changed = true
+              mapBuckets(stage)
+              decided(s)
+          }
+        stages
+          .stages
+          .foreach { s =>
+            if !queued(s.id) && !held(s.id) && s.inputs.forall(i => queued(i.stage)) then
+              queued += s.id
+              changed = true
+              for t <- 0 until s.tasks do
+                queue += Pending(this, s.id, t)
+          }
+      end while
+      lock.notifyAll()
+
+    end advance
+
+    // Switch the join of stage `c` to read `build` broadcast, merging stage `probe` into it
+    private def switchToBroadcast(build: Int, probe: Int, c: Int): Unit = Replanner
+      .broadcastSwitch(stages, build)
+      .foreach { next =>
+        val bound = mutable.Map.from(plan.processBound) -= c -= probe
+        val bytes = plan.fragments.updated(c, encode(next.stages(c), plan.locals, bound))
+        plan = ClusterPlan(next, bytes, plan.locals, bound.toMap)
+        tasks(c) = Array.fill(next.stages(c).tasks)(TaskState())
+        tasks(probe) = Array.empty
+        unmapped -= probe
+        unmapped -= c
+        if adaptiveBuckets && waitsForStatistics(next.stages(c)) then
+          unmapped += c
+        stats.broadcastSwitches.incrementAndGet()
+      }
+
+    // Map stage `s`'s hashed buckets to tasks from its producers' statistics
+    private def mapBuckets(s: QueryStage): Unit = Replanner
+      .reads(s, outputStats, maxTasks = s.tasks, minTaskBytes = options.minTaskBytes, split = true)
+      .foreach { a =>
+        assignments(s.id) = a
+        val next = s.copy(tasks = a.tasks)
+        plan = ClusterPlan(
+          StagePlan(stages.stages.updated(s.id, next)),
+          plan.fragments,
+          plan.locals,
+          plan.processBound
+        )
+        tasks(s.id) = Array.fill(a.tasks)(TaskState())
+        stats.bucketReplans.incrementAndGet()
+        stats.bucketSplits.addAndGet(a.assign.count(_.distinct.size > 1))
+      }
+
+    // Stage `c` is planned: its producers' leased attempts learn their readers
+    private def decided(c: Int): Unit =
+      if !held(c) then
+        stages
+          .stages(c)
+          .inputs
+          .foreach { in =>
+            tasks(in.stage)
+              .indices
+              .foreach { t =>
+                val a = tasks(in.stage)(t).current
+                if a != null && !a.lost then
+                  readers(in.stage, t).foreach(r =>
+                    a.worker.readerUpdates(AttemptId(id, in.stage, t, a.number)) = r
+                  )
+              }
+          }
 
     def fail(e: Throwable, retry: Boolean): Unit = lock.synchronized {
       if failure == null then
@@ -425,25 +611,38 @@ class ClusterCoordinator(
         case Some((c, _)) =>
           !tasks(c.id).forall(_.committed >= 0)
 
-    /** The consumers that read each bucket of `stage`'s output */
-    def readers(stage: Int): IndexedSeq[Set[String]] =
+    /**
+      * The consumers that read each bucket of task `task` of `stage`; None while the consumer stage
+      * waits for a re-planning barrier
+      */
+    def readers(stage: Int, task: Int): Option[IndexedSeq[Set[String]]] =
       val s = stages.stages(stage)
       val b = s.output.buckets
       stages.consumerOf(stage) match
         case None =>
-          IndexedSeq.fill(b)(Set(ClusterCoordinator.ResultConsumer))
+          Some(IndexedSeq.fill(b)(Set(ClusterCoordinator.ResultConsumer)))
+        case Some((c, _)) if held(c.id) =>
+          None
         case Some((c, mode)) =>
-          IndexedSeq.tabulate(b) { bucket =>
-            (0 until c.tasks)
-              .filter(t => mode.buckets(t, c.tasks, b).contains(bucket))
-              .map(ClusterCoordinator.consumerId(c.id, _))
-              .toSet
-          }
+          Some(
+            Replanner
+              .readersOf(c, stage, task, mode, b, assignments.get(c.id))
+              .map(_.map(ClusterCoordinator.consumerId(c.id, _)))
+          )
 
     /** The (producer task, bucket) streams task `task` of `stage` reads from each producer stage */
-    def inputs(stage: Int, task: Int): Map[Int, IndexedSeq[(Int, Int)]] = Replanner
-      .streamsOf(stages, stages.stages(stage), task, id, None)
-      .map((s, xs) => s -> xs.map((t, b) => (t.task, b)))
+    def inputs(stage: Int, task: Int): Map[Int, IndexedSeq[(Int, Int)]] =
+      val a       = assignments.get(stage)
+      val streams = Replanner.streamsOf(stages, stages.stages(stage), task, id, a)
+      // The coordinator's record of reads, which keeps later re-plans off these buckets
+      a.foreach { as =>
+        as.splitInput match
+          case Some(p) =>
+            streams.getOrElse(p, IndexedSeq.empty).foreach((t, b) => as.read(b, t.task))
+          case None =>
+            as.assign.indices.filter(as.consumer(_, 0) == task).foreach(as.read(_, 0))
+      }
+      streams.map((s, xs) => s -> xs.map((t, b) => (t.task, b)))
 
     /** A new attempt of task `task` of `stage` on worker `w`. Called with the lock held */
     def newAttempt(stage: Int, task: Int, w: WorkerState): TaskLease =
@@ -458,7 +657,7 @@ class ClusterCoordinator(
         s.tasks,
         s.output,
         inputs(stage, task),
-        readers(stage),
+        readers(stage, task),
         ExchangeDurability.None,
         options.pageRows,
         options.chunkRows
@@ -477,6 +676,12 @@ class ClusterCoordinator(
 
     /** Read the root stage's rows, in task order */
     def readResult(): IndexedSeq[Batch] =
+      // The root's task count is known once it is queued (re-planning may change it)
+      lock.synchronized {
+        while !queued(stages.root.id) && failure == null && !closed do
+          lock.wait(options.heartbeatMillis)
+      }
+      check()
       val root   = stages.root
       val reader = ExchangeReader(
         root.plan.schema,
@@ -505,6 +710,8 @@ class ClusterCoordinator(
       finally
         reader.close()
 
+    end readResult
+
   end QueryRun
 
   private def monitorLoop(): Unit =
@@ -532,7 +739,7 @@ class ClusterCoordinator(
     for
       run <- runs.toSeq
       if !run.isDone
-      s <- run.plan.stages.stages
+      s <- run.stages.stages
       t <- 0 until s.tasks
     do
       val ts = run.tasks(s.id)(t)

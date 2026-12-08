@@ -33,7 +33,7 @@ class ClusterWireTest extends UniTest:
       4,
       ExchangePartitioning.Hash(IndexedSeq(0, 2), 16),
       Map(0 -> IndexedSeq((0, 1), (2, 1), (1, 5)), 1 -> IndexedSeq((0, 0))),
-      IndexedSeq(Set("3.0", "3.1"), Set.empty),
+      Some(IndexedSeq(Set("3.0", "3.1"), Set.empty)),
       ExchangeDurability.None,
       256,
       Some(1000)
@@ -44,6 +44,9 @@ class ClusterWireTest extends UniTest:
     roundTrip(ClusterWire.writeLease, ClusterWire.readLease)(
       l.copy(output = ExchangePartitioning.Gather, chunkRows = None)
     ).chunkRows shouldBe None
+    // A consumer stage waiting at a re-planning barrier: the readers come later
+    roundTrip(ClusterWire.writeLease, ClusterWire.readLease)(l.copy(readers = None))
+      .readers shouldBe None
   }
 
   test("should send locations, heartbeats, statistics, and errors") {
@@ -55,6 +58,16 @@ class ClusterWireTest extends UniTest:
     locs.foreach(l => roundTrip(ClusterWire.writeLocation, ClusterWire.readLocation)(l) shouldBe l)
     val hb = HeartbeatReply(Set("q1", "q2"), known = false)
     roundTrip(ClusterWire.writeHeartbeat, ClusterWire.readHeartbeat)(hb) shouldBe hb
+    // Readers decided after their attempts were leased
+    val withReaders = HeartbeatReply(
+      Set.empty,
+      readers = Map(
+        AttemptId("q1", 0, 1, 1) -> IndexedSeq(Set("2.0"), Set("2.0", "2.1")),
+        AttemptId("q1", 1, 0, 2) -> IndexedSeq(Set.empty)
+      )
+    )
+    roundTrip(ClusterWire.writeHeartbeat, ClusterWire.readHeartbeat)(withReaders) shouldBe
+      withReaders
     val stats = IndexedSeq(BucketStats(0, 1, 2, 3), BucketStats(1, 4, 5, 6))
     roundTrip(ClusterWire.writeStats, ClusterWire.readStats)(stats) shouldBe stats
     val e =

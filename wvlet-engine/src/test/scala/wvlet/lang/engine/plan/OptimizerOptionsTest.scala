@@ -242,7 +242,9 @@ class OptimizerOptionsTest extends UniTest:
         "bound_hash_joins",
         "distributed_broadcast_joins",
         "distributed_partial_aggregation",
-        "distributed_partial_limits"
+        "distributed_partial_limits",
+        "distributed_adaptive_broadcast",
+        "distributed_adaptive_buckets"
       )
   }
 

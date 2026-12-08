@@ -17,6 +17,7 @@ import wvlet.lang.compiler.*
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.EngineTPCHBench
 import wvlet.lang.engine.WvletEngine
+import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.uni.test.UniTest
 
@@ -85,8 +86,9 @@ class LocalClusterTest extends UniTest:
   }
 
   test("should run a lost worker's replayable tasks again") {
-    val local   = rows(engine(), "q3")
-    val e       = engine()
+    val local = rows(engine(), "q3")
+    // Stage 0 (a probe side) would merge into its join under distributed_adaptive_broadcast
+    val e       = engine(OptimizerOptions().withDisabled(Optimization.DistributedAdaptiveBroadcast))
     val cluster = LocalCluster(
       e,
       ClusterOptions()

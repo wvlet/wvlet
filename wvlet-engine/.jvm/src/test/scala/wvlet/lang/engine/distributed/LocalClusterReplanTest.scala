@@ -1,0 +1,141 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.engine.distributed
+
+import wvlet.lang.compiler.*
+import wvlet.lang.compiler.codegen.GenSQL
+import wvlet.lang.engine.EngineTPCHBench
+import wvlet.lang.engine.WvletEngine
+import wvlet.lang.engine.plan.Optimization
+import wvlet.lang.engine.plan.OptimizerOptions
+import wvlet.uni.test.UniTest
+
+/**
+  * Each re-planning rewrite of a [[LocalCluster]]'s coordinator, forced on small inputs, returns
+  * the local engine's rows, and doesn't happen with its toggle off
+  */
+class LocalClusterReplanTest extends UniTest:
+
+  private def engine(o: OptimizerOptions = OptimizerOptions()): WvletEngine =
+    val e = WvletEngine(baseDir = "spec/tpch", optimizer = o)
+    EngineTPCHBench
+      .tables
+      .foreach(t => e.catalog.registerParquet(t, s"spec/tpch/data/${t}.parquet"))
+    e
+
+  // The query of `sql` expanded for the engine
+  private def queryOf(sql: String): (wvlet.lang.model.plan.Relation, Context) =
+    val unit = CompilationUnit(SourceFile.fromString("q.sql", sql))
+    val c    = Compiler(
+      CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv("spec/tpch"), dbType = DBType.Wvlet)
+    )
+    val result = c.compileSingleUnit(unit)
+    result.reportAllErrors
+    given Context = result.context
+    (GenSQL.expand(EngineTPCHBench.queryOf(unit).get, summon[Context]), summon[Context])
+
+  private def rows(e: WvletEngine, sql: String): Seq[String] =
+    val (q, ctx) = queryOf(sql)
+    e.execute(q)(using ctx).toExternalRows().map(_.mkString("|")).sorted
+
+  // Run `sql` on a cluster of `options` with the toggles of `o`, check its rows against the local
+  // engine's, and return what the cluster did
+  private def onCluster(sql: String, options: ClusterOptions, o: OptimizerOptions): ClusterStats =
+    val local   = rows(engine(), sql)
+    val e       = engine(o)
+    val cluster = LocalCluster(e, options)
+    try
+      debug({
+        val (q, ctx) = queryOf(sql)
+        cluster.prepare(e.runtimePlan(q)(using ctx)).explain
+      })
+      rows(e.withAccelerator(ClusterAccelerator(cluster)), sql) shouldBe local
+      cluster.stats
+    finally
+      cluster.close()
+
+  private val base = ClusterOptions()
+    .withWorkers(3)
+    .withTasks(3)
+    .withBuckets(8)
+    .withBroadcastRows(0)
+    .withChunkRows(700)
+    .withPageRows(128)
+
+  // Every join is partitioned by the cut; nation and region are tiny builds
+  private val tinyBuilds =
+    """select n_name, r_name, count(*) as c, sum(c_acctbal) as b
+      |from customer join nation on c_nationkey = n_nationkey
+      |join region on n_regionkey = r_regionkey
+      |group by n_name, r_name""".stripMargin
+
+  test("should switch a partitioned join with a tiny build to broadcast") {
+    val on = onCluster(
+      tinyBuilds,
+      base.withAdaptiveEstimateRows(1e12).withAdaptiveBroadcastRows(1000),
+      OptimizerOptions()
+    )
+    on.broadcastSwitches.get() > 0L shouldBe true
+    // A build larger than the threshold stays partitioned
+    val large = onCluster(
+      tinyBuilds,
+      base.withAdaptiveEstimateRows(1e12).withAdaptiveBroadcastRows(1),
+      OptimizerOptions()
+    )
+    large.broadcastSwitches.get() shouldBe 0L
+    val off = onCluster(
+      tinyBuilds,
+      base.withAdaptiveEstimateRows(1e12).withAdaptiveBroadcastRows(1000),
+      OptimizerOptions().withDisabled(Optimization.DistributedAdaptiveBroadcast)
+    )
+    off.broadcastSwitches.get() shouldBe 0L
+  }
+
+  test("should coalesce small buckets of an aggregation's input") {
+    val sql =
+      """select l_returnflag, l_linestatus, count(*) as c, sum(l_quantity) as q
+        |from lineitem group by l_returnflag, l_linestatus""".stripMargin
+    val on = onCluster(sql, base.withMinTaskBytes(1L << 20), OptimizerOptions())
+    on.bucketReplans.get() > 0L shouldBe true
+    val off = onCluster(
+      sql,
+      base.withMinTaskBytes(1L << 20),
+      OptimizerOptions().withDisabled(Optimization.DistributedAdaptiveBuckets)
+    )
+    off.bucketReplans.get() shouldBe 0L
+  }
+
+  test("should split a hot bucket of a join's probe side by producer task") {
+    // 9 in 10 lineitem rows join nation on key 1
+    val sql =
+      """select n_name, count(*) as c, sum(l_quantity) as q
+        |from (
+        |  select l_quantity,
+        |    case when l_orderkey % 10 < 9 then 1 else l_linenumber end as k
+        |  from lineitem
+        |) l join nation on l.k = n_nationkey
+        |group by n_name""".stripMargin
+    val skewed      = base.withWaitForJoinInputs(true).withMinTaskBytes(1)
+    val noBroadcast = OptimizerOptions().withDisabled(Optimization.DistributedAdaptiveBroadcast)
+    val on          = onCluster(sql, skewed, noBroadcast)
+    on.bucketSplits.get() > 0L shouldBe true
+    val off = onCluster(
+      sql,
+      skewed,
+      noBroadcast.withDisabled(Optimization.DistributedAdaptiveBuckets)
+    )
+    off.bucketSplits.get() shouldBe 0L
+  }
+
+end LocalClusterReplanTest

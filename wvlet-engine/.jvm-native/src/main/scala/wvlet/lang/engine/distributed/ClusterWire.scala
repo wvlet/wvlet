@@ -133,12 +133,8 @@ object ClusterWire:
           out.writeInt(bucket)
         }
       }
-    out.writeInt(l.readers.size)
-    l.readers
-      .foreach { r =>
-        out.writeInt(r.size)
-        r.toSeq.sorted.foreach(out.writeUTF)
-      }
+    out.writeBoolean(l.readers.nonEmpty)
+    l.readers.foreach(writeReaders(out, _))
     out.writeByte(l.durability.ordinal)
     out.writeInt(l.pageRows)
     out.writeInt(l.chunkRows.getOrElse(-1))
@@ -156,7 +152,7 @@ object ClusterWire:
           stage -> IndexedSeq.fill(in.readInt())((in.readInt(), in.readInt()))
         }
         .toMap
-    val readers = IndexedSeq.fill(in.readInt())(Seq.fill(in.readInt())(in.readUTF()).toSet)
+    val readers = Option.when(in.readBoolean())(readReaders(in))
     TaskLease(
       attempt,
       fragment,
@@ -208,14 +204,35 @@ object ClusterWire:
       case t =>
         throw StatusCode.UNEXPECTED_STATE.newException(s"Unknown location tag ${t}")
 
+  // The consumers of each output bucket
+  private def writeReaders(out: DataOutputStream, readers: IndexedSeq[Set[String]]): Unit =
+    out.writeInt(readers.size)
+    readers.foreach { r =>
+      out.writeInt(r.size)
+      r.toSeq.sorted.foreach(out.writeUTF)
+    }
+
+  private def readReaders(in: DataInputStream): IndexedSeq[Set[String]] =
+    IndexedSeq.fill(in.readInt())(Seq.fill(in.readInt())(in.readUTF()).toSet)
+
   def writeHeartbeat(out: DataOutputStream, r: HeartbeatReply): Unit =
     out.writeInt(r.endedQueries.size)
     r.endedQueries.toSeq.sorted.foreach(out.writeUTF)
     out.writeBoolean(r.known)
+    out.writeInt(r.readers.size)
+    r.readers
+      .toSeq
+      .sortBy(_._1.toString)
+      .foreach { (a, readers) =>
+        writeAttempt(out, a)
+        writeReaders(out, readers)
+      }
 
   def readHeartbeat(in: DataInputStream): HeartbeatReply =
-    val ended = Seq.fill(in.readInt())(in.readUTF()).toSet
-    HeartbeatReply(ended, in.readBoolean())
+    val ended   = Seq.fill(in.readInt())(in.readUTF()).toSet
+    val known   = in.readBoolean()
+    val readers = Seq.fill(in.readInt())(readAttempt(in) -> readReaders(in)).toMap
+    HeartbeatReply(ended, known, readers)
 
   /** A task failure: its status code and message, re-made as a [[WvletLangException]] */
   def writeError(out: DataOutputStream, e: Throwable): Unit =
