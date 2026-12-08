@@ -1,0 +1,205 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.engine.distributed
+
+import wvlet.lang.api.StatusCode
+import wvlet.lang.engine.WvletEngine
+import wvlet.uni.log.LogSupport
+
+import java.io.File
+
+/**
+  * How to start a worker process (`wvlet cluster worker`, or [[ClusterWorkerMain]]): the
+  * coordinator's URL, where to listen and the host name other processes reach it by, task slots,
+  * and the spool directory. The cluster token comes from the `WVLET_CLUSTER_TOKEN` environment
+  * variable, so it never appears in a process list. `haltOnTask` (`<stage>.<task>`) makes the
+  * process exit as the first attempt of that task starts: a fault injection for tests.
+  */
+final case class ClusterWorkerConfig(
+    coordinator: String,
+    id: String = ClusterWorkerConfig.defaultId,
+    host: String = "0.0.0.0",
+    port: Int = 0,
+    advertisedHost: String = ClusterWorkerConfig.localHostName,
+    slots: Int = Runtime.getRuntime.availableProcessors(),
+    spoolDir: Option[String] = None,
+    heartbeatMillis: Long = ClusterOptions().heartbeatMillis,
+    haltOnTask: Option[String] = None
+):
+  def withId(id: String): ClusterWorkerConfig                = copy(id = id)
+  def withHost(host: String): ClusterWorkerConfig            = copy(host = host)
+  def withPort(port: Int): ClusterWorkerConfig               = copy(port = port)
+  def withAdvertisedHost(host: String): ClusterWorkerConfig  = copy(advertisedHost = host)
+  def withSlots(n: Int): ClusterWorkerConfig                 = copy(slots = n)
+  def withSpoolDir(dir: String): ClusterWorkerConfig         = copy(spoolDir = Some(dir))
+  def noSpoolDir(): ClusterWorkerConfig                      = copy(spoolDir = None)
+  def withHeartbeatMillis(ms: Long): ClusterWorkerConfig     = copy(heartbeatMillis = ms)
+  def withHaltOnTask(stageTask: String): ClusterWorkerConfig = copy(haltOnTask = Some(stageTask))
+  def noHaltOnTask(): ClusterWorkerConfig                    = copy(haltOnTask = None)
+
+  /** The command-line arguments of [[ClusterWorkerMain]] for this configuration */
+  def args: Seq[String] =
+    Seq(
+      "--coordinator",
+      coordinator,
+      "--id",
+      id,
+      "--host",
+      host,
+      "--port",
+      port.toString,
+      "--advertise",
+      advertisedHost,
+      "--slots",
+      slots.toString,
+      "--heartbeat-millis",
+      heartbeatMillis.toString
+    ) ++ spoolDir.toSeq.flatMap(d => Seq("--spool-dir", d)) ++
+      haltOnTask.toSeq.flatMap(t => Seq("--halt-on-task", t))
+
+end ClusterWorkerConfig
+
+object ClusterWorkerConfig:
+  final val TokenEnv = "WVLET_CLUSTER_TOKEN"
+
+  def localHostName: String =
+    try
+      java.net.InetAddress.getLocalHost.getHostName
+    catch
+      case _: java.net.UnknownHostException =>
+        "localhost"
+
+  def defaultId: String = s"${localHostName}-${ProcessHandle.current().pid()}"
+
+  /** Parse [[args]] */
+  def parse(args: Seq[String]): ClusterWorkerConfig =
+    def bad(msg: String): Nothing = throw StatusCode.INVALID_ARGUMENT.newException(msg)
+    val kv                        =
+      args
+        .grouped(2)
+        .map {
+          case Seq(k, v) if k.startsWith("--") =>
+            k.stripPrefix("--") -> v
+          case other =>
+            bad(s"Expected --<option> <value>: ${other.mkString(" ")}")
+        }
+        .toMap
+    val coordinator = kv.getOrElse("coordinator", bad("--coordinator <url> is required"))
+    val base        = ClusterWorkerConfig(coordinator)
+    kv.removed("coordinator")
+      .removed("token-from-stdin")
+      .foldLeft(base) { case (c, (k, v)) =>
+        k match
+          case "id" =>
+            c.withId(v)
+          case "host" =>
+            c.withHost(v)
+          case "port" =>
+            c.withPort(v.toInt)
+          case "advertise" =>
+            c.withAdvertisedHost(v)
+          case "slots" =>
+            c.withSlots(v.toInt)
+          case "spool-dir" =>
+            c.withSpoolDir(v)
+          case "heartbeat-millis" =>
+            c.withHeartbeatMillis(v.toLong)
+          case "halt-on-task" =>
+            c.withHaltOnTask(v)
+          case _ =>
+            bad(s"Unknown option --${k}")
+      }
+
+  end parse
+
+end ClusterWorkerConfig
+
+/**
+  * A worker process of an [[HttpCluster]]: joins the coordinator and runs tasks until it is
+  * stopped. Prints `wvlet-worker <id> <url>` once it serves pages.
+  *
+  * The token comes from `WVLET_CLUSTER_TOKEN`, or with `--token-from-stdin true` from the first
+  * line of stdin; the process then exits when stdin closes (its launcher stopped, or its ssh
+  * connection dropped).
+  */
+object ClusterWorkerMain extends LogSupport:
+  def main(args: Array[String]): Unit =
+    val config    = ClusterWorkerConfig.parse(args.toSeq)
+    val fromStdin = args.sliding(2).exists(_.toSeq == Seq("--token-from-stdin", "true"))
+    val token     =
+      if fromStdin then
+        val in   = java.io.BufferedReader(java.io.InputStreamReader(System.in))
+        val line = Option(in.readLine()).getOrElse("")
+        // Exit once the launcher closes stdin
+        val watcher = Thread(
+          () =>
+            while in.read() >= 0 do
+              (
+            )
+            Runtime.getRuntime.halt(0)
+          ,
+          "wvlet-worker-stdin"
+        )
+        watcher.setDaemon(true)
+        watcher.start()
+        line
+      else
+        sys
+          .env
+          .getOrElse(
+            ClusterWorkerConfig.TokenEnv,
+            throw StatusCode
+              .INVALID_ARGUMENT
+              .newException(s"Set the cluster token in ${ClusterWorkerConfig.TokenEnv}")
+          )
+    val worker = start(config, token)
+    println(s"wvlet-worker ${worker.info.id} ${worker.info.address}")
+    System.out.flush()
+    sys.addShutdownHook(worker.close())
+    Thread.currentThread().join()
+
+  end main
+
+  /** Start a worker in this process */
+  def start(config: ClusterWorkerConfig, token: String): HttpClusterWorker =
+    val options = ClusterOptions()
+      .withSlots(config.slots)
+      .withHeartbeatMillis(config.heartbeatMillis)
+    val spool = config
+      .spoolDir
+      .map(File(_))
+      .orElse(Some(File(System.getProperty("java.io.tmpdir"), s"wvlet-spool-${config.id}")))
+    val worker = HttpClusterWorker(
+      config.id,
+      WvletEngine(),
+      config.coordinator,
+      config.host,
+      config.port,
+      config.advertisedHost,
+      token,
+      options,
+      spool
+    )
+    config
+      .haltOnTask
+      .foreach { t =>
+        worker.setOnTaskStart { a =>
+          if s"${a.stage}.${a.task}" == t && a.attempt == 1 then
+            warn(s"Halting worker ${config.id} at task ${a} (--halt-on-task)")
+            Runtime.getRuntime.halt(3)
+        }
+      }
+    worker
+
+end ClusterWorkerMain
