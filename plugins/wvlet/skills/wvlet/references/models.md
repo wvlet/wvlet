@@ -41,10 +41,14 @@ model customer_totals with { materialized: 'table', schema: 'marts' } = {
 }
 ```
 
-- `materialized:` is `ephemeral` (default, inlined), `view`, or `table`. Other keys: `schema`,
-  `alias`, `engine`, `retries`, `timeout`.
+- `materialized:` is `ephemeral` (default, inlined), `view`, `table`, or `incremental`. Other
+  keys: `schema`, `alias`, `engine`, `retries`, `timeout`.
 - `wvlet build` builds all; `-s m` one model, `-s m+` downstream, `-s +m` upstream;
-  `--dry-run` prints the order and SQL.
+  `--dry-run` prints the order, SQL, and incremental actions.
+- An `incremental` model is skipped (`no data`) while its definition and its source tables in
+  its own L-Store database are unchanged, else rebuilt (`full (<reason>)`). Models on Iceberg,
+  in-memory tables, or SQL engines, reading files or another database, or calling
+  `current_date` or `random()` are always rebuilt. `--full-refresh` rebuilds them all.
 - Outside `wvlet build` (in `wvlet run`, the REPL, tests) models are inlined, so a query never
   reads an unbuilt or stale table.
 - A dependency cycle among materialized models is an error.

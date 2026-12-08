@@ -188,13 +188,16 @@ case class TestFailure(msg: String, loc: SourceLocation) extends QueryResult:
   *   The last error if the stage failed
   * @param table
   *   The run-scoped table holding the materialized stage result (for successful stages)
+  * @param action
+  *   What a build did with an incremental model, e.g. `no data` or `full (first build)`
   */
 case class StageResult(
     name: String,
     state: StageState,
     attempts: Int,
     error: Option[Throwable] = None,
-    table: Option[String] = None
+    table: Option[String] = None,
+    action: Option[String] = None
 )
 
 /**

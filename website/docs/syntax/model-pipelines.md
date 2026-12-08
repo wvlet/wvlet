@@ -32,6 +32,7 @@ model customer_totals with { materialized: 'table', schema: 'marts' } = {
 | `ephemeral` (default) | Nothing | Inlines the model's query, as plain models always do |
 | `view` | `create or replace view` (like `save as view`) | Reads the view during a build |
 | `table` | `create or replace table ... as` (like `save to`) | Reads the table during a build |
+| `incremental` | A table, rebuilt only when its sources changed (see [Incremental models](#incremental-models)) | Reads the table during a build |
 
 Other config keys:
 
@@ -55,14 +56,52 @@ persisted relation up in the live database to type-check it.
 - Everywhere else (`wvlet run`, the REPL, spec tests), models are inlined as before. Queries
   therefore never fail on a table that has not been built yet, and never read stale results.
 
+## Incremental Models
+
+An `incremental` model is a table that `wvlet build` skips when nothing it reads has changed since its last build. You write only the model's query:
+
+```wvlet
+model daily_sales with { materialized: 'incremental' } = {
+  from orders
+  group by order_date
+  agg amount.sum as total
+}
+```
+
+After each build, the table equals the model's query over its sources as that build read them. The build result shows what each incremental model did:
+
+```
+flow build (run: ...):
+  stage orders: success (attempts: 1)
+  stage daily_sales: success (attempts: 1), no data
+```
+
+| Action | Meaning |
+|--------|---------|
+| `no data` | The model's definition and its source tables are unchanged, so the build doesn't run it |
+| `full (<reason>)` | The build rebuilds the model, for example `first build`, `definition changed`, `orders changed`, or `--full-refresh` |
+
+Changing only the formatting of a model doesn't rebuild it. Applying just the changed rows of a source, instead of rebuilding when a source changed, is planned.
+
+Some models are rebuilt on every build, with the reason shown:
+
+- Models built on Iceberg tables, in-memory tables, or a SQL engine such as DuckDB or Trino (`no change feed on <target>`): skipping needs the change history of [L-Store](../engines/wvlet-engine-lstore.md), the default storage of builds.
+- Models reading a table outside the model's own L-Store database, such as a table of another schema, or reading a file.
+- Models calling a function whose result changes between builds, such as `current_date` or `random()`.
+
+`wvlet build --full-refresh` rebuilds every selected incremental model, for example to recover after editing a built table by hand. `wvlet build --dry-run` prints each incremental model's action next to its SQL. A failed build commits nothing, so every model keeps its previous data and state, and running `wvlet build` again is always safe.
+
 ## Building Models
 
 ```bash
 # Build every materialized model in dependency order
 wvlet build
 
-# Print the build order and generated SQL without running anything
+# Print the build order, generated SQL, and incremental model actions without running anything
 wvlet build --dry-run
+
+# Rebuild incremental models even when their sources are unchanged
+wvlet build --full-refresh
 
 # Build one model, its downstream models, or its upstream models
 wvlet build -s customer_totals
@@ -89,7 +128,7 @@ directly or through ephemeral models. `wvlet build` reports such a cycle as a pa
 `Cyclic model dependency: a -> b -> a`) and builds nothing, even when the selection avoids the
 cycle.
 
-`wvlet build` takes `-w <folder>`, `-t <engine>`, `-p, --profile`, `--catalog`, `--schema`, and, on the JVM CLI, `--run-store`, as [`wvlet flow`](flow.md#wvlet-flow-cli) does. Builds run on the
+`wvlet build` takes `-w <folder>`, `-t <engine>`, `-p, --profile`, `--catalog`, `--schema`, `--full-refresh`, and, on the JVM CLI, `--run-store`, as [`wvlet flow`](flow.md#wvlet-flow-cli) does. Builds run on the
 in-process [wvlet engine](../engines/wvlet-engine.md) by default. The built tables persist in
 [L-Store databases](../engines/wvlet-engine-tables.md#lstore-databases) in the project's
 `target/lstore` folder, one per schema: `target/lstore/main` for the default schema, and
@@ -138,7 +177,7 @@ with a selector such as `wvlet build -s failed_model+`.
 |-----|-------|
 | Models and `ref()` | `model` definitions referenced by name, type-checked at compile time |
 | Materializations: view, table, ephemeral | `with { materialized: ... }` |
-| Incremental models | Keyed upserts with [`append to t on keys`](table-management.md#keyed-append-insert-or-update). An `incremental` materialization is planned |
+| Incremental models | [`materialized: 'incremental'`](#incremental-models), skipped while their sources are unchanged, with no `is_incremental()` filters to write. Applying only changed rows is planned. Keyed upserts with [`append to t on keys`](table-management.md#keyed-append-insert-or-update) |
 | `dbt build --select` | `wvlet build -s` |
 | Sources | [`table` declarations](data-models.md#declaring-table-schemas) bound to `catalog.schema`. Freshness checks are planned |
 | Seeds | `from 'file.csv'` with [`save to t if not exists`](table-management.md#seeding-a-table-once) |

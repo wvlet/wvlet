@@ -48,13 +48,15 @@ object ModelBuildLauncher extends LogSupport:
 
   /**
     * Execute a build plan, after checking that unselected upstream models are built. The models
-    * written to an L-Store database commit together at the end, so a failed build publishes none
+    * written to an L-Store database commit together at the end, so a failed build publishes none.
+    * An `incremental` model is skipped when its sources are unchanged, unless `fullRefresh`
     */
   def execute(
       plan: BuildPlan,
       profile: Profile,
       workEnv: WorkEnv,
-      store: FlowRunStore
+      store: FlowRunStore,
+      fullRefresh: Boolean = false
   ): FlowExecutionResult =
     Control.withResource(ConnectorProvider(workEnv)) { provider =>
       // Probe each upstream on the engine it is built on
@@ -69,14 +71,18 @@ object ModelBuildLauncher extends LogSupport:
             .getOrElse(provider.getConnector(profile.defaultEngine))
       )
     }
-    FlowRunLauncher.executeFlowDef(
+    val (result, actions) = FlowRunLauncher.runFlowDef(
       plan.flow,
       plan.unit,
       plan.compileResult,
       profile,
       workEnv,
       store,
-      oneTransaction = true
+      oneTransaction = true,
+      incremental = plan.incrementalBuild(fullRefresh)
     )
+    plan.withRefreshActions(result, actions, ModelBuildPlan.engineOf(profile, _))
+
+  end execute
 
 end ModelBuildLauncher

@@ -24,6 +24,8 @@ import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.Symbol
 import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.compiler.pipeline.IncrementalBuild
+import wvlet.lang.compiler.pipeline.RefreshAction
 import wvlet.lang.model.expr.FunctionArg
 import wvlet.lang.model.plan.FlowDef
 import wvlet.lang.connector.Connector
@@ -130,8 +132,42 @@ object FlowRunLauncher extends LogSupport:
       args: List[FunctionArg] = Nil,
       taskQueue: Option[TaskQueue] = None,
       itemStore: Option[ItemStore] = None,
-      oneTransaction: Boolean = false
+      oneTransaction: Boolean = false,
+      incremental: IncrementalBuild = IncrementalBuild.empty
   ): FlowExecutionResult =
+    runFlowDef(
+      flow,
+      unit,
+      compileResult,
+      profile,
+      workEnv,
+      store,
+      resumeFrom,
+      args,
+      taskQueue,
+      itemStore,
+      oneTransaction,
+      incremental
+    )._1
+
+  /**
+    * [[executeFlowDef]], also returning the action each `incremental` model of `incremental` took,
+    * by target name
+    */
+  def runFlowDef(
+      flow: FlowDef,
+      unit: CompilationUnit,
+      compileResult: CompileResult,
+      profile: Profile,
+      workEnv: WorkEnv,
+      store: FlowRunStore,
+      resumeFrom: Option[FlowRunRecord] = None,
+      args: List[FunctionArg] = Nil,
+      taskQueue: Option[TaskQueue] = None,
+      itemStore: Option[ItemStore] = None,
+      oneTransaction: Boolean = false,
+      incremental: IncrementalBuild = IncrementalBuild.empty
+  ): (FlowExecutionResult, Map[String, RefreshAction]) =
     Control.withResource(ConnectorProvider(workEnv)) { dbConnectorProvider =>
       // With oneTransaction, the wvlet engine sessions the stages use stage their L-Store writes
       // and commit them when every stage succeeded
@@ -141,7 +177,7 @@ object FlowRunLauncher extends LogSupport:
           case w: WvletEngineConnector if oneTransaction =>
             sessions.synchronized {
               if sessions.add(w.session) then
-                w.session.beginBuild()
+                w.session.beginBuild(incremental)
             }
           case _ =>
         c
@@ -184,11 +220,12 @@ object FlowRunLauncher extends LogSupport:
           case e: Throwable =>
             WvletEngineSession.finishBuilds(sessions.toSeq, publish = false)
             throw e
+      val actions = sessions.toSeq.flatMap(_.buildActions).toMap
       // A failed build publishes none of its models
       WvletEngineSession.finishBuilds(sessions.toSeq, publish = !result.hasError)
-      result
+      (result, actions)
     }
 
-  end executeFlowDef
+  end runFlowDef
 
 end FlowRunLauncher

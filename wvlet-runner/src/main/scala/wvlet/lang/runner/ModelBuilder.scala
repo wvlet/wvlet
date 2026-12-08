@@ -22,6 +22,7 @@ import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.compiler.pipeline.BuildModel
+import wvlet.lang.compiler.pipeline.IncrementalBuild
 import wvlet.lang.compiler.pipeline.ModelBuildPlanner
 import wvlet.lang.compiler.query.QueryProgressMonitor
 import wvlet.lang.runner.compat.Sleep
@@ -52,33 +53,21 @@ class ModelBuilder(profile: Profile, workEnv: WorkEnv) extends AutoCloseable wit
   private val engineSessions = mutable.Map.empty[ConnectorConfig, WvletEngineSession]
 
   // Sessions whose L-Store writes are staged until the build ends
-  private val staged   = mutable.LinkedHashSet.empty[WvletEngineSession]
-  private var building = false
+  private val staged      = mutable.LinkedHashSet.empty[WvletEngineSession]
+  private var building    = false
+  private var incremental = IncrementalBuild.empty
 
   private def engineSessionOf(config: ConnectorConfig): Option[WvletEngineSession] =
     if WvletEngineSession.isInProcess(config) then
       val session = engineSessions.getOrElseUpdate(config, WvletEngineSession(config, workEnv.path))
       if building && staged.add(session) then
-        session.beginBuild()
+        session.beginBuild(incremental)
       Some(session)
     else
       None
 
   /** The profile connector a model is built on: its `engine:`, or the profile's default engine */
-  private def engineOf(m: BuildModel): ConnectorConfig = m
-    .spec
-    .engine
-    .map { name =>
-      profile
-        .connectors
-        .find(_.name == name)
-        .getOrElse(
-          throw StatusCode
-            .INVALID_ARGUMENT
-            .newException(s"Connector '${name}' of model ${m.name} is not defined in the profile")
-        )
-    }
-    .getOrElse(profile.defaultEngine)
+  private def engineOf(m: BuildModel): ConnectorConfig = ModelBuildPlan.engineOf(profile, m)
 
   /** Whether the target relation of a model is readable on its engine */
   private def isBuilt(m: BuildModel)(using ctx: Context): Boolean =
@@ -165,13 +154,15 @@ class ModelBuilder(profile: Profile, workEnv: WorkEnv) extends AutoCloseable wit
     * Build the selected models of the plan in build order. Fails before building anything when an
     * unselected upstream model is not built yet. A failed model skips the models that read it. The
     * models written to an L-Store database commit together at the end, so a failed build publishes
-    * none of them
+    * none of them. An `incremental` model is skipped when its sources are unchanged, unless
+    * `fullRefresh`
     */
-  def build(plan: ModelBuildPlan): FlowExecutionResult =
+  def build(plan: ModelBuildPlan, fullRefresh: Boolean = false): FlowExecutionResult =
     given ctx: Context = plan.context
     checkSameEngineReads(plan)
     plan.checkUpstreamsBuilt(isBuilt)
     building = true
+    incremental = plan.incrementalBuild(fullRefresh)
     engineSessions.keys.toSeq.foreach(engineSessionOf)
     val result =
       try
@@ -180,8 +171,9 @@ class ModelBuilder(profile: Profile, workEnv: WorkEnv) extends AutoCloseable wit
         case e: Throwable =>
           finishBuild(commit = false)
           throw e
+    val actions = staged.toSeq.flatMap(_.buildActions).toMap
     finishBuild(commit = !result.hasError)
-    result
+    plan.withRefreshActions(result, actions, engineOf)
 
   private def finishBuild(commit: Boolean): Unit =
     building = false

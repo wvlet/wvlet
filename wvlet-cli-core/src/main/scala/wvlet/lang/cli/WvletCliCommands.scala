@@ -132,10 +132,14 @@ trait WvletCliCommands extends LogSupport:
       inProcess = WvletEngineSession.isInProcess(profile.defaultEngine)
     )
     if opt.dryRun then
+      val actions = plan.dryRunActions(profile, workEnv, opt.fullRefresh)
       plan
         .sqlStatements
         .foreach { (m, statements) =>
-          println(s"-- ${m.name} (${m.spec.materialization.configName} -> ${m.targetName})")
+          val action = actions.get(m.name).map(a => s": ${a.describe}").getOrElse("")
+          println(
+            s"-- ${m.name} (${m.spec.materialization.configName} -> ${m.targetName})${action}"
+          )
           statements.foreach(stmt => println(s"${stmt};"))
           println()
         }

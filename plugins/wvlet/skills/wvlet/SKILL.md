@@ -136,7 +136,7 @@ pipelines are in [references/models.md](references/models.md).
 | `wvlet compile -f q.wv [--target trino]` | Print the generated SQL; fastest syntax and type check |
 | `wvlet run -f q.wv` / `wvlet run "<query>"` | Run on the wvlet engine, or on `-t duckdb` / `-p <profile>`; `--format csv` |
 | `wvlet to_wvlet "<sql>"` | Convert SQL to Wvlet |
-| `wvlet build [-s m+] [--dry-run]` | Build materialized models in dependency order |
+| `wvlet build [-s m+] [--dry-run] [--full-refresh]` | Build materialized models in dependency order |
 | `wvlet skill [syntax\|models\|testing\|cli]` | Print this skill as shipped with the installed CLI |
 | `wvlet repl` | Interactive REPL (`wv` is an alias on the JVM CLI); `wvlet repl -c "<query>"` runs one query |
 
