@@ -16,10 +16,13 @@ package wvlet.lang.engine.distributed
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.exec.MemoryContext
 import wvlet.lang.engine.exec.QueryToken
+import wvlet.lang.engine.exec.TaskRunner
+import wvlet.lang.engine.exec.ThreadPoolRunner
 import wvlet.lang.engine.runtime.RuntimePlan
 import wvlet.uni.log.LogSupport
 
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import scala.jdk.CollectionConverters.*
 
 /**
@@ -86,6 +89,18 @@ class ClusterWorker(
   @volatile
   var onTaskStart: AttemptId => Unit = _ => ()
 
+  /** What this worker's tasks did, for benchmarks */
+  val stats = WorkerStats()
+
+  // A pool of the worker's own for its operators, as a worker process would have
+  private val ownRunner          = options.workerThreads.filter(_ > 1).map(ThreadPoolRunner(_))
+  private val runner: TaskRunner =
+    options.workerThreads match
+      case Some(1) =>
+        TaskRunner.Sequential
+      case _ =>
+        ownRunner.getOrElse(TaskRunner.default)
+
   private val outputs = ConcurrentHashMap[AttemptId, AttemptOutput]()
   private val running = ConcurrentHashMap[AttemptId, RunningTask]()
   // Attempts this worker dropped (their query ended, or the coordinator declared it lost)
@@ -122,6 +137,7 @@ class ClusterWorker(
     alive = false
     running.values.asScala.foreach(_.stop())
     outputs.values.asScala.foreach(_.signal())
+    ownRunner.foreach(_.shutdown())
 
   def close(): Unit = kill()
 
@@ -173,6 +189,7 @@ class ClusterWorker(
     try
       while alive do
         try
+          sampleExchangeMemory()
           val reply = coordinator.heartbeat(info.id)
           if alive then
             reply.endedQueries.foreach(dropQuery)
@@ -189,6 +206,10 @@ class ClusterWorker(
     catch
       case _: InterruptedException =>
         ()
+
+  private def sampleExchangeMemory(): Unit =
+    val bytes = outputs.values.asScala.map(_.buffer.memoryBytes).sum
+    stats.exchangePeakBytes.accumulateAndGet(bytes, math.max)
 
   private def isDropped(a: AttemptId): Boolean = dropped.synchronized(
     dropped.contains(a.query) || dropped.contains(a.toString)
@@ -224,15 +245,17 @@ class ClusterWorker(
     try
       rt.check()
       onTaskStart(a)
-      val plan = TaskBinder.bind(FragmentCodec.decode(lease.fragment, lease.locals), slice(rt))
+      val start = System.nanoTime()
+      val plan  = TaskBinder.bind(FragmentCodec.decode(lease.fragment, lease.locals), slice(rt))
+      stats.fragmentDecodeNanos.addAndGet(System.nanoTime() - start)
       runPlan(rt, out, plan)
       rt.check()
       out.signal()
-      val stats =
+      val buckets =
         IndexedSeq.tabulate(lease.output.buckets)(b =>
           BucketStats(b, buffer.pages(b), buffer.rows(b), buffer.bytes(b))
         )
-      coordinator.complete(info.id, a, stats)
+      coordinator.complete(info.id, a, buckets)
     catch
       case _: TaskStopped =>
         ()
@@ -248,14 +271,25 @@ class ClusterWorker(
 
   /** Task `rt`'s slice, reading its exchange inputs from the attempts the coordinator names */
   private def slice(rt: RunningTask): TaskSlice =
-    val a         = rt.lease.attempt
-    val producers = LocatingProducers(
-      coordinator,
-      transport,
-      rt.lease.consumer,
-      options.heartbeatMillis,
-      help = () => helpLeaf(),
-      check = () => rt.check()
+    val a = rt.lease.attempt
+    // Leaf tasks run while waiting for a producer are not fetch time
+    val helped    = AtomicLong()
+    val producers = TimedProducers(
+      LocatingProducers(
+        coordinator,
+        transport,
+        rt.lease.consumer,
+        options.heartbeatMillis,
+        help =
+          () =>
+            val t0 = System.nanoTime()
+            try helpLeaf()
+            finally helped.addAndGet(System.nanoTime() - t0)
+        ,
+        check = () => rt.check()
+      ),
+      stats.fetchNanos,
+      helped
     )
     TaskSlice(
       a.task,
@@ -270,22 +304,28 @@ class ClusterWorker(
       rt.lease.chunkRows
     )
 
+  end slice
+
   private def runPlan(rt: RunningTask, out: AttemptOutput, plan: RuntimePlan): Unit = engine
     .asQuery {
       QueryToken.asQuery { token =>
         val memory = engine.newQueryMemory()
         try
           MemoryContext.withCurrent(memory) {
-            val op = engine.fragmentOperator(plan)
+            val op = engine.fragmentOperator(plan, runner)
             try
               val sink = ExchangeSink(op.schema, rt.lease.output, out.buffer, rt.lease.pageRows)
               var b    = op.next()
               while b != null do
                 rt.check()
+                val t0 = System.nanoTime()
                 sink.add(b)
+                stats.sinkNanos.addAndGet(System.nanoTime() - t0)
                 out.signal()
                 b = op.next()
+              val t0 = System.nanoTime()
               sink.finish()
+              stats.sinkNanos.addAndGet(System.nanoTime() - t0)
             catch
               case e: Throwable =>
                 token.abandon()
@@ -299,6 +339,46 @@ class ClusterWorker(
     }
 
 end ClusterWorker
+
+/**
+  * What a worker's tasks did: nanoseconds in `ExchangeSink` (partitioning rows and encoding pages),
+  * decoding and binding fragments, and in exchange fetches (finding the producer attempt and
+  * waiting for its pages; decoding pages is not included), and the largest sum of output pages held
+  * in memory, sampled every heartbeat
+  */
+final class WorkerStats:
+  val sinkNanos           = AtomicLong()
+  val fragmentDecodeNanos = AtomicLong()
+  val fetchNanos          = AtomicLong()
+  val exchangePeakBytes   = AtomicLong()
+
+  def counters: Seq[(String, Long)] = Seq(
+    "sink_nanos"            -> sinkNanos.get,
+    "fragment_decode_nanos" -> fragmentDecodeNanos.get,
+    "fetch_nanos"           -> fetchNanos.get,
+    "exchange_peak_bytes"   -> exchangePeakBytes.get
+  )
+
+end WorkerStats
+
+/**
+  * `producers`, adding the time spent finding producers and fetching pages to `nanos`, less the
+  * time `helped` grew by meanwhile (other tasks run on the same thread)
+  */
+private class TimedProducers(producers: ExchangeProducers, nanos: AtomicLong, helped: AtomicLong)
+    extends ExchangeProducers:
+  def fetcher(task: ProducerTask): PageFetcher =
+    val t0 = System.nanoTime()
+    val h0 = helped.get()
+    val f  = producers.fetcher(task)
+    nanos.addAndGet(System.nanoTime() - t0 - (helped.get() - h0))
+    new PageFetcher:
+      def fetch(bucket: Int, token: Long, maxBytes: Long): FetchResult =
+        val t0 = System.nanoTime()
+        try f.fetch(bucket, token, maxBytes)
+        finally nanos.addAndGet(System.nanoTime() - t0)
+
+      override def done(): Unit = f.done()
 
 object ClusterWorker:
   /** How many dropped queries and attempts a worker remembers, to answer *unknown attempt* */

@@ -27,7 +27,9 @@ import scala.collection.mutable
   * How a cluster runs queries: `workers` worker engines with `slots` task threads each, `pageRows`
   * rows per exchange page, scans cut into chunks of `chunkRows` rows (to spread small test tables
   * over tasks), worker heartbeats every `heartbeatMillis` and a worker lost after `leaseMillis`
-  * without one, `taskAttempts` attempts per task and `queryAttempts` per query
+  * without one, `taskAttempts` attempts per task and `queryAttempts` per query. `workerThreads`
+  * gives each worker a pool of its own of that many threads for its operators (by default the
+  * process's shared pool), as a worker process would have
   */
 final case class ClusterOptions(
     workers: Int = 2,
@@ -42,9 +44,11 @@ final case class ClusterOptions(
     taskAttempts: Int = 3,
     queryAttempts: Int = 2,
     bufferBytes: Long = 256L << 20,
-    spillAfterMillis: Long = 1_000
+    spillAfterMillis: Long = 1_000,
+    workerThreads: Option[Int] = None
 ):
   require(workers > 0 && slots > 0, s"A cluster needs a worker slot: ${workers} x ${slots}")
+  require(workerThreads.forall(_ > 0), s"A worker needs a thread: ${workerThreads}")
 
   def withWorkers(n: Int): ClusterOptions             = copy(workers = n)
   def withSlots(n: Int): ClusterOptions               = copy(slots = n)
@@ -60,6 +64,8 @@ final case class ClusterOptions(
   def withQueryAttempts(n: Int): ClusterOptions       = copy(queryAttempts = n)
   def withBufferBytes(n: Long): ClusterOptions        = copy(bufferBytes = n)
   def withSpillAfterMillis(ms: Long): ClusterOptions  = copy(spillAfterMillis = ms)
+  def withWorkerThreads(n: Int): ClusterOptions       = copy(workerThreads = Some(n))
+  def noWorkerThreads(): ClusterOptions               = copy(workerThreads = None)
 
 end ClusterOptions
 
@@ -87,15 +93,42 @@ final class ClusterPlan(
 
 end ClusterPlan
 
-/** What a cluster did, for tests and logs */
+/**
+  * What a coordinator did, for tests, logs and benchmarks: the exchange pages, rows and encoded
+  * bytes of committed attempts (from their [[BucketStats]]), the time spent encoding fragments, and
+  * the result rows read
+  */
 final class ClusterStats:
-  val queries       = AtomicLong()
-  val queryRetries  = AtomicLong()
-  val tasks         = AtomicLong()
-  val taskRetries   = AtomicLong()
-  val lostWorkers   = AtomicLong()
-  val processBound  = AtomicLong()
-  val stagesPlanned = AtomicLong()
+  val queries             = AtomicLong()
+  val queryRetries        = AtomicLong()
+  val tasks               = AtomicLong()
+  val taskRetries         = AtomicLong()
+  val lostWorkers         = AtomicLong()
+  val processBound        = AtomicLong()
+  val stagesPlanned       = AtomicLong()
+  val pages               = AtomicLong()
+  val pageRows            = AtomicLong()
+  val pageBytes           = AtomicLong()
+  val fragmentEncodeNanos = AtomicLong()
+  val resultRows          = AtomicLong()
+
+  /** Every counter by name */
+  def counters: Seq[(String, Long)] = Seq(
+    "queries"               -> queries.get,
+    "query_retries"         -> queryRetries.get,
+    "tasks"                 -> tasks.get,
+    "task_retries"          -> taskRetries.get,
+    "lost_workers"          -> lostWorkers.get,
+    "process_bound"         -> processBound.get,
+    "stages"                -> stagesPlanned.get,
+    "pages"                 -> pages.get,
+    "page_rows"             -> pageRows.get,
+    "page_bytes"            -> pageBytes.get,
+    "fragment_encode_nanos" -> fragmentEncodeNanos.get,
+    "result_rows"           -> resultRows.get
+  )
+
+end ClusterStats
 
 /** A cluster that runs planned distributed queries ([[ClusterAccelerator]]'s target) */
 trait QueryCluster:
@@ -104,6 +137,12 @@ trait QueryCluster:
 
   /** Run a planned query and return its rows */
   def execute(plan: ClusterPlan): IndexedSeq[Batch]
+
+  /**
+    * Counters by name, for benchmarks: monotonic except those ending in `peak_bytes`. Empty for a
+    * cluster that keeps none
+    */
+  def counters: Seq[(String, Long)] = Nil
 
 /**
   * The coordinator of a cluster (`design/distributed.md`): cuts each query into stages
@@ -151,6 +190,7 @@ class ClusterCoordinator(
 
   def prepare(plan: RuntimePlan): ClusterPlan =
     val stages = StageCutter(cutOptions).cut(plan)
+    val start  = System.nanoTime()
     val locals = LocalObjects.table()
     val bound  = mutable.Map.empty[Int, String]
     val bytes  = stages
@@ -163,6 +203,7 @@ class ClusterCoordinator(
             bound(s.id) = e.getMessage
             FragmentCodec.encode(s.plan, locals)
       }
+    stats.fragmentEncodeNanos.addAndGet(System.nanoTime() - start)
     stats.stagesPlanned.addAndGet(stages.stages.size)
     stats.processBound.addAndGet(bound.size)
     ClusterPlan(stages, bytes, locals, bound.toMap)
@@ -176,6 +217,7 @@ class ClusterCoordinator(
       val run = start(plan)
       try
         result = Some(run.readResult())
+        stats.resultRows.addAndGet(result.get.map(_.size.toLong).sum)
       catch
         case e: RetryQuery if attempt < options.queryAttempts =>
           warn(s"Running query ${run.id} again: ${e.getMessage}")
@@ -266,6 +308,11 @@ class ClusterCoordinator(
               if !a.lost && ts.committed < 0 then
                 ts.committed = a.number
                 ts.stats = bucketStats
+                bucketStats.foreach { b =>
+                  stats.pages.addAndGet(b.pages)
+                  stats.pageRows.addAndGet(b.rows)
+                  stats.pageBytes.addAndGet(b.bytes)
+                }
             }
         }
       lock.notifyAll()

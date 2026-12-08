@@ -203,7 +203,7 @@ trait PhysicalSteps:
       if enabled(Optimization.Parallelize) then
         Parallelizer(
           pruned,
-          TaskRunner.default,
+          taskRunner,
           aboveBreakers = enabled(Optimization.ParallelAboveBreakers),
           parallelPartitioning = enabled(Optimization.ParallelAggPartitioning),
           concurrentBuilds = enabled(Optimization.ConcurrentJoinBuilds),

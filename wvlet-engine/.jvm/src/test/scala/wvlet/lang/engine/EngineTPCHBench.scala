@@ -96,6 +96,10 @@ import scala.jdk.CollectionConverters.*
   *     compared after the last query, so no measurement covers them. A mismatch, a failed
   *     comparison, or a query that did not complete fails the benchmark, after the reports are
   *     written
+  *   - `WVLET_ENGINE_BENCH_CLUSTER`: comma-separated worker counts, e.g. `1,2,4,8`. Instead of
+  *     comparing with DuckDB, each query runs on the plain engine and on an in-JVM cluster per
+  *     count, each worker with its share of the engine's threads, and the exchange counters are
+  *     written to `target/engine-bench/<suite>-sf<sf>-cluster.tsv` (see [[ClusterBench]])
   *
   * TPC-H q11's HAVING fraction is scaled to 0.0001 / SF ([[benchUnit]]): the spec's constant is
   * SF1's, which leaves no rows from SF10 on.
@@ -147,8 +151,14 @@ object EngineTPCHBench extends LogSupport:
       cold: Boolean = false,
       engineOnly: Boolean = false,
       contents: Boolean = false,
-      fileListAB: Boolean = false
+      fileListAB: Boolean = false,
+      cluster: Option[ClusterBench.Settings] = None
   ):
+    require(
+      !(abOff.isDefined && cluster.isDefined),
+      "WVLET_ENGINE_BENCH_AB and WVLET_ENGINE_BENCH_CLUSTER can't be used together"
+    )
+
     require(
       !(engineOnly && contents),
       "WVLET_ENGINE_BENCH_CONTENTS needs DuckDB, which WVLET_ENGINE_BENCH_ENGINE_ONLY skips"
@@ -223,7 +233,8 @@ object EngineTPCHBench extends LogSupport:
                     .toSeq*
                 )
             ),
-          fileListAB = abNames.exists(_.contains(FileListAB))
+          fileListAB = abNames.exists(_.contains(FileListAB)),
+          cluster = ClusterBench.Settings.fromEnv()
         )
       }
 
@@ -357,6 +368,9 @@ object EngineTPCHBench extends LogSupport:
         }
       val abResults = Seq.newBuilder[ABTiming]
       val abFailed  = Seq.newBuilder[String]
+      // Cluster mode: the plain engine and an in-JVM cluster per worker count
+      val clusterVariants = opts.cluster.map(ClusterBench.variants(engine, _)).getOrElse(Nil)
+      val clusterResults  = Seq.newBuilder[Seq[ClusterBench.Timing]]
 
       val compiler = Compiler(
         CompilerOptions(sourceFolders = List(specPath), workEnv = WorkEnv(specPath))
@@ -389,6 +403,44 @@ object EngineTPCHBench extends LogSupport:
           case Some(_) if timedOut =>
             // A timed-out engine run may still occupy the worker thread
             QueryTiming(name, Nil, Nil, -1, -1, Some("skipped after a timeout"))
+          case Some(q) if clusterVariants.nonEmpty =>
+            contents.foreach(c => checks += name -> (() => checkContents(c, name, q, conn)))
+            if opts.explain then
+              clusterVariants.foreach(v =>
+                Files.writeString(
+                  File(outDir, s"${label}-${name}.${v.label}.plan").toPath,
+                  v.engine.explain(q)
+                )
+              )
+            val task = worker.submit(() =>
+              ClusterBench.timing(name, q, clusterVariants, opts.runs, contents)
+            )
+            try
+              val r = task.get(opts.timeoutSeconds.toLong, TimeUnit.SECONDS)
+              r.foreach(t =>
+                info(
+                  f"${name}%-4s ${t.variant}%-6s ${t.minMs}%8.1f ms  CPU ${t
+                      .minCpuMs}%8.1f ms  heap ${t.liveHeapMb}%6.0f MB  exchange ${t.stat(
+                      "page_bytes"
+                    ) / 1048576.0}%7.1f MB${
+                      if t.rowCountEqual then
+                        ""
+                      else
+                        s"  ROWS ${t.rows} vs ${r.head.rows}"
+                    }"
+                )
+              )
+              clusterResults += r
+            catch
+              case e: ExecutionException =>
+                warn(s"${name}: ${e.getCause}", e.getCause)
+                abFailed += name
+              case e: TimeoutException =>
+                task.cancel(true)
+                timedOut = true
+                warn(s"${name}: timed out after ${opts.timeoutSeconds}s")
+                abFailed += name
+            QueryTiming(name, Nil, Nil, -1, -1, Some("cluster run"))
           case Some(q) if offEngine.isDefined =>
             contents.foreach(c => checks += name -> (() => checkContents(c, name, q, conn)))
             if opts.explain then
@@ -549,9 +601,12 @@ object EngineTPCHBench extends LogSupport:
             end try
         end match
       }
-      val abTimings = abResults.result()
-      val completed =
-        if offEngine.isDefined then
+      val abTimings      = abResults.result()
+      val clusterTimings = clusterResults.result()
+      val completed      =
+        if clusterVariants.nonEmpty then
+          clusterTimings.map(_.head.name).toSet
+        else if offEngine.isDefined then
           abTimings.map(_.name).toSet
         else
           results.filter(_.error.isEmpty).map(_.name).toSet
@@ -566,7 +621,9 @@ object EngineTPCHBench extends LogSupport:
         ContentsCheck(ContentsStatus.NotCompared)
       )
       val withContents = results.map(r => r.copy(contents = contentsOf(r.name)))
-      if offEngine.isDefined then
+      if clusterVariants.nonEmpty then
+        ClusterBench.report(label, sfLabel(opts.sf), clusterTimings, abFailed.result(), contentsOf)
+      else if offEngine.isDefined then
         reportAB(
           label,
           opts,
@@ -575,6 +632,7 @@ object EngineTPCHBench extends LogSupport:
         )
       else
         report(label, opts, withContents)
+      clusterVariants.flatMap(_.cluster).foreach(_.close())
       if opts.contents then
         failOnContents(results.map(r => r.name -> checked.getOrElse(r.name, notCompleted)))
       withContents

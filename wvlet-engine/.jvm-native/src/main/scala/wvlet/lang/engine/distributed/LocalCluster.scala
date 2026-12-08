@@ -63,6 +63,25 @@ class LocalCluster(engine: WvletEngine, val options: ClusterOptions = ClusterOpt
 
   def stats: ClusterStats = coordinator.stats
 
+  /**
+    * The coordinator's counters and the workers' summed; `exchange_peak_bytes` is the sum of each
+    * worker's peak, an upper bound of the cluster's
+    */
+  override def counters: Seq[(String, Long)] =
+    coordinator.stats.counters ++
+      workers
+        .map(_.stats.counters)
+        .reduceOption((a, b) =>
+          a.zip(b)
+            .map { case ((k, x), (_, y)) =>
+              k -> (x + y)
+            }
+        )
+        .getOrElse(Nil)
+
+  /** Reset the workers' peaks of exchange memory, to measure the next queries' */
+  def resetPeaks(): Unit = workers.foreach(_.stats.exchangePeakBytes.set(0))
+
   def prepare(plan: RuntimePlan): ClusterPlan = coordinator.prepare(plan)
 
   def execute(plan: ClusterPlan): IndexedSeq[Batch] = coordinator.execute(plan)
