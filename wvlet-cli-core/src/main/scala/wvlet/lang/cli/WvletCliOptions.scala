@@ -291,7 +291,7 @@ case class WvletBuildOption(
 
   /**
     * The profile of the build: `-p`, `-t`, or the in-process wvlet engine, whose tables persist in
-    * the work folder's `target/warehouse`
+    * the work folder's L-Store database `target/lstore`
     */
   def resolveProfile: Profile = ModelBuildPlan.resolveProfile(
     workFolder,

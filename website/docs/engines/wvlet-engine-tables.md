@@ -157,7 +157,7 @@ These operations delete data permanently:
 
 To keep tables in an L-Store database instead, set `"lstore": "<folder>"` in place of `warehouse`. See [Versioned tables](#lstore-databases).
 
-`wvlet build` and `wvlet flow run` keep their tables in `target/warehouse` unless you set a `warehouse`. The browser playground keeps tables in memory.
+`wvlet build` and `wvlet flow run` keep their tables in an L-Store database in `target/lstore` unless you set an `lstore` or a `warehouse`. The browser playground keeps tables in memory.
 
 ## Versioned tables (L-Store) {#lstore-databases}
 

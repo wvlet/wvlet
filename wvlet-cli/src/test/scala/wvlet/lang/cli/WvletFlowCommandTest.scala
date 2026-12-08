@@ -85,24 +85,26 @@ class WvletFlowCommandTest extends UniTest:
     val runs = FlowRunRegistry.forWorkEnv(WorkEnv(dir.toString)).list()
     runs.map(_.state) shouldBe List("success")
     runs.head.stages.map(_.state) shouldBe List("success", "success")
-    // Stage tables persist in the project's target/warehouse
-    Files.isDirectory(dir.resolve("target/warehouse")) shouldBe true
+    // Stage tables persist in the project's L-Store database
+    Files.isDirectory(dir.resolve("target/lstore")) shouldBe true
+    Files.exists(dir.resolve("target/warehouse")) shouldBe false
   }
 
-  test("resolve the default profile to the wvlet engine with the target warehouse") {
+  test("resolve the default profile to the wvlet engine with the target L-Store database") {
     val dir = Files.createTempDirectory("wvlet-flow-profile")
     // A .wv file makes the folder a project, whose target folder is <dir>/target
     Files.writeString(dir.resolve("p.wv"), "from [[1]] as t(x)")
     val profile = WvletFlowOption(workFolder = dir.toString).resolveProfile
     profile.defaultEngine.`type` shouldBe "wvlet"
-    profile.defaultEngine.properties.get("warehouse") shouldBe
-      Some(dir.toAbsolutePath.resolve("target/warehouse").toString)
+    profile.defaultEngine.properties.get("lstore") shouldBe
+      Some(dir.toAbsolutePath.resolve("target/lstore").toString)
+    profile.defaultEngine.properties.get("warehouse") shouldBe None
 
     // -t duckdb keeps DuckDB, with no warehouse
     val duckdb =
       WvletFlowOption(workFolder = dir.toString, targetDBType = Some("duckdb")).resolveProfile
     duckdb.defaultEngine.`type` shouldBe "duckdb"
-    duckdb.defaultEngine.properties.get("warehouse") shouldBe None
+    duckdb.defaultEngine.properties.get("lstore") shouldBe None
   }
 
   test("reject -t together with --profile") {
@@ -394,21 +396,20 @@ class WvletFlowCommandTest extends UniTest:
 
   test("clean terminal flow run records") {
     WvletMain.main(s"flow run SamplePipeline -w ${flowDir}")
-    val warehouse                   = java.nio.file.Path.of(WorkEnv(flowDir).warehouseFolder)
+    val engine = WvletFlowOption(workFolder = flowDir).resolveProfile.defaultEngine
     def stageTables(): List[String] =
-      if Files.isDirectory(warehouse.resolve("main")) then
-        Files
-          .list(warehouse.resolve("main"))
-          .toArray
-          .toList
-          .map(_.toString)
-          .filter(_.contains("__wv_flow_"))
-      else
-        Nil
+      wvlet
+        .lang
+        .runner
+        .engine
+        .WvletEngineSession(engine, flowDir)
+        .tableNames
+        .filter(_.contains("__wv_flow_"))
+        .toList
     stageTables() shouldNotBe Nil
     WvletMain.main(s"flow session clean -w ${flowDir}")
     FlowRunRegistry.forWorkEnv(WorkEnv(flowDir)).list() shouldBe Nil
-    // Cleaning drops the run's stage tables from the warehouse
+    // Cleaning drops the run's stage tables from the L-Store database
     stageTables() shouldBe Nil
   }
 
