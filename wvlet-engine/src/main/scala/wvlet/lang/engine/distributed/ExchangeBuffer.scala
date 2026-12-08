@@ -208,6 +208,33 @@ final class ExchangeBuffer(
       spillPages(all)
       spool.flush()
 
+  /** The spool's index of every page, in (bucket, seq) order, with each bucket's statistics */
+  def spoolIndex(attempt: Int): SpoolIndex = synchronized {
+    val entries = state
+      .toIndexedSeq
+      .flatMap { bk =>
+        require(
+          bk.spooled.size == bk.produced,
+          s"Bucket ${bk.index} has ${bk.produced} pages, ${bk.spooled.size} spooled"
+        )
+        bk.spooled.toIndexedSeq.sortBy(_._1).map((seq, loc) => SpoolEntry(bk.index, seq, loc))
+      }
+    val stats = state.toIndexedSeq.map(bk => BucketStats(bk.index, bk.produced, bk.rows, bk.bytes))
+    SpoolIndex(task, attempt, entries, stats)
+  }
+
+  /**
+    * Finish this attempt and commit it as `attempt` with `markers`, writing its spool index first
+    * under `local` and `durable`. The record the task's marker holds afterwards: another attempt's
+    * when that one committed first, and this attempt's output is then abandoned
+    */
+  def commit(attempt: Int, markers: CommitMarkers): CommitRecord =
+    if !synchronized(finishedAll) then
+      finish()
+    if writeBehind then
+      spool.writeIndex(spoolIndex(attempt))
+    markers.commit(task, attempt)
+
   /**
     * The consumers that read `bucket` (every consumer of a broadcast). Until they are set, no page
     * of the bucket is released
