@@ -142,29 +142,35 @@ object WorkerLauncher:
       logDir: File,
       timeoutMillis: Long = 60_000
   ): Seq[LaunchedWorker] =
-    val launched = workers.map((l, c) => l.launch(c, token, File(logDir, s"${c.id}.log")))
+    val launched = Seq.newBuilder[LaunchedWorker]
     val deadline = System.currentTimeMillis() + timeoutMillis
     try
-      while cluster.coordinator.liveWorkers < launched.size do
-        launched
+      workers
+        .zipWithIndex
+        .foreach { case ((l, c), i) =>
+          launched += l.launch(c, token, File(logDir, s"${c.id.getOrElse(s"worker-${i}")}.log"))
+        }
+      val all = launched.result()
+      while cluster.coordinator.liveWorkers < all.size do
+        all
           .find(!_.isAlive)
           .foreach { w =>
             throw StatusCode
               .QUERY_EXECUTION_FAILURE
-              .newException(s"Worker ${w.config.id} exited; see ${w.log}")
+              .newException(s"Worker ${w.config.id.getOrElse(w.log.getName)} exited; see ${w.log}")
           }
         if System.currentTimeMillis() > deadline then
           throw StatusCode
             .QUERY_EXECUTION_FAILURE
             .newException(
-              s"Only ${cluster.coordinator.liveWorkers} of ${launched
+              s"Only ${cluster.coordinator.liveWorkers} of ${all
                   .size} workers joined in ${timeoutMillis} ms; see ${logDir}"
             )
         Thread.sleep(50)
-      launched
+      all
     catch
       case e: Throwable =>
-        launched.foreach(_.stop())
+        launched.result().foreach(_.stop())
         throw e
 
   end startAll

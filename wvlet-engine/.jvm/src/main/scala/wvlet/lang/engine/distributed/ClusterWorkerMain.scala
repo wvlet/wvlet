@@ -28,45 +28,44 @@ import java.io.File
   */
 final case class ClusterWorkerConfig(
     coordinator: String,
-    id: String = ClusterWorkerConfig.defaultId,
+    // Unset: decided by the worker process on its own host (<host>-<pid>, its host name, its CPUs)
+    id: Option[String] = None,
     host: String = "0.0.0.0",
     port: Int = 0,
-    advertisedHost: String = ClusterWorkerConfig.localHostName,
-    slots: Int = Runtime.getRuntime.availableProcessors(),
+    advertisedHost: Option[String] = None,
+    slots: Option[Int] = None,
     spoolDir: Option[String] = None,
     heartbeatMillis: Long = ClusterOptions().heartbeatMillis,
     haltOnTask: Option[String] = None
 ):
-  def withId(id: String): ClusterWorkerConfig                = copy(id = id)
+  def withId(id: String): ClusterWorkerConfig                = copy(id = Some(id))
+  def noId(): ClusterWorkerConfig                            = copy(id = None)
   def withHost(host: String): ClusterWorkerConfig            = copy(host = host)
   def withPort(port: Int): ClusterWorkerConfig               = copy(port = port)
-  def withAdvertisedHost(host: String): ClusterWorkerConfig  = copy(advertisedHost = host)
-  def withSlots(n: Int): ClusterWorkerConfig                 = copy(slots = n)
+  def withAdvertisedHost(host: String): ClusterWorkerConfig  = copy(advertisedHost = Some(host))
+  def noAdvertisedHost(): ClusterWorkerConfig                = copy(advertisedHost = None)
+  def withSlots(n: Int): ClusterWorkerConfig                 = copy(slots = Some(n))
+  def noSlots(): ClusterWorkerConfig                         = copy(slots = None)
   def withSpoolDir(dir: String): ClusterWorkerConfig         = copy(spoolDir = Some(dir))
   def noSpoolDir(): ClusterWorkerConfig                      = copy(spoolDir = None)
   def withHeartbeatMillis(ms: Long): ClusterWorkerConfig     = copy(heartbeatMillis = ms)
   def withHaltOnTask(stageTask: String): ClusterWorkerConfig = copy(haltOnTask = Some(stageTask))
   def noHaltOnTask(): ClusterWorkerConfig                    = copy(haltOnTask = None)
 
+  /** The worker's id: the set one, or `<host>-<pid>` of this process */
+  def resolvedId: String = id.getOrElse(ClusterWorkerConfig.defaultId)
+
   /** The command-line arguments of [[ClusterWorkerMain]] for this configuration */
   def args: Seq[String] =
-    Seq(
-      "--coordinator",
-      coordinator,
-      "--id",
-      id,
-      "--host",
-      host,
-      "--port",
-      port.toString,
-      "--advertise",
-      advertisedHost,
-      "--slots",
-      slots.toString,
-      "--heartbeat-millis",
-      heartbeatMillis.toString
-    ) ++ spoolDir.toSeq.flatMap(d => Seq("--spool-dir", d)) ++
-      haltOnTask.toSeq.flatMap(t => Seq("--halt-on-task", t))
+    Seq("--coordinator", coordinator, "--host", host, "--port", port.toString) ++
+      Seq(
+        "--id"               -> id,
+        "--advertise"        -> advertisedHost,
+        "--slots"            -> slots.map(_.toString),
+        "--heartbeat-millis" -> Some(heartbeatMillis.toString),
+        "--spool-dir"        -> spoolDir,
+        "--halt-on-task"     -> haltOnTask
+      ).flatMap((k, v) => v.toSeq.flatMap(Seq(k, _)))
 
 end ClusterWorkerConfig
 
@@ -90,6 +89,7 @@ object ClusterWorkerConfig:
     def bad(msg: String): Nothing = throw StatusCode.INVALID_ARGUMENT.newException(msg)
     val kv                        =
       args
+        .filter(_ != TokenFromStdin)
         .grouped(2)
         .map {
           case Seq(k, v) if k.startsWith("--") =>
@@ -98,8 +98,11 @@ object ClusterWorkerConfig:
             bad(s"Expected --<option> <value>: ${other.mkString(" ")}")
         }
         .toMap
-    val coordinator = kv.getOrElse("coordinator", bad("--coordinator <url> is required"))
-    val base        = ClusterWorkerConfig(coordinator)
+    val coordinator = kv
+      .get("coordinator")
+      .filter(_.nonEmpty)
+      .getOrElse(bad("--coordinator <url> is required"))
+    val base = ClusterWorkerConfig(coordinator)
     kv.removed("coordinator")
       .foldLeft(base) { case (c, (k, v)) =>
         k match
@@ -144,15 +147,7 @@ object ClusterWorkerMain extends LogSupport:
         val in   = java.io.BufferedReader(java.io.InputStreamReader(System.in))
         val line = Option(in.readLine()).getOrElse("")
         // Exit once the launcher closes stdin
-        val watcher = Thread(
-          () =>
-            while in.read() >= 0 do
-              (
-            )
-            Runtime.getRuntime.halt(0)
-          ,
-          "wvlet-worker-stdin"
-        )
+        val watcher = Thread(() => exitOnEof(in), "wvlet-worker-stdin")
         watcher.setDaemon(true)
         watcher.start()
         line
@@ -173,22 +168,30 @@ object ClusterWorkerMain extends LogSupport:
 
   end main
 
+  // Exit normally (the shutdown hook deletes the spools) once the launcher closes stdin
+  private def exitOnEof(in: java.io.Reader): Unit =
+    while in.read() >= 0 do
+      (
+    )
+    System.exit(0)
+
   /** Start a worker in this process */
   def start(config: ClusterWorkerConfig, token: String): HttpClusterWorker =
+    val id      = config.resolvedId
     val options = ClusterOptions()
-      .withSlots(config.slots)
+      .withSlots(config.slots.getOrElse(Runtime.getRuntime.availableProcessors()))
       .withHeartbeatMillis(config.heartbeatMillis)
     val spool = config
       .spoolDir
       .map(File(_))
-      .orElse(Some(File(System.getProperty("java.io.tmpdir"), s"wvlet-spool-${config.id}")))
+      .orElse(Some(File(System.getProperty("java.io.tmpdir"), s"wvlet-spool-${id}")))
     val worker = HttpClusterWorker(
-      config.id,
+      id,
       WvletEngine(),
       config.coordinator,
       config.host,
       config.port,
-      config.advertisedHost,
+      config.advertisedHost.getOrElse(ClusterWorkerConfig.localHostName),
       token,
       options,
       spool
@@ -198,10 +201,12 @@ object ClusterWorkerMain extends LogSupport:
       .foreach { t =>
         worker.setOnTaskStart { a =>
           if s"${a.stage}.${a.task}" == t && a.attempt == 1 then
-            warn(s"Halting worker ${config.id} at task ${a} (--halt-on-task)")
+            warn(s"Halting worker ${id} at task ${a} (--halt-on-task)")
             Runtime.getRuntime.halt(3)
         }
       }
     worker
+
+  end start
 
 end ClusterWorkerMain

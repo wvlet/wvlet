@@ -43,8 +43,8 @@ class MultiProcessClusterTest extends UniTest:
           .withSlots(options.slots)
           .withHeartbeatMillis(options.heartbeatMillis)
           .withSpoolDir(File(logDir, s"spool-${cluster.boundPort}-${i}").getAbsolutePath)
-        // Only the first worker halts, so the task runs again on another
-        launcher -> haltOnTask.filter(_ => i == 0).fold(c)(c.withHaltOnTask)
+        // Whichever worker takes the task's first attempt halts; the next attempt runs elsewhere
+        launcher -> haltOnTask.fold(c)(c.withHaltOnTask)
       }
       val workers = WorkerLauncher.startAll(cluster, configs, token, logDir)
       try f(cluster, workers)
@@ -109,16 +109,15 @@ class MultiProcessClusterTest extends UniTest:
         accelerator = Some(ClusterAccelerator(cluster))
       )
       try
-        // Stage 0 task 1 runs on each worker in turn until one of them halts at it
-        for q <- Seq("q3", "q5", "q10") do
-          val unit = tpch.units.find(_.sourceFile.fileName == s"${q}.wv").get
-          tpch
-            .run(unit)
-            .foreach { r =>
-              if !r.matched then
-                fail(s"${r.name}: ${r.message}")
-            }
-      finally tpch.close()
+        val unit = tpch.units.find(_.sourceFile.fileName == "q3.wv").get
+        tpch
+          .run(unit)
+          .foreach { r =>
+            if !r.matched then
+              fail(s"${r.name}: ${r.message}")
+          }
+      finally
+        tpch.close()
       workers.count(!_.isAlive) shouldBe 1
       cluster.stats.lostWorkers.get() shouldBe 1L
       cluster.stats.taskRetries.get() + cluster.stats.queryRetries.get() >= 1L shouldBe true

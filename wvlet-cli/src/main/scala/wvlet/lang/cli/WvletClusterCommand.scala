@@ -21,7 +21,7 @@ import wvlet.uni.log.LogSupport
 
 case class WvletClusterWorkerOption(
     @option(prefix = "--coordinator", description = "The coordinator's URL (http://host:port)")
-    coordinator: String = "",
+    coordinator: Option[String] = None,
     @option(prefix = "--id", description = "Worker id (default: <host>-<pid>)")
     id: Option[String] = None,
     @option(prefix = "--host", description = "Address to listen on (default: 0.0.0.0)")
@@ -58,21 +58,21 @@ class WvletClusterCommand(opts: WvletCliGlobalOption) extends LogSupport:
   @command(description = "Join a distributed cluster as a worker process")
   def worker(o: WvletClusterWorkerOption): Unit =
     val args =
-      Seq("--coordinator", o.coordinator) ++
-        Seq(
-          "--id"               -> o.id,
-          "--host"             -> o.host,
-          "--port"             -> o.port,
-          "--advertise"        -> o.advertise,
-          "--slots"            -> o.slots,
-          "--spool-dir"        -> o.spoolDir,
-          "--heartbeat-millis" -> o.heartbeatMillis
-        ).flatMap((k, v) => v.toSeq.flatMap(Seq(k, _))) ++ (
-          if o.tokenFromStdin then
-            Seq(ClusterWorkerConfig.TokenFromStdin)
-          else
-            Nil
-        )
+      Seq(
+        "--coordinator"      -> o.coordinator,
+        "--id"               -> o.id,
+        "--host"             -> o.host,
+        "--port"             -> o.port,
+        "--advertise"        -> o.advertise,
+        "--slots"            -> o.slots,
+        "--spool-dir"        -> o.spoolDir,
+        "--heartbeat-millis" -> o.heartbeatMillis
+      ).flatMap((k, v) => v.toSeq.flatMap(Seq(k, _))) ++ (
+        if o.tokenFromStdin then
+          Seq(ClusterWorkerConfig.TokenFromStdin)
+        else
+          Nil
+      )
     ClusterWorkerMain.main(args.toArray)
 
 end WvletClusterCommand
