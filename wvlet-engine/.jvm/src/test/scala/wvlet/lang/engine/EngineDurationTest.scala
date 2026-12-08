@@ -1,5 +1,7 @@
 package wvlet.lang.engine
 
+import wvlet.lang.compiler.*
+import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.uni.test.UniTest
 
 /** Duration literals (SQL's INTERVAL) evaluate as in DuckDB */
@@ -11,6 +13,15 @@ class EngineDurationTest extends UniTest:
     val r = conformance.compareQuery(query)
     if r.message.startsWith("skipped") || !r.matched then
       fail(s"${r.message}\n${query}")
+
+  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
+
+  private def checkSql(query: String): Unit =
+    val unit      = CompilationUnit.fromSqlString(query)
+    val compiled  = compiler.compileSingleUnit(unit)
+    given Context = compiled.context
+    val q         = EngineTPCHBench.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
+    conformance.assertMatches(query, GenSQL.expand(q, summon[Context]))
 
   test("timestamp arithmetic with duration literals matches DuckDB") {
     check(
@@ -40,6 +51,13 @@ class EngineDurationTest extends UniTest:
         "s.to_date not in ('2024-01-01':date + '1 hour':duration) as d, " +
         "s.to_date in ('2024-01-01':date + '1 hour':duration, null) as e, " +
         "s.to_date not in ('2024-01-01':date + '1 day':duration, null) as f"
+    )
+  }
+
+  test("SQL timestamp literals are plain timestamps, as in DuckDB") {
+    checkSql(
+      "select timestamp '2024-02-29 12:00:00' as a, timestamp '2024-02-29 12:00:00+09' as b, " +
+        "timestamp '2024-02-29 12:00:00' at time zone 'Asia/Tokyo' as c"
     )
   }
 

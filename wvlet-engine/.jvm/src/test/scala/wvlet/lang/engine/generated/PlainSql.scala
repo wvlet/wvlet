@@ -192,7 +192,7 @@ class PlainSql(table: (String, String) => String):
       case Lit(Some(v), T.Date) =>
         (s"date '${v}'", PrimaryP)
       case Lit(Some(v), T.Timestamp) =>
-        (KnownDifferences.timestampLiteral(v), PrimaryP)
+        (s"timestamp '${v}'", PrimaryP)
       case Lit(Some(v), t) =>
         (s"cast('${v}' as ${t.sql})", PrimaryP)
 
