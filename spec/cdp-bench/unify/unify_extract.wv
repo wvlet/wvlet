@@ -2,23 +2,41 @@
 -- the events) sorts its identifiers by key priority (`unify_keys`, run data); the first non-empty
 -- one leads the row, and every identifier of the row, the leader too, is written as its follower.
 -- Nodes are typed keys (`c:` customer id, `d:` anonymous device id, `e:` email, `p:` phone).
-flow cdp_unify_extract = {
+-- A full run reads every row. An incremental run reads only the events that arrived after the last
+-- run's high-water mark (`unify_marks`) and adds their edges to the previous graph; it falls back
+-- to a full run when there is no mark yet or the epoch has an erasure, which removes edges. The
+-- CRM is loaded once, so an incremental run reads none of it.
+flow cdp_unify_extract(epoch: int, incremental: boolean) = {
   stage keys = from cdp.main.unify_keys
-  stage crm_ids = from cdp_crm
+  stage last_mark = from cdp.main.unify_marks
+    | agg mark_sec.max as mark_sec
+  stage erased = from cdp.main.batch_erasures
+    | agg _.count as erasures
+  -- since_sec < 0 is a full run
+  stage mode = from last_mark
+    | cross join erased
+    | select if incremental and mark_sec is not null and erasures = 0 then mark_sec else -1
+        as since_sec
+  stage crm = from cdp_crm as c
+    | cross join mode as r
+    | where r.since_sec < 0
+    | select c.customer_id, c.email, c.phone
+  stage crm_ids = from crm
     | select 'r:' + customer_id as row_id, 'customer_id' as key_type, 'c:' + customer_id as node
     concat {
-      from cdp_crm
+      from crm
       | where email is not null
       | select 'r:' + customer_id as row_id, 'email' as key_type, 'e:' + email as node
     }
     concat {
-      from cdp_crm
+      from crm
       | where phone is not null
       | select 'r:' + customer_id as row_id, 'phone' as key_type, 'p:' + phone as node
     }
-  stage event_rows = from cdp.main.events
-    | where customer_id is not null or anonymous_id is not null
-    | select distinct customer_id, anonymous_id
+  stage event_rows = from cdp.main.events as e
+    | cross join mode as r
+    | where (e.customer_id is not null or e.anonymous_id is not null) and e.arrival_sec > r.since_sec
+    | select distinct e.customer_id, e.anonymous_id
   stage event_ids = from event_rows
     | where customer_id is not null
     | select 'v:' + customer_id + '|' + anonymous_id as row_id, 'customer_id' as key_type,
@@ -37,8 +55,23 @@ flow cdp_unify_extract = {
   stage leaders = from ranked
     | where pos = 1
     | select row_id, node as leader
-  stage graph = from ranked as r
+  stage new_edges = from ranked as r
     | join leaders as l on r.row_id = l.row_id
-    | select distinct r.node as follower, l.leader as leader
+    | select r.node as follower, l.leader as leader
+  stage kept_edges = from cdp.main.unify_graph as g
+    | cross join mode as r
+    | where r.since_sec >= 0
+    | select g.follower, g.leader
+  stage graph = merge new_edges, kept_edges
+    | select distinct follower, leader
+  stage source_rows = from leaders
+    | agg _.count as source_rows
+  stage mark = from cdp.main.events
+    | agg arrival_sec.max as mark_sec
+  stage mark_row = from mode
+    | cross join mark
+    | cross join source_rows
+    | select epoch as epoch, since_sec, mark_sec, source_rows
   stage publish_graph = from graph save to cdp.main.unify_graph
+  stage record = from mark_row append to cdp.main.unify_marks
 }

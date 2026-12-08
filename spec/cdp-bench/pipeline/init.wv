@@ -60,6 +60,10 @@ flow cdp_init = {
   stage empty_segment_statistics = from [[0, '', 0, '', 0]]
       as t(epoch, segment, size, job, created_sec)
     | where false
+  stage empty_unify_graph = from [['', '']] as t(follower, leader)
+    | where false
+  stage empty_unify_marks = from [[0, 0, 0, 0]] as t(epoch, since_sec, mark_sec, source_rows)
+    | where false
   stage save_customers = from customers_src save to cdp.main.customers
   stage save_truth = from truth_src save to cdp.main.truth_identities
   stage save_snapshot = from snapshot_norm save to cdp.main.snapshot_events
@@ -71,6 +75,7 @@ flow cdp_init = {
   stage save_deletion_source = from deletion_norm save to cdp.main.deletion_source
   stage save_deletion_landing = from empty_deletion_landing save to cdp.main.deletion_landing
   stage save_erasures = from empty_erasures save to cdp.main.erasures
+  stage save_batch_erasures = from empty_erasures save to cdp.main.batch_erasures
   stage save_state = from empty_state save to cdp.main.journey_state
   stage save_recovery = from empty_recovery save to cdp.main.recovery_state
   stage save_intents = from empty_intents save to cdp.main.intents
@@ -87,4 +92,6 @@ flow cdp_init = {
     save to cdp.main.audience_statistics
   stage save_segment_statistics = from empty_segment_statistics
     save to cdp.main.segment_statistics
+  stage save_unify_graph = from empty_unify_graph save to cdp.main.unify_graph
+  stage save_unify_marks = from empty_unify_marks save to cdp.main.unify_marks
 }
