@@ -30,4 +30,17 @@ class EngineDurationTest extends UniTest:
     )
   }
 
+  test("a date in a list of dates plus durations matches DuckDB") {
+    check(
+      "from [['2024-01-01'], ['2024-01-02'], [null]] as t(s)\n" +
+        "select s, s.to_date in ('2024-01-01':date + '1 day':duration) as a, " +
+        "s.to_date not in ('2024-01-01':date + '1 day':duration, " +
+        "'2024-01-01':date + '36 hours':duration) as b, " +
+        "s.to_date in ('2024-01-01':date + '1 hour':duration) as c, " +
+        "s.to_date not in ('2024-01-01':date + '1 hour':duration) as d, " +
+        "s.to_date in ('2024-01-01':date + '1 hour':duration, null) as e, " +
+        "s.to_date not in ('2024-01-01':date + '1 day':duration, null) as f"
+    )
+  }
+
 end EngineDurationTest

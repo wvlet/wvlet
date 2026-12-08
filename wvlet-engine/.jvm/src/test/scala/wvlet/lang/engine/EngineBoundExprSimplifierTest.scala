@@ -122,4 +122,23 @@ class EngineBoundExprSimplifierTest extends UniTest:
     }
   }
 
+  private val dateInQueries = Seq(
+    "select count(*) from lineitem where l_shipdate in " +
+      "(date '1996-01-01' + interval '1' day, date '1996-01-01' + interval '36' hour)",
+    "select count(*) from lineitem where l_shipdate in (date '1996-01-01' + interval '1' day, " +
+      "date '1996-01-01' + interval '2' day, date '1996-01-01' + interval '1' hour, null)"
+  )
+
+  test("should filter the scan by a date column in a list of timestamps") {
+    dateInQueries.map(scanFilters(engine, _)) shouldBe
+      Seq(
+        Seq(Some("Compare(l_shipdate,Eq,1996-01-02)")),
+        Seq(Some("Or(Compare(l_shipdate,Eq,1996-01-02),Compare(l_shipdate,Eq,1996-01-03))"))
+      )
+    dateInQueries.foreach { q =>
+      scanFilters(without(Optimization.UnwrapDateCasts), q) shouldBe Seq(None)
+      rows(engine, q) shouldBe rows(without(Optimization.UnwrapDateCasts), q)
+    }
+  }
+
 end EngineBoundExprSimplifierTest

@@ -31,8 +31,8 @@ import java.math.BigDecimal as JBigDecimal
   *     expression with literals compares the expression itself, with the literals converted to its
   *     type, when every literal converts exactly. With `round_unwrapped_literals`, a cast that only
   *     adds fraction digits also unwraps, with an inexact literal rounded ([[rounded]]).
-  *   - `unwrap_date_casts` ([[unwrapDateCompare]]): a date cast to a timestamp compared with a
-  *     timestamp literal compares the date with a date literal.
+  *   - `unwrap_date_casts` ([[unwrapDateCompare]], [[unwrapDateInList]]): a date cast to a
+  *     timestamp compared with timestamp literals compares the date with date literals.
   */
 object BoundExprSimplifier:
 
@@ -117,6 +117,31 @@ object BoundExprSimplifier:
       case (Const(v: Long, PType.Timestamp), CastExpr(x, PType.Timestamp, false))
           if x.ptype == PType.Date =>
         dateOf(op.flip, v).map(k => Compare(op, Const(k, PType.Date), x))
+      case _ =>
+        None
+
+  /**
+    * `cast(d as timestamp) [not] in (values)` for a date `d` as `d [not] in (days)`: a midnight
+    * value is its day, and a value off midnight equals no date, so it is dropped (`not in` is true
+    * for it, as for any value not in the list). A list left empty stays cast, since an empty
+    * [[InList]] is FALSE for a NULL `d` too
+    */
+  def unwrapDateInList(
+      target: VExpr,
+      values: Set[Any],
+      hasNull: Boolean,
+      negate: Boolean
+  ): Option[VExpr] =
+    target match
+      case CastExpr(x, PType.Timestamp, false)
+          if x.ptype == PType.Date && values.forall(_.isInstanceOf[Long]) =>
+        val days = values.collect {
+          case v: Long
+              if Math.floorMod(v, ValueOps.MicrosPerDay) == 0 &&
+                Math.floorDiv(v, ValueOps.MicrosPerDay).isValidInt =>
+            Math.floorDiv(v, ValueOps.MicrosPerDay).toInt: Any
+        }
+        Option.when(days.nonEmpty)(InList(x, days, hasNull, negate))
       case _ =>
         None
 

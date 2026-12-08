@@ -126,6 +126,22 @@ class BoundExprSimplifierTest extends UniTest:
     unwrapInList(CastExpr(i32, PType.Int64), Set(1L, 3000000000L), false, false) shouldBe None
   }
 
+  test("should unwrap a date IN list of timestamps to their days") {
+    val d      = ColRef(3, PType.Date, "d")
+    val perDay = ValueOps.MicrosPerDay
+    // Midnight values become days; a value off midnight equals no date and is dropped
+    unwrapDateInList(
+      CastExpr(d, PType.Timestamp),
+      Set(10 * perDay, 11 * perDay + 1L),
+      hasNull = true,
+      negate = true
+    ) shouldBe Some(InList(d, Set(10), hasNullValue = true, negate = true))
+    // An empty list is FALSE for a NULL d, so it stays cast
+    unwrapDateInList(CastExpr(d, PType.Timestamp), Set(perDay / 2), true, false) shouldBe None
+    unwrapDateInList(CastExpr(d, PType.Timestamp, tryCast = true), Set(0L), false, false) shouldBe
+      None
+  }
+
   test("should evaluate the same before and after unwrapping") {
     val t   = PType.Decimal(12, 2)
     val col = LongVec(

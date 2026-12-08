@@ -1327,7 +1327,12 @@ class Binder(
           BoundExprSimplifier.unwrapInList(tgt, set, hasNull, negate)
         else
           None
-      unwrapped.getOrElse(InList(tgt, set, hasNull, negate))
+      val dateUnwrapped =
+        if unwrapDateCasts then
+          unwrapped.orElse(BoundExprSimplifier.unwrapDateInList(tgt, set, hasNull, negate))
+        else
+          unwrapped
+      dateUnwrapped.getOrElse(InList(tgt, set, hasNull, negate))
     else
       InExprs(tgt, bound.map(b => comparedIn(b, t)), negate)
 
