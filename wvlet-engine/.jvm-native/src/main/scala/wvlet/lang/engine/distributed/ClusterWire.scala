@@ -203,8 +203,10 @@ object ClusterWire:
         ProducerLocation.At(readWorker(in), in.readInt())
       case 1 =>
         ProducerLocation.Wait
-      case _ =>
+      case 2 =>
         ProducerLocation.Stopped(readText(in), in.readBoolean())
+      case t =>
+        throw StatusCode.UNEXPECTED_STATE.newException(s"Unknown location tag ${t}")
 
   def writeHeartbeat(out: DataOutputStream, r: HeartbeatReply): Unit =
     out.writeInt(r.endedQueries.size)
@@ -273,7 +275,9 @@ object ClusterWire:
         FetchResult.Pages(pages, next, finished)
       case 1 =>
         FetchResult.Gone
-      case _ =>
+      case 2 =>
         FetchResult.UnknownAttempt
+      case t =>
+        throw StatusCode.UNEXPECTED_STATE.newException(s"Unknown fetch answer tag ${t}")
 
 end ClusterWire

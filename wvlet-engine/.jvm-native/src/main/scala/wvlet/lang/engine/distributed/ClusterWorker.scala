@@ -142,6 +142,7 @@ class ClusterWorker(
     running.values.asScala.foreach(_.stop())
     outputs.values.asScala.foreach(_.signal())
     ownRunner.foreach(_.shutdown())
+    outputs.values.asScala.foreach(_.spool.foreach(_.delete()))
 
   def close(): Unit = kill()
 
@@ -265,19 +266,36 @@ class ClusterWorker(
           BucketStats(b, buffer.pages(b), buffer.rows(b), buffer.bytes(b))
         )
       spool.foreach(sp => spilledBytes.addAndGet(sp.bytesWritten))
-      coordinator.complete(info.id, a, buckets)
+      report(rt)(coordinator.complete(info.id, a, buckets))
     catch
       case _: TaskStopped =>
         ()
       case e: Throwable if rt.stopped || !alive =>
         debug(s"Task ${a} stopped: ${e}")
       case e: Throwable =>
-        coordinator.fail(info.id, a, e, retry = false)
+        report(rt)(coordinator.fail(info.id, a, e, retry = false))
     finally
       running.remove(a)
       out.signal()
 
   end run
+
+  /**
+    * Send a task's outcome to the coordinator, trying again while the call fails (a timeout, a
+    * dropped connection) until the task is stopped: a lost report would leave its consumers waiting
+    */
+  private def report(rt: RunningTask)(call: => Unit): Unit =
+    var sent = false
+    while !sent do
+      try
+        call
+        sent = true
+      catch
+        case e: java.io.IOException =>
+          if rt.stopped || !alive then
+            throw TaskStopped()
+          warn(s"Worker ${info.id} failed to report task ${rt.lease.attempt}: ${e.getMessage}")
+          Thread.sleep(options.heartbeatMillis)
 
   /** Task `rt`'s slice, reading its exchange inputs from the attempts the coordinator names */
   private def slice(rt: RunningTask): TaskSlice =

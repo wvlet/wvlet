@@ -18,8 +18,6 @@ import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.uni.test.UniTest
 
-import java.nio.file.Files
-
 /**
   * TPC-H and TPC-DS on [[HttpCluster]]s with [[HttpClusterWorker]]s on localhost must return
   * DuckDB's rows: every lease, fragment, heartbeat, commit, and page crosses HTTP. TPC-H runs on 3
@@ -28,7 +26,7 @@ import java.nio.file.Files
   */
 class HttpClusterTest extends UniTest:
   private val token    = "test-token"
-  private val spoolDir = Files.createTempDirectory("wvlet-http-cluster").toFile
+  private val spoolDir = java.io.File("target/http-cluster-test")
 
   private class Cluster(options: ClusterOptions):
     val coordinator = HttpCluster(WvletEngine(), options, "127.0.0.1", 0, token)

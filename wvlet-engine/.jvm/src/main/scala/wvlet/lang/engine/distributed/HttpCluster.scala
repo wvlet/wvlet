@@ -86,16 +86,20 @@ class HttpClusterWorker(
 
   val info: WorkerInfo = WorkerInfo(id, s"http://${advertisedHost}:${server.boundPort}")
 
-  worker = ClusterWorker(
-    info,
-    engine,
-    HttpCoordinatorClient(coordinatorUri, token),
-    HttpPageTransport(token, pollMillis),
-    options,
-    spoolDir
-  )
-
-  worker.start()
+  try
+    worker = ClusterWorker(
+      info,
+      engine,
+      HttpCoordinatorClient(coordinatorUri, token),
+      HttpPageTransport(token, pollMillis),
+      options,
+      spoolDir
+    )
+    worker.start()
+  catch
+    case e: Throwable =>
+      server.close()
+      throw e
 
   /** Page bytes spilled because consumers didn't take them in time */
   def spilledBytes: Long = worker.spilledBytes.get()

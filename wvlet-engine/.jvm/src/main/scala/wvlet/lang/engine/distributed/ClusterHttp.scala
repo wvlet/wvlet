@@ -83,6 +83,7 @@ object ClusterHttp:
       t
     }
 
+    require(token.nonEmpty, "A cluster needs a non-empty token")
     private val expected = token.getBytes(StandardCharsets.UTF_8)
 
     server.createContext("/", (ex: HttpExchange) => serve(ex))
@@ -328,7 +329,7 @@ final class WorkerServer(
               FetchResult.UnknownAttempt
             case Left(false) =>
               // Leased but not started yet: the consumer asks again
-              Thread.sleep(math.min(waitMillis, 10L))
+              Thread.sleep(math.min(waitMillis, 100L))
               FetchResult.Pages(IndexedSeq.empty, tok.toLong, false)
         Reply.ok(ClusterWire.writeFetch(_, r))
       case IndexedSeq("exchange", q, s, t, a, "done") =>
@@ -367,8 +368,10 @@ final class HttpPageTransport(token: String, waitMillis: Long)
           )
           ClusterWire.read(bytes)(ClusterWire.readFetch)
         catch
-          case e: java.io.IOException =>
-            debug(s"Worker ${worker.id} is unreachable: ${e}")
+          // Unreachable, or it failed to read the attempt (e.g. its spool was dropped): the
+          // consumer asks the coordinator for another attempt
+          case e: Exception if !e.isInstanceOf[InterruptedException] =>
+            debug(s"Worker ${worker.id} failed to serve ${task}#${attempt}: ${e}")
             FetchResult.UnknownAttempt
 
       override def done(): Unit =
