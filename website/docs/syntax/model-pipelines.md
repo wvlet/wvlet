@@ -90,13 +90,23 @@ directly or through ephemeral models. `wvlet build` reports such a cycle as a pa
 cycle.
 
 `wvlet build` takes `-w <folder>`, `-t <engine>`, `-p, --profile`, `--catalog`, `--schema`, and, on the JVM CLI, `--run-store`, as [`wvlet flow`](flow.md#wvlet-flow-cli) does. Builds run on the
-in-process [wvlet engine](../engines/wvlet-engine.md) by default. The built tables persist as Iceberg
-tables in the project's `target/warehouse` folder, so later builds of a selection find their
-upstream models. A `wvlet` connector of a profile can set its own `warehouse` folder instead. When
-the work folder has no `.wv` file directly in it, the folder is `~/.cache/wvlet/target/warehouse`,
-which all such work folders share: give a project whose files are only in subfolders a `warehouse`
-of its own. `target/` is disposable:
-`append to` models whose history can't be rebuilt need an explicit `warehouse`. The engine can't
+in-process [wvlet engine](../engines/wvlet-engine.md) by default. The built tables persist in
+[L-Store databases](../engines/wvlet-engine-tables.md#lstore-databases) in the project's
+`target/lstore` folder, one per schema: `target/lstore/main` for the default schema, and
+`target/lstore/marts` for models with `schema: 'marts'`. Later builds of a selection find their
+upstream models there. A build commits the tables it writes together at its end, as one version of
+each database it wrote, so a failed build publishes none of them. `--schema dev` builds the default
+schema's models into `target/lstore/dev`. A `wvlet` connector of a profile can set its own `lstore`
+(one database, which has no schemas) or `lstoreSchemas` folder instead, or a `warehouse` folder to
+keep Iceberg tables. When the work folder has no `.wv` file directly in it, the folder is
+`~/.cache/wvlet/target/lstore`, which all such work folders share: give a project whose files are
+only in subfolders an `lstoreSchemas` of its own. `target/` is disposable: `append to` models whose
+history can't be rebuilt need explicit storage.
+
+Builds before L-Store became the default kept Iceberg tables in `target/warehouse`. Builds no longer
+read them, so the first build after upgrading builds every materialized model again, and a
+selection whose upstream models exist only in `target/warehouse` fails until they are built. To keep
+using those tables, set `"warehouse": "target/warehouse"` on the profile's `wvlet` connector. The engine can't
 build `view` models yet; build them on DuckDB with `wvlet build -t duckdb` or a DuckDB profile.
 
 On the JVM CLI, a build runs on the flow executor as a flow named `build`, with one stage per model:
@@ -109,7 +119,7 @@ On the JVM CLI, a build runs on the flow executor as a flow named `build`, with 
 - If a selection reads a materialized model that has never been built, the build stops before
   running anything and names the models to build first.
 
-The npm and Native `wvlet` build the same models into the same `target/warehouse`, and print the same result, with these differences:
+The npm and Native `wvlet` build the same models into the same `target/lstore`, and print the same result, with these differences:
 
 - Models build one at a time, in build order.
 - `retries`, `retry_delay`, `backoff`, and `max_retry_delay` apply, but `timeout` is not enforced (a warning says so), so a slow attempt isn't stopped or retried.
@@ -117,7 +127,7 @@ The npm and Native `wvlet` build the same models into the same `target/warehouse
 - A model can't read a model built on another `engine:`; the JVM CLI copies such tables between engines.
 - Engines are the wvlet engine, DuckDB, and Trino; Snowflake and other JDBC connectors need the JVM CLI.
 
-The built tables are read by later builds. To query them with `wvlet run` or the REPL, use a profile whose `wvlet` connector sets `warehouse` to the build's folder; `-t duckdb` builds into an in-memory database that is gone when the command ends, so persist DuckDB builds with a profile that sets a database `path`.
+The built tables are read by later builds. To query them with `wvlet run` or the REPL, use a profile whose `wvlet` connector sets `lstoreSchemas` to the build's folder; `-t duckdb` builds into an in-memory database that is gone when the command ends, so persist DuckDB builds with a profile that sets a database `path`.
 
 To recover from a failure, fix the model and run `wvlet build` again, or rerun only the failed part
 with a selector such as `wvlet build -s failed_model+`.

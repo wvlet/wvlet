@@ -77,7 +77,7 @@ case class WvletFlowOption(
   /**
     * The profile of a flow or build run: `--profile`, with `-t` the default profile of that engine
     * (e.g. `-t duckdb`), and otherwise the in-process wvlet engine. In-process `wvlet` connectors
-    * without a `warehouse` persist their tables in the work folder's `target/warehouse`
+    * without storage persist their tables in the work folder's `target/lstore/<schema>`
     */
   def resolveProfile: Profile = ModelBuildPlan.resolveProfile(
     workFolder,

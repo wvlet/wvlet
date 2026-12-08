@@ -76,7 +76,8 @@
 - `-t duckdb` (also `wvlet repl -t duckdb`) runs on DuckDB: needed for `sql"..."` / `execute`,
   `.duckdb` files, extensions, and `read_csv(...)`-style table functions. `wvlet compile` emits
   DuckDB SQL by default. `wvlet build` and `wvlet flow` run on the wvlet engine, keeping tables
-  in the project's `target/warehouse`; `view` models need `-t duckdb`.
+  in L-Store databases in the project's `target/lstore/<schema>` (`"lstoreSchemas": "dir"`;
+  a connector's `warehouse` keeps Iceberg); `view` models need `-t duckdb`.
 - Trino, Snowflake, and other engines are profiles in `~/.wvlet/profiles.json`:
 
 ```json

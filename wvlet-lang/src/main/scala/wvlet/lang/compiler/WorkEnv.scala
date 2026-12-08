@@ -27,10 +27,11 @@ case class WorkEnv(path: String = ".", logLevel: LogLevel = Logger.getDefaultLog
       s"${WorkEnv.homeDirectory}/.cache/wvlet/target"
 
   /**
-    * The default folder of persistent tables of `wvlet build` and `wvlet flow` on the wvlet engine.
-    * The target folder is disposable: tables that can't be rebuilt need an explicit `warehouse`
+    * The default folder of L-Store databases (one per schema) of persistent tables of `wvlet build`
+    * and `wvlet flow` on the wvlet engine. The target folder is disposable: tables that can't be
+    * rebuilt need an explicit `lstore` or `warehouse`
     */
-  def warehouseFolder: String = s"${targetFolder}/warehouse"
+  def lstoreFolder: String = s"${targetFolder}/lstore"
 
   def logFile: String   = s"${targetFolder}/wvlet-out.log"
   def errorFile: String = s"${targetFolder}/wvlet-err.log"

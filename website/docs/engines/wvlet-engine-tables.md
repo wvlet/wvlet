@@ -157,7 +157,7 @@ These operations delete data permanently:
 
 To keep tables in an L-Store database instead, set `"lstore": "<folder>"` in place of `warehouse`. See [Versioned tables](#lstore-databases).
 
-`wvlet build` and `wvlet flow run` keep their tables in `target/warehouse` unless you set a `warehouse`. The browser playground keeps tables in memory.
+With `"lstoreSchemas": "<folder>"`, each schema has its own L-Store database at `<folder>/<schema>`: the connector's schema and the existing ones open with the session, and the first write to a table of a new schema (`create table marts.t ...`) creates its database. `wvlet build` and `wvlet flow run` keep their tables this way in `target/lstore` unless the connector sets `lstore`, `lstoreSchemas`, or `warehouse`. The browser playground keeps tables in memory.
 
 ## Versioned tables (L-Store) {#lstore-databases}
 

@@ -467,4 +467,31 @@ class ProfileTest extends UniTest:
     profile.checkConnectorNames() shouldBe profile
   }
 
+  test("should give only in-process wvlet connectors without storage the default lstore") {
+    val profile = Profile(
+      "test",
+      Seq(
+        ConnectorConfig(name = "plain", `type` = "wvlet", default = true),
+        ConnectorConfig(name = "log", `type` = "wvlet", properties = Map("lstore" -> "db")),
+        ConnectorConfig(
+          name = "schemas",
+          `type` = "wvlet",
+          properties = Map("lstoreSchemas" -> "dbs")
+        ),
+        ConnectorConfig(name = "iceberg", `type` = "wvlet", properties = Map("warehouse" -> "wh")),
+        ConnectorConfig(name = "remote", `type` = "wvlet", host = Some("localhost")),
+        ConnectorConfig(name = "duckdb", `type` = "duckdb")
+      )
+    ).withDefaultLStore("/work/target/lstore")
+    profile.connectors.map(c => c.name -> c.properties) shouldBe
+      Seq(
+        "plain"   -> Map("lstoreSchemas" -> "/work/target/lstore"),
+        "log"     -> Map("lstore" -> "db"),
+        "schemas" -> Map("lstoreSchemas" -> "dbs"),
+        "iceberg" -> Map("warehouse" -> "wh"),
+        "remote"  -> Map.empty,
+        "duckdb"  -> Map.empty
+      )
+  }
+
 end ProfileTest

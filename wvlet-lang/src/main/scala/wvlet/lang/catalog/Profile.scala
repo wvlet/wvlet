@@ -134,15 +134,16 @@ case class Profile(name: String, connectors: Seq[ConnectorConfig]):
       }
 
   /**
-    * Give every in-process `wvlet` connector (type `wvlet` without a host) that has no `warehouse`
-    * property this `warehouse` folder, so its tables persist there. Connectors with their own
-    * `warehouse` keep it
+    * Give every in-process `wvlet` connector (type `wvlet` without a host) that sets no storage
+    * (`lstore`, `lstoreSchemas`, or `warehouse`) this `lstoreSchemas` folder, so its tables persist
+    * in one L-Store database per schema there. Connectors with their own storage keep it
     */
-  def withDefaultWarehouse(warehouse: String): Profile = copy(connectors =
+  def withDefaultLStore(lstoreSchemas: String): Profile = copy(connectors =
     connectors.map { c =>
-      if c.`type`.equalsIgnoreCase("wvlet") && c.host.isEmpty && !c.properties.contains("warehouse")
+      if c.`type`.equalsIgnoreCase("wvlet") && c.host.isEmpty &&
+        !Seq("lstore", "lstoreSchemas", "warehouse").exists(c.properties.contains)
       then
-        c.withProperty("warehouse", warehouse)
+        c.withProperty("lstoreSchemas", lstoreSchemas)
       else
         c
     }

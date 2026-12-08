@@ -83,7 +83,8 @@ class MappedLogPart(
   * Tables read the catalog at the version pinned by [[refresh]] before each statement. The catalog
   * has no schemas, so every table is in the default schema.
   *
-  * A database imported under `alias` keys its tables `<alias>.<defaultSchema>.<table>`.
+  * A database imported under `alias` keys its tables `<alias>.<defaultSchema>.<table>`. A database
+  * that holds one schema of a connector (`schemaKeys`) keys them `<defaultSchema>.<table>`.
   *
   * Between [[beginTransaction]] and [[endTransaction]] (a `transaction { … }` block or a build),
   * writes stage into one changeset instead of committing, and reads see the pinned version plus the
@@ -106,6 +107,7 @@ class LogWarehouse(
     opened: LogCatalog,
     val defaultSchema: String = "main",
     val alias: Option[String] = None,
+    val schemaKeys: Boolean = false,
     val maxInlineFileBytes: Int = LogWarehouse.DefaultMaxInlineFileBytes,
     val compactionBytes: Long = LogWarehouse.DefaultCompactionBytes,
     val expiryBytes: Long = LogWarehouse.DefaultExpiryBytes,
@@ -123,7 +125,14 @@ class LogWarehouse(
   def pinnedSeq: Long = synchronized(pinned)
 
   /** The engine table key of catalog table `name` */
-  def keyOf(name: String): String = alias.fold(name)(a => s"${a}.${defaultSchema}.${name}")
+  def keyOf(name: String): String =
+    alias match
+      case Some(a) =>
+        s"${a}.${defaultSchema}.${name}"
+      case None if schemaKeys =>
+        s"${defaultSchema}.${name}"
+      case None =>
+        name
 
   // The changeset of the open transaction block, and the names of the tables it changed
   private var staged: Option[StagedChanges] = None

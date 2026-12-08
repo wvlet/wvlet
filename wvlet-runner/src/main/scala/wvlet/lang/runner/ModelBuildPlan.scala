@@ -144,8 +144,8 @@ object ModelBuildPlan:
   /**
     * The profile of a build (and of a JVM flow run): `-p`/`--profile`, with `-t` the built-in
     * profile of that engine (e.g. `-t duckdb`), and otherwise the in-process wvlet engine.
-    * In-process `wvlet` connectors without a `warehouse` persist their tables in the work folder's
-    * warehouse folder (`target/warehouse`)
+    * In-process `wvlet` connectors without storage persist their tables in the work folder's
+    * L-Store databases, one per schema (`target/lstore/<schema>`)
     */
   def resolveProfile(
       workFolder: String,
@@ -164,7 +164,16 @@ object ModelBuildPlan:
           Profile.defaultProfileFor(DBType.fromString(target)).withEngineOverrides(catalog, schema)
         case None =>
           Profile.getProfile(profile, catalog, schema, default = Profile.defaultWvletProfile)
-    resolved.withDefaultWarehouse(absolutePath(WorkEnv(workFolder).warehouseFolder))
+    withBuildStorage(resolved, workFolder)
+
+  /**
+    * Give the profile's in-process `wvlet` connectors that set no storage the work folder's L-Store
+    * databases, one per schema (`lstoreSchemas: target/lstore`), the default storage of builds and
+    * flow runs
+    */
+  def withBuildStorage(profile: Profile, workFolder: String): Profile = profile.withDefaultLStore(
+    absolutePath(WorkEnv(workFolder).lstoreFolder)
+  )
 
   /** The absolute, normalized form of a path, resolved against the current directory */
   private def absolutePath(path: String): String =
