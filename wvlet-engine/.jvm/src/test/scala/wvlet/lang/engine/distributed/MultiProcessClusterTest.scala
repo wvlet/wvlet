@@ -15,6 +15,7 @@ package wvlet.lang.engine.distributed
 
 import wvlet.lang.engine.EngineConformance
 import wvlet.lang.engine.WvletEngine
+import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.uni.test.UniTest
 
@@ -29,10 +30,13 @@ class MultiProcessClusterTest extends UniTest:
   private val token  = "multi-process-token"
   private val logDir = File("target/multi-process-cluster")
 
-  private def withCluster[A](options: ClusterOptions, haltOnTask: Option[String] = None)(
-      f: (HttpCluster, Seq[LaunchedWorker]) => A
-  ): A =
-    val cluster = HttpCluster(WvletEngine(), options, "127.0.0.1", 0, token)
+  private def withCluster[A](
+      options: ClusterOptions,
+      haltOnTask: Option[String] = None,
+      optimizer: OptimizerOptions = OptimizerOptions()
+  )(f: (HttpCluster, Seq[LaunchedWorker]) => A): A =
+    val coordinator = WvletEngine(optimizer = optimizer)
+    val cluster     = HttpCluster(coordinator, options, "127.0.0.1", 0, token)
     try
       val launcher = WorkerLauncher.LocalProcess(jvmOptions = Seq("-Xmx1g"))
       val configs  = (0 until options.workers).map { i =>
@@ -101,7 +105,10 @@ class MultiProcessClusterTest extends UniTest:
         .withChunkRows(500)
         .withHeartbeatMillis(50)
         .withLeaseMillis(1_000),
-      haltOnTask = Some("0.1")
+      haltOnTask = Some("0.1"),
+      // Stage 0 of q3, whose task halts, is a probe side that distributed_adaptive_broadcast
+      // would merge into its join
+      optimizer = OptimizerOptions().withDisabled(Optimization.DistributedAdaptiveBroadcast)
     ) { (cluster, workers) =>
       val tpch = EngineConformance.tpch(
         OptimizerOptions(),
