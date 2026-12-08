@@ -1,6 +1,6 @@
 # cdp-bench
 
-cdp-bench is a customer-data application benchmark for Wvlet: synthetic customers and events, a clock of epochs, and Wvlet Flows that keep incremental application state in an L-Store database. The plan and its gates are in [`plans/2026-12-04-cdp-bench.md`](../../plans/2026-12-04-cdp-bench.md); the tests are `CdpBenchTest` and `CdpGenTest` (`./sbt "runnerJVM/testOnly *CdpBenchTest *CdpGenTest"`).
+cdp-bench is a customer-data application benchmark for Wvlet: synthetic customers and events, a clock of epochs, and Wvlet Flows that keep incremental application state in an L-Store database. The plan and its gates are in [`plans/2026-12-04-cdp-bench.md`](../../plans/2026-12-04-cdp-bench.md); the tests are `CdpBenchTest` and `CdpGenTest` (`./sbt "runnerJVM/testOnly *CdpBenchTest *CdpGenTest"`). By default they run only the quick checks; the tests that take minutes each (every strategy over the tiny fixture, its Parquet copy, or the generated dataset, and the multi-strategy policy and journey tests) run only with `WVLET_CDP_BENCH_FULL=1`, which a PR changing cdp-bench runs on a bench host, not in CI.
 
 ## Terms
 

@@ -487,10 +487,12 @@ class CdpBenchTest extends UniTest:
   test(
     "run every epoch in every strategy, agree with the reference, and match the expected state"
   ) {
+    requireFullTests(ignore)
     runAndCheck(tinyRun, newRunId("tiny"))
   }
 
   test("bind a Parquet copy of the tiny fixture to the same raw tables") {
+    requireFullTests(ignore)
     val runId = newRunId("tiny-parquet")
     val dir   = Paths.get("target", "cdp-bench", runId, "tiny-parquet")
     Files.createDirectories(dir.resolve("truth"))
@@ -520,6 +522,7 @@ class CdpBenchTest extends UniTest:
   }
 
   test("exit the recovery journey and leave the audience on an email unsubscribe") {
+    requireFullTests(ignore)
     // A copy of the tiny fixture with one more delivery: c002 unsubscribes at 10:20 (epoch 3)
     val runId = newRunId("unsubscribe")
     val dir   = Paths.get("target", "cdp-bench", runId, "tiny-unsubscribe")
@@ -569,6 +572,7 @@ class CdpBenchTest extends UniTest:
   }
 
   test("reach a journey goal through the profile's goal audience") {
+    requireFullTests(ignore)
     // A copy of the tiny fixture with two more purchases: c002 buys at 09:50 (epoch 2), before it
     // enters both journeys at 10:00, and c003's device buys anonymously at 10:05 (epoch 3)
     val runId = newRunId("goal")
@@ -671,6 +675,7 @@ class CdpBenchTest extends UniTest:
   private def read(f: String): String = Files.readString(Paths.get(tinyRun.dataDir, f))
 
   test("erase a customer's records up to its request and keep later ones") {
+    requireFullTests(ignore)
     // c005 asks for erasure at 11:25 (epoch 5), instead of c003 at 11:45. That erases its CRM record,
     // its events up to then (e005, e113, e108, e109), and the anonymous cart e112 of a-e5c3, the
     // device it logged in on. A retry of e109 at 11:40 (epoch 6) is a later record: it comes back
@@ -715,6 +720,7 @@ class CdpBenchTest extends UniTest:
   }
 
   test("pick attribute values by the merge policy") {
+    requireFullTests(ignore)
     // One more update: c005 recorded `lapsing` on 2026-02-01, before its CRM record (2026-03-01),
     // arriving at 09:10. With c004's late, older `lapsing` (arrival 11:40), the policies differ at
     // 12:00: by event time c005 is `new` and c004 `active`; by arrival both are `lapsing`; by
@@ -754,6 +760,7 @@ class CdpBenchTest extends UniTest:
   }
 
   test("evaluate audience rules given as data, the same in L0 and L1") {
+    requireFullTests(ignore)
     // The base audiences plus one audience per rule shape, with members derived by hand for the
     // last epoch (cutoff 12:00, after c003's erasure left c007 as profile c:c007) from
     // expected/profiles.csv, profile_events.csv, and profile_attributes_computed.csv
@@ -956,6 +963,7 @@ class CdpBenchTest extends UniTest:
   }
 
   test("cap unification passes in the baseline and report what the cap loses") {
+    requireFullTests(ignore)
     // Every epoch converges in one pass but epoch 5, where device a-c18f links c003 and c007:
     // pass 1 moves c007 under c003, pass 2 moves e:c007@example.com, and pass 3 adds nothing. A
     // cap of 1 leaves e:c007@example.com on c:c007: one unconverged edge, one split person
@@ -1210,6 +1218,7 @@ class CdpBenchTest extends UniTest:
     }
 
   test("evaluate a journey definition with a date wait, a milestone, a jump, and re-entry") {
+    requireFullTests(ignore)
     def t(hhmm: String): String = epochSec(s"2026-03-02 ${hhmm}:00").toString
     // Stage a waits until 10:30, then jumps to stage b, which pings and ends. A customer that
     // ended enters again while its cart is known
@@ -1330,6 +1339,7 @@ class CdpBenchTest extends UniTest:
   }
 
   test("move a customer parked at a periodic A/B step when a new period starts, in L1-tick too") {
+    requireFullTests(ignore)
     // One branch takes buckets [0, 50); a customer in a higher bucket stays until a period's
     // bucket is lower. Buckets of hash('p:<customer>:ab:<period start>') % 100 at 10:00, 11:00,
     // and 12:00: c001 10, c002 57 13, c003 54 5, c004 10, c005 81 (11:00) 40, c006 28
