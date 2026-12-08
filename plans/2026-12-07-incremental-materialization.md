@@ -33,6 +33,12 @@
     - Linear operators are their own incremental version: filter, project, `union all`, grouping, and the aggregates SUM and COUNT, which take weights into account.
     - A join is bilinear: Δ(a ⋈ b) = Δa ⋈ Δb + a ⋈ Δb + Δa ⋈ b, where a and b are the integrated inputs before the change.
     - `distinct`, MIN, and MAX are not linear. They need the integrated input and are recomputed only for the groups that changed. Antijoin is a join followed by a set difference. ORDER BY is left to future work.
+  - **Feldera** (DBSP as a product, docs.feldera.com):
+    - It compiles SQL to a DBSP circuit through Calcite and keeps each operator's integral as state, spilled to disk. It has no full recompute to fall back on, so every operator it accepts must be incremental with bounded state. That is why it leaves out many aggregates (PERCENTILE, LISTAGG, CORR, ...) and window functions (NTILE, NTH_VALUE, CUME_DIST, ...), and calls RANK and ROW_NUMBER "very expensive".
+    - SUM, AVG, STDDEV, and VAR are linear only over integers and DECIMAL. Over DOUBLE they aren't, because summation order changes the result.
+    - MIN and MAX are cheap when the input is append-only.
+    - Deleting a row that doesn't exist from a table without a primary key is undefined behavior.
+    - Its Delta Lake follow mode reads exactly the file difference this plan uses: it retracts every removed file and inserts every added one. Updating 10 rows in a 1 GiB file reads 2 GiB.
   - **Comet (SoCC '10):**
     - Batched stream processing: recurring queries over data appended in bulk segments, for example daily.
     - Normalization splits a query over a window into one sub-query per segment, plus a final merge (partial aggregation, then a final merge node). It keeps the per-segment results as materialized views, so later instances of the query reuse them.
@@ -108,21 +114,24 @@ Lane: **Standard**, approved by the user on 2026-12-07. It adds model syntax and
 - Rules by operator class:
   - Linear operators pass weighted changes through: scan, filter, deterministic project, and `union all`.
   - Inner join is the bilinear rule ΔL ⋈ R + L ⋈ ΔR + ΔL ⋈ ΔR, with L and R read at the recorded versions.
-  - Linear aggregates are computed over the weighted changes and added to the stored group rows, without rereading the sources: count, sum, count_if, sum_if, and avg kept as a hidden sum and count. A hidden per-group row count drops a group when it reaches 0.
-  - Other aggregates (min, max, median, count distinct, string_agg, ...) recompute only the changed groups from the current sources. This is DBSP's per-group D ∘ a ∘ I and Enzyme's rule.
+  - Linear aggregates are computed over the weighted changes and added to the stored group rows, without rereading the sources: count, count_if, and sum, sum_if, and avg (kept as a hidden sum and count) over integers and decimals. A hidden per-group row count drops a group when it reaches 0.
+  - Sums and averages over doubles count as non-linear, as in Feldera: merging a change would change the summation order, and the result could differ from a full rebuild.
+  - With insert-only changes, min and max merge the change into the stored value without rereading.
+  - Other aggregates recompute only the changed groups from the current sources: min and max when there are deletes, median, percentiles, count distinct, string_agg, and so on. This is DBSP's per-group D ∘ a ∘ I and Enzyme's rule. The sources stay in L-Store, so any aggregate is supported, not only the ones Feldera can maintain as state.
   - `distinct` is a group-by on every column with a hidden count.
-  - Partitioned windows recompute the changed partitions.
+  - Partitioned windows recompute the changed partitions from the current sources, so every window function, rank and ntile included, is supported.
   - Antijoin, `except`, and outer joins are built from join, difference, and `distinct`, as DBSP does.
   - `order by` and `limit` aren't incremental, so they give `full (<operator>)`, as does any other operator.
 - Output is applied as a Z-set:
   - positive weights insert that many copies, and negative weights delete that many copies;
   - with a key (group columns, or `primary key` columns from `extends`), deletes match by key, using NULL-safe matching;
   - without a key, deletes match whole rows. This replaces the earlier "full rebuild for keyless models with deletes".
+  - A delete that matches fewer rows than its weight means the change set is wrong. The build fails without committing, rather than leaving undefined results as Feldera does.
   - Writes are copy-on-write, guarded by `NoMatchingFileSince`. Key columns let file statistics narrow which files are rewritten.
 - Functions: the engine's volatile set gains a "context" class for `current_date` and `current_timestamp`, so the optimizer and the incremental planner share one classification.
   - A context function in a filter uses Enzyme's time-window filter rule with the stored refresh time. Rows leaving the window become a −1 change, read from the source.
   - Any other context or volatile use gives a full rebuild.
-- Choosing between incremental and full starts with one rule: a full rebuild when the change rows exceed a fraction of the source rows. L-Store file entries hold the row counts. Using past build metrics to choose comes later.
+- Choosing between incremental and full starts with one rule: a full rebuild when the bytes of changed files (retired plus added) exceed a fraction of the source bytes. As in Feldera's Delta follow mode, the cost of a file diff grows with the size of rewritten files, not with the number of changed rows. L-Store file entries hold the sizes. Using past build metrics to choose comes later.
 
 **Correctness and rollout**
 
@@ -158,6 +167,7 @@ Lane: **Standard**, approved by the user on 2026-12-07. It adds model syntax and
 - **Row ids in L-Store, like Delta row tracking.** This is a protocol feature with a golden database. Z-sets don't need row ids: deletes match by key or by whole row.
 - **Enzyme's rules on their own.** They are a set of separate cases. DBSP's algebra gives each rule a proof obligation and composes them with the chain rule, which a Lean model can check.
 - **Skipping `RewriteFiles` in the diff.** It would lose inserts that the tiered rewrite compacted together with older files.
+- **Feldera's operator coverage.** Its gaps come from keeping state for every operator. Wvlet can always recompute the changed groups or partitions from retained sources, so it doesn't need those gaps; what it pays is cost, which the full-rebuild rule bounds.
 - **DBSP's runtime with stateful operators.** The algebra is adopted, but its integrals are L-Store versions and model tables, not state the engine keeps between batches. The engine runs one batch at a time, and a rewrite to ordinary plans also runs on SQL connectors once they have a change source, as OpenIVM's SQL-to-SQL compiler shows.
 - **Triggers and watermarks as user syntax.** Their own authors judged triggers over-engineered and recommend freshness contracts and finalization predicates instead.
 
