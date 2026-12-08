@@ -127,10 +127,10 @@ class SharedBuildTest extends UniTest:
 
   test("keep the tables of each --schema in its own L-Store database") {
     val dir = project(twoTables)
-    cli.build(WvletBuildOption(workFolder = dir).withSchema("dev"))
+    cli.build(WvletBuildOption(workFolder = dir).withSchema("dev-1"))
     val prod = WvletBuildOption(workFolder = dir).withSchema("prod")
     sessionOf(prod.resolveProfile.defaultEngine, dir).hasTable("shared_src") shouldBe false
-    IO.isDirectory(IO.path(WorkEnv(dir).lstoreFolder, "dev")) shouldBe true
+    IO.isDirectory(IO.path(WorkEnv(dir).lstoreFolder, "dev-1")) shouldBe true
   }
 
   test("build on a wvlet connector that sets its own lstore") {

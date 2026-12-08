@@ -255,16 +255,19 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
 
   end warehouse
 
+  // The folder name of `schema`'s L-Store database, when the schema can name one
+  private def schemaFolder(schema: String): Option[String] = Some(schema.toLowerCase).filter(n =>
+    n.nonEmpty && !n.startsWith(".") && !n.exists(c => c == '/' || c == '\\')
+  )
+
   // The L-Store database folder of `schema` under the `lstoreSchemas` folder
   private def schemaDatabasePath(root: String, schema: String): String =
-    if !schema.matches("[A-Za-z0-9_]+") then
+    val folder = schemaFolder(schema).getOrElse(
       throw StatusCode
         .INVALID_ARGUMENT
-        .newException(
-          s"Schema ${schema} of connector '${config
-              .name}' can't name an L-Store database folder: " + "use letters, digits, and _"
-        )
-    s"${root}/${schema.toLowerCase}"
+        .newException(s"Schema ${schema} can't name an L-Store database folder in ${root}")
+    )
+    s"${root}/${folder}"
 
   /**
     * The L-Store database of `schema` under the `lstoreSchemas` folder, for a schema other than the
@@ -280,28 +283,34 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
           schemaDatabases
             .get(name)
             .orElse {
-              val path = schemaDatabasePath(root, name)
-              Option.when(create || LogWarehouse.exists(path, s3 = s3Settings)) {
-                val opened = LogWarehouse.openOrCreate(path, s3 = s3Settings)
-                val w      =
-                  new LogWarehouse(
-                    path,
-                    openCatalogs.getOrElseUpdate(opened.id, opened),
-                    name,
-                    schemaKeys = true,
-                    expiryBytes = expiryBytes,
-                    expiryFiles = expiryFiles
+              val path =
+                if create then
+                  Some(schemaDatabasePath(root, name))
+                else
+                  schemaFolder(name).map(f => s"${root}/${f}")
+              path
+                .filter(p => create || LogWarehouse.exists(p, s3 = s3Settings))
+                .map { path =>
+                  val opened = LogWarehouse.openOrCreate(path, s3 = s3Settings)
+                  val w      =
+                    new LogWarehouse(
+                      path,
+                      openCatalogs.getOrElseUpdate(opened.id, opened),
+                      name,
+                      schemaKeys = true,
+                      expiryBytes = expiryBytes,
+                      expiryFiles = expiryFiles
+                    )
+                  if building || inTransaction then
+                    w.beginTransaction()
+                  schemaDatabases(name) = w
+                  catalog.createSchema(
+                    Catalog.TableSchema(Some(catalogName), name),
+                    Catalog.CreateMode.CREATE_IF_NOT_EXISTS
                   )
-                if building || inTransaction then
-                  w.beginTransaction()
-                schemaDatabases(name) = w
-                catalog.createSchema(
-                  Catalog.TableSchema(Some(catalogName), name),
-                  Catalog.CreateMode.CREATE_IF_NOT_EXISTS
-                )
-                w.tables.foreach(register)
-                w
-              }
+                  w.tables.foreach(register)
+                  w
+                }
             }
         }
       }
@@ -315,8 +324,8 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
   private def openSchemaDatabases(): Unit = schemaDatabaseRoot.foreach { root =>
     SourceIO
       .listFiles(root)
-      .map(_.toString.stripSuffix("/").split("/").last)
-      .filter(n => n.matches("[a-z0-9_]+") && isOtherSchema(n))
+      .map(p => SourceIO.fileName(p.toString.stripSuffix("/")))
+      .filter(n => schemaFolder(n).contains(n) && isOtherSchema(n))
       .foreach(schemaDatabase(_, create = false))
   }
 
@@ -2065,7 +2074,10 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
             )
         else
           tables.foreach(t => writer.dropTable(t))
-          warehouse.foreach(_.dropSchema(name))
+          if isOtherSchema(name) then
+            dropSchemaDatabase(name)
+          else
+            warehouse.foreach(_.dropSchema(name))
           schemas -= name.toLowerCase
       case a: AlterTable =>
         val key = tableKey(a.table.fullName)
@@ -2084,6 +2096,18 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
               "table, alter table, truncate, and create / drop schema)"
           )
   }
+
+  // Deletes the L-Store database of a schema under the `lstoreSchemas` folder, as dropping an
+  // Iceberg warehouse's schema deletes its folder
+  private def dropSchemaDatabase(name: String): Unit =
+    if building || inTransaction then
+      throw StatusCode
+        .NOT_IMPLEMENTED
+        .newException(s"Schema ${name} can't be dropped inside a build or a transaction block")
+    synchronized(schemaDatabases.remove(name.toLowerCase)).foreach { w =>
+      synchronized(openCatalogs.remove(w.catalog.id))
+      wvlet.uni.io.FileSystem.deleteRecursively(wvlet.uni.io.IOPath.parse(w.root))
+    }
 
   private def hasSchema(name: String): Boolean =
     schemas.contains(name.toLowerCase) || warehouse.exists(_.hasSchema(name)) ||
