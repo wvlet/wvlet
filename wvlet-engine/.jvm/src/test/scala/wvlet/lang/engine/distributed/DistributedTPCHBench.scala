@@ -35,7 +35,8 @@ import java.nio.file.Files
   *   - `WVLET_DIST_BENCH_COORDINATOR`: the coordinator's address for workers (default the local
   *     host name)
   *   - `WVLET_DIST_BENCH_REMOTE_COMMAND`: the command that starts `wvlet cluster worker` on ssh
-  *     hosts (space-separated)
+  *     hosts (space-separated); by default this JVM's classpath is copied to them at the same paths
+  *     and workers run on it
   *   - `WVLET_DIST_BENCH_SF`: the data's scale factor (default 1), which q11 depends on
   *   - `WVLET_DIST_BENCH_SLOTS`, `_TASKS`, `_BUCKETS`, `_RUNS`, `_QUERIES`: task slots per worker,
   *     tasks per stage, buckets, timed runs (default 2), and query names (default all)
@@ -58,6 +59,26 @@ class DistributedTPCHBench extends UniTest:
       .foreach(t => e.catalog.registerParquet(t, File(data, s"${t}.parquet").getAbsolutePath))
     e
 
+  /**
+    * Copy this JVM's classpath to every ssh host at the same paths (`rsync -R`), and start remote
+    * workers with this JVM's java on it
+    */
+  private def shipClasspath(workers: Seq[String]): Seq[String] =
+    val cp    = WorkerLauncher.LocalProcess.currentClasspath
+    val files = cp.split(File.pathSeparator).toSeq.filter(f => File(f).exists())
+    workers
+      .map(_.split('@').head)
+      .filter(_.startsWith("ssh:"))
+      .distinct
+      .foreach { w =>
+        val host = w.stripPrefix("ssh:")
+        val p = ProcessBuilder((Seq("rsync", "-aR") ++ files :+ s"${host}:/")*).inheritIO().start()
+        if p.waitFor() != 0 then
+          fail(s"rsync to ${host} failed")
+      }
+    val java = ProcessHandle.current().info().command().get()
+    Seq(java, "-Xmx40g", "-cp", cp, ClusterWorkerMain.getClass.getName.stripSuffix("$"))
+
   private def run(data: String): Unit =
     val slots   = env("SLOTS").map(_.toInt).getOrElse(Runtime.getRuntime.availableProcessors())
     val workers = env("WORKERS").getOrElse("local@127.0.0.1").split(',').toSeq.map(_.trim)
@@ -69,9 +90,7 @@ class DistributedTPCHBench extends UniTest:
       .withLeaseMillis(60_000)
     val runs        = env("RUNS").map(_.toInt).getOrElse(2)
     val coordinator = env("COORDINATOR").getOrElse(ClusterWorkerConfig.localHostName)
-    val remote      = env("REMOTE_COMMAND")
-      .map(_.split(' ').toSeq)
-      .getOrElse(Seq("wvlet", "cluster", "worker"))
+    val remote  = env("REMOTE_COMMAND").map(_.split(' ').toSeq).getOrElse(shipClasspath(workers))
     val token   = java.util.UUID.randomUUID().toString
     val outDir  = File("target/distributed-bench")
     val cluster = HttpCluster(engine(data), options, "0.0.0.0", 0, token)
