@@ -32,8 +32,9 @@ case class CommitChunk(from: Long, to: Long, segment: SegmentRef)
   * The part of a full root (format 3) beyond statistics: the state of every relation at the root's
   * seq, in segments. `files` holds each table's data file entries and removal rows, `relations` the
   * other relations but commits, and `commits` the commits in chunks by seq that later roots reuse.
-  * `timeMillis`, `revision`, and `retired` are what replay would have at the root's seq: the batch
-  * time, the newest protocol revision committed, and the bytes retired
+  * `timeMillis`, `revision`, `retired`, and `retiredFiles` are what replay would have at the root's
+  * seq: the batch time, the newest protocol revision committed, and the bytes and files retired (a
+  * root written before `retiredFiles` counts none)
   */
 case class RootState(
     timeMillis: Long,
@@ -41,7 +42,8 @@ case class RootState(
     retired: Long,
     relations: SegmentRef,
     files: Map[LogId, SegmentRef],
-    commits: Seq[CommitChunk]
+    commits: Seq[CommitChunk],
+    retiredFiles: Long = 0L
 ):
   /** Every segment the root names */
   def segments: Seq[SegmentRef] = Seq(relations) ++ files.values ++ commits.map(_.segment)
@@ -404,6 +406,7 @@ object CatalogSegments:
       timeMillis: Long,
       revision: Long,
       retired: Long,
+      retiredFiles: Long,
       database: LogStorage,
       pruning: RootPruning = RootPruning.none
   ): RootState =
@@ -469,7 +472,7 @@ object CatalogSegments:
         Seq(chunk(0L))
       else
         kept :+ chunk(fromSeq)
-    RootState(timeMillis, revision, retired, shared_, files.toMap, chunks)
+    RootState(timeMillis, revision, retired, shared_, files.toMap, chunks, retiredFiles)
 
   end build
 
@@ -562,13 +565,20 @@ object CatalogSegments:
       ),
       ArrayValue(
         s.commits.map(c => ArrayValue(Seq(LongValue(c.from), LongValue(c.to), refValue(c.segment))))
-      )
+      ),
+      LongValue(s.retiredFiles)
     )
   )
 
   def decode(v: LogValue): RootState =
-    fields(v, 6, "root state") match
-      case Seq(time, rev, retired, rels, ArrayValue(files), ArrayValue(chunks)) =>
+    val state =
+      v match
+        case ArrayValue(xs) if xs.size == 6 =>
+          ArrayValue(xs :+ LongValue(0L))
+        case other =>
+          other
+    fields(state, 7, "root state") match
+      case Seq(time, rev, retired, rels, ArrayValue(files), ArrayValue(chunks), retiredFiles) =>
         RootState(
           long(time),
           long(rev),
@@ -585,9 +595,12 @@ object CatalogSegments:
             fields(c, 3, "commit chunk") match
               case Seq(a, b, r) =>
                 CommitChunk(long(a), long(b), toRef(r))
-          )
+          ),
+          long(retiredFiles)
         )
       case _ =>
         bad("root state", v)
+
+  end decode
 
 end CatalogSegments

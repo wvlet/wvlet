@@ -112,7 +112,7 @@ class LogCatalog private (
       loaded.foreach { l =>
         state.adopt(r.seq, l.state.timeMillis) {
           CatalogSegments.restore(l, relations)
-          relations.restoreRetired(l.state.retired)
+          relations.restoreRetired(l.state.retired, l.state.retiredFiles)
           applier.restoreRevision(l.state.revision)
         }
       }
@@ -258,14 +258,15 @@ class LogCatalog private (
     * so automatic compaction after writes leaves it out
     */
   def compact(stateHash: Boolean = false): Option[CatalogRoot] = compactLock.synchronized:
-    val started                                 = System.currentTimeMillis()
-    val (seq, covered, time, revision, retired) = state.exclusive(
+    val started                                               = System.currentTimeMillis()
+    val (seq, covered, time, revision, retired, retiredFiles) = state.exclusive(
       (
         head,
         relations.inlineBytes,
         state.appliedTimeMillis,
         applier.protocolRevision,
-        relations.retiredBytes
+        relations.retiredBytes,
+        relations.retiredFiles
       )
     )
     if seq == 0 || seq > maxRootSeq || relations.root.exists(_.seq >= seq) then
@@ -281,6 +282,7 @@ class LogCatalog private (
         time,
         revision,
         retired,
+        retiredFiles,
         database,
         pruning
       )
@@ -321,7 +323,7 @@ class LogCatalog private (
     */
   def retiredBytes: Long = relations.retiredBytes
 
-  /** The data files retired or dropped by the batches this process applied */
+  /** The data files retired or dropped by the batches this catalog applied, replay included */
   def retiredFiles: Long = relations.retiredFiles
 
   /** The oldest retained versions of this branch */

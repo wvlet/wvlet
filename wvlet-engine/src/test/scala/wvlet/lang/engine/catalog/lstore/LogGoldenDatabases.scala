@@ -47,7 +47,8 @@ object LogGoldenDatabases:
     "format-1-marks-truncated",
     "format-1-retired-bytes-truncated",
     "iceberg-export-1",
-    "iceberg-export-2"
+    "iceberg-export-2",
+    "format-1-retired-files-truncated"
   )
 
   /** The folder of `spec/lstore/<release>` from the test's working folder */
@@ -430,16 +431,19 @@ object LogGoldenDatabases:
           val tables = f.tables.toSeq.sortBy(_._1).map((t, n) => s" ${t}=${n}").mkString
           // Records before retired_bytes describe none
           val retired =
-            Option.when(f.retiredBytes > 0)(s" retired_bytes=${f.retiredBytes}").mkString
+            Option.when(f.retiredBytes > 0)(s" retired_bytes=${f.retiredBytes}").mkString +
+              Option.when(f.retiredFiles > 0)(s" retired_files=${f.retiredFiles}").mkString
           out ++= s"  floor ${k} ${f.floor}${tables}${retired}\n"
         }
     // Older golden databases have statistics-only roots, and their descriptions no "full"
     w.catalog
       .root
       .foreach { r =>
+        // Roots before retired files were recorded count none, and describe none
         val full =
           if r.full.isDefined then
-            " full"
+            " full" +
+              r.full.filter(_.retiredFiles > 0).fold("")(f => s" retired_files=${f.retiredFiles}")
           else
             ""
         out ++= s"root ${r.seq} hash ${r.stateHash.getOrElse("none")}${full}\n"

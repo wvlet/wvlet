@@ -334,7 +334,6 @@ class LogWarehouse(
     onBranch = onBranch.onBranch(name)
     pinned = onBranch.appliedSeq
     retiredAtExpiry = None
-    retiredFilesAtExpiry = onBranch.retiredFiles
     listedAt.clear()
     touched = Set.empty
     before
@@ -806,11 +805,9 @@ class LogWarehouse(
 
   // ---- Retention ----
 
-  // The catalog's retired bytes at the last expiry pass: the one this warehouse ran, else the one
-  // the retention record names (read at the first check), so short-lived processes add up
-  private var retiredAtExpiry: Option[Long] = None
-  // Retired files are counted in memory only: those since the warehouse opened the branch
-  private var retiredFilesAtExpiry = opened.retiredFiles
+  // The catalog's retired bytes and files at the last expiry pass: the one this warehouse ran, else
+  // the one the retention record names (read at the first check), so short-lived processes add up
+  private var retiredAtExpiry: Option[(Long, Long)] = None
 
   /**
     * Expires versions and deletes their files when writes retired more than [[expiryBytes]] of data
@@ -821,22 +818,21 @@ class LogWarehouse(
     if inTransaction then
       None
     else
-      val since = synchronized(retiredAtExpiry).getOrElse {
-        val recorded = c.floor.retiredBytes
+      val (bytes, files) = synchronized(retiredAtExpiry).getOrElse {
+        // A catalog opened from a root written before retired files were recorded counts fewer
+        val f        = c.floor
+        val recorded = (f.retiredBytes.min(c.retiredBytes), f.retiredFiles.min(c.retiredFiles))
         synchronized {
           retiredAtExpiry = Some(recorded)
         }
         recorded
       }
-      val due = synchronized(
-        c.retiredBytes - since > expiryBytes || c.retiredFiles - retiredFilesAtExpiry > expiryFiles
-      )
+      val due = c.retiredBytes - bytes > expiryBytes || c.retiredFiles - files > expiryFiles
       if !due then
         None
       else
         synchronized {
-          retiredAtExpiry = Some(c.retiredBytes)
-          retiredFilesAtExpiry = c.retiredFiles
+          retiredAtExpiry = Some((c.retiredBytes, c.retiredFiles))
         }
         Some(c.expire())
 
@@ -851,8 +847,7 @@ class LogWarehouse(
         .newException("expire can't run inside a transaction block: call it after the block")
     val c = catalog
     synchronized {
-      retiredAtExpiry = Some(c.retiredBytes)
-      retiredFilesAtExpiry = c.retiredFiles
+      retiredAtExpiry = Some((c.retiredBytes, c.retiredFiles))
     }
     c.expire()
 
