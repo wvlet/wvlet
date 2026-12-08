@@ -1,0 +1,32 @@
+-- Unification in one step with the engine's connected-components operator (strategy L2-uf): every
+-- identifier follows the smallest leader of its component, the graph `cdp_unify_pass` reaches at
+-- its fixpoint. The operator labels a component by its smallest node, which is a leader only under
+-- the default key priority, so the label is replaced by the smallest leader. Every identifier is
+-- already its own follower in `unify_graph`, so none is left out.
+-- It records one pass whose `updated_count` is the edges it added to the extracted graph.
+flow cdp_unify_components(epoch: int) = {
+  stage prev = from cdp.main.unify_graph
+  stage components = from prev
+    | connected_components(follower, leader)
+  stage component_leaders = from prev as g
+    | join components as c on g.leader = c.node
+    | select c.component as component, g.leader as leader
+    | group by component
+    | agg leader.min as leader
+  stage next = from components as c
+    | join component_leaders as l on c.component = l.component
+    | select c.node as follower, l.leader as leader
+  stage added = from next
+    except {
+      from prev
+    }
+  stage added_count = from added
+    | agg _.count as updated_count
+  stage read_count = from prev
+    | agg _.count as edges
+  stage pass_row = from added_count
+    | cross join read_count
+    | select epoch as epoch, 1 as pass, updated_count, edges
+  stage publish_graph = from next save to cdp.main.unify_graph
+  stage record = from pass_row append to cdp.main.unify_passes
+}

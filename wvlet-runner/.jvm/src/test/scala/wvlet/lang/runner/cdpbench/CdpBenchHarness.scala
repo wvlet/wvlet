@@ -310,6 +310,17 @@ object CdpStrategy:
     Seq(call("cdp_unify_extract"), passes(cap), call("cdp_unify_lookup")) ++ unifyOutputs
 
   /**
+    * Unification of the whole graph with the connected-components operator: extract, one
+    * `connected_components` step, the identity map, and the job's other outputs
+    */
+  private val unifyComponents: Seq[CdpFlowCall] =
+    Seq(
+      call("cdp_unify_extract"),
+      call("cdp_unify_components", "epoch"),
+      call("cdp_unify_lookup")
+    ) ++ unifyOutputs
+
+  /**
     * Profiles and every behavior table rebuilt for every component, then every profile's activities
     */
   private val profilesFull = Seq(
@@ -432,9 +443,22 @@ object CdpStrategy:
     journeyScoped = true
   )
 
-  val baseline: CdpStrategy  = B
+  val baseline: CdpStrategy = B
+
+  /**
+    * `L0` with unification in one step: the engine's `connected_components` operator (union-find
+    * with `union_find_components` on) over the extracted graph, in place of passes to the fixpoint.
+    * Its outputs must equal `L0`'s after every epoch
+    */
+  val L2UF: CdpStrategy = L0.copy(
+    name = "L2-uf",
+    level = "L2",
+    description = "full recompute with unification by the connected-components operator",
+    identity = unifyComponents
+  )
+
   val reference: CdpStrategy = L0
-  val all: Seq[CdpStrategy]  = Seq(L0, L1, L1Retract, L1Lazy)
+  val all: Seq[CdpStrategy]  = Seq(L0, L1, L1Retract, L1Lazy, L2UF)
 
 end CdpStrategy
 
