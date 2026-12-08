@@ -779,31 +779,6 @@ VARIANT is an unknown type	types/variant/variant_casts.test	9	same values, other
 VARIANT is an unknown type	types/variant/variant_to_map_cast.test	50	rows differ	937998ea7a29	1
 VARIANT is an unknown type	types/variant/variant_to_map_cast.test	67	the engine accepts what must fail	f8e6517324c4	1
 VARIANT is an unknown type	variant/variant_comparator.test	175	rows differ	9c7389fe4d49	1
-a TIMESTAMP literal is a TIMESTAMPTZ	aggregate/aggregates/test_approx_quantile_timestamp_infinity.test	37	rows differ	1946e3346c81	1
-a TIMESTAMP literal is a TIMESTAMPTZ	aggregate/aggregates/test_quantile_timestamp_exact.test	10	rows differ	b8a13422b697	1
-a TIMESTAMP literal is a TIMESTAMPTZ	function/date/date_add.test	17	rows differ	bfd44ecf92db	1
-a TIMESTAMP literal is a TIMESTAMPTZ	function/date/test_date_trunc.test	118	rows differ	47940dd4fb73	1
-a TIMESTAMP literal is a TIMESTAMPTZ	function/date/test_date_trunc.test	174	rows differ	335019f8053e	1
-a TIMESTAMP literal is a TIMESTAMPTZ	function/date/test_date_trunc.test	179	rows differ	5e76dc09f54c	1
-a TIMESTAMP literal is a TIMESTAMPTZ	function/date/test_date_trunc.test	195	rows differ	6abb7fdee28e	1
-a TIMESTAMP literal is a TIMESTAMPTZ	function/date/test_date_trunc.test	200	rows differ	395e597f24d8	1
-a TIMESTAMP literal is a TIMESTAMPTZ	function/date/test_date_trunc.test	220	rows differ	b8bba305a677	1
-a TIMESTAMP literal is a TIMESTAMPTZ	function/date/test_date_trunc.test	225	rows differ	e0d987efa5c3	1
-a TIMESTAMP literal is a TIMESTAMPTZ	function/date/test_date_trunc.test	230	rows differ	21f10fc2a19f	1
-a TIMESTAMP literal is a TIMESTAMPTZ	function/generic/test_least_greatest.test	90	rows differ	b3f70a7a6482	1
-a TIMESTAMP literal is a TIMESTAMPTZ	function/generic/test_least_greatest.test	95	rows differ	1278811ea5b1	1
-a TIMESTAMP literal is a TIMESTAMPTZ	function/timestamp/date_trunc_fixed_overflow.test	14	rows differ	5592f6768616	1
-a TIMESTAMP literal is a TIMESTAMPTZ	function/timestamp/date_trunc_fixed_overflow.test	19	rows differ	9a9effec591a	1
-a TIMESTAMP literal is a TIMESTAMPTZ	types/interval/test_interval_addition.test	281	rows differ	8c92e07642c2	1
-a TIMESTAMP literal is a TIMESTAMPTZ	types/interval/test_interval_addition.test	286	rows differ	4e53391b93b8	1
-a TIMESTAMP literal is a TIMESTAMPTZ	types/interval/test_interval_addition.test	296	rows differ	aaea5f2f15bd	1
-a TIMESTAMP literal is a TIMESTAMPTZ	types/timestamp/test_infinite_time.test	141	rows differ	0e762d39ae99	1
-a TIMESTAMP literal is a TIMESTAMPTZ	types/timestamp/test_infinite_time.test	148	rows differ	c69b23a1b19a	1
-a TIMESTAMP literal is a TIMESTAMPTZ	types/timestamp/test_infinite_time.test	299	rows differ	2022115fbf79	1
-a TIMESTAMP literal is a TIMESTAMPTZ	types/timestamp/test_timestamp_ms.test	11	rows differ	a4fd7ebe481c	1
-a TIMESTAMP literal is a TIMESTAMPTZ	types/timestamp/timestamp_limits.test	5	rows differ	20272cbb8b43	1
-a TIMESTAMP literal is a TIMESTAMPTZ	types/timestamp/timestamp_limits.test	63	rows differ	ead4bb4663de	1
-a TIMESTAMP literal is a TIMESTAMPTZ	types/timestamp/timestamp_timezone_cast.test	6	rows differ	7416886e5639	1
 a cast of text to INTERVAL keeps the text	function/generic/hash_func.test	19	rows differ	6deb99494466	1
 a cast of text to INTERVAL keeps the text	types/interval/interval_colon_time_overflow.test	7	the engine accepts what must fail	8e2c053b2738	1
 a cast of text to INTERVAL keeps the text	types/interval/interval_constants.test	204	rows differ	c15970f48225	1
@@ -1413,8 +1388,8 @@ casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/dat
 casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/date_try_cast.test	99	rows differ	11480564d269	1
 casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/test_bc_dates.test	44	the engine accepts what must fail	7710fa51424b	1
 casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/test_date.test	96	the engine accepts what must fail	0bd7aa038138	1
-casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/timestamp/timestamp_limits.test	68	the engine accepts what must fail	9fa983b8c750	1
-casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/timestamp/timestamp_limits.test	73	the engine accepts what must fail	a7ddda54e3af	1
+casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/timestamp/timestamp_limits.test	68	the engine accepts what must fail	af9106dd31f3	1
+casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/timestamp/timestamp_limits.test	73	the engine accepts what must fail	467350a3478f	1
 casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/timestamp/timestamp_offset_boundaries.test	5	rows differ	6906a209f6b9	1
 casts to narrow and unsigned integers are not checked	cast/cast_error_location.test	48	the engine accepts what must fail	7c45fe9715d5	1
 casts to narrow and unsigned integers are not checked	cast/cast_error_location.test	6	the engine accepts what must fail	37908effb56c	1

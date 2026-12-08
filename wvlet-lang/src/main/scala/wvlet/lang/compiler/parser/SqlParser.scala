@@ -2916,7 +2916,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
         case SqlToken.TIME =>
           parseFunctionCallOrLiteral { (token, lit) =>
             GenericLiteral(
-              DataType.TimestampType(DataType.TimestampField.TIME, true),
+              DataType.TimestampType(DataType.TimestampField.TIME, withTimeZone = false),
               lit,
               spanFrom(token)
             )
@@ -2924,7 +2924,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
         case SqlToken.TIMESTAMP =>
           parseFunctionCallOrLiteral { (token, lit) =>
             GenericLiteral(
-              DataType.TimestampType(DataType.TimestampField.TIMESTAMP, true),
+              DataType.TimestampType(DataType.TimestampField.TIMESTAMP, withTimeZone = false),
               lit,
               spanFrom(token)
             )

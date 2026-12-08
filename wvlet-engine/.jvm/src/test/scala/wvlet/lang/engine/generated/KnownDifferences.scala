@@ -72,9 +72,6 @@ object KnownDifferences:
   /** SqlParser rejects `not not x` */
   def notOperandPrecedence(not: Int): Int = not + 1
 
-  /** SqlParser types `timestamp '...'` as a TIMESTAMP WITH TIME ZONE */
-  def timestampLiteral(v: String): String = s"cast('${v}' as timestamp)"
-
   /** SqlParser drops IGNORE NULLS inside the parentheses, where DuckDB reads it */
   val IgnoreNulls: String = " ignore nulls"
 
@@ -147,14 +144,6 @@ object KnownDifferences:
       """select t.a as g, count(*) as n from (values (1), (2)) as t(a) group by t.a having case when count(*) > 5 then 0 else t.a end > 1""",
       duckdb = "integer, integer: (2, 1)",
       engine = "error: Column not found: t.a"
-    ),
-    Entry(
-      "a timestamp literal is a timestamp",
-      "2026-11-29-wvlet-correctness-sql-timestamp-literal-type",
-      Sql,
-      """select timestamp '2024-02-29 12:00:00' as u""",
-      duckdb = "timestamp: (2024-02-29 12:00:00)",
-      engine = "timestamptz: (2024-02-29 12:00:00+00)"
     ),
     Entry(
       "NOT of NOT",

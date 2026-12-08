@@ -141,4 +141,22 @@ class EngineBoundExprSimplifierTest extends UniTest:
     }
   }
 
+  private val timestampLiteralQueries = Seq(
+    "select count(*) from lineitem where cast(l_shipdate as timestamp) in " +
+      "(timestamp '1996-01-02 00:00:00', timestamp '1996-01-03 12:00:00')",
+    "select count(*) from lineitem where l_shipdate < timestamp '1996-01-02 00:00:00'"
+  )
+
+  test("should filter the scan by a date column compared with SQL timestamp literals") {
+    timestampLiteralQueries.map(scanFilters(engine, _)) shouldBe
+      Seq(
+        Seq(Some("Compare(l_shipdate,Eq,1996-01-02)")),
+        Seq(Some("Compare(l_shipdate,Lt,1996-01-02)"))
+      )
+    timestampLiteralQueries.foreach { q =>
+      scanFilters(without(Optimization.UnwrapDateCasts), q) shouldBe Seq(None)
+      rows(engine, q) shouldBe rows(without(Optimization.UnwrapDateCasts), q)
+    }
+  }
+
 end EngineBoundExprSimplifierTest
