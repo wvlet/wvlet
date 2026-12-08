@@ -115,6 +115,24 @@ class IncrementalBuildTest extends UniTest:
     actionOf(build(dir, List("inc_counts")), "inc_counts") shouldBe Some("no data")
   }
 
+  test("rebuild a model whose table another build wrote since its own build") {
+    val dir = project(models)
+    build(dir)
+    // A table model of the same name keeps the table's incremental properties
+    IO.writeString(
+      IO.path(dir, "models.wv"),
+      models
+        .replace("materialized: 'incremental'", "materialized: 'table'")
+        .replace("group by name", "where id > 1\n  group by name")
+    )
+    build(dir, List("inc_counts"))
+    session(dir).rowCount("inc_counts") shouldBe Some(2L)
+    IO.writeString(IO.path(dir, "models.wv"), models)
+    actionOf(build(dir, List("inc_counts")), "inc_counts") shouldBe
+      Some("full (table changed since its build)")
+    actionOf(build(dir, List("inc_counts")), "inc_counts") shouldBe Some("no data")
+  }
+
   test("keep the data and the state of the previous build when a build fails") {
     val dir = project(models)
     build(dir)

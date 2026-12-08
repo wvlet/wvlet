@@ -1886,8 +1886,23 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
     if action != RefreshAction.NoData then
       saveStatement(s)
       val key = tableKey(s.targetName)
-      state.foreach(st => logOf(key).foreach(_.setProperties(key, st.properties)))
-    synchronized(refreshActions(model.targetName) = action)
+      for
+        st <- state
+        w  <- logOf(key)
+        t  <- w.tableState(key)
+      do
+        w.setProperties(key, st.withTable(tableVersionOf(t)).properties)
+    synchronized {
+      // A retried stage finds the state its failed attempt staged: keep that attempt's action
+      if !(action == RefreshAction.NoData && refreshActions.contains(model.targetName)) then
+        refreshActions(model.targetName) = action
+    }
+
+  private def tableVersionOf(t: LogWarehouse.TableState): String = IncrementalState.tableVersion(
+    t.tableId,
+    t.schemaVersion,
+    t.lastFileChange
+  )
 
   /**
     * The action a build takes for incremental `model`, whose query is `body`, and the state a full
@@ -1914,10 +1929,11 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
               acc.flatMap(states => sourceStateOf(name, db).map(states :+ (name, _)))
             }
           }
-        val recorded = db
-          .flatMap(_.tableState(key))
-          .flatMap(t => IncrementalState.fromProperties(t.properties))
-        val action =
+          // One table read under two names is one source
+          .map(_.distinctBy(_._2.name))
+        val table    = db.flatMap(_.tableState(key))
+        val recorded = table.flatMap(t => IncrementalState.fromProperties(t.properties))
+        val action   =
           recorded match
             case _ if fullRefresh =>
               RefreshAction.Full("--full-refresh")
@@ -1927,6 +1943,8 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
               RefreshAction.Full("new refresh rules")
             case Some(r) if r.fingerprint != model.fingerprint =>
               RefreshAction.Full("definition changed")
+            case Some(r) if !table.map(tableVersionOf).contains(r.table) =>
+              RefreshAction.Full("table changed since its build")
             case Some(r) =>
               read match
                 case Left(reason) =>

@@ -17,6 +17,7 @@
 - `base` is the transaction's read base, not its commit version: other commits may land during the build.
 - Each source records its table id, schema version, and version of its last file change (`TableChange.lastFileChangeSeq`, which property-only changes don't move). A source is unchanged when all three are equal.
 - A source that the same build wrote records the transaction's provisional version (`base + 1`) and, if the build created it, its provisional table id. Both equal the committed values unless another commit landed during the build, in which case the next build is `full`, never `no data`.
+- The state also records the model table's own id, schema version, and last file change after the build's write. A write by anything else (a `table` build of the same name, `append to`, `rewrite_files`) keeps the properties but moves these, so the next build is `full (table changed since its build)`.
 - The fingerprint hashes the model's generated build SQL, so formatting changes don't rebuild a model, but any change to its query, target, or the upstream relations it reads does.
 
 ## What can't be skipped

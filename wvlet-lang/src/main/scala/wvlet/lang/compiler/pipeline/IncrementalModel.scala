@@ -80,21 +80,28 @@ enum RefreshAction:
   *   The state of each source table the build read
   * @param refreshedAtMillis
   *   When the build ran, in epoch milliseconds
+  * @param table
+  *   The model's own table after the build's write, as `<table id>:<schema version>:<last file
+  *   change>`: any other write to the table since, which keeps these properties, makes it differ
   */
 case class IncrementalState(
     fingerprint: String,
     rules: Int,
     base: Long,
     sources: List[SourceState],
-    refreshedAtMillis: Long
+    refreshedAtMillis: Long,
+    table: String = ""
 ):
   def properties: Map[String, String] = Map(
     IncrementalState.FingerprintKey -> fingerprint,
     IncrementalState.RulesKey       -> rules.toString,
     IncrementalState.BaseKey        -> base.toString,
     IncrementalState.SourcesKey     -> sources.map(_.encoded).mkString(","),
-    IncrementalState.RefreshedAtKey -> refreshedAtMillis.toString
+    IncrementalState.RefreshedAtKey -> refreshedAtMillis.toString,
+    IncrementalState.TableKey       -> table
   )
+
+  def withTable(table: String): IncrementalState = copy(table = table)
 
 /**
   * The state of a source table at the version a build read it
@@ -125,6 +132,11 @@ object IncrementalState:
   val BaseKey: String        = "wvlet.incremental.base"
   val SourcesKey: String     = "wvlet.incremental.sources"
   val RefreshedAtKey: String = "wvlet.incremental.refreshed_at"
+  val TableKey: String       = "wvlet.incremental.table"
+
+  /** The encoded version of a table that [[IncrementalState.table]] records */
+  def tableVersion(tableId: String, schemaVersion: Int, lastFileChange: Long): String =
+    s"${tableId}:${schemaVersion}:${lastFileChange}"
 
   /** The state recorded in table properties, or None when they hold no complete state */
   def fromProperties(properties: Map[String, String]): Option[IncrementalState] =
@@ -134,12 +146,14 @@ object IncrementalState:
       base        <- properties.get(BaseKey).flatMap(_.toLongOption)
       encoded     <- properties.get(SourcesKey)
       sources     <- decodeSources(encoded)
+      table       <- properties.get(TableKey)
     yield IncrementalState(
       fingerprint,
       rules,
       base,
       sources,
-      properties.get(RefreshedAtKey).flatMap(_.toLongOption).getOrElse(0L)
+      properties.get(RefreshedAtKey).flatMap(_.toLongOption).getOrElse(0L),
+      table
     )
 
   private def decodeSources(encoded: String): Option[List[SourceState]] =

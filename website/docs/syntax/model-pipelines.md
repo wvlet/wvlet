@@ -89,7 +89,7 @@ Some models are rebuilt on every build, with the reason shown:
 - Models reading a table outside the model's own L-Store database, such as a table of another schema, or reading a file.
 - Models calling a function whose result changes between builds, such as `current_date` or `random()`.
 
-`wvlet build --full-refresh` rebuilds every selected incremental model, for example to recover after editing a built table by hand. `wvlet build --dry-run` prints each incremental model's action next to its SQL. A failed build commits nothing, so every model keeps its previous data and state, and running `wvlet build` again is always safe.
+A model whose table was written outside its builds, for example by `append to`, is rebuilt with `full (table changed since its build)`. `wvlet build --full-refresh` rebuilds every selected incremental model anyway. `wvlet build --dry-run` prints each incremental model's action next to its SQL. A failed build commits nothing, so every model keeps its previous data and state, and running `wvlet build` again is always safe.
 
 ## Building Models
 
