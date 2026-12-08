@@ -8,8 +8,8 @@ test can replay them. Pages carry their seq as content (deterministic output).
   switches, losses under each level, stale fetches, duplicate commits, memory overflow that
   moves the oldest page out, pages produced below the acked token). After each event: the
   response, and the whole state (attempts, the consumer's token and pages, marker, failure).
-- `replans`: pseudo-random reads, moves, and re-plans of a stage over 4 buckets and 3 consumers,
-  with whether each was accepted and the state after it.
+- `replans`: pseudo-random reads, moves, splits, and re-plans of a stage over 4 buckets from 2
+  producer tasks and 3 consumers, with whether each was accepted and the state after it.
 -/
 import WvletFormal.Exchange.Necessity
 import WvletFormal.Exchange.Replan
@@ -126,16 +126,27 @@ def scripted : List String :=
 
 open Replan in
 def opJson : Op → String
-  | .read b => jobj [("op", jstr "read"), ("bucket", jnat b)]
+  | .read b p => jobj [("op", jstr "read"), ("bucket", jnat b), ("producer", jnat p)]
   | .move b c => jobj [("op", jstr "move"), ("bucket", jnat b), ("consumer", jnat c)]
-  | .replan a => jobj [("op", jstr "replan"), ("assign", jnats a)]
+  | .split b p c =>
+    jobj [("op", jstr "split"), ("bucket", jnat b), ("producer", jnat p), ("consumer", jnat c)]
+  | .replan a => jobj [("op", jstr "replan"), ("assign", jarr (a.map jnats))]
+
+/-- A random assignment of 4 buckets (sometimes 3) from 2 producer tasks (sometimes 3) to 3
+consumers. -/
+def pickAssign (r : Nat) : List (List Nat) :=
+  let buckets := if (r / 512) % 4 = 0 then 3 else 4
+  let producers := if (r / 2048) % 5 = 0 then 3 else 2
+  (List.range buckets).map fun b =>
+    (List.range producers).map fun p => (r / (8 * (2 * b + p + 1))) % 3
 
 open Replan in
 def pickOp (r : Nat) : Op :=
-  match r % 8 with
-  | 0 | 1 | 2 => .read ((r / 8) % 5)
-  | 3 | 4 | 5 => .move ((r / 8) % 5) ((r / 64) % 3)
-  | _ => .replan ((List.range (if (r / 512) % 4 = 0 then 3 else 4)).map fun i => (r / (8 * (i + 1))) % 3)
+  match r % 10 with
+  | 0 | 1 | 2 | 3 => .read ((r / 16) % 5) ((r / 128) % 3)
+  | 4 | 5 => .move ((r / 16) % 5) ((r / 128) % 3)
+  | 6 | 7 => .split ((r / 16) % 5) ((r / 128) % 3) ((r / 512) % 3)
+  | _ => .replan (pickAssign r)
 
 open Replan in
 def replanTrace (seed : Nat) : String :=
@@ -145,12 +156,12 @@ def replanTrace (seed : Nat) : String :=
       let r' := lcg r
       let op := pickOp (r' / 65536)
       let (ok, st') := op.apply st
-      jobj [("op", opJson op), ("accepted", jbool ok), ("assign", jnats st'.assign),
-          ("reads", jarr (st'.reads.map fun (b, c) => jnats [b, c]))] :: go k r' st'
-  let init := [0, 1, 2, 0]
-  jobj [("init", jnats init), ("steps", jarr (go 12 seed ⟨init, []⟩))]
+      jobj [("op", opJson op), ("accepted", jbool ok), ("assign", jarr (st'.assign.map jnats)),
+          ("reads", jarr (st'.reads.map fun (b, p, c) => jnats [b, p, c]))] :: go k r' st'
+  let init := [[0, 0], [1, 1], [2, 2], [0, 0]]
+  jobj [("init", jarr (init.map jnats)), ("steps", jarr (go 14 seed ⟨init, []⟩))]
 
-def replans : List String := (List.range 30).map fun i => replanTrace (i * 104729 + 3)
+def replans : List String := (List.range 40).map fun i => replanTrace (i * 104729 + 3)
 
 def fixture : String :=
   "{\n" ++

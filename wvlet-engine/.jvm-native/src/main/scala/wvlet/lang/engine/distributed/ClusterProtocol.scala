@@ -28,8 +28,8 @@ final case class WorkerInfo(id: String, address: String)
   *   - `fragment`: the stage's encoded fragment; `locals`, the objects it refers to, when the
   *     worker runs in the coordinator's process ([[LocalObjects.none]] otherwise)
   *   - `tasks`: the stage's task count; `output`, how the task cuts its rows into buckets
-  *   - `inputs`: for each producer stage the task reads, the producer's task count and the buckets
-  *     this task reads
+  *   - `inputs`: for each producer stage the task reads, its (producer task, bucket) streams in read
+  *     order
   *   - `readers`: the consumers of each output bucket, so the attempt's buffer knows when a page is
   *     released
   *   - `pageRows` and `chunkRows`: page and scan-chunk sizes, fixed per query so that every attempt
@@ -41,7 +41,7 @@ final case class TaskLease(
     locals: LocalObjects,
     tasks: Int,
     output: ExchangePartitioning,
-    inputs: Map[Int, (Int, IndexedSeq[Int])],
+    inputs: Map[Int, IndexedSeq[(Int, Int)]],
     readers: IndexedSeq[Set[String]],
     durability: ExchangeDurability,
     pageRows: Int,

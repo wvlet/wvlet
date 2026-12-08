@@ -126,9 +126,14 @@ A task is *replayable* when every attempt over its fragment and splits produces 
 
 - The coordinator re-plans at natural barriers, when a join build, a final aggregation's input, or a sort's input finishes, using the committed statistics. Streaming stages above a barrier may already hold leases but have fetched nothing, since the barrier emits nothing before it finishes.
 - A rewrite changes only stages none of whose tasks has fetched a page; their leased attempts are cancelled and re-issued. Producer stages that already run keep their fragments and buckets, and the new plan reads those buckets.
-- A bucket some consumer has fetched a page of stays with that consumer. Buckets nobody has read may move: to an idle worker, coalesced with small ones, or split by producer task when a heavy hitter makes them hot (each consumer of the split reads the bucket from a subset of the producer tasks, and the other join side is copied to each).
+- A bucket some consumer has fetched a page of stays with that consumer. Buckets nobody has read may move: to an idle worker, coalesced with small ones, or split by producer task when it is hot (each consumer of the split reads the bucket from a subset of the producer tasks, and the other join side is copied to each).
+  - `BucketAssignment` is the coordinator's map from each (bucket, producer task) stream of a stage's hashed inputs to its consumer task, with the guarded `read`, `move`, `split`, and `replan` of the Lean model; a stream counts as read once a consumer task that reads it is leased. `BucketAssignment.fromBytes` packs buckets in order into tasks of about total bytes / max tasks, and splits a bucket larger than that by producer task.
+  - Only the probe side of a join may split (`Replanner.splitInput`): the input reached from the stage's root through filters, projections, unnests, and the left sides of inner, left, semi, anti, and cross joins whose right sides read only hashed and broadcast inputs. Each consumer of a split bucket reads those right sides' bucket whole. Aggregations, DISTINCT, windows, and set operations only move whole buckets.
 - Above a finished build, the switch between broadcast and partitioned joins, join order, and the final aggregation's partition count may change.
+  - `Replanner.broadcastSwitch`: a partitioned per-left-row join whose build stage turned out small reads that stage's buckets whole in every task, and its probe stage merges into the join's stage (it runs the probe fragment below the join, as many tasks as the probe stage had; the probe stage keeps no task). The build stage's output is read as it was written. The cutter marks such builds `broadcastCandidate` (estimated at most `adaptiveBroadcastRows`), so the coordinator can hold the probe and join stages until the build commits.
+- Statistics per committed producer task are rows and bytes per bucket (`StageOutputStats`), from `ExchangeBuffer`'s counters.
 - Each rule is an `Optimization` toggle with an A/B, as in the local engine.
+- Tests: `ReplannerTest` (coalescing, hot-bucket splits, the guards, and the broadcast switch on TPC-H q3), and `ExchangeConformanceTest` replays the model's re-planning walks against `BucketAssignment`.
 
 ## Scope of v1
 
@@ -139,6 +144,6 @@ A task is *replayable* when every attempt over its fragment and splits produces 
 
 ## Tests
 
-- The exchange protocol (pull, accept rule, tiers, durability levels, commits, bucket re-planning) has a Lean model; a change to it updates the model first (see [formal verification](formal-verification.md)).
+- The exchange protocol (pull, accept rule, tiers, durability levels, commits, bucket re-planning with hot-bucket splits by producer task) has a Lean model; a change to it updates the model first (see [formal verification](formal-verification.md)).
 - Conformance against DuckDB, the local engine's oracle: `LocalClusterConformanceTest` runs TPC-H (2 workers, every join partitioned, scans dealt in 1000-row chunks) and TPC-DS (4 workers, small joins broadcast, scans sliced by row group) with small pages in CI; multi-process workers on several machines come next.
 - Fault injection: kill a worker mid-stage, drop or duplicate a commit, restart the coordinator under `durable`; results stay unchanged. `LocalClusterTest` kills a worker running a replayable leaf task (the task runs again) and one running a consumer task (the query runs again).
