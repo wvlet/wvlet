@@ -186,7 +186,8 @@ enum Optimization(val name: String):
     * A comparison of a date cast to a timestamp with a timestamp literal (`l_shipdate <= date
     * '1998-12-01' - interval '90' day`, a timestamp as in DuckDB) compares the date with a date
     * literal: the same day at midnight, or the day rounded towards the side that keeps the result
-    * ([[BoundExprSimplifier.unwrapDateCompare]])
+    * ([[BoundExprSimplifier.unwrapDateCompare]]). An IN list of timestamps compares the date with
+    * their days, dropping values off midnight ([[BoundExprSimplifier.unwrapDateInList]])
     */
   case UnwrapDateCasts extends Optimization("unwrap_date_casts")
 

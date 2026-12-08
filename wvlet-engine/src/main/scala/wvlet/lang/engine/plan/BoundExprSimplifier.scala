@@ -31,8 +31,8 @@ import java.math.BigDecimal as JBigDecimal
   *     expression with literals compares the expression itself, with the literals converted to its
   *     type, when every literal converts exactly. With `round_unwrapped_literals`, a cast that only
   *     adds fraction digits also unwraps, with an inexact literal rounded ([[rounded]]).
-  *   - `unwrap_date_casts` ([[unwrapDateCompare]]): a date cast to a timestamp compared with a
-  *     timestamp literal compares the date with a date literal.
+  *   - `unwrap_date_casts` ([[unwrapDateCompare]], [[unwrapDateInList]]): a date cast to a
+  *     timestamp compared with timestamp literals compares the date with date literals.
   */
 object BoundExprSimplifier:
 
@@ -96,20 +96,6 @@ object BoundExprSimplifier:
     * with a literal off midnight stays cast
     */
   def unwrapDateCompare(op: CmpOp, l: VExpr, r: VExpr): Option[VExpr] =
-    def dateOf(op: CmpOp, micros: Long): Option[Int] =
-      val day      = Math.floorDiv(micros, ValueOps.MicrosPerDay)
-      val midnight = Math.floorMod(micros, ValueOps.MicrosPerDay) == 0
-      val d        =
-        op match
-          case _ if midnight =>
-            Some(day)
-          case CmpOp.Gt | CmpOp.Le =>
-            Some(day)
-          case CmpOp.Ge | CmpOp.Lt =>
-            Some(day + 1)
-          case _ =>
-            None
-      d.filter(x => x.isValidInt).map(_.toInt)
     (l, r) match
       case (CastExpr(x, PType.Timestamp, false), Const(v: Long, PType.Timestamp))
           if x.ptype == PType.Date =>
@@ -119,6 +105,44 @@ object BoundExprSimplifier:
         dateOf(op.flip, v).map(k => Compare(op, Const(k, PType.Date), x))
       case _ =>
         None
+
+  /**
+    * `cast(d as timestamp) [not] in (values)` for a date `d` as `d [not] in (days)`: a midnight
+    * value is its day, and a value off midnight equals no date, so it is dropped (`not in` is true
+    * for it, as for any value not in the list). A list left empty stays cast, since an empty
+    * [[InList]] is FALSE for a NULL `d` too
+    */
+  def unwrapDateInList(
+      target: VExpr,
+      values: Set[Any],
+      hasNull: Boolean,
+      negate: Boolean
+  ): Option[VExpr] =
+    target match
+      case CastExpr(x, PType.Timestamp, false)
+          if x.ptype == PType.Date && values.forall(_.isInstanceOf[Long]) =>
+        val days = values.flatMap(v => dateOf(CmpOp.Eq, v.asInstanceOf[Long]): Option[Any])
+        Option.when(days.nonEmpty)(InList(x, days, hasNull, negate))
+      case _ =>
+        None
+
+  /**
+    * The date a date `d` compares with for `d op micros` to equal `cast(d as timestamp) op micros`
+    */
+  private def dateOf(op: CmpOp, micros: Long): Option[Int] =
+    val day      = Math.floorDiv(micros, ValueOps.MicrosPerDay)
+    val midnight = Math.floorMod(micros, ValueOps.MicrosPerDay) == 0
+    val d        =
+      op match
+        case _ if midnight =>
+          Some(day)
+        case CmpOp.Gt | CmpOp.Le =>
+          Some(day)
+        case CmpOp.Ge | CmpOp.Lt =>
+          Some(day + 1)
+        case _ =>
+          None
+    d.filter(x => x.isValidInt).map(_.toInt)
 
   private def unwrapped(op: CmpOp, x: VExpr, t: PType, v: Any, round: Boolean): Option[Any] =
     narrowed(x.ptype, t, v).orElse(
