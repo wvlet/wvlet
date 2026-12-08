@@ -14,6 +14,8 @@
 package wvlet.lang.engine.catalog.lstore
 
 import wvlet.lang.api.StatusCode
+import wvlet.lang.lstore.LogBranch
+import wvlet.lang.lstore.LogBranches
 import wvlet.lang.lstore.LogStorage
 import wvlet.uni.json.JSON
 import wvlet.uni.json.JSON.JSONArray
@@ -24,6 +26,7 @@ import wvlet.uni.json.JSON.JSONString
 import wvlet.uni.json.JSON.JSONValue
 
 import java.nio.charset.StandardCharsets
+import scala.util.chaining.*
 
 /**
   * How long versions stay readable: every version committed within the last `days`, and at least
@@ -211,11 +214,14 @@ object RetentionRecord:
     current
 
   // The latest record by listing
-  private def listed(storage: LogStorage): (Long, RetentionRecord) =
-    storage
-      .list(folder, limit = Int.MaxValue)
-      .flatMap(p => numberOf(p).map(_ -> p))
-      .maxByOption(_._1) match
+  private def listed(storage: LogStorage): (Long, RetentionRecord) = latestOf(
+    storage,
+    storage.list(folder, limit = Int.MaxValue)
+  )
+
+  /** [[latest]] from `paths`, a listing of the records' folder */
+  def latestOf(storage: LogStorage, paths: Seq[String]): (Long, RetentionRecord) =
+    paths.flatMap(p => numberOf(p).map(_ -> p)).maxByOption(_._1) match
       case None =>
         (0L, RetentionRecord())
       case Some((n, p)) =>
@@ -232,11 +238,15 @@ object RetentionRecord:
     * that read a stale latest number could otherwise re-create a removed slot below the latest
     * record, and its floors would never be read
     */
-  def update(storage: LogStorage)(f: RetentionRecord => RetentionRecord): RetentionRecord =
+  def update(storage: LogStorage, known: Option[(Long, RetentionRecord)] = None)(
+      f: RetentionRecord => RetentionRecord
+  ): RetentionRecord =
     var written: Option[RetentionRecord] = None
+    var read                             = known
     while written.isEmpty do
-      val (n, current) = latest(storage)
-      val next         = current.merge(f(current))
+      val (n, current) = read.getOrElse(latest(storage))
+      read = None
+      val next = current.merge(f(current))
       // Another writer's equal bytes are an equal record, so finding them is success too
       if storage.putOwnIfAbsent(path(n + 1), next.encode) then
         written = Some(next)
@@ -529,7 +539,11 @@ object CatalogExpiry:
       .map(p => p.substring(0, p.lastIndexOf('/') + 1))
       .toSeq
       .distinct
-      .flatMap(folder => storage.list(folder, limit = Int.MaxValue))
+      .toIndexedSeq
+      .pipe(folders =>
+        LogCatalog.parallelCalls(folders.size)(i => storage.list(folders(i), limit = Int.MaxValue))
+      )
+      .flatten
       .toSet
 
   // Every file and partition set the log of branch `c` up to `head` references, by path. Commits
@@ -581,9 +595,23 @@ object CatalogExpiry:
       .toMap
 
   /** The branches of the database of `c`, `main` first, each caught up */
-  private[lstore] def branchesOf(c: LogCatalog): Seq[LogCatalog] =
-    val main = c.onBranch(wvlet.lang.lstore.LogBranches.Main)
-    main +: main.branches.map(b => main.onBranch(b.name))
+  private[lstore] def branchesOf(c: LogCatalog): Seq[LogCatalog] = branchesOf(c, c.branches)
+
+  /** The catalogs of `main` and of the branches in `listed`, a listing of the database's */
+  private[lstore] def branchesOf(c: LogCatalog, listed: Seq[LogBranch]): Seq[LogCatalog] =
+    val main = c.onBranch(LogBranches.Main)
+    main +: listed.map(b => main.onBranch(b.name))
+
+  /** Runs `a` and `b`, independent storage reads, at the same time */
+  private[lstore] def both[A, B](a: => A, b: => B): (A, B) =
+    val r =
+      LogCatalog.parallelCalls(2) {
+        case 0 =>
+          Left(a)
+        case _ =>
+          Right(b)
+      }
+    (r(0).left.toOption.get, r(1).toOption.get)
 
   /**
     * Advances the floors of every branch of the database of `c` by `policy` (the recorded one when
@@ -597,18 +625,23 @@ object CatalogExpiry:
       policy: Option[RetentionPolicy] = None,
       now: Long = System.currentTimeMillis()
   ): Expiry =
-    val e       = expireFiles(c, policy, now)
-    val batches = CatalogTruncation.truncate(c, RetentionRecord.latest(c.database)._2, now)
+    val (e, record) = expireFiles(c, policy, now)
+    val batches     = CatalogTruncation.truncate(c, record, now)
     e.copy(logBatches = batches, orphans = CatalogOrphans.remove(c, now))
 
-  private def expireFiles(c: LogCatalog, policy: Option[RetentionPolicy], now: Long): Expiry =
-    val storage = c.database
+  private def expireFiles(
+      c: LogCatalog,
+      policy: Option[RetentionPolicy],
+      now: Long
+  ): (Expiry, RetentionRecord) =
+    val storage          = c.database
+    val (listed, latest) = both(LogBranches.list(storage), RetentionRecord.latest(storage))
     // Each branch's version this pass covers; later commits keep all their files
-    val branches = branchesOf(c).map(b => b -> b.head)
-    val before   = RetentionRecord.latest(storage)._2
+    val branches = branchesOf(c, listed).map(b => b -> b.head)
+    val before   = latest._2
     // Record the floors before deleting, so no read starts below them
     val record =
-      RetentionRecord.update(storage) { current =>
+      RetentionRecord.update(storage, Some(latest)) { current =>
         val p = policy.getOrElse(current.policy)
         RetentionRecord(p, floorsOf(branches, p, current, now))
       }
@@ -645,7 +678,7 @@ object CatalogExpiry:
           TableExpiry(names.getOrElse(id, id.toString), expired, fs.size, fs.map(_.bytes).sum)
         )
       }
-    Expiry(now_.floor, tables, sets.size)
+    (Expiry(now_.floor, tables, sets.size), record)
 
   end expireFiles
 

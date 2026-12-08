@@ -61,8 +61,13 @@ object LogBranches:
     storage.read(metadataPath(name)).map(decode(name, _))
 
   /** Every branch but `main`, by name */
-  def list(storage: LogStorage): Seq[LogBranch] = storage
-    .list("branches/", limit = Int.MaxValue)
+  def list(storage: LogStorage): Seq[LogBranch] = listed(
+    storage,
+    storage.list("branches/", limit = Int.MaxValue)
+  )
+
+  /** [[list]] from `paths`, a listing of `branches/` */
+  def listed(storage: LogStorage, paths: Seq[String]): Seq[LogBranch] = paths
     .filter(_.endsWith("/branch.json"))
     .flatMap { p =>
       val name = p.stripPrefix("branches/").stripSuffix("/branch.json")

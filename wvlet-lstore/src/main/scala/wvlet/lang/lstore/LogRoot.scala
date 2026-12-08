@@ -108,16 +108,10 @@ object LogRootCodec:
   )
 
   /** The seqs of the roots in `storage`, from the latest */
-  def seqs(storage: LogStorage): Seq[Long] =
-    val found = Seq.newBuilder[Long]
-    var after = Option.empty[String]
-    var done  = false
-    while !done do
-      val page = storage.list("root/", after)
-      found ++= page.flatMap(LogStorage.rootSeqOf)
-      after = page.lastOption
-      done = page.isEmpty
-    found.result().sorted.reverse
+  def seqs(storage: LogStorage): Seq[Long] = seqsOf(storage.list("root/", limit = Int.MaxValue))
+
+  /** The seqs of the roots among `paths`, a listing of `root/`, from the latest */
+  def seqsOf(paths: Seq[String]): Seq[Long] = paths.flatMap(LogStorage.rootSeqOf).sorted.reverse
 
 end LogRootCodec
 
