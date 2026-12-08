@@ -60,6 +60,16 @@ Consumers pull pages from producers over plain HTTP (Trino-style long poll):
 - A consumer may switch to another attempt of a replayable task at any time (after a producer loss, or to a speculative attempt) and keeps its `next`.
 - Answers other than pages: *gone* when an acknowledged page was released (`none` level only; the query retries), *unknown attempt* when the attempt was lost (the consumer asks the coordinator for a live attempt or the committed output).
 - A consumer that finishes sends a final acknowledgement, which releases the producer's buffers under `none`.
+- Code (JVM): `WorkerServer` serves `GET /exchange/<query>/<stage>/<task>/<attempt>/<bucket>/<token>?consumer=<id>&maxBytes=<n>` from the worker's `AttemptOutput`s, and `POST …/<attempt>/done?consumer=<id>` is the final acknowledgement; `HttpPageTransport` is the client, and a worker it can't reach answers *unknown attempt*. Bodies are `ClusterWire` messages (a version, then the answer: pages as their checked bytes, *gone*, or *unknown attempt*).
+
+## Multi-process workers
+
+Workers in other processes use the same `ClusterCoordinator` and `ClusterWorker` as the in-process cluster; only the two interfaces go over HTTP (JDK server and client; no uni RPC).
+
+- `HttpCluster` serves `CoordinatorApi` as `POST /cluster/<call>` (`CoordinatorServer`); `HttpClusterWorker` calls it with `HttpCoordinatorClient` and serves its pages with `WorkerServer`. Every request carries the cluster's shared secret in `X-Wvlet-Cluster-Token`; a request without it gets 401.
+- `ClusterWire` encodes leases, locations, heartbeats, statistics, errors (status code and message), and fetch answers. Each message starts with `ClusterWire.Version`, and coordinator and workers run the same build, as for fragments. A lease's fragment is encoded with `LocalObjects.none`: a query with a stage that can't leave the coordinator's process (`ClusterPlan.processBound`) runs on the local engine (`QueryCluster.accepts`).
+- A worker spills an attempt's pages to its spool directory (`LocalExchangeSpool`) when consumers don't take them within `spillAfterMillis` of the buffer filling (`bufferBytes`); a fetch reads memory, then the spool, in seq order. The spool is deleted when the query ends.
+- Tests: `HttpClusterTest` runs TPC-H (3 workers, every join partitioned, a 1 KB buffer so most pages are served from spools) and TPC-DS (4 workers) against DuckDB through HTTP workers in the test JVM; `HttpClusterFaultTest` kills an HTTP worker running a leaf task (it runs again) and one running a consumer task (the query runs again); `ClusterWireTest` checks each message.
 
 ## Backpressure and spill
 

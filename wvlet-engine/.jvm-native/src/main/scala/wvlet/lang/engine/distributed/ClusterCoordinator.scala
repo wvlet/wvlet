@@ -144,6 +144,9 @@ trait QueryCluster:
     */
   def counters: Seq[(String, Long)] = Nil
 
+  /** Whether this cluster can run `plan`; the planner runs it on the local engine otherwise */
+  def accepts(plan: ClusterPlan): Boolean = true
+
 /**
   * The coordinator of a cluster (`design/distributed.md`): cuts each query into stages
   * ([[StageCutter]]) and queues every task of every stage at once, producers first. Workers lease

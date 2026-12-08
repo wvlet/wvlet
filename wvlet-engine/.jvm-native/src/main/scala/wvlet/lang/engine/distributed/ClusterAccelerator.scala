@@ -29,9 +29,9 @@ class ClusterAccelerator(cluster: QueryCluster) extends PlanAccelerator:
 
   override def recomputesSharedCTEs: Boolean = true
 
-  def accelerate(p: RuntimePlan, cpu: RuntimePlan => Operator): Option[Operator] = Some(
-    ClusterOp(cluster, cluster.prepare(p), p.schema)
-  )
+  def accelerate(p: RuntimePlan, cpu: RuntimePlan => Operator): Option[Operator] =
+    val plan = cluster.prepare(p)
+    Option.when(cluster.accepts(plan))(ClusterOp(cluster, plan, p.schema))
 
 /**
   * The rows of a distributed query, run on `cluster` when first read. The whole result is read
