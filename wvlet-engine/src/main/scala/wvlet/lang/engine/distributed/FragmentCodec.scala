@@ -13,10 +13,7 @@
  */
 package wvlet.lang.engine.distributed
 
-import wvlet.lang.api.StatusCode
 import wvlet.lang.engine.runtime.RuntimePlan
-
-import scala.collection.mutable
 
 /**
   * A [[RuntimePlan]] as bytes that another process of the same build decodes into a plan that runs
@@ -46,49 +43,3 @@ object FragmentCodec:
     r.plan()
 
 end FragmentCodec
-
-/**
-  * Objects a fragment refers to without holding them, as they can't leave their process: a fragment
-  * decoded in that process reads them back
-  */
-trait LocalObjects:
-  /** The reference to `o`, an object of kind `kind` */
-  def put(kind: String, o: Any): Int
-
-  /** The object of reference `id` */
-  def get(id: Int): Any
-
-object LocalObjects:
-  /** No local objects: encoding a fragment that needs one fails */
-  val none: LocalObjects =
-    new LocalObjects:
-      def put(kind: String, o: Any): Int =
-        throw StatusCode
-          .NOT_IMPLEMENTED
-          .newException(s"A plan fragment can't send ${kind} to another process")
-
-      def get(id: Int): Any =
-        throw StatusCode.UNEXPECTED_STATE.newException(s"No local object ${id}")
-
-  /** A table of the objects of one process, which records their kinds */
-  def table(): LocalTable = LocalTable()
-
-end LocalObjects
-
-/** Local objects held in a table, with the kinds put so far */
-class LocalTable extends LocalObjects:
-  private val objects = mutable.ArrayBuffer.empty[Any]
-  private val names   = mutable.Set.empty[String]
-
-  def put(kind: String, o: Any): Int = synchronized {
-    names += kind
-    objects += o
-    objects.size - 1
-  }
-
-  def get(id: Int): Any = synchronized(objects(id))
-
-  /** The kinds of the objects put so far */
-  def kinds: Set[String] = synchronized(names.toSet)
-
-end LocalTable

@@ -51,6 +51,7 @@ class FragmentCodecTest extends UniTest:
     ),
     InList(s, Set("a_x", "c"), hasNullValue = false, negate = true),
     LikeExpr(s, "a!_%", negate = false, escape = Some('!')),
+    LikeExpr(s, "\uD800%", negate = true),
     Coalesce(Seq(s, Const("none", PType.Str)), PType.Str),
     IsNullExpr(n, negate = true),
     CastExpr(n, PType.Decimal(10, 2)),
@@ -61,7 +62,11 @@ class FragmentCodecTest extends UniTest:
       "tuple_in",
       "key",
       false,
-      IndexedSeq(IndexedSeq(1L, "a_x"), IndexedSeq(2L, null))
+      IndexedSeq(
+        IndexedSeq(1L, "a_x"),
+        IndexedSeq(2L, null),
+        IndexedSeq(java.math.BigDecimal("1.50"), "x")
+      )
     ),
     RowFns("list_transform", Seq(l), PType.AnyT)(
       "list_lambda",

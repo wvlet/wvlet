@@ -30,7 +30,6 @@ import wvlet.uni.cloud.parquet.ParquetFilter
 
 import java.io.ByteArrayInputStream
 import java.io.DataInputStream
-import java.nio.charset.StandardCharsets
 
 /** Reads a plan fragment written by [[FragmentWriter]], see [[FragmentCodec]] */
 private[distributed] class FragmentReader(bytes: Array[Byte], locals: LocalObjects):
@@ -60,7 +59,13 @@ private[distributed] class FragmentReader(bytes: Array[Byte], locals: LocalObjec
     in.readFully(b)
     b
 
-  private def str(): String = String(blob(), StandardCharsets.UTF_8)
+  private def str(): String =
+    val chars = new Array[Char](int())
+    var i     = 0
+    while i < chars.length do
+      chars(i) = in.readChar()
+      i += 1
+    String(chars)
 
   private def seq[A](f: => A): IndexedSeq[A] = IndexedSeq.fill(int())(f)
 
@@ -76,8 +81,10 @@ private[distributed] class FragmentReader(bytes: Array[Byte], locals: LocalObjec
     int() match
       case T.TDecimal =>
         PType.Decimal(int(), int())
-      case i =>
+      case i if i >= 0 && i < T.simpleTypes.size =>
         T.simpleTypes(i)
+      case tag =>
+        throw StatusCode.UNEXPECTED_STATE.newException(s"Unknown type tag ${tag}")
 
   private def column(): Column = Column(ColumnId(int()), str(), ptype(), seq(str()).toList)
   private def columns(): IndexedSeq[Column] = seq(column())
@@ -104,8 +111,10 @@ private[distributed] class FragmentReader(bytes: Array[Byte], locals: LocalObjec
     int() match
       case T.Descriptor =>
         SourceDescriptor.open(descriptor())
-      case _ =>
+      case T.LocalSource =>
         local()
+      case tag =>
+        throw StatusCode.UNEXPECTED_STATE.newException(s"Unknown source tag ${tag}")
 
   private def descriptor(): SourceDescriptor =
     // By the ordinals of SourceDescriptor's cases
@@ -126,8 +135,10 @@ private[distributed] class FragmentReader(bytes: Array[Byte], locals: LocalObjec
         SourceDescriptor.Json(str(), str())
       case 2 =>
         SourceDescriptor.Csv(str(), str())
-      case _ =>
+      case 3 =>
         SourceDescriptor.Generated(str(), double(), str())
+      case tag =>
+        throw StatusCode.UNEXPECTED_STATE.newException(s"Unknown source descriptor tag ${tag}")
 
   private def filter(): ParquetFilter =
     int() match
@@ -141,8 +152,10 @@ private[distributed] class FragmentReader(bytes: Array[Byte], locals: LocalObjec
         ParquetFilter.And(filter(), filter())
       case T.FOr =>
         ParquetFilter.Or(filter(), filter())
-      case _ =>
+      case T.FLocal =>
         local()
+      case tag =>
+        throw StatusCode.UNEXPECTED_STATE.newException(s"Unknown filter tag ${tag}")
 
   private def filterValue(): Any =
     int() match
@@ -347,6 +360,8 @@ private[distributed] class FragmentReader(bytes: Array[Byte], locals: LocalObjec
         seq(param()).toList
       case T.PIndexed =>
         seq(param())
+      case T.PValue =>
+        value()
       case tag =>
         throw StatusCode.UNEXPECTED_STATE.newException(s"Unknown registry parameter tag ${tag}")
 

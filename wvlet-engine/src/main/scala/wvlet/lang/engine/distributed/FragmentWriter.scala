@@ -26,105 +26,6 @@ import wvlet.uni.cloud.parquet.ParquetFilter
 
 import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
-import java.nio.charset.StandardCharsets
-
-/** Tags of the kinds of values a fragment holds, shared by its writer and reader */
-private[distributed] object FragmentTags:
-  // Plan nodes, in the order of RuntimePlan's cases
-  final val Scan        = 0
-  final val Values      = 1
-  final val Filter      = 2
-  final val Project     = 3
-  final val Sort        = 4
-  final val Limit       = 5
-  final val Aggregate   = 6
-  final val Join        = 7
-  final val AsOfJoin    = 8
-  final val InnerJoins  = 9
-  final val Union       = 10
-  final val SetOp       = 11
-  final val Distinct    = 12
-  final val Sample      = 13
-  final val Components  = 14
-  final val Window      = 15
-  final val Unnest      = 16
-  final val CTERef      = 17
-  final val LocalSource = 0
-  final val Descriptor  = 1
-
-  // Expressions
-  final val ColRef             = 0
-  final val Const              = 1
-  final val CastExpr           = 2
-  final val Arith              = 3
-  final val Negate             = 4
-  final val Compare            = 5
-  final val NullSafeDistinct   = 6
-  final val AndExpr            = 7
-  final val OrExpr             = 8
-  final val NotExpr            = 9
-  final val IsNullExpr         = 10
-  final val InList             = 11
-  final val InExprs            = 12
-  final val Materialized       = 13
-  final val CaseWhen           = 14
-  final val Coalesce           = 15
-  final val LikeExpr           = 16
-  final val RowFn              = 17
-  final val FusedDecimalMul    = 18
-  final val PerDictEntry       = 19
-  final val PerSharedDictEntry = 20
-  final val SharedRef          = 21
-  final val LocalExpr          = 22
-
-  // Function references
-  final val Opaque = 0
-  final val Scalar = 1
-  final val Named  = 2
-
-  // Registry parameters
-  final val PNull     = 0
-  final val PString   = 1
-  final val PInt      = 2
-  final val PLong     = 3
-  final val PDouble   = 4
-  final val PBool     = 5
-  final val PTypeOf   = 6
-  final val PInterval = 7
-  final val PExpr     = 8
-  final val PList     = 9
-  final val PIndexed  = 10
-
-  // Parquet filters
-  final val FCompare   = 0
-  final val FIsNull    = 1
-  final val FIsNotNull = 2
-  final val FAnd       = 3
-  final val FOr        = 4
-  final val FLocal     = 5
-  final val VValue     = 0
-  final val VDate      = 1
-  final val VInstant   = 2
-
-  // Types
-  final val TDecimal = 100
-
-  /** The types without parameters, by tag */
-  val simpleTypes: IndexedSeq[PType] = IndexedSeq(
-    PType.Bool,
-    PType.Int32,
-    PType.Int64,
-    PType.Float64,
-    PType.Str,
-    PType.Date,
-    PType.Timestamp,
-    PType.TimestampTz,
-    PType.IntervalT,
-    PType.Null,
-    PType.AnyT
-  )
-
-end FragmentTags
 
 /** Writes a plan fragment, see [[FragmentCodec]] */
 private[distributed] class FragmentWriter(locals: LocalObjects):
@@ -149,7 +50,10 @@ private[distributed] class FragmentWriter(locals: LocalObjects):
     int(b.length)
     out.write(b)
 
-  private def str(s: String): Unit = blob(s.getBytes(StandardCharsets.UTF_8))
+  // UTF-16 chars, so that any String reads back exactly
+  private def str(s: String): Unit =
+    int(s.length)
+    out.writeChars(s)
 
   private def seq[A](xs: Iterable[A])(f: A => Unit): Unit =
     int(xs.size)
@@ -182,13 +86,23 @@ private[distributed] class FragmentWriter(locals: LocalObjects):
   private def columns(cs: Iterable[Column]): Unit = seq(cs)(column)
 
   /** A value of any engine type, as an `AnyT` vector holds it */
-  private def value(v: Any): Unit = blob(SpillValues.encode(1, _ => v))
+  private def value(v: Any): Unit = blob(encodable(SpillValues.encode(1, _ => v)))
+
+  // A value the vector codecs can't write is a user-visible error, not a crash
+  private def encodable[A](f: => A): A =
+    try
+      f
+    catch
+      case e: IllegalArgumentException =>
+        throw StatusCode
+          .NOT_IMPLEMENTED
+          .newException(s"A plan fragment can't hold: ${e.getMessage}", e)
 
   /** Rows with the types of their vectors */
   private def batch(b: Batch): Unit =
     seq(b.columns.toSeq)(v => ptype(v.ptype))
     int(b.size)
-    blob(SpillBlocks.encode(b))
+    blob(encodable(SpillBlocks.encode(b)))
 
   private def bexpr(b: BExpr): Unit             = expr(b.expr)
   private def bexprs(bs: Iterable[BExpr]): Unit = seq(bs)(bexpr)
@@ -472,7 +386,7 @@ private[distributed] class FragmentWriter(locals: LocalObjects):
         expr(child)
         val vs = values.toIndexedSeq
         int(vs.size)
-        blob(SpillValues.encode(vs.size, vs))
+        blob(encodable(SpillValues.encode(vs.size, vs)))
         bool(hasNullValue)
         bool(negate)
         bool(substringRegions)
@@ -592,8 +506,8 @@ private[distributed] class FragmentWriter(locals: LocalObjects):
         int(T.PIndexed)
         seq(xs)(param)
       case other =>
-        throw StatusCode
-          .NOT_IMPLEMENTED
-          .newException(s"Unknown registry parameter in a plan fragment: ${other.getClass.getName}")
+        // A constant of a tuple IN row: a decimal, a map, ...
+        int(T.PValue)
+        value(other)
 
 end FragmentWriter
