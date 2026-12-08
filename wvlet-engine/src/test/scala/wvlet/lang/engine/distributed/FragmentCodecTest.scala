@@ -146,6 +146,22 @@ class FragmentCodecTest extends UniTest:
         fail(s"Not a scan: ${other}")
   }
 
+  test("should decode an exchange input as a placeholder for the task's buckets") {
+    val input   = ExchangeInput(3, ExchangeMode.Hash, IndexedSeq(PType.Int64, PType.Decimal(12, 2)))
+    val columns = IndexedSeq(col(5, "k", PType.Int64), col(6, "v", PType.Decimal(12, 2)))
+    FragmentCodec.decode(FragmentCodec.encode(RuntimePlan.Scan(input, columns))) match
+      case RuntimePlan.Scan(e: ExchangeInput, cols, None, None) =>
+        e.stage shouldBe 3
+        e.mode shouldBe ExchangeMode.Hash
+        e.schema shouldBe input.schema
+        cols shouldBe columns
+        intercept[WvletLangException] {
+          e.scan(wvlet.lang.engine.catalog.ScanSpec())
+        }
+      case other =>
+        fail(s"Not an exchange input: ${other}")
+  }
+
   test("should refer to objects that stay in this process only within it") {
     val mem  = MemTable("m", Schema(IndexedSeq(Field("x", PType.Int64))), Nil)
     val scan = RuntimePlan.Scan(mem, IndexedSeq(col(0, "x", PType.Int64)))

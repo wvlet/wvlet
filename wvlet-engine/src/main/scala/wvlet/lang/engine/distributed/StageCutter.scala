@@ -1,0 +1,524 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.engine.distributed
+
+import wvlet.lang.api.StatusCode
+
+import wvlet.lang.engine.exec.Aggregates
+import wvlet.lang.engine.exec.JoinKind
+import wvlet.lang.engine.expr.*
+import wvlet.lang.engine.plan.Optimization
+import wvlet.lang.engine.plan.OptimizerOptions
+import wvlet.lang.engine.runtime.*
+import wvlet.lang.engine.runtime.RuntimePlan.*
+import wvlet.lang.engine.vector.PType
+
+import scala.collection.mutable
+
+/**
+  * How [[StageCutter]] cuts plans: `tasks` tasks per stage that reads scans or hashed inputs,
+  * `buckets` hash buckets per exchange (a power of two, at least `tasks`), and the optional
+  * choices, each an [[wvlet.lang.engine.plan.Optimization]] toggle of the coordinator's engine
+  */
+final case class CutOptions(
+    tasks: Int = 4,
+    buckets: Int = 16,
+    broadcastJoins: Boolean = true,
+    broadcastRows: Double = 100_000,
+    partialAggregation: Boolean = true,
+    partialLimits: Boolean = true
+):
+  require(tasks > 0, s"tasks must be positive: ${tasks}")
+
+  /** The hash buckets of an exchange: a power of two, at least [[tasks]] */
+  def hashBuckets: Int =
+    val n = math.max(buckets, tasks)
+    Integer.highestOneBit(n - 1) << 1 match
+      case b if b >= n =>
+        b
+      case _ =>
+        n
+
+  def withTasks(n: Int): CutOptions                  = copy(tasks = n)
+  def withBuckets(n: Int): CutOptions                = copy(buckets = n)
+  def withBroadcastJoins(b: Boolean): CutOptions     = copy(broadcastJoins = b)
+  def withBroadcastRows(rows: Double): CutOptions    = copy(broadcastRows = rows)
+  def withPartialAggregation(b: Boolean): CutOptions = copy(partialAggregation = b)
+  def withPartialLimits(b: Boolean): CutOptions      = copy(partialLimits = b)
+
+end CutOptions
+
+object CutOptions:
+  /** The cut choices of an engine's optimizer toggles, with the default task and bucket counts */
+  def of(o: OptimizerOptions): CutOptions = CutOptions(
+    broadcastJoins = o.isEnabled(Optimization.DistributedBroadcastJoins),
+    partialAggregation = o.isEnabled(Optimization.DistributedPartialAggregation),
+    partialLimits = o.isEnabled(Optimization.DistributedPartialLimits)
+  )
+
+/**
+  * Cuts a runtime plan into the stages of a distributed query at exchange points
+  * (`design/distributed.md`, Plan fragments):
+  *
+  *   - Rows are hashed by key below aggregations, DISTINCT, partitioned windows, set operations,
+  *     and hash and ASOF joins, so that a task sees every row of its keys. With
+  *     `partialAggregation`, an aggregation of decomposable calls (count, sum, min, max, ...) and a
+  *     DISTINCT first run in the producer tasks.
+  *   - A join whose output is per left row (inner, left, semi, anti, cross) broadcasts its right
+  *     input when it is estimated small (`broadcastJoins`), and the left input stays in its stage.
+  *   - Sorts, limits, samples, windows without a common partition key, aggregations without keys,
+  *     graph operators, and other joins gather their input into one task; with `partialLimits`, a
+  *     limit and a top-N also run in the producer tasks first.
+  *
+  * Shared CTEs are read as their bodies, inlined per reader. A stage's leaves are scans, which a
+  * task reads a slice of, VALUES, which task 0 reads, and [[ExchangeInput]]s.
+  */
+class StageCutter(options: CutOptions):
+  // Where the rows of a fragment are, which decides how a stage reads it
+  private enum Dist:
+    // Spread over the stage's tasks: valid in a stage of any task count
+    case Spread
+    // All in task 0, the other tasks reading none: valid in a stage of any task count
+    case Task0
+    // Valid only in a stage of one task: an aggregation without keys emits a row over no rows
+    case Single
+
+  private val stages = mutable.ArrayBuffer.empty[QueryStage]
+  private var nextId = 0
+
+  /** The stages of `plan` */
+  def cut(plan: RuntimePlan): StagePlan =
+    val inlined = inlineCTEs(plan)
+    nextId = maxColumnId(inlined) + 1
+    val (fragment, dist) = cutNode(inlined)
+    close(fragment, dist, ExchangePartitioning.Gather)
+    StagePlan(stages.toIndexedSeq)
+
+  private def newColumn(name: String, ptype: PType): Column =
+    val c = Column(ColumnId(nextId), name, ptype)
+    nextId += 1
+    c
+
+  private def cutNode(p: RuntimePlan): (RuntimePlan, Dist) =
+    p match
+      case s: Scan =>
+        (s, Dist.Spread)
+      case v: Values =>
+        (v, Dist.Task0)
+      case CTERef(cte, _) =>
+        // Inlined by cut()
+        throw StatusCode.UNEXPECTED_STATE.newException(s"A shared CTE read is left: ${cte.name}")
+      case f: Filter =>
+        val (c, d) = cutNode(f.child)
+        (f.copy(child = c), d)
+      case x: Project =>
+        val (c, d) = cutNode(x.child)
+        (x.copy(child = c), d)
+      case u: Unnest =>
+        val (c, d) = cutNode(u.child)
+        (u.copy(child = c), d)
+      case s: Sort =>
+        val (c, d) = cutNode(s.child)
+        if d == Dist.Spread then
+          val below =
+            s.limit match
+              case Some(_) if options.partialLimits =>
+                s.copy(child = c)
+              case _ =>
+                c
+          (s.copy(child = gather(below, d)), Dist.Task0)
+        else
+          (s.copy(child = c), d)
+      case l: Limit =>
+        val (c, d) = cutNode(l.child)
+        if d == Dist.Spread then
+          val below =
+            if options.partialLimits && l.limit <= Long.MaxValue - l.offset then
+              Limit(c, l.limit + l.offset, 0)
+            else
+              c
+          (l.copy(child = gather(below, d)), Dist.Task0)
+        else
+          (l.copy(child = c), d)
+      case s: Sample =>
+        allInOne(s)
+      case a: Aggregate if a.keys.isEmpty =>
+        val (c, d) = cutNode(a.child)
+        if d == Dist.Spread then
+          partialAggregate(a, c, d)
+            .map(_ -> Dist.Single)
+            .getOrElse((a.copy(child = gather(c, d)), Dist.Single))
+        else
+          (a.copy(child = c), Dist.Single)
+      case a: Aggregate =>
+        val (c, d) = cutNode(a.child)
+        if d == Dist.Spread then
+          partialAggregate(a, c, d)
+            .map(_ -> Dist.Spread)
+            .getOrElse((a.copy(child = hash(c, d, a.keys)), Dist.Spread))
+        else
+          (a.copy(child = c), d)
+      case x: Distinct =>
+        val (c, d) = cutNode(x.child)
+        if d == Dist.Spread then
+          val below =
+            if options.partialAggregation then
+              Distinct(c)
+            else
+              c
+          (Distinct(hash(below, d, refs(c.output))), Dist.Spread)
+        else
+          (Distinct(c), d)
+      case w: Window =>
+        val common = w
+          .calls
+          .map(_.partitionBy.toSet)
+          .reduceOption(_ intersect _)
+          .getOrElse(Set.empty)
+        val keys   = w.calls.head.partitionBy.filter(common.contains).toIndexedSeq
+        val (c, d) = cutNode(w.child)
+        if d != Dist.Spread then
+          (w.copy(child = c), d)
+        else if keys.isEmpty then
+          (w.copy(child = gather(c, d)), Dist.Task0)
+        else
+          (w.copy(child = hash(c, d, keys)), Dist.Spread)
+      case s: SetOp =>
+        val (l, ld) = cutNode(s.left)
+        val (r, rd) = cutNode(s.right)
+        if ld != Dist.Spread && rd != Dist.Spread then
+          (s.copy(left = l, right = r), worse(ld, rd))
+        else if l.output.map(_.ptype) == r.output.map(_.ptype) then
+          (
+            s.copy(left = hash(l, ld, refs(l.output)), right = hash(r, rd, refs(r.output))),
+            Dist.Spread
+          )
+        else
+          (s.copy(left = gather(l, ld), right = gather(r, rd)), Dist.Task0)
+      case j: Join =>
+        cutJoin(j)
+      case j: AsOfJoin =>
+        val (l, ld) = cutNode(j.left)
+        val (r, rd) = cutNode(j.right)
+        if ld != Dist.Spread && rd != Dist.Spread then
+          (j.copy(left = l, right = r), worse(ld, rd))
+        else if j.leftKeys.nonEmpty && sameTypes(j.leftKeys, j.rightKeys) then
+          (j.copy(left = hash(l, ld, j.leftKeys), right = hash(r, rd, j.rightKeys)), Dist.Spread)
+        else if perLeftRow(j.kind) && ld != Dist.Single then
+          (j.copy(left = l, right = broadcast(r, rd)), ld)
+        else
+          (j.copy(left = gather(l, ld), right = gather(r, rd)), Dist.Task0)
+      case u: Union =>
+        val cs = u.inputs.map(cutNode)
+        if cs.exists(_._2 == Dist.Spread) then
+          // An input valid only in one task becomes task 0's rows
+          val inputs = cs.map { (c, d) =>
+            if d == Dist.Single then
+              gather(c, d)
+            else
+              c
+          }
+          (u.copy(inputs = inputs), Dist.Spread)
+        else
+          (u.copy(inputs = cs.map(_._1)), cs.map(_._2).reduce(worse))
+      case j: InnerJoins =>
+        val cs = j.inputs.map(cutNode)
+        (
+          j.copy(inputs = cs.map((c, d) => gatherIfSpread(c, d))),
+          cs.map((_, d) =>
+              if d == Dist.Spread then
+                Dist.Task0
+              else
+                d
+            )
+            .fold(Dist.Task0)(worse)
+        )
+      case c: Components =>
+        allInOne(c)
+      case r: Reach =>
+        allInOne(r)
+
+  private def cutJoin(j: Join): (RuntimePlan, Dist) =
+    val (l, ld) = cutNode(j.left)
+    val (r, rd) = cutNode(j.right)
+    val keyed   = j.leftKeys.nonEmpty
+    if ld != Dist.Spread && rd != Dist.Spread then
+      (j.copy(left = l, right = r), worse(ld, rd))
+    else if perLeftRow(j.kind) && ld != Dist.Single &&
+      (!keyed || options.broadcastJoins && Stats.rows(j.right) <= options.broadcastRows)
+    then
+      // Each left row meets every right row in the task that reads it
+      (j.copy(left = l, right = broadcast(r, rd)), ld)
+    else if keyed && sameTypes(j.leftKeys, j.rightKeys) then
+      (j.copy(left = hash(l, ld, j.leftKeys), right = hash(r, rd, j.rightKeys)), Dist.Spread)
+    else
+      (j.copy(left = gather(l, ld), right = gather(r, rd)), Dist.Task0)
+
+  // A node whose input must be in one task, and whose output is as its input's
+  private def allInOne(p: RuntimePlan): (RuntimePlan, Dist) =
+    val (c, d) = cutNode(p.children.head)
+    (
+      p.withChildren(Seq(gatherIfSpread(c, d))),
+      if d == Dist.Single then
+        d
+      else
+        Dist.Task0
+    )
+
+  private def gatherIfSpread(c: RuntimePlan, d: Dist): RuntimePlan =
+    if d == Dist.Spread then
+      gather(c, d)
+    else
+      c
+
+  /**
+    * An aggregation `a` over `c` (its child cut) as calls in the producer tasks and calls merging
+    * their results in the consumer, if partial aggregation is on and every call decomposes. An avg
+    * is a sum and a count, divided above the merge
+    */
+  private def partialAggregate(a: Aggregate, c: RuntimePlan, d: Dist): Option[RuntimePlan] =
+    val pieces = a.calls.map(pieceOf)
+    Option.when(options.partialAggregation && pieces.forall(_.nonEmpty)) {
+      val ps       = pieces.map(_.get)
+      val k        = a.keys.size
+      val keyCols  = a.keys.indices.map(i => newColumn(s"k${i}", a.keys(i).ptype))
+      val partials = ps.flatMap(_.partial)
+      val partCols = partials.indices.map(i => newColumn(s"p${i}", partials(i).ptype))
+      val partial  = Aggregate(c, a.keys, partials, keyCols ++ partCols)
+      val input    =
+        if a.keys.isEmpty then
+          gather(partial, d)
+        else
+          hash(partial, d, refs(keyCols))
+      val mergeCalls = ps
+        .flatMap(_.merge)
+        .zip(partCols)
+        .map { case ((fn, ptype), col) =>
+          AggregateCall(fn, Seq(BExpr.ref(col)), false, None, ptype)
+        }
+      if ps.forall(_.finish.isEmpty) then
+        Aggregate(input, refs(keyCols), mergeCalls, a.columns)
+      else
+        val mergedCols = mergeCalls.indices.map(i => newColumn(s"m${i}", mergeCalls(i).ptype))
+        val keyOut     = a.columns.take(k)
+        val merged     = Aggregate(input, refs(keyCols), mergeCalls, keyOut ++ mergedCols)
+        val starts     = ps.scanLeft(0)(_ + _.merge.size)
+        val exprs      = ps
+          .indices
+          .map { i =>
+            val cols = mergedCols.slice(starts(i), starts(i + 1)).map(BExpr.ref(_).expr)
+            BExpr(ps(i).finish.map(_(cols)).getOrElse(cols.head))
+          }
+        Project(merged, refs(keyOut) ++ exprs, a.columns)
+    }
+
+  end partialAggregate
+
+  /**
+    * A call as partial calls in the producer tasks, the aggregates (with their types) that merge
+    * each partial result in the consumer, and how to finish the call from the merged values
+    */
+  private case class Piece(
+      partial: Seq[AggregateCall],
+      merge: Seq[(String, PType)],
+      finish: Option[Seq[VExpr] => VExpr]
+  )
+
+  private def pieceOf(c: AggregateCall): Option[Piece] =
+    def same(fn: String) = Some(Piece(Seq(c), Seq(fn -> c.ptype), None))
+    if c.distinct || c.order.nonEmpty then
+      None
+    else
+      c.name.toLowerCase match
+        case "count" | "count_star" | "count_if" | "countif" | "sum" | "sum_if" =>
+          same("sum")
+        case n @ ("min" | "max" | "bool_and" | "bool_or" | "any_value") =>
+          same(n)
+        case "every" =>
+          same("bool_and")
+        case "avg" | "mean"
+            if c.ptype == PType.Float64 && c.args.size == 1 &&
+              c.args.head.ptype != PType.IntervalT =>
+          val sumType = Aggregates.resultType("sum", Seq(c.args.head.ptype))
+          Some(
+            Piece(
+              Seq(
+                c.copy(name = "sum", ptype = sumType),
+                c.copy(name = "count", ptype = PType.Int64)
+              ),
+              Seq("sum" -> sumType, "sum" -> PType.Int64),
+              Some(xs =>
+                Arith(
+                  ArithOp.Div,
+                  CastExpr(xs(0), PType.Float64),
+                  CastExpr(xs(1), PType.Float64),
+                  PType.Float64
+                )
+              )
+            )
+          )
+        case _ =>
+          None
+    end if
+
+  end pieceOf
+
+  private def perLeftRow(kind: JoinKind): Boolean =
+    kind match
+      case JoinKind.Inner | JoinKind.Left | JoinKind.Semi | JoinKind.Anti | JoinKind.Cross =>
+        true
+      case _ =>
+        false
+
+  private def sameTypes(l: IndexedSeq[BExpr], r: IndexedSeq[BExpr]): Boolean =
+    l.map(_.ptype) == r.map(_.ptype)
+
+  private def worse(a: Dist, b: Dist): Dist =
+    if a == Dist.Single || b == Dist.Single then
+      Dist.Single
+    else if a == Dist.Spread || b == Dist.Spread then
+      Dist.Spread
+    else
+      Dist.Task0
+
+  private def refs(cs: IndexedSeq[Column]): IndexedSeq[BExpr] = cs.map(BExpr.ref)
+
+  private def gather(c: RuntimePlan, d: Dist): RuntimePlan = exchange(
+    c,
+    d,
+    ExchangeMode.Gather,
+    IndexedSeq.empty,
+    _ => ExchangePartitioning.Gather
+  )
+
+  private def broadcast(c: RuntimePlan, d: Dist): RuntimePlan = exchange(
+    c,
+    d,
+    ExchangeMode.Broadcast,
+    IndexedSeq.empty,
+    _ => ExchangePartitioning.Broadcast
+  )
+
+  private def hash(c: RuntimePlan, d: Dist, keys: IndexedSeq[BExpr]): RuntimePlan = exchange(
+    c,
+    d,
+    ExchangeMode.Hash,
+    keys,
+    positions => ExchangePartitioning.Hash(positions, options.hashBuckets)
+  )
+
+  /**
+    * Close the stage of fragment `c` with an output partitioned by `keys` (key columns that `c`
+    * doesn't output are computed in the stage), and return the input that reads it, with the
+    * columns of `c`
+    */
+  private def exchange(
+      c: RuntimePlan,
+      d: Dist,
+      mode: ExchangeMode,
+      keys: IndexedSeq[BExpr],
+      partitioning: IndexedSeq[Int] => ExchangePartitioning
+  ): RuntimePlan =
+    val out      = c.output
+    val position = out.map(_.id).zipWithIndex.toMap
+    val extra    = mutable.ArrayBuffer.empty[(BExpr, Column)]
+    val keyPos   = keys.map {
+      case BExpr(r: ColRef) if position.contains(ColumnId(r.index)) =>
+        position(ColumnId(r.index))
+      case k =>
+        extra += k -> newColumn(s"key${extra.size}", k.ptype)
+        out.size + extra.size - 1
+    }
+    val fragment =
+      if extra.isEmpty then
+        c
+      else
+        Project(c, refs(out) ++ extra.map(_._1), out ++ extra.map(_._2))
+    val stage = close(fragment, d, partitioning(keyPos))
+    val input = Scan(ExchangeInput(stage.id, mode, fragment.output.map(_.ptype)), fragment.output)
+    if extra.isEmpty then
+      input
+    else
+      Project(input, refs(out), out)
+
+  private def close(fragment: RuntimePlan, d: Dist, output: ExchangePartitioning): QueryStage =
+    val inputs                       = mutable.ArrayBuffer.empty[StageInput]
+    var spread                       = false
+    def leaves(p: RuntimePlan): Unit =
+      p match
+        case Scan(e: ExchangeInput, _, _, _) =>
+          inputs += StageInput(e.stage, e.mode)
+          if e.mode == ExchangeMode.Hash then
+            spread = true
+        case _: Scan =>
+          spread = true
+        case other =>
+          other.children.foreach(leaves)
+    leaves(fragment)
+    val tasks =
+      if d == Dist.Spread && spread then
+        options.tasks
+      else
+        1
+    val stage = QueryStage(
+      stages.size,
+      fragment,
+      output,
+      tasks,
+      inputs.toIndexedSeq,
+      replayable(fragment)
+    )
+    stages += stage
+    stage
+
+  /**
+    * Whether every attempt of a task of `p` makes the same rows in the same order: only row-local
+    * nodes over scans and exchange inputs (both read in a fixed order), without volatile functions
+    */
+  private def replayable(p: RuntimePlan): Boolean =
+    val nodeOk =
+      p match
+        case _: Scan | _: Values | _: Union =>
+          true
+        case f: Filter =>
+          !volatile(f.cond.expr)
+        case x: Project =>
+          !x.exprs.exists(e => volatile(e.expr))
+        case u: Unnest =>
+          !u.lists.exists(e => volatile(e.expr))
+        case _ =>
+          false
+    nodeOk && p.children.forall(replayable)
+
+  private def volatile(e: VExpr): Boolean =
+    e match
+      case r: RowFn if r.isVolatile =>
+        true
+      case other =>
+        other.children.exists(volatile)
+
+  /** Every read of a shared CTE replaced with the CTE's body, as each reader computes it again */
+  private def inlineCTEs(p: RuntimePlan): RuntimePlan =
+    p match
+      case CTERef(cte, columns) =>
+        val body = inlineCTEs(cte.body)
+        // A reader reads the first columns of the body: the body may carry more (CTEJoinKeys)
+        Project(body, columns.indices.map(i => BExpr.ref(body.output(i))), columns)
+      case other =>
+        other.withChildren(other.children.map(inlineCTEs))
+
+  private def maxColumnId(p: RuntimePlan): Int =
+    (p.output.map(_.id.value) ++ p.children.map(maxColumnId)).maxOption.getOrElse(0)
+
+end StageCutter

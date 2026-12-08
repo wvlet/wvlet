@@ -509,6 +509,13 @@ class EngineOptimizerToggleTest extends UniTest:
       "Changes which threads build spilled partitions' joins, not the plan",
     // BoundedHashJoinTest checks the output batches with and without the flag
     Optimization.BoundHashJoins -> "Changes the size of hash joins' output batches, not the plan",
+    // StageCutterTest checks the stages with and without each of these
+    Optimization.DistributedBroadcastJoins ->
+      "Only the stage cut of a distributed query reads it, not the local plan",
+    Optimization.DistributedPartialAggregation ->
+      "Only the stage cut of a distributed query reads it, not the local plan",
+    Optimization.DistributedPartialLimits ->
+      "Only the stage cut of a distributed query reads it, not the local plan",
     // NestedLoopJoinTest checks the output batches with and without the flag
     Optimization.BoundNestedLoops ->
       "Changes the size of nested-loop joins' output batches, not the plan",

@@ -239,7 +239,10 @@ class OptimizerOptionsTest extends UniTest:
         "parallel_spill_stages",
         "spilled_routing_remix",
         "filter_spilled_groups",
-        "bound_hash_joins"
+        "bound_hash_joins",
+        "distributed_broadcast_joins",
+        "distributed_partial_aggregation",
+        "distributed_partial_limits"
       )
   }
 
