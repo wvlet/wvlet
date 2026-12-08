@@ -103,6 +103,12 @@ class EngineFnRefRebindTest extends UniTest:
     rebind.opaqueSources -- inMemorySources shouldBe Set.empty
   }
 
+  test("should run every plan decoded from its fragment") {
+    debug(s"${rebind.roundTripCount} plans decoded; local objects: ${rebind.localKinds}")
+    rebind.roundTripCount > 0 shouldBe true
+    rebind.localKinds -- localKinds shouldBe Set.empty
+  }
+
 end EngineFnRefRebindTest
 
 object EngineFnRefRebindTest:
@@ -114,3 +120,12 @@ object EngineFnRefRebindTest:
     * must only shrink
     */
   val inMemorySources: Set[String] = Set("MemTable")
+
+  /**
+    * Kinds of objects a plan fragment refers to in its own process: the sources above, shared CTEs
+    * (read from another stage once plans are cut into stages), and lambdas bound on first use. This
+    * list must only shrink
+    */
+  val localKinds: Set[String] =
+    inMemorySources.map(s => s"source ${s}") ++ Set("shared CTE") ++
+      opaqueKinds.map(k => s"function ${k}")
