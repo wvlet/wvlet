@@ -36,7 +36,9 @@ import java.time.format.DateTimeFormatter
   *     generated when missing; without `WVLET_CDP_BENCH_SF`, the CI dataset (100 people)
   *   - `WVLET_CDP_BENCH_SWEEP_HORIZON`: horizons per interval, e.g. `1m=6h,5m=1d`, over the
   *     defaults of [[CdpBenchSweep.defaultHorizonSec]]
-  *   - `WVLET_CDP_BENCH_STRATEGIES`: a comma list of strategy names (default: all)
+  *   - `WVLET_CDP_BENCH_STRATEGIES`: a comma list of strategy names (default: all but `B`). The
+  *     baseline `B` runs only when named: it is timed and recorded but not checked, since its
+  *     differences from the reference are its findings
   *   - `WVLET_CDP_BENCH_AUDIENCES`: the number of audiences (default 7, the base ones)
   *   - `WVLET_CDP_BENCH_RETENTION_VERSIONS`: keep that many versions and no days, so automatic
   *     expiry runs during the sweep (default: the database's 7 days)
@@ -70,7 +72,9 @@ class CdpBenchSweep extends UniTest:
           .get("WVLET_CDP_BENCH_STRATEGIES")
           .map { names =>
             val wanted = names.split(",").map(_.trim).toSet
-            CdpStrategy.all.filter(s => s == CdpStrategy.reference || wanted(s.name))
+            (CdpStrategy.all :+ CdpStrategy.baseline).filter(s =>
+              s == CdpStrategy.reference || wanted(s.name)
+            )
           }
           .getOrElse(CdpStrategy.all)
         val params  = CdpBenchGenerate.paramsFromEnv(CdpBenchSweep.ciParams)
@@ -150,7 +154,11 @@ class CdpBenchSweep extends UniTest:
             a.prep(e)
             a.journey(e)
           }
-          CdpBenchTest.assertAgreeByFingerprint(ref, arms.tail, e)
+          CdpBenchTest.assertAgreeByFingerprint(
+            ref,
+            arms.tail.filterNot(_.strategy == CdpStrategy.baseline),
+            e
+          )
           arms.foreach(_.recordState(e))
           if e.epoch % 50 == 0 then
             info(s"${label(interval)}: epoch ${e.epoch} of ${run.epochs}")
