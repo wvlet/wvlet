@@ -3,6 +3,7 @@ package wvlet.lang.labs
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
+import wvlet.lang.compiler.SourceFile
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.parser.ParserPhase
 import wvlet.uni.cli.launcher.*
@@ -17,10 +18,12 @@ import java.nio.file.Path
 import java.nio.file.Paths
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
+import java.util.concurrent.BrokenBarrierException
 import java.util.concurrent.CyclicBarrier
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import scala.collection.mutable.ArrayBuffer
 import scala.jdk.CollectionConverters.*
 import scala.util.Using
@@ -30,6 +33,10 @@ import scala.util.Using
   */
 case class BenchQuery(name: String, text: String):
   val bytes: Int = text.getBytes(StandardCharsets.UTF_8).length
+  // A fixed file name keeps ULID generation (fromSqlString) out of the timed parse
+  def unit(ext: String): CompilationUnit = CompilationUnit(
+    SourceFile.fromString(s"${name}${ext}", text)
+  )
 
 /**
   * A parser under measurement. `parse` throws on a syntax error. `forThread` returns an instance
@@ -42,11 +49,11 @@ trait BenchParser:
 
 object WvletSqlParser extends BenchParser:
   val name                       = "wvlet-sql"
-  def parse(q: BenchQuery): Unit = ParserPhase.parseOnly(CompilationUnit.fromSqlString(q.text))
+  def parse(q: BenchQuery): Unit = ParserPhase.parseOnly(q.unit(".sql"))
 
 object WvletWvParser extends BenchParser:
   val name                       = "wvlet-wv"
-  def parse(q: BenchQuery): Unit = ParserPhase.parseOnly(CompilationUnit.fromWvletString(q.text))
+  def parse(q: BenchQuery): Unit = ParserPhase.parseOnly(q.unit(".wv"))
 
 object TrinoAntlrParser extends BenchParser:
   val name = "trino"
@@ -77,12 +84,15 @@ class WvletTypedParser(isSql: Boolean, emptyDir: String) extends BenchParser:
   def parse(q: BenchQuery): Unit =
     val unit =
       if isSql then
-        CompilationUnit.fromSqlString(q.text)
+        q.unit(".sql")
       else
-        CompilationUnit.fromWvletString(q.text)
-    val result = compiler.compileSingleUnit(unit)
-    if result.hasFailures then
-      throw result.failureException
+        q.unit(".wv")
+    try
+      val result = compiler.compileSingleUnit(unit)
+      if result.hasFailures then
+        throw result.failureException
+    finally
+      compiler.releaseUnit(unit)
 
   override def forThread(): BenchParser = WvletTypedParser(isSql, emptyDir)
 
@@ -99,6 +109,9 @@ case class Suite(
     typed: Option[BenchParser]
 )
 
+/**
+  * Single-thread samples: every parse's nanoseconds over all rounds, and each query's median
+  */
 case class SingleResult(samplesNanos: Array[Long], rounds: Int, perQueryMedianNanos: Array[Long]):
   def totalNanos: Long              = samplesNanos.sum
   def percentile(p: Double): Double =
@@ -109,6 +122,9 @@ case class SingleResult(samplesNanos: Array[Long], rounds: Int, perQueryMedianNa
   // bytes per microsecond is MB/s
   def run(roundBytes: Long): Run = Run(queriesPerSec, roundBytes * rounds / (totalNanos / 1e3))
 
+/**
+  * Throughput of one measurement
+  */
 case class Run(queriesPerSec: Double, mbPerSec: Double)
 
 object ParserBench:
@@ -131,8 +147,8 @@ class ParserBench():
 
   @command(description = "Measure parser coverage, throughput, and latency")
   def bench(
-      @option(prefix = "--spec-dir", description = "spec folder (default: found from cwd)")
-      specDir: String = "",
+      @option(prefix = "--repo", description = "wvlet repository root (default: found from cwd)")
+      repoDir: String = "",
       @option(prefix = "--suites", description = "comma-separated: tpch,tpcds (default: both)")
       suites: String = "tpch,tpcds",
       @option(prefix = "--query-log", description = "local Parquet file of queries to add")
@@ -152,7 +168,7 @@ class ParserBench():
       @option(prefix = "--skip-type", description = "skip the parse+type measurement")
       skipType: Boolean = false
   ): Unit =
-    val repoRoot = findRepoRoot(specDir)
+    val repoRoot = findRepoRoot(repoDir)
     val spec     = repoRoot.resolve("spec")
     val outDir   = repoRoot.resolve("target/parser-bench")
     Files.createDirectories(outDir)
@@ -233,11 +249,11 @@ class ParserBench():
           p.name -> ok
         }
         .toMap
-      val common = suite
+      val commonIdx = suite
         .queries
         .indices
         .filter(i => suite.parsers.forall(p => accepted(p.name)(i)))
-        .map(suite.queries)
+      val common      = commonIdx.map(suite.queries)
       val commonBytes = common.map(_.bytes.toLong).sum
       emit(
         f"\n### ${suite.name}: ${common.size}%d of ${n}%d queries accepted by ${suite
@@ -295,7 +311,7 @@ class ParserBench():
         .typed
         .foreach { tp =>
           val ok = accepted(tp.name)
-          measure(tp, common.filter(q => ok(suite.queries.indexOf(q))), "parse+type")
+          measure(tp, commonIdx.filter(ok).map(suite.queries), "parse+type")
         }
     end for
 
@@ -317,15 +333,15 @@ class ParserBench():
 
   end bench
 
-  private def findRepoRoot(specDir: String): Path =
-    if specDir.nonEmpty then
-      Paths.get(specDir).toAbsolutePath.getParent
+  private def findRepoRoot(repoDir: String): Path =
+    if repoDir.nonEmpty then
+      Paths.get(repoDir).toAbsolutePath
     else
       Iterator
         .iterate(Paths.get("").toAbsolutePath)(_.getParent)
         .takeWhile(_ != null)
         .find(d => Files.isDirectory(d.resolve("spec/sql/tpc-h")))
-        .getOrElse(throw IllegalStateException("spec folder not found; pass --spec-dir"))
+        .getOrElse(throw IllegalStateException("spec folder not found; pass --repo"))
 
   private def readQueries(dir: Path, ext: String): IndexedSeq[BenchQuery] = Using
     .resource(Files.list(dir)) { s =>
@@ -442,36 +458,50 @@ class ParserBench():
     val count   = AtomicLong(0)
     val bytes   = AtomicLong(0)
     val end     = AtomicLong(0)
+    val failure = AtomicReference[Throwable](null)
     @volatile
     var deadline = Long.MaxValue
     try
       for _ <- 0 until threads do
         pool.execute { () =>
-          val parser    = p.forThread()
-          val warmupEnd = System.nanoTime() + warmupNanos
-          var j         = 0
-          while System.nanoTime() < warmupEnd do
-            parser.parse(qs(j % qs.size))
-            j += 1
-          barrier.await()
-          barrier.await()
-          var n = 0L
-          var b = 0L
-          while System.nanoTime() < deadline do
-            val q = qs((next.getAndIncrement() % qs.size).toInt)
-            parser.parse(q)
-            n += 1
-            b += q.bytes
-          count.addAndGet(n)
-          bytes.addAndGet(b)
-          end.accumulateAndGet(System.nanoTime(), math.max)
+          try
+            val parser    = p.forThread()
+            val warmupEnd = System.nanoTime() + warmupNanos
+            var j         = 0
+            while System.nanoTime() < warmupEnd do
+              parser.parse(qs(j % qs.size))
+              j += 1
+            barrier.await()
+            barrier.await()
+            var n = 0L
+            var b = 0L
+            while System.nanoTime() < deadline do
+              val q = qs((next.getAndIncrement() % qs.size).toInt)
+              parser.parse(q)
+              n += 1
+              b += q.bytes
+            count.addAndGet(n)
+            bytes.addAndGet(b)
+            end.accumulateAndGet(System.nanoTime(), math.max)
+          catch
+            case e: Throwable =>
+              failure.compareAndSet(null, e)
+              // Release the other workers and the caller from the barrier
+              barrier.reset()
         }
-      barrier.await()
-      val start = System.nanoTime()
-      deadline = start + measureNanos
-      barrier.await()
+      val start =
+        try
+          barrier.await()
+          val t = System.nanoTime()
+          deadline = t + measureNanos
+          barrier.await()
+          t
+        catch
+          case e: BrokenBarrierException =>
+            throw Option(failure.get()).getOrElse(e)
       pool.shutdown()
       pool.awaitTermination(Long.MaxValue, TimeUnit.NANOSECONDS)
+      Option(failure.get()).foreach(e => throw e)
       val secs = (end.get() - start) / 1e9
       Run(count.get() / secs, bytes.get() / 1e6 / secs)
     finally
