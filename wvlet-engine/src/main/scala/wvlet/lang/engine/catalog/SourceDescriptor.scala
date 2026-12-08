@@ -1,0 +1,88 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.engine.catalog
+
+import wvlet.lang.api.StatusCode
+import wvlet.uni.io.IOPath
+
+/**
+  * A [[TableSource]] as values, which another process of the same build, with the same files,
+  * re-opens into a source that reads the same data ([[SourceDescriptor.open]]). Paths are absolute,
+  * so the process may run in another working directory
+  */
+enum SourceDescriptor:
+  /**
+    * A local Parquet file, folder, glob, or Iceberg table, or a fixed list of local files, with the
+    * flags of [[ParquetSource]] that decide how it is read
+    */
+  case Parquet(
+      name: String,
+      path: String,
+      files: Option[IndexedSeq[String]],
+      footerCache: Boolean,
+      declaredKeys: Seq[Seq[String]],
+      folderFiles: Boolean,
+      datasetFiles: Boolean,
+      partitionRowFilters: Boolean,
+      icebergRowGroups: Boolean
+  )
+
+  /** A local JSON, JSON Lines, or NDJSON file, optionally gzipped */
+  case Json(name: String, path: String)
+
+  /** A local CSV or TSV file with a header row */
+  case Csv(name: String, path: String)
+
+  /** A table of a built-in benchmark catalog (`tpch`, `tpcds`) at a scale factor */
+  case Generated(catalog: String, scaleFactor: Double, table: String)
+
+end SourceDescriptor
+
+object SourceDescriptor:
+  /** `path` from the working directory when it is relative */
+  private[catalog] def absolute(path: String): String =
+    if IOPath.parse(path).isAbsolute then
+      path
+    else
+      IOPath.currentDir.resolve(path).path
+
+  /** A source that reads the data `d` describes */
+  def open(d: SourceDescriptor): TableSource =
+    d match
+      case p: Parquet =>
+        ParquetSource(
+          p.name,
+          p.path,
+          p.footerCache,
+          p.declaredKeys,
+          p.folderFiles,
+          p.datasetFiles,
+          p.partitionRowFilters,
+          p.icebergRowGroups,
+          files = p.files
+        )
+      case Json(name, path) =>
+        JsonSource(name, path)
+      case Csv(name, path) =>
+        CsvSource(name, path)
+      case Generated(catalog, sf, table) =>
+        BenchmarkCatalogs
+          .table(catalog, sf, table)
+          .getOrElse {
+            throw StatusCode
+              .TABLE_NOT_FOUND
+              .newException(s"No ${catalog} table ${table} at scale factor ${sf}")
+          }
+
+end SourceDescriptor

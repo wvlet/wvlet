@@ -82,6 +82,12 @@ object BenchmarkCatalogs:
           None
     max.map(m => "tiny" +: Iterator.iterate(1L)(_ * 10).takeWhile(_ <= m).map(n => s"sf${n}").toSeq)
 
+  /** The generated table `table` of `catalog` at the scale factor `sf` */
+  private[catalog] def table(catalog: String, sf: Double, table: String): Option[TableSource] =
+    Option
+      .when(isBenchmark(catalog))(catalog.toLowerCase)
+      .flatMap(c => tablesOf(c, sf).get(table.toLowerCase))
+
   /**
     * The generated table that `fullName` (`catalog.schema.table`) names, or None when it isn't a
     * built-in benchmark table. Throws INVALID_ARGUMENT for a scale factor out of the generator's

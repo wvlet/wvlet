@@ -21,7 +21,8 @@ import wvlet.uni.test.UniTest
 /**
   * Every row function in the plans of spec/basic, TPC-H, and TPC-DS must be made again from its
   * [[wvlet.lang.engine.expr.FnRef]] into a function that returns DuckDB's rows, as a worker process
-  * would make it. Only the kinds in [[EngineFnRefRebindTest.opaqueKinds]] may stay closures
+  * would make it. Only the kinds in [[EngineFnRefRebindTest.opaqueKinds]] may stay closures. Every
+  * scanned source is opened again from its [[wvlet.lang.engine.catalog.SourceDescriptor]] too
   */
 class EngineFnRefRebindTest extends UniTest:
   import EngineFnRefRebindTest.*
@@ -96,8 +97,20 @@ class EngineFnRefRebindTest extends UniTest:
       Set.empty
   }
 
+  test("should open every scanned source again from its descriptor") {
+    debug(s"${rebind.reopenedCount} sources opened again; without one: ${rebind.opaqueSources}")
+    rebind.reopenedCount > 0 shouldBe true
+    rebind.opaqueSources -- inMemorySources shouldBe Set.empty
+  }
+
 end EngineFnRefRebindTest
 
 object EngineFnRefRebindTest:
   /** Kinds of row functions that no registry entry makes yet. This list must only shrink */
   val opaqueKinds: Set[String] = Set("dynamic_lambda")
+
+  /**
+    * Sources of data held in one process (information_schema), read only where they are. This list
+    * must only shrink
+    */
+  val inMemorySources: Set[String] = Set("MemTable")

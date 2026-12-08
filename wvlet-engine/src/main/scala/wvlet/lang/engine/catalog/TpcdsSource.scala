@@ -269,4 +269,8 @@ class TpcdsSource private[catalog] (val table: String, gen: TpcdsGen) extends Ge
 
   override def key: Any = ("tpcds", gen.sf, table)
 
+  override def descriptor: Option[SourceDescriptor] = Some(
+    SourceDescriptor.Generated(BenchmarkCatalogs.Tpcds, gen.sf, table)
+  )
+
 end TpcdsSource

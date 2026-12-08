@@ -212,6 +212,13 @@ trait TableSource:
     */
   def key: Any = this
 
+  /**
+    * The values from which another process of the same build re-opens a source reading the same
+    * data ([[SourceDescriptor.open]]). None for a source it can't re-open: data held in memory,
+    * remote files without a pinned version, and sources that hold more than their path
+    */
+  def descriptor: Option[SourceDescriptor] = None
+
 end TableSource
 
 /**
@@ -303,7 +310,7 @@ class ParquetSource(
     val name: String,
     val path: String,
     val footerCache: Boolean = false,
-    declaredKeys: Seq[Seq[String]] = Nil,
+    val declaredKeys: Seq[Seq[String]] = Nil,
     val folderFiles: Boolean = true,
     val datasetFiles: Boolean = true,
     val partitionRowFilters: Boolean = true,
@@ -366,6 +373,25 @@ class ParquetSource(
       ("parquet", path, files.get)
     else
       ("parquet", path)
+
+  // Subclasses hold more than these values (a catalog version's statistics, a warehouse)
+  override def descriptor: Option[SourceDescriptor] =
+    Option.when(
+      getClass == classOf[ParquetSource] && !RemoteAccess.isRemote(path) &&
+        !files.exists(_.exists(RemoteAccess.isRemote))
+    ) {
+      SourceDescriptor.Parquet(
+        name,
+        SourceDescriptor.absolute(path),
+        files.map(_.map(SourceDescriptor.absolute)),
+        footerCache,
+        declaredKeys,
+        folderFiles,
+        datasetFiles,
+        partitionRowFilters,
+        icebergRowGroups
+      )
+    }
 
   /**
     * A source in a catalog outlives a query, and one of a remote file or table reads one version: a
