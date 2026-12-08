@@ -95,16 +95,16 @@ object LogRootCodec:
     )
 
   /** The seq `root/latest` names, or None when it is missing or unreadable */
-  def hint(storage: LogStorage): Option[Long] = storage
-    .read(LogStorage.rootHintPath)
-    .map(b => String(b, "US-ASCII").trim)
-    .filter(s => s.nonEmpty && s.length <= 19 && s.forall(_.isDigit))
-    .map(_.toLong)
+  def hint(storage: LogStorage): Option[Long] = LogStorage.readNumber(
+    storage,
+    LogStorage.rootHintPath
+  )
 
   /** Points `root/latest` at root `seq`, which must be durable */
-  def putHint(storage: LogStorage, seq: Long): Unit = storage.put(
+  def putHint(storage: LogStorage, seq: Long): Unit = LogStorage.putNumber(
+    storage,
     LogStorage.rootHintPath,
-    seq.toString.getBytes("US-ASCII")
+    seq
   )
 
   /** The seqs of the roots in `storage`, from the latest */

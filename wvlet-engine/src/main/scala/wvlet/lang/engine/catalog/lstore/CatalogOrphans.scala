@@ -151,7 +151,9 @@ object CatalogOrphans extends LogSupport:
     storage.deleteAll(sets.map(_._1))
 
     val staleRecords_ = staleRecords(records, cutoff)
-    storage.deleteAll(staleRecords_.map(_._1))
+    // One at a time from the oldest, so every record left has all the later ones: a reader that
+    // starts from `retention-latest` reads on from the record it names until one is missing
+    staleRecords_.map(_._1).sorted.foreach(p => storage.deleteAll(Seq(p)))
     val (dropped, droppedBytes) = removeDropped(storage, branchFiles, branches, listed, cutoff)
 
     val deleted = files ++ rootFiles_ ++ sets ++ staleRecords_

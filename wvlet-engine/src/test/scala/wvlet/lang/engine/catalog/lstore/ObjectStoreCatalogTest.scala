@@ -90,8 +90,38 @@ class ObjectStoreMaintenanceListingTest extends wvlet.uni.test.UniTest:
     c.expire(Some(RetentionPolicy(0, 1)), later).files shouldBe 4
     // Expiry, truncation, and garbage collection each list the branches once
     listings.count(_ == "branches/") shouldBe 3
-    // Expiry reads the latest record once and writes the next; garbage collection lists them once
-    listings.count(_ == "retention/") shouldBe 2
+    // Expiry finds the latest record by `retention-latest`; garbage collection lists them once
+    listings.count(_ == "retention/") shouldBe 1
+  }
+
+  test("should find the latest retention record without listing, from a new process") {
+    val listings = collection.mutable.ArrayBuffer.empty[String]
+    val store    = MemoryObjectStore(beforeRequest =
+      (call, uri) =>
+        if call == "list" && uri.key.endsWith("/retention/") then
+          listings.synchronized(listings += uri.key.stripPrefix("dbs/db/"))
+    )
+    val storage = ObjectLogStorage(store, "s3://bucket/dbs/db")
+    LogCatalog.create(storage)
+    // A new database's readers start at record 1, put at its creation
+    LogCatalog.open(storage).retention shouldBe RetentionRecord()
+    for d <- 1 to 3 do
+      RetentionRecord.update(storage)(_.copy(policy = RetentionPolicy(d, 1)))
+    RetentionRecord.hint(storage) shouldBe Some(4L)
+    LogCatalog.open(storage).retention.policy shouldBe RetentionPolicy(3, 1)
+    listings.toList shouldBe Nil
+
+    // A stale hint is read past by name
+    storage.put(RetentionRecord.hintPath, "2".getBytes("US-ASCII"))
+    RetentionRecord.latest(storage)._1 shouldBe 4L
+    listings.toList shouldBe Nil
+
+    // A hint naming a record garbage collection removed, or none, as older builds leave, lists
+    storage.deleteAll(Seq(RetentionRecord.path(1), RetentionRecord.path(2)))
+    RetentionRecord.latest(storage)._1 shouldBe 4L
+    storage.deleteAll(Seq(RetentionRecord.hintPath))
+    RetentionRecord.latest(storage) shouldBe (4L, RetentionRecord(RetentionPolicy(3, 1)))
+    listings.toList shouldBe List("retention/", "retention/")
   }
 
 end ObjectStoreMaintenanceListingTest

@@ -143,10 +143,11 @@ class LogCatalogOrphansTest extends UniTest:
     val (storage, c, _) = withTable()
     for _ <- 1 to 3 do
       c.expire(Some(RetentionPolicy(30, 1)))
+    // Record 1, put at creation, and one per expiry
     val records = storage.list(RetentionRecord.folder)
-    records.size shouldBe 3
+    records.size shouldBe 4
     c.removeOrphans().files shouldBe 0
-    c.removeOrphans(now = afterGrace).files shouldBe 2
+    c.removeOrphans(now = afterGrace).files shouldBe 3
     storage.list(RetentionRecord.folder) shouldBe records.takeRight(1)
     c.retention.policy shouldBe RetentionPolicy(30, 1)
   }
@@ -154,9 +155,11 @@ class LogCatalogOrphansTest extends UniTest:
   test("should report the garbage in the result of expire") {
     val (storage, c, t) = withTable()
     file(storage, s"data/${t}/crashed.parquet")
-    val r = c.expire(now = afterGrace)
-    r.orphans shouldBe Orphans(files = 1, bytes = 10)
-    r.toJSON shouldContain "\"orphan_files\":1"
+    // The record put at creation is garbage too once expiry puts the next one
+    val created = storage.read(RetentionRecord.path(1)).get.length
+    val r       = c.expire(now = afterGrace)
+    r.orphans shouldBe Orphans(files = 2, bytes = 10L + created)
+    r.toJSON shouldContain "\"orphan_files\":2"
   }
 
 end LogCatalogOrphansTest
