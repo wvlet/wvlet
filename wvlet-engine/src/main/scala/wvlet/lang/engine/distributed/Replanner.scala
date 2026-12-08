@@ -156,16 +156,10 @@ object Replanner:
           case None =>
             val per = hashed.map(stats(_).bucketBytes.map(_.sum))
             per.head.indices.map(b => IndexedSeq(per.map(_(b)).sum))
-      val assign  = BucketAssignment.fromBytes(bytes, maxTasks, minTaskBytes, splitOn.nonEmpty)
-      val streams =
-        splitOn match
-          case Some(_) =>
-            assign
-          case None =>
-            // One stream per bucket: widen to the producer count of the first hashed input
-            val producers = stats(hashed.head).bytes.size
-            assign.map(a => IndexedSeq.fill(math.max(producers, 1))(a.head))
-      BucketAssignment(streams)
+      BucketAssignment(
+        BucketAssignment.fromBytes(bytes, maxTasks, minTaskBytes, splitOn.nonEmpty),
+        splitOn
+      )
     }
 
   end reads
@@ -181,7 +175,7 @@ object Replanner:
       query: String,
       assignment: Option[BucketAssignment]
   ): Map[Int, IndexedSeq[(ProducerTask, Int)]] =
-    val splitOn = assignment.flatMap(_ => splitInput(stage))
+    val splitOn = assignment.flatMap(_.splitInput)
     stage
       .inputs
       .map { in =>
@@ -212,18 +206,21 @@ object Replanner:
   end streamsOf
 
   /**
-    * The consumer tasks of `consumer` that read each bucket of a producer's `buckets`, read by
-    * `mode`, under `assignment` (every task of a split bucket reads the producer whole when it
-    * isn't the split input)
+    * The consumer tasks of `consumer` that read each of `buckets` buckets of task `task` of
+    * producer stage `producer`, read by `mode`, under `assignment`: one consumer per stream of the
+    * split input, and every consumer of a bucket's streams for the other hashed inputs
     */
   def readersOf(
       consumer: QueryStage,
       producer: Int,
+      task: Int,
       mode: ExchangeMode,
       buckets: Int,
       assignment: Option[BucketAssignment]
   ): IndexedSeq[Set[Int]] =
     (assignment, mode) match
+      case (Some(a), ExchangeMode.Hash) if a.splitInput.contains(producer) =>
+        IndexedSeq.tabulate(buckets)(b => Set(a.consumer(b, task)))
       case (Some(a), ExchangeMode.Hash) =>
         IndexedSeq.tabulate(buckets)(a.readersOf)
       case _ =>

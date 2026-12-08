@@ -156,8 +156,29 @@ class ReplannerTest extends UniTest:
       b <- streams(t)(probe).map(_._2).distinct
     do
       streams(t)(build.id).filter(_._2 == b).size shouldBe build.tasks
-    val readers = Replanner.readersOf(c, build.id, ExchangeMode.Hash, build.output.buckets, Some(a))
+    a.splitInput shouldBe Some(probe)
+    // The build is read whole by each consumer of the split bucket; each probe stream by one
+    val readers = Replanner.readersOf(
+      c,
+      build.id,
+      0,
+      ExchangeMode.Hash,
+      build.output.buckets,
+      Some(a)
+    )
     readers(1) shouldBe a.readersOf(1)
+    (0 until plan.stages(probe).tasks).foreach { t =>
+      Replanner.readersOf(c, probe, t, ExchangeMode.Hash, build.output.buckets, Some(a))(1) shouldBe
+        Set(a.consumer(1, t))
+    }
+    // Without splitting, every input is read by bucket, one consumer each
+    val whole = Replanner.reads(c, stats, maxTasks = 4, minTaskBytes = 1, split = false).get
+    whole.splitInput shouldBe None
+    val wholeStreams = (0 until whole.tasks).flatMap(t =>
+      Replanner.streamsOf(plan, c, t, "q", Some(whole))(probe)
+    )
+    wholeStreams.distinct.size shouldBe wholeStreams.size
+    wholeStreams.size shouldBe plan.stages(probe).tasks * plan.stages(probe).output.buckets
   }
 
 end ReplannerTest

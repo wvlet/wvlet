@@ -24,8 +24,12 @@ import scala.collection.mutable.ArrayBuffer
   * A stream is *read* once a consumer task that reads it is leased. A bucket none of whose streams
   * was read may move to another consumer, or be split by moving some of its streams; the whole
   * assignment may change while nothing was read. Each method returns whether it was accepted.
+  *
+  * `splitInput` is the producer stage whose streams the assignment maps one by one (a join's probe
+  * side, [[Replanner.splitInput]]); every other hashed input is read by bucket, by every consumer
+  * of some stream of the bucket. Without one, each bucket has one stream.
   */
-final class BucketAssignment(init: IndexedSeq[IndexedSeq[Int]]):
+final class BucketAssignment(init: IndexedSeq[IndexedSeq[Int]], val splitInput: Option[Int] = None):
   private val current                          = ArrayBuffer.from(init)
   private val readLog                          = ArrayBuffer.empty[(Int, Int, Int)]
   private def streams(b: Int): IndexedSeq[Int] = current.lift(b).getOrElse(IndexedSeq.empty)
@@ -35,7 +39,11 @@ final class BucketAssignment(init: IndexedSeq[IndexedSeq[Int]]):
   /** Every read, as (bucket, producer task, consumer), in order */
   def reads: Seq[(Int, Int, Int)] = synchronized(readLog.toSeq)
 
-  def consumer(b: Int, p: Int): Int = synchronized(streams(b).lift(p).getOrElse(0))
+  def consumer(b: Int, p: Int): Int = synchronized {
+    val s = streams(b)
+    require(p < s.size, s"No stream (${b}, ${p}) in an assignment of ${current.size} buckets")
+    s(p)
+  }
 
   private def started(b: Int): Boolean = readLog.exists(_._1 == b)
 
