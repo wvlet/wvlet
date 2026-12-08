@@ -245,6 +245,9 @@ case class CdpFlowCall(name: String, params: Seq[String] = Nil, repeat: Option[S
   * @param converges
   *   unification runs to its fixpoint, so prep audits that no identity edge's ends disagree; the
   *   baseline caps its passes and reports its unconverged edges instead
+  * @param statsLoop
+  *   insert statistics count each segment's query in turn with the same-period dedupe
+  *   ([[CdpInsertStatistics]]) in place of one pass over the members (`cdp_insert_statistics`)
   */
 case class CdpStrategy(
     name: String,
@@ -260,7 +263,8 @@ case class CdpStrategy(
     lazyStats: Boolean,
     journeyTick: Boolean = false,
     journeyScoped: Boolean = false,
-    converges: Boolean = true
+    converges: Boolean = true,
+    statsLoop: Boolean = false
 ):
   /** The flows of every epoch's prep, in order: the shared erasure, then the applications */
   def prepFlows: Seq[CdpFlowCall] =
@@ -412,7 +416,8 @@ object CdpStrategy:
     identity = unify("merge_iterations"),
     converges = false,
     audiences = Seq(segments, call("cdp_audiences_full", "epoch")),
-    journeyTick = true
+    journeyTick = true,
+    statsLoop = true
   )
 
   /**
@@ -1010,6 +1015,14 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
     * the caller checks is the epoch's prep version
     */
   def journey(e: CdpEpoch, extraAudit: String = ""): Long =
+    val insertStatistics =
+      if strategy.statsLoop then
+        val counted = rows(CdpInsertStatistics.countedQuery(e.cutoff)).map(_.head.toString).toSet
+        CdpInsertStatistics
+          .loopStatements(audienceRules, e, run.segmentWindow, counted)
+          .replace("\n", "\n  ")
+      else
+        flowSucceeds(s"cdp_insert_statistics(epoch = ${e.epoch}, cutoff = ${e.cutoff})")
     step(e.epoch, "journey")(
       s"""transaction {
         |  from cdp.main.batch_progress
@@ -1027,7 +1040,15 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
           else
             flowSucceeds(s"cdp_stats(epoch = ${e.epoch}, cutoff = ${e.cutoff})")
         }
+        |  ${insertStatistics}
         |  ${flowSucceeds(progress(e, "journey"))}
+        |
+        |  from cdp.main.segment_statistics
+        |  where epoch = ${e.epoch}
+        |  group by segment
+        |  agg _.count as n
+        |  where n > 1
+        |  test _.size should be 0
         |
         |  ${journeyAudits}
         |  ${extraAudit}
@@ -1049,9 +1070,57 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
         due
       )
     recordMaintenance(e.epoch, "journey", journeyTables, refreshAction)
+    lastJourneyEpoch = e.epoch
     head
 
   end journey
+
+  // The epoch of the last journey block, the run a rule change's statistic belongs to
+  private var lastJourneyEpoch: Int = 0
+
+  /**
+    * A rule change between builds, at `at`: save `rules` as the run's rules, and for every audience
+    * whose rules changed, run the rule-change statistics job: `B` appends the count of the
+    * segment's new query, the `L*` strategies replace the segment's row of the last build
+    */
+  def changeRules(rules: Seq[CdpAudienceRule], at: Long): Unit =
+    if lastJourneyEpoch == 0 then
+      throw StatusCode.UNEXPECTED_STATE.newException("a rule change needs a build before it")
+    CdpAudienceRules.validate(rules, CdpComputedAttributes.names(run.computedAttributes).toSet)
+    val changed = CdpAudienceRules
+      .names(rules)
+      .filter(a => rules.filter(_.audience == a) != audienceRules.filter(_.audience == a))
+    val cutoff = run
+      .clock
+      .find(_.epoch == lastJourneyEpoch)
+      .map(_.cutoff)
+      .getOrElse(initEpoch.cutoff)
+    audienceRules = rules
+    val jobs = changed.map(a =>
+      CdpInsertStatistics.ruleChangeStatement(
+        a,
+        rules,
+        lastJourneyEpoch,
+        cutoff,
+        at,
+        run.segmentWindow,
+        append = strategy.statsLoop
+      )
+    )
+    step(lastJourneyEpoch, "rule_change")(
+      s"transaction {\n${(CdpAudienceRules.saveStatement(rules) +: jobs).mkString("\n")}\n}"
+    )
+
+  /**
+    * The statistics audit after the builds so far: each run's segments whose number of statistics
+    * isn't one, as (epoch, segment, rows)
+    */
+  def auditStatistics(): Seq[(Int, String, Long)] =
+    if lastJourneyEpoch == 0 then
+      Nil
+    else
+      rows(CdpInsertStatistics.auditQuery(lastJourneyEpoch, CdpAudienceRules.names(audienceRules)))
+        .map(r => (r(0).toString.toInt, r(1).toString, r(2).toString.toLong))
 
   // The journey flows of epoch `e`: the definition-driven tick, or the hand-written journeys
   private def journeyCalls(e: CdpEpoch): String =
@@ -1355,7 +1424,8 @@ object CdpBenchArm:
     "journey"      -> Seq("journey_state", "intents"),
     "recovery"     -> Seq("recovery_state", "recovery_intents"),
     "journey_tick" -> Seq("journey_tick_state", "journey_tick_history", "journey_tick_actions"),
-    "stats"        -> Seq("stats")
+    "stats"        -> Seq("stats"),
+    "statistics"   -> Seq("audience_statistics", "segment_statistics")
   )
 
   /** The job folders of `spec/cdp-bench`, one `.wv` file per Flow or model */
