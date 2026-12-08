@@ -78,14 +78,20 @@ trait SyntaxTreeNode extends TreeNode with Product with LogSupport:
     l.result()
 
   def collectAllNodes: List[SyntaxTreeNode] =
-    val lst = List.newBuilder[SyntaxTreeNode]
-    lst += this
-    this
-      .childNodes
-      .foreach { n =>
-        lst ++= n.collectAllNodes
-      }
+    val lst                           = List.newBuilder[SyntaxTreeNode]
+    def loop(n: SyntaxTreeNode): Unit =
+      lst += n
+      n.childNodes.foreach(loop)
+    loop(this)
     lst.result()
+
+  /**
+    * The nodes under this node that have a source span, ordered by start offset and then outer
+    * nodes first. Nodes with the same span keep their pre-order
+    */
+  def nodesInSourceOrder: List[SyntaxTreeNode] = collectAllNodes
+    .filter(_.span.nonEmpty)
+    .sorted(using SyntaxTreeNode.sourceOrder)
 
   /**
     * Copy the symbol, type, and comments of the given node into this node. This is the metadata
@@ -181,3 +187,13 @@ trait SyntaxTreeNode extends TreeNode with Product with LogSupport:
     n.stripSuffix("$")
 
 end SyntaxTreeNode
+
+object SyntaxTreeNode:
+  /** Orders nodes by start offset, then by end offset descending, without boxing tuples */
+  val sourceOrder: Ordering[SyntaxTreeNode] =
+    (a: SyntaxTreeNode, b: SyntaxTreeNode) =>
+      val c = Integer.compare(a.span.start, b.span.start)
+      if c != 0 then
+        c
+      else
+        Integer.compare(b.span.end, a.span.end)

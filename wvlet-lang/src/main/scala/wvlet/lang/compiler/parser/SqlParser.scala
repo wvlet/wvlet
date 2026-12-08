@@ -66,8 +66,8 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
     * @return
     */
   private def attachComments(l: LogicalPlan): LogicalPlan =
-    val allNodes =
-      l.collectAllNodes.filter(_.span.nonEmpty).sortBy(x => (x.span.start, -x.span.end)).toList
+    val comments      = scanner.getCommentTokens()
+    lazy val allNodes = l.nodesInSourceOrder
 
     def attachComments(
         comments: List[TokenData[SqlToken]],
@@ -127,8 +127,8 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
             attachComments(remainingComments, rest, n)
     end attachComments
 
-    if allNodes.nonEmpty then
-      val sortedComments = scanner.getCommentTokens().sortBy(_.span.end)(using Ordering.Int)
+    if comments.nonEmpty && allNodes.nonEmpty then
+      val sortedComments = comments.sortBy(_.span.end)(using Ordering.Int)
       attachComments(sortedComments, allNodes.tail, allNodes.head)
 
     l
@@ -970,11 +970,11 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
               if scanner.lookAhead().token == SqlToken.L_PAREN then
                 consume(SqlToken.L_PAREN)
                 scanner.lookAhead().token match
-                  case SqlToken.SELECT | SqlToken.WITH | SqlToken.VALUES =>
-                    // This is a parenthesized query
+                  case SqlToken.SELECT | SqlToken.WITH | SqlToken.VALUES | SqlToken.L_PAREN =>
+                    // A parenthesized query, which can be an operand of a set operation
                     val subQuery = query()
                     consume(SqlToken.R_PAREN)
-                    (Nil, subQuery)
+                    (Nil, queryTail(queryRest(subQuery)))
                   case _ =>
                     // This is a column list
                     val cols = identifierList()
@@ -1169,7 +1169,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
           scanner.lookAhead().token match
             case SqlToken.AS =>
               consume(SqlToken.AS)
-              val q                           = query()
+              val q                           = withDataClause(query())
               val (childRelation, allOptions) = extractAllPartitionOptions(q)
               CreateTableAs(tbl, createMode, childRelation, properties, allOptions, spanFrom(t))
             case _ =>
@@ -1184,6 +1184,20 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
       end match
     end parseCreateStatement
 
+    /** `WITH [NO] DATA` after the query of CREATE TABLE AS. NO DATA creates an empty table */
+    def withDataClause(q: Relation): Relation =
+      val t = scanner.lookAhead()
+      if t.token == SqlToken.WITH then
+        consume(SqlToken.WITH)
+        val noData = consumeIfExist(SqlToken.NO)
+        consume(SqlToken.DATA)
+        if noData then
+          Limit(q, LongLiteral(0, "0", Span.NoSpan), spanFrom(t))
+        else
+          q
+      else
+        q
+
     def parseDropStatement(): LogicalPlan =
       val t          = consume(SqlToken.DROP)
       val entityType = consumeEntityType()
@@ -1192,7 +1206,12 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
 
       entityType match
         case SqlToken.SCHEMA =>
-          DropSchema(name, ifExists, spanFrom(t))
+          // RESTRICT is the default: the schema must be empty
+          val next    = scanner.lookAhead()
+          val cascade = next.token.isIdentifier && next.str.equalsIgnoreCase("cascade")
+          if cascade || (next.token.isIdentifier && next.str.equalsIgnoreCase("restrict")) then
+            consumeToken()
+          DropSchema(name, ifExists, spanFrom(t), cascade = cascade)
         case SqlToken.VIEW =>
           DropView(name, ifExists, spanFrom(t))
         case SqlToken.TABLE | _ =>
@@ -1724,7 +1743,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
         EmptyRelation(spanFrom(t))
       case SqlToken.WHERE | SqlToken.GROUP | SqlToken.HAVING | SqlToken.ORDER | SqlToken.LIMIT |
           SqlToken.OFFSET | SqlToken.FETCH | SqlToken.CLUSTER | SqlToken.DISTRIBUTE | SqlToken
-            .SORT | SqlToken.UNION | SqlToken.INTERSECT | SqlToken.EXCEPT =>
+            .SORT | SqlToken.UNION | SqlToken.INTERSECT | SqlToken.EXCEPT | SqlToken.WITH =>
         // SELECT without FROM clause, followed by WHERE/GROUP BY/HAVING/ORDER BY/LIMIT/etc.
         EmptyRelation(spanFrom(t))
       case _ =>
@@ -1895,16 +1914,22 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
     val t = scanner.lookAhead()
     t.token match
       case SqlToken.LIMIT =>
-        val limit = rowCount()
-        Limit(offset(input), limit, spanFrom(t))
+        rowCountOrAll() match
+          case Some(limit) =>
+            Limit(offset(input), limit, spanFrom(t))
+          case None =>
+            offset(input)
       case SqlToken.OFFSET =>
         // `OFFSET o LIMIT l` and `OFFSET o FETCH FIRST n ROWS ONLY`
         val skipped = offset(input)
         val t2      = scanner.lookAhead()
         t2.token match
           case SqlToken.LIMIT | SqlToken.FETCH =>
-            val limit = rowCount()
-            Limit(skipped, limit, spanFrom(t2))
+            rowCountOrAll() match
+              case Some(limit) =>
+                Limit(skipped, limit, spanFrom(t2))
+              case None =>
+                skipped
           case _ =>
             skipped
       case SqlToken.FETCH =>
@@ -1912,6 +1937,19 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
         Limit(input, limit, spanFrom(t))
       case _ =>
         input
+
+  /** The row count of LIMIT or FETCH, or None for `LIMIT ALL` */
+  private def rowCountOrAll(): Option[LongLiteral] =
+    val t = scanner.lookAhead()
+    if t.token == SqlToken.LIMIT then
+      consume(SqlToken.LIMIT)
+      if consumeIfExist(SqlToken.ALL) then
+        None
+      else
+        val n = consume(SqlToken.INTEGER_LITERAL)
+        Some(LongLiteral(n.str.toLong, n.str, n.span))
+    else
+      Some(rowCount())
 
   /** The row count of `LIMIT n` or `FETCH (FIRST | NEXT) [n] (ROW | ROWS) ONLY` */
   private def rowCount(): LongLiteral =
@@ -1985,11 +2023,17 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
   def show(): Show =
     def inExpr(): QualifiedName =
       scanner.lookAhead().token match
-        case SqlToken.IN =>
-          consume(SqlToken.IN)
+        case SqlToken.IN | SqlToken.FROM =>
+          consumeToken()
           qualifiedName()
         case _ =>
           EmptyName
+
+    def likePattern(): Option[Expression] =
+      if consumeIfExist(SqlToken.LIKE) then
+        Some(expression())
+      else
+        None
 
     val t = consume(SqlToken.SHOW)
 
@@ -2092,14 +2136,9 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
           tpe match
             case ShowType.databases | ShowType.tables | ShowType.schemas =>
               val in = inExpr()
-              Show(tpe, in, None, spanFrom(t))
+              Show(tpe, in, likePattern(), spanFrom(t))
             case ShowType.catalogs =>
-              val likePattern =
-                if consumeIfExist(SqlToken.LIKE) then
-                  Some(expression())
-                else
-                  None
-              Show(ShowType.catalogs, EmptyName, likePattern, spanFrom(t))
+              Show(ShowType.catalogs, EmptyName, likePattern(), spanFrom(t))
             case ShowType.columns =>
               // Handle "SHOW COLUMNS FROM table" syntax
               consume(SqlToken.FROM)
@@ -2373,11 +2412,23 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
           consume(SqlToken.COMMA)
           rest(acc)
         case _ =>
-          val e = valueExpression()
+          val e = setOperationRest(valueExpression())
           rest(e :: acc)
 
     consume(SqlToken.L_PAREN)
     rest(Nil)
+
+  /** Continues `(q1)` of `(q1) UNION (q2)` as the first operand of a set operation */
+  private def setOperationRest(e: Expression): Expression =
+    e match
+      case s: SubQueryExpression =>
+        scanner.lookAhead().token match
+          case SqlToken.UNION | SqlToken.EXCEPT | SqlToken.INTERSECT =>
+            SubQueryExpression(queryTail(queryRest(s.query)), spanFrom(s.span))
+          case _ =>
+            e
+      case _ =>
+        e
 
   /**
     * @param isNamed
@@ -2901,7 +2952,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
                 case _ =>
                   unexpected(t3)
             case _ =>
-              val e = expression()
+              val e = setOperationRest(expression())
               consume(SqlToken.R_PAREN)
               ParenthesizedExpression(e, spanFrom(t))
           end match
@@ -3377,31 +3428,32 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
         end match
       end frameBound
 
-      def sqlWindowFrame(): WindowFrame =
+      def sqlWindowFrame(frameType: FrameType): WindowFrame =
         val t          = scanner.lookAhead()
         val hasBetween = consumeIfExist(SqlToken.BETWEEN)
         val start      = frameBound()
         if hasBetween then
           consume(SqlToken.AND)
           val end = frameBound()
-          WindowFrame(FrameType.RowsFrame, start, end, spanFrom(t))
+          WindowFrame(frameType, start, end, spanFrom(t))
         else
-          WindowFrame(FrameType.RowsFrame, start, FrameBound.CurrentRow, spanFrom(t))
+          WindowFrame(frameType, start, FrameBound.CurrentRow, spanFrom(t))
 
       val t = scanner.lookAhead()
       t.token match
         case SqlToken.ROWS | SqlToken.RANGE =>
-          consumeToken()
+          val frameType =
+            if consumeToken().token == SqlToken.RANGE then
+              FrameType.RangeFrame
+            else
+              FrameType.RowsFrame
           val t = scanner.lookAhead()
           t.token match
             case SqlToken.L_BRACKET =>
               Some(bracketWindowFrame())
-            case SqlToken.BETWEEN | SqlToken.UNBOUNDED | SqlToken.CURRENT =>
-              Some(sqlWindowFrame())
             case _ =>
-              unexpected(t)
+              Some(sqlWindowFrame(frameType))
         case _ =>
-          // TODO Support SqlToken.RANGE
           None
       end match
     end windowFrame
