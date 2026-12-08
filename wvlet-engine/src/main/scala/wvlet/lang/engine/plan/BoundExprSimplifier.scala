@@ -96,20 +96,6 @@ object BoundExprSimplifier:
     * with a literal off midnight stays cast
     */
   def unwrapDateCompare(op: CmpOp, l: VExpr, r: VExpr): Option[VExpr] =
-    def dateOf(op: CmpOp, micros: Long): Option[Int] =
-      val day      = Math.floorDiv(micros, ValueOps.MicrosPerDay)
-      val midnight = Math.floorMod(micros, ValueOps.MicrosPerDay) == 0
-      val d        =
-        op match
-          case _ if midnight =>
-            Some(day)
-          case CmpOp.Gt | CmpOp.Le =>
-            Some(day)
-          case CmpOp.Ge | CmpOp.Lt =>
-            Some(day + 1)
-          case _ =>
-            None
-      d.filter(x => x.isValidInt).map(_.toInt)
     (l, r) match
       case (CastExpr(x, PType.Timestamp, false), Const(v: Long, PType.Timestamp))
           if x.ptype == PType.Date =>
@@ -135,15 +121,28 @@ object BoundExprSimplifier:
     target match
       case CastExpr(x, PType.Timestamp, false)
           if x.ptype == PType.Date && values.forall(_.isInstanceOf[Long]) =>
-        val days = values.collect {
-          case v: Long
-              if Math.floorMod(v, ValueOps.MicrosPerDay) == 0 &&
-                Math.floorDiv(v, ValueOps.MicrosPerDay).isValidInt =>
-            Math.floorDiv(v, ValueOps.MicrosPerDay).toInt: Any
-        }
+        val days = values.flatMap(v => dateOf(CmpOp.Eq, v.asInstanceOf[Long]): Option[Any])
         Option.when(days.nonEmpty)(InList(x, days, hasNull, negate))
       case _ =>
         None
+
+  /**
+    * The date a date `d` compares with for `d op micros` to equal `cast(d as timestamp) op micros`
+    */
+  private def dateOf(op: CmpOp, micros: Long): Option[Int] =
+    val day      = Math.floorDiv(micros, ValueOps.MicrosPerDay)
+    val midnight = Math.floorMod(micros, ValueOps.MicrosPerDay) == 0
+    val d        =
+      op match
+        case _ if midnight =>
+          Some(day)
+        case CmpOp.Gt | CmpOp.Le =>
+          Some(day)
+        case CmpOp.Ge | CmpOp.Lt =>
+          Some(day + 1)
+        case _ =>
+          None
+    d.filter(x => x.isValidInt).map(_.toInt)
 
   private def unwrapped(op: CmpOp, x: VExpr, t: PType, v: Any, round: Boolean): Option[Any] =
     narrowed(x.ptype, t, v).orElse(
