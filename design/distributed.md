@@ -111,6 +111,11 @@ A task is *replayable* when every attempt over its fragment and splits produces 
 
 `LocalCluster` (JVM and Native) runs a `StagePlan` on N in-process `WvletEngine` workers at durability `none`; `ClusterAccelerator` is the planner's entry point (it takes the root of every plan the planner lowers). This is milestone D3: multi-process workers (D5) change the transport and the control plane, not these rules.
 
+- The coordinator and the workers meet only through two interfaces (`ClusterProtocol.scala`), so scheduling, commits, loss handling, and re-planning run the same in one process and over the network:
+  - `CoordinatorApi`, the control plane: `register`, `heartbeat` (its reply names the queries whose tasks stop), `lease` (a `TaskLease`: the encoded fragment, the task's slice, output partitioning, bucket readers, page and chunk sizes), `locate` (the live attempt of a producer task, or *wait*), `complete` (with per-bucket statistics) and `fail`. `ClusterCoordinator` implements it.
+  - `PageTransport`, the data plane: a `PageFetcher` for an attempt on a worker. A worker that can't be reached, or no longer has the attempt, answers *unknown attempt*; one that hasn't started a leased attempt yet answers no pages.
+- `ClusterWorker` holds its attempts' `ExchangeBuffer`s and serves them; a fetch waits for the next page (the long poll). Consumers find producers through `LocatingProducers`, which avoids an attempt that answered *unknown* until the coordinator names another.
+
 - Every task of every stage is queued at once, producers first, so a consumer is leased only after every task it reads; producers never wait, so the schedule can't deadlock. A worker thread waiting for a producer task without a live attempt runs queued tasks that read no exchange itself, so consumers holding every slot can't starve a re-run.
 - Every task decodes its stage's fragment before it runs, as a remote worker would. A fragment that can't leave the process (an in-memory source, a key-set filter, a dynamic lambda) is encoded against the query's `LocalTable`, and `ClusterPlan.processBound` says why; such a stage can't run in another process.
 - The commit marker lives in the coordinator: the first attempt to finish wins, and a committed attempt lost with its worker before its consumers finished is cleared.

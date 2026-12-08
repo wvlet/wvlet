@@ -24,7 +24,7 @@ import wvlet.lang.engine.vector.*
   * stages that read it ([[StageCutter]]), so the planner doesn't compute CTEs at plan time to
   * re-plan their joins
   */
-class ClusterAccelerator(cluster: LocalCluster) extends PlanAccelerator:
+class ClusterAccelerator(cluster: QueryCluster) extends PlanAccelerator:
   def name: String = "cluster"
 
   override def recomputesSharedCTEs: Boolean = true
@@ -38,7 +38,7 @@ class ClusterAccelerator(cluster: LocalCluster) extends PlanAccelerator:
   * before the first batch is returned, so that a query run again after a lost worker returns each
   * row once
   */
-class ClusterOp(cluster: LocalCluster, val plan: ClusterPlan, val schema: Schema) extends Operator:
+class ClusterOp(cluster: QueryCluster, val plan: ClusterPlan, val schema: Schema) extends Operator:
   private var rows: Iterator[Batch] = null
 
   override def name: String = s"Distributed[${plan.stages.stages.size} stages]"
