@@ -26,7 +26,18 @@
   - A table can be read at any retained version (`LogWarehouse.tableAtVersion`). Retention defaults to 7 days, and older versions fail with `VERSION_EXPIRED`.
   - `SetProperties` stores key/value pairs on a table in the same transaction as its data.
 - **Functions:** the engine already marks `random`, `uuid`, `uuidv7`, and `nanoid` as volatile (`ScalarFunctions.volatileFunctions`). The optimizer won't move or duplicate them.
-- **What the literature says (Enzyme, Dynamic Tables, Dataflow Revisited):**
+- **What the literature says (DBSP, Comet, Enzyme, Dynamic Tables, Dataflow Revisited):**
+  - **DBSP (VLDB '23):**
+    - A change is a Z-set: rows with integer weights, so an insert is +1 and a delete is −1. A table is the integral (running sum) of its changes, and no row ids are needed.
+    - The incremental version of a query Q is Q^Δ = D ∘ Q ∘ I: integrate the changes, apply Q, then take the difference. The chain rule (Q1 ∘ Q2)^Δ = Q1^Δ ∘ Q2^Δ builds a whole plan's delta operator by operator.
+    - Linear operators are their own incremental version: filter, project, `union all`, grouping, and the aggregates SUM and COUNT, which take weights into account.
+    - A join is bilinear: Δ(a ⋈ b) = Δa ⋈ Δb + a ⋈ Δb + Δa ⋈ b, where a and b are the integrated inputs before the change.
+    - `distinct`, MIN, and MAX are not linear. They need the integrated input and are recomputed only for the groups that changed. Antijoin is a join followed by a set difference. ORDER BY is left to future work.
+  - **Comet (SoCC '10):**
+    - Batched stream processing: recurring queries over data appended in bulk segments, for example daily.
+    - Normalization splits a query over a window into one sub-query per segment, plus a final merge (partial aggregation, then a final merge node). It keeps the per-segment results as materialized views, so later instances of the query reuse them.
+    - Sub-queries that run at the same time are grouped into one "jumbo query" with shared scans. This cut I/O by more than 40% in a 40-node benchmark, with an estimated saving of over 50% on a production trace.
+    - Custom functions blocked decomposition. The authors call for constraints on them.
   - **Enzyme (SIGMOD '26):**
     - It compiles first-order delta rules over the logical plan: filter and project pass changes through; an inner join is ΔL ⋈ R + L′ ⋈ ΔR; an aggregate recomputes only the groups whose keys changed.
     - It merges aggregates into the stored view, refreshes `current_date()` windows from the previous and current refresh times, and falls back to a full recompute on any planning error.
@@ -78,9 +89,10 @@ Lane: **Standard**, approved by the user on 2026-12-07. It adds model syntax and
 
 **Change source**
 
+- Changes are Z-sets, as in DBSP: rows with an integer weight column.
 - For an external source, the changes are the difference in its live files between the recorded version and the current one:
   - When only `AddFiles` and `AttachPartitionSet` follow the recorded version, the changes are inserts only.
-  - Otherwise, retired files are read as deletes (−1), added files as inserts (+1), and rows that cancel out are dropped.
+  - Otherwise, retired files are read with weight −1 and added files with weight +1, and rows whose weights sum to 0 are dropped.
   - A `RewriteFiles` after the recorded version is treated the same way, because compaction may have merged new rows into older files. Its unchanged rows cancel out, and the tiered rewrite keeps such groups small.
 - For an upstream model built in the same build, the change set is the one its own delta plan just produced. It is passed downstream without a reread, which is Enzyme's pipeline-aware incremental refresh.
 - No L-Store format change and no row ids are needed.
@@ -89,32 +101,41 @@ Lane: **Standard**, approved by the user on 2026-12-07. It adds model syntax and
 
 **Delta rules**
 
-- A new compiler phase derives the incremental plan on the typed `LogicalPlan`. Delta rules run bottom-up, and each node yields its change set. The delta plans are ordinary plans, and any engine planner or operator change they need goes behind an `Optimization` toggle, per `design/engine.md`.
-- Output is applied in one of two ways:
-  - insert-only changes are appended;
-  - changes with deletes are applied by key with a new writer operation: delete the affected keys with NULL-safe matching, then insert their new rows. It is copy-on-write guarded by `NoMatchingFileSince`.
-  - A non-aggregate model without a key that receives deletes gets a full rebuild.
-- Operators come in this order:
-  1. Scan, filter, deterministic project, and `union all`.
-  2. Inner join.
-  3. Group-by aggregates: recompute only the changed groups.
-  4. Partitioned windows (recompute the changed partitions), `distinct`, and outer joins.
-  - Any other operator gives `full (<operator>)`.
+- The foundation is DBSP's algebra. A model's incremental plan is Q^Δ = D ∘ Q ∘ I, derived operator by operator with the chain rule.
+- A new compiler phase builds it on the typed `LogicalPlan`. The delta plans are ordinary plans, and any engine planner or operator change they need goes behind an `Optimization` toggle, per `design/engine.md`.
+- The integrals DBSP keeps as operator state already exist: a source at the recorded and at the current version (`tableAtVersion`), and the model's own table. No state store is needed.
+- The same chain rule passes an upstream model's change set straight to the models that read it in the same build.
+- Rules by operator class:
+  - Linear operators pass weighted changes through: scan, filter, deterministic project, and `union all`.
+  - Inner join is the bilinear rule ΔL ⋈ R + L ⋈ ΔR + ΔL ⋈ ΔR, with L and R read at the recorded versions.
+  - Linear aggregates are computed over the weighted changes and added to the stored group rows, without rereading the sources: count, sum, count_if, sum_if, and avg kept as a hidden sum and count. A hidden per-group row count drops a group when it reaches 0.
+  - Other aggregates (min, max, median, count distinct, string_agg, ...) recompute only the changed groups from the current sources. This is DBSP's per-group D ∘ a ∘ I and Enzyme's rule.
+  - `distinct` is a group-by on every column with a hidden count.
+  - Partitioned windows recompute the changed partitions.
+  - Antijoin, `except`, and outer joins are built from join, difference, and `distinct`, as DBSP does.
+  - `order by` and `limit` aren't incremental, so they give `full (<operator>)`, as does any other operator.
+- Output is applied as a Z-set:
+  - positive weights insert that many copies, and negative weights delete that many copies;
+  - with a key (group columns, or `primary key` columns from `extends`), deletes match by key, using NULL-safe matching;
+  - without a key, deletes match whole rows. This replaces the earlier "full rebuild for keyless models with deletes".
+  - Writes are copy-on-write, guarded by `NoMatchingFileSince`. Key columns let file statistics narrow which files are rewritten.
 - Functions: the engine's volatile set gains a "context" class for `current_date` and `current_timestamp`, so the optimizer and the incremental planner share one classification.
-  - A context function in a filter uses Enzyme's time-window filter rule with the stored refresh time.
+  - A context function in a filter uses Enzyme's time-window filter rule with the stored refresh time. Rows leaving the window become a −1 change, read from the source.
   - Any other context or volatile use gives a full rebuild.
 - Choosing between incremental and full starts with one rule: a full rebuild when the change rows exceed a fraction of the source rows. L-Store file entries hold the row counts. Using past build metrics to choose comes later.
 
 **Correctness and rollout**
 
-- A Lean model of the delta rules and a conformance test come before the engine code, following `design/formal-verification.md`.
+- A Lean model of the Z-set algebra comes before the engine code, following `design/formal-verification.md`. It covers the linear rules, the join rule, the aggregate and `distinct` rules, the chain rule, and applying a Z-set to a table. A conformance test replays it.
 - A randomized checker applies random change sequences to `spec/` queries, including compactions. After each step it compares the incremental table with a full rebuild, as Enzyme does.
 - A cdp-bench arm `L2-auto` runs the compiler-maintained models against `L0` in every epoch.
 - Incremental refresh needs L-Store. Iceberg and in-memory engine tables, and SQL connectors (DuckDB, Trino, Snowflake), build an `incremental` model as `full (no change feed on <target>)`. Snowflake `CHANGES` or Delta change feeds could later serve as change sources there.
 - Later work, kept out of these PRs:
   - a `frozen:` finalization predicate (Snowflake frozen regions; Dataflow Revisited's declared constraints on change), so late source changes to finalized rows can be ignored or rejected;
   - a freshness contract (`target_lag`) for flows that schedule builds;
-  - pinning recorded versions with snapshots, if retention-based fallbacks prove common.
+  - pinning recorded versions with snapshots, if retention-based fallbacks prove common;
+  - Comet's per-segment partial aggregates for windows over non-linear aggregates (for example a 7-day max): keep one partial per segment, so rows leaving the window cost nothing to remove;
+  - Comet's shared scans: models in one build that read the same source share one scan of its changes.
 - Docs update `model-pipelines.md`, the front page, `for-ai-agents.md`, and the bundled skill. A new `design/incremental.md` holds the contracts: the semantics, the state properties, the change-source rules, and the delta-rule gate.
 
 **PR split**
@@ -124,9 +145,9 @@ Lane: **Standard**, approved by the user on 2026-12-07. It adds model syntax and
    - the `incremental` materialization;
    - the `no data` and `full` actions with their reasons;
    - the state in table properties and `--full-refresh`.
-3. File-diff change source, including compactions and in-build upstreams, with delta rules for scan, filter, project, and `union all`, and the Lean model.
+3. The Lean model of the Z-set algebra; the file-diff change source, including compactions and in-build upstreams; delta rules for the linear operators; and Z-set apply by whole-row match.
 4. Inner join.
-5. Aggregates and `model ... extends` keys with keyed delete-and-insert, the context-function class, and the time-window filter rule.
+5. Linear and per-group aggregates, `distinct`, `model ... extends` keys with keyed apply, the context-function class, and the time-window filter rule.
 6. The randomized checker, the cdp-bench arm, and the docs.
 7. Remove `subscribe()`, `Incrementalize`'s old rules, and the `IncrementalTableScan` and `IncrementalAppend` nodes. Rewrite the front-page example.
 
@@ -134,9 +155,10 @@ Lane: **Standard**, approved by the user on 2026-12-07. It adds model syntax and
 
 - **dbt-style `unique_key:`, `is_incremental()`, and `this` written by hand.** The user writes and maintains the delta logic, and nothing checks that it is correct. Wvlet's typed plans let the compiler derive it, and `extends` declares keys with the existing `primary key` syntax.
 - **Keep Iceberg as the default and make L-Store opt-in.** Default builds would never refresh incrementally.
-- **Row ids in L-Store, like Delta row tracking.** This is a protocol feature with a golden database. Insert-only changes and keyed output don't need row ids. Revisit if the full rebuilds of keyless models matter.
+- **Row ids in L-Store, like Delta row tracking.** This is a protocol feature with a golden database. Z-sets don't need row ids: deletes match by key or by whole row.
+- **Enzyme's rules on their own.** They are a set of separate cases. DBSP's algebra gives each rule a proof obligation and composes them with the chain rule, which a Lean model can check.
 - **Skipping `RewriteFiles` in the diff.** It would lose inserts that the tiered rewrite compacted together with older files.
-- **DBSP-style stateful operators in the engine runtime.** The engine runs one batch at a time. A rewrite to ordinary plans also runs on SQL connectors once they have a change source, as OpenIVM's SQL-to-SQL compiler shows.
+- **DBSP's runtime with stateful operators.** The algebra is adopted, but its integrals are L-Store versions and model tables, not state the engine keeps between batches. The engine runs one batch at a time, and a rewrite to ordinary plans also runs on SQL connectors once they have a change source, as OpenIVM's SQL-to-SQL compiler shows.
 - **Triggers and watermarks as user syntax.** Their own authors judged triggers over-engineered and recommend freshness contracts and finalization predicates instead.
 
 ## Preferences learned
@@ -144,3 +166,4 @@ Lane: **Standard**, approved by the user on 2026-12-07. It adds model syntax and
 - Context: how a non-aggregate incremental model names its key. Chose: compiler-derived only, no key. User chose: compiler-derived deltas, with keys declared by `extends` on a declaration with `primary key` columns. Principle: reuse existing declaration syntax rather than adding config keys.
 - Context: default build storage. Chose: left open. User chose: L-Store as the default. Principle: the default path should get the new capability.
 - Context: unused `subscribe()` syntax. User chose: remove it.
+- Context: the theory behind the delta rules. Chose: Enzyme's separate rules. User pointed to DBSP and Comet as closer to delta-based computation. Now: DBSP's Z-set algebra as the foundation, with Comet's per-segment partials and shared scans as later work. Principle: start from the composable formalism, then add a system's cases on top.
