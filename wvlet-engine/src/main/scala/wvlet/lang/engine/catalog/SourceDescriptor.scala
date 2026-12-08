@@ -14,6 +14,8 @@
 package wvlet.lang.engine.catalog
 
 import wvlet.lang.api.StatusCode
+import wvlet.lang.engine.distributed.ExchangeInput
+import wvlet.lang.engine.vector.PType
 import wvlet.uni.io.IOPath
 
 /**
@@ -46,6 +48,13 @@ enum SourceDescriptor:
 
   /** A table of a built-in benchmark catalog (`tpch`, `tpcds`) at a scale factor */
   case Generated(catalog: String, scaleFactor: Double, table: String)
+
+  /**
+    * The rows a consumer task reads from producer `stage` of a distributed query, by `mode` (an
+    * [[wvlet.lang.engine.distributed.ExchangeMode]] name), with the columns `names` of `types`.
+    * Opened, it is a placeholder that the worker binds to the task's buckets before running it
+    */
+  case Exchange(stage: Int, mode: String, names: IndexedSeq[String], types: IndexedSeq[PType])
 
 end SourceDescriptor
 
@@ -84,5 +93,7 @@ object SourceDescriptor:
               .TABLE_NOT_FOUND
               .newException(s"No ${catalog} table ${table} at scale factor ${sf}")
           }
+      case e: Exchange =>
+        ExchangeInput.of(e)
 
 end SourceDescriptor

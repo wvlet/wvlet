@@ -1616,6 +1616,23 @@ enum Optimization(val name: String):
     */
   case BoundHashJoins extends Optimization("bound_hash_joins")
 
+  /**
+    * In a distributed query ([[wvlet.lang.engine.distributed.StageCutter]]), an inner, left, semi,
+    * anti, or cross join whose right input is estimated small reads that input broadcast to every
+    * task, and its left input stays in its stage, instead of hashing both inputs by the keys
+    */
+  case DistributedBroadcastJoins extends Optimization("distributed_broadcast_joins")
+
+  /**
+    * In a distributed query, an aggregation whose calls decompose (count, sum, min, max, bool_and,
+    * bool_or, any_value) and a DISTINCT also run in the producer tasks, so that the exchange
+    * carries one row per group and task instead of every input row
+    */
+  case DistributedPartialAggregation extends Optimization("distributed_partial_aggregation")
+
+  /** In a distributed query, a LIMIT and a top-N also run in the producer tasks before gathering */
+  case DistributedPartialLimits extends Optimization("distributed_partial_limits")
+
 end Optimization
 
 object Optimization:
