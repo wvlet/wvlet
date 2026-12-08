@@ -1,0 +1,122 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.engine.distributed
+
+import wvlet.lang.compiler.*
+import wvlet.lang.compiler.codegen.GenSQL
+import wvlet.lang.engine.EngineTPCHBench
+import wvlet.lang.engine.WvletEngine
+import wvlet.lang.engine.plan.OptimizerOptions
+import wvlet.uni.test.UniTest
+
+/** [[LocalCluster]]: which stages stay in this process, and runs that lose a worker */
+class LocalClusterTest extends UniTest:
+  private val compiler = Compiler(
+    CompilerOptions(sourceFolders = List("spec/tpch"), workEnv = WorkEnv("spec/tpch"))
+  )
+
+  private def engine(o: OptimizerOptions = OptimizerOptions()): WvletEngine =
+    val e = WvletEngine(baseDir = "spec/tpch", optimizer = o)
+    EngineTPCHBench
+      .tables
+      .foreach(t => e.catalog.registerParquet(t, s"spec/tpch/data/${t}.parquet"))
+    e
+
+  private def withQuery[A](name: String)(f: Context ?=> wvlet.lang.model.plan.Relation => A): A =
+    val unit      = compiler.localCompilationUnits.find(_.sourceFile.fileName == s"${name}.wv").get
+    given Context = compiler.compileSingleUnit(unit).context
+    f(EngineTPCHBench.queryOf(unit).get)
+
+  private def withSql[A](sql: String)(f: Context ?=> wvlet.lang.model.plan.Relation => A): A =
+    val unit = CompilationUnit(SourceFile.fromString("q.sql", sql))
+    val c    = Compiler(
+      CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv("spec/tpch"), dbType = DBType.Wvlet)
+    )
+    given Context = c.compileSingleUnit(unit).context
+    f(EngineTPCHBench.queryOf(unit).get)
+
+  private def rows(e: WvletEngine, query: String): Seq[String] =
+    withQuery(query)(q =>
+      e.execute(GenSQL.expand(q, summon[Context])).toExternalRows().map(_.mkString("|")).sorted
+    )
+
+  test("should say which stages can't leave this process") {
+    val e       = engine()
+    val cluster = LocalCluster(e)
+    try
+      withSql("select table_name from information_schema.tables") { q =>
+        val plan = cluster.prepare(e.runtimePlan(GenSQL.expand(q, summon[Context])))
+        debug(plan.explain)
+        plan.processBound.values.mkString shouldContain "MemTable"
+        plan.explain shouldContain "runs only in this process"
+      }
+    finally cluster.close()
+  }
+
+  test("should run a lost worker's replayable tasks again") {
+    val local   = rows(engine(), "q3")
+    val e       = engine()
+    val cluster = LocalCluster(
+      e,
+      ClusterOptions()
+        .withWorkers(3)
+        .withSlots(1)
+        .withBroadcastRows(0)
+        .withChunkRows(500)
+        .withPageRows(100)
+        .withHeartbeatMillis(20)
+        .withLeaseMillis(300)
+    )
+    try
+      // The worker that starts the first attempt of task 1 of the first stage dies
+      cluster.setOnTaskStart { (stage, task, attempt, worker) =>
+        if stage == 0 && task == 1 && attempt == 1 then
+          cluster.killWorker(worker)
+      }
+      rows(e.withAccelerator(ClusterAccelerator(cluster)), "q3") shouldBe local
+      cluster.stats.lostWorkers.get() shouldBe 1L
+      cluster.stats.taskRetries.get() >= 1L shouldBe true
+      cluster.stats.queryRetries.get() shouldBe 0L
+    finally
+      cluster.close()
+  }
+
+  test("should run the query again when a worker with a consumer task is lost") {
+    val local   = rows(engine(), "q1")
+    val e       = engine()
+    val cluster = LocalCluster(
+      e,
+      ClusterOptions()
+        .withWorkers(3)
+        .withSlots(1)
+        .withChunkRows(500)
+        .withPageRows(100)
+        .withHeartbeatMillis(20)
+        .withLeaseMillis(300)
+    )
+    try
+      // The first worker to start a task that reads an exchange dies
+      val killed = java.util.concurrent.atomic.AtomicBoolean(false)
+      cluster.setOnTaskStart { (stage, task, attempt, worker) =>
+        if stage > 0 && killed.compareAndSet(false, true) then
+          cluster.killWorker(worker)
+      }
+      rows(e.withAccelerator(ClusterAccelerator(cluster)), "q1") shouldBe local
+      cluster.stats.lostWorkers.get() shouldBe 1L
+      cluster.stats.queryRetries.get() shouldBe 1L
+    finally
+      cluster.close()
+  }
+
+end LocalClusterTest
