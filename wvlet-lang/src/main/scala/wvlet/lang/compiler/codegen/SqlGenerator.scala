@@ -40,15 +40,19 @@ object SqlGenerator:
     DBType.Oracle
   )
 
+  /** A SQL string literal of `s`, doubling its single quotes */
+  def sqlStringLiteral(s: String): String = s"'${s.replace("'", "''")}'"
+
+  /** `COMMENT ON TABLE t IS '...'` */
   def commentOnTableSQL(tableName: String, comment: String): String =
-    s"comment on table ${tableName} is '${comment.replace("'", "''")}'"
+    s"comment on table ${tableName} is ${sqlStringLiteral(comment)}"
 
   /**
     * The inline `COMMENT '...'` clause of CREATE TABLE in the given database, or None if it uses
     * COMMENT ON instead
     */
   def inlineTableCommentSQL(dbType: DBType, comment: String): Option[String] =
-    val literal = s"'${comment.replace("'", "''")}'"
+    val literal = sqlStringLiteral(comment)
     if commentOnDBTypes.contains(dbType) then
       None
     else
@@ -709,8 +713,6 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
   private def notSupported(feature: String): Nothing =
     throw StatusCode.NOT_IMPLEMENTED.newException(s"$feature is not supported for ${dbType}")
 
-  private def sqlStringLiteral(s: String): String = s"'${s.replace("'", "''")}'"
-
   /** The `COMMENT '...'` clause of CREATE TABLE, for databases that write it inline */
   private def inlineTableComment(comment: Option[String]): Option[Doc] = comment.flatMap(c =>
     SqlGenerator.inlineTableCommentSQL(dbType, c).map(text)
@@ -726,7 +728,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
     comment match
       case Some(c) if SqlGenerator.commentOnDBTypes.contains(dbType) =>
         create + text(";") + linebreak +
-          group(wl("comment on table", expr(table), "is", sqlStringLiteral(c)))
+          group(wl("comment on table", expr(table), "is", SqlGenerator.sqlStringLiteral(c)))
       case _ =>
         create
 

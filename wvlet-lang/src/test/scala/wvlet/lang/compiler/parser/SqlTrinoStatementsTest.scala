@@ -247,6 +247,8 @@ class SqlTrinoStatementsTest extends UniTest:
   test("should reject typed columns before AS in CREATE TABLE AS") {
     intercept[WvletLangException](parse("create table t (a int) as select 1")).statusCode shouldBe
       StatusCode.SYNTAX_ERROR
+    intercept[WvletLangException](parse("create table t (a, b int) as select 1, 2"))
+      .statusCode shouldBe StatusCode.SYNTAX_ERROR
   }
 
   test("should read a parenthesized GROUP BY key list as its keys") {
@@ -329,6 +331,13 @@ class SqlTrinoStatementsTest extends UniTest:
     } shouldBe false
     sql(DBType.Trino, truncate) shouldContain "',' on overflow truncate '..' without count"
     notImplemented(sql(DBType.DuckDB, truncate))
+  }
+
+  test("should read WITHIN GROUP only for LISTAGG") {
+    // Its ordered value is the first argument, unlike percentile_cont(0.5) within group (...)
+    intercept[WvletLangException](
+      parse("select percentile_cont(0.5) within group (order by x) from t")
+    ).statusCode shouldBe StatusCode.SYNTAX_ERROR
   }
 
   test("should read SHOW GRANTS ON TABLE and the LIKE of SHOW COLUMNS and SHOW FUNCTIONS") {

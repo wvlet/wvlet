@@ -1154,9 +1154,23 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
               )
             then
               consume(SqlToken.L_PAREN)
-              val names = namedTypes()
-              consume(SqlToken.R_PAREN)
-              Some(names)
+              @tailrec
+              def names(acc: List[NamedType]): List[NamedType] =
+                val name = NamedType(identifier().toTermName, DataType.UnknownType)
+                val next = scanner.lookAhead()
+                next.token match
+                  case SqlToken.COMMA =>
+                    consume(SqlToken.COMMA)
+                    names(name :: acc)
+                  case SqlToken.R_PAREN =>
+                    consume(SqlToken.R_PAREN)
+                    (name :: acc).reverse
+                  case _ =>
+                    unexpected(
+                      next,
+                      "CREATE TABLE AS takes column names only, without types or other attributes"
+                    )
+              Some(names(Nil))
             else
               None
 
@@ -1203,7 +1217,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
                 )
               val q                           = withDataClause(query())
               val (childRelation, allOptions) = extractAllPartitionOptions(q)
-              val child =
+              val child                       =
                 columnAliases.fold(childRelation) { names =>
                   AliasedRelation(
                     childRelation,
@@ -1821,7 +1835,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
         consume(SqlToken.BY)
         val distinct = consumeIfExist(SqlToken.DISTINCT)
         val items    = groupByItemList()
-        val hasSets = items.exists {
+        val hasSets  = items.exists {
           case _: GroupingSets | _: Cube | _: Rollup =>
             true
           case _ =>
@@ -2719,8 +2733,8 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
           sep.copy(value = ListAggOverflowTruncate(sep.value, filler, withCount, spanFrom(t)))
 
   /**
-    * `WITHIN GROUP (ORDER BY ...)` after an aggregate's arguments, the same as an ORDER BY after
-    * its last argument
+    * `WITHIN GROUP (ORDER BY ...)` after LISTAGG's arguments, the same as an ORDER BY after its
+    * last argument
     */
   private def withinGroup(args: List[FunctionArg]): List[FunctionArg] =
     val t = scanner.lookAhead()
@@ -2913,14 +2927,15 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
                     id.unquotedValue.equalsIgnoreCase("listagg")
                   case _ =>
                     false
-              val argsBeforeWithinGroup =
-                val parsed = functionArgs()
+              val parsedArgs = functionArgs()
+              val args       =
                 if isListAgg then
-                  listAggOverflow(parsed)
+                  val withOverflow = listAggOverflow(parsedArgs)
+                  consume(SqlToken.R_PAREN)
+                  withinGroup(withOverflow)
                 else
-                  parsed
-              consume(SqlToken.R_PAREN)
-              val args = withinGroup(argsBeforeWithinGroup)
+                  consume(SqlToken.R_PAREN)
+                  parsedArgs
 
               // Check for IGNORE/RESPECT NULLS clause (Trino style)
               val nullTreatment = parseNullTreatment()
