@@ -55,9 +55,9 @@ Machine-checked models of Wvlet behavior where example-based tests sample poorly
   leave their site ship; and aggregating one input of an inner join first (eager partial
   aggregation, `FederationAggregation`), grouped by that input's join and grouping keys, keeps
   every group's `sum`, `count`, `min`, `max`, and `avg`.
-- The exchange protocol of distributed execution ([design/distributed.md](../design/distributed.md),
-  no shipping code yet): one (producer task, bucket) edge with producer attempts, memory and spool
-  tiers, the durability levels, sequence-token pulls, and first-commit-wins commits. With
+- The exchange protocol of distributed execution ([design/distributed.md](../design/distributed.md)):
+  one (producer task, bucket) edge with producer attempts, memory and spool tiers (a full memory
+  moves its oldest page out), the durability levels, sequence-token pulls, and first-commit-wins commits. With
   deterministic output the consumer holds each page exactly once and in order across retries,
   replays, stale fetches, attempt switches, and spills; no tier loses an unreleased page; `local`
   and `durable` never answer *gone*; the first commit is never replaced. Moving or re-planning
@@ -168,7 +168,7 @@ lake exe exchange-traces    # regenerate the exchange protocol conformance fixtu
 | `WvletFormal/Federation/Ship.lean` | `ship`: bottom-up, a join's right input (inner, LEFT, semi, anti), else its left input (inner, semi, anti), becomes `Plan.ship s c` when the other input runs on SQL connector `s`, `s` runs the join, the input runs whole on another site, its rows may leave their sites (`ships`: engine rows always, a source's or connector's only with `shipRows`), and they fit; `federateShipping`: `pushdown`, `ship`, then `cut` | `ship_sound`, `federateShipping_sound`: shipping keeps the rows; `label_shipJoin_left`, `label_shipJoin_right`: a shipped join runs on the receiving site; `federateShipping_maximal`: the cut stays maximal; `ship_allowed`: every shipment holds only rows allowed to leave their sites |
 | `WvletFormal/Federation/Eager.lean` | `Monoid` and `Agg`: a decomposable aggregate as a commutative monoid with a value per row; `partialAgg`: one representative row and folded value per key; `eagerLeft`/`eagerRight`: the partial rows joined with the other input; `eagerSide`: which input to aggregate first and its keys (inner joins with `group by`, decomposable aggregates over one input, a condition reading no other column of it) | `regroup`: folding each row's value as often as its key says equals folding each partial value as often; `eager_left`, `eager_right`: every group's aggregate is kept, NULLs included; `groups_left`, `groups_right`: the eager plan has rows in exactly the join's groups; `eagerSide_left`, `eagerSide_right`: `eagerSide`'s choice meets their conditions |
 | `WvletFormal/Federation/Traces.lean`, `FederationPushdownTraces.lean` | — | exports the federated pushdown conformance fixture |
-| `WvletFormal/Exchange/Protocol.lean` | `Level` (`none`, `local`, `durable`); `Attempt`: `produce` (never waits; memory up to `cap`, else or also the spool), `spill`, `lose`, `ack`, `serve` (contiguous readable pages from a token); `accept`: the consumer takes only the page at its token; `Event.apply`: start, produce, spill, lose, fetch with a token at or below the consumer's, consumer loss, `putIfAbsent` commit; `Det`: every attempt produces the same pages | — |
+| `WvletFormal/Exchange/Protocol.lean` | `Level` (`none`, `local`, `durable`); `Attempt`: `produce` (never waits; the new page enters memory and, past `cap`, the oldest leaves it; a page below the acked token is released as it is made), `spill` (every memory page out), `lose`, `ack`, `serve` (contiguous readable pages from a token); `accept`: the consumer takes only the page at its token; `Event.apply`: start, produce, spill, lose, fetch with a token at or below the consumer's, consumer loss, `putIfAbsent` commit; `Det`: every attempt produces the same pages | — |
 | `WvletFormal/Exchange/Safety.lean` | `AInv`, `Inv`: the attempt and system invariants | `exactly_once_in_order`, `complete`: the consumer holds pages `0 .. next - 1` once each, in order; `no_page_lost`: an alive attempt serves every unreleased page, and every page under `local` / `durable`; `never_gone`; `fetch_progress`; `produce_never_blocks`; `marker_stable`, `committed_finished`: the first commit wins, by a finished attempt |
 | `WvletFormal/Exchange/Necessity.lean` | concrete runs | `det_needed`: without `Det`, an attempt switch gives a mix of attempts; `none_consumer_loss_gone` / `local_consumer_loss_replays`; `stale_fetch_resends`: the consumer must skip pages below its token |
 | `WvletFormal/Exchange/Replan.lean` | `Stage`: a bucket → consumer assignment and the reads; `read`, `move` (only an unread bucket), `replan` (only before any read) | `one_consumer`: every bucket is read by one consumer; `each_bucket_once`: under any assignment, a bucket is in exactly one consumer's bucket list; `unguarded_move_duplicates` |
@@ -352,11 +352,14 @@ behavior as traces:
   and keys of each aggregation against `FederationAggregation.plan`.
 - `lake exe exchange-traces` writes
   `wvlet-engine/.jvm/src/test/resources/wvlet/lang/engine/distributed/exchange-traces.json`: 48
-  pseudo-random walks of 24 events and 18 scripted runs (consumer loss, attempt switch, producer
-  loss and re-run, spill tiers, speculative commits) over the three durability levels, with each
+  pseudo-random walks of 24 events and 24 scripted runs (consumer loss, attempt switch, producer
+  loss and re-run, spill tiers, the oldest page leaving a full memory, pages produced below the
+  acked token, speculative commits) over the three durability levels, with each
   event's response and the whole state after it, and 30 walks of bucket reads, moves, and re-plans.
-  `ExchangeConformanceTest` (engineJVM) replays them against `ExchangeReference`, a reference
-  state machine in the test sources; the shipping exchange replaces it when it lands.
+  `ExchangeConformanceTest` (engineJVM) replays each edge against the shipping exchange: an
+  `ExchangeSink` and `ExchangeBuffer` per attempt (memory capped at `cap` pages, spilled at once)
+  with its local or object-store spool, `CommitMarkers`, and an `ExchangeSource` scan as the
+  consumer; the re-planning walks replay against `ExchangeReference.Stage` in the test sources.
 - The `Formal` workflow checks the proofs and fails when a committed fixture is stale.
 
 When you change an activity state transition, a coercion rule in `TypeInference`, an operator

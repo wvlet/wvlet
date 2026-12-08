@@ -8,13 +8,17 @@ spill tiers, durability levels, lost producers and consumers, and first-commit-w
 - Pages are numbered `0 .. pages - 1`. Attempt `a` produces page `s` with content `gen a s`; the
   design requires deterministic output (`Det`: every attempt produces the same content).
 - An attempt holds its unacknowledged pages in memory (`mem`, at most `cap` pages) and in a spool
-  (`spool`: local disk, or the object store under `durable`). The producer never blocks: a page
-  that doesn't fit in memory goes to the spool, and `spill` moves the oldest memory page there.
+  (`spool`: local disk, or the object store under `durable`). The producer never blocks: a new
+  page enters memory, and when memory is full the oldest memory page leaves it, as
+  `ExchangeBuffer` does. `spill` moves every memory page out (`ExchangeBuffer.spillAll`).
 - Write-behind is atomic with producing a page; the rule that an ack releases memory only after the
   copy is persisted is assumed, not modeled.
-- Under `none` (`Level.volatile`) a page goes to the spool only on overflow, and an ack releases
-  memory and spool below the token (`released`). Under `local` and `durable` every page is also
-  written behind to the spool, and an ack releases only memory.
+- `acked` is the highest token the consumer sent; a page produced below it is acknowledged as it
+  is made and never enters memory.
+- Under `none` (`Level.volatile`) a page goes to the spool only when it leaves memory, and an ack
+  releases memory and spool below the token; `released` is the acked token capped at the pages
+  produced. Under `local` and `durable` every page is also written behind to the spool, and an ack
+  releases only memory.
 - A lost attempt loses its memory, and its spool unless the spool is the object store. A fetch from
   a lost attempt answers *unknown*, except from the committed attempt under `durable`, whose output
   is read from the object store.
@@ -51,40 +55,52 @@ structure Attempt where
   produced : Nat
   mem : List Nat
   spool : List Nat
-  /-- Under `none`, the pages below this token were released after an ack. -/
+  /-- Under `none`, the pages below this seq were released after an ack. -/
   released : Nat
+  /-- The highest token acked: the pages below it are acknowledged. -/
+  acked : Nat
   deriving DecidableEq, Repr
 
-def Attempt.fresh : Attempt := ⟨true, 0, [], [], 0⟩
+def Attempt.fresh : Attempt := ⟨true, 0, [], [], 0, 0⟩
 
 namespace Attempt
 
 variable (c : Config)
 
-/-- Produce the next page. Never waits for the consumer. -/
+/--
+Produce the next page. Never waits for the consumer: when memory is full, the oldest memory page
+leaves it (to the spool under `none`; under write-behind it is already there).
+-/
 def produce (x : Attempt) : Attempt :=
   if x.alive ∧ x.produced < c.pages then
     let s := x.produced
     match c.level with
     | .volatile =>
-      if x.mem.length < c.cap then { x with mem := x.mem ++ [s], produced := s + 1 }
-      else { x with spool := x.spool ++ [s], produced := s + 1 }
+      if s < x.acked then { x with produced := s + 1, released := s + 1 }
+      else if x.mem.length < c.cap then { x with mem := x.mem ++ [s], produced := s + 1 }
+      else
+        match x.mem with
+        | [] => { x with spool := x.spool ++ [s], produced := s + 1 }
+        | o :: rest => { x with mem := rest ++ [s], spool := x.spool ++ [o], produced := s + 1 }
     | _ =>
       { x with
-        mem := if x.mem.length < c.cap then x.mem ++ [s] else x.mem
+        mem :=
+          if s < x.acked then x.mem
+          else if x.mem.length < c.cap then x.mem ++ [s]
+          else
+            match x.mem with
+            | [] => []
+            | _ :: rest => rest ++ [s]
         spool := x.spool ++ [s]
         produced := s + 1 }
   else x
 
-/-- Backpressure: move the oldest memory page to the spool (it is already there under write-behind). -/
+/-- Move every memory page to the spool (under write-behind they are already there). -/
 def spill (x : Attempt) : Attempt :=
   if x.alive then
-    match x.mem with
-    | [] => x
-    | s :: rest =>
-      match c.level with
-      | .volatile => { x with mem := rest, spool := x.spool ++ [s] }
-      | _ => { x with mem := rest }
+    match c.level with
+    | .volatile => { x with mem := [], spool := x.spool ++ x.mem }
+    | _ => { x with mem := [] }
   else x
 
 /-- The worker running the attempt is lost. -/
@@ -99,8 +115,9 @@ def ack (t : Nat) (x : Attempt) : Attempt :=
       { x with
         mem := x.mem.filter (t ≤ ·)
         spool := x.spool.filter (t ≤ ·)
-        released := max x.released t }
-    | _ => { x with mem := x.mem.filter (t ≤ ·) }
+        released := max x.released (min t x.produced)
+        acked := max x.acked t }
+    | _ => { x with mem := x.mem.filter (t ≤ ·), acked := max x.acked t }
   else x
 
 end Attempt
@@ -140,13 +157,17 @@ inductive Event where
   /-- Start a new attempt: the first one, a retry after a lost lease, or a speculative copy. -/
   | start
   | produce (a : Nat)
+  /-- Attempt `a` moves every memory page to its spool. -/
   | spill (a : Nat)
   | lose (a : Nat)
   /-- The consumer fetches from attempt `a` with token `t`. -/
   | fetch (a t : Nat)
   /-- The consumer is lost, and its new attempt starts from token 0. -/
   | loseConsumer
-  /-- Attempt `a` commits with `putIfAbsent` on the task's marker. -/
+  /--
+  Attempt `a` commits with `putIfAbsent` on the task's marker. It won when the marker holds `a`
+  afterwards, so a retried commit of the winner answers that it won again.
+  -/
   | commit (a : Nat)
   deriving DecidableEq, Repr
 
@@ -189,7 +210,7 @@ def Event.apply (c : Config) (gen : Nat → Nat → Nat) (e : Event) (s : Sys) :
         if x.alive ∧ x.produced = c.pages then
           match s.marker with
           | none => (.commit true, { s with marker := some a })
-          | some _ => (.commit false, s)
+          | some b => (.commit (b == a), s)
         else (.commit false, s)
       | none => (.commit false, s)
 

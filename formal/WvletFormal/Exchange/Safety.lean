@@ -114,52 +114,95 @@ theorem AInv.fresh (c : Config) : AInv c Attempt.fresh where
   writeBehind := by intro _; simp [Attempt.fresh]
 
 theorem AInv.produce {c : Config} {x : Attempt} (h : AInv c x) : AInv c (x.produce c) := by
+  have ⟨h1, h2, h3, h4, h5⟩ := h
   unfold Attempt.produce
   split
   · next hc =>
     obtain ⟨ha, hp⟩ := hc
-    have ⟨h1, h2, h3, h4, h5⟩ := h
     cases hl : c.level with
     | volatile =>
       simp only
       split
-      · constructor
-        · simp; omega
-        · intro v hv; simp at hv; rcases hv with hv | hv
-          · have := h2 v hv; simp; omega
-          · simp at hv ⊢; omega
-        · intro v hv; have := h3 v hv; simp; omega
-        · intro _ v hr hv; simp at hv ⊢
-          by_cases e : v = x.produced
-          · exact .inl (.inr e)
-          · rcases h4 ha v hr (by omega) with q | q
-            · exact .inl (.inl q)
-            · exact .inr q
-        · intro hne; simp [hl] at hne
-      · constructor
+      · -- Below the acked token: released as it is made
+        constructor
         · simp; omega
         · intro v hv; have := h2 v hv; simp; omega
-        · intro v hv; simp at hv; rcases hv with hv | hv
-          · have := h3 v hv; simp; omega
-          · simp at hv ⊢; omega
-        · intro _ v hr hv; simp at hv ⊢
-          by_cases e : v = x.produced
-          · exact .inr (.inr e)
-          · rcases h4 ha v hr (by omega) with q | q
-            · exact .inl q
-            · exact .inr (.inl q)
+        · intro v hv; have := h3 v hv; simp; omega
+        · intro _ v hr hv; simp at hr hv; omega
         · intro hne; simp [hl] at hne
+      · split
+        · constructor
+          · simp; omega
+          · intro v hv; simp at hv; rcases hv with hv | hv
+            · have := h2 v hv; simp; omega
+            · simp at hv ⊢; omega
+          · intro v hv; have := h3 v hv; simp; omega
+          · intro _ v hr hv; simp at hv ⊢
+            by_cases e : v = x.produced
+            · exact .inl (.inr e)
+            · rcases h4 ha v hr (by omega) with q | q
+              · exact .inl (.inl q)
+              · exact .inr q
+          · intro hne; simp [hl] at hne
+        · split
+          · next hm =>
+            constructor
+            · simp; omega
+            · intro v hv; simp [hm] at hv
+            · intro v hv; simp at hv; rcases hv with hv | hv
+              · have := h3 v hv; simp; omega
+              · simp at hv ⊢; omega
+            · intro _ v hr hv; simp at hv ⊢
+              by_cases e : v = x.produced
+              · exact .inr (.inr e)
+              · rcases h4 ha v hr (by omega) with q | q
+                · simp [hm] at q
+                · exact .inr (.inl q)
+            · intro hne; simp [hl] at hne
+          · next o rest hm =>
+            have hmo : ∀ v, v ∈ x.mem ↔ v = o ∨ v ∈ rest := by intro v; simp [hm]
+            constructor
+            · simp; omega
+            · intro v hv; simp at hv; rcases hv with hv | hv
+              · have := h2 v ((hmo v).2 (.inr hv)); simp; omega
+              · simp at hv ⊢; omega
+            · intro v hv; simp at hv; rcases hv with hv | hv
+              · have := h3 v hv; simp; omega
+              · have := h2 v ((hmo v).2 (.inl hv)); simp; omega
+            · intro _ v hr hv; simp at hv ⊢
+              by_cases e : v = x.produced
+              · exact .inl (.inr e)
+              · rcases h4 ha v hr (by omega) with q | q
+                · rcases (hmo v).1 q with q | q
+                  · exact .inr (.inr q)
+                  · exact .inl (.inl q)
+                · exact .inr (.inl q)
+            · intro hne; simp [hl] at hne
     | disk | durable =>
       have hw := h5 (by simp [hl])
+      have hmem : ∀ v ∈ (if x.produced < x.acked then x.mem
+          else if x.mem.length < c.cap then x.mem ++ [x.produced]
+          else match x.mem with
+            | [] => []
+            | _ :: rest => rest ++ [x.produced]), v ∈ x.mem ∨ v = x.produced := by
+        intro v hv
+        split at hv
+        · exact .inl hv
+        · split at hv
+          · simpa using hv
+          · split at hv
+            · simp at hv
+            · next o rest hm =>
+              simp at hv
+              rcases hv with hv | hv
+              · exact .inl (by simp [hm, hv])
+              · exact .inr hv
       constructor
       · simp; omega
       · intro v hv
-        simp only at hv
-        split at hv
-        · simp at hv; rcases hv with hv | hv
-          · have := h2 v hv; simp; omega
-          · simp; omega
-        · have := h2 v hv; simp; omega
+        rcases hmem v hv with q | q
+        · have := h2 v q; simp; omega
+        · simp; omega
       · intro v hv; simp at hv; rcases hv with hv | hv
         · have := h3 v hv; simp; omega
         · simp; omega
@@ -181,34 +224,29 @@ theorem AInv.spill {c : Config} {x : Attempt} (h : AInv c x) : AInv c (x.spill c
   unfold Attempt.spill
   split
   · next ha =>
-    split
-    · exact h
-    · next s rest hm =>
-      cases hl : c.level with
-      | volatile =>
-        simp only
-        constructor
-        · exact h1
-        · intro v hv; exact h2 v (by simp [hm, hv])
-        · intro v hv; simp at hv; rcases hv with hv | hv
-          · exact h3 v hv
-          · exact h2 v (by simp [hm, hv])
-        · intro _ v hr hv
-          rcases h4 ha v hr hv with q | q
-          · simp [hm] at q; rcases q with q | q
-            · exact .inr (by simp [q])
-            · exact .inl q
-          · exact .inr (by simp [q])
-        · intro hne; simp [hl] at hne
-      | disk | durable =>
-        simp only
-        have hw := h5 (by simp [hl])
-        constructor
-        · exact h1
-        · intro v hv; exact h2 v (by simp [hm, hv])
-        · exact h3
-        · intro _ v _ hv; exact .inr (hw.2 (.inl ha) v hv)
-        · intro _; exact hw
+    cases hl : c.level with
+    | volatile =>
+      simp only
+      constructor
+      · exact h1
+      · simp
+      · intro v hv; simp at hv; rcases hv with hv | hv
+        · exact h3 v hv
+        · exact h2 v hv
+      · intro _ v hr hv
+        rcases h4 ha v hr hv with q | q
+        · exact .inr (by simp [q])
+        · exact .inr (by simp [q])
+      · intro hne; simp [hl] at hne
+    | disk | durable =>
+      simp only
+      have hw := h5 (by simp [hl])
+      constructor
+      · exact h1
+      · simp
+      · exact h3
+      · intro _ v _ hv; exact .inr (hw.2 (.inl ha) v hv)
+      · intro _; exact hw
   · exact h
 
 theorem AInv.lose {c : Config} {x : Attempt} (h : AInv c x) : AInv c (x.lose c) := by
@@ -243,10 +281,12 @@ theorem AInv.ack {c : Config} {x : Attempt} (t : Nat) (h : AInv c x) : AInv c (x
       · intro v hv; simp at hv; exact h2 v hv.1
       · intro v hv; simp at hv; exact h3 v hv.1
       · intro _ v hr hv
-        simp at hr ⊢
+        simp only at hr hv
+        have ht : t ≤ v := by omega
+        simp only [List.mem_filter, decide_eq_true_eq]
         rcases h4 ha v (by omega) hv with q | q
-        · exact .inl ⟨q, by omega⟩
-        · exact .inr ⟨q, by omega⟩
+        · exact .inl ⟨q, ht⟩
+        · exact .inr ⟨q, ht⟩
       · intro hne; simp [hl] at hne
     | disk | durable =>
       simp only
@@ -324,9 +364,7 @@ theorem produce_produced (c : Config) (x : Attempt) (h : x.produced = c.pages) :
 
 theorem spill_produced (c : Config) (x : Attempt) : (x.spill c).produced = x.produced := by
   unfold Attempt.spill; split
-  · split
-    · rfl
-    · split <;> rfl
+  · split <;> rfl
   · rfl
 
 theorem ack_produced (c : Config) (t : Nat) (x : Attempt) : (x.ack c t).produced = x.produced := by
@@ -478,7 +516,7 @@ theorem fetch_progress (h : Reachable c gen s) (hf : s.failed = false)
     unfold Attempt.ack; simp only [ha, ite_true]; split <;> rfl
   have hrel : (x.ack c s.next).released ≤ s.next := by
     unfold Attempt.ack; simp only [ha, ite_true]; split
-    · simp; omega
+    · simp only; omega
     · exact hr
   have hread : (x.ack c s.next).readable s.next = true := by
     rcases hax.tiers halive s.next hrel (by rw [ack_produced]; exact hn) with q | q <;>
@@ -504,7 +542,11 @@ theorem produce_never_blocks (hf : s.failed = false) {a : Nat} {x : Attempt}
   · unfold Attempt.produce
     simp only [ha, hp, and_self, ite_true]
     split
-    · split <;> rfl
+    · split
+      · rfl
+      · split
+        · rfl
+        · split <;> rfl
     · rfl
 
 /-- The first commit wins: no later event replaces the marker. -/

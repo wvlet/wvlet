@@ -13,7 +13,13 @@
  */
 package wvlet.lang.engine.distributed
 
-import wvlet.lang.engine.distributed.ExchangeReference.*
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
+import wvlet.lang.engine.catalog.ScanSpec
+import wvlet.lang.engine.distributed.ExchangeReference.Stage
+import wvlet.lang.engine.vector.*
+import wvlet.lang.lstore.MemoryObjectStore
+import wvlet.uni.cloud.storage.ObjectUri
 import wvlet.uni.json.JSON
 import wvlet.uni.json.JSON.JSONArray
 import wvlet.uni.json.JSON.JSONBoolean
@@ -24,15 +30,20 @@ import wvlet.uni.json.JSON.JSONString
 import wvlet.uni.json.JSON.JSONValue
 import wvlet.uni.test.UniTest
 
+import java.io.File
+import java.nio.file.Files
+import scala.collection.mutable.ArrayBuffer
 import scala.io.Source
 import scala.util.Using
 
 /**
   * Replays the traces of the Lean model of the exchange protocol (formal/WvletFormal/Exchange/,
-  * exported by `lake exe exchange-traces`) against `ExchangeReference`. The model proves that the
-  * consumer gets each page exactly once and in order across retries, replays, attempt switches, and
-  * spill tiers, and that the first commit wins; this test checks that an implementation makes the
-  * same moves.
+  * exported by `lake exe exchange-traces`) against the shipping exchange: each producer attempt is
+  * an `ExchangeSink` over an `ExchangeBuffer` with its spool and the task's `CommitMarkers`, and
+  * the consumer is an `ExchangeSource` scan. The model proves that the consumer gets each page
+  * exactly once and in order across retries, replays, attempt switches, and spill tiers, and that
+  * the first commit wins; this test checks that the code makes the same moves. Bucket re-planning
+  * has no shipping code yet and replays against `ExchangeReference.Stage`.
   */
 class ExchangeConformanceTest extends UniTest:
 
@@ -103,9 +114,231 @@ class ExchangeConformanceTest extends UniTest:
       case other =>
         fail(s"Unknown response ${other}")
 
+  /** What a producer answers to an event of the model; `NoAnswer` for events that send none */
+  private enum Response:
+    case NoAnswer
+    case Pages(seqs: List[Int])
+    case Gone
+    case Unknown
+    case Commit(won: Boolean)
+
+  // Stops the consumer's scan once it asks for more than the event's one fetch
+  private object EndOfFetch extends Exception
+
+  private val schema = Schema(IndexedSeq(Field("k", PType.Int64)))
+  private val task   = ProducerTask("q", 1, 0)
+  private val root   = ObjectUri("bucket", "exchange")
+
+  /** A page of one row holding `seq`: every page has the same size */
+  private def row(seq: Long): Batch = Batch(Array(LongVec(PType.Int64, Array(seq), null)), 1)
+
+  private val pageBytes = ExchangePage.encode(task.pageKey(0, 0), row(0)).size
+
+  /**
+    * One (producer task, bucket) edge of the model on the real classes. Memory holds `cap` pages (a
+    * byte limit of `cap` pages, spilled at once), and a fetch answers at most `batch` pages.
+    */
+  private class Edge(level: String, pages: Int, cap: Int, batch: Int, dir: File):
+    private val durability =
+      level match
+        case "none" =>
+          ExchangeDurability.None
+        case "local" =>
+          ExchangeDurability.Local
+        case "durable" =>
+          ExchangeDurability.Durable
+
+    private val store   = MemoryObjectStore()
+    private val markers =
+      if durability == ExchangeDurability.Durable then
+        ObjectStoreCommitMarkers(store, root)
+      else
+        MemoryCommitMarkers()
+
+    class Attempt(val id: Int):
+      var alive                = true
+      val spool: ExchangeSpool =
+        if durability == ExchangeDurability.Durable then
+          ObjectStoreSpool(store, root, task, id)
+        else
+          LocalExchangeSpool(dir.getPath, task, id)
+
+      val buffer = ExchangeBuffer(
+        task,
+        1,
+        durability,
+        spool,
+        memoryLimitBytes = cap.toLong * pageBytes,
+        spillAfterMillis = 0L,
+        clock = () => 0L
+      )
+
+      buffer.setReaders(0, Set("c"))
+      private val sink = ExchangeSink(
+        schema,
+        ExchangePartitioning.Hash(IndexedSeq(0), 1),
+        buffer,
+        pageRows = 1
+      )
+
+      def produced: Int = buffer.pages(0).toInt
+
+      def produce(): Unit =
+        if alive && produced < pages then
+          sink.add(row(produced))
+          if produced == pages then
+            sink.finish()
+
+      def state: (Boolean, Int, List[Int], List[Int], Int) =
+        val mem =
+          if alive then
+            buffer.memorySeqs(0)
+          else
+            Nil
+        val spooled =
+          if alive || durability == ExchangeDurability.Durable then
+            buffer.spooledSeqs(0)
+          else
+            Nil
+        (
+          alive,
+          produced,
+          mem.map(_.toInt).toList,
+          spooled.map(_.toInt).toList,
+          buffer.released(0).toInt
+        )
+
+    end Attempt
+
+    val attempts        = ArrayBuffer.empty[Attempt]
+    val received        = ArrayBuffer.empty[Int]
+    var failed          = false
+    private var request = Option.empty[(Attempt, Int)]
+    private var answer  = Response.NoAnswer
+    private val source  = ExchangeSource(
+      "x",
+      schema,
+      IndexedSeq(task),
+      IndexedSeq(0),
+      _ => fetcher,
+      maxBytes = batch.toLong * pageBytes,
+      idle = () => ()
+    )
+
+    // Answers the event's one fetch from its attempt and token, then stops the scan
+    private val fetcher: PageFetcher =
+      (bucket: Int, token: Long, maxBytes: Long) =>
+        request match
+          case None =>
+            throw EndOfFetch
+          case Some((x, t)) =>
+            request = None
+            token shouldBe received.size.toLong
+            val result =
+              if x.alive then
+                x.buffer.fetch("c", bucket, t, maxBytes)
+              else if durability == ExchangeDurability.Durable && marker.contains(x.id) then
+                CommittedOutput.open(store, root, task, markers).get.fetch(bucket, t, maxBytes)
+              else
+                FetchResult.UnknownAttempt
+            result match
+              case FetchResult.Pages(ps, next, _) =>
+                answer = Response.Pages(ps.map(_.key.seq.toInt).toList)
+                // The model's consumer never ends its stream
+                FetchResult.Pages(ps, next, finished = false)
+              case FetchResult.Gone =>
+                answer = Response.Gone
+                result
+              case FetchResult.UnknownAttempt =>
+                answer = Response.Unknown
+                result
+
+    private var scan: Iterator[Batch] = source.scan(ScanSpec())
+
+    def marker: Option[Int] = markers
+      .committed(task)
+      .collect { case CommitRecord.Committed(a) =>
+        a
+      }
+
+    private def live(f: => Response): Response =
+      if failed then
+        Response.NoAnswer
+      else
+        f
+
+    def start(): Response = live {
+      attempts += Attempt(attempts.size)
+      Response.NoAnswer
+    }
+
+    private def onAttempt(a: Int)(f: Attempt => Unit): Response = live {
+      attempts.lift(a).foreach(f)
+      Response.NoAnswer
+    }
+
+    def produce(a: Int): Response = onAttempt(a)(_.produce())
+    def spill(a: Int): Response   =
+      onAttempt(a)(x =>
+        if x.alive then
+          x.buffer.spillAll()
+      )
+
+    def lose(a: Int): Response =
+      onAttempt(a) { x =>
+        x.alive = false
+        // The worker's disk goes with it; the object store keeps a durable spool
+        if durability != ExchangeDurability.Durable then
+          x.spool.delete()
+      }
+
+    def fetch(a: Int, token: Int): Response = live {
+      attempts.lift(a) match
+        case Some(x) if token <= received.size =>
+          request = Some((x, token))
+          answer = Response.NoAnswer
+          try
+            while scan.hasNext do
+              received += scan.next().column(0).get(0).asInstanceOf[Long].toInt
+            fail("The consumer's stream ended")
+          catch
+            case EndOfFetch                                                                  =>
+            case e: WvletLangException if e.statusCode == StatusCode.QUERY_EXECUTION_FAILURE =>
+              failed = true
+          answer
+        case _ =>
+          Response.NoAnswer
+    }
+
+    def loseConsumer(): Response = live {
+      scan = source.scan(ScanSpec())
+      received.clear()
+      Response.NoAnswer
+    }
+
+    def commit(a: Int): Response = live {
+      attempts.lift(a) match
+        case Some(x) if x.alive && x.produced == pages =>
+          Response.Commit(x.buffer.commit(a, markers) == CommitRecord.Committed(a))
+        case _ =>
+          Response.Commit(false)
+    }
+
+  end Edge
+
+  private def withDir[A](f: File => A): A =
+    val dir = Files.createTempDirectory("wvlet-exchange-conformance").toFile
+    try
+      f(dir)
+    finally
+      def rm(f: File): Unit =
+        Option(f.listFiles()).foreach(_.foreach(rm))
+        f.delete()
+      rm(dir)
+
   test("exchange edges follow the model") {
     val walks = arr(fixture("walks")).map(obj)
-    walks.size shouldBe 66
+    walks.size shouldBe 72
     val kinds =
       walks
         .groupBy(_.str("level"))
@@ -118,64 +351,56 @@ class ExchangeConformanceTest extends UniTest:
     kinds("local") shouldBe Set("none", "pages", "unknown", "commit")
     kinds("durable") shouldBe Set("none", "pages", "unknown", "commit")
     walks.foreach { w =>
-      val edge = Edge(Level.of(w.str("level")), w.int("pages"), w.int("cap"), w.int("batch"))
-      arr(w("steps"))
-        .map(obj)
-        .zipWithIndex
-        .foreach { (step, i) =>
-          val e        = obj(step("event"))
-          val response =
-            e.str("event") match
-              case "start" =>
-                edge.start()
-              case "produce" =>
-                edge.produce(e.int("attempt"))
-              case "spill" =>
-                edge.spill(e.int("attempt"))
-              case "lose" =>
-                edge.lose(e.int("attempt"))
-              case "fetch" =>
-                edge.fetch(e.int("attempt"), e.int("token"))
-              case "loseConsumer" =>
-                edge.loseConsumer()
-              case "commit" =>
-                edge.commit(e.int("attempt"))
-              case other =>
-                fail(s"Unknown event ${other}")
-          val clue = s"${w.str("name")} step ${i}: ${e}"
-          (clue, response) shouldBe (clue, responseOf(obj(step("response"))))
-          val state    = obj(step("state"))
-          val expected = arr(state("attempts"))
-            .map(obj)
-            .map(x =>
-              (
-                x.bool("alive"),
-                x.int("produced"),
-                x.ints("mem"),
-                x.ints("spool"),
-                x.int("released")
-              )
-            )
-          val actual =
-            edge
-              .attempts
-              .map(x => (x.alive, x.produced, x.mem.toList, x.spool.toList, x.released))
-              .toList
-          (clue, actual) shouldBe (clue, expected)
-          (clue, edge.next, edge.received.toList, edge.failed) shouldBe
-            (clue, state.int("next"), state.ints("received"), state.bool("failed"))
-          val marker =
-            state("marker") match
-              case _: JSONNull =>
-                None
-              case JSONLong(n) =>
-                Some(n.toInt)
-              case other =>
-                fail(s"Expected a marker: ${other.toJSON}")
-          (clue, edge.marker) shouldBe (clue, marker)
-        }
+      withDir(dir =>
+        replay(w, Edge(w.str("level"), w.int("pages"), w.int("cap"), w.int("batch"), dir))
+      )
     }
   }
+
+  private def replay(w: Map[String, JSONValue], edge: Edge): Unit = arr(w("steps"))
+    .map(obj)
+    .zipWithIndex
+    .foreach { (step, i) =>
+      val e        = obj(step("event"))
+      val response =
+        e.str("event") match
+          case "start" =>
+            edge.start()
+          case "produce" =>
+            edge.produce(e.int("attempt"))
+          case "spill" =>
+            edge.spill(e.int("attempt"))
+          case "lose" =>
+            edge.lose(e.int("attempt"))
+          case "fetch" =>
+            edge.fetch(e.int("attempt"), e.int("token"))
+          case "loseConsumer" =>
+            edge.loseConsumer()
+          case "commit" =>
+            edge.commit(e.int("attempt"))
+          case other =>
+            fail(s"Unknown event ${other}")
+      val clue = s"${w.str("name")} step ${i}: ${e}"
+      (clue, response) shouldBe (clue, responseOf(obj(step("response"))))
+      val state    = obj(step("state"))
+      val expected = arr(state("attempts"))
+        .map(obj)
+        .map(x =>
+          (x.bool("alive"), x.int("produced"), x.ints("mem"), x.ints("spool"), x.int("released"))
+        )
+      (clue, edge.attempts.map(_.state).toList) shouldBe (clue, expected)
+      (clue, edge.received.size, edge.received.toList, edge.failed) shouldBe
+        (clue, state.int("next"), state.ints("received"), state.bool("failed"))
+      val marker =
+        state("marker") match
+          case _: JSONNull =>
+            None
+          case JSONLong(n) =>
+            Some(n.toInt)
+          case other =>
+            fail(s"Expected a marker: ${other.toJSON}")
+      (clue, edge.marker) shouldBe (clue, marker)
+    }
 
   test("bucket re-planning follows the model") {
     val traces = arr(fixture("replans")).map(obj)
