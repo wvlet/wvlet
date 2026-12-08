@@ -193,6 +193,8 @@ object RebindAccelerator:
         x.copy(conds = x.conds.map(c => c.copy(cond = b(c.cond))))
       case x: Components =>
         x.copy(src = b(x.src), dst = b(x.dst))
+      case x: Reach =>
+        x.copy(src = b(x.src), dst = b(x.dst), seed = x.seed.map(b))
       case x: Window =>
         x.copy(calls =
           x.calls

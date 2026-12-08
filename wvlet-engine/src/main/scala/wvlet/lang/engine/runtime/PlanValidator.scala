@@ -96,6 +96,12 @@ object PlanValidator:
           if columns.size != 2 || columns.exists(_.ptype != src.ptype) then
             b += s"ConnectedComponents columns ${columns.mkString(", ")} differ from its keys"
           checkExprs(b, "ConnectedComponents", Seq(src, dst), child.output)
+        case Reach(child, src, dst, seed, _, _, columns) =>
+          if columns.size != 3 || columns(0).ptype != src.ptype || columns(1).ptype != src.ptype
+          then
+            b += s"Reachable columns ${columns.mkString(", ")} differ from its keys"
+          checkExprs(b, "Reachable", Seq(src, dst), child.output)
+          checkExprs(b, "Reachable seed", seed.toSeq, columns.take(1))
         case Window(child, calls, columns) =>
           if columns.size != calls.size then
             b += s"Window has ${columns.size} columns for ${calls.size} calls"

@@ -17,7 +17,7 @@ import wvlet.lang.engine.expr.*
 import wvlet.lang.engine.vector.*
 
 /**
-  * The node ids of [[ConnectedComponentsOp]] computed as tasks of a [[TaskRunner]]
+  * The node ids of a [[GraphBuild]] computed as tasks of a [[TaskRunner]]
   * (`parallel_connected_components`): the endpoints are split into partitions by key hash, so that
   * equal keys meet in one partition; each partition builds its own dictionary and sorts its keys; a
   * merge of the sorted partitions, cut into ranges, ranks every key; and each partition rewrites
@@ -32,12 +32,7 @@ private[exec] object ParallelComponentIds:
     * The ids of the `edgeCount` edges of `pairs`, whose entries are cleared once the partitions'
     * dictionaries hold the keys
     */
-  def ids(
-      pairs: Array[Pairs],
-      edgeCount: Int,
-      keyType: PType,
-      runner: TaskRunner
-  ): ConnectedComponentsOp.Ids =
+  def ids(pairs: Array[Pairs], edgeCount: Int, keyType: PType, runner: TaskRunner): GraphBuild.Ids =
     val offsets = pairs.map(_.offset)
     val parts   = GroupTable.partitionCount(runner.parallelism)
     // Each batch's endpoint positions by partition
@@ -147,7 +142,7 @@ private[exec] object ParallelComponentIds:
         remap(splits(i)._2(part), to, offsets(i))
         i += 1
     }
-    ConnectedComponentsOp.Ids(keys, order, ConnectedComponentsOp.Edges(from, to, edgeCount), nodes)
+    GraphBuild.Ids(keys, order, GraphBuild.Edges(from, to, edgeCount), nodes)
 
   end ids
 

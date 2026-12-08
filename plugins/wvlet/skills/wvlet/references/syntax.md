@@ -159,6 +159,25 @@ test _.rows should be [['a@x', 'a@x'], ['b@x', 'a@x'], ['c@y', 'c@y'], ['dev1', 
 - Runs on the wvlet engine (one union-find pass) and DuckDB (a `WITH RECURSIVE ... USING KEY` query whose rounds grow with the longest path). Trino, Snowflake, and Hive fail at compile time.
 - A partial query of your own named `connected_components` takes precedence.
 
+## Reachable
+
+`reachable(src, dst)` follows each row from `src` to `dst` and returns one `(origin, node, depth)` row per pair of nodes linked by one or more steps, where `depth` is the shortest number of steps. Use it for org charts, bills of materials, and lineage.
+
+```wvlet run
+val org(manager, employee) = [['ann', 'bob'], ['bob', 'cat'], ['cat', 'ann'], ['dan', null]]
+
+from org
+| reachable(manager, employee, max_depth = 5)
+| where origin = 'ann'
+| order by depth
+test _.rows should be [['ann', 'bob', 1], ['ann', 'cat', 2], ['ann', 'ann', 3]]
+```
+
+- A `where` on `origin` right after it picks the start nodes before walking; without one, every linked pair is returned, which can be huge.
+- `max_depth = n` stops after n steps. Cycles end; a start lists itself only when a cycle returns to it.
+- Rows with a NULL endpoint are dropped. Both columns must have one type.
+- Runs on the wvlet engine, DuckDB, and Trino and Snowflake with `max_depth` (whose recursion limits are 10 and 100 rounds by default). Hive fails at compile time.
+
 ## Intervals
 
 `interval_depth(start, end)` returns how many `[start, end)` intervals are open from each distinct start or end (`at`) until the next one; `interval_merge(start, end)` returns the ranges they cover.
@@ -204,7 +223,7 @@ interval_merge
 test _.rows should be [[1, 7, 2], [9, 10, 1]]
 ```
 
-- `edge[A]` has `edge_src` and `edge_dst` for `connected_components`; `interval[A]` has `interval_start` and `interval_end`, and `A` must be orderable.
+- `edge[A]` has `edge_src` and `edge_dst` for `connected_components` and `reachable`; `interval[A]` has `interval_start` and `interval_end`, and `A` must be orderable.
 - Each def must use the rows' columns and have type `A`; explicit arguments still work.
 
 ## Subqueries and named queries

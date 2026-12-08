@@ -871,6 +871,10 @@ object Parallelizer:
             s.withChild(r(s.child))
           case s: SortOp =>
             SortOp(r(s.child), s.keys, s.limit, runner)
+          case w: ReachableOp =>
+            // The edges are read in parallel; with `parallel`, the node ids and the searches
+            // run as tasks too
+            w.withChild(r(w.child)).withRunner(runner)
           case c: ConnectedComponentsOp =>
             // The edges are read in parallel; with `parallel`, the node ids are computed in
             // parallel too, and the components on one thread

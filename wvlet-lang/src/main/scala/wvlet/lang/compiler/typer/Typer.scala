@@ -847,6 +847,16 @@ object Typer extends Phase("typer") with LogSupport:
         n.name.tpe = n.relationType
       case t: TableRef if t.relationType.isResolved =>
         t.name.tpe = t.relationType
+      case r: Reachable
+          if r.src.dataType.isResolved && r.dst.dataType.isResolved &&
+            r.src.dataType.typeDescription != r.dst.dataType.typeDescription =>
+        throw StatusCode
+          .TYPE_ERROR
+          .newException(
+            s"${Reachable.name} needs both columns of one type, not " +
+              s"${r.src.dataType.typeDescription} and ${r.dst.dataType.typeDescription}: cast one",
+            r.sourceLocation
+          )
       case c: ConnectedComponents
           if c.src.dataType.isResolved && c.dst.dataType.isResolved &&
             c.src.dataType.typeDescription != c.dst.dataType.typeDescription =>
@@ -908,7 +918,7 @@ object Typer extends Phase("typer") with LogSupport:
           )
       mappings.foreach(checkMapping(_, c.child, "cast as"))
       c
-    case p: PartialQueryApply if p.args.isEmpty && isTypeClassOperator(p) =>
+    case p: PartialQueryApply if p.args.forall(isOptionArg(p, _)) && isTypeClassOperator(p) =>
       val name = p.partialQueryRef.leafName
       val tc   = TypeClasses.ofOperator(name).get
       val m    = TypeClasses
@@ -930,7 +940,7 @@ object Typer extends Phase("typer") with LogSupport:
       val args = tc
         .members
         .map(member => m.definition.defs.find(_.name.name == member).flatMap(_.expr).get)
-      prepareRelation(FunctionInliner.resolvePartialQuery(p.copy(args = args)))
+      prepareRelation(FunctionInliner.resolvePartialQuery(p.copy(args = args ++ p.args)))
     case p: PartialQueryApply =>
       // The inlined body is spliced above the already-resolved child and is not revisited by
       // the enclosing bottom-up traversal, so resolve and type the body recursively
@@ -945,6 +955,16 @@ object Typer extends Phase("typer") with LogSupport:
       }
 
   end structuralResolutionRule
+
+  /** An argument other than the columns, such as `max_depth = n` of `reachable` */
+  private def isOptionArg(p: PartialQueryApply, e: Expression): Boolean =
+    e match
+      case a: FunctionArg =>
+        a.name
+          .orElse(a.paramName)
+          .exists(n => TypeClasses.optionsOf(p.partialQueryRef.leafName).contains(n.name))
+      case _ =>
+        false
 
   /** A call of a built-in operator that can take its columns from a type-class mapping */
   private def isTypeClassOperator(p: PartialQueryApply)(using ctx: Context): Boolean =

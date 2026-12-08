@@ -36,6 +36,7 @@ private[distributed] object FragmentTags:
   final val Window      = 15
   final val Unnest      = 16
   final val CTERef      = 17
+  final val Reach       = 18
   final val LocalSource = 0
   final val Descriptor  = 1
 

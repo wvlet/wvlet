@@ -703,6 +703,20 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
           code(p) {
             text("|") + ws + partialQueryCall
           }
+      case r: Reachable =>
+        val args =
+          List(expr(r.src), expr(r.dst)) ++
+            r.maxDepth.map(d => text(s"${Reachable.maxDepthArg} = ${d}"))
+        val call =
+          relation(r.child) /
+            code(r) {
+              text("|") + ws + text(Reachable.name) + paren(cl(args))
+            }
+        r.seed match
+          case Some(c) =>
+            call / wl("where", expr(c))
+          case None =>
+            call
       case c: ConnectedComponents =>
         relation(c.child) /
           code(c) {

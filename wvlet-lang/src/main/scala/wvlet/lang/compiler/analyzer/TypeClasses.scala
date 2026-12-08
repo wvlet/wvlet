@@ -30,8 +30,8 @@ import wvlet.lang.model.plan.*
   * Built-in type classes over rows, `trait edge[A] = { def edge_src: A; def edge_dst: A }` and
   * `trait interval[A] = { def interval_start: A; def interval_end: A }`. An `extend X as edge[A]`
   * statement maps rows to one, and an operator called with no arguments, such as
-  * `connected_components`, takes its columns from the mapping of its input rows: from the nearest
-  * `cast as X`, or from a table named X.
+  * `connected_components` or `reachable`, takes its columns from the mapping of its input rows:
+  * from the nearest `cast as X`, or from a table named X.
   */
 object TypeClasses:
 
@@ -57,13 +57,21 @@ object TypeClasses:
   /** The type class whose members an operator called with no arguments takes */
   def ofOperator(name: String): Option[TypeClass] =
     name match
-      case ConnectedComponents.name =>
+      case ConnectedComponents.name | Reachable.name =>
         Some(edge)
       case n if BuiltinPartialQueries.names.contains(n) =>
         // Every built-in partial query takes (interval_start, interval_end)
         Some(interval)
       case _ =>
         None
+
+  /** The named arguments, other than its columns, that an operator taking a mapping accepts */
+  def optionsOf(name: String): Set[String] =
+    name match
+      case Reachable.name =>
+        Set(Reachable.maxDepthArg)
+      case _ =>
+        Set.empty
 
   /** Check an `extend` statement's shape and record it for later lookups */
   def register(e: ExtendDef)(using ctx: Context): Unit =

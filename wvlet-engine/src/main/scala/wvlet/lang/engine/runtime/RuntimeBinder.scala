@@ -232,6 +232,8 @@ class RuntimeBinder(planner: Planner):
         sample(s)
       case c: ConnectedComponents =>
         connectedComponents(c)
+      case r: Reachable =>
+        reachable(r)
       case other =>
         throw StatusCode
           .NOT_IMPLEMENTED
@@ -265,6 +267,46 @@ class RuntimeBinder(planner: Planner):
       planner.enabled(Optimization.ParallelConnectedComponents),
       columns
     )
+
+  /**
+    * The walks of the edges of `r`'s input. Both endpoints take the type of `src`. With
+    * `reachable_seeds`, the seed condition chooses the start nodes; otherwise it filters the walks
+    * from every node
+    */
+  private def reachable(r: Reachable): RuntimePlan =
+    val in     = bind(r.child)
+    val binder = Binder(planner, BindScope(in.schema))
+    val src    = binder.bind(r.src)
+    val dst    =
+      binder.bind(r.dst) match
+        case d if d.ptype == src.ptype =>
+          d
+        case d =>
+          CastExpr(d, src.ptype)
+    val columns = IndexedSeq(
+      newColumn(Field(Reachable.originColumn, src.ptype)),
+      newColumn(Field(Reachable.nodeColumn, src.ptype)),
+      newColumn(Field(Reachable.depthColumn, PType.Int64))
+    )
+    val walks: RuntimePlan.Reach = RuntimePlan.Reach(
+      in,
+      BExpr.of(src, in.output),
+      BExpr.of(dst, in.output),
+      None,
+      r.maxDepth,
+      planner.enabled(Optimization.ParallelReachable),
+      columns
+    )
+    r.seed match
+      case Some(cond) if planner.enabled(Optimization.ReachableSeeds) =>
+        val bound = Binder(planner, BindScope(walks.schema)).bind(cond)
+        walks.copy(seed = Some(BExpr.of(bound, walks.output)))
+      case Some(cond) =>
+        filterOver(walks, List(cond))
+      case None =>
+        walks
+
+  end reachable
 
   /**
     * A row count or a percentage as a [[RuntimePlan.Sample]]; a row count means rows, and a
