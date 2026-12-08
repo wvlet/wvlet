@@ -298,6 +298,15 @@ private[distributed] class FragmentWriter(locals: LocalObjects):
         bool(unionFind)
         bool(parallel)
         columns(cols)
+      case P.Reach(child, src, dst, seed, maxDepth, parallel, cols) =>
+        int(T.Reach)
+        plan(child)
+        bexpr(src)
+        bexpr(dst)
+        opt(seed)(bexpr)
+        opt(maxDepth)(long)
+        bool(parallel)
+        columns(cols)
       case P.Window(child, calls, cols) =>
         int(T.Window)
         plan(child)

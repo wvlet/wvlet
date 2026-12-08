@@ -102,6 +102,30 @@ class FragmentCodecTest extends UniTest:
     FragmentCodec.encode(decoded).toSeq shouldBe bytes.toSeq
   }
 
+  test("should decode a reachable walk with its seed and depth bound") {
+    val walk = RuntimePlan.Reach(
+      values,
+      BExpr(n),
+      BExpr(n),
+      Some(BExpr(Compare(CmpOp.Gt, ColRef(0, PType.Int64, "origin"), Const(1L, PType.Int64)))),
+      Some(3L),
+      true,
+      IndexedSeq(
+        col(20, "origin", PType.Int64),
+        col(21, "node", PType.Int64),
+        col(22, "depth", PType.Int64)
+      )
+    )
+    val bytes   = FragmentCodec.encode(walk)
+    val decoded = FragmentCodec.decode(bytes)
+    decoded shouldMatch { case r: RuntimePlan.Reach =>
+      r.maxDepth shouldBe Some(3L)
+      r.parallel shouldBe true
+    }
+    decoded.explain shouldBe walk.explain
+    FragmentCodec.encode(decoded).toSeq shouldBe bytes.toSeq
+  }
+
   test("should decode materialized values") {
     val m = Materialized(Vec.fromValues(PType.Int32, Seq(7, null, 9)))
     val p = RuntimePlan.Project(values, IndexedSeq(BExpr(m)), IndexedSeq(col(10, "m", PType.Int32)))

@@ -235,6 +235,8 @@ private[distributed] class FragmentReader(bytes: Array[Byte], locals: LocalObjec
         P.Sample(child, size)
       case T.Components =>
         P.Components(plan(), bexpr(), bexpr(), bool(), bool(), columns())
+      case T.Reach =>
+        P.Reach(plan(), bexpr(), bexpr(), opt(bexpr()), opt(long()), bool(), columns())
       case T.Window =>
         val child = plan()
         val calls = seq(
