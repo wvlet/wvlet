@@ -1,0 +1,143 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.engine.distributed
+
+import wvlet.lang.api.WvletLangException
+import wvlet.lang.engine.catalog.JsonSource
+import wvlet.lang.engine.catalog.MemTable
+import wvlet.lang.engine.expr.*
+import wvlet.lang.engine.runtime.*
+import wvlet.lang.engine.vector.*
+import wvlet.uni.test.UniTest
+
+class FragmentCodecTest extends UniTest:
+  private val n = ColRef(0, PType.Int64, "n")
+  private val s = ColRef(1, PType.Str, "s")
+  private val l = ColRef(2, PType.AnyT, "l")
+
+  private val rows = Batch(
+    Array(
+      Vec.fromValues(PType.Int64, Seq(1L, 2L, null)),
+      Vec.fromValues(PType.Str, Seq("a_x", "b", null)),
+      Vec.fromValues(PType.AnyT, Seq(List(1L, 2L), Nil, null))
+    ),
+    3
+  )
+
+  private def col(i: Int, name: String, t: PType) = Column(ColumnId(i), name, t)
+
+  private val values = RuntimePlan.Values(
+    IndexedSeq(col(0, "n", PType.Int64), col(1, "s", PType.Str), col(2, "l", PType.AnyT)),
+    rows
+  )
+
+  private val exprs: IndexedSeq[VExpr] = IndexedSeq(
+    Arith(ArithOp.Mul, n, Const(3L, PType.Int64), PType.Int64),
+    CaseWhen(
+      Seq(Compare(CmpOp.Gt, n, Const(1L, PType.Int64)) -> Const("big", PType.Str)),
+      Some(Const("small", PType.Str)),
+      PType.Str
+    ),
+    InList(s, Set("a_x", "c"), hasNullValue = false, negate = true),
+    LikeExpr(s, "a!_%", negate = false, escape = Some('!')),
+    Coalesce(Seq(s, Const("none", PType.Str)), PType.Str),
+    IsNullExpr(n, negate = true),
+    CastExpr(n, PType.Decimal(10, 2)),
+    Const(Interval(1, 2, 3L), PType.IntervalT),
+    Const(List(1L, "x", Map("k" -> 2L)), PType.AnyT),
+    RowFns("struct", Seq(n, s), PType.AnyT, nullSafe = true)("struct", List("a", "b")),
+    RowFns("tuple_in", Seq(n, s), PType.Bool, nullSafe = true)(
+      "tuple_in",
+      "key",
+      false,
+      IndexedSeq(IndexedSeq(1L, "a_x"), IndexedSeq(2L, null))
+    ),
+    RowFns("list_transform", Seq(l), PType.AnyT)(
+      "list_lambda",
+      "list_transform",
+      PType.AnyT,
+      "text",
+      false,
+      false,
+      Arith(ArithOp.Add, ColRef(0, PType.Int64, "x"), Const(1L, PType.Int64), PType.Int64),
+      PType.Int64
+    ),
+    ScalarFunctions.lookup("upper", Seq(s)).getOrElse(fail("No upper"))
+  )
+
+  private val plan = RuntimePlan.Project(
+    values,
+    exprs.map(BExpr(_)),
+    exprs.indices.map(i => col(10 + i, s"c${i}", exprs(i).ptype))
+  )
+
+  private def rowsOf(p: RuntimePlan): Seq[Seq[Any]] =
+    p match
+      case RuntimePlan.Project(RuntimePlan.Values(_, b), es, _) =>
+        es.map(e => (0 until b.size).map(e.expr.eval(b).get))
+      case other =>
+        fail(s"Not a projection of values: ${other}")
+
+  test("should decode a plan that explains and evaluates as the original") {
+    val bytes   = FragmentCodec.encode(plan)
+    val decoded = FragmentCodec.decode(bytes)
+    decoded.explain shouldBe plan.explain
+    rowsOf(decoded) shouldBe rowsOf(plan)
+    FragmentCodec.encode(decoded).toSeq shouldBe bytes.toSeq
+  }
+
+  test("should decode materialized values") {
+    val m = Materialized(Vec.fromValues(PType.Int32, Seq(7, null, 9)))
+    val p = RuntimePlan.Project(values, IndexedSeq(BExpr(m)), IndexedSeq(col(10, "m", PType.Int32)))
+    // A materialized vector's signature is its identity, so only its values compare
+    rowsOf(FragmentCodec.decode(FragmentCodec.encode(p))) shouldBe rowsOf(p)
+  }
+
+  test("should re-open a scanned source from its descriptor") {
+    val src     = JsonSource("p", "spec/basic/person.json")
+    val columns = IndexedSeq(col(0, "id", PType.Int64))
+    val scan    = RuntimePlan.Scan(src, columns, Some(IndexedSeq(0)))
+    FragmentCodec.decode(FragmentCodec.encode(scan)) match
+      case RuntimePlan.Scan(o, cols, read, None) =>
+        o.descriptor shouldBe src.descriptor
+        cols shouldBe columns
+        read shouldBe Some(IndexedSeq(0))
+      case other =>
+        fail(s"Not a scan: ${other}")
+  }
+
+  test("should refer to objects that stay in this process only within it") {
+    val mem  = MemTable("m", Schema(IndexedSeq(Field("x", PType.Int64))), Nil)
+    val scan = RuntimePlan.Scan(mem, IndexedSeq(col(0, "x", PType.Int64)))
+    intercept[WvletLangException] {
+      FragmentCodec.encode(scan)
+    }
+    val locals = LocalObjects.table()
+    FragmentCodec.decode(FragmentCodec.encode(scan, locals), locals) match
+      case RuntimePlan.Scan(o, _, _, _) =>
+        (o eq mem) shouldBe true
+      case other =>
+        fail(s"Not a scan: ${other}")
+    locals.kinds shouldBe Set("source MemTable")
+  }
+
+  test("should reject another codec version") {
+    val bytes = FragmentCodec.encode(values)
+    bytes(7) = (bytes(7) + 1).toByte
+    intercept[WvletLangException] {
+      FragmentCodec.decode(bytes)
+    }
+  }
+
+end FragmentCodecTest

@@ -14,6 +14,8 @@
 package wvlet.lang.engine
 
 import wvlet.lang.engine.catalog.SourceDescriptor
+import wvlet.lang.engine.distributed.FragmentCodec
+import wvlet.lang.engine.distributed.LocalObjects
 import wvlet.lang.engine.exec.Operator
 import wvlet.lang.engine.expr.*
 import wvlet.lang.engine.plan.VExprs
@@ -34,11 +36,13 @@ import scala.jdk.CollectionConverters.*
 class RebindAccelerator extends PlanAccelerator:
   def name: String = "rebind"
 
-  private val opaque   = ConcurrentHashMap.newKeySet[String]()
-  private val rebound  = AtomicLong()
-  private val entries  = ConcurrentHashMap.newKeySet[String]()
-  private val sources  = ConcurrentHashMap.newKeySet[String]()
-  private val reopened = AtomicLong()
+  private val opaque     = ConcurrentHashMap.newKeySet[String]()
+  private val rebound    = AtomicLong()
+  private val entries    = ConcurrentHashMap.newKeySet[String]()
+  private val sources    = ConcurrentHashMap.newKeySet[String]()
+  private val localKind  = ConcurrentHashMap.newKeySet[String]()
+  private val roundTrips = AtomicLong()
+  private val reopened   = AtomicLong()
 
   /** The kinds and signatures of the row functions without a resolvable reference */
   def opaqueFunctions: Set[String] = opaque.asScala.toSet
@@ -52,12 +56,18 @@ class RebindAccelerator extends PlanAccelerator:
   /** The number of scanned sources opened again from their descriptors */
   def reopenedCount: Long = reopened.get()
 
+  /** The kinds of objects that plan fragments referred to without holding them */
+  def localKinds: Set[String] = localKind.asScala.toSet
+
+  /** The number of plans run from their decoded fragments */
+  def roundTripCount: Long = roundTrips.get()
+
   /** The number of row functions made again */
   def reboundCount: Long = rebound.get()
 
   def accelerate(p: RuntimePlan, cpu: RuntimePlan => Operator): Option[Operator] =
     val memo = java.util.HashMap[RowFn, RowFn]()
-    Some(cpu(reopen(RebindAccelerator.mapExprs(p, rebind(_, memo)))))
+    Some(cpu(roundTrip(reopen(RebindAccelerator.mapExprs(p, rebind(_, memo))))))
 
   private def rebind(e: VExpr, memo: java.util.HashMap[RowFn, RowFn]): VExpr =
     e match
@@ -100,6 +110,16 @@ class RebindAccelerator extends PlanAccelerator:
             if hasRowFn(other) then
               opaque.add(s"unmappable: ${other.getClass.getSimpleName}")
             other
+
+  // The plan decoded from its fragment, which must explain as the plan does
+  private def roundTrip(p: RuntimePlan): RuntimePlan =
+    val locals  = LocalObjects.table()
+    val decoded = FragmentCodec.decode(FragmentCodec.encode(p, locals), locals)
+    if decoded.explain != p.explain then
+      throw AssertionError(s"The decoded plan:\n${decoded.explain}\ndiffers from:\n${p.explain}")
+    localKind.addAll(locals.kinds.asJava)
+    roundTrips.incrementAndGet()
+    decoded
 
   // Every scan reads a source opened again from its descriptor, as a worker process would open it
   private def reopen(p: RuntimePlan): RuntimePlan =

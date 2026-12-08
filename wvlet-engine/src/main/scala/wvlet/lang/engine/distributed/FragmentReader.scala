@@ -1,0 +1,353 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.engine.distributed
+
+import wvlet.lang.api.StatusCode
+import wvlet.lang.engine.catalog.SourceDescriptor
+import wvlet.lang.engine.catalog.TableSource
+import wvlet.lang.engine.exec.AsOfOp
+import wvlet.lang.engine.exec.FrameSpec
+import wvlet.lang.engine.exec.JoinKind
+import wvlet.lang.engine.exec.SortDir
+import wvlet.lang.engine.exec.SpillBlocks
+import wvlet.lang.engine.exec.SpillValues
+import wvlet.lang.engine.expr.*
+import wvlet.lang.engine.runtime.*
+import wvlet.lang.engine.runtime.CommonSubexpressions.SharedRef
+import wvlet.lang.engine.vector.*
+import wvlet.uni.cloud.parquet.ParquetFilter
+
+import java.io.ByteArrayInputStream
+import java.io.DataInputStream
+import java.nio.charset.StandardCharsets
+
+/** Reads a plan fragment written by [[FragmentWriter]], see [[FragmentCodec]] */
+private[distributed] class FragmentReader(bytes: Array[Byte], locals: LocalObjects):
+  import FragmentTags as T
+
+  private val in = DataInputStream(ByteArrayInputStream(bytes))
+
+  def header(): Unit =
+    val magic = in.readInt()
+    if magic != FragmentCodec.Magic then
+      throw StatusCode.INVALID_ARGUMENT.newException("Not a plan fragment")
+    val version = in.readInt()
+    if version != FragmentCodec.Version then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          s"A plan fragment of codec version ${version} can't be read by version ${FragmentCodec
+              .Version}"
+        )
+
+  private def int(): Int          = in.readInt()
+  private def long(): Long        = in.readLong()
+  private def bool(): Boolean     = in.readBoolean()
+  private def double(): Double    = in.readDouble()
+  private def blob(): Array[Byte] =
+    val b = new Array[Byte](int())
+    in.readFully(b)
+    b
+
+  private def str(): String = String(blob(), StandardCharsets.UTF_8)
+
+  private def seq[A](f: => A): IndexedSeq[A] = IndexedSeq.fill(int())(f)
+
+  private def opt[A](f: => A): Option[A] =
+    if bool() then
+      Some(f)
+    else
+      None
+
+  private def local[A](): A = locals.get(int()).asInstanceOf[A]
+
+  def ptype(): PType =
+    int() match
+      case T.TDecimal =>
+        PType.Decimal(int(), int())
+      case i =>
+        T.simpleTypes(i)
+
+  private def column(): Column = Column(ColumnId(int()), str(), ptype(), seq(str()).toList)
+  private def columns(): IndexedSeq[Column] = seq(column())
+
+  private def value(): Any =
+    val b = blob()
+    SpillValues.decode(b, 0, b.length, 1)(0)
+
+  private def batch(): Batch =
+    val types = seq(ptype())
+    val n     = int()
+    val b     = blob()
+    val rows  = SpillBlocks.decode(Schema(types.map(Field("", _))), b)
+    if rows.size != n then
+      throw StatusCode.UNEXPECTED_STATE.newException(s"A batch of ${n} rows read ${rows.size}")
+    rows
+
+  private def bexpr(): BExpr              = BExpr(expr())
+  private def bexprs(): IndexedSeq[BExpr] = seq(bexpr())
+  private def counts(): Map[String, Int]  = seq((str(), int())).toMap
+  private def orderKey(): OrderKey        = OrderKey(bexpr(), bool(), bool())
+
+  private def source(): TableSource =
+    int() match
+      case T.Descriptor =>
+        SourceDescriptor.open(descriptor())
+      case _ =>
+        local()
+
+  private def descriptor(): SourceDescriptor =
+    // By the ordinals of SourceDescriptor's cases
+    int() match
+      case 0 =>
+        SourceDescriptor.Parquet(
+          str(),
+          str(),
+          opt(seq(str())),
+          bool(),
+          seq(seq(str())),
+          bool(),
+          bool(),
+          bool(),
+          bool()
+        )
+      case 1 =>
+        SourceDescriptor.Json(str(), str())
+      case 2 =>
+        SourceDescriptor.Csv(str(), str())
+      case _ =>
+        SourceDescriptor.Generated(str(), double(), str())
+
+  private def filter(): ParquetFilter =
+    int() match
+      case T.FCompare =>
+        ParquetFilter.Compare(str(), ParquetFilter.Op.fromOrdinal(int()), filterValue())
+      case T.FIsNull =>
+        ParquetFilter.IsNull(str())
+      case T.FIsNotNull =>
+        ParquetFilter.IsNotNull(str())
+      case T.FAnd =>
+        ParquetFilter.And(filter(), filter())
+      case T.FOr =>
+        ParquetFilter.Or(filter(), filter())
+      case _ =>
+        local()
+
+  private def filterValue(): Any =
+    int() match
+      case T.VDate =>
+        java.time.LocalDate.ofEpochDay(long())
+      case T.VInstant =>
+        java.time.Instant.ofEpochSecond(long(), int().toLong)
+      case _ =>
+        value()
+
+  def plan(): RuntimePlan =
+    import RuntimePlan as P
+    int() match
+      case T.Scan =>
+        P.Scan(source(), columns(), opt(seq(int())), opt(filter()))
+      case T.Values =>
+        P.Values(columns(), batch())
+      case T.Filter =>
+        P.Filter(plan(), bexpr(), counts())
+      case T.Project =>
+        P.Project(plan(), bexprs(), columns())
+      case T.Sort =>
+        P.Sort(plan(), seq(orderKey()), opt(long()))
+      case T.Limit =>
+        P.Limit(plan(), long(), long())
+      case T.Aggregate =>
+        val child = plan()
+        val keys  = bexprs()
+        val calls = seq(
+          AggregateCall(
+            str(),
+            bexprs(),
+            bool(),
+            opt(bexpr()),
+            ptype(),
+            seq(SortDir(bool(), bool()))
+          )
+        )
+        P.Aggregate(child, keys, calls, columns())
+      case T.Join =>
+        P.Join(
+          plan(),
+          plan(),
+          JoinKind.fromOrdinal(int()),
+          bexprs(),
+          bexprs(),
+          opt(bexpr()),
+          bool()
+        )
+      case T.AsOfJoin =>
+        P.AsOfJoin(
+          plan(),
+          plan(),
+          JoinKind.fromOrdinal(int()),
+          bexprs(),
+          bexprs(),
+          bexpr(),
+          bexpr(),
+          AsOfOp.fromOrdinal(int())
+        )
+      case T.InnerJoins =>
+        P.InnerJoins(seq(plan()), seq(JoinCondition(bexpr(), counts())))
+      case T.Union =>
+        P.Union(seq(plan()), columns())
+      case T.SetOp =>
+        P.SetOp(plan(), plan(), bool(), bool(), columns())
+      case T.Distinct =>
+        P.Distinct(plan())
+      case T.Sample =>
+        val child = plan()
+        val size  =
+          int() match
+            case 0 =>
+              SampleSize.Percentage(double(), long())
+            case _ =>
+              SampleSize.Rows(long(), long())
+        P.Sample(child, size)
+      case T.Components =>
+        P.Components(plan(), bexpr(), bexpr(), bool(), bool(), columns())
+      case T.Window =>
+        val child = plan()
+        val calls = seq(
+          WindowFunction(
+            str(),
+            bexprs(),
+            bexprs(),
+            seq(orderKey()),
+            opt(FrameSpec(bool(), opt(long()), opt(long()))),
+            bool(),
+            ptype()
+          )
+        )
+        P.Window(child, calls, columns())
+      case T.Unnest =>
+        P.Unnest(plan(), bexprs(), bool(), bool(), columns())
+      case T.CTERef =>
+        P.CTERef(local(), columns())
+      case tag =>
+        throw StatusCode.UNEXPECTED_STATE.newException(s"Unknown plan node tag ${tag}")
+    end match
+
+  end plan
+
+  def expr(): VExpr =
+    int() match
+      case T.ColRef =>
+        ColRef(int(), ptype(), str())
+      case T.Const =>
+        val t = ptype()
+        Const(value(), t)
+      case T.CastExpr =>
+        CastExpr(expr(), ptype(), bool())
+      case T.Arith =>
+        Arith(ArithOp.fromOrdinal(int()), expr(), expr(), ptype())
+      case T.Negate =>
+        Negate(expr())
+      case T.Compare =>
+        Compare(CmpOp.fromOrdinal(int()), expr(), expr())
+      case T.NullSafeDistinct =>
+        NullSafeDistinct(expr(), expr(), bool())
+      case T.AndExpr =>
+        AndExpr(expr(), expr())
+      case T.OrExpr =>
+        OrExpr(expr(), expr())
+      case T.NotExpr =>
+        NotExpr(expr())
+      case T.IsNullExpr =>
+        IsNullExpr(expr(), bool(), bool())
+      case T.InList =>
+        val child  = expr()
+        val n      = int()
+        val b      = blob()
+        val values = SpillValues.decode(b, 0, b.length, n).toSet[Any]
+        InList(child, values, bool(), bool(), bool())
+      case T.InExprs =>
+        InExprs(expr(), seq(expr()), bool())
+      case T.Materialized =>
+        Materialized(batch().columns(0))
+      case T.CaseWhen =>
+        CaseWhen(seq((expr(), expr())), opt(expr()), ptype(), bool(), bool())
+      case T.Coalesce =>
+        Coalesce(seq(expr()), ptype())
+      case T.LikeExpr =>
+        LikeExpr(expr(), str(), bool(), bool(), opt(int().toChar))
+      case T.RowFn =>
+        val name     = str()
+        val args     = seq(expr())
+        val t        = ptype()
+        val nullSafe = bool()
+        val (ref, f) = fnRef()
+        RowFn(name, args, t, f, nullSafe, ref)
+      case T.FusedDecimalMul =>
+        FusedDecimalMul(expr(), expr().asInstanceOf[Arith], bool(), ptype())
+      case T.PerDictEntry =>
+        PerDictEntry(expr(), int(), expr())
+      case T.PerSharedDictEntry =>
+        PerSharedDictEntry(expr(), int(), expr())
+      case T.SharedRef =>
+        SharedRef(int(), ptype())
+      case T.LocalExpr =>
+        local()
+      case tag =>
+        throw StatusCode.UNEXPECTED_STATE.newException(s"Unknown expression tag ${tag}")
+    end match
+
+  end expr
+
+  /** The reference of a row function and the function it makes */
+  private def fnRef(): (FnRef, Array[Any] => Any) =
+    int() match
+      case T.Opaque =>
+        val ref = FnRef.Opaque(str())
+        (ref, local())
+      case T.Scalar =>
+        val ref = FnRef.Scalar(str(), seq(expr()), int())
+        (ref, FnRef.resolve(ref))
+      case _ =>
+        val ref = FnRef.Named(str(), seq(param()).toList)
+        (ref, FnRef.resolve(ref))
+
+  private def param(): Any =
+    int() match
+      case T.PNull =>
+        null
+      case T.PString =>
+        str()
+      case T.PInt =>
+        int()
+      case T.PLong =>
+        long()
+      case T.PDouble =>
+        double()
+      case T.PBool =>
+        bool()
+      case T.PTypeOf =>
+        ptype()
+      case T.PInterval =>
+        Interval(int(), int(), long())
+      case T.PExpr =>
+        expr()
+      case T.PList =>
+        seq(param()).toList
+      case T.PIndexed =>
+        seq(param())
+      case tag =>
+        throw StatusCode.UNEXPECTED_STATE.newException(s"Unknown registry parameter tag ${tag}")
+
+end FragmentReader
