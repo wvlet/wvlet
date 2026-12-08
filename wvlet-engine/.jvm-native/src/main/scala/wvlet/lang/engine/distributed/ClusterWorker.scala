@@ -296,9 +296,9 @@ class ClusterWorker(
       rt.lease.tasks,
       rt.lease
         .inputs
-        .map { case (stage, (tasks, buckets)) =>
-          stage -> (IndexedSeq.tabulate(tasks)(ProducerTask(a.query, stage, _)), buckets)
-        },
+        .map((stage, streams) =>
+          stage -> streams.map((t, b) => (ProducerTask(a.query, stage, t), b))
+        ),
       producers,
       () => rt.check(),
       rt.lease.chunkRows

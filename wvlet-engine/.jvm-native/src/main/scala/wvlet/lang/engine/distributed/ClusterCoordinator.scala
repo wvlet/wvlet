@@ -437,15 +437,10 @@ class ClusterCoordinator(
               .toSet
           }
 
-    /** For each producer stage task `task` of `stage` reads: its task count, and the buckets */
-    def inputs(stage: Int, task: Int): Map[Int, (Int, IndexedSeq[Int])] =
-      val s = stages.stages(stage)
-      s.inputs
-        .map { in =>
-          val p = stages.stages(in.stage)
-          in.stage -> (p.tasks, in.mode.buckets(task, s.tasks, p.output.buckets))
-        }
-        .toMap
+    /** The (producer task, bucket) streams task `task` of `stage` reads from each producer stage */
+    def inputs(stage: Int, task: Int): Map[Int, IndexedSeq[(Int, Int)]] = Replanner
+      .streamsOf(stages, stages.stages(stage), task, id, None)
+      .map((s, xs) => s -> xs.map((t, b) => (t.task, b)))
 
     /** A new attempt of task `task` of `stage` on worker `w`. Called with the lock held */
     def newAttempt(stage: Int, task: Int, w: WorkerState): TaskLease =

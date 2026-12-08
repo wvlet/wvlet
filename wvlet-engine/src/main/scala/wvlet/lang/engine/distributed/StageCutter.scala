@@ -26,10 +26,15 @@ import wvlet.lang.engine.vector.PType
 
 import scala.collection.mutable
 
+import StageCutter.*
+
 /**
   * How [[StageCutter]] cuts plans: `tasks` tasks per stage that reads scans or hashed inputs,
   * `buckets` hash buckets per exchange (a power of two, at least `tasks`), and the optional
-  * choices, each an [[wvlet.lang.engine.plan.Optimization]] toggle of the coordinator's engine
+  * choices, each an [[wvlet.lang.engine.plan.Optimization]] toggle of the coordinator's engine.
+  * With `adaptiveBroadcast`, the build stage of a partitioned join that could broadcast it, whose
+  * build is estimated at most `adaptiveBroadcastRows` rows, is marked
+  * [[QueryStage.broadcastCandidate]], for the coordinator to decide from its actual size
   */
 final case class CutOptions(
     tasks: Int = 4,
@@ -37,7 +42,9 @@ final case class CutOptions(
     broadcastJoins: Boolean = true,
     broadcastRows: Double = 100_000,
     partialAggregation: Boolean = true,
-    partialLimits: Boolean = true
+    partialLimits: Boolean = true,
+    adaptiveBroadcast: Boolean = false,
+    adaptiveBroadcastRows: Double = 10_000_000
 ):
   require(tasks > 0, s"tasks must be positive: ${tasks}")
 
@@ -50,12 +57,14 @@ final case class CutOptions(
       case _ =>
         n
 
-  def withTasks(n: Int): CutOptions                  = copy(tasks = n)
-  def withBuckets(n: Int): CutOptions                = copy(buckets = n)
-  def withBroadcastJoins(b: Boolean): CutOptions     = copy(broadcastJoins = b)
-  def withBroadcastRows(rows: Double): CutOptions    = copy(broadcastRows = rows)
-  def withPartialAggregation(b: Boolean): CutOptions = copy(partialAggregation = b)
-  def withPartialLimits(b: Boolean): CutOptions      = copy(partialLimits = b)
+  def withTasks(n: Int): CutOptions                       = copy(tasks = n)
+  def withBuckets(n: Int): CutOptions                     = copy(buckets = n)
+  def withBroadcastJoins(b: Boolean): CutOptions          = copy(broadcastJoins = b)
+  def withBroadcastRows(rows: Double): CutOptions         = copy(broadcastRows = rows)
+  def withPartialAggregation(b: Boolean): CutOptions      = copy(partialAggregation = b)
+  def withPartialLimits(b: Boolean): CutOptions           = copy(partialLimits = b)
+  def withAdaptiveBroadcast(b: Boolean): CutOptions       = copy(adaptiveBroadcast = b)
+  def withAdaptiveBroadcastRows(rows: Double): CutOptions = copy(adaptiveBroadcastRows = rows)
 
 end CutOptions
 
@@ -261,7 +270,13 @@ class StageCutter(options: CutOptions):
       // Each left row meets every right row in the task that reads it
       (j.copy(left = l, right = broadcast(r, rd)), ld)
     else if keyed && sameTypes(j.leftKeys, j.rightKeys) then
-      (j.copy(left = hash(l, ld, j.leftKeys), right = hash(r, rd, j.rightKeys)), Dist.Spread)
+      val left  = hash(l, ld, j.leftKeys)
+      val right = hash(r, rd, j.rightKeys)
+      if options.adaptiveBroadcast && perLeftRow(j.kind) && ld != Dist.Single &&
+        Stats.rows(j.right) <= options.adaptiveBroadcastRows
+      then
+        stages(stages.size - 1) = stages.last.copy(broadcastCandidate = true)
+      (j.copy(left = left, right = right), Dist.Spread)
     else
       (j.copy(left = gather(l, ld), right = gather(r, rd)), Dist.Task0)
 
@@ -374,13 +389,6 @@ class StageCutter(options: CutOptions):
 
   end pieceOf
 
-  private def perLeftRow(kind: JoinKind): Boolean =
-    kind match
-      case JoinKind.Inner | JoinKind.Left | JoinKind.Semi | JoinKind.Anti | JoinKind.Cross =>
-        true
-      case _ =>
-        false
-
   private def sameTypes(l: IndexedSeq[BExpr], r: IndexedSeq[BExpr]): Boolean =
     l.map(_.ptype) == r.map(_.ptype)
 
@@ -482,11 +490,35 @@ class StageCutter(options: CutOptions):
     stages += stage
     stage
 
+  /** Every read of a shared CTE replaced with the CTE's body, as each reader computes it again */
+  private def inlineCTEs(p: RuntimePlan): RuntimePlan =
+    p match
+      case CTERef(cte, columns) =>
+        val body = inlineCTEs(cte.body)
+        // A reader reads the first columns of the body: the body may carry more (CTEJoinKeys)
+        Project(body, columns.indices.map(i => BExpr.ref(body.output(i))), columns)
+      case other =>
+        other.withChildren(other.children.map(inlineCTEs))
+
+  private def maxColumnId(p: RuntimePlan): Int =
+    (p.output.map(_.id.value) ++ p.children.map(maxColumnId)).maxOption.getOrElse(0)
+
+end StageCutter
+
+object StageCutter:
+  /** Whether a join's output is per left row: its right input may be read whole by every task */
+  def perLeftRow(kind: JoinKind): Boolean =
+    kind match
+      case JoinKind.Inner | JoinKind.Left | JoinKind.Semi | JoinKind.Anti | JoinKind.Cross =>
+        true
+      case _ =>
+        false
+
   /**
     * Whether every attempt of a task of `p` makes the same rows in the same order: only row-local
     * nodes over scans and exchange inputs (both read in a fixed order), without volatile functions
     */
-  private def replayable(p: RuntimePlan): Boolean =
+  def replayable(p: RuntimePlan): Boolean =
     val nodeOk =
       p match
         case _: Scan | _: Values | _: Union =>
@@ -507,18 +539,5 @@ class StageCutter(options: CutOptions):
         true
       case other =>
         other.children.exists(volatile)
-
-  /** Every read of a shared CTE replaced with the CTE's body, as each reader computes it again */
-  private def inlineCTEs(p: RuntimePlan): RuntimePlan =
-    p match
-      case CTERef(cte, columns) =>
-        val body = inlineCTEs(cte.body)
-        // A reader reads the first columns of the body: the body may carry more (CTEJoinKeys)
-        Project(body, columns.indices.map(i => BExpr.ref(body.output(i))), columns)
-      case other =>
-        other.withChildren(other.children.map(inlineCTEs))
-
-  private def maxColumnId(p: RuntimePlan): Int =
-    (p.output.map(_.id.value) ++ p.children.map(maxColumnId)).maxOption.getOrElse(0)
 
 end StageCutter

@@ -1,0 +1,184 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.engine.distributed
+
+import wvlet.lang.compiler.*
+import wvlet.lang.compiler.codegen.GenSQL
+import wvlet.lang.engine.EngineTPCHBench
+import wvlet.lang.engine.WvletEngine
+import wvlet.lang.engine.runtime.RuntimePlan
+import wvlet.uni.test.UniTest
+
+/** The coordinator's rewrites at natural barriers ([[Replanner]], [[BucketAssignment]]) */
+class ReplannerTest extends UniTest:
+  private val compiler = Compiler(
+    CompilerOptions(sourceFolders = List("spec/tpch"), workEnv = WorkEnv("spec/tpch"))
+  )
+
+  private val engine =
+    val e = WvletEngine(baseDir = "spec/tpch")
+    EngineTPCHBench
+      .tables
+      .foreach(t => e.catalog.registerParquet(t, s"spec/tpch/data/${t}.parquet"))
+    e
+
+  // q3 with every join partitioned and its builds marked as broadcast candidates
+  private def q3: StagePlan =
+    val unit      = compiler.localCompilationUnits.find(_.sourceFile.fileName == "q3.wv").get
+    val ctx       = compiler.compileSingleUnit(unit).context
+    given Context = ctx
+    val plan      = engine.runtimePlan(GenSQL.expand(EngineTPCHBench.queryOf(unit).get, ctx))
+    StageCutter(CutOptions().withTasks(4).withBroadcastRows(0).withAdaptiveBroadcast(true)).cut(
+      plan
+    )
+
+  private def all(n: RuntimePlan): Seq[RuntimePlan] = n +: n.children.flatMap(all)
+
+  test("should coalesce small buckets into fewer consumer tasks") {
+    val a = BucketAssignment.fromBytes(
+      IndexedSeq(10L, 10L, 10L, 10L, 10L, 10L, 10L, 10L).map(IndexedSeq(_)),
+      maxTasks = 4,
+      minTaskBytes = 30,
+      split = false
+    )
+    a shouldBe IndexedSeq(0, 0, 0, 1, 1, 1, 2, 2).map(IndexedSeq(_))
+    // Nothing measured: one task
+    BucketAssignment
+      .fromBytes(IndexedSeq.fill(4)(IndexedSeq(0L, 0L)), 4, 1, split = true)
+      .flatten
+      .toSet shouldBe Set(0)
+  }
+
+  test("should split a hot bucket by producer task") {
+    val bytes = IndexedSeq(
+      IndexedSeq(1L, 1L, 1L, 1L),
+      IndexedSeq(100L, 100L, 100L, 100L),
+      IndexedSeq(1L, 1L, 1L, 1L)
+    )
+    val split = BucketAssignment.fromBytes(bytes, maxTasks = 4, minTaskBytes = 1, split = true)
+    // The hot bucket's producer tasks go to consumers of about a quarter of all bytes each
+    split(1).distinct.size shouldBe 4
+    split(0).distinct.size shouldBe 1
+    split(2).distinct.size shouldBe 1
+    (split(0).toSet ++ split(2).toSet).intersect(split(1).toSet) shouldBe Set.empty
+    BucketAssignment
+      .fromBytes(bytes, maxTasks = 4, minTaskBytes = 1, split = false)(1)
+      .distinct
+      .size shouldBe 1
+  }
+
+  test("should refuse to move or split a bucket some consumer read") {
+    val a = BucketAssignment(BucketAssignment.byModulo(4, 2, 2))
+    a.read(1, 0) shouldBe true
+    a.move(1, 0) shouldBe false
+    a.split(1, 1, 0) shouldBe false
+    a.split(2, 1, 1) shouldBe true
+    a.readersOf(2) shouldBe Set(0, 1)
+    a.replan(BucketAssignment.byModulo(4, 2, 1)) shouldBe false
+  }
+
+  test("should switch a partitioned join to broadcast and merge its probe stage") {
+    val plan = q3
+    debug(plan.explain)
+    val build     = plan.stages.find(_.broadcastCandidate).get
+    val (c, mode) = plan.consumerOf(build.id).get
+    mode shouldBe ExchangeMode.Hash
+    val switched = Replanner.broadcastSwitch(plan, build.id).get
+    debug(switched.explain)
+    val c2     = switched.stages(c.id)
+    val probes = Replanner.hashedInputs(c).filter(_ != build.id)
+    probes.size shouldBe 1
+    val probe = probes.head
+    switched.stages(probe).tasks shouldBe 0
+    c2.tasks shouldBe plan.stages(probe).tasks
+    c2.inputs.find(_.stage == build.id).map(_.mode) shouldBe Some(ExchangeMode.Broadcast)
+    // The probe stage's fragment now runs in the join's stage
+    all(c2.plan).exists {
+      case RuntimePlan.Scan(e: ExchangeInput, _, _, _) =>
+        e.stage == probe
+      case _ =>
+        false
+    } shouldBe false
+    c2.plan.output shouldBe c.plan.output
+    // Every stage is still read by at most one stage, after its producers
+    switched.stages.foreach(s => s.inputs.foreach(i => (i.stage < s.id) shouldBe true))
+    val read = switched.stages.flatMap(_.inputs.map(_.stage))
+    read.distinct.size shouldBe read.size
+    // The merged fragment ships as bytes
+    FragmentCodec.decode(FragmentCodec.encode(c2.plan)).explain shouldBe c2.plan.explain
+  }
+
+  test("should split only the probe side of a join, reading its build whole") {
+    val plan  = q3
+    val build = plan.stages.find(_.broadcastCandidate).get
+    val c     = plan.consumerOf(build.id).get._1
+    val probe = Replanner.splitInput(c).get
+    (probe != build.id) shouldBe true
+    // An aggregation's buckets may only move whole
+    plan
+      .stages
+      .filter(s => s.inputs.exists(_.mode == ExchangeMode.Hash))
+      .filter(s => all(s.plan).exists(_.isInstanceOf[RuntimePlan.Aggregate]))
+      .foreach(s => Replanner.splitInput(s) shouldBe None)
+
+    // Bucket 1 of the probe is hot
+    def stats(s: Int): StageOutputStats =
+      val p     = plan.stages(s)
+      val bytes =
+        IndexedSeq.tabulate(p.tasks, p.output.buckets) { (_, b) =>
+          if s == probe && b == 1 then
+            1000L
+          else
+            10L
+        }
+      StageOutputStats(bytes, bytes)
+    val a = Replanner.reads(c, stats, maxTasks = 4, minTaskBytes = 1, split = true).get
+    a.readersOf(1).size > 1 shouldBe true
+    val tasks   = a.tasks
+    val streams = (0 until tasks).map(t => Replanner.streamsOf(plan, c, t, "q", Some(a)))
+    // Each probe stream is read once; each consumer of a probe bucket reads that build bucket whole
+    val probeReads = streams.flatMap(_(probe))
+    probeReads.distinct.size shouldBe probeReads.size
+    probeReads.size shouldBe plan.stages(probe).tasks * plan.stages(probe).output.buckets
+    for
+      t <- 0 until tasks
+      b <- streams(t)(probe).map(_._2).distinct
+    do
+      streams(t)(build.id).filter(_._2 == b).size shouldBe build.tasks
+    a.splitInput shouldBe Some(probe)
+    // The build is read whole by each consumer of the split bucket; each probe stream by one
+    val readers = Replanner.readersOf(
+      c,
+      build.id,
+      0,
+      ExchangeMode.Hash,
+      build.output.buckets,
+      Some(a)
+    )
+    readers(1) shouldBe a.readersOf(1)
+    (0 until plan.stages(probe).tasks).foreach { t =>
+      Replanner.readersOf(c, probe, t, ExchangeMode.Hash, build.output.buckets, Some(a))(1) shouldBe
+        Set(a.consumer(1, t))
+    }
+    // Without splitting, every input is read by bucket, one consumer each
+    val whole = Replanner.reads(c, stats, maxTasks = 4, minTaskBytes = 1, split = false).get
+    whole.splitInput shouldBe None
+    val wholeStreams = (0 until whole.tasks).flatMap(t =>
+      Replanner.streamsOf(plan, c, t, "q", Some(whole))(probe)
+    )
+    wholeStreams.distinct.size shouldBe wholeStreams.size
+    wholeStreams.size shouldBe plan.stages(probe).tasks * plan.stages(probe).output.buckets
+  }
+
+end ReplannerTest

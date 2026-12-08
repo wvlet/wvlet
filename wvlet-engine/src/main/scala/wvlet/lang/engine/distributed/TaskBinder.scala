@@ -22,8 +22,8 @@ import wvlet.lang.engine.vector.*
 final case class TaskSlice(
     task: Int,
     tasks: Int,
-    // For each producer stage the task reads: the producer tasks, and the buckets this task reads
-    inputs: Map[Int, (IndexedSeq[ProducerTask], IndexedSeq[Int])],
+    // For each producer stage the task reads: its (producer task, bucket) streams, in read order
+    inputs: Map[Int, IndexedSeq[(ProducerTask, Int)]],
     producers: ExchangeProducers,
     idle: () => Unit,
     // Cut every scan into chunks of this many rows, dealt to tasks in turn (for tests)
@@ -32,16 +32,22 @@ final case class TaskSlice(
 
 /**
   * Binds a stage fragment decoded by a worker to one of its tasks: each [[ExchangeInput]] becomes
-  * an [[ExchangeSource]] over the task's buckets, each other scan reads the task's slice of its
+  * an [[ExchangeSource]] over the task's streams, each other scan reads the task's slice of its
   * source ([[SlicedSource]]), and VALUES rows are read by task 0 only
   */
 object TaskBinder:
   def bind(p: RuntimePlan, slice: TaskSlice): RuntimePlan =
     p match
       case s @ Scan(e: ExchangeInput, _, _, _) =>
-        val (tasks, buckets) = slice.inputs(e.stage)
         s.copy(source =
-          ExchangeSource(e.name, e.schema, tasks, buckets, slice.producers, idle = slice.idle)
+          new ExchangeSource(
+            e.name,
+            e.schema,
+            slice.inputs(e.stage),
+            slice.producers,
+            ExchangeReader.DefaultFetchBytes,
+            slice.idle
+          )
         )
       case s: Scan =>
         s.copy(source = SlicedSource(s.source, slice.task, slice.tasks, slice.chunkRows))

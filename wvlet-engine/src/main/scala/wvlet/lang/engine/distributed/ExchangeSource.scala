@@ -63,17 +63,11 @@ trait ExchangeProducers:
   */
 final class ExchangeReader(
     schema: Schema,
-    tasks: IndexedSeq[ProducerTask],
-    buckets: IndexedSeq[Int],
+    streams: IndexedSeq[(ProducerTask, Int)],
     producers: ExchangeProducers,
-    maxBytes: Long = ExchangeReader.DefaultFetchBytes,
+    maxBytes: Long,
     idle: () => Unit
 ):
-  private val streams =
-    for
-      t <- tasks
-      b <- buckets
-    yield (t, b)
 
   private var current              = 0
   private var fetcher: PageFetcher = null
@@ -181,25 +175,64 @@ object ExchangeReader:
   /** Bytes asked per fetch */
   final val DefaultFetchBytes: Long = 8L << 20
 
+  /** Reads `buckets` from every producer task of `tasks`, task by task */
+  def apply(
+      schema: Schema,
+      tasks: IndexedSeq[ProducerTask],
+      buckets: IndexedSeq[Int],
+      producers: ExchangeProducers,
+      maxBytes: Long = DefaultFetchBytes,
+      idle: () => Unit
+  ): ExchangeReader = new ExchangeReader(schema, streams(tasks, buckets), producers, maxBytes, idle)
+
+  /** Every (producer task, bucket) stream of `buckets` from `tasks`, task by task */
+  def streams(
+      tasks: IndexedSeq[ProducerTask],
+      buckets: IndexedSeq[Int]
+  ): IndexedSeq[(ProducerTask, Int)] =
+    for
+      t <- tasks
+      b <- buckets
+    yield (t, b)
+
 /**
-  * A consumer task's input from an exchange: the rows of `buckets` from every producer task in
-  * `tasks`, read by an [[ExchangeReader]] per scan. A consumer task scans it once: under `none` the
+  * A consumer task's input from an exchange: the rows of its (producer task, bucket) `streams`,
+  * read in order by an [[ExchangeReader]] per scan. A consumer task scans it once: under `none` the
   * scan's final acknowledgements release the pages, and a second scan fails as *gone*
   */
 final class ExchangeSource(
     val name: String,
     val schema: Schema,
-    tasks: IndexedSeq[ProducerTask],
-    buckets: IndexedSeq[Int],
+    streams: IndexedSeq[(ProducerTask, Int)],
     producers: ExchangeProducers,
-    maxBytes: Long = ExchangeReader.DefaultFetchBytes,
+    maxBytes: Long,
     idle: () => Unit
 ) extends TableSource:
   def scan(spec: ScanSpec): Iterator[Batch] =
-    val reader = ExchangeReader(schema, tasks, buckets, producers, maxBytes, idle)
+    val reader = new ExchangeReader(schema, streams, producers, maxBytes, idle)
     spec.columns match
       case None =>
         reader.batches
       case Some(cols) =>
         val idx = cols.map(c => schema.names.indexOf(c)).toArray
         reader.batches.map(_.select(idx))
+
+object ExchangeSource:
+  /** The rows of `buckets` from every producer task of `tasks` */
+  def apply(
+      name: String,
+      schema: Schema,
+      tasks: IndexedSeq[ProducerTask],
+      buckets: IndexedSeq[Int],
+      producers: ExchangeProducers,
+      maxBytes: Long = ExchangeReader.DefaultFetchBytes,
+      idle: () => Unit
+  ): ExchangeSource =
+    new ExchangeSource(
+      name,
+      schema,
+      ExchangeReader.streams(tasks, buckets),
+      producers,
+      maxBytes,
+      idle
+    )

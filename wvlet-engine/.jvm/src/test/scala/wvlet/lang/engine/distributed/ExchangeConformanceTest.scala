@@ -16,7 +16,6 @@ package wvlet.lang.engine.distributed
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.ScanSpec
-import wvlet.lang.engine.distributed.ExchangeReference.Stage
 import wvlet.lang.engine.vector.*
 import wvlet.lang.lstore.MemoryObjectStore
 import wvlet.uni.cloud.storage.ObjectUri
@@ -43,7 +42,8 @@ import scala.util.Using
   * the consumer is an `ExchangeSource` scan. The model proves that the consumer gets each page
   * exactly once and in order across retries, replays, attempt switches, and spill tiers, and that
   * the first commit wins; this test checks that the code makes the same moves. Bucket re-planning
-  * has no shipping code yet and replays against `ExchangeReference.Stage`.
+  * (reads, moves, splits of a hot bucket by producer task, and whole re-plans) replays against the
+  * coordinator's [[BucketAssignment]].
   */
 class ExchangeConformanceTest extends UniTest:
 
@@ -402,11 +402,18 @@ class ExchangeConformanceTest extends UniTest:
       (clue, edge.marker) shouldBe (clue, marker)
     }
 
+  private def nats(v: JSONValue): List[Int] = arr(v).map {
+    case JSONLong(n) =>
+      n.toInt
+    case other =>
+      fail(s"Expected a number: ${other.toJSON}")
+  }
+
   test("bucket re-planning follows the model") {
     val traces = arr(fixture("replans")).map(obj)
-    traces.size shouldBe 30
+    traces.size shouldBe 40
     traces.foreach { t =>
-      val stage = Stage(t.ints("init"))
+      val stage = BucketAssignment(arr(t("init")).map(nats(_).toIndexedSeq).toIndexedSeq)
       arr(t("steps"))
         .map(obj)
         .zipWithIndex
@@ -415,28 +422,26 @@ class ExchangeConformanceTest extends UniTest:
           val accepted =
             op.str("op") match
               case "read" =>
-                stage.read(op.int("bucket"))
+                stage.read(op.int("bucket"), op.int("producer"))
               case "move" =>
                 stage.move(op.int("bucket"), op.int("consumer"))
+              case "split" =>
+                stage.split(op.int("bucket"), op.int("producer"), op.int("consumer"))
               case "replan" =>
-                stage.replan(op.ints("assign"))
+                stage.replan(arr(op("assign")).map(nats(_).toIndexedSeq).toIndexedSeq)
               case other =>
                 fail(s"Unknown op ${other}")
-          val clue  = s"replan step ${i}: ${op}"
-          val reads = arr(step("reads")).map(r =>
-            arr(r).map {
-              case JSONLong(n) =>
-                n.toInt
+          val clue   = s"replan step ${i}: ${op}"
+          val assign = arr(step("assign")).map(nats)
+          val reads  = arr(step("reads")).map(
+            nats(_) match
+              case List(b, p, c) =>
+                (b, p, c)
               case other =>
-                fail(s"Expected a number: ${other.toJSON}")
-            } match
-              case List(b, c) =>
-                (b, c)
-              case other =>
-                fail(s"Expected a pair: ${other}")
+                fail(s"Expected a triple: ${other}")
           )
-          (clue, accepted, stage.assign.toList, stage.reads.toList) shouldBe
-            (clue, step.bool("accepted"), step.ints("assign"), reads)
+          (clue, accepted, stage.assign.map(_.toList).toList, stage.reads.toList) shouldBe
+            (clue, step.bool("accepted"), assign, reads)
         }
     }
   }

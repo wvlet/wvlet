@@ -24,7 +24,10 @@ enum ExchangeMode:
   /** Rows by key hash: consumer task j of T reads the buckets b with b % T == j */
   case Hash
 
-  /** Every row to every consumer task (a broadcast join's build side) */
+  /**
+    * Every row to every consumer task (a broadcast join's build side). A consumer may read a hashed
+    * producer this way: every task reads every bucket
+    */
   case Broadcast
 
   /** Every row to consumer task 0; the other tasks read none */
@@ -36,7 +39,7 @@ enum ExchangeMode:
       case Hash =>
         (0 until buckets).filter(_ % tasks == task)
       case Broadcast =>
-        IndexedSeq(0)
+        0 until buckets
       case Gather =>
         if task == 0 then
           IndexedSeq(0)
