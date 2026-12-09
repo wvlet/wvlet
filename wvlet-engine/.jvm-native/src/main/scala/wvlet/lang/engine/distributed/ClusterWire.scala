@@ -27,7 +27,7 @@ import java.io.DataOutputStream
   * of another build is rejected, as fragments are.
   */
 object ClusterWire:
-  final val Version: Int = 2
+  final val Version: Int = 3
 
   /** Write a message with `f` */
   def write(f: DataOutputStream => Unit): Array[Byte] =
@@ -133,6 +133,7 @@ object ClusterWire:
           }
         out.writeBoolean(s.replayable)
         out.writeBoolean(s.broadcastCandidate)
+        out.writeBoolean(s.verifyBroadcast)
         val f = p.fragments(s.id)
         out.writeInt(f.length)
         out.write(f)
@@ -150,14 +151,26 @@ object ClusterWire:
           )
         val replay   = in.readBoolean()
         val cand     = in.readBoolean()
+        val verify   = in.readBoolean()
         val fragment = new Array[Byte](in.readInt())
         in.readFully(fragment)
         (
-          QueryStage(id, FragmentCodec.decode(fragment), output, tasks, inputs, replay, cand),
+          QueryStage(
+            id,
+            FragmentCodec.decode(fragment),
+            output,
+            tasks,
+            inputs,
+            replay,
+            cand,
+            verify
+          ),
           fragment
         )
       }
     ClusterPlan(StagePlan(stages.map(_._1)), stages.map(_._2), LocalObjects.table(), Map.empty)
+
+  end readPlan
 
   /** A lease for a worker in another process: its fragment must not refer to local objects */
   def writeLease(out: DataOutputStream, l: TaskLease): Unit =

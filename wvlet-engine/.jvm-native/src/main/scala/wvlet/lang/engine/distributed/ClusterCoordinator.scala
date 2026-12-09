@@ -40,14 +40,16 @@ import scala.collection.mutable
   *
   * Re-planning (`design/distributed.md`, Re-planning): a join's build estimated at most
   * `adaptiveEstimateRows` rows is a broadcast candidate, switched to broadcast when it has at most
-  * `adaptiveBroadcastRows` rows; re-planned buckets map to tasks of at least `minTaskBytes` each;
-  * with `waitForJoinInputs`, a partitioned join also waits for its streaming inputs to commit so
-  * that a hot probe bucket can split (the per-edge choice of waiting over streaming); with
-  * `joinFilters`, a probe stage waits for a build estimated at most `joinFilterBuildRows` rows and
-  * reads only its keys ([[JoinFilters]]). With `mergeJoins` (off by default) and
-  * `distributed_merge_join`, a partitioned join of sorted sources merges its exchanges; with
-  * `distributed_sort_merge_join`, one whose build is estimated at least `sortMergeRows` rows (never
-  * by default) sorts its exchanges for a merge join.
+  * `adaptiveBroadcastRows` rows, or, for a build the cut would have broadcast from its estimate
+  * (`distributed_verified_broadcast`), when each worker's copies of its committed bytes are at most
+  * `broadcastWorkerBytes`; re-planned buckets map to tasks of at least `minTaskBytes` each; with
+  * `waitForJoinInputs`, a partitioned join also waits for its streaming inputs to commit so that a
+  * hot probe bucket can split (the per-edge choice of waiting over streaming); with `joinFilters`,
+  * a probe stage waits for a build estimated at most `joinFilterBuildRows` rows and reads only its
+  * keys ([[JoinFilters]]). With `mergeJoins` (off by default) and `distributed_merge_join`, a
+  * partitioned join of sorted sources merges its exchanges; with `distributed_sort_merge_join`, one
+  * whose build is estimated at least `sortMergeRows` rows (never by default) sorts its exchanges
+  * for a merge join.
   *
   * Durability (`design/distributed.md`, Durability levels): under `durable`, every page is written
   * behind to `exchangeStore` and tasks commit there, so a lost worker costs only its running tasks.
@@ -77,6 +79,7 @@ final case class ClusterOptions(
     workerThreads: Option[Int] = None,
     adaptiveBroadcastRows: Double = 100_000,
     adaptiveEstimateRows: Double = 10_000_000,
+    broadcastWorkerBytes: Long = 1L << 30,
     minTaskBytes: Long = 16L << 20,
     waitForJoinInputs: Boolean = false,
     joinFilters: Boolean = false,
@@ -117,6 +120,7 @@ final case class ClusterOptions(
   def withSpillAfterMillis(ms: Long): ClusterOptions          = copy(spillAfterMillis = ms)
   def withAdaptiveBroadcastRows(rows: Double): ClusterOptions = copy(adaptiveBroadcastRows = rows)
   def withAdaptiveEstimateRows(rows: Double): ClusterOptions  = copy(adaptiveEstimateRows = rows)
+  def withBroadcastWorkerBytes(n: Long): ClusterOptions       = copy(broadcastWorkerBytes = n)
   def withMinTaskBytes(n: Long): ClusterOptions               = copy(minTaskBytes = n)
   def withWaitForJoinInputs(b: Boolean): ClusterOptions       = copy(waitForJoinInputs = b)
   def withJoinFilters(b: Boolean): ClusterOptions             = copy(joinFilters = b)
@@ -411,6 +415,9 @@ class ClusterCoordinator(
   private val joinFilters =
     options.joinFilters &&
       engine.optimizer.isEnabled(wvlet.lang.engine.plan.Optimization.DistributedJoinFilters)
+
+  // The copies of a broadcast build a worker holds: each of its slots builds its own
+  private val workerCopies: Long = options.taskSlots.toLong
 
   // Query ids of a cluster that may run durable queries name object prefixes, so they differ
   // across coordinators
@@ -913,7 +920,7 @@ class ClusterCoordinator(
                 val switch =
                   decide(s"broadcast-${build}")(
                     Array(
-                      if outputStats(build).totalRows <= options.adaptiveBroadcastRows then
+                      if fitsBroadcast(build) then
                         1.toByte
                       else
                         0.toByte
@@ -963,6 +970,20 @@ class ClusterCoordinator(
       lock.notifyAll()
 
     end advance
+
+    /**
+      * Whether committed build stage `build` is small enough to read whole in every task: a
+      * verified candidate when each worker's copies of its table (its page bytes and the index per
+      * row, one copy per slot) are at most `broadcastWorkerBytes`; another candidate when it has at
+      * most `adaptiveBroadcastRows` rows
+      */
+    private def fitsBroadcast(build: Int): Boolean =
+      val out = outputStats(build)
+      if stages.stages(build).verifyBroadcast then
+        (out.totalBytes + out.totalRows * wvlet.lang.engine.exec.JoinBuild.IndexBytesPerRow) *
+          workerCopies <= options.broadcastWorkerBytes
+      else
+        out.totalRows <= options.adaptiveBroadcastRows
 
     // Switch the join of stage `c` to read `build` broadcast, merging stage `probe` into it
     private def switchToBroadcast(build: Int, probe: Int, c: Int): Unit = Replanner

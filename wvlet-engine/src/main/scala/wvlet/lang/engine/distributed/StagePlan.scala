@@ -24,7 +24,9 @@ final case class StageInput(stage: Int, mode: ExchangeMode)
   * its rows into the buckets of `output`. `replayable` says that every attempt of a task makes the
   * same pages (`design/distributed.md`, Determinism). A `broadcastCandidate` is the build side of a
   * partitioned join that may switch to broadcast once its actual size is known
-  * ([[Replanner.broadcastSwitch]]). A stage merged into its consumer has no tasks
+  * ([[Replanner.broadcastSwitch]]); a `verifyBroadcast` candidate is one the cut would have
+  * broadcast from its estimate, switched when its actual size fits each worker's limit. A stage
+  * merged into its consumer has no tasks
   */
 final case class QueryStage(
     id: Int,
@@ -33,7 +35,8 @@ final case class QueryStage(
     tasks: Int,
     inputs: IndexedSeq[StageInput],
     replayable: Boolean,
-    broadcastCandidate: Boolean = false
+    broadcastCandidate: Boolean = false,
+    verifyBroadcast: Boolean = false
 ):
   /** EXPLAIN lines of the stage */
   def explain: String =
@@ -50,7 +53,8 @@ final case class QueryStage(
     val flags =
       Seq(
         Option.when(replayable)(", replayable"),
-        Option.when(broadcastCandidate)(", broadcast candidate")
+        Option.when(broadcastCandidate && !verifyBroadcast)(", broadcast candidate"),
+        Option.when(verifyBroadcast)(", verified broadcast")
       ).flatten.mkString
     val head =
       s"Stage ${id} [${tasks} task${

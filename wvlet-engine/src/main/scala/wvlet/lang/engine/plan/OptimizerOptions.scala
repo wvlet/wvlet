@@ -1790,6 +1790,14 @@ enum Optimization(val name: String):
     */
   case DistributedSkewJoin extends Optimization("distributed_skew_join")
 
+  /**
+    * In a distributed query with `distributed_adaptive_broadcast`, a join's build that only its
+    * filtered estimate makes small enough to broadcast (past `broadcastRows`) is cut partitioned as
+    * a broadcast candidate instead: the coordinator switches it to broadcast once its committed
+    * size fits each worker's limit, and keeps it partitioned otherwise
+    */
+  case DistributedVerifiedBroadcast extends Optimization("distributed_verified_broadcast")
+
 end Optimization
 
 object Optimization:
