@@ -39,7 +39,9 @@ import java.nio.file.Files
   * clusters alone; ratios are then to the first cluster).
   * `WVLET_ENGINE_BENCH_CLUSTER_AB=<optimizations>` (comma-separated) adds a "cN-off" variant per
   * worker count, whose engine and cluster run with those optimizations off: a one-JVM A/B of a
-  * distributed toggle.
+  * distributed toggle. `WVLET_ENGINE_BENCH_CLUSTER_DURABLE=1` adds a "cN-durable" variant per
+  * worker count, whose exchanges are `durable` in an in-memory object store (its request counters
+  * are logged with the cluster's); `=stages` runs it stage by stage.
   *
   * Logs, per query and variant, the fastest wall time, process CPU, the live heap
   * ([[LiveHeapProbe]]), and the cluster's counters per run ([[QueryCluster.counters]]), and writes
@@ -57,7 +59,8 @@ object ClusterBench extends LogSupport:
       broadcastRows: Option[Double] = None,
       broadcastBytes: Option[Long] = None,
       withLocal: Boolean = true,
-      abOff: Seq[Optimization] = Nil
+      abOff: Seq[Optimization] = Nil,
+      durable: Option[String] = None
   ):
     def options(n: Int): ClusterOptions =
       val threads = math.max(1, TaskRunner.default.parallelism / n)
@@ -67,6 +70,19 @@ object ClusterBench extends LogSupport:
       val b       = buckets.fold(t)(t.withBuckets)
       val r       = broadcastRows.fold(b)(b.withBroadcastRows)
       broadcastBytes.fold(r)(r.withBroadcastBytes)
+
+    /** [[options]] with durable exchanges in an in-memory object store */
+    def durableOptions(n: Int): ClusterOptions = options(n)
+      .withDurability(distributed.ExchangeDurability.Durable)
+      .withExchangeStore(
+        distributed.ExchangeStore(
+          wvlet.lang.lstore.MemoryObjectStore(),
+          wvlet.uni.cloud.storage.ObjectUri("bench", "exchange")
+        )
+      )
+      .withStageByStage(durable.contains("stages"))
+
+  end Settings
 
   object Settings:
     def fromEnv(): Option[Settings] = sys
@@ -89,7 +105,8 @@ object ClusterBench extends LogSupport:
             .env
             .get("WVLET_ENGINE_BENCH_CLUSTER_AB")
             .map(OptimizerOptions.parse(_).disabled.toSeq)
-            .getOrElse(Nil)
+            .getOrElse(Nil),
+          durable = sys.env.get("WVLET_ENGINE_BENCH_CLUSTER_DURABLE").filter(_ != "0")
         )
       }
 
@@ -117,15 +134,19 @@ object ClusterBench extends LogSupport:
       s: Settings,
       newCluster: ClusterFactory = localClusters
   ): Seq[Variant] =
-    def variant(label: String, e: WvletEngine, n: Int) =
-      val c = newCluster(e, s.options(n))
+    def variant(label: String, e: WvletEngine, n: Int, o: ClusterOptions) =
+      val c = newCluster(e, o)
       Variant(label, e.withAccelerator(ClusterAccelerator(c)), Some(c))
     val off      = base.withOptimizer(base.optimizer.withDisabled(s.abOff*))
     val clusters = s
       .workers
       .flatMap { n =>
-        variant(s"c${n}", base, n) +:
-          Option.when(s.abOff.nonEmpty)(variant(s"c${n}-off", off, n)).toSeq
+        variant(s"c${n}", base, n, s.options(n)) +: (
+          Option.when(s.abOff.nonEmpty)(variant(s"c${n}-off", off, n, s.options(n))).toSeq ++
+            Option.when(s.durable.isDefined)(
+              variant(s"c${n}-durable", base, n, s.durableOptions(n))
+            )
+        )
       }
     if s.withLocal then
       Variant("local", base, None) +: clusters

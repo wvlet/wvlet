@@ -466,7 +466,7 @@ class ClusterCoordinator(
           case Some(CommitRecord.Committed(w)) if w == attempt.attempt =>
             Some((w, bucketStats, keys))
           case Some(CommitRecord.Committed(w)) =>
-            val index = ObjectStoreSpool.readIndex(store.store, store.root, attempt.producer, w)
+            val index = ObjectStoreSpool.readIndex(store.io, store.root, attempt.producer, w)
             Some((w, index.stats, None))
           case _ =>
             None
@@ -864,7 +864,7 @@ class ClusterCoordinator(
     private def committedIn(task: ProducerTask): Option[(Int, IndexedSeq[BucketStats])] =
       store.markers.committed(task) match
         case Some(CommitRecord.Committed(a)) =>
-          Some((a, ObjectStoreSpool.readIndex(store.store, store.root, task, a).stats))
+          Some((a, ObjectStoreSpool.readIndex(store.io, store.root, task, a).stats))
         case _ =>
           None
 

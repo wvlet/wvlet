@@ -84,11 +84,12 @@ class LocalCluster(engine: WvletEngine, val options: ClusterOptions = ClusterOpt
   def stats: ClusterStats = coordinator.stats
 
   /**
-    * The coordinator's counters and the workers' summed; `exchange_peak_bytes` is the sum of each
-    * worker's peak, an upper bound of the cluster's
+    * The coordinator's counters, the exchange store's requests under `durable`, and the workers'
+    * summed; `exchange_peak_bytes` is the sum of each worker's peak, an upper bound of the
+    * cluster's
     */
   override def counters: Seq[(String, Long)] =
-    coordinator.stats.counters ++
+    coordinator.stats.counters ++ options.exchangeStore.toSeq.flatMap(_.requests.counters) ++
       workers
         .map(_.stats.counters)
         .reduceOption((a, b) =>

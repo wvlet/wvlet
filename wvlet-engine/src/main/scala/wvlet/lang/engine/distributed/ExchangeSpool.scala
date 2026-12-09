@@ -41,6 +41,13 @@ trait ExchangeSpool:
   /** The page at `loc`, checked as [[ExchangePage.read]] does */
   def read(loc: SpoolLocation): ExchangePage
 
+  /**
+    * The pages at `locs`, in order. A spool of remote objects may read pages at most
+    * `mergeGapBytes` apart in one request
+    */
+  def readAll(locs: IndexedSeq[SpoolLocation], mergeGapBytes: Long): IndexedSeq[ExchangePage] = locs
+    .map(read)
+
   /** Bytes appended so far */
   def bytesWritten: Long
 
