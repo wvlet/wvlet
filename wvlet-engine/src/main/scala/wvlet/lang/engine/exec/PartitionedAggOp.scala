@@ -536,8 +536,9 @@ class PartitionedAggOp(
   end aggregateInput
 
   /**
-    * Every input batch, in order, with deferred columns left deferred (see [[Batch.take]]). Past
-    * the spill threshold, the rows go to [[spilled]] instead, and the result is empty
+    * Every input batch, in order, with deferred columns left deferred (see [[Batch.take]]) unless
+    * they take few rows of larger sources ([[compactInput]]). Past the spill threshold, the rows go
+    * to [[spilled]] instead, and the result is empty
     */
   private def readInput(): Array[Batch] =
     val canSpill = canSpillInput
@@ -545,12 +546,12 @@ class PartitionedAggOp(
     try
       var x = child.next()
       while x != null do
-        if spilled == null && compactInput && PartitionedAggOp.holdsLargerSources(x) then
+        if compactInput && PartitionedAggOp.holdsLargerSources(x) then
           x = x.compact()
         if spilled != null then
           spilled.add(x)
         else if !canSpill then
-          // Deferred columns count without being gathered here
+          // Deferred columns left deferred count without being gathered here
           inputMemory.reserve(x)
           b += x
         else if inputMemory.tryReserve(MemoryContext.estimatedBytes(x)) then
