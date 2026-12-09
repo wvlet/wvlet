@@ -1126,9 +1126,9 @@ enum Optimization(val name: String):
   case DistributedBucketJoinChains extends Optimization("distributed_bucket_join_chains")
 
   /**
-    * A distributed join that builds on its left input, whose output is per right row (inner, right,
-    * right semi, right anti, cross), broadcasts that input when it is estimated small, as a join
-    * per left row broadcasts its right input, so the right input stays in its stage
+    * A distributed join on keys that builds on its left input, whose output is per right row
+    * (inner, right, right semi, right anti), broadcasts that input when it is estimated small, as a
+    * join per left row broadcasts its right input, so the right input stays in its stage
     */
   case DistributedBroadcastLeft extends Optimization("distributed_broadcast_left")
 

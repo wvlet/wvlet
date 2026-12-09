@@ -219,11 +219,25 @@ class LocalClusterBucketJoinTest extends UniTest:
          |group by n.n_name
          |agg count(*) as c, sum(o.o_total) as t""".stripMargin
     Seq(2, 3).foreach { tasks =>
-      val (left, joins)    = checkWith(q, tasks, true)
-      val (right, noJoins) = checkWith(q, tasks, true, Optimization.DistributedBroadcastLeft)
+      val (on, joins)    = checkWith(q, tasks, true)
+      val (off, noJoins) = checkWith(q, tasks, true, Optimization.DistributedBroadcastLeft)
       debug(s"${joins} vs ${noJoins} bucket joins")
       (joins > noJoins) shouldBe true
-      exchanges(left) < exchanges(right) shouldBe true
+      exchanges(on) < exchanges(off) shouldBe true
+    }
+  }
+
+  test("should emit each right row once when a right join broadcasts its left input") {
+    // Unmatched lines (most names have n_group != 3) come out once, from the task reading them
+    val q =
+      s"""from '${names}' as n
+         |  right join '${lines}' as l on n.n_name = l.l_name and n.n_group = 3
+         |group by l.l_qty
+         |agg count(*) as c, count(n.n_name) as matched, sum(l.l_orderkey) as k""".stripMargin
+    Seq(2, 3).foreach { tasks =>
+      val (on, _) = checkWith(q, tasks, true)
+      on shouldContain "broadcast]"
+      checkWith(q, tasks, true, Optimization.DistributedBroadcastLeft)
     }
   }
 
