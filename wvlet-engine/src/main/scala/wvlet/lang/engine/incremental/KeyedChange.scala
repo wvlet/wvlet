@@ -55,8 +55,8 @@ object KeyedChange:
 
   /**
     * Whether each column of `schema` merges as `kinds` says: sums over integers and decimals, as a
-    * sum over doubles depends on the order it adds, and min and max over numbers other than
-    * doubles, dates, timestamps, and booleans
+    * sum over doubles depends on the order it adds, and min and max over integers, decimals, dates,
+    * timestamps, and booleans
     */
   def merges(schema: Schema, kinds: Seq[MergeKind]): Boolean =
     schema.size == kinds.size &&

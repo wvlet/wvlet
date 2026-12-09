@@ -2100,10 +2100,19 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
         val result    = run(KeyedDelta.filtered(body, filter))
         val schema    = result.schema
         val positions = positionsIn(schema)
-        val fresh     = KeyedChange.ofKeys(rowsOf(Seq(result)), positions, keySet)
         val s         = stored(filter)
-        val old       = KeyedChange.ofKeys(rowsOf(Seq(s)), positionsIn(s.schema), keySet)
-        (schema, ZSet.consolidate(fresh.iterator, old.iterator))
+        val storedAt  = positionsIn(s.schema)
+        if (positions ++ storedAt).contains(-1) then
+          // A key the output doesn't hold under its name: diff the whole table instead
+          val all = run(body)
+          (
+            all.schema,
+            ZSet.consolidate(rowsOf(Seq(all)).iterator, rowsOf(Seq(stored(None))).iterator)
+          )
+        else
+          val fresh = KeyedChange.ofKeys(rowsOf(Seq(result)), positions, keySet)
+          val old   = KeyedChange.ofKeys(rowsOf(Seq(s)), storedAt, keySet)
+          (schema, ZSet.consolidate(fresh.iterator, old.iterator))
       }
     }
 

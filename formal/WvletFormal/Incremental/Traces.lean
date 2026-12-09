@@ -8,8 +8,8 @@ inserted and deleted rows (`ZSet.consolidate`), and the whole-row apply (`RowDel
 Sources `s0` and `s1` have columns (c0, c1), both nullable integers. Each case gives the live
 files of each source at the recorded version (`before`) and the current one (`after`): appends,
 appends to the groups of existing rows, a delete by a rewritten file, a compaction that merges files
-with a new row, a replaced table, and no change. The linear queries are a scan, a filter, a projection, and a `union all` of both
-sources (`ZSet.lean`); the join queries (`Join.lean`) are an inner join, a self-join, a filter and
+with a new row, a replaced table, and no change. The linear queries are a scan, a filter, a
+projection, and a `union all` of both sources (`ZSet.lean`); the join queries (`Join.lean`) are an inner join, a self-join, a filter and
 projection over a join, a three-way join, and a join in a `union all`. A join's delta is its terms
 (`JQuery.terms`) run over the added rows and over the retired rows. The fixture records the retired
 and added file ids of each source, the consolidated change of the query over the sources' changes
@@ -177,7 +177,6 @@ def joinCaseJson (c : String × List (File Row) × List (File Row) × List (File
     (envOf (rowsOf (retired b0 a0)) (rowsOf (retired b1 a1)))) (JQuery.terms q.2)
   caseJsonOf c q.1 (JQuery.eval oldEnv q.2) (JQuery.eval newEnv q.2)
     (consolidate (change plus minus))
-
 
 /-- An aggregation or `distinct` over a query with a delta rule. -/
 structure AggQuery where

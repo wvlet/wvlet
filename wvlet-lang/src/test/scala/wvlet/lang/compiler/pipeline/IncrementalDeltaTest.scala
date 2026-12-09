@@ -57,6 +57,8 @@ class IncrementalDeltaTest extends UniTest:
       Some("a projection that drops or changes group keys")
     noDeltaRule("from t select x, count(*) as n group by x, y") shouldBe
       Some("aggregation without its group keys in the output")
+    // Two keys under one name can't be told apart in the model's rows
+    noDeltaRule("from t join u on t.y = u.y select distinct t.x, u.x") shouldBe Some("distinct")
     noDeltaRule("from t order by x") shouldBe Some("order by")
     noDeltaRule("from t limit 10") shouldBe Some("limit")
     noDeltaRule("from t select x, row_number() over (order by x) as rn") shouldBe

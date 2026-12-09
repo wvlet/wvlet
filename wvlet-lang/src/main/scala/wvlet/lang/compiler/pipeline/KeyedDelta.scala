@@ -168,7 +168,7 @@ object KeyedDelta:
         span
       )
       val names = keys.map(outputName)
-      if names.exists(_.isEmpty) then
+      if names.exists(_.isEmpty) || names.distinct.size != names.size then
         Left("aggregation")
       else
         merges(keys, items, post).map(m => KeyedDelta(input, keyed, names, m))
@@ -224,7 +224,7 @@ object KeyedDelta:
 
   private def distinct(input: Relation): Either[String, KeyedDelta] =
     val names = input.relationType.fields.map(_.name.name)
-    if names.isEmpty || names.exists(_.isEmpty) then
+    if names.isEmpty || names.exists(_.isEmpty) || names.distinct.size != names.size then
       Left("distinct")
     else
       Right(KeyedDelta(input, input, names, None))
