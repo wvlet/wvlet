@@ -17,6 +17,8 @@ import wvlet.lang.compiler.*
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.EngineTPCHBench
 import wvlet.lang.engine.WvletEngine
+import wvlet.lang.engine.plan.Optimization
+import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.lstore.MemoryObjectStore
 import wvlet.uni.cloud.storage.ObjectUri
 import wvlet.uni.test.UniTest
@@ -180,6 +182,64 @@ class LocalClusterDurableTest extends UniTest:
       objects(store) shouldBe Nil
     finally
       second.close()
+  }
+
+  // Tasks that started before every task of a stage they read committed, with re-planning off
+  private def earlyStarts(stageByStage: Boolean): (Seq[String], Seq[String]) =
+    val store = MemoryObjectStore()
+    val e     = WvletEngine(
+      baseDir = "spec/tpch",
+      optimizer = OptimizerOptions()
+        .withDisabled(Optimization.DistributedAdaptiveBroadcast)
+        .withDisabled(Optimization.DistributedAdaptiveBuckets)
+    )
+    EngineTPCHBench
+      .tables
+      .foreach(t => e.catalog.registerParquet(t, s"spec/tpch/data/${t}.parquet"))
+    val cluster = LocalCluster(e, options(store).withSlots(4).withStageByStage(stageByStage))
+    try
+      val early = java.util.concurrent.ConcurrentLinkedQueue[String]()
+      cluster.setOnAttemptStart { (a, _) =>
+        val plan =
+          ClusterWire.read(
+            QueryJournal(store, root, a.query).recorded(ClusterCoordinator.PlanRecord).get
+          )(ClusterWire.readPlan)
+        val markers = ExchangeStore(store, root).markers
+        plan
+          .stages
+          .stages(a.stage)
+          .inputs
+          .foreach { in =>
+            val n = plan.stages.stages(in.stage).tasks
+            if (0 until n).exists(t =>
+                markers.committed(ProducerTask(a.query, in.stage, t)).isEmpty
+              )
+            then
+              early.add(s"${a.stage}/${a.task} before ${in.stage}")
+          }
+      }
+      val out = rows(e.withAccelerator(ClusterAccelerator(cluster)), "q3")
+      (early.asScala.toSeq, out)
+    finally
+      cluster.close()
+
+  end earlyStarts
+
+  test("should start a stage only once the stages it reads committed, stage by stage") {
+    val local                = rows(engine(), "q3")
+    val (streamed, rowsBoth) = earlyStarts(stageByStage = false)
+    rowsBoth shouldBe local
+    // Without it, consumers start while their producers run
+    (streamed.size > 0) shouldBe true
+    val (staged, rowsStaged) = earlyStarts(stageByStage = true)
+    rowsStaged shouldBe local
+    staged shouldBe Nil
+  }
+
+  test("should need durable exchanges for a stage-by-stage schedule") {
+    intercept[IllegalArgumentException] {
+      LocalCluster(engine(), ClusterOptions().withStageByStage(true))
+    }
   }
 
 end LocalClusterDurableTest
