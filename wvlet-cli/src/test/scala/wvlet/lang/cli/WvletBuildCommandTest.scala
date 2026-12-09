@@ -137,7 +137,7 @@ class WvletBuildCommandTest extends UniTest:
         |}
         |
         |model inc_marts_ids with { materialized: 'incremental', schema: 'marts' } = {
-        |  from inc_ids
+        |  from main.inc_ids
         |  where id > 1
         |}
         |""".stripMargin
