@@ -54,7 +54,26 @@ class ExchangePageTest extends UniTest:
     Crc32c.of(Array.tabulate[Byte](32)(i => i.toByte)) shouldBe 0x46dd794e
     // Extending a checksum equals one pass over all bytes
     val bytes = Array.tabulate[Byte](1000)(i => (i * 31).toByte)
-    Crc32c.update(Crc32c.of(bytes, 0, 333), bytes, 333, 667) shouldBe Crc32c.of(bytes)
+    Crc32cScala.update(Crc32cScala.of(bytes, 0, 333), bytes, 333, 667) shouldBe Crc32c.of(bytes)
+    Crc32c.of(bytes, 0, 333, 333, 667) shouldBe Crc32c.of(bytes)
+  }
+
+  test("should compute the same CRC32C as plain Scala on every platform") {
+    val rnd = scala.util.Random(7)
+    (0 until 200).foreach { i =>
+      val bytes = new Array[Byte](rnd.nextInt(3000))
+      rnd.nextBytes(bytes)
+      val off =
+        if bytes.isEmpty then
+          0
+        else
+          rnd.nextInt(bytes.length)
+      val mid = off + rnd.nextInt(bytes.length - off + 1)
+      Crc32c.of(bytes, off, bytes.length - off) shouldBe
+        Crc32cScala.of(bytes, off, bytes.length - off)
+      Crc32c.of(bytes, 0, off, mid, bytes.length - mid) shouldBe
+        Crc32cScala.of(bytes, 0, off, mid, bytes.length - mid)
+    }
   }
 
   test("should round-trip a page's key and rows") {

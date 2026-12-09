@@ -65,11 +65,11 @@ object ExchangePage:
 
   /** A page of the rows of `b` (deferred columns gathered) */
   def encode(key: PageKey, b: Batch, latin1Strings: Boolean = true): ExchangePage =
-    val c       = b.compact()
-    val payload = SpillBlocks.encode(c, latin1Strings)
-    val query   = key.query.getBytes(StandardCharsets.UTF_8)
-    val header  = 4 + 4 + 4 + query.length + 4 * 3 + 8 + 4 * 3
-    val buf     = ByteBuffer.allocate(header + payload.length)
+    val query  = key.query.getBytes(StandardCharsets.UTF_8)
+    val header = 4 + 4 + 4 + query.length + 4 * 3 + 8 + 4 * 3
+    // The block is written after `header` bytes of the same array: the page is not copied again
+    val bytes = SpillBlocks.encode(b, latin1Strings, reserve = header)
+    val buf   = ByteBuffer.wrap(bytes)
     buf.putInt(Magic)
     buf.putInt(CodecVersion)
     buf.putInt(query.length)
@@ -78,18 +78,16 @@ object ExchangePage:
     buf.putInt(key.task)
     buf.putInt(key.bucket)
     buf.putLong(key.seq)
-    buf.putInt(c.size)
-    buf.putInt(payload.length)
-    buf.putInt(0)
-    buf.put(payload)
-    val bytes = buf.array()
-    ByteBuffer.wrap(bytes).putInt(header - 4, checksum(bytes, header))
-    ExchangePage(key, c.size, bytes, header)
+    buf.putInt(b.size)
+    buf.putInt(bytes.length - header)
+    buf.putInt(checksum(bytes, header))
+    ExchangePage(key, b.size, bytes, header)
 
   // The CRC32C of the header fields before the checksum, then the payload from `offset`
-  private def checksum(bytes: Array[Byte], offset: Int): Int = Crc32c.update(
-    Crc32c.of(bytes, 0, offset - 4),
+  private def checksum(bytes: Array[Byte], offset: Int): Int = Crc32c.of(
     bytes,
+    0,
+    offset - 4,
     offset,
     bytes.length - offset
   )

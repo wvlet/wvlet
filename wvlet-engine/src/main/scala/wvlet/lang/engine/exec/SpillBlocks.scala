@@ -50,9 +50,10 @@ object SpillBlocks:
 
   /**
     * The bytes of `b`'s rows (its deferred columns gathered). With `latin1Strings`, a column's
-    * strings are written as Latin-1 bytes when they all fit
+    * strings are written as Latin-1 bytes when they all fit. The block starts after `reserve`
+    * leading bytes, left zero for the caller's header
     */
-  def encode(b: Batch, latin1Strings: Boolean = true): Array[Byte] =
+  def encode(b: Batch, latin1Strings: Boolean = true, reserve: Int = 0): Array[Byte] =
     val cols = b.columns.map(dedup)
     // Bytes made before the block: the Latin-1 bytes of a column's strings, the values of an any
     // column, or null
@@ -70,8 +71,9 @@ object SpillBlocks:
     while i < cols.length do
       bytes += columnBytes(cols(i), pre(i))
       i += 1
-    require(bytes <= Int.MaxValue, s"A spill block of ${bytes} bytes is too large")
-    val buf = ByteBuffer.allocate(bytes.toInt)
+    require(bytes + reserve <= Int.MaxValue, s"A spill block of ${bytes} bytes is too large")
+    val buf = ByteBuffer.allocate(reserve + bytes.toInt)
+    buf.position(reserve)
     buf.putInt(b.size)
     buf.putInt(cols.length)
     i = 0
