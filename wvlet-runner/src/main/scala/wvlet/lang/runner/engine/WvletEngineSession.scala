@@ -1941,7 +1941,10 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
     def sourceOf(name: String): Option[WvletEngineSession.SourceDelta] = sources.get(
       tableKey(name).toLowerCase
     )
-    def over(change: WvletEngineSession.SourceDelta => TableSource): Seq[EngineResult] =
+    def over(
+        change: WvletEngineSession.SourceDelta => TableSource,
+        rows: WvletEngineSession.SourceDelta => Long
+    ): Seq[EngineResult] =
       def replace(name: String, read: DeltaRead): Option[String] = sourceOf(name).flatMap { c =>
         read match
           case DeltaRead.Change =>
@@ -1953,7 +1956,8 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
           case DeltaRead.Empty =>
             Some(c.empty.name)
       }
-      val terms = IncrementalDelta.terms(body, sourceOf(_).exists(_.changed), replace)
+      // A term over a side without rows has none either
+      val terms = IncrementalDelta.terms(body, sourceOf(_).exists(rows(_) > 0), replace)
       // Without a term the change is empty: the query over no rows gives its schema
       val queries =
         if terms.isEmpty then
@@ -1963,8 +1967,8 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
       queries.map(run)
     try
       tables.foreach(registerTemporary)
-      val plus    = over(_.plus)
-      val minus   = over(_.minus)
+      val plus    = over(_.plus, _.plusRows)
+      val minus   = over(_.minus, _.minusRows)
       val changes = ZSet.consolidate(
         ZSet.rowsOf(plus.flatMap(_.batches)),
         ZSet.rowsOf(minus.flatMap(_.batches))
@@ -2104,6 +2108,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
                             full(reason)
                           case Right(d) =>
                             (RefreshAction.Incremental(None), d)
+                  end if
         val state = db.map { w =>
           IncrementalState(
             model.fingerprint,
@@ -2154,20 +2159,21 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
         val prefix                         = s"__wvlet_delta_${id}_${i}"
         val (plusName, minusName, oldName) =
           (s"${prefix}_plus", s"${prefix}_minus", s"${prefix}_old")
-        val none                          = empty(s"${prefix}_none", s.name)
-        def unchanged(isChanged: Boolean) = WvletEngineSession.SourceDelta(
+        val none      = empty(s"${prefix}_none", s.name)
+        def unchanged = WvletEngineSession.SourceDelta(
           s.name,
           empty(plusName, s.name),
           empty(minusName, s.name),
           none,
           None,
-          isChanged
+          0L,
+          0L
         )
         val recorded = before(s.name)
         val passed   = synchronized(buildChanges.get(s.name))
         val readOld  = readsOld.contains(s.name)
         if !changed.contains(s.name) then
-          Right((unchanged(false), 0L))
+          Right((unchanged, 0L))
         else
           (written.get(s.name), passed) match
             case (Some(_: RefreshAction.Full), _) =>
@@ -2189,14 +2195,15 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
                       MemTable(minusName, schema, Seq(del)),
                       none,
                       old,
-                      true
+                      ins.size,
+                      del.size
                     ),
                     old.fold(0L)(_ => sdb.tableBytesAt(s.name, base))
                   )
                 )
             case (Some(_), None) =>
               // A dry run: the upstream's change isn't computed
-              Right((unchanged(true), 0L))
+              Right((unchanged, 0L))
             case _ =>
               // A source the same build wrote was read as that build committed it, at base + 1
               // only when no other commit landed first. In the model's database, the model's state
@@ -2223,10 +2230,19 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
                   .map { fc =>
                     val old = Option.when(readOld)(fc.old)
                     (
-                      WvletEngineSession.SourceDelta(s.name, fc.added, fc.retired, none, old, true),
+                      WvletEngineSession.SourceDelta(
+                        s.name,
+                        fc.added,
+                        fc.retired,
+                        none,
+                        old,
+                        fc.addedRows,
+                        fc.retiredRows
+                      ),
                       fc.changedBytes + old.fold(0L)(_ => fc.oldBytes)
                     )
                   }
+              end if
         end if
       }
     sources.collectFirst { case Left(reason) =>
@@ -2756,8 +2772,8 @@ object WvletEngineSession:
 
   /**
     * The change of one source of a model: its inserted and its deleted rows as tables, an empty
-    * table of its columns, its old version when the delta of a join reads it, and whether it
-    * changed
+    * table of its columns, its old version when the delta of a join reads it, and the row counts of
+    * its inserts and deletes
     */
   case class SourceDelta(
       key: String,
@@ -2765,7 +2781,8 @@ object WvletEngineSession:
       minus: TableSource,
       empty: TableSource,
       old: Option[TableSource],
-      changed: Boolean
+      plusRows: Long,
+      minusRows: Long
   )
 
   /** The changes of every source of a model, unchanged sources as empty tables */
