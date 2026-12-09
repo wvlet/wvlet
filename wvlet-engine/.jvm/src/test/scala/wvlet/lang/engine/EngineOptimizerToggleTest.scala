@@ -472,6 +472,9 @@ class EngineOptimizerToggleTest extends UniTest:
     // AggSpillTest checks that an aggregation whose routed copy doesn't fit spills its input
     Optimization.CountAggRouting ->
       "Changes whether aggregations reserve their routed copy and spill, not the plan",
+    // PartitionedAggOpTest checks that a buffered deferred batch is gathered
+    Optimization.CompactBufferedAggInput ->
+      "Changes when an aggregation gathers its buffered input, not the plan",
     // JoinSpillTest checks that the flag keeps a spilling join's build in memory
     Optimization.SpillJoin ->
       "Changes whether join builds past the spill threshold spill partitions, not the plan",

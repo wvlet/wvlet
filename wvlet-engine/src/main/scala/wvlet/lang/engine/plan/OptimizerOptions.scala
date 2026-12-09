@@ -1461,6 +1461,14 @@ enum Optimization(val name: String):
   case CountAggRouting extends Optimization("count_agg_routing")
 
   /**
+    * A partitioned aggregation gathers an input batch as it buffers it when the batch's deferred
+    * columns take their rows from a source of more than twice as many rows (a selective join's
+    * output in a distributed task, whose pipeline runs on one thread), so the buffer holds and
+    * counts only the rows. Changes no plan
+    */
+  case CompactBufferedAggInput extends Optimization("compact_buffered_agg_input")
+
+  /**
     * A hash join build whose input would take the query past its spill threshold splits its rows by
     * key hash into partitions, keeps those that fit, and writes the rest to spill files; probe rows
     * of the written partitions go to files too, and each written partition is joined on its own

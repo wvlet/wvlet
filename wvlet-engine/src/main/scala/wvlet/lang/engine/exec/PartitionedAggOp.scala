@@ -176,6 +176,18 @@ class PartitionedAggOp(
     this
 
   /**
+    * Whether a buffered input batch whose deferred columns take a few rows of larger sources is
+    * gathered as it is buffered (`compact_buffered_agg_input`), so that it holds and counts only
+    * its rows: buffered as is, it keeps the whole sources alive while counting only its positions
+    */
+  var compactInput: Boolean = true
+
+  /** Set [[compactInput]] */
+  def withCompactInput(enabled: Boolean): this.type =
+    compactInput = enabled
+    this
+
+  /**
     * Whether a spilled partition's rows are routed to its in-memory partitions by another hash than
     * the one that chose its file (`spilled_routing_remix`)
     */
@@ -533,6 +545,8 @@ class PartitionedAggOp(
     try
       var x = child.next()
       while x != null do
+        if spilled == null && compactInput && PartitionedAggOp.holdsLargerSources(x) then
+          x = x.compact()
         if spilled != null then
           spilled.add(x)
         else if !canSpill then
@@ -560,6 +574,21 @@ class PartitionedAggOp(
 end PartitionedAggOp
 
 object PartitionedAggOp:
+  /**
+    * Whether a deferred column of `b` takes its rows from a source of more than twice as many rows:
+    * holding `b` would keep the source's other rows alive, uncounted
+    */
+  private[exec] def holdsLargerSources(b: Batch): Boolean =
+    b.isDeferred && {
+      var i     = 0
+      var found = false
+      while !found && i < b.numColumns do
+        val src = b.deferredSource(i)
+        found = src != null && src.size > 2L * b.size
+        i += 1
+      found
+    }
+
   // The seed of a spilled partition's in-memory routing: not AggSpill's 0 (first files) or 1 (split)
   private[exec] final val InMemorySeed = 2
 
