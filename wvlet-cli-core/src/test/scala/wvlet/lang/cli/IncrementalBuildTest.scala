@@ -413,4 +413,100 @@ class IncrementalBuildTest extends UniTest:
     idsOf(dir, "y_ids") shouldContain "[1, 3, 7]"
   }
 
+  private val joinModels =
+    """model inc_orders with { materialized: 'table' } = {
+      |  from [[1, 10, 5], [2, 20, 7], [3, 10, 2]] as t(id, customer_id, amount)
+      |}
+      |
+      |model inc_customers with { materialized: 'table' } = {
+      |  from [[10, 'a'], [20, 'b']] as t(customer_id, name)
+      |}
+      |
+      |model inc_names with { materialized: 'incremental' } = {
+      |  from inc_orders join inc_customers on inc_orders.customer_id = inc_customers.customer_id
+      |  select inc_orders.id, inc_customers.name, inc_orders.amount
+      |}
+      |
+      |model inc_big with { materialized: 'incremental' } = {
+      |  from inc_names
+      |  where amount > 3
+      |  select id, name
+      |}
+      |
+      |model inc_named with { materialized: 'incremental' } = {
+      |  from inc_names join inc_customers on inc_names.name = inc_customers.name
+      |  select inc_names.id
+      |}
+      |
+      |model inc_pairs with { materialized: 'incremental' } = {
+      |  from inc_orders as a join inc_orders as b on a.customer_id = b.customer_id
+      |  where a.id < b.id
+      |  select a.id * 100 + b.id as id
+      |}
+      |
+      |model inc_left with { materialized: 'incremental' } = {
+      |  from inc_orders left join inc_customers on inc_orders.customer_id = inc_customers.customer_id
+      |  select inc_orders.id, inc_customers.name
+      |}
+      |""".stripMargin
+
+  test("apply the changes of both sides of inner joins, self-joins, and their downstream models") {
+    val dir = project(joinModels)
+    build(dir)
+    val models = List("inc_names", "inc_big", "inc_named", "inc_pairs", "inc_left")
+    def ids    = models.map(idsOf(dir, _))
+
+    // New orders and a new customer: each side's change joins the other side's new rows
+    runOn(
+      dir,
+      "from [[4, 20, 9], [5, 30, 1]] as t(id, customer_id, amount)\nappend to d.main.inc_orders\n\n" +
+        "from [[30, 'c']] as t(customer_id, name)\nappend to d.main.inc_customers"
+    )
+    val appended = build(dir, models)
+    actionOf(appended, "inc_names") shouldBe Some("incremental (2 changes)")
+    actionOf(appended, "inc_big") shouldBe Some("incremental (1 change)")
+    // An upstream model's change passes to the join reading it in the same build
+    actionOf(appended, "inc_named") shouldBe Some("incremental (2 changes)")
+    actionOf(appended, "inc_pairs") shouldBe Some("incremental (1 change)")
+    actionOf(appended, "inc_left") shouldBe
+      Some("full (inc_orders, inc_customers changed, left join has no delta rule)")
+    idsOf(dir, "inc_names") shouldContain "[1, 2, 3, 4, 5]"
+    idsOf(dir, "inc_pairs") shouldContain "[103, 204]"
+
+    // A deleted customer removes its orders' rows: read from the orders' old version
+    runOn(
+      dir,
+      "from d.main.inc_customers\nwhere customer_id = 10\ndelete\n\n" +
+        "from [[6, 10, 4]] as t(id, customer_id, amount)\nappend to d.main.inc_orders"
+    )
+    val deleted = build(dir, models)
+    actionOf(deleted, "inc_names") shouldBe Some("incremental (2 changes)")
+    actionOf(deleted, "inc_big") shouldBe Some("incremental (1 change)")
+    // Read from the upstream model's version before this build's write
+    actionOf(deleted, "inc_named") shouldBe Some("incremental (2 changes)")
+    idsOf(dir, "inc_named") shouldContain "[2, 4, 5]"
+    actionOf(deleted, "inc_pairs") shouldBe Some("incremental (2 changes)")
+    idsOf(dir, "inc_names") shouldContain "[2, 4, 5]"
+    idsOf(dir, "inc_big") shouldContain "[2, 4]"
+    idsOf(dir, "inc_pairs") shouldContain "[103, 106, 204, 306]"
+
+    // The same rows as a full rebuild
+    val incremental = ids
+    build(dir, models, fullRefresh = true)
+    ids shouldBe incremental
+  }
+
+  test("print the incremental action of a join model with --dry-run") {
+    val dir = project(joinModels)
+    build(dir)
+    runOn(dir, "from [[4, 20, 9]] as t(id, customer_id, amount)\nappend to d.main.inc_orders")
+    val workEnv = WorkEnv(dir)
+    val profile = WvletBuildOption(workFolder = dir).resolveProfile
+    val plan    = ModelBuildPlan.plan(dir, workEnv, List("inc_names", "inc_pairs"), DBType.Wvlet)
+    plan
+      .dryRunActions(profile, workEnv, fullRefresh = false)
+      .map((k, v) => k -> v.describe) shouldBe
+      Map("inc_names" -> "incremental", "inc_pairs" -> "incremental")
+  }
+
 end IncrementalBuildTest

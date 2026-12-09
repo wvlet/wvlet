@@ -96,7 +96,20 @@ model paid_orders with { materialized: 'incremental' } = {
 
 When rows are appended to `orders`, the build runs the query over the new rows only and appends the result. When rows are deleted or updated, it deletes the same number of matching copies from the model's table, comparing whole rows. Compacting a source's files changes nothing. An incremental model reading another incremental model built in the same build receives that model's changes directly. The result is always the same as a full rebuild.
 
-Joins, aggregations, `distinct`, window functions, subqueries, `order by`, and `limit` still rebuild the model when a source changes, with the reason shown, for example `full (orders changed, aggregation has no delta rule)`. A model also rebuilds when an upstream `table` model was rebuilt in the same build, when more than half of its sources' data changed, and when its last build is older than the sources' version retention (7 days by default). After a build that rebuilt a `table` model of another schema, a model reading it rebuilds once more when you build it alone (`full (the last build's write to <table> is unconfirmed)`), because the two schemas commit separately.
+Inner joins are refreshed incrementally too, including joins of several tables and a table joined with itself:
+
+```wvlet
+model order_details with { materialized: 'incremental' } = {
+  from orders
+  join customers on orders.customer_id = customers.customer_id
+  where orders.status = 'paid'
+  select orders.order_id, customers.name, orders.amount
+}
+```
+
+The build joins the changed rows of `orders` with the current `customers`, and the changed rows of `customers` with `orders` as the last build read it, from the source's [version history](../engines/wvlet-engine-lstore.md). Reading that older version costs a scan of the table, so when both sides of a join change, a large left side can make a full rebuild cheaper (see below).
+
+Outer joins, aggregations, `distinct`, window functions, subqueries, `order by`, and `limit` still rebuild the model when a source changes, with the reason shown, for example `full (orders changed, aggregation has no delta rule)`. A model also rebuilds when an upstream `table` model was rebuilt in the same build, when a refresh would read more than half as much data as a rebuild (`too many changes`), and when its last build is older than the sources' version retention (7 days by default). After a build that rebuilt a `table` model of another schema, a model reading it rebuilds once more when you build it alone (`full (the last build's write to <table> is unconfirmed)`), because the two schemas commit separately.
 
 Some models are rebuilt on every build, with the reason shown:
 
@@ -192,7 +205,7 @@ with a selector such as `wvlet build -s failed_model+`.
 |-----|-------|
 | Models and `ref()` | `model` definitions referenced by name, type-checked at compile time |
 | Materializations: view, table, ephemeral | `with { materialized: ... }` |
-| Incremental models | [`materialized: 'incremental'`](#incremental-models), skipped while their sources are unchanged and refreshed with only the changed rows for scan, filter, and projection queries, with no `is_incremental()` filters to write. Joins and aggregations are rebuilt for now. Keyed upserts with [`append to t on keys`](table-management.md#keyed-append-insert-or-update) |
+| Incremental models | [`materialized: 'incremental'`](#incremental-models), skipped while their sources are unchanged and refreshed with only the changed rows for scan, filter, projection, and inner join queries, with no `is_incremental()` filters to write. Outer joins and aggregations are rebuilt for now. Keyed upserts with [`append to t on keys`](table-management.md#keyed-append-insert-or-update) |
 | `dbt build --select` | `wvlet build -s` |
 | Sources | [`table` declarations](data-models.md#declaring-table-schemas) bound to `catalog.schema`. Freshness checks are planned |
 | Seeds | `from 'file.csv'` with [`save to t if not exists`](table-management.md#seeding-a-table-once) |
