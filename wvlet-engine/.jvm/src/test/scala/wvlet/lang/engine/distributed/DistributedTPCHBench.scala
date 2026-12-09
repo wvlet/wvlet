@@ -17,6 +17,7 @@ import wvlet.lang.compiler.*
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.EngineTPCHBench
 import wvlet.lang.engine.WvletEngine
+import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.uni.test.UniTest
 
 import java.io.File
@@ -38,6 +39,8 @@ import java.nio.file.Files
   *     hosts (space-separated); by default this JVM's classpath is copied to them at the same paths
   *     and workers run on it
   *   - `WVLET_DIST_BENCH_SF`: the data's scale factor (default 1), which q11 depends on
+  *   - `WVLET_DIST_BENCH_DISABLE`: optimizations to turn off on the coordinator (comma-separated)
+  *   - `WVLET_DIST_BENCH_HEARTBEAT_MILLIS`: the cluster's heartbeat (default 100 ms)
   *   - `WVLET_DIST_BENCH_SLOTS`, `_TASKS`, `_BUCKETS`, `_RUNS`, `_QUERIES`: task slots per worker,
   *     tasks per stage, buckets, timed runs (default 2), and query names (default all)
   */
@@ -53,7 +56,11 @@ class DistributedTPCHBench extends UniTest:
       test("distributed TPC-H benchmark")(run(data))
 
   private def engine(data: String): WvletEngine =
-    val e = WvletEngine(baseDir = "spec/tpch")
+    val off = env("DISABLE").map(OptimizerOptions.parse(_).disabled).getOrElse(Set.empty)
+    val e   = WvletEngine(
+      baseDir = "spec/tpch",
+      optimizer = OptimizerOptions.fromSystem().withDisabled(off.toSeq*)
+    )
     EngineTPCHBench
       .tables
       .foreach(t => e.catalog.registerParquet(t, File(data, s"${t}.parquet").getAbsolutePath))
@@ -72,7 +79,9 @@ class DistributedTPCHBench extends UniTest:
       .distinct
       .foreach { w =>
         val host = w.stripPrefix("ssh:")
-        val p = ProcessBuilder((Seq("rsync", "-aR") ++ files :+ s"${host}:/")*).inheritIO().start()
+        val p    = ProcessBuilder((Seq("rsync", "-aROL") ++ files :+ s"${host}:/")*)
+          .inheritIO()
+          .start()
         if p.waitFor() != 0 then
           fail(s"rsync to ${host} failed")
       }
@@ -88,6 +97,7 @@ class DistributedTPCHBench extends UniTest:
       .withTasks(env("TASKS").map(_.toInt).getOrElse(workers.size * slots))
       .withBuckets(env("BUCKETS").map(_.toInt).getOrElse(64))
       .withLeaseMillis(60_000)
+      .withHeartbeatMillis(env("HEARTBEAT_MILLIS").map(_.toLong).getOrElse(100L))
     val runs        = env("RUNS").map(_.toInt).getOrElse(2)
     val coordinator = env("COORDINATOR").getOrElse(ClusterWorkerConfig.localHostName)
     val remote  = env("REMOTE_COMMAND").map(_.split(' ').toSeq).getOrElse(shipClasspath(workers))
@@ -116,6 +126,7 @@ class DistributedTPCHBench extends UniTest:
                 .withId(s"w${i}-${address}")
                 .withAdvertisedHost(address)
                 .withSlots(slots)
+                .withHeartbeatMillis(options.heartbeatMillis)
           },
         token,
         outDir,
@@ -133,22 +144,21 @@ class DistributedTPCHBench extends UniTest:
           .filter(u => u.sourceFile.fileName.matches("q[0-9]+\\.wv"))
           .filter(u => names.forall(_.contains(u.sourceFile.fileName.stripSuffix(".wv"))))
           .sortBy(_.sourceFile.fileName.stripPrefix("q").stripSuffix(".wv").toInt)
-          .map(EngineTPCHBench.benchUnit(_, "spec/tpch", env("SF").map(_.toDouble).getOrElse(1.0)))
+          .map(u =>
+            u.sourceFile.fileName.stripSuffix(".wv") ->
+              EngineTPCHBench.benchUnit(u, "spec/tpch", env("SF").map(_.toDouble).getOrElse(1.0))
+          )
         val lines = Seq.newBuilder[String]
         lines += "query\tlocal_ms\tdistributed_ms\tratio\trows\tmatched"
-        for unit <- units do
+        for (name, unit) <- units do
           val compiled = compiler.compileSingleUnit(unit)
           if compiled.hasFailures then
-            fail(s"${unit.sourceFile.fileName}: ${compiled.failureReport}")
+            fail(s"${name}: ${compiled.failureReport}")
           given Context = compiled.context
           val query     = EngineTPCHBench
             .queryOf(unit)
             .getOrElse(
-              fail(
-                s"No query in ${unit.sourceFile.fileName}: ${summon[Context]
-                    .compilationUnit
-                    .executionPlan}"
-              )
+              fail(s"No query in ${name}: ${summon[Context].compilationUnit.executionPlan}")
             )
           val sql                                       = GenSQL.expand(query, summon[Context])
           def time(e: WvletEngine): (Long, Seq[String]) =
@@ -161,9 +171,7 @@ class DistributedTPCHBench extends UniTest:
             (ms.drop(1).min, rows)
           val (lt, lr) = time(local)
           val (dt, dr) = time(dist)
-          val line     =
-            f"${unit.sourceFile.fileName.stripSuffix(".wv")}\t${lt}\t${dt}\t${dt.toDouble /
-                lt}%.2f\t${lr.size}\t${lr == dr}"
+          val line     = f"${name}\t${lt}\t${dt}\t${dt.toDouble / lt}%.2f\t${lr.size}\t${lr == dr}"
           info(line)
           lines += line
         end for
