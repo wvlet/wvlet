@@ -37,6 +37,7 @@ on:
       - 'wvlet-engine/.jvm/src/test/resources/wvlet/lang/engine/join-key-filter-traces.json'
       - 'wvlet-engine/.jvm/src/test/resources/wvlet/lang/engine/catalog/log-catalog-traces.json'
       - 'wvlet-engine/.jvm/src/test/resources/wvlet/lang/engine/distributed/**'
+      - 'wvlet-engine/.jvm/src/test/resources/wvlet/lang/engine/incremental/**'
   push:
     branches:
       - main
@@ -54,6 +55,7 @@ on:
       - 'wvlet-engine/.jvm/src/test/resources/wvlet/lang/engine/join-key-filter-traces.json'
       - 'wvlet-engine/.jvm/src/test/resources/wvlet/lang/engine/catalog/log-catalog-traces.json'
       - 'wvlet-engine/.jvm/src/test/resources/wvlet/lang/engine/distributed/**'
+      - 'wvlet-engine/.jvm/src/test/resources/wvlet/lang/engine/incremental/**'
   workflow_dispatch:
 
 jobs:
@@ -179,3 +181,8 @@ jobs:
           lake exe exchange-traces
           git diff --exit-code -- ../wvlet-engine/.jvm/src/test/resources/wvlet/lang/engine/distributed/ \
             || (echo "::error::The exchange protocol conformance fixture is stale. Run 'cd formal && lake exe exchange-traces' and commit the result." && exit 1)
+      - name: Check incremental model conformance fixture freshness
+        run: |
+          lake exe incremental-traces
+          git diff --exit-code -- ../wvlet-engine/.jvm/src/test/resources/wvlet/lang/engine/incremental/ \
+            || (echo "::error::The incremental model conformance fixture is stale. Run 'cd formal && lake exe incremental-traces' and commit the result." && exit 1)

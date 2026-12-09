@@ -92,7 +92,8 @@ case class ModelBuildPlan(
 
   /**
     * The action a build would take for each selected `incremental` model, by model name, without
-    * building: a model counts its upstream models that the build rebuilds as changed
+    * building: a model reads the change of an upstream model the build refreshes incrementally, and
+    * counts one the build rebuilds as rebuilt
     */
   def dryRunActions(
       profile: Profile,
@@ -104,7 +105,7 @@ case class ModelBuildPlan(
       Map.empty
     else
       val sessions = mutable.Map.empty[ConnectorConfig, WvletEngineSession]
-      val rebuilt  = mutable.Set.empty[String]
+      val upstream = mutable.Map.empty[String, RefreshAction]
       selected
         .flatMap { m =>
           val config  = ModelBuildPlan.engineOf(profile, m)
@@ -120,15 +121,19 @@ case class ModelBuildPlan(
                   s.refreshOf(
                       ModelBuildPlanner.readPersisted(m.model.child, graph),
                       model,
-                      fullRefresh,
-                      rebuilt.toSet
+                      build,
+                      upstream.toMap
                     )
                     ._1
                 case None =>
                   RefreshAction.Full(s"no change feed on ${config.`type`}")
             }
           if !action.contains(RefreshAction.NoData) then
-            session.foreach(s => rebuilt += s.tableKey(m.targetName).toLowerCase)
+            session.foreach(s =>
+              upstream(s.tableKey(m.targetName).toLowerCase) = action.getOrElse(
+                RefreshAction.Full("rebuilt")
+              )
+            )
           action.map(m.name -> _)
         }
         .toMap

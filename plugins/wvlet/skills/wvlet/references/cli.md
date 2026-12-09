@@ -29,7 +29,7 @@
 | `wvlet run "<query>"`, `wvlet run -f q.wv` | Execute and print the result; a failed `test` exits 1 |
 | `wvlet run -f q.wv --format csv` | Print every row of the last result as CSV. The default box shows 40 rows, and `10,000+ rows` means the total was not counted |
 | `wvlet to_wvlet "<sql>"` | Convert SQL to Wvlet |
-| `wvlet build [-s sel] [--dry-run] [--full-refresh]` | Build materialized models in dependency order; `--full-refresh` rebuilds `incremental` models whose sources are unchanged |
+| `wvlet build [-s sel] [--dry-run] [--full-refresh]` | Build materialized models in dependency order; `--full-refresh` rebuilds `incremental` models instead of skipping them or applying only changed rows |
 | `wvlet catalog import` | Generate `table` declarations from a live database |
 | `wvlet catalog compact-catalog <database path>` | Compact an L-Store database's file statistics into a root and print it (same as `call compact_catalog()`; `compact` is a deprecated alias) |
 | `wvlet catalog rewrite-files <database path> [table]` | Merge an L-Store table's small data files (every table without one) and print files and bytes before and after (same as `call rewrite_files()`) |

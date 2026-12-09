@@ -16,6 +16,7 @@ package wvlet.lang.engine.catalog.lstore
 import wvlet.lang.lstore.LogBatchCodec
 
 import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.TableWriter
 import wvlet.lang.engine.catalog.DataFileWriter
 import wvlet.lang.engine.catalog.MemTable
@@ -27,6 +28,7 @@ import wvlet.lang.engine.catalog.Warehouse
 import wvlet.lang.engine.catalog.WarehousePart
 import wvlet.lang.engine.catalog.WarehouseTable
 import wvlet.lang.engine.catalog.lstore.CatalogOp.*
+import wvlet.lang.engine.incremental.FileDiff
 import wvlet.lang.engine.vector.*
 import wvlet.lang.lstore.CommitResult
 import wvlet.lang.model.plan.TablePin
@@ -307,6 +309,55 @@ class LogWarehouse(
       CatalogExpiry.checkRetained(catalog, Some(id), seq, nameOf(key))
     )
     tableIn(view, key, as, s"at version ${seq}")
+
+  /**
+    * The file diff of table `key` from version `from` to the version the next statement reads (with
+    * the staged changes inside a transaction block): its retired files as table `retiredAs` and its
+    * added files as table `addedAs`. A compaction's rewritten files are both retired and added, so
+    * their unchanged rows cancel. Left gives why the diff can't follow the table: it was replaced
+    * by another table of the same name, its schema changed, or version `from` has expired
+    */
+  def fileChanges(
+      key: String,
+      from: Long,
+      addedAs: String,
+      retiredAs: String
+  ): Either[String, LogWarehouse.FileChanges] =
+    val now = current
+    lookup(now, key) match
+      case None =>
+        Left(s"${key} was dropped")
+      case Some((id, row)) =>
+        val old = catalog.at(from)
+        lookup(old, key) match
+          case Some((oldId, oldRow)) if oldId == id =>
+            if oldRow.schemaVersion != row.schemaVersion then
+              Left(s"the schema of ${key} changed")
+            else
+              try
+                CatalogExpiry.checkRetained(catalog, Some(id), from, nameOf(key))
+                val live  = now.files(id)
+                val diff  = FileDiff.of(old.files(id).map(f => f._1 -> f), live.map(f => f._1 -> f))
+                val bytes = (fs: Seq[(FileId, PartitionRow)]) => fs.map(_._2.file.bytes).sum
+                val (retired, added) = (diff.retired, diff.added)
+                Right(
+                  LogWarehouse.FileChanges(
+                    added = tableAt(now, id, row, Some(addedAs), Some(added)),
+                    retired = tableAt(old, id, oldRow, Some(retiredAs), Some(retired)),
+                    addedRows = added.map(_._2.file.rows).sum,
+                    retiredRows = retired.map(_._2.file.rows).sum,
+                    changedBytes = bytes(added) + bytes(retired),
+                    tableBytes = bytes(live)
+                  )
+                )
+              catch
+                case e: WvletLangException if e.statusCode == StatusCode.VERSION_EXPIRED =>
+                  Left(s"version ${from} of ${key} has expired")
+          case _ =>
+            Left(s"${key} was replaced")
+    end match
+
+  end fileChanges
 
   /** Table `key` at the latest version of branch `branch`, named `as` in the engine catalog */
   def tableOnBranch(key: String, branch: String, as: String): WarehouseTable = tableIn(
@@ -994,6 +1045,18 @@ class LogWarehouse(
       )
     }
 
+  /** The properties of table `key` as of version `seq`, None when it didn't exist then */
+  def propertiesAt(key: String, seq: Long): Option[Map[String, String]] =
+    if seq < 0 || seq > catalog.head then
+      None
+    else
+      lookup(catalog.at(seq), key).map(_._2.properties)
+
+  /** The bytes of the data files of table `key` that the next statement reads */
+  def tableBytes(key: String): Long =
+    val view = current
+    lookup(view, key).map((id, _) => view.files(id).map(_._2.file.bytes).sum).getOrElse(0L)
+
   /** Adds `properties` to table `key`, staged inside a transaction block */
   def setProperties(key: String, properties: Map[String, String]): WarehouseTable =
     committed(key) { (tx, view) =>
@@ -1310,6 +1373,31 @@ object LogWarehouse:
       schemaVersion: Int,
       lastFileChange: Long,
       properties: Map[String, String]
+  )
+
+  /**
+    * The file diff of a table between two versions ([[LogWarehouse.fileChanges]])
+    *
+    * @param added
+    *   The added files as a table: their rows are inserts
+    * @param retired
+    *   The retired files as a table at the older version: their rows are deletes
+    * @param addedRows
+    *   The rows of the added files
+    * @param retiredRows
+    *   The rows of the retired files
+    * @param changedBytes
+    *   The bytes of the retired and the added files, what reading the diff costs
+    * @param tableBytes
+    *   The bytes of the table's files at the newer version
+    */
+  case class FileChanges(
+      added: WarehouseTable,
+      retired: WarehouseTable,
+      addedRows: Long,
+      retiredRows: Long,
+      changedBytes: Long,
+      tableBytes: Long
   )
 
   /**

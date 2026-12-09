@@ -129,10 +129,21 @@ class WvletBuildCommandTest extends UniTest:
         |  group by name
         |  agg _.count as n
         |}
+        |
+        |model inc_ids with { materialized: 'incremental' } = {
+        |  from inc_src
+        |  where name = 'a'
+        |  select id
+        |}
         |""".stripMargin
     )
     val workEnv = WorkEnv(dir.toString)
-    def build(select: List[String], fullRefresh: Boolean = false, target: Option[String] = None) =
+    def build(
+        select: List[String],
+        fullRefresh: Boolean = false,
+        target: Option[String] = None,
+        model: String = "inc_counts"
+    ) =
       val opt     = WvletBuildOption(workFolder = dir.toString, targetDBType = target)
       val profile = opt.resolveProfile
       val plan    = ModelBuildPlan.plan(
@@ -147,11 +158,19 @@ class WvletBuildCommandTest extends UniTest:
         try ModelBuildLauncher.execute(plan, profile, workEnv, store, fullRefresh)
         finally store.close()
       result.hasError shouldBe false
-      result.stageResult("inc_counts").flatMap(_.action)
+      result.stageResult(model).flatMap(_.action)
 
     build(Nil) shouldBe Some("full (first build)")
     build(List("inc_counts")) shouldBe Some("no data")
-    build(Nil) shouldBe Some("full (inc_src changed)")
+    build(Nil) shouldBe Some("full (inc_src changed, aggregation has no delta rule)")
+    // A linear model applies the rows appended to its source
+    WvletMain.main(
+      Array(
+        "run",
+        s"import '${dir}/target/lstore/main' as d\nfrom [[4, 'a']] as t(id, name)\nappend to d.main.inc_src"
+      )
+    )
+    build(List("inc_ids"), model = "inc_ids") shouldBe Some("incremental (1 change)")
     build(List("inc_counts"), fullRefresh = true) shouldBe Some("full (--full-refresh)")
     WvletMain.main(s"build --full-refresh -s inc_counts -w ${dir}")
     WvletMain.main(s"build --dry-run -s inc_counts -w ${dir}")

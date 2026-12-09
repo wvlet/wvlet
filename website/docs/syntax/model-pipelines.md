@@ -58,7 +58,7 @@ persisted relation up in the live database to type-check it.
 
 ## Incremental Models
 
-An `incremental` model is a table that `wvlet build` skips when nothing it reads has changed since its last build. You write only the model's query:
+An `incremental` model is a table that `wvlet build` keeps up to date by applying only what changed in its sources since its last build, and skips when nothing changed. You write only the model's query:
 
 ```wvlet
 model daily_sales with { materialized: 'incremental' } = {
@@ -79,9 +79,24 @@ flow build (run: ...):
 | Action | Meaning |
 |--------|---------|
 | `no data` | The model's definition and its source tables are unchanged, so the build doesn't run it |
-| `full (<reason>)` | The build rebuilds the model, for example `first build`, `definition changed`, `orders changed`, or `--full-refresh` |
+| `incremental (N changes)` | A source changed, and the build applied the model's change to its table: N rows inserted or deleted |
+| `full (<reason>)` | The build rebuilds the model, for example `first build`, `definition changed`, `orders changed, aggregation has no delta rule`, or `--full-refresh` |
 
-Changing only the formatting of a model doesn't rebuild it. Applying just the changed rows of a source, instead of rebuilding when a source changed, is planned.
+Changing only the formatting of a model doesn't rebuild it.
+
+A model whose query only scans, filters, and projects its sources, or concatenates such queries with `concat`, is refreshed incrementally:
+
+```wvlet
+model paid_orders with { materialized: 'incremental' } = {
+  from orders
+  where status = 'paid'
+  select order_id, customer_id, amount
+}
+```
+
+When rows are appended to `orders`, the build runs the query over the new rows only and appends the result. When rows are deleted or updated, it deletes the same number of matching copies from the model's table, comparing whole rows. Compacting a source's files changes nothing. An incremental model reading another incremental model built in the same build receives that model's changes directly. The result is always the same as a full rebuild.
+
+Joins, aggregations, `distinct`, window functions, subqueries, `order by`, and `limit` still rebuild the model when a source changes, with the reason shown, for example `full (orders changed, aggregation has no delta rule)`. A model also rebuilds when an upstream `table` model was rebuilt in the same build, when more than half of its sources' data changed, and when its last build is older than the sources' version retention (7 days by default).
 
 Some models are rebuilt on every build, with the reason shown:
 
@@ -177,7 +192,7 @@ with a selector such as `wvlet build -s failed_model+`.
 |-----|-------|
 | Models and `ref()` | `model` definitions referenced by name, type-checked at compile time |
 | Materializations: view, table, ephemeral | `with { materialized: ... }` |
-| Incremental models | [`materialized: 'incremental'`](#incremental-models), skipped while their sources are unchanged, with no `is_incremental()` filters to write. Applying only changed rows is planned. Keyed upserts with [`append to t on keys`](table-management.md#keyed-append-insert-or-update) |
+| Incremental models | [`materialized: 'incremental'`](#incremental-models), skipped while their sources are unchanged and refreshed with only the changed rows for scan, filter, and projection queries, with no `is_incremental()` filters to write. Joins and aggregations are rebuilt for now. Keyed upserts with [`append to t on keys`](table-management.md#keyed-append-insert-or-update) |
 | `dbt build --select` | `wvlet build -s` |
 | Sources | [`table` declarations](data-models.md#declaring-table-schemas) bound to `catalog.schema`. Freshness checks are planned |
 | Seeds | `from 'file.csv'` with [`save to t if not exists`](table-management.md#seeding-a-table-once) |

@@ -47,7 +47,14 @@ class IncrementalBuildTest extends UniTest:
     val result  =
       try builder.build(ModelBuildPlan.plan(dir, workEnv, select, DBType.Wvlet), fullRefresh)
       finally builder.close()
-    result.hasError shouldBe false
+    if result.hasError then
+      fail(
+        result
+          .stageResults
+          .flatMap(_.error)
+          .map(e => e.toString + e.getStackTrace.take(25).mkString("\n  ", "\n  ", ""))
+          .mkString("\n")
+      )
     result
 
   private def actionOf(result: FlowExecutionResult, model: String): Option[String] = result
@@ -73,7 +80,8 @@ class IncrementalBuildTest extends UniTest:
 
     // Rebuilding the upstream table model changes the source
     val all = build(dir)
-    actionOf(all, "inc_counts") shouldBe Some("full (inc_src changed)")
+    actionOf(all, "inc_counts") shouldBe
+      Some("full (inc_src changed, aggregation has no delta rule)")
     actionOf(build(dir, List("inc_counts")), "inc_counts") shouldBe Some("no data")
   }
 
@@ -172,9 +180,10 @@ class IncrementalBuildTest extends UniTest:
     val second = build(dir)
     actionOf(second, "inc_base") shouldBe Some("no data")
     actionOf(second, "inc_names") shouldBe Some("no data")
-    // A full refresh of the upstream alone changes the source of the downstream
+    // A full refresh of the upstream alone rewrites its files with the same rows: the file diff
+    // of the downstream's source cancels out
     build(dir, List("inc_base"), fullRefresh = true)
-    actionOf(build(dir), "inc_names") shouldBe Some("full (inc_base changed)")
+    actionOf(build(dir), "inc_names") shouldBe Some("incremental (0 changes)")
   }
 
   test("rebuild a model reading a source in another database every time") {
@@ -226,8 +235,103 @@ class IncrementalBuildTest extends UniTest:
     // The whole build rebuilds the upstream table model first
     val all = ModelBuildPlan.plan(dir, workEnv, Nil, DBType.Wvlet)
     all.dryRunActions(profile, workEnv, fullRefresh = false).map((k, v) => k -> v.describe) shouldBe
-      Map("inc_counts" -> "full (inc_src changed)")
+      Map("inc_counts" -> "full (inc_src changed, aggregation has no delta rule)")
     cli.build(WvletBuildOption(workFolder = dir).withDryRun(true))
+  }
+
+  private def runCli(args: String*): String =
+    val out = java.io.ByteArrayOutputStream()
+    Console.withOut(out)(WvletCli.launcher.execute(args.toArray))
+    out.toString
+
+  // Runs statements on the build's L-Store database of schema main, imported as d
+  private def runOn(dir: String, statements: String): String = runCli(
+    "run",
+    s"import '${dir}/target/lstore/main' as d\n${statements}"
+  )
+
+  private def idsOf(dir: String, table: String): String = runOn(
+    dir,
+    s"from d.main.${table}\nselect array_sort(array_agg(id)) as ids"
+  )
+
+  private val linearModels =
+    """model inc_events with { materialized: 'table' } = {
+      |  from [[1, 'a'], [2, 'b'], [3, 'a']] as t(id, kind)
+      |}
+      |
+      |model inc_a with { materialized: 'incremental' } = {
+      |  from inc_events
+      |  where kind = 'a'
+      |  select id, kind, id * 10 as score
+      |}
+      |
+      |model inc_a_ids with { materialized: 'incremental' } = {
+      |  from inc_a
+      |  select id
+      |}
+      |""".stripMargin
+
+  test("apply the inserts, deletes, and compactions of a source to a linear model") {
+    val dir = project(linearModels)
+    build(dir)
+    val models = List("inc_a", "inc_a_ids")
+    runOn(dir, "from [[4, 'b'], [5, 'a']] as t(id, kind)\nappend to d.main.inc_events")
+    val appended = build(dir, models)
+    actionOf(appended, "inc_a") shouldBe Some("incremental (1 change)")
+    // The upstream's change passes to the model reading it in the same build
+    actionOf(appended, "inc_a_ids") shouldBe Some("incremental (1 change)")
+    idsOf(dir, "inc_a") shouldContain "[1, 3, 5]"
+
+    runOn(dir, "from d.main.inc_events\nwhere id = 1\ndelete")
+    val deleted = build(dir, models)
+    actionOf(deleted, "inc_a") shouldBe Some("incremental (1 change)")
+    actionOf(deleted, "inc_a_ids") shouldBe Some("incremental (1 change)")
+    idsOf(dir, "inc_a_ids") shouldContain "[3, 5]"
+
+    // A compaction retires files and adds one of the same rows: they cancel
+    runOn(dir, "call d.rewrite_files('inc_events')")
+    actionOf(build(dir, models), "inc_a") shouldBe Some("incremental (0 changes)")
+    actionOf(build(dir, models), "inc_a") shouldBe Some("no data")
+
+    // The same rows as a full rebuild
+    build(dir, models, fullRefresh = true)
+    idsOf(dir, "inc_a") shouldContain "[3, 5]"
+    idsOf(dir, "inc_a_ids") shouldContain "[3, 5]"
+  }
+
+  test("delete one copy of a duplicated row by whole-row match") {
+    val dir = project(linearModels)
+    build(dir)
+    runOn(dir, "from [[3, 'a'], [3, 'a']] as t(id, kind)\nappend to d.main.inc_events")
+    actionOf(build(dir, List("inc_a")), "inc_a") shouldBe Some("incremental (2 changes)")
+    idsOf(dir, "inc_a") shouldContain "[1, 3, 3, 3]"
+    // Deleting every id-3 row of the source and appending one back leaves one copy
+    runOn(
+      dir,
+      "from d.main.inc_events\nwhere id = 3\ndelete\n\nfrom [[3, 'a']] as t(id, kind)\nappend to d.main.inc_events"
+    )
+    actionOf(build(dir, List("inc_a")), "inc_a") shouldBe Some("incremental (2 changes)")
+    idsOf(dir, "inc_a") shouldContain "[1, 3]"
+  }
+
+  test("rebuild a linear model whose upstream the same build rebuilt") {
+    val dir = project(linearModels)
+    build(dir)
+    actionOf(build(dir), "inc_a") shouldBe Some("full (inc_events was rebuilt)")
+  }
+
+  test("print the incremental action of a linear model with --dry-run") {
+    val dir = project(linearModels)
+    build(dir)
+    runOn(dir, "from [[5, 'a']] as t(id, kind)\nappend to d.main.inc_events")
+    val workEnv = WorkEnv(dir)
+    val profile = WvletBuildOption(workFolder = dir).resolveProfile
+    val plan    = ModelBuildPlan.plan(dir, workEnv, List("inc_a", "inc_a_ids"), DBType.Wvlet)
+    plan
+      .dryRunActions(profile, workEnv, fullRefresh = false)
+      .map((k, v) => k -> v.describe) shouldBe
+      Map("inc_a" -> "incremental", "inc_a_ids" -> "incremental")
   }
 
 end IncrementalBuildTest
