@@ -38,17 +38,18 @@ enum ExecutionMode:
   * cluster `clusterStartMillis` plus `clusterCost` times that work over the cluster's threads
   * (`clusterThreads`, by default what the cluster reports). A distributed query runs `durable` when
   * it is expected to take at least `durableMillis` and the cluster has an exchange store, `none`
-  * otherwise. With racing allowed (`distributed_race_local`), a query whose two estimates are
+  * otherwise. The defaults are fitted to TPC-H and TPC-DS runs (`design/distributed.md`, Mode
+  * selection). With racing allowed (`distributed_race_local`), a query whose two estimates are
   * within `raceBand` of each other runs on both at once, past `distributeBytes`. `mode` and
   * `durability` override the choice
   */
 final case class ModeOptions(
     mode: Option[ExecutionMode] = None,
     durability: Option[ExchangeDurability] = None,
-    distributeBytes: Long = 10L << 30,
-    scanBytesPerMilli: Double = 500_000,
-    clusterCost: Double = 2.0,
-    clusterStartMillis: Double = 300,
+    distributeBytes: Long = 32L << 30,
+    scanBytesPerMilli: Double = 2_200_000,
+    clusterCost: Double = 3.2,
+    clusterStartMillis: Double = 750,
     durableMillis: Double = 600_000,
     raceBand: Double = 1.5,
     localThreads: Option[Int] = None,

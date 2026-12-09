@@ -141,6 +141,7 @@ class ClusterModeTest extends UniTest:
     val o = ModeOptions()
       .withDistributeBytes(0)
       .withScanBytesPerMilli(1)
+      .withClusterCost(2)
       .withClusterStartMillis(0)
       .withDurableMillis(1000)
     val withStore = ModeSelector(o, localThreads = 4, clusterThreads = 16, hasExchangeStore = true)

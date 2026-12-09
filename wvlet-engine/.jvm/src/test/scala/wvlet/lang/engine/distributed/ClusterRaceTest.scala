@@ -194,7 +194,11 @@ class ClusterRaceTest extends UniTest:
   }
 
   test("should race queries whose estimates are close") {
-    val o = ModeOptions().withDistributeBytes(0).withScanBytesPerMilli(1).withClusterStartMillis(0)
+    val o = ModeOptions()
+      .withDistributeBytes(0)
+      .withScanBytesPerMilli(1)
+      .withClusterCost(2)
+      .withClusterStartMillis(0)
     // local 4000 / 4 = 1000 ms, cluster 2 x 4000 / 6 = 1333 ms: within 1.5x
     val near = InputSize(4000, 1, 0)
     ModeSelector(o, 4, 6, false, races = true).decide(near).mode shouldBe ExecutionMode.Race
