@@ -566,6 +566,9 @@ class EngineOptimizerToggleTest extends UniTest:
     // ClusterRaceTest races queries with and without it
     Optimization.DistributedRaceLocal ->
       "Only a cluster's accelerator reads it, not the local plan",
+    // LocalClusterReplanTest splits a hot right-side bucket and checks the rows with it on and off
+    Optimization.DistributedSkewJoin ->
+      "Only a distributed query's coordinator reads it, not the local plan",
     // NestedLoopJoinTest checks the output batches with and without the flag
     Optimization.BoundNestedLoops ->
       "Changes the size of nested-loop joins' output batches, not the plan",

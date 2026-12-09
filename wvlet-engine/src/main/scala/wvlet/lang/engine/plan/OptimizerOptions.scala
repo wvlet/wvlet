@@ -1782,6 +1782,14 @@ enum Optimization(val name: String):
     */
   case DistributedRaceLocal extends Optimization("distributed_race_local")
 
+  /**
+    * With `distributed_adaptive_buckets`, a hot bucket may split on either side of a join that
+    * allows it (the right side of an inner join too, such as a probe on the right of a left-built
+    * join), on the input whose bucket is hottest
+    * ([[wvlet.lang.engine.distributed.Replanner.splitInputs]])
+    */
+  case DistributedSkewJoin extends Optimization("distributed_skew_join")
+
 end Optimization
 
 object Optimization:

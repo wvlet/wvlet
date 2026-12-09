@@ -261,7 +261,8 @@ class OptimizerOptionsTest extends UniTest:
         "distributed_sized_tasks",
         "distributed_parallel_exchange_reads",
         "distributed_mode_selection",
-        "distributed_race_local"
+        "distributed_race_local",
+        "distributed_skew_join"
       )
   }
 

@@ -139,4 +139,22 @@ class LocalClusterReplanTest extends UniTest:
     off.bucketSplits.get() shouldBe 0L
   }
 
+  test("should split a hot bucket on the right side of an inner join with distributed_skew_join") {
+    // As in TPC-H q8 on skewed data: a small build on the left, a hot key on the right
+    val sql =
+      """select n_name, count(*) as c, sum(l_quantity) as q
+        |from nation join (
+        |  select l_quantity,
+        |    case when l_orderkey % 10 < 9 then 1 else l_linenumber end as k
+        |  from lineitem
+        |) l on n_nationkey = l.k
+        |group by n_name""".stripMargin
+    val skewed      = base.withWaitForJoinInputs(true).withMinTaskBytes(1)
+    val noBroadcast = OptimizerOptions().withDisabled(Optimization.DistributedAdaptiveBroadcast)
+    val on          = onCluster(sql, skewed, noBroadcast)
+    on.skewJoinSplits.get() > 0L shouldBe true
+    val off = onCluster(sql, skewed, noBroadcast.withDisabled(Optimization.DistributedSkewJoin))
+    off.skewJoinSplits.get() shouldBe 0L
+  }
+
 end LocalClusterReplanTest
