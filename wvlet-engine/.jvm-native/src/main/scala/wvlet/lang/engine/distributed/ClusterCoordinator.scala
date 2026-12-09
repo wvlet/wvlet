@@ -255,6 +255,23 @@ trait QueryCluster:
   /** Whether this cluster can run `plan`; the planner runs it on the local engine otherwise */
   def accepts(plan: ClusterPlan): Boolean = true
 
+  /** How this cluster runs queries */
+  def options: ClusterOptions
+
+  /** The optimizer toggles of the engine this cluster plans with */
+  def optimizer: wvlet.lang.engine.plan.OptimizerOptions
+
+  /**
+    * Task threads over all workers, for choosing between the local engine and this cluster
+    * ([[ModeSelector]])
+    */
+  def threads: Int = options.workers * options.workerThreads.getOrElse(options.taskSlots)
+
+  /** Whether queries may run `durable`, as the cluster has an exchange store */
+  def hasExchangeStore: Boolean = options.exchangeStore.isDefined
+
+end QueryCluster
+
 /**
   * The coordinator of a cluster (`design/distributed.md`): cuts each query into stages
   * ([[StageCutter]]) and queues every task of every stage at once, producers first. Workers lease
@@ -321,6 +338,8 @@ class ClusterCoordinator(
   private val cutOptions = baseCutOptions.withMergeJoins(
     baseCutOptions.mergeJoins && options.mergeJoins
   )
+
+  def optimizer: wvlet.lang.engine.plan.OptimizerOptions = engine.optimizer
 
   private val adaptiveBroadcast = engine
     .optimizer

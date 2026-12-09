@@ -15,7 +15,9 @@ package wvlet.lang.engine.distributed
 
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.exec.SpillCompat
+import wvlet.lang.engine.exec.TaskRunner
 import wvlet.lang.engine.plan.Optimization
+import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.runtime.RuntimePlan
 import wvlet.lang.engine.vector.*
 
@@ -85,6 +87,12 @@ class LocalCluster(engine: WvletEngine, clusterOptions: ClusterOptions = Cluster
   workers.foreach(_.start())
 
   def stats: ClusterStats = coordinator.stats
+
+  def optimizer: OptimizerOptions = engine.optimizer
+
+  // Workers without pools of their own share the process's
+  override def threads: Int =
+    options.workerThreads.fold(TaskRunner.default.parallelism)(_ * options.workers)
 
   /**
     * The coordinator's counters, the exchange store's requests under `durable`, and the workers'

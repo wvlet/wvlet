@@ -51,7 +51,9 @@ trait PhysicalSteps:
     remoteStringKeyFilters = enabled(Optimization.RemoteStringKeyFilters),
     presizeAggs = enabled(Optimization.PresizeAggregates),
     inSet = inSet,
-    accelerator = accelerator.filter(_ => offload && enabled(Optimization.GpuOffload)),
+    accelerator = accelerator.filter(a =>
+      offload && enabled(Optimization.GpuOffload) && !cpuRoot && a.offers(p)
+    ),
     footerCache = enabled(Optimization.ParquetFooterCache),
     windowTopN = enabled(Optimization.WindowTopN),
     windowKernels = enabled(Optimization.RunningWindowKernels),

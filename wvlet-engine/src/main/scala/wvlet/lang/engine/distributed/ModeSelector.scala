@@ -1,0 +1,217 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.engine.distributed
+
+import wvlet.lang.engine.catalog.ScanSpec
+import wvlet.lang.engine.catalog.TableSource
+import wvlet.lang.engine.exec.MemoryContext
+import wvlet.lang.engine.runtime.RuntimePlan
+import wvlet.lang.engine.runtime.SharedCTE
+import wvlet.uni.cloud.parquet.ParquetFilter
+
+/** Where a query runs: on the local engine, or on a cluster */
+enum ExecutionMode:
+  case Local
+  case Distributed
+
+/**
+  * How [[ModeSelector]] chooses a query's engine and exchange durability (`design/distributed.md`,
+  * Mode selection).
+  *
+  * A query runs on the cluster only when its pruned input is at least `distributeBytes` and the
+  * cluster is expected to finish it sooner. The local engine is expected to take the input bytes
+  * over `scanBytesPerMilli` per thread on `localThreads` threads (by default the engine's); the
+  * cluster `clusterStartMillis` plus `clusterCost` times that work over the cluster's threads
+  * (`clusterThreads`, by default what the cluster reports). A distributed query runs `durable` when
+  * it is expected to take at least `durableMillis` and the cluster has an exchange store, `none`
+  * otherwise. `mode` and `durability` override the choice
+  */
+final case class ModeOptions(
+    mode: Option[ExecutionMode] = None,
+    durability: Option[ExchangeDurability] = None,
+    distributeBytes: Long = 10L << 30,
+    scanBytesPerMilli: Double = 500_000,
+    clusterCost: Double = 2.0,
+    clusterStartMillis: Double = 300,
+    durableMillis: Double = 600_000,
+    localThreads: Option[Int] = None,
+    clusterThreads: Option[Int] = None
+):
+  require(scanBytesPerMilli > 0, s"A scan rate must be positive: ${scanBytesPerMilli}")
+  require(clusterCost > 0, s"A cluster cost must be positive: ${clusterCost}")
+
+  def withMode(m: ExecutionMode): ModeOptions            = copy(mode = Some(m))
+  def noMode(): ModeOptions                              = copy(mode = None)
+  def withDurability(d: ExchangeDurability): ModeOptions = copy(durability = Some(d))
+  def noDurability(): ModeOptions                        = copy(durability = None)
+  def withDistributeBytes(n: Long): ModeOptions          = copy(distributeBytes = n)
+  def withScanBytesPerMilli(rate: Double): ModeOptions   = copy(scanBytesPerMilli = rate)
+  def withClusterCost(cost: Double): ModeOptions         = copy(clusterCost = cost)
+  def withClusterStartMillis(ms: Double): ModeOptions    = copy(clusterStartMillis = ms)
+  def withDurableMillis(ms: Double): ModeOptions         = copy(durableMillis = ms)
+  def withLocalThreads(n: Int): ModeOptions              = copy(localThreads = Some(n))
+  def noLocalThreads(): ModeOptions                      = copy(localThreads = None)
+  def withClusterThreads(n: Int): ModeOptions            = copy(clusterThreads = Some(n))
+  def noClusterThreads(): ModeOptions                    = copy(clusterThreads = None)
+
+end ModeOptions
+
+object ModeOptions:
+  /** Every query on the cluster, at the cluster's durability: how a cluster ran before D8 */
+  val distributed: ModeOptions = ModeOptions().withMode(ExecutionMode.Distributed)
+
+/**
+  * The bytes a plan reads after partition and row-group pruning: the sum of its scans' split bytes
+  * ([[wvlet.lang.engine.catalog.ScanSplits.bytes]], a Parquet row group's decode estimate), or the
+  * estimated rows times the read columns' widths for a source that doesn't split. `unknown` counts
+  * scans with neither. A shared CTE's body counts once
+  */
+final case class InputSize(bytes: Long, scans: Int, unknown: Int):
+  def +(o: InputSize): InputSize = InputSize(bytes + o.bytes, scans + o.scans, unknown + o.unknown)
+
+object InputSize:
+  val empty: InputSize = InputSize(0, 0, 0)
+
+  def of(plan: RuntimePlan, footerCache: Boolean = true): InputSize =
+    val seen                            = java.util.IdentityHashMap[SharedCTE, java.lang.Boolean]()
+    def loop(p: RuntimePlan): InputSize =
+      p match
+        case RuntimePlan.Scan(source, _, read, filter) =>
+          scan(source, read, filter, footerCache)
+        case RuntimePlan.CTERef(cte, _) =>
+          if seen.put(cte, java.lang.Boolean.TRUE) == null then
+            loop(cte.body)
+          else
+            empty
+        case _ =>
+          p.children.foldLeft(empty)((acc, c) => acc + loop(c))
+    loop(plan)
+
+  private def scan(
+      source: TableSource,
+      read: Option[IndexedSeq[Int]],
+      filter: Option[ParquetFilter],
+      footerCache: Boolean
+  ): InputSize =
+    val names = read.map(_.map(source.schema(_).name))
+    val split =
+      // Only sources another process can re-open: splitting a shared result would compute it
+      if source.canSplit && source.descriptor.isDefined then
+        source
+          .scanSplits(ScanSpec(names, filter, footerCache = footerCache))
+          .flatMap { s =>
+            try Option.when(s.bytes.nonEmpty)(s.bytes.sum)
+            finally s.close()
+          }
+      else
+        None
+    split.orElse(estimated(source, read)) match
+      case Some(b) =>
+        InputSize(b, 1, 0)
+      case None =>
+        InputSize(0, 1, 1)
+
+  private def estimated(source: TableSource, read: Option[IndexedSeq[Int]]): Option[Long] =
+    val fields = read.getOrElse(source.schema.fields.indices)
+    source
+      .estimatedRows
+      .map(rows => rows * fields.map(i => MemoryContext.valueBytes(source.schema(i).ptype)).sum)
+
+end InputSize
+
+/**
+  * A query's engine and exchange durability, with the estimates they came from, for EXPLAIN and
+  * logs. `durability` is None when the query keeps the cluster's (a forced mode without a forced
+  * durability). `forced` says the options chose the mode
+  */
+final case class ModeDecision(
+    mode: ExecutionMode,
+    durability: Option[ExchangeDurability],
+    input: InputSize,
+    localMillis: Double,
+    clusterMillis: Double,
+    forced: Boolean
+):
+  def explain: String =
+    val how     = f"local ${localMillis}%.0f ms, cluster ${clusterMillis}%.0f ms"
+    val unknown =
+      if input.unknown > 0 then
+        s", ${input.unknown} of ${input.scans} scans unsized"
+      else
+        ""
+    val d = durability.fold("the cluster's")(_.toString.toLowerCase)
+    if forced then
+      s"${mode.toString.toLowerCase}, durability ${d} (forced)"
+    else
+      s"${mode.toString.toLowerCase}, durability ${d} (input ${input
+          .bytes} bytes${unknown}; ${how})"
+
+/**
+  * Chooses where a query runs and at which durability (`design/distributed.md`, Mode selection):
+  * from its pruned input ([[InputSize]]), the local engine's `localThreads` and the cluster's
+  * `clusterThreads`, and whether the cluster has an exchange store for `durable`
+  */
+class ModeSelector(
+    options: ModeOptions,
+    localThreads: Int,
+    clusterThreads: Int,
+    hasExchangeStore: Boolean,
+    footerCache: Boolean = true
+):
+  private val local   = options.localThreads.getOrElse(localThreads).max(1)
+  private val cluster = options.clusterThreads.getOrElse(clusterThreads).max(1)
+
+  /** The expected milliseconds of reading `bytes` on the local engine */
+  def localMillis(bytes: Long): Double = bytes / (options.scanBytesPerMilli * local)
+
+  /** The expected milliseconds of reading `bytes` on the cluster */
+  def clusterMillis(bytes: Long): Double =
+    options.clusterStartMillis + bytes * options.clusterCost / (options.scanBytesPerMilli * cluster)
+
+  /**
+    * The decision for `plan`. Its input (which reads its scans' footers) is sized only when the
+    * mode isn't forced; a forced mode keeps the given durability, or the cluster's
+    */
+  def decide(plan: RuntimePlan): ModeDecision = decide(
+    if options.mode.isEmpty then
+      InputSize.of(plan, footerCache)
+    else
+      InputSize.empty
+  )
+
+  def decide(input: InputSize): ModeDecision =
+    val l    = localMillis(input.bytes)
+    val c    = clusterMillis(input.bytes)
+    val mode = options
+      .mode
+      .getOrElse(
+        if input.bytes >= options.distributeBytes && c < l then
+          ExecutionMode.Distributed
+        else
+          ExecutionMode.Local
+      )
+    val durability = options
+      .durability
+      .orElse(
+        Option.when(options.mode.isEmpty)(
+          if mode == ExecutionMode.Distributed && hasExchangeStore && c >= options.durableMillis
+          then
+            ExchangeDurability.Durable
+          else
+            ExchangeDurability.None
+        )
+      )
+    ModeDecision(mode, durability, input, l, c, forced = options.mode.isDefined)
+
+end ModeSelector

@@ -1752,6 +1752,14 @@ enum Optimization(val name: String):
     */
   case DistributedParallelExchangeReads extends Optimization("distributed_parallel_exchange_reads")
 
+  /**
+    * A cluster runs a query only when its pruned input is large enough for the cluster to finish it
+    * sooner than the local engine ([[wvlet.lang.engine.distributed.ModeSelector]]), and picks the
+    * query's exchange durability from its expected run time. Without it, every query a cluster is
+    * given runs there
+    */
+  case DistributedModeSelection extends Optimization("distributed_mode_selection")
+
 end Optimization
 
 object Optimization:
