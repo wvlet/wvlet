@@ -145,6 +145,12 @@ trait TableSource:
     */
   def partRanges(column: String): Option[IndexedSeq[ColumnPartRange]] = None
 
+  /**
+    * Whether the scan emits rows in non-decreasing order of integer (or date) column `column`
+    * (NULLs anywhere), as the writer recorded, so that a merge join can read it without sorting
+    */
+  def sortedOn(column: String): Boolean = false
+
   /** Row count estimate for join ordering */
   def estimatedRows: Option[Long] = None
 
@@ -257,6 +263,13 @@ object ScanSplits:
 
 /** The [min, max] range of a column's non-null values in a part of a source, holding `rows` rows */
 case class ColumnPartRange(min: Long, max: Long, rows: Long)
+
+object ColumnPartRange:
+  /** Whether each part's values are at most the next part's */
+  def ascending(parts: IndexedSeq[ColumnPartRange]): Boolean = parts
+    .indices
+    .drop(1)
+    .forall(i => parts(i - 1).max <= parts(i).min)
 
 /** An in-memory table */
 class MemTable(
@@ -904,6 +917,22 @@ class ParquetSource(
     end match
 
   end partRanges
+
+  /**
+    * From Parquet `sorting_columns`: every row group sorted by the column first, ascending, and the
+    * row groups' ranges in order; for a folder, so is every file, and the files' ranges in order
+    */
+  override def sortedOn(column: String): Boolean =
+    if !isSingleFile then
+      folder.exists(_.sortedOn(column))
+    else
+      parquetSchema.field(column) match
+        case Some(p: ParquetField.Primitive) if rowGroupMeta.nonEmpty =>
+          rowGroupMeta.forall(
+            _.sortingColumns.headOption.exists(c => c.columnIdx == p.columnIndex && !c.descending)
+          ) && partRanges(column).exists(ColumnPartRange.ascending)
+        case _ =>
+          false
 
   /** By the null counts of every row group of the single file, or of every file of the folder */
   override def noNulls(column: String): Boolean =
