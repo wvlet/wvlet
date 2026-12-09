@@ -109,7 +109,7 @@ A task is *replayable* when every attempt over its fragment and splits produces 
 
 - An attempt that finishes writes its offset index (under `local` and `durable`) and statistics (rows, bytes, and key ranges per bucket, heavy-hitter sketches) under its own prefix, then commits with `putIfAbsent` on the task's marker, naming the attempt. The first commit wins; a later one sees the marker and abandons its output, while a retried commit of the winner sees its own record and wins again. Under `durable` the marker is the object `<query>/<stage>/<task>/_commit`; under `none` and `local` it lives in the coordinator's memory with the same `putIfAbsent` rule.
 - The coordinator reads the task's output and statistics only from the committed attempt. Duplicate, late, and speculative attempts never change it.
-- Abandoned attempts' prefixes are deleted after the query, or by a sweep under `durable`.
+- Abandoned attempts' prefixes are deleted after the query, or by a sweep under `durable` (see [Coordinator recovery](#coordinator-recovery)).
 - To re-split a task (out of memory, or skew), the coordinator first claims the task's marker with a *superseded* record, so no old attempt can commit, then schedules the finer tasks under new task ids. The finer tasks number their pages afresh, so a task is re-split only while no consumer has fetched a page of it; otherwise its consumers restart too.
 
 ## Leases and retry
@@ -150,6 +150,16 @@ A task is *replayable* when every attempt over its fragment and splits produces 
   - `distributed_adaptive_buckets`: a stage whose hashed producers all end in an aggregation or a sort (it can read nothing before they finish) is planned when they commit, with buckets mapped by `BucketAssignment.fromBytes` (tasks of at least `minTaskBytes`, at most the cut's task count, hot probe buckets split). With `ClusterOptions.waitForJoinInputs`, a stage with a split input also waits for its streaming producers: the per-edge choice of waiting over streaming, off by default.
 - How the coordinator applies a decision (`ClusterCoordinator.QueryRun`): the run keeps its own re-planned `ClusterPlan` (a merged stage's fragment is encoded again); a held stage's tasks are not queued, nor those of stages reading it; a producer leased while its consumer stage is held gets no readers (`TaskLease.readers` is None, so no page is released), and the readers reach its worker in a heartbeat reply once the consumer is planned. A consumer task's lease records its streams as read in the stage's `BucketAssignment`. The coordinator reads the result once the root stage is queued, as re-planning may change its task count.
 - Tests: `ReplannerTest` (coalescing, hot-bucket splits, the guards, and the broadcast switch on TPC-H q3); `LocalClusterReplanTest` forces each rewrite (tiny builds, an aggregation's small buckets, a skewed join key) and checks the local engine's rows with the toggle on and off; `ExchangeConformanceTest` replays the model's re-planning walks against `BucketAssignment`.
+
+## Coordinator recovery
+
+Under `durable`, a query's coordinator state lives in the exchange's object store under `<root>/<query>/`, every record written once with `putIfAbsent` (`QueryJournal`), so a coordinator that restarts resumes the query from a listing. Workers keep running, writing, and committing the attempts they leased while no coordinator runs.
+
+- Each coordinator that runs the query claims the next epoch (`_epochs/<n>`) and numbers its attempts within it (`QueryJournal.attempt`). A restarted coordinator must never reuse an attempt number: an attempt an earlier one started may still write under that prefix.
+- The plan and each re-planning decision are records (`_journal/<name>`) written before any task runs under them. A restarted coordinator reads a recorded decision instead of deciding again: tasks that committed under the first decision would otherwise be mixed with tasks under another bucket assignment.
+- Only tasks without a commit marker run again.
+- A sweep deletes the output of attempts whose task's marker names another attempt or says *superseded*. Attempts of a task that hasn't committed stay, since any of them may still commit. `purge` deletes the query's prefix after it ends.
+- Model: `WvletFormal/Exchange/Recovery.lean` proves that a committed attempt's output stays readable and that the result equals a run without a restart; each rule above is shown necessary. `RecoveryConformanceTest` replays its traces against `QueryJournal`, `ObjectStoreCommitMarkers`, and `ObjectStoreSpool`.
 
 ## Scope of v1
 
