@@ -49,7 +49,9 @@ final case class TaskLease(
     durability: ExchangeDurability,
     pageRows: Int,
     chunkRows: Option[Int],
-    keyColumn: Option[Int] = None
+    keyColumn: Option[Int] = None,
+    // Every task of every input stage had committed when the task was leased
+    inputsCommitted: Boolean = false
 ):
   /** The consumer id this attempt's task reads its inputs as */
   def consumer: String = ClusterCoordinator.consumerId(attempt.stage, attempt.task)
@@ -133,6 +135,13 @@ trait PageTransport:
 final class TaskStopped extends Exception("stopped", null, false, false)
 
 /**
+  * A producer task that had committed has no live attempt (its worker was lost), and the reader
+  * runs on a thread that must not wait for the task to run again: the query runs again
+  */
+final class ProducerLost(task: ProducerTask)
+    extends Exception(s"Producer ${task} was lost under a parallel read", null, false, false)
+
+/**
   * The producers of a consumer's exchange inputs, found through the coordinator: each fetcher reads
   * the attempt [[CoordinatorApi.locate]] names now. An attempt that answers
   * [[FetchResult.UnknownAttempt]] (its worker died) is avoided until the coordinator names another.
@@ -146,7 +155,8 @@ final class LocatingProducers(
     waitMillis: Long,
     help: () => Boolean,
     check: () => Unit,
-    store: Option[ExchangeStore] = None
+    store: Option[ExchangeStore] = None,
+    waitForLost: Boolean = true
 ) extends ExchangeProducers:
   private val avoid = java.util.concurrent.ConcurrentHashMap[ProducerTask, Integer]()
 
@@ -161,6 +171,8 @@ final class LocatingProducers(
           loc = at
         case s: ProducerLocation.Stored =>
           loc = s
+        case ProducerLocation.Wait if !waitForLost =>
+          throw ProducerLost(task)
         case ProducerLocation.Wait =>
           wait =
             if help() then

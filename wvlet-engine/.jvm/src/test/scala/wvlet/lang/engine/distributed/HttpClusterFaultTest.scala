@@ -27,6 +27,13 @@ import java.util.concurrent.atomic.AtomicBoolean
   * consumer task runs the query again. Results still match DuckDB.
   */
 class HttpClusterFaultTest extends UniTest:
+
+  private def eventually(cond: => Boolean): Unit =
+    val deadline = System.currentTimeMillis() + 10000
+    while !cond && System.currentTimeMillis() < deadline do
+      Thread.sleep(10)
+    cond shouldBe true
+
   private val token   = "fault-token"
   private val options = ClusterOptions()
     .withWorkers(3)
@@ -109,7 +116,8 @@ class HttpClusterFaultTest extends UniTest:
         }
       }
       check(cluster, "q1")
-      cluster.stats.lostWorkers.get() shouldBe 1L
+      // A parallel read can run the query again before the lease expires
+      eventually(cluster.stats.lostWorkers.get() == 1L)
       cluster.stats.queryRetries.get() shouldBe 1L
     }
   }

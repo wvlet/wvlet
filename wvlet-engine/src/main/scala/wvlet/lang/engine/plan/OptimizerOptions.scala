@@ -1736,6 +1736,22 @@ enum Optimization(val name: String):
     */
   case DistributedExchangeSpill extends Optimization("distributed_exchange_spill")
 
+  /**
+    * A cluster's task slots, tasks per stage, and hash buckets come from its size when not set: a
+    * slot per 2 of a worker's threads, a task per slot of the cluster, and 4 buckets per task
+    * ([[wvlet.lang.engine.distributed.ClusterOptions.resolved]]); otherwise 2 slots, 4 tasks, and
+    * 16 buckets
+    */
+  case DistributedSizedTasks extends Optimization("distributed_sized_tasks")
+
+  /**
+    * A distributed task whose input stages had all committed when it was leased reads each exchange
+    * input's producer tasks in parallel, one part per producer task, so that the operators above
+    * the exchange run on the morsel engine's threads, which must not wait for producers
+    * ([[wvlet.lang.engine.distributed.ExchangeSource]])
+    */
+  case DistributedParallelExchangeReads extends Optimization("distributed_parallel_exchange_reads")
+
 end Optimization
 
 object Optimization:

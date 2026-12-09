@@ -87,6 +87,34 @@ class ExchangeSourceTest extends UniTest:
     buffers.values.foreach(b => Seq(1, 3).foreach(p => b.memorySeqs(p) shouldBe Seq()))
   }
 
+  test("should split a parallel scan by producer task and acknowledge parts never read") {
+    val tasks   = IndexedSeq.tabulate(3)(ProducerTask("q", 1, _))
+    val buffers = tasks.map(t => t -> produce(t, 200, readers = Set("c"))).toMap
+    val streams = ExchangeReader.streams(tasks, IndexedSeq(1, 3))
+    val want    = tasks.take(2).flatMap(t => Seq(1, 3).flatMap(b => expected(buffers(t), b)))
+    def source(parallel: Boolean) =
+      new ExchangeSource(
+        "x",
+        schema,
+        streams,
+        producersOf(t => PageFetcher.of(buffers(t), "c")),
+        1L,
+        noIdle,
+        parallel = parallel
+      )
+    source(false).canSplit shouldBe false
+    source(false).scanSplits(ScanSpec()) shouldBe None
+    val s      = source(true)
+    val splits = s.scanSplits(ScanSpec()).get
+    splits.parts.size shouldBe 3
+    // Parts in part order read what a serial scan reads; the last part is never started
+    val read = splits.parts.take(2).flatMap(p => keysOf(p()))
+    read shouldBe want
+    splits.close()
+    // Every producer task got its final acknowledgement, the unread one too
+    buffers.values.foreach(b => Seq(1, 3).foreach(p => b.memorySeqs(p) shouldBe Seq()))
+  }
+
   test("should scan only the requested columns") {
     val task   = ProducerTask("q", 1, 0)
     val buf    = produce(task, 20)

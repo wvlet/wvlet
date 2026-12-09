@@ -50,6 +50,8 @@ class ClusterWireTest extends UniTest:
     // A join filter's build reports the keys of an output column
     roundTrip(ClusterWire.writeLease, ClusterWire.readLease)(l.copy(keyColumn = Some(2)))
       .keyColumn shouldBe Some(2)
+    roundTrip(ClusterWire.writeLease, ClusterWire.readLease)(l.copy(inputsCommitted = true))
+      .inputsCommitted shouldBe true
   }
 
   test("should send locations, heartbeats, statistics, and errors") {
