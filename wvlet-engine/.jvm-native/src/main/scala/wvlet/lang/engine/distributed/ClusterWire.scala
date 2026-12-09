@@ -210,6 +210,9 @@ object ClusterWire:
         out.writeByte(2)
         writeText(out, message)
         out.writeBoolean(retry)
+      case ProducerLocation.Stored(attempt) =>
+        out.writeByte(3)
+        out.writeInt(attempt)
 
   def readLocation(in: DataInputStream): ProducerLocation =
     in.readByte() match
@@ -219,6 +222,8 @@ object ClusterWire:
         ProducerLocation.Wait
       case 2 =>
         ProducerLocation.Stopped(readText(in), in.readBoolean())
+      case 3 =>
+        ProducerLocation.Stored(in.readInt())
       case t =>
         throw StatusCode.UNEXPECTED_STATE.newException(s"Unknown location tag ${t}")
 

@@ -39,7 +39,12 @@ import scala.collection.mutable
   * with `waitForJoinInputs`, a partitioned join also waits for its streaming inputs to commit so
   * that a hot probe bucket can split (the per-edge choice of waiting over streaming); with
   * `joinFilters`, a probe stage waits for a build estimated at most `joinFilterBuildRows` rows and
-  * reads only its keys ([[JoinFilters]])
+  * reads only its keys ([[JoinFilters]]).
+  *
+  * Durability (`design/distributed.md`, Durability levels): under `durable`, every page is written
+  * behind to `exchangeStore` and tasks commit there, so a lost worker costs only its running tasks.
+  * Under `none`, a worker with `distributed_exchange_spill` spills to local disk, and past
+  * `localSpoolBytes` per attempt to `exchangeStore` when one is set
   */
 final case class ClusterOptions(
     workers: Int = 2,
@@ -63,7 +68,10 @@ final case class ClusterOptions(
     waitForJoinInputs: Boolean = false,
     joinFilters: Boolean = false,
     joinFilterBuildRows: Double = 10_000_000,
-    exchangeMemoryBytes: Option[Long] = None
+    exchangeMemoryBytes: Option[Long] = None,
+    durability: ExchangeDurability = ExchangeDurability.None,
+    exchangeStore: Option[ExchangeStore] = None,
+    localSpoolBytes: Long = Long.MaxValue
 ):
   require(workers > 0 && slots > 0, s"A cluster needs a worker slot: ${workers} x ${slots}")
   require(workerThreads.forall(_ > 0), s"A worker needs a thread: ${workerThreads}")
@@ -93,6 +101,10 @@ final case class ClusterOptions(
   def noExchangeMemoryBytes(): ClusterOptions                 = copy(exchangeMemoryBytes = None)
   def withWorkerThreads(n: Int): ClusterOptions               = copy(workerThreads = Some(n))
   def noWorkerThreads(): ClusterOptions                       = copy(workerThreads = None)
+  def withDurability(d: ExchangeDurability): ClusterOptions   = copy(durability = d)
+  def withExchangeStore(s: ExchangeStore): ClusterOptions     = copy(exchangeStore = Some(s))
+  def noExchangeStore(): ClusterOptions                       = copy(exchangeStore = None)
+  def withLocalSpoolBytes(n: Long): ClusterOptions            = copy(localSpoolBytes = n)
 
 end ClusterOptions
 
@@ -192,10 +204,16 @@ trait QueryCluster:
   * attempts' output buffers, and consumers (worker tasks, and this coordinator reading the result)
   * fetch pages through `transport` from the attempt [[locate]] names.
   *
-  * The commit marker of a task lives here (durability `none`): the first attempt to complete wins.
-  * A worker without a heartbeat for `leaseMillis` is lost with its attempts: a replayable task
+  * Under `none`, the commit marker of a task lives here: the first attempt to complete wins. A
+  * worker without a heartbeat for `leaseMillis` is lost with its attempts: a replayable task
   * without exchange inputs runs again, and its consumers skip the pages they already read; any
   * other loss runs the query again, up to `queryAttempts` times.
+  *
+  * Under `durable`, workers write every page behind to `options.exchangeStore` and commit there
+  * ([[ObjectStoreCommitMarkers]]); the marker, not this coordinator, says which attempt won. A lost
+  * worker's committed output is read from the store ([[ProducerLocation.Stored]]), and its running
+  * tasks run again when they are replayable or no consumer reads them yet. A query's objects are
+  * deleted once it ends.
   *
   * `engine` gives the optimizer toggles of the cut.
   */
@@ -207,6 +225,16 @@ class ClusterCoordinator(
     with CoordinatorApi
     with AutoCloseable
     with LogSupport:
+
+  require(
+    options.durability != ExchangeDurability.Local,
+    "A cluster runs exchanges at durability none or durable"
+  )
+
+  require(
+    options.durability != ExchangeDurability.Durable || options.exchangeStore.isDefined,
+    "A durable exchange needs an exchange store"
+  )
 
   val stats = ClusterStats()
 
@@ -229,6 +257,14 @@ class ClusterCoordinator(
   private val joinFilters =
     options.joinFilters &&
       engine.optimizer.isEnabled(wvlet.lang.engine.plan.Optimization.DistributedJoinFilters)
+
+  private val durable = options.durability == ExchangeDurability.Durable
+  // Query ids of a durable cluster name object prefixes, so they differ across coordinators
+  private val idPrefix =
+    if durable then
+      s"q${java.lang.Long.toHexString(scala.util.Random.nextLong() >>> 16)}-"
+    else
+      "q"
 
   private val lock     = Object()
   private val queue    = mutable.ArrayBuffer.empty[Pending]
@@ -362,29 +398,48 @@ class ClusterCoordinator(
       attempt: AttemptId,
       bucketStats: IndexedSeq[BucketStats],
       keys: Option[KeyStats]
-  ): Unit = lock.synchronized {
-    runs
-      .find(_.id == attempt.query)
-      .foreach { run =>
-        val ts = run.tasks(attempt.stage)(attempt.task)
-        ts.attemptOf(attempt.attempt)
-          .foreach { a =>
-            // The first commit wins; a later attempt's output is abandoned
-            if !a.lost && ts.committed < 0 then
-              ts.committed = a.number
-              ts.stats = bucketStats
-              ts.keys = keys
-              bucketStats.foreach { b =>
-                stats.pages.addAndGet(b.pages)
-                stats.pageRows.addAndGet(b.rows)
-                stats.pageBytes.addAndGet(b.bytes)
-              }
+  ): Unit =
+    // Under `durable` the worker committed in the store, and its marker names the winner, maybe
+    // another attempt. Read outside the lock, as the store is remote
+    val winner: Option[(Int, IndexedSeq[BucketStats], Option[KeyStats])] =
+      if !durable then
+        None
+      else
+        store.markers.committed(attempt.producer) match
+          case Some(CommitRecord.Committed(w)) if w == attempt.attempt =>
+            Some((w, bucketStats, keys))
+          case Some(CommitRecord.Committed(w)) =>
+            val index = ObjectStoreSpool.readIndex(store.store, store.root, attempt.producer, w)
+            Some((w, index.stats, None))
+          case _ =>
+            None
+    lock.synchronized {
+      runs
+        .find(_.id == attempt.query)
+        .foreach { run =>
+          val ts = run.tasks(attempt.stage)(attempt.task)
+          ts.attemptOf(attempt.attempt)
+            .foreach { a =>
+              // The first commit wins; a later attempt's output is abandoned
+              if !a.lost && ts.committed < 0 && !durable then
+                run.commit(ts, a.number, a.worker, bucketStats, keys)
+            }
+          winner.foreach { (w, st, k) =>
+            if ts.committed < 0 then
+              val on =
+                if w == attempt.attempt then
+                  workers.get(worker).orNull
+                else
+                  null
+              run.commit(ts, w, on, st, k)
           }
-        if !run.isDone then
-          run.advance()
-      }
-    lock.notifyAll()
-  }
+          if !run.isDone then
+            run.advance()
+        }
+      lock.notifyAll()
+    }
+
+  end complete
 
   def fail(worker: String, attempt: AttemptId, error: Throwable, retry: Boolean): Unit = lock
     .synchronized(runs.find(_.id == attempt.query))
@@ -392,8 +447,11 @@ class ClusterCoordinator(
 
   // The coordinator
 
+  // The exchange store of a durable cluster
+  private def store: ExchangeStore = options.exchangeStore.get
+
   private def start(plan: ClusterPlan): QueryRun =
-    val run = QueryRun(s"q${querySeq.incrementAndGet()}", plan)
+    val run = QueryRun(s"${idPrefix}${querySeq.incrementAndGet()}", plan)
     lock.synchronized {
       if closed then
         throw StatusCode.QUERY_CANCELLED.newException("The cluster is closed")
@@ -403,16 +461,23 @@ class ClusterCoordinator(
     }
     run
 
-  private def finish(run: QueryRun): Unit = lock.synchronized {
-    if !run.isDone then
-      run.fail(StatusCode.QUERY_CANCELLED.newException(s"Query ${run.id} ended"), retry = false)
-    runs -= run
-    queue.filterInPlace(_.run ne run)
-    ended += run.id
-    while ended.size > ClusterCoordinator.EndedQueriesKept do
-      ended -= ended.head
-    lock.notifyAll()
-  }
+  private def finish(run: QueryRun): Unit =
+    lock.synchronized {
+      if !run.isDone then
+        run.fail(StatusCode.QUERY_CANCELLED.newException(s"Query ${run.id} ended"), retry = false)
+      runs -= run
+      queue.filterInPlace(_.run ne run)
+      ended += run.id
+      while ended.size > ClusterCoordinator.EndedQueriesKept do
+        ended -= ended.head
+      lock.notifyAll()
+    }
+    if durable then
+      try
+        store.journal(run.id).purge()
+      catch
+        case e: Exception =>
+          warn(s"Failed to delete the exchange objects of query ${run.id}: ${e}")
 
   /** A failure after which the query runs again */
   private class RetryQuery(msg: String, cause: Throwable = null) extends Exception(msg, cause)
@@ -446,6 +511,8 @@ class ClusterCoordinator(
     var stats: IndexedSeq[BucketStats] = IndexedSeq.empty
     // The committed attempt's join keys, when it was asked for them (a join filter's build)
     var keys: Option[KeyStats] = None
+    // The worker holding the committed attempt's pages in memory (null: none, read the store)
+    var committedOn: WorkerState = null
 
     def attemptOf(n: Int): Option[Attempt] = Option(current).filter(_.number == n)
 
@@ -521,6 +588,29 @@ class ClusterCoordinator(
     )
 
     private def committed(stage: Int): Boolean = tasks(stage).forall(_.committed >= 0)
+
+    /** Task `ts` committed `attempt`, served by `on` (null: from the store) */
+    def commit(
+        ts: TaskState,
+        attempt: Int,
+        on: WorkerState,
+        bucketStats: IndexedSeq[BucketStats],
+        keys: Option[KeyStats]
+    ): Unit =
+      ts.committed = attempt
+      ts.committedOn = on
+      ts.stats = bucketStats
+      ts.keys = keys
+      bucketStats.foreach { b =>
+        stats.pages.addAndGet(b.pages)
+        stats.pageRows.addAndGet(b.rows)
+        stats.pageBytes.addAndGet(b.bytes)
+      }
+
+    /** Whether some consumer may have read pages of `stage`: a task reading it was leased */
+    def consumersLeased(stage: Int): Boolean =
+      val cs = stages.consumersOf(stage)
+      cs.isEmpty || cs.exists((c, _) => tasks(c.id).exists(_.attempts > 0))
 
     private def outputStats(stage: Int): StageOutputStats =
       val ts = tasks(stage).toIndexedSeq.map(_.stats)
@@ -734,7 +824,7 @@ class ClusterCoordinator(
         s.output,
         inputs(stage, task),
         readers(stage, task),
-        ExchangeDurability.None,
+        options.durability,
         options.pageRows,
         options.chunkRows,
         keyColumns.get(stage)
@@ -745,11 +835,22 @@ class ClusterCoordinator(
       if failure != null then
         ProducerLocation.Stopped(failure.getMessage, retry)
       else
-        val c = tasks(task.stage)(task.task).current
-        if c != null && !c.lost && c.number != avoid then
+        val ts = tasks(task.stage)(task.task)
+        val c  = ts.current
+        if durable && ts.committed >= 0 then
+          val on = ts.committedOn
+          if on != null && !on.lost && ts.committed != avoid then
+            ProducerLocation.At(on.info, ts.committed)
+          else
+            ProducerLocation.Stored(ts.committed)
+        else if c != null && !c.lost && c.number != avoid then
           ProducerLocation.At(c.worker.info, c.number)
         else
           ProducerLocation.Wait
+
+    // An uncommitted task whose attempt may still write to the store
+    private def writing(ts: TaskState): Boolean =
+      ts.committed < 0 && ts.current != null && !ts.current.lost
 
     /** Read the root stage's rows, in task order */
     def readResult(): IndexedSeq[Batch] =
@@ -770,13 +871,21 @@ class ClusterCoordinator(
           ClusterCoordinator.ResultConsumer,
           options.heartbeatMillis,
           help = () => false,
-          check = () => check()
+          check = () => check(),
+          store = options.exchangeStore
         ),
         idle = () => check()
       )
       try
         val rows = reader.batches.toIndexedSeq
         check()
+        if durable then
+          // Every commit lands before the query's objects are deleted
+          lock.synchronized {
+            while tasks.exists(_.exists(writing)) && failure == null && !closed do
+              lock.wait(options.heartbeatMillis)
+          }
+          check()
         resultRead = true
         rows
       catch
@@ -821,11 +930,21 @@ class ClusterCoordinator(
     do
       val ts = run.tasks(s.id)(t)
       val a  = ts.current
+      if ts.committedOn eq w then
+        // Its pages are read from the store now
+        ts.committedOn = null
       if a != null && (a.worker eq w) && !a.lost && run.needs(s.id) then
         a.lost = true
-        if ts.committed == a.number then
+        if ts.committed == a.number && !durable then
           ts.committed = -1
-        if s.replayable && s.inputs.isEmpty && ts.attempts < options.taskAttempts then
+        if durable && ts.committed >= 0 then
+          ()
+        else if durable &&
+          (s.replayable || !run.consumersLeased(s.id)) && ts.attempts < options.taskAttempts
+        then
+          stats.taskRetries.incrementAndGet()
+          queue.insert(0, Pending(run, s.id, t))
+        else if s.replayable && s.inputs.isEmpty && ts.attempts < options.taskAttempts then
           stats.taskRetries.incrementAndGet()
           queue.insert(0, Pending(run, s.id, t))
         else
@@ -833,6 +952,7 @@ class ClusterCoordinator(
             StatusCode.QUERY_EXECUTION_FAILURE.newException(s"Worker ${w.info.id} was lost"),
             retry = true
           )
+    end for
     lock.notifyAll()
   }
 

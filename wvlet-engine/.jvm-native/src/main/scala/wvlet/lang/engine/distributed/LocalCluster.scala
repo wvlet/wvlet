@@ -114,6 +114,11 @@ class LocalCluster(engine: WvletEngine, val options: ClusterOptions = ClusterOpt
     .zipWithIndex
     .foreach((w, i) => w.onTaskStart = a => f(a.stage, a.task, a.attempt, i))
 
+  /** Call `f(attempt, worker)` on the task thread as each task attempt starts */
+  def setOnAttemptStart(f: (AttemptId, Int) => Unit): Unit = workers
+    .zipWithIndex
+    .foreach((w, i) => w.onTaskStart = a => f(a, i))
+
   /** The page bytes each worker spilled to its spool */
   def spilledBytes: Seq[Long] = workers.map(_.spilledBytes.get())
 
