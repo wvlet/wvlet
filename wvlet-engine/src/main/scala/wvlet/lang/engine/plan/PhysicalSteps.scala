@@ -264,6 +264,8 @@ trait PhysicalSteps:
       Planner.disableSpillAggregation(physical)
     if !enabled(Optimization.CountAggRouting) then
       Planner.disableCountAggRouting(physical)
+    if !enabled(Optimization.CompactBufferedAggInput) then
+      Planner.disableCompactBufferedAggInput(physical)
     if !enabled(Optimization.SpilledRoutingRemix) then
       Planner.disableSpilledRoutingRemix(physical)
     if !enabled(Optimization.FilterSpilledGroups) then
@@ -598,6 +600,15 @@ trait PhysicalWalkers:
       case _ =>
     op.children.foreach(disableCountAggRouting)
     op.sharedInputs.foreach(disableCountAggRouting)
+
+  /** Make partitioned aggregations buffer deferred input batches without gathering them */
+  private[engine] def disableCompactBufferedAggInput(op: Operator): Unit =
+    op match
+      case a: PartitionedAggOp =>
+        a.withCompactInput(false)
+      case _ =>
+    op.children.foreach(disableCompactBufferedAggInput)
+    op.sharedInputs.foreach(disableCompactBufferedAggInput)
 
   /** Make aggregations route a spilled partition in memory by the hash that chose its file */
   private[engine] def disableSpilledRoutingRemix(op: Operator): Unit =

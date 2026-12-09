@@ -222,6 +222,32 @@ class PartitionedAggOpTest extends UniTest:
     dir.delete()
   }
 
+  test("should gather buffered input batches that take few rows of larger sources") {
+    // Every 10th row of each batch, deferred: as a selective join's output, which holds its inputs
+    val idx   = Array.tabulate(100)(_ * 10)
+    def taken = batches.map(_.take(idx, idx.length))
+    PartitionedAggOp.holdsLargerSources(taken.head) shouldBe true
+    PartitionedAggOp.holdsLargerSources(batches.head) shouldBe false
+    PartitionedAggOp.holdsLargerSources(
+      batches.head.take(Array.tabulate(600)(i => i), 600)
+    ) shouldBe false
+    val expected = rows(HashAggOp(BatchesOp(schema, taken.map(_.compact())), keys, aggs, outSchema))
+    Seq(true, false).foreach { compact =>
+      val input = taken
+      val op    = PartitionedAggOp(
+        BatchesOp(schema, input),
+        keys,
+        aggs,
+        outSchema,
+        runner,
+        minParallelRows = Int.MaxValue
+      ).withCompactInput(compact)
+      rows(op) shouldBe expected
+      if compact then
+        input.exists(_.isDeferred) shouldBe false
+    }
+  }
+
   /** Rows of distinct keys that the first spill files put in one file */
   private def oneFile: Seq[Batch] =
     val n    = 64000

@@ -224,6 +224,7 @@ class OptimizerOptionsTest extends UniTest:
         "fair_coordinators",
         "spill_aggregation",
         "count_agg_routing",
+        "compact_buffered_agg_input",
         "spill_join",
         "release_cte_results",
         "spill_headroom",
