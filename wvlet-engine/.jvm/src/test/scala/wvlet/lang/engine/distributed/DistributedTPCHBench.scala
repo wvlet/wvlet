@@ -51,6 +51,8 @@ import java.nio.file.Files
   *   - `WVLET_DIST_BENCH_STAGES`: `true` to also write `target/distributed-bench/stages.tsv`, each
   *     stage's slowest and median task time, largest and median bytes read per task, and slots idle
   *     while its last task ran, from each query's last run ([[QueryTimings]])
+  *   - `WVLET_DIST_BENCH_EXPLAIN`: `true` to also write each query's stages to
+  *     `target/distributed-bench/<query>.plan`
   *   - `WVLET_DIST_BENCH_SLOTS`, `_TASKS`, `_BUCKETS`, `_RUNS`, `_QUERIES`: task slots per worker,
   *     tasks per stage, buckets, timed runs (default 2), and query names (default all)
   */
@@ -196,6 +198,12 @@ class DistributedTPCHBench extends UniTest:
               (System.nanoTime() - start) / 1_000_000
             }
             (ms.drop(1).min, rows)
+          if env("EXPLAIN").contains("true") then
+            outDir.mkdirs()
+            Files.writeString(
+              File(outDir, s"${name}.plan").toPath,
+              cluster.prepare(dist.runtimePlan(query)).explain
+            )
           val (lt, lr) = time(local)
           val before   = cluster.stats.bucketJoins.get()
           val (dt, dr) = time(dist)
