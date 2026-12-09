@@ -46,6 +46,8 @@ enum FetchResult:
   *     or no bucket has readers yet, the oldest pages leave memory: to `spool` under `none`, or
   *     just dropped where their write-behind copy exists. Without a spool (`none` only), pages stay
   *     in memory.
+  *   - `workerMemory` counts the bytes in memory with the other buffers of the same worker, whose
+  *     finished attempts the worker spills when they hold more than its share ([[ExchangeMemory]]).
   *   - A fetch's token acknowledges the reader's pages below it. Once every reader of a bucket
   *     ([[setReaders]]) acknowledged a page, it is released: from memory and the spool under
   *     `none`, from memory only (after its write-behind copy is persisted) otherwise.
@@ -60,7 +62,8 @@ final class ExchangeBuffer(
     memoryLimitBytes: Long,
     spillAfterMillis: Long,
     latin1Strings: Boolean = true,
-    clock: () => Long = () => System.currentTimeMillis()
+    clock: () => Long = () => System.currentTimeMillis(),
+    workerMemory: ExchangeMemory = ExchangeMemory.Unlimited
 ):
   require(
     durability == ExchangeDurability.None || spool != null,
@@ -90,6 +93,7 @@ final class ExchangeBuffer(
   private var fullSince   = -1L
   private var hasReaders  = false
   private var finishedAll = false
+  private var discarded   = false
 
   /** Bytes of the pages held in memory */
   def memoryBytes: Long = synchronized(inMemory)
@@ -118,16 +122,22 @@ final class ExchangeBuffer(
     val bk   = state(bucket)
     val seq  = bk.produced
     val page = ExchangePage.encode(task.pageKey(bucket, seq), b, latin1Strings)
-    synchronized {
-      bk.memory(seq) = page
-      order += ((bucket, seq))
-      inMemory += page.size
-      bk.produced = seq + 1
-      bk.rows += page.rows
-      bk.bytes += page.size
-      // Every reader may already be past it (a reader that finished early)
-      release(bk)
+    // A dropped attempt's producer may add pages until it sees the stop: they are not kept
+    val kept = synchronized {
+      if !discarded then
+        bk.memory(seq) = page
+        order += ((bucket, seq))
+        inMemory += page.size
+        workerMemory.add(page.size)
+        bk.produced = seq + 1
+        bk.rows += page.rows
+        bk.bytes += page.size
+        // Every reader may already be past it (a reader that finished early)
+        release(bk)
+      !discarded
     }
+    if !kept then
+      return
     if writeBehind then
       val loc = spool.write(page)
       synchronized {
@@ -137,6 +147,8 @@ final class ExchangeBuffer(
           dropFromMemory(bk, seq)
       }
     relieve()
+
+  end add
 
   /** Move pages out of memory if it stayed full long enough, or no bucket has readers yet */
   def relieve(): Unit =
@@ -148,7 +160,10 @@ final class ExchangeBuffer(
         val now = clock()
         if fullSince < 0 then
           fullSince = now
-        if spool == null || (now - fullSince < spillAfterMillis && hasReaders) then
+        // A worker over its share of memory spills at once
+        if spool == null ||
+          (now - fullSince < spillAfterMillis && hasReaders && !workerMemory.isOver)
+        then
           Nil
         else
           oldestBeyondLimit()
@@ -196,6 +211,7 @@ final class ExchangeBuffer(
     bk.memory.remove(seq) match
       case Some(p) =>
         inMemory -= p.size
+        workerMemory.add(-p.size)
         order -= ((bk.index, seq))
       case scala.None =>
 
@@ -213,6 +229,18 @@ final class ExchangeBuffer(
       val all = synchronized(order.toList)
       spillPages(all)
       spool.flush()
+
+  /**
+    * Forget every page held in memory, and any page added later (the attempt was dropped),
+    * returning their bytes
+    */
+  def discard(): Unit = synchronized {
+    discarded = true
+    workerMemory.add(-inMemory)
+    inMemory = 0L
+    state.foreach(_.memory.clear())
+    order.clear()
+  }
 
   /** The spool's index of every page, in (bucket, seq) order, with each bucket's statistics */
   def spoolIndex(attempt: Int): SpoolIndex = synchronized {

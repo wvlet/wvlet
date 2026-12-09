@@ -24,8 +24,11 @@ enum ExchangeDurability:
   /** Every page also written behind to the object store; an ack releases memory only */
   case Durable
 
-/** Where a spool holds a page: its segment (0 for a single file), byte offset, and length */
-final case class SpoolLocation(segment: Int, offset: Long, length: Int)
+/**
+  * Where a spool holds a page: its segment (0 for a single file), byte offset, and length, and for
+  * a [[TieredSpool]], the tier (0 otherwise)
+  */
+final case class SpoolLocation(segment: Int, offset: Long, length: Int, tier: Int = 0)
 
 /**
   * The spool of one producer attempt: its pages appended to one data file (or a series of segment

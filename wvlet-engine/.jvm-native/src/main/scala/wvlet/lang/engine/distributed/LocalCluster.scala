@@ -14,6 +14,8 @@
 package wvlet.lang.engine.distributed
 
 import wvlet.lang.engine.WvletEngine
+import wvlet.lang.engine.exec.SpillCompat
+import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.runtime.RuntimePlan
 import wvlet.lang.engine.vector.*
 
@@ -55,6 +57,14 @@ class LocalCluster(engine: WvletEngine, val options: ClusterOptions = ClusterOpt
 
   val coordinator = ClusterCoordinator(engine, options, transport)
 
+  // With distributed_exchange_spill, the workers' spools: a folder under the engine's spill folder
+  private val spoolRoot: Option[java.io.File] =
+    Option.when(engine.optimizer.isEnabled(Optimization.DistributedExchangeSpill)) {
+      val base = java.io.File(engine.spillDirectory.getOrElse(SpillCompat.defaultDirectory))
+      base.mkdirs()
+      java.nio.file.Files.createTempDirectory(base.toPath, "wvlet-exchange-").toFile
+    }
+
   private val workers =
     IndexedSeq.tabulate(options.workers) { i =>
       ClusterWorker(
@@ -62,7 +72,10 @@ class LocalCluster(engine: WvletEngine, val options: ClusterOptions = ClusterOpt
         engine.noAccelerator(),
         coordinator,
         transport,
-        options
+        options,
+        spoolRoot.map(java.io.File(_, s"w${i}")),
+        // Workers in one process share its memory
+        memoryShare = 1.0 / options.workers
       )
     }
 
@@ -101,8 +114,17 @@ class LocalCluster(engine: WvletEngine, val options: ClusterOptions = ClusterOpt
     .zipWithIndex
     .foreach((w, i) => w.onTaskStart = a => f(a.stage, a.task, a.attempt, i))
 
+  /** The page bytes each worker spilled to its spool */
+  def spilledBytes: Seq[Long] = workers.map(_.spilledBytes.get())
+
   def close(): Unit =
     coordinator.close()
     workers.foreach(_.close())
+    spoolRoot.foreach(LocalCluster.deleteTree)
 
 end LocalCluster
+
+object LocalCluster:
+  private def deleteTree(f: java.io.File): Unit =
+    Option(f.listFiles()).foreach(_.foreach(deleteTree))
+    f.delete()

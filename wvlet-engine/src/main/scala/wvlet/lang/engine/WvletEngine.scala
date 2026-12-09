@@ -355,14 +355,23 @@ class WvletEngine(
     else
       SpillCompat.defaultThresholdBytes
 
-  /** The memory context of a new query: counting nothing with `memory_accounting` off */
-  private[engine] def newQueryMemory(): MemoryContext =
+  /** The bytes a query holds before its operators spill */
+  private[engine] def querySpillThresholdBytes: Long = math.min(
+    queryMemoryLimit.getOrElse(memoryPool.queryLimitBytes),
+    spillThreshold.getOrElse(defaultSpillThreshold)
+  )
+
+  /**
+    * The memory context of a new query: counting nothing with `memory_accounting` off. A cluster
+    * worker's task passes its share of the threshold as `spillThresholdBytes`
+    */
+  private[engine] def newQueryMemory(spillThresholdBytes: Option[Long] = None): MemoryContext =
     if optimizer.isEnabled(Optimization.MemoryAccounting) then
       val limit = queryMemoryLimit.getOrElse(memoryPool.queryLimitBytes)
       memoryPool
         .newQuery(limit)
         .withSpill(
-          math.min(limit, spillThreshold.getOrElse(defaultSpillThreshold)),
+          spillThresholdBytes.getOrElse(querySpillThresholdBytes),
           spillDirectory.getOrElse(SpillCompat.defaultDirectory),
           latin1Strings = optimizer.isEnabled(Optimization.Latin1SpillStrings)
         )

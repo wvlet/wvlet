@@ -534,6 +534,9 @@ class EngineOptimizerToggleTest extends UniTest:
     // LocalClusterConformanceTest checks the rows with it on and off
     Optimization.DistributedJoinFilters ->
       "Only a distributed query's coordinator reads it, not the local plan",
+    // LocalClusterSpillTest runs queries with and without it
+    Optimization.DistributedExchangeSpill ->
+      "Only a distributed query's workers read it, not the local plan",
     // NestedLoopJoinTest checks the output batches with and without the flag
     Optimization.BoundNestedLoops ->
       "Changes the size of nested-loop joins' output batches, not the plan",

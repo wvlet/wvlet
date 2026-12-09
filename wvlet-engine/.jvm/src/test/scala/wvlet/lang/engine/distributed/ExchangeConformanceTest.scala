@@ -158,10 +158,23 @@ class ExchangeConformanceTest extends UniTest:
     class Attempt(val id: Int):
       var alive                = true
       val spool: ExchangeSpool =
-        if durability == ExchangeDurability.Durable then
-          ObjectStoreSpool(store, root, task, id)
-        else
-          LocalExchangeSpool(dir.getPath, task, id)
+        durability match
+          case ExchangeDurability.Durable =>
+            ObjectStoreSpool(store, root, task, id)
+          case ExchangeDurability.Local =>
+            LocalExchangeSpool(dir.getPath, task, id)
+          case ExchangeDurability.None =>
+            // Overflow pages cross tiers: one page on local disk, the rest in the object store
+            TieredSpool(
+              IndexedSeq(
+                SpoolTier(
+                  "disk",
+                  pageBytes.toLong,
+                  () => LocalExchangeSpool(dir.getPath, task, id)
+                ),
+                SpoolTier("store", Long.MaxValue, () => ObjectStoreSpool(store, root, task, id))
+              )
+            )
 
       val buffer = ExchangeBuffer(
         task,
