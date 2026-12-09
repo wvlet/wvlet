@@ -16,6 +16,7 @@ package wvlet.lang.engine
 import wvlet.lang.compiler.Context
 import wvlet.lang.engine.distributed.ClusterAccelerator
 import wvlet.lang.engine.distributed.ClusterOptions
+import wvlet.lang.engine.distributed.InputSize
 import wvlet.lang.engine.distributed.LocalCluster
 import wvlet.lang.engine.distributed.QueryCluster
 import wvlet.lang.engine.exec.TaskRunner
@@ -201,6 +202,23 @@ object ClusterBench extends LogSupport:
         c.record(name, v.label, r.schema, r.batches)
       (ms, cpuMs, heap.maxMb, rows)
     val rows = variants.map(v => once(v)._4)
+    // The pruned input the mode selector sizes (distributed_mode_selection), for calibrating it
+    val inputBytes =
+      try
+        InputSize
+          .of(
+            variants
+              .head
+              .engine
+              .noAccelerator()
+              .runtimePlan(wvlet.lang.compiler.codegen.GenSQL.expand(q, summon[Context]))
+          )
+          .bytes
+          .toDouble
+      catch
+        case e: Exception =>
+          warn(s"Failed to size the input of ${name}: ${e}")
+          -1.0
     // The peak is per query: sampled over the timed runs only
     variants.foreach(_.resetPeaks())
     val before = variants.map(_.cluster.map(_.counters).getOrElse(Nil))
@@ -219,15 +237,16 @@ object ClusterBench extends LogSupport:
       .map { (v, i) =>
         val t     = out(i).result()
         val after = v.cluster.map(_.counters).getOrElse(Nil)
-        val stats = after
-          .zip(before(i))
-          .map { case ((k, a), (_, b)) =>
-            // A peak is not a sum: keep the largest
-            if k.endsWith("peak_bytes") then
-              k -> a.toDouble
-            else
-              k -> (a - b).toDouble / runs
-          }
+        val stats =
+          after
+            .zip(before(i))
+            .map { case ((k, a), (_, b)) =>
+              // A peak is not a sum: keep the largest
+              if k.endsWith("peak_bytes") then
+                k -> a.toDouble
+              else
+                k -> (a - b).toDouble / runs
+            } :+ ("input_bytes" -> inputBytes)
         Timing(
           name,
           v.label,
