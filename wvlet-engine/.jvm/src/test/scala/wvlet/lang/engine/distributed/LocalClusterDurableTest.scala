@@ -1,0 +1,126 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.engine.distributed
+
+import wvlet.lang.compiler.*
+import wvlet.lang.compiler.codegen.GenSQL
+import wvlet.lang.engine.EngineTPCHBench
+import wvlet.lang.engine.WvletEngine
+import wvlet.lang.lstore.MemoryObjectStore
+import wvlet.uni.cloud.storage.ObjectUri
+import wvlet.uni.test.UniTest
+
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicReference
+import scala.jdk.CollectionConverters.*
+
+/**
+  * [[LocalCluster]] under `durable`: pages written behind to an object store, commits there, a lost
+  * worker's committed output read from the store, and every object deleted with its query
+  */
+class LocalClusterDurableTest extends UniTest:
+  private val compiler = Compiler(
+    CompilerOptions(sourceFolders = List("spec/tpch"), workEnv = WorkEnv("spec/tpch"))
+  )
+
+  private val root = ObjectUri("bucket", "exchange")
+
+  private def engine(): WvletEngine =
+    val e = WvletEngine(baseDir = "spec/tpch")
+    EngineTPCHBench
+      .tables
+      .foreach(t => e.catalog.registerParquet(t, s"spec/tpch/data/${t}.parquet"))
+    e
+
+  private def withQuery[A](name: String)(f: Context ?=> wvlet.lang.model.plan.Relation => A): A =
+    val unit      = compiler.localCompilationUnits.find(_.sourceFile.fileName == s"${name}.wv").get
+    given Context = compiler.compileSingleUnit(unit).context
+    f(EngineTPCHBench.queryOf(unit).get)
+
+  private def rows(e: WvletEngine, query: String): Seq[String] =
+    withQuery(query)(q =>
+      e.execute(GenSQL.expand(q, summon[Context])).toExternalRows().map(_.mkString("|")).sorted
+    )
+
+  private def options(store: MemoryObjectStore): ClusterOptions = ClusterOptions()
+    .withWorkers(2)
+    .withSlots(1)
+    .withBroadcastRows(0)
+    .withBroadcastBytes(0)
+    .withChunkRows(500)
+    .withPageRows(100)
+    .withHeartbeatMillis(20)
+    .withLeaseMillis(300)
+    .withDurability(ExchangeDurability.Durable)
+    .withExchangeStore(ExchangeStore(store, root).withSegmentBytes(4096))
+
+  private def objects(store: MemoryObjectStore): Seq[ObjectUri] = store
+    .list(root.copy(key = "exchange/"), recursive = true)
+    .filterNot(_.isDirectory)
+    .map(_.uri)
+
+  test("should need an exchange store for durable exchanges") {
+    intercept[IllegalArgumentException] {
+      LocalCluster(engine(), ClusterOptions().withDurability(ExchangeDurability.Durable))
+    }
+  }
+
+  test("should write pages behind to the store, commit there, and delete them after the query") {
+    val local   = rows(engine(), "q3")
+    val store   = MemoryObjectStore()
+    val e       = engine()
+    val cluster = LocalCluster(e, options(store))
+    try
+      val written = ConcurrentHashMap.newKeySet[String]()
+      store.afterWrite = (_, uri) => written.add(uri.key)
+      rows(e.withAccelerator(ClusterAccelerator(cluster)), "q3") shouldBe local
+      val keys = written.asScala.toSeq
+      keys.exists(_.endsWith("/_commit")) shouldBe true
+      keys.exists(_.endsWith("/index")) shouldBe true
+      keys.exists(_.contains("/seg-")) shouldBe true
+      objects(store) shouldBe Nil
+      cluster.stats.queryRetries.get() shouldBe 0L
+    finally
+      cluster.close()
+  }
+
+  test("should read a lost worker's committed output from the store instead of running it again") {
+    val local   = rows(engine(), "q3")
+    val store   = MemoryObjectStore()
+    val e       = engine()
+    val cluster = LocalCluster(e, options(store).withWorkers(3))
+    try
+      // Each worker runs one task at a time: the worker that starts its second task first has
+      // committed its first, and dies
+      val ran       = ConcurrentHashMap[Int, String]()
+      val starts    = ConcurrentHashMap[String, Integer]()
+      val committed = AtomicReference[String]()
+      cluster.setOnAttemptStart { (a, worker) =>
+        val task = s"${a.query}/${a.stage}/${a.task}"
+        starts.merge(task, 1, Integer.sum)
+        val first = ran.putIfAbsent(worker, task)
+        if first != null && committed.compareAndSet(null, first) then
+          cluster.killWorker(worker)
+      }
+      rows(e.withAccelerator(ClusterAccelerator(cluster)), "q3") shouldBe local
+      cluster.stats.lostWorkers.get() shouldBe 1L
+      cluster.stats.queryRetries.get() shouldBe 0L
+      // Read from the store, not run again
+      starts.get(committed.get()) shouldBe 1
+      objects(store) shouldBe Nil
+    finally
+      cluster.close()
+  }
+
+end LocalClusterDurableTest

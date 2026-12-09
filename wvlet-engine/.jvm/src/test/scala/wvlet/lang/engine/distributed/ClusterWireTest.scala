@@ -56,7 +56,8 @@ class ClusterWireTest extends UniTest:
     val locs = Seq(
       ProducerLocation.At(WorkerInfo("w1", "http://h:1"), 2),
       ProducerLocation.Wait,
-      ProducerLocation.Stopped("lost", retry = true)
+      ProducerLocation.Stopped("lost", retry = true),
+      ProducerLocation.Stored(65537)
     )
     locs.foreach(l => roundTrip(ClusterWire.writeLocation, ClusterWire.readLocation)(l) shouldBe l)
     val hb = HeartbeatReply(Set("q1", "q2"), known = false)

@@ -30,7 +30,11 @@ import scala.jdk.CollectionConverters.*
   * The output of one attempt on its worker: its [[ExchangeBuffer]], and fetches that wait for the
   * next page (the long poll of the pull protocol)
   */
-final class AttemptOutput(val buffer: ExchangeBuffer, val spool: Option[ExchangeSpool] = None):
+final class AttemptOutput(
+    val buffer: ExchangeBuffer,
+    val spool: Option[ExchangeSpool] = None,
+    durable: Boolean = false
+):
   private val monitor = Object()
 
   /** Whether the worker dropped this attempt (its spool is deleted) */
@@ -39,6 +43,14 @@ final class AttemptOutput(val buffer: ExchangeBuffer, val spool: Option[Exchange
 
   @volatile
   private var version = 0L
+
+  /**
+    * Delete the attempt's spool, unless it is `durable` output: that may be the task's committed
+    * output, which the coordinator deletes with its query
+    */
+  def deleteSpool(): Unit =
+    if !durable then
+      spool.foreach(_.delete())
 
   /** Pages were added, the producer finished, or it stopped */
   def signal(): Unit = monitor.synchronized {
@@ -83,7 +95,11 @@ end AttemptOutput
   * threshold (its fraction of the process, 1 for a worker process): a quarter, or
   * `options.exchangeMemoryBytes`, for the pages its buffers hold ([[exchangeMemory]]), and the rest
   * split over its slots as each task's spill threshold. Once the buffers hold more than their
-  * share, finished attempts' pages move to their spools under `spoolDir`, oldest attempt first.
+  * share, finished attempts' pages move to their spools under `spoolDir`, oldest attempt first, and
+  * past `options.localSpoolBytes` of an attempt to `options.exchangeStore`.
+  *
+  * Under `durable`, every page is written behind to `options.exchangeStore`, and the attempt
+  * commits there before it reports to the coordinator.
   */
 class ClusterWorker(
     val info: WorkerInfo,
@@ -206,7 +222,7 @@ class ClusterWorker(
       .asScala
       .foreach { o =>
         o.dropped = true
-        o.spool.foreach(_.delete())
+        o.deleteSpool()
         o.buffer.discard()
       }
     finished.synchronized(finished.clear())
@@ -310,26 +326,43 @@ class ClusterWorker(
     Option(outputs.remove(a)).foreach { o =>
       o.dropped = true
       o.signal()
-      o.spool.foreach(_.delete())
+      o.deleteSpool()
       o.buffer.discard()
     }
     earlyReaders.remove(a)
 
   private def run(lease: TaskLease): Unit =
-    val a = lease.attempt
-    // Pages that consumers don't take in time spill here, so the producer never waits
-    // Tiers in order; D6 adds the object store after local disk
-    val spool = spoolDir.map(d =>
-      TieredSpool(
-        IndexedSeq(
-          SpoolTier(
-            "local",
-            Long.MaxValue,
-            () => LocalExchangeSpool(d.getPath, a.producer, a.attempt)
-          )
-        )
+    val a       = lease.attempt
+    val durable = lease.durability == ExchangeDurability.Durable
+    if durable && options.exchangeStore.isEmpty then
+      throw wvlet
+        .lang
+        .api
+        .StatusCode
+        .NOT_IMPLEMENTED
+        .newException(s"Worker ${info.id} has no exchange store for durable task ${a}")
+    val objectTier = options
+      .exchangeStore
+      .map(st =>
+        SpoolTier("object", Long.MaxValue, () => st.spool(a.producer, a.attempt): ExchangeSpool)
       )
-    )
+    // Under `durable`, the object store every page is written behind to. Otherwise pages that
+    // consumers don't take in time spill to local disk, then the object store, so the producer
+    // never waits
+    val tiers =
+      if durable then
+        objectTier.toIndexedSeq
+      else
+        spoolDir
+          .toIndexedSeq
+          .flatMap(d =>
+            SpoolTier(
+              "local",
+              options.localSpoolBytes,
+              () => LocalExchangeSpool(d.getPath, a.producer, a.attempt)
+            ) +: objectTier.toIndexedSeq
+          )
+    val spool  = Option.when(tiers.nonEmpty)(TieredSpool(tiers))
     val buffer = ExchangeBuffer(
       a.producer,
       lease.output.buckets,
@@ -340,7 +373,7 @@ class ClusterWorker(
       workerMemory = exchangeMemory
     )
     lease.readers.foreach(_.zipWithIndex.foreach((r, b) => buffer.setReaders(b, r)))
-    val out = AttemptOutput(buffer, spool)
+    val out = AttemptOutput(buffer, spool, durable)
     val rt  = RunningTask(lease)
     running.put(a, rt)
     outputs.put(a, out)
@@ -364,7 +397,11 @@ class ClusterWorker(
         IndexedSeq.tabulate(lease.output.buckets)(b =>
           BucketStats(b, buffer.pages(b), buffer.rows(b), buffer.bytes(b))
         )
-      spool.foreach(sp => spilledBytes.addAndGet(sp.bytesWritten))
+      if durable then
+        // The marker may name another attempt: the coordinator reads it either way
+        buffer.commit(a.attempt, options.exchangeStore.get.markers)
+      else
+        spool.foreach(sp => spilledBytes.addAndGet(sp.bytesWritten))
       report(rt)(coordinator.complete(info.id, a, buckets, keys.flatMap(_.result)))
       if spills && exchangeMemory.limitBytes < Long.MaxValue then
         finished.synchronized {
@@ -446,7 +483,8 @@ class ClusterWorker(
             try helpLeaf()
             finally helped.addAndGet(System.nanoTime() - t0)
         ,
-        check = () => rt.check()
+        check = () => rt.check(),
+        store = options.exchangeStore
       ),
       stats.fetchNanos,
       helped

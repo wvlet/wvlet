@@ -17,6 +17,8 @@ import wvlet.lang.engine.EngineConformance
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
+import wvlet.lang.lstore.MemoryObjectStore
+import wvlet.uni.cloud.storage.ObjectUri
 import wvlet.uni.test.UniTest
 
 /**
@@ -27,7 +29,8 @@ import wvlet.uni.test.UniTest
   * 2000 rows to broadcast, waits for join inputs (so a hot probe bucket would split), and maps
   * buckets to tasks of 64 KB; TPC-DS maps buckets above aggregations to tasks of 256 KB. Shared
   * CTEs are computed once, and probe stages read only their builds' keys. TPC-H also runs with both
-  * re-planning toggles off, shared CTEs computed per reader, and no join filters
+  * re-planning toggles off, shared CTEs computed per reader, and no join filters. Both also run
+  * with `durable` exchanges in an in-memory object store
   */
 class LocalClusterConformanceTest extends UniTest:
 
@@ -78,6 +81,17 @@ class LocalClusterConformanceTest extends UniTest:
       .withMinTaskBytes(256L << 10)
   )
 
+  // Durable exchanges through an in-memory object store, with small segments
+  private def durable(o: ClusterOptions): ClusterOptions = o
+    .withDurability(ExchangeDurability.Durable)
+    .withExchangeStore(
+      ExchangeStore(MemoryObjectStore(), ObjectUri("bucket", "exchange")).withSegmentBytes(64 << 10)
+    )
+
+  private val tpchDurableCluster = LocalCluster(WvletEngine(), durable(tpchCluster.options))
+
+  private val tpcdsDurableCluster = LocalCluster(WvletEngine(), durable(tpcdsCluster.options))
+
   private val suites = Seq(
     "tpch" ->
       EngineConformance.tpch(
@@ -92,7 +106,18 @@ class LocalClusterConformanceTest extends UniTest:
         accelerator = Some(ClusterAccelerator(staticCluster))
       ),
     "tpcds" ->
-      EngineConformance.tpcds("spec/tpcds", accelerator = Some(ClusterAccelerator(tpcdsCluster)))
+      EngineConformance.tpcds("spec/tpcds", accelerator = Some(ClusterAccelerator(tpcdsCluster))),
+    "tpch-durable" ->
+      EngineConformance.tpch(
+        OptimizerOptions(),
+        declaredKeys = true,
+        accelerator = Some(ClusterAccelerator(tpchDurableCluster))
+      ),
+    "tpcds-durable" ->
+      EngineConformance.tpcds(
+        "spec/tpcds",
+        accelerator = Some(ClusterAccelerator(tpcdsDurableCluster))
+      )
   )
 
   override def afterAll: Unit =
@@ -100,6 +125,8 @@ class LocalClusterConformanceTest extends UniTest:
     tpchCluster.close()
     staticCluster.close()
     tpcdsCluster.close()
+    tpchDurableCluster.close()
+    tpcdsDurableCluster.close()
 
   for
     (label, c) <- suites

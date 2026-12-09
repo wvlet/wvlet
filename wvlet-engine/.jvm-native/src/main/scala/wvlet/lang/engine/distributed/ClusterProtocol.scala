@@ -59,6 +59,12 @@ enum ProducerLocation:
   /** From `attempt` on `worker` */
   case At(worker: WorkerInfo, attempt: Int)
 
+  /**
+    * Committed `attempt`, read from the exchange store: under `durable`, once the attempt's worker
+    * is gone
+    */
+  case Stored(attempt: Int)
+
   /** No live attempt yet (it is queued, or runs again after a lost worker): ask again */
   case Wait
 
@@ -131,7 +137,7 @@ final class TaskStopped extends Exception("stopped", null, false, false)
   * the attempt [[CoordinatorApi.locate]] names now. An attempt that answers
   * [[FetchResult.UnknownAttempt]] (its worker died) is avoided until the coordinator names another.
   * While a task has no live attempt, `help` may run other work and says whether it did; `check`
-  * throws when the consumer must stop.
+  * throws when the consumer must stop. A [[ProducerLocation.Stored]] attempt is read from `store`.
   */
 final class LocatingProducers(
     api: CoordinatorApi,
@@ -139,19 +145,22 @@ final class LocatingProducers(
     consumer: String,
     waitMillis: Long,
     help: () => Boolean,
-    check: () => Unit
+    check: () => Unit,
+    store: Option[ExchangeStore] = None
 ) extends ExchangeProducers:
   private val avoid = java.util.concurrent.ConcurrentHashMap[ProducerTask, Integer]()
 
   def fetcher(task: ProducerTask): PageFetcher =
-    var loc: ProducerLocation.At = null
-    var wait                     = 0L
+    var loc: ProducerLocation = null
+    var wait                  = 0L
     while loc == null do
       check()
       val lost = Option(avoid.get(task)).fold(0)(_.intValue)
       api.locate(task, lost, wait) match
         case at: ProducerLocation.At =>
           loc = at
+        case s: ProducerLocation.Stored =>
+          loc = s
         case ProducerLocation.Wait =>
           wait =
             if help() then
@@ -161,8 +170,27 @@ final class LocatingProducers(
         case _: ProducerLocation.Stopped =>
           check()
           throw TaskStopped()
-    val at = loc
-    val f  = transport.fetcher(at.worker, task, at.attempt, consumer)
+    loc match
+      case ProducerLocation.Stored(attempt) =>
+        store
+          .getOrElse(
+            throw wvlet
+              .lang
+              .api
+              .StatusCode
+              .NOT_IMPLEMENTED
+              .newException(s"Reading ${task} from the exchange store, which this process lacks")
+          )
+          .fetcher(task, attempt)
+      case at: ProducerLocation.At =>
+        live(task, at)
+      case other =>
+        throw IllegalStateException(s"Located ${task} at ${other}")
+
+  end fetcher
+
+  private def live(task: ProducerTask, at: ProducerLocation.At): PageFetcher =
+    val f = transport.fetcher(at.worker, task, at.attempt, consumer)
     new PageFetcher:
       def fetch(bucket: Int, token: Long, maxBytes: Long): FetchResult =
         f.fetch(bucket, token, maxBytes) match
@@ -176,7 +204,5 @@ final class LocatingProducers(
         f.fetchStarts(buckets, maxBytes)
 
       override def done(): Unit = f.done()
-
-  end fetcher
 
 end LocatingProducers
