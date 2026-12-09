@@ -1681,6 +1681,15 @@ enum Optimization(val name: String):
     */
   case DistributedSharedStages extends Optimization("distributed_shared_stages")
 
+  /**
+    * In a distributed query, a partitioned join that drops unmatched probe rows, whose probe stage
+    * reads scans and whose build is estimated small, holds the probe stage until the build commits;
+    * the probe stage then reads only rows whose integer or date key is in the build keys' range, or
+    * among them when few, and skips row groups outside the range
+    * ([[wvlet.lang.engine.distributed.JoinFilters]])
+    */
+  case DistributedJoinFilters extends Optimization("distributed_join_filters")
+
 end Optimization
 
 object Optimization:

@@ -27,7 +27,7 @@ import java.io.DataOutputStream
   * of another build is rejected, as fragments are.
   */
 object ClusterWire:
-  final val Version: Int = 1
+  final val Version: Int = 2
 
   /** Write a message with `f` */
   def write(f: DataOutputStream => Unit): Array[Byte] =
@@ -138,6 +138,7 @@ object ClusterWire:
     out.writeByte(l.durability.ordinal)
     out.writeInt(l.pageRows)
     out.writeInt(l.chunkRows.getOrElse(-1))
+    out.writeInt(l.keyColumn.getOrElse(-1))
 
   def readLease(in: DataInputStream): TaskLease =
     val attempt  = readAttempt(in)
@@ -163,6 +164,7 @@ object ClusterWire:
       readers,
       ExchangeDurability.fromOrdinal(in.readByte()),
       in.readInt(),
+      Some(in.readInt()).filter(_ >= 0),
       Some(in.readInt()).filter(_ >= 0)
     )
 
@@ -179,6 +181,23 @@ object ClusterWire:
     IndexedSeq.fill(in.readInt())(
       BucketStats(in.readInt(), in.readLong(), in.readLong(), in.readLong())
     )
+
+  def writeKeys(out: DataOutputStream, keys: Option[KeyStats]): Unit =
+    out.writeBoolean(keys.nonEmpty)
+    keys.foreach { k =>
+      out.writeLong(k.min)
+      out.writeLong(k.max)
+      out.writeInt(k.keys.fold(-1)(_.size))
+      k.keys.foreach(_.foreach(out.writeLong))
+    }
+
+  def readKeys(in: DataInputStream): Option[KeyStats] =
+    Option.when(in.readBoolean()) {
+      val min = in.readLong()
+      val max = in.readLong()
+      val n   = in.readInt()
+      KeyStats(min, max, Option.when(n >= 0)(IndexedSeq.fill(n)(in.readLong())))
+    }
 
   def writeLocation(out: DataOutputStream, l: ProducerLocation): Unit =
     l match

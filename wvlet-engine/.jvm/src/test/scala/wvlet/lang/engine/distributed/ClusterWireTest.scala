@@ -47,6 +47,9 @@ class ClusterWireTest extends UniTest:
     // A consumer stage waiting at a re-planning barrier: the readers come later
     roundTrip(ClusterWire.writeLease, ClusterWire.readLease)(l.copy(readers = None))
       .readers shouldBe None
+    // A join filter's build reports the keys of an output column
+    roundTrip(ClusterWire.writeLease, ClusterWire.readLease)(l.copy(keyColumn = Some(2)))
+      .keyColumn shouldBe Some(2)
   }
 
   test("should send locations, heartbeats, statistics, and errors") {
@@ -70,6 +73,8 @@ class ClusterWireTest extends UniTest:
       withReaders
     val stats = IndexedSeq(BucketStats(0, 1, 2, 3), BucketStats(1, 4, 5, 6))
     roundTrip(ClusterWire.writeStats, ClusterWire.readStats)(stats) shouldBe stats
+    Seq(None, Some(KeyStats(1, 9, Some(IndexedSeq(1L, 5L, 9L)))), Some(KeyStats(-3, 7, None)))
+      .foreach(k => roundTrip(ClusterWire.writeKeys, ClusterWire.readKeys)(k) shouldBe k)
     val e =
       roundTrip(ClusterWire.writeError, ClusterWire.readError)(
         StatusCode.SYNTAX_ERROR.newException("too big")

@@ -35,6 +35,8 @@ final case class WorkerInfo(id: String, address: String)
   *     barrier), and the readers come later in a heartbeat reply
   *   - `pageRows` and `chunkRows`: page and scan-chunk sizes, fixed per query so that every attempt
   *     makes the same pages
+  *   - `keyColumn`: the output column whose [[KeyStats]] the attempt reports when it completes (a
+  *     join filter's build)
   */
 final case class TaskLease(
     attempt: AttemptId,
@@ -46,7 +48,8 @@ final case class TaskLease(
     readers: Option[IndexedSeq[Set[String]]],
     durability: ExchangeDurability,
     pageRows: Int,
-    chunkRows: Option[Int]
+    chunkRows: Option[Int],
+    keyColumn: Option[Int] = None
 ):
   /** The consumer id this attempt's task reads its inputs as */
   def consumer: String = ClusterCoordinator.consumerId(attempt.stage, attempt.task)
@@ -97,10 +100,15 @@ trait CoordinatorApi:
   def locate(task: ProducerTask, avoid: Int, waitMillis: Long): ProducerLocation
 
   /**
-    * The attempt finished with `stats` per output bucket; the first attempt of a task to complete
-    * commits
+    * The attempt finished with `stats` per output bucket, and the keys of its lease's `keyColumn`;
+    * the first attempt of a task to complete commits
     */
-  def complete(worker: String, attempt: AttemptId, stats: IndexedSeq[BucketStats]): Unit
+  def complete(
+      worker: String,
+      attempt: AttemptId,
+      stats: IndexedSeq[BucketStats],
+      keys: Option[KeyStats]
+  ): Unit
 
   /** The attempt failed with `error`; with `retry`, the query runs again */
   def fail(worker: String, attempt: AttemptId, error: Throwable, retry: Boolean): Unit

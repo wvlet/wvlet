@@ -280,7 +280,8 @@ class ClusterWorker(
       val start = System.nanoTime()
       val plan  = TaskBinder.bind(FragmentCodec.decode(lease.fragment, lease.locals), slice(rt))
       stats.fragmentDecodeNanos.addAndGet(System.nanoTime() - start)
-      runPlan(rt, out, plan)
+      val keys = lease.keyColumn.map(KeyStatsCollector(_))
+      runPlan(rt, out, plan, keys)
       rt.check()
       out.signal()
       val buckets =
@@ -288,7 +289,7 @@ class ClusterWorker(
           BucketStats(b, buffer.pages(b), buffer.rows(b), buffer.bytes(b))
         )
       spool.foreach(sp => spilledBytes.addAndGet(sp.bytesWritten))
-      report(rt)(coordinator.complete(info.id, a, buckets))
+      report(rt)(coordinator.complete(info.id, a, buckets, keys.flatMap(_.result)))
     catch
       case _: TaskStopped =>
         ()
@@ -356,37 +357,42 @@ class ClusterWorker(
 
   end slice
 
-  private def runPlan(rt: RunningTask, out: AttemptOutput, plan: RuntimePlan): Unit = engine
-    .asQuery {
-      QueryToken.asQuery { token =>
-        val memory = engine.newQueryMemory()
-        try
-          MemoryContext.withCurrent(memory) {
-            val op = engine.fragmentOperator(plan, runner)
-            try
-              val sink = ExchangeSink(op.schema, rt.lease.output, out.buffer, rt.lease.pageRows)
-              var b    = op.next()
-              while b != null do
-                rt.check()
-                val t0 = System.nanoTime()
-                sink.add(b)
-                stats.sinkNanos.addAndGet(System.nanoTime() - t0)
-                out.signal()
-                b = op.next()
+  private def runPlan(
+      rt: RunningTask,
+      out: AttemptOutput,
+      plan: RuntimePlan,
+      keys: Option[KeyStatsCollector]
+  ): Unit = engine.asQuery {
+    QueryToken.asQuery { token =>
+      val memory = engine.newQueryMemory()
+      try
+        MemoryContext.withCurrent(memory) {
+          val op = engine.fragmentOperator(plan, runner)
+          try
+            val sink = ExchangeSink(op.schema, rt.lease.output, out.buffer, rt.lease.pageRows)
+            var b    = op.next()
+            while b != null do
+              rt.check()
+              keys.foreach(_.add(b))
               val t0 = System.nanoTime()
-              sink.finish()
+              sink.add(b)
               stats.sinkNanos.addAndGet(System.nanoTime() - t0)
-            catch
-              case e: Throwable =>
-                token.abandon()
-                memory.abandon()
-                throw e
-            finally
-              QueryToken.closing(token)(op.close())
-          }
-        finally memory.close()
-      }
+              out.signal()
+              b = op.next()
+            val t0 = System.nanoTime()
+            sink.finish()
+            stats.sinkNanos.addAndGet(System.nanoTime() - t0)
+          catch
+            case e: Throwable =>
+              token.abandon()
+              memory.abandon()
+              throw e
+          finally
+            QueryToken.closing(token)(op.close())
+        }
+      finally memory.close()
     }
+  }
 
 end ClusterWorker
 
