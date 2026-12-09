@@ -73,9 +73,7 @@ trait ExchangeProducers:
   * ready yet.
   *
   * Starting a producer task's streams, the reader asks for the first pages of all of them at once
-  * ([[PageFetcher.fetchStarts]]), so that a consumer of many small buckets pays one round trip per
-  * producer task rather than one per stream. Each answer is the one a fetch from token 0 gives, so
-  * the accept rule treats it alike.
+  * ([[PageFetcher.fetchStarts]]); each answer is the one a fetch from token 0 gives.
   */
 final class ExchangeReader(
     schema: Schema,
@@ -164,7 +162,7 @@ final class ExchangeReader(
       readStarts(task)
     val answer =
       starts.remove(current) match
-        case Some(p) if next == 0 =>
+        case Some(p) =>
           p
         case _ =>
           fetcher.fetch(bucket, next, maxBytes)
@@ -199,7 +197,10 @@ final class ExchangeReader(
     startsUpTo = current + 1
     if end - current > 1 then
       val answers = fetcher.fetchStarts(streams.slice(current, end).map(_._2), maxBytes)
-      var useful  = false
+      // A fetcher that reads one bucket per call: no more asking for this task
+      if answers.isEmpty then
+        startsUpTo = end
+      var useful = false
       answers
         .zipWithIndex
         .foreach {

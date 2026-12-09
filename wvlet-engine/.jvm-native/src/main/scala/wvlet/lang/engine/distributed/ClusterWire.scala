@@ -80,12 +80,11 @@ object ClusterWire:
 
   def readWorker(in: DataInputStream): WorkerInfo = WorkerInfo(in.readUTF(), in.readUTF())
 
-  private def writeInts(out: DataOutputStream, xs: Seq[Int]): Unit =
+  def writeInts(out: DataOutputStream, xs: Seq[Int]): Unit =
     out.writeInt(xs.size)
     xs.foreach(out.writeInt)
 
-  private def readInts(in: DataInputStream): IndexedSeq[Int] =
-    IndexedSeq.fill(in.readInt())(in.readInt())
+  def readInts(in: DataInputStream): IndexedSeq[Int] = IndexedSeq.fill(in.readInt())(in.readInt())
 
   def writePartitioning(out: DataOutputStream, p: ExchangePartitioning): Unit =
     p match

@@ -341,7 +341,7 @@ final class WorkerServer(
           .get("maxBytes")
           .map(_.toLong)
           .getOrElse(ExchangeReader.DefaultFetchBytes)
-        val buckets = ClusterWire.read(body)(in => IndexedSeq.fill(in.readInt())(in.readInt()))
+        val buckets = ClusterWire.read(body)(ClusterWire.readInts)
         val answers =
           outputs(AttemptId(q, s.toInt, t.toInt, a.toInt)) match
             case Right(out) =>
@@ -399,10 +399,7 @@ final class HttpPageTransport(token: String, waitMillis: Long)
           val bytes = client.send(
             "POST",
             URI(s"${base}/starts?consumer=${encode(consumer)}&maxBytes=${maxBytes}"),
-            ClusterWire.write { out =>
-              out.writeInt(buckets.size)
-              buckets.foreach(out.writeInt)
-            },
+            ClusterWire.write(ClusterWire.writeInts(_, buckets)),
             30_000
           )
           ClusterWire.read(bytes)(in => IndexedSeq.fill(in.readInt())(ClusterWire.readFetch(in)))
