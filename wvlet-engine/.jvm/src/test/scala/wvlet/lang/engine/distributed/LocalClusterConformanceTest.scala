@@ -26,8 +26,8 @@ import wvlet.uni.test.UniTest
   * broadcast and scans sliced by row group. Re-planning is on: TPC-H switches builds of at most
   * 2000 rows to broadcast, waits for join inputs (so a hot probe bucket would split), and maps
   * buckets to tasks of 64 KB; TPC-DS maps buckets above aggregations to tasks of 256 KB. Shared
-  * CTEs are computed once. TPC-H also runs with both re-planning toggles off and shared CTEs
-  * computed per reader
+  * CTEs are computed once, and probe stages read only their builds' keys. TPC-H also runs with both
+  * re-planning toggles off, shared CTEs computed per reader, and no join filters
   */
 class LocalClusterConformanceTest extends UniTest:
 
@@ -44,6 +44,7 @@ class LocalClusterConformanceTest extends UniTest:
       .withAdaptiveBroadcastRows(2000)
       .withWaitForJoinInputs(true)
       .withMinTaskBytes(64L << 10)
+      .withJoinFilters(true)
   )
 
   private val staticEngine = WvletEngine(optimizer =
@@ -51,11 +52,13 @@ class LocalClusterConformanceTest extends UniTest:
       .withDisabled(Optimization.DistributedAdaptiveBroadcast)
       .withDisabled(Optimization.DistributedAdaptiveBuckets)
       .withDisabled(Optimization.DistributedSharedStages)
+      .withDisabled(Optimization.DistributedJoinFilters)
   )
 
   private val staticCluster = LocalCluster(
     staticEngine,
     ClusterOptions()
+      .withJoinFilters(true)
       .withWorkers(2)
       .withTasks(3)
       .withBuckets(4)
@@ -139,6 +142,12 @@ class LocalClusterConformanceTest extends UniTest:
     on.forall(_.bucketReplans.get() > 0L) shouldBe true
     staticCluster.stats.broadcastSwitches.get() shouldBe 0L
     staticCluster.stats.bucketReplans.get() shouldBe 0L
+  }
+
+  test("should filter probe stages by their builds' keys with distributed_join_filters") {
+    debug(s"tpch: ${tpchCluster.stats.joinFilters.get()} join filters")
+    tpchCluster.stats.joinFilters.get() > 0L shouldBe true
+    staticCluster.stats.joinFilters.get() shouldBe 0L
   }
 
 end LocalClusterConformanceTest

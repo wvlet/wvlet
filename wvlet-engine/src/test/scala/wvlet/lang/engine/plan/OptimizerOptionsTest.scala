@@ -248,7 +248,8 @@ class OptimizerOptionsTest extends UniTest:
         "distributed_adaptive_buckets",
         "distributed_exchange_column_pruning",
         "distributed_filtered_broadcast",
-        "distributed_shared_stages"
+        "distributed_shared_stages",
+        "distributed_join_filters"
       )
   }
 
