@@ -135,6 +135,11 @@ class WvletBuildCommandTest extends UniTest:
         |  where name = 'a'
         |  select id
         |}
+        |
+        |model inc_marts_ids with { materialized: 'incremental', schema: 'marts' } = {
+        |  from inc_ids
+        |  where id > 1
+        |}
         |""".stripMargin
     )
     val workEnv = WorkEnv(dir.toString)
@@ -162,6 +167,8 @@ class WvletBuildCommandTest extends UniTest:
 
     build(Nil) shouldBe Some("full (first build)")
     build(List("inc_counts")) shouldBe Some("no data")
+    // A source in another schema's database, written and confirmed by the last build
+    build(List("inc_marts_ids"), model = "inc_marts_ids") shouldBe Some("no data")
     build(Nil) shouldBe Some("full (inc_src changed, aggregation has no delta rule)")
     // A linear model applies the rows appended to its source
     WvletMain.main(
@@ -171,11 +178,13 @@ class WvletBuildCommandTest extends UniTest:
       )
     )
     build(List("inc_ids"), model = "inc_ids") shouldBe Some("incremental (1 change)")
+    build(List("inc_marts_ids"), model = "inc_marts_ids") shouldBe Some("incremental (1 change)")
     build(List("inc_counts"), fullRefresh = true) shouldBe Some("full (--full-refresh)")
     WvletMain.main(s"build --full-refresh -s inc_counts -w ${dir}")
     WvletMain.main(s"build --dry-run -s inc_counts -w ${dir}")
     // SQL engines have no change feed
-    build(Nil, target = Some("duckdb")) shouldBe Some("full (no change feed on duckdb)")
+    build(List("inc_src", "inc_counts"), target = Some("duckdb")) shouldBe
+      Some("full (no change feed on duckdb)")
   }
 
   test("report an unknown model in a selection") {

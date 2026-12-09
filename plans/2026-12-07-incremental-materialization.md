@@ -78,6 +78,7 @@ Lane: **Standard**, approved by the user on 2026-12-07. It adds model syntax and
 
 - After a build, the model's table equals its defining query evaluated at the source versions recorded with it. These are Snowflake's delayed view semantics. Incremental refresh is an optimization only, and any case it can't handle becomes a full rebuild of the same result.
 - Sources in the model's own L-Store database are read at the build transaction's base version, so models built together are consistent with each other, as the Dataflow Revisited paper and Dynamic Tables require. A source in another database or connector makes the model `full`.
+  - Revised on 2026-12-08: a source in another L-Store database under the build's storage root (another schema with `lstoreSchemas`) is followed too, read at that database's own build base and recorded with it. See `design/incremental.md`.
 - Refresh state is stored as table properties of the model's table, staged in the build's transaction:
   - each external source's table id and the transaction's read base, which is not the commit version, because appends to sources may commit during the build;
   - a "same commit" marker for upstream models built in the same build;

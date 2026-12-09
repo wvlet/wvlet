@@ -6,6 +6,7 @@ import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.pipeline.IncrementalState
+import wvlet.lang.engine.catalog.lstore.LogWarehouse
 import wvlet.lang.runner.FlowExecutionResult
 import wvlet.lang.runner.ModelBuildPlan
 import wvlet.lang.runner.ModelBuilder
@@ -186,21 +187,6 @@ class IncrementalBuildTest extends UniTest:
     actionOf(build(dir), "inc_names") shouldBe Some("incremental (0 changes)")
   }
 
-  test("rebuild a model reading a source in another database every time") {
-    val dir = project("""model inc_marts_src with { materialized: 'table', schema: 'marts' } = {
-        |  from [[1, 'a']] as t(id, name)
-        |}
-        |
-        |model inc_marts_names with { materialized: 'incremental' } = {
-        |  from marts.inc_marts_src
-        |  select name
-        |}
-        |""".stripMargin)
-    build(dir)
-    actionOf(build(dir, List("inc_marts_names")), "inc_marts_names") shouldBe
-      Some("full (marts.inc_marts_src is in another database)")
-  }
-
   test("rebuild a model calling a function whose result changes between builds") {
     val dir = project("""model inc_now with { materialized: 'incremental' } = {
         |  from [[1]] as t(id)
@@ -244,15 +230,16 @@ class IncrementalBuildTest extends UniTest:
     Console.withOut(out)(WvletCli.launcher.execute(args.toArray))
     out.toString
 
-  // Runs statements on the build's L-Store database of schema main, imported as d
-  private def runOn(dir: String, statements: String): String = runCli(
+  // Runs statements on the build's L-Store database of `schema`, imported as d
+  private def runOn(dir: String, statements: String, schema: String = "main"): String = runCli(
     "run",
-    s"import '${dir}/target/lstore/main' as d\n${statements}"
+    s"import '${dir}/target/lstore/${schema}' as d\n${statements}"
   )
 
-  private def idsOf(dir: String, table: String): String = runOn(
+  private def idsOf(dir: String, table: String, schema: String = "main"): String = runOn(
     dir,
-    s"from d.main.${table}\nselect array_sort(array_agg(id)) as ids"
+    s"from d.main.${table}\nselect array_sort(array_agg(id)) as ids",
+    schema
   )
 
   private val linearModels =
@@ -332,6 +319,98 @@ class IncrementalBuildTest extends UniTest:
       .dryRunActions(profile, workEnv, fullRefresh = false)
       .map((k, v) => k -> v.describe) shouldBe
       Map("inc_a" -> "incremental", "inc_a_ids" -> "incremental")
+  }
+
+  test("follow a source in another schema's database like one in the model's own") {
+    val dir = project("""model x_events with { materialized: 'table', schema: 'marts' } = {
+        |  from [[1, 'a'], [2, 'b'], [3, 'a']] as t(id, kind)
+        |}
+        |
+        |model x_a with { materialized: 'incremental' } = {
+        |  from marts.x_events
+        |  where kind = 'a'
+        |  select id, kind
+        |}
+        |""".stripMargin)
+    build(dir)
+    val models = List("x_a")
+    // A table model's write records no refresh state that would confirm its commit in marts
+    actionOf(build(dir, models), "x_a") shouldBe
+      Some("full (the last build's write to marts.x_events is unconfirmed)")
+    actionOf(build(dir, models), "x_a") shouldBe Some("no data")
+    runOn(dir, "from [[4, 'b'], [5, 'a']] as t(id, kind)\nappend to d.main.x_events", "marts")
+    actionOf(build(dir, models), "x_a") shouldBe Some("incremental (1 change)")
+    idsOf(dir, "x_a") shouldContain "[1, 3, 5]"
+    runOn(dir, "from d.main.x_events\nwhere id = 1\ndelete", "marts")
+    actionOf(build(dir, models), "x_a") shouldBe Some("incremental (1 change)")
+    actionOf(build(dir, models), "x_a") shouldBe Some("no data")
+    build(dir, models, fullRefresh = true)
+    idsOf(dir, "x_a") shouldContain "[3, 5]"
+    // The whole build rebuilds the table model in marts first
+    actionOf(build(dir), "x_a") shouldBe Some("full (marts.x_events was rebuilt)")
+  }
+
+  private val crossSchemaChain =
+    """model y_events with { materialized: 'table' } = {
+      |  from [[1, 'a'], [2, 'b'], [3, 'a']] as t(id, kind)
+      |}
+      |
+      |model y_a with { materialized: 'incremental', schema: 'marts' } = {
+      |  from main.y_events
+      |  where kind = 'a'
+      |  select id, kind
+      |}
+      |
+      |model y_ids with { materialized: 'incremental' } = {
+      |  from marts.y_a
+      |  select id
+      |}
+      |""".stripMargin
+
+  test("pass the change of an upstream in another schema, then skip both while unchanged") {
+    val dir = project(crossSchemaChain)
+    build(dir)
+    val models = List("y_a", "y_ids")
+    // y_ids read marts.y_a as the same build wrote it, confirmed by y_a's state at that commit
+    val skipped = build(dir, models)
+    actionOf(skipped, "y_a") shouldBe
+      Some("full (the last build's write to main.y_events is unconfirmed)")
+    actionOf(skipped, "y_ids") shouldBe Some("full (marts.y_a was rebuilt)")
+    val unchanged = build(dir, models)
+    actionOf(unchanged, "y_a") shouldBe Some("no data")
+    actionOf(unchanged, "y_ids") shouldBe Some("no data")
+    runOn(dir, "from [[5, 'a']] as t(id, kind)\nappend to d.main.y_events")
+    val appended = build(dir, models)
+    actionOf(appended, "y_a") shouldBe Some("incremental (1 change)")
+    actionOf(appended, "y_ids") shouldBe Some("incremental (1 change)")
+    idsOf(dir, "y_ids") shouldContain "[1, 3, 5]"
+    val again = build(dir, models)
+    actionOf(again, "y_a") shouldBe Some("no data")
+    actionOf(again, "y_ids") shouldBe Some("no data")
+  }
+
+  test("rebuild a model whose source in another database didn't commit as its build recorded") {
+    val dir = project(crossSchemaChain)
+    build(dir)
+    // Another commit to marts.y_a, as if it landed at the version the last build recorded for its
+    // own write: the recorded state matches the table, but y_ids never read the appended row
+    runOn(dir, "from [[7, 'a']] as t(id, kind)\nappend to d.main.y_a", "marts")
+    val marts    = LogWarehouse(s"${dir}/target/lstore/marts")
+    val key      = "main.y_a"
+    val upstream = marts.tableState(key).get
+    val main     = LogWarehouse(s"${dir}/target/lstore/main")
+    val state    = IncrementalState.fromProperties(main.tableState("main.y_ids").get.properties).get
+    val forged   = state.copy(sources =
+      state
+        .sources
+        .map(s =>
+          s.copy(lastFileChange = upstream.lastFileChange, base = Some(upstream.lastFileChange - 1))
+        )
+    )
+    main.setProperties("main.y_ids", forged.properties)
+    actionOf(build(dir, List("y_ids")), "y_ids") shouldBe
+      Some("full (the last build's write to marts.y_a is unconfirmed)")
+    idsOf(dir, "y_ids") shouldContain "[1, 3, 7]"
   }
 
 end IncrementalBuildTest

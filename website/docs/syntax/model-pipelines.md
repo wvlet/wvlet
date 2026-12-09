@@ -96,12 +96,12 @@ model paid_orders with { materialized: 'incremental' } = {
 
 When rows are appended to `orders`, the build runs the query over the new rows only and appends the result. When rows are deleted or updated, it deletes the same number of matching copies from the model's table, comparing whole rows. Compacting a source's files changes nothing. An incremental model reading another incremental model built in the same build receives that model's changes directly. The result is always the same as a full rebuild.
 
-Joins, aggregations, `distinct`, window functions, subqueries, `order by`, and `limit` still rebuild the model when a source changes, with the reason shown, for example `full (orders changed, aggregation has no delta rule)`. A model also rebuilds when an upstream `table` model was rebuilt in the same build, when more than half of its sources' data changed, and when its last build is older than the sources' version retention (7 days by default).
+Joins, aggregations, `distinct`, window functions, subqueries, `order by`, and `limit` still rebuild the model when a source changes, with the reason shown, for example `full (orders changed, aggregation has no delta rule)`. A model also rebuilds when an upstream `table` model was rebuilt in the same build, when more than half of its sources' data changed, and when its last build is older than the sources' version retention (7 days by default). After a build that rebuilt a `table` model of another schema, a model reading it rebuilds once more when you build it alone (`full (the last build's write to <table> is unconfirmed)`), because the two schemas commit separately.
 
 Some models are rebuilt on every build, with the reason shown:
 
 - Models built on Iceberg tables, in-memory tables, or a SQL engine such as DuckDB or Trino (`no change feed on <target>`): skipping needs the change history of [L-Store](../engines/wvlet-engine-lstore.md), the default storage of builds.
-- Models reading a table outside the model's own L-Store database, such as a table of another schema, or reading a file.
+- Models reading a file, or a table outside the build's storage, such as a database added with `import database` or a table of another connector. Tables of other schemas are followed like the model's own: each schema is a separate L-Store database under `target/lstore`.
 - Models calling a function whose result changes between builds, such as `current_date` or `random()`.
 
 A model whose table was written outside its builds, for example by `append to`, is rebuilt with `full (table changed since its build)`. `wvlet build --full-refresh` rebuilds every selected incremental model anyway. `wvlet build --dry-run` prints each incremental model's action next to its SQL. A failed build commits nothing, so every model keeps its previous data and state, and running `wvlet build` again is always safe.

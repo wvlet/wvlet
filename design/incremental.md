@@ -23,7 +23,8 @@ The rules are DBSP's Z-set algebra, modeled in [`formal/WvletFormal/Incremental/
 ## Change source
 
 - A source's change is the file diff of its L-Store table (`LogWarehouse.fileChanges`) from the version the model last read to the version this build reads: rows of retired files are deletes, rows of added files inserts. `RewriteFiles` (compaction) retires and adds files of the same rows, which cancel, so it is never skipped. No format change or row ids are needed.
-- The model last read an external source at the recorded `base`, and a source the same build wrote at `base + 1` (the table check guarantees that commit landed there).
+- The model last read an external source at the recorded `base` of the source's database, and a source the same build wrote at that `base + 1` (the table check, or for another database the commit check below, guarantees that commit landed there).
+- A source in another L-Store database under the build's storage root (another schema with `lstoreSchemas`) is followed the same way, in its own database: the file diff, the version check, and the cost rule's bytes all use that database, and its own `retention.days` applies. A build reads each database at its own build base plus the build's staged writes, so every model of one build reads a database at the same version, but databases aren't a consistent cut, and each model records the versions it read.
 - An upstream incremental model refreshed earlier in the same build passes its applied change (`BuildChange.Applied`) instead of a reread, when the downstream last read the upstream as it was before this build's write; otherwise the downstream takes the file diff, staged files included.
 - These give `full (<reason>)`: an upstream the same build rebuilt (`<source> was rebuilt`, as any `table` model is), a table dropped or replaced by another of the same name, a schema change, a recorded version past retention (`version <v> of <source> has expired`; builds more than the sources' `retention.days` apart need a longer retention), and the cost rule.
 - Cost rule (`IncrementalBuild.isTooMuchChange`): a model is rebuilt with `full (too many changes: ...)` when the bytes of its sources' retired plus added files exceed half of its sources' bytes and 8 MiB. A `RetireAll` (a `save to` of a source) retires every file, so it falls under this rule.
@@ -32,8 +33,10 @@ The rules are DBSP's Z-set algebra, modeled in [`formal/WvletFormal/Incremental/
 
 - The state is table properties of the model's L-Store table, staged in the build's transaction with the data ([`IncrementalState`](../wvlet-lang/src/main/scala/wvlet/lang/compiler/pipeline/IncrementalModel.scala)). The `wvlet.incremental.*` keys are a stored format: renaming one, or changing how a value is encoded, makes every existing model rebuild once, so bump `IncrementalState.RulesVersion` with it.
 - `base` is the transaction's read base, not its commit version: other commits may land during the build.
-- Each source records its table id, schema version, and version of its last file change (`TableChange.lastFileChangeSeq`, which property-only changes don't move). A source is unchanged when all three are equal.
+- Each source records its table id, schema version, and version of its last file change (`TableChange.lastFileChangeSeq`, which property-only changes don't move). A source is unchanged when all three are equal (`SourceState.sameVersion`).
+- A source in another database also records that database's read base, as a fifth field of its `wvlet.incremental.sources` entry. Same-database entries keep four fields. An older build reads a five-field entry as no state and rebuilds the model once.
 - A source that the same build wrote records the transaction's provisional version (`base + 1`) and, if the build created it, its provisional table id. Both equal the committed values unless another commit landed during the build, in which case the next build is `full`, never `no data`.
+- Databases commit one at a time, so the model's commit doesn't prove that a write to another database landed at its `base + 1`: that commit may have failed, or another one landed there first. Before anything trusts such a source, even an equal one, the next build checks that the source's properties at that version hold the upstream's refresh state with that base and this model's refresh time (`committedByBuild`). Every model of a build records the build's start time as its refresh time for this. Anything else, a `table` model's write included, gives `full (the last build's write to <source> is unconfirmed)`.
 - The state also records the model table's own id, schema version, and last file change after the build's write. A write by anything else (a `table` build of the same name, `append to`, `rewrite_files`) keeps the properties but moves these, so the next build is `full (table changed since its build)`.
 - The fingerprint hashes the model's generated build SQL, so formatting changes don't rebuild a model, but any change to its query, target, or the upstream relations it reads does.
 
@@ -42,12 +45,12 @@ The rules are DBSP's Z-set algebra, modeled in [`formal/WvletFormal/Incremental/
 A model is `full` on every build when `IncrementalSources.of` or the session can't follow its sources:
 
 - its target isn't an L-Store table: Iceberg and in-memory engine tables, and SQL connectors (`no change feed on <target>`);
-- a source is outside the model's L-Store database (with the default `lstoreSchemas`, another schema is another database), or isn't an L-Store table (files, `sql"..."`, table functions);
+- a source is outside the build's L-Store databases (a database added with `use '<path>' as x` or `import database`, another connector), or isn't an L-Store table (files, `sql"..."`, table functions);
 - it calls a function whose result changes between builds: `current_date` and the other time functions, `random`, `uuid`, `nanoid`, also inside inlined stdlib functions. Add a new volatile function to `IncrementalSources.volatileFunctions`, or such a model reports `no data` while a full rebuild would differ.
 
 Reads pinned with `at version` are constant and aren't sources; `at snapshot` and `at branch` reads can move, so they give `full`.
 
 ## Gates
 
-- Changing what makes a source unchanged, or adding an action, needs a case in [`IncrementalBuildTest`](../wvlet-cli-core/src/test/scala/wvlet/lang/cli/IncrementalBuildTest.scala) (sequential builder on JVM, Node.js, and Native) and, for the flow executor, in `WvletBuildCommandTest`.
+- Changing what makes a source unchanged, how a source in another database is confirmed, or adding an action, needs a case in [`IncrementalBuildTest`](../wvlet-cli-core/src/test/scala/wvlet/lang/cli/IncrementalBuildTest.scala) (sequential builder on JVM, Node.js, and Native) and, for the flow executor, in `WvletBuildCommandTest`.
 - A change to the delta rules, the change source, the cancellation, or the apply updates the Lean model first and runs `IncrementalConformanceTest`, per [formal verification](formal-verification.md). A new operator in `IncrementalDelta.nonLinear`'s linear set needs a Lean proof that it commutes with Z-set sums (`evalZ_add`, `evalZ_neg`) and a case in `IncrementalDeltaTest`.
