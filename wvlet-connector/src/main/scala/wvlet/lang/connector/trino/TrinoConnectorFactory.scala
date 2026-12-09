@@ -40,7 +40,8 @@ object TrinoConnectorFactory extends ConnectorFactory:
         hostAndPort = hostAndPort,
         useSSL = useSSL,
         user = config.user,
-        password = config.password
+        password = config.password,
+        token = config.properties.get("token").map(_.toString)
       ),
       workEnv
     ).withName(config.name)
