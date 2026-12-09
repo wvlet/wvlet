@@ -136,6 +136,14 @@ class LocalClusterDurableTest extends UniTest:
     intercept[Exception] {
       rows(e.withAccelerator(ClusterAccelerator(first)), "q3")
     }
+    // Tasks past their last check when the workers stopped may still commit
+    var listed = objects(store).size
+    var stable = false
+    while !stable do
+      Thread.sleep(100)
+      val n = objects(store).size
+      stable = n == listed
+      listed = n
     val committed =
       objects(store)
         .map(_.key)

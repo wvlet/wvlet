@@ -501,6 +501,7 @@ class ClusterCoordinator(
   private def start(plan: ClusterPlan, resumeId: Option[String]): QueryRun =
     val id  = resumeId.getOrElse(s"${idPrefix}${querySeq.incrementAndGet()}")
     val run = QueryRun(id, plan, resumed = resumeId.isDefined)
+    run.prefetch()
     if durable && resumeId.isEmpty then
       ClusterCoordinator
         .journaled(plan)
@@ -605,8 +606,6 @@ class ClusterCoordinator(
 
     /** Find the re-planning barriers and queue every stage that waits for none. With the lock */
     def init(): Unit =
-      if resumed then
-        stages.stages.foreach(s => restore(s.id))
       if adaptiveBroadcast then
         stages
           .stages
@@ -737,6 +736,7 @@ class ClusterCoordinator(
             if !queued(s.id) && !held(s.id) && s.inputs.forall(i => queued(i.stage)) then
               queued += s.id
               changed = true
+              restore(s.id)
               for
                 t <- 0 until s.tasks
                 if tasks(s.id)(t).committed < 0
@@ -757,7 +757,6 @@ class ClusterCoordinator(
         plan = ClusterPlan(next, bytes, plan.locals, bound.toMap)
         tasks(c) = Array.fill(next.stages(c).tasks)(TaskState())
         tasks(probe) = Array.empty
-        restore(c)
         unmapped -= probe
         unmapped -= c
         if adaptiveBuckets && waitsForStatistics(next.stages(c)) then
@@ -818,7 +817,6 @@ class ClusterCoordinator(
             plan.processBound
           )
           tasks(s.id) = Array.fill(a.tasks)(TaskState())
-          restore(s.id)
           stats.bucketReplans.incrementAndGet()
           stats.bucketSplits.addAndGet(a.assign.count(_.distinct.size > 1))
         }
@@ -833,21 +831,47 @@ class ClusterCoordinator(
           make
         case Some(j) =>
           val record = s"${ClusterCoordinator.DecisionRecords}/${name}"
-          j.recorded(record).getOrElse(j.record(record, make))
+          if resumed then
+            j.recorded(record).getOrElse(j.record(record, make))
+          else
+            j.record(record, make)
 
-    // Tasks of `stage` that an earlier coordinator's attempts committed, when resuming
+    // When resuming, the commits an earlier coordinator's attempts made, by task: read before the
+    // run starts, as the store is remote
+    private val restored = mutable.Map.empty[ProducerTask, (Int, IndexedSeq[BucketStats])]
+
+    /** Read the commits of the initial plan's tasks, when resuming. Without the lock */
+    def prefetch(): Unit =
+      if resumed then
+        for
+          s <- stages.stages
+          t <- 0 until s.tasks
+        do
+          val task = ProducerTask(id, s.id, t)
+          committedIn(task).foreach(restored(task) = _)
+
+    private def committedIn(task: ProducerTask): Option[(Int, IndexedSeq[BucketStats])] =
+      store.markers.committed(task) match
+        case Some(CommitRecord.Committed(a)) =>
+          Some((a, ObjectStoreSpool.readIndex(store.store, store.root, task, a).stats))
+        case _ =>
+          None
+
+    // Tasks of `stage`, queued in its final shape, that an earlier coordinator's attempts committed
     private def restore(stage: Int): Unit =
       if resumed then
         tasks(stage)
           .indices
           .foreach { t =>
             val task = ProducerTask(id, stage, t)
-            store.markers.committed(task) match
-              case Some(CommitRecord.Committed(a)) =>
-                val index = ObjectStoreSpool.readIndex(store.store, store.root, task, a)
-                commit(tasks(stage)(t), a, null, index.stats, None)
+            // A stage that a recorded decision gave more tasks has commits not read before
+            restored
+              .get(task)
+              .orElse(committedIn(task))
+              .foreach { (a, st) =>
+                commit(tasks(stage)(t), a, null, st, None)
                 stats.restoredTasks.incrementAndGet()
-              case _ =>
+              }
           }
 
     // Stage `c` is planned: its producers' leased attempts learn their readers

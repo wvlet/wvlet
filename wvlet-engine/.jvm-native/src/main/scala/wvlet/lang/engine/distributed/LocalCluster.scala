@@ -111,8 +111,8 @@ class LocalCluster(engine: WvletEngine, val options: ClusterOptions = ClusterOpt
     * for another cluster to [[ClusterCoordinator.resume]] (for tests)
     */
   def crash(): Unit =
-    coordinator.crash()
     workers.foreach(_.kill())
+    coordinator.crash()
 
   /** Stop worker `i`'s heartbeats and task threads, as if its process died (for tests) */
   def killWorker(i: Int): Unit = workers(i).kill()
