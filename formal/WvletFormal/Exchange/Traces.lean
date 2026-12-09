@@ -10,6 +10,8 @@ test can replay them. Pages carry their seq as content (deterministic output).
   response, and the whole state (attempts, the consumer's token and pages, marker, failure).
 - `replans`: pseudo-random reads, moves, splits, and re-plans of a stage over 4 buckets from 2
   producer tasks and 3 consumers, with whether each was accepted and the state after it.
+- `joinSplits`: for each join kind and side, whether a hot bucket may split on it
+  (`SplitJoin.splitOk`).
 - `recoveries`: coordinator crashes and restarts, decisions, attempts (zombies included), writes,
   commits, losses, sweeps, and the final read of a durable query (`Recovery`), plus the scripted
   runs of `Recovery.Necessity`, with whether each event was accepted and the state after it.
@@ -17,6 +19,7 @@ test can replay them. Pages carry their seq as content (deterministic output).
 import WvletFormal.Exchange.Necessity
 import WvletFormal.Exchange.Recovery
 import WvletFormal.Exchange.Replan
+import WvletFormal.Exchange.SplitJoin
 
 namespace Wvlet.Exchange.Traces
 
@@ -167,6 +170,20 @@ def replanTrace (seed : Nat) : String :=
 
 def replans : List String := (List.range 40).map fun i => replanTrace (i * 104729 + 3)
 
+/-! ## Join sides a split may take -/
+
+open SplitJoin in
+def kindName : Kind → String
+  | .inner => "inner" | .left => "left" | .right => "right" | .full => "full"
+  | .semi => "semi" | .anti => "anti" | .cross => "cross" | .rightSemi => "rightSemi"
+  | .rightAnti => "rightAnti"
+
+open SplitJoin in
+def joinSplits : List String :=
+  [Kind.inner, .left, .right, .full, .semi, .anti, .cross, .rightSemi, .rightAnti].flatMap fun k =>
+    [(Side.left, "left"), (Side.right, "right")].map fun (s, n) =>
+      jobj [("kind", jstr (kindName k)), ("side", jstr n), ("ok", jbool (splitOk k s))]
+
 /-! ## Recovery walks -/
 
 namespace Rec
@@ -259,6 +276,7 @@ def fixture : String :=
   "  \"generatedBy\": \"formal: lake exe exchange-traces (do not edit by hand)\",\n" ++
   "  \"walks\": " ++ jarrayLines (scripted ++ walks) ++ ",\n" ++
   "  \"replans\": " ++ jarrayLines replans ++ ",\n" ++
+  "  \"joinSplits\": " ++ jarrayLines joinSplits ++ ",\n" ++
   "  \"recoveries\": " ++ jarrayLines (Rec.scripted ++ Rec.walks) ++ "\n" ++
   "}\n"
 

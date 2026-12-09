@@ -34,8 +34,10 @@ class ReplannerTest extends UniTest:
     e
 
   // q3 with every join partitioned and its builds marked as broadcast candidates
-  private def q3: StagePlan =
-    val unit      = compiler.localCompilationUnits.find(_.sourceFile.fileName == "q3.wv").get
+  private def q3: StagePlan = cut("q3.wv")
+
+  private def cut(file: String): StagePlan =
+    val unit      = compiler.localCompilationUnits.find(_.sourceFile.fileName == file).get
     val ctx       = compiler.compileSingleUnit(unit).context
     given Context = ctx
     val plan      = engine.runtimePlan(GenSQL.expand(EngineTPCHBench.queryOf(unit).get, ctx))
@@ -80,6 +82,64 @@ class ReplannerTest extends UniTest:
       .fromBytes(bytes, maxTasks = 4, minTaskBytes = 1, split = false)(1)
       .distinct
       .size shouldBe 1
+  }
+
+  test("should split a hot bucket on the right side of an inner join with distributed_skew_join") {
+    // q8 joins part (left, the build) with lineitem (right) on the part key
+    val plan  = cut("q8.wv")
+    val stage =
+      plan
+        .stages
+        .find(s =>
+          all(s.plan).exists {
+            case j: RuntimePlan.Join =>
+              j.kind == wvlet.lang.engine.exec.JoinKind.Inner &&
+              Replanner.hashedInputs(s).size == 2 && Replanner.splitInput(s).nonEmpty
+            case _ =>
+              false
+          }
+        )
+        .get
+    debug(plan.explain)
+    val Seq(left, right) = Replanner.hashedInputs(stage)
+    Replanner.splitInput(stage) shouldBe Some(left)
+    Replanner.splitInputs(stage, bothSides = true) shouldBe IndexedSeq(left, right)
+    // Bucket 1 of the right input is hot: 4 producer tasks of 100 bytes each
+    val buckets          = plan.stages(left).output.buckets
+    def stats(hot: Long) = StageOutputStats(
+      IndexedSeq.fill(4)(IndexedSeq.fill(buckets)(1L)),
+      IndexedSeq.fill(4)(
+        IndexedSeq.tabulate(buckets)(b =>
+          if b == 1 then
+            hot
+          else
+            1L
+        )
+      )
+    )
+    val in: Int => StageOutputStats =
+      s =>
+        if s == right then
+          stats(100)
+        else
+          stats(1)
+    val one = Replanner.reads(stage, in, maxTasks = 4, minTaskBytes = 1, split = true).get
+    one.splitInput shouldBe Some(left)
+    val both =
+      Replanner.reads(stage, in, maxTasks = 4, minTaskBytes = 1, split = true, bothSides = true).get
+    both.splitInput shouldBe Some(right)
+    both.assign(1).distinct.size shouldBe 4
+    // With the left input hotter, the left one splits
+    val leftHot: Int => StageOutputStats =
+      s =>
+        if s == left then
+          stats(100)
+        else
+          stats(1)
+    Replanner
+      .reads(stage, leftHot, maxTasks = 4, minTaskBytes = 1, split = true, bothSides = true)
+      .get
+      .splitInput shouldBe Some(left)
   }
 
   test("should refuse to move or split a bucket some consumer read") {

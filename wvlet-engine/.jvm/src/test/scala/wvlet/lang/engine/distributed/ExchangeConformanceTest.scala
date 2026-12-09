@@ -16,6 +16,7 @@ package wvlet.lang.engine.distributed
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.ScanSpec
+import wvlet.lang.engine.exec.JoinKind
 import wvlet.lang.engine.vector.*
 import wvlet.lang.lstore.MemoryObjectStore
 import wvlet.uni.cloud.storage.ObjectUri
@@ -456,6 +457,28 @@ class ExchangeConformanceTest extends UniTest:
           (clue, accepted, stage.assign.map(_.toList).toList, stage.reads.toList) shouldBe
             (clue, step.bool("accepted"), assign, reads)
         }
+    }
+  }
+
+  test("the join sides a hot bucket may split on follow the model") {
+    val sides = arr(fixture("joinSplits")).map(obj)
+    sides.size shouldBe 18
+    val kinds = Map(
+      "inner"     -> JoinKind.Inner,
+      "left"      -> JoinKind.Left,
+      "right"     -> JoinKind.Right,
+      "full"      -> JoinKind.Full,
+      "semi"      -> JoinKind.Semi,
+      "anti"      -> JoinKind.Anti,
+      "cross"     -> JoinKind.Cross,
+      "rightSemi" -> JoinKind.RightSemi,
+      "rightAnti" -> JoinKind.RightAnti
+    )
+    kinds.size shouldBe JoinKind.values.size
+    sides.foreach { x =>
+      val clue = s"${x.str("kind")} ${x.str("side")}"
+      (clue, Replanner.splitsSide(kinds(x.str("kind")), right = x.str("side") == "right")) shouldBe
+        (clue, x.bool("ok"))
     }
   }
 

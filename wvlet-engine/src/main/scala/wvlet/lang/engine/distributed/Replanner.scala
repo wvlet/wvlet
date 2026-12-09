@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.distributed
 
+import wvlet.lang.engine.exec.JoinKind
 import wvlet.lang.engine.runtime.RuntimePlan
 import wvlet.lang.engine.runtime.RuntimePlan.*
 
@@ -129,19 +130,35 @@ object Replanner:
     * output is per probe row and its build side reads only hashed and broadcast inputs, which each
     * consumer of a split reads whole
     */
-  def splitInput(stage: QueryStage): Option[Int] =
-    def walk(p: RuntimePlan): Option[Int] =
+  def splitInput(stage: QueryStage): Option[Int] = splitInputs(stage, bothSides = false).headOption
+
+  /**
+    * The stages whose hashed buckets may be split by producer task in `stage`, as [[splitInput]],
+    * also through the right side of a join when `bothSides`, on the sides [[splitsSide]] allows
+    */
+  def splitInputs(stage: QueryStage, bothSides: Boolean): IndexedSeq[Int] =
+    def walk(p: RuntimePlan): IndexedSeq[Int] =
       p match
         case Scan(e: ExchangeInput, _, _, _) if e.mode == ExchangeMode.Hash =>
-          Some(e.stage)
+          IndexedSeq(e.stage)
         case f: Filter =>
           walk(f.child)
         case x: Project =>
           walk(x.child)
         case u: Unnest =>
           walk(u.child)
-        case j: Join if perLeftRow(j.kind) && onlyExchanges(j.right) =>
-          walk(j.left)
+        case j: Join =>
+          val left =
+            if splitsSide(j.kind, right = false) && onlyExchanges(j.right) then
+              walk(j.left)
+            else
+              IndexedSeq.empty
+          val right =
+            if bothSides && splitsSide(j.kind, right = true) && onlyExchanges(j.left) then
+              walk(j.right)
+            else
+              IndexedSeq.empty
+          left ++ right
         // A partial aggregation, DISTINCT, or limit above a join: its consumer merges the
         // tasks' results, so any split of its input rows is fine. One directly over a hashed input
         // is the merge itself, which must see every row of its keys
@@ -156,8 +173,26 @@ object Replanner:
         case j: AsOfJoin if perLeftRow(j.kind) && onlyExchanges(j.right) =>
           walk(j.left)
         case _ =>
-          None
+          IndexedSeq.empty
     walk(stage.plan)
+
+  end splitInputs
+
+  /**
+    * Whether a join of `kind` may split a bucket of its right side (else its left side) across
+    * consumers that each read the other side whole: the sides `SplitJoin.splitOk` of the Lean model
+    * allows, as then no row of the other side is emitted once per consumer
+    */
+  def splitsSide(kind: JoinKind, right: Boolean): Boolean =
+    kind match
+      case JoinKind.Inner | JoinKind.Cross =>
+        true
+      case JoinKind.Left | JoinKind.Semi | JoinKind.Anti =>
+        !right
+      case JoinKind.Right | JoinKind.RightSemi | JoinKind.RightAnti =>
+        right
+      case _ =>
+        false
 
   /** The producer stages `stage` reads by hash */
   def hashedInputs(stage: QueryStage): IndexedSeq[Int] = stage
@@ -168,18 +203,34 @@ object Replanner:
   /**
     * An assignment of `stage`'s hashed buckets from its hashed producers' statistics, at most about
     * `maxTasks` consumer tasks of at least `minTaskBytes` each, splitting hot buckets of
-    * [[splitInput]] when `split`. None when the stage reads nothing by hash.
+    * [[splitInput]] when `split` (of the [[splitInputs]] with the largest bucket, when
+    * `bothSides`). None when the stage reads nothing by hash.
     */
   def reads(
       stage: QueryStage,
       stats: Int => StageOutputStats,
       maxTasks: Int,
       minTaskBytes: Long,
-      split: Boolean
+      split: Boolean,
+      bothSides: Boolean = false
   ): Option[BucketAssignment] =
     val hashed = hashedInputs(stage)
     Option.when(hashed.nonEmpty) {
-      val splitOn = splitInput(stage).filter(_ => split)
+      val candidates = splitInputs(stage, bothSides).filter(_ => split)
+      val splitOn    =
+        if candidates.size <= 1 then
+          candidates.headOption
+        else
+          // The bytes a split by producer task can move off a bucket's largest stream
+          Some(
+            candidates.maxBy(s =>
+              stats(s)
+                .bucketBytes
+                .map(b => b.sum - b.maxOption.getOrElse(0L))
+                .maxOption
+                .getOrElse(0L)
+            )
+          )
       // Streams are those of the split input; without one, a bucket's size is its bytes from
       // every hashed input, as one stream
       val bytes =

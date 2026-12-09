@@ -14,9 +14,9 @@ read nothing.
   stage once.
 - `each_stream_once`: a stream whose consumer is below `k` is in exactly one of the stream lists
   of consumers `0 .. k - 1`, whatever assignment a re-plan picked.
-- A split sends a bucket's rows to several consumers, so it is only for a per-row input: the
-  probe side of a join whose other side each of those consumers reads whole. That side is outside
-  this model.
+- A split sends a bucket's rows to several consumers, so it is only for a per-row input: a side
+  of a join whose other side each of those consumers reads whole, on the sides `SplitJoin.splitOk`
+  allows (`SplitJoin.split_ok`).
 - `unguarded_move_duplicates` / `unguarded_split_duplicates`: moving or splitting a bucket after a
   consumer read it makes two consumers read the same stream.
 -/

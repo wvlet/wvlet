@@ -214,10 +214,11 @@ final class ClusterStats:
   val fragmentEncodeNanos = AtomicLong()
   val resultRows          = AtomicLong()
   // Re-planning: joins switched to broadcast, stages whose buckets were mapped from statistics,
-  // and buckets split by producer task
+  // buckets split by producer task, and those of an input only distributed_skew_join may split
   val broadcastSwitches = AtomicLong()
   val bucketReplans     = AtomicLong()
   val bucketSplits      = AtomicLong()
+  val skewJoinSplits    = AtomicLong()
   // Probe stages that read only the keys of a committed build (distributed_join_filters)
   val joinFilters = AtomicLong()
   // Coordinator recovery: queries resumed, tasks found committed, abandoned objects swept
@@ -245,6 +246,7 @@ final class ClusterStats:
     "broadcast_switches"    -> broadcastSwitches.get,
     "bucket_replans"        -> bucketReplans.get,
     "bucket_splits"         -> bucketSplits.get,
+    "skew_join_splits"      -> skewJoinSplits.get,
     "join_filters"          -> joinFilters.get,
     "resumed_queries"       -> resumedQueries.get,
     "restored_tasks"        -> restoredTasks.get,
@@ -401,6 +403,10 @@ class ClusterCoordinator(
   private val adaptiveBuckets = engine
     .optimizer
     .isEnabled(wvlet.lang.engine.plan.Optimization.DistributedAdaptiveBuckets)
+
+  private val skewJoin =
+    adaptiveBuckets &&
+      engine.optimizer.isEnabled(wvlet.lang.engine.plan.Optimization.DistributedSkewJoin)
 
   private val joinFilters =
     options.joinFilters &&
@@ -831,7 +837,7 @@ class ClusterCoordinator(
       val hashed = Replanner.hashedInputs(s)
       hashed.nonEmpty && (
         hashed.forall(p => Replanner.endsInBarrier(stages.stages(p))) ||
-          options.waitForJoinInputs && Replanner.splitInput(s).nonEmpty
+          options.waitForJoinInputs && Replanner.splitInputs(s, skewJoin).nonEmpty
       )
 
     // A stage whose plan may still change: its tasks wait
@@ -1011,7 +1017,8 @@ class ClusterCoordinator(
             outputStats,
             maxTasks = s.tasks,
             minTaskBytes = options.minTaskBytes,
-            split = true
+            split = true,
+            bothSides = skewJoin
           )
           ClusterWire.write(ClusterCoordinator.writeAssignment(_, a))
         }
@@ -1028,8 +1035,13 @@ class ClusterCoordinator(
           )
           tasks(s.id) = Array.fill(a.tasks)(TaskState())
           stats.bucketReplans.incrementAndGet()
-          stats.bucketSplits.addAndGet(a.assign.count(_.distinct.size > 1))
+          val splits = a.assign.count(_.distinct.size > 1)
+          stats.bucketSplits.addAndGet(splits)
+          if a.splitInput.exists(i => !Replanner.splitInput(s).contains(i)) then
+            stats.skewJoinSplits.addAndGet(splits)
         }
+
+    end mapBuckets
 
     /**
       * The decision `name` as bytes: the one this query's journal holds under `durable` (an earlier
