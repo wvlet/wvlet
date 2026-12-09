@@ -19,6 +19,7 @@ import wvlet.lang.engine.expr.*
 import wvlet.lang.engine.vector.*
 
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import scala.collection.mutable
 
 /**
@@ -41,7 +42,8 @@ class ParallelMergeJoinOp(
     val right: MorselOp.Segment,
     val rightColumn: String,
     val bounds: IndexedSeq[Long],
-    runner: TaskRunner
+    runner: TaskRunner,
+    bounded: Boolean = true
 ) extends Operator:
   override def schema: Schema            = join.schema
   override def children: Seq[Operator]   = Seq(left.pipeline(left.scan), right.pipeline(right.scan))
@@ -52,18 +54,29 @@ class ParallelMergeJoinOp(
   def ranges: Int = bounds.size + 1
 
   private val queryMemory = MemoryContext.current
-  // Tasks in range order, each run by a worker or, when none has started it, the calling thread
-  private val pending = mutable.Queue.empty[(ComputeOnce[Seq[Batch]], TaskRunner.Handle[Unit])]
+  // Ranges in order, run ahead by tasks or, when none is running one, by the calling thread
+  private val pending = mutable.Queue.empty[KeyRange]
   @volatile
   private var stopped = false
 
-  private val out                 = mutable.Queue.empty[Batch]
   private var started             = false
   private var nextTask            = 0
   private var sides: (Side, Side) = null
   private var serial: Operator    = null
   private val opened              = mutable.ArrayBuffer.empty[ScanSplits]
   private val window              = math.max(2, runner.parallelism * 2)
+
+  /** The output bytes one range buffers before its task stops, for the caller to take them */
+  val rangeBytes: Long =
+    if !bounded then
+      Long.MaxValue
+    else
+      val budget =
+        if queryMemory.canSpill then
+          queryMemory.spillThresholdBytes / 4
+        else
+          ParallelMergeJoinOp.BufferBytes
+      math.max(ParallelMergeJoinOp.MinRangeBytes, budget / window)
 
   /** Whether keys in [min, max] fall in range k */
   private def overlaps(r: ColumnPartRange, k: Int): Boolean =
@@ -196,28 +209,202 @@ class ParallelMergeJoinOp(
         // A scan of a single part: one merge
         serial = join.withInputs(left.pipeline(left.scan), right.pipeline(right.scan))
 
-  private def runTask(k: Int): Seq[Batch] =
-    queryMemory.checkKilled()
-    val memory = queryMemory.child()
-    val op     =
-      MemoryContext.withCurrent(memory)(join.withInputs(sides._1.input(k), sides._2.input(k)))
-    try
-      val b = Seq.newBuilder[Batch]
-      var x = op.next()
-      while x != null && !stopped do
-        b += x.compact()
-        queryMemory.checkKilled()
-        x = op.next()
-      b.result()
-    finally
-      op.close()
-      memory.release()
+  /**
+    * One key range's merge. Pool tasks run it ahead into a buffer until the buffer holds
+    * [[rangeBytes]] or the query nears its spill threshold, and run it again once the caller has
+    * taken half; the caller pulls it itself when it reads the range and no task is running it.
+    * Buffered batches are reserved in the query's [[MemoryContext]] until the caller takes them
+    */
+  private final class KeyRange(k: Int):
+    private val memory       = queryMemory.child()
+    private var op: Operator = null
+    private val buffered     = mutable.Queue.empty[(Batch, Long, MemoryContext)]
+    private var bytes        = 0L
+    // Guarded by this: a submitted run that hasn't started, a thread pulling, the merge ended
+    private var scheduled                       = false
+    private var running                         = false
+    private var done                            = false
+    private var failure: Throwable              = null
+    private var handle: TaskRunner.Handle[Unit] = null
+
+    // Only by the thread that set `running`
+    private def pull(): Batch =
+      queryMemory.checkKilled()
+      MemoryContext.withCurrent(memory) {
+        if op == null then
+          op = join.withInputs(sides._1.input(k), sides._2.input(k))
+        val b = op.next()
+        if b == null then
+          null
+        else
+          b.compact()
+      }
+
+    // Only by the thread that set `running`, or by close once none runs
+    private def end(e: Throwable): Unit =
+      val o = op
+      op = null
+      try
+        if o != null then
+          o.close()
+      finally
+        memory.release()
+        synchronized {
+          done = true
+          running = false
+          if e != null && failure == null then
+            failure = e
+          notifyAll()
+        }
+
+    /** Submit a run ahead unless one is pending or running, the merge ended, or there is no room */
+    def resume(): Unit =
+      val go = synchronized {
+        val idle = !scheduled && !running && !done && !stopped
+        if idle && bytes <= rangeBytes / 2 && hasRoom then
+          scheduled = true
+        idle && scheduled
+      }
+      if go then
+        val h = runner.submit(() => runAhead())
+        synchronized {
+          handle = h
+        }
+
+    private def runAhead(): Unit =
+      val mine = synchronized {
+        val m = scheduled && !stopped
+        scheduled = false
+        if m then
+          running = true
+        m
+      }
+      if mine then
+        try
+          var more = true
+          while more do
+            val b = pull()
+            if b == null then
+              more = false
+              end(null)
+            else
+              val n = MemoryContext.estimatedBytes(b)
+              val m = keep(n)
+              more = synchronized {
+                buffered.enqueue((b, n, m))
+                notifyAll()
+                val go =
+                  !stopped && bytes < rangeBytes && hasRoom &&
+                    (m == null || m.reservedBytes > 0 || n == 0)
+                if !go then
+                  running = false
+                  notifyAll()
+                go
+              }
+        catch
+          case e: Throwable =>
+            end(e)
+
+    end runAhead
+
+    // Reserve a batch of `n` bytes to buffer: a child context released when the caller takes it.
+    // Unreserved (and the task stops) when the query or the pool has no room left
+    private def keep(n: Long): MemoryContext =
+      val m =
+        if bounded then
+          val c = queryMemory.child()
+          c.reserveIfRoom(n)
+          c
+        else
+          null
+      synchronized {
+        bytes += n
+      }
+      peakBuffered.accumulateAndGet(totalBuffered.addAndGet(n), math.max(_, _))
+      m
+
+    /** The range's next batch, waiting for a running task or pulling it here; null at its end */
+    def take(): Batch =
+      var out: Batch = null
+      var pullHere   = false
+      var finished   = false
+      while out == null && !pullHere && !finished do
+        synchronized {
+          if failure != null then
+            throw failure
+          if buffered.nonEmpty then
+            val (b, n, m) = buffered.dequeue()
+            bytes -= n
+            totalBuffered.addAndGet(-n)
+            if m != null then
+              m.release()
+            out = b
+          else if done then
+            finished = true
+          else if running then
+            TaskRunner.awaitNotify(this)
+          else
+            scheduled = false
+            running = true
+            pullHere = true
+        }
+      if pullHere then
+        try
+          out = pull()
+        catch
+          case e: Throwable =>
+            end(e)
+            throw e
+        if out == null then
+          end(null)
+        else
+          synchronized {
+            running = false
+          }
+      out
+
+    end take
+
+    /** Stop: a pending run never starts, a running one is waited for */
+    def close(): Unit =
+      val h = synchronized {
+        scheduled = false
+        handle
+      }
+      if h != null then
+        h.cancel()
+      val ended = synchronized {
+        while running do
+          TaskRunner.awaitNotify(this)
+        done
+      }
+      if !ended then
+        end(null)
+      synchronized {
+        buffered.foreach { (_, n, m) =>
+          totalBuffered.addAndGet(-n)
+          if m != null then
+            m.release()
+        }
+        buffered.clear()
+        bytes = 0L
+      }
+
+  end KeyRange
+
+  private val totalBuffered = AtomicLong(0L)
+  private val peakBuffered  = AtomicLong(0L)
+
+  /** The most estimated output bytes the ranges buffered at once, waiting for the caller */
+  def peakBufferedBytes: Long = peakBuffered.get()
+
+  private def hasRoom: Boolean = !bounded || queryMemory.spillHeadroom > 0
 
   private def fill(): Unit =
     while nextTask < ranges && pending.size < window do
-      val k    = nextTask
-      val task = ComputeOnce(() => runTask(k))
-      pending.enqueue((task, runner.submit(() => task.run())))
+      val r = KeyRange(nextTask)
+      pending.enqueue(r)
+      r.resume()
       nextTask += 1
 
   def next(): Batch =
@@ -225,31 +412,28 @@ class ParallelMergeJoinOp(
       start()
     if serial != null then
       return serial.next()
-    while out.isEmpty && (pending.nonEmpty || nextTask < ranges) do
+    var b: Batch = null
+    while b == null && (pending.nonEmpty || nextTask < ranges) do
       fill()
-      val (task, _) = pending.dequeue()
-      task.run()
-      out ++= task.get()
-    if out.isEmpty then
+      b = pending.head.take()
+      if b == null then
+        pending.dequeue()
+    if b == null then
       closeSplits()
-      null
     else
-      out.dequeue()
+      // Ranges that stopped for room run again once the caller has taken their batches
+      pending.foreach(_.resume())
+    b
 
   private def closeSplits(): Unit =
     opened.foreach(_.close())
     opened.clear()
 
-  /** Tasks not started never start; started ones stop at their next batch and are waited for */
+  /** Ranges not started never start; started ones stop at their next batch and are waited for */
   override def close(): Unit =
     stopped = true
-    pending.foreach { (task, handle) =>
-      handle.cancel()
-      task.runUnless(() => true)
-      task.awaitIfStarted()
-    }
+    pending.foreach(_.close())
     pending.clear()
-    out.clear()
     if serial != null then
       serial.close()
     closeSplits()
@@ -259,6 +443,15 @@ end ParallelMergeJoinOp
 object ParallelMergeJoinOp:
   /** The input rows of a range at most, unless that makes fewer ranges than the parallelism */
   val RangeRows: Long = 4_000_000
+
+  /**
+    * With `bounded_merge_join_output`, the output bytes all ranges buffer at once when the query
+    * has no spill threshold; with one, a quarter of it
+    */
+  val BufferBytes: Long = 512L * 1024 * 1024
+
+  /** The fewest output bytes a range buffers before its task stops */
+  val MinRangeBytes: Long = 4L * 1024 * 1024
 
   /**
     * The keys at which ranges start, after the first, from the row groups of an input (`parts`, in

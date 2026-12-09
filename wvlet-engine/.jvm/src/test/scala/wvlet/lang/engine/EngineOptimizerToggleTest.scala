@@ -303,6 +303,8 @@ class EngineOptimizerToggleTest extends UniTest:
       "Picks merge joins only over sources that record their sort order; the TPC data records none",
     Optimization.ParallelMergeJoin ->
       "Splits only merge joins, which the TPC data records no sort order for",
+    Optimization.BoundedMergeJoinOutput ->
+      "Bounds only parallel merge joins' buffered output, not the plan",
     // LocalClusterMergeJoinTest checks the rows with them on and off
     Optimization.DistributedMergeJoin ->
       "Only a distributed query's coordinator reads it, not the local plan",

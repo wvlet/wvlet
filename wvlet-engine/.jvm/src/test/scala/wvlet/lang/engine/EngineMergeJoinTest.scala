@@ -16,6 +16,11 @@ package wvlet.lang.engine
 import wvlet.lang.compiler.*
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.catalog.ParquetSource
+import wvlet.lang.engine.exec.MemoryContext
+import wvlet.lang.engine.exec.MemoryPool
+import wvlet.lang.engine.exec.Operator
+import wvlet.lang.engine.exec.ParallelMergeJoinOp
+import wvlet.lang.engine.exec.TaskRunner
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.uni.cloud.parquet.Parquet
@@ -31,6 +36,7 @@ import java.util.Comparator
 
 case class MergeOrder(o_orderkey: Long, o_total: Long) derives Weaver
 case class MergeLine(l_orderkey: Option[Long], l_qty: Long) derives Weaver
+case class MergeRun(r_key: Long, r_v: Long) derives Weaver
 
 /**
   * Joins of Parquet folders whose writer recorded `sorting_columns` run as merge joins
@@ -84,6 +90,18 @@ class EngineMergeJoinTest extends UniTest:
     Parquet.writeDataset(s"${dir}/lines", l, byFile.withSortBy("l_orderkey"))
     Parquet.writeDataset(s"${dir}/unsorted_orders", o, byFile)
     (s"${dir}/orders", s"${dir}/lines", s"${dir}/unsorted_orders")
+
+  /** 1.2M rows in runs of 16 per key, so that joining it to itself gives 16 times its rows */
+  private lazy val runs: String =
+    val d = s"${dir}-runs"
+    if !Files.exists(Paths.get(d)) then
+      val rows = (0 until 1_200_000).map(i => MergeRun(i / 16L, i % 13))
+      Parquet.writeDataset(
+        d,
+        rows,
+        ParquetDatasetWriteOptions.default.withMaxRowsPerFile(100_000).withSortBy("r_key")
+      )
+    d
 
   private def relation(query: String)(body: (Relation, Context) => Unit): Unit =
     val unit      = CompilationUnit.fromWvletString(query)
@@ -174,6 +192,69 @@ class EngineMergeJoinTest extends UniTest:
       given Context = ctx
       defaults.explain(q).contains("MergeJoin[") shouldBe false
     }
+  }
+
+  /**
+    * The most output bytes the ranges of the plan's parallel merge join buffered, and the query's
+    * peak reserved bytes, draining it slowly at first so that the ranges' tasks run ahead
+    */
+  private def drainSlowly(e: WvletEngine, query: String, threshold: Long): (Long, Long, Long) =
+    var result = (0L, 0L, 0L)
+    relation(query) { (q, ctx) =>
+      given Context = ctx
+      val memory    = MemoryPool().newQuery().withSpill(threshold, s"${dir}-spill")
+      MemoryContext.withCurrent(memory) {
+        val op                                             = e.physicalPlan(q)
+        def find(o: Operator): Option[ParallelMergeJoinOp] =
+          o match
+            case p: ParallelMergeJoinOp =>
+              Some(p)
+            case _ =>
+              o.children.iterator.flatMap(find).nextOption()
+        val join = find(op).getOrElse(fail(s"No parallel merge join in ${op.explain(0)}"))
+        var rows = 0L
+        try
+          var b = op.next()
+          var n = 0
+          while b != null do
+            rows += b.size
+            n += 1
+            if n < 40 then
+              Thread.sleep(5)
+            b = op.next()
+        finally
+          op.close()
+        memory.reservedBytes shouldBe 0L
+        result =
+          (rows, join.peakBufferedBytes, join.rangeBytes * 2 * TaskRunner.default.parallelism)
+      }
+      memory.close()
+    }
+    result
+
+  end drainSlowly
+
+  test("should bound and count the output that key ranges buffer for the caller") {
+    val query =
+      s"""from '${runs}' as a
+        |  join '${runs}' as b on a.r_key = b.r_key
+        |select a.r_v, b.r_v as w""".stripMargin
+    val threshold         = 64L * 1024 * 1024
+    val (rows, peak, cap) = drainSlowly(on, query, threshold)
+    rows shouldBe 1_200_000L * 16
+    debug(s"bounded: peak buffered ${peak} bytes, ranges' cap ${cap}")
+    (peak > 0 && peak <= cap + threshold) shouldBe true
+    // Without the bound, each range's task holds its whole output
+    val unbounded = on.withOptimizer(
+      OptimizerOptions()
+        .withValidatePlans(true)
+        .withMergeJoinMinBuildRows(1_000_000)
+        .withDisabled(Optimization.BoundedMergeJoinOutput)
+    )
+    val (offRows, offPeak, _) = drainSlowly(unbounded, query, threshold)
+    offRows shouldBe rows
+    debug(s"unbounded: peak buffered ${offPeak} bytes")
+    (offPeak > 2 * peak) shouldBe true
   }
 
 end EngineMergeJoinTest
