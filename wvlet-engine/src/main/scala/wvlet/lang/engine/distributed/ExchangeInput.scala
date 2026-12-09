@@ -51,11 +51,26 @@ end ExchangeMode
 /**
   * The leaf of a stage fragment where it reads producer `stage` by `mode`: a placeholder that a
   * worker replaces with an [[ExchangeSource]] over the task's buckets ([[TaskBinder]]). Its columns
-  * have unique names, as scans select columns by name
+  * have unique names, as scans select columns by name. With `mergeKey` (a column, or -1), every
+  * producer stream comes sorted by that column, and the task reads its streams merged in its order
+  * (`distributed_merge_join`)
   */
-final class ExchangeInput(val stage: Int, val mode: ExchangeMode, val schema: Schema)
-    extends TableSource:
-  def name: String = s"exchange[${stage}:${mode.toString.toLowerCase}]"
+final class ExchangeInput(
+    val stage: Int,
+    val mode: ExchangeMode,
+    val schema: Schema,
+    val mergeKey: Int = -1
+) extends TableSource:
+  def name: String =
+    val merge =
+      if mergeKey >= 0 then
+        s":merge(${schema(mergeKey).name})"
+      else
+        ""
+    s"exchange[${stage}:${mode.toString.toLowerCase}${merge}]"
+
+  /** The same input, read merged by column `key` */
+  def withMergeKey(key: Int): ExchangeInput = new ExchangeInput(stage, mode, schema, key)
 
   def scan(spec: ScanSpec): Iterator[Batch] =
     throw StatusCode
@@ -63,7 +78,7 @@ final class ExchangeInput(val stage: Int, val mode: ExchangeMode, val schema: Sc
       .newException(s"${name} is read before a worker bound it to its task's buckets")
 
   override def descriptor: Option[SourceDescriptor] = Some(
-    SourceDescriptor.Exchange(stage, mode.toString, schema.names, schema.types)
+    SourceDescriptor.Exchange(stage, mode.toString, schema.names, schema.types, mergeKey)
   )
 
   override def key: Any = (classOf[ExchangeInput], stage)
@@ -84,7 +99,8 @@ object ExchangeInput:
         .getOrElse(
           throw StatusCode.UNEXPECTED_STATE.newException(s"Unknown exchange mode: ${d.mode}")
         ),
-      Schema(d.names.indices.map(i => Field(d.names(i), d.types(i))))
+      Schema(d.names.indices.map(i => Field(d.names(i), d.types(i)))),
+      d.mergeKey
     )
 
 end ExchangeInput

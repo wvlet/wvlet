@@ -17,6 +17,7 @@ import wvlet.lang.api.StatusCode
 
 import wvlet.lang.engine.exec.Aggregates
 import wvlet.lang.engine.exec.JoinKind
+import wvlet.lang.engine.exec.MergeJoinOp
 import wvlet.lang.engine.exec.MemoryContext
 import wvlet.lang.engine.expr.*
 import wvlet.lang.engine.plan.Optimization
@@ -40,7 +41,12 @@ import StageCutter.*
   * A join's right input is estimated after its filters and joins ([[Stats.buildRows]]) with
   * `filteredEstimates` (the optimizer options to estimate with; `distributed_filtered_broadcast`),
   * and from its source's rows ([[Stats.rows]]) without. With them, it is also broadcast when its
-  * estimated bytes times `tasks` (every task reads it whole) are at most `broadcastBytes`
+  * estimated bytes times `tasks` (every task reads it whole) are at most `broadcastBytes`.
+  *
+  * With `mergeJoins`, a partitioned join whose inputs are sorted sources and whose build is
+  * estimated at least `mergeMinBuildRows` rows runs as a merge join: each producer stream is sorted
+  * by the key, and each consumer task merges its streams. With `sortMergeJoins`, so does one whose
+  * build is estimated at least `sortMergeRows` rows, its producers sorting their rows first
   */
 final case class CutOptions(
     tasks: Int = 4,
@@ -54,7 +60,12 @@ final case class CutOptions(
     columnPruning: Boolean = true,
     filteredEstimates: Option[OptimizerOptions] = Some(OptimizerOptions()),
     broadcastBytes: Long = 1L << 30,
-    sharedStages: Boolean = false
+    sharedStages: Boolean = false,
+    mergeJoins: Boolean = false,
+    mergeAnyKey: Boolean = true,
+    mergeMinBuildRows: Double = MergeJoinOp.MinBuildRows,
+    sortMergeJoins: Boolean = false,
+    sortMergeRows: Double = Double.PositiveInfinity
 ):
   require(tasks > 0, s"tasks must be positive: ${tasks}")
 
@@ -80,6 +91,10 @@ final case class CutOptions(
   def withBroadcastBytes(n: Long): CutOptions                = copy(broadcastBytes = n)
   def withColumnPruning(b: Boolean): CutOptions              = copy(columnPruning = b)
   def withSharedStages(b: Boolean): CutOptions               = copy(sharedStages = b)
+  def withMergeJoins(b: Boolean): CutOptions                 = copy(mergeJoins = b)
+  def withMergeMinBuildRows(rows: Double): CutOptions        = copy(mergeMinBuildRows = rows)
+  def withSortMergeJoins(b: Boolean): CutOptions             = copy(sortMergeJoins = b)
+  def withSortMergeRows(rows: Double): CutOptions            = copy(sortMergeRows = rows)
 
 end CutOptions
 
@@ -94,7 +109,14 @@ object CutOptions:
       o.isEnabled(Optimization.DistributedExchangeColumnPruning) &&
         o.isEnabled(Optimization.PruneColumns),
     filteredEstimates = Option.when(o.isEnabled(Optimization.DistributedFilteredBroadcast))(o),
-    sharedStages = o.isEnabled(Optimization.DistributedSharedStages)
+    sharedStages = o.isEnabled(Optimization.DistributedSharedStages),
+    // A consumer task merges only when its engine merges joins
+    mergeJoins =
+      o.isEnabled(Optimization.DistributedMergeJoin) && o.isEnabled(Optimization.MergeJoin),
+    mergeAnyKey = o.isEnabled(Optimization.MergeJoinAnyKey),
+    mergeMinBuildRows = o.mergeJoinMinBuildRows,
+    sortMergeJoins =
+      o.isEnabled(Optimization.DistributedSortMergeJoin) && o.isEnabled(Optimization.MergeJoin)
   )
 
 /**
@@ -324,17 +346,61 @@ class StageCutter(options: CutOptions):
       // Each left row meets every right row in the task that reads it
       (j.copy(left = l, right = broadcast(r, rd)), ld)
     else if keyed && sameTypes(j.leftKeys, j.rightKeys) then
-      val left   = hash(l, ld, j.leftKeys)
+      // A shared stage read directly is read as written, unsorted
+      val merge = mergeKey(j).filter(_ =>
+        !sharedReads.containsKey(l) && !sharedReads.containsKey(r)
+      )
+      val left   = hash(l, ld, j.leftKeys, merge)
       val before = stages.size
-      val right  = hash(r, rd, j.rightKeys)
+      val right  = hash(r, rd, j.rightKeys, merge)
       // A shared stage read directly is no candidate: its other readers read it as written
-      if options.adaptiveBroadcast && stages.size > before && perLeftRow(j.kind) &&
+      if options.adaptiveBroadcast && merge.isEmpty && stages.size > before && perLeftRow(j.kind) &&
         ld != Dist.Single && rows <= options.adaptiveBroadcastRows
       then
         stages(stages.size - 1) = stages.last.copy(broadcastCandidate = true)
       (j.copy(left = left, right = right), Dist.Spread)
     else
       (j.copy(left = gather(l, ld), right = gather(r, rd)), Dist.Task0)
+
+  /**
+    * The key pair that a partitioned join merges on, as both inputs come sorted by it
+    * (`mergeJoins`) or the producers sort them (`sortMergeJoins`); None for a hash join
+    */
+  private def mergeKey(j: Join): Option[Int] =
+    if !MergeJoinOp.supports(j.kind) then
+      None
+    else
+      def sorted =
+        Option
+          .when(options.mergeJoins)(
+            MergeJoins.key(j, options.mergeAnyKey, options.mergeMinBuildRows)
+          )
+          .flatten
+      def sorting =
+        Option
+          .when(
+            options.sortMergeJoins &&
+              rightRows(
+                if j.buildLeft then
+                  j.left
+                else
+                  j.right
+              ) >= options.sortMergeRows
+          )(
+            (
+              if options.mergeAnyKey then
+                j.leftKeys.indices
+              else
+                j.leftKeys.indices.take(1)
+            ).find { i =>
+              val (l, r) = (j.leftKeys(i), j.rightKeys(i))
+              // A computed key is computed again over the exchange, losing its order
+              l.expr.isInstanceOf[ColRef] && r.expr.isInstanceOf[ColRef] &&
+              MergeJoinOp.supportsKey(l.ptype) && l.ptype == r.ptype
+            }
+          )
+          .flatten
+      sorted.orElse(sorting)
 
   // The estimated rows of a join's right input
   private def rightRows(right: RuntimePlan): Double = options
@@ -487,12 +553,22 @@ class StageCutter(options: CutOptions):
     _ => ExchangePartitioning.Broadcast
   )
 
-  private def hash(c: RuntimePlan, d: Dist, keys: IndexedSeq[BExpr]): RuntimePlan = exchange(
+  /**
+    * Hash `c` by `keys`; with `merge`, each producer stream comes sorted by key `merge` (sorted
+    * first unless `c` already is), for the consumer to read its streams merged
+    */
+  private def hash(
+      c: RuntimePlan,
+      d: Dist,
+      keys: IndexedSeq[BExpr],
+      merge: Option[Int] = None
+  ): RuntimePlan = exchange(
     c,
     d,
     ExchangeMode.Hash,
     keys,
-    positions => ExchangePartitioning.Hash(positions, options.hashBuckets)
+    positions => ExchangePartitioning.Hash(positions, options.hashBuckets),
+    merge
   )
 
   /**
@@ -505,17 +581,19 @@ class StageCutter(options: CutOptions):
       d: Dist,
       mode: ExchangeMode,
       keys: IndexedSeq[BExpr],
-      partitioning: IndexedSeq[Int] => ExchangePartitioning
+      partitioning: IndexedSeq[Int] => ExchangePartitioning,
+      merge: Option[Int] = None
   ): RuntimePlan = Option(sharedReads.get(c))
     .flatMap((s, positions) => directRead(s, positions, c, mode, keys))
-    .getOrElse(exchangeStage(c, d, mode, keys, partitioning))
+    .getOrElse(exchangeStage(c, d, mode, keys, partitioning, merge))
 
   private def exchangeStage(
       c: RuntimePlan,
       d: Dist,
       mode: ExchangeMode,
       keys: IndexedSeq[BExpr],
-      partitioning: IndexedSeq[Int] => ExchangePartitioning
+      partitioning: IndexedSeq[Int] => ExchangePartitioning,
+      merge: Option[Int]
   ): RuntimePlan =
     val out      = c.output
     val position = out.map(_.id).zipWithIndex.toMap
@@ -532,12 +610,23 @@ class StageCutter(options: CutOptions):
         c
       else
         Project(c, refs(out) ++ extra.map(_._1), out ++ extra.map(_._2))
-    val stage = close(fragment, d, partitioning(keyPos))
-    val input = Scan(ExchangeInput(stage.id, mode, fragment.output.map(_.ptype)), fragment.output)
+    // Each producer task's rows sorted by the merge key: its buckets' streams then are too
+    val sorted = merge.map { k =>
+      val key = BExpr.ref(fragment.output(keyPos(k)))
+      if MergeJoins.sortedOn(fragment, key) then
+        fragment
+      else
+        Sort(fragment, IndexedSeq(OrderKey(key, true, true)), None)
+    }
+    val stage  = close(sorted.getOrElse(fragment), d, partitioning(keyPos))
+    val source = ExchangeInput(stage.id, mode, fragment.output.map(_.ptype))
+    val input  = Scan(merge.fold(source)(k => source.withMergeKey(keyPos(k))), fragment.output)
     if extra.isEmpty then
       input
     else
       Project(input, refs(out), out)
+
+  end exchangeStage
 
   private def close(plan: RuntimePlan, d: Dist, output: ExchangePartitioning): QueryStage =
     val fragment                     = readEachOnce(plan)

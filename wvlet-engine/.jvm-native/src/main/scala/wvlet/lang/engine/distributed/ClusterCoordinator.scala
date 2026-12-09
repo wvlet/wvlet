@@ -39,7 +39,10 @@ import scala.collection.mutable
   * with `waitForJoinInputs`, a partitioned join also waits for its streaming inputs to commit so
   * that a hot probe bucket can split (the per-edge choice of waiting over streaming); with
   * `joinFilters`, a probe stage waits for a build estimated at most `joinFilterBuildRows` rows and
-  * reads only its keys ([[JoinFilters]]).
+  * reads only its keys ([[JoinFilters]]). With `mergeJoins` (off by default) and
+  * `distributed_merge_join`, a partitioned join of sorted sources merges its exchanges; with
+  * `distributed_sort_merge_join`, one whose build is estimated at least `sortMergeRows` rows (never
+  * by default) sorts its exchanges for a merge join.
   *
   * Durability (`design/distributed.md`, Durability levels): under `durable`, every page is written
   * behind to `exchangeStore` and tasks commit there, so a lost worker costs only its running tasks.
@@ -74,7 +77,9 @@ final case class ClusterOptions(
     durability: ExchangeDurability = ExchangeDurability.None,
     exchangeStore: Option[ExchangeStore] = None,
     localSpoolBytes: Long = Long.MaxValue,
-    stageByStage: Boolean = false
+    stageByStage: Boolean = false,
+    sortMergeRows: Double = Double.PositiveInfinity,
+    mergeJoins: Boolean = false
 ):
   require(workers > 0 && slots > 0, s"A cluster needs a worker slot: ${workers} x ${slots}")
   require(workerThreads.forall(_ > 0), s"A worker needs a thread: ${workerThreads}")
@@ -109,6 +114,8 @@ final case class ClusterOptions(
   def noExchangeStore(): ClusterOptions                       = copy(exchangeStore = None)
   def withLocalSpoolBytes(n: Long): ClusterOptions            = copy(localSpoolBytes = n)
   def withStageByStage(b: Boolean): ClusterOptions            = copy(stageByStage = b)
+  def withSortMergeRows(rows: Double): ClusterOptions         = copy(sortMergeRows = rows)
+  def withMergeJoins(b: Boolean): ClusterOptions              = copy(mergeJoins = b)
 
 end ClusterOptions
 
@@ -165,6 +172,8 @@ final class ClusterStats:
   val resumedQueries = AtomicLong()
   val restoredTasks  = AtomicLong()
   val sweptObjects   = AtomicLong()
+  // Exchange inputs read merged by key for a merge join (distributed_merge_join)
+  val mergedInputs = AtomicLong()
 
   /** Every counter by name */
   def counters: Seq[(String, Long)] = Seq(
@@ -180,6 +189,7 @@ final class ClusterStats:
     "page_bytes"            -> pageBytes.get,
     "fragment_encode_nanos" -> fragmentEncodeNanos.get,
     "result_rows"           -> resultRows.get,
+    "merged_inputs"         -> mergedInputs.get,
     "broadcast_switches"    -> broadcastSwitches.get,
     "bucket_replans"        -> bucketReplans.get,
     "bucket_splits"         -> bucketSplits.get,
@@ -259,13 +269,18 @@ class ClusterCoordinator(
 
   val stats = ClusterStats()
 
-  private val cutOptions = CutOptions
+  private val baseCutOptions = CutOptions
     .of(engine.optimizer)
     .withTasks(options.tasks)
     .withBuckets(options.buckets)
     .withBroadcastRows(options.broadcastRows)
     .withBroadcastBytes(options.broadcastBytes)
     .withAdaptiveBroadcastRows(options.adaptiveEstimateRows)
+    .withSortMergeRows(options.sortMergeRows)
+
+  private val cutOptions = baseCutOptions.withMergeJoins(
+    baseCutOptions.mergeJoins && options.mergeJoins
+  )
 
   private val adaptiveBroadcast = engine
     .optimizer
@@ -312,7 +327,15 @@ class ClusterCoordinator(
     stats.fragmentEncodeNanos.addAndGet(System.nanoTime() - start)
     stats.stagesPlanned.addAndGet(stages.stages.size)
     stats.processBound.addAndGet(bound.size)
+    stats.mergedInputs.addAndGet(stages.stages.map(s => mergedInputs(s.plan)).sum)
     ClusterPlan(stages, bytes, locals, bound.toMap)
+
+  private def mergedInputs(p: RuntimePlan): Int =
+    p match
+      case RuntimePlan.Scan(e: ExchangeInput, _, _, _) if e.mergeKey >= 0 =>
+        1
+      case _ =>
+        p.children.map(mergedInputs).sum
 
   // A stage's fragment as bytes, referring to `locals` (noted in `bound`) when it can't leave
   private def encode(s: QueryStage, locals: LocalTable, bound: mutable.Map[Int, String]) =

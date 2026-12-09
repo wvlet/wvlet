@@ -52,9 +52,16 @@ enum SourceDescriptor:
   /**
     * The rows a consumer task reads from producer `stage` of a distributed query, by `mode` (an
     * [[wvlet.lang.engine.distributed.ExchangeMode]] name), with the columns `names` of `types`.
-    * Opened, it is a placeholder that the worker binds to the task's buckets before running it
+    * Opened, it is a placeholder that the worker binds to the task's buckets before running it.
+    * `mergeKey` is the column whose order the producer streams are merged by, or -1
     */
-  case Exchange(stage: Int, mode: String, names: IndexedSeq[String], types: IndexedSeq[PType])
+  case Exchange(
+      stage: Int,
+      mode: String,
+      names: IndexedSeq[String],
+      types: IndexedSeq[PType],
+      mergeKey: Int = -1
+  )
 
 end SourceDescriptor
 

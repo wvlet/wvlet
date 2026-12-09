@@ -151,6 +151,12 @@ trait TableSource:
     */
   def sortedOn(column: String): Boolean = false
 
+  /**
+    * Whether the rows come sorted on `column` because the producers of a distributed exchange
+    * sorted them for a merge join, so that merging them costs nothing a hash join would save
+    */
+  def mergeOrdered(column: String): Boolean = false
+
   /** Row count estimate for join ordering */
   def estimatedRows: Option[Long] = None
 

@@ -28,8 +28,8 @@ import java.nio.file.Files
   * match, and the TSV `target/distributed-bench/tpch.tsv` gets each one's local and distributed
   * times (best of the timed runs after a warm-up). Skipped unless `WVLET_DIST_BENCH_DATA` is set:
   *
-  *   - `WVLET_DIST_BENCH_DATA`: a folder of TPC-H `<table>.parquet` files, at the same path on
-  *     every host
+  *   - `WVLET_DIST_BENCH_DATA`: a folder of TPC-H `<table>.parquet` files, or `<table>/` folders of
+  *     Parquet files read in their place, at the same path on every host
   *   - `WVLET_DIST_BENCH_WORKERS`: `local` or `ssh:<host>` per worker process, comma-separated,
   *     each with `@<address>` that other hosts reach it by (e.g.
   *     `local@10.100.64.1,ssh:spark-71f5@10.100.64.2`)
@@ -40,6 +40,10 @@ import java.nio.file.Files
   *     and workers run on it
   *   - `WVLET_DIST_BENCH_SF`: the data's scale factor (default 1), which q11 depends on
   *   - `WVLET_DIST_BENCH_DISABLE`: optimizations to turn off on the coordinator (comma-separated)
+  *   - `WVLET_DIST_BENCH_MERGE_JOINS`: `true` to merge joins of sorted sources over sorted
+  *     exchanges (`ClusterOptions.mergeJoins`)
+  *   - `WVLET_DIST_BENCH_SORT_MERGE_ROWS`: the build rows from which `distributed_sort_merge_join`
+  *     sorts a join's exchanges (default never)
   *   - `WVLET_DIST_BENCH_HEARTBEAT_MILLIS`: the cluster's heartbeat (default 100 ms)
   *   - `WVLET_DIST_BENCH_SLOTS`, `_TASKS`, `_BUCKETS`, `_RUNS`, `_QUERIES`: task slots per worker,
   *     tasks per stage, buckets, timed runs (default 2), and query names (default all)
@@ -63,7 +67,15 @@ class DistributedTPCHBench extends UniTest:
     )
     EngineTPCHBench
       .tables
-      .foreach(t => e.catalog.registerParquet(t, File(data, s"${t}.parquet").getAbsolutePath))
+      .foreach { t =>
+        val folder = File(data, t)
+        val path   =
+          if folder.isDirectory then
+            folder
+          else
+            File(data, s"${t}.parquet")
+        e.catalog.registerParquet(t, path.getAbsolutePath)
+      }
     e
 
   /**
@@ -91,13 +103,17 @@ class DistributedTPCHBench extends UniTest:
   private def run(data: String): Unit =
     val slots   = env("SLOTS").map(_.toInt).getOrElse(Runtime.getRuntime.availableProcessors())
     val workers = env("WORKERS").getOrElse("local@127.0.0.1").split(',').toSeq.map(_.trim)
-    val options = ClusterOptions()
+    val base    = ClusterOptions()
       .withWorkers(workers.size)
       .withSlots(slots)
       .withTasks(env("TASKS").map(_.toInt).getOrElse(workers.size * slots))
       .withBuckets(env("BUCKETS").map(_.toInt).getOrElse(64))
       .withLeaseMillis(60_000)
       .withHeartbeatMillis(env("HEARTBEAT_MILLIS").map(_.toLong).getOrElse(100L))
+    val options = env("SORT_MERGE_ROWS")
+      .map(r => base.withSortMergeRows(r.toDouble))
+      .getOrElse(base)
+      .withMergeJoins(env("MERGE_JOINS").contains("true"))
     val runs        = env("RUNS").map(_.toInt).getOrElse(2)
     val coordinator = env("COORDINATOR").getOrElse(ClusterWorkerConfig.localHostName)
     val remote  = env("REMOTE_COMMAND").map(_.split(' ').toSeq).getOrElse(shipClasspath(workers))
@@ -177,7 +193,10 @@ class DistributedTPCHBench extends UniTest:
         end for
         val out = File(outDir, "tpch.tsv")
         Files.writeString(out.toPath, lines.result().mkString("", "\n", "\n"))
-        info(s"Wrote ${out}; ${cluster.stats.lostWorkers.get()} lost workers")
+        info(
+          s"Wrote ${out}; ${cluster.stats.lostWorkers.get()} lost workers, " +
+            s"${cluster.stats.mergedInputs.get()} merged exchange inputs"
+        )
         cluster.stats.lostWorkers.get() shouldBe 0L
       finally
         launched.foreach(_.stop())

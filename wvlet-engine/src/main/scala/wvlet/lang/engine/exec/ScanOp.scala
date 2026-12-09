@@ -123,7 +123,20 @@ class ScanOp(
       )
     }
 
-  private lazy val it: Iterator[Batch] = source.scan(spec)
+  private var opened: Iterator[Batch] = null
+
+  private def it: Iterator[Batch] =
+    if opened == null then
+      opened = source.scan(spec)
+    opened
+
+  /** Closes a scan's rows that hold resources until read to the end (an exchange's streams) */
+  override def close(): Unit =
+    opened match
+      case c: AutoCloseable =>
+        c.close()
+      case _ =>
+    super.close()
 
   /** The source column name of output position i */
   def sourceColumnName(i: Int): String = source.schema(columns.map(_(i)).getOrElse(i)).name

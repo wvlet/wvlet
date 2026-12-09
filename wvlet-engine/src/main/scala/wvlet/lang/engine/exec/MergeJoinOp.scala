@@ -376,6 +376,9 @@ class MergeJoinOp(
 end MergeJoinOp
 
 object MergeJoinOp:
+  /** Input batches merge joins read (for tests and stats) */
+  private[engine] val batchesRead = java.util.concurrent.atomic.AtomicLong(0L)
+
   /** Pairs emitted per output batch at most */
   val OutputRows: Int = HashJoinProbe.OutputRows
 
@@ -436,6 +439,7 @@ object MergeJoinOp:
         batch = null
         key = null
       else
+        batchesRead.incrementAndGet()
         val vecs                    = keys.map(_.eval(b)).toArray
         var nonNull: Array[Boolean] = null
         var count                   = b.size
