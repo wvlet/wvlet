@@ -44,7 +44,12 @@ import java.nio.file.Files
   *     exchanges (`ClusterOptions.mergeJoins`)
   *   - `WVLET_DIST_BENCH_SORT_MERGE_ROWS`: the build rows from which `distributed_sort_merge_join`
   *     sorts a join's exchanges (default never)
+  *   - `WVLET_DIST_BENCH_WAIT_FOR_JOIN_INPUTS`: `true` for `ClusterOptions.waitForJoinInputs` (a
+  *     partitioned join waits for its streaming inputs, so a hot probe bucket can split)
   *   - `WVLET_DIST_BENCH_HEARTBEAT_MILLIS`: the cluster's heartbeat (default 100 ms)
+  *   - `WVLET_DIST_BENCH_STAGES`: `true` to also write `target/distributed-bench/stages.tsv`, each
+  *     stage's slowest and median task time, largest and median bytes read per task, and slots idle
+  *     while its last task ran, from each query's last run ([[QueryTimings]])
   *   - `WVLET_DIST_BENCH_SLOTS`, `_TASKS`, `_BUCKETS`, `_RUNS`, `_QUERIES`: task slots per worker,
   *     tasks per stage, buckets, timed runs (default 2), and query names (default all)
   */
@@ -110,10 +115,12 @@ class DistributedTPCHBench extends UniTest:
       .withBuckets(env("BUCKETS").map(_.toInt).getOrElse(64))
       .withLeaseMillis(60_000)
       .withHeartbeatMillis(env("HEARTBEAT_MILLIS").map(_.toLong).getOrElse(100L))
+      .withTaskTimings(env("STAGES").contains("true"))
     val options = env("SORT_MERGE_ROWS")
       .map(r => base.withSortMergeRows(r.toDouble))
       .getOrElse(base)
       .withMergeJoins(env("MERGE_JOINS").contains("true"))
+      .withWaitForJoinInputs(env("WAIT_FOR_JOIN_INPUTS").contains("true"))
     val runs        = env("RUNS").map(_.toInt).getOrElse(2)
     val coordinator = env("COORDINATOR").getOrElse(ClusterWorkerConfig.localHostName)
     val remote  = env("REMOTE_COMMAND").map(_.split(' ').toSeq).getOrElse(shipClasspath(workers))
@@ -166,6 +173,9 @@ class DistributedTPCHBench extends UniTest:
           )
         val lines = Seq.newBuilder[String]
         lines += "query\tlocal_ms\tdistributed_ms\tratio\trows\tmatched"
+        val stageLines = Seq.newBuilder[String]
+        stageLines +=
+          "query\tstage\ttasks\tmax_ms\tmedian_ms\tratio\tmax_in_mb\tmedian_in_mb\tidle_slots\tlabel"
         for (name, unit) <- units do
           val compiled = compiler.compileSingleUnit(unit)
           if compiled.hasFailures then
@@ -190,7 +200,25 @@ class DistributedTPCHBench extends UniTest:
           val line     = f"${name}\t${lt}\t${dt}\t${dt.toDouble / lt}%.2f\t${lr.size}\t${lr == dr}"
           info(line)
           lines += line
+          cluster
+            .coordinator
+            .lastQueryTimings
+            .foreach { t =>
+              t.skew
+                .foreach { s =>
+                  stageLines +=
+                    f"${name}\t${s.stage}\t${s.tasks}\t${s.maxMillis}%.0f\t${s
+                        .medianMillis}%.0f\t" +
+                      f"${s.ratio}%.1f\t${s.maxInputBytes / 1e6}%.1f\t${s.medianInputBytes /
+                          1e6}%.1f\t" + f"${s.idleSlots}%.1f\t${s.label}"
+                }
+            }
         end for
+        if env("STAGES").contains("true") then
+          Files.writeString(
+            File(outDir, "stages.tsv").toPath,
+            stageLines.result().mkString("", "\n", "\n")
+          )
         val out = File(outDir, "tpch.tsv")
         Files.writeString(out.toPath, lines.result().mkString("", "\n", "\n"))
         info(

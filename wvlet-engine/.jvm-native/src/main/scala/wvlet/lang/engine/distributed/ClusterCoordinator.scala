@@ -55,7 +55,9 @@ import scala.collection.mutable
   * `localSpoolBytes` per attempt to `exchangeStore` when one is set. A query runs at its plan's
   * durability ([[ClusterPlan.withDurability]]) or else `durability`. With `stageByStage` (for
   * `durable` queries), a stage's tasks are queued only once every stage it reads committed: for
-  * jobs larger than the cluster, consumers never hold slots waiting for producers
+  * jobs larger than the cluster, consumers never hold slots waiting for producers. With
+  * `taskTimings` (for benchmarks), the coordinator keeps the last query's task times
+  * ([[ClusterCoordinator.lastQueryTimings]])
   */
 final case class ClusterOptions(
     workers: Int = 2,
@@ -85,7 +87,8 @@ final case class ClusterOptions(
     localSpoolBytes: Long = Long.MaxValue,
     stageByStage: Boolean = false,
     sortMergeRows: Double = Double.PositiveInfinity,
-    mergeJoins: Boolean = false
+    mergeJoins: Boolean = false,
+    taskTimings: Boolean = false
 ):
   require(
     workers > 0 && slots.forall(_ > 0),
@@ -129,6 +132,7 @@ final case class ClusterOptions(
   def withStageByStage(b: Boolean): ClusterOptions            = copy(stageByStage = b)
   def withSortMergeRows(rows: Double): ClusterOptions         = copy(sortMergeRows = rows)
   def withMergeJoins(b: Boolean): ClusterOptions              = copy(mergeJoins = b)
+  def withTaskTimings(b: Boolean): ClusterOptions             = copy(taskTimings = b)
 
   /** Task threads per worker ([[resolved]] sets it) */
   def taskSlots: Int = slots.getOrElse(2)
@@ -422,6 +426,12 @@ class ClusterCoordinator(
   @volatile
   private var crashed = false
 
+  @volatile
+  private var timings: Option[QueryTimings] = None
+
+  /** The task timings of the last query that read its result, with `taskTimings` */
+  def lastQueryTimings: Option[QueryTimings] = timings
+
   private val monitor = Thread(() => monitorLoop(), "wvlet-cluster-monitor")
   monitor.setDaemon(true)
   monitor.start()
@@ -660,6 +670,7 @@ class ClusterCoordinator(
       if closed then
         throw StatusCode.QUERY_CANCELLED.newException("The cluster is closed")
       runs += run
+      timings = None
       run.init()
       lock.notifyAll()
     }
@@ -667,6 +678,8 @@ class ClusterCoordinator(
 
   private def finish(run: QueryRun): Unit =
     lock.synchronized {
+      if options.taskTimings && run.resultWasRead then
+        timings = Some(run.timings(workers.values.count(!_.lost) * options.taskSlots))
       if !run.isDone then
         run.fail(StatusCode.QUERY_CANCELLED.newException(s"Query ${run.id} ended"), retry = false)
       runs -= run
@@ -717,6 +730,10 @@ class ClusterCoordinator(
     var keys: Option[KeyStats] = None
     // The worker holding the committed attempt's pages in memory (null: none, read the store)
     var committedOn: WorkerState = null
+    // When the current attempt was leased and the task committed, and the streams it reads
+    var leasedNanos    = 0L
+    var committedNanos = 0L
+    var reads          = Map.empty[Int, IndexedSeq[(Int, Int)]]
 
     def attemptOf(n: Int): Option[Attempt] = Option(current).filter(_.number == n)
 
@@ -764,6 +781,30 @@ class ClusterCoordinator(
     private var resultRead = false
 
     def isDone: Boolean = failure != null || resultRead
+
+    def resultWasRead: Boolean = resultRead
+
+    /** The committed tasks' timings and bytes. With the lock */
+    def timings(slots: Int): QueryTimings =
+      def bytes(ts: TaskState): Long = ts.stats.map(_.bytes).sum
+      val all                        =
+        for
+          (row, stage) <- tasks.zipWithIndex.toIndexedSeq
+          (ts, task)   <- row.zipWithIndex
+          if ts.committed >= 0 && ts.leasedNanos > 0 && ts.committedNanos > 0
+        yield TaskTiming(
+          stage,
+          task,
+          ts.leasedNanos,
+          ts.committedNanos,
+          ts.reads
+            .map((p, xs) =>
+              xs.map((t, b) => tasks(p)(t).stats.lift(b).map(_.bytes).getOrElse(0L)).sum
+            )
+            .sum,
+          bytes(ts)
+        )
+      QueryTimings(stages.stages.map(s => QueryTimings.label(s.plan.explain)), all, slots)
 
     /** Find the re-planning barriers and queue every stage that waits for none. With the lock */
     def init(): Unit =
@@ -819,6 +860,12 @@ class ClusterCoordinator(
     ): Unit =
       ts.committed = attempt
       ts.committedOn = on
+      // A superseded attempt's commit has no lease time here
+      ts.committedNanos =
+        if ts.current != null && ts.current.number == attempt then
+          System.nanoTime()
+        else
+          0L
       ts.stats = bucketStats
       ts.keys = keys
       bucketStats.foreach { b =>
@@ -1126,8 +1173,10 @@ class ClusterCoordinator(
       ts.attempts += 1
       val number = journal.fold(ts.attempts)(_.attempt(epoch, ts.attempts))
       ts.current = Attempt(number, w)
+      ts.leasedNanos = System.nanoTime()
       val s   = stages.stages(stage)
       val ins = inputs(stage, task)
+      ts.reads = ins
       TaskLease(
         AttemptId(id, stage, task, number),
         plan.fragments(stage),
