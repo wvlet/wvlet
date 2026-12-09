@@ -81,4 +81,5 @@ import WvletFormal.Exchange.Replan
 import WvletFormal.Exchange.Recovery
 import WvletFormal.Exchange.Traces
 import WvletFormal.Incremental.ZSet
+import WvletFormal.Incremental.Join
 import WvletFormal.Incremental.Traces

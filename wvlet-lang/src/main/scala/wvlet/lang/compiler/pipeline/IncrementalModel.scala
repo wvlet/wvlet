@@ -374,15 +374,25 @@ object IncrementalSources:
 end IncrementalSources
 
 /**
+  * How a source scan of a delta term reads its source: at the version the model last read (`Old`),
+  * at the version the build reads (`New`), its change (`Change`), or no rows (`Empty`)
+  */
+enum DeltaRead:
+  case Old
+  case New
+  case Change
+  case Empty
+
+/**
   * The delta rules of incremental models (DBSP's Z-set algebra, `formal/WvletFormal/Incremental/`).
-  * A linear query (scans, filters, deterministic projections, and `union all`) is its own
-  * incremental version: its change is the query evaluated over the changes of its sources, so the
-  * delta plan is the model's query with each source scan replaced by that source's change
+  * Linear operators (scans, filters, deterministic projections, and `union all`) pass a change
+  * through, and an inner join is bilinear: Δ(L ⋈ R) = ΔL ⋈ R_new + L_old ⋈ ΔR. The delta plan is a
+  * list of ordinary queries ([[terms]]), one per scan of a changed source
   */
 object IncrementalDelta:
 
-  /** Why `body` has no delta rule yet, or None when it is linear */
-  def nonLinear(body: Relation): Option[String] =
+  /** Why `body` has no delta rule yet, or None when every operator has one */
+  def noDeltaRule(body: Relation): Option[String] =
     def rel(r: Relation): Option[String] =
       r match
         case t: TableScan if t.pin.nonEmpty =>
@@ -405,6 +415,8 @@ object IncrementalDelta:
           rel(u.left).orElse(rel(u.right))
         case c: Concat =>
           rel(c.left).orElse(rel(c.right))
+        case j: Join if isInnerJoin(j) =>
+          joinCond(j.cond).orElse(rel(j.left)).orElse(rel(j.right))
         case w @ (_: Query | _: BracedRelation | _: AliasedRelation | _: NamedRelation) =>
           rel(w.asInstanceOf[UnaryRelation].child)
         case other =>
@@ -436,9 +448,102 @@ object IncrementalDelta:
         case _ =>
           e.children.flatMap(expr).headOption
 
+    def joinCond(c: JoinCriteria): Option[String] =
+      c match
+        case JoinOn(e, _) =>
+          expr(e)
+        case JoinOnEq(keys, _) =>
+          keys.flatMap(expr).headOption
+        case _ =>
+          None
+
     rel(body)
 
-  end nonLinear
+  end noDeltaRule
+
+  // Inner and cross joins are bilinear. Outer joins add unmatched rows, and an asof join picks one
+  // match per row, so neither is
+  private def isInnerJoin(j: Join): Boolean =
+    !j.asof && (
+      j.joinType match
+        case JoinType.InnerJoin | JoinType.CrossJoin | JoinType.ImplicitJoin =>
+          true
+        case _ =>
+          false
+    )
+
+  // The source a scan reads, if it isn't pinned
+  private def scanOf(r: Relation): Option[String] =
+    r match
+      case t: TableScan if t.pin.isEmpty =>
+        Some(t.name.fullName)
+      case t: TableRef if t.pin.isEmpty =>
+        Some(t.name.fullName)
+      case _ =>
+        None
+
+  /**
+    * The delta plan of `body`, whose operators all have a delta rule ([[noDeltaRule]]): one query
+    * per scan of a source that `changed` holds, each reading that scan's change. The scans on the
+    * right side of each join it is in read the new version of their sources, those on the left side
+    * the old version, and those on the other side of each `union all` no rows. `replace` gives the
+    * table a scan of a source reads, or None to keep the scan
+    */
+  def terms(
+      body: Relation,
+      changed: String => Boolean,
+      replace: (String, DeltaRead) => Option[String]
+  ): List[Relation] =
+    def reading(r: Relation, read: DeltaRead): Relation        = substitute(r, replace(_, read))
+    def withChild(u: UnaryRelation, child: Relation): Relation = u
+      .transformChildren {
+        case c if c eq u.child =>
+          child
+      }
+      .asInstanceOf[Relation]
+    def termsOf(r: Relation): List[Relation] =
+      r match
+        case s if scanOf(s).nonEmpty =>
+          if changed(scanOf(s).get) then
+            List(reading(s, DeltaRead.Change))
+          else
+            Nil
+        case j: Join =>
+          termsOf(j.left).map(t => j.copy(left = t, right = reading(j.right, DeltaRead.New))) ++
+            termsOf(j.right).map(t => j.copy(left = reading(j.left, DeltaRead.Old), right = t))
+        case u: Union =>
+          termsOf(u.left).map(t => u.copy(left = t, right = reading(u.right, DeltaRead.Empty))) ++
+            termsOf(u.right).map(t => u.copy(left = reading(u.left, DeltaRead.Empty), right = t))
+        case c: Concat =>
+          termsOf(c.left).map(t => c.copy(left = t, right = reading(c.right, DeltaRead.Empty))) ++
+            termsOf(c.right).map(t => c.copy(left = reading(c.left, DeltaRead.Empty), right = t))
+        case u: UnaryRelation =>
+          termsOf(u.child).map(withChild(u, _))
+        case _ =>
+          Nil
+
+    termsOf(body)
+
+  end terms
+
+  /**
+    * The changed sources that a term of the delta plan reads at the old version: those on the left
+    * side of a join whose right side scans a changed source
+    */
+  def oldReads(body: Relation, changed: String => Boolean): Set[String] =
+    def scans(r: Relation): List[String] =
+      val b = List.newBuilder[String]
+      r.traverse {
+        case s: Relation if scanOf(s).nonEmpty =>
+          b += scanOf(s).get
+      }
+      b.result()
+    val reads = Set.newBuilder[String]
+    body.traverse { case j: Join =>
+      if scans(j.right).exists(changed) then
+        reads ++= scans(j.left).filter(changed)
+    }
+    reads.result()
 
   // Windows and aggregates in the SQL body of an inlined function
   private val windowSql    = "(?i)\\bover\\s*\\(".r
@@ -448,8 +553,18 @@ object IncrementalDelta:
 
   private def operatorName(r: Relation): String =
     r match
-      case _: Join =>
-        "join"
+      case j: Join if j.asof =>
+        "asof join"
+      case j: Join =>
+        j.joinType match
+          case JoinType.LeftOuterJoin =>
+            "left join"
+          case JoinType.RightOuterJoin =>
+            "right join"
+          case JoinType.FullOuterJoin =>
+            "full join"
+          case _ =>
+            "join"
       case _: GroupBy | _: Agg | _: Count =>
         "aggregation"
       case _: Distinct | _: Dedup =>

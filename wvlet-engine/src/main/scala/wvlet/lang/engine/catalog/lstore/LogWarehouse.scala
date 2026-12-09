@@ -312,16 +312,18 @@ class LogWarehouse(
 
   /**
     * The file diff of table `key` from version `from` to the version the next statement reads (with
-    * the staged changes inside a transaction block): its retired files as table `retiredAs` and its
-    * added files as table `addedAs`. A compaction's rewritten files are both retired and added, so
-    * their unchanged rows cancel. Left gives why the diff can't follow the table: it was replaced
-    * by another table of the same name, its schema changed, or version `from` has expired
+    * the staged changes inside a transaction block): its retired files as table `retiredAs`, its
+    * added files as table `addedAs`, and the table at version `from` as table `oldAs`. A
+    * compaction's rewritten files are both retired and added, so their unchanged rows cancel. Left
+    * gives why the diff can't follow the table: it was replaced by another table of the same name,
+    * its schema changed, or version `from` has expired
     */
   def fileChanges(
       key: String,
       from: Long,
       addedAs: String,
-      retiredAs: String
+      retiredAs: String,
+      oldAs: String
   ): Either[String, LogWarehouse.FileChanges] =
     val now = current
     lookup(now, key) match
@@ -337,17 +339,20 @@ class LogWarehouse(
               try
                 CatalogExpiry.checkRetained(catalog, Some(id), from, nameOf(key))
                 val live  = now.files(id)
-                val diff  = FileDiff.of(old.files(id).map(f => f._1 -> f), live.map(f => f._1 -> f))
+                val was   = old.files(id)
+                val diff  = FileDiff.of(was.map(f => f._1 -> f), live.map(f => f._1 -> f))
                 val bytes = (fs: Seq[(FileId, PartitionRow)]) => fs.map(_._2.file.bytes).sum
                 val (retired, added) = (diff.retired, diff.added)
                 Right(
                   LogWarehouse.FileChanges(
                     added = tableAt(now, id, row, Some(addedAs), Some(added)),
                     retired = tableAt(old, id, oldRow, Some(retiredAs), Some(retired)),
+                    old = tableAt(old, id, oldRow, Some(oldAs)),
                     addedRows = added.map(_._2.file.rows).sum,
                     retiredRows = retired.map(_._2.file.rows).sum,
                     changedBytes = bytes(added) + bytes(retired),
-                    tableBytes = bytes(live)
+                    tableBytes = bytes(live),
+                    oldBytes = bytes(was)
                   )
                 )
               catch
@@ -1053,9 +1058,14 @@ class LogWarehouse(
       lookup(catalog.at(seq), key).map(_._2.properties)
 
   /** The bytes of the data files of table `key` that the next statement reads */
-  def tableBytes(key: String): Long =
-    val view = current
-    lookup(view, key).map((id, _) => view.files(id).map(_._2.file.bytes).sum).getOrElse(0L)
+  def tableBytes(key: String): Long = bytesIn(current, key)
+
+  /** The bytes of the data files of table `key` at version `seq` */
+  def tableBytesAt(key: String, seq: Long): Long = bytesIn(catalog.at(seq), key)
+
+  private def bytesIn(view: CatalogReader, key: String): Long = lookup(view, key)
+    .map((id, _) => view.files(id).map(_._2.file.bytes).sum)
+    .getOrElse(0L)
 
   /** Adds `properties` to table `key`, staged inside a transaction block */
   def setProperties(key: String, properties: Map[String, String]): WarehouseTable =
@@ -1382,6 +1392,8 @@ object LogWarehouse:
     *   The added files as a table: their rows are inserts
     * @param retired
     *   The retired files as a table at the older version: their rows are deletes
+    * @param old
+    *   The table at the older version, which the delta of a join reads
     * @param addedRows
     *   The rows of the added files
     * @param retiredRows
@@ -1390,14 +1402,18 @@ object LogWarehouse:
     *   The bytes of the retired and the added files, what reading the diff costs
     * @param tableBytes
     *   The bytes of the table's files at the newer version
+    * @param oldBytes
+    *   The bytes of the table's files at the older version, what reading [[old]] costs
     */
   case class FileChanges(
       added: WarehouseTable,
       retired: WarehouseTable,
+      old: WarehouseTable,
       addedRows: Long,
       retiredRows: Long,
       changedBytes: Long,
-      tableBytes: Long
+      tableBytes: Long,
+      oldBytes: Long
   )
 
   /**

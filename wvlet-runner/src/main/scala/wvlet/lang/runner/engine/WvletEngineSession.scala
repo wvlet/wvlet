@@ -67,6 +67,7 @@ import wvlet.lang.lstore.LogBranches
 import wvlet.lang.engine.catalog.lstore.LogSystemTables
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
 import wvlet.lang.compiler.pipeline.IncrementalBuild
+import wvlet.lang.compiler.pipeline.DeltaRead
 import wvlet.lang.compiler.pipeline.IncrementalDelta
 import wvlet.lang.compiler.pipeline.IncrementalModel
 import wvlet.lang.compiler.pipeline.IncrementalSources
@@ -1899,7 +1900,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
   end saveStatement
 
   // Builds an incremental model: skips it when its sources are unchanged, applies its change when
-  // its query is linear, otherwise rebuilds it, and stages its refresh state in the build's
+  // its query has a delta rule, otherwise rebuilds it, and stages its refresh state in the build's
   // transaction
   private def saveIncremental(s: SaveTo, build: IncrementalBuild)(using Context): Unit =
     val model   = build.modelOf(s.targetName).get
@@ -1930,22 +1931,50 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
 
   end saveIncremental
 
-  // Runs the delta plan of a linear model, its query over the inserted and over the deleted rows
+  // Runs the delta plan of a model, each of its terms over the inserted and over the deleted rows
   // of its sources, cancels the rows both share, and applies the rest to table `key`
   private def applyDelta(body: Relation, key: String, delta: WvletEngineSession.Delta)(using
       Context
   ): RefreshAction =
-    val tables = delta.sources.flatMap(c => Seq(c.plus, c.minus))
-    def over(side: WvletEngineSession.SourceDelta => TableSource): EngineResult =
-      val bySource = delta.sources.map(c => c.key -> side(c).name).toMap
-      run(IncrementalDelta.substitute(body, name => bySource.get(tableKey(name).toLowerCase)))
+    val tables  = delta.sources.flatMap(c => Seq(c.plus, c.minus, c.empty) ++ c.old)
+    val sources = delta.sources.map(c => c.key -> c).toMap
+    def sourceOf(name: String): Option[WvletEngineSession.SourceDelta] = sources.get(
+      tableKey(name).toLowerCase
+    )
+    def over(
+        change: WvletEngineSession.SourceDelta => TableSource,
+        rows: WvletEngineSession.SourceDelta => Long
+    ): Seq[EngineResult] =
+      def replace(name: String, read: DeltaRead): Option[String] = sourceOf(name).flatMap { c =>
+        read match
+          case DeltaRead.Change =>
+            Some(change(c).name)
+          case DeltaRead.Old =>
+            c.old.map(_.name)
+          case DeltaRead.New =>
+            None
+          case DeltaRead.Empty =>
+            Some(c.empty.name)
+      }
+      // A term over a side without rows has none either
+      val terms = IncrementalDelta.terms(body, sourceOf(_).exists(rows(_) > 0), replace)
+      // Without a term the change is empty: the query over no rows gives its schema
+      val queries =
+        if terms.isEmpty then
+          List(IncrementalDelta.substitute(body, sourceOf(_).map(_.empty.name)))
+        else
+          terms
+      queries.map(run)
     try
       tables.foreach(registerTemporary)
-      val plus    = over(_.plus)
-      val minus   = over(_.minus)
-      val changes = ZSet.consolidate(ZSet.rowsOf(plus.batches), ZSet.rowsOf(minus.batches))
+      val plus    = over(_.plus, _.plusRows)
+      val minus   = over(_.minus, _.minusRows)
+      val changes = ZSet.consolidate(
+        ZSet.rowsOf(plus.flatMap(_.batches)),
+        ZSet.rowsOf(minus.flatMap(_.batches))
+      )
       val (inserted, deleted) = changes.partition(_._2 > 0)
-      val schema              = plus.schema
+      val schema              = plus.head.schema
       val insert              = ZSet.batchOf(schema, ZSet.copiesOf(inserted))
       val before = logOf(key).flatMap(_.tableState(key)).map(_.lastFileChange).getOrElse(-1L)
       guarded(
@@ -1960,7 +1989,8 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
       )
       RefreshAction.Incremental(Some(changes.map(_._2.abs).sum))
     finally
-      // Unregister only: the file diffs are views of warehouse tables, which must stay
+      // Unregister only: the file diffs and old versions are views of warehouse tables, which must
+      // stay
       synchronized(tables.foreach(t => temporaries -= t.name.toLowerCase))
       tables.foreach(t => engine.catalog.drop(t.name))
 
@@ -2060,12 +2090,13 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
                     (RefreshAction.NoData, None)
                   else
                     val names = changed.map(_._1).mkString(", ")
-                    IncrementalDelta.nonLinear(body) match
+                    IncrementalDelta.noDeltaRule(body) match
                       case Some(op) =>
                         full(s"${names} changed, ${op} has no delta rule")
                       case None =>
                         deltaOf(
                           key,
+                          body,
                           r,
                           states,
                           changed.map(_._2.name).toSet,
@@ -2077,6 +2108,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
                             full(reason)
                           case Right(d) =>
                             (RefreshAction.Incremental(None), d)
+                  end if
         val state = db.map { w =>
           IncrementalState(
             model.fingerprint,
@@ -2094,12 +2126,14 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
 
   end decide
 
-  // The change of each source of a linear model since its recorded build, or why the model is
-  // rebuilt fully: a source rebuilt by this build, a file diff that can't follow its table, or more
-  // changed bytes than a rebuild reads. A dry run (no open build) passes no rows of models it
-  // would refresh before this one, so it gives no delta to run
+  // The change of each source of a model since its recorded build, and the old version of the
+  // changed sources that the delta of a join reads, or why the model is rebuilt fully: a source
+  // rebuilt by this build, a file diff that can't follow its table, or more changed and old bytes to
+  // read than a fraction of the bytes a rebuild reads. A dry run (no open build) passes no rows of
+  // models it would refresh before this one, so it gives no delta to run
   private def deltaOf(
       model: String,
+      body: Relation,
       r: IncrementalState,
       states: List[(String, SourceState)],
       changed: Set[String],
@@ -2107,59 +2141,69 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
       build: IncrementalBuild,
       db: LogWarehouse
   ): Either[String, Option[WvletEngineSession.Delta]] =
-    val id                                            = WvletEngineSession.nextDeltaId()
-    val before                                        = r.sources.map(s => s.name -> s).toMap
+    val id       = WvletEngineSession.nextDeltaId()
+    val before   = r.sources.map(s => s.name -> s).toMap
+    val readsOld = IncrementalDelta
+      .oldReads(body, name => changed.contains(tableKey(name).toLowerCase))
+      .map(tableKey(_).toLowerCase)
     def empty(name: String, key: String): TableSource = MemTable(
       name,
       engine.catalog.find(key).map(_.schema).getOrElse(Schema(IndexedSeq.empty)),
       Nil
     )
+    // A source's change: its inserts, deletes, and old version (when a term reads it), and the
+    // bytes reading them costs
     val sources = states
       .zipWithIndex
       .map { case ((name, s), i) =>
-        val (plusName, minusName) =
-          (s"__wvlet_delta_${id}_${i}_plus", s"__wvlet_delta_${id}_${i}_minus")
+        val prefix                         = s"__wvlet_delta_${id}_${i}"
+        val (plusName, minusName, oldName) =
+          (s"${prefix}_plus", s"${prefix}_minus", s"${prefix}_old")
+        val none      = empty(s"${prefix}_none", s.name)
+        def unchanged = WvletEngineSession.SourceDelta(
+          s.name,
+          empty(plusName, s.name),
+          empty(minusName, s.name),
+          none,
+          None,
+          0L,
+          0L
+        )
         val recorded = before(s.name)
         val passed   = synchronized(buildChanges.get(s.name))
+        val readOld  = readsOld.contains(s.name)
         if !changed.contains(s.name) then
-          Right(
-            (
-              WvletEngineSession.SourceDelta(
-                s.name,
-                empty(plusName, s.name),
-                empty(minusName, s.name)
-              ),
-              0L
-            )
-          )
+          Right((unchanged, 0L))
         else
           (written.get(s.name), passed) match
             case (Some(_: RefreshAction.Full), _) =>
               Left(s"${name} was rebuilt")
             case (_, Some(WvletEngineSession.BuildChange.Applied(was, schema, ins, del)))
                 if was == recorded.lastFileChange =>
-              Right(
-                (
-                  WvletEngineSession.SourceDelta(
-                    s.name,
-                    MemTable(plusName, schema, Seq(ins)),
-                    MemTable(minusName, schema, Seq(del))
-                  ),
-                  0L
+              // The upstream before this build's write: the committed version the build reads
+              val sdb  = databaseOf(s, db)
+              val base = readBase(sdb)
+              if readOld && was > base then
+                Left(s"${name} was written more than once in this build")
+              else
+                val old = Option.when(readOld)(sdb.tableAtVersion(s.name, base, oldName))
+                Right(
+                  (
+                    WvletEngineSession.SourceDelta(
+                      s.name,
+                      MemTable(plusName, schema, Seq(ins)),
+                      MemTable(minusName, schema, Seq(del)),
+                      none,
+                      old,
+                      ins.size,
+                      del.size
+                    ),
+                    old.fold(0L)(_ => sdb.tableBytesAt(s.name, base))
+                  )
                 )
-              )
             case (Some(_), None) =>
               // A dry run: the upstream's change isn't computed
-              Right(
-                (
-                  WvletEngineSession.SourceDelta(
-                    s.name,
-                    empty(plusName, s.name),
-                    empty(minusName, s.name)
-                  ),
-                  0L
-                )
-              )
+              Right((unchanged, 0L))
             case _ =>
               // A source the same build wrote was read as that build committed it, at base + 1
               // only when no other commit landed first. In the model's database, the model's state
@@ -2180,11 +2224,25 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
                       base
                     ,
                     plusName,
-                    minusName
+                    minusName,
+                    oldName
                   )
-                  .map(fc =>
-                    (WvletEngineSession.SourceDelta(s.name, fc.added, fc.retired), fc.changedBytes)
-                  )
+                  .map { fc =>
+                    val old = Option.when(readOld)(fc.old)
+                    (
+                      WvletEngineSession.SourceDelta(
+                        s.name,
+                        fc.added,
+                        fc.retired,
+                        none,
+                        old,
+                        fc.addedRows,
+                        fc.retiredRows
+                      ),
+                      fc.changedBytes + old.fold(0L)(_ => fc.oldBytes)
+                    )
+                  }
+              end if
         end if
       }
     sources.collectFirst { case Left(reason) =>
@@ -2196,10 +2254,10 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
         val deltas = sources.collect { case Right(d) =>
           d
         }
-        val changedBytes = deltas.map(_._2).sum
-        val sourceBytes  = states.map((_, s) => databaseOf(s, db).tableBytes(s.name)).sum
-        if build.isTooMuchChange(changedBytes, sourceBytes) then
-          Left(s"too many changes: ${changedBytes} of ${sourceBytes} source bytes changed")
+        val readBytes   = deltas.map(_._2).sum
+        val sourceBytes = states.map((_, s) => databaseOf(s, db).tableBytes(s.name)).sum
+        if build.isTooMuchChange(readBytes, sourceBytes) then
+          Left(s"too many changes: ${readBytes} of ${sourceBytes} source bytes to read")
         else if !building then
           Right(None)
         else
@@ -2712,10 +2770,22 @@ object WvletEngineSession:
         case _: Applied =>
           RefreshAction.Incremental(None)
 
-  /** The change of one source of a linear model: its inserted and its deleted rows as tables */
-  case class SourceDelta(key: String, plus: TableSource, minus: TableSource)
+  /**
+    * The change of one source of a model: its inserted and its deleted rows as tables, an empty
+    * table of its columns, its old version when the delta of a join reads it, and the row counts of
+    * its inserts and deletes
+    */
+  case class SourceDelta(
+      key: String,
+      plus: TableSource,
+      minus: TableSource,
+      empty: TableSource,
+      old: Option[TableSource],
+      plusRows: Long,
+      minusRows: Long
+  )
 
-  /** The changes of every source of a linear model, unchanged sources as empty tables */
+  /** The changes of every source of a model, unchanged sources as empty tables */
   case class Delta(sources: Seq[SourceDelta])
 
   /** A model's action, the state it records, and its source changes when refreshed incrementally */
