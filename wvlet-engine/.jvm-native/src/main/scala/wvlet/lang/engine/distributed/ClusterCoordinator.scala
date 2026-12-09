@@ -62,7 +62,8 @@ final case class ClusterOptions(
     minTaskBytes: Long = 16L << 20,
     waitForJoinInputs: Boolean = false,
     joinFilters: Boolean = false,
-    joinFilterBuildRows: Double = 10_000_000
+    joinFilterBuildRows: Double = 10_000_000,
+    exchangeMemoryBytes: Option[Long] = None
 ):
   require(workers > 0 && slots > 0, s"A cluster needs a worker slot: ${workers} x ${slots}")
   require(workerThreads.forall(_ > 0), s"A worker needs a thread: ${workerThreads}")
@@ -88,6 +89,8 @@ final case class ClusterOptions(
   def withWaitForJoinInputs(b: Boolean): ClusterOptions       = copy(waitForJoinInputs = b)
   def withJoinFilters(b: Boolean): ClusterOptions             = copy(joinFilters = b)
   def withJoinFilterBuildRows(rows: Double): ClusterOptions   = copy(joinFilterBuildRows = rows)
+  def withExchangeMemoryBytes(n: Long): ClusterOptions        = copy(exchangeMemoryBytes = Some(n))
+  def noExchangeMemoryBytes(): ClusterOptions                 = copy(exchangeMemoryBytes = None)
   def withWorkerThreads(n: Int): ClusterOptions               = copy(workerThreads = Some(n))
   def noWorkerThreads(): ClusterOptions                       = copy(workerThreads = None)
 

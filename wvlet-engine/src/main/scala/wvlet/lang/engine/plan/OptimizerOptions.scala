@@ -1690,6 +1690,14 @@ enum Optimization(val name: String):
     */
   case DistributedJoinFilters extends Optimization("distributed_join_filters")
 
+  /**
+    * In a distributed query, each worker keeps its exchange pages within its share of memory: pages
+    * beyond it spill to the worker's local spool (also under durability `none`), finished attempts'
+    * pages spill first, and each task's operators spill past the worker's share of the engine's
+    * threshold split over its slots ([[wvlet.lang.engine.distributed.ExchangeMemory]])
+    */
+  case DistributedExchangeSpill extends Optimization("distributed_exchange_spill")
+
 end Optimization
 
 object Optimization:

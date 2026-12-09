@@ -18,6 +18,7 @@ import wvlet.lang.engine.exec.MemoryContext
 import wvlet.lang.engine.exec.QueryToken
 import wvlet.lang.engine.exec.TaskRunner
 import wvlet.lang.engine.exec.ThreadPoolRunner
+import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.runtime.RuntimePlan
 import wvlet.uni.log.LogSupport
 
@@ -31,6 +32,11 @@ import scala.jdk.CollectionConverters.*
   */
 final class AttemptOutput(val buffer: ExchangeBuffer, val spool: Option[ExchangeSpool] = None):
   private val monitor = Object()
+
+  /** Whether the worker dropped this attempt (its spool is deleted) */
+  @volatile
+  var dropped = false
+
   @volatile
   private var version = 0L
 
@@ -72,6 +78,12 @@ end AttemptOutput
   * serves ([[output]]). Exchange inputs are fetched through `transport` from the attempts the
   * coordinator names. Tasks of a query the coordinator reports ended stop, and their output is
   * dropped.
+  *
+  * With `distributed_exchange_spill`, the worker takes `memoryShare` of the engine's spill
+  * threshold (its fraction of the process, 1 for a worker process): a quarter, or
+  * `options.exchangeMemoryBytes`, for the pages its buffers hold ([[exchangeMemory]]), and the rest
+  * split over its slots as each task's spill threshold. Once the buffers hold more than their
+  * share, finished attempts' pages move to their spools under `spoolDir`, oldest attempt first.
   */
 class ClusterWorker(
     val info: WorkerInfo,
@@ -79,9 +91,51 @@ class ClusterWorker(
     coordinator: CoordinatorApi,
     transport: PageTransport,
     options: ClusterOptions,
-    spoolDir: Option[java.io.File] = None
+    spoolDir: Option[java.io.File] = None,
+    memoryShare: Double = 1.0
 ) extends AutoCloseable
     with LogSupport:
+
+  private val spills = engine.optimizer.isEnabled(Optimization.DistributedExchangeSpill)
+
+  // This worker's share of the engine's spill threshold
+  private val shareBytes: Long =
+    val t = engine.querySpillThresholdBytes
+    if t == Long.MaxValue then
+      t
+    else
+      (t * memoryShare).toLong
+
+  /** The page bytes this worker's buffers hold, against its share for them */
+  val exchangeMemory: ExchangeMemory =
+    if !spills then
+      ExchangeMemory.Unlimited
+    else
+      ExchangeMemory(
+        if shareBytes == Long.MaxValue then
+          options.exchangeMemoryBytes.getOrElse(Long.MaxValue)
+        else
+          // At most half the share, so that operators keep the rest
+          math.min(options.exchangeMemoryBytes.getOrElse(shareBytes / 4), shareBytes / 2)
+        ,
+        engine.memoryPool
+      )
+
+  // Each task's spill threshold: the worker's share without its exchange pages', over its slots
+  private val taskSpillBytes: Option[Long] =
+    Option.when(spills && shareBytes < Long.MaxValue)(
+      math.max(1L, (shareBytes - exchangeMemory.limitBytes) / options.slots)
+    )
+
+  // Each attempt's buffer limit: at most its slot's part of the exchange share
+  private val bufferLimit: Long =
+    if spills && exchangeMemory.limitBytes < Long.MaxValue then
+      math.min(options.bufferBytes, math.max(1L, exchangeMemory.limitBytes / options.slots))
+    else
+      options.bufferBytes
+
+  // Finished attempts whose pages may still be in memory, oldest first
+  private val finished = java.util.ArrayDeque[AttemptOutput]()
 
   @volatile
   private var alive = true
@@ -128,7 +182,7 @@ class ClusterWorker(
   def isAlive: Boolean = alive
 
   /** Page bytes this worker's attempts spilled to their spools */
-  val spilledBytes = java.util.concurrent.atomic.AtomicLong()
+  def spilledBytes: AtomicLong = stats.spilledBytes
 
   /** Register with the coordinator and start leasing tasks */
   def start(): Unit =
@@ -147,7 +201,15 @@ class ClusterWorker(
     running.values.asScala.foreach(_.stop())
     outputs.values.asScala.foreach(_.signal())
     ownRunner.foreach(_.shutdown())
-    outputs.values.asScala.foreach(_.spool.foreach(_.delete()))
+    outputs
+      .values
+      .asScala
+      .foreach { o =>
+        o.dropped = true
+        o.spool.foreach(_.delete())
+        o.buffer.discard()
+      }
+    finished.synchronized(finished.clear())
 
   def close(): Unit = kill()
 
@@ -246,22 +308,36 @@ class ClusterWorker(
     dropped.synchronized(dropped.add(a.toString))
     Option(running.get(a)).foreach(_.stop())
     Option(outputs.remove(a)).foreach { o =>
+      o.dropped = true
       o.signal()
       o.spool.foreach(_.delete())
+      o.buffer.discard()
     }
     earlyReaders.remove(a)
 
   private def run(lease: TaskLease): Unit =
     val a = lease.attempt
     // Pages that consumers don't take in time spill here, so the producer never waits
-    val spool  = spoolDir.map(d => LocalExchangeSpool(d.getPath, a.producer, a.attempt))
+    // Tiers in order; D6 adds the object store after local disk
+    val spool = spoolDir.map(d =>
+      TieredSpool(
+        IndexedSeq(
+          SpoolTier(
+            "local",
+            Long.MaxValue,
+            () => LocalExchangeSpool(d.getPath, a.producer, a.attempt)
+          )
+        )
+      )
+    )
     val buffer = ExchangeBuffer(
       a.producer,
       lease.output.buckets,
       lease.durability,
       spool.orNull,
-      options.bufferBytes,
-      options.spillAfterMillis
+      bufferLimit,
+      options.spillAfterMillis,
+      workerMemory = exchangeMemory
     )
     lease.readers.foreach(_.zipWithIndex.foreach((r, b) => buffer.setReaders(b, r)))
     val out = AttemptOutput(buffer, spool)
@@ -290,6 +366,13 @@ class ClusterWorker(
         )
       spool.foreach(sp => spilledBytes.addAndGet(sp.bytesWritten))
       report(rt)(coordinator.complete(info.id, a, buckets, keys.flatMap(_.result)))
+      if spills && exchangeMemory.limitBytes < Long.MaxValue then
+        finished.synchronized {
+          // Attempts dropped or with every page released hold nothing to spill
+          finished.removeIf(o => o.dropped || o.buffer.memoryBytes == 0L)
+          finished.add(out)
+        }
+        relieveFinished()
     catch
       case _: TaskStopped =>
         ()
@@ -300,8 +383,34 @@ class ClusterWorker(
     finally
       running.remove(a)
       out.signal()
+    end try
 
   end run
+
+  /**
+    * Move finished attempts' pages to their spools, oldest attempt first, until the buffers hold no
+    * more than their share. One thread at a time; an attempt's producer no longer adds pages
+    */
+  private def relieveFinished(): Unit =
+    if exchangeMemory.isOver then
+      finished.synchronized {
+        val it = finished.iterator()
+        while exchangeMemory.isOver && it.hasNext do
+          val o = it.next()
+          it.remove()
+          if !o.dropped then
+            val before = o.spool.map(_.bytesWritten).getOrElse(0L)
+            try
+              o.buffer.spillAll()
+              spilledBytes.addAndGet(o.spool.map(_.bytesWritten).getOrElse(0L) - before)
+            catch
+              // Dropped while it spilled: its spool is gone
+              case e: Throwable if o.dropped =>
+                debug(s"Spilling a dropped attempt: ${e}")
+              // Not this task's failure: the attempt keeps its pages in memory
+              case e: Exception =>
+                warn(s"Worker ${info.id} failed to spill a finished attempt: ${e}")
+      }
 
   /**
     * Send a task's outcome to the coordinator, trying again while the call fails (a timeout, a
@@ -364,7 +473,7 @@ class ClusterWorker(
       keys: Option[KeyStatsCollector]
   ): Unit = engine.asQuery {
     QueryToken.asQuery { token =>
-      val memory = engine.newQueryMemory()
+      val memory = engine.newQueryMemory(taskSpillBytes)
       try
         MemoryContext.withCurrent(memory) {
           val op = engine.fragmentOperator(plan, runner)
@@ -377,6 +486,8 @@ class ClusterWorker(
               val t0 = System.nanoTime()
               sink.add(b)
               stats.sinkNanos.addAndGet(System.nanoTime() - t0)
+              if exchangeMemory.isOver then
+                relieveFinished()
               out.signal()
               b = op.next()
             val t0 = System.nanoTime()
@@ -399,20 +510,22 @@ end ClusterWorker
 /**
   * What a worker's tasks did: nanoseconds in `ExchangeSink` (partitioning rows and encoding pages),
   * decoding and binding fragments, and in exchange fetches (finding the producer attempt and
-  * waiting for its pages; decoding pages is not included), and the largest sum of output pages held
-  * in memory, sampled every heartbeat
+  * waiting for its pages; decoding pages is not included), the largest sum of output pages held in
+  * memory, sampled every heartbeat, and the page bytes written to spools
   */
 final class WorkerStats:
   val sinkNanos           = AtomicLong()
   val fragmentDecodeNanos = AtomicLong()
   val fetchNanos          = AtomicLong()
   val exchangePeakBytes   = AtomicLong()
+  val spilledBytes        = AtomicLong()
 
   def counters: Seq[(String, Long)] = Seq(
-    "sink_nanos"            -> sinkNanos.get,
-    "fragment_decode_nanos" -> fragmentDecodeNanos.get,
-    "fetch_nanos"           -> fetchNanos.get,
-    "exchange_peak_bytes"   -> exchangePeakBytes.get
+    "sink_nanos"             -> sinkNanos.get,
+    "fragment_decode_nanos"  -> fragmentDecodeNanos.get,
+    "fetch_nanos"            -> fetchNanos.get,
+    "exchange_peak_bytes"    -> exchangePeakBytes.get,
+    "exchange_spilled_bytes" -> spilledBytes.get
   )
 
 end WorkerStats
