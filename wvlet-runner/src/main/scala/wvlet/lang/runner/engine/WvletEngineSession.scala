@@ -51,6 +51,7 @@ import wvlet.lang.engine.catalog.S3Settings
 import wvlet.lang.engine.catalog.lstore.DatabaseStoreOptions
 import wvlet.lang.engine.catalog.StringRows
 import wvlet.lang.engine.catalog.TableSource
+import wvlet.lang.engine.incremental.ZSet
 import wvlet.lang.engine.catalog.GeneratedSource
 import wvlet.lang.engine.catalog.TpcdsGen
 import wvlet.lang.engine.catalog.TpcdsSource
@@ -66,12 +67,14 @@ import wvlet.lang.lstore.LogBranches
 import wvlet.lang.engine.catalog.lstore.LogSystemTables
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
 import wvlet.lang.compiler.pipeline.IncrementalBuild
+import wvlet.lang.compiler.pipeline.IncrementalDelta
 import wvlet.lang.compiler.pipeline.IncrementalModel
 import wvlet.lang.compiler.pipeline.IncrementalSources
 import wvlet.lang.compiler.pipeline.IncrementalState
 import wvlet.lang.compiler.pipeline.RefreshAction
 import wvlet.lang.compiler.pipeline.SourceState
 import wvlet.lang.engine.catalog.lstore.RewriteOptions
+import wvlet.lang.engine.vector.Batch
 import wvlet.lang.engine.vector.Field
 import wvlet.lang.engine.vector.Schema
 import wvlet.lang.engine.catalog.RemoteText
@@ -1745,6 +1748,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
     building = true
     incrementalBuild = incremental
     refreshActions.clear()
+    buildChanges.clear()
     val logs = logWarehouses
     try
       logs.foreach(_.beginTransaction())
@@ -1761,6 +1765,10 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
   // The incremental models of the open build, and the action each took
   private var incrementalBuild = IncrementalBuild.empty
   private val refreshActions   = mutable.LinkedHashMap.empty[String, RefreshAction]
+
+  // What the open build wrote to each table (lower-case table key): the change an incremental
+  // model passes to the models reading it, or a rebuild
+  private val buildChanges = mutable.HashMap.empty[String, WvletEngineSession.BuildChange]
 
   /** The action of each incremental model the last build saved, by target name */
   def buildActions: Map[String, RefreshAction] = synchronized(refreshActions.toMap)
@@ -1826,6 +1834,11 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
     save match
       case s: SaveTo if building && synchronized(incrementalBuild).modelOf(s.targetName).nonEmpty =>
         saveIncremental(s, synchronized(incrementalBuild))
+      case s: SaveTo if building =>
+        saveStatement(save)
+        synchronized(buildChanges(tableKey(s.targetName).toLowerCase) =
+          WvletEngineSession.BuildChange.Rebuilt
+        )
       case _ =>
         saveStatement(save)
 
@@ -1878,16 +1891,26 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
 
   end saveStatement
 
-  // Builds an incremental model: skips it when its sources are unchanged, otherwise rebuilds it and
-  // stages its refresh state in the build's transaction
+  // Builds an incremental model: skips it when its sources are unchanged, applies its change when
+  // its query is linear, otherwise rebuilds it, and stages its refresh state in the build's
+  // transaction
   private def saveIncremental(s: SaveTo, build: IncrementalBuild)(using Context): Unit =
-    val model           = build.modelOf(s.targetName).get
-    val (action, state) = guarded(refreshOf(s.child, model, build.fullRefresh, create = true))
+    val model   = build.modelOf(s.targetName).get
+    val key     = tableKey(s.targetName)
+    val refresh = guarded(decide(s.child, model, build, Map.empty, create = true))
+    val action  =
+      refresh.delta match
+        case Some(delta) =>
+          applyDelta(s.child, key, delta)
+        case None if refresh.action != RefreshAction.NoData =>
+          saveStatement(s)
+          synchronized(buildChanges(key.toLowerCase) = WvletEngineSession.BuildChange.Rebuilt)
+          refresh.action
+        case None =>
+          refresh.action
     if action != RefreshAction.NoData then
-      saveStatement(s)
-      val key = tableKey(s.targetName)
       for
-        st <- state
+        st <- refresh.state
         w  <- logOf(key)
         t  <- w.tableState(key)
       do
@@ -1898,6 +1921,44 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
         refreshActions(model.targetName) = action
     }
 
+  end saveIncremental
+
+  // Runs the delta plan of a linear model, its query over the inserted and over the deleted rows
+  // of its sources, cancels the rows both share, and applies the rest to table `key`
+  private def applyDelta(body: Relation, key: String, delta: WvletEngineSession.Delta)(using
+      Context
+  ): RefreshAction =
+    val tables = delta.sources.flatMap(c => Seq(c.plus, c.minus))
+    def over(side: WvletEngineSession.SourceDelta => TableSource): EngineResult =
+      val bySource = delta.sources.map(c => c.key -> side(c).name).toMap
+      run(IncrementalDelta.substitute(body, name => bySource.get(tableKey(name).toLowerCase)))
+    try
+      tables.foreach(registerTemporary)
+      val plus    = over(_.plus)
+      val minus   = over(_.minus)
+      val changes = ZSet.consolidate(ZSet.rowsOf(plus.batches), ZSet.rowsOf(minus.batches))
+      val (inserted, deleted) = changes.partition(_._2 > 0)
+      val schema              = plus.schema
+      val insert              = ZSet.batchOf(schema, ZSet.copiesOf(inserted))
+      val before = logOf(key).flatMap(_.tableState(key)).map(_.lastFileChange).getOrElse(-1L)
+      guarded(
+        registerSchema(
+          writer.applyChanges(key, schema, Seq(insert), deleted.map((r, w) => r -> -w))
+        )
+      )
+      synchronized(buildChanges(key.toLowerCase) =
+        WvletEngineSession
+          .BuildChange
+          .Applied(before, schema, insert, ZSet.batchOf(schema, ZSet.copiesOf(deleted)))
+      )
+      RefreshAction.Incremental(Some(changes.map(_._2.abs).sum))
+    finally
+      // Unregister only: the file diffs are views of warehouse tables, which must stay
+      synchronized(tables.foreach(t => temporaries -= t.name.toLowerCase))
+      tables.foreach(t => engine.catalog.drop(t.name))
+
+  end applyDelta
+
   private def tableVersionOf(t: LogWarehouse.TableState): String = IncrementalState.tableVersion(
     t.tableId,
     t.schemaVersion,
@@ -1905,22 +1966,34 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
   )
 
   /**
-    * The action a build takes for incremental `model`, whose query is `body`, and the state a full
-    * rebuild records (None when the model's table isn't in an L-Store database). Table keys in
-    * `rebuilt` count as changed, so a dry run can account for the models built before this one.
-    * With `create`, a missing schema database of the model is created, as its write would
+    * The action a build takes for incremental `model`, whose query is `body`, and the state it
+    * records (None when the model's table isn't in an L-Store database). `upstream` gives the
+    * action of each table key that the build writes before this model, so a dry run can account for
+    * the models built before this one. With `create`, a missing schema database of the model is
+    * created, as its write would
     */
   def refreshOf(
       body: Relation,
       model: IncrementalModel,
-      fullRefresh: Boolean,
-      rebuilt: Set[String] = Set.empty,
+      build: IncrementalBuild,
+      upstream: Map[String, RefreshAction] = Map.empty,
       create: Boolean = false
   ): (RefreshAction, Option[IncrementalState]) =
+    val r = decide(body, model, build, upstream, create)
+    (r.action, r.state)
+
+  // The action, state, and (for an incremental refresh) the source changes of an incremental model
+  private def decide(
+      body: Relation,
+      model: IncrementalModel,
+      build: IncrementalBuild,
+      upstream: Map[String, RefreshAction],
+      create: Boolean
+  ): WvletEngineSession.Refresh =
     val key = tableKey(model.targetName)
     incrementalTarget(key, create) match
       case Left(reason) =>
-        (RefreshAction.Full(reason), None)
+        WvletEngineSession.Refresh(RefreshAction.Full(reason), None, None)
       case Right(db) =>
         val read = IncrementalSources
           .of(body)
@@ -1933,34 +2006,54 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
           .map(_.distinctBy(_._2.name))
         val table    = db.flatMap(_.tableState(key))
         val recorded = table.flatMap(t => IncrementalState.fromProperties(t.properties))
-        val action   =
+        val written  =
+          upstream.map((k, a) => k.toLowerCase -> a) ++
+            synchronized(buildChanges.toMap).map((k, c) => k -> c.action)
+        def full(reason: String) = (RefreshAction.Full(reason), None)
+        val (action, delta)      =
           recorded match
-            case _ if fullRefresh =>
-              RefreshAction.Full("--full-refresh")
+            case _ if build.fullRefresh =>
+              full("--full-refresh")
             case None =>
-              RefreshAction.Full("first build")
+              full("first build")
             case Some(r) if r.rules != IncrementalState.RulesVersion =>
-              RefreshAction.Full("new refresh rules")
+              full("new refresh rules")
             case Some(r) if r.fingerprint != model.fingerprint =>
-              RefreshAction.Full("definition changed")
+              full("definition changed")
             case Some(r) if !table.map(tableVersionOf).contains(r.table) =>
-              RefreshAction.Full("table changed since its build")
+              full("table changed since its build")
             case Some(r) =>
               read match
                 case Left(reason) =>
-                  RefreshAction.Full(reason)
+                  full(reason)
                 case Right(states) =>
                   val before  = r.sources.map(s => s.name -> s).toMap
-                  val changed = states.collect {
-                    case (name, s) if rebuilt.contains(s.name) || !before.get(s.name).contains(s) =>
-                      name
-                  }
-                  if changed.nonEmpty then
-                    RefreshAction.Full(s"${changed.mkString(", ")} changed")
-                  else if states.size != before.size then
-                    RefreshAction.Full("sources changed")
+                  val changed = states.filter((_, s) =>
+                    written.contains(s.name) || !before.get(s.name).contains(s)
+                  )
+                  if states.size != before.size || !states.forall((_, s) => before.contains(s.name))
+                  then
+                    full("sources changed")
+                  else if changed.isEmpty then
+                    (RefreshAction.NoData, None)
                   else
-                    RefreshAction.NoData
+                    val names = changed.map(_._1).mkString(", ")
+                    IncrementalDelta.nonLinear(body) match
+                      case Some(op) =>
+                        full(s"${names} changed, ${op} has no delta rule")
+                      case None =>
+                        deltaOf(
+                          r,
+                          states,
+                          changed.map(_._2.name).toSet,
+                          written,
+                          build,
+                          db.get
+                        ) match
+                          case Left(reason) =>
+                            full(reason)
+                          case Right(d) =>
+                            (RefreshAction.Incremental(None), d)
         val state = db.map { w =>
           IncrementalState(
             model.fingerprint,
@@ -1970,10 +2063,108 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
             System.currentTimeMillis()
           )
         }
-        (action, state)
+        WvletEngineSession.Refresh(action, state, delta)
     end match
 
-  end refreshOf
+  end decide
+
+  // The change of each source of a linear model since its recorded build, or why the model is
+  // rebuilt fully: a source rebuilt by this build, a file diff that can't follow its table, or more
+  // changed bytes than a rebuild reads. A dry run (no open build) passes no rows of models it
+  // would refresh before this one, so it gives no delta to run
+  private def deltaOf(
+      r: IncrementalState,
+      states: List[(String, SourceState)],
+      changed: Set[String],
+      written: Map[String, RefreshAction],
+      build: IncrementalBuild,
+      db: LogWarehouse
+  ): Either[String, Option[WvletEngineSession.Delta]] =
+    val id                                            = WvletEngineSession.nextDeltaId()
+    val before                                        = r.sources.map(s => s.name -> s).toMap
+    def empty(name: String, key: String): TableSource = MemTable(
+      name,
+      engine.catalog.find(key).map(_.schema).getOrElse(Schema(IndexedSeq.empty)),
+      Nil
+    )
+    val sources = states
+      .zipWithIndex
+      .map { case ((name, s), i) =>
+        val (plusName, minusName) =
+          (s"__wvlet_delta_${id}_${i}_plus", s"__wvlet_delta_${id}_${i}_minus")
+        val recorded = before(s.name)
+        val passed   = synchronized(buildChanges.get(s.name))
+        if !changed.contains(s.name) then
+          Right(
+            (
+              WvletEngineSession.SourceDelta(
+                s.name,
+                empty(plusName, s.name),
+                empty(minusName, s.name)
+              ),
+              0L
+            )
+          )
+        else
+          (written.get(s.name), passed) match
+            case (Some(_: RefreshAction.Full), _) =>
+              Left(s"${name} was rebuilt")
+            case (_, Some(WvletEngineSession.BuildChange.Applied(was, schema, ins, del)))
+                if was == recorded.lastFileChange =>
+              Right(
+                (
+                  WvletEngineSession.SourceDelta(
+                    s.name,
+                    MemTable(plusName, schema, Seq(ins)),
+                    MemTable(minusName, schema, Seq(del))
+                  ),
+                  0L
+                )
+              )
+            case (Some(_), None) =>
+              // A dry run: the upstream's change isn't computed
+              Right(
+                (
+                  WvletEngineSession.SourceDelta(
+                    s.name,
+                    empty(plusName, s.name),
+                    empty(minusName, s.name)
+                  ),
+                  0L
+                )
+              )
+            case _ =>
+              // A source the same build wrote at its read base + 1 was read at that version
+              val from =
+                if recorded.lastFileChange > r.base then
+                  r.base + 1
+                else
+                  r.base
+              db.fileChanges(s.name, from, plusName, minusName)
+                .map(fc =>
+                  (WvletEngineSession.SourceDelta(s.name, fc.added, fc.retired), fc.changedBytes)
+                )
+        end if
+      }
+    sources.collectFirst { case Left(reason) =>
+      reason
+    } match
+      case Some(reason) =>
+        Left(reason)
+      case None =>
+        val deltas = sources.collect { case Right(d) =>
+          d
+        }
+        val changedBytes = deltas.map(_._2).sum
+        val sourceBytes  = states.map((_, s) => db.tableBytes(s.name)).sum
+        if build.isTooMuchChange(changedBytes, sourceBytes) then
+          Left(s"too many changes: ${changedBytes} of ${sourceBytes} source bytes changed")
+        else if !building then
+          Right(None)
+        else
+          Right(Some(WvletEngineSession.Delta(deltas.map(_._1))))
+
+  end deltaOf
 
   // The L-Store database an incremental model's table is in (None when the schema database doesn't
   // exist yet), or why the model can only be rebuilt fully
@@ -2419,6 +2610,38 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
 end WvletEngineSession
 
 object WvletEngineSession:
+
+  /** What a build wrote to a table that an incremental model may read */
+  enum BuildChange:
+    /** The table was rebuilt (a `table` model, or an incremental model's full refresh) */
+    case Rebuilt
+
+    /**
+      * An incremental model's change was applied: its rows inserted and deleted (in `schema`), over
+      * the table whose last file change was `before`
+      */
+    case Applied(before: Long, schema: Schema, inserts: Batch, deletes: Batch)
+
+    def action: RefreshAction =
+      this match
+        case Rebuilt =>
+          RefreshAction.Full("rebuilt")
+        case _: Applied =>
+          RefreshAction.Incremental(None)
+
+  /** The change of one source of a linear model: its inserted and its deleted rows as tables */
+  case class SourceDelta(key: String, plus: TableSource, minus: TableSource)
+
+  /** The changes of every source of a linear model, unchanged sources as empty tables */
+  case class Delta(sources: Seq[SourceDelta])
+
+  /** A model's action, the state it records, and its source changes when refreshed incrementally */
+  case class Refresh(action: RefreshAction, state: Option[IncrementalState], delta: Option[Delta])
+
+  private val deltaIds = java.util.concurrent.atomic.AtomicLong(0)
+
+  // Names delta tables apart across the stages of a build
+  private def nextDeltaId(): Long = deltaIds.incrementAndGet()
 
   /** The procedures of the L-Store catalog, run with `call [<database>.]<name>()` */
   val procedures: Seq[String] = Seq(

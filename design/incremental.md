@@ -5,11 +5,28 @@
 ## Semantics
 
 - After a build, the model's table equals its defining query evaluated at the source versions recorded with it (delayed view semantics). Skipping or refreshing a model is an optimization only: any case the rules can't prove unchanged is a full rebuild.
-- The build decides each model's action inside its L-Store transaction (`WvletEngineSession.refreshOf`), so it reads the same versions the model's query reads:
+- The build decides each model's action inside its L-Store transaction (`WvletEngineSession.decide`), so it reads the same versions the model's query reads:
   - `no data`: the definition and every source are unchanged since the recorded build, so the model isn't written.
+  - `incremental (N changes)`: a source changed and the query has a delta rule; the model's change (N rows inserted or deleted) is applied to its table. A dry run prints `incremental`, as it doesn't compute the change.
   - `full (<reason>)`: the model is rebuilt and its new state staged.
-- Incremental refresh of changed sources (`incremental (N changes)`) comes with the delta rules; until then a changed source gives `full (<source> changed)`.
 - A failed build commits nothing, the state included, so the previous data and state stay consistent.
+
+## Delta rules
+
+The rules are DBSP's Z-set algebra, modeled in [`formal/WvletFormal/Incremental/`](../formal/WvletFormal/Incremental/ZSet.lean) and replayed by `IncrementalConformanceTest`.
+
+- `IncrementalDelta.nonLinear` accepts linear queries only: table scans, filters, projections (`select`, `add`, `exclude`, `rename`, `shift`), and `concat` (`union all`). Window functions, aggregations, subqueries, joins, `distinct`, `order by`, `limit`, `values`, and pinned reads give `full (<source> changed, <operator> has no delta rule)`.
+- A linear query is its own incremental version. The delta plan is the model's query with each source scan replaced by that source's change (`IncrementalDelta.substitute`), run once over the inserted rows and once over the deleted rows; unchanged sources become empty tables. `ZSet.consolidate` cancels rows both runs return, so a compaction's unchanged rows change nothing.
+- The change is applied by whole-row match (`TableWriter.applyChanges`): each deleted row removes that many copies, compared by value with NULL equal to NULL, by rewriting only the files that hold them, and the inserted rows are appended. A delete of more copies than the table holds means the change is wrong: the build fails without committing, and `--full-refresh` recovers.
+- Volatile functions still force `full`, before any delta rule (see below).
+
+## Change source
+
+- A source's change is the file diff of its L-Store table (`LogWarehouse.fileChanges`) from the version the model last read to the version this build reads: rows of retired files are deletes, rows of added files inserts. `RewriteFiles` (compaction) retires and adds files of the same rows, which cancel, so it is never skipped. No format change or row ids are needed.
+- The model last read an external source at the recorded `base`, and a source the same build wrote at `base + 1` (the table check guarantees that commit landed there).
+- An upstream incremental model refreshed earlier in the same build passes its applied change (`BuildChange.Applied`) instead of a reread, when the downstream last read the upstream as it was before this build's write; otherwise the downstream takes the file diff, staged files included.
+- These give `full (<reason>)`: an upstream the same build rebuilt (`<source> was rebuilt`, as any `table` model is), a table dropped or replaced by another of the same name, a schema change, a recorded version past retention (`version <v> of <source> has expired`; builds more than the sources' `retention.days` apart need a longer retention), and the cost rule.
+- Cost rule (`IncrementalBuild.isTooMuchChange`): a model is rebuilt with `full (too many changes: ...)` when the bytes of its sources' retired plus added files exceed half of its sources' bytes and 8 MiB. A `RetireAll` (a `save to` of a source) retires every file, so it falls under this rule.
 
 ## Refresh state
 
@@ -33,4 +50,4 @@ Reads pinned with `at version` are constant and aren't sources; `at snapshot` an
 ## Gates
 
 - Changing what makes a source unchanged, or adding an action, needs a case in [`IncrementalBuildTest`](../wvlet-cli-core/src/test/scala/wvlet/lang/cli/IncrementalBuildTest.scala) (sequential builder on JVM, Node.js, and Native) and, for the flow executor, in `WvletBuildCommandTest`.
-- Delta rules start from a Lean model of the Z-set algebra, per [formal verification](formal-verification.md).
+- A change to the delta rules, the change source, the cancellation, or the apply updates the Lean model first and runs `IncrementalConformanceTest`, per [formal verification](formal-verification.md). A new operator in `IncrementalDelta.nonLinear`'s linear set needs a Lean proof that it commutes with Z-set sums (`evalZ_add`, `evalZ_neg`) and a case in `IncrementalDeltaTest`.

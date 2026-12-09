@@ -31,6 +31,8 @@ import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.catalog.Warehouse
 import wvlet.lang.engine.catalog.WarehouseTable
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
+import wvlet.lang.engine.incremental.RowDeletes
+import wvlet.lang.engine.incremental.ZSet
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.ScanFilters
 import wvlet.lang.engine.runtime.RuntimePlan
@@ -343,6 +345,80 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
               val cond = conds.reduce((a, b) => And(a, b, NoSpan))
               engine.execute(Filter(scan, keepRows(cond), NoSpan)).batches
         register(MemTable(table.name, table.schema, kept))
+
+  /**
+    * Applies the change of an incremental model to its warehouse table: each row of `deletes`
+    * removes that many copies, matched by the whole row (NULL matches NULL), by rewriting only the
+    * files that hold them, and `inserts` are appended. Both are in `from`, the shape of the model's
+    * query, and are cast to the table's columns by position. A delete of more copies than the table
+    * holds means the change is wrong: it fails before writing anything
+    */
+  def applyChanges(
+      name: String,
+      from: Schema,
+      inserts: Seq[Batch],
+      deletes: Seq[(ZSet.Row, Long)]
+  ): TableSource =
+    val table =
+      writable(catalog.get(name), "apply changes to") match
+        case m: WarehouseTable =>
+          m
+        case other =>
+          throw StatusCode
+            .NOT_IMPLEMENTED
+            .newException(s"Incremental changes apply only to L-Store tables, not ${other.name}")
+    val schema                        = unqualified(table.schema)
+    val sourceOf                      = positionalSources(name, schema, from, Nil)
+    def cast(row: ZSet.Row): ZSet.Row =
+      IndexedSeq.tabulate(schema.size) { i =>
+        val src = sourceOf(i)
+        if from(src).ptype == schema(i).ptype then
+          row(src)
+        else
+          ValueOps.cast(row(src), from(src).ptype, schema(i).ptype)
+      }
+    if deletes.nonEmpty then
+      val pending        = RowDeletes(deletes.map((r, n) => cast(r) -> n))
+      val (parts, close) = wh(name).parts(name, schema)
+      try
+        val touched =
+          parts
+            .iterator
+            .takeWhile(_ => !pending.isDone)
+            .flatMap { part =>
+              val rows = ZSet.rowsOf(batchesOf(part)).toIndexedSeq
+              pending.deleteFrom(rows).map(kept => part.filePath -> kept.map(rows))
+            }
+            .toList
+        if !pending.isDone then
+          val (row, n) = pending.remaining.head
+          throw StatusCode
+            .UNEXPECTED_STATE
+            .newException(
+              s"The incremental change of ${name} deletes ${n} more copies of row " +
+                s"(${row.mkString(", ")}) than the table holds: rebuild it with --full-refresh"
+            )
+        if touched.nonEmpty then
+          register(
+            wh(name).replaceFiles(
+              name,
+              schema,
+              touched.map(_._1),
+              Seq(ZSet.batchOf(schema, touched.flatMap(_._2)))
+            )
+          )
+      finally
+        close()
+    end if
+    val added = inserts
+      .filter(_.size > 0)
+      .map(b => castBatch(b, from, schema, sourceOf, nulls(schema)))
+    if added.isEmpty then
+      catalog.get(name)
+    else
+      register(wh(name).append(name, schema, added))
+
+  end applyChanges
 
   /**
     * `alter table` / `reshape`: apply the operations in order. On a warehouse table, operations

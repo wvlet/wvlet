@@ -46,7 +46,9 @@ model customer_totals with { materialized: 'table', schema: 'marts' } = {
 - `wvlet build` builds all; `-s m` one model, `-s m+` downstream, `-s +m` upstream;
   `--dry-run` prints the order, SQL, and incremental actions.
 - An `incremental` model is skipped (`no data`) while its definition and its source tables in
-  its own L-Store database are unchanged, else rebuilt (`full (<reason>)`). Models on Iceberg,
+  its own L-Store database are unchanged. When a source changed, a model that only scans,
+  filters, projects, and `concat`s applies the changed rows (`incremental (N changes)`); others
+  are rebuilt (`full (<reason>)`). Models on Iceberg,
   in-memory tables, or SQL engines, reading files or another database, or calling
   `current_date` or `random()` are always rebuilt. `--full-refresh` rebuilds them all.
 - Outside `wvlet build` (in `wvlet run`, the REPL, tests) models are inlined, so a query never

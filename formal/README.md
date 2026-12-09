@@ -92,6 +92,7 @@ lake exe factor-or-traces   # regenerate the OR factoring conformance fixture
 lake exe log-catalog-traces # regenerate the L-Store catalog conformance fixture
 lake exe federation-pushdown-traces # regenerate the federated pushdown conformance fixture
 lake exe exchange-traces    # regenerate the exchange protocol conformance fixture
+lake exe incremental-traces # regenerate the incremental model (Z-set) conformance fixture
 ```
 
 ## Layout
@@ -173,6 +174,8 @@ lake exe exchange-traces    # regenerate the exchange protocol conformance fixtu
 | `WvletFormal/Exchange/Necessity.lean` | concrete runs | `det_needed`: without `Det`, an attempt switch gives a mix of attempts; `none_consumer_loss_gone` / `local_consumer_loss_replays`; `stale_fetch_resends`: the consumer must skip pages below its token |
 | `WvletFormal/Exchange/Replan.lean` | `Stage`: a (bucket, producer task) stream → consumer assignment and the reads; `read`, `move` (only an unread bucket), `split` (one stream of an unread bucket, for a hot bucket), `replan` (only before any read, same shape) | `one_consumer`: every stream is read by one consumer; `each_stream_once`: under any assignment, a stream is in exactly one consumer's stream list; `unguarded_move_duplicates`, `unguarded_split_duplicates` |
 | `WvletFormal/Exchange/Traces.lean`, `ExchangeTraces.lean` | — | exports the exchange protocol conformance fixture |
+| `WvletFormal/Incremental/ZSet.lean` | `ZSet` (rows with integer weights; `weight` sums a row's entries), `ofBag`, `neg`; `Query` (scans of numbered sources, `filter`, `project`, `unionAll`, `empty`) with `eval` over bags and `evalZ` over Z-sets; `subst`; `change` (added rows +1, retired rows −1); `File`, `kept`, `retired`, `added` (the file diff); `consolidate` (net weight per distinct row); `apply` (whole-row match, failing when a delete removes more copies than the table holds) | `evalZ_add`, `evalZ_neg`: linear queries are their own incremental version; `evalZ_subst`, `eval_subst`: the chain rule; `delta_correct`: a query's new result is its old result plus the query over its sources' changes; `cancel_correct`: rows both sides of a change share change nothing; `diff_split`: with unique ids and immutable files, the file diff splits each version into the kept files and the retired or added ones (compactions included); `apply_count`, `apply_some`: an apply adds each row's weight and fails only when a count would go below zero; `refresh_correct`: an incremental refresh equals a full rebuild. Gap: joins, aggregates, `distinct`, and keyed apply are later PRs; NULL compares equal as a value, as whole-row match does |
+| `WvletFormal/Incremental/Traces.lean`, `IncrementalTraces.lean` | — | exports the incremental model conformance fixture |
 
 ## Keeping the model and the code in sync
 
@@ -361,13 +364,21 @@ behavior as traces:
   `ExchangeSink` and `ExchangeBuffer` per attempt (memory capped at `cap` pages, spilled at once)
   with its local or object-store spool, `CommitMarkers`, and an `ExchangeSource` scan as the
   consumer; the re-planning walks replay against the coordinator's `BucketAssignment`.
+- `lake exe incremental-traces` writes
+  `wvlet-engine/.jvm/src/test/resources/wvlet/lang/engine/incremental/incremental-traces.json`:
+  5 source changes (appends, a delete by a rewritten file, a compaction with a new row, a
+  replaced table, none) times 4 linear queries over two sources, with each source's retired and
+  added files, the consolidated change, and the apply to the model's table and to a table
+  missing a row. `IncrementalConformanceTest` (engineJVM) replays each case against `FileDiff`,
+  the delta plan of `IncrementalDelta.substitute` on the engine, `ZSet.consolidate`, and
+  `RowDeletes`.
 - The `Formal` workflow checks the proofs and fails when a committed fixture is stale.
 
 When you change an activity state transition, a coercion rule in `TypeInference`, an operator
 typing rule in `TyperRules`, the build
 ordering in `ModelOrder`, a folding rule in `SQLBlock.accepts`, a rule in `RewriteExpr`, a name-lookup rule, where `PushDownFilters` moves a conjunct over a join, how the engine binds NOT IN, how
 `FactorOr` factors an `or` (or a `sig` it compares conjuncts by), how the engine decorrelates
-EXISTS, IN, and scalar subqueries, how a federated statement is split, or the exchange protocol, update the model first, fix the proofs, regenerate the fixture, and then change the Scala code until the
+EXISTS, IN, and scalar subqueries, how a federated statement is split, the exchange protocol, or the delta rules of incremental models, update the model first, fix the proofs, regenerate the fixture, and then change the Scala code until the
 conformance test passes.
 
 ## Known gaps of the typer model

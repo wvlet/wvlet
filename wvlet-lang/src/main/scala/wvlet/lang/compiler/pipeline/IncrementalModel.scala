@@ -13,6 +13,7 @@
  */
 package wvlet.lang.compiler.pipeline
 
+import wvlet.lang.compiler.analyzer.AggregationFunctions
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
 
@@ -34,26 +35,50 @@ case class IncrementalModel(name: String, targetName: String, fingerprint: Strin
 /**
   * The incremental models of a build, by target name, and whether `--full-refresh` rebuilds them
   * all
+  *
+  * @param fullRebuildFraction
+  *   A model is rebuilt fully when the bytes of its sources' changed files (retired plus added)
+  *   exceed this fraction of the sources' bytes, and `fullRebuildMinBytes`
+  * @param fullRebuildMinBytes
+  *   Changes of fewer bytes are always applied incrementally: reading them costs little anyway
   */
 case class IncrementalBuild(
     models: Map[String, IncrementalModel] = Map.empty,
-    fullRefresh: Boolean = false
+    fullRefresh: Boolean = false,
+    fullRebuildFraction: Double = IncrementalBuild.DefaultFullRebuildFraction,
+    fullRebuildMinBytes: Long = IncrementalBuild.DefaultFullRebuildMinBytes
 ):
   def isEmpty: Boolean = models.isEmpty
 
   /** The incremental model a save to `targetName` builds, if any */
   def modelOf(targetName: String): Option[IncrementalModel] = models.get(targetName)
 
+  def withModels(models: Map[String, IncrementalModel]): IncrementalBuild = copy(models = models)
   def withFullRefresh(fullRefresh: Boolean): IncrementalBuild = copy(fullRefresh = fullRefresh)
   def noFullRefresh(): IncrementalBuild                       = copy(fullRefresh = false)
+  def withFullRebuildFraction(f: Double): IncrementalBuild    = copy(fullRebuildFraction = f)
+  def withFullRebuildMinBytes(n: Long): IncrementalBuild      = copy(fullRebuildMinBytes = n)
+
+  /** Whether changes of `changedBytes` over sources of `sourceBytes` cost more than a rebuild */
+  def isTooMuchChange(changedBytes: Long, sourceBytes: Long): Boolean =
+    changedBytes > fullRebuildMinBytes && changedBytes > fullRebuildFraction * sourceBytes
 
 object IncrementalBuild:
   val empty: IncrementalBuild = IncrementalBuild()
+
+  val DefaultFullRebuildFraction: Double = 0.5
+  val DefaultFullRebuildMinBytes: Long   = 8L * 1024 * 1024
 
 /** What a build does with an incremental model, shown next to the model in the build result */
 enum RefreshAction:
   /** Its sources are unchanged since the recorded build, so nothing runs */
   case NoData
+
+  /**
+    * The model's change, its query over the changes of its sources, is applied to its table:
+    * `changes` rows inserted or deleted, unknown in a dry run, which doesn't compute them
+    */
+  case Incremental(changes: Option[Long])
 
   /** The model is rebuilt from its full query, for the given reason */
   case Full(reason: String)
@@ -62,6 +87,15 @@ enum RefreshAction:
     this match
       case NoData =>
         "no data"
+      case Incremental(Some(n)) =>
+        s"incremental (${n} ${
+            if n == 1 then
+              "change"
+            else
+              "changes"
+          })"
+      case Incremental(None) =>
+        "incremental"
       case Full(reason) =>
         s"full (${reason})"
 
@@ -308,3 +342,121 @@ object IncrementalSources:
         None
 
 end IncrementalSources
+
+/**
+  * The delta rules of incremental models (DBSP's Z-set algebra, `formal/WvletFormal/Incremental/`).
+  * A linear query (scans, filters, deterministic projections, and `union all`) is its own
+  * incremental version: its change is the query evaluated over the changes of its sources, so the
+  * delta plan is the model's query with each source scan replaced by that source's change
+  */
+object IncrementalDelta:
+
+  /** Why `body` has no delta rule yet, or None when it is linear */
+  def nonLinear(body: Relation): Option[String] =
+    def rel(r: Relation): Option[String] =
+      r match
+        case t: TableScan if t.pin.nonEmpty =>
+          Some(s"reading ${t.name.fullName} ${t.pin.get.wvlet}")
+        case t: TableRef if t.pin.nonEmpty =>
+          Some(s"reading ${t.name.fullName} ${t.pin.get.wvlet}")
+        case _: TableScan | _: TableRef | _: EmptyRelation =>
+          None
+        case f: Filter =>
+          expr(f.filterExpr).orElse(rel(f.child))
+        case p @ (
+              _: Project | _: Transform | _: AddColumnsToRelation | _: PrependColumnsToRelation |
+              _: ExcludeColumnsFromRelation | _: RenameColumnsFromRelation | _: ShiftColumns
+            ) =>
+          p.childExpressions
+            .flatMap(expr)
+            .headOption
+            .orElse(rel(p.asInstanceOf[UnaryRelation].child))
+        case u: Union if !u.isDistinct =>
+          rel(u.left).orElse(rel(u.right))
+        case c: Concat =>
+          rel(c.left).orElse(rel(c.right))
+        case w @ (_: Query | _: BracedRelation | _: AliasedRelation | _: NamedRelation) =>
+          rel(w.asInstanceOf[UnaryRelation].child)
+        case other =>
+          Some(operatorName(other))
+
+    def expr(e: Expression): Option[String] =
+      e match
+        case _: WindowApply =>
+          Some("a window function")
+        case f: FunctionApply if f.window.isDefined =>
+          Some("a window function")
+        case _: SubQueryExpression | _: InRelation | _: NotInRelation | _: TupleInRelation |
+            _: TupleNotInRelation | _: Exists =>
+          Some("a subquery")
+        case _ if AggregationFunctions.operandsOf(e).isDefined =>
+          Some("an aggregation")
+        case s: InterpolatedString =>
+          s.parts
+            .collect { case p: StringPart =>
+              p.value
+            }
+            .collectFirst {
+              case t if windowSql.findFirstIn(t).isDefined =>
+                "a window function"
+              case t if aggregateSql.findFirstIn(t).isDefined =>
+                "an aggregation"
+            }
+            .orElse(e.children.flatMap(expr).headOption)
+        case _ =>
+          e.children.flatMap(expr).headOption
+
+    rel(body)
+
+  end nonLinear
+
+  // Windows and aggregates in the SQL body of an inlined function
+  private val windowSql    = "(?i)\\bover\\s*\\(".r
+  private val aggregateSql =
+    val names = (AggregationFunctions.aggregates ++ AggregationFunctions.statistics).toList.sorted
+    s"(?i)\\b(${names.mkString("|")})\\s*\\(".r
+
+  private def operatorName(r: Relation): String =
+    r match
+      case _: Join =>
+        "join"
+      case _: GroupBy | _: Agg | _: Count =>
+        "aggregation"
+      case _: Distinct | _: Dedup =>
+        "distinct"
+      case u: Union if u.isDistinct =>
+        "union"
+      case _: Intersect =>
+        "intersect"
+      case _: Except =>
+        "except"
+      case _: Sort =>
+        "order by"
+      case _: Limit | _: Offset =>
+        "limit"
+      case _: Values =>
+        "values"
+      case other =>
+        other.nodeName
+
+  /**
+    * `body` with every scan of a source replaced by the relation named `replace(name)`, keeping the
+    * source's name for the columns qualified by it. Scans that `replace` gives None for stay
+    */
+  def substitute(body: Relation, replace: String => Option[String]): Relation =
+    def to(tmp: String, leaf: String, span: wvlet.lang.api.Span): Relation = AliasedRelation(
+      TableRef(DoubleQuotedIdentifier(tmp, span), span),
+      NameExpr.fromString(leaf, span),
+      None,
+      span
+    )
+    body
+      .transformUp {
+        case t: TableScan if t.pin.isEmpty && replace(t.name.fullName).nonEmpty =>
+          to(replace(t.name.fullName).get, t.name.name, t.span)
+        case t: TableRef if t.pin.isEmpty && replace(t.name.fullName).nonEmpty =>
+          to(replace(t.name.fullName).get, t.name.leafName, t.span)
+      }
+      .asInstanceOf[Relation]
+
+end IncrementalDelta
