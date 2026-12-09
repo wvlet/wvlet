@@ -783,7 +783,7 @@ lazy val runner = crossProject(JVMPlatform, JSPlatform, NativePlatform)
     libraryDependencies ++=
       Seq(
         // SQLite-backed flow run store (cross-process cancellation and concurrency claims)
-        "org.xerial" % "sqlite-jdbc" % "3.54.1.0",
+        "org.xerial" % "sqlite-jdbc" % "3.55.0.0",
         // Optional connector drivers: DuckDB is the conformance oracle of the tests
         "org.duckdb"    % "duckdb_jdbc"    % DUCKDB_JDBC_VERSION    % Test,
         "net.snowflake" % "snowflake-jdbc" % SNOWFLAKE_JDBC_VERSION % Test,
