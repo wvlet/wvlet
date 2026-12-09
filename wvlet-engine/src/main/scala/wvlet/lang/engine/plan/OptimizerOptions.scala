@@ -1659,6 +1659,13 @@ enum Optimization(val name: String):
     */
   case DistributedAdaptiveBuckets extends Optimization("distributed_adaptive_buckets")
 
+  /**
+    * In a distributed query, the plan is pruned again after shared CTEs are inlined, with union
+    * inputs and join outputs narrowed to the columns read above them, so that every exchange
+    * carries only the columns its consumer reads ([[wvlet.lang.engine.distributed.StageCutter]])
+    */
+  case DistributedExchangeColumnPruning extends Optimization("distributed_exchange_column_pruning")
+
 end Optimization
 
 object Optimization:

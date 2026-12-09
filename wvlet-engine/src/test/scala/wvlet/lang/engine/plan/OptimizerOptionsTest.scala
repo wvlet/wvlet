@@ -245,7 +245,8 @@ class OptimizerOptionsTest extends UniTest:
         "distributed_partial_aggregation",
         "distributed_partial_limits",
         "distributed_adaptive_broadcast",
-        "distributed_adaptive_buckets"
+        "distributed_adaptive_buckets",
+        "distributed_exchange_column_pruning"
       )
   }
 

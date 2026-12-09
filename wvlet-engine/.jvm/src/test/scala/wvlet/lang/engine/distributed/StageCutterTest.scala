@@ -149,4 +149,28 @@ class StageCutterTest extends UniTest:
     nodes(stages).count(_.isInstanceOf[RuntimePlan.Aggregate]) shouldBe 4
   }
 
+  // The columns every exchange carries, summed over the stages a plan is cut into
+  private def exchangeColumns(p: StagePlan): Int = p.stages.init.map(_.plan.output.size).sum
+
+  test("should ship only the columns consumers read with distributed_exchange_column_pruning") {
+    val noPruning = OptimizerOptions().withDisabled(Optimization.DistributedExchangeColumnPruning)
+    // A shared CTE's body ships the columns its readers read, not the scans' whole rows
+    val plan = sqlPlan("""with lo as (select * from lineitem join orders on l_orderkey = o_orderkey)
+        |select a.l_returnflag, count(*) from lo a join lo b on a.l_orderkey = b.o_orderkey
+        |group by a.l_returnflag""".stripMargin)
+    val on  = StageCutter(CutOptions.of(OptimizerOptions())).cut(plan)
+    val off = StageCutter(CutOptions.of(noPruning)).cut(plan)
+    debug(on.explain)
+    exchangeColumns(on) < exchangeColumns(off) / 4 shouldBe true
+    // Every TPC-H query ships no more columns, and the joins' keys stay behind
+    val queries = Seq("q3", "q5", "q7", "q8", "q9", "q10", "q15", "q18", "q21")
+    val total   = queries.map { q =>
+      val a = exchangeColumns(stagesOf(q, broadcastRows = 0))
+      val b = exchangeColumns(stagesOf(q, noPruning, broadcastRows = 0))
+      (a <= b) shouldBe true
+      (a, b)
+    }
+    (total.map(_._1).sum < total.map(_._2).sum) shouldBe true
+  }
+
 end StageCutterTest

@@ -44,7 +44,8 @@ final case class CutOptions(
     partialAggregation: Boolean = true,
     partialLimits: Boolean = true,
     adaptiveBroadcast: Boolean = false,
-    adaptiveBroadcastRows: Double = 10_000_000
+    adaptiveBroadcastRows: Double = 10_000_000,
+    columnPruning: Boolean = true
 ):
   require(tasks > 0, s"tasks must be positive: ${tasks}")
 
@@ -65,6 +66,7 @@ final case class CutOptions(
   def withPartialLimits(b: Boolean): CutOptions           = copy(partialLimits = b)
   def withAdaptiveBroadcast(b: Boolean): CutOptions       = copy(adaptiveBroadcast = b)
   def withAdaptiveBroadcastRows(rows: Double): CutOptions = copy(adaptiveBroadcastRows = rows)
+  def withColumnPruning(b: Boolean): CutOptions           = copy(columnPruning = b)
 
 end CutOptions
 
@@ -74,7 +76,10 @@ object CutOptions:
     broadcastJoins = o.isEnabled(Optimization.DistributedBroadcastJoins),
     partialAggregation = o.isEnabled(Optimization.DistributedPartialAggregation),
     partialLimits = o.isEnabled(Optimization.DistributedPartialLimits),
-    adaptiveBroadcast = o.isEnabled(Optimization.DistributedAdaptiveBroadcast)
+    adaptiveBroadcast = o.isEnabled(Optimization.DistributedAdaptiveBroadcast),
+    columnPruning =
+      o.isEnabled(Optimization.DistributedExchangeColumnPruning) &&
+        o.isEnabled(Optimization.PruneColumns)
   )
 
 /**
@@ -91,8 +96,10 @@ object CutOptions:
   *     graph operators, and other joins gather their input into one task; with `partialLimits`, a
   *     limit and a top-N also run in the producer tasks first.
   *
-  * Shared CTEs are read as their bodies, inlined per reader. A stage's leaves are scans, which a
-  * task reads a slice of, VALUES, which task 0 reads, and [[ExchangeInput]]s.
+  * Shared CTEs are read as their bodies, inlined per reader; with `columnPruning`, the inlined plan
+  * is pruned again ([[PruneColumns]], union inputs and join outputs narrowed), so each exchange
+  * carries only the columns its consumer reads. A stage's leaves are scans, which a task reads a
+  * slice of, VALUES, which task 0 reads, and [[ExchangeInput]]s.
   */
 class StageCutter(options: CutOptions):
   // Where the rows of a fragment are, which decides how a stage reads it
@@ -109,7 +116,17 @@ class StageCutter(options: CutOptions):
 
   /** The stages of `plan` */
   def cut(plan: RuntimePlan): StagePlan =
-    val inlined = inlineCTEs(plan)
+    val inlined =
+      val p = inlineCTEs(plan)
+      if options.columnPruning then
+        PruneColumns.prune(
+          p,
+          p.output.map(_.id).toSet,
+          OptimizerContext(OptimizerOptions()),
+          narrow = true
+        )
+      else
+        p
     nextId = maxColumnId(inlined) + 1
     val (fragment, dist) = cutNode(inlined)
     close(fragment, dist, ExchangePartitioning.Gather)
