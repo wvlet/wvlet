@@ -242,9 +242,11 @@ class ParallelMergeJoinOp(
 
     // Only by the thread that set `running`, or by close once none runs
     private def end(e: Throwable): Unit =
+      val o = op
+      op = null
       try
-        if op != null then
-          op.close()
+        if o != null then
+          o.close()
       finally
         memory.release()
         synchronized {
@@ -291,7 +293,9 @@ class ParallelMergeJoinOp(
               more = synchronized {
                 buffered.enqueue((b, n, m))
                 notifyAll()
-                val go = !stopped && bytes < rangeBytes && hasRoom
+                val go =
+                  !stopped && bytes < rangeBytes && hasRoom &&
+                    (m == null || m.reservedBytes > 0 || n == 0)
                 if !go then
                   running = false
                   notifyAll()
@@ -303,12 +307,13 @@ class ParallelMergeJoinOp(
 
     end runAhead
 
-    // Reserve a batch of `n` bytes to buffer: a child context released when the caller takes it
+    // Reserve a batch of `n` bytes to buffer: a child context released when the caller takes it.
+    // Unreserved (and the task stops) when the query or the pool has no room left
     private def keep(n: Long): MemoryContext =
       val m =
         if bounded then
           val c = queryMemory.child()
-          c.reserve(n)
+          c.reserveIfRoom(n)
           c
         else
           null
