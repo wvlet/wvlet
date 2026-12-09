@@ -44,7 +44,9 @@ import scala.collection.mutable
   * Durability (`design/distributed.md`, Durability levels): under `durable`, every page is written
   * behind to `exchangeStore` and tasks commit there, so a lost worker costs only its running tasks.
   * Under `none`, a worker with `distributed_exchange_spill` spills to local disk, and past
-  * `localSpoolBytes` per attempt to `exchangeStore` when one is set
+  * `localSpoolBytes` per attempt to `exchangeStore` when one is set. With `stageByStage` (under
+  * `durable` only), a stage's tasks are queued only once every stage it reads committed: for jobs
+  * larger than the cluster, consumers never hold slots waiting for producers
   */
 final case class ClusterOptions(
     workers: Int = 2,
@@ -71,7 +73,8 @@ final case class ClusterOptions(
     exchangeMemoryBytes: Option[Long] = None,
     durability: ExchangeDurability = ExchangeDurability.None,
     exchangeStore: Option[ExchangeStore] = None,
-    localSpoolBytes: Long = Long.MaxValue
+    localSpoolBytes: Long = Long.MaxValue,
+    stageByStage: Boolean = false
 ):
   require(workers > 0 && slots > 0, s"A cluster needs a worker slot: ${workers} x ${slots}")
   require(workerThreads.forall(_ > 0), s"A worker needs a thread: ${workerThreads}")
@@ -105,6 +108,7 @@ final case class ClusterOptions(
   def withExchangeStore(s: ExchangeStore): ClusterOptions     = copy(exchangeStore = Some(s))
   def noExchangeStore(): ClusterOptions                       = copy(exchangeStore = None)
   def withLocalSpoolBytes(n: Long): ClusterOptions            = copy(localSpoolBytes = n)
+  def withStageByStage(b: Boolean): ClusterOptions            = copy(stageByStage = b)
 
 end ClusterOptions
 
@@ -246,6 +250,11 @@ class ClusterCoordinator(
   require(
     options.durability != ExchangeDurability.Durable || options.exchangeStore.isDefined,
     "A durable exchange needs an exchange store"
+  )
+
+  require(
+    !options.stageByStage || options.durability == ExchangeDurability.Durable,
+    "A stage-by-stage schedule needs durable exchanges"
   )
 
   val stats = ClusterStats()
@@ -733,7 +742,9 @@ class ClusterCoordinator(
         stages
           .stages
           .foreach { s =>
-            if !queued(s.id) && !held(s.id) && s.inputs.forall(i => queued(i.stage)) then
+            if !queued(s.id) && !held(s.id) && s.inputs.forall(i => queued(i.stage)) &&
+              (!options.stageByStage || s.inputs.forall(i => committed(i.stage)))
+            then
               queued += s.id
               changed = true
               restore(s.id)

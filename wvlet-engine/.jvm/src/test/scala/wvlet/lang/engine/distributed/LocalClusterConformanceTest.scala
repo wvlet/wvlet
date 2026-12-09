@@ -30,7 +30,7 @@ import wvlet.uni.test.UniTest
   * buckets to tasks of 64 KB; TPC-DS maps buckets above aggregations to tasks of 256 KB. Shared
   * CTEs are computed once, and probe stages read only their builds' keys. TPC-H also runs with both
   * re-planning toggles off, shared CTEs computed per reader, and no join filters. Both also run
-  * with `durable` exchanges in an in-memory object store
+  * with `durable` exchanges in an in-memory object store, TPC-H stage by stage
   */
 class LocalClusterConformanceTest extends UniTest:
 
@@ -88,7 +88,10 @@ class LocalClusterConformanceTest extends UniTest:
       ExchangeStore(MemoryObjectStore(), ObjectUri("bucket", "exchange")).withSegmentBytes(64 << 10)
     )
 
-  private val tpchDurableCluster = LocalCluster(WvletEngine(), durable(tpchCluster.options))
+  private val tpchDurableCluster = LocalCluster(
+    WvletEngine(),
+    durable(tpchCluster.options).withStageByStage(true)
+  )
 
   private val tpcdsDurableCluster = LocalCluster(WvletEngine(), durable(tpcdsCluster.options))
 
