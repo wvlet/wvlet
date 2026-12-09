@@ -16,7 +16,6 @@ package wvlet.lang.engine.distributed
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.WvletEngine
-import wvlet.lang.engine.catalog.BucketedSource
 import wvlet.lang.engine.exec.TaskRunner
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
@@ -462,13 +461,8 @@ class ClusterCoordinator(
 
   // Joins with a scan read by bucket in both inputs: a broadcast or partitioned join has an exchange
   private def bucketJoins(p: RuntimePlan): Int =
-    def bucketed(p: RuntimePlan): Boolean =
-      p match
-        case RuntimePlan.Scan(_: BucketedSource, _, _, _) =>
-          true
-        case _ =>
-          p.children.exists(bucketed)
-    val here =
+    def bucketed(p: RuntimePlan): Boolean = StageCutter.isBucketed(p) || p.children.exists(bucketed)
+    val here                              =
       p match
         case j: RuntimePlan.Join if bucketed(j.left) && bucketed(j.right) =>
           1

@@ -73,10 +73,17 @@ object MergeJoins:
   ): Boolean = scanColumn(p, key).exists((s, c) => test(s.source, c))
 
   /**
-    * The scan and its source column that `key` is, under filters and projections that keep it; None
-    * when the key is computed or comes from another operator
+    * The scan and its source column that `key` is, under filters and projections that keep it, and
+    * under other operators as `through` traces column `id` of one with the given trace; None when
+    * the key is computed or comes from another operator
     */
-  def scanColumn(p: RuntimePlan, key: BExpr): Option[(Scan, String)] =
+  def scanColumn(
+      p: RuntimePlan,
+      key: BExpr,
+      through: (RuntimePlan, ColumnId, (RuntimePlan, ColumnId) => Option[(Scan, String)]) => Option[
+        (Scan, String)
+      ] = (_, _, _) => None
+  ): Option[(Scan, String)] =
     def trace(p: RuntimePlan, id: ColumnId): Option[(Scan, String)] =
       p match
         case s: Scan =>
@@ -94,12 +101,14 @@ object MergeJoins:
                 trace(child, ColumnId(c.index))
               case _ =>
                 None
-        case _ =>
-          None
+        case other =>
+          through(other, id, trace)
     key.expr match
       case c: ColRef =>
         trace(p, ColumnId(c.index))
       case _ =>
         None
+
+  end scanColumn
 
 end MergeJoins

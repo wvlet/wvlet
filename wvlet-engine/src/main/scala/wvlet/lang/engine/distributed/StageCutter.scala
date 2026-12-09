@@ -429,37 +429,21 @@ class StageCutter(options: CutOptions):
     if !options.bucketJoinChains then
       MergeJoins.scanColumn(p, key)
     else
-      def trace(p: RuntimePlan, id: ColumnId): Option[(Scan, String)] =
-        p match
-          case s: Scan =>
-            val i = s.columns.indexWhere(_.id == id)
-            Option.when(i >= 0)(s -> s.sourceColumnName(i))
-          case Filter(child, _, _) =>
-            trace(child, id)
-          case Project(child, exprs, columns) =>
-            columns.indexWhere(_.id == id) match
-              case -1 =>
+      MergeJoins.scanColumn(
+        p,
+        key,
+        (p, id, trace) =>
+          p match
+            case j: Join if j.left.output.exists(_.id == id) =>
+              if colocated(j.right, broadcast = perLeftRow(j.kind)) then
+                trace(j.left, id)
+              else
                 None
-              case i =>
-                exprs(i).expr match
-                  case c: ColRef =>
-                    trace(child, ColumnId(c.index))
-                  case _ =>
-                    None
-          case j: Join if j.left.output.exists(_.id == id) =>
-            if colocated(j.right, broadcast = perLeftRow(j.kind)) then
-              trace(j.left, id)
-            else
+            case j: Join if colocated(j.left, broadcast = false) =>
+              trace(j.right, id)
+            case _ =>
               None
-          case j: Join if colocated(j.left, broadcast = false) =>
-            trace(j.right, id)
-          case _ =>
-            None
-      key.expr match
-        case c: ColRef =>
-          trace(p, ColumnId(c.index))
-        case _ =>
-          None
+      )
 
   /**
     * Whether every row of the other join input `p` meets the rows of its key in any task: its
@@ -481,13 +465,6 @@ class StageCutter(options: CutOptions):
       case _ =>
         false
     } && (broadcast || ls.exists(isBucketed))
-
-  private def isBucketed(p: RuntimePlan): Boolean =
-    p match
-      case Scan(_: BucketedSource, _, _, _) =>
-        true
-      case _ =>
-        false
 
   private def withSource(p: RuntimePlan, scan: Scan, source: TableSource): RuntimePlan =
     if p eq scan then
@@ -1006,6 +983,14 @@ class StageCutter(options: CutOptions):
 end StageCutter
 
 object StageCutter:
+  /** Whether `p` is a scan read by bucket ([[BucketedSource]]), as a bucket join reads them */
+  def isBucketed(p: RuntimePlan): Boolean =
+    p match
+      case Scan(_: BucketedSource, _, _, _) =>
+        true
+      case _ =>
+        false
+
   /** Whether a join's output is per left row: its right input may be read whole by every task */
   def perLeftRow(kind: JoinKind): Boolean =
     kind match
