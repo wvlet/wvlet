@@ -61,7 +61,7 @@ class MergeJoinOp(
 
   override def name: String = s"MergeJoin[${kind}]"
 
-  override protected def details: String =
+  override def details: String =
     val keys = s"${leftKeys.map(_.sig).mkString(",")} = ${rightKeys.map(_.sig).mkString(",")}"
     residual.fold(s"(${keys})")(r => s"(${keys}, ${r.sig})")
 
@@ -398,9 +398,11 @@ object MergeJoinOp:
 
   /**
     * The estimated rows of a hash join's build from which a merge join over sorted inputs is
-    * chosen: smaller builds hash in parallel at little cost
+    * chosen: smaller builds hash in parallel and filter the other input by their keys at less cost
+    * (TPC-H SF10 builds of 15M-38M rows hashed 1.1-1.7x faster; SF100 builds of 150M-380M rows
+    * merged as fast or faster, at less CPU)
     */
-  val MinBuildRows: Double = 1_000_000
+  val MinBuildRows: Double = 64_000_000
 
   private def nullRows(schema: Schema, n: Int): Batch = Batch(
     schema.fields.map(f => Vec.nullVec(f.ptype, n)).toArray,

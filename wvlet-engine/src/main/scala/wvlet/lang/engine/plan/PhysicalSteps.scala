@@ -79,7 +79,9 @@ trait PhysicalSteps:
     deferredNullChecks = enabled(Optimization.DeferredNullChecks),
     fusedDecimalArith = enabled(Optimization.FusedDecimalArith),
     semiAntiOneProbe = enabled(Optimization.SemiAntiOneProbe),
-    mergeJoin = enabled(Optimization.MergeJoin)
+    mergeJoin = enabled(Optimization.MergeJoin),
+    mergeAnyKey = enabled(Optimization.MergeJoinAnyKey),
+    mergeMinBuildRows = options.mergeJoinMinBuildRows
   )
 
   /** Whether a join builds on the other input, as this one has much more rows than that */
@@ -226,6 +228,7 @@ trait PhysicalSteps:
           parallelOuterTail = enabled(Optimization.ParallelOuterTail),
           sliceSingleBatches = enabled(Optimization.SliceSingleBatchProbes),
           sampleScanParts = enabled(Optimization.SampleScanParts),
+          parallelMergeJoin = enabled(Optimization.ParallelMergeJoin),
           configureJoin = configureJoin
         )
       else

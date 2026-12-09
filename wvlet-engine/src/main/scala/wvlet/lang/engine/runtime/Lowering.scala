@@ -116,7 +116,9 @@ object Lowering:
       fusedDecimalArith: Boolean = false,
       semiAntiOneProbe: Boolean = false,
       cseHashedKeys: Boolean = false,
-      mergeJoin: Boolean = false
+      mergeJoin: Boolean = false,
+      mergeAnyKey: Boolean = false,
+      mergeMinBuildRows: Double = MergeJoinOp.MinBuildRows
   ): Operator =
     val l = Lower(
       joinFilters,
@@ -153,7 +155,9 @@ object Lowering:
       fusedDecimalArith,
       semiAntiOneProbe,
       cseHashedKeys,
-      mergeJoin
+      mergeJoin,
+      mergeAnyKey,
+      mergeMinBuildRows
     )
     if inSet then
       l.markInSet(p)
@@ -208,7 +212,9 @@ object Lowering:
       fusedDecimalArith: Boolean,
       semiAntiOneProbe: Boolean,
       cseHashedKeys: Boolean,
-      mergeJoin: Boolean
+      mergeJoin: Boolean,
+      mergeAnyKey: Boolean,
+      mergeMinBuildRows: Double
   ):
     // Filters for the scans not lowered yet, by the id of the column they filter
     private val pending = mutable.Map.empty[Int, List[RuntimeFilter]]
@@ -417,12 +423,17 @@ object Lowering:
           LimitOp(lower(child), limit, offset)
         case j: Join if semiAntiOneProbe && SemiAntiProbe.of(j).isDefined =>
           lowerFused(SemiAntiProbe.of(j).get)
-        case j @ Join(left, right, kind, lk, rk, residual, _) if mergeJoin && MergeJoins.of(j) =>
+        case j @ Join(left, right, kind, lk, rk, residual, _)
+            if mergeJoin && MergeJoins.key(j, mergeAnyKey, mergeMinBuildRows).isDefined =>
+          val k = MergeJoins.key(j, mergeAnyKey, mergeMinBuildRows).get
+          // The merged pair first
+          def merged(keys: IndexedSeq[BExpr], pos: Array[Int]) = (keys(k) +: keys.patch(k, Nil, 1))
+            .map(_.lower(pos))
           MergeJoinOp(
             lower(left),
             lower(right),
-            lk.map(_.lower(positions(left))),
-            rk.map(_.lower(positions(right))),
+            merged(lk, positions(left)),
+            merged(rk, positions(right)),
             kind,
             residual.map(_.lower(positions(j.inputs))),
             p.schema

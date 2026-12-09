@@ -60,6 +60,7 @@ object Parallelizer:
       parallelOuterTail: Boolean = true,
       sliceSingleBatches: Boolean = true,
       sampleScanParts: Boolean = true,
+      parallelMergeJoin: Boolean = true,
       configureJoin: HashJoinOp => Unit = _ => ()
   ): Operator =
     if runner.parallelism <= 1 then
@@ -87,6 +88,7 @@ object Parallelizer:
         parallelOuterTail,
         sliceSingleBatches,
         sampleScanParts,
+        parallelMergeJoin,
         configureJoin
       )
       rewrite(op, runner)
@@ -120,6 +122,7 @@ object Parallelizer:
       // A pipeline over one in-memory batch runs over its row ranges when it probes large builds
       sliceSingleBatches: Boolean,
       sampleScanParts: Boolean,
+      parallelMergeJoin: Boolean,
       // The planner's join toggles for the joins made here (the INTERSECT / EXCEPT joins)
       configureJoin: HashJoinOp => Unit
   )
@@ -965,12 +968,65 @@ object Parallelizer:
             j.withInputs(r(j.left), r(j.right))
           case j: MergeJoinOp =>
             // The inputs keep their order: parallel scans emit their parts in order
-            j.withInputs(r(j.left), r(j.right))
+            rangeMergeJoin(j, runner).getOrElse(j.withInputs(r(j.left), r(j.right)))
           case other =>
             other
     end match
 
   end rewriteOp
+
+  /**
+    * A merge join as tasks over ranges of its first key (`parallel_merge_join`), when each input is
+    * a scan pipeline (of filters and projections) whose source knows its row groups' key ranges
+    */
+  private def rangeMergeJoin(j: MergeJoinOp, runner: TaskRunner)(using
+      o: AboveBreakers
+  ): Option[Operator] =
+    def side(op: Operator, key: VExpr): Option[(MorselOp.Segment, String)] =
+      for
+        // Before building the pipeline, which rewrites the build inputs below other operators
+        col <- scanColumn(op, key)
+        p   <- pipeline(op, runner)
+        if p.segments.size == 1 && p.tails.isEmpty && p.prepare.isEmpty && p.close.isEmpty &&
+          !p.sampled
+      yield (p.segments.head, col)
+    if !o.parallelMergeJoin then
+      None
+    else
+      for
+        (l, lc) <- side(j.left, j.leftKeys.head)
+        (r, rc) <- side(j.right, j.rightKeys.head)
+        lp      <- l.scan.source.partRanges(lc)
+        rp      <- r.scan.source.partRanges(rc)
+        // Cut at the larger input's row groups, so that only the smaller one's are read twice
+        bounds = ParallelMergeJoinOp.bounds(
+          Seq(lp, rp).maxBy(_.map(_.rows).sum),
+          runner.parallelism
+        )
+        if bounds.nonEmpty
+      yield ParallelMergeJoinOp(j, l, lc, r, rc, bounds, runner)
+
+  /** The source column of the scan under filters and projections that `key` reads, if a column */
+  private def scanColumn(op: Operator, key: VExpr): Option[String] =
+    key match
+      case c: ColRef =>
+        op match
+          case s: ScanOp =>
+            Some(s.sourceColumnName(c.index))
+          case f: FilterOp =>
+            scanColumn(
+              f.child,
+              if f.keep == null then
+                c
+              else
+                c.copy(index = f.keep(c.index))
+            )
+          case p: ProjectOp =>
+            scanColumn(p.child, p.exprs(c.index))
+          case _ =>
+            None
+      case _ =>
+        None
 
   private def holdsSample(op: Operator): Boolean =
     op.isInstanceOf[PercentageSampleOp] || op.children.exists(holdsSample)

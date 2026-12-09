@@ -443,13 +443,19 @@ private[catalog] final class ParquetFolder(
           holders.flatMap(h => h.groups.map(g => () => Iterator.single(h.read(g._1)))),
           () => holders.foreach(_.close()),
           holders.flatMap(_.groups.map(_._2)),
-          holders.flatMap(_.groups.map(_._3))
+          holders.flatMap(_.groups.map(_._3)),
+          column =>
+            holders
+              .map(h => h.source.groupRanges(column).map(rs => h.groups.map(g => rs(g._1))))
+              .foldLeft(Option(IndexedSeq.empty[Option[ColumnPartRange]]))((a, b) =>
+                a.zip(b).map(_ ++ _)
+              )
         )
       )
 
   /** A file read by the parts of its row groups, open while some part hasn't finished */
   private final class FileHolder(
-      source: ParquetSource,
+      val source: ParquetSource,
       spec: ScanSpec,
       val groups: IndexedSeq[(Int, Long, Long)]
   ):

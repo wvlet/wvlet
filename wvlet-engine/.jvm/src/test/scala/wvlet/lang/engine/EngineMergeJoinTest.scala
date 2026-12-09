@@ -38,9 +38,30 @@ case class MergeLine(l_orderkey: Option[Long], l_qty: Long) derives Weaver
   */
 class EngineMergeJoinTest extends UniTest:
   private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
-  private val on       = WvletEngine(optimizer = OptimizerOptions().withValidatePlans(true))
-  private val off      = on.withOptimizer(
-    OptimizerOptions().withValidatePlans(true).withDisabled(Optimization.MergeJoin)
+  private val on       = WvletEngine(optimizer =
+    OptimizerOptions().withValidatePlans(true).withMergeJoinMinBuildRows(1_000_000)
+  )
+
+  private val off = on.withOptimizer(
+    OptimizerOptions()
+      .withValidatePlans(true)
+      .withMergeJoinMinBuildRows(1_000_000)
+      .withDisabled(Optimization.MergeJoin)
+  )
+
+  private val firstKeyOnly = on.withOptimizer(
+    OptimizerOptions()
+      .withValidatePlans(true)
+      .withMergeJoinMinBuildRows(1_000_000)
+      .withDisabled(Optimization.MergeJoinAnyKey)
+  )
+
+  // One merge on the calling thread
+  private val serial = on.withOptimizer(
+    OptimizerOptions()
+      .withValidatePlans(true)
+      .withMergeJoinMinBuildRows(1_000_000)
+      .withDisabled(Optimization.ParallelMergeJoin)
   )
 
   private val dir: Path = Paths.get("target/engine-test/merge-join").toAbsolutePath
@@ -71,17 +92,20 @@ class EngineMergeJoinTest extends UniTest:
     val q         = EngineTPCHBench.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
     body(GenSQL.expand(q, summon[Context]), summon[Context])
 
-  /** The plan with merge joins, and the rows, which equal the hash joins' */
+  /**
+    * The plan with merge joins, and the rows, which equal the hash joins' and those of one merge on
+    * the calling thread
+    */
   private def check(query: String): String =
     var plan = ""
     relation(query) { (q, ctx) =>
       given Context = ctx
       plan = on.explain(q)
       debug(plan)
-      val merged = on.execute(q)
-      val hashed = off.execute(q)
-      merged.rows.toSeq.map(_.mkString(",")).sorted shouldBe
-        hashed.rows.toSeq.map(_.mkString(",")).sorted
+      def rows(e: WvletEngine) = e.execute(q).rows.toSeq.map(_.mkString(",")).sorted
+      val hashed               = rows(off)
+      rows(on) shouldBe hashed
+      rows(serial) shouldBe hashed
     }
     plan
 
@@ -99,6 +123,30 @@ class EngineMergeJoinTest extends UniTest:
           |agg count(*) as n, count(l.l_orderkey) as lk, count(o.o_orderkey) as ok,
           |  sum(l.l_qty) as q, sum(o.o_total) as t""".stripMargin)
       plan shouldContain "MergeJoin["
+      plan shouldContain "ranges="
+    }
+  }
+
+  test("should merge-join key ranges under filters that skip row groups") {
+    Seq("join", "full join").foreach { j =>
+      val plan = check(s"""from '${lines}' as l
+          |  ${j} '${orders}' as o on l.l_orderkey = o.o_orderkey
+          |where l.l_orderkey between 300_001 and 1_700_000 or l.l_orderkey is null
+          |agg count(*) as n, count(o.o_orderkey) as ok, sum(o.o_total) as t""".stripMargin)
+      plan shouldContain "ranges="
+    }
+  }
+
+  test("should merge on the sorted key when another key comes first") {
+    val query =
+      s"""from '${lines}' as l
+        |  left join '${orders}' as o on l.l_qty = o.o_total and l.l_orderkey = o.o_orderkey
+        |agg count(*) as n, count(o.o_orderkey) as ok, sum(o.o_total) as t""".stripMargin
+    val plan = check(query)
+    plan shouldContain "MergeJoin[Left]"
+    relation(query) { (q, ctx) =>
+      given Context = ctx
+      firstKeyOnly.explain(q).contains("MergeJoin[") shouldBe false
     }
   }
 
@@ -116,6 +164,16 @@ class EngineMergeJoinTest extends UniTest:
         |  join '${unsortedOrders}' as o on l.l_orderkey = o.o_orderkey
         |agg count(*) as n, sum(o.o_total) as t""".stripMargin)
     plan.contains("MergeJoin[") shouldBe false
+  }
+
+  test("should keep a hash join under the default build rows") {
+    val defaults = WvletEngine(optimizer = OptimizerOptions())
+    relation(s"""from '${lines}' as l
+        |  join '${orders}' as o on l.l_orderkey = o.o_orderkey
+        |agg count(*) as n""".stripMargin) { (q, ctx) =>
+      given Context = ctx
+      defaults.explain(q).contains("MergeJoin[") shouldBe false
+    }
   }
 
 end EngineMergeJoinTest
