@@ -44,6 +44,13 @@ class LocalCluster(engine: WvletEngine, val options: ClusterOptions = ClusterOpt
               Thread.sleep(1)
               FetchResult.Pages(IndexedSeq.empty, token, false)
 
+        override def fetchStarts(
+            buckets: IndexedSeq[Int],
+            maxBytes: Long
+        ): IndexedSeq[FetchResult] = w
+          .output(id)
+          .fold(_ => IndexedSeq.empty, _.buffer.fetchStarts(consumer, buckets, maxBytes))
+
         override def done(): Unit = w.output(id).foreach(_.buffer.finishReader(consumer))
 
   val coordinator = ClusterCoordinator(engine, options, transport)

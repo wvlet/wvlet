@@ -341,4 +341,25 @@ final class ExchangeBuffer(
 
   end fetch
 
+  /**
+    * [[fetch]] from token 0 for each of `buckets` in turn, for `consumer`, up to about `maxBytes`
+    * in all: answers for a prefix of `buckets`
+    */
+  def fetchStarts(
+      consumer: String,
+      buckets: IndexedSeq[Int],
+      maxBytes: Long
+  ): IndexedSeq[FetchResult] =
+    val out  = IndexedSeq.newBuilder[FetchResult]
+    var left = maxBytes
+    val it   = buckets.iterator
+    while left > 0 && it.hasNext do
+      val r = fetch(consumer, it.next(), 0L, left)
+      r match
+        case FetchResult.Pages(pages, _, _) =>
+          left -= pages.iterator.map(_.size.toLong).sum
+        case _ =>
+      out += r
+    out.result()
+
 end ExchangeBuffer

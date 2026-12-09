@@ -172,6 +172,9 @@ final class LocatingProducers(
           case r =>
             r
 
+      override def fetchStarts(buckets: IndexedSeq[Int], maxBytes: Long): IndexedSeq[FetchResult] =
+        f.fetchStarts(buckets, maxBytes)
+
       override def done(): Unit = f.done()
 
   end fetcher

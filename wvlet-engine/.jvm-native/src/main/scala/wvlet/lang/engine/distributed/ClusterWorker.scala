@@ -434,6 +434,11 @@ private class TimedProducers(producers: ExchangeProducers, nanos: AtomicLong, he
         try f.fetch(bucket, token, maxBytes)
         finally nanos.addAndGet(System.nanoTime() - t0)
 
+      override def fetchStarts(buckets: IndexedSeq[Int], maxBytes: Long): IndexedSeq[FetchResult] =
+        val t0 = System.nanoTime()
+        try f.fetchStarts(buckets, maxBytes)
+        finally nanos.addAndGet(System.nanoTime() - t0)
+
       override def done(): Unit = f.done()
 
 object ClusterWorker:
