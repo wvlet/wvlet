@@ -963,6 +963,9 @@ object Parallelizer:
             u.withChild(r(u.child))
           case j: AsOfJoinOp if holdsSample(j) =>
             j.withInputs(r(j.left), r(j.right))
+          case j: MergeJoinOp =>
+            // The inputs keep their order: parallel scans emit their parts in order
+            j.withInputs(r(j.left), r(j.right))
           case other =>
             other
     end match

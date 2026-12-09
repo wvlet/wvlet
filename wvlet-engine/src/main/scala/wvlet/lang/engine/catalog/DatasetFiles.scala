@@ -41,6 +41,9 @@ private[catalog] trait FolderFiles:
   def columnRange(column: String): Option[(Long, Long)]
   def partRanges(column: String): Option[IndexedSeq[ColumnPartRange]]
 
+  /** Whether scans emit rows in order of the column, as the writer recorded */
+  def sortedOn(column: String): Boolean = false
+
   /** Column `column` of a sample of the rows, spread over the files, for value estimates */
   def sampleColumn(column: String, samples: Int): Iterator[Batch]
 

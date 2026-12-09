@@ -172,6 +172,7 @@ class OptimizerOptionsTest extends UniTest:
         "string_code_probe",
         "parallel_join_keys",
         "slice_single_batch_probes",
+        "merge_join",
         "presize_aggregates",
         "parallel_agg_partitioning",
         "shared_agg_partials",

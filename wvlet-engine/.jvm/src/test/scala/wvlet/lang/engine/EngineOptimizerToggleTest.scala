@@ -296,6 +296,9 @@ class EngineOptimizerToggleTest extends UniTest:
     // with the same rows
     Optimization.SliceSingleBatchProbes ->
       "Changes how a pipeline over one batch is split into tasks, not the plan",
+    // EngineMergeJoinTest checks plans over Parquet data written with sorting_columns
+    Optimization.MergeJoin ->
+      "Picks merge joins only over sources that record their sort order; the TPC data records none",
     // EngineSharedScansTest checks that TPC-H q22's subquery reads the shared customer scan
     Optimization.MatchCopiedSubqueryScans ->
       "Changes which scan a plan-time subquery reads, which the root plan doesn't show",

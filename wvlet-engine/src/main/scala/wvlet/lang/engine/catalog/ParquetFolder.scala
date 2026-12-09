@@ -209,6 +209,20 @@ private[catalog] final class ParquetFolder(
     }
 
   /**
+    * Whether every file holds the column (not a partition key) and is sorted on it
+    * ([[ParquetSource.sortedOn]]), with the files' row groups in order. Computed once per listing
+    */
+  override def sortedOn(column: String): Boolean =
+    cached(column, "sorted") {
+      Option.when(
+        ParquetFolder.partitionLongs(listing, column).isEmpty &&
+          holdingAt(column).size == files.size &&
+          fromHolding(column)(_.sortedOn(_)).exists(_.forall(identity)) &&
+          partRanges(column).exists(ColumnPartRange.ascending)
+      )(true)
+    }.isDefined
+
+  /**
     * Column `column` of up to `samples` row groups spread over every file's row groups, until
     * [[ParquetSource.ValueSampleRows]] rows, as a single file samples its row groups
     * ([[ParquetSource.sampleColumn]]): data is often written in key order

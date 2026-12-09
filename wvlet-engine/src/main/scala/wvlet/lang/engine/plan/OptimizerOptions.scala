@@ -1064,6 +1064,15 @@ enum Optimization(val name: String):
     */
   case SliceSingleBatchProbes extends Optimization("slice_single_batch_probes")
 
+  /**
+    * An equi-join whose inputs both come sorted on their first integer or date key (scans of
+    * Parquet data whose writer recorded `sorting_columns`, under filters and projections) runs as a
+    * merge join ([[wvlet.lang.engine.exec.MergeJoinOp]]) when its hash build is estimated at least
+    * [[wvlet.lang.engine.exec.MergeJoinOp.MinBuildRows]] rows: neither input is hashed or held, so
+    * a build too large to hash streams instead of spilling
+    */
+  case MergeJoin extends Optimization("merge_join")
+
   // --- Physical: aggregation -------------------------------------------------------------------
 
   /**

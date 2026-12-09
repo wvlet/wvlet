@@ -115,7 +115,8 @@ object Lowering:
       deferredNullChecks: Boolean = false,
       fusedDecimalArith: Boolean = false,
       semiAntiOneProbe: Boolean = false,
-      cseHashedKeys: Boolean = false
+      cseHashedKeys: Boolean = false,
+      mergeJoin: Boolean = false
   ): Operator =
     val l = Lower(
       joinFilters,
@@ -151,7 +152,8 @@ object Lowering:
       deferredNullChecks,
       fusedDecimalArith,
       semiAntiOneProbe,
-      cseHashedKeys
+      cseHashedKeys,
+      mergeJoin
     )
     if inSet then
       l.markInSet(p)
@@ -205,7 +207,8 @@ object Lowering:
       deferredNullChecks: Boolean,
       fusedDecimalArith: Boolean,
       semiAntiOneProbe: Boolean,
-      cseHashedKeys: Boolean
+      cseHashedKeys: Boolean,
+      mergeJoin: Boolean
   ):
     // Filters for the scans not lowered yet, by the id of the column they filter
     private val pending = mutable.Map.empty[Int, List[RuntimeFilter]]
@@ -414,6 +417,16 @@ object Lowering:
           LimitOp(lower(child), limit, offset)
         case j: Join if semiAntiOneProbe && SemiAntiProbe.of(j).isDefined =>
           lowerFused(SemiAntiProbe.of(j).get)
+        case j @ Join(left, right, kind, lk, rk, residual, _) if mergeJoin && MergeJoins.of(j) =>
+          MergeJoinOp(
+            lower(left),
+            lower(right),
+            lk.map(_.lower(positions(left))),
+            rk.map(_.lower(positions(right))),
+            kind,
+            residual.map(_.lower(positions(j.inputs))),
+            p.schema
+          )
         case j @ Join(left, right, kind, lk, rk, residual, buildLeft) =>
           val lpos = positions(left)
           val rpos = positions(right)

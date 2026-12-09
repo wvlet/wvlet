@@ -285,6 +285,9 @@ object ColumnPruner:
       case j: NestedLoopJoinOp =>
         pruneNestedLoopJoin(j, required)
 
+      case j: MergeJoinOp =>
+        pruneMergeJoin(j, required)
+
       case other =>
         identity(other)
     end match
@@ -394,6 +397,47 @@ object ColumnPruner:
     (NestedLoopJoinOp(left, right, j.cond.map(VExprs.remap(_, joined)), j.kind, schema), kept)
 
   end pruneNestedLoopJoin
+
+  private def pruneMergeJoin(j: MergeJoinOp, required: Array[Int])(using
+      Mode
+  ): (Operator, Array[Int]) =
+    if !outputWidthMatches(j, j.left, j.right, j.kind) then
+      return identity(j)
+    val lw        = j.left.schema.size
+    val leftNeed  = mutable.BitSet()
+    val rightNeed = mutable.BitSet()
+    splitRequired(required, lw, leftNeed, rightNeed)
+    j.leftKeys.foreach(VExprs.collectRefs(_, leftNeed))
+    j.rightKeys.foreach(VExprs.collectRefs(_, rightNeed))
+    j.residual
+      .foreach { c =>
+        val refs = mutable.BitSet()
+        VExprs.collectRefs(c, refs)
+        splitRequired(refs, lw, leftNeed, rightNeed)
+      }
+    val (left, lKept)  = prune(j.left, sorted(leftNeed))
+    val (right, rKept) = prune(j.right, sorted(rightNeed))
+    val lm             = mapping(lKept, lw)
+    val rm             = mapping(rKept, j.right.schema.size)
+    val joined         = combinedMapping(lm, rm, lKept.length)
+    val kept           =
+      if leftOnly(j.kind) then
+        lKept
+      else
+        lKept ++ rKept.map(_ + lw)
+    val schema = Schema(kept.map(j.schema(_)).toIndexedSeq)
+    val op     = MergeJoinOp(
+      left,
+      right,
+      j.leftKeys.map(VExprs.remap(_, lm)),
+      j.rightKeys.map(VExprs.remap(_, rm)),
+      j.kind,
+      j.residual.map(VExprs.remap(_, joined)),
+      schema
+    )
+    (op, kept)
+
+  end pruneMergeJoin
 
   private def combinedMapping(lm: Array[Int], rm: Array[Int], newLeftWidth: Int): Array[Int] =
     lm ++
