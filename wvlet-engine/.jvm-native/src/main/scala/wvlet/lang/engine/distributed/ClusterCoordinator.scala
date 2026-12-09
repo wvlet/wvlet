@@ -29,7 +29,9 @@ import scala.collection.mutable
   * over tasks), worker heartbeats every `heartbeatMillis` and a worker lost after `leaseMillis`
   * without one, `taskAttempts` attempts per task and `queryAttempts` per query. `workerThreads`
   * gives each worker a pool of its own of that many threads for its operators (by default the
-  * process's shared pool), as a worker process would have.
+  * process's shared pool), as a worker process would have. A join's right input estimated at most
+  * `broadcastRows` rows, or (with `distributed_filtered_broadcast`) at most `broadcastBytes` bytes
+  * over all the tasks that read it, is broadcast ([[CutOptions]]).
   *
   * Re-planning (`design/distributed.md`, Re-planning): a join's build estimated at most
   * `adaptiveEstimateRows` rows is a broadcast candidate, switched to broadcast when it has at most
@@ -43,6 +45,7 @@ final case class ClusterOptions(
     tasks: Int = 4,
     buckets: Int = 16,
     broadcastRows: Double = 100_000,
+    broadcastBytes: Long = 1L << 30,
     pageRows: Int = ExchangeSink.DefaultPageRows,
     chunkRows: Option[Int] = None,
     heartbeatMillis: Long = 100,
@@ -65,6 +68,7 @@ final case class ClusterOptions(
   def withTasks(n: Int): ClusterOptions                       = copy(tasks = n)
   def withBuckets(n: Int): ClusterOptions                     = copy(buckets = n)
   def withBroadcastRows(rows: Double): ClusterOptions         = copy(broadcastRows = rows)
+  def withBroadcastBytes(n: Long): ClusterOptions             = copy(broadcastBytes = n)
   def withPageRows(n: Int): ClusterOptions                    = copy(pageRows = n)
   def withChunkRows(n: Int): ClusterOptions                   = copy(chunkRows = Some(n))
   def noChunkRows(): ClusterOptions                           = copy(chunkRows = None)
@@ -199,6 +203,7 @@ class ClusterCoordinator(
     .withTasks(options.tasks)
     .withBuckets(options.buckets)
     .withBroadcastRows(options.broadcastRows)
+    .withBroadcastBytes(options.broadcastBytes)
     .withAdaptiveBroadcastRows(options.adaptiveEstimateRows)
 
   private val adaptiveBroadcast = engine

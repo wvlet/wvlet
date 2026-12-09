@@ -70,7 +70,12 @@ class LocalClusterTest extends UniTest:
     val e       = engine()
     val cluster = LocalCluster(
       e,
-      ClusterOptions().withWorkers(2).withWorkerThreads(2).withBroadcastRows(0).withChunkRows(500)
+      ClusterOptions()
+        .withWorkers(2)
+        .withWorkerThreads(2)
+        .withBroadcastRows(0)
+        .withBroadcastBytes(0)
+        .withChunkRows(500)
     )
     try
       rows(e.withAccelerator(ClusterAccelerator(cluster)), "q3") shouldBe local
@@ -95,6 +100,7 @@ class LocalClusterTest extends UniTest:
         .withWorkers(3)
         .withSlots(1)
         .withBroadcastRows(0)
+        .withBroadcastBytes(0)
         .withChunkRows(500)
         .withPageRows(100)
         .withHeartbeatMillis(20)

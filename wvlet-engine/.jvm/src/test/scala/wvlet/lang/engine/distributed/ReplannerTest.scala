@@ -39,9 +39,13 @@ class ReplannerTest extends UniTest:
     val ctx       = compiler.compileSingleUnit(unit).context
     given Context = ctx
     val plan      = engine.runtimePlan(GenSQL.expand(EngineTPCHBench.queryOf(unit).get, ctx))
-    StageCutter(CutOptions().withTasks(4).withBroadcastRows(0).withAdaptiveBroadcast(true)).cut(
-      plan
-    )
+    StageCutter(
+      CutOptions()
+        .withTasks(4)
+        .withBroadcastRows(0)
+        .withBroadcastBytes(0)
+        .withAdaptiveBroadcast(true)
+    ).cut(plan)
 
   private def all(n: RuntimePlan): Seq[RuntimePlan] = n +: n.children.flatMap(all)
 

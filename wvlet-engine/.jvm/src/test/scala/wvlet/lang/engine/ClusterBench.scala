@@ -32,10 +32,11 @@ import java.nio.file.Files
   * engine ("local") and on an in-JVM [[LocalCluster]] per listed worker count ("cN"), in a rotating
   * order run by run in the same JVM. Each worker of an N-worker cluster runs its operators on a
   * pool of its own with 1/N of the engine's threads, so every variant has the same threads.
-  * `WVLET_ENGINE_BENCH_CLUSTER_SLOTS`, `_TASKS`, `_BUCKETS` and `_BROADCAST_ROWS` override
-  * [[ClusterOptions]]' defaults (task slots per worker, tasks per stage, hash buckets, the largest
-  * estimated join input broadcast), and `WVLET_ENGINE_BENCH_CLUSTER_ONLY=1` leaves out the plain
-  * engine (to profile the clusters alone; ratios are then to the first cluster).
+  * `WVLET_ENGINE_BENCH_CLUSTER_SLOTS`, `_TASKS`, `_BUCKETS`, `_BROADCAST_ROWS` and
+  * `_BROADCAST_BYTES` override [[ClusterOptions]]' defaults (task slots per worker, tasks per
+  * stage, hash buckets, the largest estimated join input broadcast in rows, and in bytes over its
+  * readers), and `WVLET_ENGINE_BENCH_CLUSTER_ONLY=1` leaves out the plain engine (to profile the
+  * clusters alone; ratios are then to the first cluster).
   * `WVLET_ENGINE_BENCH_CLUSTER_AB=<optimizations>` (comma-separated) adds a "cN-off" variant per
   * worker count, whose engine and cluster run with those optimizations off: a one-JVM A/B of a
   * distributed toggle.
@@ -54,6 +55,7 @@ object ClusterBench extends LogSupport:
       tasks: Option[Int],
       buckets: Option[Int],
       broadcastRows: Option[Double] = None,
+      broadcastBytes: Option[Long] = None,
       withLocal: Boolean = true,
       abOff: Seq[Optimization] = Nil
   ):
@@ -63,7 +65,8 @@ object ClusterBench extends LogSupport:
       val s       = slots.fold(base)(base.withSlots)
       val t       = tasks.fold(s)(s.withTasks)
       val b       = buckets.fold(t)(t.withBuckets)
-      broadcastRows.fold(b)(b.withBroadcastRows)
+      val r       = broadcastRows.fold(b)(b.withBroadcastRows)
+      broadcastBytes.fold(r)(r.withBroadcastBytes)
 
   object Settings:
     def fromEnv(): Option[Settings] = sys
@@ -79,6 +82,7 @@ object ClusterBench extends LogSupport:
           int("TASKS"),
           int("BUCKETS"),
           sys.env.get("WVLET_ENGINE_BENCH_CLUSTER_BROADCAST_ROWS").map(_.toDouble),
+          sys.env.get("WVLET_ENGINE_BENCH_CLUSTER_BROADCAST_BYTES").map(_.toLong),
           withLocal =
             !sys.env.get("WVLET_ENGINE_BENCH_CLUSTER_ONLY").exists(v => v == "1" || v == "true"),
           abOff = sys
