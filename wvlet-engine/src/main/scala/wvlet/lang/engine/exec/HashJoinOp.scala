@@ -329,7 +329,8 @@ final class JoinBuild(
     * dropped; then set this join's runtime filters from its keys
     */
   private def adopt(leader: JoinBuild): Boolean =
-    val ok = leader.synchronized {
+    // Read under the leader's lock: its task may end and free it while this one adopts
+    val inputs = leader.synchronized {
       val usable =
         leader.built && leader.failure == null && !leader.freed && leader.spilled == null &&
           leader.filterInputs != null
@@ -347,12 +348,15 @@ final class JoinBuild(
         directStore = leader.directStore
         flat = leader.flat
         uniqueKeys = leader.uniqueKeys
-      usable
+        leader.filterInputs
+      else
+        null
     }
+    val ok = inputs != null
     if ok then
       // Counted in this task too, as its own build would be: the leader's task may end first
       memory.reserve(MemoryContext.estimatedBytes(build) + structureBytes)
-      val (keys, valid, nv) = leader.filterInputs
+      val (keys, valid, nv) = inputs
       val steps             =
         if parallelBuild && runner.parallelism > 1 && build.size >= JoinBuild.MinParallelRows then
           runner
