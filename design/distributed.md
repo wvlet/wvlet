@@ -173,7 +173,14 @@ With `distributed_mode_selection`, a cluster's `ClusterAccelerator` chooses per 
 - Overrides: `ModeOptions.withMode` and `withDurability`. With a forced mode the input isn't sized (sizing reads the scans' footers), and the query keeps the given durability or the cluster's.
 - Only scans of sources another process can re-open (`TableSource.descriptor`) are split for sizing; others (shared CTE and subquery results among them) count their estimated rows, since splitting a shared result would compute it.
 - A plan kept local is declined before lowering (`PlanAccelerator.offers`): the planner lowers it, its CTE bodies, and its plan-time CTE re-planning as if there were no accelerator. Plan-time subqueries lowered before the root are decided each on its own.
-- Tests: `ClusterModeTest` (sizing, local and cluster choices, overrides, the toggle off, a local choice planning as the local engine does, the durability rule, one cluster running a `none` and a `durable` query, a durable query refused without a store).
+- Racing (`distributed_race_local`): past `distributeBytes`, a query whose local and cluster estimates are within `raceBand` of each other runs on both (`ExecutionMode.Race`). The planner lowers the root for the cluster first (`PlanAccelerator.races`), then on the CPU as if declined, and wraps both in `RaceOp`. The local side runs on the query's thread as a nested query (`QueryToken.asQuery`), the cluster side on a thread of its own; the first to finish returns its rows.
+  - The local side winning cancels the cluster query (`ClusterCancel`): the coordinator fails the run and ends it, and its workers stop its tasks and drop its buffers and spools at their next heartbeat. The race returns after the cluster query ended.
+  - The cluster winning cancels the local side's token, so its pool tasks stop at their next check, and its operators close (memory and spill files released) before the rows return; the interrupt that cancellation leaves is cleared, so the enclosing query isn't cancelled.
+  - A side that fails leaves the other to finish; cancelling the enclosing query cancels both. A forced race without the toggle runs on the cluster.
+  - An interrupt of the query's thread (a server cancelling it) cancels both sides.
+  - The local side plans as the local engine does, so shared CTEs its joins read are computed at plan time, before either side starts; the cluster side loses that head start on such queries.
+  - Known limitation: a cancelled durable query's prefix is purged when the run ends, while its workers may still be writing until their next heartbeat.
+- Tests: `ClusterModeTest` (sizing, local and cluster choices, overrides, the toggle off, a local choice planning as the local engine does, the durability rule, one cluster running a `none` and a `durable` query, a durable query refused without a store). `ClusterRaceTest` (each side winning, with no attempt or spool file left on the workers and the losing local side closed; a planned race; the toggle off; the race band).
 
 ## Coordinator recovery
 

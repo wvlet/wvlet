@@ -116,7 +116,10 @@ class LocalCluster(engine: WvletEngine, clusterOptions: ClusterOptions = Cluster
 
   def prepare(plan: RuntimePlan): ClusterPlan = coordinator.prepare(plan)
 
-  def execute(plan: ClusterPlan): IndexedSeq[Batch] = coordinator.execute(plan)
+  def execute(plan: ClusterPlan, cancel: ClusterCancel): IndexedSeq[Batch] = coordinator.execute(
+    plan,
+    cancel
+  )
 
   /**
     * Stop the coordinator and every worker as if the process died: a `durable` query's objects stay
@@ -138,6 +141,17 @@ class LocalCluster(engine: WvletEngine, clusterOptions: ClusterOptions = Cluster
   def setOnAttemptStart(f: (AttemptId, Int) => Unit): Unit = workers
     .zipWithIndex
     .foreach((w, i) => w.onTaskStart = a => f(a, i))
+
+  /** Task attempts running or holding output on any worker (for tests) */
+  def liveAttempts: Int = workers.map(_.liveAttempts).sum
+
+  /** Files in the workers' spools (for tests) */
+  def spoolFiles: Int =
+    spoolRoot.fold(0) { root =>
+      val files = java.nio.file.Files.walk(root.toPath)
+      try files.filter(java.nio.file.Files.isRegularFile(_)).count().toInt
+      finally files.close()
+    }
 
   /** The page bytes each worker spilled to its spool */
   def spilledBytes: Seq[Long] = workers.map(_.spilledBytes.get())

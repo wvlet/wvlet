@@ -165,6 +165,12 @@ class Planner(
       val optimized = optimizeRuntime(bound)
       rootPlans = Some(RootPlans(bound, optimized))
       cpuRoot = accelerator.exists(a => enabled(Optimization.GpuOffload) && !a.offers(optimized))
+      // A raced root is lowered accelerated first, then on the CPU as if declined
+      val raced = accelerator
+        .filter(a => enabled(Optimization.GpuOffload) && !cpuRoot && a.races(optimized))
+        .map(a => (a, optimizePhysical(lower(optimized))))
+      if raced.isDefined then
+        cpuRoot = true
       val op = optimizePhysical(lower(optimized))
       finalizeCTEs(op)
       val root =
@@ -175,7 +181,8 @@ class Planner(
         else
           op
       armSharedReads(root)
-      startingSharedResults(root)
+      val started = startingSharedResults(root)
+      raced.fold(started)((a, accelerated) => a.race(started, accelerated))
     finally
       runtimeBinder.clearBoundInputs()
 

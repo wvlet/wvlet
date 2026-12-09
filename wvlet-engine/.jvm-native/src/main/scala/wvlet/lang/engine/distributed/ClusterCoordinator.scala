@@ -249,13 +249,51 @@ final class ClusterStats:
 
 end ClusterStats
 
+/**
+  * Stops a distributed query from another thread ([[QueryCluster.execute]]): the coordinator fails
+  * the query, its workers stop its tasks and drop its buffers and spools at their next heartbeat
+  */
+final class ClusterCancel:
+  private var cancelled        = false
+  private var hook: () => Unit = null
+
+  def cancel(): Unit =
+    val h = synchronized {
+      cancelled = true
+      hook
+    }
+    if h != null then
+      h()
+
+  def isCancelled: Boolean = synchronized(cancelled)
+
+  /** Run `f` on [[cancel]], or now if it was cancelled; it replaces an earlier hook */
+  private[distributed] def onCancel(f: () => Unit): Unit =
+    val now = synchronized {
+      hook = f
+      cancelled
+    }
+    if now then
+      f()
+
+object ClusterCancel:
+  private[distributed] def cancelled(): Exception = StatusCode
+    .QUERY_CANCELLED
+    .newException("The distributed query was cancelled")
+
 /** A cluster that runs planned distributed queries ([[ClusterAccelerator]]'s target) */
 trait QueryCluster:
   /** The stages of `plan`, with each stage's fragment encoded */
   def prepare(plan: RuntimePlan): ClusterPlan
 
   /** Run a planned query and return its rows */
-  def execute(plan: ClusterPlan): IndexedSeq[Batch]
+  def execute(plan: ClusterPlan): IndexedSeq[Batch] = execute(plan, ClusterCancel())
+
+  /**
+    * Run a planned query and return its rows, unless `cancel` stops it first: it then fails with
+    * QUERY_CANCELLED once its tasks were told to stop and its exchange data is released
+    */
+  def execute(plan: ClusterPlan, cancel: ClusterCancel): IndexedSeq[Batch]
 
   /**
     * Counters by name, for benchmarks: monotonic except those ending in `peak_bytes`. Empty for a
@@ -417,7 +455,7 @@ class ClusterCoordinator(
         FragmentCodec.encode(s.plan, locals)
 
   /** Run a planned query and return its rows, running it again after a retryable failure */
-  def execute(plan: ClusterPlan): IndexedSeq[Batch] = run(plan, None)
+  def execute(plan: ClusterPlan, cancel: ClusterCancel): IndexedSeq[Batch] = run(plan, None, cancel)
 
   /**
     * Resume `query`, which a coordinator that stopped ran under `durable` in the same exchange
@@ -437,13 +475,19 @@ class ClusterCoordinator(
       )
     stats.resumedQueries.incrementAndGet()
     stats.sweptObjects.addAndGet(journal.sweep())
-    run(plan.withDurability(ExchangeDurability.Durable), Some(query))
+    run(plan.withDurability(ExchangeDurability.Durable), Some(query), ClusterCancel())
 
-  private def run(plan: ClusterPlan, resumeId: Option[String]): IndexedSeq[Batch] =
+  private def run(
+      plan: ClusterPlan,
+      resumeId: Option[String],
+      cancel: ClusterCancel
+  ): IndexedSeq[Batch] =
     stats.queries.incrementAndGet()
     var attempt = 1
     var result  = Option.empty[IndexedSeq[Batch]]
     while result.isEmpty do
+      if cancel.isCancelled then
+        throw ClusterCancel.cancelled()
       val run = start(
         plan,
         if attempt == 1 then
@@ -451,6 +495,7 @@ class ClusterCoordinator(
         else
           None
       )
+      cancel.onCancel(() => run.fail(ClusterCancel.cancelled(), retry = false))
       try
         result = Some(run.readResult())
         stats.resultRows.addAndGet(result.get.map(_.size.toLong).sum)
@@ -466,6 +511,8 @@ class ClusterCoordinator(
       finally
         finish(run)
     result.get
+
+  end run
 
   /** Stop as if the process died: running queries fail and keep their exchange objects (tests) */
   def crash(): Unit =

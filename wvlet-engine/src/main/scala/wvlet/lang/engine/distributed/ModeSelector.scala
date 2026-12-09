@@ -25,6 +25,9 @@ enum ExecutionMode:
   case Local
   case Distributed
 
+  /** Run both at once and keep the first to finish */
+  case Race
+
 /**
   * How [[ModeSelector]] chooses a query's engine and exchange durability (`design/distributed.md`,
   * Mode selection).
@@ -35,7 +38,9 @@ enum ExecutionMode:
   * cluster `clusterStartMillis` plus `clusterCost` times that work over the cluster's threads
   * (`clusterThreads`, by default what the cluster reports). A distributed query runs `durable` when
   * it is expected to take at least `durableMillis` and the cluster has an exchange store, `none`
-  * otherwise. `mode` and `durability` override the choice
+  * otherwise. With racing allowed (`distributed_race_local`), a query whose two estimates are
+  * within `raceBand` of each other runs on both at once, past `distributeBytes`. `mode` and
+  * `durability` override the choice
   */
 final case class ModeOptions(
     mode: Option[ExecutionMode] = None,
@@ -45,6 +50,7 @@ final case class ModeOptions(
     clusterCost: Double = 2.0,
     clusterStartMillis: Double = 300,
     durableMillis: Double = 600_000,
+    raceBand: Double = 1.5,
     localThreads: Option[Int] = None,
     clusterThreads: Option[Int] = None
 ):
@@ -59,6 +65,7 @@ final case class ModeOptions(
   def withScanBytesPerMilli(rate: Double): ModeOptions   = copy(scanBytesPerMilli = rate)
   def withClusterCost(cost: Double): ModeOptions         = copy(clusterCost = cost)
   def withClusterStartMillis(ms: Double): ModeOptions    = copy(clusterStartMillis = ms)
+  def withRaceBand(band: Double): ModeOptions            = copy(raceBand = band)
   def withDurableMillis(ms: Double): ModeOptions         = copy(durableMillis = ms)
   def withLocalThreads(n: Int): ModeOptions              = copy(localThreads = Some(n))
   def noLocalThreads(): ModeOptions                      = copy(localThreads = None)
@@ -160,14 +167,16 @@ final case class ModeDecision(
 /**
   * Chooses where a query runs and at which durability (`design/distributed.md`, Mode selection):
   * from its pruned input ([[InputSize]]), the local engine's `localThreads` and the cluster's
-  * `clusterThreads`, and whether the cluster has an exchange store for `durable`
+  * `clusterThreads`, and whether the cluster has an exchange store for `durable`. With `races`,
+  * queries near the threshold race the local engine against the cluster
   */
 class ModeSelector(
     options: ModeOptions,
     localThreads: Int,
     clusterThreads: Int,
     hasExchangeStore: Boolean,
-    footerCache: Boolean = true
+    footerCache: Boolean = true,
+    races: Boolean = false
 ):
   private val local   = options.localThreads.getOrElse(localThreads).max(1)
   private val cluster = options.clusterThreads.getOrElse(clusterThreads).max(1)
@@ -191,27 +200,38 @@ class ModeSelector(
   )
 
   def decide(input: InputSize): ModeDecision =
-    val l    = localMillis(input.bytes)
-    val c    = clusterMillis(input.bytes)
-    val mode = options
+    val l      = localMillis(input.bytes)
+    val c      = clusterMillis(input.bytes)
+    val chosen = options
       .mode
       .getOrElse(
-        if input.bytes >= options.distributeBytes && c < l then
+        if input.bytes < options.distributeBytes then
+          ExecutionMode.Local
+        else if races && math.max(l, c) <= options.raceBand * math.min(l, c) then
+          ExecutionMode.Race
+        else if c < l then
           ExecutionMode.Distributed
         else
           ExecutionMode.Local
       )
+    // Only a forced race is chosen without racing: it runs on the cluster
+    val mode =
+      if chosen == ExecutionMode.Race && !races then
+        ExecutionMode.Distributed
+      else
+        chosen
     val durability = options
       .durability
       .orElse(
         Option.when(options.mode.isEmpty)(
-          if mode == ExecutionMode.Distributed && hasExchangeStore && c >= options.durableMillis
-          then
+          if mode != ExecutionMode.Local && hasExchangeStore && c >= options.durableMillis then
             ExchangeDurability.Durable
           else
             ExchangeDurability.None
         )
       )
     ModeDecision(mode, durability, input, l, c, forced = options.mode.isDefined)
+
+  end decide
 
 end ModeSelector
