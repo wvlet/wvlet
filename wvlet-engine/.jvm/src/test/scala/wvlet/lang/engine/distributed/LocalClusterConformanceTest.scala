@@ -25,8 +25,9 @@ import wvlet.uni.test.UniTest
   * by the cut and scans dealt to tasks in chunks of 1000 rows, TPC-DS on 4 workers with small joins
   * broadcast and scans sliced by row group. Re-planning is on: TPC-H switches builds of at most
   * 2000 rows to broadcast, waits for join inputs (so a hot probe bucket would split), and maps
-  * buckets to tasks of 64 KB; TPC-DS maps buckets above aggregations to tasks of 256 KB. TPC-H also
-  * runs with both re-planning toggles off
+  * buckets to tasks of 64 KB; TPC-DS maps buckets above aggregations to tasks of 256 KB. Shared
+  * CTEs are computed once. TPC-H also runs with both re-planning toggles off and shared CTEs
+  * computed per reader
   */
 class LocalClusterConformanceTest extends UniTest:
 
@@ -49,6 +50,7 @@ class LocalClusterConformanceTest extends UniTest:
     OptimizerOptions()
       .withDisabled(Optimization.DistributedAdaptiveBroadcast)
       .withDisabled(Optimization.DistributedAdaptiveBuckets)
+      .withDisabled(Optimization.DistributedSharedStages)
   )
 
   private val staticCluster = LocalCluster(

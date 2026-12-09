@@ -613,30 +613,37 @@ class ClusterCoordinator(
 
     /** Whether a consumer may still read pages of `stage` */
     def needs(stage: Int): Boolean =
-      stages.consumerOf(stage) match
-        case None =>
-          !resultRead
-        case Some((c, _)) =>
-          !tasks(c.id).forall(_.committed >= 0)
+      val cs = stages.consumersOf(stage)
+      if cs.isEmpty then
+        !resultRead
+      else
+        cs.exists((c, _) => !tasks(c.id).forall(_.committed >= 0))
 
     /**
-      * The consumers that read each bucket of task `task` of `stage`; None while the consumer stage
-      * waits for a re-planning barrier
+      * The consumers that read each bucket of task `task` of `stage`, from every stage reading it;
+      * None while one of those stages waits for a re-planning barrier
       */
     def readers(stage: Int, task: Int): Option[IndexedSeq[Set[String]]] =
-      val s = stages.stages(stage)
-      val b = s.output.buckets
-      stages.consumerOf(stage) match
-        case None =>
-          Some(IndexedSeq.fill(b)(Set(ClusterCoordinator.ResultConsumer)))
-        case Some((c, _)) if held(c.id) =>
-          None
-        case Some((c, mode)) =>
-          Some(
-            Replanner
-              .readersOf(c, stage, task, mode, b, assignments.get(c.id))
-              .map(_.map(ClusterCoordinator.consumerId(c.id, _)))
-          )
+      val s   = stages.stages(stage)
+      val b   = s.output.buckets
+      val all = stages.consumersOf(stage)
+      // A consumer stage that committed reads no page of a later attempt
+      val cs = all.filter((c, _) => !committed(c.id))
+      if all.isEmpty then
+        Some(IndexedSeq.fill(b)(Set(ClusterCoordinator.ResultConsumer)))
+      else if cs.isEmpty then
+        Some(IndexedSeq.fill(b)(Set.empty[String]))
+      else if cs.exists((c, _) => held(c.id)) then
+        None
+      else
+        Some(
+          cs.map { (c, mode) =>
+              Replanner
+                .readersOf(c, stage, task, mode, b, assignments.get(c.id))
+                .map(_.map(ClusterCoordinator.consumerId(c.id, _)))
+            }
+            .reduce((x, y) => x.zip(y).map(_ ++ _))
+        )
 
     /** The (producer task, bucket) streams task `task` of `stage` reads from each producer stage */
     def inputs(stage: Int, task: Int): Map[Int, IndexedSeq[(Int, Int)]] =

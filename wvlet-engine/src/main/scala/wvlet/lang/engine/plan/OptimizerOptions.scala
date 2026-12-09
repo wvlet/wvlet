@@ -1674,6 +1674,13 @@ enum Optimization(val name: String):
     */
   case DistributedFilteredBroadcast extends Optimization("distributed_filtered_broadcast")
 
+  /**
+    * In a distributed query, a shared CTE or grouping-set partials read more than once, whose body
+    * does more than read scans, is computed once as a stage that every reader reads, instead of
+    * once per reader (TPC-DS q18 joined `catalog_sales` once per ROLLUP level)
+    */
+  case DistributedSharedStages extends Optimization("distributed_shared_stages")
+
 end Optimization
 
 object Optimization:

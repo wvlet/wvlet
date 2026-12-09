@@ -70,11 +70,18 @@ end QueryStage
 final case class StagePlan(stages: IndexedSeq[QueryStage]):
   def root: QueryStage = stages.last
 
-  /** The stage that reads `stage`, and how; None for the root */
-  def consumerOf(stage: Int): Option[(QueryStage, ExchangeMode)] = stages
-    .iterator
-    .flatMap(s => s.inputs.find(_.stage == stage).map(i => (s, i.mode)))
-    .nextOption()
+  /** The stages that read `stage`, and how: none for the root, several for a shared stage */
+  def consumersOf(stage: Int): IndexedSeq[(QueryStage, ExchangeMode)] = stages.flatMap(s =>
+    s.inputs.find(_.stage == stage).map(i => (s, i.mode))
+  )
+
+  /** The stage that reads `stage`, and how, when it is the only one */
+  def consumerOf(stage: Int): Option[(QueryStage, ExchangeMode)] =
+    consumersOf(stage) match
+      case IndexedSeq(c) =>
+        Some(c)
+      case _ =>
+        None
 
   def explain: String = stages.reverseIterator.map(_.explain).mkString("\n")
 
