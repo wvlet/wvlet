@@ -10,6 +10,7 @@ This page owns what an engine operator must do about memory: count what it holds
 - A String counts once, where it was decoded or built. A gather that repeats or reorders another vector's Strings, or group keys taken from one, sets `StrVec.sharesStrings`; a filter or compaction doesn't, as it owns the Strings once its source is dropped.
 - A parallel join's copies never free their shared build: the `MorselOp`'s `done` hooks do, after the last part and tail. A new pipeline shape over a join must run them (`Parallelizer`).
 - A shared CTE result drops its rows once the scans counted by `Planner.armSharedReads` have finished. A new kind of reader must be counted there or keep the result: a read after the release fails with UNEXPECTED_STATE. Stats over a released or spilled result are None.
+- A parallel merge join's key ranges buffer their output for the caller in the query's context, each up to its share of a quarter of the spill threshold, and their tasks stop while the query is past the threshold (`bounded_merge_join_output`, `ParallelMergeJoinOp.KeyRange`).
 - Not counted, so a query can run out of heap under its limit:
   - Batches in flight in scans and pipelines, and morsel outputs waiting for the consumer. They are bounded by the parallelism. `ScanDecodeBudget` bounds the Parquet row groups being decoded, process-wide, as a gauge that counts toward no limit or threshold.
   - The groups that a `BreakerSource` holds for the pipeline above an aggregation, which grow with the data.

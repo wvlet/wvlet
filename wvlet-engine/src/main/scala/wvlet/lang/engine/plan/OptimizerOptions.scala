@@ -1088,6 +1088,13 @@ enum Optimization(val name: String):
   case ParallelMergeJoin extends Optimization("parallel_merge_join")
 
   /**
+    * A [[ParallelMergeJoin]] range's task buffers at most its share of a quarter of the spill
+    * threshold of output, counted in the query's memory, and stops while the query is past the
+    * threshold, instead of holding its whole output, uncounted, until the caller reads it
+    */
+  case BoundedMergeJoinOutput extends Optimization("bounded_merge_join_output")
+
+  /**
     * With `ClusterOptions.mergeJoins`, a partitioned distributed join whose inputs are sorted
     * sources and whose build is estimated at least `OptimizerOptions.mergeJoinMinBuildRows` rows
     * runs as a merge join: each producer stream of the exchanges comes sorted by the key, and each

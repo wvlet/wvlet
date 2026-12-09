@@ -229,6 +229,7 @@ trait PhysicalSteps:
           sliceSingleBatches = enabled(Optimization.SliceSingleBatchProbes),
           sampleScanParts = enabled(Optimization.SampleScanParts),
           parallelMergeJoin = enabled(Optimization.ParallelMergeJoin),
+          boundedMergeOutput = enabled(Optimization.BoundedMergeJoinOutput),
           configureJoin = configureJoin
         )
       else

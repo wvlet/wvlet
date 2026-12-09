@@ -61,6 +61,7 @@ object Parallelizer:
       sliceSingleBatches: Boolean = true,
       sampleScanParts: Boolean = true,
       parallelMergeJoin: Boolean = true,
+      boundedMergeOutput: Boolean = true,
       configureJoin: HashJoinOp => Unit = _ => ()
   ): Operator =
     if runner.parallelism <= 1 then
@@ -89,6 +90,7 @@ object Parallelizer:
         sliceSingleBatches,
         sampleScanParts,
         parallelMergeJoin,
+        boundedMergeOutput,
         configureJoin
       )
       rewrite(op, runner)
@@ -123,6 +125,7 @@ object Parallelizer:
       sliceSingleBatches: Boolean,
       sampleScanParts: Boolean,
       parallelMergeJoin: Boolean,
+      boundedMergeOutput: Boolean,
       // The planner's join toggles for the joins made here (the INTERSECT / EXCEPT joins)
       configureJoin: HashJoinOp => Unit
   )
@@ -1004,7 +1007,7 @@ object Parallelizer:
           runner.parallelism
         )
         if bounds.nonEmpty
-      yield ParallelMergeJoinOp(j, l, lc, r, rc, bounds, runner)
+      yield ParallelMergeJoinOp(j, l, lc, r, rc, bounds, runner, o.boundedMergeOutput)
 
   /** The source column of the scan under filters and projections that `key` reads, if a column */
   private def scanColumn(op: Operator, key: VExpr): Option[String] =

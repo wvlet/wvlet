@@ -175,6 +175,7 @@ class OptimizerOptionsTest extends UniTest:
         "merge_join",
         "merge_join_any_key",
         "parallel_merge_join",
+        "bounded_merge_join_output",
         "distributed_merge_join",
         "distributed_sort_merge_join",
         "distributed_bucket_join",
