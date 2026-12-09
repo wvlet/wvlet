@@ -169,7 +169,7 @@ class WvletBuildCommandTest extends UniTest:
     build(List("inc_counts")) shouldBe Some("no data")
     // A source in another schema's database, written and confirmed by the last build
     build(List("inc_marts_ids"), model = "inc_marts_ids") shouldBe Some("no data")
-    build(Nil) shouldBe Some("full (inc_src changed, aggregation has no delta rule)")
+    build(Nil) shouldBe Some("full (inc_src was rebuilt)")
     // A linear model applies the rows appended to its source
     WvletMain.main(
       Array(

@@ -49,12 +49,14 @@ class IncrementalDeltaTest extends UniTest:
     noDeltaRule("from t left join u on t.x = u.x") shouldBe Some("left join")
     noDeltaRule("from t right join u on t.x = u.x") shouldBe Some("right join")
     noDeltaRule("from t full join u on t.x = u.x") shouldBe Some("full join")
-    noDeltaRule("from t join u on t.x = u.x group by t.x agg _.count as n") shouldBe
+    noDeltaRule("from t group by x agg _.count as n\ngroup by n agg _.count as c") shouldBe
       Some("aggregation")
-    noDeltaRule("from t group by x agg _.count as n") shouldBe Some("aggregation")
-    noDeltaRule("select count(*) from t") shouldBe Some("an aggregation")
-    noDeltaRule("from t select distinct x") shouldBe Some("distinct")
-    noDeltaRule("from t select x\ndedup") shouldBe Some("distinct")
+    noDeltaRule("from t select x, count(*) as n group by x order by n") shouldBe Some("order by")
+    noDeltaRule("from t select distinct x\nlimit 3") shouldBe Some("limit")
+    noDeltaRule("from t group by x agg _.count as n\nselect n") shouldBe
+      Some("a projection that drops or changes group keys")
+    noDeltaRule("from t select x, count(*) as n group by x, y") shouldBe
+      Some("aggregation without its group keys in the output")
     noDeltaRule("from t order by x") shouldBe Some("order by")
     noDeltaRule("from t limit 10") shouldBe Some("limit")
     noDeltaRule("from t select x, row_number() over (order by x) as rn") shouldBe
@@ -62,6 +64,40 @@ class IncrementalDeltaTest extends UniTest:
     noDeltaRule("from t where x in (from u select x)") shouldBe Some("a subquery")
     noDeltaRule("from t at version 3") shouldBe Some("reading t at version 3")
     noDeltaRule("from [[1]] as v(x)") shouldBe Some("values")
+  }
+
+  test("have delta rules for aggregations and distinct over queries with delta rules") {
+    noDeltaRule("from t group by x agg _.count as n, y.sum as s") shouldBe None
+    noDeltaRule("from t join u on t.x = u.x group by t.x agg _.count as n") shouldBe None
+    noDeltaRule("from t where y > 0 select x, count(*) as n, max(y) as m group by x") shouldBe None
+    noDeltaRule("from t select count(*) as n") shouldBe None
+    noDeltaRule("from t group by x agg _.count as n\nwhere n > 1\nselect x, n") shouldBe None
+    noDeltaRule("from t select distinct x") shouldBe None
+    noDeltaRule("from t select x\ndedup") shouldBe None
+  }
+
+  private def keyed(wv: String): KeyedDelta = KeyedDelta
+    .of(queryOf(wv))
+    .getOrElse(fail(s"No key-local operator in ${wv}"))
+    .fold(r => fail(s"No delta rule: ${r}"), identity)
+
+  test("key an aggregation by its group keys, and merge count, sum, min, and max") {
+    val k = keyed("from t group by x agg _.count as n, y.sum as s, y.max as m")
+    k.keyNames shouldBe List("x")
+    k.merges shouldBe Some(List(MergeKind.Key, MergeKind.Sum, MergeKind.Sum, MergeKind.Max))
+    val sql = keyed("from t select y, x, count(*) as n, min(y) as lo group by x, y")
+    sql.keyNames shouldBe List("x", "y")
+    sql.merges shouldBe Some(List(MergeKind.Key, MergeKind.Key, MergeKind.Sum, MergeKind.Min))
+    keyed("from t select count(*) as n, sum(x) as s").keyNames shouldBe Nil
+  }
+
+  test("recompute aggregates without a merge, and aggregations under other operators") {
+    keyed("from t group by x agg y.avg as a").merges shouldBe None
+    keyed("from t select x, count(distinct y) as n group by x").merges shouldBe None
+    keyed("from t group by x agg _.count as n\nwhere n > 1").merges shouldBe None
+    val d = keyed("from t select distinct x, y")
+    d.keyNames shouldBe List("x", "y")
+    d.merges shouldBe None
   }
 
   test("replace each source scan with its change, keeping the source's name") {

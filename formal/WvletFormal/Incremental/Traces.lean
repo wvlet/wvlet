@@ -7,8 +7,8 @@ inserted and deleted rows (`ZSet.consolidate`), and the whole-row apply (`RowDel
 
 Sources `s0` and `s1` have columns (c0, c1), both nullable integers. Each case gives the live
 files of each source at the recorded version (`before`) and the current one (`after`): appends,
-a delete by a rewritten file, a compaction that merges files with a new row, a replaced table,
-and no change. The linear queries are a scan, a filter, a projection, and a `union all` of both
+appends to the groups of existing rows, a delete by a rewritten file, a compaction that merges files
+with a new row, a replaced table, and no change. The linear queries are a scan, a filter, a projection, and a `union all` of both
 sources (`ZSet.lean`); the join queries (`Join.lean`) are an inner join, a self-join, a filter and
 projection over a join, a three-way join, and a join in a `union all`. A join's delta is its terms
 (`JQuery.terms`) run over the added rows and over the retired rows. The fixture records the retired
@@ -16,9 +16,16 @@ and added file ids of each source, the consolidated change of the query over the
 (`delta`), and the apply of that change to the model's table at the old result (split into two
 files) and to a table missing its first row, which fails when the change deletes that row's last
 copy.
+
+The aggregation queries (`Aggregate.lean`) are a grouping with count, sum, and max, the same with
+`having`, a grouping over a join, and `distinct`. Their cases also record the keys of the input rows
+whose weight changed (`keys`), the change of recomputing those keys (`delta`), and, for an
+insert-only change of a grouping whose aggregates all merge, the merge of the stored rows with the
+aggregates of the inserted rows (`merged`).
 -/
 import WvletFormal.Incremental.ZSet
 import WvletFormal.Incremental.Join
+import WvletFormal.Incremental.Aggregate
 
 namespace Wvlet.Incremental.Traces
 
@@ -96,6 +103,11 @@ def changes : List (String × List (File Row) × List (File Row) × List (File R
       [⟨1, [r (some 1) (some 10), r (some 2) (some 20)]⟩,
        ⟨2, [r (some 3) (some 30), r none (some 40)]⟩],
       [g1], [g1, g2]),
+   ("append_existing",
+      [⟨1, [r (some 1) (some 10), r (some 2) (some 20), r none (some 7)]⟩],
+      [⟨1, [r (some 1) (some 10), r (some 2) (some 20), r none (some 7)]⟩,
+       ⟨2, [r (some 1) (some 5), r (some 2) none, r none (some 8)]⟩],
+      [g1], [g1, ⟨14, [r (some 11) (some 1)]⟩]),
    ("delete",
       [⟨1, [r (some 1) (some 10), r (some 2) (some 20), r (some 2) (some 20)]⟩,
        ⟨2, [r (some 3) none]⟩],
@@ -131,16 +143,18 @@ def jsource (before after : List (File Row)) : String :=
     ("added", jarr ((added before after).map fun f => toString f.id))]
 
 def caseJsonOf (c : String × List (File Row) × List (File Row) × List (File Row) × List (File Row))
-    (query : String) (old new : List Row) (delta : ZSet Row) : String :=
+    (query : String) (old new : List Row) (delta : ZSet Row)
+    (extra : List (String × String) := []) : String :=
   let (name, b0, a0, b1, a1) := c
   let half := old.length / 2
   let target := [old.take half, old.drop half]
   let broken := old.drop 1
-  jobj [("change", jstr name), ("query", jstr query),
+  jobj ([("change", jstr name), ("query", jstr query),
     ("s0", jsource b0 a0), ("s1", jsource b1 a1),
     ("old", jrows old), ("new", jrows new), ("delta", jdelta delta),
     ("target", jarr (target.map jrows)), ("applied", japply (apply old delta)),
-    ("broken_target", jrows broken), ("broken_applied", japply (apply broken delta))]
+    ("broken_target", jrows broken), ("broken_applied", japply (apply broken delta))] ++
+    extra)
 
 def caseJson (c : String × List (File Row) × List (File Row) × List (File Row) × List (File Row))
     (q : String × Query Row) : String :=
@@ -164,10 +178,88 @@ def joinCaseJson (c : String × List (File Row) × List (File Row) × List (File
   caseJsonOf c q.1 (JQuery.eval oldEnv q.2) (JQuery.eval newEnv q.2)
     (consolidate (change plus minus))
 
+
+/-- An aggregation or `distinct` over a query with a delta rule. -/
+structure AggQuery where
+  input : JQuery Nat Row
+  /-- The key of an input row. -/
+  key : Row → Row
+  /-- The output rows over a bag of input rows. -/
+  op : List Row → List Row
+  /-- The key of an output row. -/
+  outKey : Row → Row
+  /-- Each group's aggregates and their merge, when the output rows are the groups' rows. -/
+  merge : Option ((List Row → Row) × (Row → Row → Row))
+
+/-- A grouping's rows: each key followed by its group's aggregates. -/
+def groupRows (key : Row → Row) (f : List Row → Row) (xs : List Row) : List Row :=
+  (groupAgg key f xs).map fun (k, v) => k ++ v
+
+/-- `count(*)`, `sum(c1)`, and `max(c1)` of a group. -/
+def countSumMax (g : List Row) : Row :=
+  [some (g.length : Int), sumNull (col · 1) g, maxOf (col · 1) g]
+
+def mergeCountSumMax (x y : Row) : Row :=
+  [addNull (col x 0) (col y 0), addNull (col x 1) (col y 1), maxNull (col x 2) (col y 2)]
+
+/-- `count(*)` and `sum(s0.c1)` of a group of joined rows. -/
+def countSum (g : List Row) : Row := [some (g.length : Int), sumNull (col · 1) g]
+
+def mergeCountSum (x y : Row) : Row := [addNull (col x 0) (col y 0), addNull (col x 1) (col y 1)]
+
+def key0 (r : Row) : Row := [col r 0]
+
+def atLeast2 (r : Row) : Bool := match col r 1 with | some n => decide (n ≥ 2) | none => false
+
+/-- Aggregation queries and their SQL text over `s0` and `s1`. -/
+def aggQueries : List (String × AggQuery) :=
+  [("group_sum", ⟨.scan 0, key0, groupRows key0 countSumMax, key0,
+      some (countSumMax, mergeCountSumMax)⟩),
+   ("group_having", ⟨.scan 0, key0, fun xs => (groupRows key0 countSumMax xs).filter atLeast2,
+      key0, none⟩),
+   ("group_join", ⟨.join joinKey (.scan 0) (.scan 1), fun r => [col r 2],
+      groupRows (fun r => [col r 2]) countSum, key0, some (countSum, mergeCountSum)⟩),
+   ("distinct", ⟨.project (fun r => [col r 1]) (.scan 0), id, dedup, id, none⟩)]
+
+def noneRetired (c : String × List (File Row) × List (File Row) × List (File Row) ×
+    List (File Row)) : Bool :=
+  let (_, b0, a0, b1, a1) := c
+  (retired b0 a0).isEmpty && (retired b1 a1).isEmpty
+
+/-- An aggregation query's case: the keys its input change touches, and their recomputed rows. -/
+def aggCaseJson (c : String × List (File Row) × List (File Row) × List (File Row) ×
+    List (File Row)) (q : String × AggQuery) : String :=
+  let (_, b0, a0, b1, a1) := c
+  let a := q.2
+  let oldEnv := envOf (rowsOf b0) (rowsOf b1)
+  let newEnv := envOf (rowsOf a0) (rowsOf a1)
+  let ts := JQuery.terms a.input
+  let plus := evalAll (JQuery.termEnv oldEnv newEnv (envOf (rowsOf (added b0 a0))
+    (rowsOf (added b1 a1)))) ts
+  let minus := evalAll (JQuery.termEnv oldEnv newEnv (envOf (rowsOf (retired b0 a0))
+    (rowsOf (retired b1 a1)))) ts
+  let dz := consolidate (change plus minus)
+  let ck := dedup (dz.map fun e => a.key e.1)
+  let old := a.op (JQuery.eval oldEnv a.input)
+  let new := a.op (JQuery.eval newEnv a.input)
+  let delta := consolidate (change (ofKeys a.outKey ck new) (ofKeys a.outKey ck old))
+  let merged := match a.merge with
+    | some (f, m) =>
+      if noneRetired c then
+        let stored := fun k => (old.find? fun r => a.outKey r = k).map (·.drop k.length)
+        jrows ((dedup (plus.map a.key)).map fun k =>
+          k ++ match stored k with
+            | some v => m v (f (group a.key plus k))
+            | none => f (group a.key plus k))
+      else "null"
+    | none => "null"
+  caseJsonOf c q.1 old new delta [("keys", jrows ck), ("merged", merged)]
+
 /-- The fixture document. -/
 def fixture : String :=
   let cases := changes.flatMap fun c =>
-    queries.map (caseJson c) ++ joinQueries.map (joinCaseJson c)
+    queries.map (caseJson c) ++ joinQueries.map (joinCaseJson c) ++
+      aggQueries.map (aggCaseJson c)
   "{\n" ++
   "  \"generatedBy\": \"formal: lake exe incremental-traces (do not edit by hand)\",\n" ++
   "  \"cases\": [\n" ++ ",\n".intercalate (cases.map ("    " ++ ·)) ++ "\n  ]\n" ++

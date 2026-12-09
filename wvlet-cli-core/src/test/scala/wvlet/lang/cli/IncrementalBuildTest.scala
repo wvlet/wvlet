@@ -81,8 +81,7 @@ class IncrementalBuildTest extends UniTest:
 
     // Rebuilding the upstream table model changes the source
     val all = build(dir)
-    actionOf(all, "inc_counts") shouldBe
-      Some("full (inc_src changed, aggregation has no delta rule)")
+    actionOf(all, "inc_counts") shouldBe Some("full (inc_src was rebuilt)")
     actionOf(build(dir, List("inc_counts")), "inc_counts") shouldBe Some("no data")
   }
 
@@ -221,7 +220,7 @@ class IncrementalBuildTest extends UniTest:
     // The whole build rebuilds the upstream table model first
     val all = ModelBuildPlan.plan(dir, workEnv, Nil, DBType.Wvlet)
     all.dryRunActions(profile, workEnv, fullRefresh = false).map((k, v) => k -> v.describe) shouldBe
-      Map("inc_counts" -> "full (inc_src changed, aggregation has no delta rule)")
+      Map("inc_counts" -> "full (inc_src was rebuilt)")
     cli.build(WvletBuildOption(workFolder = dir).withDryRun(true))
   }
 
@@ -507,6 +506,117 @@ class IncrementalBuildTest extends UniTest:
       .dryRunActions(profile, workEnv, fullRefresh = false)
       .map((k, v) => k -> v.describe) shouldBe
       Map("inc_names" -> "incremental", "inc_pairs" -> "incremental")
+  }
+
+  private val aggregateModels =
+    """model agg_sales with { materialized: 'table' } = {
+      |  from [[1, 'a', 10], [2, 'b', 20], [3, 'a', 5]] as t(id, kind, amount)
+      |}
+      |
+      |model agg_names with { materialized: 'table' } = {
+      |  from [['a', 'apple'], ['b', 'banana'], ['c', 'apple']] as t(kind, name)
+      |}
+      |
+      |model agg_by_kind with { materialized: 'incremental' } = {
+      |  from agg_sales
+      |  group by kind
+      |  agg _.count as n, amount.sum as total, amount.max as top
+      |}
+      |
+      |model agg_mean with { materialized: 'incremental' } = {
+      |  from agg_sales
+      |  group by kind
+      |  agg amount.avg as mean
+      |}
+      |
+      |model agg_many with { materialized: 'incremental' } = {
+      |  from agg_sales
+      |  group by kind
+      |  agg _.count as n
+      |  where n > 1
+      |}
+      |
+      |model agg_all with { materialized: 'incremental' } = {
+      |  from agg_sales
+      |  select count(*) as n, sum(amount) as total
+      |}
+      |
+      |model agg_kinds with { materialized: 'incremental' } = {
+      |  from agg_sales
+      |  select distinct kind
+      |}
+      |
+      |model agg_named with { materialized: 'incremental' } = {
+      |  from agg_sales join agg_names on agg_sales.kind = agg_names.kind
+      |  group by agg_names.name
+      |  agg amount.sum as total
+      |}
+      |
+      |model agg_big_kinds with { materialized: 'incremental' } = {
+      |  from agg_by_kind
+      |  where total >= 10
+      |  select kind, total
+      |}
+      |""".stripMargin
+
+  test("merge inserts into aggregates, recompute changed groups, and apply distinct") {
+    val dir = project(aggregateModels)
+    build(dir)
+    val models = List(
+      "agg_by_kind",
+      "agg_mean",
+      "agg_many",
+      "agg_all",
+      "agg_kinds",
+      "agg_named",
+      "agg_big_kinds"
+    )
+    def rows(model: String): String = runOn(dir, s"from d.main.${model}\norder by 1")
+    def all: List[String]            = models.map(rows)
+
+    // Inserts update group b and add group c
+    runOn(dir, "from [[4, 'b', 7], [5, 'c', 1]] as t(id, kind, amount)\nappend to d.main.agg_sales")
+    val appended = build(dir, models)
+    actionOf(appended, "agg_by_kind") shouldBe Some("incremental (3 changes)")
+    actionOf(appended, "agg_mean") shouldBe Some("incremental (3 changes)")
+    actionOf(appended, "agg_many") shouldBe Some("incremental (1 change)")
+    actionOf(appended, "agg_all") shouldBe Some("incremental (2 changes)")
+    actionOf(appended, "agg_kinds") shouldBe Some("incremental (1 change)")
+    actionOf(appended, "agg_named") shouldBe Some("incremental (4 changes)")
+    // The aggregate's change passes to the model reading it
+    actionOf(appended, "agg_big_kinds") shouldBe Some("incremental (2 changes)")
+    rows("agg_by_kind") shouldContain "27"
+
+    // A delete recomputes group a from the current sources
+    runOn(dir, "from d.main.agg_sales\nwhere id = 1\ndelete")
+    val deleted = build(dir, models)
+    actionOf(deleted, "agg_by_kind") shouldBe Some("incremental (2 changes)")
+    actionOf(deleted, "agg_many") shouldBe Some("incremental (1 change)")
+    // Group a still has a row
+    actionOf(deleted, "agg_kinds") shouldBe Some("incremental (0 changes)")
+
+    // A compaction changes no group
+    runOn(dir, "call d.rewrite_files('agg_sales')")
+    val compacted = build(dir, models)
+    models.foreach(m => actionOf(compacted, m) shouldBe Some("incremental (0 changes)"))
+
+    // The same rows as a full rebuild
+    val incremental = all
+    build(dir, models, fullRefresh = true)
+    all shouldBe incremental
+  }
+
+  test("print the incremental action of an aggregation with --dry-run") {
+    val dir = project(aggregateModels)
+    build(dir)
+    runOn(dir, "from [[4, 'b', 7]] as t(id, kind, amount)\nappend to d.main.agg_sales")
+    val workEnv = WorkEnv(dir)
+    val profile = WvletBuildOption(workFolder = dir).resolveProfile
+    val plan    = ModelBuildPlan.plan(dir, workEnv, List("agg_by_kind", "agg_kinds"), DBType.Wvlet)
+    plan
+      .dryRunActions(profile, workEnv, fullRefresh = false)
+      .map((k, v) => k -> v.describe) shouldBe
+      Map("agg_by_kind" -> "incremental", "agg_kinds" -> "incremental")
   }
 
 end IncrementalBuildTest
