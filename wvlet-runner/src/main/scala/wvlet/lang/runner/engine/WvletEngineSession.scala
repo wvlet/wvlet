@@ -1788,6 +1788,8 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
   private def commitBuild(publish: Boolean, maintenance: mutable.Buffer[() => Unit]): Unit =
     synchronized {
       building = false
+      // The change sets downstream models read are only for this build
+      buildChanges.clear()
       val logs   = logWarehouses.filter(_.inTransaction)
       val tables = logs.map(w => w -> w.stagedTables).toMap
       try
@@ -2043,6 +2045,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
                         full(s"${names} changed, ${op} has no delta rule")
                       case None =>
                         deltaOf(
+                          key,
                           r,
                           states,
                           changed.map(_._2.name).toSet,
@@ -2073,6 +2076,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
   // changed bytes than a rebuild reads. A dry run (no open build) passes no rows of models it
   // would refresh before this one, so it gives no delta to run
   private def deltaOf(
+      model: String,
       r: IncrementalState,
       states: List[(String, SourceState)],
       changed: Set[String],
@@ -2134,16 +2138,25 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
                 )
               )
             case _ =>
-              // A source the same build wrote at its read base + 1 was read at that version
-              val from =
-                if recorded.lastFileChange > r.base then
-                  r.base + 1
-                else
-                  r.base
-              db.fileChanges(s.name, from, plusName, minusName)
-                .map(fc =>
-                  (WvletEngineSession.SourceDelta(s.name, fc.added, fc.retired), fc.changedBytes)
-                )
+              // A source the same build wrote was read as that build committed it, at base + 1
+              // only when no other commit landed first: the model's state committed with it tells
+              val inBuild = recorded.lastFileChange > r.base
+              if inBuild && !db.propertiesAt(model, r.base + 1).exists(committedWith(r)) then
+                Left(s"${name} changed during the last build")
+              else
+                db.fileChanges(
+                    s.name,
+                    if inBuild then
+                      r.base + 1
+                    else
+                      r.base
+                    ,
+                    plusName,
+                    minusName
+                  )
+                  .map(fc =>
+                    (WvletEngineSession.SourceDelta(s.name, fc.added, fc.retired), fc.changedBytes)
+                  )
         end if
       }
     sources.collectFirst { case Left(reason) =>
@@ -2165,6 +2178,12 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
           Right(Some(WvletEngineSession.Delta(deltas.map(_._1))))
 
   end deltaOf
+
+  // Whether table properties hold the refresh state `r` was recorded as
+  private def committedWith(r: IncrementalState)(properties: Map[String, String]): Boolean =
+    IncrementalState
+      .fromProperties(properties)
+      .exists(p => p.base == r.base && p.refreshedAtMillis == r.refreshedAtMillis)
 
   // The L-Store database an incremental model's table is in (None when the schema database doesn't
   // exist yet), or why the model can only be rebuilt fully

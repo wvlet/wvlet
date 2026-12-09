@@ -1045,6 +1045,13 @@ class LogWarehouse(
       )
     }
 
+  /** The properties of table `key` as of version `seq`, None when it didn't exist then */
+  def propertiesAt(key: String, seq: Long): Option[Map[String, String]] =
+    if seq < 0 || seq > catalog.head then
+      None
+    else
+      lookup(catalog.at(seq), key).map(_._2.properties)
+
   /** The bytes of the data files of table `key` that the next statement reads */
   def tableBytes(key: String): Long =
     val view = current
