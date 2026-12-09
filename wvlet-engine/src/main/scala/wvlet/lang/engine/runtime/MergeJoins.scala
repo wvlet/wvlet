@@ -70,29 +70,36 @@ object MergeJoins:
     */
   private def traced(p: RuntimePlan, key: BExpr)(
       test: (wvlet.lang.engine.catalog.TableSource, String) => Boolean
-  ): Boolean =
-    def trace(p: RuntimePlan, id: ColumnId): Boolean =
+  ): Boolean = scanColumn(p, key).exists((s, c) => test(s.source, c))
+
+  /**
+    * The scan and its source column that `key` is, under filters and projections that keep it; None
+    * when the key is computed or comes from another operator
+    */
+  def scanColumn(p: RuntimePlan, key: BExpr): Option[(Scan, String)] =
+    def trace(p: RuntimePlan, id: ColumnId): Option[(Scan, String)] =
       p match
         case s: Scan =>
           val i = s.columns.indexWhere(_.id == id)
-          i >= 0 && test(s.source, s.sourceColumnName(i))
+          Option.when(i >= 0)(s -> s.sourceColumnName(i))
         case Filter(child, _, _) =>
           trace(child, id)
         case Project(child, exprs, columns) =>
           val i = columns.indexWhere(_.id == id)
-          i >= 0 && (
+          if i < 0 then
+            None
+          else
             exprs(i).expr match
               case c: ColRef =>
                 trace(child, ColumnId(c.index))
               case _ =>
-                false
-          )
+                None
         case _ =>
-          false
+          None
     key.expr match
       case c: ColRef =>
         trace(p, ColumnId(c.index))
       case _ =>
-        false
+        None
 
 end MergeJoins

@@ -15,6 +15,8 @@ package wvlet.lang.engine.distributed
 
 import wvlet.lang.api.StatusCode
 
+import wvlet.lang.engine.catalog.BucketedSource
+import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.exec.Aggregates
 import wvlet.lang.engine.exec.JoinKind
 import wvlet.lang.engine.exec.MergeJoinOp
@@ -65,7 +67,8 @@ final case class CutOptions(
     mergeAnyKey: Boolean = true,
     mergeMinBuildRows: Double = MergeJoinOp.MinBuildRows,
     sortMergeJoins: Boolean = false,
-    sortMergeRows: Double = Double.PositiveInfinity
+    sortMergeRows: Double = Double.PositiveInfinity,
+    bucketJoins: Boolean = true
 ):
   require(tasks > 0, s"tasks must be positive: ${tasks}")
 
@@ -95,6 +98,7 @@ final case class CutOptions(
   def withMergeMinBuildRows(rows: Double): CutOptions        = copy(mergeMinBuildRows = rows)
   def withSortMergeJoins(b: Boolean): CutOptions             = copy(sortMergeJoins = b)
   def withSortMergeRows(rows: Double): CutOptions            = copy(sortMergeRows = rows)
+  def withBucketJoins(b: Boolean): CutOptions                = copy(bucketJoins = b)
 
 end CutOptions
 
@@ -116,7 +120,8 @@ object CutOptions:
     mergeAnyKey = o.isEnabled(Optimization.MergeJoinAnyKey),
     mergeMinBuildRows = o.mergeJoinMinBuildRows,
     sortMergeJoins =
-      o.isEnabled(Optimization.DistributedSortMergeJoin) && o.isEnabled(Optimization.MergeJoin)
+      o.isEnabled(Optimization.DistributedSortMergeJoin) && o.isEnabled(Optimization.MergeJoin),
+    bucketJoins = o.isEnabled(Optimization.DistributedBucketJoin)
   )
 
 /**
@@ -334,12 +339,22 @@ class StageCutter(options: CutOptions):
         allInOne(r)
 
   private def cutJoin(j: Join): (RuntimePlan, Dist) =
-    val (l, ld)   = cutNode(j.left)
-    val (r, rd)   = cutNode(j.right)
-    val keyed     = j.leftKeys.nonEmpty
-    lazy val rows = rightRows(j.right)
+    val (l, ld)       = cutNode(j.left)
+    val (r, rd)       = cutNode(j.right)
+    val keyed         = j.leftKeys.nonEmpty
+    lazy val rows     = rightRows(j.right)
+    lazy val bucketed =
+      if keyed && options.bucketJoins && ld == Dist.Spread && rd == Dist.Spread &&
+        !sharedReads.containsKey(l) && !sharedReads.containsKey(r)
+      then
+        bucketJoin(j, l, r)
+      else
+        None
     if ld != Dist.Spread && rd != Dist.Spread then
       (j.copy(left = l, right = r), worse(ld, rd))
+    else if bucketed.isDefined then
+      // Each task reads the same buckets of both inputs, so every key meets its matches there
+      (bucketed.get, Dist.Spread)
     else if perLeftRow(j.kind) && ld != Dist.Single &&
       (!keyed || options.broadcastJoins && broadcastable(j.right, rows))
     then
@@ -361,6 +376,36 @@ class StageCutter(options: CutOptions):
       (j.copy(left = left, right = right), Dist.Spread)
     else
       (j.copy(left = gather(l, ld), right = gather(r, rd)), Dist.Task0)
+
+  end cutJoin
+
+  /**
+    * `j` over `l` and `r` with the scans of a key pair read by bucket, when both key columns are of
+    * the same type and their tables have `bucket[N]` partitions of them with the same N
+    */
+  private def bucketJoin(j: Join, l: RuntimePlan, r: RuntimePlan): Option[RuntimePlan] = j
+    .leftKeys
+    .indices
+    .iterator
+    .filter(i => j.leftKeys(i).ptype == j.rightKeys(i).ptype)
+    .flatMap { i =>
+      for
+        (ls, lc) <- MergeJoins.scanColumn(l, j.leftKeys(i))
+        (rs, rc) <- MergeJoins.scanColumn(r, j.rightKeys(i))
+        n        <- ls.source.bucketCount(lc)
+        if rs.source.bucketCount(rc).contains(n)
+      yield j.copy(
+        left = withSource(l, ls, BucketedSource(ls.source, lc, n)),
+        right = withSource(r, rs, BucketedSource(rs.source, rc, n))
+      )
+    }
+    .nextOption()
+
+  private def withSource(p: RuntimePlan, scan: Scan, source: TableSource): RuntimePlan =
+    if p eq scan then
+      scan.copy(source = source)
+    else
+      p.withChildren(p.children.map(withSource(_, scan, source)))
 
   /**
     * The key pair that a partitioned join merges on, as both inputs come sorted by it

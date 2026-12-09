@@ -279,6 +279,29 @@ private[catalog] final class ParquetFolder(
     else
       fileSplits(spec)
 
+  override def bucketCount(column: String): Option[Int] = dataset.bucketCounts.get(column)
+
+  override def bucketSplits(spec: ScanSpec, column: String): Option[ScanSplits] = dataset
+    .bucketCounts
+    .get(column)
+    .map { _ =>
+      val byPath   = dataset.files.map(f => f.path -> f.buckets.getOrElse(column, -1)).toMap
+      val bucketOf =
+        (i: Int) =>
+          byPath.getOrElse(
+            listing.files(i)._1,
+            throw StatusCode
+              .UNEXPECTED_STATE
+              .newException(s"${listing.files(i)._1} is not a file of its table's listing")
+          )
+      (
+        if listing.isPartitioned || evolved then
+          partitionSplits(spec, Some(bucketOf))
+        else
+          fileSplits(spec, Some(bucketOf))
+      ).getOrElse(ScanSplits(IndexedSeq.empty, () => ()))
+    }
+
   /**
     * One part per row group of every data file of a partitioned (or schema-evolved) folder that the
     * filters' partition values (and the files' statistics) don't skip. Each file is read as a
@@ -288,7 +311,10 @@ private[catalog] final class ParquetFolder(
     * ([[ParquetFolder.decideKeys]]): a file they reject is skipped, and the file reads the rest.
     * None when no row group is left
     */
-  private def partitionSplits(spec: ScanSpec): Option[ScanSplits] =
+  private def partitionSplits(
+      spec: ScanSpec,
+      bucketOf: Option[Int => Int] = None
+  ): Option[ScanSplits] =
     val keys    = listing.keys
     val cols    = spec.columns.getOrElse(schema.names)
     val options = ParquetSource.readOptions(schema, spec)._3
@@ -364,10 +390,12 @@ private[catalog] final class ParquetFolder(
           .toArray,
         rows
       )
-      val parts = IndexedSeq.newBuilder[() => Iterator[Batch]]
-      val bytes = IndexedSeq.newBuilder[Long]
-      val held  = IndexedSeq.newBuilder[FileHolder]
+      val parts   = IndexedSeq.newBuilder[() => Iterator[Batch]]
+      val bytes   = IndexedSeq.newBuilder[Long]
+      val held    = IndexedSeq.newBuilder[FileHolder]
+      val buckets = IndexedSeq.newBuilder[Int]
       selected.foreach { (i, fs, groups) =>
+        bucketOf.foreach(b => buckets ++= groups.map(_ => b(i)))
         val read = fs.columns.get
         if read.isEmpty then
           // Only partition keys and missing columns: each row group's row count is all there is
@@ -394,7 +422,8 @@ private[catalog] final class ParquetFolder(
           parts.result(),
           () => holders.foreach(_.close()),
           selected.flatMap(_._3.map(_._2)),
-          bytes.result()
+          bytes.result(),
+          buckets = buckets.result()
         )
       )
     end if
@@ -431,13 +460,14 @@ private[catalog] final class ParquetFolder(
     Option.when(k >= 0)(listing.values(i)(k))
 
   /** One part per row group of every file of a plain folder that `spec` doesn't skip */
-  private def fileSplits(spec: ScanSpec): Option[ScanSplits] =
-    val selected = files.map(f => f -> f.selectedRowGroups(spec))
+  private def fileSplits(spec: ScanSpec, bucketOf: Option[Int => Int] = None): Option[ScanSplits] =
+    val selected = files.indices.map(i => i -> files(i).selectedRowGroups(spec))
     val total    = selected.map(_._2.size).sum
-    if total <= 1 then
+    if total <= 1 && bucketOf.isEmpty then
       None
     else
-      val holders = selected.filter(_._2.nonEmpty).map((f, groups) => FileHolder(f, spec, groups))
+      val kept    = selected.filter(_._2.nonEmpty)
+      val holders = kept.map((i, groups) => FileHolder(files(i), spec, groups))
       Some(
         ScanSplits(
           holders.flatMap(h => h.groups.map(g => () => Iterator.single(h.read(g._1)))),
@@ -449,7 +479,8 @@ private[catalog] final class ParquetFolder(
               .map(h => h.source.groupRanges(column).map(rs => h.groups.map(g => rs(g._1))))
               .foldLeft(Option(IndexedSeq.empty[Option[ColumnPartRange]]))((a, b) =>
                 a.zip(b).map(_ ++ _)
-              )
+              ),
+          bucketOf.fold(IndexedSeq.empty)(b => kept.flatMap((i, groups) => groups.map(_ => b(i))))
         )
       )
 

@@ -50,6 +50,12 @@ private[catalog] trait FolderFiles:
   /** The scan cut into parts read concurrently; None for a single part */
   def scanSplits(spec: ScanSpec): Option[ScanSplits]
 
+  /** The N of the `bucket[N]` partition of `column` of every file ([[TableSource.bucketCount]]) */
+  def bucketCount(column: String): Option[Int] = None
+
+  /** The scan's parts with their buckets of `column` ([[TableSource.bucketSplits]]) */
+  def bucketSplits(spec: ScanSpec, column: String): Option[ScanSplits] = None
+
   /** Whether scans return only the rows of `spec.rowFilter` */
   def rowFilters: Boolean
 
@@ -201,30 +207,40 @@ private[catalog] final class DatasetFiles(
 
   /** One part per file that the partition values and statistics don't skip */
   def scanSplits(spec: ScanSpec): Option[ScanSplits] =
+    val selected = dataset.selectFiles(ParquetSource.readOptions(schema, spec)._3)
+    Option.when(selected.size > 1)(splitsOf(spec, selected))
+
+  override def bucketCount(column: String): Option[Int] = dataset.bucketCounts.get(column)
+
+  override def bucketSplits(spec: ScanSpec, column: String): Option[ScanSplits] = dataset
+    .bucketCounts
+    .get(column)
+    .map { _ =>
+      val selected = dataset.selectFiles(ParquetSource.readOptions(schema, spec)._3)
+      splitsOf(spec, selected).copy(buckets = selected.map(_.buckets.getOrElse(column, -1)))
+    }
+
+  private def splitsOf(spec: ScanSpec, selected: IndexedSeq[DatasetFile]): ScanSplits =
     val (cols, types, options) = ParquetSource.readOptions(schema, spec)
-    val selected               = dataset.selectFiles(options)
-    if selected.size <= 1 then
-      None
-    else
-      val parts = selected.map { f => () =>
-        val ds = dataset.withFiles(Seq(f))
-        ParquetSource.closing(
-          ds.readBatches(options)
-            .map(
-              ParquetSource.toBatch(
-                _,
-                cols,
-                types,
-                spec.dictionaryCodes,
-                spec.lazyStrings,
-                spec.plainStringBytes
-              )
-            ),
-          () => ds.close()
-        )
-      }
-      // No part row counts: a table's deletes may remove rows the manifests count
-      Some(ScanSplits(parts, () => ()))
+    val parts                  = selected.map { f => () =>
+      val ds = dataset.withFiles(Seq(f))
+      ParquetSource.closing(
+        ds.readBatches(options)
+          .map(
+            ParquetSource.toBatch(
+              _,
+              cols,
+              types,
+              spec.dictionaryCodes,
+              spec.lazyStrings,
+              spec.plainStringBytes
+            )
+          ),
+        () => ds.close()
+      )
+    }
+    // No part row counts: a table's deletes may remove rows the manifests count
+    ScanSplits(parts, () => ())
 
 end DatasetFiles
 

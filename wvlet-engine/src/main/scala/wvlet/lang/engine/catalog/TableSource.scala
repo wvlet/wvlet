@@ -218,6 +218,18 @@ trait TableSource:
   def sliceSplits(spec: ScanSpec, parts: Int): Option[ScanSplits] = None
 
   /**
+    * The N of an Iceberg `bucket[N]` partition of `column` that every file of the source has, so
+    * that rows with equal values of the column are in files of the same bucket. None otherwise
+    */
+  def bucketCount(column: String): Option[Int] = None
+
+  /**
+    * The scan cut into parts, even a single one or none, with the bucket of `column` that each part
+    * holds ([[ScanSplits.buckets]]); None when [[bucketCount]] of the column is None
+    */
+  def bucketSplits(spec: ScanSpec, column: String): Option[ScanSplits] = None
+
+  /**
     * The identity of the data this source reads: sources with equal keys read the same rows, so
     * that plans over them can be shared. The source itself by default; sources created per
     * reference of the same file use their path
@@ -245,7 +257,8 @@ case class ScanSplits(
     close: () => Unit,
     rows: IndexedSeq[Long] = IndexedSeq.empty,
     bytes: IndexedSeq[Long] = IndexedSeq.empty,
-    ranges: String => Option[IndexedSeq[Option[ColumnPartRange]]] = _ => None
+    ranges: String => Option[IndexedSeq[Option[ColumnPartRange]]] = _ => None,
+    buckets: IndexedSeq[Int] = IndexedSeq.empty
 )
 
 object ScanSplits:
@@ -1226,6 +1239,18 @@ class ParquetSource(
     ParquetSource.readOptions(schema, spec)
 
   override def canSplit: Boolean = isSingleFile || folder.isDefined
+
+  override def bucketCount(column: String): Option[Int] =
+    if isSingleFile then
+      None
+    else
+      folder.flatMap(_.bucketCount(column))
+
+  override def bucketSplits(spec: ScanSpec, column: String): Option[ScanSplits] =
+    if isSingleFile then
+      None
+    else
+      folder.flatMap(_.bucketSplits(spec, column))
 
   /** One part per row group the filter doesn't skip (in every file of a [[folder]]) */
   override def scanSplits(spec: ScanSpec): Option[ScanSplits] =

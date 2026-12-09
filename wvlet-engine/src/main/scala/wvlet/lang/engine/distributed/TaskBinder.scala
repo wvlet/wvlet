@@ -69,10 +69,20 @@ end TaskBinder
   * groups) whose index modulo `of` is `slice`, or all rows for task 0 when the source doesn't
   * split. With `chunkRows`, every task reads the whole source and keeps the chunks of that many
   * rows whose index modulo `of` is its slice. Part order and chunk cuts depend only on the source,
-  * so every attempt of a task reads the same rows in the same order
+  * so every attempt of a task reads the same rows in the same order. Parts with buckets
+  * ([[ScanSplits.buckets]], of a [[BucketedSource]]) go by bucket instead: those whose bucket
+  * modulo `of` is `slice`, and parts without one (NULLs, bucket -1) to task 0
   */
-final class SlicedSource(val inner: TableSource, slice: Int, of: Int, chunkRows: Option[Int])
+final class SlicedSource(val inner: TableSource, slice: Int, of: Int, chunks: Option[Int])
     extends TableSource:
+  // A bucketed source is read by its parts' buckets, never in chunks
+  private val chunkRows =
+    inner match
+      case _: BucketedSource =>
+        None
+      case _ =>
+        chunks
+
   def name: String   = inner.name
   def schema: Schema = inner.schema
 
@@ -116,7 +126,11 @@ final class SlicedSource(val inner: TableSource, slice: Int, of: Int, chunkRows:
       inner
         .scanSplits(spec)
         .map { s =>
-          val mine = s.parts.indices.filter(_ % of == slice)
+          val mine =
+            if s.buckets.nonEmpty then
+              s.parts.indices.filter(i => math.max(s.buckets(i), 0) % of == slice)
+            else
+              s.parts.indices.filter(_ % of == slice)
           if mine.isEmpty then
             // One empty part, so that the scan still reads as split
             ScanSplits(IndexedSeq(() => Iterator.empty), s.close, IndexedSeq(0L))
