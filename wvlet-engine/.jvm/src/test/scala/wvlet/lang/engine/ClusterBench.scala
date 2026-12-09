@@ -19,6 +19,8 @@ import wvlet.lang.engine.distributed.ClusterOptions
 import wvlet.lang.engine.distributed.LocalCluster
 import wvlet.lang.engine.distributed.QueryCluster
 import wvlet.lang.engine.exec.TaskRunner
+import wvlet.lang.engine.plan.Optimization
+import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.model.plan.Relation
 import wvlet.uni.log.LogSupport
 
@@ -34,6 +36,9 @@ import java.nio.file.Files
   * [[ClusterOptions]]' defaults (task slots per worker, tasks per stage, hash buckets, the largest
   * estimated join input broadcast), and `WVLET_ENGINE_BENCH_CLUSTER_ONLY=1` leaves out the plain
   * engine (to profile the clusters alone; ratios are then to the first cluster).
+  * `WVLET_ENGINE_BENCH_CLUSTER_AB=<optimizations>` (comma-separated) adds a "cN-off" variant per
+  * worker count, whose engine and cluster run with those optimizations off: a one-JVM A/B of a
+  * distributed toggle.
   *
   * Logs, per query and variant, the fastest wall time, process CPU, the live heap
   * ([[LiveHeapProbe]]), and the cluster's counters per run ([[QueryCluster.counters]]), and writes
@@ -49,7 +54,8 @@ object ClusterBench extends LogSupport:
       tasks: Option[Int],
       buckets: Option[Int],
       broadcastRows: Option[Double] = None,
-      withLocal: Boolean = true
+      withLocal: Boolean = true,
+      abOff: Seq[Optimization] = Nil
   ):
     def options(n: Int): ClusterOptions =
       val threads = math.max(1, TaskRunner.default.parallelism / n)
@@ -74,7 +80,12 @@ object ClusterBench extends LogSupport:
           int("BUCKETS"),
           sys.env.get("WVLET_ENGINE_BENCH_CLUSTER_BROADCAST_ROWS").map(_.toDouble),
           withLocal =
-            !sys.env.get("WVLET_ENGINE_BENCH_CLUSTER_ONLY").exists(v => v == "1" || v == "true")
+            !sys.env.get("WVLET_ENGINE_BENCH_CLUSTER_ONLY").exists(v => v == "1" || v == "true"),
+          abOff = sys
+            .env
+            .get("WVLET_ENGINE_BENCH_CLUSTER_AB")
+            .map(OptimizerOptions.parse(_).disabled.toSeq)
+            .getOrElse(Nil)
         )
       }
 
@@ -102,11 +113,15 @@ object ClusterBench extends LogSupport:
       s: Settings,
       newCluster: ClusterFactory = localClusters
   ): Seq[Variant] =
+    def variant(label: String, e: WvletEngine, n: Int) =
+      val c = newCluster(e, s.options(n))
+      Variant(label, e.withAccelerator(ClusterAccelerator(c)), Some(c))
+    val off      = base.withOptimizer(base.optimizer.withDisabled(s.abOff*))
     val clusters = s
       .workers
-      .map { n =>
-        val c = newCluster(base, s.options(n))
-        Variant(s"c${n}", base.withAccelerator(ClusterAccelerator(c)), Some(c))
+      .flatMap { n =>
+        variant(s"c${n}", base, n) +:
+          Option.when(s.abOff.nonEmpty)(variant(s"c${n}-off", off, n)).toSeq
       }
     if s.withLocal then
       Variant("local", base, None) +: clusters
