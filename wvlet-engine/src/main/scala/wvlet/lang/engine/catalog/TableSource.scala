@@ -238,7 +238,8 @@ case class ScanSplits(
     parts: IndexedSeq[() => Iterator[Batch]],
     close: () => Unit,
     rows: IndexedSeq[Long] = IndexedSeq.empty,
-    bytes: IndexedSeq[Long] = IndexedSeq.empty
+    bytes: IndexedSeq[Long] = IndexedSeq.empty,
+    ranges: String => Option[IndexedSeq[Option[ColumnPartRange]]] = _ => None
 )
 
 object ScanSplits:
@@ -873,11 +874,20 @@ class ParquetSource(
     */
   override def partRanges(column: String): Option[IndexedSeq[ColumnPartRange]] =
     if columnRange(column).isEmpty then
-      return None
-    if !isSingleFile then
-      return folder.flatMap(_.partRanges(column))
+      None
+    else if !isSingleFile then
+      folder.flatMap(_.partRanges(column))
+    else
+      groupRanges(column).map(_.flatten)
+
+  /**
+    * The range of `column` in each row group of the single file, None for a row group holding only
+    * nulls; None when a row group lacks statistics or the column has no integer range
+    */
+  private[catalog] def groupRanges(column: String): Option[IndexedSeq[Option[ColumnPartRange]]] =
     parquetSchema.field(column) match
-      case Some(p: ParquetField.Primitive) if rowGroupMeta.nonEmpty =>
+      case Some(p: ParquetField.Primitive)
+          if rowGroupMeta.nonEmpty && columnRange(column).nonEmpty =>
         val n =
           p.physicalType match
             case PhysicalType.INT32 =>
@@ -911,12 +921,12 @@ class ParquetSource(
         if ranges.exists(_.isEmpty) then
           None
         else
-          Some(ranges.flatMap(_.get))
+          Some(ranges.map(_.get))
       case _ =>
         None
     end match
 
-  end partRanges
+  end groupRanges
 
   /**
     * From Parquet `sorting_columns`: every row group sorted by the column first, ascending, and the
@@ -1248,7 +1258,8 @@ class ParquetSource(
             parts,
             () => f.close(),
             groups.map(g => meta(g).numRows),
-            groups.map(g => ParquetSource.decodeBytes(meta(g), read))
+            groups.map(g => ParquetSource.decodeBytes(meta(g), read)),
+            column => groupRanges(column).map(rs => groups.map(rs))
           )
         )
 

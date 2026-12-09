@@ -1073,6 +1073,20 @@ enum Optimization(val name: String):
     */
   case MergeJoin extends Optimization("merge_join")
 
+  /**
+    * A merge join merges on any key pair that both inputs are sorted on, not only the first: TPC-DS
+    * joins sales to returns on (item, ticket), stored in ticket order
+    */
+  case MergeJoinAnyKey extends Optimization("merge_join_any_key")
+
+  /**
+    * A merge join over scans runs as tasks over ranges of its first key, cut at the row groups' key
+    * ranges ([[wvlet.lang.engine.exec.ParallelMergeJoinOp]]): each task reads both inputs' row
+    * groups that overlap its range and merges the rows in it, instead of one merge reading every
+    * row on the calling thread
+    */
+  case ParallelMergeJoin extends Optimization("parallel_merge_join")
+
   // --- Physical: aggregation -------------------------------------------------------------------
 
   /**
@@ -1709,9 +1723,13 @@ object Optimization:
   */
 case class OptimizerOptions(
     disabled: Set[Optimization] = Set.empty,
-    validatePlans: Boolean = false
+    validatePlans: Boolean = false,
+    // The estimated hash build rows from which `merge_join` merges sorted inputs instead
+    mergeJoinMinBuildRows: Double = wvlet.lang.engine.exec.MergeJoinOp.MinBuildRows
 ):
   def isEnabled(o: Optimization): Boolean = !disabled.contains(o)
+
+  def withMergeJoinMinBuildRows(rows: Double): OptimizerOptions = copy(mergeJoinMinBuildRows = rows)
 
   def withDisabled(o: Optimization*): OptimizerOptions = copy(disabled = disabled ++ o)
   def withEnabled(o: Optimization*): OptimizerOptions  = copy(disabled = disabled -- o)

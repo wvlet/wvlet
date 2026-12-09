@@ -17,24 +17,41 @@ import wvlet.lang.engine.exec.MergeJoinOp
 import wvlet.lang.engine.expr.ColRef
 
 /**
-  * Which joins run as merge joins (`merge_join`): equi-joins of a kind [[MergeJoinOp]] runs, whose
-  * first keys are columns of the same integer or date type that both inputs emit in order, and
-  * whose hash build is estimated at least [[MergeJoinOp.MinBuildRows]] rows
+  * Which joins run as merge joins (`merge_join`): equi-joins of a kind [[MergeJoinOp]] runs, with a
+  * pair of keys that are columns of the same integer or date type that both inputs emit in order,
+  * and whose hash build is estimated at least `minBuildRows` ([[MergeJoinOp.MinBuildRows]] by
+  * default)
   */
 object MergeJoins:
   import RuntimePlan.*
 
-  def of(j: Join): Boolean =
-    MergeJoinOp.supports(j.kind) && j.leftKeys.nonEmpty &&
-      j.leftKeys.head.ptype == j.rightKeys.head.ptype &&
-      MergeJoinOp.supportsKey(j.leftKeys.head.ptype) &&
-      Stats.rows(
-        if j.buildLeft then
-          j.left
+  /**
+    * The position of the key pair that j merges on, which [[MergeJoinOp]] takes first: the first
+    * pair, or with `anyKey` (`merge_join_any_key`) the first pair both inputs are sorted on
+    */
+  def key(j: Join, anyKey: Boolean, minBuildRows: Double = MergeJoinOp.MinBuildRows): Option[Int] =
+    if !MergeJoinOp.supports(j.kind) || j.leftKeys.isEmpty then
+      None
+    else
+      val candidates =
+        if anyKey then
+          j.leftKeys.indices
         else
-          j.right
-      ) >= MergeJoinOp.MinBuildRows && sortedOn(j.left, j.leftKeys.head) &&
-      sortedOn(j.right, j.rightKeys.head)
+          Seq(0)
+      candidates
+        .find { i =>
+          val (l, r) = (j.leftKeys(i), j.rightKeys(i))
+          l.ptype == r.ptype && MergeJoinOp.supportsKey(l.ptype) && sortedOn(j.left, l) &&
+          sortedOn(j.right, r)
+        }
+        .filter(_ =>
+          Stats.rows(
+            if j.buildLeft then
+              j.left
+            else
+              j.right
+          ) >= minBuildRows
+        )
 
   /**
     * Whether p emits its rows in non-decreasing order of `key`: a scan of a source sorted on the
