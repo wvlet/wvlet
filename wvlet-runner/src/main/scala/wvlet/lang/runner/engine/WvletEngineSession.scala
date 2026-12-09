@@ -51,6 +51,7 @@ import wvlet.lang.engine.catalog.S3Settings
 import wvlet.lang.engine.catalog.lstore.DatabaseStoreOptions
 import wvlet.lang.engine.catalog.StringRows
 import wvlet.lang.engine.catalog.TableSource
+import wvlet.lang.engine.incremental.KeyedChange
 import wvlet.lang.engine.incremental.ZSet
 import wvlet.lang.engine.catalog.GeneratedSource
 import wvlet.lang.engine.catalog.TpcdsGen
@@ -69,6 +70,7 @@ import wvlet.lang.engine.catalog.lstore.LogWarehouse
 import wvlet.lang.compiler.pipeline.IncrementalBuild
 import wvlet.lang.compiler.pipeline.DeltaRead
 import wvlet.lang.compiler.pipeline.IncrementalDelta
+import wvlet.lang.compiler.pipeline.KeyedDelta
 import wvlet.lang.compiler.pipeline.IncrementalModel
 import wvlet.lang.compiler.pipeline.IncrementalSources
 import wvlet.lang.compiler.pipeline.IncrementalState
@@ -1932,7 +1934,8 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
   end saveIncremental
 
   // Runs the delta plan of a model, each of its terms over the inserted and over the deleted rows
-  // of its sources, cancels the rows both share, and applies the rest to table `key`
+  // of its sources, cancels the rows both share, and applies the rest to table `key`. A model
+  // ending in an aggregation or `distinct` changes the rows of the keys whose input rows changed
   private def applyDelta(body: Relation, key: String, delta: WvletEngineSession.Delta)(using
       Context
   ): RefreshAction =
@@ -1942,6 +1945,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
       tableKey(name).toLowerCase
     )
     def over(
+        query: Relation,
         change: WvletEngineSession.SourceDelta => TableSource,
         rows: WvletEngineSession.SourceDelta => Long
     ): Seq[EngineResult] =
@@ -1957,24 +1961,31 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
             Some(c.empty.name)
       }
       // A term over a side without rows has none either
-      val terms = IncrementalDelta.terms(body, sourceOf(_).exists(rows(_) > 0), replace)
+      val terms = IncrementalDelta.terms(query, sourceOf(_).exists(rows(_) > 0), replace)
       // Without a term the change is empty: the query over no rows gives its schema
       val queries =
         if terms.isEmpty then
-          List(IncrementalDelta.substitute(body, sourceOf(_).map(_.empty.name)))
+          List(IncrementalDelta.substitute(query, sourceOf(_).map(_.empty.name)))
         else
           terms
       queries.map(run)
     try
       tables.foreach(registerTemporary)
-      val plus    = over(_.plus, _.plusRows)
-      val minus   = over(_.minus, _.minusRows)
-      val changes = ZSet.consolidate(
-        ZSet.rowsOf(plus.flatMap(_.batches)),
-        ZSet.rowsOf(minus.flatMap(_.batches))
-      )
+      val (schema, changes) =
+        KeyedDelta.of(body) match
+          case Some(Right(k)) =>
+            keyedChanges(body, key, k, delta, over)
+          case _ =>
+            val plus  = over(body, _.plus, _.plusRows)
+            val minus = over(body, _.minus, _.minusRows)
+            (
+              plus.head.schema,
+              ZSet.consolidate(
+                ZSet.rowsOf(plus.flatMap(_.batches)),
+                ZSet.rowsOf(minus.flatMap(_.batches))
+              )
+            )
       val (inserted, deleted) = changes.partition(_._2 > 0)
-      val schema              = plus.head.schema
       val insert              = ZSet.batchOf(schema, ZSet.copiesOf(inserted))
       val before = logOf(key).flatMap(_.tableState(key)).map(_.lastFileChange).getOrElse(-1L)
       guarded(
@@ -1993,8 +2004,119 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
       // stay
       synchronized(tables.foreach(t => temporaries -= t.name.toLowerCase))
       tables.foreach(t => engine.catalog.drop(t.name))
+    end try
 
   end applyDelta
+
+  // The change of a model ending in a key-local operator (`k`), in the schema of its rows: the rows
+  // of the keys its input changed, merged from its table's rows and the aggregates of the inserted
+  // rows when the change only inserts and every aggregate merges, otherwise recomputed from the
+  // sources, minus the table's rows of those keys
+  private def keyedChanges(
+      body: Relation,
+      key: String,
+      k: KeyedDelta,
+      delta: WvletEngineSession.Delta,
+      over: (
+          Relation,
+          WvletEngineSession.SourceDelta => TableSource,
+          WvletEngineSession.SourceDelta => Long
+      ) => Seq[EngineResult]
+  )(using Context): (Schema, Seq[(ZSet.Row, Long)]) =
+    def rowsOf(results: Seq[EngineResult]): Seq[ZSet.Row] =
+      ZSet.rowsOf(results.flatMap(_.batches)).toSeq
+    def positionsIn(schema: Schema): Seq[Int] = k
+      .keyNames
+      .map(n => schema.fields.indexWhere(_.name.equalsIgnoreCase(n)))
+    // Runs `f` with the filter of the rows of `keys` (rows of the key columns, in `keySchema`)
+    def withKeys[A](keys: Seq[ZSet.Row], keySchema: Schema)(f: Option[Expression] => A): A =
+      val name  = s"__wvlet_keys_${WvletEngineSession.nextDeltaId()}"
+      val table = MemTable(name, keySchema, Seq(ZSet.batchOf(keySchema, keys)))
+      registerTemporary(table)
+      try
+        val filter =
+          if keys.isEmpty then
+            Some(FalseLiteral(body.span))
+          else
+            KeyedDelta.keyFilter(
+              k.keyNames,
+              name,
+              (0 until k.keyCount).filter(i => keys.exists(_(i) == null)).toSet,
+              (0 until k.keyCount).filter(i => keys.exists(_(i) != null)).toSet,
+              body.span
+            )
+        f(filter)
+      finally
+        dropTemporary(name)
+    def stored(filter: Option[Expression]): EngineResult = run(
+      KeyedDelta.filtered(KeyedDelta.scanOf(key, body.span), filter)
+    )
+    def keySchemaOf(schema: Schema, positions: Seq[Int]): Schema = Schema(
+      positions
+        .zipWithIndex
+        .map((p, i) => Field(KeyedDelta.keyColumnName(i), schema(p).ptype))
+        .toIndexedSeq
+    )
+    val keyPositions = 0 until k.keyCount
+    // An insert-only change merges into the stored rows
+    val merged = k
+      .merges
+      .filter(_ => delta.sources.forall(_.minusRows == 0))
+      .flatMap { kinds =>
+        val partials  = over(body, _.plus, _.plusRows)
+        val schema    = partials.head.schema
+        val positions = positionsIn(schema)
+        Option
+          .when(KeyedChange.merges(schema, kinds) && !positions.contains(-1)) {
+            val rows = rowsOf(partials)
+            val keys = rows
+              .map(r => positions.map(r(_)).toIndexedSeq)
+              .distinctBy(KeyedChange.keyOf(_, keyPositions))
+            withKeys(keys, keySchemaOf(schema, positions)) { filter =>
+              val s = stored(filter)
+              Option.when(s.schema.fields.map(_.ptype) == schema.fields.map(_.ptype)) {
+                val old = KeyedChange.ofKeys(
+                  rowsOf(Seq(s)),
+                  positions,
+                  keys.map(KeyedChange.keyOf(_, keyPositions)).toSet
+                )
+                val merged = KeyedChange.merge(kinds, old, rows)
+                (schema, ZSet.consolidate(merged.iterator, old.iterator))
+              }
+            }
+          }
+          .flatten
+      }
+    merged.getOrElse {
+      // The keys of the input rows whose weight changed: a compaction's rows cancel
+      val plus  = over(k.keyed, _.plus, _.plusRows)
+      val minus = over(k.keyed, _.minus, _.minusRows)
+      val keys  = ZSet
+        .consolidate(rowsOf(plus).iterator, rowsOf(minus).iterator)
+        .map((r, _) => keyPositions.map(r(_)))
+        .distinctBy(KeyedChange.keyOf(_, keyPositions))
+      val keySet = keys.map(KeyedChange.keyOf(_, keyPositions)).toSet
+      withKeys(keys, keySchemaOf(plus.head.schema, keyPositions)) { filter =>
+        val result    = run(KeyedDelta.filtered(body, filter))
+        val schema    = result.schema
+        val positions = positionsIn(schema)
+        val s         = stored(filter)
+        val storedAt  = positionsIn(s.schema)
+        if (positions ++ storedAt).contains(-1) then
+          // A key the output doesn't hold under its name: diff the whole table instead
+          val all = run(body)
+          (
+            all.schema,
+            ZSet.consolidate(rowsOf(Seq(all)).iterator, rowsOf(Seq(stored(None))).iterator)
+          )
+        else
+          val fresh = KeyedChange.ofKeys(rowsOf(Seq(result)), positions, keySet)
+          val old   = KeyedChange.ofKeys(rowsOf(Seq(s)), storedAt, keySet)
+          (schema, ZSet.consolidate(fresh.iterator, old.iterator))
+      }
+    }
+
+  end keyedChanges
 
   private def tableVersionOf(t: LogWarehouse.TableState): String = IncrementalState.tableVersion(
     t.tableId,

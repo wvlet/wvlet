@@ -17,8 +17,11 @@ import wvlet.lang.compiler.*
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.compiler.pipeline.DeltaRead
 import wvlet.lang.compiler.pipeline.IncrementalDelta
+import wvlet.lang.compiler.pipeline.KeyedDelta
+import wvlet.lang.model.plan.Relation
 import wvlet.lang.engine.catalog.MemTable
 import wvlet.lang.engine.incremental.FileDiff
+import wvlet.lang.engine.incremental.KeyedChange
 import wvlet.lang.engine.incremental.RowDeletes
 import wvlet.lang.engine.incremental.ZSet
 import wvlet.lang.engine.vector.Field
@@ -44,7 +47,11 @@ import scala.util.Using
   * takes the file diff with [[FileDiff]], runs the delta plan ([[IncrementalDelta.terms]]) over the
   * added and the retired rows on the engine, with the sources' old and new versions, cancels them
   * with [[ZSet.consolidate]], and applies the change to the model's table files with
-  * [[RowDeletes]]: each step must match the model, a failed apply included.
+  * [[RowDeletes]]: each step must match the model, a failed apply included. For an aggregation or
+  * `distinct` ([[KeyedDelta]]), it takes the keys of the changed input rows from the delta plan of
+  * the operator's keyed input, recomputes the rows of those keys over the new sources with the key
+  * filter, and, for an insert-only change of aggregates that merge, merges the stored rows with the
+  * aggregates of the inserted rows ([[KeyedChange.merge]]).
   */
 class IncrementalConformanceTest extends UniTest:
 
@@ -129,33 +136,120 @@ class IncrementalConformanceTest extends UniTest:
       "select s0.c1 as c0, s1.c0 as c1 from s0 join s1 on s0.c0 = s1.c1 union all select c0, c1 from s1"
   )
 
-  // Runs each term of the delta plan, its changed scans reading table <source>_<side>, and the
-  // others <source>_old, <source>_new, or <source>_none
-  private def run(query: String, side: String, changed: Set[String]): Seq[ZSet.Row] =
+  private val aggQueries = Map(
+    "group_sum"    -> "select c0, count(*) as n, sum(c1) as s, max(c1) as m from s0 group by c0",
+    "group_having" ->
+      "select c0, count(*) as n, sum(c1) as s, max(c1) as m from s0 group by c0 having count(*) >= 2",
+    "group_join" ->
+      "select s1.c0 as c0, count(*) as n, sum(s0.c1) as s from s0 join s1 on s0.c0 = s1.c1 group by s1.c0",
+    "distinct" -> "select distinct c1 from s0"
+  )
+
+  // Compiles a SQL query and gives its plan with the compilation's context
+  private def compiled[A](query: String)(f: Context ?=> Relation => A): A =
     val unit      = CompilationUnit.fromSqlString(query)
     val result    = compiler.compileSingleUnit(unit)
     given Context = result.context
-    val q         = EngineTPCHBench.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
-    val terms     = IncrementalDelta.terms(
-      q,
-      changed.contains,
-      (name, read) =>
-        read match
-          case DeltaRead.Change =>
-            Some(s"${name}_${side}")
-          case DeltaRead.Old =>
-            Some(s"${name}_old")
-          case DeltaRead.New =>
-            Some(s"${name}_new")
-          case DeltaRead.Empty =>
-            Some(s"${name}_none")
-    )
-    terms.flatMap(t => ZSet.rowsOf(engine.execute(GenSQL.expand(t, summon[Context])).batches))
+    f(EngineTPCHBench.queryOf(unit).getOrElse(fail(s"No query in ${query}")))
+
+  private def execute(r: Relation)(using ctx: Context): EngineResult = engine.execute(
+    GenSQL.expand(r, ctx)
+  )
+
+  // Runs each term of the delta plan of `q`, its changed scans reading table <source>_<side>, and
+  // the others <source>_old, <source>_new, or <source>_none
+  private def terms(q: Relation, side: String, changed: Set[String])(using Context): Seq[ZSet.Row] =
+    IncrementalDelta
+      .terms(
+        q,
+        changed.contains,
+        (name, read) =>
+          read match
+            case DeltaRead.Change =>
+              Some(s"${name}_${side}")
+            case DeltaRead.Old =>
+              Some(s"${name}_old")
+            case DeltaRead.New =>
+              Some(s"${name}_new")
+            case DeltaRead.Empty =>
+              Some(s"${name}_none")
+      )
+      .flatMap(t => ZSet.rowsOf(execute(t).batches))
+
+  private def run(query: String, side: String, changed: Set[String]): Seq[ZSet.Row] =
+    compiled(query)(q => terms(q, side, changed))
+
+  // The change of an aggregation: the rows of the keys of the changed input rows, recomputed over
+  // the new sources, minus the old rows of those keys. Checks the keys, and the merge of an
+  // insert-only change, against the model
+  private def aggregationDelta(
+      query: String,
+      changed: Set[String],
+      old: Seq[ZSet.Row],
+      c: Map[String, JSONValue]
+  ): Seq[(ZSet.Row, Long)] =
+    compiled(query) { q =>
+      val k = KeyedDelta
+        .of(q)
+        .getOrElse(fail(s"No aggregation in ${query}"))
+        .fold(fail(_), identity)
+      val keyPositions = 0 until k.keyCount
+      val keys         = ZSet
+        .consolidate(
+          terms(k.keyed, "plus", changed).iterator,
+          terms(k.keyed, "minus", changed).iterator
+        )
+        .map((r, _) => keyPositions.map(r(_)))
+        .distinctBy(KeyedChange.keyOf(_, keyPositions))
+      sorted(keys) shouldBe sorted(rows(c("keys")))
+      val keySet = keys.map(KeyedChange.keyOf(_, keyPositions)).toSet
+
+      // Recompute the keys' rows over the new sources, filtered by key
+      val keySchema = Schema(
+        keyPositions.map(i => Field(KeyedDelta.keyColumnName(i), PType.Int64)).toIndexedSeq
+      )
+      engine
+        .catalog
+        .register(MemTable("changed_keys", keySchema, Seq(ZSet.batchOf(keySchema, keys))))
+      val filter = KeyedDelta.keyFilter(
+        k.keyNames,
+        "changed_keys",
+        keyPositions.filter(i => keys.exists(_(i) == null)).toSet,
+        keyPositions.filter(i => keys.exists(_(i) != null)).toSet,
+        q.span
+      )
+      val result = execute(
+        KeyedDelta.filtered(
+          IncrementalDelta.substitute(q, name => Some(s"${name}_new")),
+          if keys.isEmpty then
+            Some(wvlet.lang.model.expr.FalseLiteral(q.span))
+          else
+            filter
+        )
+      )
+      val positions = k
+        .keyNames
+        .map(n => result.schema.fields.indexWhere(_.name.equalsIgnoreCase(n)))
+      val fresh  = KeyedChange.ofKeys(ZSet.rowsOf(result.batches).toSeq, positions, keySet)
+      val stored = KeyedChange.ofKeys(old, positions, keySet)
+
+      // Merge an insert-only change of aggregates that merge into the stored rows
+      c("merged") match
+        case _: JSONNull =>
+        case merged      =>
+          val kinds    = k.merges.getOrElse(fail(s"No merge for ${query}"))
+          val partials = terms(q, "plus", changed)
+          val keysOf   = KeyedChange.keysOf(partials, positions).toSet
+          sorted(
+            KeyedChange.merge(kinds, KeyedChange.ofKeys(old, positions, keysOf), partials)
+          ) shouldBe sorted(rows(merged))
+      ZSet.consolidate(fresh.iterator, stored.iterator)
+    }
 
   private val cases = arr(fixture("cases")).map(obj)
 
   test("the fixture has traces") {
-    cases.size shouldBe 45
+    cases.size shouldBe 78
   }
 
   cases.foreach { c =>
@@ -188,11 +282,16 @@ class IncrementalConformanceTest extends UniTest:
           .toSet
 
       // The delta plan over the inserted and the deleted rows, with the rows both share cancelled
-      val sql   = queries(query)
-      val delta = ZSet.consolidate(
-        run(sql, "plus", changed).iterator,
-        run(sql, "minus", changed).iterator
-      )
+      val delta =
+        aggQueries.get(query) match
+          case Some(sql) =>
+            aggregationDelta(sql, changed, rows(c("old")), c)
+          case None =>
+            val sql = queries(query)
+            ZSet.consolidate(
+              run(sql, "plus", changed).iterator,
+              run(sql, "minus", changed).iterator
+            )
       val expected = arr(c("delta")).map { e =>
         val o = obj(e)
         show(row(o("row"))) -> long(o("weight"))

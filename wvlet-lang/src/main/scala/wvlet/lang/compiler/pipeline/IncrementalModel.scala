@@ -402,13 +402,13 @@ object IncrementalDelta:
         case _: TableScan | _: TableRef | _: EmptyRelation =>
           None
         case f: Filter =>
-          expr(f.filterExpr).orElse(rel(f.child))
+          exprRule(f.filterExpr).orElse(rel(f.child))
         case p @ (
               _: Project | _: Transform | _: AddColumnsToRelation | _: PrependColumnsToRelation |
               _: ExcludeColumnsFromRelation | _: RenameColumnsFromRelation | _: ShiftColumns
             ) =>
           p.childExpressions
-            .flatMap(expr)
+            .flatMap(exprRule(_))
             .headOption
             .orElse(rel(p.asInstanceOf[UnaryRelation].child))
         case u: Union if !u.isDistinct =>
@@ -422,6 +422,31 @@ object IncrementalDelta:
         case other =>
           Some(operatorName(other))
 
+    def joinCond(c: JoinCriteria): Option[String] =
+      c match
+        case JoinOn(e, _) =>
+          exprRule(e)
+        case JoinOnEq(keys, _) =>
+          keys.flatMap(exprRule(_)).headOption
+        case _ =>
+          None
+
+    // A key-local operator at the top (an aggregation or `distinct`) needs a delta rule for its input
+    KeyedDelta.of(body) match
+      case Some(Right(k)) =>
+        rel(k.input)
+      case Some(Left(reason)) =>
+        Some(reason)
+      case None =>
+        rel(body)
+
+  end noDeltaRule
+
+  /**
+    * Why expression `e` has no delta rule: a window function, a subquery, or an aggregation, unless
+    * `allowAggregates` (the items of an aggregation)
+    */
+  private[pipeline] def exprRule(e: Expression, allowAggregates: Boolean = false): Option[String] =
     def expr(e: Expression): Option[String] =
       e match
         case _: WindowApply =>
@@ -431,7 +456,7 @@ object IncrementalDelta:
         case _: SubQueryExpression | _: InRelation | _: NotInRelation | _: TupleInRelation |
             _: TupleNotInRelation | _: Exists =>
           Some("a subquery")
-        case _ if AggregationFunctions.operandsOf(e).isDefined =>
+        case _ if !allowAggregates && AggregationFunctions.operandsOf(e).isDefined =>
           Some("an aggregation")
         case s: InterpolatedString =>
           s.parts
@@ -441,25 +466,13 @@ object IncrementalDelta:
             .collectFirst {
               case t if windowSql.findFirstIn(t).isDefined =>
                 "a window function"
-              case t if aggregateSql.findFirstIn(t).isDefined =>
+              case t if !allowAggregates && aggregateSql.findFirstIn(t).isDefined =>
                 "an aggregation"
             }
             .orElse(e.children.flatMap(expr).headOption)
         case _ =>
           e.children.flatMap(expr).headOption
-
-    def joinCond(c: JoinCriteria): Option[String] =
-      c match
-        case JoinOn(e, _) =>
-          expr(e)
-        case JoinOnEq(keys, _) =>
-          keys.flatMap(expr).headOption
-        case _ =>
-          None
-
-    rel(body)
-
-  end noDeltaRule
+    expr(e)
 
   // Inner and cross joins are bilinear. Outer joins add unmatched rows, and an asof join picks one
   // match per row, so neither is
