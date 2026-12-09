@@ -180,6 +180,7 @@ class OptimizerOptionsTest extends UniTest:
         "distributed_sort_merge_join",
         "distributed_bucket_join",
         "distributed_bucket_join_chains",
+        "distributed_broadcast_left",
         "presize_aggregates",
         "parallel_agg_partitioning",
         "shared_agg_partials",

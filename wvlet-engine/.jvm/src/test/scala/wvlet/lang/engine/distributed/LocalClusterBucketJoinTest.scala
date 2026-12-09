@@ -204,4 +204,27 @@ class LocalClusterBucketJoinTest extends UniTest:
       exchanges(chained) shouldBe exchanges(single) - saved
   }
 
+  test("should broadcast a small left input that a join builds on, keeping the right by bucket") {
+    // names ⋈ lines builds on the few names, as TPC-H q21's supplier ⋈ lineitem: broadcasting them
+    // keeps lines by bucket, so its joins with orders and lines on the key need no exchange
+    val q =
+      s"""from '${names}' as n
+         |  join '${lines}' as l1 on n.n_name = l1.l_name
+         |  join '${orders}' as o on l1.l_orderkey = o.o_orderkey
+         |where n.n_group = 3
+         |  and exists {
+         |    from '${lines}' as l2
+         |    where l2.l_orderkey = l1.l_orderkey and l2.l_qty != l1.l_qty
+         |  }
+         |group by n.n_name
+         |agg count(*) as c, sum(o.o_total) as t""".stripMargin
+    Seq(2, 3).foreach { tasks =>
+      val (left, joins)    = checkWith(q, tasks, true)
+      val (right, noJoins) = checkWith(q, tasks, true, Optimization.DistributedBroadcastLeft)
+      debug(s"${joins} vs ${noJoins} bucket joins")
+      (joins > noJoins) shouldBe true
+      exchanges(left) < exchanges(right) shouldBe true
+    }
+  }
+
 end LocalClusterBucketJoinTest
