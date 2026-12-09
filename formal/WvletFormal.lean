@@ -79,3 +79,5 @@ import WvletFormal.Exchange.Safety
 import WvletFormal.Exchange.Necessity
 import WvletFormal.Exchange.Replan
 import WvletFormal.Exchange.Traces
+import WvletFormal.Incremental.ZSet
+import WvletFormal.Incremental.Traces
