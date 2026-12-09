@@ -1759,6 +1759,13 @@ enum Optimization(val name: String):
     */
   case DistributedParallelExchangeReads extends Optimization("distributed_parallel_exchange_reads")
 
+  /**
+    * In a distributed query, the tasks of one worker share the hash table of a join whose build
+    * input they read alike (a broadcast exchange read whole): the first task builds it and the
+    * others probe it ([[wvlet.lang.engine.exec.BuildShare]])
+    */
+  case DistributedSharedBuilds extends Optimization("distributed_shared_builds")
+
 end Optimization
 
 object Optimization:

@@ -40,6 +40,8 @@ import java.nio.file.Files
   *     and workers run on it
   *   - `WVLET_DIST_BENCH_SF`: the data's scale factor (default 1), which q11 depends on
   *   - `WVLET_DIST_BENCH_DISABLE`: optimizations to turn off on the coordinator (comma-separated)
+  *   - `WVLET_DIST_BENCH_WORKER_DISABLE`: optimizations to turn off on the workers
+  *     (comma-separated, e.g. `distributed_shared_builds`)
   *   - `WVLET_DIST_BENCH_MERGE_JOINS`: `true` to merge joins of sorted sources over sorted
   *     exchanges (`ClusterOptions.mergeJoins`)
   *   - `WVLET_DIST_BENCH_SORT_MERGE_ROWS`: the build rows from which `distributed_sort_merge_join`
@@ -58,6 +60,10 @@ class DistributedTPCHBench extends UniTest:
       }
     case Some(data) =>
       test("distributed TPC-H benchmark")(run(data))
+
+  // JVM options of worker processes: the optimizations they turn off
+  private def workerOptions: Seq[String] =
+    env("WORKER_DISABLE").map(d => s"-D${OptimizerOptions.PropertyName}=${d}").toSeq
 
   private def engine(data: String): WvletEngine =
     val off = env("DISABLE").map(OptimizerOptions.parse(_).disabled).getOrElse(Set.empty)
@@ -98,7 +104,8 @@ class DistributedTPCHBench extends UniTest:
           fail(s"rsync to ${host} failed")
       }
     val java = ProcessHandle.current().info().command().get()
-    Seq(java, "-Xmx40g", "-cp", cp, ClusterWorkerMain.getClass.getName.stripSuffix("$"))
+    Seq(java, "-Xmx40g") ++ workerOptions ++
+      Seq("-cp", cp, ClusterWorkerMain.getClass.getName.stripSuffix("$"))
 
   private def run(data: String): Unit =
     val slots   = env("SLOTS").map(_.toInt).getOrElse(Runtime.getRuntime.availableProcessors())
@@ -134,7 +141,7 @@ class DistributedTPCHBench extends UniTest:
                   (w, "127.0.0.1")
             val launcher =
               if kind == "local" then
-                WorkerLauncher.LocalProcess(jvmOptions = Seq("-Xmx32g"))
+                WorkerLauncher.LocalProcess(jvmOptions = "-Xmx32g" +: workerOptions)
               else
                 WorkerLauncher.Ssh(kind.stripPrefix("ssh:"), remote)
             launcher ->

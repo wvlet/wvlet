@@ -258,7 +258,8 @@ class OptimizerOptionsTest extends UniTest:
         "distributed_join_filters",
         "distributed_exchange_spill",
         "distributed_sized_tasks",
-        "distributed_parallel_exchange_reads"
+        "distributed_parallel_exchange_reads",
+        "distributed_shared_builds"
       )
   }
 

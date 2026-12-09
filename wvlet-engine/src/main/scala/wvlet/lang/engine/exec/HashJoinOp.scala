@@ -42,6 +42,20 @@ final class JoinBuild(
   private val queryMemory = MemoryContext.current
   private val memory      = queryMemory.child()
 
+  // The worker's builds this one may share ([[BuildShare]]), and the task it was planned for
+  private val share = BuildShare.currentShare
+
+  // A failed build fails every later probe: its input was partly read. `abandoned`: its join
+  // closed before it was built; `freed`: its table was dropped. A follower then builds its own
+  @volatile
+  private var failure: Throwable = null
+
+  private var abandoned = false
+  private var freed     = false
+
+  // What a follower sets its runtime filters from: the build's key columns and valid rows
+  private var filterInputs: (Array[Vec], Array[Int], Int) = null
+
   /**
     * Whether a build past the query's spill threshold spills its partitions that don't fit
     * (`spill_join`); set before the build is made
@@ -115,6 +129,8 @@ final class JoinBuild(
   def free(): Unit =
     if memory.isTracking then
       synchronized {
+        freed = true
+        filterInputs = null
         build = null
         hasher = null
         tables = null
@@ -249,17 +265,107 @@ final class JoinBuild(
 
   def ensureBuilt(): Unit =
     if !built then
+      val leader = sharedLeader
+      if leader != null then
+        // The leader builds on its own task's thread (it registered as it began to build), so
+        // that nothing of this task fails its build; this one builds its own once the leader's
+        // task ends without a table
+        leader.synchronized {
+          while !leader.settled && share._1.holds(leader) do
+            share._1.pause(leader)
+        }
       synchronized {
+        if failure != null then
+          throw failure
         if !built then
-          try
-            buildTable()
-          catch
-            case e: Throwable =>
-              if releaseInput != null then
-                releaseInput()
-              throw e
+          if leader == null || !adopt(leader) then
+            try
+              buildTable()
+            catch
+              case e: Throwable =>
+                failure = e
+                if releaseInput != null then
+                  releaseInput()
+                throw e
+            finally
+              notifyAll()
           built = true
+          notifyAll()
       }
+
+  // Whether followers wait no longer for this build: built, failed, or never to be built
+  private def settled: Boolean = built || failure != null || abandoned
+
+  /** Mark a build whose join closed before building it: no follower may read its input */
+  def abandon(): Unit = synchronized {
+    if !built then
+      abandoned = true
+      notifyAll()
+  }
+
+  // The build of another task of this worker whose table this one adopts, or null
+  private lazy val sharedLeader: JoinBuild =
+    if share == null || trackMatches || trackExclusions then
+      null
+    else
+      JoinBuild
+        .shareKey(right, rightKeys)
+        // Settings that change the table's contents
+        .map(k =>
+          s"${k}\n${nullsEqual},${outputsBuild},${packKeys},${flatTable},${stringCodes},${codeProbe}"
+        )
+        .map(k => share._1.leaderFor(k, this, share._2))
+        .filter { l =>
+          leading = l eq this
+          !leading
+        }
+        .orNull
+
+  // Whether followers may take this build's table
+  private var leading = false
+
+  /**
+    * Take the table of `leader`, a build of the same input, unless it spilled, failed, or was
+    * dropped; then set this join's runtime filters from its keys
+    */
+  private def adopt(leader: JoinBuild): Boolean =
+    val ok = leader.synchronized {
+      val usable =
+        leader.built && leader.failure == null && !leader.freed && leader.spilled == null &&
+          leader.filterInputs != null
+      if usable then
+        build = leader.build
+        nullKeys = leader.nullKeys
+        parts = leader.parts
+        hasher = leader.hasher
+        tables = leader.tables
+        heads = leader.heads
+        chain = leader.chain
+        packer = leader.packer
+        directHeads = leader.directHeads
+        directMin = leader.directMin
+        directStore = leader.directStore
+        flat = leader.flat
+        uniqueKeys = leader.uniqueKeys
+      usable
+    }
+    if ok then
+      // Counted in this task too, as its own build would be: the leader's task may end first
+      memory.reserve(MemoryContext.estimatedBytes(build) + structureBytes)
+      val (keys, valid, nv) = leader.filterInputs
+      val steps             =
+        if parallelBuild && runner.parallelism > 1 && build.size >= JoinBuild.MinParallelRows then
+          runner
+        else
+          TaskRunner.Sequential
+      filters
+        .groupBy(_.key)
+        .foreach((k, fs) => RuntimeFilter.setAll(fs, keys(k), valid, nv, steps, largeRowFilters))
+      JoinBuild.skipReads(right)
+      share._1.adopted.incrementAndGet()
+    ok
+
+  end adopt
 
   /**
     * The build input with `spill`: read with [[MemoryContext.tryReserve]] of each batch and what
@@ -397,6 +503,8 @@ final class JoinBuild(
       filters
         .groupBy(_.key)
         .foreach((k, fs) => RuntimeFilter.setAll(fs, rawKeys(k), valid, nv, steps, largeRowFilters))
+      if leading then
+        filterInputs = (rawKeys, valid, nv)
     else if filterKeys != null then
       // From every build key, not only the kept partitions'
       filterKeys.set(steps)
@@ -902,6 +1010,43 @@ object JoinBuild:
     */
   inline val MaxPlainCodedRows = 1 << 16
 
+  /**
+    * What identifies a build's input across the tasks of a worker ([[BuildShare]]): the plan of
+    * `right` with the [[wvlet.lang.engine.catalog.TableSource.sharedReadKey]] of its scans, when
+    * every scan has one and no runtime filter (which another join of the task could set). None for
+    * other inputs
+    */
+  /**
+    * Tell the scans of an input that is never read that they won't be
+    * ([[wvlet.lang.engine.catalog.TableSource.skipRead]])
+    */
+  private def skipReads(op: Operator): Unit =
+    op match
+      case s: ScanOp =>
+        s.source.skipRead()
+      case other =>
+        (other.children ++ other.sharedInputs).foreach(skipReads)
+
+  def shareKey(right: Operator, keys: IndexedSeq[VExpr]): Option[String] =
+    val streams                      = Seq.newBuilder[String]
+    def scans(op: Operator): Boolean =
+      op match
+        case s: ScanOp =>
+          s.runtimeFilters.isEmpty && (
+            s.source.sharedReadKey match
+              case Some(k) =>
+                streams += k
+                true
+              case None =>
+                false
+          )
+        case other =>
+          val inputs = other.children ++ other.sharedInputs
+          inputs.nonEmpty && inputs.forall(scans)
+    Option.when(scans(right))(
+      s"${right.explain()}\n${keys.map(_.sig).mkString(",")}\n${streams.result().mkString(";")}"
+    )
+
 end JoinBuild
 
 /** How a right / full join tracks and emits build rows no probe row matched */
@@ -1009,6 +1154,7 @@ class HashJoinOp(
       (spillRange._1 until spillRange._2).foreach(joinBuild.spillState.delete)
     // A shared build's right input belongs to the join that made the build
     if shared == null then
+      joinBuild.abandon()
       super.close()
     else
       left.close()

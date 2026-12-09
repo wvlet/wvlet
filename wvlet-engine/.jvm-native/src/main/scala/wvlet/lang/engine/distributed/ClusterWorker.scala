@@ -14,6 +14,7 @@
 package wvlet.lang.engine.distributed
 
 import wvlet.lang.engine.WvletEngine
+import wvlet.lang.engine.exec.BuildShare
 import wvlet.lang.engine.exec.MemoryContext
 import wvlet.lang.engine.exec.QueryToken
 import wvlet.lang.engine.exec.TaskRunner
@@ -119,6 +120,12 @@ class ClusterWorker(
   private val parallelReads = engine
     .optimizer
     .isEnabled(Optimization.DistributedParallelExchangeReads)
+
+  /** Join builds the tasks of this worker share (`distributed_shared_builds`), or None */
+  private lazy val builds: Option[BuildShare] =
+    Option.when(engine.optimizer.isEnabled(Optimization.DistributedSharedBuilds))(
+      BuildShare(stats.sharedBuilds, _.wait(10))
+    )
 
   // This worker's share of the engine's spill threshold
   private val shareBytes: Long =
@@ -431,6 +438,7 @@ class ClusterWorker(
         report(rt)(coordinator.fail(info.id, a, e, retry = lost))
     finally
       running.remove(a)
+      builds.foreach(_.release(a))
       out.signal()
     end try
 
@@ -530,7 +538,11 @@ class ClusterWorker(
       val memory = engine.newQueryMemory(taskSpillBytes)
       try
         MemoryContext.withCurrent(memory) {
-          val op = engine.fragmentOperator(plan, runner)
+          val a  = rt.lease.attempt
+          val op =
+            builds.fold(engine.fragmentOperator(plan, runner))(b =>
+              BuildShare.withCurrent(b, a)(engine.fragmentOperator(plan, runner))
+            )
           try
             val sink = ExchangeSink(op.schema, rt.lease.output, out.buffer, rt.lease.pageRows)
             var b    = op.next()
@@ -556,6 +568,7 @@ class ClusterWorker(
             QueryToken.closing(token)(op.close())
         }
       finally memory.close()
+      end try
     }
   }
 
@@ -565,7 +578,8 @@ end ClusterWorker
   * What a worker's tasks did: nanoseconds in `ExchangeSink` (partitioning rows and encoding pages),
   * decoding and binding fragments, and in exchange fetches (finding the producer attempt and
   * waiting for its pages; decoding pages is not included), the largest sum of output pages held in
-  * memory, sampled every heartbeat, and the page bytes written to spools
+  * memory, sampled every heartbeat, the page bytes written to spools, and the join builds that took
+  * another task's table (`distributed_shared_builds`)
   */
 final class WorkerStats:
   val sinkNanos           = AtomicLong()
@@ -573,13 +587,15 @@ final class WorkerStats:
   val fetchNanos          = AtomicLong()
   val exchangePeakBytes   = AtomicLong()
   val spilledBytes        = AtomicLong()
+  val sharedBuilds        = AtomicLong()
 
   def counters: Seq[(String, Long)] = Seq(
     "sink_nanos"             -> sinkNanos.get,
     "fragment_decode_nanos"  -> fragmentDecodeNanos.get,
     "fetch_nanos"            -> fetchNanos.get,
     "exchange_peak_bytes"    -> exchangePeakBytes.get,
-    "exchange_spilled_bytes" -> spilledBytes.get
+    "exchange_spilled_bytes" -> spilledBytes.get,
+    "shared_builds"          -> sharedBuilds.get
   )
 
 end WorkerStats

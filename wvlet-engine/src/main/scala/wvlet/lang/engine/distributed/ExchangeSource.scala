@@ -293,6 +293,19 @@ final class ExchangeSource(
   private def read(part: IndexedSeq[(ProducerTask, Int)]): ExchangeReader =
     new ExchangeReader(schema, part, producers, maxBytes, idle)
 
+  // The same streams give the same rows, in every task that reads them
+  override def sharedReadKey: Option[String] = Some(
+    streams
+      .map((t, b) => s"${t.query}/${t.stage}/${t.task}/${b}")
+      .mkString(s"${name}:${mergeKey}:", ",", "")
+  )
+
+  // Every producer task's final acknowledgement, so that its pages need not wait for this reader
+  override def skipRead(): Unit = streams
+    .map(_._1)
+    .distinct
+    .foreach(t => producers.fetcher(t).done())
+
   def scan(spec: ScanSpec): Iterator[Batch] =
     val rows =
       if mergeKey >= 0 then

@@ -97,6 +97,19 @@ trait TableSource:
   /** Whether `scan` uses `spec.filter` to skip data; otherwise the filter is ignored */
   def supportsFilter: Boolean = false
 
+  /**
+    * A key equal for sources that return the same rows in every task of a worker (an exchange input
+    * read whole), so that join builds over them can be shared
+    * ([[wvlet.lang.engine.exec.BuildShare]]); None when the rows may differ
+    */
+  def sharedReadKey: Option[String] = None
+
+  /**
+    * A reader that won't scan this source after all, as it took another task's join build over the
+    * same rows: release what the source holds for it (an exchange input's final acknowledgements)
+    */
+  def skipRead(): Unit = ()
+
   /** Whether `spec.filter` may refer to this column */
   def canFilterOn(column: String): Boolean = supportsFilter
 
