@@ -77,7 +77,9 @@ object CutOptions:
     partialAggregation = o.isEnabled(Optimization.DistributedPartialAggregation),
     partialLimits = o.isEnabled(Optimization.DistributedPartialLimits),
     adaptiveBroadcast = o.isEnabled(Optimization.DistributedAdaptiveBroadcast),
-    columnPruning = o.isEnabled(Optimization.DistributedExchangeColumnPruning)
+    columnPruning =
+      o.isEnabled(Optimization.DistributedExchangeColumnPruning) &&
+        o.isEnabled(Optimization.PruneColumns)
   )
 
 /**
