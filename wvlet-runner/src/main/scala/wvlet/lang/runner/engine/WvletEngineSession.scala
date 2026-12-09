@@ -2047,7 +2047,11 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
                           .exists(b => b.base.nonEmpty && !committedByBuild(b, r)) =>
                       name
                   }
-                  if states.size != before.size || !states.forall((_, s) => before.contains(s.name))
+                  // A source must stay in the same database, or its diff would mix two databases
+                  if states.size != before.size ||
+                    !states.forall((_, s) =>
+                      before.get(s.name).exists(_.base.isDefined == s.base.isDefined)
+                    )
                   then
                     full("sources changed")
                   else if uncommitted.nonEmpty then
@@ -2161,7 +2165,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
               // only when no other commit landed first. In the model's database, the model's state
               // committed with it tells; in another, decide checked the source's own state
               val base    = recorded.base.getOrElse(r.base)
-              val inBuild = recorded.writtenByBuild(r.base)
+              val inBuild = recorded.lastFileChange > base
               if inBuild && recorded.base.isEmpty &&
                 !db.propertiesAt(model, r.base + 1).exists(committedWith(r))
               then
