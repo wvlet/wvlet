@@ -266,6 +266,22 @@ object ModelBuildPlanner:
       t.schema.getOrElse(ctx.defaultSchema).toLowerCase,
       t.name.toLowerCase
     )
+    // Models on different engines write different databases, so only one engine's writes collide
+    materialized
+      .groupBy(m => (m.spec.engine, relationKey(TableName.parse(m.targetName))))
+      .values
+      .filter(_.size > 1)
+      .foreach { ms =>
+        val names = ms.map(_.name).mkString(", ")
+        val dup   = ms(1)
+        throw StatusCode
+          .INVALID_MODEL_CONFIG
+          .newException(
+            s"model ${dup.name}: models ${names} persist to the same relation ${dup
+                .targetName}. Set a different schema or alias",
+            ctx.sourceLocationAt(dup.model.span)
+          )
+      }
     val modelByTarget =
       materialized.map(m => relationKey(TableName.parse(m.targetName)) -> m.name).toMap
     def modelAt(t: TableName): Option[String] = modelByTarget.get(relationKey(t))
