@@ -51,6 +51,20 @@ trait PlanAccelerator:
     */
   def offers(root: RuntimePlan): Boolean = true
 
+  /**
+    * Whether to run `root`, which this accelerator [[offers]], both accelerated and on the CPU at
+    * once ([[race]]). The CPU side is planned as if `offers` were false
+    */
+  def races(root: RuntimePlan): Boolean = false
+
+  /**
+    * An operator returning the rows of whichever of `cpu` and `accelerated` (the root lowered both
+    * ways) finishes first, and stopping the other
+    */
+  def race(cpu: Operator, accelerated: Operator): Operator = accelerated
+
+end PlanAccelerator
+
 /**
   * The ServiceLoader entry point of an accelerator module, such as `wvlet-engine-gpu`: the CLI
   * finds providers in its plugin folders, so main code never names an accelerator class. Register

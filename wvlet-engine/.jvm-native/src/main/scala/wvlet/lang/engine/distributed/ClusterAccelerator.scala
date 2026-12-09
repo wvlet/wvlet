@@ -30,7 +30,8 @@ import wvlet.uni.log.LogSupport
   * With `distributed_mode_selection`, [[ModeSelector]] decides by `modes` whether each plan runs on
   * the cluster at all ([[offers]]): a plan it keeps on the local engine is lowered as if there were
   * no cluster. Without it, every plan runs on the cluster. By default `modes` sends every plan to
-  * the cluster too ([[ModeOptions.distributed]])
+  * the cluster too ([[ModeOptions.distributed]]). With `distributed_race_local` too, a plan near
+  * the threshold runs on both ([[RaceOp]])
   */
 class ClusterAccelerator(cluster: QueryCluster, modes: ModeOptions = ModeOptions.distributed)
     extends PlanAccelerator
@@ -44,7 +45,8 @@ class ClusterAccelerator(cluster: QueryCluster, modes: ModeOptions = ModeOptions
         localThreads = TaskRunner.default.parallelism,
         clusterThreads = cluster.threads,
         hasExchangeStore = cluster.hasExchangeStore,
-        footerCache = cluster.optimizer.isEnabled(Optimization.ParquetFooterCache)
+        footerCache = cluster.optimizer.isEnabled(Optimization.ParquetFooterCache),
+        races = cluster.optimizer.isEnabled(Optimization.DistributedRaceLocal)
       )
     )
 
@@ -67,8 +69,20 @@ class ClusterAccelerator(cluster: QueryCluster, modes: ModeOptions = ModeOptions
   override def recomputesSharedCTEs: Boolean = true
 
   override def offers(root: RuntimePlan): Boolean = decision(root).forall(
-    _.mode == ExecutionMode.Distributed
+    _.mode != ExecutionMode.Local
   )
+
+  override def races(root: RuntimePlan): Boolean = decision(root).exists(
+    _.mode == ExecutionMode.Race
+  )
+
+  // A root the cluster doesn't accept was lowered in parts: only the CPU plan runs
+  override def race(cpu: Operator, accelerated: Operator): Operator =
+    accelerated match
+      case c: ClusterOp =>
+        RaceOp(cpu, c)
+      case _ =>
+        cpu
 
   def accelerate(p: RuntimePlan, cpu: RuntimePlan => Operator): Option[Operator] =
     val prepared = cluster.prepare(p)
@@ -82,7 +96,8 @@ end ClusterAccelerator
   * before the first batch is returned, so that a query run again after a lost worker returns each
   * row once
   */
-class ClusterOp(cluster: QueryCluster, val plan: ClusterPlan, val schema: Schema) extends Operator:
+class ClusterOp(val cluster: QueryCluster, val plan: ClusterPlan, val schema: Schema)
+    extends Operator:
   private var rows: Iterator[Batch] = null
 
   override def name: String = s"Distributed[${plan.stages.stages.size} stages]"

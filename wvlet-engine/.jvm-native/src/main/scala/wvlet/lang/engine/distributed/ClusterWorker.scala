@@ -206,6 +206,9 @@ class ClusterWorker(
   /** Page bytes this worker's attempts spilled to their spools */
   def spilledBytes: AtomicLong = stats.spilledBytes
 
+  /** Attempts running here or holding output, for tests that check a cancelled query left none */
+  def liveAttempts: Int = running.size + outputs.size
+
   /** Register with the coordinator and start leasing tasks */
   def start(): Unit =
     try

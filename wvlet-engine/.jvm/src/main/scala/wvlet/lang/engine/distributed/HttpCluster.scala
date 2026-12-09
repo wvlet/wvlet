@@ -49,7 +49,10 @@ class HttpCluster(
 
   override def accepts(plan: ClusterPlan): Boolean = plan.processBound.isEmpty
 
-  def execute(plan: ClusterPlan): IndexedSeq[Batch] = coordinator.execute(plan)
+  def execute(plan: ClusterPlan, cancel: ClusterCancel): IndexedSeq[Batch] = coordinator.execute(
+    plan,
+    cancel
+  )
 
   def close(): Unit =
     coordinator.close()
