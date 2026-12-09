@@ -17,6 +17,7 @@ import wvlet.lang.api.StatusCode
 
 import wvlet.lang.engine.exec.Aggregates
 import wvlet.lang.engine.exec.JoinKind
+import wvlet.lang.engine.exec.MemoryContext
 import wvlet.lang.engine.expr.*
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
@@ -34,7 +35,12 @@ import StageCutter.*
   * choices, each an [[wvlet.lang.engine.plan.Optimization]] toggle of the coordinator's engine.
   * With `adaptiveBroadcast`, the build stage of a partitioned join that could broadcast it, whose
   * build is estimated at most `adaptiveBroadcastRows` rows, is marked
-  * [[QueryStage.broadcastCandidate]], for the coordinator to decide from its actual size
+  * [[QueryStage.broadcastCandidate]], for the coordinator to decide from its actual size.
+  *
+  * A join's right input is estimated after its filters and joins ([[Stats.buildRows]]) with
+  * `filteredEstimates` (the optimizer options to estimate with; `distributed_filtered_broadcast`),
+  * and from its source's rows ([[Stats.rows]]) without. With them, it is also broadcast when its
+  * estimated bytes times `tasks` (every task reads it whole) are at most `broadcastBytes`
   */
 final case class CutOptions(
     tasks: Int = 4,
@@ -45,7 +51,9 @@ final case class CutOptions(
     partialLimits: Boolean = true,
     adaptiveBroadcast: Boolean = false,
     adaptiveBroadcastRows: Double = 10_000_000,
-    columnPruning: Boolean = true
+    columnPruning: Boolean = true,
+    filteredEstimates: Option[OptimizerOptions] = Some(OptimizerOptions()),
+    broadcastBytes: Long = 1L << 30
 ):
   require(tasks > 0, s"tasks must be positive: ${tasks}")
 
@@ -58,15 +66,18 @@ final case class CutOptions(
       case _ =>
         n
 
-  def withTasks(n: Int): CutOptions                       = copy(tasks = n)
-  def withBuckets(n: Int): CutOptions                     = copy(buckets = n)
-  def withBroadcastJoins(b: Boolean): CutOptions          = copy(broadcastJoins = b)
-  def withBroadcastRows(rows: Double): CutOptions         = copy(broadcastRows = rows)
-  def withPartialAggregation(b: Boolean): CutOptions      = copy(partialAggregation = b)
-  def withPartialLimits(b: Boolean): CutOptions           = copy(partialLimits = b)
-  def withAdaptiveBroadcast(b: Boolean): CutOptions       = copy(adaptiveBroadcast = b)
-  def withAdaptiveBroadcastRows(rows: Double): CutOptions = copy(adaptiveBroadcastRows = rows)
-  def withColumnPruning(b: Boolean): CutOptions           = copy(columnPruning = b)
+  def withTasks(n: Int): CutOptions                          = copy(tasks = n)
+  def withBuckets(n: Int): CutOptions                        = copy(buckets = n)
+  def withBroadcastJoins(b: Boolean): CutOptions             = copy(broadcastJoins = b)
+  def withBroadcastRows(rows: Double): CutOptions            = copy(broadcastRows = rows)
+  def withPartialAggregation(b: Boolean): CutOptions         = copy(partialAggregation = b)
+  def withPartialLimits(b: Boolean): CutOptions              = copy(partialLimits = b)
+  def withAdaptiveBroadcast(b: Boolean): CutOptions          = copy(adaptiveBroadcast = b)
+  def withAdaptiveBroadcastRows(rows: Double): CutOptions    = copy(adaptiveBroadcastRows = rows)
+  def withFilteredEstimates(o: OptimizerOptions): CutOptions = copy(filteredEstimates = Some(o))
+  def noFilteredEstimates(): CutOptions                      = copy(filteredEstimates = None)
+  def withBroadcastBytes(n: Long): CutOptions                = copy(broadcastBytes = n)
+  def withColumnPruning(b: Boolean): CutOptions              = copy(columnPruning = b)
 
 end CutOptions
 
@@ -79,7 +90,8 @@ object CutOptions:
     adaptiveBroadcast = o.isEnabled(Optimization.DistributedAdaptiveBroadcast),
     columnPruning =
       o.isEnabled(Optimization.DistributedExchangeColumnPruning) &&
-        o.isEnabled(Optimization.PruneColumns)
+        o.isEnabled(Optimization.PruneColumns),
+    filteredEstimates = Option.when(o.isEnabled(Optimization.DistributedFilteredBroadcast))(o)
   )
 
 /**
@@ -277,13 +289,14 @@ class StageCutter(options: CutOptions):
         allInOne(r)
 
   private def cutJoin(j: Join): (RuntimePlan, Dist) =
-    val (l, ld) = cutNode(j.left)
-    val (r, rd) = cutNode(j.right)
-    val keyed   = j.leftKeys.nonEmpty
+    val (l, ld)   = cutNode(j.left)
+    val (r, rd)   = cutNode(j.right)
+    val keyed     = j.leftKeys.nonEmpty
+    lazy val rows = rightRows(j.right)
     if ld != Dist.Spread && rd != Dist.Spread then
       (j.copy(left = l, right = r), worse(ld, rd))
     else if perLeftRow(j.kind) && ld != Dist.Single &&
-      (!keyed || options.broadcastJoins && Stats.rows(j.right) <= options.broadcastRows)
+      (!keyed || options.broadcastJoins && broadcastable(j.right, rows))
     then
       // Each left row meets every right row in the task that reads it
       (j.copy(left = l, right = broadcast(r, rd)), ld)
@@ -291,12 +304,25 @@ class StageCutter(options: CutOptions):
       val left  = hash(l, ld, j.leftKeys)
       val right = hash(r, rd, j.rightKeys)
       if options.adaptiveBroadcast && perLeftRow(j.kind) && ld != Dist.Single &&
-        Stats.rows(j.right) <= options.adaptiveBroadcastRows
+        rows <= options.adaptiveBroadcastRows
       then
         stages(stages.size - 1) = stages.last.copy(broadcastCandidate = true)
       (j.copy(left = left, right = right), Dist.Spread)
     else
       (j.copy(left = gather(l, ld), right = gather(r, rd)), Dist.Task0)
+
+  // The estimated rows of a join's right input
+  private def rightRows(right: RuntimePlan): Double = options
+    .filteredEstimates
+    .map(Stats.buildRows(right, _))
+    .getOrElse(Stats.rows(right))
+
+  // Whether a join's right input of about `rows` rows is small enough to broadcast
+  private def broadcastable(right: RuntimePlan, rows: Double): Boolean =
+    rows <= options.broadcastRows ||
+      options.filteredEstimates.nonEmpty &&
+      rows * right.output.map(c => MemoryContext.valueBytes(c.ptype)).sum * options.tasks <=
+      options.broadcastBytes
 
   // A node whose input must be in one task, and whose output is as its input's
   private def allInOne(p: RuntimePlan): (RuntimePlan, Dist) =

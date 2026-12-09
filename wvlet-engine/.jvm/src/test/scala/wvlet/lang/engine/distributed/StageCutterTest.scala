@@ -45,10 +45,19 @@ class StageCutterTest extends UniTest:
   private def stagesOf(
       query: String,
       o: OptimizerOptions = OptimizerOptions(),
-      broadcastRows: Double = 100_000
+      broadcastRows: Double = 100_000,
+      broadcastBytes: Option[Long] = None
   ): StagePlan =
-    val plan   = planOf(query)
-    val stages = StageCutter(CutOptions.of(o).withBroadcastRows(broadcastRows)).cut(plan)
+    val plan  = planOf(query)
+    val bytes = broadcastBytes.getOrElse(
+      if broadcastRows == 0 then
+        0L
+      else
+        1L << 30
+    )
+    val stages = StageCutter(
+      CutOptions.of(o).withBroadcastRows(broadcastRows).withBroadcastBytes(bytes)
+    ).cut(plan)
     // Every fragment ships as bytes and decodes to a plan that explains the same
     stages
       .stages
@@ -86,6 +95,20 @@ class StageCutterTest extends UniTest:
     )
     on.stages.exists(_.output == ExchangePartitioning.Broadcast) shouldBe true
     off.stages.exists(_.output == ExchangePartitioning.Broadcast) shouldBe false
+  }
+
+  test("should broadcast filtered join inputs with distributed_filtered_broadcast") {
+    def broadcasts(p: StagePlan) = p.stages.count(_.output == ExchangePartitioning.Broadcast)
+    val off = OptimizerOptions().withDisabled(Optimization.DistributedFilteredBroadcast)
+    // q3 builds on its 15000 orders joined with the customers of one segment, about 7300 rows
+    // after the date filter: under the row limit only when estimated after the filter
+    val rows = stagesOf("q3", broadcastRows = 10_000, broadcastBytes = Some(0))
+    broadcasts(rows) > broadcasts(stagesOf("q3", off, broadcastRows = 10_000)) shouldBe true
+    // Inputs over the row limit broadcast within the byte limit, which counts every task's copy
+    val bytes = stagesOf("q3", broadcastRows = 0, broadcastBytes = Some(64L << 20))
+    broadcasts(bytes) > 0 shouldBe true
+    broadcasts(stagesOf("q3", broadcastRows = 0, broadcastBytes = Some(1))) shouldBe 0
+    broadcasts(stagesOf("q3", off, broadcastRows = 0, broadcastBytes = Some(64L << 20))) shouldBe 0
   }
 
   test("should aggregate in the producer tasks with distributed_partial_aggregation") {

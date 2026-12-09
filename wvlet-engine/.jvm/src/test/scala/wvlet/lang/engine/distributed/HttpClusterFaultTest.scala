@@ -34,6 +34,7 @@ class HttpClusterFaultTest extends UniTest:
     .withTasks(3)
     .withBuckets(4)
     .withBroadcastRows(0)
+    .withBroadcastBytes(0)
     .withPageRows(100)
     .withChunkRows(500)
     .withHeartbeatMillis(20)

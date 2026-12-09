@@ -564,7 +564,7 @@ object MemoryContext:
         reservedUnits = next
 
   /** Estimated bytes of one value of type `t` in a vector or a group's key or state */
-  private[exec] def valueBytes(t: PType): Long = width(t)
+  private[engine] def valueBytes(t: PType): Long = width(t)
 
   /**
     * Estimated bytes of one group's `keys`, given a first input batch `b` (or null), read without

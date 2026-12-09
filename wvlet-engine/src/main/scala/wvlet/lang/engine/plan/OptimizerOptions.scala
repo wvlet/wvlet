@@ -1666,6 +1666,14 @@ enum Optimization(val name: String):
     */
   case DistributedExchangeColumnPruning extends Optimization("distributed_exchange_column_pruning")
 
+  /**
+    * In a distributed query, the broadcast choice reads a join's right input estimated after its
+    * filters and joins ([[wvlet.lang.engine.runtime.Stats.buildRows]]), not its source's rows, and
+    * also broadcasts an input whose estimated bytes, times the tasks that each read it whole, fit
+    * the cut's broadcast byte limit
+    */
+  case DistributedFilteredBroadcast extends Optimization("distributed_filtered_broadcast")
+
 end Optimization
 
 object Optimization:

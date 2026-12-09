@@ -55,6 +55,7 @@ class HttpClusterTest extends UniTest:
       .withTasks(3)
       .withBuckets(4)
       .withBroadcastRows(0)
+      .withBroadcastBytes(0)
       .withPageRows(256)
       .withChunkRows(1000)
       .withBufferBytes(1 << 10)

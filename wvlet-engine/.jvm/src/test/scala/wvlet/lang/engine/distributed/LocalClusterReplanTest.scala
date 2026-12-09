@@ -70,6 +70,7 @@ class LocalClusterReplanTest extends UniTest:
     .withTasks(3)
     .withBuckets(8)
     .withBroadcastRows(0)
+    .withBroadcastBytes(0)
     .withChunkRows(700)
     .withPageRows(128)
 
