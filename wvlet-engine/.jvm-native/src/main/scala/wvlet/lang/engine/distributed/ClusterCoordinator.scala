@@ -52,9 +52,10 @@ import scala.collection.mutable
   * Durability (`design/distributed.md`, Durability levels): under `durable`, every page is written
   * behind to `exchangeStore` and tasks commit there, so a lost worker costs only its running tasks.
   * Under `none`, a worker with `distributed_exchange_spill` spills to local disk, and past
-  * `localSpoolBytes` per attempt to `exchangeStore` when one is set. With `stageByStage` (under
-  * `durable` only), a stage's tasks are queued only once every stage it reads committed: for jobs
-  * larger than the cluster, consumers never hold slots waiting for producers
+  * `localSpoolBytes` per attempt to `exchangeStore` when one is set. A query runs at its plan's
+  * durability ([[ClusterPlan.withDurability]]) or else `durability`. With `stageByStage` (for
+  * `durable` queries), a stage's tasks are queued only once every stage it reads committed: for
+  * jobs larger than the cluster, consumers never hold slots waiting for producers
   */
 final case class ClusterOptions(
     workers: Int = 2,
@@ -164,8 +165,18 @@ final class ClusterPlan(
     val stages: StagePlan,
     val fragments: IndexedSeq[Array[Byte]],
     val locals: LocalTable,
-    val processBound: Map[Int, String]
+    val processBound: Map[Int, String],
+    val durability: Option[ExchangeDurability] = None
 ):
+  /** This plan run at durability `d` instead of the cluster's ([[ClusterOptions.durability]]) */
+  def withDurability(d: ExchangeDurability): ClusterPlan = ClusterPlan(
+    stages,
+    fragments,
+    locals,
+    processBound,
+    Some(d)
+  )
+
   def explain: String = stages
     .stages
     .reverseIterator
@@ -320,8 +331,8 @@ class ClusterCoordinator(
   )
 
   require(
-    !options.stageByStage || options.durability == ExchangeDurability.Durable,
-    "A stage-by-stage schedule needs durable exchanges"
+    !options.stageByStage || options.exchangeStore.isDefined,
+    "A stage-by-stage schedule needs an exchange store"
   )
 
   val stats = ClusterStats()
@@ -353,10 +364,10 @@ class ClusterCoordinator(
     options.joinFilters &&
       engine.optimizer.isEnabled(wvlet.lang.engine.plan.Optimization.DistributedJoinFilters)
 
-  private val durable = options.durability == ExchangeDurability.Durable
-  // Query ids of a durable cluster name object prefixes, so they differ across coordinators
+  // Query ids of a cluster that may run durable queries name object prefixes, so they differ
+  // across coordinators
   private val idPrefix =
-    if durable then
+    if options.exchangeStore.isDefined then
       s"q${java.lang.Long.toHexString(scala.util.Random.nextLong() >>> 16)}-"
     else
       "q"
@@ -414,7 +425,7 @@ class ClusterCoordinator(
     * recorded in the journal hold. When it must run again, it runs as a new query
     */
   def resume(query: String): IndexedSeq[Batch] =
-    require(durable, "Only a durable query can resume")
+    require(options.exchangeStore.isDefined, "Only a durable query can resume")
     val journal = store.journal(query)
     val plan    = journal
       .recorded(ClusterCoordinator.PlanRecord)
@@ -426,7 +437,7 @@ class ClusterCoordinator(
       )
     stats.resumedQueries.incrementAndGet()
     stats.sweptObjects.addAndGet(journal.sweep())
-    run(plan, Some(query))
+    run(plan.withDurability(ExchangeDurability.Durable), Some(query))
 
   private def run(plan: ClusterPlan, resumeId: Option[String]): IndexedSeq[Batch] =
     stats.queries.incrementAndGet()
@@ -540,6 +551,7 @@ class ClusterCoordinator(
   ): Unit =
     // Under `durable` the worker committed in the store, and its marker names the winner, maybe
     // another attempt. Read outside the lock, as the store is remote
+    val durable = lock.synchronized(runs.find(_.id == attempt.query).exists(_.durable))
     val winner: Option[(Int, IndexedSeq[BucketStats], Option[KeyStats])] =
       if !durable then
         None
@@ -560,7 +572,7 @@ class ClusterCoordinator(
           ts.attemptOf(attempt.attempt)
             .foreach { a =>
               // The first commit wins; a later attempt's output is abandoned
-              if !a.lost && ts.committed < 0 && !durable then
+              if !a.lost && ts.committed < 0 && !run.durable then
                 run.commit(ts, a.number, a.worker, bucketStats, keys)
             }
           winner.foreach { (w, st, k) =>
@@ -593,7 +605,7 @@ class ClusterCoordinator(
     val id  = resumeId.getOrElse(s"${idPrefix}${querySeq.incrementAndGet()}")
     val run = QueryRun(id, plan, resumed = resumeId.isDefined)
     run.prefetch()
-    if durable && resumeId.isEmpty then
+    if run.durable && resumeId.isEmpty then
       ClusterCoordinator
         .journaled(plan)
         .foreach(b => store.journal(id).record(ClusterCoordinator.PlanRecord, b))
@@ -617,7 +629,7 @@ class ClusterCoordinator(
         ended -= ended.head
       lock.notifyAll()
     }
-    if durable && !crashed then
+    if run.durable && !crashed then
       try
         store.journal(run.id).purge()
       catch
@@ -664,6 +676,17 @@ class ClusterCoordinator(
   private final class QueryRun(val id: String, initial: ClusterPlan, resumed: Boolean):
     // The plan as re-planned so far: stages not yet queued may change at a barrier
     var plan: ClusterPlan = initial
+
+    // This query's durability: the plan's, or the cluster's
+    val durability: ExchangeDurability = initial.durability.getOrElse(options.durability)
+    val durable: Boolean               = durability == ExchangeDurability.Durable
+    if durability == ExchangeDurability.Local then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException("A cluster runs exchanges at durability none or durable")
+
+    if durable && options.exchangeStore.isEmpty then
+      throw StatusCode.INVALID_ARGUMENT.newException("A durable query needs an exchange store")
 
     private val journal: Option[QueryJournal] = Option.when(durable)(store.journal(id))
     // This run's epoch: its attempt numbers differ from any an earlier coordinator gave
@@ -825,7 +848,7 @@ class ClusterCoordinator(
           .stages
           .foreach { s =>
             if !queued(s.id) && !held(s.id) && s.inputs.forall(i => queued(i.stage)) &&
-              (!options.stageByStage || s.inputs.forall(i => committed(i.stage)))
+              (!(options.stageByStage && durable) || s.inputs.forall(i => committed(i.stage)))
             then
               queued += s.id
               changed = true
@@ -1066,7 +1089,7 @@ class ClusterCoordinator(
         s.output,
         ins,
         readers(stage, task),
-        options.durability,
+        durability,
         options.pageRows,
         options.chunkRows,
         keyColumns.get(stage),
@@ -1178,11 +1201,11 @@ class ClusterCoordinator(
         ts.committedOn = null
       if a != null && (a.worker eq w) && !a.lost && run.needs(s.id) then
         a.lost = true
-        if ts.committed == a.number && !durable then
+        if ts.committed == a.number && !run.durable then
           ts.committed = -1
-        if durable && ts.committed >= 0 then
+        if run.durable && ts.committed >= 0 then
           ()
-        else if durable &&
+        else if run.durable &&
           (s.replayable || !run.consumersLeased(s.id)) && ts.attempts < options.taskAttempts
         then
           stats.taskRetries.incrementAndGet()
