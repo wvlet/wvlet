@@ -105,10 +105,27 @@ class StageCutterTest extends UniTest:
     val rows = stagesOf("q3", broadcastRows = 10_000, broadcastBytes = Some(0))
     broadcasts(rows) > broadcasts(stagesOf("q3", off, broadcastRows = 10_000)) shouldBe true
     // Inputs over the row limit broadcast within the byte limit, which counts every task's copy
-    val bytes = stagesOf("q3", broadcastRows = 0, broadcastBytes = Some(64L << 20))
+    // (checked at run time instead with distributed_verified_broadcast)
+    val unverified = OptimizerOptions().withDisabled(Optimization.DistributedVerifiedBroadcast)
+    val bytes      = stagesOf("q3", unverified, broadcastRows = 0, broadcastBytes = Some(64L << 20))
     broadcasts(bytes) > 0 shouldBe true
-    broadcasts(stagesOf("q3", broadcastRows = 0, broadcastBytes = Some(1))) shouldBe 0
+    broadcasts(stagesOf("q3", unverified, broadcastRows = 0, broadcastBytes = Some(1))) shouldBe 0
     broadcasts(stagesOf("q3", off, broadcastRows = 0, broadcastBytes = Some(64L << 20))) shouldBe 0
+  }
+
+  test("should cut builds broadcast by their estimate as verified candidates") {
+    def broadcasts(p: StagePlan) = p.stages.count(_.output == ExchangePartitioning.Broadcast)
+    def verified(p: StagePlan)   = p.stages.count(s => s.verifyBroadcast && s.broadcastCandidate)
+    val unverified = OptimizerOptions().withDisabled(Optimization.DistributedVerifiedBroadcast)
+    val before     = stagesOf("q3", unverified, broadcastRows = 0, broadcastBytes = Some(64L << 20))
+    val after      = stagesOf("q3", broadcastRows = 0, broadcastBytes = Some(64L << 20))
+    debug(after.explain)
+    // Each keyed broadcast by the byte limit becomes a partitioned join with a verified candidate
+    verified(after) shouldBe broadcasts(before)
+    broadcasts(after) shouldBe 0
+    after.explain shouldContain "verified broadcast"
+    // Builds within the row limit still broadcast at the cut
+    verified(stagesOf("q3", broadcastRows = 1e9)) shouldBe 0
   }
 
   test("should aggregate in the producer tasks with distributed_partial_aggregation") {

@@ -325,26 +325,38 @@ object Replanner:
   // The probe stage of the join in stage `c` that reads `build` by hash, if the join can broadcast
   // it, and the probe stage can merge into `c`: `c` is its only reader, and reads none of its
   // inputs
+  // A verified candidate's join may also sit under a partial aggregation, DISTINCT, or limit
   private def probeOf(plan: StagePlan, c: QueryStage, build: Int): Option[Int] = probeOf(
     c.plan,
-    build
+    build,
+    plan.stages(build).verifyBroadcast
   ).filter { probe =>
     plan.consumerOf(probe).exists(_._1.id == c.id) &&
     plan.stages(probe).inputs.forall(in => !c.inputs.exists(_.stage == in.stage))
   }
 
-  private def probeOf(p: RuntimePlan, build: Int): Option[Int] =
+  private def probeOf(p: RuntimePlan, build: Int, partials: Boolean): Option[Int] =
     p match
       case f: Filter =>
-        probeOf(f.child, build)
+        probeOf(f.child, build, partials)
       case x: Project =>
-        probeOf(x.child, build)
+        probeOf(x.child, build, partials)
       case u: Unnest =>
-        probeOf(u.child, build)
+        probeOf(u.child, build, partials)
       case j: Join if perLeftRow(j.kind) && reads(j.right, build) =>
         hashedInput(j.left)
       case j: Join if perLeftRow(j.kind) && onlyBroadcasts(j.right) =>
-        probeOf(j.left, build)
+        probeOf(j.left, build, partials)
+      // A partial aggregation, DISTINCT, or limit above the join, as in [[splitInput]]: its
+      // consumer merges the tasks' results, so the switch may change which task reads a row
+      case a: Aggregate if partials && hashedInput(a.child).isEmpty =>
+        probeOf(a.child, build, partials)
+      case d: Distinct if partials && hashedInput(d.child).isEmpty =>
+        probeOf(d.child, build, partials)
+      case l: Limit if partials && hashedInput(l.child).isEmpty =>
+        probeOf(l.child, build, partials)
+      case s: Sort if partials && s.limit.nonEmpty && hashedInput(s.child).isEmpty =>
+        probeOf(s.child, build, partials)
       case _ =>
         None
 

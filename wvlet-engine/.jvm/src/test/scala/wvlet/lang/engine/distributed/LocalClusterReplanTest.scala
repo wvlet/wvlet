@@ -81,6 +81,24 @@ class LocalClusterReplanTest extends UniTest:
       |join region on n_regionkey = r_regionkey
       |group by n_name, r_name""".stripMargin
 
+  test("should check a build broadcast by its estimate and keep it partitioned when too large") {
+    // The byte limit broadcasts every build by its estimate; no build is a row-limit candidate
+    val verified = base.withBroadcastBytes(64L << 20).withAdaptiveEstimateRows(0)
+    val fits     = onCluster(tinyBuilds, verified, OptimizerOptions())
+    fits.broadcastSwitches.get() > 0L shouldBe true
+    // A build larger than each worker's limit, as when its estimate was too low, stays partitioned
+    val tooLarge = onCluster(tinyBuilds, verified.withBroadcastWorkerBytes(1), OptimizerOptions())
+    tooLarge.broadcastSwitches.get() shouldBe 0L
+    // Without the toggle the cut broadcasts it, unchecked
+    val off = onCluster(
+      tinyBuilds,
+      verified.withBroadcastWorkerBytes(1),
+      OptimizerOptions().withDisabled(Optimization.DistributedVerifiedBroadcast)
+    )
+    off.broadcastSwitches.get() shouldBe 0L
+    off.stagesPlanned.get() < tooLarge.stagesPlanned.get() shouldBe true
+  }
+
   test("should switch a partitioned join with a tiny build to broadcast") {
     val on = onCluster(
       tinyBuilds,

@@ -837,7 +837,7 @@ object JoinBuild:
     * Bytes per build row reserved before the build for the row chains (4) and the hash tables or
     * direct index (~8 at their load factors); raised to the index's real size once built
     */
-  private[exec] val IndexBytesPerRow = 12L
+  val IndexBytesPerRow = 12L
 
   /** Bytes per row of hashed tables: slots at half load, group hashes, and the stored keys */
   private[exec] val HashedBytesPerRow = 24L
