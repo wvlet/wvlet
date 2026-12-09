@@ -335,12 +335,14 @@ class ClusterWorker(
     val a       = lease.attempt
     val durable = lease.durability == ExchangeDurability.Durable
     if durable && options.exchangeStore.isEmpty then
-      throw wvlet
+      val e = wvlet
         .lang
         .api
         .StatusCode
         .NOT_IMPLEMENTED
         .newException(s"Worker ${info.id} has no exchange store for durable task ${a}")
+      coordinator.fail(info.id, a, e, retry = false)
+      return
     val objectTier = options
       .exchangeStore
       .map(st =>

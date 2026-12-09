@@ -398,32 +398,48 @@ class ClusterCoordinator(
       attempt: AttemptId,
       bucketStats: IndexedSeq[BucketStats],
       keys: Option[KeyStats]
-  ): Unit = lock.synchronized {
-    runs
-      .find(_.id == attempt.query)
-      .foreach { run =>
-        val ts = run.tasks(attempt.stage)(attempt.task)
-        ts.attemptOf(attempt.attempt)
-          .foreach { a =>
-            // The first commit wins; a later attempt's output is abandoned
-            if !a.lost && ts.committed < 0 && !durable then
-              run.commit(ts, a.number, a.worker, bucketStats, keys)
+  ): Unit =
+    // Under `durable` the worker committed in the store, and its marker names the winner, maybe
+    // another attempt. Read outside the lock, as the store is remote
+    val winner: Option[(Int, IndexedSeq[BucketStats], Option[KeyStats])] =
+      if !durable then
+        None
+      else
+        store.markers.committed(attempt.producer) match
+          case Some(CommitRecord.Committed(w)) if w == attempt.attempt =>
+            Some((w, bucketStats, keys))
+          case Some(CommitRecord.Committed(w)) =>
+            val index = ObjectStoreSpool.readIndex(store.store, store.root, attempt.producer, w)
+            Some((w, index.stats, None))
+          case _ =>
+            None
+    lock.synchronized {
+      runs
+        .find(_.id == attempt.query)
+        .foreach { run =>
+          val ts = run.tasks(attempt.stage)(attempt.task)
+          ts.attemptOf(attempt.attempt)
+            .foreach { a =>
+              // The first commit wins; a later attempt's output is abandoned
+              if !a.lost && ts.committed < 0 && !durable then
+                run.commit(ts, a.number, a.worker, bucketStats, keys)
+            }
+          winner.foreach { (w, st, k) =>
+            if ts.committed < 0 then
+              val on =
+                if w == attempt.attempt then
+                  workers.get(worker).orNull
+                else
+                  null
+              run.commit(ts, w, on, st, k)
           }
-        if durable && ts.committed < 0 then
-          // The worker committed in the store: its marker names the winner, maybe another attempt
-          store.markers.committed(attempt.producer) match
-            case Some(CommitRecord.Committed(w)) if w == attempt.attempt =>
-              run.commit(ts, w, workers.get(worker).orNull, bucketStats, keys)
-            case Some(CommitRecord.Committed(w)) =>
-              val index = ObjectStoreSpool.readIndex(store.store, store.root, attempt.producer, w)
-              run.commit(ts, w, null, index.stats, None)
-            case _ =>
-              ()
-        if !run.isDone then
-          run.advance()
-      }
-    lock.notifyAll()
-  }
+          if !run.isDone then
+            run.advance()
+        }
+      lock.notifyAll()
+    }
+
+  end complete
 
   def fail(worker: String, attempt: AttemptId, error: Throwable, retry: Boolean): Unit = lock
     .synchronized(runs.find(_.id == attempt.query))
@@ -832,6 +848,10 @@ class ClusterCoordinator(
         else
           ProducerLocation.Wait
 
+    // An uncommitted task whose attempt may still write to the store
+    private def writing(ts: TaskState): Boolean =
+      ts.committed < 0 && ts.current != null && !ts.current.lost
+
     /** Read the root stage's rows, in task order */
     def readResult(): IndexedSeq[Batch] =
       // The root's task count is known once it is queued (re-planning may change it)
@@ -862,7 +882,7 @@ class ClusterCoordinator(
         if durable then
           // Every commit lands before the query's objects are deleted
           lock.synchronized {
-            while !tasks.forall(_.forall(_.committed >= 0)) && failure == null && !closed do
+            while tasks.exists(_.exists(writing)) && failure == null && !closed do
               lock.wait(options.heartbeatMillis)
           }
           check()
