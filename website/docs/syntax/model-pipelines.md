@@ -45,7 +45,7 @@ Other config keys:
 
 Configs are checked at compile time. An unknown key or materialization is an error. So is
 materializing a model with parameters, because such a model has no single result to persist. Two
-materialized models can't persist to the same relation, for example the same `schema` and `alias`.
+materialized models on one engine can't persist to the same relation, for example the same `schema` and `alias`.
 
 ### Static types, inlined outside a build
 

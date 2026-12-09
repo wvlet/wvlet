@@ -266,21 +266,24 @@ object ModelBuildPlanner:
       t.schema.getOrElse(ctx.defaultSchema).toLowerCase,
       t.name.toLowerCase
     )
-    val modelByTarget = materialized
-      .groupBy(m => relationKey(TableName.parse(m.targetName)))
-      .map { (key, ms) =>
-        if ms.size > 1 then
-          throw StatusCode
-            .INVALID_MODEL_CONFIG
-            .newException(
-              s"Materialized models ${ms
-                  .map(_.name)
-                  .mkString(", ")} persist to the same relation ${ms
-                  .head
-                  .targetName}. Set a different schema or alias"
-            )
-        key -> ms.head.name
+    // Models on different engines write different databases, so only one engine's writes collide
+    materialized
+      .groupBy(m => (m.spec.engine, relationKey(TableName.parse(m.targetName))))
+      .values
+      .filter(_.size > 1)
+      .foreach { ms =>
+        val names = ms.map(_.name).mkString(", ")
+        val dup   = ms(1)
+        throw StatusCode
+          .INVALID_MODEL_CONFIG
+          .newException(
+            s"model ${dup.name}: models ${names} persist to the same relation ${dup
+                .targetName}. Set a different schema or alias",
+            ctx.sourceLocationAt(dup.model.span)
+          )
       }
+    val modelByTarget =
+      materialized.map(m => relationKey(TableName.parse(m.targetName)) -> m.name).toMap
     def modelAt(t: TableName): Option[String] = modelByTarget.get(relationKey(t))
 
     // A model reading its own relation by table name reads the last build's rows; not a cycle
