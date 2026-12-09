@@ -150,9 +150,33 @@ case class IncrementalState(
   *   The version of the table's last file change. A table the same build wrote has the build's
   *   provisional version (its read base + 1), which is its commit version unless another commit
   *   landed during the build
+  * @param base
+  *   For a source in another L-Store database than the model's, the version of that database the
+  *   build read (its transaction's read base). None for a source in the model's database, which the
+  *   build read at [[IncrementalState.base]]
   */
-case class SourceState(name: String, tableId: String, schemaVersion: Int, lastFileChange: Long):
-  def encoded: String = s"${name}:${tableId}:${schemaVersion}:${lastFileChange}"
+case class SourceState(
+    name: String,
+    tableId: String,
+    schemaVersion: Int,
+    lastFileChange: Long,
+    base: Option[Long] = None
+):
+  def encoded: String =
+    val version = s"${name}:${tableId}:${schemaVersion}:${lastFileChange}"
+    base.fold(version)(b => s"${version}:${b}")
+
+  /** Whether the table is at the same version as `other`, wherever its database was read */
+  def sameVersion(other: SourceState): Boolean =
+    name == other.name && tableId == other.tableId && schemaVersion == other.schemaVersion &&
+      lastFileChange == other.lastFileChange
+
+  /**
+    * Whether the build that recorded this state wrote the table: its last file change is the
+    * provisional version after `modelBase`, the read base of the model's database, or after its own
+    * database's
+    */
+  def writtenByBuild(modelBase: Long): Boolean = lastFileChange > base.getOrElse(modelBase)
 
 object IncrementalState:
   /**
@@ -199,6 +223,12 @@ object IncrementalState:
             v <- version.toIntOption
             c <- change.toLongOption
           yield SourceState(name, id, v, c)
+        case name :: id :: version :: change :: base :: Nil =>
+          for
+            v <- version.toIntOption
+            c <- change.toLongOption
+            b <- base.toLongOption
+          yield SourceState(name, id, v, c, Some(b))
         case _ =>
           None
     }

@@ -1746,6 +1746,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
     */
   def beginBuild(incremental: IncrementalBuild = IncrementalBuild.empty): Unit = synchronized {
     building = true
+    buildStartedAt = System.currentTimeMillis()
     incrementalBuild = incremental
     refreshActions.clear()
     buildChanges.clear()
@@ -1761,6 +1762,10 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
 
   // Whether a build is open, so a schema database opened during it stages its writes too
   private var building = false
+
+  // The refresh time every incremental model of the open build records, which identifies the
+  // build's commit of a source in another database ([[committedByBuild]])
+  private var buildStartedAt = 0L
 
   // The incremental models of the open build, and the action each took
   private var incrementalBuild = IncrementalBuild.empty
@@ -2031,11 +2036,22 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
                 case Right(states) =>
                   val before  = r.sources.map(s => s.name -> s).toMap
                   val changed = states.filter((_, s) =>
-                    written.contains(s.name) || !before.get(s.name).contains(s)
+                    written.contains(s.name) || !before.get(s.name).exists(_.sameVersion(s))
                   )
+                  // A source in another database that the last build wrote counts only once that
+                  // database's commit is known to be the build's: the model's commit doesn't tell
+                  val uncommitted = states.collectFirst {
+                    case (name, s)
+                        if before
+                          .get(s.name)
+                          .exists(b => b.base.nonEmpty && !committedByBuild(b, r)) =>
+                      name
+                  }
                   if states.size != before.size || !states.forall((_, s) => before.contains(s.name))
                   then
                     full("sources changed")
+                  else if uncommitted.nonEmpty then
+                    full(s"the last build's write to ${uncommitted.get} is unconfirmed")
                   else if changed.isEmpty then
                     (RefreshAction.NoData, None)
                   else
@@ -2061,9 +2077,12 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
           IncrementalState(
             model.fingerprint,
             IncrementalState.RulesVersion,
-            w.transactionBase.getOrElse(w.pinnedSeq),
+            readBase(w),
             read.map(_.map(_._2)).getOrElse(Nil),
-            System.currentTimeMillis()
+            if building then
+              buildStartedAt
+            else
+              System.currentTimeMillis()
           )
         }
         WvletEngineSession.Refresh(action, state, delta)
@@ -2139,17 +2158,22 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
               )
             case _ =>
               // A source the same build wrote was read as that build committed it, at base + 1
-              // only when no other commit landed first: the model's state committed with it tells
-              val inBuild = recorded.lastFileChange > r.base
-              if inBuild && !db.propertiesAt(model, r.base + 1).exists(committedWith(r)) then
+              // only when no other commit landed first. In the model's database, the model's state
+              // committed with it tells; in another, decide checked the source's own state
+              val base    = recorded.base.getOrElse(r.base)
+              val inBuild = recorded.writtenByBuild(r.base)
+              if inBuild && recorded.base.isEmpty &&
+                !db.propertiesAt(model, r.base + 1).exists(committedWith(r))
+              then
                 Left(s"${name} changed during the last build")
               else
-                db.fileChanges(
+                databaseOf(s, db)
+                  .fileChanges(
                     s.name,
                     if inBuild then
-                      r.base + 1
+                      base + 1
                     else
-                      r.base
+                      base
                     ,
                     plusName,
                     minusName
@@ -2169,7 +2193,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
           d
         }
         val changedBytes = deltas.map(_._2).sum
-        val sourceBytes  = states.map((_, s) => db.tableBytes(s.name)).sum
+        val sourceBytes  = states.map((_, s) => databaseOf(s, db).tableBytes(s.name)).sum
         if build.isTooMuchChange(changedBytes, sourceBytes) then
           Left(s"too many changes: ${changedBytes} of ${sourceBytes} source bytes changed")
         else if !building then
@@ -2184,6 +2208,39 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
     IncrementalState
       .fromProperties(properties)
       .exists(p => p.base == r.base && p.refreshedAtMillis == r.refreshedAtMillis)
+
+  // Whether recorded source `s` in another database than the model's is that database's committed
+  // table: one the build of state `r` didn't write, or one whose write committed right after the
+  // version the build read, as the upstream's refresh state from that build at that version shows.
+  // A `table` model's write, which records no state, never passes
+  private def committedByBuild(s: SourceState, r: IncrementalState): Boolean =
+    !s.writtenByBuild(r.base) ||
+      s.base
+        .flatMap(b => logOf(s.name).map(_ -> b))
+        .exists { (w, b) =>
+          try
+            w.propertiesAt(s.name, b + 1)
+              .flatMap(IncrementalState.fromProperties)
+              .exists(p => p.base == b && p.refreshedAtMillis == r.refreshedAtMillis)
+          catch
+            // An expired version can't show it
+            case _: WvletLangException =>
+              false
+        }
+
+  // The L-Store database of recorded source `s` of a model in database `db`
+  private def databaseOf(s: SourceState, db: LogWarehouse): LogWarehouse = s
+    .base
+    .flatMap(_ => logOf(s.name))
+    .getOrElse(db)
+
+  // The version of database `w` that the open build (or the next statement) reads
+  private def readBase(w: LogWarehouse): Long = w.transactionBase.getOrElse(w.pinnedSeq)
+
+  // Whether `l` is an L-Store database under the build's storage root (`lstoreSchemas`): one per
+  // schema, read at its own build base
+  private def isSchemaDatabase(l: LogWarehouse): Boolean =
+    schemaDatabaseRoot.isDefined && (warehouse.exists(_ eq l) || schemaDatabaseList.exists(_ eq l))
 
   // The L-Store database an incremental model's table is in (None when the schema database doesn't
   // exist yet), or why the model can only be rebuilt fully
@@ -2209,9 +2266,12 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
   private def sourceStateOf(name: String, db: Option[LogWarehouse]): Either[String, SourceState] =
     val key = tableKey(name)
     logOf(key) match
-      case Some(l) if db.exists(_ eq l) =>
+      case Some(l) if db.exists(_ eq l) || db.exists(isSchemaDatabase) && isSchemaDatabase(l) =>
+        val base = Option.when(!db.exists(_ eq l))(readBase(l))
         l.tableState(key)
-          .map(t => SourceState(key.toLowerCase, t.tableId, t.schemaVersion, t.lastFileChange))
+          .map(t =>
+            SourceState(key.toLowerCase, t.tableId, t.schemaVersion, t.lastFileChange, base)
+          )
           .toRight(s"${name} isn't an L-Store table")
       case Some(_) =>
         Left(s"${name} is in another database")
