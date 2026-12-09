@@ -64,8 +64,8 @@ case class KeyedDelta(
 object KeyedDelta:
 
   /**
-    * The key-local operator `body` ends in, if any, or why it has no delta rule: an operator over it
-    * that doesn't keep its keys, or keys the output doesn't hold
+    * The key-local operator `body` ends in, if any, or why it has no delta rule: an operator over
+    * it that doesn't keep its keys, or keys the output doesn't hold
     */
   def of(body: Relation): Option[Either[String, KeyedDelta]] =
     // `post`: whether operators run over the key-local one, so its rows aren't the model's rows
@@ -96,24 +96,28 @@ object KeyedDelta:
         case d: Dedup =>
           Some(distinct(d.child))
         case f: Filter =>
-          find(f.child, post = true).map(_.flatMap { k =>
-            // Aggregates in a filter over the aggregation (`having`) read the group's rows only
-            IncrementalDelta
-              .exprRule(f.filterExpr, allowAggregates = true)
-              .toLeft(k.copy(merges = None))
-          })
+          find(f.child, post = true).map(
+            _.flatMap { k =>
+              // Aggregates in a filter over the aggregation (`having`) read the group's rows only
+              IncrementalDelta
+                .exprRule(f.filterExpr, allowAggregates = true)
+                .toLeft(k.copy(merges = None))
+            }
+          )
         case p: Project =>
           find(p.child, post = true).map(_.flatMap(k => keepsKeys(k, p.selectItems)))
         case a: AddColumnsToRelation =>
-          find(a.child, post = true).map(_.flatMap { k =>
-            if a.newColumns.exists(c => k.keyNames.contains(c.nameExpr.leafName)) then
-              Left("a projection that drops or changes group keys")
-            else
-              a.newColumns
-                .flatMap(IncrementalDelta.exprRule(_))
-                .headOption
-                .toLeft(k.copy(merges = None))
-          })
+          find(a.child, post = true).map(
+            _.flatMap { k =>
+              if a.newColumns.exists(c => k.keyNames.contains(c.nameExpr.leafName)) then
+                Left("a projection that drops or changes group keys")
+              else
+                a.newColumns
+                  .flatMap(IncrementalDelta.exprRule(_))
+                  .headOption
+                  .toLeft(k.copy(merges = None))
+            }
+          )
         case _ =>
           None
 
@@ -231,9 +235,7 @@ object KeyedDelta:
       items: List[Attribute],
       post: Boolean
   ): Either[String, Option[List[MergeKind]]] =
-    items
-      .flatMap(IncrementalDelta.exprRule(_, allowAggregates = true))
-      .headOption match
+    items.flatMap(IncrementalDelta.exprRule(_, allowAggregates = true)).headOption match
       case Some(reason) =>
         Left(reason)
       case None =>
@@ -280,9 +282,7 @@ object KeyedDelta:
         callTemplate
           .findFirstMatchIn(open)
           .map(_.group(1).toLowerCase)
-          .filter(n =>
-            AggregationFunctions.aggregates(n) || AggregationFunctions.statistics(n)
-          )
+          .filter(n => AggregationFunctions.aggregates(n) || AggregationFunctions.statistics(n))
       case _ =>
         None
 
@@ -301,10 +301,7 @@ object KeyedDelta:
       s.nameExpr.leafName
     }
     if kept && k.keyNames.forall(out.contains) then
-      items
-        .flatMap(IncrementalDelta.exprRule(_))
-        .headOption
-        .toLeft(k.copy(merges = None))
+      items.flatMap(IncrementalDelta.exprRule(_)).headOption.toLeft(k.copy(merges = None))
     else
       Left("a projection that drops or changes group keys")
 
@@ -329,23 +326,24 @@ object KeyedDelta:
       .filterNot((name, _) => name.contains('.'))
       .map { (name, i) =>
         val col = UnquotedIdentifier(name, span)
-        val in  = Option.when(valueKeys.contains(i)) {
-          InRelation(
-            col,
-            Project(
-              TableRef(DoubleQuotedIdentifier(keys, span), span),
-              List(
-                SingleColumn(
-                  NameExpr.fromString(keyColumn(i), span),
-                  UnquotedIdentifier(keyColumn(i), span),
-                  span
-                )
+        val in  =
+          Option.when(valueKeys.contains(i)) {
+            InRelation(
+              col,
+              Project(
+                TableRef(DoubleQuotedIdentifier(keys, span), span),
+                List(
+                  SingleColumn(
+                    NameExpr.fromString(keyColumn(i), span),
+                    UnquotedIdentifier(keyColumn(i), span),
+                    span
+                  )
+                ),
+                span
               ),
               span
-            ),
-            span
-          )
-        }
+            )
+          }
         val isNull = Option.when(nullKeys.contains(i))(IsNull(col, span))
         (in, isNull) match
           case (Some(a), Some(b)) =>
@@ -359,13 +357,17 @@ object KeyedDelta:
       }
     conds.reduceOption((a, b) => And(a, b, span))
 
+  end keyFilter
+
   /** The rows of `r` the filter matches, or all of them without a filter */
-  def filtered(r: Relation, filter: Option[Expression]): Relation = filter.fold(r)(f =>
-    Filter(r, f, r.span)
-  )
+  def filtered(r: Relation, filter: Option[Expression]): Relation =
+    filter.fold(r)(f => Filter(r, f, r.span))
 
   /** A scan of table `name` */
-  def scanOf(name: String, span: Span): Relation = TableRef(DoubleQuotedIdentifier(name, span), span)
+  def scanOf(name: String, span: Span): Relation = TableRef(
+    DoubleQuotedIdentifier(name, span),
+    span
+  )
 
   /** The name of the `i`-th key column of the keys table */
   def keyColumnName(i: Int): String = keyColumn(i)

@@ -572,7 +572,7 @@ class IncrementalBuildTest extends UniTest:
       "agg_big_kinds"
     )
     def rows(model: String): String = runOn(dir, s"from d.main.${model}\norder by 1")
-    def all: List[String]            = models.map(rows)
+    def all: List[String]           = models.map(rows)
 
     // Inserts update group b and add group c
     runOn(dir, "from [[4, 'b', 7], [5, 'c', 1]] as t(id, kind, amount)\nappend to d.main.agg_sales")

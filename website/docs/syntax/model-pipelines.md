@@ -112,7 +112,19 @@ model order_details with { materialized: 'incremental' } = {
 
 The build joins the changed rows of `orders` with the current `customers`, and the changed rows of `customers` with `orders` as the last build read it, from the source's [version history](../engines/wvlet-engine-lstore.md). Reading that older version costs a scan of the table, so when both sides of a join change, a large left side can make a full rebuild cheaper (see below).
 
-Outer joins, aggregations, `distinct`, window functions, subqueries, `order by`, and `limit` still rebuild the model when a source changes, with the reason shown, for example `full (orders changed, aggregation has no delta rule)`. A model also rebuilds when an upstream `table` model was rebuilt in the same build, when a refresh would read more than half as much data as a rebuild (`too many changes`), and when its last build is older than the sources' version retention (7 days by default). After a build that rebuilt a `table` model of another schema, a model reading it rebuilds once more when you build it alone (`full (the last build's write to <table> is unconfirmed)`), because the two schemas commit separately.
+Aggregations and `distinct` are refreshed by group. The group keys are the model's key, so you don't declare one:
+
+```wvlet
+model sales_by_day with { materialized: 'incremental' } = {
+  from orders
+  group by order_date
+  agg _.count as orders, amount.sum as revenue, amount.max as largest
+}
+```
+
+When rows are only appended to the sources, the build aggregates the new rows and merges them into the stored rows of their groups, without reading the sources again. This applies to `count`, `count_if`, `sum`, `min`, and `max`; sums of `double` values are not merged, because the order of addition changes the result. For other changes and other aggregates, such as `avg`, `count(distinct ...)`, or `median`, the build recomputes only the groups whose input rows changed, from the current sources, and replaces their rows. Rows of other groups stay as they are. A filter on the aggregated rows (`having`, or `where` after `agg`) and a projection that keeps the group keys work the same way. A model reading an aggregation model in the same build receives only the changed groups.
+
+Outer joins, window functions, nested aggregations, subqueries, `order by`, and `limit` still rebuild the model when a source changes, with the reason shown, for example `full (orders changed, left join has no delta rule)`. A model also rebuilds when an upstream `table` model was rebuilt in the same build, when a refresh would read more than half as much data as a rebuild (`too many changes`), and when its last build is older than the sources' version retention (7 days by default). After a build that rebuilt a `table` model of another schema, a model reading it rebuilds once more when you build it alone (`full (the last build's write to <table> is unconfirmed)`), because the two schemas commit separately.
 
 Some models are rebuilt on every build, with the reason shown:
 
@@ -208,7 +220,7 @@ with a selector such as `wvlet build -s failed_model+`.
 |-----|-------|
 | Models and `ref()` | `model` definitions referenced by name, type-checked at compile time |
 | Materializations: view, table, ephemeral | `with { materialized: ... }` |
-| Incremental models | [`materialized: 'incremental'`](#incremental-models), skipped while their sources are unchanged and refreshed with only the changed rows for scan, filter, projection, and inner join queries, with no `is_incremental()` filters to write. Outer joins and aggregations are rebuilt for now. Keyed upserts with [`append to t on keys`](table-management.md#keyed-append-insert-or-update) |
+| Incremental models | [`materialized: 'incremental'`](#incremental-models), skipped while their sources are unchanged and refreshed with only the changed rows for scan, filter, projection, inner join, aggregation, and `distinct` queries, with no `is_incremental()` filters to write. Outer joins and window functions are rebuilt for now. Keyed upserts with [`append to t on keys`](table-management.md#keyed-append-insert-or-update) |
 | `dbt build --select` | `wvlet build -s` |
 | Sources | [`table` declarations](data-models.md#declaring-table-schemas) bound to `catalog.schema`. Freshness checks are planned |
 | Seeds | `from 'file.csv'` with [`save to t if not exists`](table-management.md#seeding-a-table-once) |

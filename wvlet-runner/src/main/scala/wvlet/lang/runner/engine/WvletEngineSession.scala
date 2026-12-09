@@ -2004,6 +2004,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
       // stay
       synchronized(tables.foreach(t => temporaries -= t.name.toLowerCase))
       tables.foreach(t => engine.catalog.drop(t.name))
+    end try
 
   end applyDelta
 
@@ -2022,9 +2023,8 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
           WvletEngineSession.SourceDelta => Long
       ) => Seq[EngineResult]
   )(using Context): (Schema, Seq[(ZSet.Row, Long)]) =
-    def rowsOf(results: Seq[EngineResult]): Seq[ZSet.Row] = ZSet
-      .rowsOf(results.flatMap(_.batches))
-      .toSeq
+    def rowsOf(results: Seq[EngineResult]): Seq[ZSet.Row] =
+      ZSet.rowsOf(results.flatMap(_.batches)).toSeq
     def positionsIn(schema: Schema): Seq[Int] = k
       .keyNames
       .map(n => schema.fields.indexWhere(_.name.equalsIgnoreCase(n)))
@@ -2046,7 +2046,8 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
               body.span
             )
         f(filter)
-      finally dropTemporary(name)
+      finally
+        dropTemporary(name)
     def stored(filter: Option[Expression]): EngineResult = run(
       KeyedDelta.filtered(KeyedDelta.scanOf(key, body.span), filter)
     )
@@ -2058,34 +2059,34 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
     )
     val keyPositions = 0 until k.keyCount
     // An insert-only change merges into the stored rows
-    val merged =
-      k.merges
-        .filter(_ => delta.sources.forall(_.minusRows == 0))
-        .flatMap { kinds =>
-          val partials  = over(body, _.plus, _.plusRows)
-          val schema    = partials.head.schema
-          val positions = positionsIn(schema)
-          Option
-            .when(KeyedChange.merges(schema, kinds) && !positions.contains(-1)) {
-              val rows = rowsOf(partials)
-              val keys = rows
-                .map(r => positions.map(r(_)).toIndexedSeq)
-                .distinctBy(KeyedChange.keyOf(_, keyPositions))
-              withKeys(keys, keySchemaOf(schema, positions)) { filter =>
-                val s = stored(filter)
-                Option.when(s.schema.fields.map(_.ptype) == schema.fields.map(_.ptype)) {
-                  val old = KeyedChange.ofKeys(
-                    rowsOf(Seq(s)),
-                    positions,
-                    keys.map(KeyedChange.keyOf(_, keyPositions)).toSet
-                  )
-                  val merged = KeyedChange.merge(kinds, old, rows)
-                  (schema, ZSet.consolidate(merged.iterator, old.iterator))
-                }
+    val merged = k
+      .merges
+      .filter(_ => delta.sources.forall(_.minusRows == 0))
+      .flatMap { kinds =>
+        val partials  = over(body, _.plus, _.plusRows)
+        val schema    = partials.head.schema
+        val positions = positionsIn(schema)
+        Option
+          .when(KeyedChange.merges(schema, kinds) && !positions.contains(-1)) {
+            val rows = rowsOf(partials)
+            val keys = rows
+              .map(r => positions.map(r(_)).toIndexedSeq)
+              .distinctBy(KeyedChange.keyOf(_, keyPositions))
+            withKeys(keys, keySchemaOf(schema, positions)) { filter =>
+              val s = stored(filter)
+              Option.when(s.schema.fields.map(_.ptype) == schema.fields.map(_.ptype)) {
+                val old = KeyedChange.ofKeys(
+                  rowsOf(Seq(s)),
+                  positions,
+                  keys.map(KeyedChange.keyOf(_, keyPositions)).toSet
+                )
+                val merged = KeyedChange.merge(kinds, old, rows)
+                (schema, ZSet.consolidate(merged.iterator, old.iterator))
               }
             }
-            .flatten
-        }
+          }
+          .flatten
+      }
     merged.getOrElse {
       // The keys of the input rows whose weight changed: a compaction's rows cancel
       val plus  = over(k.keyed, _.plus, _.plusRows)
@@ -2101,7 +2102,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
         val positions = positionsIn(schema)
         val fresh     = KeyedChange.ofKeys(rowsOf(Seq(result)), positions, keySet)
         val s         = stored(filter)
-        val old = KeyedChange.ofKeys(rowsOf(Seq(s)), positionsIn(s.schema), keySet)
+        val old       = KeyedChange.ofKeys(rowsOf(Seq(s)), positionsIn(s.schema), keySet)
         (schema, ZSet.consolidate(fresh.iterator, old.iterator))
       }
     }

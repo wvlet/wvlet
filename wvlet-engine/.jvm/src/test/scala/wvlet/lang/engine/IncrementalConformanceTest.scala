@@ -137,7 +137,7 @@ class IncrementalConformanceTest extends UniTest:
   )
 
   private val aggQueries = Map(
-    "group_sum" -> "select c0, count(*) as n, sum(c1) as s, max(c1) as m from s0 group by c0",
+    "group_sum"    -> "select c0, count(*) as n, sum(c1) as s, max(c1) as m from s0 group by c0",
     "group_having" ->
       "select c0, count(*) as n, sum(c1) as s, max(c1) as m from s0 group by c0 having count(*) >= 2",
     "group_join" ->
@@ -158,24 +158,23 @@ class IncrementalConformanceTest extends UniTest:
 
   // Runs each term of the delta plan of `q`, its changed scans reading table <source>_<side>, and
   // the others <source>_old, <source>_new, or <source>_none
-  private def terms(q: Relation, side: String, changed: Set[String])(using
-      Context
-  ): Seq[ZSet.Row] = IncrementalDelta
-    .terms(
-      q,
-      changed.contains,
-      (name, read) =>
-        read match
-          case DeltaRead.Change =>
-            Some(s"${name}_${side}")
-          case DeltaRead.Old =>
-            Some(s"${name}_old")
-          case DeltaRead.New =>
-            Some(s"${name}_new")
-          case DeltaRead.Empty =>
-            Some(s"${name}_none")
-    )
-    .flatMap(t => ZSet.rowsOf(execute(t).batches))
+  private def terms(q: Relation, side: String, changed: Set[String])(using Context): Seq[ZSet.Row] =
+    IncrementalDelta
+      .terms(
+        q,
+        changed.contains,
+        (name, read) =>
+          read match
+            case DeltaRead.Change =>
+              Some(s"${name}_${side}")
+            case DeltaRead.Old =>
+              Some(s"${name}_old")
+            case DeltaRead.New =>
+              Some(s"${name}_new")
+            case DeltaRead.Empty =>
+              Some(s"${name}_none")
+      )
+      .flatMap(t => ZSet.rowsOf(execute(t).batches))
 
   private def run(query: String, side: String, changed: Set[String]): Seq[ZSet.Row] =
     compiled(query)(q => terms(q, side, changed))
@@ -188,52 +187,64 @@ class IncrementalConformanceTest extends UniTest:
       changed: Set[String],
       old: Seq[ZSet.Row],
       c: Map[String, JSONValue]
-  ): Seq[(ZSet.Row, Long)] = compiled(query) { q =>
-    val k = KeyedDelta.of(q).getOrElse(fail(s"No aggregation in ${query}")).fold(fail(_), identity)
-    val keyPositions = 0 until k.keyCount
-    val keys         = ZSet
-      .consolidate(terms(k.keyed, "plus", changed).iterator, terms(k.keyed, "minus", changed).iterator)
-      .map((r, _) => keyPositions.map(r(_)))
-      .distinctBy(KeyedChange.keyOf(_, keyPositions))
-    sorted(keys) shouldBe sorted(rows(c("keys")))
-    val keySet = keys.map(KeyedChange.keyOf(_, keyPositions)).toSet
+  ): Seq[(ZSet.Row, Long)] =
+    compiled(query) { q =>
+      val k = KeyedDelta
+        .of(q)
+        .getOrElse(fail(s"No aggregation in ${query}"))
+        .fold(fail(_), identity)
+      val keyPositions = 0 until k.keyCount
+      val keys         = ZSet
+        .consolidate(
+          terms(k.keyed, "plus", changed).iterator,
+          terms(k.keyed, "minus", changed).iterator
+        )
+        .map((r, _) => keyPositions.map(r(_)))
+        .distinctBy(KeyedChange.keyOf(_, keyPositions))
+      sorted(keys) shouldBe sorted(rows(c("keys")))
+      val keySet = keys.map(KeyedChange.keyOf(_, keyPositions)).toSet
 
-    // Recompute the keys' rows over the new sources, filtered by key
-    val keySchema = Schema(
-      keyPositions.map(i => Field(KeyedDelta.keyColumnName(i), PType.Int64)).toIndexedSeq
-    )
-    engine.catalog.register(MemTable("changed_keys", keySchema, Seq(ZSet.batchOf(keySchema, keys))))
-    val filter = KeyedDelta.keyFilter(
-      k.keyNames,
-      "changed_keys",
-      keyPositions.filter(i => keys.exists(_(i) == null)).toSet,
-      keyPositions.filter(i => keys.exists(_(i) != null)).toSet,
-      q.span
-    )
-    val result = execute(
-      KeyedDelta.filtered(
-        IncrementalDelta.substitute(q, name => Some(s"${name}_new")),
-        if keys.isEmpty then
-          Some(wvlet.lang.model.expr.FalseLiteral(q.span))
-        else
-          filter
+      // Recompute the keys' rows over the new sources, filtered by key
+      val keySchema = Schema(
+        keyPositions.map(i => Field(KeyedDelta.keyColumnName(i), PType.Int64)).toIndexedSeq
       )
-    )
-    val positions = k.keyNames.map(n => result.schema.fields.indexWhere(_.name.equalsIgnoreCase(n)))
-    val fresh     = KeyedChange.ofKeys(ZSet.rowsOf(result.batches).toSeq, positions, keySet)
-    val stored    = KeyedChange.ofKeys(old, positions, keySet)
+      engine
+        .catalog
+        .register(MemTable("changed_keys", keySchema, Seq(ZSet.batchOf(keySchema, keys))))
+      val filter = KeyedDelta.keyFilter(
+        k.keyNames,
+        "changed_keys",
+        keyPositions.filter(i => keys.exists(_(i) == null)).toSet,
+        keyPositions.filter(i => keys.exists(_(i) != null)).toSet,
+        q.span
+      )
+      val result = execute(
+        KeyedDelta.filtered(
+          IncrementalDelta.substitute(q, name => Some(s"${name}_new")),
+          if keys.isEmpty then
+            Some(wvlet.lang.model.expr.FalseLiteral(q.span))
+          else
+            filter
+        )
+      )
+      val positions = k
+        .keyNames
+        .map(n => result.schema.fields.indexWhere(_.name.equalsIgnoreCase(n)))
+      val fresh  = KeyedChange.ofKeys(ZSet.rowsOf(result.batches).toSeq, positions, keySet)
+      val stored = KeyedChange.ofKeys(old, positions, keySet)
 
-    // Merge an insert-only change of aggregates that merge into the stored rows
-    c("merged") match
-      case _: JSONNull =>
-      case merged =>
-        val kinds    = k.merges.getOrElse(fail(s"No merge for ${query}"))
-        val partials = terms(q, "plus", changed)
-        val keysOf   = KeyedChange.keysOf(partials, positions).toSet
-        sorted(KeyedChange.merge(kinds, KeyedChange.ofKeys(old, positions, keysOf), partials)) shouldBe
-          sorted(rows(merged))
-    ZSet.consolidate(fresh.iterator, stored.iterator)
-  }
+      // Merge an insert-only change of aggregates that merge into the stored rows
+      c("merged") match
+        case _: JSONNull =>
+        case merged      =>
+          val kinds    = k.merges.getOrElse(fail(s"No merge for ${query}"))
+          val partials = terms(q, "plus", changed)
+          val keysOf   = KeyedChange.keysOf(partials, positions).toSet
+          sorted(
+            KeyedChange.merge(kinds, KeyedChange.ofKeys(old, positions, keysOf), partials)
+          ) shouldBe sorted(rows(merged))
+      ZSet.consolidate(fresh.iterator, stored.iterator)
+    }
 
   private val cases = arr(fixture("cases")).map(obj)
 
@@ -277,7 +288,10 @@ class IncrementalConformanceTest extends UniTest:
             aggregationDelta(sql, changed, rows(c("old")), c)
           case None =>
             val sql = queries(query)
-            ZSet.consolidate(run(sql, "plus", changed).iterator, run(sql, "minus", changed).iterator)
+            ZSet.consolidate(
+              run(sql, "plus", changed).iterator,
+              run(sql, "minus", changed).iterator
+            )
       val expected = arr(c("delta")).map { e =>
         val o = obj(e)
         show(row(o("row"))) -> long(o("weight"))
