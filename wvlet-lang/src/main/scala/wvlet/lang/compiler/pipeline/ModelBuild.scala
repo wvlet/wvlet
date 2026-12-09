@@ -259,17 +259,35 @@ object ModelBuildPlanner:
       }
     val materializedNames = materialized.map(_.name).toSet
 
-    def referencedModels(q: LogicalPlan): List[String] =
+    // A model's persisted relation, keyed by (catalog, schema, table) with the defaults filled in.
+    // Lowercased, as engines match unquoted names case-insensitively
+    def relationKey(t: TableName): (String, String, String) = (
+      t.catalog.getOrElse(ctx.catalog.catalogName).toLowerCase,
+      t.schema.getOrElse(ctx.defaultSchema).toLowerCase,
+      t.name.toLowerCase
+    )
+    val modelByTarget =
+      materialized.map(m => relationKey(TableName.parse(m.targetName)) -> m.name).toMap
+    def modelAt(t: TableName): Option[String] = modelByTarget.get(relationKey(t))
+
+    // A model reading its own relation by table name reads the last build's rows; not a cycle
+    def referencedModels(owner: String, q: LogicalPlan): List[String] =
       val refs = List.newBuilder[String]
-      q.traverse { case s: ModelScan =>
-        refs += s.name.name
+      q.traverse {
+        case s: ModelScan =>
+          refs += s.name.name
+        // `from main.m` names a model by its persisted relation, not by the model's name
+        case s: TableScan if s.pin.isEmpty && s.connectorName.isEmpty =>
+          modelAt(s.name).filter(_ != owner).foreach(refs += _)
+        case r: TableRef if r.pin.isEmpty && r.name.fullName.split("\\.").length <= 3 =>
+          modelAt(TableName.parse(r.name.fullName)).filter(_ != owner).foreach(refs += _)
       }
       refs.result().distinct
 
     def upstreamsOf(m: ModelDef): List[String] = ModelOrder.upstreamsOf(
-      referencedModels(m.child),
+      referencedModels(m.name.name, m.child),
       materializedNames.contains,
-      n => defs.get(n).map(d => referencedModels(d.child))
+      n => defs.get(n).map(d => referencedModels(m.name.name, d.child))
     )
 
     val g = ModelGraph(

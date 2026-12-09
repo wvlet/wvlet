@@ -116,6 +116,39 @@ class ModelBuildTest extends UniTest:
     plan.graph.upstreams("customer_totals") shouldBe List("stg_orders")
   }
 
+  test("order a model after the models it reads by their table names") {
+    val dir = project("models.wv" -> """model qn_down with { materialized: 'table' } = {
+          |  from main.qn_src
+          |  join mb_qn_mid on qn_src.id = mb_qn_mid.id
+          |  select qn_src.id
+          |}
+          |
+          |model qn_mid with { materialized: 'table', alias: 'mb_qn_mid' } = {
+          |  from MAIN.QN_SRC
+          |}
+          |
+          |-- Reads its own last build through an ephemeral model: not a cycle
+          |model qn_prev = {
+          |  from main.qn_self
+          |}
+          |
+          |model qn_self with { materialized: 'table' } = {
+          |  from qn_src
+          |  where id not in (from qn_prev select id)
+          |}
+          |
+          |model qn_src with { materialized: 'table' } = {
+          |  from [[1], [2]] as t(id)
+          |}
+          |""".stripMargin)
+    val plan = ModelBuildLauncher.plan(dir, workEnv, Nil, DBType.DuckDB)
+    plan.graph.upstreams("qn_down") shouldBe List("qn_src", "qn_mid")
+    plan.selected.map(_.name) shouldBe List("qn_src", "qn_mid", "qn_self", "qn_down")
+    plan.graph.upstreams("qn_self") shouldBe List("qn_src")
+    build(dir, List("+qn_down")).hasError shouldBe false
+    rows("select id from qn_down order by id") shouldBe List(List("1"), List("2"))
+  }
+
   test("read a materialized upstream from its persisted relation") {
     val plan     = ModelBuildLauncher.plan(project(shop*), workEnv, Nil, DBType.DuckDB)
     val martSQL  = plan.sqlStatements.find(_._1.name == "customer_totals").get._2.mkString("\n")
