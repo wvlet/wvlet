@@ -15,6 +15,7 @@ package wvlet.lang.engine.distributed
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.engine.catalog.ScanSpec
+import wvlet.lang.engine.catalog.ScanSplits
 import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.exec.SortKey
 import wvlet.lang.engine.exec.SortSpill
@@ -260,7 +261,12 @@ object ExchangeReader:
   * scan's final acknowledgements release the pages, and a second scan fails as *gone*.
   *
   * With `mergeKey` (a column, or -1), each stream comes sorted by that column, and the scan reads
-  * every stream at once, merging them in its order ([[merged]]), for a merge join
+  * every stream at once, merging them in its order ([[merged]]), for a merge join.
+  *
+  * With `parallel` (`distributed_parallel_exchange_reads`) and no merge key, [[scanSplits]] cuts
+  * the scan into a part per producer task, each with a reader of its own, so the operators above
+  * run on several threads. A producer task's streams stay in one part: its final acknowledgement
+  * covers all its buckets. The parts' batches in part order are those of `scan`
   */
 final class ExchangeSource(
     val name: String,
@@ -269,14 +275,33 @@ final class ExchangeSource(
     producers: ExchangeProducers,
     maxBytes: Long,
     idle: () => Unit,
-    val mergeKey: Int = -1
+    val mergeKey: Int = -1,
+    parallel: Boolean = false
 ) extends TableSource:
+  // The streams of each producer task, in read order
+  private lazy val groups: IndexedSeq[IndexedSeq[(ProducerTask, Int)]] =
+    val out = IndexedSeq.newBuilder[IndexedSeq[(ProducerTask, Int)]]
+    var i   = 0
+    while i < streams.length do
+      var j = i + 1
+      while j < streams.length && streams(j)._1 == streams(i)._1 do
+        j += 1
+      out += streams.slice(i, j)
+      i = j
+    out.result()
+
+  private def read(part: IndexedSeq[(ProducerTask, Int)]): ExchangeReader =
+    new ExchangeReader(schema, part, producers, maxBytes, idle)
+
   def scan(spec: ScanSpec): Iterator[Batch] =
     val rows =
       if mergeKey >= 0 then
         merged()
       else
-        new ExchangeReader(schema, streams, producers, maxBytes, idle).batches
+        read(streams).batches
+    project(rows, spec)
+
+  private def project(rows: Iterator[Batch], spec: ScanSpec): Iterator[Batch] =
     spec.columns match
       case None =>
         rows
@@ -330,6 +355,35 @@ final class ExchangeSource(
       def close(): Unit    = readers.foreach(_.close())
 
   end merged
+
+  override def canSplit: Boolean = parallel && mergeKey < 0 && groups.size > 1
+
+  override def scanSplits(spec: ScanSpec): Option[ScanSplits] =
+    Option.when(canSplit) {
+      val readers = new Array[ExchangeReader](groups.size)
+      ScanSplits(
+        groups
+          .indices
+          .map { i => () =>
+            val r = read(groups(i))
+            readers.synchronized {
+              readers(i) = r
+            }
+            project(r.batches, spec)
+          },
+        // Final acknowledgements of parts stopped early, or never started (a satisfied LIMIT)
+        () =>
+          groups
+            .indices
+            .foreach { i =>
+              readers.synchronized(readers(i)) match
+                case null =>
+                  read(groups(i)).close()
+                case r =>
+                  r.close()
+            }
+      )
+    }
 
 end ExchangeSource
 

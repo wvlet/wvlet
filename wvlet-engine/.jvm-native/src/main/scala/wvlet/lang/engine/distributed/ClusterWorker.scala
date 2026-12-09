@@ -83,7 +83,7 @@ final class AttemptOutput(
 end AttemptOutput
 
 /**
-  * A worker of a cluster: `engine` with `options.slots` task threads that lease tasks from
+  * A worker of a cluster: `engine` with `options.taskSlots` task threads that lease tasks from
   * `coordinator`, and a heartbeat that keeps the leases. Each task decodes its stage's fragment
   * ([[FragmentCodec]]), binds it to its slice and buckets ([[TaskBinder]]), and writes its rows
   * through an [[ExchangeSink]] into its attempt's [[ExchangeBuffer]], which this worker holds and
@@ -106,13 +106,19 @@ class ClusterWorker(
     engine: WvletEngine,
     coordinator: CoordinatorApi,
     transport: PageTransport,
-    options: ClusterOptions,
+    clusterOptions: ClusterOptions,
     spoolDir: Option[java.io.File] = None,
     memoryShare: Double = 1.0
 ) extends AutoCloseable
     with LogSupport:
 
+  private val options = clusterOptions.resolved(engine.optimizer)
+
   private val spills = engine.optimizer.isEnabled(Optimization.DistributedExchangeSpill)
+
+  private val parallelReads = engine
+    .optimizer
+    .isEnabled(Optimization.DistributedParallelExchangeReads)
 
   // This worker's share of the engine's spill threshold
   private val shareBytes: Long =
@@ -140,13 +146,13 @@ class ClusterWorker(
   // Each task's spill threshold: the worker's share without its exchange pages', over its slots
   private val taskSpillBytes: Option[Long] =
     Option.when(spills && shareBytes < Long.MaxValue)(
-      math.max(1L, (shareBytes - exchangeMemory.limitBytes) / options.slots)
+      math.max(1L, (shareBytes - exchangeMemory.limitBytes) / options.taskSlots)
     )
 
   // Each attempt's buffer limit: at most its slot's part of the exchange share
   private val bufferLimit: Long =
     if spills && exchangeMemory.limitBytes < Long.MaxValue then
-      math.min(options.bufferBytes, math.max(1L, exchangeMemory.limitBytes / options.slots))
+      math.min(options.bufferBytes, math.max(1L, exchangeMemory.limitBytes / options.taskSlots))
     else
       options.bufferBytes
 
@@ -186,7 +192,7 @@ class ClusterWorker(
     )
 
   private val threads =
-    IndexedSeq.tabulate(options.slots) { i =>
+    IndexedSeq.tabulate(options.taskSlots) { i =>
       val t = Thread(() => loop(), s"wvlet-worker-${info.id}-${i}")
       t.setDaemon(true)
       t
@@ -418,7 +424,11 @@ class ClusterWorker(
       case e: Throwable if rt.stopped || !alive =>
         debug(s"Task ${a} stopped: ${e}")
       case e: Throwable =>
-        report(rt)(coordinator.fail(info.id, a, e, retry = false))
+        val lost = Iterator
+          .iterate[Throwable](e)(_.getCause)
+          .takeWhile(_ != null)
+          .exists(_.isInstanceOf[ProducerLost])
+        report(rt)(coordinator.fail(info.id, a, e, retry = lost))
     finally
       running.remove(a)
       out.signal()
@@ -472,7 +482,9 @@ class ClusterWorker(
   private def slice(rt: RunningTask): TaskSlice =
     val a = rt.lease.attempt
     // Leaf tasks run while waiting for a producer are not fetch time
-    val helped    = AtomicLong()
+    val helped = AtomicLong()
+    // Readers on the engine's threads must not wait for producers that need those threads
+    val split     = parallelReads && rt.lease.inputsCommitted
     val producers = TimedProducers(
       LocatingProducers(
         coordinator,
@@ -486,7 +498,8 @@ class ClusterWorker(
             finally helped.addAndGet(System.nanoTime() - t0)
         ,
         check = () => rt.check(),
-        store = options.exchangeStore
+        store = options.exchangeStore,
+        waitForLost = !split
       ),
       stats.fetchNanos,
       helped
@@ -501,7 +514,8 @@ class ClusterWorker(
         ),
       producers,
       () => rt.check(),
-      rt.lease.chunkRows
+      rt.lease.chunkRows,
+      split
     )
 
   end slice

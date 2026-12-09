@@ -549,6 +549,12 @@ class EngineOptimizerToggleTest extends UniTest:
     // LocalClusterSpillTest runs queries with and without it
     Optimization.DistributedExchangeSpill ->
       "Only a distributed query's workers read it, not the local plan",
+    // ClusterOptionsTest checks the sizes with and without it
+    Optimization.DistributedSizedTasks ->
+      "Only a distributed query's coordinator and workers read it, not the local plan",
+    // ExchangeSourceTest and LocalClusterTest read exchanges with and without it
+    Optimization.DistributedParallelExchangeReads ->
+      "Only a distributed query's workers read it, not the local plan",
     // NestedLoopJoinTest checks the output batches with and without the flag
     Optimization.BoundNestedLoops ->
       "Changes the size of nested-loop joins' output batches, not the plan",

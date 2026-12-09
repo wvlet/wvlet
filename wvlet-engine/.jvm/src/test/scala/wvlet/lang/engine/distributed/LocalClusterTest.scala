@@ -23,6 +23,13 @@ import wvlet.uni.test.UniTest
 
 /** [[LocalCluster]]: which stages stay in this process, and runs that lose a worker */
 class LocalClusterTest extends UniTest:
+
+  private def eventually(cond: => Boolean): Unit =
+    val deadline = System.currentTimeMillis() + 10000
+    while !cond && System.currentTimeMillis() < deadline do
+      Thread.sleep(10)
+    cond shouldBe true
+
   private val compiler = Compiler(
     CompilerOptions(sourceFolders = List("spec/tpch"), workEnv = WorkEnv("spec/tpch"))
   )
@@ -141,7 +148,8 @@ class LocalClusterTest extends UniTest:
           cluster.killWorker(worker)
       }
       rows(e.withAccelerator(ClusterAccelerator(cluster)), "q1") shouldBe local
-      cluster.stats.lostWorkers.get() shouldBe 1L
+      // A parallel read can run the query again before the lease expires
+      eventually(cluster.stats.lostWorkers.get() == 1L)
       cluster.stats.queryRetries.get() shouldBe 1L
     finally
       cluster.close()

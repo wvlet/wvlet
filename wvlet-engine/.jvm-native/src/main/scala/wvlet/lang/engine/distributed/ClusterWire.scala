@@ -184,6 +184,7 @@ object ClusterWire:
     out.writeInt(l.pageRows)
     out.writeInt(l.chunkRows.getOrElse(-1))
     out.writeInt(l.keyColumn.getOrElse(-1))
+    out.writeBoolean(l.inputsCommitted)
 
   def readLease(in: DataInputStream): TaskLease =
     val attempt  = readAttempt(in)
@@ -210,7 +211,8 @@ object ClusterWire:
       ExchangeDurability.fromOrdinal(in.readByte()),
       in.readInt(),
       Some(in.readInt()).filter(_ >= 0),
-      Some(in.readInt()).filter(_ >= 0)
+      Some(in.readInt()).filter(_ >= 0),
+      in.readBoolean()
     )
 
   def writeStats(out: DataOutputStream, stats: IndexedSeq[BucketStats]): Unit =

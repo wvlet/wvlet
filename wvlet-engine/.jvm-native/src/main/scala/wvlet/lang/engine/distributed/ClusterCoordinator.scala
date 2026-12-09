@@ -16,6 +16,9 @@ package wvlet.lang.engine.distributed
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.WvletEngine
+import wvlet.lang.engine.exec.TaskRunner
+import wvlet.lang.engine.plan.Optimization
+import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.runtime.RuntimePlan
 import wvlet.lang.engine.vector.*
 import wvlet.uni.log.LogSupport
@@ -24,14 +27,16 @@ import java.util.concurrent.atomic.AtomicLong
 import scala.collection.mutable
 
 /**
-  * How a cluster runs queries: `workers` worker engines with `slots` task threads each, `pageRows`
-  * rows per exchange page, scans cut into chunks of `chunkRows` rows (to spread small test tables
-  * over tasks), worker heartbeats every `heartbeatMillis` and a worker lost after `leaseMillis`
-  * without one, `taskAttempts` attempts per task and `queryAttempts` per query. `workerThreads`
-  * gives each worker a pool of its own of that many threads for its operators (by default the
-  * process's shared pool), as a worker process would have. A join's right input estimated at most
-  * `broadcastRows` rows, or (with `distributed_filtered_broadcast`) at most `broadcastBytes` bytes
-  * over all the tasks that read it, is broadcast ([[CutOptions]]).
+  * How a cluster runs queries: `workers` worker engines with `slots` task threads each, `tasks`
+  * tasks per stage that reads scans or hashed inputs, `buckets` hash buckets per exchange (each
+  * from the cluster's size when not set: [[resolved]]), `pageRows` rows per exchange page, scans
+  * cut into chunks of `chunkRows` rows (to spread small test tables over tasks), worker heartbeats
+  * every `heartbeatMillis` and a worker lost after `leaseMillis` without one, `taskAttempts`
+  * attempts per task and `queryAttempts` per query. `workerThreads` gives each worker a pool of its
+  * own of that many threads for its operators (by default the process's shared pool), as a worker
+  * process would have. A join's right input estimated at most `broadcastRows` rows, or (with
+  * `distributed_filtered_broadcast`) at most `broadcastBytes` bytes over all the tasks that read
+  * it, is broadcast ([[CutOptions]]).
   *
   * Re-planning (`design/distributed.md`, Re-planning): a join's build estimated at most
   * `adaptiveEstimateRows` rows is a broadcast candidate, switched to broadcast when it has at most
@@ -53,9 +58,9 @@ import scala.collection.mutable
   */
 final case class ClusterOptions(
     workers: Int = 2,
-    slots: Int = 2,
-    tasks: Int = 4,
-    buckets: Int = 16,
+    slots: Option[Int] = None,
+    tasks: Option[Int] = None,
+    buckets: Option[Int] = None,
     broadcastRows: Double = 100_000,
     broadcastBytes: Long = 1L << 30,
     pageRows: Int = ExchangeSink.DefaultPageRows,
@@ -81,13 +86,20 @@ final case class ClusterOptions(
     sortMergeRows: Double = Double.PositiveInfinity,
     mergeJoins: Boolean = false
 ):
-  require(workers > 0 && slots > 0, s"A cluster needs a worker slot: ${workers} x ${slots}")
+  require(
+    workers > 0 && slots.forall(_ > 0),
+    s"A cluster needs a worker slot: ${workers} x ${slots}"
+  )
+
   require(workerThreads.forall(_ > 0), s"A worker needs a thread: ${workerThreads}")
 
   def withWorkers(n: Int): ClusterOptions                     = copy(workers = n)
-  def withSlots(n: Int): ClusterOptions                       = copy(slots = n)
-  def withTasks(n: Int): ClusterOptions                       = copy(tasks = n)
-  def withBuckets(n: Int): ClusterOptions                     = copy(buckets = n)
+  def withSlots(n: Int): ClusterOptions                       = copy(slots = Some(n))
+  def noSlots(): ClusterOptions                               = copy(slots = None)
+  def withTasks(n: Int): ClusterOptions                       = copy(tasks = Some(n))
+  def noTasks(): ClusterOptions                               = copy(tasks = None)
+  def withBuckets(n: Int): ClusterOptions                     = copy(buckets = Some(n))
+  def noBuckets(): ClusterOptions                             = copy(buckets = None)
   def withBroadcastRows(rows: Double): ClusterOptions         = copy(broadcastRows = rows)
   def withBroadcastBytes(n: Long): ClusterOptions             = copy(broadcastBytes = n)
   def withPageRows(n: Int): ClusterOptions                    = copy(pageRows = n)
@@ -116,6 +128,31 @@ final case class ClusterOptions(
   def withStageByStage(b: Boolean): ClusterOptions            = copy(stageByStage = b)
   def withSortMergeRows(rows: Double): ClusterOptions         = copy(sortMergeRows = rows)
   def withMergeJoins(b: Boolean): ClusterOptions              = copy(mergeJoins = b)
+
+  /** Task threads per worker ([[resolved]] sets it) */
+  def taskSlots: Int = slots.getOrElse(2)
+
+  /** Tasks per stage that reads scans or hashed inputs ([[resolved]] sets it) */
+  def stageTasks: Int = tasks.getOrElse(4)
+
+  /** Hash buckets per exchange ([[resolved]] sets it) */
+  def hashBuckets: Int = buckets.getOrElse(16)
+
+  /**
+    * The options with the unset slots, tasks, and buckets filled in. With
+    * `distributed_sized_tasks`, from the cluster: a slot per 2 of a worker's threads (at least 2),
+    * a task per slot of the cluster, and 4 buckets per task (a power of two, at least 16).
+    * Otherwise 2 slots, 4 tasks, and 16 buckets
+    */
+  def resolved(optimizer: OptimizerOptions): ClusterOptions =
+    if !optimizer.isEnabled(Optimization.DistributedSizedTasks) then
+      copy(slots = Some(taskSlots), tasks = Some(stageTasks), buckets = Some(hashBuckets))
+    else
+      val threads = workerThreads.getOrElse(TaskRunner.default.parallelism)
+      val s       = slots.getOrElse(math.max(2, threads / 2))
+      val t       = tasks.getOrElse(workers * s)
+      val b       = buckets.getOrElse(Integer.highestOneBit(math.max(16, 4 * t) - 1) << 1)
+      copy(slots = Some(s), tasks = Some(t), buckets = Some(b))
 
 end ClusterOptions
 
@@ -245,12 +282,15 @@ trait QueryCluster:
   */
 class ClusterCoordinator(
     engine: WvletEngine,
-    val options: ClusterOptions,
+    clusterOptions: ClusterOptions,
     transport: => PageTransport
 ) extends QueryCluster
     with CoordinatorApi
     with AutoCloseable
     with LogSupport:
+
+  /** The options with slots, tasks, and buckets resolved for this engine's toggles */
+  val options: ClusterOptions = clusterOptions.resolved(engine.optimizer)
 
   require(
     options.durability != ExchangeDurability.Local,
@@ -271,8 +311,8 @@ class ClusterCoordinator(
 
   private val baseCutOptions = CutOptions
     .of(engine.optimizer)
-    .withTasks(options.tasks)
-    .withBuckets(options.buckets)
+    .withTasks(options.stageTasks)
+    .withBuckets(options.hashBuckets)
     .withBroadcastRows(options.broadcastRows)
     .withBroadcastBytes(options.broadcastBytes)
     .withAdaptiveBroadcastRows(options.adaptiveEstimateRows)
@@ -997,19 +1037,21 @@ class ClusterCoordinator(
       ts.attempts += 1
       val number = journal.fold(ts.attempts)(_.attempt(epoch, ts.attempts))
       ts.current = Attempt(number, w)
-      val s = stages.stages(stage)
+      val s   = stages.stages(stage)
+      val ins = inputs(stage, task)
       TaskLease(
         AttemptId(id, stage, task, number),
         plan.fragments(stage),
         plan.locals,
         s.tasks,
         s.output,
-        inputs(stage, task),
+        ins,
         readers(stage, task),
         options.durability,
         options.pageRows,
         options.chunkRows,
-        keyColumns.get(stage)
+        keyColumns.get(stage),
+        inputsCommitted = ins.keys.forall(committed)
       )
 
     /** Where `task`'s pages are now. Called with the lock held */

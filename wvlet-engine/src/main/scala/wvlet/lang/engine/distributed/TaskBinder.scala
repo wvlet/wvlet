@@ -27,7 +27,9 @@ final case class TaskSlice(
     producers: ExchangeProducers,
     idle: () => Unit,
     // Cut every scan into chunks of this many rows, dealt to tasks in turn (for tests)
-    chunkRows: Option[Int] = None
+    chunkRows: Option[Int] = None,
+    // Read each exchange input's producer tasks in parallel (distributed_parallel_exchange_reads)
+    parallelReads: Boolean = false
 )
 
 /**
@@ -47,7 +49,8 @@ object TaskBinder:
             slice.producers,
             ExchangeReader.DefaultFetchBytes,
             slice.idle,
-            e.mergeKey
+            e.mergeKey,
+            slice.parallelReads
           )
         )
       case s: Scan =>

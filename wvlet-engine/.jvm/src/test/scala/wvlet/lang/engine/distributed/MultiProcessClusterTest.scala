@@ -44,7 +44,7 @@ class MultiProcessClusterTest extends UniTest:
           .withId(s"p${cluster.boundPort}-${i}")
           .withHost("127.0.0.1")
           .withAdvertisedHost("127.0.0.1")
-          .withSlots(options.slots)
+          .withSlots(options.taskSlots)
           .withHeartbeatMillis(options.heartbeatMillis)
           .withSpoolDir(File(logDir, s"spool-${cluster.boundPort}-${i}").getAbsolutePath)
         // Whichever worker takes the task's first attempt halts; the next attempt runs elsewhere

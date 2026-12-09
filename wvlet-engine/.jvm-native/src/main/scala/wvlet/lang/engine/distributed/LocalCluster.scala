@@ -26,7 +26,7 @@ import wvlet.lang.engine.vector.*
   *
   * `engine` gives the optimizer toggles of the cut and of the workers' engines.
   */
-class LocalCluster(engine: WvletEngine, val options: ClusterOptions = ClusterOptions())
+class LocalCluster(engine: WvletEngine, clusterOptions: ClusterOptions = ClusterOptions())
     extends QueryCluster
     with AutoCloseable:
 
@@ -55,7 +55,10 @@ class LocalCluster(engine: WvletEngine, val options: ClusterOptions = ClusterOpt
 
         override def done(): Unit = w.output(id).foreach(_.buffer.finishReader(consumer))
 
-  val coordinator = ClusterCoordinator(engine, options, transport)
+  val coordinator = ClusterCoordinator(engine, clusterOptions, transport)
+
+  /** The options with slots, tasks, and buckets resolved */
+  def options: ClusterOptions = coordinator.options
 
   // With distributed_exchange_spill, the workers' spools: a folder under the engine's spill folder
   private val spoolRoot: Option[java.io.File] =
