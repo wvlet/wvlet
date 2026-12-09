@@ -23,6 +23,14 @@ trait PageFetcher:
   /** Pages of `bucket` from `token` on, up to about `maxBytes`, acknowledging those below it */
   def fetch(bucket: Int, token: Long, maxBytes: Long): FetchResult
 
+  /**
+    * What [[fetch]] answers from token 0 for each of `buckets`, in one round trip, up to about
+    * `maxBytes` in all: answers for a prefix of `buckets`. Empty when this fetcher reads one bucket
+    * per call
+    */
+  def fetchStarts(buckets: IndexedSeq[Int], maxBytes: Long): IndexedSeq[FetchResult] =
+    IndexedSeq.empty
+
   /** The consumer read all it needs: a final acknowledgement */
   def done(): Unit = ()
 
@@ -36,6 +44,9 @@ object PageFetcher:
         token,
         maxBytes
       )
+
+      override def fetchStarts(buckets: IndexedSeq[Int], maxBytes: Long): IndexedSeq[FetchResult] =
+        buffer.fetchStarts(consumer, buckets, maxBytes)
 
       override def done(): Unit = buffer.finishReader(consumer)
 
@@ -60,6 +71,11 @@ trait ExchangeProducers:
   * and keeps `next`, which relies on replayable producers (Determinism). A reader that stops early
   * calls [[close]] for the final acknowledgements. `idle` runs when a live producer has no page
   * ready yet.
+  *
+  * Starting a producer task's streams, the reader asks for the first pages of all of them at once
+  * ([[PageFetcher.fetchStarts]]), so that a consumer of many small buckets pays one round trip per
+  * producer task rather than one per stream. Each answer is the one a fetch from token 0 gives, so
+  * the accept rule treats it alike.
   */
 final class ExchangeReader(
     schema: Schema,
@@ -75,6 +91,10 @@ final class ExchangeReader(
   private var pending              = Iterator.empty[ExchangePage]
   // The stream ends once `next` reaches this token of a finished producer (-1: not known yet)
   private var endAt = -1L
+  // Answers read ahead for streams of the current producer task, by stream index, and the index
+  // of the first stream not asked for yet
+  private val starts     = scala.collection.mutable.LongMap.empty[FetchResult.Pages]
+  private var startsUpTo = 0
 
   /** Pages skipped as duplicates, and fetches refused for a gap: for tests and statistics */
   var duplicates: Long = 0L
@@ -100,6 +120,7 @@ final class ExchangeReader(
     if current < streams.length then
       if fetcher != null then
         fetcher.done()
+      starts.clear()
       streams
         .drop(current)
         .map(_._1)
@@ -139,7 +160,15 @@ final class ExchangeReader(
     val (task, bucket) = streams(current)
     if fetcher == null then
       fetcher = producers.fetcher(task)
-    fetcher.fetch(bucket, next, maxBytes) match
+    if next == 0 && current >= startsUpTo then
+      readStarts(task)
+    val answer =
+      starts.remove(current) match
+        case Some(p) if next == 0 =>
+          p
+        case _ =>
+          fetcher.fetch(bucket, next, maxBytes)
+    answer match
       case FetchResult.Pages(pages, after, finished) =>
         pending = pages.iterator
         endAt =
@@ -158,6 +187,30 @@ final class ExchangeReader(
           .newException(
             s"Exchange page ${task.pageKey(bucket, next)} was released; the query must run again"
           )
+
+  end fetchMore
+
+  // Read the first pages of the streams of `task` from the current one on, in one call. Only
+  // answers with a page or the end are kept; others are fetched again as the stream comes up
+  private def readStarts(task: ProducerTask): Unit =
+    var end = current
+    while end < streams.length && streams(end)._1 == task do
+      end += 1
+    startsUpTo = current + 1
+    if end - current > 1 then
+      val answers = fetcher.fetchStarts(streams.slice(current, end).map(_._2), maxBytes)
+      var useful  = false
+      answers
+        .zipWithIndex
+        .foreach {
+          case (p @ FetchResult.Pages(pages, _, finished), i) if pages.nonEmpty || finished =>
+            starts(current + i) = p
+            useful = true
+          case _ =>
+        }
+      // Nothing yet (a live producer): ask again at the next stream rather than fetching each
+      if useful then
+        startsUpTo = current + answers.size
 
   private def endStream(): Unit =
     val (task, _) = streams(current)

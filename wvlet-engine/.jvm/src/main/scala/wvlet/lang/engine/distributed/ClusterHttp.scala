@@ -292,6 +292,9 @@ end HttpCoordinatorClient
   *
   *   - `GET /exchange/<query>/<stage>/<task>/<attempt>/<bucket>/<token>?consumer=<id>&maxBytes=<n>`
   *     answers pages from the token on, waiting up to `waitMillis` for one
+  *   - `POST /exchange/<query>/<stage>/<task>/<attempt>/starts?consumer=<id>&maxBytes=<n>` with
+  *     bucket numbers in the body answers each one's pages from token 0, without waiting
+  *     ([[PageFetcher.fetchStarts]])
   *   - `POST /exchange/<query>/<stage>/<task>/<attempt>/done?consumer=<id>` is a consumer's final
   *     acknowledgement
   */
@@ -332,6 +335,23 @@ final class WorkerServer(
               Thread.sleep(math.min(waitMillis, 100L))
               FetchResult.Pages(IndexedSeq.empty, tok.toLong, false)
         Reply.ok(ClusterWire.writeFetch(_, r))
+      case IndexedSeq("exchange", q, s, t, a, "starts") =>
+        val consumer = params.getOrElse("consumer", "")
+        val maxBytes = params
+          .get("maxBytes")
+          .map(_.toLong)
+          .getOrElse(ExchangeReader.DefaultFetchBytes)
+        val buckets = ClusterWire.read(body)(in => IndexedSeq.fill(in.readInt())(in.readInt()))
+        val answers =
+          outputs(AttemptId(q, s.toInt, t.toInt, a.toInt)) match
+            case Right(out) =>
+              out.buffer.fetchStarts(consumer, buckets, maxBytes)
+            case Left(_) =>
+              IndexedSeq.empty
+        Reply.ok { out =>
+          out.writeInt(answers.size)
+          answers.foreach(ClusterWire.writeFetch(out, _))
+        }
       case IndexedSeq("exchange", q, s, t, a, "done") =>
         val consumer = params.getOrElse("consumer", "")
         outputs(AttemptId(q, s.toInt, t.toInt, a.toInt)).foreach(_.buffer.finishReader(consumer))
@@ -374,6 +394,24 @@ final class HttpPageTransport(token: String, waitMillis: Long)
             debug(s"Worker ${worker.id} failed to serve ${task}#${attempt}: ${e}")
             FetchResult.UnknownAttempt
 
+      override def fetchStarts(buckets: IndexedSeq[Int], maxBytes: Long): IndexedSeq[FetchResult] =
+        try
+          val bytes = client.send(
+            "POST",
+            URI(s"${base}/starts?consumer=${encode(consumer)}&maxBytes=${maxBytes}"),
+            ClusterWire.write { out =>
+              out.writeInt(buckets.size)
+              buckets.foreach(out.writeInt)
+            },
+            30_000
+          )
+          ClusterWire.read(bytes)(in => IndexedSeq.fill(in.readInt())(ClusterWire.readFetch(in)))
+        catch
+          // The stream's own fetch finds out what happened
+          case e: Exception if !e.isInstanceOf[InterruptedException] =>
+            debug(s"Worker ${worker.id} failed to serve ${task}#${attempt}: ${e}")
+            IndexedSeq.empty
+
       override def done(): Unit =
         try
           client.send(
@@ -385,6 +423,7 @@ final class HttpPageTransport(token: String, waitMillis: Long)
         catch
           case e: java.io.IOException =>
             debug(s"Worker ${worker.id} is unreachable: ${e}")
+    end new
 
   end fetcher
 

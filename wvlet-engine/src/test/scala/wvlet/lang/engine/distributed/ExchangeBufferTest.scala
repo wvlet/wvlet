@@ -313,4 +313,18 @@ class ExchangeBufferTest extends UniTest:
     keysOf(pagesOf(buf.fetch("a", 1, 0L, Long.MaxValue)).pages) shouldBe Seq(1L)
   }
 
+  test("should answer the first pages of several buckets up to a byte budget") {
+    val buf = buffer(buckets = 3)
+    (0 until 3).foreach(b => buf.add(b, batch(Seq(b.toLong))))
+    buf.add(0, batch(Seq(10L)))
+    buf.finish()
+    val all = buf.fetchStarts("c", IndexedSeq(2, 0, 1), Long.MaxValue).map(pagesOf)
+    all.map(p => keysOf(p.pages)) shouldBe Seq(Seq(2L), Seq(0L, 10L), Seq(1L))
+    all.map(_.finished) shouldBe Seq(true, true, true)
+    // One page fills the budget: only the first bucket is answered
+    val one = buf.fetchStarts("c", IndexedSeq(0, 1), 1L).map(pagesOf)
+    one.map(p => keysOf(p.pages)) shouldBe Seq(Seq(0L))
+    one.head.finished shouldBe false
+  }
+
 end ExchangeBufferTest

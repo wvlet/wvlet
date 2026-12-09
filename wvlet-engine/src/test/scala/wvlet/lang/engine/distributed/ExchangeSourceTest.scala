@@ -284,4 +284,61 @@ class ExchangeSourceTest extends UniTest:
     buffers.values.foreach(_.memoryBytes shouldBe 0L)
   }
 
+  // Counts the calls of `f`
+  private class Counting(f: PageFetcher) extends PageFetcher:
+    var fetches = 0
+    var starts  = 0
+
+    def fetch(bucket: Int, token: Long, maxBytes: Long): FetchResult =
+      fetches += 1
+      f.fetch(bucket, token, maxBytes)
+
+    override def fetchStarts(buckets: IndexedSeq[Int], maxBytes: Long): IndexedSeq[FetchResult] =
+      starts += 1
+      f.fetchStarts(buckets, maxBytes)
+
+    override def done(): Unit = f.done()
+
+  test("should read a finished producer's small buckets in one call per producer task") {
+    val tasks    = IndexedSeq(ProducerTask("q", 8, 0), ProducerTask("q", 8, 1))
+    val buffers  = tasks.map(t => t -> produce(t, 200, readers = Set("c"))).toMap
+    val fetchers = tasks.map(t => t -> Counting(PageFetcher.of(buffers(t), "c"))).toMap
+    val want     = tasks.flatMap(t => (0 until 4).flatMap(b => expected(buffers(t), b)))
+    val reader   = ExchangeReader(schema, tasks, IndexedSeq(0, 1, 2, 3), fetchers(_), idle = noIdle)
+    keysOf(reader.batches) shouldBe want
+    fetchers
+      .values
+      .foreach { f =>
+        f.starts shouldBe 1
+        f.fetches shouldBe 0
+      }
+    buffers.values.foreach(_.memoryBytes shouldBe 0L)
+  }
+
+  test("should fetch the rest of a stream after its first pages") {
+    val task    = ProducerTask("q", 9, 0)
+    val buf     = ExchangeBuffer(task, 4, ExchangeDurability.None, null, Long.MaxValue, 0L)
+    val sink    = ExchangeSink(schema, part, buf, pageRows = 7)
+    val fetcher = Counting(PageFetcher.of(buf, "c"))
+    // The producer runs on: buckets have pages, and more come after the first answers
+    sink.add(batch(0L until 100L))
+    var idles  = 0
+    val reader = ExchangeReader(
+      schema,
+      IndexedSeq(task),
+      IndexedSeq(0, 1, 2, 3),
+      _ => fetcher,
+      idle =
+        () =>
+          idles += 1
+          if idles == 1 then
+            sink.add(batch(100L until 200L))
+            sink.finish()
+    )
+    val keys = keysOf(reader.batches)
+    keys.sorted shouldBe (0L until 200L)
+    (0 until 4).flatMap(expected(buf, _)) shouldBe keys
+    fetcher.starts shouldBe 1
+  }
+
 end ExchangeSourceTest
