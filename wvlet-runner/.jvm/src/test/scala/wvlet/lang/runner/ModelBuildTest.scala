@@ -257,6 +257,22 @@ class ModelBuildTest extends UniTest:
     e.getMessage shouldContain "materialised"
   }
 
+  test("reject two models that persist to the same relation") {
+    val dir = project("m.wv" -> """model dup_a with { materialized: 'table', schema: 'marts' } = {
+          |  from [[1]] as t(x)
+          |}
+          |
+          |model dup_b with { materialized: 'table', schema: 'MARTS', alias: 'Dup_A' } = {
+          |  from [[2]] as t(x)
+          |}
+          |""".stripMargin)
+    val e = intercept[WvletLangException] {
+      ModelBuildLauncher.plan(dir, workEnv, Nil, DBType.DuckDB)
+    }
+    e.statusCode shouldBe StatusCode.INVALID_MODEL_CONFIG
+    e.getMessage shouldContain "dup_a, dup_b"
+  }
+
   test("reject unknown materializations") {
     val dir = project(
       "m.wv" -> "model m with { materialized: 'snapshot' } = { from [[1]] as t(x) }"

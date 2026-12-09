@@ -44,7 +44,8 @@ Other config keys:
 | `retries`, `timeout`, `retry_delay`, `backoff`, `max_retry_delay` | Retry and timeout settings for the model's build step, with the same meaning as [stage configuration](flow.md#stage-configuration) |
 
 Configs are checked at compile time. An unknown key or materialization is an error. So is
-materializing a model with parameters, because such a model has no single result to persist.
+materializing a model with parameters, because such a model has no single result to persist. Two
+materialized models can't persist to the same relation, for example the same `schema` and `alias`.
 
 ### Static types, inlined outside a build
 
@@ -53,6 +54,8 @@ persisted relation up in the live database to type-check it.
 
 - During `wvlet build`, a model that reads a materialized model reads its persisted table or view,
   as dbt's `ref()` does. This also applies when the read goes through ephemeral models without parameters.
+- A model can also read another model's relation by its table name, such as `from main.orders` in a
+  model with `schema: 'marts'`. The build still runs it after that model, and `-s +m` selects it.
 - Everywhere else (`wvlet run`, the REPL, spec tests), models are inlined as before. Queries
   therefore never fail on a table that has not been built yet, and never read stale results.
 

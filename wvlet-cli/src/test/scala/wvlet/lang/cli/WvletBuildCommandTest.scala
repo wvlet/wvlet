@@ -187,6 +187,36 @@ class WvletBuildCommandTest extends UniTest:
       Some("full (no change feed on duckdb)")
   }
 
+  test("order a model reading another schema's model by its qualified name after that model") {
+    import wvlet.lang.compiler.WorkEnv
+    import wvlet.lang.runner.FlowRunRegistry
+    val dir = Files.createTempDirectory("wvlet-build-qualified")
+    Files.writeString(
+      dir.resolve("models.wv"),
+      """model q_marts with { materialized: 'table', schema: 'marts' } = {
+        |  from main.q_src
+        |  where id > 1
+        |}
+        |
+        |model q_src with { materialized: 'table' } = {
+        |  from [[1, 'a'], [2, 'b']] as t(id, name)
+        |}
+        |""".stripMargin
+    )
+    WvletMain.main(s"build -w ${dir}")
+    val engine = WvletBuildOption(workFolder = dir.toString).resolveProfile.defaultEngine
+    wvlet
+      .lang
+      .runner
+      .engine
+      .WvletEngineSession(engine, dir.toString)
+      .rowCount("marts.q_marts") shouldBe Some(1L)
+    // The selector follows the qualified reference to the upstream model
+    WvletMain.main(s"build -s +q_marts -w ${dir}")
+    FlowRunRegistry.forWorkEnv(WorkEnv(dir.toString)).list().head.stages.map(_.name).toSet shouldBe
+      Set("q_src", "q_marts")
+  }
+
   test("report an unknown model in a selection") {
     val e = intercept[WvletLangException] {
       WvletMain.main(s"build -s no_such_model -w ${projectDir}")
