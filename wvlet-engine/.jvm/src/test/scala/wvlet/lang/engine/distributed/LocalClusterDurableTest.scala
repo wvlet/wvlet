@@ -123,4 +123,55 @@ class LocalClusterDurableTest extends UniTest:
       cluster.close()
   }
 
+  test("should resume a query on a new coordinator, running only tasks that didn't commit") {
+    val store = MemoryObjectStore()
+    val e     = engine()
+    val first = LocalCluster(e, options(store))
+    val query = AtomicReference[String]()
+    val seen  = java.util.concurrent.atomic.AtomicInteger()
+    first.setOnAttemptStart { (a, _) =>
+      if seen.incrementAndGet() == 6 && query.compareAndSet(null, a.query) then
+        first.crash()
+    }
+    intercept[Exception] {
+      rows(e.withAccelerator(ClusterAccelerator(first)), "q3")
+    }
+    val committed =
+      objects(store)
+        .map(_.key)
+        .filter(_.endsWith("/_commit"))
+        .map(_.split('/').takeRight(3).init.mkString("/"))
+        .toSet
+    (committed.size > 0) shouldBe true
+    // q3's small build switched to broadcast, a decision the resumed run reads back
+    objects(store).exists(_.key.contains("/_journal/decision/broadcast-")) shouldBe true
+    val plan = QueryJournal(store, root, query.get).recorded(ClusterCoordinator.PlanRecord).get
+
+    val second = LocalCluster(engine(), options(store))
+    try
+      val ran      = ConcurrentHashMap.newKeySet[String]()
+      val attempts = ConcurrentHashMap.newKeySet[Integer]()
+      second.setOnAttemptStart { (a, _) =>
+        if a.query == query.get then
+          ran.add(s"${a.stage}/${a.task}")
+          attempts.add(a.attempt)
+      }
+      val resumed = second.coordinator.resume(query.get)
+      // A run of its own of the same plan
+      val fresh = second.coordinator.execute(ClusterWire.read(plan)(ClusterWire.readPlan))
+      def text(bs: IndexedSeq[wvlet.lang.engine.vector.Batch]) =
+        bs.flatMap(b => (0 until b.size).map(i => b.row(i).mkString("|"))).sorted
+      (text(fresh).size > 0) shouldBe true
+      text(resumed) shouldBe text(fresh)
+      second.stats.resumedQueries.get() shouldBe 1L
+      second.stats.restoredTasks.get() shouldBe committed.size.toLong
+      // The resumed run's attempts are of its own epoch, and none of a committed task
+      ran.asScala.filter(committed.contains) shouldBe Set.empty
+      (ran.size > 0) shouldBe true
+      attempts.asScala.filter(_ < QueryJournal.AttemptsPerEpoch) shouldBe Set.empty
+      objects(store) shouldBe Nil
+    finally
+      second.close()
+  }
+
 end LocalClusterDurableTest

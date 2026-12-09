@@ -106,6 +106,14 @@ class LocalCluster(engine: WvletEngine, val options: ClusterOptions = ClusterOpt
 
   def execute(plan: ClusterPlan): IndexedSeq[Batch] = coordinator.execute(plan)
 
+  /**
+    * Stop the coordinator and every worker as if the process died: a `durable` query's objects stay
+    * for another cluster to [[ClusterCoordinator.resume]] (for tests)
+    */
+  def crash(): Unit =
+    coordinator.crash()
+    workers.foreach(_.kill())
+
   /** Stop worker `i`'s heartbeats and task threads, as if its process died (for tests) */
   def killWorker(i: Int): Unit = workers(i).kill()
 

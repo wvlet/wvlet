@@ -113,6 +113,52 @@ object ClusterWire:
       case t =>
         throw StatusCode.UNEXPECTED_STATE.newException(s"Unknown partitioning tag ${t}")
 
+  /**
+    * A planned query's stages with their fragments, to journal under `durable`: none may run only
+    * in this process
+    */
+  def writePlan(out: DataOutputStream, p: ClusterPlan): Unit =
+    out.writeInt(p.stages.stages.size)
+    p.stages
+      .stages
+      .foreach { s =>
+        out.writeInt(s.id)
+        writePartitioning(out, s.output)
+        out.writeInt(s.tasks)
+        out.writeInt(s.inputs.size)
+        s.inputs
+          .foreach { i =>
+            out.writeInt(i.stage)
+            out.writeByte(i.mode.ordinal)
+          }
+        out.writeBoolean(s.replayable)
+        out.writeBoolean(s.broadcastCandidate)
+        val f = p.fragments(s.id)
+        out.writeInt(f.length)
+        out.write(f)
+      }
+
+  def readPlan(in: DataInputStream): ClusterPlan =
+    val stages =
+      IndexedSeq.fill(in.readInt()) {
+        val id     = in.readInt()
+        val output = readPartitioning(in)
+        val tasks  = in.readInt()
+        val inputs =
+          IndexedSeq.fill(in.readInt())(
+            StageInput(in.readInt(), ExchangeMode.fromOrdinal(in.readByte()))
+          )
+        val replay   = in.readBoolean()
+        val cand     = in.readBoolean()
+        val fragment = new Array[Byte](in.readInt())
+        in.readFully(fragment)
+        (
+          QueryStage(id, FragmentCodec.decode(fragment), output, tasks, inputs, replay, cand),
+          fragment
+        )
+      }
+    ClusterPlan(StagePlan(stages.map(_._1)), stages.map(_._2), LocalObjects.table(), Map.empty)
+
   /** A lease for a worker in another process: its fragment must not refer to local objects */
   def writeLease(out: DataOutputStream, l: TaskLease): Unit =
     writeAttempt(out, l.attempt)
