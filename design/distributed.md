@@ -159,7 +159,7 @@ Under `durable`, a query's coordinator state lives in the exchange's object stor
 - The plan and each re-planning decision are records (`_journal/<name>`) written before any task runs under them. A restarted coordinator reads a recorded decision instead of deciding again: tasks that committed under the first decision would otherwise be mixed with tasks under another bucket assignment.
 - Only tasks without a commit marker run again.
 - A sweep deletes the output of attempts whose task's marker names another attempt or says *superseded*. Attempts of a task that hasn't committed stay, since any of them may still commit. `purge` deletes the query's prefix after it ends.
-- Model: `WvletFormal/Exchange/Recovery.lean` proves that a committed attempt's output stays readable and that the result equals a run without a restart; each rule above is shown necessary. `RecoveryConformanceTest` replays its traces against `QueryJournal`, `ObjectStoreCommitMarkers`, and `ObjectStoreSpool`.
+- Model: `WvletFormal/Exchange/Recovery.lean` proves that a committed attempt's output stays readable and that the result equals a run without a restart; epoch-qualified attempt numbers, recorded decisions, and the guarded sweep are each shown necessary. `RecoveryConformanceTest` replays its traces against `QueryJournal`, `ObjectStoreCommitMarkers`, and `ObjectStoreSpool`.
 
 ## Scope of v1
 

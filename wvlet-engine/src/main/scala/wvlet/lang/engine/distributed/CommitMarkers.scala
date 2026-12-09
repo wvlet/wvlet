@@ -114,12 +114,15 @@ final class ObjectStoreCommitMarkers(store: ObjectStore, root: ObjectUri) extend
 object ExchangePaths:
   private val safe = "[A-Za-z0-9._-]+".r
 
+  /** Check that `name` is one safe path segment */
+  def requireSegment(name: String, what: String): Unit = require(
+    safe.matches(name) && name != "." && name != "..",
+    s"${what}: ${name}"
+  )
+
   /** `<query>/<stage>/<task>`, after checking that the query id is one path segment */
   def taskPath(task: ProducerTask): String =
-    require(
-      safe.matches(task.query) && task.query != "." && task.query != "..",
-      s"A query id for exchange paths: ${task.query}"
-    )
+    requireSegment(task.query, "A query id for exchange paths")
     s"${task.query}/${task.stage}/${task.task}"
 
   /** `<query>/<stage>/<task>/<attempt>` */

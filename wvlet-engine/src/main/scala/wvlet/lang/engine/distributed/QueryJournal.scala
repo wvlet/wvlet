@@ -30,10 +30,7 @@ import wvlet.uni.cloud.storage.StorageException
   *   - `<stage>/<task>/_commit` and `<stage>/<task>/<attempt>/`: commit markers and attempt output.
   */
 final class QueryJournal(store: ObjectStore, root: ObjectUri, val query: String):
-  require(
-    QueryJournal.safe.matches(query) && query != "." && query != "..",
-    s"A query id for journal paths: ${query}"
-  )
+  ExchangePaths.requireSegment(query, "A query id for journal paths")
 
   private val queryRoot: ObjectUri           = ExchangePaths.under(root, s"${query}/")
   private def under(path: String): ObjectUri = ExchangePaths.under(queryRoot, path)
@@ -51,10 +48,12 @@ final class QueryJournal(store: ObjectStore, root: ObjectUri, val query: String)
 
   /** Claim the next epoch for a coordinator starting to run the query */
   def claimEpoch(): Int =
-    var n = claimedEpochs.maxOption.map(_ + 1).getOrElse(0)
+    var n             = claimedEpochs.maxOption.map(_ + 1).getOrElse(0)
+    def check(): Unit = require(n <= QueryJournal.MaxEpoch, s"Query ${query} claimed ${n} epochs")
+    check()
     while store.putIfAbsent(under(s"_epochs/${n}"), Array.emptyByteArray).isEmpty do
       n += 1
-    require(n <= QueryJournal.MaxEpoch, s"Query ${query} claimed ${n} epochs")
+      check()
     n
 
   /** The attempt number of the `n`-th attempt a coordinator of `epoch` starts for a task */
@@ -82,10 +81,7 @@ final class QueryJournal(store: ObjectStore, root: ObjectUri, val query: String)
         None
 
   private def recordUri(name: String): ObjectUri =
-    require(
-      name.split('/').forall(p => QueryJournal.safe.matches(p) && p != "." && p != ".."),
-      s"A journal record name: ${name}"
-    )
+    name.split('/').foreach(ExchangePaths.requireSegment(_, s"A journal record name ${name}"))
     under(s"_journal/${name}")
 
   /**
@@ -141,5 +137,3 @@ object QueryJournal:
 
   /** The last epoch whose attempt numbers fit in an Int */
   final val MaxEpoch: Int = Int.MaxValue / AttemptsPerEpoch - 1
-
-  private val safe = "[A-Za-z0-9._-]+".r
