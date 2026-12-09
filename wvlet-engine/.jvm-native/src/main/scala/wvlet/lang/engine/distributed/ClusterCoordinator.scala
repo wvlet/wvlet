@@ -16,6 +16,7 @@ package wvlet.lang.engine.distributed
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.WvletEngine
+import wvlet.lang.engine.catalog.BucketedSource
 import wvlet.lang.engine.exec.TaskRunner
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
@@ -226,6 +227,8 @@ final class ClusterStats:
   val sweptObjects   = AtomicLong()
   // Exchange inputs read merged by key for a merge join (distributed_merge_join)
   val mergedInputs = AtomicLong()
+  // Joins whose inputs are read by bucket, without an exchange (distributed_bucket_join)
+  val bucketJoins = AtomicLong()
 
   /** Every counter by name */
   def counters: Seq[(String, Long)] = Seq(
@@ -242,6 +245,7 @@ final class ClusterStats:
     "fragment_encode_nanos" -> fragmentEncodeNanos.get,
     "result_rows"           -> resultRows.get,
     "merged_inputs"         -> mergedInputs.get,
+    "bucket_joins"          -> bucketJoins.get,
     "broadcast_switches"    -> broadcastSwitches.get,
     "bucket_replans"        -> bucketReplans.get,
     "bucket_splits"         -> bucketSplits.get,
@@ -446,6 +450,7 @@ class ClusterCoordinator(
     stats.stagesPlanned.addAndGet(stages.stages.size)
     stats.processBound.addAndGet(bound.size)
     stats.mergedInputs.addAndGet(stages.stages.map(s => mergedInputs(s.plan)).sum)
+    stats.bucketJoins.addAndGet(stages.stages.map(s => bucketJoins(s.plan)).sum)
     ClusterPlan(stages, bytes, locals, bound.toMap)
 
   private def mergedInputs(p: RuntimePlan): Int =
@@ -454,6 +459,22 @@ class ClusterCoordinator(
         1
       case _ =>
         p.children.map(mergedInputs).sum
+
+  // Joins with a scan read by bucket in both inputs: a broadcast or partitioned join has an exchange
+  private def bucketJoins(p: RuntimePlan): Int =
+    def bucketed(p: RuntimePlan): Boolean =
+      p match
+        case RuntimePlan.Scan(_: BucketedSource, _, _, _) =>
+          true
+        case _ =>
+          p.children.exists(bucketed)
+    val here =
+      p match
+        case j: RuntimePlan.Join if bucketed(j.left) && bucketed(j.right) =>
+          1
+        case _ =>
+          0
+    here + p.children.map(bucketJoins).sum
 
   // A stage's fragment as bytes, referring to `locals` (noted in `bound`) when it can't leave
   private def encode(s: QueryStage, locals: LocalTable, bound: mutable.Map[Int, String]) =

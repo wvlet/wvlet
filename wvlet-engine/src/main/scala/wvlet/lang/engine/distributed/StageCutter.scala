@@ -68,7 +68,8 @@ final case class CutOptions(
     mergeMinBuildRows: Double = MergeJoinOp.MinBuildRows,
     sortMergeJoins: Boolean = false,
     sortMergeRows: Double = Double.PositiveInfinity,
-    bucketJoins: Boolean = true
+    bucketJoins: Boolean = true,
+    bucketJoinChains: Boolean = true
 ):
   require(tasks > 0, s"tasks must be positive: ${tasks}")
 
@@ -99,6 +100,7 @@ final case class CutOptions(
   def withSortMergeJoins(b: Boolean): CutOptions             = copy(sortMergeJoins = b)
   def withSortMergeRows(rows: Double): CutOptions            = copy(sortMergeRows = rows)
   def withBucketJoins(b: Boolean): CutOptions                = copy(bucketJoins = b)
+  def withBucketJoinChains(b: Boolean): CutOptions           = copy(bucketJoinChains = b)
 
 end CutOptions
 
@@ -121,7 +123,8 @@ object CutOptions:
     mergeMinBuildRows = o.mergeJoinMinBuildRows,
     sortMergeJoins =
       o.isEnabled(Optimization.DistributedSortMergeJoin) && o.isEnabled(Optimization.MergeJoin),
-    bucketJoins = o.isEnabled(Optimization.DistributedBucketJoin)
+    bucketJoins = o.isEnabled(Optimization.DistributedBucketJoin),
+    bucketJoinChains = o.isEnabled(Optimization.DistributedBucketJoinChains)
   )
 
 /**
@@ -381,7 +384,9 @@ class StageCutter(options: CutOptions):
 
   /**
     * `j` over `l` and `r` with the scans of a key pair read by bucket, when both key columns are of
-    * the same type and their tables have `bucket[N]` partitions of them with the same N
+    * the same type and their tables have `bucket[N]` partitions of them with the same N. With
+    * `bucketJoinChains`, a key may come from a scan below other joins ([[bucketScan]]); a scan read
+    * by bucket already must be by the same column and N
     */
   private def bucketJoin(j: Join, l: RuntimePlan, r: RuntimePlan): Option[RuntimePlan] = j
     .leftKeys
@@ -390,16 +395,99 @@ class StageCutter(options: CutOptions):
     .filter(i => j.leftKeys(i).ptype == j.rightKeys(i).ptype)
     .flatMap { i =>
       for
-        (ls, lc) <- MergeJoins.scanColumn(l, j.leftKeys(i))
-        (rs, rc) <- MergeJoins.scanColumn(r, j.rightKeys(i))
+        (ls, lc) <- bucketScan(l, j.leftKeys(i))
+        (rs, rc) <- bucketScan(r, j.rightKeys(i))
         n        <- ls.source.bucketCount(lc)
-        if rs.source.bucketCount(rc).contains(n)
-      yield j.copy(
-        left = withSource(l, ls, BucketedSource(ls.source, lc, n)),
-        right = withSource(r, rs, BucketedSource(rs.source, rc, n))
-      )
+        if rs.source.bucketCount(rc).contains(n) && readsBuckets(ls, lc, n) &&
+          readsBuckets(rs, rc, n)
+      yield j.copy(left = byBucket(l, ls, lc, n), right = byBucket(r, rs, rc, n))
     }
     .nextOption()
+
+  // Whether `scan` can be read by the `n` buckets of `column`: it isn't, or already is
+  private def readsBuckets(scan: Scan, column: String, n: Int): Boolean =
+    scan.source match
+      case b: BucketedSource =>
+        b.column == column && b.buckets == n
+      case _ =>
+        true
+
+  private def byBucket(p: RuntimePlan, scan: Scan, column: String, n: Int): RuntimePlan =
+    scan.source match
+      case _: BucketedSource =>
+        p
+      case s =>
+        withSource(p, scan, BucketedSource(s, column, n))
+
+  /**
+    * The scan and source column that `key` reads in the cut fragment `p`, under filters and
+    * projections that keep it, and with `bucketJoinChains` under joins whose other input is
+    * broadcast (to the left input of a join per left row) or read by bucket: each row of `p` is
+    * then in the task that reads the bucket of its key's scan row
+    */
+  private def bucketScan(p: RuntimePlan, key: BExpr): Option[(Scan, String)] =
+    if !options.bucketJoinChains then
+      MergeJoins.scanColumn(p, key)
+    else
+      def trace(p: RuntimePlan, id: ColumnId): Option[(Scan, String)] =
+        p match
+          case s: Scan =>
+            val i = s.columns.indexWhere(_.id == id)
+            Option.when(i >= 0)(s -> s.sourceColumnName(i))
+          case Filter(child, _, _) =>
+            trace(child, id)
+          case Project(child, exprs, columns) =>
+            columns.indexWhere(_.id == id) match
+              case -1 =>
+                None
+              case i =>
+                exprs(i).expr match
+                  case c: ColRef =>
+                    trace(child, ColumnId(c.index))
+                  case _ =>
+                    None
+          case j: Join if j.left.output.exists(_.id == id) =>
+            if colocated(j.right, broadcast = perLeftRow(j.kind)) then
+              trace(j.left, id)
+            else
+              None
+          case j: Join if colocated(j.left, broadcast = false) =>
+            trace(j.right, id)
+          case _ =>
+            None
+      key.expr match
+        case c: ColRef =>
+          trace(p, ColumnId(c.index))
+        case _ =>
+          None
+
+  /**
+    * Whether every row of the other join input `p` meets the rows of its key in any task: its
+    * leaves are scans read by bucket (the join is a bucket join) and broadcast inputs, with at
+    * least one such scan unless `broadcast`
+    */
+  private def colocated(p: RuntimePlan, broadcast: Boolean): Boolean =
+    def leaves(p: RuntimePlan): Iterator[RuntimePlan] =
+      if p.children.isEmpty then
+        Iterator(p)
+      else
+        p.children.iterator.flatMap(leaves)
+    val ls = leaves(p).toSeq
+    ls.forall {
+      case Scan(_: BucketedSource, _, _, _) =>
+        true
+      case Scan(e: ExchangeInput, _, _, _) =>
+        e.mode == ExchangeMode.Broadcast
+      case _ =>
+        false
+    } && (broadcast || ls.exists(isBucketed))
+
+  private def isBucketed(p: RuntimePlan): Boolean =
+    p match
+      case Scan(_: BucketedSource, _, _, _) =>
+        true
+      case _ =>
+        false
 
   private def withSource(p: RuntimePlan, scan: Scan, source: TableSource): RuntimePlan =
     if p eq scan then

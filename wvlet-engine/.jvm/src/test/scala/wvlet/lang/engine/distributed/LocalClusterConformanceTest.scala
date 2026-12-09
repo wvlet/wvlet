@@ -15,11 +15,14 @@ package wvlet.lang.engine.distributed
 
 import wvlet.lang.engine.EngineConformance
 import wvlet.lang.engine.WvletEngine
+import wvlet.lang.engine.catalog.BucketedTables
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.lstore.MemoryObjectStore
 import wvlet.uni.cloud.storage.ObjectUri
 import wvlet.uni.test.UniTest
+
+import java.nio.file.Paths
 
 /**
   * TPC-H and TPC-DS on an in-process cluster ([[LocalCluster]]) must return DuckDB's rows, with
@@ -32,7 +35,9 @@ import wvlet.uni.test.UniTest
   * re-planning toggles off, shared CTEs computed per reader, and no join filters. Both also run
   * with `durable` exchanges in an in-memory object store, TPC-H stage by stage, and with every
   * partitioned join on column keys merged over sorted exchanges (`distributed_sort_merge_join` from
-  * 0 rows), TPC-H on 2 tasks and TPC-DS on 4
+  * 0 rows), TPC-H on 2 tasks and TPC-DS on 4. TPC-H runs on 2 and 4 tasks with lineitem, orders,
+  * part and partsupp as Iceberg tables bucketed on their keys, joined by bucket
+  * (`distributed_bucket_join`, `distributed_bucket_join_chains`)
   */
 class LocalClusterConformanceTest extends UniTest:
 
@@ -114,6 +119,44 @@ class LocalClusterConformanceTest extends UniTest:
   private val tpchMergeCluster  = mergeCluster(2)
   private val tpcdsMergeCluster = mergeCluster(4)
 
+  // lineitem and orders as Iceberg tables in 8 buckets of the order key, part and partsupp in 8 of
+  // the part key, read by bucket in joins and chains of joins on those keys
+  private val bucketedPaths =
+    val dir = Paths.get("target/engine-test/tpch-bucketed").toAbsolutePath
+    Seq(
+      ("lineitem", "l_orderkey"),
+      ("orders", "o_orderkey"),
+      ("part", "p_partkey"),
+      ("partsupp", "ps_partkey")
+    ).map { (t, key) =>
+        val path = s"${dir}/${t}"
+        BucketedTables.write(s"spec/tpch/data/${t}.parquet", path, key, 8, 2_000)
+        t -> path
+      }
+      .toMap
+
+  // Tables of at most 1000 rows (nation, region, supplier) broadcast, so chains of joins on a
+  // bucket key pass broadcast joins
+  private def bucketCluster(tasks: Int) = LocalCluster(
+    WvletEngine(),
+    ClusterOptions()
+      .withWorkers(2)
+      .withTasks(tasks)
+      .withBuckets(4)
+      .withBroadcastRows(1000)
+      .withBroadcastBytes(0)
+      .withPageRows(256)
+  )
+
+  private val tpchBucketClusters = Seq(2, 4).map(bucketCluster)
+
+  private def bucketedTpch(c: LocalCluster) = EngineConformance.tpch(
+    OptimizerOptions(),
+    declaredKeys = true,
+    accelerator = Some(ClusterAccelerator(c)),
+    enginePaths = bucketedPaths
+  )
+
   private val suites = Seq(
     "tpch" ->
       EngineConformance.tpch(
@@ -150,7 +193,9 @@ class LocalClusterConformanceTest extends UniTest:
       EngineConformance.tpcds(
         "spec/tpcds",
         accelerator = Some(ClusterAccelerator(tpcdsMergeCluster))
-      )
+      ),
+    "tpch-bucketed-c2" -> bucketedTpch(tpchBucketClusters(0)),
+    "tpch-bucketed-c4" -> bucketedTpch(tpchBucketClusters(1))
   )
 
   override def afterAll: Unit =
@@ -162,6 +207,7 @@ class LocalClusterConformanceTest extends UniTest:
     tpcdsDurableCluster.close()
     tpchMergeCluster.close()
     tpcdsMergeCluster.close()
+    tpchBucketClusters.foreach(_.close())
 
   for
     (label, c) <- suites
@@ -184,6 +230,13 @@ class LocalClusterConformanceTest extends UniTest:
     tpchMergeCluster.stats.mergedInputs.get() > 0 shouldBe true
     tpcdsMergeCluster.stats.mergedInputs.get() > 0 shouldBe true
     tpchCluster.stats.mergedInputs.get() shouldBe 0L
+  }
+
+  test("should join bucketed TPC-H tables by bucket, through chains of joins") {
+    val joins = tpchBucketClusters.map(_.stats.bucketJoins.get())
+    debug(s"bucket joins: ${joins.mkString(", ")}")
+    joins.forall(_ > 0L) shouldBe true
+    tpchCluster.stats.bucketJoins.get() shouldBe 0L
   }
 
   test("should run every query as several stages") {

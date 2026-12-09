@@ -1118,6 +1118,13 @@ enum Optimization(val name: String):
     */
   case DistributedBucketJoin extends Optimization("distributed_bucket_join")
 
+  /**
+    * With `distributed_bucket_join`, a join input is also read by bucket when its key column comes
+    * from a bucketed scan through joins whose other input is broadcast or read by bucket alike, so
+    * a chain of joins on one bucket key runs without an exchange
+    */
+  case DistributedBucketJoinChains extends Optimization("distributed_bucket_join_chains")
+
   // --- Physical: aggregation -------------------------------------------------------------------
 
   /**
