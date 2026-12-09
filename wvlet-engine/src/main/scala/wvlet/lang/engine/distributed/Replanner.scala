@@ -64,7 +64,7 @@ object Replanner:
       c
     }
     .flatMap { c =>
-      probeOf(c.plan, build).map { probe =>
+      probeOf(plan, c, build).map { probe =>
         val l      = plan.stages(probe)
         val merged = mergeInto(c.plan, l, build)
         val inputs =
@@ -102,7 +102,7 @@ object Replanner:
     .collect { case (c, ExchangeMode.Hash) =>
       c
     }
-    .flatMap(c => probeOf(c.plan, build).map(_ -> c.id))
+    .flatMap(c => probeOf(plan, c, build).map(_ -> c.id))
 
   /**
     * Whether `stage` emits a row only after reading all its input: its fragment ends in an
@@ -271,7 +271,17 @@ object Replanner:
             .toSet
         )
 
-  // The probe stage of the join in `p` that reads `build` by hash, if the join can broadcast it
+  // The probe stage of the join in stage `c` that reads `build` by hash, if the join can broadcast
+  // it, and the probe stage can merge into `c`: `c` is its only reader, and reads none of its
+  // inputs
+  private def probeOf(plan: StagePlan, c: QueryStage, build: Int): Option[Int] = probeOf(
+    c.plan,
+    build
+  ).filter { probe =>
+    plan.consumerOf(probe).exists(_._1.id == c.id) &&
+    plan.stages(probe).inputs.forall(in => !c.inputs.exists(_.stage == in.stage))
+  }
+
   private def probeOf(p: RuntimePlan, build: Int): Option[Int] =
     p match
       case f: Filter =>

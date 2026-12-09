@@ -53,7 +53,8 @@ final case class CutOptions(
     adaptiveBroadcastRows: Double = 10_000_000,
     columnPruning: Boolean = true,
     filteredEstimates: Option[OptimizerOptions] = Some(OptimizerOptions()),
-    broadcastBytes: Long = 1L << 30
+    broadcastBytes: Long = 1L << 30,
+    sharedStages: Boolean = false
 ):
   require(tasks > 0, s"tasks must be positive: ${tasks}")
 
@@ -78,6 +79,7 @@ final case class CutOptions(
   def noFilteredEstimates(): CutOptions                      = copy(filteredEstimates = None)
   def withBroadcastBytes(n: Long): CutOptions                = copy(broadcastBytes = n)
   def withColumnPruning(b: Boolean): CutOptions              = copy(columnPruning = b)
+  def withSharedStages(b: Boolean): CutOptions               = copy(sharedStages = b)
 
 end CutOptions
 
@@ -91,7 +93,8 @@ object CutOptions:
     columnPruning =
       o.isEnabled(Optimization.DistributedExchangeColumnPruning) &&
         o.isEnabled(Optimization.PruneColumns),
-    filteredEstimates = Option.when(o.isEnabled(Optimization.DistributedFilteredBroadcast))(o)
+    filteredEstimates = Option.when(o.isEnabled(Optimization.DistributedFilteredBroadcast))(o),
+    sharedStages = o.isEnabled(Optimization.DistributedSharedStages)
   )
 
 /**
@@ -108,10 +111,12 @@ object CutOptions:
   *     graph operators, and other joins gather their input into one task; with `partialLimits`, a
   *     limit and a top-N also run in the producer tasks first.
   *
-  * Shared CTEs are read as their bodies, inlined per reader; with `columnPruning`, the inlined plan
-  * is pruned again ([[PruneColumns]], union inputs and join outputs narrowed), so each exchange
-  * carries only the columns its consumer reads. A stage's leaves are scans, which a task reads a
-  * slice of, VALUES, which task 0 reads, and [[ExchangeInput]]s.
+  * A shared CTE (or grouping-set partials) read more than once, whose body does more than scan, is
+  * one stage that every reader reads, with `sharedStages`; other shared CTEs are read as their
+  * bodies, inlined per reader; with `columnPruning`, the plan and each shared body are pruned again
+  * ([[PruneColumns]]), so each exchange carries only the columns its consumer reads. A stage's
+  * leaves are scans, which a task reads a slice of, VALUES, which task 0 reads, and
+  * [[ExchangeInput]]s; a stage reads each producer stage once.
   */
 class StageCutter(options: CutOptions):
   // Where the rows of a fragment are, which decides how a stage reads it
@@ -126,21 +131,38 @@ class StageCutter(options: CutOptions):
   private val stages = mutable.ArrayBuffer.empty[QueryStage]
   private var nextId = 0
 
+  // The stage of each shared CTE computed once, and the reads of it whose exchange may read that
+  // stage directly (by identity: readers of one CTE are equal plans)
+  private val sharedStages = java.util.IdentityHashMap[SharedCTE, SharedStage]()
+  // A shared read: its stage, and the stage's column of each of its columns
+  private val sharedReads = java.util.IdentityHashMap[RuntimePlan, (SharedStage, IndexedSeq[Int])]()
+  // The positions of each computed-once CTE's output that its readers read, while `recording`
+  private val sharedNeeds = java.util.IdentityHashMap[SharedCTE, mutable.BitSet]()
+  private var recording   = true
+  private var cteReads    = Map.empty[SharedCTE, Int]
+
+  /**
+    * The stage of a shared CTE: hashed by `keys` (positions) when its rows are spread over tasks,
+    * gathered otherwise. Keys are all columns until a reader hashes by others: the first such
+    * reader reads the stage directly, and fixes them
+    */
+  private class SharedStage(
+      val id: Int,
+      val hashed: Boolean,
+      val positions: IndexedSeq[Int],
+      var keysFixed: Boolean = false
+  )
+
   /** The stages of `plan` */
   def cut(plan: RuntimePlan): StagePlan =
-    val inlined =
-      val p = inlineCTEs(plan)
-      if options.columnPruning then
-        PruneColumns.prune(
-          p,
-          p.output.map(_.id).toSet,
-          OptimizerContext(OptimizerOptions()),
-          narrow = true
-        )
-      else
-        p
-    nextId = maxColumnId(inlined) + 1
-    val (fragment, dist) = cutNode(inlined)
+    if options.sharedStages then
+      cteReads = countCTEReads(plan)
+    nextId = maxColumnId(plan) + 1
+    val prepared = prepare(plan)
+    // Every reader's columns are known before a shared body is cut: readers in bodies too
+    cteReads.keys.filter(computedOnce).foreach(c => prepare(c.body))
+    recording = false
+    val (fragment, dist) = cutNode(prepared)
     close(fragment, dist, ExchangePartitioning.Gather)
     StagePlan(stages.toIndexedSeq)
 
@@ -155,9 +177,10 @@ class StageCutter(options: CutOptions):
         (s, Dist.Spread)
       case v: Values =>
         (v, Dist.Task0)
-      case CTERef(cte, _) =>
-        // Inlined by cut()
-        throw StatusCode.UNEXPECTED_STATE.newException(s"A shared CTE read is left: ${cte.name}")
+      case r: CTERef if computedOnce(r.cte) =>
+        readShared(r)
+      case r: CTERef =>
+        cutNode(inlineCTE(r))
       case f: Filter =>
         val (c, d) = cutNode(f.child)
         (f.copy(child = c), d)
@@ -301,10 +324,12 @@ class StageCutter(options: CutOptions):
       // Each left row meets every right row in the task that reads it
       (j.copy(left = l, right = broadcast(r, rd)), ld)
     else if keyed && sameTypes(j.leftKeys, j.rightKeys) then
-      val left  = hash(l, ld, j.leftKeys)
-      val right = hash(r, rd, j.rightKeys)
-      if options.adaptiveBroadcast && perLeftRow(j.kind) && ld != Dist.Single &&
-        rows <= options.adaptiveBroadcastRows
+      val left   = hash(l, ld, j.leftKeys)
+      val before = stages.size
+      val right  = hash(r, rd, j.rightKeys)
+      // A shared stage read directly is no candidate: its other readers read it as written
+      if options.adaptiveBroadcast && stages.size > before && perLeftRow(j.kind) &&
+        ld != Dist.Single && rows <= options.adaptiveBroadcastRows
       then
         stages(stages.size - 1) = stages.last.copy(broadcastCandidate = true)
       (j.copy(left = left, right = right), Dist.Spread)
@@ -481,6 +506,16 @@ class StageCutter(options: CutOptions):
       mode: ExchangeMode,
       keys: IndexedSeq[BExpr],
       partitioning: IndexedSeq[Int] => ExchangePartitioning
+  ): RuntimePlan = Option(sharedReads.get(c))
+    .flatMap((s, positions) => directRead(s, positions, c, mode, keys))
+    .getOrElse(exchangeStage(c, d, mode, keys, partitioning))
+
+  private def exchangeStage(
+      c: RuntimePlan,
+      d: Dist,
+      mode: ExchangeMode,
+      keys: IndexedSeq[BExpr],
+      partitioning: IndexedSeq[Int] => ExchangePartitioning
   ): RuntimePlan =
     val out      = c.output
     val position = out.map(_.id).zipWithIndex.toMap
@@ -504,7 +539,8 @@ class StageCutter(options: CutOptions):
     else
       Project(input, refs(out), out)
 
-  private def close(fragment: RuntimePlan, d: Dist, output: ExchangePartitioning): QueryStage =
+  private def close(plan: RuntimePlan, d: Dist, output: ExchangePartitioning): QueryStage =
+    val fragment                     = readEachOnce(plan)
     val inputs                       = mutable.ArrayBuffer.empty[StageInput]
     var spread                       = false
     def leaves(p: RuntimePlan): Unit =
@@ -534,18 +570,216 @@ class StageCutter(options: CutOptions):
     stages += stage
     stage
 
-  /** Every read of a shared CTE replaced with the CTE's body, as each reader computes it again */
-  private def inlineCTEs(p: RuntimePlan): RuntimePlan =
+  end close
+
+  /**
+    * `p` with the shared CTEs that aren't computed once inlined, pruned to the `needed` columns of
+    * its output with `columnPruning` (union inputs and join outputs narrowed)
+    */
+  private def prepare(p: RuntimePlan, needed: Option[Set[ColumnId]] = None): RuntimePlan =
+    def inlineAll(x: RuntimePlan): RuntimePlan =
+      x match
+        case r: CTERef if !computedOnce(r.cte) =>
+          inlineAll(inlineCTE(r))
+        case r: CTERef =>
+          r
+        case other =>
+          other.withChildren(other.children.map(inlineAll))
+    val inlined = inlineAll(p)
+    if options.columnPruning then
+      PruneColumns.prune(
+        inlined,
+        needed.getOrElse(inlined.output.map(_.id).toSet),
+        OptimizerContext(OptimizerOptions()),
+        narrow = true,
+        onCTE = record
+      )
+    else
+      inlined
+
+  // Record that reader `r` reads its `needed` columns (at least one, which carries the row count)
+  private def record(r: CTERef, needed: Set[ColumnId]): Unit =
+    if recording then
+      val positions = r.columns.indices.filter(i => needed.contains(r.columns(i).id))
+      val set       = sharedNeeds.computeIfAbsent(r.cte, _ => mutable.BitSet())
+      set ++= (
+        if positions.isEmpty then
+          Seq(0)
+        else
+          positions
+      )
+
+  /** A read of a shared CTE as the CTE's body, which this reader computes again */
+  private def inlineCTE(r: CTERef): RuntimePlan =
+    // A reader reads the first columns of the body: the body may carry more (CTEJoinKeys)
+    Project(r.cte.body, r.columns.indices.map(i => BExpr.ref(r.cte.body.output(i))), r.columns)
+
+  // How many times each shared CTE is read, in the plan and in the bodies of CTEs it reads
+  private def countCTEReads(plan: RuntimePlan): Map[SharedCTE, Int] =
+    val counts                     = java.util.IdentityHashMap[SharedCTE, Int]()
+    def walk(p: RuntimePlan): Unit =
+      p match
+        case CTERef(cte, _) =>
+          val n = counts.getOrDefault(cte, 0)
+          counts.put(cte, n + 1)
+          if n == 0 then
+            walk(cte.body)
+        case other =>
+          other.children.foreach(walk)
+    walk(plan)
+    import scala.jdk.CollectionConverters.*
+    counts.asScala.toMap
+
+  /**
+    * Whether a shared CTE is one stage that its readers read: when several read it and its body
+    * does more than read scans, which costs less to repeat than to exchange
+    */
+  private def computedOnce(cte: SharedCTE): Boolean =
+    def onlyScans(p: RuntimePlan): Boolean =
+      p match
+        case _: Scan | _: Values | _: Filter | _: Project | _: Unnest =>
+          p.children.forall(onlyScans)
+        case _ =>
+          false
+    options.sharedStages && cteReads.getOrElse(cte, 0) > 1 && !onlyScans(cte.body)
+
+  // A read of `r.cte`'s stage, cut once: hashed reads spread over tasks, gathered ones in task 0
+  private def readShared(r: CTERef): (RuntimePlan, Dist) =
+    val s = Option(sharedStages.get(r.cte)).getOrElse {
+      val body      = r.cte.body
+      val positions = Option(sharedNeeds.get(r.cte))
+        .map(_.toIndexedSeq)
+        .getOrElse(body.output.indices)
+      val wanted   = positions.map(body.output(_))
+      val pruned   = prepare(body, Some(wanted.map(_.id).toSet))
+      val narrowed =
+        if pruned.output.map(_.id) == wanted.map(_.id) then
+          pruned
+        else
+          Project(pruned, wanted.map(BExpr.ref), wanted)
+      val (fragment, d) = cutNode(narrowed)
+      val hashed        = d == Dist.Spread
+      val out           =
+        if hashed then
+          ExchangePartitioning.Hash(fragment.output.indices, options.hashBuckets)
+        else
+          ExchangePartitioning.Gather
+      val stage = SharedStage(close(fragment, d, out).id, hashed, positions)
+      sharedStages.put(r.cte, stage)
+      stage
+    }
+    val mode =
+      if s.hashed then
+        ExchangeMode.Hash
+      else
+        ExchangeMode.Gather
+    // The reader's columns that a reader reads: the others are read by no node above it
+    val kept      = r.columns.indices.filter(s.positions.contains)
+    val positions = kept.map(s.positions.indexOf)
+    val read      = sharedInput(s, mode, kept.map(r.columns), positions)
+    sharedReads.put(read, (s, positions))
+    (
+      read,
+      if s.hashed then
+        Dist.Spread
+      else
+        Dist.Task0
+    )
+
+  end readShared
+
+  // The rows of shared stage `s` read by `mode`, as `columns`: its columns at `positions`
+  private def sharedInput(
+      s: SharedStage,
+      mode: ExchangeMode,
+      columns: IndexedSeq[Column],
+      positions: IndexedSeq[Int]
+  ) =
+    val types = stages(s.id).plan.output.map(_.ptype)
+    val cols  = types.indices.map(i => newColumn(s"c${i}", types(i)))
+    Project(Scan(ExchangeInput(s.id, mode, types), cols), refs(positions.map(cols)), columns)
+
+  /**
+    * Read shared stage `s` by `mode` in place of an exchange of `c`, its read, if the stage is
+    * written as `mode` needs: a broadcast or gather reads every bucket, and a hash read needs the
+    * stage hashed by its keys, which the first such read fixes
+    */
+  private def directRead(
+      s: SharedStage,
+      positions: IndexedSeq[Int],
+      c: RuntimePlan,
+      mode: ExchangeMode,
+      keys: IndexedSeq[BExpr]
+  ): Option[RuntimePlan] =
+    mode match
+      case ExchangeMode.Broadcast | ExchangeMode.Gather =>
+        Some(sharedInput(s, mode, c.output, positions))
+      case ExchangeMode.Hash if s.hashed =>
+        val position = c.output.map(_.id).zipWithIndex.toMap
+        val keyPos   = keys.collect {
+          case BExpr(r: ColRef) if position.contains(ColumnId(r.index)) =>
+            positions(position(ColumnId(r.index)))
+        }
+        val stage  = stages(s.id)
+        val hashed = ExchangePartitioning.Hash(keyPos, options.hashBuckets)
+        if keyPos.size != keys.size || keyPos.isEmpty || s.keysFixed && stage.output != hashed then
+          None
+        else
+          s.keysFixed = true
+          stages(s.id) = stage.copy(output = hashed)
+          Some(sharedInput(s, mode, c.output, positions))
+      case _ =>
+        None
+
+  /**
+    * `p` reading each producer stage once: a second read of a stage reads a copy of it, written as
+    * the stage is, so that each consumer task of a stage reads a producer's bucket once
+    */
+  private def readEachOnce(p: RuntimePlan): RuntimePlan =
+    val seen                              = mutable.Set.empty[Int]
+    def walk(x: RuntimePlan): RuntimePlan =
+      x match
+        case s @ Scan(e: ExchangeInput, cols, _, _) =>
+          if seen.add(e.stage) then
+            s
+          else
+            s.copy(source = ExchangeInput(copyOf(e.stage), e.mode, cols.map(_.ptype)))
+        case other if other.children.isEmpty =>
+          other
+        case other =>
+          other.withChildren(other.children.map(walk))
+    val reads = exchangeReads(p)
+    if reads.distinct.size == reads.size then
+      p
+    else
+      walk(p)
+
+  private def exchangeReads(p: RuntimePlan): Seq[Int] =
     p match
-      case CTERef(cte, columns) =>
-        val body = inlineCTEs(cte.body)
-        // A reader reads the first columns of the body: the body may carry more (CTEJoinKeys)
-        Project(body, columns.indices.map(i => BExpr.ref(body.output(i))), columns)
+      case Scan(e: ExchangeInput, _, _, _) =>
+        Seq(e.stage)
       case other =>
-        other.withChildren(other.children.map(inlineCTEs))
+        other.children.flatMap(exchangeReads)
+
+  // A stage that passes stage `id`'s rows on, written the same way
+  private def copyOf(id: Int): Int =
+    val s     = stages(id)
+    val types = s.plan.output.map(_.ptype)
+    val cols  = types.indices.map(i => newColumn(s"c${i}", types(i)))
+    s.output match
+      case h: ExchangePartitioning.Hash =>
+        close(Scan(ExchangeInput(id, ExchangeMode.Hash, types), cols), Dist.Spread, h).id
+      case other =>
+        close(Scan(ExchangeInput(id, ExchangeMode.Gather, types), cols), Dist.Task0, other).id
 
   private def maxColumnId(p: RuntimePlan): Int =
-    (p.output.map(_.id.value) ++ p.children.map(maxColumnId)).maxOption.getOrElse(0)
+    val inBodies =
+      p match
+        case CTERef(cte, _) =>
+          Seq(maxColumnId(cte.body))
+        case _ =>
+          Seq.empty
+    (p.output.map(_.id.value) ++ p.children.map(maxColumnId) ++ inBodies).maxOption.getOrElse(0)
 
 end StageCutter
 

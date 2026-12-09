@@ -39,13 +39,15 @@ object PruneColumns extends Pass:
 
   /**
     * The plan with only the columns needed to output `needed`: its output is the output of `p`
-    * without some columns not in `needed`, in the same order
+    * without some columns not in `needed`, in the same order. `onCTE` is told the columns needed of
+    * each shared CTE read, which is kept as it is
     */
   def prune(
       p: RuntimePlan,
       needed: Set[ColumnId],
       ctx: OptimizerContext,
-      narrow: Boolean = false
+      narrow: Boolean = false,
+      onCTE: (CTERef, Set[ColumnId]) => Unit = (_, _) => ()
   ): RuntimePlan =
     p match
       case s @ Scan(_, columns, _, _) =>
@@ -61,29 +63,32 @@ object PruneColumns extends Pass:
             else
               keep
           )
-      case Values(_, _) | CTERef(_, _) =>
+      case r: CTERef =>
+        onCTE(r, needed)
+        p
+      case Values(_, _) =>
         p
       case Filter(child, cond, _) =>
-        p.withChildren(Seq(prune(child, needed ++ cond.refs, ctx, narrow)))
+        p.withChildren(Seq(prune(child, needed ++ cond.refs, ctx, narrow, onCTE)))
       case Project(child, exprs, columns) =>
         val keep = columns.indices.filter(i => needed.contains(columns(i).id))
-        val c    = prune(child, keep.flatMap(i => exprs(i).refs).toSet, ctx, narrow)
+        val c    = prune(child, keep.flatMap(i => exprs(i).refs).toSet, ctx, narrow, onCTE)
         if keep.size == columns.size then
           p.withChildren(Seq(c))
         else
           ctx.fired(name)
           Project(c, keep.map(exprs), keep.map(columns))
       case Sort(child, keys, _) =>
-        p.withChildren(Seq(prune(child, needed ++ keys.flatMap(_.expr.refs), ctx, narrow)))
+        p.withChildren(Seq(prune(child, needed ++ keys.flatMap(_.expr.refs), ctx, narrow, onCTE)))
       case Limit(child, _, _) =>
-        p.withChildren(Seq(prune(child, needed, ctx, narrow)))
+        p.withChildren(Seq(prune(child, needed, ctx, narrow, onCTE)))
       case Sample(child, _) =>
-        p.withChildren(Seq(prune(child, needed, ctx, narrow)))
+        p.withChildren(Seq(prune(child, needed, ctx, narrow, onCTE)))
       case Reach(child, src, dst, _, _, _, _) =>
-        p.withChildren(Seq(prune(child, (src.refs ++ dst.refs).toSet, ctx, narrow)))
+        p.withChildren(Seq(prune(child, (src.refs ++ dst.refs).toSet, ctx, narrow, onCTE)))
       case Components(child, src, dst, _, _, _) =>
         // The output is new columns: the input needs only the endpoints
-        p.withChildren(Seq(prune(child, (src.refs ++ dst.refs).toSet, ctx, narrow)))
+        p.withChildren(Seq(prune(child, (src.refs ++ dst.refs).toSet, ctx, narrow, onCTE)))
       case Aggregate(child, keys, calls, columns) =>
         // An any_value nobody needs is dropped (`dependent_group_keys` adds them for the group
         // keys it no longer groups by): its rows are counted by the other calls and keys
@@ -98,7 +103,7 @@ object PruneColumns extends Pass:
           else
             calls.indices
         val reads = (keys ++ keep.flatMap(calls(_).exprs)).flatMap(_.refs).toSet
-        val c     = prune(child, reads, ctx, narrow)
+        val c     = prune(child, reads, ctx, narrow, onCTE)
         if keep.size == calls.size then
           p.withChildren(Seq(c))
         else
@@ -107,7 +112,7 @@ object PruneColumns extends Pass:
       case Join(left, right, _, lk, rk, residual, _) =>
         val reads = needed ++ (lk ++ rk ++ residual).flatMap(_.refs)
         val j     = p.withChildren(
-          Seq(prune(left, reads, ctx, narrow), prune(right, reads, ctx, narrow))
+          Seq(prune(left, reads, ctx, narrow, onCTE), prune(right, reads, ctx, narrow, onCTE))
         )
         if narrow then
           onlyNeeded(j, needed, ctx)
@@ -116,7 +121,7 @@ object PruneColumns extends Pass:
       case AsOfJoin(left, right, _, lk, rk, lv, rv, _) =>
         val reads = needed ++ (lk ++ rk :+ lv :+ rv).flatMap(_.refs)
         val j     = p.withChildren(
-          Seq(prune(left, reads, ctx, narrow), prune(right, reads, ctx, narrow))
+          Seq(prune(left, reads, ctx, narrow, onCTE), prune(right, reads, ctx, narrow, onCTE))
         )
         if narrow then
           onlyNeeded(j, needed, ctx)
@@ -124,15 +129,15 @@ object PruneColumns extends Pass:
           j
       case InnerJoins(inputs, conds) =>
         val reads = needed ++ conds.flatMap(_.cond.refs)
-        p.withChildren(inputs.map(prune(_, reads, ctx, narrow)))
+        p.withChildren(inputs.map(prune(_, reads, ctx, narrow, onCTE)))
       case Window(child, calls, _) =>
         // Every call is kept, as ColumnPruner does
         p.withChildren(
-          Seq(prune(child, needed ++ calls.flatMap(_.exprs).flatMap(_.refs), ctx, narrow))
+          Seq(prune(child, needed ++ calls.flatMap(_.exprs).flatMap(_.refs), ctx, narrow, onCTE))
         )
       case Unnest(child, lists, _, _, _) =>
         // Every list is kept: dropping one changes the rows
-        p.withChildren(Seq(prune(child, needed ++ lists.flatMap(_.refs), ctx, narrow)))
+        p.withChildren(Seq(prune(child, needed ++ lists.flatMap(_.refs), ctx, narrow, onCTE)))
       case Union(inputs, columns) if narrow =>
         // Column i of every input is output column i: inputs keep the positions needed above
         val keep =
@@ -143,7 +148,7 @@ object PruneColumns extends Pass:
               k
         val narrowed = inputs.map { in =>
           val out = keep.map(in.output(_))
-          val c   = prune(in, out.map(_.id).toSet, ctx, narrow)
+          val c   = prune(in, out.map(_.id).toSet, ctx, narrow, onCTE)
           if c.output == out then
             c
           else
@@ -155,7 +160,7 @@ object PruneColumns extends Pass:
       case Union(_, _) | SetOp(_, _, _, _, _) | Distinct(_) =>
         // Set operations read whole rows of their inputs: the physical pruning narrows union
         // inputs by position after lowering
-        p.withChildren(p.children.map(c => prune(c, c.output.map(_.id).toSet, ctx, narrow)))
+        p.withChildren(p.children.map(c => prune(c, c.output.map(_.id).toSet, ctx, narrow, onCTE)))
 
   // `p` with only its `needed` columns (at least one, which carries the row count)
   private def onlyNeeded(p: RuntimePlan, needed: Set[ColumnId], ctx: OptimizerContext) =

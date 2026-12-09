@@ -30,7 +30,7 @@ enum ExchangeMode:
     */
   case Broadcast
 
-  /** Every row to consumer task 0; the other tasks read none */
+  /** Every row to consumer task 0, from every bucket; the other tasks read none */
   case Gather
 
   /** The buckets that task `task` of `tasks` reads from a producer of `buckets` buckets */
@@ -42,7 +42,7 @@ enum ExchangeMode:
         0 until buckets
       case Gather =>
         if task == 0 then
-          IndexedSeq(0)
+          0 until buckets
         else
           IndexedSeq.empty
 

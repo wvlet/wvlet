@@ -196,4 +196,46 @@ class StageCutterTest extends UniTest:
     (total.map(_._1).sum < total.map(_._2).sum) shouldBe true
   }
 
+  private def scans(p: StagePlan, table: String): Int = nodes(p).count {
+    case s: RuntimePlan.Scan =>
+      s.source.name.contains(table)
+    case _ =>
+      false
+  }
+
+  test("should compute a shared CTE once with distributed_shared_stages") {
+    val plan = sqlPlan(
+      """with r as (select n_regionkey as k, count(*) as c from nation group by n_regionkey)
+        |select a.k, b.c from r a join r b on a.k = b.k""".stripMargin
+    )
+    val stages = StageCutter(CutOptions().withSharedStages(true).withBroadcastJoins(false)).cut(
+      plan
+    )
+    debug(stages.explain)
+    nodes(stages).count(_.isInstanceOf[RuntimePlan.CTERef]) shouldBe 0
+    nodes(stages).count(_.isInstanceOf[RuntimePlan.Aggregate]) shouldBe 2
+    scans(stages, "nation") shouldBe 1
+    // The join reads the CTE's stage hashed by the join key, and a copy of it for its other side
+    val shared = stages.stages.find(s => stages.consumersOf(s.id).size == 2)
+    shared.nonEmpty shouldBe true
+    shared.get.output shouldBe ExchangePartitioning.Hash(IndexedSeq(0), 16)
+    stages.stages.foreach(s => s.inputs.map(_.stage).distinct.size shouldBe s.inputs.size)
+    stages.stages.foreach(s => s.inputs.foreach(i => (i.stage < s.id) shouldBe true))
+  }
+
+  test("should compute grouping-set partials once with distributed_shared_stages") {
+    val plan = sqlPlan("""select l_returnflag, l_linestatus, sum(l_quantity) as q from lineitem
+        |group by rollup(l_returnflag, l_linestatus)""".stripMargin)
+    val one = StageCutter(CutOptions().withSharedStages(true)).cut(plan)
+    val per = StageCutter(CutOptions()).cut(plan)
+    debug(one.explain)
+    scans(one, "lineitem") shouldBe 1
+    (scans(per, "lineitem") > 1) shouldBe true
+    // The toggle's default is on
+    CutOptions.of(OptimizerOptions()).sharedStages shouldBe true
+    CutOptions
+      .of(OptimizerOptions().withDisabled(Optimization.DistributedSharedStages))
+      .sharedStages shouldBe false
+  }
+
 end StageCutterTest
