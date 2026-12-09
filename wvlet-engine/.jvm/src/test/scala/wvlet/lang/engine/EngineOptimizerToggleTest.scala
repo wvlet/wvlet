@@ -313,6 +313,8 @@ class EngineOptimizerToggleTest extends UniTest:
     // LocalClusterBucketJoinTest checks the rows with it on and off
     Optimization.DistributedBucketJoin ->
       "Only a distributed query's coordinator reads it, not the local plan",
+    Optimization.DistributedBucketJoinChains ->
+      "Only a distributed query's coordinator reads it, not the local plan",
     // EngineSharedScansTest checks that TPC-H q22's subquery reads the shared customer scan
     Optimization.MatchCopiedSubqueryScans ->
       "Changes which scan a plan-time subquery reads, which the root plan doesn't show",
