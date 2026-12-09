@@ -157,6 +157,63 @@ class ExchangeBufferTest extends UniTest:
     }
   }
 
+  test("should copy deferred columns, NULLs, and vectors of mixed classes into pages") {
+    val dec    = PType.Decimal(10, 2)
+    val wide   = Schema(IndexedSeq(Field("k", PType.Int64), Field("v", PType.Str), Field("d", dec)))
+    val part   = ExchangePartitioning.Hash(IndexedSeq(0), 2)
+    val expect = ArrayBuffer.empty[Seq[Any]]
+    def input(from: Int, n: Int, boxed: Boolean): Batch =
+      val keys  = Array.tabulate(n)(i => (from + i).toLong)
+      val nulls = Array.tabulate(n)(i => (from + i) % 7 == 0)
+      val strs  =
+        Array.tabulate(n)(i =>
+          if nulls(i) then
+            null
+          else
+            s"s${from + i}"
+        )
+      val d: Vec =
+        if boxed then
+          ObjVec(
+            dec,
+            Array.tabulate[AnyRef](n)(i =>
+              if nulls(i) then
+                null
+              else
+                java.math.BigDecimal.valueOf(from + i, 2)
+            ),
+            nulls
+          )
+        else
+          LongVec(dec, keys, nulls)
+      Batch(Array(LongVec(PType.Int64, keys, null), StrVec(strs, nulls), d), n)
+    val buf  = buffer(buckets = 2)
+    val sink = ExchangeSink(wide, part, buf, pageRows = 64)
+    (0 until 12).foreach { i =>
+      val b = input(i * 30, 30, boxed = i % 3 == 2)
+      // Every other batch arrives with deferred columns, reversed
+      val in =
+        if i % 2 == 0 then
+          b
+        else
+          b.take(Array.tabulate(30)(29 - _), 30)
+      (0 until in.size).foreach(r => expect += in.row(r).toSeq)
+      sink.add(in)
+    }
+    sink.finish()
+    val got = (0 until 2).flatMap { p =>
+      pagesOf(buf.fetch("c", p, 0L, Long.MaxValue))
+        .pages
+        .flatMap { pg =>
+          val b = pg.batch(wide)
+          (0 until b.size).map(r => b.row(r).toSeq)
+        }
+    }
+    def norm(rows: Seq[Seq[Any]]): Seq[String] =
+      rows.map(_.map(String.valueOf).mkString(",")).sorted
+    norm(got) shouldBe norm(expect.toSeq)
+  }
+
   test("should serve pages from a token up to a byte limit, and say when the producer finished") {
     val buf = buffer()
     (0 until 5).foreach(i => buf.add(0, batch(Seq(i.toLong))))

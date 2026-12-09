@@ -13,11 +13,26 @@
  */
 package wvlet.lang.engine.distributed
 
+/** CRC32C (Castagnoli) of byte ranges: one implementation per platform */
+trait Crc32cCompat:
+  /** The CRC32C of `len` bytes of `b` from `off` */
+  def of(b: Array[Byte], off: Int, len: Int): Int
+
+  /** The CRC32C of `len1` bytes of `b` from `off1` followed by `len2` bytes from `off2` */
+  def of(b: Array[Byte], off1: Int, len1: Int, off2: Int, len2: Int): Int
+
 /**
-  * CRC32C (Castagnoli), the checksum of exchange pages, in plain Scala so that every platform
-  * computes it. Eight bytes per step with eight tables (slicing-by-8)
+  * CRC32C, the checksum of exchange pages and spool indexes: hardware-assisted
+  * `java.util.zip.CRC32C` on the JVM, [[Crc32cScala]] elsewhere. Both compute the same values
   */
-object Crc32c:
+object Crc32c extends Crc32cCompatImpl:
+  /** The CRC32C of all bytes of `b` */
+  def of(b: Array[Byte]): Int = of(b, 0, b.length)
+
+/**
+  * CRC32C in plain Scala, for every platform. Eight bytes per step with eight tables (slicing-by-8)
+  */
+object Crc32cScala extends Crc32cCompat:
   private val Poly = 0x82f63b78
 
   private val tables: Array[Array[Int]] =
@@ -44,14 +59,14 @@ object Crc32c:
       i += 1
     t
 
-  /** The CRC32C of `len` bytes of `b` from `off` */
-  def of(b: Array[Byte], off: Int = 0, len: Int = -1): Int =
-    val n =
-      if len < 0 then
-        b.length - off
-      else
-        len
-    update(0, b, off, n)
+  def of(b: Array[Byte], off: Int, len: Int): Int = update(0, b, off, len)
+
+  def of(b: Array[Byte], off1: Int, len1: Int, off2: Int, len2: Int): Int = update(
+    update(0, b, off1, len1),
+    b,
+    off2,
+    len2
+  )
 
   /** `crc` (of earlier bytes) extended over `len` bytes of `b` from `off` */
   def update(crc: Int, b: Array[Byte], off: Int, len: Int): Int =
@@ -80,4 +95,4 @@ object Crc32c:
       i += 1
     ~c
 
-end Crc32c
+end Crc32cScala

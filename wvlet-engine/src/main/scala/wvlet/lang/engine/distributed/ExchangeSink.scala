@@ -15,15 +15,15 @@ package wvlet.lang.engine.distributed
 
 import wvlet.lang.engine.vector.*
 
-import scala.collection.mutable.ArrayBuffer
-
 /**
   * The output end of a producer task: routes each batch's rows to buckets by `partitioning` and
   * cuts each bucket's rows into pages of exactly `pageRows` rows (the last page of a bucket may
   * have fewer) in `buffer`.
   *
   * Page cuts depend only on the rows and their order, not on input batch sizes, so a replayable
-  * task's attempts make the same pages (`design/distributed.md`, Determinism). Used by one thread
+  * task's attempts make the same pages (`design/distributed.md`, Determinism). Each row is copied
+  * once into its bucket's page arrays ([[BucketRows]]) and once into the page's bytes. Used by one
+  * thread
   */
 final class ExchangeSink(
     schema: Schema,
@@ -36,55 +36,42 @@ final class ExchangeSink(
     s"A buffer of ${buffer.buckets} buckets for ${partitioning.buckets}"
   )
 
-  private val router      = partitioning.router(schema)
-  private val pending     = Array.fill(partitioning.buckets)(ArrayBuffer.empty[Batch])
-  private val pendingRows = new Array[Int](partitioning.buckets)
+  private val router = partitioning.router(schema)
+  // Each bucket's rows until they fill a page, created on the bucket's first row
+  private val pending = new Array[BucketRows](partitioning.buckets)
 
   /** Route the rows of `b` */
   def add(b: Batch): Unit =
-    val c = b.compact()
-    if c.size > 0 then
-      val idx = router.route(c)
+    if b.size > 0 then
+      val idx = router.route(b)
       var p   = 0
       while p < idx.length do
         val rows = idx(p)
         if rows != null && rows.length > 0 then
-          val piece =
-            if rows.length == c.size then
-              c
-            else
-              c.gather(rows, rows.length)
-          pending(p) += piece
-          pendingRows(p) += rows.length
-          if pendingRows(p) >= pageRows then
-            emitFull(p)
+          var bucket = pending(p)
+          if bucket == null then
+            bucket = BucketRows(schema, pageRows)
+            pending(p) = bucket
+          var from = 0
+          while from < rows.length do
+            val until = math.min(rows.length, from + bucket.room)
+            bucket.append(b, rows, from, until)
+            from = until
+            if bucket.room == 0 then
+              emit(p, bucket)
         p += 1
 
-  // Every full page of the bucket's rows; the rest stays pending
-  private def emitFull(p: Int): Unit =
-    val all  = Batch.concat(schema, pending(p).toSeq)
-    var from = 0
-    while all.size - from >= pageRows do
-      buffer.add(p, all.slice(from, from + pageRows))
-      from += pageRows
-    pending(p).clear()
-    val rest = all.size - from
-    // A copy, so the pending rows don't hold the whole concatenation
-    if rest > 0 then
-      pending(p) += all.gather(Array.tabulate(rest)(from + _), rest)
-    pendingRows(p) = all.size - from
-
-  private def emit(p: Int): Unit =
-    buffer.add(p, Batch.concat(schema, pending(p).toSeq))
-    pending(p).clear()
-    pendingRows(p) = 0
+  // The page is encoded by `add` before the bucket's arrays are reused
+  private def emit(p: Int, bucket: BucketRows): Unit =
+    buffer.add(p, bucket.page())
+    bucket.clear()
 
   /** Write each bucket's remaining rows as its last page, and finish the buffer */
   def finish(): Unit =
     var p = 0
     while p < pending.length do
-      if pendingRows(p) > 0 then
-        emit(p)
+      if pending(p) != null && pending(p).size > 0 then
+        emit(p, pending(p))
       p += 1
     buffer.finish()
 
