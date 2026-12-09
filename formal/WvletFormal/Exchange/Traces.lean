@@ -10,8 +10,12 @@ test can replay them. Pages carry their seq as content (deterministic output).
   response, and the whole state (attempts, the consumer's token and pages, marker, failure).
 - `replans`: pseudo-random reads, moves, splits, and re-plans of a stage over 4 buckets from 2
   producer tasks and 3 consumers, with whether each was accepted and the state after it.
+- `recoveries`: coordinator crashes and restarts, decisions, attempts (zombies included), writes,
+  commits, losses, sweeps, and the final read of a durable query (`Recovery`), plus the scripted
+  runs of `Recovery.Necessity`, with whether each event was accepted and the state after it.
 -/
 import WvletFormal.Exchange.Necessity
+import WvletFormal.Exchange.Recovery
 import WvletFormal.Exchange.Replan
 
 namespace Wvlet.Exchange.Traces
@@ -163,11 +167,99 @@ def replanTrace (seed : Nat) : String :=
 
 def replans : List String := (List.range 40).map fun i => replanTrace (i * 104729 + 3)
 
+/-! ## Recovery walks -/
+
+namespace Rec
+
+open Recovery
+
+def eventJson : Recovery.Event → String
+  | .boot => jobj [("event", jstr "boot")]
+  | .crash => jobj [("event", jstr "crash")]
+  | .decide d => jobj [("event", jstr "decide"), ("decision", jnat d)]
+  | .start t => jobj [("event", jstr "start"), ("task", jnat t)]
+  | .write r => jobj [("event", jstr "write"), ("run", jnat r)]
+  | .commit r => jobj [("event", jstr "commit"), ("run", jnat r)]
+  | .lose r => jobj [("event", jstr "lose"), ("run", jnat r)]
+  | .sweep => jobj [("event", jstr "sweep")]
+  | .finish => jobj [("event", jstr "finish")]
+
+def optNats : Option (List Nat) → String
+  | some l => jnats l
+  | none => "null"
+
+def optNat : Option Nat → String
+  | some n => jnat n
+  | none => "null"
+
+def runJson (r : Recovery.Run) : String :=
+  jobj [("task", jnat r.task), ("id", jnats [r.id.1, r.id.2]), ("decision", jnat r.decision),
+    ("alive", jbool r.alive), ("wrote", jbool r.wrote), ("out", optNats r.out)]
+
+def sysJson (s : Recovery.Sys) : String :=
+  jobj [("epochs", jnat s.epochs), ("decision", optNat s.decision),
+    ("markers", jarr (s.markers.map fun (t, i) => jnats [t, i.1, i.2])),
+    ("up", jbool s.up), ("epoch", jnat s.epoch), ("counter", jnat s.counter),
+    ("known", optNat s.known), ("runs", jarr (s.runs.map runJson)), ("result", optNats s.result)]
+
+def recTraceJson (name : String) (c : Recovery.Config) (events : List Recovery.Event) : String :=
+  let (_, steps) := events.foldl (init := (Recovery.Sys.init, ([] : List String))) fun (s, acc) e =>
+    let (ok, s') := e.apply c s
+    (s', acc ++ [jobj [("event", eventJson e), ("accepted", jbool ok), ("state", sysJson s')]])
+  jobj [("name", jstr name), ("tasks", jnat c.tasks), ("steps", jarr steps)]
+
+/-- Pick the next event from the state and a random number. -/
+def pick (c : Recovery.Config) (s : Recovery.Sys) (r : Nat) : Recovery.Event :=
+  let n := s.runs.length
+  let k := (r / 32) % (max n 1)
+  -- Mostly the first attempt that can write or commit, sometimes any
+  let idx (p : Recovery.Run → Bool) : Nat :=
+    if (r / 1024) % 3 = 0 then k else (s.runs.findIdx? p).getD k
+  let w := idx fun x => x.alive && !x.wrote
+  let m := idx fun x => x.alive && x.wrote && (s.marker x.task).isNone
+  if !s.up then (if r % 4 = 0 then .commit m else if r % 4 = 1 then .write w else .boot)
+  else
+    match r % 20 with
+    | 0 => .crash
+    | 1 | 2 => .decide ((r / 32) % 2)
+    | 3 | 4 | 5 | 6 => .start ((r / 32) % c.tasks)
+    | 7 | 8 | 9 | 10 => .write w
+    | 11 | 12 | 13 => .commit m
+    | 14 => .lose k
+    | 15 | 16 => .sweep
+    | _ => .finish
+
+def walk (c : Recovery.Config) (seed len : Nat) : List Recovery.Event :=
+  let rec go : Nat → Nat → Recovery.Sys → List Recovery.Event
+    | 0, _, _ => []
+    | k + 1, r, s =>
+      let r' := lcg r
+      let e := pick c s (r' / 65536)
+      e :: go k r' (e.step c s)
+  go len seed Recovery.Sys.init
+
+def walks : List String :=
+  (List.range 60).map fun i =>
+    let c : Recovery.Config := { tasks := 2 + i % 2 }
+    recTraceJson s!"recovery-walk-{i}" c (walk c (i * 6007 + 11) 44)
+
+def scripted : List String :=
+  let c := Recovery.Necessity.shipping
+  [ recTraceJson "recovery-redecide" c Recovery.Necessity.redecideRun,
+    recTraceJson "recovery-zombie" c Recovery.Necessity.zombieRun,
+    recTraceJson "recovery-sweep" c Recovery.Necessity.sweepRun,
+    recTraceJson "recovery-finish-sweep" c
+      [.boot, .decide 1, .start 0, .start 0, .write 0, .write 1, .commit 1, .commit 0, .start 1,
+        .write 2, .crash, .commit 2, .boot, .start 1, .write 3, .sweep, .finish, .sweep] ]
+
+end Rec
+
 def fixture : String :=
   "{\n" ++
   "  \"generatedBy\": \"formal: lake exe exchange-traces (do not edit by hand)\",\n" ++
   "  \"walks\": " ++ jarrayLines (scripted ++ walks) ++ ",\n" ++
-  "  \"replans\": " ++ jarrayLines replans ++ "\n" ++
+  "  \"replans\": " ++ jarrayLines replans ++ ",\n" ++
+  "  \"recoveries\": " ++ jarrayLines (Rec.scripted ++ Rec.walks) ++ "\n" ++
   "}\n"
 
 end Wvlet.Exchange.Traces
