@@ -71,7 +71,8 @@ class ClusterAccelerator(cluster: QueryCluster, modes: ModeOptions = ModeOptions
   )
 
   def accelerate(p: RuntimePlan, cpu: RuntimePlan => Operator): Option[Operator] =
-    val plan = cluster.prepare(p)
+    val prepared = cluster.prepare(p)
+    val plan     = decision(p).flatMap(_.durability).fold(prepared)(prepared.withDurability)
     Option.when(cluster.accepts(plan))(ClusterOp(cluster, plan, p.schema))
 
 end ClusterAccelerator

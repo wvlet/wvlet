@@ -19,7 +19,11 @@ import wvlet.lang.engine.EngineTPCHBench
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
+import wvlet.lang.lstore.MemoryObjectStore
+import wvlet.uni.cloud.storage.ObjectUri
 import wvlet.uni.test.UniTest
+
+import java.util.concurrent.ConcurrentHashMap
 
 /**
   * [[ModeSelector]] and [[ClusterAccelerator]]: which queries a cluster runs
@@ -170,6 +174,49 @@ class ClusterModeTest extends UniTest:
     )
     mode.durability shouldBe None
     mode.explain shouldContain "durability the cluster's (forced)"
+  }
+
+  test("should run each query at the durability chosen for it") {
+    val local   = rows(engine(), "q3")
+    val store   = MemoryObjectStore()
+    val root    = ObjectUri("bucket", "exchange")
+    val e       = engine()
+    val cluster = LocalCluster(
+      e,
+      ClusterOptions()
+        .withWorkers(2)
+        .withWorkerThreads(2)
+        .withExchangeStore(ExchangeStore(store, root).withSegmentBytes(4096))
+    )
+    try
+      val written = ConcurrentHashMap.newKeySet[String]()
+      store.afterWrite = (_, uri) => written.add(uri.key)
+      // Expected to finish well before durableMillis: none, at the cluster's durability
+      rows(e.withAccelerator(ClusterAccelerator(cluster, eager)), "q3") shouldBe local
+      written.isEmpty shouldBe true
+      // Expected to run past durableMillis: pages written behind and committed in the store
+      val durable = eager.withDurableMillis(0)
+      rows(e.withAccelerator(ClusterAccelerator(cluster, durable)), "q3") shouldBe local
+      written.isEmpty shouldBe false
+      // The query's objects go with it
+      store
+        .list(root.copy(key = "exchange/"), recursive = true)
+        .filterNot(_.isDirectory)
+        .isEmpty shouldBe true
+    finally
+      cluster.close()
+  }
+
+  test("should refuse a durable query on a cluster without an exchange store") {
+    val e       = engine()
+    val cluster = LocalCluster(e, ClusterOptions().withWorkers(2).withWorkerThreads(2))
+    try
+      val forced = ModeOptions.distributed.withDurability(ExchangeDurability.Durable)
+      intercept[wvlet.lang.api.WvletLangException] {
+        rows(e.withAccelerator(ClusterAccelerator(cluster, forced)), "q6")
+      }.getMessage shouldContain "exchange store"
+    finally
+      cluster.close()
   }
 
 end ClusterModeTest
