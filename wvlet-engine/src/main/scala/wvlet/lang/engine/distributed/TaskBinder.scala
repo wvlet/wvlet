@@ -46,7 +46,8 @@ object TaskBinder:
             slice.inputs(e.stage),
             slice.producers,
             ExchangeReader.DefaultFetchBytes,
-            slice.idle
+            slice.idle,
+            e.mergeKey
           )
         )
       case s: Scan =>

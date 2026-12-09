@@ -138,7 +138,7 @@ private[distributed] class FragmentReader(bytes: Array[Byte], locals: LocalObjec
       case 3 =>
         SourceDescriptor.Generated(str(), double(), str())
       case 4 =>
-        SourceDescriptor.Exchange(int(), str(), seq(str()), seq(ptype()))
+        SourceDescriptor.Exchange(int(), str(), seq(str()), seq(ptype()), int())
       case tag =>
         throw StatusCode.UNEXPECTED_STATE.newException(s"Unknown source descriptor tag ${tag}")
 

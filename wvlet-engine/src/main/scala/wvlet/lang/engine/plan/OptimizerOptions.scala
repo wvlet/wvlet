@@ -1087,6 +1087,22 @@ enum Optimization(val name: String):
     */
   case ParallelMergeJoin extends Optimization("parallel_merge_join")
 
+  /**
+    * With `ClusterOptions.mergeJoins`, a partitioned distributed join whose inputs are sorted
+    * sources and whose build is estimated at least `OptimizerOptions.mergeJoinMinBuildRows` rows
+    * runs as a merge join: each producer stream of the exchanges comes sorted by the key, and each
+    * consumer task reads its streams merged in key order
+    * ([[wvlet.lang.engine.distributed.ExchangeSource]]), so no task hashes its build
+    */
+  case DistributedMergeJoin extends Optimization("distributed_merge_join")
+
+  /**
+    * A partitioned distributed join whose build is estimated at least `CutOptions.sortMergeRows`
+    * rows runs as a merge join over unsorted inputs too: each producer task sorts its rows by the
+    * key (spilling sorted runs) before its exchange sink
+    */
+  case DistributedSortMergeJoin extends Optimization("distributed_sort_merge_join")
+
   // --- Physical: aggregation -------------------------------------------------------------------
 
   /**

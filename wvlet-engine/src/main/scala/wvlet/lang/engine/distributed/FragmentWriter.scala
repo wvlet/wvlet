@@ -149,11 +149,12 @@ private[distributed] class FragmentWriter(locals: LocalObjects):
         str(catalog)
         double(sf)
         str(table)
-      case SourceDescriptor.Exchange(stage, mode, names, types) =>
+      case SourceDescriptor.Exchange(stage, mode, names, types, mergeKey) =>
         int(stage)
         str(mode)
         seq(names)(str)
         seq(types)(ptype)
+        int(mergeKey)
 
   private def filter(f: ParquetFilter): Unit =
     f match

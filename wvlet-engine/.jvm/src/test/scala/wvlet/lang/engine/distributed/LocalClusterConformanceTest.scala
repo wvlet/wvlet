@@ -30,7 +30,9 @@ import wvlet.uni.test.UniTest
   * buckets to tasks of 64 KB; TPC-DS maps buckets above aggregations to tasks of 256 KB. Shared
   * CTEs are computed once, and probe stages read only their builds' keys. TPC-H also runs with both
   * re-planning toggles off, shared CTEs computed per reader, and no join filters. Both also run
-  * with `durable` exchanges in an in-memory object store, TPC-H stage by stage
+  * with `durable` exchanges in an in-memory object store, TPC-H stage by stage, and with every
+  * partitioned join on column keys merged over sorted exchanges (`distributed_sort_merge_join` from
+  * 0 rows), TPC-H on 2 tasks and TPC-DS on 4
   */
 class LocalClusterConformanceTest extends UniTest:
 
@@ -95,6 +97,23 @@ class LocalClusterConformanceTest extends UniTest:
 
   private val tpcdsDurableCluster = LocalCluster(WvletEngine(), durable(tpcdsCluster.options))
 
+  private def mergeCluster(tasks: Int) = LocalCluster(
+    WvletEngine(),
+    ClusterOptions()
+      .withWorkers(2)
+      .withTasks(tasks)
+      .withBuckets(4)
+      .withBroadcastRows(0)
+      .withBroadcastBytes(0)
+      .withPageRows(256)
+      .withChunkRows(1000)
+      .withSortMergeRows(0)
+      .withMergeJoins(true)
+  )
+
+  private val tpchMergeCluster  = mergeCluster(2)
+  private val tpcdsMergeCluster = mergeCluster(4)
+
   private val suites = Seq(
     "tpch" ->
       EngineConformance.tpch(
@@ -120,6 +139,17 @@ class LocalClusterConformanceTest extends UniTest:
       EngineConformance.tpcds(
         "spec/tpcds",
         accelerator = Some(ClusterAccelerator(tpcdsDurableCluster))
+      ),
+    "tpch-merge" ->
+      EngineConformance.tpch(
+        OptimizerOptions(),
+        declaredKeys = true,
+        accelerator = Some(ClusterAccelerator(tpchMergeCluster))
+      ),
+    "tpcds-merge" ->
+      EngineConformance.tpcds(
+        "spec/tpcds",
+        accelerator = Some(ClusterAccelerator(tpcdsMergeCluster))
       )
   )
 
@@ -130,6 +160,8 @@ class LocalClusterConformanceTest extends UniTest:
     tpcdsCluster.close()
     tpchDurableCluster.close()
     tpcdsDurableCluster.close()
+    tpchMergeCluster.close()
+    tpcdsMergeCluster.close()
 
   for
     (label, c) <- suites
@@ -143,6 +175,16 @@ class LocalClusterConformanceTest extends UniTest:
             fail(s"${r.name}: ${r.message}")
         }
     }
+
+  test("should merge joins over sorted exchanges with distributed_sort_merge_join from 0 rows") {
+    debug(
+      s"merged inputs: tpch ${tpchMergeCluster.stats.mergedInputs.get()}, " +
+        s"tpcds ${tpcdsMergeCluster.stats.mergedInputs.get()}"
+    )
+    tpchMergeCluster.stats.mergedInputs.get() > 0 shouldBe true
+    tpcdsMergeCluster.stats.mergedInputs.get() > 0 shouldBe true
+    tpchCluster.stats.mergedInputs.get() shouldBe 0L
+  }
 
   test("should run every query as several stages") {
     debug(

@@ -27,7 +27,9 @@ object MergeJoins:
 
   /**
     * The position of the key pair that j merges on, which [[MergeJoinOp]] takes first: the first
-    * pair, or with `anyKey` (`merge_join_any_key`) the first pair both inputs are sorted on
+    * pair, or with `anyKey` (`merge_join_any_key`) the first pair both inputs are sorted on. Inputs
+    * that a distributed exchange's producers sorted for the merge
+    * ([[wvlet.lang.engine.catalog.TableSource.mergeOrdered]]) merge at any size
     */
   def key(j: Join, anyKey: Boolean, minBuildRows: Double = MergeJoinOp.MinBuildRows): Option[Int] =
     if !MergeJoinOp.supports(j.kind) || j.leftKeys.isEmpty then
@@ -44,13 +46,15 @@ object MergeJoins:
           l.ptype == r.ptype && MergeJoinOp.supportsKey(l.ptype) && sortedOn(j.left, l) &&
           sortedOn(j.right, r)
         }
-        .filter(_ =>
-          Stats.rows(
-            if j.buildLeft then
-              j.left
-            else
-              j.right
-          ) >= minBuildRows
+        .filter(i =>
+          traced(j.left, j.leftKeys(i))(_.mergeOrdered(_)) &&
+            traced(j.right, j.rightKeys(i))(_.mergeOrdered(_)) ||
+            Stats.rows(
+              if j.buildLeft then
+                j.left
+              else
+                j.right
+            ) >= minBuildRows
         )
 
   /**
@@ -58,12 +62,20 @@ object MergeJoins:
     * column ([[wvlet.lang.engine.catalog.TableSource.sortedOn]]) under filters and projections that
     * keep the column. A parallel scan emits its parts in order
     */
-  def sortedOn(p: RuntimePlan, key: BExpr): Boolean =
+  def sortedOn(p: RuntimePlan, key: BExpr): Boolean = traced(p, key)(_.sortedOn(_))
+
+  /**
+    * Whether `key` is a column of a scan under filters and projections that keep it, whose source
+    * and column name pass `test`
+    */
+  private def traced(p: RuntimePlan, key: BExpr)(
+      test: (wvlet.lang.engine.catalog.TableSource, String) => Boolean
+  ): Boolean =
     def trace(p: RuntimePlan, id: ColumnId): Boolean =
       p match
         case s: Scan =>
           val i = s.columns.indexWhere(_.id == id)
-          i >= 0 && s.source.sortedOn(s.sourceColumnName(i))
+          i >= 0 && test(s.source, s.sourceColumnName(i))
         case Filter(child, _, _) =>
           trace(child, id)
         case Project(child, exprs, columns) =>
