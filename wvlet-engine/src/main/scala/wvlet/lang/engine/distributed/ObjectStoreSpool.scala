@@ -77,6 +77,43 @@ final class ObjectStoreSpool(
         store.getRange(segmentUri(loc.segment), loc.offset, loc.length)
     ExchangePage.read(bytes)
 
+  /**
+    * The pages at `locs`, reading each run of pages of one uploaded segment at most `mergeGapBytes`
+    * apart (gaps included) in one ranged GET, of at most [[ObjectStoreSpool.MaxMergedBytes]]
+    */
+  override def readAll(
+      locs: IndexedSeq[SpoolLocation],
+      mergeGapBytes: Long
+  ): IndexedSeq[ExchangePage] =
+    if mergeGapBytes <= 0 || locs.size < 2 || synchronized(segment > 0 || size > 0) then
+      // A spool still being written reads pages one by one, from memory where they are
+      locs.map(read)
+    else
+      val out    = new Array[ExchangePage](locs.size)
+      val sorted = locs.indices.sortBy(i => (locs(i).segment, locs(i).offset))
+      var i      = 0
+      while i < sorted.size do
+        val first = locs(sorted(i))
+        var end   = first.offset + first.length
+        var j     = i + 1
+        while j < sorted.size && {
+            val l = locs(sorted(j))
+            l.segment == first.segment && l.offset - end <= mergeGapBytes &&
+            l.offset + l.length - first.offset <= ObjectStoreSpool.MaxMergedBytes
+          }
+        do
+          end = math.max(end, locs(sorted(j)).offset + locs(sorted(j)).length)
+          j += 1
+        val bytes = store.getRange(segmentUri(first.segment), first.offset, end - first.offset)
+        for k <- i until j do
+          val l   = locs(sorted(k))
+          val off = (l.offset - first.offset).toInt
+          out(sorted(k)) = ExchangePage.read(
+            java.util.Arrays.copyOfRange(bytes, off, off + l.length)
+          )
+        i = j
+      out.toIndexedSeq
+
   // Called by the writing thread only
   private def upload(): Unit =
     val (n, bytes) = synchronized {
@@ -118,6 +155,9 @@ end ObjectStoreSpool
 object ObjectStoreSpool:
   /** Segment objects of about 8 MB: few requests, and a lost segment costs little */
   final val DefaultSegmentBytes: Int = 8 << 20
+
+  /** The most bytes one merged read takes */
+  final val MaxMergedBytes: Long = 16L << 20
 
   /** The spool of `attempt` of `task` under `root` */
   def apply(
