@@ -155,6 +155,13 @@ private[distributed] class FragmentWriter(locals: LocalObjects):
         seq(names)(str)
         seq(types)(ptype)
         int(mergeKey)
+      case SourceDescriptor.Bucketed(source, column, buckets) =>
+        descriptor(source)
+        str(column)
+        int(buckets)
+    end match
+
+  end descriptor
 
   private def filter(f: ParquetFilter): Unit =
     f match

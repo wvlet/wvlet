@@ -1103,6 +1103,14 @@ enum Optimization(val name: String):
     */
   case DistributedSortMergeJoin extends Optimization("distributed_sort_merge_join")
 
+  /**
+    * A distributed join whose inputs are scans of Iceberg tables bucketed alike on a join key
+    * (`bucket[N]` partitions of the key columns with the same N) runs without an exchange: each
+    * task reads the files of the same buckets of both tables
+    * ([[wvlet.lang.engine.catalog.BucketedSource]])
+    */
+  case DistributedBucketJoin extends Optimization("distributed_bucket_join")
+
   // --- Physical: aggregation -------------------------------------------------------------------
 
   /**

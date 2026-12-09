@@ -63,6 +63,12 @@ enum SourceDescriptor:
       mergeKey: Int = -1
   )
 
+  /**
+    * The source `source` describes, its scan parts read by tasks by their buckets of `column`, of
+    * which it has `buckets`
+    */
+  case Bucketed(source: SourceDescriptor, column: String, buckets: Int)
+
 end SourceDescriptor
 
 object SourceDescriptor:
@@ -102,5 +108,7 @@ object SourceDescriptor:
           }
       case e: Exchange =>
         ExchangeInput.of(e)
+      case Bucketed(source, column, buckets) =>
+        BucketedSource(open(source), column, buckets)
 
 end SourceDescriptor
