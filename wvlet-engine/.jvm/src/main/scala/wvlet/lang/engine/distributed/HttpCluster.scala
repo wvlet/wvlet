@@ -43,6 +43,8 @@ class HttpCluster(
 
   def stats: ClusterStats = coordinator.stats
 
+  def optimizer: wvlet.lang.engine.plan.OptimizerOptions = engine.optimizer
+
   def prepare(plan: RuntimePlan): ClusterPlan = coordinator.prepare(plan)
 
   override def accepts(plan: ClusterPlan): Boolean = plan.processBound.isEmpty

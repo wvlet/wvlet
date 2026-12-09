@@ -5,7 +5,7 @@ Distributed execution runs one query over a coordinator and many workers. Little
 - A worker is the existing `WvletEngine`. A task runs one stage fragment over one slice of input on the morsel engine, with its spilling, runtime filters, and memory limits. There is no second execution engine.
 - The coordinator owns the plan as a DAG of stages, cut from the `RuntimePlan` at exchange points, and re-plans stages that have not read any input (see [Re-planning](#re-planning)).
 - Exchanges stream from worker to worker by default. Materialization is a property of an exchange (its [durability level](#durability-levels)), not of the schedule: a stage-by-stage schedule is only for jobs larger than the cluster.
-- A query runs on the local engine unless its pruned input passes a size threshold, or it is raced against a local run. Constructs the distributed planner doesn't support keep the whole query on one node.
+- A query runs on the local engine unless its pruned input passes a size threshold and the cluster is expected to finish it sooner (see [Mode selection](#mode-selection)), or it is raced against a local run. Constructs the distributed planner doesn't support keep the whole query on one node.
 
 ## Plan fragments
 
@@ -162,6 +162,18 @@ A task is *replayable* when every attempt over its fragment and splits produces 
   - `distributed_adaptive_buckets`: a stage whose hashed producers all end in an aggregation or a sort (it can read nothing before they finish) is planned when they commit, with buckets mapped by `BucketAssignment.fromBytes` (tasks of at least `minTaskBytes`, at most the cut's task count, hot probe buckets split). With `ClusterOptions.waitForJoinInputs`, a stage with a split input also waits for its streaming producers: the per-edge choice of waiting over streaming, off by default.
 - How the coordinator applies a decision (`ClusterCoordinator.QueryRun`): the run keeps its own re-planned `ClusterPlan` (a merged stage's fragment is encoded again); a held stage's tasks are not queued, nor those of stages reading it; a producer leased while its consumer stage is held gets no readers (`TaskLease.readers` is None, so no page is released), and the readers reach its worker in a heartbeat reply once the consumer is planned. A consumer task's lease records its streams as read in the stage's `BucketAssignment`. The coordinator reads the result once the root stage is queued, as re-planning may change its task count.
 - Tests: `ReplannerTest` (coalescing, hot-bucket splits, the guards, and the broadcast switch on TPC-H q3); `LocalClusterReplanTest` forces each rewrite (tiny builds, an aggregation's small buckets, a skewed join key) and checks the local engine's rows with the toggle on and off; `ExchangeConformanceTest` replays the model's re-planning walks against `BucketAssignment`.
+
+## Mode selection
+
+With `distributed_mode_selection`, a cluster's `ClusterAccelerator` chooses per query whether it runs on the cluster at all, and at which durability (`ModeSelector`, by `ModeOptions`). Without the toggle, every plan given to a cluster runs there. `ModeOptions.distributed`, the accelerator's default, forces every plan onto the cluster too, so callers opt in with `ClusterAccelerator(cluster, ModeOptions())`.
+
+- Input size (`InputSize`): the bytes the optimized runtime plan reads after partition and row-group pruning, summed over its scans' `ScanSplits.bytes` (a Parquet row group's decode estimate) for the columns and filter of each scan. A source that doesn't split counts its estimated rows times the read columns' widths; a scan with neither counts as unsized. A shared CTE's body counts once.
+- Rule: local time = bytes / (`scanBytesPerMilli` × local threads); cluster time = `clusterStartMillis` + bytes × `clusterCost` / (`scanBytesPerMilli` × cluster threads). The query runs on the cluster when its bytes are at least `distributeBytes` and the cluster time is lower. Cluster threads are `QueryCluster.threads` (workers × worker threads; an in-process cluster without worker pools shares the process's threads, so it never wins). The defaults are placeholders until the D8 calibration on the Sparks.
+- Durability: `durable` when the query runs on the cluster, the cluster has an exchange store, and the cluster time is at least `durableMillis`; `none` otherwise. A cluster still runs every query at `ClusterOptions.durability` until the coordinator takes a durability per query.
+- Overrides: `ModeOptions.withMode` and `withDurability`. With a forced mode the input isn't sized (sizing reads the scans' footers), and the query keeps the given durability or the cluster's.
+- Only scans of sources another process can re-open (`TableSource.descriptor`) are split for sizing; others (shared CTE and subquery results among them) count their estimated rows, since splitting a shared result would compute it.
+- A plan kept local is declined before lowering (`PlanAccelerator.offers`): the planner lowers it, its CTE bodies, and its plan-time CTE re-planning as if there were no accelerator. Plan-time subqueries lowered before the root are decided each on its own.
+- Tests: `ClusterModeTest` (sizing, local and cluster choices, overrides, the toggle off, a local choice planning as the local engine does, the durability rule).
 
 ## Coordinator recovery
 

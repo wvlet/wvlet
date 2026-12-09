@@ -164,6 +164,7 @@ class Planner(
       val bound     = cteJoinKeys(runtimeBinder.bind(r))
       val optimized = optimizeRuntime(bound)
       rootPlans = Some(RootPlans(bound, optimized))
+      cpuRoot = accelerator.exists(a => enabled(Optimization.GpuOffload) && !a.offers(optimized))
       val op = optimizePhysical(lower(optimized))
       finalizeCTEs(op)
       val root =
@@ -184,7 +185,11 @@ class Planner(
     * on the GPU)
     */
   private def acceleratorRecomputesCTEs: Boolean =
-    enabled(Optimization.GpuOffload) && accelerator.exists(_.recomputesSharedCTEs)
+    enabled(Optimization.GpuOffload) && !cpuRoot && accelerator.exists(_.recomputesSharedCTEs)
+
+  // Whether the accelerator declined the root plan, so that the whole query, CTE bodies too,
+  // lowers to CPU operators ([[PlanAccelerator.offers]])
+  private[plan] var cpuRoot: Boolean = false
 
   /**
     * Compute the shared CTEs that joins of `bound` read (inner join graphs, and outer, semi, and

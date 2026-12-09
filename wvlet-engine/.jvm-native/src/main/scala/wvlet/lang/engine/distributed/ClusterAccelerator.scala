@@ -14,24 +14,67 @@
 package wvlet.lang.engine.distributed
 
 import wvlet.lang.engine.exec.Operator
+import wvlet.lang.engine.exec.TaskRunner
+import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.runtime.PlanAccelerator
 import wvlet.lang.engine.runtime.RuntimePlan
 import wvlet.lang.engine.vector.*
+import wvlet.uni.log.LogSupport
 
 /**
-  * Runs every plan the planner lowers on `cluster` as a distributed query: the planner offers the
+  * Runs the plans the planner lowers on `cluster` as distributed queries: the planner offers the
   * root of each plan first, and this takes all of it. Shared CTE reads compute the CTE body in the
   * stages that read it ([[StageCutter]]), so the planner doesn't compute CTEs at plan time to
-  * re-plan their joins
+  * re-plan their joins.
+  *
+  * With `distributed_mode_selection`, [[ModeSelector]] decides by `modes` whether each plan runs on
+  * the cluster at all ([[offers]]): a plan it keeps on the local engine is lowered as if there were
+  * no cluster. Without it, every plan runs on the cluster. By default `modes` sends every plan to
+  * the cluster too ([[ModeOptions.distributed]])
   */
-class ClusterAccelerator(cluster: QueryCluster) extends PlanAccelerator:
+class ClusterAccelerator(cluster: QueryCluster, modes: ModeOptions = ModeOptions.distributed)
+    extends PlanAccelerator
+    with LogSupport:
   def name: String = "cluster"
 
+  private val selector: Option[ModeSelector] =
+    Option.when(cluster.optimizer.isEnabled(Optimization.DistributedModeSelection))(
+      ModeSelector(
+        modes,
+        localThreads = TaskRunner.default.parallelism,
+        clusterThreads = cluster.threads,
+        hasExchangeStore = cluster.hasExchangeStore,
+        footerCache = cluster.optimizer.isEnabled(Optimization.ParquetFooterCache)
+      )
+    )
+
+  // The last root decided, as the planner asks again for the same root before lowering it
+  @volatile
+  private var last: (RuntimePlan, ModeDecision) = null
+
+  /** The decision for `root`, or None without `distributed_mode_selection` */
+  def decision(root: RuntimePlan): Option[ModeDecision] = selector.map { s =>
+    val l = last
+    if l != null && (l._1 eq root) then
+      l._2
+    else
+      val d = s.decide(root)
+      debug(s"Mode of a plan of ${root.schema.size} columns: ${d.explain}")
+      last = (root, d)
+      d
+  }
+
   override def recomputesSharedCTEs: Boolean = true
+
+  override def offers(root: RuntimePlan): Boolean = decision(root).forall(
+    _.mode == ExecutionMode.Distributed
+  )
 
   def accelerate(p: RuntimePlan, cpu: RuntimePlan => Operator): Option[Operator] =
     val plan = cluster.prepare(p)
     Option.when(cluster.accepts(plan))(ClusterOp(cluster, plan, p.schema))
+
+end ClusterAccelerator
 
 /**
   * The rows of a distributed query, run on `cluster` when first read. The whole result is read

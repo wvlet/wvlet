@@ -43,6 +43,14 @@ trait PlanAccelerator:
     */
   def recomputesSharedCTEs: Boolean = false
 
+  /**
+    * Whether to offer the subtrees of `root`, a plan the planner is about to lower, at all. False
+    * runs the whole plan on the CPU as if there were no accelerator, with the plan-time CTE
+    * re-planning of [[recomputesSharedCTEs]] too (a cluster choosing the local engine for a small
+    * query). The planner may ask again for the same root
+    */
+  def offers(root: RuntimePlan): Boolean = true
+
 /**
   * The ServiceLoader entry point of an accelerator module, such as `wvlet-engine-gpu`: the CLI
   * finds providers in its plugin folders, so main code never names an accelerator class. Register
