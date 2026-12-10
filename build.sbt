@@ -19,7 +19,7 @@ val SNOWFLAKE_JDBC_VERSION = "4.4.1"
 val DUCKDB_JDBC_SHA256    = "3f55cea5cac918c8b4f0519be019f2323fffbdc482dfcd5f73f54189ba9ad5ce"
 val SNOWFLAKE_JDBC_SHA256 = "cb225d78ac10336669797dfef8588cffb7e3dae689f14120935831b1f6ba2709"
 val CAFFEINE_VERSION      = "3.3.1"
-val CUDF_VERSION          = "26.10.2"
+val CUDF_VERSION          = "26.12.0"
 // A cudf jar to compile wvlet-engine-gpu against instead of the CUDF_CLASSIFIER build, e.g. one
 // without the native libraries (under 1 MB of 320; .github/scripts/cudf-classes.sh), as CI and the
 // release do. The CLI package includes the GPU plugin only when it is set
