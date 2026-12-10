@@ -60,28 +60,34 @@ abstract class WarehouseCases(property: String) extends UniTest:
     )
 
   protected def run(warehouse: String, query: String, props: Map[String, Any] = Map.empty): Unit =
+    inSession(warehouse, props)(_(query))
+
+  /** Runs queries in one session, each compiled when it runs */
+  protected def inSession(warehouse: String, props: Map[String, Any] = Map.empty)(
+      body: (String => Unit) => Unit
+  ): Unit =
     val profile  = profileOf(warehouse, props)
     val workEnv  = WorkEnv(".", logLevel = LogLevel.WARN)
-    val compiler = Compiler(
-      CompilerOptions(sourceFolders = List("."), workEnv = workEnv, dbType = DBType.Wvlet)
-    )
-    val unit          = CompilationUnit.fromWvletString(query)
-    val compileResult = compiler.compileSingleUnit(unit)
-    compileResult.reportAllErrors
-    val ctx = compileResult
-      .context
-      .withCompilationUnit(unit)
-      .withDebugRun(true)
-      .newContext(Symbol.NoSymbol)
     val provider = SqlConnectorProvider(profile)
-    try
-      val executor = PlanExecutor(provider, profile, workEnv)
-      val result   = executor.execute(ExecutionPlanner.plan(unit, ctx), ctx)
-      result.getError.foreach(e => throw e)
-    finally
-      provider.close()
+    try body { query =>
+        val compiler = Compiler(
+          CompilerOptions(sourceFolders = List("."), workEnv = workEnv, dbType = DBType.Wvlet)
+        )
+        val unit          = CompilationUnit.fromWvletString(query)
+        val compileResult = compiler.compileSingleUnit(unit)
+        compileResult.reportAllErrors
+        val ctx = compileResult
+          .context
+          .withCompilationUnit(unit)
+          .withDebugRun(true)
+          .newContext(Symbol.NoSymbol)
+        val executor = PlanExecutor(provider, profile, workEnv)
+        val result   = executor.execute(ExecutionPlanner.plan(unit, ctx), ctx)
+        result.getError.foreach(e => throw e)
+      }
+    finally provider.close()
 
-  end run
+  end inSession
 
   test("keep saved tables across sessions") {
     val w = newWarehouse()

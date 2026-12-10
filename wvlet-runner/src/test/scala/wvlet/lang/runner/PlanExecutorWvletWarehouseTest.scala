@@ -165,6 +165,219 @@ class PlanExecutorWvletWarehouseTest extends WarehouseCases("warehouse"):
     )
   }
 
+  test("read new rows after saving by path in the session") {
+    val w = newWarehouse()
+    run(
+      w,
+      """from [[1, 'a']] as t(id, name)
+        |save to t""".stripMargin
+    )
+    run(
+      w,
+      s"""from t
+         |test _.size should be 1
+         |
+         |from [[7, 'z']] as t(id, name)
+         |save to '${w}/main/t' with format: 'iceberg'
+         |
+         |from t
+         |test _.rows should be [[7, 'z']]""".stripMargin
+    )
+  }
+
+  test("read renamed columns after saving by path in the session") {
+    val w = newWarehouse()
+    run(
+      w,
+      """from [[1, 'a']] as t(id, name)
+        |save to t""".stripMargin
+    )
+    run(
+      w,
+      s"""from t
+         |test _.size should be 1
+         |
+         |from [[7, 'z']] as t(id, label)
+         |save to '${w}/main/t' with format: 'iceberg'
+         |
+         |from t
+         |test _.columns should be ['id', 'label']
+         |test _.rows should be [[7, 'z']]""".stripMargin
+    )
+  }
+
+  test("group by dropped keys after saving by path in the session") {
+    val w = newWarehouse()
+    run(
+      w,
+      """table t = {
+        |  id: int primary key
+        |  name: string not null
+        |}
+        |create table t
+        |append to t (id, name) {
+        |  from [[1, 'a']] as t(id, name)
+        |}""".stripMargin
+    )
+    run(
+      w,
+      s"""from t
+         |group by id, name
+         |select id, name, count(*) as n
+         |test _.size should be 1
+         |
+         |from [[1, 'a'], [1, 'b']] as t(id, name)
+         |save to '${w}/main/t' with format: 'iceberg'
+         |
+         |from t
+         |group by id, name
+         |select id, name, count(*) as n
+         |order by name
+         |test _.rows should be [[1, 'a', 1], [1, 'b', 1]]""".stripMargin
+    )
+  }
+
+  test("append without dropped constraints after saving by path in the session") {
+    val w = newWarehouse()
+    run(
+      w,
+      """table t = {
+        |  id: int primary key
+        |  name: string not null
+        |}
+        |create table t
+        |append to t (id, name) {
+        |  from [[1, 'a']] as t(id, name)
+        |}""".stripMargin
+    )
+    run(
+      w,
+      s"""append to t (id, name) {
+         |  from [[2, 'b']] as t(id, name)
+         |}
+         |
+         |from [[1, 'a']] as t(id, name)
+         |save to '${w}/main/t' with format: 'iceberg'
+         |
+         |append to t (id, name) {
+         |  from [[1, null]] as t(id, name)
+         |}
+         |
+         |from t
+         |test _.size should be 2""".stripMargin
+    )
+  }
+
+  test("change rows after saving other columns by path in the session") {
+    val w = newWarehouse()
+    run(
+      w,
+      """from [[1, 'a']] as t(id, name)
+        |save to t""".stripMargin
+    )
+    run(
+      w,
+      s"""from [[7, 'z', 1], [8, 'y', 2]] as t(id, name, extra)
+         |save to '${w}/main/t' with format: 'iceberg'
+         |
+         |from t
+         |where id = 7
+         |delete
+         |
+         |from t
+         |select id, extra
+         |test _.rows should be [[8, 2]]""".stripMargin
+    )
+  }
+
+  test("delete with the columns another session saved") {
+    val w = newWarehouse()
+    run(w, "from [[1, 'a'], [2, 'b']] as t(id, name)\nsave to t")
+    inSession(w) { q =>
+      q("from t\ntest _.size should be 2")
+      run(
+        w,
+        s"from [[7, 'z', 1], [8, 'y', 2]] as t(id, name, extra)\nsave to '${w}/main/t' with format: 'iceberg'"
+      )
+      q("""from t
+          |where id = 7
+          |delete""".stripMargin)
+    }
+    run(
+      w,
+      """from t
+        |test _.columns should be ['id', 'name', 'extra']
+        |test _.rows should be [[8, 'y', 2]]""".stripMargin
+    )
+  }
+
+  test("update with the columns another session saved") {
+    val w = newWarehouse()
+    run(w, "from [[1, 'a'], [2, 'b']] as t(id, name)\nsave to t")
+    inSession(w) { q =>
+      q("from t\ntest _.size should be 2")
+      run(
+        w,
+        s"from [[7, 'z', 1], [8, 'y', 2]] as t(id, name, extra)\nsave to '${w}/main/t' with format: 'iceberg'"
+      )
+      q("""append to t on id {
+          |  from [[8, 'w']] as t(id, name)
+          |}""".stripMargin)
+    }
+    run(
+      w,
+      """from t
+        |order by id
+        |test _.rows should be [[7, 'z', 1], [8, 'w', 2]]""".stripMargin
+    )
+  }
+
+  test("append without the constraints another session dropped") {
+    val w = newWarehouse()
+    run(
+      w,
+      """table t = {
+        |  id: int primary key
+        |  name: string not null
+        |}
+        |create table t
+        |append to t (id, name) {
+        |  from [[1, 'a'], [2, 'b']] as t(id, name)
+        |}""".stripMargin
+    )
+    inSession(w) { q =>
+      q("append to t (id, name) { from [[3, 'c']] as t(id, name) }")
+      run(w, s"from [[1, 'a']] as t(id, name)\nsave to '${w}/main/t' with format: 'iceberg'")
+      q("""append to t (id, name) {
+          |  from [[1, null]] as t(id, name)
+          |}""".stripMargin)
+    }
+    run(
+      w,
+      """from t
+        |test _.size should be 2""".stripMargin
+    )
+  }
+
+  test("read other columns saved by path to a folder registered as a table") {
+    val w = newWarehouse()
+    run(w, "from [[1, 'a']] as t(id, name)\nsave to ext")
+    val path = s"${w}/main/ext"
+    run(
+      newWarehouse(),
+      s"""from ev
+         |test _.size should be 1
+         |
+         |from [[7, 'z']] as t(id, label)
+         |save to '${path}' with format: 'iceberg'
+         |
+         |from ev
+         |test _.columns should be ['id', 'label']
+         |test _.rows should be [[7, 'z']]""".stripMargin,
+      Map("tables" -> Map("ev" -> path))
+    )
+  }
+
   test("drop declared constraints when saving over a warehouse table by path") {
     val w = newWarehouse()
     run(

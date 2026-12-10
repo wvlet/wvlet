@@ -101,7 +101,7 @@ from 'lake/events'
 from 'lake/events/metadata/v1.metadata.json'
 ```
 
-- `save to` with `format: 'iceberg'` on an existing Iceberg table replaces its rows in a new snapshot.
+- `save to` with `format: 'iceberg'` on an existing Iceberg table replaces its rows in a new snapshot. When the folder is also a warehouse table or a table registered in the profile, the next statements read it with the new rows, columns, and constraints.
 - DuckDB, Spark, Trino, and pyiceberg can read the table. The engine also reads Iceberg tables that other tools wrote, but it doesn't write to tables owned by a catalog.
 - The folder must be local: the engine reads Iceberg tables on S3 and https but doesn't write there.
 - To keep named tables as Iceberg tables without writing paths, set a [warehouse](#persistent-tables).

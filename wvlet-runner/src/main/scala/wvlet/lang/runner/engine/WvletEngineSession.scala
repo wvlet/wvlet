@@ -1858,7 +1858,9 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
     guarded {
       GenSQL.bindSaveTarget(pinReads(save)) match
         case s: SaveTo if s.isForFile =>
-          writer.saveToFile(ctx.dataFilePath(s.targetName), s.child, saveOptionsOf(s))
+          writer
+            .saveToFile(ctx.dataFilePath(s.targetName), s.child, saveOptionsOf(s))
+            .foreach(registerSchema)
         case a: AppendTo if a.isForFile && a.columns.isEmpty && a.keyColumns.isEmpty =>
           writer.appendToFile(ctx.dataFilePath(a.targetName), a.child)
         case s: SaveTo if s.isForTable =>
@@ -2468,11 +2470,9 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
     */
   def exportToFile(name: String, path: String, options: Map[String, Any])(using Context): Unit =
     guarded {
-      writer.saveToFile(
-        path,
-        TableRef(DoubleQuotedIdentifier(name, Span.NoSpan), Span.NoSpan),
-        options
-      )
+      writer
+        .saveToFile(path, TableRef(DoubleQuotedIdentifier(name, Span.NoSpan), Span.NoSpan), options)
+        .foreach(registerSchema)
     }
 
   /** The properties of L-Store table `name`, empty for other tables */

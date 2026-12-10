@@ -652,6 +652,21 @@ class ParquetSource(
       }
       .toIndexedSeq
 
+  /** The same source, with nothing read yet: its folder may hold other columns and keys now */
+  def reopened: ParquetSource = ParquetSource(
+    name,
+    path,
+    footerCache,
+    declaredKeys,
+    folderFiles,
+    datasetFiles,
+    partitionRowFilters,
+    icebergRowGroups,
+    s3,
+    perQuery,
+    files
+  )
+
   /** This source without `folderFiles`: a folder is read through uni's dataset reader */
   lazy val withoutFolderFiles: ParquetSource =
     if isSingleFile || isRemote || !folderFiles then
