@@ -15,6 +15,7 @@ package wvlet.lang.engine.catalog.lstore
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.lstore.LogBranches
+import wvlet.lang.lstore.LogFileInfo
 import wvlet.lang.lstore.LogStorage
 import wvlet.lang.lstore.ObjectLogStorage
 import wvlet.lang.lstore.LogValue
@@ -261,7 +262,7 @@ object IcebergExport:
           .newException(
             s"Concurrent Iceberg exports of ${name} took ${MaxTries} metadata versions: retry"
           )
-      return Left(n)
+      return Left(topClaim(storage, folder, n))
 
     // Read after the claim, so an export that finished before it is the one this replaces
     val prev   = read(storage, scope, exportName)
@@ -377,17 +378,18 @@ object IcebergExport:
     storage.put(folder + VersionHint, n.toString.getBytes(StandardCharsets.UTF_8))
     if prev.nonEmpty then
       storage.put(folder + ExportFile, state.encode)
-    // The replaced export's metadata files, by name: readers that loaded it read files expiry may
-    // delete
+    // The replaced export's metadata and manifest list, by name: readers that loaded it read files
+    // expiry may delete. Its claim stays until garbage collection, so claims above n stay dense
     prev
       .filter(_.metadataVersion != n)
-      .foreach(p => storage.deleteAll(metadataFiles(p).map(folder + _)))
-    // A following export of another version that claimed n + 1 meanwhile may have made its
-    // metadata current before this try did: export the latest version again above it, so the last
-    // export to finish is the newest. One with an equal manifest exported the same files
-    val newer = storage.read(folder + s"${MetadataDir}${n + 1}-m0.avro")
-    if follow && !last && newer.exists(m => !java.util.Arrays.equals(m, manifest)) then
-      Left(n + 1)
+      .foreach(p => storage.deleteAll(metadataFiles(p).filterNot(isClaim).map(folder + _)))
+    // A following export of another version that claimed above n meanwhile may have made its
+    // metadata current before this try did: export the latest version again above the newest
+    // claim, so the last export to finish is the newest. Exports with equal manifests exported the
+    // same files
+    val newer = claimsAbove(storage, folder, n)
+    if follow && !last && newer.exists((_, m) => !java.util.Arrays.equals(m, manifest)) then
+      Left(newer.last._1)
     else
       Right(
         IcebergExportResult(
@@ -415,6 +417,39 @@ object IcebergExport:
     s"${MetadataDir}snap-${e.version}-${e.metadataVersion}.avro"
   )
 
+  private val ClaimName    = """(\d+)-m0\.avro""".r
+  private val MetadataName = """v(\d+)\.metadata\.json""".r
+  private val ListName     = """snap-\d+-(\d+)\.avro""".r
+
+  private def isClaim(file: String): Boolean = ClaimName.matches(file.stripPrefix(MetadataDir))
+
+  // The metadata version a file of an export folder belongs to: its claim, manifest list, or
+  // metadata
+  private def metadataVersionOf(file: String): Option[Int] =
+    file.stripPrefix(MetadataDir) match
+      case ClaimName(n) =>
+        n.toIntOption
+      case MetadataName(n) =>
+        n.toIntOption
+      case ListName(n) =>
+        n.toIntOption
+      case _ =>
+        None
+
+  // The claims above metadata version n, read by name until one is missing: claims are dense, as
+  // every export claims one above a hint, an export.json, or a claim it lost
+  private def claimsAbove(storage: LogStorage, folder: String, n: Int): Seq[(Int, Array[Byte])] =
+    Iterator
+      .from(n + 1)
+      .map(k => storage.read(folder + s"${MetadataDir}${k}-m0.avro").map(k -> _))
+      .takeWhile(_.isDefined)
+      .map(_.get)
+      .toSeq
+
+  // The newest claim from metadata version n up, which an export retries above
+  private def topClaim(storage: LogStorage, folder: String, n: Int): Int =
+    claimsAbove(storage, folder, n).lastOption.fold(n)(_._1)
+
   /**
     * Removes the export `name` in `scope`, releasing its files to expiry. False when it has none
     */
@@ -428,6 +463,8 @@ object IcebergExport:
         // The metadata first, so no reader starts on an export whose files are released
         storage.deleteAll((VersionHint +: metadataFiles(e)).map(folder + _))
         updateIndex(storage, scope, e.table)(_.filterNot(_ == name))
+        // Claims of replaced exports stay for garbage collection: a new export here reads past
+        // them by name
         storage.delete(folder + ExportFile)
         true
 
@@ -462,6 +499,40 @@ object IcebergExport:
     */
   def exportedPaths(storage: LogStorage, scopes: Seq[String]): Set[String] =
     all(storage, scopes).flatMap(_.files).toSet
+
+  /**
+    * For garbage collection, from one listing of each scope's export folders: the data files some
+    * export names, and the files of export folders no export names, with their listed info. An
+    * export folder names its `export.json` and `version-hint.text`, the metadata, manifest list,
+    * and manifest of the version `export.json` records, and those of the metadata version the hint
+    * names. Other files are claims and metadata of replaced exports, tries that lost or crashed,
+    * exports still running (which the grace period protects), and a dropped export's leftovers
+    */
+  def unnamed(
+      storage: LogStorage,
+      scopes: Seq[String]
+  ): (Set[String], Seq[(String, Option[LogFileInfo])]) =
+    val perFolder = scopes
+      .distinct
+      .flatMap { scope =>
+        // Listed before reading what names the files, so a file written in between is never one
+        val listed = storage.listInfo(scope + Folder).toIndexedSeq
+        listed
+          .groupBy((p, _) => p.stripPrefix(scope + Folder).takeWhile(_ != '/'))
+          .toSeq
+          .sortBy(_._1)
+          .map { (name, files) =>
+            val folder = s"${scope}${Folder}${name}/"
+            val e      = storage.read(folder + ExportFile).map(Exported.decode)
+            val hint   = readHint(storage, folder)
+            val kept   = Set(ExportFile, VersionHint) ++ e.toSeq.flatMap(metadataFiles)
+            def keep(p: String): Boolean =
+              val rel = p.stripPrefix(folder)
+              kept.contains(rel) || (hint > 0 && metadataVersionOf(rel).contains(hint))
+            (e.toSeq.flatMap(_.files), files.filterNot((p, _) => keep(p)))
+          }
+      }
+    (perFolder.flatMap(_._1).toSet, perFolder.flatMap(_._2))
 
   // ---- The index: exports/<table id>.json ----
 

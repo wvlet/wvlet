@@ -380,6 +380,7 @@ Some files are named by no version at all: the files of a write that failed or c
 - Staged changes of a `transaction` block untouched for 3 days are discarded first, and their files then go too; such a block fails at its end instead of committing.
 - A dropped branch's log and roots go 3 days after the first expiry that sees the drop.
 - Of each branch's roots, the latest one and those at or above the oldest retained version stay.
+- In an [Iceberg export](#iceberg-export)'s folder, the metadata files of earlier exports and of exports that failed or crashed go; the current export's files stay.
 
 `call remove_orphans()` (`call prod.remove_orphans()` for an imported database) removes only the garbage, without expiring versions. It returns one row whose `content` counts the files and bytes deleted, the staged changes discarded, and the dropped branches removed, such as `{"orphan_files":2,"orphan_bytes":4096,"staging":1,"branches":0}`. From the shell, `wvlet catalog remove-orphans <database path>` does the same. Files a branch that still exists reads are never garbage: drop a branch you no longer need, so its own files go. [`show branches`](#forgotten-branches) shows what each branch holds alone.
 

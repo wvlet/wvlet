@@ -24,6 +24,8 @@ import wvlet.lang.engine.catalog.ParquetSource
 import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.vector.*
+import wvlet.lang.lstore.LogFileInfo
+import wvlet.lang.lstore.LogStorage
 import wvlet.lang.lstore.LogValue.*
 import wvlet.uni.cloud.parquet.Parquet
 import wvlet.uni.test.UniTest
@@ -194,6 +196,118 @@ class LogIcebergExportTest extends UniTest:
     text(w, s"exports/${table}.json") shouldBe """{"iceberg":["other"],"revision":3}"""
   }
 
+  // The metadata files of export folder `t` on main, by name
+  private def metadataOf(w: LogWarehouse): Seq[String] =
+    w.catalog
+      .database
+      .list("iceberg/t/metadata/", limit = Int.MaxValue)
+      .map(_.stripPrefix("iceberg/t/metadata/"))
+      .sorted
+
+  test("refresh above newer exports that finished between the hint check and its puts") {
+    val root = newRoot()
+    val w    = new LogWarehouse(root, LogWarehouse.openOrCreate(root))
+    val s    = schemaOf(a)
+    w.replace("t", s, batchOf(s, Seq(0L)))
+    w.refresh()
+    w.exportIceberg("t")
+    val hooked = HookedStorage(LogDatabases.storage(root))
+    val slow   = new LogWarehouse(root, LogCatalog.open(hooked))
+    val other  = new LogWarehouse(root, LogWarehouse.open(root))
+    // After the slow refresh checks the hint, V and then X export newer versions, X replacing V
+    hooked.beforePut = Some { path =>
+      if path == "iceberg/t/metadata/version-hint.text" then
+        hooked.beforePut = None
+        Seq(11L, 12L).foreach { v =>
+          other.append("t", s, batchOf(s, Seq(v)))
+          other.refresh()
+          other.refreshIcebergExport("t")
+        }
+    }
+    slow.append("t", s, batchOf(s, Seq(1L)))
+    slow.refresh()
+    slow.refreshIcebergExport("t")
+    hooked.beforePut shouldBe None
+
+    val storage = w.catalog.database
+    val head    = w.catalog.head
+    val e       = IcebergExport.read(storage, "", "t").getOrElse(fail("export.json is missing"))
+    e.version shouldBe head
+    text(w, "iceberg/t/metadata/version-hint.text").trim shouldBe e.metadataVersion.toString
+    text(w, s"iceberg/t/metadata/v${e.metadataVersion}.metadata.json") shouldContain
+      s"\"wvlet.lstore.version\":\"${head}\""
+    duckdb(s"${root}/iceberg/t", "a").foreach(_ shouldBe Seq(0L, 1L, 11L, 12L).map(Seq(_)))
+  }
+
+  test("sweep export metadata no export names once past the grace period") {
+    val root = newRoot()
+    val w    = new LogWarehouse(root, LogWarehouse.openOrCreate(root))
+    val s    = schemaOf(a)
+    w.replace("t", s, batchOf(s, Seq(0L)))
+    w.refresh()
+    w.exportIceberg("t")
+    val v1 = w.catalog.head
+    // A refresh that crashes after writing its manifest list and metadata, before the hint
+    val hooked  = HookedStorage(LogDatabases.storage(root))
+    val crashed = new LogWarehouse(root, LogCatalog.open(hooked))
+    hooked.beforePut = Some { path =>
+      if path == "iceberg/t/metadata/version-hint.text" then
+        throw IllegalStateException("crash")
+    }
+    crashed.append("t", s, batchOf(s, Seq(1L)))
+    crashed.refresh()
+    intercept[IllegalStateException](crashed.refreshIcebergExport("t"))
+    val v2 = crashed.catalog.head
+    metadataOf(w) shouldBe
+      Seq(
+        "1-m0.avro",
+        "2-m0.avro",
+        s"snap-${v1}-1.avro",
+        s"snap-${v2}-2.avro",
+        "v1.metadata.json",
+        "v2.metadata.json",
+        "version-hint.text"
+      ).sorted
+
+    // Within the grace period, nothing goes: the try could still be running
+    w.catalog.removeOrphans()
+    metadataOf(w).size shouldBe 7
+    val later = System.currentTimeMillis() + CatalogOrphans.DefaultGraceMillis + 60000L
+    w.catalog.removeOrphans(now = later)
+    metadataOf(w) shouldBe
+      Seq("1-m0.avro", s"snap-${v1}-1.avro", "v1.metadata.json", "version-hint.text").sorted
+    duckdb(s"${root}/iceberg/t", "a").foreach(_ shouldBe Seq(Seq(0L)))
+
+    // A refresh replaces export 1 and keeps its claim until garbage collection removes it
+    w.refresh()
+    w.refreshIcebergExport("t")
+    metadataOf(w) shouldBe
+      Seq("1-m0.avro", "2-m0.avro", s"snap-${v2}-2.avro", "v2.metadata.json", "version-hint.text")
+        .sorted
+    w.catalog.removeOrphans(now = later)
+    metadataOf(w) shouldBe
+      Seq("2-m0.avro", s"snap-${v2}-2.avro", "v2.metadata.json", "version-hint.text").sorted
+    duckdb(s"${root}/iceberg/t", "a").foreach(_ shouldBe Seq(Seq(0L), Seq(1L)))
+  }
+
+  test("drop an export, then export again past the claims it left") {
+    val root = newRoot()
+    val w    = new LogWarehouse(root, LogWarehouse.openOrCreate(root))
+    val s    = schemaOf(a)
+    w.replace("t", s, batchOf(s, Seq(0L)))
+    w.refresh()
+    w.exportIceberg("t")
+    w.append("t", s, batchOf(s, Seq(1L)))
+    w.refresh()
+    w.refreshIcebergExport("t")
+    metadataOf(w).count(_.endsWith("-m0.avro")) shouldBe 2
+    w.dropIcebergExport("t") shouldBe true
+    // Only the replaced export's claim is left, which garbage collection removes later
+    metadataOf(w) shouldBe Seq("1-m0.avro")
+    w.exportIceberg("t").metadata shouldContain "/iceberg/t/metadata/v2.metadata.json"
+    duckdb(s"${root}/iceberg/t", "a").foreach(_ shouldBe Seq(Seq(0L), Seq(1L)))
+  }
+
   test("read files of every schema version through Iceberg by field id") {
     val w        = evolved()
     val columns  = Seq("a", "bb", "d", "c")
@@ -303,3 +417,24 @@ class LogIcebergExportTest extends UniTest:
   }
 
 end LogIcebergExportTest
+
+/** Runs `beforePut` before each plain put, as a competing process or a crash would */
+private class HookedStorage(underlying: LogStorage) extends LogStorage:
+  @volatile
+  var beforePut: Option[String => Unit] = None
+
+  override def read(path: String): Option[Array[Byte]] = underlying.read(path)
+  override def list(prefix: String, after: Option[String], limit: Int): Seq[String] = underlying
+    .list(prefix, after, limit)
+
+  override def putIfAbsent(path: String, bytes: Array[Byte]): Boolean = underlying.putIfAbsent(
+    path,
+    bytes
+  )
+
+  override def put(path: String, bytes: Array[Byte]): Unit =
+    beforePut.foreach(_(path))
+    underlying.put(path, bytes)
+
+  override def delete(path: String): Unit              = underlying.delete(path)
+  override def info(path: String): Option[LogFileInfo] = underlying.info(path)
