@@ -16,6 +16,11 @@ class TrinoAuthTest extends UniTest:
     Trino.authorizationHeader(base) shouldBe None
   }
 
+  test("send no Authorization header for an empty password or token") {
+    Trino.authorizationHeader(base.withPassword("")) shouldBe None
+    Trino.authorizationHeader(base.withToken("")) shouldBe None
+  }
+
   test("send a bearer token as Authorization: Bearer") {
     Trino.authorizationHeader(base.withToken("jwt-abc")) shouldBe Some("Bearer jwt-abc")
   }

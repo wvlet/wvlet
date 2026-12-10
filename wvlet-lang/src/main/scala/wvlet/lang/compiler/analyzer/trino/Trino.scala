@@ -101,10 +101,11 @@ object Trino extends LogSupport:
     * The `Authorization` header for the configured credentials: `Bearer <token>` for token auth,
     * `Basic <base64(user:password)>` for password auth. Password credentials require HTTPS — Trino
     * coordinators reject them over insecure connections, so failing here gives a clearer error than
-    * the server's would. Setting both is ambiguous and rejected.
+    * the server's would. Setting both is ambiguous and rejected. An empty value counts as unset, as
+    * in a profile with `password: ""` for a server without authentication.
     */
   private[trino] def authorizationHeader(config: TrinoConfig): Option[String] =
-    (config.token, config.password) match
+    (config.token.filter(_.nonEmpty), config.password.filter(_.nonEmpty)) match
       case (Some(_), Some(_)) =>
         throw StatusCode
           .INVALID_ARGUMENT
