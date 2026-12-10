@@ -202,12 +202,10 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
         register(p.reopened)
     }
 
-  // The table as it is now, with its declared shape: another session or a write by path may have
-  // replaced its columns and constraints since this session read them
+  // The table as it is now: a write by path may have replaced its columns and constraints
   private def reopen(m: ManagedTable): ManagedTable =
-    val current = m.reopened
-    setSpec(m.name, declaredSpec(current))
-    register(current)
+    forgetSpec(m.name)
+    register(m.reopened)
 
   /**
     * `append to '<path>'`: add the query rows to a data file, creating it when it doesn't exist.
@@ -891,9 +889,6 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
     source match
       case m: MemTable =>
         m
-      case m: ManagedTable =>
-        // A write with old columns would drop or misplace the values of the current ones
-        reopen(m)
       case m: WarehouseTable =>
         m
       case other =>
