@@ -150,11 +150,8 @@ object CatalogOrphans extends LogSupport:
       .sortBy((p, _) => (isRootFile(p), p))
     val (sets, files) = orphans.partition((p, _) => isRootFile(p))
     storage.deleteAll(files.map(_._1))
-    val exportOrphans = exportFiles.flatMap((p, info) =>
-      info.orElse(storage.info(p)).filter(_.modifiedMillis < cutoff).map(i => p -> i.size)
-    )
-    storage.deleteAll(exportOrphans.map(_._1))
-    val rootFiles_ = roots.toSeq.sorted.flatMap(p => old(p).map(p -> _))
+    val exportOrphans = IcebergExport.sweep(storage, exportFiles, cutoff)
+    val rootFiles_    = roots.toSeq.sorted.flatMap(p => old(p).map(p -> _))
     storage.deleteAll(rootFiles_.map(_._1))
     storage.deleteAll(sets.map(_._1))
 

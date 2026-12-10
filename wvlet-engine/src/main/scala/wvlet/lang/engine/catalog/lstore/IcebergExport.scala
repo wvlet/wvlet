@@ -446,9 +446,13 @@ object IcebergExport:
       .map(_.get)
       .toSeq
 
-  // The newest claim from metadata version n up, which an export retries above
+  // The newest claim from metadata version n up, which an export retries above; by info, as
+  // replaced exports' claims (full manifests) stay until garbage collection
   private def topClaim(storage: LogStorage, folder: String, n: Int): Int =
-    claimsAbove(storage, folder, n).lastOption.fold(n)(_._1)
+    Iterator
+      .from(n + 1)
+      .takeWhile(k => storage.info(folder + s"${MetadataDir}${k}-m0.avro").isDefined)
+      .foldLeft(n)((_, k) => k)
 
   /**
     * Removes the export `name` in `scope`, releasing its files to expiry. False when it has none
@@ -511,7 +515,7 @@ object IcebergExport:
   def unnamed(
       storage: LogStorage,
       scopes: Seq[String]
-  ): (Set[String], Seq[(String, Option[LogFileInfo])]) =
+  ): (Set[String], Seq[(String, Seq[(String, Option[LogFileInfo])])]) =
     val perFolder = scopes
       .distinct
       .flatMap { scope =>
@@ -522,17 +526,54 @@ object IcebergExport:
           .toSeq
           .sortBy(_._1)
           .map { (name, files) =>
-            val folder = s"${scope}${Folder}${name}/"
-            val e      = storage.read(folder + ExportFile).map(Exported.decode)
-            val hint   = readHint(storage, folder)
-            val kept   = Set(ExportFile, VersionHint) ++ e.toSeq.flatMap(metadataFiles)
-            def keep(p: String): Boolean =
-              val rel = p.stripPrefix(folder)
-              kept.contains(rel) || (hint > 0 && metadataVersionOf(rel).contains(hint))
-            (e.toSeq.flatMap(_.files), files.filterNot((p, _) => keep(p)))
+            val folder       = s"${scope}${Folder}${name}/"
+            val (e, isNamed) = namedIn(storage, folder)
+            (e.toSeq.flatMap(_.files), folder -> files.filterNot((p, _) => isNamed(p)))
           }
       }
-    (perFolder.flatMap(_._1).toSet, perFolder.flatMap(_._2))
+    (perFolder.flatMap(_._1).toSet, perFolder.map(_._2).filter(_._2.nonEmpty))
+
+  /**
+    * Deletes the files [[unnamed]] found in each export folder that are older than `cutoff`, and
+    * returns them with their sizes. A new export may reuse a version's file names, so each folder's
+    * `export.json` and hint are read again, each file's age is read again, and claims go after the
+    * other files
+    */
+  def sweep(
+      storage: LogStorage,
+      folders: Seq[(String, Seq[(String, Option[LogFileInfo])])],
+      cutoff: Long
+  ): Seq[(String, Long)] = folders.flatMap { (folder, files) =>
+    val listedOld = files.collect {
+      case (p, info) if info.forall(_.modifiedMillis < cutoff) =>
+        p
+    }
+    if listedOld.isEmpty then
+      Nil
+    else
+      val (_, isNamed)     = namedIn(storage, folder)
+      val (claims, others) = listedOld
+        .filterNot(isNamed)
+        .partition(p => isClaim(p.stripPrefix(folder)))
+      def deleteOld(paths: Seq[String]): Seq[(String, Long)] =
+        val old = paths.flatMap(p =>
+          storage.info(p).filter(_.modifiedMillis < cutoff).map(i => p -> i.size)
+        )
+        storage.deleteAll(old.map(_._1))
+        old
+      deleteOld(others) ++ deleteOld(claims)
+  }
+
+  // The export of `folder` and whether it names a path: its export.json and hint, the files of the
+  // version export.json records, and those of the metadata version the hint names
+  private def namedIn(storage: LogStorage, folder: String): (Option[Exported], String => Boolean) =
+    val e                           = storage.read(folder + ExportFile).map(Exported.decode)
+    val hint                        = readHint(storage, folder)
+    val kept                        = Set(ExportFile, VersionHint) ++ e.toSeq.flatMap(metadataFiles)
+    def isNamed(p: String): Boolean =
+      val rel = p.stripPrefix(folder)
+      kept.contains(rel) || (hint > 0 && metadataVersionOf(rel).contains(hint))
+    (e, isNamed)
 
   // ---- The index: exports/<table id>.json ----
 
