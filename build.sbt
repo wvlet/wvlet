@@ -13,7 +13,7 @@ val TRINO_VERSION          = "484"
 val AWS_SDK_VERSION        = "2.20.146"
 val SCALAJS_DOM_VERSION    = "2.8.1"
 val DUCKDB_JDBC_VERSION    = "2.0.1.0"
-val SNOWFLAKE_JDBC_VERSION = "4.4.1"
+val SNOWFLAKE_JDBC_VERSION = "4.4.2"
 // SHA-256 of the driver jars on Maven Central, checked by `wvlet install`. Update with the
 // versions: JdbcDriverTest fails until they match
 val DUCKDB_JDBC_SHA256    = "3f55cea5cac918c8b4f0519be019f2323fffbdc482dfcd5f73f54189ba9ad5ce"
