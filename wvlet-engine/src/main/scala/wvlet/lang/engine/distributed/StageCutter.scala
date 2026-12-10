@@ -40,7 +40,7 @@ import StageCutter.*
   * build is estimated at most `adaptiveBroadcastRows` rows, is marked
   * [[QueryStage.broadcastCandidate]], for the coordinator to decide from its actual size.
   *
-  * A join's right input is estimated after its filters and joins ([[Stats.buildRows]]) with
+  * A join input to broadcast is estimated after its filters and joins ([[Stats.buildRows]]) with
   * `filteredEstimates` (the optimizer options to estimate with; `distributed_filtered_broadcast`),
   * and from its source's rows ([[Stats.rows]]) without. With them, it is also broadcast when its
   * estimated bytes times `tasks` (every task reads it whole) are at most `broadcastBytes`. With
@@ -72,7 +72,8 @@ final case class CutOptions(
     sortMergeJoins: Boolean = false,
     sortMergeRows: Double = Double.PositiveInfinity,
     bucketJoins: Boolean = true,
-    bucketJoinChains: Boolean = true
+    bucketJoinChains: Boolean = true,
+    broadcastLeft: Boolean = true
 ):
   require(tasks > 0, s"tasks must be positive: ${tasks}")
 
@@ -104,6 +105,7 @@ final case class CutOptions(
   def withSortMergeRows(rows: Double): CutOptions            = copy(sortMergeRows = rows)
   def withBucketJoins(b: Boolean): CutOptions                = copy(bucketJoins = b)
   def withBucketJoinChains(b: Boolean): CutOptions           = copy(bucketJoinChains = b)
+  def withBroadcastLeft(b: Boolean): CutOptions              = copy(broadcastLeft = b)
 
 end CutOptions
 
@@ -130,7 +132,8 @@ object CutOptions:
     sortMergeJoins =
       o.isEnabled(Optimization.DistributedSortMergeJoin) && o.isEnabled(Optimization.MergeJoin),
     bucketJoins = o.isEnabled(Optimization.DistributedBucketJoin),
-    bucketJoinChains = o.isEnabled(Optimization.DistributedBucketJoinChains)
+    bucketJoinChains = o.isEnabled(Optimization.DistributedBucketJoinChains),
+    broadcastLeft = o.isEnabled(Optimization.DistributedBroadcastLeft)
   )
 
 /**
@@ -143,6 +146,9 @@ object CutOptions:
   *     DISTINCT first run in the producer tasks.
   *   - A join whose output is per left row (inner, left, semi, anti, cross) broadcasts its right
   *     input when it is estimated small (`broadcastJoins`), and the left input stays in its stage.
+  *     With `broadcastLeft`, a join per right row (inner, right, right semi, right anti) that
+  *     builds on its left input broadcasts that input when it is estimated small, and the right
+  *     stays.
   *   - Sorts, limits, samples, windows without a common partition key, aggregations without keys,
   *     graph operators, and other joins gather their input into one task; with `partialLimits`, a
   *     limit and a top-N also run in the producer tasks first.
@@ -367,7 +373,7 @@ class StageCutter(options: CutOptions, broadcastAtCut: Set[Int] = Set.empty):
     val (l, ld)   = cutNode(j.left)
     val (r, rd)   = cutNode(j.right)
     val keyed     = j.leftKeys.nonEmpty
-    lazy val rows = rightRows(j.right)
+    lazy val rows = inputRows(j.right)
     // This join's number among the verified broadcasts, or -1
     lazy val verify =
       if verifiable(j, ld, rows) then
@@ -395,6 +401,11 @@ class StageCutter(options: CutOptions, broadcastAtCut: Set[Int] = Set.empty):
     then
       // Each left row meets every right row in the task that reads it
       (j.copy(left = l, right = broadcast(r, rd)), ld)
+    else if keyed && options.broadcastLeft && options.broadcastJoins && j.buildLeft &&
+      perRightRow(j.kind) && rd != Dist.Single && broadcastableLeft(j)
+    then
+      // Each right row meets every left row (the build) in the task that reads it
+      (j.copy(left = broadcast(l, ld), right = r), rd)
     else if keyed && sameTypes(j.leftKeys, j.rightKeys) then
       // A shared stage read directly is read as written, unsorted
       val merge = mergeKey(j).filter(_ =>
@@ -462,8 +473,9 @@ class StageCutter(options: CutOptions, broadcastAtCut: Set[Int] = Set.empty):
   /**
     * The scan and source column that `key` reads in the cut fragment `p`, under filters and
     * projections that keep it, and with `bucketJoinChains` under joins whose other input is
-    * broadcast (to the left input of a join per left row) or read by bucket: each row of `p` is
-    * then in the task that reads the bucket of its key's scan row
+    * broadcast (to the left input of a join per left row, or the right input of one per right row)
+    * or read by bucket: each row of `p` is then in the task that reads the bucket of its key's scan
+    * row
     */
   private def bucketScan(p: RuntimePlan, key: BExpr): Option[(Scan, String)] =
     if !options.bucketJoinChains then
@@ -479,7 +491,7 @@ class StageCutter(options: CutOptions, broadcastAtCut: Set[Int] = Set.empty):
                 trace(j.left, id)
               else
                 None
-            case j: Join if colocated(j.left, broadcast = false) =>
+            case j: Join if colocated(j.left, broadcast = perRightRow(j.kind)) =>
               trace(j.right, id)
             case _ =>
               None
@@ -530,7 +542,7 @@ class StageCutter(options: CutOptions, broadcastAtCut: Set[Int] = Set.empty):
         Option
           .when(
             options.sortMergeJoins &&
-              rightRows(
+              inputRows(
                 if j.buildLeft then
                   j.left
                 else
@@ -562,18 +574,27 @@ class StageCutter(options: CutOptions, broadcastAtCut: Set[Int] = Set.empty):
       sameTypes(j.leftKeys, j.rightKeys) && mergeKey(j).isEmpty && rows > options.broadcastRows &&
       broadcastable(j.right, rows)
 
-  // The estimated rows of a join's right input
-  private def rightRows(right: RuntimePlan): Double = options
+  // The estimated rows of a join input
+  private def inputRows(input: RuntimePlan): Double = options
     .filteredEstimates
-    .map(Stats.buildRows(right, _))
-    .getOrElse(Stats.rows(right))
+    .map(Stats.buildRows(input, _))
+    .getOrElse(Stats.rows(input))
 
-  // Whether a join's right input of about `rows` rows is small enough to broadcast
-  private def broadcastable(right: RuntimePlan, rows: Double): Boolean =
+  // Whether a join input of about `rows` rows is small enough to broadcast
+  private def broadcastable(input: RuntimePlan, rows: Double): Boolean =
     rows <= options.broadcastRows ||
       options.filteredEstimates.nonEmpty &&
-      rows * right.output.map(c => MemoryContext.valueBytes(c.ptype)).sum * options.tasks <=
+      rows * input.output.map(c => MemoryContext.valueBytes(c.ptype)).sum * options.tasks <=
       options.broadcastBytes
+
+  // Whether a join's left input is small enough to broadcast: with verified broadcasts, which the
+  // coordinator checks only for right inputs, only within `broadcastRows`
+  private def broadcastableLeft(j: Join): Boolean =
+    val rows = inputRows(j.left)
+    if options.verifiedBroadcast && options.adaptiveBroadcast then
+      rows <= options.broadcastRows
+    else
+      broadcastable(j.left, rows)
 
   // A node whose input must be in one task, and whose output is as its input's
   private def allInOne(p: RuntimePlan): (RuntimePlan, Dist) =
@@ -1045,6 +1066,15 @@ object StageCutter:
   def perLeftRow(kind: JoinKind): Boolean =
     kind match
       case JoinKind.Inner | JoinKind.Left | JoinKind.Semi | JoinKind.Anti | JoinKind.Cross =>
+        true
+      case _ =>
+        false
+
+  /** Whether a join's output is per right row: its left input may be read whole by every task */
+  def perRightRow(kind: JoinKind): Boolean =
+    kind match
+      case JoinKind.Inner | JoinKind.Right | JoinKind.RightSemi | JoinKind.RightAnti | JoinKind
+            .Cross =>
         true
       case _ =>
         false

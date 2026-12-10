@@ -204,4 +204,41 @@ class LocalClusterBucketJoinTest extends UniTest:
       exchanges(chained) shouldBe exchanges(single) - saved
   }
 
+  test("should broadcast a small left input that a join builds on, keeping the right by bucket") {
+    // names ⋈ lines builds on the few names, as TPC-H q21's supplier ⋈ lineitem: broadcasting them
+    // keeps lines by bucket, so its joins with orders and lines on the key need no exchange
+    val q =
+      s"""from '${names}' as n
+         |  join '${lines}' as l1 on n.n_name = l1.l_name
+         |  join '${orders}' as o on l1.l_orderkey = o.o_orderkey
+         |where n.n_group = 3
+         |  and exists {
+         |    from '${lines}' as l2
+         |    where l2.l_orderkey = l1.l_orderkey and l2.l_qty != l1.l_qty
+         |  }
+         |group by n.n_name
+         |agg count(*) as c, sum(o.o_total) as t""".stripMargin
+    Seq(2, 3).foreach { tasks =>
+      val (on, joins)    = checkWith(q, tasks, true)
+      val (off, noJoins) = checkWith(q, tasks, true, Optimization.DistributedBroadcastLeft)
+      debug(s"${joins} vs ${noJoins} bucket joins")
+      (joins > noJoins) shouldBe true
+      exchanges(on) < exchanges(off) shouldBe true
+    }
+  }
+
+  test("should emit each right row once when a right join broadcasts its left input") {
+    // Unmatched lines (most names have n_group != 3) come out once, from the task reading them
+    val q =
+      s"""from '${names}' as n
+         |  right join '${lines}' as l on n.n_name = l.l_name and n.n_group = 3
+         |group by l.l_qty
+         |agg count(*) as c, count(n.n_name) as matched, sum(l.l_orderkey) as k""".stripMargin
+    Seq(2, 3).foreach { tasks =>
+      val (on, _) = checkWith(q, tasks, true)
+      on shouldContain "broadcast]"
+      checkWith(q, tasks, true, Optimization.DistributedBroadcastLeft)
+    }
+  }
+
 end LocalClusterBucketJoinTest
