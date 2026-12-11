@@ -189,6 +189,7 @@ jobs:
         with:
           name: libwvlet-${{ matrix.platform }}
           path: target/libwvlet/*
+          if-no-files-found: error
           retention-days: 7
       - name: Upload native binary
         uses: actions/upload-artifact@v7
@@ -363,6 +364,7 @@ jobs:
         with:
           name: libwvlet-${{ matrix.platform }}
           path: target/libwvlet/*
+          if-no-files-found: error
           retention-days: 7
 
   collect_artifact:
@@ -426,12 +428,11 @@ jobs:
       - name: Compile and run on ${{ matrix.platform }}
         if: ${{ runner.os != 'Windows' }}
         run: |
-          cd package
-          tar xzf libwvlet-*.tar.gz
-          rm libwvlet-*.tar.gz
-          pkg=$(ls -d libwvlet-*/)
-          cc -I "$pkg/include" ../wvc-lib/src/test/c/smoke_engine.c -L "$pkg/lib" -lwvlet -o smoke
-          LD_LIBRARY_PATH="$pkg/lib" DYLD_LIBRARY_PATH="$pkg/lib" ./smoke ../spec/tpch/data
+          mkdir unpacked
+          tar xzf package/libwvlet-*.tar.gz -C unpacked
+          pkg=$(ls -d unpacked/libwvlet-*)
+          cc -I "$pkg/include" wvc-lib/src/test/c/smoke_engine.c -L "$pkg/lib" -lwvlet -o smoke
+          LD_LIBRARY_PATH="$pkg/lib" DYLD_LIBRARY_PATH="$pkg/lib" ./smoke spec/tpch/data
       - uses: ilammy/msvc-dev-cmd@v1
         if: ${{ runner.os == 'Windows' }}
         with:
@@ -439,15 +440,13 @@ jobs:
       - name: Compile and run on ${{ matrix.platform }}
         if: ${{ runner.os == 'Windows' }}
         run: |
-          cd package
-          Expand-Archive (Get-ChildItem libwvlet-*.zip).FullName -DestinationPath .
-          Remove-Item libwvlet-*.zip
-          $pkg = (Get-ChildItem -Directory libwvlet-*).FullName
-          cl /nologo /I "$pkg\include" ..\wvc-lib\src\test\c\smoke_engine.c "$pkg\lib\wvlet.lib" /Fe:smoke.exe
+          Expand-Archive (Get-ChildItem package\libwvlet-*.zip).FullName -DestinationPath unpacked
+          $pkg = (Get-ChildItem -Directory unpacked\libwvlet-*).FullName
+          cl /nologo /I "$pkg\include" wvc-lib\src\test\c\smoke_engine.c "$pkg\lib\wvlet.lib" /Fe:smoke.exe
           if ($LASTEXITCODE -ne 0) { exit 1 }
           $env:PATH = "$pkg\lib;$env:PATH"
           # Forward slashes: the path goes into a JSON string unescaped
-          .\smoke.exe ../spec/tpch/data
+          .\smoke.exe spec/tpch/data
           if ($LASTEXITCODE -ne 0) { exit 1 }
         shell: pwsh
       - name: Keep the verified package
@@ -457,6 +456,7 @@ jobs:
           path: |
             package/libwvlet-*.tar.gz
             package/libwvlet-*.zip
+          if-no-files-found: error
           retention-days: 7
 
   upload_release:
