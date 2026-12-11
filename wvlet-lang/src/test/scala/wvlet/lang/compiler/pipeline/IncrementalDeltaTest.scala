@@ -4,6 +4,10 @@ import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.compiler.codegen.WvletGenerator
+import wvlet.lang.compiler.parser.ParserPhase
+import wvlet.lang.model.plan.ModelDef
+import wvlet.lang.model.plan.PackageDef
 import wvlet.lang.model.plan.AliasedRelation
 import wvlet.lang.model.plan.Query
 import wvlet.lang.model.plan.Relation
@@ -159,6 +163,20 @@ class IncrementalDeltaTest extends UniTest:
     build.isTooMuchChange(100, 10) shouldBe false
     build.isTooMuchChange(101, 1000) shouldBe false
     build.isTooMuchChange(501, 1000) shouldBe true
+  }
+
+  test("parse and print a model that extends declarations") {
+    val wv   = "model m extends a, b with { materialized: 'incremental' } = { from t }"
+    val plan = ParserPhase.parseOnly(CompilationUnit.fromWvletString(wv))
+    plan match
+      case p: PackageDef =>
+        p.statements
+          .collectFirst { case m: ModelDef =>
+            m.parents.map(_.fullName)
+          } shouldBe Some(List("a", "b"))
+      case other =>
+        fail(s"Unexpected plan: ${other}")
+    WvletGenerator().print(plan) shouldContain "model m extends a, b with"
   }
 
 end IncrementalDeltaTest
