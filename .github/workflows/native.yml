@@ -135,7 +135,12 @@ jobs:
         if: ${{ !matrix.nix }}
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang libcurl4-openssl-dev zlib1g-dev libssl-dev
+          sudo apt-get install -y libcurl4-openssl-dev zlib1g-dev libssl-dev
+          # Ubuntu 22.04's clang 14 rejects Scala Native's LLVM IR; take a current one from apt.llvm.org
+          wget -q https://apt.llvm.org/llvm.sh
+          sudo bash llvm.sh 20
+          echo "LLVM_BIN=/usr/lib/llvm-20/bin" >> "$GITHUB_ENV"
+          echo "/usr/lib/llvm-20/bin" >> "$GITHUB_PATH"
       - name: Build native binary
         if: ${{ matrix.nix }}
         run: |
