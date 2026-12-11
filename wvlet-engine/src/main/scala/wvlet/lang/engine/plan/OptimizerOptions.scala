@@ -1820,6 +1820,14 @@ enum Optimization(val name: String):
     */
   case DistributedVerifiedBroadcast extends Optimization("distributed_verified_broadcast")
 
+  /**
+    * With `distributed_verified_broadcast` and `distributed_broadcast_left`, the left input of a
+    * join per right row that builds on it, broadcastable only by its filtered estimate, is a
+    * verified candidate too: the coordinator switches it to broadcast once its committed size fits
+    * each worker's limit. Without it, such an input broadcasts only within `broadcastRows`
+    */
+  case DistributedVerifiedBroadcastLeft extends Optimization("distributed_verified_broadcast_left")
+
 end Optimization
 
 object Optimization:

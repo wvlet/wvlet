@@ -45,7 +45,8 @@ import StageCutter.*
   * and from its source's rows ([[Stats.rows]]) without. With them, it is also broadcast when its
   * estimated bytes times `tasks` (every task reads it whole) are at most `broadcastBytes`. With
   * `verifiedBroadcast`, such a build estimated past `broadcastRows` is cut partitioned instead, as
-  * a [[QueryStage.verifyBroadcast]] candidate, for the coordinator to check its actual size.
+  * a [[QueryStage.verifyBroadcast]] candidate, for the coordinator to check its actual size; with
+  * `verifiedBroadcastLeft` too, so is the left input of a join per right row that builds on it.
   *
   * With `mergeJoins`, a partitioned join whose inputs are sorted sources and whose build is
   * estimated at least `mergeMinBuildRows` rows runs as a merge join: each producer stream is sorted
@@ -61,6 +62,7 @@ final case class CutOptions(
     partialLimits: Boolean = true,
     adaptiveBroadcast: Boolean = false,
     verifiedBroadcast: Boolean = false,
+    verifiedBroadcastLeft: Boolean = false,
     adaptiveBroadcastRows: Double = 10_000_000,
     columnPruning: Boolean = true,
     filteredEstimates: Option[OptimizerOptions] = Some(OptimizerOptions()),
@@ -106,6 +108,8 @@ final case class CutOptions(
   def withBucketJoins(b: Boolean): CutOptions                = copy(bucketJoins = b)
   def withBucketJoinChains(b: Boolean): CutOptions           = copy(bucketJoinChains = b)
   def withBroadcastLeft(b: Boolean): CutOptions              = copy(broadcastLeft = b)
+  def withVerifiedBroadcast(b: Boolean): CutOptions          = copy(verifiedBroadcast = b)
+  def withVerifiedBroadcastLeft(b: Boolean): CutOptions      = copy(verifiedBroadcastLeft = b)
 
 end CutOptions
 
@@ -119,6 +123,10 @@ object CutOptions:
     verifiedBroadcast =
       o.isEnabled(Optimization.DistributedAdaptiveBroadcast) &&
         o.isEnabled(Optimization.DistributedVerifiedBroadcast),
+    verifiedBroadcastLeft =
+      o.isEnabled(Optimization.DistributedAdaptiveBroadcast) &&
+        o.isEnabled(Optimization.DistributedVerifiedBroadcast) &&
+        o.isEnabled(Optimization.DistributedVerifiedBroadcastLeft),
     columnPruning =
       o.isEnabled(Optimization.DistributedExchangeColumnPruning) &&
         o.isEnabled(Optimization.PruneColumns),
@@ -135,6 +143,8 @@ object CutOptions:
     bucketJoinChains = o.isEnabled(Optimization.DistributedBucketJoinChains),
     broadcastLeft = o.isEnabled(Optimization.DistributedBroadcastLeft)
   )
+
+end CutOptions
 
 /**
   * Cuts a runtime plan into the stages of a distributed query at exchange points
@@ -370,20 +380,32 @@ class StageCutter(options: CutOptions, broadcastAtCut: Set[Int] = Set.empty):
         allInOne(r)
 
   private def cutJoin(j: Join): (RuntimePlan, Dist) =
-    val (l, ld)   = cutNode(j.left)
-    val (r, rd)   = cutNode(j.right)
-    val keyed     = j.leftKeys.nonEmpty
-    lazy val rows = inputRows(j.right)
-    // This join's number among the verified broadcasts, or -1
-    lazy val verify =
-      if verifiable(j, ld, rows) then
-        verifySeq += 1
-        if broadcastAtCut.contains(verifySeq) then
-          -1
-        else
-          verifySeq
+    val (l, ld)       = cutNode(j.left)
+    val (r, rd)       = cutNode(j.right)
+    val keyed         = j.leftKeys.nonEmpty
+    lazy val rows     = inputRows(j.right)
+    lazy val leftRows = inputRows(j.left)
+    // This join's number among the verified broadcasts of its right and of its left input, or -1.
+    // Both are numbered whenever verifiable, so every cut of a plan numbers the same joins
+    val checkRight = verifiable(j, ld, rows)
+    val verify     =
+      if checkRight then
+        verifyNumber()
       else
         -1
+    val checkLeft  = !checkRight && verifiableLeft(j, rd, leftRows)
+    val verifyLeft =
+      if checkLeft then
+        verifyNumber()
+      else
+        -1
+    // With verified broadcasts, a left input past `broadcastRows` broadcasts at the cut only when
+    // its check can't be switched
+    def broadcastableLeft =
+      if options.verifiedBroadcast && options.adaptiveBroadcast then
+        leftRows <= options.broadcastRows || checkLeft && verifyLeft < 0
+      else
+        broadcastable(j.left, leftRows)
     lazy val bucketed =
       if keyed && options.bucketJoins && ld == Dist.Spread && rd == Dist.Spread &&
         !sharedReads.containsKey(l) && !sharedReads.containsKey(r)
@@ -402,7 +424,7 @@ class StageCutter(options: CutOptions, broadcastAtCut: Set[Int] = Set.empty):
       // Each left row meets every right row in the task that reads it
       (j.copy(left = l, right = broadcast(r, rd)), ld)
     else if keyed && options.broadcastLeft && options.broadcastJoins && j.buildLeft &&
-      perRightRow(j.kind) && rd != Dist.Single && broadcastableLeft(j)
+      perRightRow(j.kind) && rd != Dist.Single && broadcastableLeft
     then
       // Each right row meets every left row (the build) in the task that reads it
       (j.copy(left = broadcast(l, ld), right = r), rd)
@@ -411,12 +433,21 @@ class StageCutter(options: CutOptions, broadcastAtCut: Set[Int] = Set.empty):
       val merge = mergeKey(j).filter(_ =>
         !sharedReads.containsKey(l) && !sharedReads.containsKey(r)
       )
-      val left   = hash(l, ld, j.leftKeys, merge)
-      val before = stages.size
-      val right  = hash(r, rd, j.rightKeys, merge)
+      val beforeLeft = stages.size
+      val left       = hash(l, ld, j.leftKeys, merge)
+      val before     = stages.size
+      val right      = hash(r, rd, j.rightKeys, merge)
       // A shared stage read directly is no candidate: its other readers read it as written
-      if options.adaptiveBroadcast && merge.isEmpty && stages.size > before && perLeftRow(j.kind) &&
-        ld != Dist.Single &&
+      if verifyLeft >= 0 && before > beforeLeft then
+        stages(beforeLeft) = stages(beforeLeft).copy(
+          broadcastCandidate = true,
+          verifyBroadcast = true
+        )
+        candidates(verifyLeft) = stages(beforeLeft).id
+      else if verifyLeft >= 0 then
+        stuck += verifyLeft
+      if options.adaptiveBroadcast && verifyLeft < 0 && merge.isEmpty && stages.size > before &&
+        perLeftRow(j.kind) && ld != Dist.Single &&
         (rows <= options.adaptiveBroadcastRows || verify >= 0)
       then
         stages(stages.size - 1) = stages
@@ -568,7 +599,7 @@ class StageCutter(options: CutOptions, broadcastAtCut: Set[Int] = Set.empty):
     * Whether a keyed join, broadcastable only by the byte limit (its build estimated past
     * `broadcastRows`), is cut partitioned for the coordinator to check the build's actual size
     */
-  private def verifiable(j: Join, ld: Dist, rows: Double): Boolean =
+  private def verifiable(j: Join, ld: Dist, rows: => Double): Boolean =
     options.verifiedBroadcast && options.adaptiveBroadcast && options.broadcastJoins &&
       perLeftRow(j.kind) && ld != Dist.Single && j.leftKeys.nonEmpty &&
       sameTypes(j.leftKeys, j.rightKeys) && mergeKey(j).isEmpty && rows > options.broadcastRows &&
@@ -587,14 +618,23 @@ class StageCutter(options: CutOptions, broadcastAtCut: Set[Int] = Set.empty):
       rows * input.output.map(c => MemoryContext.valueBytes(c.ptype)).sum * options.tasks <=
       options.broadcastBytes
 
-  // Whether a join's left input is small enough to broadcast: with verified broadcasts, which the
-  // coordinator checks only for right inputs, only within `broadcastRows`
-  private def broadcastableLeft(j: Join): Boolean =
-    val rows = inputRows(j.left)
-    if options.verifiedBroadcast && options.adaptiveBroadcast then
-      rows <= options.broadcastRows
+  /**
+    * Whether a keyed join per right row that builds on its left input, broadcastable only by the
+    * byte limit, is cut partitioned for the coordinator to check the left input's actual size
+    */
+  private def verifiableLeft(j: Join, rd: Dist, rows: => Double): Boolean =
+    options.verifiedBroadcastLeft && options.verifiedBroadcast && options.adaptiveBroadcast &&
+      options.broadcastLeft && options.broadcastJoins && j.buildLeft && perRightRow(j.kind) &&
+      rd != Dist.Single && j.leftKeys.nonEmpty && sameTypes(j.leftKeys, j.rightKeys) &&
+      mergeKey(j).isEmpty && rows > options.broadcastRows && broadcastable(j.left, rows)
+
+  // The next verified broadcast's number, or -1 when an earlier cut found it can't be switched
+  private def verifyNumber(): Int =
+    verifySeq += 1
+    if broadcastAtCut.contains(verifySeq) then
+      -1
     else
-      broadcastable(j.left, rows)
+      verifySeq
 
   // A node whose input must be in one task, and whose output is as its input's
   private def allInOne(p: RuntimePlan): (RuntimePlan, Dist) =

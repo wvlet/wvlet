@@ -128,6 +128,50 @@ class StageCutterTest extends UniTest:
     verified(stagesOf("q3", broadcastRows = 1e9)) shouldBe 0
   }
 
+  test("should cut a left build broadcast by its estimate as a verified candidate") {
+    // The stages read as the left input of a join that builds on it
+    def leftBuilds(p: StagePlan) = p
+      .stages
+      .filter { s =>
+        p.consumerOf(s.id)
+          .exists { (c, _) =>
+            nodes(StagePlan(IndexedSeq(c))).exists {
+              case j: RuntimePlan.Join if j.buildLeft =>
+                j.left match
+                  case RuntimePlan.Scan(e: ExchangeInput, _, _, _) =>
+                    e.stage == s.id
+                  case _ =>
+                    false
+              case _ =>
+                false
+            }
+          }
+      }
+    // q8's filtered part builds the left of its join with lineitem; lineitem is over the byte
+    // limit, so only the left input is broadcastable
+    val on = stagesOf("q8", broadcastRows = 0, broadcastBytes = Some(1L << 20))
+    debug(on.explain)
+    val verified = leftBuilds(on).filter(s => s.verifyBroadcast && s.broadcastCandidate)
+    verified.nonEmpty shouldBe true
+    verified.foreach(s => Replanner.probeStage(on, s.id).nonEmpty shouldBe true)
+    // Without the toggle, such a left input is partitioned unchecked, as past `broadcastRows`
+    val off = stagesOf(
+      "q8",
+      OptimizerOptions().withDisabled(Optimization.DistributedVerifiedBroadcastLeft),
+      broadcastRows = 0,
+      broadcastBytes = Some(1L << 20)
+    )
+    leftBuilds(off).exists(_.verifyBroadcast) shouldBe false
+    // Without verified broadcasts, the cut broadcasts it by the byte limit
+    val unverified = stagesOf(
+      "q8",
+      OptimizerOptions().withDisabled(Optimization.DistributedVerifiedBroadcast),
+      broadcastRows = 0,
+      broadcastBytes = Some(1L << 20)
+    )
+    unverified.stages.exists(_.output == ExchangePartitioning.Broadcast) shouldBe true
+  }
+
   test("should aggregate in the producer tasks with distributed_partial_aggregation") {
     def aggregates(p: StagePlan) = nodes(p).count(_.isInstanceOf[RuntimePlan.Aggregate])
     // q1's avg is a sum and a count, divided above the merge

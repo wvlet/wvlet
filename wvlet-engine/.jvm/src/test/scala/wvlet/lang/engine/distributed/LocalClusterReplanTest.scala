@@ -99,6 +99,29 @@ class LocalClusterReplanTest extends UniTest:
     off.stagesPlanned.get() < tooLarge.stagesPlanned.get() shouldBe true
   }
 
+  test("should check a left build broadcast by its estimate and switch it when it fits") {
+    // The filtered part builds the left input of its join with lineitem, which is past the byte
+    // limit; part is within it
+    val sql =
+      """select l_returnflag, count(*) as c, sum(l_extendedprice) as p
+        |from part join lineitem on p_partkey = l_partkey
+        |where p_type like '%STEEL'
+        |group by l_returnflag""".stripMargin
+    val verified = base.withBroadcastBytes(1L << 20).withAdaptiveEstimateRows(0)
+    val fits     = onCluster(sql, verified, OptimizerOptions())
+    fits.broadcastSwitches.get() shouldBe 1L
+    val tooLarge = onCluster(sql, verified.withBroadcastWorkerBytes(1), OptimizerOptions())
+    tooLarge.broadcastSwitches.get() shouldBe 0L
+    // Without the toggle the left build stays partitioned, unchecked
+    val off = onCluster(
+      sql,
+      verified,
+      OptimizerOptions().withDisabled(Optimization.DistributedVerifiedBroadcastLeft)
+    )
+    off.broadcastSwitches.get() shouldBe 0L
+    off.stagesPlanned.get() shouldBe tooLarge.stagesPlanned.get()
+  }
+
   test("should switch a partitioned join with a tiny build to broadcast") {
     val on = onCluster(
       tinyBuilds,

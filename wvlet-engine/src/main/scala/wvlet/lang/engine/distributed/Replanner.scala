@@ -18,6 +18,7 @@ import wvlet.lang.engine.runtime.RuntimePlan
 import wvlet.lang.engine.runtime.RuntimePlan.*
 
 import StageCutter.perLeftRow
+import StageCutter.perRightRow
 
 /**
   * What a producer stage's committed tasks wrote: `rows(t)(b)` and `bytes(t)(b)` for producer task
@@ -52,7 +53,8 @@ object Replanner:
 
   /**
     * The plan with stage `build`'s consumer reading it as a broadcast, if that consumer is a
-    * partitioned inner, left, semi, anti, or cross join of a hashed probe stage and `build`,
+    * partitioned inner, left, semi, anti, or cross join of a hashed probe stage and `build` (or a
+    * join per right row that builds on `build` as its left input, of `build` and a probe stage),
     * reached from the consumer's root through filters, projections, unnests, and probe sides of
     * joins whose build sides are broadcast. The probe stage then merges into the consumer: the
     * consumer runs the probe stage's fragment below the join, as many tasks as it had, and the
@@ -345,6 +347,9 @@ object Replanner:
         probeOf(u.child, build, partials)
       case j: Join if perLeftRow(j.kind) && reads(j.right, build) =>
         hashedInput(j.left)
+      // A left build of a join per right row (`distributed_verified_broadcast_left`)
+      case j: Join if j.buildLeft && perRightRow(j.kind) && reads(j.left, build) =>
+        hashedInput(j.right)
       case j: Join if perLeftRow(j.kind) && onlyBroadcasts(j.right) =>
         probeOf(j.left, build, partials)
       // A partial aggregation, DISTINCT, or limit above the join, as in [[splitInput]]: its
