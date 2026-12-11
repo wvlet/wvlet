@@ -16,7 +16,8 @@ Set these in the `properties` of a `"type": "wvlet"` connector:
 | `dataDir` | Folder whose data files and sub-folders (Iceberg tables or folders of Parquet files) become read-only tables, named without the extension |
 | `tables` | Object mapping table names to paths |
 | `warehouse` | Folder that keeps tables across sessions; unset, they are in memory |
-| `lstore` | Folder of an L-Store database that keeps tables across sessions, instead of `warehouse` |
+| `lstore` | Folder of an [L-Store](wvlet-engine-lstore.md) database that keeps tables across sessions, instead of `warehouse` |
+| `lstoreSchemas` | Folder that holds one L-Store database per schema, at `<folder>/<schema>` |
 | `lstoreExpiryBytes`, `lstoreExpiryFiles` | Retired data file bytes (default 256 MB) or files (default 1,000) since the last expiry that make a write [expire old L-Store versions](wvlet-engine-lstore.md#retention-and-expiry) |
 | `keepSnapshots` | Number of newest snapshots to keep per warehouse table; unset, every snapshot is kept |
 | `prepareTPCH`, `tpchScaleFactor` | Register [generated TPC-H tables](wvlet-engine-sample-data.md#unqualified-table-names) |
@@ -39,6 +40,12 @@ Relative paths resolve against the working folder. The S3 properties override th
 | `.ndjson` | JSON lines | Yes | Yes |
 
 Tables of `dataDir` and `tables` may also be `.tsv.gz` or `.ndjson.gz` files.
+
+CSV and TSV files are read as follows:
+
+- The first row is the header. Quoting follows RFC 4180.
+- Each column's type is `long`, `double`, `boolean`, or `string`, from every value in the file. A value in a `string` column keeps its text: `007` stays `007`.
+- Malformed quoting reads as text, as in DuckDB: `1"2"3` stays `1"2"3`, and an unclosed quote ends at the line break.
 
 Options of `save to '<path>' with`:
 

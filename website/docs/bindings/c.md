@@ -44,7 +44,7 @@ The library is written to `target/out/native0.5/scala-<version>/wvc-lib/` as `li
 | `wvlet_free_string(str)` | Releases a string that the library returned. |
 
 - Strings are NUL-terminated UTF-8. Free every returned string with `wvlet_free_string`.
-- Manage data with Wvlet statements, not API calls. A query reads files directly (`from 'orders.parquet'`; see [What it supports](../engines/wvlet-engine.md#what-it-supports) for the formats). Relative paths resolve against `baseDir`.
+- Manage data with Wvlet statements, not API calls. A query reads files directly (`from 'orders.parquet'`; see [File formats and options](../engines/wvlet-engine-tables-reference.md#file-formats-and-options) for the formats). Relative paths resolve against `baseDir`.
 - An engine is one session, like a REPL. Definitions such as `model nation = { from 'nation.parquet' }`, tables written by `save to` or `create table`, and the database chosen by `use` stay visible to later calls. A later definition of the same name replaces the earlier one, and a call that fails keeps none of its definitions. Open another engine for a separate session.
 - Any thread can call the API. Calls on one engine run one at a time; open one engine per thread to run queries in parallel.
 
