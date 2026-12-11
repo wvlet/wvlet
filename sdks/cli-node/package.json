@@ -20,7 +20,7 @@
     "README.md"
   ],
   "dependencies": {
-    "koffi": "^3.4.0"
+    "koffi": "^3.4.1"
   },
   "optionalDependencies": {
     "@duckdb/node-bindings-darwin-arm64": "2.0.1-r.1",
