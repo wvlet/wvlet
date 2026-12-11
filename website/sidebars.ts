@@ -90,7 +90,7 @@ const sidebars: SidebarsConfig = {
           type: 'category',
           label: 'Language Bindings',
           link: {type: 'doc', id: 'bindings/index'},
-          items: ['bindings/python', 'bindings/typescript'],
+          items: ['bindings/jvm', 'bindings/c', 'bindings/python', 'bindings/typescript'],
         },
       ],
     },
