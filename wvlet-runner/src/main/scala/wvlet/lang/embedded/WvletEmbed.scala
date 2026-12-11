@@ -26,10 +26,12 @@ import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.parser.ParserPhase
 import wvlet.lang.compiler.planner.ExecutionPlanner
 import wvlet.lang.api.Span
-import wvlet.lang.model.plan.Import
+import wvlet.lang.model.plan.ExtendDef
+import wvlet.lang.model.plan.FlowDef
 import wvlet.lang.model.plan.LogicalPlan
 import wvlet.lang.model.plan.ModelDef
 import wvlet.lang.model.plan.PackageDef
+import wvlet.lang.model.plan.PartialQueryDef
 import wvlet.lang.model.plan.TopLevelFunctionDef
 import wvlet.lang.model.plan.TypeAlias
 import wvlet.lang.model.plan.TypeDef
@@ -73,7 +75,7 @@ class WvletEmbed private (val baseDir: String) extends AutoCloseable:
   private val workEnv = WorkEnv(baseDir, logLevel = LogLevel.WARN)
   private val session = WvletEngineSession(config, baseDir)
 
-  // Compiles against the session's catalog, so registered Parquet tables are typed at compile time
+  // Compiles against the session's catalog, so saved tables are typed at compile time
   private val compiler =
     val c = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = workEnv, dbType = DBType.Wvlet))
     c.setDefaultCatalog(session.catalog)
@@ -112,8 +114,8 @@ class WvletEmbed private (val baseDir: String) extends AutoCloseable:
     */
   def query(text: String): WvletEmbedResult = synchronized {
     checkOpen()
-    val unit     = CompilationUnit.fromWvletString(text)
-    val newDefs  = WvletEmbed.definitionsOf(ParserPhase.parseOnly(unit), text)
+    val unit    = CompilationUnit.fromWvletString(text)
+    val newDefs = WvletEmbed.definitionsOf(ParserPhase.parseOnly(unit, isContextUnit = false), text)
     val replaced = newDefs.flatMap((key, _) => definitions.remove(key).map(key -> _))
     // Released before compiling, so the new definitions take effect within this call too
     replaced.foreach((_, u) => compiler.releaseUnit(u))
@@ -186,30 +188,45 @@ object WvletEmbed:
 
   /**
     * The definitions of a parsed text that the engine keeps for later calls, as (key, source text)
-    * pairs. Queries and other statements are not kept.
+    * pairs. Queries, other statements, and imports (which apply to their own text only) are not
+    * kept. A definition in a `package` keeps its package.
     */
   private def definitionsOf(plan: LogicalPlan, text: String): Seq[(String, String)] =
-    val statements =
+    val (pkg, statements) =
       plan match
+        case p: PackageDef if p.name.nonEmpty =>
+          (s"${p.name.fullName}.", p.statements)
         case p: PackageDef =>
-          p.statements
+          ("", p.statements)
         case other =>
-          List(other)
-    def source(span: Span): String = text.substring(span.start, span.end)
+          ("", List(other))
+    val header =
+      if pkg.isEmpty then
+        ""
+      else
+        s"package ${pkg.stripSuffix(".")}\n"
+    def entry(kind: String, name: String, span: Span): (String, String) =
+      s"${kind}:${pkg}${name}" -> (header + text.substring(span.start, span.end))
     statements.collect {
       case m: ModelDef =>
-        s"model:${m.name.fullName}" -> source(m.span)
+        entry("model", m.name.fullName, m.span)
       case t: TypeDef =>
-        s"type:${t.name.name}" -> source(t.span)
+        entry("type", t.name.name, t.span)
       case a: TypeAlias =>
-        s"type:${a.alias.fullName}" -> source(a.span)
+        entry("type", a.alias.fullName, a.span)
+      case e: ExtendDef =>
+        entry("type", e.name.fullName, e.span)
       case v: ValDef =>
-        s"val:${v.name.name}" -> source(v.span)
+        entry("val", v.name.name, v.span)
       case f: TopLevelFunctionDef =>
-        s"def:${f.functionDef.name.name}" -> source(f.span)
-      case i: Import =>
-        s"import:${source(i.span)}" -> source(i.span)
+        entry("def", f.functionDef.name.name, f.span)
+      case d: PartialQueryDef =>
+        entry("def", d.name.name, d.span)
+      case f: FlowDef =>
+        entry("flow", f.name.name, f.span)
     }
+
+  end definitionsOf
 
   private def lastTable(r: QueryResult): Option[TableRows] =
     flatten(r)
