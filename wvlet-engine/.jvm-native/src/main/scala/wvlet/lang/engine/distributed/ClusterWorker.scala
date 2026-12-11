@@ -120,6 +120,8 @@ class ClusterWorker(
     .optimizer
     .isEnabled(Optimization.DistributedParallelExchangeReads)
 
+  private val scatter = engine.optimizer.isEnabled(Optimization.DistributedExchangeScatter)
+
   // This worker's share of the engine's spill threshold
   private val shareBytes: Long =
     val t = engine.querySpillThresholdBytes
@@ -535,8 +537,14 @@ class ClusterWorker(
         MemoryContext.withCurrent(memory) {
           val op = engine.fragmentOperator(plan, runner)
           try
-            val sink = ExchangeSink(op.schema, rt.lease.output, out.buffer, rt.lease.pageRows)
-            var b    = op.next()
+            val sink = ExchangeSink(
+              op.schema,
+              rt.lease.output,
+              out.buffer,
+              rt.lease.pageRows,
+              scatter
+            )
+            var b = op.next()
             while b != null do
               rt.check()
               keys.foreach(_.add(b))
@@ -559,6 +567,7 @@ class ClusterWorker(
             QueryToken.closing(token)(op.close())
         }
       finally memory.close()
+      end try
     }
   }
 

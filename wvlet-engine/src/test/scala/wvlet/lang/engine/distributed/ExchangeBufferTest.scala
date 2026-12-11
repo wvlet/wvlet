@@ -214,6 +214,84 @@ class ExchangeBufferTest extends UniTest:
     norm(got) shouldBe norm(expect.toSeq)
   }
 
+  test("should write the same pages scattering columns across buckets as gathering per bucket") {
+    val dec  = PType.Decimal(10, 2)
+    val wide = Schema(
+      IndexedSeq(
+        Field("k", PType.Int64),
+        Field("i", PType.Int32),
+        Field("x", PType.Float64),
+        Field("b", PType.Bool),
+        Field("s", PType.Str),
+        Field("d", dec)
+      )
+    )
+    val part                            = ExchangePartitioning.Hash(IndexedSeq(0), 8)
+    def input(from: Int, n: Int): Batch =
+      val keys   = Array.tabulate(n)(i => (from + i).toLong)
+      val nulls  = Array.tabulate(n)(i => (from + i) % 7 == 0)
+      val d: Vec =
+        if from % 3 == 2 then
+          ObjVec(
+            dec,
+            Array.tabulate[AnyRef](n)(i =>
+              if nulls(i) then
+                null
+              else
+                java.math.BigDecimal.valueOf(from + i, 2)
+            ),
+            nulls
+          )
+        else
+          LongVec(dec, keys, nulls)
+      Batch(
+        Array(
+          LongVec(PType.Int64, keys, null),
+          IntVec(PType.Int32, Array.tabulate(n)(i => from + i), nulls),
+          DoubleVec(Array.tabulate(n)(i => (from + i) * 0.5), nulls),
+          BoolVec(Array.tabulate(n)(i => (from + i) % 2 == 0), null),
+          StrVec(
+            Array.tabulate(n)(i =>
+              if nulls(i) then
+                null
+              else
+                s"s${(from + i) % 5}"
+            ),
+            nulls
+          ),
+          d
+        ),
+        n
+      )
+    end input
+    // Batches of `sizes` rows, every other one with deferred columns, reversed
+    def pages(scatter: Boolean, pageRows: Int, sizes: Seq[Int]): Seq[Seq[Seq[Byte]]] =
+      val buf  = buffer(buckets = 8)
+      val sink = ExchangeSink(wide, part, buf, pageRows = pageRows, scatter = scatter)
+      var from = 0
+      sizes
+        .zipWithIndex
+        .foreach { (n, i) =>
+          val b = input(from, n)
+          sink.add(
+            if i % 2 == 0 then
+              b
+            else
+              b.take(Array.tabulate(n)(n - 1 - _), n)
+          )
+          from += n
+        }
+      sink.finish()
+      (0 until 8).map(p => pagesOf(buf.fetch("c", p, 0L, Long.MaxValue)).pages.map(_.bytes.toSeq))
+    // Small runs, then runs long enough to scatter columns that aren't deferred
+    Seq(16 -> (1 to 40).map(i => (i * 13) % 97 + 1), 12000 -> Seq(70000, 100, 90000, 3)).foreach {
+      (pageRows, sizes) =>
+        val scattered = pages(scatter = true, pageRows, sizes)
+        scattered.flatten.size > 8 shouldBe true
+        scattered shouldBe pages(scatter = false, pageRows, sizes)
+    }
+  }
+
   test("should serve pages from a token up to a byte limit, and say when the producer finished") {
     val buf = buffer()
     (0 until 5).foreach(i => buf.add(0, batch(Seq(i.toLong))))

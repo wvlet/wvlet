@@ -1828,6 +1828,13 @@ enum Optimization(val name: String):
     */
   case DistributedVerifiedBroadcastLeft extends Optimization("distributed_verified_broadcast_left")
 
+  /**
+    * A distributed producer task's [[wvlet.lang.engine.distributed.ExchangeSink]] copies rows into
+    * their buckets' pages a column at a time across buckets, reading each column once in row order,
+    * instead of a bucket at a time, which reads every column once per bucket
+    */
+  case DistributedExchangeScatter extends Optimization("distributed_exchange_scatter")
+
 end Optimization
 
 object Optimization:
