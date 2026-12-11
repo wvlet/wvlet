@@ -2,7 +2,7 @@
 
 Data models and functions let you define a query or an expression once and reuse it across queries, files, and pipelines. Table, trait, and type declarations give stored tables and values a static schema.
 
-### Defining Data Models
+## Defining Data Models
 
 In Wvlet, you can define a reusable data model by wrapping a Wvlet query with a `model (model name) = { ... }` block:
 
@@ -25,7 +25,7 @@ Data models are often the units to __materialize query results into the target d
 
 To persist models as tables or views and build them in dependency order, add a `with { materialized: 'table' }` config and run `wvlet build`. See [Model Pipelines](model-pipelines.md).
 
-### Run a Model on a Connector
+## Run a Model on a Connector
 
 On the JVM CLI, a profile may hold several connectors (see [Connectors](../usage/connectors.md)). By default the planner decides where each part of a query runs. `in <connector>` decides it yourself:
 
@@ -48,7 +48,7 @@ join labels on s.user_id = labels.user_id
 - Only raw SQL and models can be pinned. A stored table already runs on its own connector, so `from duck.t in td` is an error, and there is no inline `{ ... } in <connector>` form: define a model.
 - `in trino` on a `def` names a dialect, while `in td` on a model or raw SQL names a connector of the profile.
 
-### Model Parameters
+## Model Parameters
 
 A model can take parameters, which work like function arguments. Pass them by name or by position when you reference the model. A parameter is visible only in the model that declares it, so pass it on as an argument to use it in another model:
 
@@ -76,7 +76,7 @@ limit 3
 
 `from customers_in(1)` passes the same argument by position. A model body can reference other models, so you can build larger models from smaller ones.
 
-### Functions and Query Fragments
+## Functions and Query Fragments
 
 `def` defines a function. A function whose body is an expression returns a value and can be used wherever an expression is allowed. A function whose body is a relational operator, such as `where`, `select`, or `order by`, is a query fragment: write its name as a line of a query to apply it. Both can take parameters:
 
@@ -110,11 +110,11 @@ agg _.count as customers
 
 In a function call, `x = v` names an argument only when the called `def` declares a parameter `x`. Otherwise it is a comparison, as in SQL: `count_if(status = 'F')` counts the rows whose `status` is `'F'`. Functions of the target database have no argument names, except for table functions such as `from read_csv('a.csv', header = true)`. Parenthesize a comparison to keep it one whatever the parameters are: `f((x = v))`. `x => v` and `x := v` always name an argument, which is how to pass the named arguments of the target database's functions and macros: `my_macro(1, b => 5)`.
 
-### Sharing Models Across Files
+## Sharing Models Across Files
 
 Wvlet finds models and functions defined in `.wv` files in the working directory (`-w`), so a model defined in one file can be referenced from another. Use `package` and `import` to organize them into namespaces; see [Managing Queries As A Reusable Module](../index.md#managing-queries-as-a-reusable-module).
 
-### Declaring Table Schemas
+## Declaring Table Schemas
 
 A `table` declaration describes a stored relation — its column names and types — so queries referencing the table can be type-checked without connecting to the database:
 
@@ -152,7 +152,7 @@ Notes on how bound declarations resolve:
 
 Instead of writing these declarations by hand, you can generate them from a live database with [`wvlet catalog import`](../usage/catalog-import.md).
 
-### Traits: Method Interfaces
+## Traits: Method Interfaces
 
 A `trait` attaches reusable `def` members to a type — a method interface in the Scala/Rust sense. Declare a new value domain by extending a base type, then use it as a column type; the columns get the trait's methods:
 
@@ -184,7 +184,7 @@ trait ip_address in duckdb extends string = {
 
 Trait bodies carry `def` members only — column fields are a compile-time error, because a trait never describes storage. Likewise `in` on a trait always names an engine dialect; binding a trait to a `<catalog>.<schema>` location is an error (declare a `table` instead).
 
-#### `table` vs `trait` vs `type`
+### `table` vs `trait` vs `type`
 
 Everything the family declares is a type — as in Scala, where traits and classes all introduce types while the `type` keyword itself covers the general forms. `table` and `trait` are specialized kinds of type that add a commitment on top; `type` remains for declarations that make neither:
 
@@ -196,7 +196,7 @@ Only the commitment-claiming `type` spellings are deprecated, each warning towar
 
 The `in` clause is unambiguous across the family: on a `trait` or `def` it always names an engine dialect; on a `table` declaration, `create schema`, or `use` it always names a storage location.
 
-#### Composing Declarations with Mixins
+### Composing Declarations with Mixins
 
 Since `table` and `trait` are kinds of type, a declaration can compose others with a comma-separated `extends` list: structural `type` shapes and `table` declarations contribute their columns, and `trait` parents contribute their `def` members (including dialect-scoped variants):
 

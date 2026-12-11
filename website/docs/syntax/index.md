@@ -7,11 +7,9 @@ import TabItem from '@theme/TabItem';
 
 # Query Syntax Reference
 
-Wvlet is a query language designed to be more human-readable and easier to write than SQL. If you are familiar to SQL, you will find it easy to learn Wvlet syntax due to the many similarities. If you know about [DataFrame in Python](https://pandas.pydata.org/docs/user_guide), it will help you understand the Wvlet query language, as chaining relational operators in flow-style is similar to using the DataFrame API.
+A Wvlet query starts from a table and applies one operator per line, in the order the data flows. Most operators map to a SQL clause, so SQL users can read a query on sight. Chaining operators works like chaining calls on a [pandas DataFrame](https://pandas.pydata.org/docs/user_guide).
 
-:::tip Getting Started
-New to Wvlet? Check out the [Quick Start](./quick-start.md) tutorial for a hands-on introduction.
-:::
+This page lists every operator and expression. For a guided tour, start with the [Quick Start](./quick-start.md).
 
 ## Quick Navigation
 

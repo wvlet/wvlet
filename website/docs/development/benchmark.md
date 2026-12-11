@@ -2,13 +2,15 @@
 sidebar_position: 6
 ---
 
-# Benchmarking TPC-H on DuckDB
+# Benchmarking the Wvlet Engine
 
 The [TPC-H](https://www.tpc.org/tpch/) queries under `spec/tpch` double as a performance workload.
 CI runs them only at scale factor 0.01 as correctness specs
 (`./sbt "runnerJVM/testOnly *RunnerSpecTPCH"`). The tools below time them at larger scale
 factors; they are opt-in and never gate CI, because the numbers are machine-bound and only
 meaningful as before/after comparisons on one machine.
+
+For the published results and how to reproduce them, see [Performance](../engines/wvlet-engine-performance.md).
 
 ## In-process timing probe
 
