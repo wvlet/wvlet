@@ -36,6 +36,7 @@ import java.sql.Statement
 import java.sql.Struct
 import java.util.Properties
 import java.util.concurrent.Executor
+import scala.util.control.NonFatal
 
 /**
   * A connection is one embedded engine: one session, like a REPL. Definitions and in-memory tables
@@ -71,6 +72,8 @@ class WvletConnection(
     catch
       case e: WvletLangException =>
         throw WvletConnection.toSQLException(e)
+      case NonFatal(e) =>
+        throw SQLException(Option(e.getMessage).getOrElse(e.toString), "HY000", e)
 
   override def createStatement(): Statement =
     checkOpen()

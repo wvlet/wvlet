@@ -51,15 +51,15 @@ private[jdbc] object SqlParameters:
       case b: java.lang.Boolean =>
         b.toString
       case d: java.math.BigDecimal =>
-        d.toPlainString
+        number(d.toPlainString)
       case n: (java.lang.Byte | java.lang.Short | java.lang.Integer | java.lang.Long) =>
-        n.toString
+        number(n.toString)
       case n: java.math.BigInteger =>
-        n.toString
+        number(n.toString)
       case f: java.lang.Float =>
-        s"cast(${f.toString} as real)"
+        s"cast(${number(finite(f.doubleValue, f.toString))} as real)"
       case d: java.lang.Double =>
-        d.toString
+        number(finite(d, d.toString))
       case d: java.sql.Date =>
         s"DATE '${d.toString}'"
       case t: java.sql.Time =>
@@ -69,11 +69,30 @@ private[jdbc] object SqlParameters:
       case d: java.time.LocalDate =>
         s"DATE '${d.toString}'"
       case t: java.time.LocalDateTime =>
-        s"TIMESTAMP '${java.sql.Timestamp.valueOf(t).toString}'"
+        s"TIMESTAMP '${t.format(timestampFormat)}'"
       case other =>
         quote(other.toString)
 
   private def quote(s: String): String = s"'${s.replace("'", "''")}'"
+
+  // A negative number in parentheses, so `10-?` doesn't become the comment `10--5`
+  private def number(s: String): String =
+    if s.startsWith("-") then
+      s"(${s})"
+    else
+      s
+
+  private def finite(d: Double, text: String): String =
+    if d.isNaN || d.isInfinite then
+      throw SQLException(s"${text} can't be a parameter value", "22023")
+    text
+
+  // Formatted without a time zone, unlike java.sql.Timestamp.valueOf
+  private val timestampFormat = java
+    .time
+    .format
+    .DateTimeFormatter
+    .ofPattern("yyyy-MM-dd HH:mm:ss.SSSSSS")
 
   private def positions(sql: String): Seq[Int] =
     val out = Seq.newBuilder[Int]

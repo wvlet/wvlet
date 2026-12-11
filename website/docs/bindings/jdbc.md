@@ -26,7 +26,7 @@ The models show up as views, with their columns and types. Tools query them by n
 - SQL and Wvlet both work. Each statement text runs in the language whose parser accepts it, so `select o_orderstatus, count(*) from orders group by 1` and `from orders group by o_orderstatus agg _.count` give the same rows.
 - A text that both parsers accept, such as `select 1`, runs as Wvlet. The only exception is SQL that Wvlet would read as more than one statement, like lowercase `select a from t where …`, which runs as SQL.
 - Set `language=sql` or `language=wvlet` to use one language only.
-- A connection is one session, like a REPL. A `model` defined in one statement can be used by later statements on the same connection. Tables saved with `save to` or `create table` stay in memory until the connection closes. To share data between connections or with later runs, write files or use an [database](../usage/databases.md).
+- A connection is one session, like a REPL. A `model` defined in one statement can be used by later statements on the same connection. Tables saved with `save to` or `create table` stay in memory until the connection closes. To share data between connections or with later runs, write files or use a [database](../usage/databases.md).
 - `PreparedStatement` parameters (`?`) work with strings, numbers, booleans, dates, and timestamps.
 - Results are read-only, and you can only move forward through them.
 - Every statement commits on its own, and there are no transactions.

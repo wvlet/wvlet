@@ -209,6 +209,14 @@ class WvletJdbcTest extends UniTest:
     SqlParameters.bind("select ?, ?", Map(1 -> "it's", 2 -> null)) shouldBe "select 'it''s', NULL"
     SqlParameters.bind("select ?", Map(1 -> java.sql.Date.valueOf("2024-01-02"))) shouldBe
       "select DATE '2024-01-02'"
+    SqlParameters.bind("select 10-?", Map(1 -> java.lang.Integer.valueOf(-5))) shouldBe
+      "select 10-(-5)"
+    SqlParameters.bind(
+      "select ?",
+      Map(1 -> java.time.LocalDateTime.of(2024, 3, 10, 2, 30))
+    ) shouldBe "select TIMESTAMP '2024-03-10 02:30:00.000000'"
+    intercept[SQLException](SqlParameters.literal(java.lang.Double.NaN)).getSQLState shouldBe
+      "22023"
   }
 
   test("should match JDBC name patterns") {

@@ -83,6 +83,8 @@ class WvletDriverImpl extends Driver:
                 "08001",
                 WvletConnection.toSQLException(e)
               )
+            case NonFatal(e) =>
+              throw SQLException(s"The init file ${init} failed: ${e}", "08001", e)
         }
         WvletConnection(engine, url, language)
       catch

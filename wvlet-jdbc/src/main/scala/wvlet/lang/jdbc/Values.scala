@@ -80,7 +80,7 @@ private[jdbc] object Values:
       case s: String =>
         s
       case b: Array[Byte] =>
-        new String(b, java.nio.charset.StandardCharsets.UTF_8)
+        String(b, java.nio.charset.StandardCharsets.UTF_8)
       case s: (Seq[?] | Map[?, ?]) =>
         toJava(s).toString
       case other =>
@@ -203,7 +203,11 @@ private[jdbc] object Values:
               java.time.ZonedDateTime.parse(iso).toOffsetDateTime
             catch
               case _: java.time.format.DateTimeParseException =>
-                java.time.LocalDateTime.parse(iso).atOffset(java.time.ZoneOffset.UTC)
+                try
+                  java.time.LocalDateTime.parse(iso).atOffset(java.time.ZoneOffset.UTC)
+                catch
+                  case _: java.time.format.DateTimeParseException =>
+                    fail(v, "timestamp with time zone")
       case _ =>
         fail(v, "timestamp with time zone")
 
