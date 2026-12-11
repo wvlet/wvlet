@@ -1910,7 +1910,8 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
   // transaction
   private def saveIncremental(s: SaveTo, build: IncrementalBuild)(using Context): Unit =
     // The model's context functions read the build's time, which its state records
-    QueryClock.at(contextMicros(build))(refreshIncremental(s, build))
+    val at = build.withContextMicros(contextMicros(build))
+    QueryClock.at(at.contextMicros.get)(refreshIncremental(s, at))
 
   // The time the context functions of a build's incremental models read
   private def contextMicros(build: IncrementalBuild): Long = build
@@ -2312,7 +2313,9 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
                   else if changed.isEmpty && moved.isEmpty then
                     (RefreshAction.NoData, None)
                   else
-                    val names = changed.map(_._1).mkString(", ")
+                    val names = (changed.map(_._1) ++ moved.map(_ => "the time window")).mkString(
+                      ", "
+                    )
                     IncrementalDelta.noDeltaRule(body) match
                       case Some(op) =>
                         full(s"${names} changed, ${op} has no delta rule")

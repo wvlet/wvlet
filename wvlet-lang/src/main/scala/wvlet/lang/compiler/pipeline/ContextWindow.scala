@@ -44,8 +44,8 @@ object ContextWindow:
     e match
       case _: CurrentDate | _: CurrentTimestamp | _: CurrentLocalTimeStamp =>
         true
-      // A SQL template without arguments, such as stdlib's `current_date` on the engine
-      case s: InterpolatedString if s.prefix.leafName == "sql" =>
+      // A SQL template without arguments of a date or timestamp, such as stdlib's `current_date`
+      case s: InterpolatedString if s.prefix.leafName == "sql" && isTime(s.dataType) =>
         s.parts.forall(_.isInstanceOf[StringPart]) && {
           val text =
             s.parts
@@ -61,6 +61,15 @@ object ContextWindow:
             n.leafName.equalsIgnoreCase("now")
           case _ =>
             false
+      case _ =>
+        false
+
+  private def isTime(t: DataType): Boolean =
+    t match
+      case DataType.DateType =>
+        true
+      case t: DataType.TimestampType =>
+        t.field == DataType.TimestampField.TIMESTAMP
       case _ =>
         false
 
@@ -109,7 +118,7 @@ object ContextWindow:
         outside ++= p.childExpressions.flatMap(calls)
       }
     }
-    (filters.result().distinct, outside.result()) match
+    (filters.result(), outside.result()) match
       case (_, first :: _) =>
         Left(s"calls ${nameOf(first)} outside a filter")
       case (Nil, Nil) =>

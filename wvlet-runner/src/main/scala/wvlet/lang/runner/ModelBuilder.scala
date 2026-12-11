@@ -167,7 +167,7 @@ class ModelBuilder(profile: Profile, workEnv: WorkEnv) extends AutoCloseable wit
     checkSameEngineReads(plan)
     plan.checkUpstreamsBuilt(isBuilt)
     building = true
-    incremental = plan.incrementalBuild(fullRefresh).copy(contextMicros = contextMicros)
+    incremental = contextMicros.foldLeft(plan.incrementalBuild(fullRefresh))(_.withContextMicros(_))
     engineSessions.keys.toSeq.foreach(engineSessionOf)
     val result =
       try
