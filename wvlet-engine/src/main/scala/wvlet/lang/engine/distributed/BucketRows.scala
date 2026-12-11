@@ -33,7 +33,16 @@ private[distributed] final class BucketRows(schema: Schema, pageRows: Int):
 
   /** Append the rows of `b` at positions `rows(from until until)`, at most [[room]] of them */
   def append(b: Batch, rows: Array[Int], from: Int, until: Int): Unit =
-    val m = until - from
+    reserve(until - from)
+    var c = 0
+    while c < cols.length do
+      val (v, sel) = BucketRows.source(b, c)
+      appendColumn(c, v, sel, rows, from, until)
+      c += 1
+    n += until - from
+
+  // Make room for m more rows in every column's arrays
+  private def reserve(m: Int): Unit =
     if n + m > capacity then
       capacity = math.min(pageRows, math.max(n + m, math.max(1024, capacity * 2)))
       var c = 0
@@ -41,25 +50,29 @@ private[distributed] final class BucketRows(schema: Schema, pageRows: Int):
         if cols(c) != null then
           cols(c).grow(capacity)
         c += 1
-    var c = 0
-    while c < cols.length do
-      val src      = b.deferredSource(c)
-      val (v, sel) =
-        if src != null then
-          (src, b.deferredPositions(c))
-        else
-          (b.column(c), null)
-      if cols(c) == null then
-        cols(c) = ColumnRows.of(v, capacity)
-      if !cols(c).append(v, sel, rows, from, until, n) then
-        // Another vector class than earlier rows' (a decimal that no longer fits a Long): box
-        val g = ColumnRows.Boxed(schema(c).ptype, cols(c), n, capacity)
-        g.append(v, sel, rows, from, until, n)
-        cols(c) = g
-      c += 1
-    n += m
 
-  end append
+  // Column c's rows of `v` at `sel(rows(j))` for j in [from, until), at rows n, ...
+  private def appendColumn(
+      c: Int,
+      v: Vec,
+      sel: Array[Int],
+      rows: Array[Int],
+      from: Int,
+      until: Int
+  ): Unit =
+    if cols(c) == null then
+      cols(c) = ColumnRows.of(v, capacity)
+    if !cols(c).append(v, sel, rows, from, until, n) then
+      // Another vector class than earlier rows' (a decimal that no longer fits a Long): box
+      val g = ColumnRows.Boxed(schema(c).ptype, cols(c), n, capacity)
+      g.append(v, sel, rows, from, until, n)
+      cols(c) = g
+
+  // Column c's values for rows of `v`, made on the column's first rows
+  private def columnFor(c: Int, v: Vec): ColumnRows =
+    if cols(c) == null then
+      cols(c) = ColumnRows.of(v, capacity)
+    cols(c)
 
   /**
     * The rows held as a batch. A full page's vectors share the arrays that the next page reuses
@@ -82,6 +95,105 @@ private[distributed] final class BucketRows(schema: Schema, pageRows: Int):
 
 end BucketRows
 
+private[distributed] object BucketRows:
+  // Column c of `b` and the positions it is read at (null for its own rows)
+  private def source(b: Batch, c: Int): (Vec, Array[Int]) =
+    val src = b.deferredSource(c)
+    if src != null then
+      (src, b.deferredPositions(c))
+    else
+      (b.column(c), null)
+
+  /** Rows of a run from which its columns are scattered rather than gathered per bucket */
+  final val ScatterRows = 65536
+
+  /**
+    * Append rows [from, until) of `b` to `buckets`, row i to `buckets(ids(i))`. `counts(p)` is the
+    * number of these rows in bucket p, at most its [[room]], and `rows(p)(cursor(p) until cursor(p)
+    * + counts(p))` are their positions. A run of at least [[ScatterRows]] rows is scattered a
+    * column at a time: each column read once in row order, each row copied to its bucket. A shorter
+    * run is copied per bucket ([[append]]), faster while its columns stay in cache. `pos` holds,
+    * from `from`, each row's position in its bucket
+    */
+  def scatter(
+      b: Batch,
+      ids: Array[Int],
+      from: Int,
+      until: Int,
+      buckets: Array[BucketRows],
+      counts: Array[Int],
+      rows: Array[Array[Int]],
+      cursor: Array[Int],
+      pos: Array[Int]
+  ): Unit =
+    val nb = buckets.length
+    var p  = 0
+    while p < nb do
+      if counts(p) > 0 then
+        buckets(p).reserve(counts(p))
+      p += 1
+    var positioned = false
+    val dst        = new Array[ColumnRows](nb)
+    val ncols      = b.numColumns
+    var c          = 0
+    while c < ncols do
+      val v     = b.column(c)
+      var first = -1
+      var typed = until - from >= ScatterRows
+      p = 0
+      while p < nb do
+        if counts(p) > 0 then
+          val col = buckets(p).columnFor(c, v)
+          dst(p) = col
+          if first < 0 then
+            first = p
+          typed &&= col.accepts(v) && col.getClass == dst(first).getClass
+        else
+          dst(p) = null
+        p += 1
+      if typed then
+        if !positioned then
+          positionRows(ids, from, until, buckets, pos)
+          positioned = true
+        dst(first).scatter(v, ids, pos, from, until, dst)
+      else
+        p = 0
+        while p < nb do
+          if counts(p) > 0 then
+            buckets(p).appendColumn(c, v, null, rows(p), cursor(p), cursor(p) + counts(p))
+          p += 1
+      c += 1
+    p = 0
+    while p < nb do
+      if counts(p) > 0 then
+        buckets(p).n += counts(p)
+      p += 1
+
+  end scatter
+
+  // Each row's position in its bucket's arrays
+  private def positionRows(
+      ids: Array[Int],
+      from: Int,
+      until: Int,
+      buckets: Array[BucketRows],
+      pos: Array[Int]
+  ): Unit =
+    val at = new Array[Int](buckets.length)
+    var p  = 0
+    while p < buckets.length do
+      if buckets(p) != null then
+        at(p) = buckets(p).n
+      p += 1
+    var i = from
+    while i < until do
+      val q = ids(i)
+      pos(i) = at(q)
+      at(q) += 1
+      i += 1
+
+end BucketRows
+
 /** One column's values of a [[BucketRows]] */
 private[distributed] abstract class ColumnRows:
   // NULL flags, allocated on the first NULL; `hasNull` says whether the page has any
@@ -99,7 +211,7 @@ private[distributed] abstract class ColumnRows:
 
   protected final def isNullAt(k: Int): Boolean = hasNull && nulls(k)
 
-  protected final def setNull(k: Int): Unit =
+  private[distributed] final def setNull(k: Int): Unit =
     if nulls == null then
       nulls = new Array[Boolean](capacity)
     nulls(k) = true
@@ -110,6 +222,22 @@ private[distributed] abstract class ColumnRows:
     * until) to rows `at`, ... Returns false, copying nothing, when `v` is of another class
     */
   def append(v: Vec, sel: Array[Int], rows: Array[Int], from: Int, until: Int, at: Int): Boolean
+
+  /** Whether [[append]] and [[scatter]] take the rows of `v` without boxing */
+  def accepts(v: Vec): Boolean
+
+  /**
+    * Copy row i of `v` to row `pos(i)` of `dst(ids(i))` for i in [from, until). Each such
+    * `dst(ids(i))` is of this class and accepts `v`
+    */
+  def scatter(
+      v: Vec,
+      ids: Array[Int],
+      pos: Array[Int],
+      from: Int,
+      until: Int,
+      dst: Array[ColumnRows]
+  ): Unit
 
   /** The value at row k (null for NULL) */
   def get(k: Int): Any
@@ -178,6 +306,35 @@ private[distributed] object ColumnRows:
       j += 1
       k += 1
 
+  // Scatter rows with `put(p, k, i)` for non-NULL rows i going to row k of bucket p
+  private inline def scatterRows(
+      dst: Array[ColumnRows],
+      srcNulls: Array[Boolean],
+      ids: Array[Int],
+      pos: Array[Int],
+      from: Int,
+      until: Int
+  )(inline put: (Int, Int, Int) => Unit): Unit =
+    var i = from
+    while i < until do
+      val p = ids(i)
+      if srcNulls != null && srcNulls(i) then
+        dst(p).setNull(pos(i))
+      else
+        put(p, pos(i), i)
+      i += 1
+
+  // Each bucket's array among `dst`, null for buckets without rows
+  private inline def arraysOf[A](dst: Array[ColumnRows], out: Array[A])(
+      inline get: ColumnRows => A
+  ): Array[A] =
+    var p = 0
+    while p < dst.length do
+      if dst(p) != null then
+        out(p) = get(dst(p))
+      p += 1
+    out
+
   final class Longs(ptype: PType, cap: Int) extends ColumnRows:
     private var values            = new Array[Long](cap)
     protected def capacity: Int   = values.length
@@ -202,6 +359,26 @@ private[distributed] object ColumnRows:
         else
           java.util.Arrays.copyOf(values, n)
       LongVec(ptype, v, nullsOf(n))
+
+    def accepts(v: Vec): Boolean =
+      v match
+        case l: LongVec =>
+          l.ptype == ptype
+        case _ =>
+          false
+
+    def scatter(
+        v: Vec,
+        ids: Array[Int],
+        pos: Array[Int],
+        from: Int,
+        until: Int,
+        dst: Array[ColumnRows]
+    ): Unit =
+      val x   = v.asInstanceOf[LongVec]
+      val src = x.values
+      val out = arraysOf(dst, new Array[Array[Long]](dst.length))(_.asInstanceOf[Longs].values)
+      scatterRows(dst, x.nulls, ids, pos, from, until)((p, k, r) => out(p)(k) = src(r))
 
     def append(v: Vec, sel: Array[Int], rows: Array[Int], from: Int, until: Int, at: Int): Boolean =
       v match
@@ -235,6 +412,26 @@ private[distributed] object ColumnRows:
           java.util.Arrays.copyOf(values, n)
       IntVec(ptype, v, nullsOf(n))
 
+    def accepts(v: Vec): Boolean =
+      v match
+        case i: IntVec =>
+          i.ptype == ptype
+        case _ =>
+          false
+
+    def scatter(
+        v: Vec,
+        ids: Array[Int],
+        pos: Array[Int],
+        from: Int,
+        until: Int,
+        dst: Array[ColumnRows]
+    ): Unit =
+      val x   = v.asInstanceOf[IntVec]
+      val src = x.values
+      val out = arraysOf(dst, new Array[Array[Int]](dst.length))(_.asInstanceOf[Ints].values)
+      scatterRows(dst, x.nulls, ids, pos, from, until)((p, k, r) => out(p)(k) = src(r))
+
     def append(v: Vec, sel: Array[Int], rows: Array[Int], from: Int, until: Int, at: Int): Boolean =
       v match
         case i: IntVec if i.ptype == ptype =>
@@ -243,6 +440,8 @@ private[distributed] object ColumnRows:
           true
         case _ =>
           false
+
+  end Ints
 
   final class Doubles(cap: Int) extends ColumnRows:
     private var values            = new Array[Double](cap)
@@ -265,6 +464,26 @@ private[distributed] object ColumnRows:
           java.util.Arrays.copyOf(values, n)
       DoubleVec(v, nullsOf(n))
 
+    def accepts(v: Vec): Boolean =
+      v match
+        case _: DoubleVec =>
+          true
+        case _ =>
+          false
+
+    def scatter(
+        v: Vec,
+        ids: Array[Int],
+        pos: Array[Int],
+        from: Int,
+        until: Int,
+        dst: Array[ColumnRows]
+    ): Unit =
+      val x   = v.asInstanceOf[DoubleVec]
+      val src = x.values
+      val out = arraysOf(dst, new Array[Array[Double]](dst.length))(_.asInstanceOf[Doubles].values)
+      scatterRows(dst, x.nulls, ids, pos, from, until)((p, k, r) => out(p)(k) = src(r))
+
     def append(v: Vec, sel: Array[Int], rows: Array[Int], from: Int, until: Int, at: Int): Boolean =
       v match
         case d: DoubleVec =>
@@ -273,6 +492,8 @@ private[distributed] object ColumnRows:
           true
         case _ =>
           false
+
+  end Doubles
 
   final class Bools(cap: Int) extends ColumnRows:
     private var values            = new Array[Boolean](cap)
@@ -295,6 +516,26 @@ private[distributed] object ColumnRows:
           java.util.Arrays.copyOf(values, n)
       BoolVec(v, nullsOf(n))
 
+    def accepts(v: Vec): Boolean =
+      v match
+        case _: BoolVec =>
+          true
+        case _ =>
+          false
+
+    def scatter(
+        v: Vec,
+        ids: Array[Int],
+        pos: Array[Int],
+        from: Int,
+        until: Int,
+        dst: Array[ColumnRows]
+    ): Unit =
+      val x   = v.asInstanceOf[BoolVec]
+      val src = x.values
+      val out = arraysOf(dst, new Array[Array[Boolean]](dst.length))(_.asInstanceOf[Bools].values)
+      scatterRows(dst, x.nulls, ids, pos, from, until)((p, k, r) => out(p)(k) = src(r))
+
     def append(v: Vec, sel: Array[Int], rows: Array[Int], from: Int, until: Int, at: Int): Boolean =
       v match
         case b: BoolVec =>
@@ -303,6 +544,8 @@ private[distributed] object ColumnRows:
           true
         case _ =>
           false
+
+  end Bools
 
   final class Strs(cap: Int) extends ColumnRows:
     private var values            = new Array[String](cap)
@@ -329,6 +572,26 @@ private[distributed] object ColumnRows:
       super.clear()
       // Don't keep the strings of sent pages
       java.util.Arrays.fill(values.asInstanceOf[Array[AnyRef]], null)
+
+    def accepts(v: Vec): Boolean =
+      v match
+        case _: StrVec =>
+          true
+        case _ =>
+          false
+
+    def scatter(
+        v: Vec,
+        ids: Array[Int],
+        pos: Array[Int],
+        from: Int,
+        until: Int,
+        dst: Array[ColumnRows]
+    ): Unit =
+      val x   = v.asInstanceOf[StrVec]
+      val src = x.values
+      val out = arraysOf(dst, new Array[Array[String]](dst.length))(_.asInstanceOf[Strs].values)
+      scatterRows(dst, x.nulls, ids, pos, from, until)((p, k, r) => out(p)(k) = src(r))
 
     def append(v: Vec, sel: Array[Int], rows: Array[Int], from: Int, until: Int, at: Int): Boolean =
       v match
@@ -369,6 +632,26 @@ private[distributed] object ColumnRows:
       super.clear()
       java.util.Arrays.fill(values, null)
 
+    def accepts(v: Vec): Boolean =
+      v match
+        case o: ObjVec =>
+          o.ptype == ptype
+        case _ =>
+          false
+
+    def scatter(
+        v: Vec,
+        ids: Array[Int],
+        pos: Array[Int],
+        from: Int,
+        until: Int,
+        dst: Array[ColumnRows]
+    ): Unit =
+      val x   = v.asInstanceOf[ObjVec]
+      val src = x.values
+      val out = arraysOf(dst, new Array[Array[AnyRef]](dst.length))(_.asInstanceOf[Objs].values)
+      scatterRows(dst, x.nulls, ids, pos, from, until)((p, k, r) => out(p)(k) = src(r))
+
     def append(v: Vec, sel: Array[Int], rows: Array[Int], from: Int, until: Int, at: Int): Boolean =
       v match
         case o: ObjVec if o.ptype == ptype =>
@@ -399,7 +682,17 @@ private[distributed] object ColumnRows:
     protected def capacity: Int   = b.size
     def grow(capacity: Int): Unit = ()
     def get(k: Int): Any          = throw UnsupportedOperationException("Boxed.get")
-    def vec(n: Int): Vec          = b.result()
+    def accepts(v: Vec): Boolean  = false
+    def scatter(
+        v: Vec,
+        ids: Array[Int],
+        pos: Array[Int],
+        from: Int,
+        until: Int,
+        dst: Array[ColumnRows]
+    ): Unit = throw UnsupportedOperationException("Boxed.scatter")
+
+    def vec(n: Int): Vec = b.result()
     def append(v: Vec, sel: Array[Int], rows: Array[Int], from: Int, until: Int, at: Int): Boolean =
       var j = from
       while j < until do
@@ -410,5 +703,7 @@ private[distributed] object ColumnRows:
           b.add(v.get(p))
         j += 1
       true
+
+  end Boxed
 
 end ColumnRows
