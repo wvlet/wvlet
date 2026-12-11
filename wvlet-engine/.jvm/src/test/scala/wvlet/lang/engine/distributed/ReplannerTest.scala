@@ -183,6 +183,69 @@ class ReplannerTest extends UniTest:
     FragmentCodec.decode(FragmentCodec.encode(c2.plan)).explain shouldBe c2.plan.explain
   }
 
+  test("should switch a join to broadcast its left build and merge its right probe stage") {
+    val unit      = compiler.localCompilationUnits.find(_.sourceFile.fileName == "q8.wv").get
+    val ctx       = compiler.compileSingleUnit(unit).context
+    given Context = ctx
+    // q8's filtered part, the left build of its join with lineitem, is broadcastable only by the
+    // byte limit, which lineitem is past
+    val plan = StageCutter(
+      CutOptions()
+        .withTasks(4)
+        .withBroadcastRows(0)
+        .withBroadcastBytes(1L << 20)
+        .withAdaptiveBroadcast(true)
+        .withAdaptiveBroadcastRows(0)
+        .withVerifiedBroadcast(true)
+        .withVerifiedBroadcastLeft(true)
+    ).cut(engine.runtimePlan(GenSQL.expand(EngineTPCHBench.queryOf(unit).get, ctx)))
+    debug(plan.explain)
+    val (build, c) =
+      plan
+        .stages
+        .filter(_.verifyBroadcast)
+        .flatMap(b => plan.consumerOf(b.id).map(c => (b, c._1)))
+        .find { (b, c) =>
+          all(c.plan).exists {
+            case j: RuntimePlan.Join =>
+              j.buildLeft &&
+              all(j.left).exists {
+                case RuntimePlan.Scan(e: ExchangeInput, _, _, _) =>
+                  e.stage == b.id
+                case _ =>
+                  false
+              }
+            case _ =>
+              false
+          }
+        }
+        .get
+    val (probe, joinStage) = Replanner.probeStage(plan, build.id).get
+    joinStage shouldBe c.id
+    val switched = Replanner.broadcastSwitch(plan, build.id).get
+    debug(switched.explain)
+    val c2 = switched.stages(c.id)
+    switched.stages(probe).tasks shouldBe 0
+    c2.tasks shouldBe plan.stages(probe).tasks
+    c2.inputs.find(_.stage == build.id).map(_.mode) shouldBe Some(ExchangeMode.Broadcast)
+    c2.inputs.exists(_.stage == probe) shouldBe false
+    // The join still builds on its left input, now read whole by every task
+    all(c2.plan).exists {
+      case j: RuntimePlan.Join =>
+        j.buildLeft &&
+        all(j.left).exists {
+          case RuntimePlan.Scan(e: ExchangeInput, _, _, _) =>
+            e.stage == build.id && e.mode == ExchangeMode.Broadcast
+          case _ =>
+            false
+        }
+      case _ =>
+        false
+    } shouldBe true
+    c2.plan.output shouldBe c.plan.output
+    FragmentCodec.decode(FragmentCodec.encode(c2.plan)).explain shouldBe c2.plan.explain
+  }
+
   test("should split only the probe side of a join, reading its build whole") {
     val plan  = q3
     val build = plan.stages.find(_.broadcastCandidate).get

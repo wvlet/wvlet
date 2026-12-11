@@ -265,7 +265,8 @@ class OptimizerOptionsTest extends UniTest:
         "distributed_mode_selection",
         "distributed_race_local",
         "distributed_skew_join",
-        "distributed_verified_broadcast"
+        "distributed_verified_broadcast",
+        "distributed_verified_broadcast_left"
       )
   }
 
