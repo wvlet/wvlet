@@ -17,6 +17,7 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.exec.TaskRunner
 import wvlet.lang.engine.plan.Optimization
+import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.uni.log.LogSupport
 
 import java.io.File
@@ -186,7 +187,7 @@ object ClusterWorkerMain extends LogSupport:
     val id      = config.resolvedId
     val engine  = WvletEngine()
     val options = ClusterOptions()
-      .withSlots(config.slots.getOrElse(defaultSlots(engine)))
+      .withSlots(config.slots.getOrElse(defaultSlots(engine.optimizer)))
       .withHeartbeatMillis(config.heartbeatMillis)
     val spool = config
       .spoolDir
@@ -217,9 +218,9 @@ object ClusterWorkerMain extends LogSupport:
   end start
 
   /** A worker's slots when none are set: as a coordinator resolves them for this host */
-  def defaultSlots(engine: WvletEngine): Int =
+  def defaultSlots(optimizer: OptimizerOptions): Int =
     val threads = TaskRunner.default.parallelism
-    if engine.optimizer.isEnabled(Optimization.DistributedSizedTasks) then
+    if optimizer.isEnabled(Optimization.DistributedSizedTasks) then
       ClusterOptions.sizedSlots(threads)
     else
       threads

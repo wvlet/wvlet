@@ -17,6 +17,7 @@ import wvlet.lang.compiler.*
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.EngineTPCHBench
 import wvlet.lang.engine.WvletEngine
+import wvlet.lang.engine.exec.TaskRunner
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.uni.test.UniTest
 
@@ -56,8 +57,8 @@ import java.nio.file.Files
   *   - `WVLET_DIST_BENCH_EXPLAIN`: `true` to also write each query's stages to
   *     `target/distributed-bench/<query>.plan`
   *   - `WVLET_DIST_BENCH_SLOTS`, `_TASKS`, `_BUCKETS`, `_RUNS`, `_QUERIES`: task slots per worker
-  *     (default a slot per 2 of this host's CPUs, as a worker process takes), tasks per stage,
-  *     buckets, timed runs (default 2), and query names (default all)
+  *     (default a slot per 2 of this host's engine threads, as a worker process takes), tasks per
+  *     stage, buckets, timed runs (default 2), and query names (default all)
   */
 class DistributedTPCHBench extends UniTest:
   private def env(name: String): Option[String] = sys.env.get(s"WVLET_DIST_BENCH_${name}")
@@ -120,7 +121,7 @@ class DistributedTPCHBench extends UniTest:
   private def run(data: String): Unit =
     val slots = env("SLOTS")
       .map(_.toInt)
-      .getOrElse(ClusterOptions.sizedSlots(Runtime.getRuntime.availableProcessors()))
+      .getOrElse(ClusterOptions.sizedSlots(TaskRunner.default.parallelism))
     val workers = env("WORKERS").getOrElse("local@127.0.0.1").split(',').toSeq.map(_.trim)
     val base    = ClusterOptions()
       .withWorkers(workers.size)

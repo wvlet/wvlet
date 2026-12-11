@@ -32,7 +32,7 @@ case class WvletClusterWorkerOption(
     advertise: Option[String] = None,
     @option(
       prefix = "--slots",
-      description = "Task threads (default: half the CPU count, at least 2)"
+      description = "Task threads (default: a slot per 2 engine threads, at least 2)"
     )
     slots: Option[String] = None,
     @option(prefix = "--spool-dir", description = "Folder for pages spilled to disk")
