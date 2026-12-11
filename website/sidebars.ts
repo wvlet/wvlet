@@ -1,11 +1,11 @@
 import type {SidebarsConfig} from '@docusaurus/plugin-content-docs';
 
 /**
- * The docs sidebar follows a reader's path: get started, learn the language, pick an engine,
- * connect tools, then contribute. Doc ids are file paths under docs/ without the extension, so a
- * page can sit in any category without moving its file (and changing its URL). List every new
- * page here: docusaurus.config.ts derives the llms-full.txt order from this list. When a page
- * moves, add a redirect from its old URL in docusaurus.config.ts.
+ * The docs sidebar follows a reader's tasks: get started, learn the language, keep tables, build
+ * pipelines, connect other databases and tools, then internals. Doc ids are file paths under docs/
+ * without the extension, so a page can sit in any category without moving its file (and changing
+ * its URL). List every new page here: docusaurus.config.ts derives the llms-full.txt order from
+ * this list. When a page moves, add a redirect from its old URL in docusaurus.config.ts.
  */
 const sidebars: SidebarsConfig = {
   tutorialSidebar: [
@@ -19,7 +19,6 @@ const sidebars: SidebarsConfig = {
         'syntax/quick-start',
         'usage/playground',
         'usage/repl',
-        'usage/databases',
         'for-ai-agents',
       ],
     },
@@ -28,10 +27,6 @@ const sidebars: SidebarsConfig = {
       label: 'Language',
       link: {type: 'doc', id: 'syntax/index'},
       items: [
-        'syntax/flow',
-        'syntax/model-pipelines',
-        'syntax/data-models',
-        'syntax/table-management',
         'syntax/window',
         'syntax/asof-join',
         'syntax/unnest',
@@ -42,38 +37,45 @@ const sidebars: SidebarsConfig = {
           items: ['syntax/connected-components', 'syntax/reachable'],
         },
         'syntax/intervals',
-        'syntax/test-syntax',
         'syntax/stdlib',
         'syntax/stdlib-reference',
       ],
     },
     {
       type: 'category',
-      label: 'Engines',
-      link: {type: 'doc', id: 'engines/index'},
+      label: 'Tables and Databases',
+      link: {type: 'doc', id: 'engines/wvlet-engine-tables'},
       items: [
-        {
-          type: 'category',
-          label: 'Wvlet Engine',
-          link: {type: 'doc', id: 'engines/wvlet-engine'},
-          items: [
-            'engines/wvlet-engine-tables',
-            'engines/wvlet-engine-lstore',
-            'engines/wvlet-engine-tables-reference',
-            'engines/wvlet-engine-sample-data',
-            'engines/wvlet-engine-table-keys',
-            'engines/wvlet-engine-performance',
-            'engines/wvlet-engine-gpu',
-            'engines/wvlet-engine-embedding',
-          ],
-        },
+        'usage/databases',
+        'engines/wvlet-engine-lstore',
+        'syntax/table-management',
+        'engines/wvlet-engine-table-keys',
+        'engines/wvlet-engine-sample-data',
+        'engines/wvlet-engine-tables-reference',
+      ],
+    },
+    {
+      type: 'category',
+      label: 'Pipelines',
+      items: [
+        'syntax/data-models',
+        'syntax/model-pipelines',
+        'syntax/flow',
+        'syntax/test-syntax',
+      ],
+    },
+    {
+      type: 'category',
+      label: 'Connectors',
+      link: {type: 'doc', id: 'connectors/index'},
+      items: [
+        'usage/cli',
         'engines/duckdb',
         'engines/trino',
         'engines/snowflake',
         'usage/connectors',
         'usage/federated-queries',
         'usage/federated-queries-reference',
-        'usage/remote-server',
         'usage/catalog-import',
       ],
     },
@@ -81,31 +83,42 @@ const sidebars: SidebarsConfig = {
       type: 'category',
       label: 'Tools and Integrations',
       items: [
-        'usage/cli',
         'usage/cli-reference',
         'usage/ui',
         'usage/vscode',
+        'development/syntax-highlighting',
         'usage/slack',
+        'usage/remote-server',
         {
           type: 'category',
           label: 'Language Bindings',
           link: {type: 'doc', id: 'bindings/index'},
-          items: ['bindings/jvm', 'bindings/c', 'bindings/python', 'bindings/typescript'],
+          items: [
+            'engines/wvlet-engine-embedding',
+            'bindings/jvm',
+            'bindings/c',
+            'bindings/python',
+            'bindings/typescript',
+          ],
         },
       ],
     },
     {
       type: 'category',
-      label: 'Contributing',
+      label: 'Internals',
       items: [
-        'development/build',
-        'development/design',
+        {type: 'doc', id: 'engines/wvlet-engine', label: 'Wvlet Engine'},
         'development/compiler-internals',
+        'development/design',
         'development/grammar',
         'development/sql-grammar',
-        'development/syntax-highlighting',
-        'development/benchmark',
-        'development/release',
+        'engines/wvlet-engine-performance',
+        'engines/wvlet-engine-gpu',
+        {
+          type: 'category',
+          label: 'Contributing',
+          items: ['development/build', 'development/benchmark', 'development/release'],
+        },
       ],
     },
   ],

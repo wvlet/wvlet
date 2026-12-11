@@ -4,10 +4,10 @@ sidebar_position: 2
 
 # Flow & Stage Syntax
 
-Wvlet provides `flow` and `stage` constructs for defining data pipelines with orchestration capabilities such as retries, timeouts, scheduling, and error handling. Flows organize stages into directed acyclic graphs (DAGs) with explicit data and control dependencies.
+A `flow` runs `stage` steps in dependency order, with retries, timeouts, schedules, and error handling. Each stage names the stages it reads from or waits for, and the flow runs them as a directed acyclic graph (DAG).
 
 :::info Experimental
-Flow orchestration is **experimental**: it works end-to-end (DuckDB and Trino execution, scheduling, sensors, run stores, web UI), but the syntax and semantics described here may still change based on user feedback. In particular, the `wait until` sensor grammar, sensor row semantics, and notification payload shapes are open for refinement — share feedback on the [flow syntax feedback issue](https://github.com/wvlet/wvlet/issues/2021). Breaking changes will be called out in release notes while the feature is experimental.
+Flows are **experimental**. Scheduling, sensors, run stores, and the web UI work on the Wvlet engine, DuckDB, and Trino. The syntax can still change, most likely the `wait until` sensor grammar, sensor row semantics, and notification payloads. Release notes list each breaking change. Send feedback on the [flow syntax issue](https://github.com/wvlet/wvlet/issues/2021).
 :::
 
 ## From Queries to Data Flows

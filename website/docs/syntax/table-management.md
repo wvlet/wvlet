@@ -1,7 +1,8 @@
 # Managing Tables and Schemas
 
-Wvlet provides native statements for creating and managing database schemas and tables, so
-pipeline scripts no longer need `execute sql"..."` escapes for everyday catalog work.
+Create, change, and drop schemas, tables, and views with Wvlet statements. The same statements
+run on the Wvlet engine and compile to the SQL of each connector, so scripts don't need
+`execute sql"..."` for catalog work.
 
 ## Schema Management
 

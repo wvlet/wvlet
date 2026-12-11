@@ -51,6 +51,7 @@ const docRedirects = [
   {from: '/docs/usage/duckdb', to: '/docs/engines/duckdb'},
   {from: '/docs/usage/trino', to: '/docs/engines/trino'},
   {from: '/docs/usage/snowflake', to: '/docs/engines/snowflake'},
+  {from: '/docs/engines', to: '/docs/connectors'},
 ];
 
 // Site-wide structured data for search engines and AI search.

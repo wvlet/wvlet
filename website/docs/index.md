@@ -10,19 +10,21 @@ title: Introduction
 Wvlet (pronounced as weave-let) is a flow-style query language with its own columnar query engine. Queries start from a table and pipe it through operators in the order data flows. You choose where they run:
 
 - **The Wvlet engine**, in-process on the JVM, Node.js, web browsers, or as a native binary. It is the default of `wvlet run` and the `wvlet` shell (REPL), reads Parquet, Iceberg, JSON, and CSV files with no database to set up, and saves results as files or [Iceberg tables](./engines/wvlet-engine-tables.md#iceberg-tables). It runs all 22 TPC-H and 99 TPC-DS queries. See [Wvlet Engine](./engines/wvlet-engine.md).
-- **SQL engines**: Wvlet compiles the same query to the SQL dialect of [DuckDB](./engines/duckdb.md), [Trino](./engines/trino.md), [Snowflake](./engines/snowflake.md), or Hive, so it can run where your data already lives.
+- **[Connectors](./connectors/)**: Wvlet compiles the same query to the SQL dialect of [DuckDB](./engines/duckdb.md), [Trino](./engines/trino.md), [Snowflake](./engines/snowflake.md), or Hive, so it runs where your data already lives.
 
 Wvlet reads SQL too: `.sql` files go through the same compiler as `.wv` files, and `wvlet to_wvlet` converts existing SQL into flow-style queries, so you can adopt Wvlet one query at a time. To embed Wvlet in your own application, see [Language Bindings](./bindings/).
 
 ## Documentation Overview
 
-- [Installation](./usage/install)
-- [Quick Start](./syntax/quick-start.md)
-- [Query Syntax](./syntax/)
-- [Wvlet Engine](./engines/wvlet-engine.md)
-- [Language Bindings](./bindings/)
-- [VS Code Extension](./usage/vscode.md)
-- [Development](./development/build.md)
+The sidebar follows the order in which most people use Wvlet:
+
+- **Get Started**: [install](./usage/install) `wvlet` and run the [Quick Start](./syntax/quick-start.md) on built-in sample data.
+- **Language**: the [Query Syntax](./syntax/) reference and the standard library.
+- **Tables and Databases**: query files, save results as [tables and files](./engines/wvlet-engine-tables.md), and keep versioned databases.
+- **Pipelines**: define [models](./syntax/data-models.md), [build them](./syntax/model-pipelines.md) in dependency order, and schedule [flows](./syntax/flow.md).
+- **Connectors**: run the same queries on [DuckDB, Trino, or Snowflake](./connectors/), or join tables across them.
+- **Tools and Integrations**: the CLI, VS Code, and [language bindings](./bindings/).
+- **Internals**: how the [Wvlet engine](./engines/wvlet-engine.md) and compiler work, and how to [build Wvlet](./development/build.md).
 
 ## Why Wvlet?
 
