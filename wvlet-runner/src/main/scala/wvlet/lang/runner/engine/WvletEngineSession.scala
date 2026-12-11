@@ -2660,7 +2660,10 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
     val parts    = name.split("\\.").toList
     val relative =
       parts match
-        case c :: s :: rest if rest.nonEmpty && c.equalsIgnoreCase(catalogName) =>
+        // information_schema reports the in-memory catalog name, `memory`, that tools qualify by
+        case c :: s :: rest
+            if rest.nonEmpty &&
+              (c.equalsIgnoreCase(catalogName) || c.equalsIgnoreCase(EngineCatalog.CatalogName)) =>
           s :: rest
         case other =>
           other
@@ -2682,6 +2685,8 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
         t
       case (other, _) =>
         other.mkString(".")
+
+  end tableKey
 
   // A schema name relative to this session's catalog: `wvlet.s` and `s` are the same schema
   private def schemaKey(name: String): String =

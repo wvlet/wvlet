@@ -2311,6 +2311,7 @@ class EngineCatalog:
     tables.synchronized(c.tables ++= tables)
     c.nameKey = nameKey
     c.fallback = fallback
+    c.viewColumns = viewColumns
     c.register(source)
     c
 
@@ -2327,38 +2328,21 @@ class EngineCatalog:
         find(fullName).orElse(BenchmarkCatalogs.find(fullName)).orElse(find(name))
 
   /**
-    * information_schema views of this catalog. Tables live in the `main` schema of the `memory`
-    * catalog, the names DuckDB uses for an in-memory database
+    * information_schema views of this catalog (`schemata`, `tables`, `columns`); see
+    * [[InformationSchema]]
     */
-  def informationSchema(name: String): Option[TableSource] =
-    def strTable(n: String, cols: Seq[String], rows: Seq[Seq[String]]): TableSource =
-      val schema = Schema(cols.map(c => Field(c, PType.Str)).toIndexedSeq)
-      val batch  = Batch(
-        cols.indices.map(i => Vec.fromValues(PType.Str, rows.map(_(i)))).toArray,
-        rows.size
-      )
-      MemTable(n, schema, Seq(batch))
-    name.toLowerCase.split("\\.").takeRight(2) match
-      case Array("information_schema", "schemata") =>
-        Some(
-          strTable(
-            "schemata",
-            Seq("catalog_name", "schema_name"),
-            Seq(Seq(EngineCatalog.CatalogName, EngineCatalog.SchemaName))
-          )
-        )
-      case Array("information_schema", "tables") =>
-        Some(
-          strTable(
-            "tables",
-            Seq("table_catalog", "table_schema", "table_name", "table_type"),
-            tableNames.map(t =>
-              Seq(EngineCatalog.CatalogName, EngineCatalog.SchemaName, t, "BASE TABLE")
-            )
-          )
-        )
-      case _ =>
-        None
+  def informationSchema(name: String): Option[TableSource] = InformationSchema.find(this, name)
+
+  // Relations the engine's owner defines outside this catalog (e.g. an embedded engine's models),
+  // listed in information_schema as views: (name, (column name, Wvlet type name))
+  @volatile
+  private var viewColumns: Seq[(String, Seq[(String, String)])] = Nil
+
+  /** Views listed in information_schema, with their columns and Wvlet type names */
+  def views: Seq[(String, Seq[(String, String)])] = viewColumns
+
+  /** Replace the views listed in information_schema */
+  def setViews(views: Seq[(String, Seq[(String, String)])]): Unit = viewColumns = views
 
   def get(name: String): TableSource = find(name).getOrElse {
     throw StatusCode.TABLE_NOT_FOUND.newException(s"Table not found: ${name}")
