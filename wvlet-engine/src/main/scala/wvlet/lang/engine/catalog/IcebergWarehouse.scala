@@ -39,6 +39,8 @@ import scala.util.control.NonFatal
 class ManagedTable(name: String, path: String)
     extends ParquetSource(name, path, folderFiles = false)
     with WarehouseTable:
+  override def reopened: ManagedTable = ManagedTable(name, path)
+
   /** The table properties */
   lazy val properties: Map[String, String] =
     val ds = ParquetSource.openDataset(path)
@@ -65,6 +67,8 @@ class ManagedTable(name: String, path: String)
     catch
       case NonFatal(_) =>
         Nil
+
+end ManagedTable
 
 /** One data file of a managed table, read with the table's columns */
 private[engine] class DataFilePart(

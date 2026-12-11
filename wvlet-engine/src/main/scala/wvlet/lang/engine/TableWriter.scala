@@ -176,13 +176,36 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
 
   /**
     * `save to '<path>' [with options]`: write the query result to a Parquet, CSV, TSV, or JSON
-    * lines file chosen by the extension (or the `format` option), replacing the file
+    * lines file chosen by the extension (or the `format` option), replacing the file. Returns the
+    * tables registered again because the save may have replaced their folder, with new columns
     */
   def saveToFile(path: String, query: Relation, options: Map[String, Any] = Map.empty)(using
       Context
-  ): Unit =
+  ): Seq[TableSource] =
     val result = engine.execute(query)
     DataFileWriter.write(path, unqualified(result.schema), result.batches, options)
+    if IcebergWriter.isTable(path) then
+      reopenFolders()
+    else
+      Nil
+
+  // Every local table folder of the catalog, as a source that has read nothing yet. Paths aren't
+  // compared: relative paths, symlinks, and letter case can name one folder in several ways
+  private def reopenFolders(): Seq[TableSource] = catalog
+    .tableNames
+    .flatMap(catalog.find)
+    .collect {
+      case m: ManagedTable =>
+        reopen(m)
+      case p: ParquetSource
+          if !p.isInstanceOf[WarehouseTable] && !p.isRemote && !p.isSingleFile && p.files.isEmpty =>
+        register(p.reopened)
+    }
+
+  // The table as it is now: a write by path may have replaced its columns and constraints
+  private def reopen(m: ManagedTable): ManagedTable =
+    forgetSpec(m.name)
+    register(m.reopened)
 
   /**
     * `append to '<path>'`: add the query rows to a data file, creating it when it doesn't exist.
