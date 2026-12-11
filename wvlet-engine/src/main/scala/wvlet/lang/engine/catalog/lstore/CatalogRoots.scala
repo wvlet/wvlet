@@ -196,6 +196,14 @@ object CatalogRoots extends LogSupport:
     segments = false
   )((_, _) => ()).map(_._1)
 
+  /**
+    * The first `size` batches after the root [[readFull]] adopts, read together with its files:
+    * `found` holds the root's seq and the batches after it, as an opener's first replay window
+    */
+  private[lstore] class TailWindow(val size: Int):
+    @volatile
+    var found: Option[(Long, IndexedSeq[Option[Array[Byte]]])] = None
+
   /** `root/latest` and the bytes of the root it names, read before [[readFull]] needs them */
   private[lstore] case class RootHint(seq: Option[Long], bytes: Option[Array[Byte]])
 
@@ -223,7 +231,8 @@ object CatalogRoots extends LogSupport:
       maxSeq: Long,
       unmarked: Boolean = true,
       readAll: Option[Seq[String] => Seq[Option[Array[Byte]]]] = None,
-      hint: Option[RootHint] = None
+      hint: Option[RootHint] = None,
+      tail: Option[TailWindow] = None
   ): Option[(CatalogRoot, Option[LoadedState])] =
     val load =
       (r: CatalogRoot, read: String => Option[Array[Byte]]) =>
@@ -235,11 +244,11 @@ object CatalogRoots extends LogSupport:
       case Some(0L) if storage.read(LogStorage.logPath(1)).isDefined =>
         None
       case Some(seq) if seq > 0 =>
-        readAt(storage, database, seq, segments = true, h.flatMap(_.bytes))(load)
+        readAt(storage, database, seq, segments = true, h.flatMap(_.bytes), tail)(load)
           .filter((r, _) => followed(storage, r, unmarked, readAll))
-          .orElse(readWith(storage, database, maxSeq, segments = true)(load))
+          .orElse(readWith(storage, database, maxSeq, segments = true, tail)(load))
       case _ =>
-        readWith(storage, database, maxSeq, segments = true)(load)
+        readWith(storage, database, maxSeq, segments = true, tail)(load)
 
   /**
     * Whether the log still holds every batch after root `r`, so a reader can start from it without
@@ -266,13 +275,14 @@ object CatalogRoots extends LogSupport:
       storage: LogStorage,
       database: LogStorage,
       maxSeq: Long,
-      segments: Boolean
+      segments: Boolean,
+      tail: Option[TailWindow] = None
   )(load: (CatalogRoot, String => Option[Array[Byte]]) => A): Option[(CatalogRoot, A)] =
     LogRootCodec
       .seqs(storage)
       .iterator
       .filter(_ <= maxSeq)
-      .flatMap(seq => readAt(storage, database, seq, segments)(load))
+      .flatMap(seq => readAt(storage, database, seq, segments, tail = tail)(load))
       .nextOption()
 
   // Root `seq` with what `load` reads of it, or None when it is missing or fails a check
@@ -281,7 +291,8 @@ object CatalogRoots extends LogSupport:
       database: LogStorage,
       seq: Long,
       segments: Boolean,
-      known: Option[Array[Byte]] = None
+      known: Option[Array[Byte]] = None,
+      tail: Option[TailWindow] = None
   )(load: (CatalogRoot, String => Option[Array[Byte]]) => A): Option[(CatalogRoot, A)] =
     try
       val path  = LogStorage.rootPath(seq)
@@ -296,7 +307,24 @@ object CatalogRoots extends LogSupport:
         sets.map(_.set.path) ++
           root.full.toSeq.filter(_ => segments).flatMap(_.segments.map(_.path))
       ).distinct
-      val read = paths.zip(LogCatalog.parallelCalls(paths.size)(i => database.read(paths(i)))).toMap
+      // The batches after the root, which the opener replays next, in the same round
+      val logs =
+        tail.fold(IndexedSeq.empty[String])(t =>
+          (1 to t.size).map(i => LogStorage.logPath(seq + i))
+        )
+      // A batch that fails to read leaves the window to the opener's replay: None
+      val found =
+        LogCatalog.parallelCalls(paths.size + logs.size) { i =>
+          if i < paths.size then
+            Some(database.read(paths(i)))
+          else
+            try
+              Some(storage.read(logs(i - paths.size)))
+            catch
+              case NonFatal(_) =>
+                None
+        }
+      val read = paths.zip(found.map(_.flatten)).toMap
       sets.foreach { s =>
         val set = read(s.set.path).getOrElse(
           throw StatusCode
@@ -308,7 +336,10 @@ object CatalogRoots extends LogSupport:
             .CORRUPTED_LOG_RECORD
             .newException(s"Root partition set ${s.set.path} fails its checksum")
       }
-      Some(root -> load(root, p => read.getOrElse(p, None)))
+      val loaded  = load(root, p => read.getOrElse(p, None))
+      val batches = found.drop(paths.size)
+      tail.foreach(_.found = Option.when(batches.forall(_.isDefined))(seq -> batches.map(_.get)))
+      Some(root -> loaded)
     catch
       case NonFatal(e) =>
         warn(s"Ignoring root ${seq} of the catalog: ${e.getMessage}")

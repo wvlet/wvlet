@@ -57,17 +57,24 @@ class LogCatalog private (
     support: LogProtocol.Support,
     // What opening already read: the protocol, and `root/latest` with its root
     openedProtocol: Option[LogProtocol] = None,
-    rootHint: Option[CatalogRoots.RootHint] = None
+    rootHint: Option[CatalogRoots.RootHint] = None,
+    // Branches the opener already read, so their `branch.json` isn't read again
+    known: Seq[LogBranch] = Seq.empty
 ):
+  // This branch and its parents, each read once
+  private val lookup: String => Option[LogBranch] =
+    val read = mutable.Map.from(known.map(b => b.name -> Option(b)))
+    name => read.getOrElseUpdate(name, LogBranches.read(database, name))
+
   /** The storage of this branch: its log, and the database's other files */
-  val storage: LogStorage = LogBranches.storage(database, branch)
+  val storage: LogStorage = LogBranches.storage(database, branch, lookup)
+
+  /** The metadata of this branch as it opened; None for main */
+  private[lstore] val branchInfo: Option[LogBranch] =
+    Option.when(branch != LogBranches.Main)(lookup(branch)).flatten
 
   // Tells a branch from a dropped one of the same name; empty for main
-  private[lstore] val branchId: String =
-    if branch == LogBranches.Main then
-      ""
-    else
-      LogBranches.read(database, branch).fold("")(_.id)
+  private[lstore] val branchId: String = branchInfo.fold("")(_.id)
 
   // The protocol this catalog checked last; commits re-read it when the log shows a newer one
   @volatile
@@ -104,10 +111,21 @@ class LogCatalog private (
     backoff = backoff
   )
 
+  // The first batches after the adopted root, read together with its files
+  private val tailWindow = CatalogRoots.TailWindow(Follower.FirstWindow)
+
   // Adopt the latest root before replaying, so replay keeps no statistics the root holds. A full
   // root also gives the state of every relation at its seq, so only later batches are replayed
   CatalogRoots
-    .readFull(storage, database, maxRootSeq, LogCatalog.unmarked(checked), readAll, rootHint)
+    .readFull(
+      storage,
+      database,
+      maxRootSeq,
+      LogCatalog.unmarked(checked),
+      readAll,
+      rootHint,
+      Some(tailWindow)
+    )
     .foreach { (r, loaded) =>
       loaded.foreach { l =>
         state.adopt(r.seq, l.state.timeMillis) {
@@ -126,7 +144,7 @@ class LogCatalog private (
   def head: Long = follower.catchUp()
 
   // Applies the tail after the adopted root by reading batches by name in parallel, when opening
-  private def openTail(): Long = follower.catchUpProbing()
+  private def openTail(): Long = follower.catchUpProbing(first = tailWindow.found)
 
   /** Waits for nothing: catches up and tells whether `seq` is applied, to read one's own writes */
   def catchUpTo(seq: Long): Boolean = follower.catchUpTo(seq)
@@ -357,7 +375,7 @@ class LogCatalog private (
   // ---- Branches ----
 
   /** The branches of the database, `main` excluded */
-  def branches: Seq[LogBranch] = LogBranches.list(database)
+  def branches: Seq[LogBranch] = LogBranches.list(database, LogCatalog.parallelCalls)
 
   /**
     * Creates branch `name` from this branch at version `forkSeq` (the latest by default); nothing
@@ -384,13 +402,17 @@ class LogCatalog private (
   def dropBranch(name: String): Unit = LogBranches.drop(database, name)
 
   /** Branch `name` of the same database, caught up to its latest version */
-  def onBranch(name: String): LogCatalog =
+  def onBranch(name: String): LogCatalog = onBranch(name, Seq.empty)
+
+  /** [[onBranch]], with `known` branches of the database the caller just read */
+  private[lstore] def onBranch(name: String, known: Seq[LogBranch]): LogCatalog =
     val id =
       if name == LogBranches.Main then
         ""
       else
-        LogBranches
-          .read(database, name)
+        known
+          .find(_.name == name)
+          .orElse(LogBranches.read(database, name))
           .getOrElse(throw StatusCode.INVALID_ARGUMENT.newException(s"Branch not found: ${name}"))
           .id
     def opened = family.synchronized(family.get(name).filter(_.branchId == id))
@@ -405,7 +427,8 @@ class LogCatalog private (
         backoff,
         family,
         maxRootSeq,
-        support
+        support,
+        known = known
       )
       c.openTail()
       family.synchronized(

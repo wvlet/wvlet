@@ -60,19 +60,25 @@ object LogBranches:
     checkName(name)
     storage.read(metadataPath(name)).map(decode(name, _))
 
-  /** Every branch but `main`, by name */
-  def list(storage: LogStorage): Seq[LogBranch] = listed(
-    storage,
-    storage.list("branches/", limit = Int.MaxValue)
-  )
+  /** Every branch but `main`, by name, reading their `branch.json` files with `parallel` */
+  def list(
+      storage: LogStorage,
+      parallel: ParallelCalls = ParallelCalls.sequential
+  ): Seq[LogBranch] = listed(storage, storage.list("branches/", limit = Int.MaxValue), parallel)
 
   /** [[list]] from `paths`, a listing of `branches/` */
-  def listed(storage: LogStorage, paths: Seq[String]): Seq[LogBranch] = paths
-    .filter(_.endsWith("/branch.json"))
-    .flatMap { p =>
-      val name = p.stripPrefix("branches/").stripSuffix("/branch.json")
-      Option.when(NamePattern.matches(name))(name).flatMap(read(storage, _))
-    }
+  def listed(
+      storage: LogStorage,
+      paths: Seq[String],
+      parallel: ParallelCalls = ParallelCalls.sequential
+  ): Seq[LogBranch] =
+    val names =
+      paths
+        .filter(_.endsWith("/branch.json"))
+        .map(_.stripPrefix("branches/").stripSuffix("/branch.json"))
+        .filter(NamePattern.matches)
+        .toIndexedSeq
+    parallel(names.size)(i => read(storage, names(i))).flatten
 
   /**
     * Creates branch `name` from `parent` at `forkSeq`, which the caller checked is committed on the
@@ -123,13 +129,18 @@ object LogBranches:
     * The storage of branch `name` of the log in `root`: `log/<seq>` is the branch's log, and every
     * other path is `root`'s
     */
-  def storage(root: LogStorage, name: String): LogStorage =
+  def storage(root: LogStorage, name: String): LogStorage = storage(root, name, read(root, _))
+
+  /** [[storage]], with `lookup` giving the branches by name instead of reading them */
+  def storage(root: LogStorage, name: String, lookup: String => Option[LogBranch]): LogStorage =
     if name == Main then
       root
     else
-      val branch = require(root, name)
-      val parent = storage(root, branch.parent)
-      if branch.parent != Main && !read(root, branch.parent).exists(_.id == branch.parentId) then
+      val branch = lookup(name).getOrElse(
+        throw StatusCode.INVALID_ARGUMENT.newException(s"Branch not found: ${name}")
+      )
+      val parent = storage(root, branch.parent, lookup)
+      if branch.parent != Main && !lookup(branch.parent).exists(_.id == branch.parentId) then
         throw StatusCode
           .UNEXPECTED_STATE
           .newException(s"The parent ${branch.parent} of branch ${name} was dropped")
