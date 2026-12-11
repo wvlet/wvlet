@@ -42,13 +42,14 @@ class IncrementalBuildTest extends UniTest:
       dir: String,
       select: List[String] = Nil,
       fullRefresh: Boolean = false,
-      profile: Option[Profile] = None
+      profile: Option[Profile] = None,
+      at: Option[Long] = None
   ): FlowExecutionResult =
     val workEnv = WorkEnv(dir)
     val p       = profile.getOrElse(WvletBuildOption(workFolder = dir).resolveProfile)
     val builder = ModelBuilder(p, workEnv)
     val result  =
-      try builder.build(ModelBuildPlan.plan(dir, workEnv, select, DBType.Wvlet), fullRefresh)
+      try builder.build(ModelBuildPlan.plan(dir, workEnv, select, DBType.Wvlet), fullRefresh, at)
       finally builder.close()
     if result.hasError then
       fail(
@@ -191,11 +192,11 @@ class IncrementalBuildTest extends UniTest:
   test("rebuild a model calling a function whose result changes between builds") {
     val dir = project("""model inc_now with { materialized: 'incremental' } = {
         |  from [[1]] as t(id)
-        |  add current_date as d
+        |  where random() < 2.0
         |}
         |""".stripMargin)
     build(dir)
-    actionOf(build(dir), "inc_now") shouldBe Some("full (calls now())")
+    actionOf(build(dir), "inc_now") shouldBe Some("full (calls random())")
   }
 
   test("rebuild an incremental model fully on in-memory tables, which have no change feed") {
@@ -681,6 +682,99 @@ class IncrementalBuildTest extends UniTest:
           |""".stripMargin)
     val e = intercept[WvletLangException](tryBuild(dir, List("key_broken")))
     e.getMessage shouldContain "model key_broken has no column id, which user_key declares"
+  }
+
+  private val windowModels =
+    """model win_events with { materialized: 'table' } = {
+      |  from [[1, '2026-01-01'], [2, '2026-01-05'], [3, '2026-01-09']] as t(id, s)
+      |  select id, s::date as d
+      |}
+      |
+      |model win_recent with { materialized: 'incremental' } = {
+      |  from win_events
+      |  where d > current_date - '3 days':duration
+      |  select id, d
+      |}
+      |
+      |model win_counts with { materialized: 'incremental' } = {
+      |  from win_events
+      |  where d > current_date - '3 days':duration
+      |  group by id % 2 as g
+      |  agg _.count as n
+      |}
+      |
+      |model win_joined with { materialized: 'incremental' } = {
+      |  from win_events
+      |  join win_names on win_events.id = win_names.id
+      |  where win_events.d > current_date - '3 days':duration
+      |  select win_events.id, win_names.name
+      |}
+      |
+      |model win_names with { materialized: 'table' } = {
+      |  from [[1, 'a'], [2, 'b'], [3, 'c'], [4, 'd']] as t(id, name)
+      |}
+      |
+      |model win_stamped with { materialized: 'incremental' } = {
+      |  from win_events
+      |  select id, current_date as built_on
+      |}
+      |""".stripMargin
+
+  // Epoch microseconds of a day of January 2026 (2026-01-01 is epoch day 20454)
+  private def day(d: String): Long = (20453L + d.stripPrefix("2026-01-").toLong) * 86400L * 1000000L
+
+  test("move the time window of a filter on current_date by the rows entering and leaving it") {
+    val dir = project(windowModels)
+    build(dir, at = Some(day("2026-01-06")))
+    def ids: String = idsOf(dir, "win_recent")
+    ids shouldContain "[2, 3]"
+
+    // Row 2 leaves the window
+    val moved = build(dir, List("win_recent"), at = Some(day("2026-01-08")))
+    actionOf(moved, "win_recent") shouldBe Some("incremental (1 change)")
+    ids shouldContain "[3]"
+
+    // The same day reads the same window
+    val same = build(dir, List("win_recent"), at = Some(day("2026-01-08")))
+    actionOf(same, "win_recent") shouldBe Some("no data")
+
+    // A new row before the window and a moved window together
+    runOn(
+      dir,
+      "from [[4, '2026-01-07']] as t(id, s)\nselect id, s::date as d\nappend to d.main.win_events"
+    )
+    val both = build(dir, List("win_recent"), at = Some(day("2026-01-10")))
+    actionOf(both, "win_recent") shouldBe Some("incremental (0 changes)")
+    val earlier = build(dir, List("win_recent"), at = Some(day("2026-01-04")))
+    // Rows 2 and 4 enter the window again
+    actionOf(earlier, "win_recent") shouldBe Some("incremental (2 changes)")
+    val incremental = ids
+    build(dir, List("win_recent"), fullRefresh = true, at = Some(day("2026-01-04")))
+    ids shouldBe incremental
+    ids shouldContain "[2, 3, 4]"
+  }
+
+  test("move the time window under an aggregation and a join") {
+    val dir = project(windowModels)
+    build(dir, at = Some(day("2026-01-06")))
+    def rows(m: String): String = runOn(dir, s"from d.main.${m}\norder by 1, 2").toString
+    val moved = build(dir, List("win_counts", "win_joined"), at = Some(day("2026-01-08")))
+    actionOf(moved, "win_counts") shouldBe Some("incremental (1 change)")
+    actionOf(moved, "win_joined") shouldBe Some("incremental (1 change)")
+    val incremental = (rows("win_counts"), rows("win_joined"))
+    build(dir, List("win_counts", "win_joined"), fullRefresh = true, at = Some(day("2026-01-08")))
+    (rows("win_counts"), rows("win_joined")) shouldBe incremental
+  }
+
+  test("rebuild a model reading current_date outside a filter") {
+    val dir = project(windowModels)
+    build(dir, at = Some(day("2026-01-06")))
+    runOn(
+      dir,
+      "from [[5, '2026-01-07']] as t(id, s)\nselect id, s::date as d\nappend to d.main.win_events"
+    )
+    actionOf(build(dir, List("win_stamped"), at = Some(day("2026-01-06"))), "win_stamped") shouldBe
+      Some("full (calls current_date outside a filter)")
   }
 
 end IncrementalBuildTest

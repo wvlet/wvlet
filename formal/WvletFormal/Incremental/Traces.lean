@@ -27,11 +27,18 @@ The keyed cases (`Keyed.lean`) apply a change by the key c0 to a stored table: a
 rows that differ from the old result outside the key, a NULL key, a delete of a key the table
 doesn't hold, an insert of a key the table holds, and two inserts of one key. Each records the
 stored rows, the delete rows (only their keys match), the inserts, and the result or a failure.
+
+The window cases (`Window.lean`) move the time of a filter `c0 > t`, where `t` is the day of the
+month of `now()`, from `old` to `new`, with the sources unchanged: a filter on `s0`, the
+filter on one side of a join, the filter over a join, and the filter in a `union all`. The filter is
+the placeholder source 2, read through the delta plan's terms (`window_terms`) over the rows
+entering the window and over the rows leaving it.
 -/
 import WvletFormal.Incremental.ZSet
 import WvletFormal.Incremental.Join
 import WvletFormal.Incremental.Aggregate
 import WvletFormal.Incremental.Keyed
+import WvletFormal.Incremental.Window
 
 namespace Wvlet.Incremental.Traces
 
@@ -283,6 +290,48 @@ def keyedJson (c : String × List Row × List Row × List Row) : String :=
     ("inserts", jrows ins),
     ("applied", japply (keyedApply (col · 0) stored (dels.map (col · 0)) ins))]
 
+/-- `c0 > t`; a NULL c0 doesn't pass. -/
+def after (t : Int) (r : Row) : Bool := match col r 0 with | some v => decide (v > t) | none => false
+
+/-- Sources `s0`, `s1`, and the window's filter as source 2. -/
+def envOf3 (a b w : List Row) : Nat → List Row := fun s =>
+  if s = 0 then a else if s = 1 then b else if s = 2 then w else []
+
+/-- Window queries: the filter's input (over `s0` and `s1`) and the query over the filter. -/
+def windowQueries : List (String × (List Row → List Row → List Row) × JQuery Nat Row) :=
+  [("window_filter", (fun a _ => a), .scan 2),
+   ("window_join_side", (fun a _ => a),
+     .project (fun r => [col r 1, col r 2]) (.join joinKey (.scan 2) (.scan 1))),
+   ("window_over_join", (fun a b => JQuery.eval (envOf a b) (.join joinKey (.scan 0) (.scan 1))),
+     .project (fun r => [col r 1, col r 2]) (.scan 2)),
+   ("window_union", (fun a _ => a), .unionAll (.scan 2) (.scan 1))]
+
+def windowRows0 : List Row :=
+  [r (some 1) (some 10), r (some 3) (some 30), r (some 3) (some 31), r (some 5) (some 50),
+   r none (some 60)]
+
+def windowRows1 : List Row := [r (some 7) (some 3), r (some 8) (some 5), r (some 9) (some 1)]
+
+/-- The old and new days of the window's time. -/
+def windowMoves : List (Int × Int) := [(2, 4), (4, 2), (2, 2)]
+
+def windowJson (q : String × (List Row → List Row → List Row) × JQuery Nat Row) (m : Int × Int) :
+    String :=
+  let (name, input, query) := q
+  let (t0, t1) := m
+  let xs := input windowRows0 windowRows1
+  let oldEnv := envOf3 windowRows0 windowRows1 (xs.filter (after t0))
+  let newEnv := envOf3 windowRows0 windowRows1 (xs.filter (after t1))
+  let entering := xs.filter fun a => after t1 a && !after t0 a
+  let leaving := xs.filter fun a => after t0 a && !after t1 a
+  let ts := JQuery.terms query
+  let plus := evalAll (JQuery.termEnv oldEnv newEnv (envOf3 [] [] entering)) ts
+  let minus := evalAll (JQuery.termEnv oldEnv newEnv (envOf3 [] [] leaving)) ts
+  jobj [("window", jstr name), ("s0", jrows windowRows0), ("s1", jrows windowRows1),
+    ("old", toString t0), ("new", toString t1),
+    ("old_rows", jrows (JQuery.eval oldEnv query)), ("new_rows", jrows (JQuery.eval newEnv query)),
+    ("delta", jdelta (consolidate (change plus minus)))]
+
 /-- The fixture document. -/
 def fixture : String :=
   let cases := changes.flatMap fun c =>
@@ -292,6 +341,9 @@ def fixture : String :=
   "  \"generatedBy\": \"formal: lake exe incremental-traces (do not edit by hand)\",\n" ++
   "  \"cases\": [\n" ++ ",\n".intercalate (cases.map ("    " ++ ·)) ++ "\n  ],\n" ++
   "  \"keyed\": [\n" ++ ",\n".intercalate (keyedCases.map (fun c => "    " ++ keyedJson c)) ++
+  "\n  ],\n" ++
+  "  \"window\": [\n" ++ ",\n".intercalate (windowQueries.flatMap (fun q =>
+    windowMoves.map (fun m => "    " ++ windowJson q m))) ++
   "\n  ]\n" ++
   "}\n"
 

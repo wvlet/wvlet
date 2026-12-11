@@ -54,7 +54,10 @@ model customer_totals with { materialized: 'table', schema: 'marts' } = {
   columns of declaration `k`; the build fails on a duplicate or missing key. Models
   on Iceberg,
   in-memory tables, or SQL engines, reading files or an imported database, or calling
-  `current_date` or `random()` are always rebuilt. `--full-refresh` rebuilds them all.
+  `random()` or `uuid()` are always rebuilt. `current_date` and `now()` read the build's start
+  time; in one filter (`where d > current_date - '7 days':duration`) they form a time window, and
+  a build deletes the rows leaving it and inserts those entering it (anywhere else they rebuild
+  the model). `--full-refresh` rebuilds them all.
 - Outside `wvlet build` (in `wvlet run`, the REPL, tests) models are inlined, so a query never
   reads an unbuilt or stale table.
 - A dependency cycle among materialized models is an error.

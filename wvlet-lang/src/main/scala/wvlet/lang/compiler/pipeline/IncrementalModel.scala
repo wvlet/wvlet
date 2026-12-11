@@ -48,12 +48,16 @@ case class IncrementalModel(
   *   exceed this fraction of the sources' bytes, and `fullRebuildMinBytes`
   * @param fullRebuildMinBytes
   *   Changes of fewer bytes are always applied incrementally: reading them costs little anyway
+  * @param contextMicros
+  *   The time the models' context functions read (`current_date`, `now()`), in epoch microseconds.
+  *   None reads the time the build started
   */
 case class IncrementalBuild(
     models: Map[String, IncrementalModel] = Map.empty,
     fullRefresh: Boolean = false,
     fullRebuildFraction: Double = IncrementalBuild.DefaultFullRebuildFraction,
-    fullRebuildMinBytes: Long = IncrementalBuild.DefaultFullRebuildMinBytes
+    fullRebuildMinBytes: Long = IncrementalBuild.DefaultFullRebuildMinBytes,
+    contextMicros: Option[Long] = None
 ):
   def isEmpty: Boolean = models.isEmpty
 
@@ -65,6 +69,8 @@ case class IncrementalBuild(
   def noFullRefresh(): IncrementalBuild                       = copy(fullRefresh = false)
   def withFullRebuildFraction(f: Double): IncrementalBuild    = copy(fullRebuildFraction = f)
   def withFullRebuildMinBytes(n: Long): IncrementalBuild      = copy(fullRebuildMinBytes = n)
+  def withContextMicros(t: Long): IncrementalBuild            = copy(contextMicros = Some(t))
+  def noContextMicros(): IncrementalBuild                     = copy(contextMicros = None)
 
   /** Whether changes of `changedBytes` over sources of `sourceBytes` cost more than a rebuild */
   def isTooMuchChange(changedBytes: Long, sourceBytes: Long): Boolean =
@@ -124,6 +130,9 @@ enum RefreshAction:
   * @param table
   *   The model's own table after the build's write, as `<table id>:<schema version>:<last file
   *   change>`: any other write to the table since, which keeps these properties, makes it differ
+  * @param contextMicros
+  *   The build's time that the model's context functions read ([[ContextWindow]]), in epoch
+  *   microseconds, for a model that reads it
   */
 case class IncrementalState(
     fingerprint: String,
@@ -131,18 +140,23 @@ case class IncrementalState(
     base: Long,
     sources: List[SourceState],
     refreshedAtMillis: Long,
-    table: String = ""
+    table: String = "",
+    contextMicros: Option[Long] = None
 ):
-  def properties: Map[String, String] = Map(
-    IncrementalState.FingerprintKey -> fingerprint,
-    IncrementalState.RulesKey       -> rules.toString,
-    IncrementalState.BaseKey        -> base.toString,
-    IncrementalState.SourcesKey     -> sources.map(_.encoded).mkString(","),
-    IncrementalState.RefreshedAtKey -> refreshedAtMillis.toString,
-    IncrementalState.TableKey       -> table
-  )
+  def properties: Map[String, String] =
+    Map(
+      IncrementalState.FingerprintKey -> fingerprint,
+      IncrementalState.RulesKey       -> rules.toString,
+      IncrementalState.BaseKey        -> base.toString,
+      IncrementalState.SourcesKey     -> sources.map(_.encoded).mkString(","),
+      IncrementalState.RefreshedAtKey -> refreshedAtMillis.toString,
+      IncrementalState.TableKey       -> table
+    ) ++ contextMicros.map(t => IncrementalState.ContextTimeKey -> t.toString)
 
   def withTable(table: String): IncrementalState = copy(table = table)
+
+  def withContextMicros(t: Long): IncrementalState = copy(contextMicros = Some(t))
+  def noContextMicros(): IncrementalState          = copy(contextMicros = None)
 
 /**
   * The state of a source table at the version a build read it
@@ -198,6 +212,8 @@ object IncrementalState:
   val SourcesKey: String     = "wvlet.incremental.sources"
   val RefreshedAtKey: String = "wvlet.incremental.refreshed_at"
   val TableKey: String       = "wvlet.incremental.table"
+  // The build's time a model's context functions read, in epoch microseconds
+  val ContextTimeKey: String = "wvlet.incremental.context_time"
 
   /** The encoded version of a table that [[IncrementalState.table]] records */
   def tableVersion(tableId: String, schemaVersion: Int, lastFileChange: Long): String =
@@ -218,7 +234,8 @@ object IncrementalState:
       base,
       sources,
       properties.get(RefreshedAtKey).flatMap(_.toLongOption).getOrElse(0L),
-      table
+      table,
+      properties.get(ContextTimeKey).flatMap(_.toLongOption)
     )
 
   private def decodeSources(encoded: String): Option[List[SourceState]] =
@@ -259,7 +276,7 @@ object IncrementalSources:
 
   /**
     * Functions whose result changes between builds without any source change. A model calling one
-    * is rebuilt fully on every build
+    * is rebuilt fully on every build, except the build's time in one filter ([[ContextWindow]])
     */
   val volatileFunctions: Set[String] = Set(
     "random",
@@ -317,7 +334,9 @@ object IncrementalSources:
         reasons += "uses subscribe()"
     }
     body.traverseExpressions {
-      case c: CurrentTimeBase =>
+      // The build's time, bound to one value per build (ContextWindow)
+      case c if ContextWindow.isContext(c) =>
+      case c: CurrentTimeBase              =>
         reasons += s"calls ${currentTimeName(c)}"
       case f: FunctionApply if functionName(f).exists(volatileFunctions.contains) =>
         reasons += s"calls ${functionName(f).get}()"
@@ -334,6 +353,7 @@ object IncrementalSources:
             reasons += s"calls ${call.toLowerCase}"
           }
     }
+    ContextWindow.of(body).left.foreach(reasons += _)
     reasons.result().distinct match
       case Nil =>
         Right(tables.result().distinct)
