@@ -2660,10 +2660,15 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
     val parts    = name.split("\\.").toList
     val relative =
       parts match
-        // information_schema reports the in-memory catalog name, `memory`, that tools qualify by
+        // information_schema reports the in-memory catalog name, `memory`, that tools qualify by,
+        // unless a database is attached under that alias
         case c :: s :: rest
-            if rest.nonEmpty &&
-              (c.equalsIgnoreCase(catalogName) || c.equalsIgnoreCase(EngineCatalog.CatalogName)) =>
+            if rest.nonEmpty && (
+              c.equalsIgnoreCase(catalogName) || (
+                c.equalsIgnoreCase(EngineCatalog.CatalogName) &&
+                  !attached.contains(EngineCatalog.CatalogName)
+              )
+            ) =>
           s :: rest
         case other =>
           other

@@ -24,7 +24,7 @@ import scala.util.control.NonFatal
 /**
   * information_schema views of an [[EngineCatalog]]. Tables and views live in the `main` schema of
   * the `memory` catalog, the names DuckDB uses for an in-memory database. Column types are Wvlet
-  * type names (`long`, `string`, `decimal(15,2)`), the names query results report.
+  * type names (`long`, `string`, `decimal[15,2]`), the names query results report.
   */
 object InformationSchema:
 
@@ -78,13 +78,11 @@ object InformationSchema:
 
   private def columnRows(catalog: EngineCatalog): Seq[Seq[Any]] =
     val tableColumns = catalog
-      .tableNames
-      .flatMap { t =>
+      .registeredTables
+      .flatMap { src =>
         // A table whose schema can't be read (e.g. a deleted file) is listed without columns
         try
-          catalog
-            .find(t)
-            .map(src => t -> src.schema.fields.map(f => f.name -> f.ptype.toDataType.wvExpr))
+          Some(src.name -> src.schema.fields.map(f => f.name -> f.ptype.toDataType.wvExpr))
         catch
           case NonFatal(_) =>
             None

@@ -70,6 +70,7 @@ class WvletEmbedLanguageTest extends UniTest:
       WvletEmbed.looksLikeWvlet("-- note\nfrom nation where") shouldBe true
       WvletEmbed.looksLikeWvlet("SELECT FROM WHERE") shouldBe false
       WvletEmbed.looksLikeWvlet("FROM t") shouldBe false
+      WvletEmbed.looksLikeWvlet("---\nOrders by day\n---\nmodel m = {") shouldBe true
       intercept[WvletLangException](e.query("SELECT FROM WHERE", QueryLanguage.Auto))
         .statusCode shouldBe StatusCode.SYNTAX_ERROR
     }

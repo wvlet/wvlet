@@ -46,6 +46,7 @@ import wvlet.lang.runner.engine.WvletEngineSession
 import wvlet.uni.log.LogLevel
 
 import scala.collection.mutable
+import scala.util.control.NonFatal
 
 /**
   * Wvlet's columnar query engine embedded in the application process, the way an app embeds DuckDB
@@ -117,7 +118,8 @@ class WvletEmbed private (val baseDir: String) extends AutoCloseable:
   /**
     * Compile and run statements written in `language`. SQL statements see the definitions of
     * earlier Wvlet calls and the saved tables, but keep no definitions of their own. With
-    * [[QueryLanguage.Auto]], text the SQL parser accepts runs as SQL and other text as Wvlet.
+    * [[QueryLanguage.Auto]], the language is detected by parsing, as [[QueryLanguage.Auto]]
+    * describes.
     *
     * @throws WvletLangException
     *   as [[query]] does
@@ -236,10 +238,18 @@ object WvletEmbed:
     * Wvlet parser does
     */
   private[embedded] def looksLikeWvlet(text: String): Boolean =
-    val body = text
+    // Skip blank lines, `--` comments, and `---` doc comment blocks
+    var inDoc = false
+    val body  = text
       .linesIterator
       .map(_.trim)
-      .dropWhile(l => l.isEmpty || l.startsWith("--"))
+      .dropWhile { l =>
+        if l == "---" then
+          inDoc = !inDoc
+          true
+        else
+          inDoc || l.isEmpty || l.startsWith("--")
+      }
       .mkString(" ")
     val keyword = body.takeWhile(c => c.isLetter || c == '_')
     wvletOnlyKeywords.contains(keyword)
@@ -268,6 +278,9 @@ object WvletEmbed:
       catch
         case e: WvletLangException =>
           Left(e)
+        // An unchecked parser failure on the other language's text is a rejection too
+        case NonFatal(e) =>
+          Left(StatusCode.SYNTAX_ERROR.newException(Option(e.getMessage).getOrElse(e.toString), e))
     language match
       case QueryLanguage.Wvlet =>
         parseAs(CompilationUnit.fromWvletString(text))

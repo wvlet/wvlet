@@ -2279,6 +2279,9 @@ class EngineCatalog:
 
   def tableNames: Seq[String] = tables.synchronized(tables.values.map(_.name).toSeq)
 
+  /** The registered tables, as registered (not prepared for a query, as [[find]] does) */
+  def registeredTables: Seq[TableSource] = tables.synchronized(tables.values.toSeq)
+
   // Maps a (possibly qualified) table reference to its catalog key, when the owner of this
   // catalog names tables by a scheme of its own (e.g. relative to a default schema)
   private var nameKey: Option[String => String] = None
