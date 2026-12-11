@@ -21,7 +21,7 @@ Pushing a tag `vX.Y.Z` publishes all artifacts, including the npm packages and t
 - Out-of-band extension releases run the "VS Code" workflow dispatch with a `version` (same form as a tag, e.g. `2026.12.1` or `2026.12.1-rc1`) and `publish=true`; `publish=true` without a `version` fails. A dispatch with a `version` and without `publish` is a dry run: it packages, smoke-tests, and prints the release plan.
 - The website's structured data (JSON-LD, llms.txt) reads the release version from the latest stable `v*` tag at build time (`website/docusaurus.config.ts`), so it updates on the next site deploy from main after a release.
 
-The Python wheels (`.github/workflows/python-publish.yml`) package the newest `wvc-lib` artifact from a full-matrix `native.yml` run on main, which runs nightly or on dispatch (see [CI runner budget](testing.md#ci-runner-budget)). If `wvc-lib` or its dependencies changed since the last nightly run, run `gh workflow run native.yml --ref main` and wait for it to pass before pushing the tag.
+The Python wheels are built from the tag's libwvlet packages; see [Python wheels](#python-wheels).
 
 ## JVM CLI packages
 
@@ -45,6 +45,16 @@ Every `v*` tag uploads `libwvlet-<version>-<platform>.tar.gz` (`.zip` for Window
 - macOS: the Nix build links curl and zlib by `/nix/store` paths; packaging rewrites them to `/usr/lib/libcurl.4.dylib` and `/usr/lib/libz.1.dylib`, which macOS ships, and re-signs ad hoc (no notarization). It requires macOS 14, Nix's deployment target.
 - Windows: the package bundles the vcpkg DLLs that `wvlet.dll` loads, found by walking `dumpbin /dependents`, and the import library `wvlet.lib`.
 - Packaging strips debug symbols on macOS and Linux; a package is about 10–20 MB. Release assets are hosted by GitHub, not the R2 Maven bucket.
+
+## Python wheels
+
+`.github/workflows/python-publish.yml` publishes `wvlet` to PyPI (trusted publishing, environment `pypi`).
+
+- It runs when `native.yml` completes (`workflow_run`), not on the tag push, because the wheels are built from the release's [libwvlet packages](#libwvlet-packages). For a `v*` tag, it downloads the 5 packages and checks them against `SHA256SUMS`, then builds and tests the wheels and publishes them. When a package is missing, it fails; re-run `native.yml`'s failed jobs, and its completion runs the Python workflow again. `skip-existing` lets a re-run continue past files PyPI already has; PyPI never overwrites a version.
+- Labeled PRs (`test-wheels`), the weekly run, and dispatch build from the `verified-*` artifacts (kept 7 days) of the newest successful full `native.yml` run on main, and fail when there is none. The quick PR test (`python-test.yml`) uses that run's Linux package too.
+- `.github/scripts/build-python-wheels.sh` builds the sdist with no native library, then one wheel per platform with only that platform's `lib/` (on Windows, the DLLs too, not `wvlet.lib`): `manylinux_2_35_x86_64`, `manylinux_2_35_aarch64`, `macosx_14_0_arm64`, `win_amd64`, `win_arm64`. The tags follow the packages' requirements above.
+- The wheel tests install the wheel pip picks on each platform and run the tests outside the source tree with `WVLET_REQUIRE_NATIVE=1`, so a library that fails to load fails the tests instead of skipping them. Without that variable, the engine tests skip when no library is present (a source checkout).
+- `sdks/python/wvlet/libs/` is git-ignored: a tracked file there that the build script deletes would make setuptools_scm add a local version suffix, which PyPI rejects.
 
 ## Maven artifacts
 

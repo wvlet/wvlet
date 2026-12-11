@@ -27,7 +27,8 @@ Features
 - Fast native compilation using bundled library
 - Support for multiple SQL targets (DuckDB, Trino, etc.)
 - Zero dependencies
-- Cross-platform support (Linux x86_64/ARM64, macOS ARM64)
+- Cross-platform support (Linux x86_64/ARM64, macOS ARM64, Windows x86_64/ARM64)
+- In-process queries on the Wvlet engine: ``wvlet.connect()``
 
 Quick Start
 -----------
@@ -62,9 +63,11 @@ For more examples and documentation, visit: https://wvlet.org/docs/bindings/pyth
 """
 
 from .compiler import WvletCompiler, CompilationError
+from .engine import connect, Connection, QueryError, QueryResult
 
 __version__ = "0.1.0"
-__all__ = ["compile", "WvletCompiler", "CompilationError"]
+__all__ = ["compile", "WvletCompiler", "CompilationError",
+           "connect", "Connection", "QueryError", "QueryResult"]
 
 
 def compile(query: str, target: str = None) -> str:

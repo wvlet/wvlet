@@ -191,13 +191,6 @@ jobs:
           path: target/libwvlet/*
           if-no-files-found: error
           retention-days: 7
-      - name: Upload native binary
-        uses: actions/upload-artifact@v7
-        with:
-          name: ${{ matrix.name }}-${{ matrix.arch }}
-          path: target/out/native0.5/scala-${{ env.SCALA_VERSION }}/wvc-lib/libwvlet.${{ matrix.suffix }}
-          # Full runs merge (and delete) these into wvc-lib; keep linux-x64-only uploads briefly
-          retention-days: ${{ needs.changes.outputs.full == 'true' && 90 || 3 }}
 
   build_windows:
     name: Build native on Windows (${{ matrix.arch }})
@@ -323,12 +316,6 @@ jobs:
         run: |
           dir target\out\native0.5\scala-${{ env.SCALA_VERSION }}\wvc-lib\
         shell: cmd
-      - name: Upload native binary
-        uses: actions/upload-artifact@v7
-        with:
-          name: windows-${{ matrix.arch }}
-          # Windows doesn't use lib prefix - Scala Native generates wvlet.dll
-          path: target/out/native0.5/scala-${{ env.SCALA_VERSION }}/wvc-lib/wvlet.dll
       - name: Collect the vcpkg DLLs wvlet.dll needs
         run: |
           $triplet = if ("${{ matrix.arch }}" -eq "arm64") { "arm64-windows" } else { "x64-windows" }
@@ -366,23 +353,6 @@ jobs:
           path: target/libwvlet/*
           if-no-files-found: error
           retention-days: 7
-
-  collect_artifact:
-    name: Collect wvc dll
-    runs-on: ubuntu-latest
-    needs: [changes, build_native, build_windows]
-    # Only for the full matrix: python-publish.yml packages the newest wvc-lib artifact, so a
-    # linux-x64-only run must not publish one. Still runs when some platforms failed.
-    if: ${{ always() && needs.changes.outputs.full == 'true' && (needs.build_native.result == 'success' || needs.build_windows.result == 'success') }}
-    steps:
-      - name: Merge artifacts
-        uses: actions/upload-artifact/merge@v7
-        with:
-          name: wvc-lib
-          # Only the per-platform libraries, not the libwvlet-* / verified-* release packages
-          pattern: '{mac,linux,windows}-*'
-          delete-merged: true
-          separate-directories: true
 
   smoke_test:
     # Unpacks each libwvlet package on a machine without Nix or vcpkg, then compiles and runs a

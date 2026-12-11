@@ -1,6 +1,31 @@
 # Python SDK
 
-The Wvlet Python SDK provides a native Python interface for compiling Wvlet queries to SQL. It offers high-performance compilation through a bundled native library while maintaining a simple, Pythonic API.
+The Wvlet Python SDK runs Wvlet queries in your Python process on Wvlet's own [engine](../engines/wvlet-engine.md), and compiles Wvlet queries to SQL for other engines. Both use a native library bundled in the wheel.
+
+## Run queries
+
+:::info Preview
+The engine API is new and may change.
+:::
+
+```python
+import wvlet
+
+with wvlet.connect(base_dir="data") as conn:
+    conn.query("model nation = { from 'nation.parquet' }")
+    r = conn.query("from nation where n_regionkey = 1 | agg _.count as n")
+    print(r.columns)     # [('n', 'long')]
+    print(r.rows)        # [(5,)]
+    print(r.to_dicts())  # [{'n': 5}]
+```
+
+- `wvlet.connect(base_dir=None)` opens an engine session. Relative file paths in queries resolve against `base_dir` (default: the current directory). Close it with `close()`, or use `with`.
+- Manage data with Wvlet statements, not API calls. A query reads files directly (`from 'orders.parquet'`; see [What it supports](../engines/wvlet-engine.md#what-it-supports) for the formats).
+- A connection is one session, like a REPL. Definitions such as `model nation = { ... }`, tables written by `save to` or `create table`, and the database chosen by `use` stay visible to later queries. A later definition of the same name replaces the earlier one, and a query that fails keeps none of its definitions. Open another connection for a separate session.
+- `query()` runs Wvlet statements and returns a `QueryResult` with the rows of the last query: `columns` (name and type pairs), `rows` (tuples), and `to_dicts()`.
+- Values are `int`, `float`, `bool`, `str`, and `None`. Decimals, dates, and timestamps are strings, so no precision is lost.
+- A failed query raises `wvlet.QueryError`, with `status_code` (such as `TABLE_NOT_FOUND`), `message`, and the `line` and `column` of a compile error.
+- Threads can share a connection; its queries run one at a time. Open one connection per thread to run queries in parallel.
 
 ## Features
 
@@ -28,6 +53,8 @@ git clone https://github.com/wvlet/wvlet.git
 cd wvlet/sdks/python
 pip install -e .
 ```
+
+A source install has no native library. Copy `lib/` of your platform's `libwvlet` package from a [GitHub release](https://github.com/wvlet/wvlet/releases) into `wvlet/libs/<platform>/` (for example `wvlet/libs/darwin_arm64/libwvlet.dylib`).
 
 ## Quick Start
 
@@ -258,13 +285,15 @@ print(f"Native: {time.time() - start:.2f}s")
 
 ### Native Library Availability
 
-| Platform | Architecture | Status |
-|----------|-------------|--------|
-| Linux    | x86_64      | ✅ Supported |
-| Linux    | aarch64     | ✅ Supported |
-| macOS    | arm64       | ✅ Supported |
-| Windows  | x86_64      | ✅ Supported |
-| Windows  | arm64       | ✅ Supported |
+`pip install wvlet` installs the wheel for your platform:
+
+| Platform | Requires |
+|----------|----------|
+| Linux x86_64, aarch64 | glibc 2.35 or later (Ubuntu 22.04, Debian 12), libcurl, zlib |
+| macOS arm64 (Apple silicon) | macOS 14 or later |
+| Windows x86_64, arm64 | Microsoft Visual C++ Redistributable |
+
+On other platforms (Intel macOS, musl-based Linux such as Alpine, older glibc), pip installs the source package, which has no native library, so `connect()` and `compile()` raise `NotImplementedError`.
 
 
 ## API Reference
@@ -311,11 +340,11 @@ Compile a Wvlet query to SQL.
 
 ### Native Library Not Found
 
-If you see an error about the native library not being found:
+`NotImplementedError: The wvlet native library is not available: ...` says why:
 
-1. Check your platform is supported (see Platform Support above)
-2. Ensure you have the latest version: `pip install --upgrade wvlet`
-3. Try reinstalling: `pip install --force-reinstall wvlet`
+- `no native library for ...`: your platform has no wheel (see Platform Support above).
+- `... is missing; install a platform wheel`: pip installed the source package. Check your platform, then `pip install --force-reinstall --only-binary :all: wvlet`.
+- `failed to load ...`: the library is installed but a dependency is missing, for example libcurl on Linux (`apt-get install libcurl4`).
 
 ### Compilation Errors
 

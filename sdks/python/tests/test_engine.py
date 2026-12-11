@@ -1,0 +1,109 @@
+#
+# Copyright 2024 wvlet.org
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+
+
+import os
+import threading
+
+import pytest
+
+import wvlet
+from wvlet import QueryError, connect
+from wvlet._native import load_error, native_lib
+
+# CI sets WVLET_REQUIRE_NATIVE so that a wheel whose library fails to load fails the tests
+if native_lib is None and not os.environ.get("WVLET_REQUIRE_NATIVE"):
+    pytest.skip(f"native library unavailable: {load_error}", allow_module_level=True)
+
+# spec/tpch/data in the repository
+TPCH_DATA = os.environ.get(
+    "WVLET_TPCH_DATA",
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "spec", "tpch", "data"),
+)
+
+
+@pytest.fixture
+def conn():
+    with connect(base_dir=TPCH_DATA) as c:
+        yield c
+
+
+def test_query_a_parquet_file(conn):
+    r = conn.query("from 'nation.parquet' where n_regionkey = 1 | agg _.count as n")
+    assert r.columns == [("n", "long")]
+    assert r.rows == [(5,)]
+    assert r.to_dicts() == [{"n": 5}]
+
+
+def test_definitions_stay_in_the_session(conn):
+    conn.query("model nation = { from 'nation.parquet' }")
+    assert conn.query("from nation | agg _.count as n").rows == [(25,)]
+    conn.query("model nation = { from 'nation.parquet' where n_regionkey = 1 }")
+    assert conn.query("from nation | agg _.count as n").rows == [(5,)]
+
+
+def test_sessions_are_separate():
+    with connect(base_dir=TPCH_DATA) as a, connect(base_dir=TPCH_DATA) as b:
+        a.query("model nation = { from 'nation.parquet' }")
+        with pytest.raises(QueryError):
+            b.query("from nation")
+
+
+def test_values():
+    with connect() as c:
+        r = c.query("select 1 as i, 1.5::double as f, 1.5 as d, '2024-01-02'::date as dt, "
+                    "'日本語 ✓' as s, null as z, true as b")
+        # Decimals and dates are strings, so no precision is lost
+        assert r.rows == [(1, 1.5, "1.5", "2024-01-02", "日本語 ✓", None, True)]
+        assert r.columns[2] == ("d", "decimal[2,1]")
+
+
+def test_errors(conn):
+    with pytest.raises(QueryError) as e:
+        conn.query("from no_such_table")
+    assert e.value.status_code == "TABLE_NOT_FOUND"
+    with pytest.raises(QueryError) as e:
+        conn.query("from 'nation.parquet'\nselect (")
+    assert e.value.line == 2
+    # The session still works after a failed query
+    assert len(conn.query("from 'region.parquet'")) == 5
+
+
+def test_close():
+    c = connect(base_dir=TPCH_DATA)
+    c.close()
+    c.close()
+    assert c.closed
+    with pytest.raises(ValueError):
+        c.query("select 1")
+
+
+def test_threads_share_a_connection(conn):
+    results = []
+
+    def run():
+        results.append(conn.query("from 'nation.parquet' | agg _.count as n").rows)
+
+    threads = [threading.Thread(target=run) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert results == [[(25,)]] * 4
+
+
+def test_compile_and_engine_share_the_library():
+    assert "select" in wvlet.compile("select 1 as x").lower()
