@@ -5,7 +5,6 @@ use std::process::exit;
 
 extern "C" {
     fn wvlet_engine_open(config_json: *const c_char) -> i64;
-    fn wvlet_engine_register_table(engine: i64, name: *const c_char, path: *const c_char) -> *mut c_char;
     fn wvlet_engine_query_json(engine: i64, query: *const c_char) -> *mut c_char;
     fn wvlet_engine_close(engine: i64) -> c_int;
     fn wvlet_free_string(s: *mut c_char);
@@ -25,15 +24,14 @@ fn main() {
         println!("FAILED: open an engine");
         exit(1);
     }
-    let name = CString::new("nation").unwrap();
-    let path = CString::new("nation.parquet").unwrap();
-    take(unsafe { wvlet_engine_register_table(engine, name.as_ptr(), path.as_ptr()) });
+    let define = CString::new("model nation = { from 'nation.parquet' }").unwrap();
+    take(unsafe { wvlet_engine_query_json(engine, define.as_ptr()) });
     let query = CString::new("from nation | agg _.count as n").unwrap();
     let json = take(unsafe { wvlet_engine_query_json(engine, query.as_ptr()) });
     unsafe { wvlet_engine_close(engine) };
     println!("{}", json);
     if !json.contains(r#""success":true"#) || !json.contains("[[25]]") {
-        println!("FAILED: query a registered table");
+        println!("FAILED: query the model in a later call");
         exit(1);
     }
     println!("Rust engine check passed");

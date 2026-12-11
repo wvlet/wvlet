@@ -32,13 +32,11 @@ extern "C" {
  * Returns a positive handle, or 0 when config_json is not valid. */
 WVLET_API int64_t wvlet_engine_open(const char *config_json);
 
-/* Register a table from a file or folder: Parquet, Iceberg, JSON Lines, or
- * CSV / TSV. Returns {"success":true} or an error response. */
-WVLET_API char *wvlet_engine_register_table(int64_t engine, const char *name,
-                                            const char *path);
-
 /* Run Wvlet statements and return the rows of the last query as a JSON
- * response. Text with no query gives empty columns and rows. */
+ * response. Text with no query gives empty columns and rows. An engine is one
+ * session: tables saved by `save to`, the database chosen by `use`, and
+ * definitions such as `model orders = { from 'orders.parquet' }` stay visible
+ * to later calls, and a later definition of a name replaces the earlier one. */
 WVLET_API char *wvlet_engine_query_json(int64_t engine, const char *query);
 
 /* Close an engine. Returns 0, or -1 for an unknown or closed handle. */
