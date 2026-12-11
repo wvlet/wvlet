@@ -1,6 +1,192 @@
 # cdp-bench
 
-cdp-bench is a customer-data application benchmark for Wvlet: synthetic customers and events, a clock of epochs, and Wvlet Flows that keep incremental application state in an L-Store database. The plan and its gates are in [`plans/2026-12-04-cdp-bench.md`](../../plans/2026-12-04-cdp-bench.md); the tests are `CdpBenchTest` and `CdpGenTest` (`./sbt "runnerJVM/testOnly *CdpBenchTest *CdpGenTest"`). By default they run only the quick checks; the tests that take minutes each (every strategy over the tiny fixture, its Parquet copy, or the generated dataset, and the multi-strategy policy and journey tests) run only with `WVLET_CDP_BENCH_FULL=1`, which a PR changing cdp-bench runs on a bench host, not in CI.
+cdp-bench is a customer-data platform (CDP) benchmark for Wvlet. It replays a stream of synthetic customer data in batches (epochs) through Wvlet Flows that keep the application state of a CDP in an L-Store database: deduplicated events, resolved identities, unified profiles, audiences, and marketing journeys. Each strategy computes the same outputs a different way (full recompute, hand-written incremental Flows, or the shape of a production CDP), and the harness checks every strategy against a reference after every epoch while it measures cost and freshness.
+
+- New here? Read [The scenario](#the-scenario), then [Quick start](#quick-start) and [How a run works](#how-a-run-works).
+- Changing a Flow or a policy? The [Reference](#reference) sections define every output exactly; the plan and its gates are in [`plans/2026-12-04-cdp-bench.md`](../../plans/2026-12-04-cdp-bench.md).
+
+## The scenario
+
+An online retailer collects data about its customers from several systems and acts on it every few minutes:
+
+- **Inputs.** A CRM holds known customers (email, phone, country, consent flags). The web site and the mobile apps send events (page views, carts, purchases, logins), and the email and push systems send message events. A visitor is anonymous (a cookie or device id) until it logs in. A preference center sends attribute updates (consent changes, lifecycle stage), and customers can ask for their data to be erased.
+- **Arrivals are messy.** Events arrive late, out of order, or more than once (retries), mobile apps upload sessions hours later, and outages release a burst after a quiet period.
+- **Every epoch, the CDP:**
+  1. lands the epoch's arrivals and applies erasures;
+  2. deduplicates the events;
+  3. resolves identity: links cookies, devices, emails, phones, and customer ids into one person (ID unification);
+  4. builds one unified profile per person with its attributes, behavior tables, an activity feed, and computed attributes (order count, total spend, last seen, …);
+  5. evaluates audiences (rules such as "added to cart in the last hour, is reachable by email, and hasn't unsubscribed") and records who entered and exited each one;
+  6. runs journeys over the audiences: the reminder journey waits after a cart and sends a reminder when no purchase follows, and the recovery journey nudges by push or email under a frequency cap;
+  7. publishes statistics.
+
+The tiny fixture shows the whole loop in six 30-minute epochs from 09:00 (all expected values are in [`tiny/expected/`](tiny/expected)):
+
+- Customer `c001` adds an item to its cart at 09:05 and `c006` had added one at 08:40. At epoch 1 (cutoff 09:30) both are in the `cart_known` audience, so both enter the reminder journey and wait 60 minutes.
+- `c001` buys at 09:45, so at epoch 2 its goal (`purchased`) is met. At epoch 3 (10:30) the wait ends: `c001` is `converted` and `c006`, who didn't buy, is `reminded` and gets a `reminder` intent (a stand-in for sending a message).
+- Meanwhile `c007` turns out to be a second account of the person behind `c003` (it logs in on `c003`'s device), so identity merges their profiles; `c003` later asks for erasure, and its records, profile, and journey state disappear. See [Tiny fixture](#tiny-fixture).
+
+```mermaid
+flowchart LR
+  subgraph sources["Dataset files"]
+    crm["customers"]
+    ev["snapshot_events<br/>stream_events"]
+    upd["attribute_updates"]
+    del["deletion_requests"]
+  end
+  subgraph epoch["Each epoch: one L-Store database per strategy"]
+    offer["offer<br/>land arrivals ≤ cutoff"]
+    subgraph prep["prep transaction"]
+      erase["erasure"] --> events["events<br/>dedup"] --> unify["identity<br/>unification"] --> profiles["profiles, behaviors,<br/>activities"] --> attrs["computed<br/>attributes"] --> aud["cart window,<br/>audiences, changes"]
+    end
+    subgraph journey["journey transaction"]
+      j1["reminder and recovery journeys<br/>(B: journey tick)"] --> stats["statistics"]
+    end
+    offer --> prep --> journey
+  end
+  sources --> offer
+```
+
+What the benchmark asks is how cheaply and how freshly each strategy keeps these outputs correct as the epoch interval shrinks from days to a minute:
+
+| Strategy | Idea |
+| --- | --- |
+| `L0` | Reference: recompute every output from all inputs at the cutoff. |
+| `L1`, `L1-retract`, `L1-lazy` | Hand-written incremental Flows: touch only what the epoch changed. Must equal `L0`. |
+| `L2-uf` | `L0` with identity resolved by one `connected_components` step. Must equal `L0`. |
+| `B` | Baseline in the shape of a production CDP (capped unification passes, one query per segment, a journey tick over journey definitions). Differences from `L0` are reported as findings. |
+| `L1-tick` | `L1` plus `B`'s journey tick evaluated only for customers that can move. |
+
+An independent oracle (Wvlet queries compiled to DuckDB SQL, written from the policies, not from the Flows) checks the reference. Details: [Strategies](#strategies), [Oracle](#oracle).
+
+## Quick start
+
+All commands run from the repository root. Each step writes under `target/`.
+
+1. Run the quick checks (seconds to a few minutes; this is what CI runs):
+
+   ```sh
+   ./sbt "runnerJVM/testOnly *CdpBenchTest *CdpGenTest"
+   ```
+
+2. Run the tiny fixture through every strategy and compare each with the reference, the oracle, and the expected files. The tiny run itself takes about 10 minutes and the whole class with its policy tests over half an hour on a laptop; CI skips these, and a PR changing cdp-bench runs them on a bench host:
+
+   ```sh
+   WVLET_CDP_BENCH_FULL=1 ./sbt "runnerJVM/testOnly *CdpBenchTest"
+   ```
+
+   Each run writes `target/cdp-bench/<run>/` with one L-Store database per strategy (`L0/`, `L1/`, `B/`, …) and the metrics TSV files (see [Metrics](#metrics)).
+
+3. Generate a dataset. Scale factor 1 is 1M people and about 10M historical events; start smaller:
+
+   ```sh
+   WVLET_CDP_BENCH_SF=0.01 ./sbt "runnerJVM/testOnly *CdpBenchGenerate"
+   ```
+
+   This writes `target/cdp-bench-sf0.01/`: a folder of Parquet files per table and `manifest.json`. Knobs (seed, arrival rate, horizon, lateness, erasures) are in [Generated datasets](#generated-datasets).
+
+4. Run the benchmark: replay the dataset at several epoch intervals through every strategy, checking each against `L0` after every epoch:
+
+   ```sh
+   WVLET_CDP_BENCH_SWEEP=24h,1h WVLET_CDP_BENCH_SF=0.01 ./sbt "runnerJVM/testOnly *CdpBenchSweep"
+   ```
+
+   The dataset is generated when missing. Results go to `target/cdp-bench/<sweep>/`: `summary.md` (cost per strategy and application, ratios to `L0`, crossover interval, sustainable rate) and each interval's TSV files. Options are in [Interval sweep](#interval-sweep).
+
+5. Explore a database the run kept, such as `target/cdp-bench/tiny-<id>/L0` from step 2. Build the CLI with `./sbt cli/packInstall` (or `cli/pack` for `wvlet-cli/target/pack/bin/`), start the REPL with `wv`, and import the database as `cdp`, the name the Flows write to:
+
+   ```sql
+   import database 'target/cdp-bench/<run>/L0' as cdp
+   show tables in cdp
+   from cdp.journey_state
+   from cdp.audience_changes where audience = 'cart_known' order by epoch
+   show versions in cdp.audience_members
+   from cdp.audience_members at version 15
+   ```
+
+   Every epoch commits its offer, prep, and journey block at one version each, so `show versions` lists one version per step that changed a table, and `at version` reads the state after it. Times are epoch seconds (`entered_sec`, `cutoff_sec`, …).
+
+6. Re-run one Flow by hand on a copy of a database, with the Flow's job folder as the working folder (`-w`) so its definition is in scope:
+
+   ```sh
+   cp -R target/cdp-bench/<run>/L0 target/cdp-l0-copy
+   wvlet run -w spec/cdp-bench/segment "import database 'target/cdp-l0-copy' as cdp
+   run flow cdp_window_scan(cutoff = 1772452800, window_sec = 7200)"
+   wvlet run "import database 'target/cdp-l0-copy' as cdp
+   from cdp.cart_window"
+   ```
+
+   `run flow` prints each stage's state. This works for a Flow whose models are in its own folder; the driver compiles every Flow with all six job folders in scope, so a Flow that uses another folder's models (most of `journey/` and `audience/`) runs only through the driver. `-w` leaves a git-ignored `target/` folder in the job folder.
+
+## How a run works
+
+The driver is `CdpBenchArm` in [`CdpBenchHarness.scala`](../../wvlet-runner/.jvm/src/test/scala/wvlet/lang/runner/cdpbench/CdpBenchHarness.scala): one arm runs one strategy over one database. It sends only Wvlet statements, so every step can be reproduced by hand. Each statement compiles with every `.wv` file of the six job folders in scope (see [Layout](#layout)).
+
+1. **Init** (epoch 0), one transaction:
+
+   ```
+   create database 'target/cdp-bench/<run>/L0' as cdp
+   transaction {
+     from 'spec/cdp-bench/tiny/customers.csv' save to cdp.main.raw_customers
+     -- … the other dataset tables, the truth, and the generated clock
+     from [['customer_id', 1], ['email', 2], ['phone', 3], ['anonymous_id', 4]]
+       as t(key_type, priority) save to cdp.main.unify_keys
+     -- … audience_rules, computed_attribute_defs, and journey definitions as data
+     run flow cdp_init | where state != 'success' test _.size should be 0
+     -- … the strategy's init flows (L1: the identity map, profiles, and attribute state)
+   }
+   ```
+
+   The run data (key priority, audience rules, computed attributes, journeys) are tables, not code: the Flows read them, so changing an audience is a data change.
+
+2. **Offer**: `run flow cdp_offer(prev_cutoff = …, cutoff = …)` lands the arrivals with `prev_cutoff < received_at <= cutoff` into the landing tables. It plays the upstream system and isn't measured.
+
+3. **Prep**, one transaction: the strategy's Flows in order, each called with the run values it names (`epoch`, `cutoff`, `window_sec`, …), then audits written as `test` statements (no duplicate events, one component per identity key, one row per profile, …). For `L0`:
+
+   ```
+   transaction {
+     from cdp.main.batch_progress where epoch = 3 and phase = 'prepared' test _.size should be 0
+     run flow cdp_erasure(prev_cutoff = …, cutoff = …)
+     run flow cdp_events_full(epoch = 3, prev_cutoff = …, cutoff = …)
+     run flow cdp_unify_extract(epoch = 3, incremental = false)
+     for p in range(1, 65) until (…) { run flow cdp_unify_pass(epoch = 3, pass = p) }
+     run flow cdp_unify_lookup
+     -- … unification outputs, profiles, activities, computed attributes
+     run flow cdp_window_scan(cutoff = …, window_sec = 3600)
+     run flow cdp_audience_scope_full
+     run flow cdp_audiences_evaluate(cutoff = …)
+     run flow cdp_audiences_full(epoch = 3)
+     run flow cdp_progress(epoch = 3, cutoff = …, phase = 'prepared')
+     -- audits
+   }
+   ```
+
+   A failed Flow or audit publishes nothing, and the epoch can't be prepared twice. The flow lists of every strategy are `CdpStrategy` in the same file.
+
+4. **Journey**, one transaction on top of the prep version: `cdp_journey` and `cdp_recovery` (`B`: `cdp_journey_tick` and its integrity checks), `cdp_stats`, `cdp_insert_statistics`, and their audits.
+
+5. **Check and measure**: after each epoch the test compares every output table with `L0` (and on the tiny fixture with the oracle and `tiny/expected/`), and records step times, CPU, heap, table maintenance, and freshness on the replay clock.
+
+The full protocol is in [Epoch protocol](#epoch-protocol).
+
+### Where the code is
+
+All under [`wvlet-runner/.jvm/src/test/scala/wvlet/lang/runner/cdpbench/`](../../wvlet-runner/.jvm/src/test/scala/wvlet/lang/runner/cdpbench):
+
+| File | What it holds |
+| --- | --- |
+| `CdpBenchHarness.scala` | `CdpRun` (run parameters and clock), `CdpStrategy` (the flows of each strategy), `CdpBenchArm` (the driver), metrics output |
+| `CdpBenchTest.scala` | The tiny-fixture tests and policy tests |
+| `CdpGen.scala`, `CdpDataset.scala`, `CdpBenchGenerate.scala` | The data generator, the Parquet dataset and manifest, and its entry point |
+| `CdpGenTest.scala`, `CdpGenStats.scala` | Generator determinism, calibration targets, and a generated run through every strategy |
+| `CdpBenchSweep.scala` | The interval sweep and its reports |
+| `CdpOracle.scala` | The DuckDB oracle over [`oracle/`](oracle) |
+| `CdpAudienceRules.scala`, `CdpComputedAttributes.scala`, `CdpJourneyDefs.scala` | Audience rules, computed attributes, and journey definitions as data |
+| `CdpSegmentQueries.scala`, `CdpInsertStatistics.scala`, `CdpJourneyTick.scala`, `CdpJourneySim.scala` | Strategy `B`'s production-shaped jobs |
+
+# Reference
+
+The sections below define the outputs, policies, and metrics exactly. Tests run with `./sbt "runnerJVM/testOnly *CdpBenchTest *CdpGenTest"`; by default only the quick checks run, and the tests that take minutes each (every strategy over the tiny fixture, its Parquet copy, or the generated dataset, and the multi-strategy policy and journey tests) run only with `WVLET_CDP_BENCH_FULL=1`.
 
 ## Terms
 
