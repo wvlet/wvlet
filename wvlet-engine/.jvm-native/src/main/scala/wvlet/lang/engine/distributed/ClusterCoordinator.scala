@@ -158,12 +158,16 @@ final case class ClusterOptions(
       copy(slots = Some(taskSlots), tasks = Some(stageTasks), buckets = Some(hashBuckets))
     else
       val threads = workerThreads.getOrElse(TaskRunner.default.parallelism)
-      val s       = slots.getOrElse(math.max(2, threads / 2))
+      val s       = slots.getOrElse(ClusterOptions.sizedSlots(threads))
       val t       = tasks.getOrElse(workers * s)
       val b       = buckets.getOrElse(Integer.highestOneBit(math.max(16, 4 * t) - 1) << 1)
       copy(slots = Some(s), tasks = Some(t), buckets = Some(b))
 
 end ClusterOptions
+
+object ClusterOptions:
+  /** Task slots of a worker with `threads` threads under `distributed_sized_tasks` */
+  def sizedSlots(threads: Int): Int = math.max(2, threads / 2)
 
 /**
   * A distributed query planned for a cluster: its stages, each stage's fragment as bytes, the local

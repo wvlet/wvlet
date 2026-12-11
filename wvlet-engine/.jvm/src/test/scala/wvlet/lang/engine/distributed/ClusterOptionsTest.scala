@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.distributed
 
+import wvlet.lang.engine.exec.TaskRunner
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.uni.test.UniTest
@@ -39,6 +40,12 @@ class ClusterOptionsTest extends UniTest:
     (off.taskSlots, off.stageTasks, off.hashBuckets) shouldBe (2, 4, 16)
     // Resolving twice changes nothing
     r.resolved(sized) shouldBe r
+  }
+
+  test("should give a worker process the slots its coordinator plans for") {
+    ClusterWorkerMain.defaultSlots(sized) shouldBe
+      ClusterOptions().withWorkers(2).resolved(sized).taskSlots
+    ClusterWorkerMain.defaultSlots(fixed) shouldBe TaskRunner.default.parallelism
   }
 
 end ClusterOptionsTest
