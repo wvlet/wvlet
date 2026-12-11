@@ -5,11 +5,15 @@ name: Native
 # runs nightly and on manual dispatch, not on each merge; pushes to main build linux-x64 only,
 # and pull requests build linux-x64 only when they touch wvc, wvc-lib, or the native build setup.
 # To check a branch on every platform: gh workflow run native.yml --ref <branch>
+# Full runs also package libwvlet with wvlet.h and smoke-test the archives on plain machines;
+# v* tags upload them to the GitHub release. See design/releasing.md.
 on:
   pull_request:
   push:
     branches:
       - main
+    tags:
+      - v*
   schedule:
     - cron: '0 18 * * *'
   workflow_dispatch:
@@ -38,7 +42,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: dorny/paths-filter@v4
         # Schedule payloads have no default branch to diff against, and the full runs read no filter
-        if: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
+        if: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/')) }}
         id: filter
         with:
           filters: |
@@ -68,6 +72,7 @@ jobs:
         # Lists only the platforms that run, so a skipped platform never takes a runner
         env:
           EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
           SRC: ${{ steps.filter.outputs.src }}
           WVC_LIB: ${{ steps.filter.outputs.wvc_lib }}
         run: |
@@ -75,16 +80,22 @@ jobs:
           linux_x64=false
           case "$EVENT" in
             schedule|workflow_dispatch) full=true; linux_x64=true ;;
-            push) linux_x64=$SRC ;;
+            push)
+              case "$REF" in
+                refs/tags/v*) full=true; linux_x64=true ;;
+                *) linux_x64=$SRC ;;
+              esac ;;
             pull_request) linux_x64=$WVC_LIB ;;
           esac
+          # Full runs build Linux on Ubuntu 22.04 without Nix, so the released library needs only
+          # glibc 2.35 (Nix's glibc is newer); PR and main checks keep the Nix build
           entries=()
           if [ "$full" = true ]; then
-            entries+=('{"os":"macos-latest","arch":"arm64","name":"mac","suffix":"dylib"}')
-            entries+=('{"os":"ubuntu-24.04-arm","arch":"arm64","name":"linux","suffix":"so"}')
-          fi
-          if [ "$linux_x64" = true ]; then
-            entries+=('{"os":"ubuntu-latest","arch":"x64","name":"linux","suffix":"so"}')
+            entries+=('{"os":"macos-latest","arch":"arm64","name":"mac","suffix":"dylib","nix":true,"platform":"macos-arm64"}')
+            entries+=('{"os":"ubuntu-22.04-arm","arch":"arm64","name":"linux","suffix":"so","nix":false,"platform":"linux-arm64"}')
+            entries+=('{"os":"ubuntu-22.04","arch":"x64","name":"linux","suffix":"so","nix":false,"platform":"linux-x64"}')
+          elif [ "$linux_x64" = true ]; then
+            entries+=('{"os":"ubuntu-latest","arch":"x64","name":"linux","suffix":"so","nix":true,"platform":"linux-x64"}')
           fi
           matrix="[$(IFS=,; echo "${entries[*]}")]"
           echo "full=$full" >> "$GITHUB_OUTPUT"
@@ -111,6 +122,7 @@ jobs:
       - uses: ./.github/actions/sbt-cache
         if: ${{ matrix.os == 'ubuntu-latest' }}
       - name: Install Nix
+        if: ${{ matrix.nix }}
         uses: cachix/install-nix-action@v32
         with:
           nix_path: nixpkgs=channel:nixos-24.11
@@ -119,9 +131,16 @@ jobs:
           SCALA_VERSION=$(cat SCALA_VERSION)
           echo SCALA_VERSION: $SCALA_VERSION
           echo "SCALA_VERSION=$SCALA_VERSION" >> $GITHUB_ENV
-      - name: Build native binary
+      - name: Install build dependencies from apt
+        if: ${{ !matrix.nix }}
         run: |
-          nix develop .#ci --command sbt wvcLib/nativeLinkReleaseFast
+          sudo apt-get update
+          sudo apt-get install -y clang libcurl4-openssl-dev zlib1g-dev libssl-dev
+      - name: Build native binary
+        env:
+          RUN: ${{ matrix.nix && 'nix develop .#ci --command' || '' }}
+        run: |
+          $RUN ./sbt wvcLib/nativeLinkReleaseFast
       - name: Ad-hoc sign macOS library
         if: ${{ runner.os == 'macOS' }}
         run: |
@@ -141,10 +160,25 @@ jobs:
         if: ${{ runner.os == 'Linux' }}
         run: rustup update
       - name: Test native library
+        env:
+          RUN: ${{ matrix.nix && 'nix develop .#ci --command' || '' }}
         run: |
           echo "Testing native library..."
-          nix develop .#ci --command make test
+          $RUN make test
         working-directory: wvc-lib
+      - name: Package libwvlet
+        if: ${{ needs.changes.outputs.full == 'true' }}
+        run: |
+          .github/scripts/package-libwvlet.sh ${{ matrix.platform }} \
+            "$(.github/scripts/libwvlet-version.sh)" target/libwvlet \
+            target/out/native0.5/scala-${{ env.SCALA_VERSION }}/wvc-lib/libwvlet.${{ matrix.suffix }}
+      - name: Upload libwvlet package
+        if: ${{ needs.changes.outputs.full == 'true' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: libwvlet-${{ matrix.platform }}
+          path: target/libwvlet/*
+          retention-days: 7
       - name: Upload native binary
         uses: actions/upload-artifact@v7
         with:
@@ -165,9 +199,11 @@ jobs:
           - os: windows-latest
             arch: x64
             target_triple: x86_64-pc-windows-msvc
+            platform: windows-x64
           - os: windows-11-arm
             arch: arm64
             target_triple: aarch64-pc-windows-msvc
+            platform: windows-arm64
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -281,6 +317,42 @@ jobs:
           name: windows-${{ matrix.arch }}
           # Windows doesn't use lib prefix - Scala Native generates wvlet.dll
           path: target/out/native0.5/scala-${{ env.SCALA_VERSION }}/wvc-lib/wvlet.dll
+      - name: Collect the vcpkg DLLs wvlet.dll needs
+        run: |
+          $triplet = if ("${{ matrix.arch }}" -eq "arm64") { "arm64-windows" } else { "x64-windows" }
+          $bin = "$env:VCPKG_INSTALLATION_ROOT\installed\$triplet\bin"
+          $out = "target\libwvlet-deps"
+          New-Item -ItemType Directory -Force $out | Out-Null
+          $queue = [System.Collections.Queue]::new()
+          $queue.Enqueue("target\out\native0.5\scala-${{ env.SCALA_VERSION }}\wvc-lib\wvlet.dll")
+          $seen = @{}
+          while ($queue.Count -gt 0) {
+            foreach ($line in (dumpbin /nologo /dependents $queue.Dequeue())) {
+              $dll = $line.Trim()
+              if ($dll -notmatch '^[\w.+-]+\.dll$') { continue }
+              $src = Join-Path $bin $dll
+              if ((Test-Path $src) -and -not $seen.ContainsKey($dll.ToLower())) {
+                $seen[$dll.ToLower()] = $true
+                Copy-Item $src $out
+                $queue.Enqueue($src)
+              }
+            }
+          }
+          Write-Host "Bundled DLLs: $($seen.Keys -join ', ')"
+        shell: pwsh
+      - name: Package libwvlet
+        run: |
+          dir=target/out/native0.5/scala-${{ env.SCALA_VERSION }}/wvc-lib
+          .github/scripts/package-libwvlet.sh ${{ matrix.platform }} \
+            "$(.github/scripts/libwvlet-version.sh)" target/libwvlet \
+            "$dir/wvlet.dll" "$dir/wvlet.lib" target/libwvlet-deps/*.dll
+        shell: bash
+      - name: Upload libwvlet package
+        uses: actions/upload-artifact@v7
+        with:
+          name: libwvlet-${{ matrix.platform }}
+          path: target/libwvlet/*
+          retention-days: 7
 
   collect_artifact:
     name: Collect wvc dll
@@ -294,5 +366,118 @@ jobs:
         uses: actions/upload-artifact/merge@v7
         with:
           name: wvc-lib
+          # Only the per-platform libraries, not the libwvlet-* / verified-* release packages
+          pattern: '{mac,linux,windows}-*'
           delete-merged: true
           separate-directories: true
+
+  smoke_test:
+    # Unpacks each libwvlet package on a machine without Nix or vcpkg, then compiles and runs a
+    # C program against it. Only packages that pass are released.
+    name: Smoke-test libwvlet on ${{ matrix.platform }}
+    needs: [changes, build_native, build_windows]
+    if: ${{ always() && needs.changes.outputs.full == 'true' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos-arm64
+            os: macos-latest
+          - platform: linux-x64
+            os: ubuntu-22.04
+            # The released floor: glibc 2.35 with only libcurl and zlib installed
+            container: ubuntu:22.04
+          - platform: linux-arm64
+            os: ubuntu-22.04-arm
+            container: ubuntu:22.04
+          - platform: windows-x64
+            os: windows-latest
+          - platform: windows-arm64
+            os: windows-11-arm
+    runs-on: ${{ matrix.os }}
+    container: ${{ matrix.container }}
+    steps:
+      - name: Install a C compiler, libcurl, and zlib
+        if: ${{ matrix.container }}
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends gcc libc6-dev libcurl4 zlib1g
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: |
+            wvc-lib/src/test/c
+            spec/tpch/data
+      - uses: actions/download-artifact@v8
+        with:
+          name: libwvlet-${{ matrix.platform }}
+          path: package
+      - name: Compile and run on ${{ matrix.platform }}
+        if: ${{ runner.os != 'Windows' }}
+        run: |
+          cd package
+          tar xzf libwvlet-*.tar.gz
+          rm libwvlet-*.tar.gz
+          pkg=$(ls -d libwvlet-*/)
+          cc -I "$pkg/include" ../wvc-lib/src/test/c/smoke_engine.c -L "$pkg/lib" -lwvlet -o smoke
+          LD_LIBRARY_PATH="$pkg/lib" DYLD_LIBRARY_PATH="$pkg/lib" ./smoke ../spec/tpch/data
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: ${{ runner.os == 'Windows' }}
+        with:
+          arch: ${{ matrix.platform == 'windows-arm64' && 'arm64' || 'x64' }}
+      - name: Compile and run on ${{ matrix.platform }}
+        if: ${{ runner.os == 'Windows' }}
+        run: |
+          cd package
+          Expand-Archive (Get-ChildItem libwvlet-*.zip).FullName -DestinationPath .
+          Remove-Item libwvlet-*.zip
+          $pkg = (Get-ChildItem -Directory libwvlet-*).FullName
+          cl /nologo /I "$pkg\include" ..\wvc-lib\src\test\c\smoke_engine.c "$pkg\lib\wvlet.lib" /Fe:smoke.exe
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $env:PATH = "$pkg\lib;$env:PATH"
+          .\smoke.exe ..\spec\tpch\data
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+        shell: pwsh
+      - name: Keep the verified package
+        uses: actions/upload-artifact@v7
+        with:
+          name: verified-${{ matrix.platform }}
+          path: |
+            package/libwvlet-*.tar.gz
+            package/libwvlet-*.zip
+          retention-days: 7
+
+  upload_release:
+    # Attaches the verified packages to the tag's GitHub release, which release.yml creates
+    name: Upload libwvlet to the release
+    needs: [changes, smoke_test]
+    if: ${{ always() && needs.changes.outputs.full == 'true' && startsWith(github.ref, 'refs/tags/v') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: verified-*
+          merge-multiple: true
+          path: release
+      - name: Upload the packages and SHA256SUMS
+        run: |
+          cd release
+          ls -l
+          version=${GITHUB_REF_NAME#v}
+          sha256sum libwvlet-* > "libwvlet-${version}-SHA256SUMS.txt"
+          cat "libwvlet-${version}-SHA256SUMS.txt"
+          # release.yml creates the release; wait for it if this run gets here first
+          for i in $(seq 1 60); do
+            gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1 && break
+            echo "Waiting for the release $GITHUB_REF_NAME ($i)"
+            sleep 30
+          done
+          gh release upload "$GITHUB_REF_NAME" libwvlet-* --clobber --repo "$GITHUB_REPOSITORY"
+          count=$(ls libwvlet-*.tar.gz libwvlet-*.zip 2>/dev/null | wc -l)
+          if [ "$count" -ne 5 ]; then
+            echo "::error::Only $count of 5 libwvlet packages passed; re-run the failed jobs to add the rest"
+            exit 1
+          fi

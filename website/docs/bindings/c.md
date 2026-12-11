@@ -1,12 +1,30 @@
 # C / C++ / Rust (embedded engine)
 
 :::info Preview
-The C API is new. Release packages don't include `libwvlet` and `wvlet.h` yet, so build them from a Wvlet checkout.
+The C API is new. Releases after v2026.12.0 include `libwvlet` packages; for an earlier version, build the library from a Wvlet checkout.
 :::
 
 Run Wvlet queries inside a native application on Wvlet's own columnar [engine](../engines/wvlet-engine.md), through `libwvlet`'s C API. Any language with a C foreign function interface can call it: C, C++, Rust, Go (cgo), Zig, and others. The engine runs in-process: no server, no database, and no SQL generation.
 
-## Build the library
+## Download the library
+
+Each [GitHub release](https://github.com/wvlet/wvlet/releases) has a `libwvlet-<version>-<platform>` package. Download the one for your platform:
+
+| Platform | Package | Requires |
+| --- | --- | --- |
+| macOS (Apple silicon) | `libwvlet-<version>-macos-arm64.tar.gz` | macOS 14 or later |
+| Linux x86_64 | `libwvlet-<version>-linux-x64.tar.gz` | glibc 2.35 or later (Ubuntu 22.04, Debian 12), libcurl, zlib |
+| Linux ARM64 | `libwvlet-<version>-linux-arm64.tar.gz` | glibc 2.35 or later, libcurl, zlib |
+| Windows x64 | `libwvlet-<version>-windows-x64.zip` | |
+| Windows ARM64 | `libwvlet-<version>-windows-arm64.zip` | |
+
+A package has `include/wvlet.h`, `lib/` with the shared library, and `LICENSE`. On Windows, `lib/` also has the import library `wvlet.lib` and the curl and zlib DLLs that `wvlet.dll` loads. Check a download against `libwvlet-<version>-SHA256SUMS.txt` in the same release.
+
+On Linux, install libcurl and zlib if they are missing, for example `apt-get install libcurl4 zlib1g`.
+
+When running your program, put `lib/` on the library path: `LD_LIBRARY_PATH` (Linux), `DYLD_LIBRARY_PATH` (macOS), or `PATH` (Windows). You can also copy the library next to your program.
+
+## Build from source
 
 ```bash
 git clone https://github.com/wvlet/wvlet.git
@@ -60,8 +78,11 @@ int main(void) {
 }
 ```
 
+With a downloaded package in `libwvlet/`:
+
 ```bash
-cc -I<dir of wvlet.h> -L<dir of libwvlet> app.c -lwvlet -o app
+cc -I libwvlet/include app.c -L libwvlet/lib -lwvlet -o app
+LD_LIBRARY_PATH=libwvlet/lib ./app    # DYLD_LIBRARY_PATH on macOS
 ```
 
 ## C++

@@ -35,6 +35,17 @@ Every `v*` tag uploads these packages to the GitHub release (`.github/workflows/
 - `build.sbt` (`useBundledRuntime`) patches the sbt-pack launchers to prefer `$PROG_HOME/runtime` over `JAVA_HOME` and `PATH`. The patch sets `JAVACMD` right before the launcher checks it, because sbt-pack's macOS branch sets `JAVACMD` to the first `java` on `PATH` and ignores `JAVA_HOME`. The script's smoke test checks `java.home`, so a launcher that falls back to another JDK fails the build.
 - The homebrew job waits for every platform package before opening the formula PR in wvlet/homebrew-wvlet.
 
+## libwvlet packages
+
+Every `v*` tag uploads `libwvlet-<version>-<platform>.tar.gz` (`.zip` for Windows) for `macos-arm64`, `linux-x64`, `linux-arm64`, `windows-x64`, and `windows-arm64`, plus `libwvlet-<version>-SHA256SUMS.txt`. Each package has `include/wvlet.h`, `lib/`, and `LICENSE`. See [the C bindings page](../website/docs/bindings/c.md) for user requirements.
+
+- `native.yml` builds them, not `release.yml`. A tag runs the full matrix from the tag's commit. Each build job packages its library with `.github/scripts/package-libwvlet.sh`. The `smoke_test` job unpacks every package on a machine without Nix or vcpkg, then compiles and runs `wvc-lib/src/test/c/smoke_engine.c` against it. `upload_release` uploads only the packages that passed. It waits for `release.yml` to create the release and uploads with `--clobber`. It fails when a platform is missing; re-run the failed jobs to add that platform.
+- Every full run (nightly, dispatch) packages and smoke-tests too, and only a tag uploads. Before changing packaging, dispatch `native.yml` on the branch.
+- Linux: full runs build on Ubuntu 22.04 with apt's clang, libcurl, and zlib, not in Nix, whose glibc is too new (2.42 when written) for most servers. The released library needs glibc 2.35 and the system's `libcurl.so.4` and `libz.so.1`. The smoke test runs in an `ubuntu:22.04` container with only those installed. PR and main checks keep the Nix build.
+- macOS: the Nix build links curl and zlib by `/nix/store` paths; packaging rewrites them to `/usr/lib/libcurl.4.dylib` and `/usr/lib/libz.1.dylib`, which macOS ships, and re-signs ad hoc (no notarization). It requires macOS 14, Nix's deployment target.
+- Windows: the package bundles the vcpkg DLLs that `wvlet.dll` loads, found by walking `dumpbin /dependents`, and the import library `wvlet.lib`.
+- Packaging strips debug symbols on macOS and Linux; a package is about 10–20 MB. Release assets are hosted by GitHub, not the R2 Maven bucket.
+
 ## Maven artifacts
 
 Every `v*` tag publishes the JVM library modules to the wvlet Maven repository, `https://repo.wvlet.org/maven2` (Cloudflare R2 bucket `wvlet-maven`, shared with uni and airframe; see uni's `adr/2026-11-18-wvlet-maven-repo.md`). The `publish` job in `.github/workflows/release.yml` stages them with `projectPublish/publishSigned` into `target/sona-staging` and uploads that tree with `.github/scripts/maven_repo.py`.
