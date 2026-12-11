@@ -378,18 +378,18 @@ object IcebergExport:
     storage.put(folder + VersionHint, n.toString.getBytes(StandardCharsets.UTF_8))
     if prev.nonEmpty then
       storage.put(folder + ExportFile, state.encode)
-    // The replaced export's metadata and manifest list, by name: readers that loaded it read files
-    // expiry may delete. Its claim stays until garbage collection, so claims above n stay dense
+    // The replaced export's claim stays until garbage collection, so claims above n stay dense
     prev
       .filter(_.metadataVersion != n)
       .foreach(p => storage.deleteAll(metadataFiles(p).filterNot(isClaim).map(folder + _)))
-    // A following export of another version that claimed above n meanwhile may have made its
-    // metadata current before this try did: export the latest version again above the newest
-    // claim, so the last export to finish is the newest. Exports with equal manifests exported the
-    // same files
-    val newer = claimsAbove(storage, folder, n)
-    if follow && !last && newer.exists((_, m) => !java.util.Arrays.equals(m, manifest)) then
-      Left(newer.last._1)
+    // A newer claim may have made its metadata current first: retry above the newest claim
+    val newer =
+      if follow && !last then
+        claimsAbove(storage, folder, n).find((_, m) => !java.util.Arrays.equals(m, manifest))
+      else
+        None
+    if newer.isDefined then
+      Left(topClaim(storage, folder, newer.get._1))
     else
       Right(
         IcebergExportResult(
@@ -436,15 +436,16 @@ object IcebergExport:
       case _ =>
         None
 
-  // The claims above metadata version n, read by name until one is missing: claims are dense, as
-  // every export claims one above a hint, an export.json, or a claim it lost
-  private def claimsAbove(storage: LogStorage, folder: String, n: Int): Seq[(Int, Array[Byte])] =
-    Iterator
-      .from(n + 1)
-      .map(k => storage.read(folder + s"${MetadataDir}${k}-m0.avro").map(k -> _))
-      .takeWhile(_.isDefined)
-      .map(_.get)
-      .toSeq
+  // The claims above metadata version n, read by name until one is missing (claims are dense)
+  private def claimsAbove(
+      storage: LogStorage,
+      folder: String,
+      n: Int
+  ): Iterator[(Int, Array[Byte])] = Iterator
+    .from(n + 1)
+    .map(k => storage.read(folder + s"${MetadataDir}${k}-m0.avro").map(k -> _))
+    .takeWhile(_.isDefined)
+    .map(_.get)
 
   // The newest claim from metadata version n up, which an export retries above; by info, as
   // replaced exports' claims (full manifests) stay until garbage collection

@@ -23,7 +23,7 @@
   - Remaining contract, which the spec states: an export's last (16th) try skips these checks, so it can still leave an older version current until the next refresh. Exports at an explicit version keep today's contract: the last to finish is current.
   - Kept claims are full manifests (kilobytes per export). A table exported often keeps up to 3 days of them until GC removes them. I chose this over replacing them with a small marker, which would make retries happen when the bytes are equal.
 - `drop_iceberg_export` stays list-free (`LogObjectStoreDatabaseTest` checks this): it deletes the hint, the current metadata, and `export.json` as today, and leaves the claims of replaced exports for GC. A lost claim makes an export read the claims above it by name and retry above the newest, so a new export into the same folder skips past the old claims.
-- (A) GC lists main's `iceberg/` with the other folders and takes a live branch's export files from the existing `branches/` listing, before it reads what names them. In each export folder it keeps:
+- (A) GC lists main's `iceberg/` with the other folders and lists each live branch's `iceberg/` folder, before it reads what names them. In each export folder it keeps:
   - `export.json` and `version-hint.text`;
   - the three files of the version `export.json` names;
   - `v<N>.metadata.json`, `<N>-m0.avro`, and `snap-*-<N>.avro` for the `N` the hint names.
