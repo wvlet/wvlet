@@ -446,7 +446,8 @@ jobs:
           cl /nologo /I "$pkg\include" ..\wvc-lib\src\test\c\smoke_engine.c "$pkg\lib\wvlet.lib" /Fe:smoke.exe
           if ($LASTEXITCODE -ne 0) { exit 1 }
           $env:PATH = "$pkg\lib;$env:PATH"
-          .\smoke.exe ..\spec\tpch\data
+          # Forward slashes: the path goes into a JSON string unescaped
+          .\smoke.exe ../spec/tpch/data
           if ($LASTEXITCODE -ne 0) { exit 1 }
         shell: pwsh
       - name: Keep the verified package
