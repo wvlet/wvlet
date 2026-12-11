@@ -63,6 +63,9 @@ class KeyedDeletes(keys: IndexedSeq[Int], deletes: Seq[ZSet.Row], inserts: Seq[Z
 
   private val deleted = mutable.HashSet.empty[ZSet.Row]
 
+  /** Whether the change itself repeats a deleted or inserted key, before reading any file */
+  val repeated: Boolean = problem.nonEmpty
+
   /** The values of the key columns of the deletes and inserts, by key column */
   def keyValues: IndexedSeq[Seq[Any]] = keys
     .indices

@@ -382,53 +382,55 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
           ValueOps.cast(row(src), from(src).ptype, schema(i).ptype)
       }
     if keys.nonEmpty then
-      return applyByKey(
+      applyByKey(
         name,
         schema,
         inserts.map(b => castBatch(b, from, schema, sourceOf, nulls(schema))),
         deletes.flatMap((r, n) => Seq.fill(n.toInt)(cast(r))),
         keys
       )
-    if deletes.nonEmpty then
-      val pending        = RowDeletes(deletes.map((r, n) => cast(r) -> n))
-      val (parts, close) = wh(name).parts(name, schema)
-      try
-        val touched =
-          parts
-            .iterator
-            .takeWhile(_ => !pending.isDone)
-            .flatMap { part =>
-              val rows = ZSet.rowsOf(batchesOf(part)).toIndexedSeq
-              pending.deleteFrom(rows).map(kept => part.filePath -> kept.map(rows))
-            }
-            .toList
-        if !pending.isDone then
-          val (row, n) = pending.remaining.head
-          throw StatusCode
-            .UNEXPECTED_STATE
-            .newException(
-              s"The incremental change of ${name} deletes ${n} more copies of row " +
-                s"(${row.mkString(", ")}) than the table holds: rebuild it with --full-refresh"
-            )
-        if touched.nonEmpty then
-          register(
-            wh(name).replaceFiles(
-              name,
-              schema,
-              touched.map(_._1),
-              Seq(ZSet.batchOf(schema, touched.flatMap(_._2)))
-            )
-          )
-      finally
-        close()
-    end if
-    val added = inserts
-      .filter(_.size > 0)
-      .map(b => castBatch(b, from, schema, sourceOf, nulls(schema)))
-    if added.isEmpty then
-      catalog.get(name)
     else
-      register(wh(name).append(name, schema, added))
+      if deletes.nonEmpty then
+        val pending        = RowDeletes(deletes.map((r, n) => cast(r) -> n))
+        val (parts, close) = wh(name).parts(name, schema)
+        try
+          val touched =
+            parts
+              .iterator
+              .takeWhile(_ => !pending.isDone)
+              .flatMap { part =>
+                val rows = ZSet.rowsOf(batchesOf(part)).toIndexedSeq
+                pending.deleteFrom(rows).map(kept => part.filePath -> kept.map(rows))
+              }
+              .toList
+          if !pending.isDone then
+            val (row, n) = pending.remaining.head
+            throw StatusCode
+              .UNEXPECTED_STATE
+              .newException(
+                s"The incremental change of ${name} deletes ${n} more copies of row " +
+                  s"(${row.mkString(", ")}) than the table holds: rebuild it with --full-refresh"
+              )
+          if touched.nonEmpty then
+            register(
+              wh(name).replaceFiles(
+                name,
+                schema,
+                touched.map(_._1),
+                Seq(ZSet.batchOf(schema, touched.flatMap(_._2)))
+              )
+            )
+        finally
+          close()
+      end if
+      val added = inserts
+        .filter(_.size > 0)
+        .map(b => castBatch(b, from, schema, sourceOf, nulls(schema)))
+      if added.isEmpty then
+        catalog.get(name)
+      else
+        register(wh(name).append(name, schema, added))
+    end if
 
   end applyChanges
 
@@ -465,6 +467,12 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
       }
       .reduceOption(_ && _)
       .filter(_ => catalogPruning)
+    def failed(msg: String): Nothing =
+      throw StatusCode
+        .UNEXPECTED_STATE
+        .newException(s"The incremental change of ${name} ${msg}: rebuild it with --full-refresh")
+    // A repeated key fails without reading the table
+    apply.failure.filter(_ => apply.repeated).foreach(failed)
     if deletes.isEmpty && added.isEmpty then
       catalog.get(name)
     else
@@ -474,15 +482,7 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
           val rows = ZSet.rowsOf(batchesOf(part)).toIndexedSeq
           apply.deleteFrom(rows).map(kept => part.filePath -> kept.map(rows))
         }
-        apply
-          .failure
-          .foreach { msg =>
-            throw StatusCode
-              .UNEXPECTED_STATE
-              .newException(
-                s"The incremental change of ${name} ${msg}: rebuild it with --full-refresh"
-              )
-          }
+        apply.failure.foreach(failed)
         if touched.isEmpty then
           if added.isEmpty then
             catalog.get(name)

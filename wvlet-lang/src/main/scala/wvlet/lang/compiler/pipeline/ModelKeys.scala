@@ -15,11 +15,13 @@ package wvlet.lang.compiler.pipeline
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.compiler.Context
+import wvlet.lang.compiler.ModelSymbolInfo
 import wvlet.lang.compiler.analyzer.TableBindings
 import wvlet.lang.compiler.typer.TypeInference
 import wvlet.lang.model.DataType
 import wvlet.lang.model.RelationType
 import wvlet.lang.model.expr.ColumnDef
+import wvlet.lang.model.plan.Import
 import wvlet.lang.model.plan.ModelDef
 
 /**
@@ -50,10 +52,28 @@ object ModelKeys:
       }
       .filter(c => seen.add(c.columnName.leafName.toLowerCase))
 
-  /** The model's key: the names of its declared `primary key` columns, in declaration order */
-  def keyOf(m: ModelDef)(using Context): List[String] = declaredColumns(m)
-    .filter(_.primaryKey)
-    .map(_.columnName.leafName)
+  /**
+    * The model's key: the names of its declared `primary key` columns, in declaration order. The
+    * parents resolve as the typer resolved them, from the model's own unit and its imports
+    */
+  def keyOf(m: ModelDef)(using ctx: Context): List[String] =
+    if m.parents.isEmpty then
+      Nil
+    else
+      declaredColumns(m)(using definingContext(m)).filter(_.primaryKey).map(_.columnName.leafName)
+
+  private def definingContext(m: ModelDef)(using ctx: Context): Context =
+    m.symbol.symbolInfo match
+      case i: ModelSymbolInfo if !i.compilationUnit.isEmpty =>
+        val imports = List.newBuilder[Import]
+        i.compilationUnit
+          .unresolvedPlan
+          .traverse { case imp: Import =>
+            imports += imp
+          }
+        imports.result().foldLeft(ctx.withCompilationUnit(i.compilationUnit))(_.withImport(_))
+      case _ =>
+        ctx
 
   /**
     * Checks that the model's rows have every declared column, with a type that converts to the
