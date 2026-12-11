@@ -15,7 +15,7 @@
     "apache-arrow": "^21.2.0",
     "koffi": "^3.4.1",
     "monaco-editor": "^0.58.0",
-    "rollup": "^4.69.1"
+    "rollup": "^4.70.0"
   },
   "devDependencies": {
     "@rollup/plugin-replace": "^6.0.3",
