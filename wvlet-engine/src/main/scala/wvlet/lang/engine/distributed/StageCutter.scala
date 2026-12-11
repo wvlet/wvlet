@@ -387,12 +387,13 @@ class StageCutter(options: CutOptions, broadcastAtCut: Set[Int] = Set.empty):
     lazy val leftRows = inputRows(j.left)
     // This join's number among the verified broadcasts of its right and of its left input, or -1.
     // Both are numbered whenever verifiable, so every cut of a plan numbers the same joins
-    val verify =
-      if verifiable(j, ld, rows) then
+    val checkRight = verifiable(j, ld, rows)
+    val verify     =
+      if checkRight then
         verifyNumber()
       else
         -1
-    val checkLeft  = !verifiable(j, ld, rows) && verifiableLeft(j, rd, leftRows)
+    val checkLeft  = !checkRight && verifiableLeft(j, rd, leftRows)
     val verifyLeft =
       if checkLeft then
         verifyNumber()
@@ -598,7 +599,7 @@ class StageCutter(options: CutOptions, broadcastAtCut: Set[Int] = Set.empty):
     * Whether a keyed join, broadcastable only by the byte limit (its build estimated past
     * `broadcastRows`), is cut partitioned for the coordinator to check the build's actual size
     */
-  private def verifiable(j: Join, ld: Dist, rows: Double): Boolean =
+  private def verifiable(j: Join, ld: Dist, rows: => Double): Boolean =
     options.verifiedBroadcast && options.adaptiveBroadcast && options.broadcastJoins &&
       perLeftRow(j.kind) && ld != Dist.Single && j.leftKeys.nonEmpty &&
       sameTypes(j.leftKeys, j.rightKeys) && mergeKey(j).isEmpty && rows > options.broadcastRows &&
@@ -621,7 +622,7 @@ class StageCutter(options: CutOptions, broadcastAtCut: Set[Int] = Set.empty):
     * Whether a keyed join per right row that builds on its left input, broadcastable only by the
     * byte limit, is cut partitioned for the coordinator to check the left input's actual size
     */
-  private def verifiableLeft(j: Join, rd: Dist, rows: Double): Boolean =
+  private def verifiableLeft(j: Join, rd: Dist, rows: => Double): Boolean =
     options.verifiedBroadcastLeft && options.verifiedBroadcast && options.adaptiveBroadcast &&
       options.broadcastLeft && options.broadcastJoins && j.buildLeft && perRightRow(j.kind) &&
       rd != Dist.Single && j.leftKeys.nonEmpty && sameTypes(j.leftKeys, j.rightKeys) &&
