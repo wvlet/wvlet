@@ -40,13 +40,22 @@ object CdpBenchMain:
   private def launcher: Launcher = Launcher.of[CdpBenchMain]
 
   def main(args: Array[String]): Unit =
+    // The launcher wraps what a command throws; report the cause, such as a bad option value
+    def report(e: Throwable): Unit =
+      e match
+        case w: IllegalArgumentException if w.getCause != null =>
+          report(w.getCause)
+        case e: WvletLangException =>
+          fail(e.getMessage)
+        case e: IllegalArgumentException =>
+          fail(e.getMessage)
+        case other =>
+          throw other
     try
       launcher.execute(args)
     catch
-      case e: IllegalArgumentException if e.getCause.isInstanceOf[WvletLangException] =>
-        fail(e.getCause.getMessage)
-      case e: WvletLangException =>
-        fail(e.getMessage)
+      case e: Throwable =>
+        report(e)
 
   private def fail(msg: String): Unit =
     System.err.println(s"cdp-bench: ${msg}")

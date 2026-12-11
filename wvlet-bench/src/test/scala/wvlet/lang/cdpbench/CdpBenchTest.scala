@@ -1489,5 +1489,3 @@ class CdpBenchTest extends UniTest:
   }
 
 end CdpBenchTest
-
-/** Readers of a cdp-bench database, shared by the tiny and generated runs */

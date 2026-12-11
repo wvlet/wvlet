@@ -257,7 +257,7 @@ The clock isn't part of a dataset: the driver generates it from the run's origin
 
 ## Generated datasets
 
-The generator (`CdpGen`, test scope next to the harness) writes datasets of any scale in the same schema. Data folders are generated, never committed.
+The generator (`CdpGen`, in `wvlet-bench` next to the harness) writes datasets of any scale in the same schema. Data folders are generated, never committed.
 
 - Generate: `cdp-bench generate --sf 1` writes `target/cdp-bench-sf1/`, or `<root>/cdp-bench-sf1/` with `--root <root>` (bench hosts); an existing folder of the same fixture is reused. Without `--sf` it writes the CI dataset. Options, which `sweep` takes too: `--seed` (default 1), `--rate` (behavioural events per day), `--horizon-days` (default 7), the lateness knobs `--ooo-group` (default 1), `--delayed-share` and `--delay-sec` (default 0.005 and 21600), and `--tail-share` (default 0.001), and `--deletion-rate` (deletion requests per known customer and week, default 0.001).
 - Layout: `customers/`, `attribute_updates/`, `deletion_requests/`, `snapshot_events/`, `stream_events/`, and `truth/identities/`, each a folder of Parquet files (one per block of 10K people), plus `manifest.json`.
