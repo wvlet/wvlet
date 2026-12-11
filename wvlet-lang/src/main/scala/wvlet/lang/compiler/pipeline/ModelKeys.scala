@@ -1,0 +1,92 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.compiler.pipeline
+
+import wvlet.lang.api.StatusCode
+import wvlet.lang.compiler.Context
+import wvlet.lang.compiler.analyzer.TableBindings
+import wvlet.lang.compiler.typer.TypeInference
+import wvlet.lang.model.DataType
+import wvlet.lang.model.RelationType
+import wvlet.lang.model.expr.ColumnDef
+import wvlet.lang.model.plan.ModelDef
+
+/**
+  * The columns `model m extends a, b` declares, and the model's key: the `primary key` columns of
+  * the declarations it extends
+  */
+object ModelKeys:
+
+  /**
+    * The declared columns of the model's `extends` parents, in order, each name once. An unknown
+    * parent is an error
+    */
+  def declaredColumns(m: ModelDef)(using ctx: Context): List[ColumnDef] =
+    val seen = scala.collection.mutable.Set.empty[String]
+    m.parents
+      .flatMap { p =>
+        TableBindings
+          .declaredColumnsOf(p.leafName)
+          .getOrElse {
+            throw StatusCode
+              .TYPE_ERROR
+              .newException(
+                s"model ${m.name.name} extends ${p
+                    .fullName}, which is not a table or type declaration",
+                ctx.sourceLocationAt(p.span)
+              )
+          }
+      }
+      .filter(c => seen.add(c.columnName.leafName.toLowerCase))
+
+  /** The model's key: the names of its declared `primary key` columns, in declaration order */
+  def keyOf(m: ModelDef)(using Context): List[String] = declaredColumns(m)
+    .filter(_.primaryKey)
+    .map(_.columnName.leafName)
+
+  /**
+    * Checks that the model's rows have every declared column, with a type that converts to the
+    * declared one
+    */
+  def check(m: ModelDef, rows: RelationType)(using ctx: Context): Unit = declaredColumns(m)
+    .foreach { c =>
+      val name = c.columnName.leafName
+      rows.fields.find(_.name.name.equalsIgnoreCase(name)) match
+        case None =>
+          throw StatusCode
+            .COLUMN_NOT_FOUND
+            .newException(
+              s"model ${m.name.name} has no column ${name}, which ${m
+                  .parents
+                  .map(_.fullName)
+                  .mkString(", ")} declares",
+              ctx.sourceLocationAt(m.span)
+            )
+        case Some(f) if !compatible(f.dataType, c.columnType) =>
+          throw StatusCode
+            .TYPE_ERROR
+            .newException(
+              s"model ${m.name.name}: column ${name} is ${f
+                  .dataType
+                  .typeName}, but it is declared as ${c.columnType.typeName}",
+              ctx.sourceLocationAt(m.span)
+            )
+        case _ =>
+    }
+
+  private def compatible(actual: DataType, declared: DataType): Boolean =
+    !actual.isResolved || !declared.isResolved || actual.typeName == declared.typeName ||
+      TypeInference.canCoerce(actual, declared) || TypeInference.canCoerce(declared, actual)
+
+end ModelKeys

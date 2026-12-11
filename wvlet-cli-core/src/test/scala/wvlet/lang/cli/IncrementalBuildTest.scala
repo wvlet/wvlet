@@ -1,5 +1,7 @@
 package wvlet.lang.cli
 
+import wvlet.lang.api.WvletLangException
+
 import wvlet.lang.api.v1.flow.StageState
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
@@ -617,6 +619,68 @@ class IncrementalBuildTest extends UniTest:
       .dryRunActions(profile, workEnv, fullRefresh = false)
       .map((k, v) => k -> v.describe) shouldBe
       Map("agg_by_kind" -> "incremental", "agg_kinds" -> "incremental")
+  }
+
+  private val keyedModels =
+    """type user_key = {
+      |  id: int primary key
+      |}
+      |
+      |model key_users with { materialized: 'table' } = {
+      |  from [[1, 'a', 10], [2, 'b', 20], [3, 'c', 1]] as t(id, name, score)
+      |}
+      |
+      |model key_scores extends user_key with { materialized: 'incremental' } = {
+      |  from key_users
+      |  where score > 5
+      |  select id, name, score
+      |}
+      |""".stripMargin
+
+  private def tryBuild(dir: String, select: List[String]): FlowExecutionResult =
+    val workEnv = WorkEnv(dir)
+    val builder = ModelBuilder(WvletBuildOption(workFolder = dir).resolveProfile, workEnv)
+    try builder.build(ModelBuildPlan.plan(dir, workEnv, select, DBType.Wvlet), fullRefresh = false)
+    finally builder.close()
+
+  test("apply the change of a model with an extends key by key") {
+    val dir = project(keyedModels)
+    build(dir)
+    def rows: String = runOn(dir, "from d.main.key_scores\norder by id")
+
+    // A changed row is a delete of its key and an insert
+    runOn(dir, "from d.main.key_users\nwhere id = 2\ndelete")
+    runOn(
+      dir,
+      "from [[2, 'b', 25], [4, 'd', 40]] as t(id, name, score)\nappend to d.main.key_users"
+    )
+    val updated = build(dir, List("key_scores"))
+    actionOf(updated, "key_scores") shouldBe Some("incremental (3 changes)")
+    rows shouldContain "25"
+    rows shouldContain "40"
+
+    val incremental = rows
+    build(dir, List("key_scores"), fullRefresh = true)
+    rows shouldBe incremental
+
+    // A second row of a key fails the build and keeps the table
+    runOn(dir, "from [[1, 'x', 30]] as t(id, name, score)\nappend to d.main.key_users")
+    val failed = tryBuild(dir, List("key_scores"))
+    failed.hasError shouldBe true
+    failed.stageResults.flatMap(_.error).map(_.getMessage).mkString shouldContain
+      "inserts key (1) that the table already holds"
+    rows shouldBe incremental
+  }
+
+  test("reject a model missing a column its extends declaration has") {
+    val dir = project(keyedModels + """
+          |model key_broken extends user_key with { materialized: 'incremental' } = {
+          |  from key_users
+          |  select name
+          |}
+          |""".stripMargin)
+    val e = intercept[WvletLangException](tryBuild(dir, List("key_broken")))
+    e.getMessage shouldContain "model key_broken has no column id, which user_key declares"
   }
 
 end IncrementalBuildTest

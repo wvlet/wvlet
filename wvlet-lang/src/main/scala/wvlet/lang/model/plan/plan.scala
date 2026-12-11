@@ -150,7 +150,10 @@ case class ModelDef(
     // `model m with { materialized: 'table' } = { ... }`: how `wvlet build` persists the model
     config: List[ConfigItem] = Nil,
     // `model m in <connector> = { ... }`: the connector that runs the body
-    connector: Option[NameExpr] = None
+    connector: Option[NameExpr] = None,
+    // `model m extends a, b = { ... }`: declarations whose columns the model has, and whose
+    // `primary key` columns are its key
+    parents: List[NameExpr] = Nil
 ) extends LogicalPlan
     with HasTableName
     with LanguageStatement:

@@ -32,6 +32,7 @@ import wvlet.lang.compiler.pipeline.RefreshAction
 import wvlet.lang.api.v1.flow.StageState
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.compiler.pipeline.ModelBuildPlanner
+import wvlet.lang.compiler.pipeline.ModelKeys
 import wvlet.lang.compiler.pipeline.ModelGraph
 import wvlet.lang.model.plan.FlowDef
 import wvlet.lang.model.plan.ModelDef
@@ -83,10 +84,15 @@ case class ModelBuildPlan(
     * whether `--full-refresh` rebuilds them
     */
   def incrementalBuild(fullRefresh: Boolean): IncrementalBuild =
-    val models = sqlStatements.collect {
+    given Context = context
+    val models    = sqlStatements.collect {
       case (m, statements) if m.spec.isIncremental =>
-        m.targetName ->
-          IncrementalModel(m.name, m.targetName, IncrementalState.fingerprintOf(statements))
+        val key = ModelKeys.keyOf(m.model)
+        // A changed key changes how the table is applied: rebuild it
+        val fingerprint = IncrementalState.fingerprintOf(
+          statements ++ Option.when(key.nonEmpty)(s"key: ${key.mkString(", ")}")
+        )
+        m.targetName -> IncrementalModel(m.name, m.targetName, fingerprint, key)
     }
     IncrementalBuild(models.toMap, fullRefresh)
 

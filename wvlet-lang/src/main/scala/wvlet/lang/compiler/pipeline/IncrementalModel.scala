@@ -29,8 +29,15 @@ import scala.util.hashing.MurmurHash3
   * @param fingerprint
   *   The fingerprint of the model's normalized build statements: a changed definition rebuilds the
   *   model fully
+  * @param key
+  *   The `primary key` columns of the declarations the model extends: its change is applied by key
   */
-case class IncrementalModel(name: String, targetName: String, fingerprint: String)
+case class IncrementalModel(
+    name: String,
+    targetName: String,
+    fingerprint: String,
+    key: List[String] = Nil
+)
 
 /**
   * The incremental models of a build, by target name, and whether `--full-refresh` rebuilds them

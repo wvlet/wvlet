@@ -84,4 +84,5 @@ import WvletFormal.Exchange.Traces
 import WvletFormal.Incremental.ZSet
 import WvletFormal.Incremental.Join
 import WvletFormal.Incremental.Aggregate
+import WvletFormal.Incremental.Keyed
 import WvletFormal.Incremental.Traces

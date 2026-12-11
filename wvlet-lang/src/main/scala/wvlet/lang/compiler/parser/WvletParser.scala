@@ -1856,6 +1856,8 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
           Some(identifier())
         case _ =>
           None
+    // Declarations the model's rows conform to: model m extends a, b = { ... }
+    val parents = typeExtends()
     // Optional connector the model runs on: model m in <connector> = { ... }
     val connector: Option[NameExpr] =
       scanner.lookAhead().token match
@@ -1888,7 +1890,8 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
       q,
       spanFrom(t),
       config,
-      connector
+      connector,
+      parents
     )
   }
 
