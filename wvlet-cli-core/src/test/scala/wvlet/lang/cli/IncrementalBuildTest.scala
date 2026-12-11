@@ -777,4 +777,57 @@ class IncrementalBuildTest extends UniTest:
       Some("full (calls current_date outside a filter)")
   }
 
+  private val quotedKeyModels =
+    """type quoted_key = {
+      |  `user id`: int primary key
+      |}
+      |
+      |model q_sales with { materialized: 'table' } = {
+      |  from [[1, 'a', 10], [2, 'b', 20], [3, 'a', 5]] as t(`user id`, `select`, amount)
+      |}
+      |
+      |model q_by_kind with { materialized: 'incremental' } = {
+      |  from q_sales
+      |  group by `select`
+      |  agg amount.sum as total
+      |}
+      |
+      |model q_by_user extends quoted_key with { materialized: 'incremental' } = {
+      |  from q_sales
+      |  where amount > 1
+      |  select `user id`, `select`, amount
+      |}
+      |""".stripMargin
+
+  test("filter by key columns whose names need quoting") {
+    val dir    = project(quotedKeyModels)
+    val models = List("q_by_kind", "q_by_user")
+    build(dir)
+    def rows(m: String): String = runOn(dir, s"from d.main.${m}\norder by 1")
+
+    // A delete recomputes group a and deletes key 1 through the key filters
+    runOn(dir, "from d.main.q_sales\nwhere `user id` = 1\ndelete")
+    runOn(dir, "from [[4, 'a', 7]] as t(`user id`, `select`, amount)\nappend to d.main.q_sales")
+    val changed = build(dir, models)
+    actionOf(changed, "q_by_kind") shouldBe Some("incremental (2 changes)")
+    actionOf(changed, "q_by_user") shouldBe Some("incremental (2 changes)")
+    rows("q_by_kind") shouldContain "12"
+
+    val incremental = models.map(rows)
+    build(dir, models, fullRefresh = true)
+    models.map(rows) shouldBe incremental
+  }
+
+  test("fail a full build whose rows repeat a primary key") {
+    val dir = project(keyedModels + """
+          |model key_repeated extends user_key with { materialized: 'incremental' } = {
+          |  from [[1, 'a'], [1, 'b']] as t(id, name)
+          |}
+          |""".stripMargin)
+    val failed = tryBuild(dir, List("key_repeated"))
+    failed.hasError shouldBe true
+    failed.stageResults.flatMap(_.error).map(_.getMessage).mkString shouldContain
+      "key_repeated has more than one row of key (1) in id"
+  }
+
 end IncrementalBuildTest

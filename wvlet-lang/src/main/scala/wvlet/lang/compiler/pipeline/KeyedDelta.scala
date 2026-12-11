@@ -14,7 +14,9 @@
 package wvlet.lang.compiler.pipeline
 
 import wvlet.lang.api.Span
+import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.analyzer.AggregationFunctions
+import wvlet.lang.compiler.parser.WvletParser
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
 
@@ -358,6 +360,31 @@ object KeyedDelta:
     conds.reduceOption((a, b) => And(a, b, span))
 
   end keyFilter
+
+  /** A query of one key of table `name` that has more than one row, over columns `keyNames` */
+  def repeatedKey(keyNames: List[String], name: String, span: Span): Relation =
+    val cols = keyNames.map(NameExpr.fromString(_).toWvletAttributeName).mkString(", ")
+    val text =
+      s"""from __wvlet_keyed
+         |group by ${cols}
+         |select ${cols}, count(*) as __wvlet_rows
+         |where __wvlet_rows > 1
+         |select ${cols}
+         |limit 1""".stripMargin
+    val query =
+      WvletParser(CompilationUnit.fromWvletString(text)).parse() match
+        case p: PackageDef =>
+          p.statements
+            .collectFirst { case q: Query =>
+              q.body
+            }
+            .get
+    query
+      .transformUp {
+        case t: TableRef if t.name.leafName == "__wvlet_keyed" =>
+          scanOf(name, span)
+      }
+      .asInstanceOf[Relation]
 
   /** The rows of `r` the filter matches, or all of them without a filter */
   def filtered(r: Relation, filter: Option[Expression]): Relation =
