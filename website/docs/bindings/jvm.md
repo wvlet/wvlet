@@ -59,7 +59,7 @@ try (WvletEmbed engine = WvletEmbed.open("data")) {
 
 Manage data with Wvlet statements; the API only opens, queries, and closes an engine.
 
-- A query reads files directly: `from 'data/orders.parquet'`. See [What it supports](../engines/wvlet-engine.md#what-it-supports) for the formats. Parquet files are typed when a query compiles, so an unknown column fails before anything runs.
+- A query reads files directly: `from 'data/orders.parquet'`. See [File formats and options](../engines/wvlet-engine-tables-reference.md#file-formats-and-options) for the formats. Parquet files are typed when a query compiles, so an unknown column fails before anything runs.
 - An engine is one session, like a REPL. A definition such as `model orders = { from 'orders.parquet' }` stays visible to later `query` calls, and so do `type`, `val`, and `def`. A later definition of the same name replaces the earlier one, and a call that fails keeps none of its definitions.
 - `save to <table>`, `create table`, and `import database` keep data in the engine for later queries, and `use <db>` sets its current database; `tableNames` lists the saved tables.
 - Engines don't share definitions. Open another engine for a separate session.

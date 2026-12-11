@@ -1,14 +1,26 @@
 ---
 sidebar_label: Embedding
-description: "Run the Wvlet engine inside your own application, the way apps embed DuckDB or SQLite: from Java and Scala, and from C, C++, Rust, and other languages through libwvlet's C API."
+description: "Run the Wvlet engine inside your own application, the way apps embed DuckDB or SQLite: from Java and Scala, from Python, and from C, C++, Rust, and other languages through libwvlet's C API."
 ---
 
 # Embedding the Wvlet Engine
 
-An application can open the Wvlet engine in its own process, register files as tables, run Wvlet queries, and read the rows, the way apps embed DuckDB or SQLite. No server, database, or SQL generation is involved.
+An application can open the Wvlet engine in its own process, run Wvlet queries over files and tables, and read the rows, the way apps embed DuckDB or SQLite. No server, database, or SQL generation is involved.
 
-- [Java / Scala](../bindings/jvm.md): `WvletEmbed`, with rows as JVM values or JSON.
-- [C / C++ / Rust](../bindings/c.md) (preview): `libwvlet`'s C API, callable from any language with a C foreign function interface. Results are JSON.
-- Python and TypeScript: planned. Their [SDKs](../bindings/index.md) compile Wvlet to SQL today; to run queries from them now, use the [CLI](../usage/install.md).
+| Language | API | Results |
+| --- | --- | --- |
+| [Java and Scala](../bindings/jvm.md) | `WvletEmbed` | JVM values or JSON |
+| [Python](../bindings/python.md) (preview) | `wvlet.connect()` | Tuples or dicts of Python values |
+| [C, C++, Rust, and other languages](../bindings/c.md) (preview) | `libwvlet`'s C API, through a C foreign function interface | JSON |
 
-Every binding returns the same result: columns with names and Wvlet types, and rows by column position.
+```python
+import wvlet
+
+with wvlet.connect(base_dir="data") as conn:
+    r = conn.query("from 'orders.parquet' group by o_orderstatus agg _.count as n")
+    print(r.to_dicts())
+```
+
+Every binding returns the same result: columns with names and Wvlet types, and rows by column position. A connection is one session, so models and tables that one query defines stay visible to the next.
+
+TypeScript can't run queries in-process yet: its [SDK](../bindings/typescript.md) compiles Wvlet to SQL. To run queries from Node.js, use the [npm CLI](../usage/install.md#npm).

@@ -20,19 +20,12 @@ with wvlet.connect(base_dir="data") as conn:
 ```
 
 - `wvlet.connect(base_dir=None)` opens an engine session. Relative file paths in queries resolve against `base_dir` (default: the current directory). Close it with `close()`, or use `with`.
-- Manage data with Wvlet statements, not API calls. A query reads files directly (`from 'orders.parquet'`; see [What it supports](../engines/wvlet-engine.md#what-it-supports) for the formats).
+- Manage data with Wvlet statements, not API calls. A query reads files directly (`from 'orders.parquet'`; see [File formats and options](../engines/wvlet-engine-tables-reference.md#file-formats-and-options) for the formats).
 - A connection is one session, like a REPL. Definitions such as `model nation = { ... }`, tables written by `save to` or `create table`, and the database chosen by `use` stay visible to later queries. A later definition of the same name replaces the earlier one, and a query that fails keeps none of its definitions. Open another connection for a separate session.
 - `query()` runs Wvlet statements and returns a `QueryResult` with the rows of the last query: `columns` (name and type pairs), `rows` (tuples), and `to_dicts()`.
 - Values are `int`, `float`, `bool`, `str`, and `None`. Decimals, dates, and timestamps are strings, so no precision is lost.
 - A failed query raises `wvlet.QueryError`, with `status_code` (such as `TABLE_NOT_FOUND`), `message`, and the `line` and `column` of a compile error.
 - Threads can share a connection; its queries run one at a time. Open one connection per thread to run queries in parallel.
-
-## Features
-
-- 🚀 **Fast native compilation** - Uses bundled native library for high-performance query compilation
-- 🎯 **Multiple SQL targets** - Supports DuckDB, Trino, and other SQL engines
-- 📦 **Zero dependencies** - Pure Python with native acceleration
-- 🐍 **Pythonic API** - Simple and intuitive interface
 
 ## Installation
 
@@ -56,7 +49,10 @@ pip install -e .
 
 A source install has no native library. Copy `lib/` of your platform's `libwvlet` package from a [GitHub release](https://github.com/wvlet/wvlet/releases) into `wvlet/libs/<platform>/` (for example `wvlet/libs/darwin_arm64/libwvlet.dylib`).
 
-## Quick Start
+## Compile queries to SQL
+
+`compile()` turns a Wvlet query into the SQL of a target engine, such as DuckDB or Trino, for a database client to run.
+
 
 ```python
 from wvlet import compile

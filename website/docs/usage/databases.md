@@ -8,7 +8,7 @@ sidebar_label: Save Tables in a Database
 With the `wvlet` CLI, you can keep query results as tables in a database folder on your machine. You don't need a server or any setup. You can list the database's tables, see every version of a table, and read a table as it was before a change.
 
 :::note
-Databases need the [Homebrew or release-package `wvlet`](install.md#homebrew-recommended) (the JVM CLI). The npm package, the native CLI, and the [playground](playground.md) don't open them yet.
+Databases work in every `wvlet` CLI: the [Homebrew or release-package `wvlet`](install.md#homebrew-recommended), the npm package, and the native CLI. The [playground](playground.md) doesn't open them.
 :::
 
 ## Create a database and save a table
@@ -90,4 +90,5 @@ from products
 ## Next steps
 
 - [L-Store](../engines/wvlet-engine-lstore.md) covers snapshots, clones, branches, transactions, and making a database your profile's default.
+- [Tables and Files](../engines/wvlet-engine-tables.md) covers querying files and the other places to keep tables.
 - [Managing Tables and Schemas](../syntax/table-management.md) covers `create table`, `drop table`, `truncate`, and `rename table`.

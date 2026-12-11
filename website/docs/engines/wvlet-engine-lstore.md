@@ -1,10 +1,13 @@
 ---
 sidebar_label: Versioned Tables (L-Store)
+description: "Keep Wvlet engine tables in a database folder where every commit is a version: read earlier versions, make snapshots, clones, and branches, commit several tables at once, and run the database on local disk or object storage."
 ---
 
-# L-Store: versioned tables on the wvlet engine
+# L-Store: versioned tables on the Wvlet engine
 
-L-Store keeps the wvlet engine's tables in a database folder where every commit is a numbered version. You can read any table as it was at an earlier version, name versions with snapshots, try changes on a branch, and commit writes to several tables at once, after checks, so readers never see half of an update.
+L-Store keeps the Wvlet engine's tables in a database folder where every commit is a numbered version. You can read any table as it was at an earlier version, name versions with snapshots, try changes on a branch, and commit writes to several tables at once, after checks, so readers never see half of an update.
+
+For a first run, follow [Save Tables in a Database](../usage/databases.md). This page covers every feature and how to run a database.
 
 ## Create a database
 
@@ -77,7 +80,7 @@ After `save to orders`, an `append to orders`, and a `delete`:
 
 - `change` says what the version did to this table: `create`, `append`, `replace` (all rows replaced, as `save to` does), `update` (rows deleted, as `delete` does), `alter` (a schema change, as `reshape` makes), `rename`, or `properties`.
 - `row_count` is the table's row count at that version.
-- `expired` is true for a version that [retention](#retention-and-expiry) no longer keeps; its `row_count` is null.
+- `expired` is true for a version that [retention](#retention-and-expiry) no longer keeps. Its `row_count` is null.
 - History follows the table across a rename. A dropped and re-created name starts a new history, and a clone's history starts at the clone.
 
 Every version within the [retention window](#retention-and-expiry) (7 days by default) stays readable:
@@ -200,7 +203,7 @@ transaction {
 - If another session commits a conflicting change first, for example a `save to` of the same table, the block runs again on the new version, up to 3 times, before it reports `COMMIT_CONFLICT`. An `append to` conflicts only with a dropped table. A `delete` or a keyed `append to` conflicts with a concurrent append only when the appended files can hold rows it changes, by their column statistics.
 - A block writes to one L-Store database, and blocks don't nest. `import database '<path>'`, `create database`, `use database x` (or `use x`), and `create snapshot` can't run inside a block.
 
-- `run flow` in a block commits the `save to` and `append to` writes of the flow's stages with the block; see [Writing Tables from a Stage](../syntax/flow.md#writing-tables-from-a-stage).
+- `run flow` in a block commits the `save to` and `append to` writes of the flow's stages with the block. See [Writing Tables from a Stage](../syntax/flow.md#writing-tables-from-a-stage).
 
 In SQL files, write `BEGIN; … COMMIT;`, or end with `ROLLBACK;` to discard the writes.
 
@@ -243,10 +246,10 @@ create database 's3://my-bucket/warehouse/prod' as prod if not exists with profi
 import database 'gs://my-bucket/warehouse/events' as events
 ```
 
-- `s3://`, `gs://`, and `az://<container>/<path>` work, with every feature of a local database: versions, branches, `transaction` blocks, `check`, `expire`, and `rewrite_files`. Concurrent writers from any number of processes commit safely; each commit is one conditional write.
-- Credentials never go in a query. On S3, `profile` names an AWS profile in `~/.aws/config` (SSO profiles too); without it, the AWS environment and default profile are used. `region`, `endpoint` (an S3-compatible service such as MinIO or R2), and `path_style: true` set how to reach the bucket. GCS and Azure use their default credentials (Application Default Credentials, and the Azure environment).
-- A commit on S3 takes a few tens of milliseconds, so prefer fewer, larger writes, or group them in a `transaction` block; many concurrent writers share commits and reach thousands of commits per second.
-- `wvlet catalog check`, `expire`, `remove-orphans`, `compact-catalog`, `rewrite-files`, and `export-iceberg` take the URI too, and `--profile` names the AWS profile as `profile` does (`wvlet catalog check s3://my-bucket/warehouse/prod --profile analytics`); without it, they use the AWS environment's credentials (`AWS_PROFILE`).
+- `s3://`, `gs://`, and `az://<container>/<path>` work, with every feature of a local database: versions, branches, `transaction` blocks, `check`, `expire`, and `rewrite_files`. Concurrent writers from any number of processes commit safely. Each commit is one conditional write.
+- Credentials never go in a query. On S3, `profile` names an AWS profile in `~/.aws/config` (SSO profiles too). Without it, the AWS environment and default profile are used. `region`, `endpoint` (an S3-compatible service such as MinIO or R2), and `path_style: true` set how to reach the bucket. GCS and Azure use their default credentials (Application Default Credentials, and the Azure environment).
+- A commit on S3 takes a few tens of milliseconds, so prefer fewer, larger writes, or group them in a `transaction` block. Many concurrent writers share commits and reach thousands of commits per second.
+- `wvlet catalog check`, `expire`, `remove-orphans`, `compact-catalog`, `rewrite-files`, and `export-iceberg` take the URI too, and `--profile` names the AWS profile as `profile` does (`wvlet catalog check s3://my-bucket/warehouse/prod --profile analytics`). Without it, they use the AWS environment's credentials (`AWS_PROFILE`).
 - A `wvlet server` opens only databases under its `--allow-remote` prefixes, with its own S3 settings: it refuses `profile`, `region`, `endpoint`, and `path_style` in a query.
 
 ## Which engine runs what
@@ -257,11 +260,11 @@ import database 'gs://my-bucket/warehouse/events' as events
 | Snapshots, branches | Yes | No | No | No |
 | Clones | Yes | No | No | `clone` without `at version` |
 | `transaction { … }` | Yes, one version | Compiles to `BEGIN TRANSACTION; … COMMIT;` | Rejected | Compiles to `BEGIN TRANSACTION; … COMMIT;` |
-| `import database '<path>'` of an L-Store database | Yes | Attaches a DuckDB file instead | Opens on the profile's wvlet engine | Opens on the profile's wvlet engine |
+| `import database '<path>'` of an L-Store database | Yes | Attaches a DuckDB file instead | Opens on the profile's Wvlet engine | Opens on the profile's Wvlet engine |
 
-- While Trino or Snowflake is active, `import` and `create database` open the database on the profile's wvlet engine (its `wvlet` connector, or a default one). A query that reads only `<alias>.main.<table>` runs there, and one that joins those tables with the active connector's tables runs as a [federated query](../usage/federated-queries.md).
-- `use database`, writes, and snapshots of an imported database need the wvlet engine to be the active connector.
-- `wvlet run` runs `transaction` blocks only on the wvlet engine.
+- While Trino or Snowflake is active, `import` and `create database` open the database on the profile's Wvlet engine (its `wvlet` connector, or a default one). A query that reads only `<alias>.main.<table>` runs there, and one that joins those tables with the active connector's tables runs as a [federated query](../usage/federated-queries.md).
+- `use database`, writes, and snapshots of an imported database need the Wvlet engine to be the active connector.
+- `wvlet run` runs `transaction` blocks only on the Wvlet engine.
 
 ## Change columns {#columns}
 
@@ -278,7 +281,7 @@ reshape events {
 - Each data file records the id of every column it holds, so files written before a change still read correctly: a renamed column keeps its values, an added one is NULL in older rows, and a widened one is read in the new type. `from events at version 120` still reads the columns that version had.
 - File statistics follow the column, so a filter on a renamed column still skips files.
 - Changes that need new values in existing rows still rewrite the files: an added column with a default or `not null`, and a type change other than a widening (`cast id as string`).
-- Once a database has such a change, wvlet releases before this one can't open it (`UNSUPPORTED_LOG_FORMAT`); databases without one stay readable by them.
+- Once a database has such a change, wvlet releases before this one can't open it (`UNSUPPORTED_LOG_FORMAT`). Databases without one stay readable by them.
 
 ## File statistics
 
@@ -291,7 +294,7 @@ where column_name = 'order_date'
 
 Files written before the database kept statistics are always read.
 
-A statement whose data files would take more than 64 KB of catalog rows lists them in a partition set, a Parquet file under `partition_sets/` in the database folder, instead of one catalog row per file. The catalog keeps the min and max over each partition set, so a filter skips whole partition sets without reading them. `system.partitions` lists the data files either way. As a database grows by many small writes, it moves the statistics of older files into Parquet files under `partition_sets/`, named by a file under `root/`, so the catalog stays small in memory; this changes no query result and isn't a version. A root also holds the whole catalog as of its version under `segments/`, so opening the database reads the latest root and only the commits after it instead of every commit since the database was created.
+A statement whose data files would take more than 64 KB of catalog rows lists them in a partition set, a Parquet file under `partition_sets/` in the database folder, instead of one catalog row per file. The catalog keeps the min and max over each partition set, so a filter skips whole partition sets without reading them. `system.partitions` lists the data files either way. As a database grows by many small writes, it moves the statistics of older files into Parquet files under `partition_sets/`, named by a file under `root/`, so the catalog stays small in memory. This changes no query result and isn't a version. A root also holds the whole catalog as of its version under `segments/`, so opening the database reads the latest root and only the commits after it instead of every commit since the database was created.
 
 ### Compact the catalog {#compaction}
 
@@ -302,7 +305,7 @@ call compact_catalog()          -- the current database (after use prod)
 call prod.compact_catalog()     -- an imported database
 ```
 
-The result is one row whose `content` names the root's version and the tables it rewrote, such as `{"root":120,"tables":["orders"]}`; calling it again with no new writes rewrites nothing. After `use branch`, it compacts that branch. It can't run inside a `transaction` block. From the shell, `wvlet catalog compact-catalog <database path>` does the same and prints the root. `from system.roots` shows what the latest root holds; the other `system.*` tables look the same before and after compaction, since it changes no query result. Compacting the catalog never touches data files; to merge small data files, see [Merge small files](#rewrite-files).
+The result is one row whose `content` names the root's version and the tables it rewrote, such as `{"root":120,"tables":["orders"]}`. Calling it again with no new writes rewrites nothing. After `use branch`, it compacts that branch. It can't run inside a `transaction` block. From the shell, `wvlet catalog compact-catalog <database path>` does the same and prints the root. `from system.roots` shows what the latest root holds. The other `system.*` tables look the same before and after compaction, since it changes no query result. Compacting the catalog never touches data files. To merge small data files, see [Merge small files](#rewrite-files).
 
 `call compact()` and `wvlet catalog compact` still work as deprecated aliases of `compact_catalog` and will be removed in the next release.
 
@@ -316,12 +319,12 @@ call rewrite_files('events', sort_by: 'time')   -- sort merged files by time, an
 call prod.rewrite_files()                       -- every table of an imported database
 ```
 
-- Files under 32 MB are small. They are merged in the order they were written, into files of up to 128 MB of small files each; change these with `small_bytes:` and `target_bytes:` (in bytes).
+- Files under 32 MB are small. They are merged in the order they were written, into files of up to 128 MB of small files each. Change these with `small_bytes:` and `target_bytes:` (in bytes).
 - `sort_by:` names the columns (comma-separated, ascending) to sort merged files by. The table keeps it as its property `rewrite.sort_by`, so later rewrites sort the same way. Without it, merged files keep the order rows were appended in.
 - Merged files hold the table's current columns, so a table whose files span [column changes](#columns) reads as fast as before them.
 - The result is one row whose `content` lists, per table, the version it committed and the files and bytes before and after, such as `{"tables":[{"table":"events","version":12,"files_before":40,"files_after":1,"bytes_before":81920,"bytes_after":20480,"files_merged":40}]}`. A table with fewer than two small files is left as it is (`"version":null`).
 
-A rewrite is a version: `show versions` lists it as `rewrite`, and `at version` reads before it still see the old files. Those files stay until [expiry](#retention-and-expiry) removes them, once no retained version reads them. A rewrite never conflicts with appends; a `delete` that runs at the same time fails only when it touches one of the merged files, and it can run again. It can't run inside a `transaction` block. From the shell, `wvlet catalog rewrite-files <database path> [table]` does the same and prints a table of files and bytes before and after.
+A rewrite is a version: `show versions` lists it as `rewrite`, and `at version` reads before it still see the old files. Those files stay until [expiry](#retention-and-expiry) removes them, once no retained version reads them. A rewrite never conflicts with appends. A `delete` that runs at the same time fails only when it touches one of the merged files, and it can run again. It can't run inside a `transaction` block. From the shell, `wvlet catalog rewrite-files <database path> [table]` does the same and prints a table of files and bytes before and after.
 
 After a write leaves a table with more than 32 small files, the database rewrites that table by itself (after a `transaction` block or a `wvlet build`, once it commits). These automatic rewrites merge the newest small files and leave much larger older files alone until enough new data has built up, so a frequently appended table doesn't copy its whole history on every rewrite. The first rewrite adds the format feature `rewrite_files` to the database, so builds older than this release can no longer open it.
 
@@ -348,7 +351,7 @@ call remove_orphans()                                   -- remove only the garba
 
 Expiry can't be undone. Reading an expired version, with `at version` or `create table … clone … at version`, fails with `VERSION_EXPIRED` and names the oldest readable version. A long-running reader that holds a version past the window can lose its files, so keep the window longer than your longest query or job, or create a snapshot for a version you need later.
 
-Expiry also shortens the log, so opening a database doesn't read every commit since it was created. Once a version is older than every retained version and the 3-day grace period, expiry deletes its log entry and writes a root that holds what the retained versions read (`log_batches_deleted` counts them). `system.commits` then starts at the oldest retained version, a branch keeps the versions it forked from, and `call check()` still checks the whole database. Older wvlet releases can't open a database once its log is shortened (`UNSUPPORTED_LOG_FORMAT`); upgrade every process that opens it, and restart long-running ones, before the first expiry with this release. A process that misses a deleted log entry fails and asks you to open the database again. Retrying a write that committed before the oldest retained version commits it again.
+Expiry also shortens the log, so opening a database doesn't read every commit since it was created. Once a version is older than every retained version and the 3-day grace period, expiry deletes its log entry and writes a root that holds what the retained versions read (`log_batches_deleted` counts them). `system.commits` then starts at the oldest retained version, a branch keeps the versions it forked from, and `call check()` still checks the whole database. Older wvlet releases can't open a database once its log is shortened (`UNSUPPORTED_LOG_FORMAT`). Upgrade every process that opens it, and restart long-running ones, before the first expiry with this release. A process that misses a deleted log entry fails and asks you to open the database again. Retrying a write that committed before the oldest retained version commits it again.
 
 ### Restoring tables {#restore}
 
@@ -361,7 +364,7 @@ restore table orders as orders_old               -- under another name, when ord
 restore table orders at version 120              -- the table named orders at version 120, dropped or not
 ```
 
-A restored table keeps its id, so `show versions in orders` and `from orders at version …` continue across the drop, and the restore shows as a `restore` version. `restore table orders at version 120` also undoes a bad `save to` or `delete` of a live table; later versions stay readable. `at snapshot` works too.
+A restored table keeps its id, so `show versions in orders` and `from orders at version …` continue across the drop, and the restore shows as a `restore` version. `restore table orders at version 120` also undoes a bad `save to` or `delete` of a live table. Later versions stay readable. `at snapshot` works too.
 
 `system.dropped_tables` lists each dropped table with its `name`, `table_id`, `dropped_version`, `dropped_at`, `row_count`, and `restorable_until`, the time after which expiry may delete its files. A table dropped and re-created several times appears once per drop, while each is still readable.
 
@@ -377,10 +380,10 @@ How long a dropped table stays restorable:
 
 Some files are named by no version at all: the files of a write that failed or crashed before its commit, of a `transaction` block that was discarded, the staged changes of a block whose process stopped, the logs of dropped branches, older roots that compaction replaced, and older retention records. Expiry also removes this garbage, once it is older than a grace period of 3 days, so a write or a transaction block still running never loses its files:
 
-- Staged changes of a `transaction` block untouched for 3 days are discarded first, and their files then go too; such a block fails at its end instead of committing.
+- Staged changes of a `transaction` block untouched for 3 days are discarded first, and their files then go too. Such a block fails at its end instead of committing.
 - A dropped branch's log and roots go 3 days after the first expiry that sees the drop.
 - Of each branch's roots, the latest one and those at or above the oldest retained version stay.
-- In an [Iceberg export](#iceberg-export)'s folder, the metadata files of earlier exports and of exports that failed or crashed go; the current export's files stay.
+- In an [Iceberg export](#iceberg-export)'s folder, the metadata files of earlier exports and of exports that failed or crashed go. The current export's files stay.
 
 `call remove_orphans()` (`call prod.remove_orphans()` for an imported database) removes only the garbage, without expiring versions. It returns one row whose `content` counts the files and bytes deleted, the staged changes discarded, and the dropped branches removed, such as `{"orphan_files":2,"orphan_bytes":4096,"staging":1,"branches":0}`. From the shell, `wvlet catalog remove-orphans <database path>` does the same. Files a branch that still exists reads are never garbage: drop a branch you no longer need, so its own files go. [`show branches`](#forgotten-branches) shows what each branch holds alone.
 
@@ -415,7 +418,7 @@ This build can't open the database: it uses reader features this build doesn't k
 | `rewrite_files` | the first [merge of small files](#rewrite-files), by `call rewrite_files()` or automatically |
 | `log_truncation` | the first [expiry](#retention-and-expiry) that shortens the log |
 
-Before one of these writes, upgrade every process that opens the database, including scheduled jobs and other machines that share the folder, and restart long-running ones: a process already holding the database open can't tell that the log was shortened. Databases whose features were added before the error named a release report the features only; upgrade to the release that the other processes run. Reading never adds a feature, so opening a database with a newer release leaves it readable by older ones until a write needs a feature.
+Before one of these writes, upgrade every process that opens the database, including scheduled jobs and other machines that share the folder, and restart long-running ones: a process already holding the database open can't tell that the log was shortened. Databases whose features were added before the error named a release report the features only. Upgrade to the release that the other processes run. Reading never adds a feature, so opening a database with a newer release leaves it readable by older ones until a write needs a feature.
 
 ## Read tables from other engines {#iceberg-export}
 
@@ -456,12 +459,13 @@ Each refresh writes a new metadata file and deletes the one it replaces, so re-r
 ## Limits
 
 - Not in the browser playground.
-- Local folders and S3, GCS, or Azure prefixes; not https.
+- Databases live in local folders or under S3, GCS, or Azure prefixes, not on https.
 - One database per write and per `transaction` block.
 - Branches aren't merged back into `main`.
 
 ## Next
 
-- [Tables and Files](wvlet-engine-tables.md): name, save, and change tables, and keep them as Iceberg tables instead.
+- [Tables and Files](wvlet-engine-tables.md): query files, save results, and choose where to keep tables.
+- [Managing Tables and Schemas](../syntax/table-management.md): the statements that create, write, and change tables.
 - [Table and File Reference](wvlet-engine-tables-reference.md): connector properties.
 - [Federated Queries](../usage/federated-queries.md): join imported databases with Trino or Snowflake tables.
