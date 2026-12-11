@@ -11,7 +11,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package wvlet.lang.runner.cdpbench
+package wvlet.lang.cdpbench
 
 /**
   * Insert statistics as a production CDP's batch job runs them, strategy `B`'s statistics: after

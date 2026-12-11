@@ -11,7 +11,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package wvlet.lang.runner.cdpbench
+package wvlet.lang.cdpbench
 
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Compiler
@@ -257,12 +257,12 @@ object CdpOracle:
       v
 
   /**
-    * The oracle's outputs after the last epoch, by the names of [[CdpBenchTest.outputs]], each
-    * table's rows sorted
+    * The oracle's outputs after the last epoch, by the names of [[CdpChecks.outputs]], each table's
+    * rows sorted
     */
   def outputs(oracle: CdpOracle): Map[String, Any] =
     val names =
-      CdpBenchTest.outputColumns ++
+      CdpChecks.outputColumns ++
         Seq(
           "unify_source_key_stats" -> Seq("source", "key_type", "key_rows", "distinct_ids"),
           "unify_result_key_stats" ->
@@ -314,9 +314,9 @@ object CdpOracle:
         v
 
   /**
-    * Fail unless the reference's outputs after epoch `e` (`want`, from [[CdpBenchTest.outputs]])
-    * equal the oracle's: every table as sorted rows, and the statistics, over the oracle's
-    * audiences. Names the first table and row that differ
+    * Fail unless the reference's outputs after epoch `e` (`want`, from [[CdpChecks.outputs]]) equal
+    * the oracle's: every table as sorted rows, and the statistics, over the oracle's audiences.
+    * Names the first table and row that differ
     */
   def assertAgree(arm: String, want: Seq[(String, Any)], oracle: CdpOracle, e: CdpEpoch): Unit =
     val have = outputs(oracle)

@@ -115,6 +115,7 @@ lazy val jvmProjects: Seq[ProjectReference] = Seq(
   runner.jvm,
   client.jvm,
   spec,
+  bench,
   cli,
   cliCore.jvm,
   testUtil
@@ -834,6 +835,31 @@ lazy val spec = project
     noPublish,
     name                               := "wvlet-spec",
     libraryDependencies += "org.duckdb" % "duckdb_jdbc" % DUCKDB_JDBC_VERSION % Test
+  )
+  .dependsOn(runner.jvm, testUtil % Test)
+
+// cdp-bench (spec/cdp-bench): the data generator, the benchmark driver, and the `cdp-bench`
+// command (`bench/pack` writes wvlet-bench/target/pack/bin/cdp-bench). DuckDB is the oracle of
+// the checks and a variant of the graph benchmark
+lazy val bench = project
+  .in(file("wvlet-bench"))
+  .enablePlugins(PackPlugin)
+  .settings(
+    buildSettings,
+    specRunnerSettings,
+    noPublish,
+    ideSkipProject                     := false,
+    name                               := "wvlet-bench",
+    libraryDependencies += "org.duckdb" % "duckdb_jdbc" % DUCKDB_JDBC_VERSION,
+    Test / javaOptions += "--enable-native-access=ALL-UNNAMED",
+    packMain                   := Map("cdp-bench" -> "wvlet.lang.cdpbench.CdpBenchMain"),
+    packJvmVersionSpecificOpts :=
+      Map(
+        "cdp-bench" ->
+          Map(
+            25 -> Seq("--sun-misc-unsafe-memory-access=allow", "--enable-native-access=ALL-UNNAMED")
+          )
+      )
   )
   .dependsOn(runner.jvm, testUtil % Test)
 

@@ -11,7 +11,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package wvlet.lang.runner.cdpbench
+package wvlet.lang.cdpbench
 
 import wvlet.lang.api.WvletLangException
 import wvlet.uni.test.UniTest
@@ -308,18 +308,18 @@ class CdpGenTest extends UniTest:
             a.prep(e)
             a.journey(e)
           }
-          val refOutputs = CdpBenchTest.assertAgree(ref, arms.tail, e)
+          val refOutputs = CdpChecks.assertAgree(ref, arms.tail, e)
           // B: L0's prep, so the same prep outputs; its journey tick's differences are findings
-          CdpBenchTest.assertPrepAgree(ref, baseline, e)
+          CdpChecks.assertPrepAgree(ref, baseline, e)
           findings ++= CdpJourneyTick.findings(ref, baseline, e)
           liveTicks ++= CdpJourneySim.report(baseline, e)
           val vBaseline = baseline.head
           sim.tick(e)
           baseline.head shouldBe vBaseline
           // L1-tick: L1's prep, and B's tick evaluated for its scope only, equal to B's
-          CdpBenchTest.assertPrepAgree(ref, l1Tick, e)
-          CdpBenchTest.assertTickAgree(baseline, l1Tick, e)
-          scopes += CdpBenchTest.tickScope(l1Tick)
+          CdpChecks.assertPrepAgree(ref, l1Tick, e)
+          CdpChecks.assertTickAgree(baseline, l1Tick, e)
+          scopes += CdpChecks.tickScope(l1Tick)
           oracle.epoch(e)
           CdpOracle.assertAgree(ref.arm, refOutputs, oracle, e)
           arms.foreach(a => scores += a.identityScore(e.epoch))

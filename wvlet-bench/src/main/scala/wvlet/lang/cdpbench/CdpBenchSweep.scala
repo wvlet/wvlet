@@ -11,9 +11,9 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package wvlet.lang.runner.cdpbench
+package wvlet.lang.cdpbench
 
-import wvlet.uni.test.UniTest
+import wvlet.lang.api.StatusCode
 
 import java.nio.file.Files
 import java.nio.file.Path
@@ -21,94 +21,79 @@ import java.nio.file.Paths
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 
+/** The measurements of one interval of a sweep */
+case class CdpSweepCell(
+    run: CdpRun,
+    wallSec: Double,
+    steps: Seq[CdpStepMetric],
+    flows: Seq[CdpFlowMetric],
+    states: Seq[CdpStateMetric]
+)
+
 /**
-  * Runs every strategy over one generated dataset at several batch intervals when
-  * `WVLET_CDP_BENCH_SWEEP` is set; does nothing otherwise. Every strategy is checked against the
-  * reference after every epoch, and a disagreement fails the run.
-  *
-  * {{{
-  * WVLET_CDP_BENCH_SWEEP=all ./sbt "runnerJVM/testOnly *CdpBenchSweep"
-  * WVLET_CDP_BENCH_SWEEP=24h,1h WVLET_CDP_BENCH_SF=1 ./sbt "runnerJVM/testOnly *CdpBenchSweep"
-  * }}}
-  *
-  *   - `WVLET_CDP_BENCH_SWEEP`: `all` (7d, 2d, 24h, 1h, 30m, 5m, 1m) or a comma list of intervals
-  *   - `WVLET_CDP_BENCH_SF` and the other variables of [[CdpBenchGenerate]] name the dataset,
-  *     generated when missing; without `WVLET_CDP_BENCH_SF`, the CI dataset (100 people)
-  *   - `WVLET_CDP_BENCH_SWEEP_HORIZON`: horizons per interval, e.g. `1m=6h,5m=1d`, over the
-  *     defaults of [[CdpBenchSweep.defaultHorizonSec]]
-  *   - `WVLET_CDP_BENCH_STRATEGIES`: a comma list of strategy names (default: all but `B`). The
-  *     baseline `B` runs only when named: it is timed and recorded but not checked, since its
-  *     differences from the reference are its findings
-  *   - `WVLET_CDP_BENCH_AUDIENCES`: the number of audiences (default 7, the base ones)
-  *   - `WVLET_CDP_BENCH_RETENTION_VERSIONS`: keep that many versions and no days, so automatic
-  *     expiry runs during the sweep (default: the database's 7 days)
-  *   - `WVLET_CDP_BENCH_SWEEP_KEEP=1` keeps each interval's databases (deleted by default after
-  *     their sizes are recorded)
+  * Options of an interval sweep: the intervals (seconds), horizons per interval over
+  * [[CdpBenchSweep.defaultHorizonSec]], the strategies (the reference `L0` always runs; `B` only
+  * when named), the number of audiences, a retention of that many versions and no days (so
+  * automatic expiry runs during the sweep), and whether to keep each interval's databases
+  */
+case class CdpSweepOptions(
+    intervals: Seq[Long] = CdpBenchSweep.defaultIntervals,
+    horizons: Map[Long, Long] = Map.empty,
+    strategies: Seq[CdpStrategy] = CdpStrategy.all,
+    audiences: Int = CdpAudienceRules.baseCount,
+    retentionVersions: Option[Int] = None,
+    keep: Boolean = false
+)
+
+/**
+  * Runs every strategy over one generated dataset at several batch intervals. Every strategy is
+  * checked against the reference after every epoch, and a disagreement fails the run.
   *
   * Each interval writes the run's TSV files to `target/cdp-bench/<sweep>/<interval>/`, and the
   * sweep writes `summary.md` and `sweep.tsv` to `target/cdp-bench/<sweep>/` after every interval.
-  *
-  * `WVLET_CDP_BENCH_SWEEP_REPORT=<sweep dir>,<sweep dir>` runs nothing: it merges the `sweep.tsv`
-  * of finished sweeps (other scales or arrival rates) into `target/cdp-bench/report-<time>/`.
+  * [[CdpBenchSweep.report]] merges the `sweep.tsv` of finished sweeps (other scales or arrival
+  * rates) into `target/cdp-bench/report-<time>/`.
   */
-class CdpBenchSweep extends UniTest:
-  import CdpBenchSweep.*
+object CdpBenchSweep:
+  /** Sweep the intervals of `opts` over the dataset in `dataDir`, generated from `params` */
+  def run(params: CdpGenParams, dataDir: Path, opts: CdpSweepOptions, log: String => Unit): Path =
+    val horizons = defaultHorizonSec ++ opts.horizons
+    val sweepId  =
+      s"sweep-${params.fixtureId.replaceAll("[^A-Za-z0-9.-]", "_")}-${LocalDateTime
+          .now()
+          .format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"))}"
+    val cells = Seq.newBuilder[CdpSweepCell]
+    var path  = Paths.get("target", "cdp-bench", sweepId)
+    opts
+      .intervals
+      .sortBy(-_)
+      .foreach { interval =>
+        val horizon = horizons.getOrElse(interval, 7 * 86400L)
+        val cell    = runCell(sweepId, dataDir, interval, horizon, opts, log)
+        cells += cell
+        path = writeSummary(sweepId, params, opts.strategies, cells.result())
+        log(f"${label(interval)}: ${cell.run.epochs} epochs in ${cell.wallSec}%.0f s; ${path}")
+      }
+    path
 
-  test("sweep batch intervals over every strategy, agreeing with the reference every epoch") {
-    sys.env.get("WVLET_CDP_BENCH_SWEEP") match
-      case None =>
-        ignore("Set WVLET_CDP_BENCH_SWEEP=all (or e.g. 24h,1h) to run the cdp-bench interval sweep")
-      case Some(spec) =>
-        val intervals =
-          if spec == "all" then
-            defaultIntervals
-          else
-            spec.split(",").map(_.trim).filter(_.nonEmpty).map(durationSec).toSeq
-        val horizons =
-          defaultHorizonSec ++
-            sys.env.get("WVLET_CDP_BENCH_SWEEP_HORIZON").map(parseHorizons).getOrElse(Map.empty)
-        val strategies = sys
-          .env
-          .get("WVLET_CDP_BENCH_STRATEGIES")
-          .map { names =>
-            val wanted = names.split(",").map(_.trim).toSet
-            (CdpStrategy.all :+ CdpStrategy.baseline).filter(s =>
-              s == CdpStrategy.reference || wanted(s.name)
-            )
-          }
-          .getOrElse(CdpStrategy.all)
-        val params  = CdpBenchGenerate.paramsFromEnv(CdpBenchSweep.ciParams)
-        val dataDir = CdpBenchGenerate.ensureDataset(params, info(_))
-        val sweepId =
-          s"sweep-${params.fixtureId.replaceAll("[^A-Za-z0-9.-]", "_")}-${LocalDateTime
-              .now()
-              .format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"))}"
-        val cells = Seq.newBuilder[CdpSweepCell]
-        intervals
-          .sortBy(-_)
-          .foreach { interval =>
-            val horizon = horizons.getOrElse(interval, 7 * 86400L)
-            val cell    = runCell(sweepId, dataDir, interval, horizon, strategies)
-            cells += cell
-            val path = writeSummary(sweepId, params, strategies, cells.result())
-            info(f"${label(interval)}: ${cell.run.epochs} epochs in ${cell.wallSec}%.0f s; ${path}")
-          }
-  }
+  /** Merge the `sweep.tsv` of finished sweeps into one report; returns its path */
+  def report(dirs: Seq[String], log: String => Unit): Path =
+    val rows = dirs.flatMap(d => CdpSweepRow.read(Paths.get(d, "sweep.tsv")))
+    val path = writeReport(rows)
+    log(s"cdp-bench report of ${rows.map(_.fixtureId).distinct.mkString(", ")}: ${path}")
+    path
 
-  test("merge finished sweeps into one report of application, strategy, interval, and scale") {
-    sys.env.get("WVLET_CDP_BENCH_SWEEP_REPORT") match
-      case None =>
-        ignore("Set WVLET_CDP_BENCH_SWEEP_REPORT=<sweep dir>,... to merge finished sweeps")
-      case Some(dirs) =>
-        val rows = dirs
-          .split(",")
-          .map(_.trim)
-          .filter(_.nonEmpty)
-          .toSeq
-          .flatMap(d => CdpSweepRow.read(Paths.get(d, "sweep.tsv")))
-        val path = writeReport(rows)
-        info(s"cdp-bench report of ${rows.map(_.fixtureId).distinct.mkString(", ")}: ${path}")
-  }
+  /** The strategies named in `names`, with the reference first; `B` runs only when named */
+  def strategiesNamed(names: Seq[String]): Seq[CdpStrategy] =
+    val known = CdpStrategy.all :+ CdpStrategy.baseline
+    names
+      .filterNot(n => known.exists(_.name == n))
+      .foreach(n =>
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(s"Unknown strategy ${n}: use ${known.map(_.name).mkString(", ")}")
+      )
+    known.filter(s => s == CdpStrategy.reference || names.contains(s.name))
 
   /** One interval: every strategy over the horizon, checked against the reference every epoch */
   private def runCell(
@@ -116,9 +101,11 @@ class CdpBenchSweep extends UniTest:
       dataDir: Path,
       interval: Long,
       horizon: Long,
-      strategies: Seq[CdpStrategy]
+      opts: CdpSweepOptions,
+      log: String => Unit
   ): CdpSweepCell =
-    val base = CdpBenchArm.generatedRun(
+    val strategies = opts.strategies
+    val base       = CdpBenchArm.generatedRun(
       dataDir,
       intervalSec = interval,
       windowSec = WindowSec,
@@ -127,14 +114,8 @@ class CdpBenchSweep extends UniTest:
     )
     val sized = base
       .withEpochs(math.min(base.epochs.toLong, horizon / interval).toInt)
-      .withAudiences(
-        sys.env.get("WVLET_CDP_BENCH_AUDIENCES").map(_.toInt).getOrElse(CdpAudienceRules.baseCount)
-      )
-    val run =
-      sys
-        .env
-        .get("WVLET_CDP_BENCH_RETENTION_VERSIONS")
-        .fold(sized)(n => sized.withRetentionVersions(n.toInt))
+      .withAudiences(opts.audiences)
+    val run = opts.retentionVersions.fold(sized)(n => sized.withRetentionVersions(n))
     require(
       run.epochs > 0,
       s"horizon ${label(horizon)} is shorter than interval ${label(interval)}"
@@ -154,14 +135,14 @@ class CdpBenchSweep extends UniTest:
             a.prep(e)
             a.journey(e)
           }
-          CdpBenchTest.assertAgreeByFingerprint(
+          CdpChecks.assertAgreeByFingerprint(
             ref,
             arms.tail.filterNot(_.strategy == CdpStrategy.baseline),
             e
           )
           arms.foreach(_.recordState(e))
           if e.epoch % 50 == 0 then
-            info(s"${label(interval)}: epoch ${e.epoch} of ${run.epochs}")
+            log(s"${label(interval)}: epoch ${e.epoch} of ${run.epochs}")
         }
       val wallSec = (System.nanoTime() - t0) / 1e9
       CdpBenchArm.writeMetrics(
@@ -185,24 +166,12 @@ class CdpBenchSweep extends UniTest:
     finally
       arms.foreach(_.close())
       // A failed cell keeps its databases for debugging
-      if ok && !sys.env.get("WVLET_CDP_BENCH_SWEEP_KEEP").contains("1") then
+      if ok && !opts.keep then
         arms.foreach(a => deleteArm(a.dbPath))
     end try
 
   end runCell
 
-end CdpBenchSweep
-
-/** The measurements of one interval of a sweep */
-case class CdpSweepCell(
-    run: CdpRun,
-    wallSec: Double,
-    steps: Seq[CdpStepMetric],
-    flows: Seq[CdpFlowMetric],
-    states: Seq[CdpStateMetric]
-)
-
-object CdpBenchSweep:
   /** 7d and 2d batch most of the horizon at once, for large change-set fractions */
   val defaultIntervals: Seq[Long] = Seq(7 * 86400L, 2 * 86400L, 86400L, 3600L, 1800L, 300L, 60L)
 
