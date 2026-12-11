@@ -137,10 +137,16 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y clang libcurl4-openssl-dev zlib1g-dev libssl-dev
       - name: Build native binary
-        env:
-          RUN: ${{ matrix.nix && 'nix develop .#ci --command' || '' }}
+        if: ${{ matrix.nix }}
         run: |
-          $RUN ./sbt wvcLib/nativeLinkReleaseFast
+          nix develop .#ci --command sbt wvcLib/nativeLinkReleaseFast
+      - name: Build native binary
+        if: ${{ !matrix.nix }}
+        # sbt-extras (./sbt) reads SBT_OPTS as sbt arguments; pass the heap as JVM_OPTS
+        env:
+          SBT_OPTS: ''
+          JVM_OPTS: -Xmx4g -Xss4m
+        run: ./sbt wvcLib/nativeLinkReleaseFast
       - name: Ad-hoc sign macOS library
         if: ${{ runner.os == 'macOS' }}
         run: |
@@ -376,7 +382,7 @@ jobs:
     # C program against it. Only packages that pass are released.
     name: Smoke-test libwvlet on ${{ matrix.platform }}
     needs: [changes, build_native, build_windows]
-    if: ${{ always() && needs.changes.outputs.full == 'true' }}
+    if: ${{ !cancelled() && needs.changes.outputs.full == 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -401,7 +407,8 @@ jobs:
         if: ${{ matrix.container }}
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends gcc libc6-dev libcurl4 zlib1g
+          # git lets actions/checkout do a sparse checkout instead of downloading the repository
+          apt-get install -y --no-install-recommends gcc libc6-dev libcurl4 zlib1g git ca-certificates
       - uses: actions/checkout@v7
         with:
           sparse-checkout: |
@@ -450,7 +457,7 @@ jobs:
     # Attaches the verified packages to the tag's GitHub release, which release.yml creates
     name: Upload libwvlet to the release
     needs: [changes, smoke_test]
-    if: ${{ always() && needs.changes.outputs.full == 'true' && startsWith(github.ref, 'refs/tags/v') }}
+    if: ${{ !cancelled() && needs.changes.outputs.full == 'true' && startsWith(github.ref, 'refs/tags/v') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write

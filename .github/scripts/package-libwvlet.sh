@@ -26,7 +26,7 @@ case "${platform}" in
   macos-*)
     strip -x "${dest}"
     # Nix links curl and zlib by /nix/store paths; use the copies macOS ships instead
-    otool -L "${dest}" | awk 'NR > 1 { print $1 }' | grep '^/nix/store/' | while read -r dep; do
+    otool -L "${dest}" | awk 'NR > 1 { print $1 }' | { grep '^/nix/store/' || true; } | while read -r dep; do
       case "$(basename "${dep}")" in
         libcurl.*) install_name_tool -change "${dep}" /usr/lib/libcurl.4.dylib "${dest}" ;;
         libz.*) install_name_tool -change "${dep}" /usr/lib/libz.1.dylib "${dest}" ;;

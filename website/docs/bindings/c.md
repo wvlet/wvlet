@@ -15,14 +15,14 @@ Each [GitHub release](https://github.com/wvlet/wvlet/releases) has a `libwvlet-<
 | macOS (Apple silicon) | `libwvlet-<version>-macos-arm64.tar.gz` | macOS 14 or later |
 | Linux x86_64 | `libwvlet-<version>-linux-x64.tar.gz` | glibc 2.35 or later (Ubuntu 22.04, Debian 12), libcurl, zlib |
 | Linux ARM64 | `libwvlet-<version>-linux-arm64.tar.gz` | glibc 2.35 or later, libcurl, zlib |
-| Windows x64 | `libwvlet-<version>-windows-x64.zip` | |
-| Windows ARM64 | `libwvlet-<version>-windows-arm64.zip` | |
+| Windows x64 | `libwvlet-<version>-windows-x64.zip` | Microsoft Visual C++ Redistributable |
+| Windows ARM64 | `libwvlet-<version>-windows-arm64.zip` | Microsoft Visual C++ Redistributable |
 
 A package has `include/wvlet.h`, `lib/` with the shared library, and `LICENSE`. On Windows, `lib/` also has the import library `wvlet.lib` and the curl and zlib DLLs that `wvlet.dll` loads. Check a download against `libwvlet-<version>-SHA256SUMS.txt` in the same release.
 
 On Linux, install libcurl and zlib if they are missing, for example `apt-get install libcurl4 zlib1g`.
 
-When running your program, put `lib/` on the library path: `LD_LIBRARY_PATH` (Linux), `DYLD_LIBRARY_PATH` (macOS), or `PATH` (Windows). You can also copy the library next to your program.
+When running your program, put `lib/` on the library path: `LD_LIBRARY_PATH` (Linux), `DYLD_LIBRARY_PATH` (macOS), or `PATH` (Windows). On Linux and macOS you can instead link with `-Wl,-rpath,<path to lib>`. On Windows you can copy the DLLs next to your program.
 
 ## Build from source
 
