@@ -112,6 +112,22 @@ model order_details with { materialized: 'incremental' } = {
 
 The build joins the changed rows of `orders` with the current `customers`, and the changed rows of `customers` with `orders` as the last build read it, from the source's [version history](../engines/wvlet-engine-lstore.md). Reading that older version costs a scan of the table, so when both sides of a join change, a large left side can make a full rebuild cheaper (see below).
 
+A model can name its key by extending a declaration with `primary key` columns:
+
+```wvlet
+type user_key = {
+  id: int primary key
+}
+
+model active_users extends user_key with { materialized: 'incremental' } = {
+  from users
+  where status = 'active'
+  select id, name, last_login
+}
+```
+
+The model must have every column of the declarations it extends, with a compatible type, or it fails to compile. Its changes are then applied by key: a changed row replaces the stored row of its key, and only files whose statistics may hold a changed key are rewritten. A build fails without changing the table when the change inserts a key the table already holds or deletes a key it doesn't hold; `--full-refresh` rebuilds it.
+
 Aggregations and `distinct` are refreshed by group. The group keys are the model's key, so you don't declare one:
 
 ```wvlet

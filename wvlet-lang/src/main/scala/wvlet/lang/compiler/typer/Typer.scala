@@ -18,6 +18,7 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.Catalog.TableName
 import wvlet.lang.compiler.pipeline.ModelBuildSpec
+import wvlet.lang.compiler.pipeline.ModelKeys
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.CatalogSite
 import wvlet.lang.compiler.Context
@@ -451,6 +452,8 @@ object Typer extends Phase("typer") with LogSupport:
         case _ =>
           // Should not happen for well-formed ModelDef
           m
+    if m.parents.nonEmpty then
+      ModelKeys.check(m, typedChild.relationType)
     TyperRules.typeStatement(typedModelDef)
     typedModelDef
 

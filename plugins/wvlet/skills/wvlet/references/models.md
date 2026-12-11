@@ -49,7 +49,9 @@ model customer_totals with { materialized: 'table', schema: 'marts' } = {
   the build's L-Store databases (one per schema under `target/lstore`) are unchanged. When a
   source changed, a model that only scans, filters, projects, `concat`s, and inner-joins applies
   the changed rows (`incremental (N changes)`), and one ending in `group by ... agg` or
-  `distinct` updates only the changed groups; others are rebuilt (`full (<reason>)`). Models
+  `distinct` updates only the changed groups; others are rebuilt (`full (<reason>)`).
+  `model m extends k with { materialized: 'incremental' }` applies changes by the `primary key`
+  columns of declaration `k`; the build fails on a duplicate or missing key. Models
   on Iceberg,
   in-memory tables, or SQL engines, reading files or an imported database, or calling
   `current_date` or `random()` are always rebuilt. `--full-refresh` rebuilds them all.

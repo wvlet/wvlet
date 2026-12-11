@@ -1913,7 +1913,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
     val action  =
       refresh.delta match
         case Some(delta) =>
-          applyDelta(s.child, key, delta)
+          applyDelta(s.child, key, delta, model.key)
         case None if refresh.action != RefreshAction.NoData =>
           saveStatement(s)
           synchronized(buildChanges(key.toLowerCase) = WvletEngineSession.BuildChange.Rebuilt)
@@ -1938,9 +1938,12 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
   // Runs the delta plan of a model, each of its terms over the inserted and over the deleted rows
   // of its sources, cancels the rows both share, and applies the rest to table `key`. A model
   // ending in an aggregation or `distinct` changes the rows of the keys whose input rows changed
-  private def applyDelta(body: Relation, key: String, delta: WvletEngineSession.Delta)(using
-      Context
-  ): RefreshAction =
+  private def applyDelta(
+      body: Relation,
+      key: String,
+      delta: WvletEngineSession.Delta,
+      keyColumns: List[String]
+  )(using Context): RefreshAction =
     val tables  = delta.sources.flatMap(c => Seq(c.plus, c.minus, c.empty) ++ c.old)
     val sources = delta.sources.map(c => c.key -> c).toMap
     def sourceOf(name: String): Option[WvletEngineSession.SourceDelta] = sources.get(
@@ -1973,8 +1976,9 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
       queries.map(run)
     try
       tables.foreach(registerTemporary)
+      val keyed             = KeyedDelta.of(body)
       val (schema, changes) =
-        KeyedDelta.of(body) match
+        keyed match
           case Some(Right(k)) =>
             keyedChanges(body, key, k, delta, over)
           case _ =>
@@ -1992,7 +1996,18 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
       val before = logOf(key).flatMap(_.tableState(key)).map(_.lastFileChange).getOrElse(-1L)
       guarded(
         registerSchema(
-          writer.applyChanges(key, schema, Seq(insert), deleted.map((r, w) => r -> -w))
+          writer.applyChanges(
+            key,
+            schema,
+            Seq(insert),
+            deleted.map((r, w) => r -> -w),
+            // An aggregation's deletes are its stored rows, applied by whole row
+            keys =
+              if keyed.exists(_.isRight) then
+                Nil
+              else
+                keyColumns
+          )
         )
       )
       synchronized(buildChanges(key.toLowerCase) =

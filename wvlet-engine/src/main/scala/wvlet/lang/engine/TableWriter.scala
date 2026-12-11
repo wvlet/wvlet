@@ -31,6 +31,7 @@ import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.catalog.Warehouse
 import wvlet.lang.engine.catalog.WarehouseTable
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
+import wvlet.lang.engine.incremental.KeyedDeletes
 import wvlet.lang.engine.incremental.RowDeletes
 import wvlet.lang.engine.incremental.ZSet
 import wvlet.lang.engine.plan.Optimization
@@ -374,13 +375,16 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
     * removes that many copies, matched by the whole row (NULL matches NULL), by rewriting only the
     * files that hold them, and `inserts` are appended. Both are in `from`, the shape of the model's
     * query, and are cast to the table's columns by position. A delete of more copies than the table
-    * holds means the change is wrong: it fails before writing anything
+    * holds means the change is wrong: it fails before writing anything. With `keys` (column names
+    * of the table), a delete removes the row of its key instead, reading only the files whose
+    * statistics may hold a changed key ([[KeyedDeletes]])
     */
   def applyChanges(
       name: String,
       from: Schema,
       inserts: Seq[Batch],
-      deletes: Seq[(ZSet.Row, Long)]
+      deletes: Seq[(ZSet.Row, Long)],
+      keys: Seq[String] = Nil
   ): TableSource =
     val table =
       writable(catalog.get(name), "apply changes to") match
@@ -400,48 +404,129 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
         else
           ValueOps.cast(row(src), from(src).ptype, schema(i).ptype)
       }
-    if deletes.nonEmpty then
-      val pending        = RowDeletes(deletes.map((r, n) => cast(r) -> n))
-      val (parts, close) = wh(name).parts(name, schema)
-      try
-        val touched =
-          parts
-            .iterator
-            .takeWhile(_ => !pending.isDone)
-            .flatMap { part =>
-              val rows = ZSet.rowsOf(batchesOf(part)).toIndexedSeq
-              pending.deleteFrom(rows).map(kept => part.filePath -> kept.map(rows))
-            }
-            .toList
-        if !pending.isDone then
-          val (row, n) = pending.remaining.head
-          throw StatusCode
-            .UNEXPECTED_STATE
-            .newException(
-              s"The incremental change of ${name} deletes ${n} more copies of row " +
-                s"(${row.mkString(", ")}) than the table holds: rebuild it with --full-refresh"
+    if keys.nonEmpty then
+      applyByKey(
+        name,
+        schema,
+        inserts.map(b => castBatch(b, from, schema, sourceOf, nulls(schema))),
+        deletes.flatMap((r, n) => Seq.fill(n.toInt)(cast(r))),
+        keys
+      )
+    else
+      if deletes.nonEmpty then
+        val pending        = RowDeletes(deletes.map((r, n) => cast(r) -> n))
+        val (parts, close) = wh(name).parts(name, schema)
+        try
+          val touched =
+            parts
+              .iterator
+              .takeWhile(_ => !pending.isDone)
+              .flatMap { part =>
+                val rows = ZSet.rowsOf(batchesOf(part)).toIndexedSeq
+                pending.deleteFrom(rows).map(kept => part.filePath -> kept.map(rows))
+              }
+              .toList
+          if !pending.isDone then
+            val (row, n) = pending.remaining.head
+            throw StatusCode
+              .UNEXPECTED_STATE
+              .newException(
+                s"The incremental change of ${name} deletes ${n} more copies of row " +
+                  s"(${row.mkString(", ")}) than the table holds: rebuild it with --full-refresh"
+              )
+          if touched.nonEmpty then
+            register(
+              wh(name).replaceFiles(
+                name,
+                schema,
+                touched.map(_._1),
+                Seq(ZSet.batchOf(schema, touched.flatMap(_._2)))
+              )
             )
-        if touched.nonEmpty then
+        finally
+          close()
+      end if
+      val added = inserts
+        .filter(_.size > 0)
+        .map(b => castBatch(b, from, schema, sourceOf, nulls(schema)))
+      if added.isEmpty then
+        catalog.get(name)
+      else
+        register(wh(name).append(name, schema, added))
+    end if
+
+  end applyChanges
+
+  private def applyByKey(
+      name: String,
+      schema: Schema,
+      inserts: Seq[Batch],
+      deletes: Seq[ZSet.Row],
+      keys: Seq[String]
+  ): TableSource =
+    val keyIdx =
+      keys
+        .map { k =>
+          val i = schema.fields.indexWhere(_.name.equalsIgnoreCase(k))
+          if i < 0 then
+            throw StatusCode
+              .COLUMN_NOT_FOUND
+              .newException(s"Key column ${k} is not found in ${name}")
+          i
+        }
+        .toIndexedSeq
+    val added = inserts.filter(_.size > 0)
+    val apply = KeyedDeletes(keyIdx, deletes, ZSet.rowsOf(added).toSeq)
+    // Statistics skip the files whose key columns can't hold a changed key; a column with a NULL
+    // key value can't be narrowed by a range
+    val keyFilter = apply
+      .keyValues
+      .zip(keyIdx)
+      .flatMap { (values, i) =>
+        if values.exists(_ == null) then
+          None
+        else
+          ScanFilters.valuesFilter(schema(i).name, schema(i).ptype, values)
+      }
+      .reduceOption(_ && _)
+      .filter(_ => catalogPruning)
+    def failed(msg: String): Nothing =
+      throw StatusCode
+        .UNEXPECTED_STATE
+        .newException(s"The incremental change of ${name} ${msg}: rebuild it with --full-refresh")
+    // A repeated key fails without reading the table
+    apply.failure.filter(_ => apply.repeated).foreach(failed)
+    if deletes.isEmpty && added.isEmpty then
+      catalog.get(name)
+    else
+      val (parts, close) = wh(name).parts(name, schema, keyFilter)
+      try
+        val touched = parts.flatMap { part =>
+          val rows = ZSet.rowsOf(batchesOf(part)).toIndexedSeq
+          apply.deleteFrom(rows).map(kept => part.filePath -> kept.map(rows))
+        }
+        apply.failure.foreach(failed)
+        if touched.isEmpty then
+          if added.isEmpty then
+            catalog.get(name)
+          else
+            register(wh(name).append(name, schema, added))
+        else
           register(
             wh(name).replaceFiles(
               name,
               schema,
               touched.map(_._1),
-              Seq(ZSet.batchOf(schema, touched.flatMap(_._2)))
+              ZSet.batchOf(schema, touched.flatMap(_._2)) +: added,
+              keyFilter
             )
           )
       finally
         close()
+      end try
     end if
-    val added = inserts
-      .filter(_.size > 0)
-      .map(b => castBatch(b, from, schema, sourceOf, nulls(schema)))
-    if added.isEmpty then
-      catalog.get(name)
-    else
-      register(wh(name).append(name, schema, added))
 
-  end applyChanges
+  end applyByKey
 
   /**
     * `alter table` / `reshape`: apply the operations in order. On a warehouse table, operations

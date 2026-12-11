@@ -101,6 +101,14 @@ object TableBindings:
   def declaredBindingOf(tableName: String)(using ctx: Context): Option[(String, String)] =
     declarationOf(tableName).flatMap(_.tableBinding)
 
+  /**
+    * The declared columns of the `table` or `type` declaration named `name`, with its `extends`
+    * parents, or None when no declaration has the name
+    */
+  def declaredColumnsOf(name: String)(using ctx: Context): Option[List[ColumnDef]] = declarationOf(
+    name
+  ).map(declaredColumns)
+
   private def declarationOf(tableName: String)(using ctx: Context): Option[TypeDef] = ctx
     .findSymbolByName(Name.typeName(tableName))
     .map(_.tree)

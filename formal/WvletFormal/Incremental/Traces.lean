@@ -22,10 +22,16 @@ The aggregation queries (`Aggregate.lean`) are a grouping with count, sum, and m
 whose weight changed (`keys`), the change of recomputing those keys (`delta`), and, for an
 insert-only change of a grouping whose aggregates all merge, the merge of the stored rows with the
 aggregates of the inserted rows (`merged`).
+
+The keyed cases (`Keyed.lean`) apply a change by the key c0 to a stored table: an update, stored
+rows that differ from the old result outside the key, a NULL key, a delete of a key the table
+doesn't hold, an insert of a key the table holds, and two inserts of one key. Each records the
+stored rows, the delete rows (only their keys match), the inserts, and the result or a failure.
 -/
 import WvletFormal.Incremental.ZSet
 import WvletFormal.Incremental.Join
 import WvletFormal.Incremental.Aggregate
+import WvletFormal.Incremental.Keyed
 
 namespace Wvlet.Incremental.Traces
 
@@ -254,6 +260,29 @@ def aggCaseJson (c : String × List (File Row) × List (File Row) × List (File 
     | none => "null"
   caseJsonOf c q.1 old new delta [("keys", jrows ck), ("merged", merged)]
 
+/-- A keyed case from the old and new result of a model and its stored rows. -/
+def ofChange (name : String) (stored old new : List Row) :
+    String × List Row × List Row × List Row :=
+  (name, stored, old.filter (· ∉ new), new.filter (· ∉ old))
+
+/-- Keyed cases: name, stored rows, delete rows, and insert rows. -/
+def keyedCases : List (String × List Row × List Row × List Row) :=
+  let t := [r (some 1) (some 10), r (some 2) (some 20), r (some 3) (some 30)]
+  [ofChange "update" t t [r (some 1) (some 10), r (some 2) (some 21), r (some 4) (some 40)],
+   ofChange "stale" [r (some 1) (some 99), r (some 2) (some 98)]
+     [r (some 1) (some 10), r (some 2) (some 20)] [r (some 1) (some 10), r (some 2) (some 22)],
+   ofChange "null_key" [r none (some 1), r (some 5) (some 5)]
+     [r none (some 1), r (some 5) (some 5)] [r none (some 2), r (some 5) (some 5)],
+   ("missing_delete", [r (some 1) (some 10)], [r (some 7) none], []),
+   ("duplicate_insert", [r (some 1) (some 10)], [], [r (some 1) (some 11)]),
+   ("repeated_insert", [], [], [r (some 2) (some 1), r (some 2) (some 2)])]
+
+def keyedJson (c : String × List Row × List Row × List Row) : String :=
+  let (name, stored, dels, ins) := c
+  jobj [("keyed", jstr name), ("stored", jrows stored), ("deletes", jrows dels),
+    ("inserts", jrows ins),
+    ("applied", japply (keyedApply (col · 0) stored (dels.map (col · 0)) ins))]
+
 /-- The fixture document. -/
 def fixture : String :=
   let cases := changes.flatMap fun c =>
@@ -261,7 +290,9 @@ def fixture : String :=
       aggQueries.map (aggCaseJson c)
   "{\n" ++
   "  \"generatedBy\": \"formal: lake exe incremental-traces (do not edit by hand)\",\n" ++
-  "  \"cases\": [\n" ++ ",\n".intercalate (cases.map ("    " ++ ·)) ++ "\n  ]\n" ++
+  "  \"cases\": [\n" ++ ",\n".intercalate (cases.map ("    " ++ ·)) ++ "\n  ],\n" ++
+  "  \"keyed\": [\n" ++ ",\n".intercalate (keyedCases.map (fun c => "    " ++ keyedJson c)) ++
+  "\n  ]\n" ++
   "}\n"
 
 end Wvlet.Incremental.Traces

@@ -79,5 +79,13 @@
     {"change": "none", "query": "group_having", "s0": {"before": [{"id": 1, "rows": [[1, 10]]}], "after": [{"id": 1, "rows": [[1, 10]]}], "retired": [], "added": []}, "s1": {"before": [{"id": 11, "rows": [[10, 1]]}], "after": [{"id": 11, "rows": [[10, 1]]}], "retired": [], "added": []}, "old": [], "new": [], "delta": [], "target": [[], []], "applied": [], "broken_target": [], "broken_applied": [], "keys": [], "merged": null},
     {"change": "none", "query": "group_join", "s0": {"before": [{"id": 1, "rows": [[1, 10]]}], "after": [{"id": 1, "rows": [[1, 10]]}], "retired": [], "added": []}, "s1": {"before": [{"id": 11, "rows": [[10, 1]]}], "after": [{"id": 11, "rows": [[10, 1]]}], "retired": [], "added": []}, "old": [[10, 1, 10]], "new": [[10, 1, 10]], "delta": [], "target": [[], [[10, 1, 10]]], "applied": [[10, 1, 10]], "broken_target": [], "broken_applied": [], "keys": [], "merged": []},
     {"change": "none", "query": "distinct", "s0": {"before": [{"id": 1, "rows": [[1, 10]]}], "after": [{"id": 1, "rows": [[1, 10]]}], "retired": [], "added": []}, "s1": {"before": [{"id": 11, "rows": [[10, 1]]}], "after": [{"id": 11, "rows": [[10, 1]]}], "retired": [], "added": []}, "old": [[10]], "new": [[10]], "delta": [], "target": [[], [[10]]], "applied": [[10]], "broken_target": [], "broken_applied": [], "keys": [], "merged": null}
+  ],
+  "keyed": [
+    {"keyed": "update", "stored": [[1, 10], [2, 20], [3, 30]], "deletes": [[2, 20], [3, 30]], "inserts": [[2, 21], [4, 40]], "applied": [[1, 10], [2, 21], [4, 40]]},
+    {"keyed": "stale", "stored": [[1, 99], [2, 98]], "deletes": [[2, 20]], "inserts": [[2, 22]], "applied": [[1, 99], [2, 22]]},
+    {"keyed": "null_key", "stored": [[null, 1], [5, 5]], "deletes": [[null, 1]], "inserts": [[null, 2]], "applied": [[5, 5], [null, 2]]},
+    {"keyed": "missing_delete", "stored": [[1, 10]], "deletes": [[7, null]], "inserts": [], "applied": "fail"},
+    {"keyed": "duplicate_insert", "stored": [[1, 10]], "deletes": [], "inserts": [[1, 11]], "applied": "fail"},
+    {"keyed": "repeated_insert", "stored": [], "deletes": [], "inserts": [[2, 1], [2, 2]], "applied": "fail"}
   ]
 }

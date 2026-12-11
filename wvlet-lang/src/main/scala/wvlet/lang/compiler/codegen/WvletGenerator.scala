@@ -958,7 +958,12 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
                 "}"
               )
           val connector = m.connector.map(c => wl("in", expr(c))).getOrElse(empty)
-          group(wl("model", nameAndType, connector, config, "= {")) +
+          val parents   =
+            if m.parents.isEmpty then
+              empty
+            else
+              wl("extends", cl(m.parents.map(p => expr(p))))
+          group(wl("model", nameAndType, parents, connector, config, "= {")) +
             nest(linebreak + relation(m.child)) + linebreak + "}" + linebreak
         case t: TypeDef =>
           val typeParams =

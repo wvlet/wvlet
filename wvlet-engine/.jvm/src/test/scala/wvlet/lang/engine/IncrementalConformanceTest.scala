@@ -22,6 +22,7 @@ import wvlet.lang.model.plan.Relation
 import wvlet.lang.engine.catalog.MemTable
 import wvlet.lang.engine.incremental.FileDiff
 import wvlet.lang.engine.incremental.KeyedChange
+import wvlet.lang.engine.incremental.KeyedDeletes
 import wvlet.lang.engine.incremental.RowDeletes
 import wvlet.lang.engine.incremental.ZSet
 import wvlet.lang.engine.vector.Field
@@ -250,6 +251,7 @@ class IncrementalConformanceTest extends UniTest:
 
   test("the fixture has traces") {
     cases.size shouldBe 78
+    arr(fixture("keyed")).size shouldBe 6
   }
 
   cases.foreach { c =>
@@ -315,5 +317,27 @@ class IncrementalConformanceTest extends UniTest:
       expectedOf(c("applied")) shouldBe Some(sorted(rows(c("new"))))
     }
   }
+
+  arr(fixture("keyed"))
+    .map(obj)
+    .foreach { c =>
+      val name = str(c("keyed"))
+      test(s"apply a change by key: ${name}") {
+        // The stored rows split into two files, as a table of several files is read file by file
+        val stored   = rows(c("stored"))
+        val files    = Seq(stored.take(stored.size / 2), stored.drop(stored.size / 2))
+        val inserts  = rows(c("inserts"))
+        val apply    = KeyedDeletes(IndexedSeq(0), rows(c("deletes")), inserts)
+        val kept     = files.map(f => apply.deleteFrom(f.toIndexedSeq).fold(f)(_.map(f)))
+        val applied  = Option.when(apply.failure.isEmpty)(sorted(kept.flatten ++ inserts))
+        val expected =
+          c("applied") match
+            case JSONString("fail") =>
+              None
+            case other =>
+              Some(sorted(rows(other)))
+        applied shouldBe expected
+      }
+    }
 
 end IncrementalConformanceTest
