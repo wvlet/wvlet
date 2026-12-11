@@ -81,7 +81,8 @@ final class RemoteFile private[catalog] (
     val kept = scala.collection.mutable.Map.empty[(Long, Int), Array[Byte]]
     def memo(offset: Long, length: Int): Array[Byte] =
       val end = offset + length
-      if end != version.size && end != version.size - 8 then
+      if end != version.size && end != version.size - 8 || length > RemoteFile.MaxFooterReadBytes
+      then
         reader(offset, length)
       else
         kept.synchronized(kept.get((offset, length))) match
@@ -136,6 +137,9 @@ final class RemoteFile private[catalog] (
 end RemoteFile
 
 object RemoteFile:
+  /** The largest read at a file's end that [[RemoteFile.withFooterMemo]] keeps: not a whole file */
+  private[catalog] val MaxFooterReadBytes: Int = 1024 * 1024
+
   /** What identifies a remote object: two S3 endpoints may hold different objects of one name */
   private[catalog] case class Key(location: String, s3: Option[S3Settings])
 

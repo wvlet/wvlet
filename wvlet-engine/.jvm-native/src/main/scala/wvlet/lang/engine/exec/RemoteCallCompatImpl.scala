@@ -109,9 +109,15 @@ trait RemoteCallCompatImpl extends RemoteCallCompat:
           new Callable[Unit]:
             private val work = QueryToken.inherit { () =>
               var i = next.getAndIncrement()
-              while i < items.size do
-                results(i) = f(items(i))
-                i = next.getAndIncrement()
+              try
+                while i < items.size do
+                  results(i) = f(items(i))
+                  i = next.getAndIncrement()
+              catch
+                case e: Throwable =>
+                  // The other workers take no more items
+                  next.set(items.size)
+                  throw e
             }
             def call(): Unit = work()
         )

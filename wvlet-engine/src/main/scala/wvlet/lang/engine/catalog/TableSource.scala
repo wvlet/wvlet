@@ -834,6 +834,8 @@ class ParquetSource(
       val f = openFile(footerCache).file
       try f.schema
       finally f.close()
+    else if isRemote && pinnedBy != null then
+      pinnedBy.parquetSchema
     else
       val ds =
         if isRemote then
@@ -841,11 +843,9 @@ class ParquetSource(
         else
           openLocalDataset()
       try
-        if isRemote && perQuery && pinnedBy == null then
+        if isRemote && perQuery then
           // uni reads every file's footer for a dataset's schema
           RemoteFiles.datasetSchema(path, s3, queryTable.listedVersions(ds))(ds.schema)
-        else if isRemote && pinnedBy != null then
-          pinnedBy.parquetSchema
         else
           ds.schema
       catch
