@@ -18,6 +18,7 @@ import wvlet.lang.api.Span.NoSpan
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.Context
+import wvlet.lang.engine.QueryClock
 import wvlet.lang.compiler.SourceLocator
 import wvlet.lang.compiler.codegen.CodeFormatterConfig
 import wvlet.lang.compiler.codegen.SqlGenerator
@@ -81,7 +82,7 @@ class Planner(
     * The query's clock: now() is one value wherever the query reads it, and in each binding of an
     * expression
     */
-  private[plan] val queryMicros: Long = System.currentTimeMillis() * 1000L
+  private[plan] val queryMicros: Long = QueryClock.micros()
 
   private[plan] var hiddenSeq                            = 0
   private[engine] def hiddenName(prefix: String): String =

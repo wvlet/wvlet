@@ -14,6 +14,7 @@
 package wvlet.lang.engine.expr
 
 import wvlet.lang.api.StatusCode
+import wvlet.lang.engine.QueryClock
 import wvlet.lang.engine.plan.VExprs
 import wvlet.lang.engine.vector.*
 
@@ -1418,7 +1419,7 @@ object ScalarFunctions:
     strptimeFn("strptime", failAsNull = false)
     strptimeFn("try_strptime", failAsNull = true)
     reg("now")(exactly(0)) { args =>
-      Const(System.currentTimeMillis() * 1000L, PType.TimestampTz)
+      Const(QueryClock.micros(), PType.TimestampTz)
     }
     reg("date_trunc", "datetrunc")(exactly(2)) { args =>
       val unit =

@@ -146,7 +146,20 @@ Some models are rebuilt on every build, with the reason shown:
 
 - Models built on Iceberg tables, in-memory tables, or a SQL engine such as DuckDB or Trino (`no change feed on <target>`): skipping needs the change history of [L-Store](../engines/wvlet-engine-lstore.md), the default storage of builds.
 - Models reading a file, or a table outside the build's storage, such as a database added with `import database` or a table of another connector. Tables of other schemas are followed like the model's own: each schema is a separate L-Store database under `target/lstore`.
-- Models calling a function whose result changes between builds, such as `current_date` or `random()`.
+- Models calling a function whose result changes between builds, such as `random()` or `uuid()`, and models using `current_date`, `current_timestamp`, or `now()` anywhere other than in one filter (see [time windows](#time-windows)).
+
+### Time windows
+
+A build reads `current_date`, `current_timestamp`, and `now()` as the time it started, and records that time with the model. In one filter, they define a time window that moves with each build:
+
+```wvlet
+model recent_orders with { materialized: 'incremental' } = {
+  from orders
+  where order_date > current_date - '7 days':duration
+}
+```
+
+When the window moves, for example on the next day, the build deletes the rows that left the window and inserts the rows that entered it, along with any change to the sources, without rebuilding the model. A build on the same day finds nothing to do (`no data`) when the sources didn't change. The filter can come before an aggregation, so a model can count the orders of the last 7 days by day or by customer; only the groups whose rows entered or left the window change. A model that uses these functions in more than one filter, outside a filter (for example `add current_date as built_on`), or in a filter after an aggregation is rebuilt on every build.
 
 A model whose table was written outside its builds, for example by `append to`, is rebuilt with `full (table changed since its build)`. `wvlet build --full-refresh` rebuilds every selected incremental model anyway. `wvlet build --dry-run` prints each incremental model's action next to its SQL. A failed build commits nothing, so every model keeps its previous data and state, and running `wvlet build` again is always safe.
 

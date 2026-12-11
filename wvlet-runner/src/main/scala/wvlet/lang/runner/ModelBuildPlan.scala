@@ -106,7 +106,8 @@ case class ModelBuildPlan(
       workEnv: WorkEnv,
       fullRefresh: Boolean
   ): Map[String, RefreshAction] =
-    val build = incrementalBuild(fullRefresh)
+    val build     = incrementalBuild(fullRefresh)
+    given Context = context
     if build.isEmpty then
       Map.empty
     else

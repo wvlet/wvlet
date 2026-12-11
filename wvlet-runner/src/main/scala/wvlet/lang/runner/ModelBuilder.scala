@@ -155,14 +155,19 @@ class ModelBuilder(profile: Profile, workEnv: WorkEnv) extends AutoCloseable wit
     * unselected upstream model is not built yet. A failed model skips the models that read it. The
     * models written to an L-Store database commit together at the end, so a failed build publishes
     * none of them. An `incremental` model is skipped when its sources are unchanged, unless
-    * `fullRefresh`
+    * `fullRefresh`. `contextMicros` sets the time the models' `current_date` and `now()` read, the
+    * build's start by default
     */
-  def build(plan: ModelBuildPlan, fullRefresh: Boolean = false): FlowExecutionResult =
+  def build(
+      plan: ModelBuildPlan,
+      fullRefresh: Boolean = false,
+      contextMicros: Option[Long] = None
+  ): FlowExecutionResult =
     given ctx: Context = plan.context
     checkSameEngineReads(plan)
     plan.checkUpstreamsBuilt(isBuilt)
     building = true
-    incremental = plan.incrementalBuild(fullRefresh)
+    incremental = plan.incrementalBuild(fullRefresh).copy(contextMicros = contextMicros)
     engineSessions.keys.toSeq.foreach(engineSessionOf)
     val result =
       try

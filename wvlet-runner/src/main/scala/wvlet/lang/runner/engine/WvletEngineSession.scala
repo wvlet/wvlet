@@ -30,6 +30,7 @@ import wvlet.lang.compiler.SourceIO
 import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.compiler.codegen.GenSQL
 import scala.collection.mutable
+import wvlet.lang.engine.QueryClock
 import wvlet.lang.engine.vector.ValueOps
 import wvlet.lang.engine.vector.PType
 import wvlet.lang.compiler.transform.ExpressionEvaluator
@@ -68,6 +69,7 @@ import wvlet.lang.lstore.LogBranches
 import wvlet.lang.engine.catalog.lstore.LogSystemTables
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
 import wvlet.lang.compiler.pipeline.IncrementalBuild
+import wvlet.lang.compiler.pipeline.ContextWindow
 import wvlet.lang.compiler.pipeline.DeltaRead
 import wvlet.lang.compiler.pipeline.IncrementalDelta
 import wvlet.lang.compiler.pipeline.KeyedDelta
@@ -1907,6 +1909,64 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
   // its query has a delta rule, otherwise rebuilds it, and stages its refresh state in the build's
   // transaction
   private def saveIncremental(s: SaveTo, build: IncrementalBuild)(using Context): Unit =
+    // The model's context functions read the build's time, which its state records
+    QueryClock.at(contextMicros(build))(refreshIncremental(s, build))
+
+  // The time the context functions of a build's incremental models read
+  private def contextMicros(build: IncrementalBuild): Long = build
+    .contextMicros
+    .getOrElse(
+      (
+        if building then
+          buildStartedAt
+        else
+          System.currentTimeMillis()
+      ) * 1000L
+    )
+
+  // The value of context function `e` at `micros`, and its type
+  private def contextValue(e: Expression, micros: Long)(using Context): (Any, PType) =
+    val r =
+      QueryClock.at(micros)(
+        run(
+          Project(
+            EmptyRelation(Span.NoSpan),
+            List(SingleColumn(NameExpr.fromString("v", Span.NoSpan), e, Span.NoSpan)),
+            Span.NoSpan
+          )
+        )
+      )
+    (ZSet.rowsOf(r.batches).toSeq.headOption.map(_.head).orNull, r.schema(0).ptype)
+
+  /** The value of context function `e` at `micros`, as a literal */
+  private def contextLiteral(micros: Long)(e: Expression)(using Context): Expression =
+    def lit(t: DataType, v: String) = GenericLiteral(
+      t,
+      SingleQuoteString(v, Span.NoSpan),
+      Span.NoSpan
+    )
+    contextValue(e, micros) match
+      case (d: Int, PType.Date) =>
+        lit(DataType.DateType, ValueOps.formatDate(d))
+      case (t: Long, PType.TimestampTz) =>
+        lit(
+          DataType.TimestampType(DataType.TimestampField.TIMESTAMP, withTimeZone = true),
+          ValueOps.formatTimestampTz(t)
+        )
+      case (t: Long, PType.Timestamp) =>
+        TimestampLiteral(ValueOps.formatTimestamp(t), Span.NoSpan)
+      case (v, t) =>
+        throw StatusCode
+          .NOT_IMPLEMENTED
+          .newException(s"A time window can't bind ${ContextWindow.nameOf(e)} of type ${t}")
+
+  // Whether a context function of `f` reads another value at `now` than at `before`
+  private def windowMoved(f: Filter, before: Long, now: Long)(using Context): Boolean =
+    ContextWindow
+      .calls(f.filterExpr)
+      .exists(c => contextValue(c, before)._1 != contextValue(c, now)._1)
+
+  private def refreshIncremental(s: SaveTo, build: IncrementalBuild)(using Context): Unit =
     val model   = build.modelOf(s.targetName).get
     val key     = tableKey(s.targetName)
     val refresh = guarded(decide(s.child, model, build, Map.empty, create = true))
@@ -1933,7 +1993,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
         refreshActions(model.targetName) = action
     }
 
-  end saveIncremental
+  end refreshIncremental
 
   // Runs the delta plan of a model, each of its terms over the inserted and over the deleted rows
   // of its sources, cancels the rows both share, and applies the rest to table `key`. A model
@@ -1949,7 +2009,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
     def sourceOf(name: String): Option[WvletEngineSession.SourceDelta] = sources.get(
       tableKey(name).toLowerCase
     )
-    def over(
+    def sourceTerms(
         query: Relation,
         change: WvletEngineSession.SourceDelta => TableSource,
         rows: WvletEngineSession.SourceDelta => Long
@@ -1974,6 +2034,28 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
         else
           terms
       queries.map(run)
+    // The rows entering (plus) and leaving (minus) the moved time window, through the rest of the
+    // query over the sources' old versions
+    def windowTerms(query: Relation, plus: Boolean): Seq[EngineResult] = delta
+      .window
+      .toSeq
+      .flatMap { w =>
+        ContextWindow.terms(
+          query,
+          contextLiteral(w.oldMicros),
+          plus,
+          name => sourceOf(name).flatMap(_.old.map(_.name)),
+          name => sourceOf(name).map(_.empty.name)
+        )
+      }
+      .map(run)
+    def over(query: Relation, plus: Boolean): Seq[EngineResult] =
+      val terms =
+        if plus then
+          sourceTerms(query, _.plus, _.plusRows)
+        else
+          sourceTerms(query, _.minus, _.minusRows)
+      terms ++ windowTerms(query, plus)
     try
       tables.foreach(registerTemporary)
       val keyed             = KeyedDelta.of(body)
@@ -1982,8 +2064,8 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
           case Some(Right(k)) =>
             keyedChanges(body, key, k, delta, over)
           case _ =>
-            val plus  = over(body, _.plus, _.plusRows)
-            val minus = over(body, _.minus, _.minusRows)
+            val plus  = over(body, plus = true)
+            val minus = over(body, plus = false)
             (
               plus.head.schema,
               ZSet.consolidate(
@@ -2034,11 +2116,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
       key: String,
       k: KeyedDelta,
       delta: WvletEngineSession.Delta,
-      over: (
-          Relation,
-          WvletEngineSession.SourceDelta => TableSource,
-          WvletEngineSession.SourceDelta => Long
-      ) => Seq[EngineResult]
+      over: (Relation, Boolean) => Seq[EngineResult]
   )(using Context): (Schema, Seq[(ZSet.Row, Long)]) =
     def rowsOf(results: Seq[EngineResult]): Seq[ZSet.Row] =
       ZSet.rowsOf(results.flatMap(_.batches)).toSeq
@@ -2078,9 +2156,9 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
     // An insert-only change merges into the stored rows
     val merged = k
       .merges
-      .filter(_ => delta.sources.forall(_.minusRows == 0))
+      .filter(_ => delta.sources.forall(_.minusRows == 0) && delta.window.isEmpty)
       .flatMap { kinds =>
-        val partials  = over(body, _.plus, _.plusRows)
+        val partials  = over(body, true)
         val schema    = partials.head.schema
         val positions = positionsIn(schema)
         Option
@@ -2106,8 +2184,8 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
       }
     merged.getOrElse {
       // The keys of the input rows whose weight changed: a compaction's rows cancel
-      val plus  = over(k.keyed, _.plus, _.plusRows)
-      val minus = over(k.keyed, _.minus, _.minusRows)
+      val plus  = over(k.keyed, true)
+      val minus = over(k.keyed, false)
       val keys  = ZSet
         .consolidate(rowsOf(plus).iterator, rowsOf(minus).iterator)
         .map((r, _) => keyPositions.map(r(_)))
@@ -2154,7 +2232,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
       build: IncrementalBuild,
       upstream: Map[String, RefreshAction] = Map.empty,
       create: Boolean = false
-  ): (RefreshAction, Option[IncrementalState]) =
+  )(using Context): (RefreshAction, Option[IncrementalState]) =
     val r = decide(body, model, build, upstream, create)
     (r.action, r.state)
 
@@ -2165,7 +2243,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
       build: IncrementalBuild,
       upstream: Map[String, RefreshAction],
       create: Boolean
-  ): WvletEngineSession.Refresh =
+  )(using Context): WvletEngineSession.Refresh =
     val key = tableKey(model.targetName)
     incrementalTarget(key, create) match
       case Left(reason) =>
@@ -2180,6 +2258,9 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
           }
           // One table read under two names is one source
           .map(_.distinctBy(_._2.name))
+        // The filter of the model's time window, when it reads the build's time
+        val window   = ContextWindow.of(body).toOption.flatten
+        val now      = contextMicros(build)
         val table    = db.flatMap(_.tableState(key))
         val recorded = table.flatMap(t => IncrementalState.fromProperties(t.properties))
         val written  =
@@ -2202,7 +2283,10 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
               read match
                 case Left(reason) =>
                   full(reason)
+                case Right(_) if window.nonEmpty && r.contextMicros.isEmpty =>
+                  full("no recorded build time")
                 case Right(states) =>
+                  val moved   = window.filter(f => windowMoved(f, r.contextMicros.get, now))
                   val before  = r.sources.map(s => s.name -> s).toMap
                   val changed = states.filter((_, s) =>
                     written.contains(s.name) || !before.get(s.name).exists(_.sameVersion(s))
@@ -2225,7 +2309,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
                     full("sources changed")
                   else if uncommitted.nonEmpty then
                     full(s"the last build's write to ${uncommitted.get} is unconfirmed")
-                  else if changed.isEmpty then
+                  else if changed.isEmpty && moved.isEmpty then
                     (RefreshAction.NoData, None)
                   else
                     val names = changed.map(_._1).mkString(", ")
@@ -2241,12 +2325,16 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
                           changed.map(_._2.name).toSet,
                           written,
                           build,
-                          db.get
+                          db.get,
+                          readAllOld = moved.nonEmpty
                         ) match
                           case Left(reason) =>
                             full(reason)
                           case Right(d) =>
-                            (RefreshAction.Incremental(None), d)
+                            val w = moved.map(_ =>
+                              WvletEngineSession.WindowMove(r.contextMicros.get)
+                            )
+                            (RefreshAction.Incremental(None), d.map(_.copy(window = w)))
                   end if
         val state = db.map { w =>
           IncrementalState(
@@ -2258,6 +2346,8 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
               buildStartedAt
             else
               System.currentTimeMillis()
+            ,
+            contextMicros = window.map(_ => now)
           )
         }
         WvletEngineSession.Refresh(action, state, delta)
@@ -2278,7 +2368,8 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
       changed: Set[String],
       written: Map[String, RefreshAction],
       build: IncrementalBuild,
-      db: LogWarehouse
+      db: LogWarehouse,
+      readAllOld: Boolean = false
   ): Either[String, Option[WvletEngineSession.Delta]] =
     val id       = WvletEngineSession.nextDeltaId()
     val before   = r.sources.map(s => s.name -> s).toMap
@@ -2310,7 +2401,8 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
         )
         val recorded = before(s.name)
         val passed   = synchronized(buildChanges.get(s.name))
-        val readOld  = readsOld.contains(s.name)
+        // A moved time window reads every source at its old version
+        val readOld = readAllOld || readsOld.contains(s.name)
         if !changed.contains(s.name) then
           Right((unchanged, 0L))
         else
@@ -2922,8 +3014,14 @@ object WvletEngineSession:
       minusRows: Long
   )
 
-  /** The changes of every source of a model, unchanged sources as empty tables */
-  case class Delta(sources: Seq[SourceDelta])
+  /**
+    * The changes of every source of a model, unchanged sources as empty tables, and the move of its
+    * time window since its recorded build
+    */
+  case class Delta(sources: Seq[SourceDelta], window: Option[WindowMove] = None)
+
+  /** The move of a model's time window from the build time the model last read */
+  case class WindowMove(oldMicros: Long)
 
   /** A model's action, the state it records, and its source changes when refreshed incrementally */
   case class Refresh(action: RefreshAction, state: Option[IncrementalState], delta: Option[Delta])

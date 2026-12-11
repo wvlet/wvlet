@@ -15,9 +15,14 @@ package wvlet.lang.engine
 
 import wvlet.lang.compiler.*
 import wvlet.lang.compiler.codegen.GenSQL
+import wvlet.lang.compiler.pipeline.ContextWindow
 import wvlet.lang.compiler.pipeline.DeltaRead
 import wvlet.lang.compiler.pipeline.IncrementalDelta
 import wvlet.lang.compiler.pipeline.KeyedDelta
+import wvlet.lang.api.Span.NoSpan
+import wvlet.lang.model.DataType
+import wvlet.lang.model.expr.GenericLiteral
+import wvlet.lang.model.expr.SingleQuoteString
 import wvlet.lang.model.plan.Relation
 import wvlet.lang.engine.catalog.MemTable
 import wvlet.lang.engine.incremental.FileDiff
@@ -28,6 +33,7 @@ import wvlet.lang.engine.incremental.ZSet
 import wvlet.lang.engine.vector.Field
 import wvlet.lang.engine.vector.PType
 import wvlet.lang.engine.vector.Schema
+import wvlet.lang.engine.vector.ValueOps
 import wvlet.uni.json.JSON
 import wvlet.uni.json.JSON.JSONArray
 import wvlet.uni.json.JSON.JSONLong
@@ -52,7 +58,8 @@ import scala.util.Using
   * `distinct` ([[KeyedDelta]]), it takes the keys of the changed input rows from the delta plan of
   * the operator's keyed input, recomputes the rows of those keys over the new sources with the key
   * filter, and, for an insert-only change of aggregates that merge, merges the stored rows with the
-  * aggregates of the inserted rows ([[KeyedChange.merge]]).
+  * aggregates of the inserted rows ([[KeyedChange.merge]]). For a moved time window, it runs the
+  * window's terms ([[ContextWindow.terms]]) at the new time over the sources' old versions.
   */
 class IncrementalConformanceTest extends UniTest:
 
@@ -252,6 +259,7 @@ class IncrementalConformanceTest extends UniTest:
   test("the fixture has traces") {
     cases.size shouldBe 78
     arr(fixture("keyed")).size shouldBe 6
+    arr(fixture("window")).size shouldBe 12
   }
 
   cases.foreach { c =>
@@ -337,6 +345,52 @@ class IncrementalConformanceTest extends UniTest:
             case other =>
               Some(sorted(rows(other)))
         applied shouldBe expected
+      }
+    }
+
+  private val windowQueries = Map(
+    "window_filter"    -> "select c0, c1 from s0 where c0 > extract(day from now())",
+    "window_join_side" ->
+      "select s0.c1 as c0, s1.c0 as c1 from (select c0, c1 from s0 where c0 > extract(day from now())) as s0 join s1 on s0.c0 = s1.c1",
+    "window_over_join" ->
+      "select s0.c1 as c0, s1.c0 as c1 from s0 join s1 on s0.c0 = s1.c1 where s0.c0 > extract(day from now())",
+    "window_union" ->
+      "select c0, c1 from s0 where c0 > extract(day from now()) union all select c0, c1 from s1"
+  )
+
+  // A day of January 2026, in epoch microseconds
+  private def januaryMicros(day: Long): Long =
+    java.time.LocalDate.of(2026, 1, day.toInt).toEpochDay * 86400L * 1000000L
+
+  arr(fixture("window"))
+    .map(obj)
+    .foreach { c =>
+      val name             = str(c("window"))
+      val (oldDay, newDay) = (long(c("old")), long(c("new")))
+      test(s"move the time window of ${name} from day ${oldDay} to ${newDay}") {
+        Seq("s0", "s1").foreach { s =>
+          engine
+            .catalog
+            .register(MemTable(s"${s}_old", schema, Seq(ZSet.batchOf(schema, rows(c(s))))))
+          engine.catalog.register(MemTable(s"${s}_none", schema, Seq(ZSet.batchOf(schema, Nil))))
+        }
+        val oldTime = GenericLiteral(
+          DataType.TimestampType(DataType.TimestampField.TIMESTAMP, withTimeZone = true),
+          SingleQuoteString(ValueOps.formatTimestampTz(januaryMicros(oldDay)), NoSpan),
+          NoSpan
+        )
+        def side(plus: Boolean): Seq[ZSet.Row] =
+          compiled(windowQueries(name)) { q =>
+            ContextWindow
+              .terms(q, _ => oldTime, plus, n => Some(s"${n}_old"), n => Some(s"${n}_none"))
+              .flatMap(t => QueryClock.at(januaryMicros(newDay))(ZSet.rowsOf(execute(t).batches)))
+          }
+        val delta    = ZSet.consolidate(side(true).iterator, side(false).iterator)
+        val expected = arr(c("delta")).map { e =>
+          val o = obj(e)
+          show(row(o("row"))) -> long(o("weight"))
+        }
+        delta.map((r, w) => show(r) -> w).sorted shouldBe expected.sorted
       }
     }
 
