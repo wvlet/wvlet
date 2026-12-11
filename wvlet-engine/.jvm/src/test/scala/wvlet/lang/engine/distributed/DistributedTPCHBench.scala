@@ -39,6 +39,8 @@ import java.nio.file.Files
   *   - `WVLET_DIST_BENCH_REMOTE_COMMAND`: the command that starts `wvlet cluster worker` on ssh
   *     hosts (space-separated); by default this JVM's classpath is copied to them at the same paths
   *     and workers run on it
+  *   - `WVLET_DIST_BENCH_WORKER_JVM_OPTIONS`: JVM options for every worker process
+  *     (space-separated), e.g. `-Dwvlet.engine.parallelism=1`
   *   - `WVLET_DIST_BENCH_SF`: the data's scale factor (default 1), which q11 depends on
   *   - `WVLET_DIST_BENCH_DISABLE`: optimizations to turn off on the coordinator (comma-separated)
   *   - `WVLET_DIST_BENCH_MERGE_JOINS`: `true` to merge joins of sorted sources over sorted
@@ -53,8 +55,9 @@ import java.nio.file.Files
   *     while its last task ran, from each query's last run ([[QueryTimings]])
   *   - `WVLET_DIST_BENCH_EXPLAIN`: `true` to also write each query's stages to
   *     `target/distributed-bench/<query>.plan`
-  *   - `WVLET_DIST_BENCH_SLOTS`, `_TASKS`, `_BUCKETS`, `_RUNS`, `_QUERIES`: task slots per worker,
-  *     tasks per stage, buckets, timed runs (default 2), and query names (default all)
+  *   - `WVLET_DIST_BENCH_SLOTS`, `_TASKS`, `_BUCKETS`, `_RUNS`, `_QUERIES`: task slots per worker
+  *     (default a slot per 2 of this host's CPUs, as a worker process takes), tasks per stage,
+  *     buckets, timed runs (default 2), and query names (default all)
   */
 class DistributedTPCHBench extends UniTest:
   private def env(name: String): Option[String] = sys.env.get(s"WVLET_DIST_BENCH_${name}")
@@ -66,6 +69,11 @@ class DistributedTPCHBench extends UniTest:
       }
     case Some(data) =>
       test("distributed TPC-H benchmark")(run(data))
+
+  private def workerJvmOptions: Seq[String] = env("WORKER_JVM_OPTIONS")
+    .toSeq
+    .flatMap(_.split(' '))
+    .filter(_.nonEmpty)
 
   private def engine(data: String): WvletEngine =
     val off = env("DISABLE").map(OptimizerOptions.parse(_).disabled).getOrElse(Set.empty)
@@ -106,10 +114,13 @@ class DistributedTPCHBench extends UniTest:
           fail(s"rsync to ${host} failed")
       }
     val java = ProcessHandle.current().info().command().get()
-    Seq(java, "-Xmx40g", "-cp", cp, ClusterWorkerMain.getClass.getName.stripSuffix("$"))
+    (Seq(java, "-Xmx40g") ++ workerJvmOptions) ++
+      Seq("-cp", cp, ClusterWorkerMain.getClass.getName.stripSuffix("$"))
 
   private def run(data: String): Unit =
-    val slots   = env("SLOTS").map(_.toInt).getOrElse(Runtime.getRuntime.availableProcessors())
+    val slots = env("SLOTS")
+      .map(_.toInt)
+      .getOrElse(ClusterOptions.sizedSlots(Runtime.getRuntime.availableProcessors()))
     val workers = env("WORKERS").getOrElse("local@127.0.0.1").split(',').toSeq.map(_.trim)
     val base    = ClusterOptions()
       .withWorkers(workers.size)
@@ -144,7 +155,7 @@ class DistributedTPCHBench extends UniTest:
                   (w, "127.0.0.1")
             val launcher =
               if kind == "local" then
-                WorkerLauncher.LocalProcess(jvmOptions = Seq("-Xmx32g"))
+                WorkerLauncher.LocalProcess(jvmOptions = Seq("-Xmx32g") ++ workerJvmOptions)
               else
                 WorkerLauncher.Ssh(kind.stripPrefix("ssh:"), remote)
             launcher ->

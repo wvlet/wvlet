@@ -15,6 +15,8 @@ package wvlet.lang.engine.distributed
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.engine.WvletEngine
+import wvlet.lang.engine.exec.TaskRunner
+import wvlet.lang.engine.plan.Optimization
 import wvlet.uni.log.LogSupport
 
 import java.io.File
@@ -175,11 +177,16 @@ object ClusterWorkerMain extends LogSupport:
     )
     System.exit(0)
 
-  /** Start a worker in this process */
+  /**
+    * Start a worker in this process. Without set slots, it takes the slots a coordinator plans for
+    * (with `distributed_sized_tasks`, a slot per 2 threads), so no worker leases more than its
+    * share of a stage's tasks
+    */
   def start(config: ClusterWorkerConfig, token: String): HttpClusterWorker =
     val id      = config.resolvedId
+    val engine  = WvletEngine()
     val options = ClusterOptions()
-      .withSlots(config.slots.getOrElse(Runtime.getRuntime.availableProcessors()))
+      .withSlots(config.slots.getOrElse(defaultSlots(engine)))
       .withHeartbeatMillis(config.heartbeatMillis)
     val spool = config
       .spoolDir
@@ -187,7 +194,7 @@ object ClusterWorkerMain extends LogSupport:
       .orElse(Some(File(System.getProperty("java.io.tmpdir"), s"wvlet-spool-${id}")))
     val worker = HttpClusterWorker(
       id,
-      WvletEngine(),
+      engine,
       config.coordinator,
       config.host,
       config.port,
@@ -208,5 +215,13 @@ object ClusterWorkerMain extends LogSupport:
     worker
 
   end start
+
+  /** A worker's slots when none are set: as a coordinator resolves them for this host */
+  def defaultSlots(engine: WvletEngine): Int =
+    val threads = TaskRunner.default.parallelism
+    if engine.optimizer.isEnabled(Optimization.DistributedSizedTasks) then
+      ClusterOptions.sizedSlots(threads)
+    else
+      threads
 
 end ClusterWorkerMain
