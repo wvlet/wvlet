@@ -261,9 +261,11 @@ class RangeServer extends AutoCloseable:
       .toSeq
       .collect {
         case (p, o) if p.startsWith(s"/${bucket}/${prefix}") =>
+          // S3 lists each object's ETag, as HEAD answers it
+          val etag = o.etag.fold("")(e => s"<ETag>${e.replace("\"", "&quot;")}</ETag>")
           s"<Contents><Key>${p.stripPrefix(s"/${bucket}/")}</Key><Size>${o
               .bytes
-              .length}</Size></Contents>"
+              .length}</Size>${etag}</Contents>"
       }
     s"<ListBucketResult>${entries.mkString}<IsTruncated>false</IsTruncated></ListBucketResult>"
 

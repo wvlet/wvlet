@@ -24,6 +24,7 @@ import wvlet.uni.cloud.parquet.ParquetDataset
 import wvlet.uni.cloud.parquet.ParquetDatasetOptions
 import wvlet.uni.cloud.parquet.ParquetException
 import wvlet.uni.cloud.parquet.ParquetFile
+import wvlet.uni.cloud.parquet.ParquetSchema
 import wvlet.uni.cloud.storage.ObjectInfo
 import wvlet.uni.cloud.storage.ObjectStore
 import wvlet.uni.cloud.storage.ObjectUri
@@ -71,6 +72,30 @@ final class RemoteFile private[catalog] (
           RemoteFiles.forget(cacheKey)
           throw error
 
+  /**
+    * This version, keeping what is read at the file's end and at its footer, the reads of opening
+    * it, while `budget` lasts: each reader of a query that opens the file (uni's dataset and the
+    * engine's single-file reader) then reads its footer once
+    */
+  private[catalog] def withFooterMemo(budget: java.util.concurrent.atomic.AtomicLong): RemoteFile =
+    val kept = scala.collection.mutable.Map.empty[(Long, Int), Array[Byte]]
+    def memo(offset: Long, length: Int): Array[Byte] =
+      val end = offset + length
+      if end != version.size && end != version.size - 8 || length > RemoteFile.MaxFooterReadBytes
+      then
+        reader(offset, length)
+      else
+        kept.synchronized(kept.get((offset, length))) match
+          case Some(b) =>
+            b
+          case None =>
+            val b = reader(offset, length)
+            if budget.addAndGet(-length) >= 0 then
+              kept.synchronized(kept.getOrElseUpdate((offset, length), b))
+            else
+              b
+    RemoteFile(location, version, cacheKey, memo)
+
   // The footer of this version, parsed once
   @volatile
   private var footer: ParquetFooterCache.Entry = null
@@ -112,6 +137,9 @@ final class RemoteFile private[catalog] (
 end RemoteFile
 
 object RemoteFile:
+  /** The largest read at a file's end that [[RemoteFile.withFooterMemo]] keeps: not a whole file */
+  private[catalog] val MaxFooterReadBytes: Int = 1024 * 1024
+
   /** What identifies a remote object: two S3 endpoints may hold different objects of one name */
   private[catalog] case class Key(location: String, s3: Option[S3Settings])
 
@@ -133,10 +161,44 @@ object RemoteFiles:
   private val heads   = lru[Head](MaxEntries)
   private val footers = lru[(ObjectVersion, ParquetFooterCache.Entry)](MaxEntries)
 
+  // The schemas of datasets, by their path, S3 settings, and files' versions
+  private val schemas =
+    new java.util.LinkedHashMap[(String, S3Settings, Seq[(String, ObjectVersion)]), ParquetSchema](
+      16,
+      0.75f,
+      true
+    ):
+      override def removeEldestEntry(
+          e: java.util.Map.Entry[(String, S3Settings, Seq[(String, ObjectVersion)]), ParquetSchema]
+      ): Boolean = size() > MaxEntries
+
+  /**
+    * The schema of the dataset at `path` whose files have `versions` (strong ETags), computed once
+    * across queries by `read`, which reads every file's footer; with no versions, `read` each time
+    */
+  private[catalog] def datasetSchema(
+      path: String,
+      s3: S3Settings,
+      versions: Option[Seq[(String, ObjectVersion)]]
+  )(read: => ParquetSchema): ParquetSchema =
+    versions match
+      case None =>
+        read
+      case Some(vs) =>
+        val key = (path, s3, vs)
+        schemas.synchronized(Option(schemas.get(key))) match
+          case Some(s) =>
+            s
+          case None =>
+            val s = read
+            schemas.synchronized(schemas.put(key, s))
+            s
+
   /** Forget what is known of every remote file */
   def clear(): Unit =
     heads.synchronized(heads.clear())
     footers.synchronized(footers.clear())
+    schemas.synchronized(schemas.clear())
 
   private[catalog] def forget(key: RemoteFile.Key): Unit =
     heads.synchronized(heads.remove(key))
@@ -238,6 +300,33 @@ object RemoteFiles:
     val loc = validate(path)
     val key = RemoteFile.Key(loc.display, Option.when(!loc.isHttp)(s3))
     HeldFiles.open(path, key).getOrElse(openRemote(loc, s3, key))
+
+  /**
+    * A data file of a dataset on S3 whose listing gave `version` with a strong ETag: pinned to that
+    * version with no request, so that a later version fails its first read. None for a file of a
+    * database, or without a strong ETag
+    */
+  private[catalog] def openListed(
+      loc: RemoteLocation,
+      s3: S3Settings,
+      version: ObjectVersion
+  ): Option[RemoteFile] =
+    val at = RemoteAccess.check(loc)
+    Option.when(
+      at.scheme == "s3" && version.strongETag.isDefined && !ObjectDatabases.contains(at.display)
+    )(
+      RemoteFile(
+        at,
+        version,
+        RemoteFile.Key(at.display, Some(s3)),
+        RemoteS3.reader(at, s3, version)
+      )
+    )
+
+  /** A data file of a dataset on S3, pinned to its current version */
+  private[catalog] def openDataFile(loc: RemoteLocation, s3: S3Settings): RemoteFile =
+    val at = RemoteAccess.check(loc)
+    openRemote(at, s3, RemoteFile.Key(at.display, Option.when(!at.isHttp)(s3)))
 
   /** A data file of an Iceberg table on https, pinned to its current version */
   private[catalog] def openTableFile(loc: RemoteLocation): RemoteFile = openRemote(

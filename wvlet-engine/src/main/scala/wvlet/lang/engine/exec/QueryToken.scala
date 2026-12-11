@@ -121,6 +121,25 @@ object QueryToken:
       try body
       finally ambient.set(prev)
 
+  // Whether the current thread works for its query only while a library calls back on it
+  private val lent = ThreadLocal[java.lang.Boolean]()
+
+  /**
+    * Run `body` for query `t` on a thread of no query, such as a library's prefetch thread: a
+    * cancel of `t` stops the remote reads of `body`, while an interrupt of the thread, which the
+    * library sends when another of its reads fails, fails only `body` and doesn't cancel `t`
+    */
+  def lending[A](t: QueryToken)(body: => A): A =
+    if t == null || ambient.get() != null then
+      body
+    else
+      lent.set(true)
+      try withCurrent(t)(body)
+      finally lent.remove()
+
+  /** Whether the current thread runs [[lending]] */
+  private[exec] def isLent: Boolean = lent.get() != null
+
   /** `task`, run as part of the query of the thread calling this */
   private[exec] def inherit[A](task: () => A): () => A =
     val t = ambient.get()
@@ -152,7 +171,7 @@ object QueryToken:
       catch
         case e: InterruptedException =>
           val t = ambient.get()
-          if t == null then
+          if t == null || isLent then
             throw e
           t.cancel()
           if !t.isClosing then

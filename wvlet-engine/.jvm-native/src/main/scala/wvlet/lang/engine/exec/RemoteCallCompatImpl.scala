@@ -78,6 +78,10 @@ trait RemoteCallCompatImpl extends RemoteCallCompat:
     catch
       case e: ExecutionException if e.getCause != null =>
         throw e.getCause
+      case e: InterruptedException if QueryToken.isLent =>
+        // A library stops its other reads: its query goes on
+        TaskRunner.restoreInterrupt()
+        throw java.io.InterruptedIOException("The read was interrupted")
       case e: InterruptedException =>
         // Not in a query (e.g. reading a schema while a session starts)
         TaskRunner.restoreInterrupt()
@@ -89,8 +93,60 @@ trait RemoteCallCompatImpl extends RemoteCallCompat:
         catch
           case NonFatal(_) =>
             ()
+    end try
 
   end run
+
+  def inParallel[A, B](items: IndexedSeq[A], parallelism: Int)(f: A => B): IndexedSeq[B] =
+    if items.size <= 1 || parallelism <= 1 then
+      items.map(f)
+    else
+      QueryToken.check()
+      val next    = java.util.concurrent.atomic.AtomicInteger(0)
+      val results = new Array[Any](items.size)
+      val workers = (0 until math.min(parallelism, items.size)).map { _ =>
+        threads.submit(
+          new Callable[Unit]:
+            private val work = QueryToken.inherit { () =>
+              var i = next.getAndIncrement()
+              try
+                while i < items.size do
+                  results(i) = f(items(i))
+                  i = next.getAndIncrement()
+              catch
+                case e: Throwable =>
+                  // The other workers take no more items
+                  next.set(items.size)
+                  throw e
+            }
+            def call(): Unit = work()
+        )
+      }
+      try
+        workers.foreach { w =>
+          var done = false
+          while !done do
+            try
+              QueryToken.awaiting(() => w.get(PollMillis, TimeUnit.MILLISECONDS))
+              done = true
+            catch
+              case _: TimeoutException =>
+                QueryToken.check()
+        }
+        results.toIndexedSeq.asInstanceOf[IndexedSeq[B]]
+      catch
+        case e: ExecutionException if e.getCause != null =>
+          throw e.getCause
+        case e: InterruptedException =>
+          TaskRunner.restoreInterrupt()
+          throw StatusCode.QUERY_CANCELLED.newException("The query was cancelled")
+      finally
+        // The first error stops the others' next items. They aren't interrupted, which would cancel
+        // their query: a request in flight ends with the query
+        next.set(items.size)
+      end try
+
+  end inParallel
 
   def pause(millis: Long): Unit = Thread.sleep(millis)
 

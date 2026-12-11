@@ -1,0 +1,348 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.engine.catalog
+
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
+import wvlet.lang.compiler.*
+import wvlet.lang.compiler.remote.RemoteAccess
+import wvlet.lang.compiler.remote.RemoteAccessPolicy
+import wvlet.lang.engine.EngineTPCHBench
+import wvlet.lang.engine.RangeServer
+import wvlet.lang.engine.WvletEngine
+import wvlet.lang.engine.exec.QueryToken
+import wvlet.uni.cloud.parquet.Parquet
+import wvlet.uni.cloud.parquet.ParquetDatasetWriteOptions
+import wvlet.uni.cloud.parquet.ParquetTableFormat
+import wvlet.uni.cloud.parquet.ParquetWriteOptions
+import wvlet.uni.test.UniTest
+
+import java.nio.charset.StandardCharsets
+import java.nio.file.Files
+import java.nio.file.Path
+import java.sql.DriverManager
+import scala.jdk.CollectionConverters.*
+
+/**
+  * Globs on S3 and Iceberg tables on https and S3 read by the row groups of their files
+  * (`remote_file_scans`), from an in-process server
+  */
+class RemoteDatasetScanTest extends UniTest:
+  private val dir    = Files.createTempDirectory("wvlet-remote-scans")
+  private val server = RangeServer()
+  private val s3     = S3Settings
+    .default
+    .withEndpoint(server.url)
+    .withRegion("us-east-1")
+    .withPathStyle(true)
+    .withAnonymous(true)
+
+  private val compiler = Compiler(
+    CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(dir.toString))
+  )
+
+  override def afterAll: Unit = server.close()
+
+  private def duckdb(sql: String): Unit =
+    val c = DriverManager.getConnection("jdbc:duckdb:")
+    try c.createStatement().execute(sql)
+    finally c.close()
+
+  // 10 row groups of 10,240 rows
+  private def parquet(name: String, rows: Int, shift: Int): Path =
+    val p = dir.resolve(name)
+    duckdb(
+      s"""copy (select i + ${shift} as id, (i * 7919) % 100 as g, 'name' || (i % 1000) as s
+         |  from range(${rows}) t(i)) to '${p}' (format parquet, row_group_size 10240)"""
+        .stripMargin
+    )
+    p
+
+  private val a      = parquet("a.parquet", 100000, 0)
+  private val b      = parquet("b.parquet", 100000, 1000000)
+  private val aBytes = Files.readAllBytes(a)
+  private val bBytes = Files.readAllBytes(b)
+
+  /**
+    * The rows of `a` as an Iceberg table at `name`: one data file of several row groups, or files
+    * in `buckets` buckets of id
+    */
+  private def table(name: String, buckets: Option[Int] = None): Path =
+    val root    = dir.resolve(name)
+    val catalog = EngineCatalog()
+    catalog.registerParquet("a", a.toString)
+    val source  = catalog.lookup("a", "a").get
+    val schema  = source.schema
+    val pschema = DataFileWriter.parquetSchemaOf(schema)
+    val base    = ParquetDatasetWriteOptions
+      .default
+      .withTableFormat(ParquetTableFormat.Iceberg)
+      .withWriteOptions(ParquetWriteOptions.default.withRowGroupSize(128 * 1024))
+    val writer = Parquet.newDatasetBatchWriter(
+      root.toString,
+      pschema,
+      buckets.fold(base)(n => base.withBucketBy("id", n))
+    )
+    try
+      source
+        .scan(ScanSpec())
+        .foreach { b =>
+          if b.size > 0 then
+            writer.write(DataFileWriter.columnBatchOf(pschema, schema, b))
+        }
+      writer.close()
+    catch
+      case e: Throwable =>
+        writer.abort()
+        throw e
+    root
+
+  private val single   = table("single")
+  private val bucketed = table("bucketed", Some(4))
+
+  // The files under `root`, by their names relative to it
+  private def files(root: Path): Seq[(String, Array[Byte])] =
+    Files
+      .walk(root)
+      .iterator()
+      .asScala
+      .filter(Files.isRegularFile(_))
+      .map(p => root.relativize(p).toString.replace('\\', '/') -> Files.readAllBytes(p))
+      .toSeq
+
+  private def latestVersion(root: Path): String =
+    files(root)
+      .map(_._1)
+      .collect { case s"metadata/v${n}.metadata.json" =>
+        n.toInt
+      }
+      .max
+      .toString
+
+  // A table on https at /w/<name> and on S3 at s3://bucket/<name>
+  private def serve(name: String, root: Path): Unit =
+    files(root).foreach { (n, bytes) =>
+      val etag = Some(s"\"${java.util.Arrays.hashCode(bytes)}\"")
+      server.put(s"/w/${name}/${n}", bytes, etag)
+      server.put(s"/bucket/${name}/${n.replace("=", "%3D")}", bytes, etag)
+    }
+    val hint = latestVersion(root).getBytes(StandardCharsets.UTF_8)
+    server.put(s"/w/${name}/metadata/version-hint.text", hint, None)
+    server.put(s"/bucket/${name}/metadata/version-hint.text", hint, None)
+
+  private def fresh(): Unit =
+    server.reset()
+    server.objects.clear()
+    RemoteFiles.clear()
+    server.put("/bucket/g/a.parquet", aBytes, Some("\"a1\""))
+    server.put("/bucket/g/b.parquet", bBytes, Some("\"b1\""))
+    serve("single", single)
+    serve("bucketed", bucketed)
+
+  private def run(q: String, engine: WvletEngine = WvletEngine(s3 = s3)): Seq[Seq[Any]] =
+    val unit           = CompilationUnit.fromWvletString(q)
+    val r              = compiler.compileSingleUnit(unit)
+    given ctx: Context = r.context
+    val query          = EngineTPCHBench
+      .queryOf(unit)
+      .getOrElse(throw r.failureReport.values.headOption.getOrElse(Exception("No query")))
+    engine.execute(query).rows.map(_.toSeq).toSeq
+
+  private def fails(code: StatusCode)(body: => Any): String =
+    val e = intercept[WvletLangException](body)
+    if e.statusCode != code then
+      fail(s"Expected ${code}, but got ${e.statusCode}: ${e.getMessage}")
+    e.getMessage
+
+  // The source that one query reads `path` through
+  private def queryOf(path: String, fileScans: Boolean = true): ParquetSource = ParquetSource(
+    "t",
+    path,
+    s3 = s3
+  ).forQuery(cacheFooters = true, fileScans)
+
+  private val glob      = "s3://bucket/g/*.parquet"
+  private def webTable  = s"${server.url}/w/single"
+  private val tables    = Seq(() => webTable, () => "s3://bucket/single")
+  private val sumOfA    = (0L until 100000L).sum
+  private val aggregate = "agg _.count as c, id.sum as t, s.max as m"
+
+  test("should read a glob on S3 by the row groups of its files") {
+    fresh()
+    val s = queryOf(glob).scanSplits(ScanSpec(Some(Seq("id"))))
+    s.map(_.parts.size) shouldBe Some(20)
+    s.foreach(_.close())
+    run(s"from '${glob}' ${aggregate}") shouldBe
+      Seq(Seq(200000L, sumOfA + (1000000L until 1100000L).sum, "name999"))
+    run(s"from '${glob}' where id between 1050000 and 1050009 select id order by id") shouldBe
+      (1050000L to 1050009L).map(Seq(_))
+  }
+
+  test("should read a glob as one stream with remote_file_scans off") {
+    fresh()
+    queryOf(glob, fileScans = false).scanSplits(ScanSpec(Some(Seq("id")))) shouldBe None
+    queryOf("s3://bucket/single", fileScans = false).scanSplits(ScanSpec(Some(Seq("id")))) shouldBe
+      None
+  }
+
+  test("should read an Iceberg table of one file by its row groups") {
+    fresh()
+    tables.foreach { t =>
+      val s = queryOf(t()).scanSplits(ScanSpec(Some(Seq("id"))))
+      s.exists(_.parts.size > 1) shouldBe true
+      s.foreach(_.close())
+      run(s"from '${t()}' ${aggregate}") shouldBe Seq(Seq(100000L, sumOfA, "name999"))
+      run(s"from '${t()}' where id between 70000 and 70004 select id, s order by id") shouldBe
+        (70000L to 70004L).map(i => Seq(i, s"name${i % 1000}"))
+    }
+  }
+
+  test("should read the footers of a glob once, and none in a repeated query") {
+    fresh()
+    // A read of a file's last bytes opens its footer
+    def footerReads = server
+      .requests
+      .asScala
+      .count(r =>
+        r.method == "GET" && r.headers.get("range").exists(_.endsWith(s"-${aBytes.length - 1}"))
+      )
+    run(s"from '${glob}' agg id.sum as t")
+    footerReads shouldBe 1
+    server.requests.clear()
+    run(s"from '${glob}' agg id.sum as t")
+    footerReads shouldBe 0
+    // The listing gave each file's version: no HEAD
+    server.count("HEAD") shouldBe 0
+  }
+
+  test("should fail a query whose file of a glob is replaced after the listing") {
+    fresh()
+    // Once the listing is answered
+    server.beforeGet =
+      n =>
+        if n == 2 then
+          server.put("/bucket/g/b.parquet", bBytes, Some("\"b2\""))
+    fails(StatusCode.QUERY_EXECUTION_FAILURE)(run(s"from '${glob}' agg id.sum as t")) shouldContain
+      "changed"
+  }
+
+  test("should fail a query whose file of a glob changes while it is read") {
+    fresh()
+    server.beforeGet =
+      n =>
+        if n == 6 then
+          server.put("/bucket/g/a.parquet", aBytes, Some("\"a2\""))
+          server.put("/bucket/g/b.parquet", bBytes, Some("\"b2\""))
+    fails(StatusCode.QUERY_EXECUTION_FAILURE)(
+      run(s"from '${glob}' select id, s order by id limit 3")
+    ) shouldContain "changed"
+  }
+
+  test("should fail a query whose data file is not the one the manifests name") {
+    tables.foreach { t =>
+      fresh()
+      val (name, bytes) = files(single).find(_._1.endsWith(".parquet")).get
+      // Another version, of another size, under the name the manifest gives
+      val other = bytes ++ Array[Byte](0)
+      server.put(s"/w/single/${name}", other, Some("\"x\""))
+      server.put(s"/bucket/single/${name.replace("=", "%3D")}", other, Some("\"x\""))
+      fails(StatusCode.QUERY_EXECUTION_FAILURE)(run(s"from '${t()}' agg id.sum as t")) shouldContain
+        "changed"
+    }
+  }
+
+  // Run `q` as part of a query that the test cancels by its token, not by an interrupt
+  private def cancelledByToken(q: String): Unit =
+    @volatile
+    var token: QueryToken = null
+    @volatile
+    var error = Option.empty[Throwable]
+    val t     =
+      new Thread:
+        override def run(): Unit =
+          try
+            QueryToken.asQuery { tk =>
+              token = tk
+              RemoteDatasetScanTest.this.run(q)
+            }
+          catch
+            case e: Throwable =>
+              error = Some(e)
+    t.setDaemon(true)
+    t.start()
+    while !server.stalled && t.isAlive do
+      Thread.sleep(5)
+    Thread.sleep(100)
+    val start = System.nanoTime()
+    token.cancel()
+    t.join(5000)
+    val alive = t.isAlive
+    server.stalled = false
+    alive shouldBe false
+    (System.nanoTime() - start) / 1000000 < 2000 shouldBe true
+    error.collect { case e: WvletLangException =>
+      e.statusCode
+    } shouldBe Some(StatusCode.QUERY_CANCELLED)
+
+  end cancelledByToken
+
+  test("should stop footer reads on uni's threads when the query is cancelled") {
+    fresh()
+    (1 to 4).foreach(i => server.put(s"/bucket/g/c${i}.parquet", aBytes, Some(s"\"c${i}\"")))
+    // The listing is answered; the footers that uni reads in parallel wait
+    server.beforeGet =
+      n =>
+        if n > 1 then
+          server.stalled = true
+    cancelledByToken(s"from '${glob}' agg _.count as c")
+  }
+
+  test("should stop a stalled manifest read when the query is cancelled") {
+    fresh()
+    server.beforeGet =
+      _ =>
+        if server.requests.asScala.exists(_.path.contains("snap-")) then
+          server.stalled = true
+    cancelledByToken("from 's3://bucket/bucketed' agg _.count as c")
+  }
+
+  test("should give every row-group part of a bucketed remote table its file's bucket") {
+    fresh()
+    Seq(s"${server.url}/w/bucketed", "s3://bucket/bucketed").foreach { t =>
+      val source = queryOf(t)
+      source.bucketCount("id") shouldBe Some(4)
+      val s = source.bucketSplits(ScanSpec(Some(Seq("id"))), "id").get
+      s.buckets.size shouldBe s.parts.size
+      s.buckets.toSet shouldBe Set(0, 1, 2, 3)
+      s.close()
+      run(
+        s"from '${t}' as l join '${t}' as r on l.id = r.id where l.id < 1000 agg _.count as c"
+      ) shouldBe Seq(Seq(1000L))
+    }
+  }
+
+  test("should check every data file of a table against the policy") {
+    fresh()
+    val prev = RemoteAccess.policy
+    RemoteAccess.setProcessPolicy(RemoteAccessPolicy.allowPrefixes(Seq("s3://bucket/")))
+    try
+      val table = RemoteTable("s3://bucket/single", s3, fileScans = true)
+      server.requests.clear()
+      fails(StatusCode.PERMISSION_DENIED)(table.file("s3://other/x.parquet"))
+      server.requests.size shouldBe 0
+    finally
+      RemoteAccess.setProcessPolicy(prev)
+  }
+
+end RemoteDatasetScanTest

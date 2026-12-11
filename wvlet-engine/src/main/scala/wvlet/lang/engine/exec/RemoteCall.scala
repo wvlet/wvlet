@@ -28,6 +28,12 @@ trait RemoteCallCompat:
     */
   def run[A](body: => A): A
 
+  /**
+    * `items.map(f)`, with up to `parallelism` calls at a time, each as part of the current thread's
+    * query. The first error stops the rest and is thrown; a cancel of the query stops waiting
+    */
+  def inParallel[A, B](items: IndexedSeq[A], parallelism: Int)(f: A => B): IndexedSeq[B]
+
   /** Wait before a retry, where the platform can */
   def pause(millis: Long): Unit
 
