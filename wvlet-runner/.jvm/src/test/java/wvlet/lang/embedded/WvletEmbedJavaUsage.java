@@ -17,7 +17,7 @@ package wvlet.lang.embedded;
 public class WvletEmbedJavaUsage {
   public static long countRegions(String dataDir) {
     try (WvletEmbed engine = WvletEmbed.open(dataDir)) {
-      engine.registerTable("region", "region.parquet");
+      engine.query("model region = { from 'region.parquet' }");
       WvletEmbedResult result = engine.query("from region agg _.count as n");
       for (int i = 0; i < result.columnCount(); i++) {
         System.out.println(result.columnName(i) + ": " + result.columnType(i));

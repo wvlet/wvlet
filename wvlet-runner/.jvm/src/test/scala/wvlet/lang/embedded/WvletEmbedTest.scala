@@ -74,10 +74,9 @@ class WvletEmbedTest extends UniTest:
     }
   }
 
-  test("should type registered tables at compile time") {
+  test("should type models over Parquet files at compile time") {
     withEngine { engine =>
-      engine.registerTable("nation", s"${tpchData}/nation.parquet")
-      engine.tableNames shouldContain "nation"
+      engine.query(s"model nation = { from '${tpchData}/nation.parquet' }").rowCount shouldBe 0
       val r = engine.query("from nation where n_regionkey = 0 select n_name order by n_name")
       r.rows.map(_.head) shouldBe
         IndexedSeq("ALGERIA", "ETHIOPIA", "KENYA", "MOROCCO", "MOZAMBIQUE")
@@ -90,10 +89,59 @@ class WvletEmbedTest extends UniTest:
 
   test("should resolve relative paths against the base folder") {
     Using.resource(WvletEmbed.open(tpchData)) { engine =>
-      engine.registerTable("region", "region.parquet")
+      engine.query("model region = { from 'region.parquet' }")
       engine.query("from region agg _.count as n").rows shouldBe IndexedSeq(IndexedSeq(5L))
       engine.query("from 'nation.parquet' agg _.count as n").rows shouldBe
         IndexedSeq(IndexedSeq(25L))
+    }
+  }
+
+  test("should replace a definition by a later one of the same name") {
+    withEngine { engine =>
+      engine.query("model m = { from [[1], [2]] as t(x) }")
+      engine.query("from m agg _.count as n").rows shouldBe IndexedSeq(IndexedSeq(2L))
+      engine.query("model m = { from [[1], [2], [3]] as t(x) }")
+      engine.query("from m agg _.count as n").rows shouldBe IndexedSeq(IndexedSeq(3L))
+      // Within the call that redefines it, too
+      engine.query("model m = { from [[1]] as t(x) }\nfrom m agg _.count as n").rows shouldBe
+        IndexedSeq(IndexedSeq(1L))
+    }
+  }
+
+  test("should keep no definitions of a failed call") {
+    withEngine { engine =>
+      engine.query("model m = { from [[1], [2]] as t(x) }")
+      intercept[WvletLangException] {
+        engine.query(
+          "model m = { from [[1]] as t(x) }\nmodel other = { select 1 as a }\nfrom [[1]] as t(a)\ntest _.rows should be [[2]]"
+        )
+      }.statusCode shouldBe StatusCode.TEST_FAILED
+      engine.query("from m agg _.count as n").rows shouldBe IndexedSeq(IndexedSeq(2L))
+      intercept[WvletLangException] {
+        engine.query("from other")
+      }
+    }
+  }
+
+  test("should fail only the queries that use a broken definition") {
+    withEngine { engine =>
+      engine.query("model broken = { from no_such_table }")
+      engine.query("select 1 as a").rows shouldBe IndexedSeq(IndexedSeq(1L))
+      intercept[WvletLangException] {
+        engine.query("from broken")
+      }
+    }
+  }
+
+  test("should not share definitions between engines") {
+    withEngine { e1 =>
+      withEngine { e2 =>
+        e1.query("model m = { select 1 as a }")
+        e1.query("from m").rows shouldBe IndexedSeq(IndexedSeq(1L))
+        intercept[WvletLangException] {
+          e2.query("from m")
+        }
+      }
     }
   }
 
@@ -126,15 +174,8 @@ class WvletEmbedTest extends UniTest:
     }
   }
 
-  test("should reject an unsupported file, a registered name, and calls after close") {
+  test("should reject calls after close") {
     val engine = WvletEmbed.open()
-    intercept[WvletLangException] {
-      engine.registerTable("t", "data.xlsx")
-    }.statusCode shouldBe StatusCode.INVALID_ARGUMENT
-    engine.registerTable("nation", s"${tpchData}/nation.parquet")
-    intercept[WvletLangException] {
-      engine.registerTable("nation", s"${tpchData}/region.parquet")
-    }.statusCode shouldBe StatusCode.INVALID_ARGUMENT
     engine.close()
     intercept[WvletLangException] {
       engine.query("from [[1]] as t(a)")
@@ -190,7 +231,9 @@ class WvletEmbedTest extends UniTest:
 
   test("should return the same rows as DuckDB for TPC-H queries") {
     withEngine { engine =>
-      tpchTables.foreach(t => engine.registerTable(t, s"${tpchData}/${t}.parquet"))
+      engine.query(
+        tpchTables.map(t => s"model ${t} = { from '${tpchData}/${t}.parquet' }").mkString("\n")
+      )
       Seq("q1", "q3", "q5", "q6", "q10", "q12", "q14", "q18").foreach { q =>
         val query    = SourceIO.readAsString(s"spec/tpch/${q}.wv")
         val actual   = engine.query(query).rows.map(_.map(normalize))

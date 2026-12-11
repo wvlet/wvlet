@@ -65,8 +65,7 @@ Run queries in-process on the JVM, with no server or database:
 import wvlet.lang.embedded.WvletEmbed
 
 val engine = WvletEmbed.open()
-engine.registerTable("orders", "data/orders.parquet")
-val result = engine.query("from orders group by o_orderstatus agg _.count as n")
+val result = engine.query("from 'data/orders.parquet' group by o_orderstatus agg _.count as n")
 println(result.toJson)
 engine.close()
 ```
@@ -82,8 +81,7 @@ Run queries in-process from any language with a C foreign function interface, th
 
 ```c
 int64_t engine = wvlet_engine_open("{\"baseDir\":\"data\"}");
-wvlet_free_string(wvlet_engine_register_table(engine, "orders", "orders.parquet"));
-char *json = wvlet_engine_query_json(engine, "from orders group by o_orderstatus agg _.count as n");
+char *json = wvlet_engine_query_json(engine, "from 'orders.parquet' group by o_orderstatus agg _.count as n");
 // {"success":true,"result":{"columns":[...],"rows":[...]}}
 wvlet_free_string(json);
 wvlet_engine_close(engine);

@@ -29,8 +29,6 @@ object WvcEngineLib extends LogSupport:
   private val engines    = ConcurrentHashMap[Long, WvletEmbed]()
   private val nextHandle = AtomicLong(1)
 
-  private val okJson = """{"success":true}"""
-
   private def engineOf(handle: Long): WvletEmbed = Option(engines.get(handle)).getOrElse(
     throw StatusCode.INVALID_ARGUMENT.newException(s"Unknown or closed wvlet engine: ${handle}")
   )
@@ -73,13 +71,6 @@ object WvcEngineLib extends LogSupport:
       case e: Throwable =>
         WvcLib.warnError(e)
         0L
-
-  /** Register a table from a file or folder. Returns `{"success":true}` or an error JSON */
-  @exported("wvlet_internal_engine_register_table")
-  def engineRegisterTable(handle: Long, name: CString, path: CString): CString = respond {
-    engineOf(handle).registerTable(fromCString(name), fromCString(path))
-    okJson
-  }
 
   /**
     * Run Wvlet statements and return `{"success":true,"result":{"columns":[...],"rows":[...]}}`, or

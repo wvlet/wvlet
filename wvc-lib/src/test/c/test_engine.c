@@ -34,8 +34,9 @@ int main(void) {
   int64_t engine = wvlet_engine_open("{\"baseDir\":\"../spec/tpch/data\"}");
   expect(engine > 0, "open an engine", NULL);
 
-  char *r = wvlet_engine_register_table(engine, "nation", "nation.parquet");
-  expect(contains(r, "\"success\":true"), "register a Parquet table", r);
+  char *r = wvlet_engine_query_json(
+      engine, "model nation = { from 'nation.parquet' }");
+  expect(contains(r, "\"success\":true"), "define a model over a Parquet file", r);
   wvlet_free_string(r);
 
   r = wvlet_engine_query_json(
@@ -43,7 +44,7 @@ int main(void) {
   expect(contains(r, "\"success\":true") &&
              contains(r, "{\"name\":\"n\",\"type\":\"long\"}") &&
              contains(r, "[[5]]"),
-         "query a registered table", r);
+         "query the model in a later call", r);
   wvlet_free_string(r);
 
   // UTF-8 in both directions

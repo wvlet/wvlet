@@ -21,14 +21,13 @@ The library is written to `target/out/native0.5/scala-<version>/wvc-lib/` as `li
 | Function | Returns |
 | --- | --- |
 | `wvlet_engine_open(config_json)` | An engine handle (> 0), or 0 for an invalid config. `config_json` is `{"baseDir":"data"}` or `NULL`. |
-| `wvlet_engine_register_table(engine, name, path)` | A JSON response. Reads Parquet, Iceberg, JSON Lines, or CSV / TSV from a file or folder. |
-| `wvlet_engine_query_json(engine, query)` | A JSON response with the rows of the last query. |
+| `wvlet_engine_query_json(engine, query)` | Runs Wvlet statements and returns a JSON response with the rows of the last query. |
 | `wvlet_engine_close(engine)` | 0, or -1 for an unknown or closed handle. |
 | `wvlet_free_string(str)` | Releases a string that the library returned. |
 
 - Strings are NUL-terminated UTF-8. Free every returned string with `wvlet_free_string`.
-- Relative paths, in `register_table` and in queries (`from 'orders.parquet'`), resolve against `baseDir`.
-- Statements run in order, so `save to` and `create table` results stay visible to later queries on the same engine.
+- Manage data with Wvlet statements, not API calls. A query reads files directly (`from 'orders.parquet'`; see [What it supports](../engines/wvlet-engine.md#what-it-supports) for the formats). Relative paths resolve against `baseDir`.
+- An engine is one session, like a REPL. Definitions such as `model nation = { from 'nation.parquet' }`, tables written by `save to` or `create table`, and the database chosen by `use` stay visible to later calls. A later definition of the same name replaces the earlier one, and a call that fails keeps none of its definitions. Open another engine for a separate session.
 - Any thread can call the API. Calls on one engine run one at a time; open one engine per thread to run queries in parallel.
 
 A response is a JSON object with a `success` field:
@@ -48,7 +47,7 @@ A response is a JSON object with a `success` field:
 
 int main(void) {
   int64_t engine = wvlet_engine_open("{\"baseDir\":\"data\"}");
-  char *r = wvlet_engine_register_table(engine, "nation", "nation.parquet");
+  char *r = wvlet_engine_query_json(engine, "model nation = { from 'nation.parquet' }");
   wvlet_free_string(r);
 
   char *json = wvlet_engine_query_json(
@@ -79,8 +78,7 @@ std::string take(char *s) {
 
 int main() {
   int64_t engine = wvlet_engine_open(R"({"baseDir":"data"})");
-  take(wvlet_engine_register_table(engine, "nation", "nation.parquet"));
-  std::string json = take(wvlet_engine_query_json(engine, "from nation | agg _.count as n"));
+  std::string json = take(wvlet_engine_query_json(engine, "from 'nation.parquet' | agg _.count as n"));
   wvlet_engine_close(engine);
   return 0;
 }
@@ -96,7 +94,6 @@ use std::os::raw::{c_char, c_int};
 
 extern "C" {
     fn wvlet_engine_open(config_json: *const c_char) -> i64;
-    fn wvlet_engine_register_table(engine: i64, name: *const c_char, path: *const c_char) -> *mut c_char;
     fn wvlet_engine_query_json(engine: i64, query: *const c_char) -> *mut c_char;
     fn wvlet_engine_close(engine: i64) -> c_int;
     fn wvlet_free_string(s: *mut c_char);
@@ -111,9 +108,7 @@ fn take(s: *mut c_char) -> String {
 fn main() {
     let config = CString::new(r#"{"baseDir":"data"}"#).unwrap();
     let engine = unsafe { wvlet_engine_open(config.as_ptr()) };
-    let (name, path) = (CString::new("nation").unwrap(), CString::new("nation.parquet").unwrap());
-    take(unsafe { wvlet_engine_register_table(engine, name.as_ptr(), path.as_ptr()) });
-    let query = CString::new("from nation | agg _.count as n").unwrap();
+    let query = CString::new("from 'nation.parquet' | agg _.count as n").unwrap();
     println!("{}", take(unsafe { wvlet_engine_query_json(engine, query.as_ptr()) }));
     unsafe { wvlet_engine_close(engine) };
 }

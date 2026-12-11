@@ -25,7 +25,7 @@ import wvlet.lang.embedded.WvletEmbed
 
 val engine = WvletEmbed.open("data") // relative paths resolve against data/
 try
-  engine.registerTable("orders", "orders.parquet")
+  engine.query("model orders = { from 'orders.parquet' }")
   val result = engine.query("""
     from orders
     group by o_orderstatus
@@ -47,8 +47,7 @@ import wvlet.lang.embedded.WvletEmbed;
 import wvlet.lang.embedded.WvletEmbedResult;
 
 try (WvletEmbed engine = WvletEmbed.open("data")) {
-  engine.registerTable("region", "region.parquet");
-  WvletEmbedResult result = engine.query("from region agg _.count as n");
+  WvletEmbedResult result = engine.query("from 'region.parquet' agg _.count as n");
   for (int i = 0; i < result.columnCount(); i++) {
     System.out.println(result.columnName(i) + ": " + result.columnType(i));
   }
@@ -56,12 +55,14 @@ try (WvletEmbed engine = WvletEmbed.open("data")) {
 }
 ```
 
-## Tables
+## Data and definitions
 
-- `registerTable(name, path)` registers a file or folder by name: Parquet (a file, a glob such as `sales/*.parquet`, or a folder of files, Hive-partitioned or not), an Iceberg table (its folder or `metadata.json`), JSON Lines, or CSV / TSV, optionally gzip-compressed. Each name can be registered once per engine.
-- Parquet tables are typed when a query compiles, so an unknown column fails before anything runs.
-- A query can also read a file without registering it: `from 'data/orders.parquet'`.
-- `save to <table>` and `create table` keep tables in the engine for later queries; `tableNames` lists every table.
+Manage data with Wvlet statements; the API only opens, queries, and closes an engine.
+
+- A query reads files directly: `from 'data/orders.parquet'`. See [What it supports](../engines/wvlet-engine.md#what-it-supports) for the formats. Parquet files are typed when a query compiles, so an unknown column fails before anything runs.
+- An engine is one session, like a REPL. A definition such as `model orders = { from 'orders.parquet' }` stays visible to later `query` calls, and so do `type`, `val`, and `def`. A later definition of the same name replaces the earlier one, and a call that fails keeps none of its definitions.
+- `save to <table>`, `create table`, and `import database` keep data in the engine for later queries, and `use <db>` sets its current database; `tableNames` lists the saved tables.
+- Engines don't share definitions. Open another engine for a separate session.
 
 ## Queries and results
 

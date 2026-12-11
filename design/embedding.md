@@ -5,9 +5,11 @@ This page owns the public API for running Wvlet queries in an application's proc
 ## API
 
 - `wvlet.lang.embedded.WvletEmbed` (`wvlet-runner`, shared code, so it builds for JVM, Scala.js, and Scala Native) is the one entry point. It wraps a `WvletEngineSession` and a `PlanExecutor` on that session, the same path a `wvlet` connector without a host takes in the CLI.
-- Its compiler uses the session's compile-time catalog as the default catalog, so registered Parquet tables are typed at compile time on every platform. `PlanExecutor`'s `initialEngineSessions` makes the executor run on that same session.
+- Its compiler uses the session's compile-time catalog as the default catalog, so saved tables are typed at compile time on every platform. `PlanExecutor`'s `initialEngineSessions` makes the executor run on that same session.
 - Queries return every row (`rowLimit = Int.MaxValue`), not the CLI's 40-row display limit.
 - `query` throws `WvletLangException` for a compile error, a failed statement, and a failed `test`; errors nested in `PlanResult` and `QueryResultList` are found by walking the results in statement order.
+- Data is managed with Wvlet statements (`from '<file>'`, `model`, `save to`, `create table`, `import database`, `use`); the API is only `open`, `query`, and `close`, in every binding. Add statements, not API calls, for new data operations.
+- An engine is one session, like a REPL. It keeps each definition (`model`, `type`, `table`, `val`, `def`, `import`) of a successful call as a unit of its own, keyed by kind and name, and releases the call's unit, so earlier queries and `save to` don't run or compile again. A call releases the units it redefines before compiling, so name lookup, which picks the oldest unit, is unchanged. A failed call restores them and keeps none of its definitions. Only the call's own compile errors fail it (`reportErrorsInContextUnit`), so a broken earlier definition fails only the queries that use it.
 - Calls on one engine are serialized. User docs: [`website/docs/bindings/jvm.md`](../website/docs/bindings/jvm.md).
 
 ## Result contract
@@ -20,7 +22,7 @@ This page owns the public API for running Wvlet queries in an application's proc
 
 - `libwvlet` (`wvc-lib`) exports the run API declared in `wvc-lib/src/main/resources/scala-native/wvlet.h`. `wvlet_lib.c` defines the public symbols, starts the runtime, and forwards to `WvcEngineLib`'s `@exported` functions. User docs: [`website/docs/bindings/c.md`](../website/docs/bindings/c.md).
 - Engines are positive `int64` handles into a registry in `WvcEngineLib`, so the GC keeps an engine reachable until the host closes it. An unknown or closed handle is an error response, never a crash.
-- Every string response of the run API (`wvlet_engine_*`) is a JSON object with `success`: `{"success":true,"result":<toJson>}`, `{"success":true}`, or `{"success":false,"error":<CompileError>}`, the error shape `wvlet_compile_query_json` returns. Add new results as fields beside `success`, not as C structs.
+- Every string response of the run API (`wvlet_engine_*`) is a JSON object with `success`: `{"success":true,"result":<toJson>}` or `{"success":false,"error":<CompileError>}`, the error shape `wvlet_compile_query_json` returns. Add new results as fields beside `success`, not as C structs.
 - Returned strings are `malloc`-ed UTF-8 (`WvcLib.toCString`) and released with `wvlet_free_string`.
 - Any host thread may call the API: Scala Native attaches foreign threads to `@exported` calls. Calls on one engine are serialized by `WvletEmbed`.
 
