@@ -1,7 +1,14 @@
 
 # Language Bindings
 
-Wvlet provides SDKs for various programming languages. The Python and TypeScript SDKs compile Wvlet queries to SQL from your language; the Java / Scala API runs queries in your application on Wvlet's embedded engine.
+Wvlet provides SDKs for various programming languages. Some run queries in your application on Wvlet's embedded [engine](../engines/wvlet-engine.md); others compile Wvlet queries to SQL for another engine.
+
+| Language | Run queries in-process | Compile to SQL |
+| --- | --- | --- |
+| [Java / Scala](jvm.md) | ✅ | ✅ |
+| [C / C++ / Rust](c.md) (and other languages with a C FFI) | ✅ preview | ✅ |
+| [Python](python.md) | planned | ✅ |
+| [TypeScript / JavaScript](typescript.md) | planned | ✅ |
 
 ## Available SDKs
 
@@ -69,18 +76,29 @@ engine.close()
 - Works from Scala and Java (`AutoCloseable`, index-based result accessors)
 - Rows as JVM values or JSON
 
+### [C / C++ / Rust (embedded engine)](c.md)
+
+Run queries in-process from any language with a C foreign function interface, through `libwvlet`'s C API:
+
+```c
+int64_t engine = wvlet_engine_open("{\"baseDir\":\"data\"}");
+wvlet_free_string(wvlet_engine_register_table(engine, "orders", "orders.parquet"));
+char *json = wvlet_engine_query_json(engine, "from orders group by o_orderstatus agg _.count as n");
+// {"success":true,"result":{"columns":[...],"rows":[...]}}
+wvlet_free_string(json);
+wvlet_engine_close(engine);
+```
+
 ## Planned SDKs
 
-The following language bindings are planned for future releases:
-
-- **Ruby** - Ruby gem with native extensions
-- **Rust** - Cargo crate with native bindings
-- **Go** - Go module with CGO bindings
-- **C/C++** - Header-only library
+- **Python and TypeScript:** run queries in-process, on the same engine API.
+- **Rust:** a Cargo crate with a safe wrapper over the C API.
+- **Go:** a Go module over the C API with cgo.
+- **Ruby:** a gem with native extensions.
 
 ## Native Library
 
-All language SDKs use the same underlying native library (`libwvlet`) for consistent behavior and performance across languages. The native library is built using Scala Native and provides a C-compatible API.
+The Python SDK and the C API use the same native library (`libwvlet`), built with Scala Native. Its C API is declared in [`wvlet.h`](https://github.com/wvlet/wvlet/blob/main/wvc-lib/src/main/resources/scala-native/wvlet.h).
 
 ### Supported Platforms
 
@@ -97,7 +115,7 @@ All language SDKs use the same underlying native library (`libwvlet`) for consis
 We welcome contributions to add more language bindings! If you're interested in creating an SDK for your favorite language:
 
 1. Check the [Python SDK implementation](https://github.com/wvlet/wvlet/tree/main/sdks/python) as a reference
-2. Use the native library API defined in [WvcLib.scala](https://github.com/wvlet/wvlet/blob/main/wvc/src/main/scala/wvlet/lang/native/WvcLib.scala)
+2. Use the C API declared in [wvlet.h](https://github.com/wvlet/wvlet/blob/main/wvc-lib/src/main/resources/scala-native/wvlet.h)
 3. Follow the language's best practices for packaging and distribution
 4. Submit a pull request with your implementation
 

@@ -16,6 +16,14 @@ This page owns the public API for running Wvlet queries in an application's proc
 - `TableRows.positionalRows` carries rows by position when column names repeat, since its name-keyed maps keep only one value per name. The session fills it only then.
 - `WvletEmbedResult.toJson` is the document the C and SDK bindings return; change its shape only with a version bump of every binding.
 
+## C API
+
+- `libwvlet` (`wvc-lib`) exports `wvlet_engine_open`, `wvlet_engine_register_table`, `wvlet_engine_query_json`, `wvlet_engine_close`, and `wvlet_free_string`, declared in `wvc-lib/src/main/resources/scala-native/wvlet.h`. The public symbols are defined in `wvlet_lib.c`, which starts the runtime and forwards to `WvcEngineLib`'s `@exported` functions. User docs: [`website/docs/bindings/c.md`](../website/docs/bindings/c.md).
+- Engines are positive `int64` handles into a registry in `WvcEngineLib`, so the GC keeps an engine reachable until the host closes it. An unknown or closed handle is an error response, never a crash.
+- Every string response is a JSON object with `success`: `{"success":true,"result":<toJson>}`, `{"success":true}`, or `{"success":false,"error":<CompileError>}`, the error shape `wvlet_compile_query_json` returns. Add new results as fields beside `success`, not as C structs.
+- Returned strings are `malloc`-ed UTF-8 (`WvcLib.toCString`) and released with `wvlet_free_string`.
+- Any host thread may call the API: Scala Native attaches foreign threads to `@exported` calls. Calls on one engine are serialized by `WvletEmbed`.
+
 ## Editor sessions
 
 - `EditorSession` (`wvlet.lang.runner.editor`) runs an editor's text for the VS Code extension (`vscode-wvlet/scalajs`). It keeps the engine session between runs, but compiles fresh units and releases them after each one, so edited definitions take effect; a unit left in the compiler would hide them.
@@ -32,3 +40,4 @@ This page owns the public API for running Wvlet queries in an application's proc
 
 - `./sbt "runnerJVM/testOnly wvlet.lang.embedded.*"`: the API cases, the Java usage (`.jvm/src/test/java`, mirrored in the bindings page), and DuckDB conformance over spec/tpch queries on `spec/tpch/data`.
 - A change to shared runner code compiles on `runnerJS/compile` and `runnerNative/compile`.
+- C API: `make test` in `wvc-lib` (its `c-engine`, `c++-engine`, and `rust-engine` targets run queries on `spec/tpch/data`, non-ASCII text, and a call from a second thread), and `gh workflow run native.yml` on all platforms.
