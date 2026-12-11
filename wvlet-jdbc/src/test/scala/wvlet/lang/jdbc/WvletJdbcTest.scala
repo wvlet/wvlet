@@ -1,0 +1,230 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.jdbc
+
+import wvlet.uni.test.UniTest
+
+import java.nio.file.Files
+import java.nio.file.Path
+import java.sql.Connection
+import java.sql.DriverManager
+import java.sql.ResultSet
+import java.sql.SQLException
+import java.sql.Types
+import java.util.Properties
+import scala.collection.mutable
+import scala.util.Using
+
+/** The embedded JDBC driver through plain java.sql calls, as tools and Spark make them */
+class WvletJdbcTest extends UniTest:
+  private val data = Path.of("spec/tpch/data").toAbsolutePath.toString
+
+  // A folder with the TPC-H files and an init script defining models over them
+  private lazy val project: Path =
+    val dir = Files.createTempDirectory("wvlet-jdbc")
+    Seq("nation", "region").foreach(t =>
+      Files.copy(Path.of(data, s"${t}.parquet"), dir.resolve(s"${t}.parquet"))
+    )
+    Files.writeString(
+      dir.resolve("setup.wv"),
+      """model nation = { from 'nation.parquet' }
+        |model region = { from 'region.parquet' }
+        |from 'nation.parquet' select n_nationkey, n_name save to nation_table
+        |""".stripMargin
+    )
+    dir
+
+  private def withConnection[A](props: (String, String)*)(body: Connection => A): A =
+    val p = Properties()
+    props.foreach((k, v) => p.setProperty(k, v))
+    Using.resource(DriverManager.getConnection(s"jdbc:wvlet:${project}", p))(body)
+
+  private def rows(rs: ResultSet): Seq[Seq[Any]] =
+    val n   = rs.getMetaData.getColumnCount
+    val out = mutable.ArrayBuffer.empty[Seq[Any]]
+    while rs.next() do
+      out += (1 to n).map(i => rs.getObject(i))
+    rs.close()
+    out.toSeq
+
+  test("should open a connection through DriverManager") {
+    withConnection() { c =>
+      c.isClosed shouldBe false
+      c.getMetaData.getDatabaseProductName shouldBe "Wvlet"
+      c.getMetaData.getDriverName shouldBe "Wvlet JDBC Driver"
+    }
+  }
+
+  test("should run SQL and read typed values") {
+    withConnection("init" -> "setup.wv") { c =>
+      val rs = c
+        .createStatement()
+        .executeQuery("""select n_nationkey, n_name, cast(n_nationkey as decimal(10,2)) as d,
+            |  date '2024-01-02' as dt, timestamp '2024-01-02 03:04:05' as ts,
+            |  n_nationkey > 0 as positive
+            |from nation where n_nationkey = 1""".stripMargin)
+      val md = rs.getMetaData
+      md.getColumnCount shouldBe 6
+      md.getColumnType(1) shouldBe Types.INTEGER
+      md.getColumnType(2) shouldBe Types.VARCHAR
+      md.getColumnType(3) shouldBe Types.DECIMAL
+      md.getPrecision(3) shouldBe 10
+      md.getScale(3) shouldBe 2
+      md.getColumnType(4) shouldBe Types.DATE
+      md.getColumnType(5) shouldBe Types.TIMESTAMP
+      md.getColumnType(6) shouldBe Types.BOOLEAN
+      rs.next() shouldBe true
+      rs.getInt("n_nationkey") shouldBe 1
+      rs.getObject(1) shouldBe java.lang.Integer.valueOf(1)
+      rs.getString(2) shouldBe "ARGENTINA"
+      rs.getBigDecimal(3) shouldBe java.math.BigDecimal("1.00")
+      rs.getDate(4) shouldBe java.sql.Date.valueOf("2024-01-02")
+      rs.getTimestamp(5) shouldBe java.sql.Timestamp.valueOf("2024-01-02 03:04:05")
+      rs.getObject(4, classOf[java.time.LocalDate]) shouldBe java.time.LocalDate.of(2024, 1, 2)
+      rs.getBoolean(6) shouldBe true
+      rs.next() shouldBe false
+    }
+  }
+
+  test("should run Wvlet text in auto mode, and keep its definitions") {
+    withConnection() { c =>
+      val s = c.createStatement()
+      s.execute("model r = { from 'region.parquet' }") shouldBe false
+      rows(s.executeQuery("from r agg _.count as n")) shouldBe Seq(Seq(5L))
+      rows(s.executeQuery("SELECT count(*) AS n FROM r")) shouldBe Seq(Seq(5L))
+    }
+  }
+
+  test("should reject Wvlet text with language=sql") {
+    withConnection("language" -> "sql") { c =>
+      val e = intercept[SQLException](c.createStatement().executeQuery("from 'region.parquet'"))
+      e.getSQLState shouldBe "42000"
+    }
+  }
+
+  test("should list models and saved tables with their columns") {
+    withConnection("init" -> "setup.wv") { c =>
+      val md     = c.getMetaData
+      val tables = rows(md.getTables(null, null, "%", null)).map(r => (r(2), r(3)))
+      tables shouldBe Seq(("nation_table", "TABLE"), ("nation", "VIEW"), ("region", "VIEW"))
+      rows(md.getTables(null, null, "reg%", Array("VIEW"))).map(_(2)) shouldBe Seq("region")
+      rows(md.getTables(null, null, "%", Array("TABLE"))).map(_(2)) shouldBe Seq("nation_table")
+      val cols = rows(md.getColumns(null, null, "region", null)).map(r => (r(3), r(4), r(16)))
+      cols shouldBe
+        Seq(
+          ("r_regionkey", Types.INTEGER, 1),
+          ("r_name", Types.VARCHAR, 2),
+          ("r_comment", Types.VARCHAR, 3)
+        )
+      rows(md.getColumns(null, null, "NATION_TABLE", "N\\_%")).map(_(3)) shouldBe
+        Seq("n_nationkey", "n_name")
+      rows(md.getSchemas) shouldBe Seq.empty
+      rows(md.getCatalogs) shouldBe Seq.empty
+      rows(md.getPrimaryKeys(null, null, "nation")) shouldBe Seq.empty
+      rows(md.getTableTypes) shouldBe Seq(Seq("TABLE"), Seq("VIEW"))
+      rows(md.getTypeInfo).map(_(0)) shouldContain "BIGINT"
+    }
+  }
+
+  test("should bind prepared statement parameters") {
+    withConnection("init" -> "setup.wv") { c =>
+      val ps = c.prepareStatement(
+        "select n_name, '?' as q from nation where n_regionkey = ? and n_name <> ? -- ?\norder by n_name"
+      )
+      ps.getParameterMetaData.getParameterCount shouldBe 2
+      ps.setInt(1, 1)
+      ps.setString(2, "BRAZIL's")
+      rows(ps.executeQuery()).map(_(0)) shouldBe
+        Seq("ARGENTINA", "BRAZIL", "CANADA", "PERU", "UNITED STATES")
+      ps.setString(2, "CANADA")
+      rows(ps.executeQuery()).map(_(0)) shouldBe Seq("ARGENTINA", "BRAZIL", "PERU", "UNITED STATES")
+      ps.clearParameters()
+      intercept[SQLException](ps.executeQuery()).getSQLState shouldBe "07001"
+    }
+  }
+
+  test("should answer Spark's JDBC source queries") {
+    withConnection("init" -> "setup.wv") { c =>
+      // Spark reads the schema with a query that returns no rows, then the rows with its own
+      // column list and filters, quoting identifiers with double quotes
+      val probe = c
+        .prepareStatement(
+          "SELECT * FROM (select n_nationkey, n_name from nation) SPARK_GEN_SUBQ_0 WHERE 1=0"
+        )
+        .executeQuery()
+      val md = probe.getMetaData
+      (1 to md.getColumnCount).map(i => (md.getColumnName(i), md.getColumnType(i))) shouldBe
+        Seq(("n_nationkey", Types.INTEGER), ("n_name", Types.VARCHAR))
+      probe.next() shouldBe false
+      val s = c.prepareStatement(
+        """SELECT "n_nationkey","n_name" FROM nation WHERE ("n_nationkey" IS NOT NULL) AND ("n_nationkey" < 3)"""
+      )
+      s.setFetchSize(1000)
+      rows(s.executeQuery()).map(_(0)) shouldBe Seq(0, 1, 2)
+    }
+  }
+
+  test("should report errors as SQLExceptions with a SQLSTATE") {
+    withConnection() { c =>
+      val s = c.createStatement()
+      intercept[SQLException](s.executeQuery("select * from no_such_table")).getSQLState shouldBe
+        "42S02"
+      intercept[SQLException](s.executeQuery("SELECT FROM WHERE")).getSQLState shouldBe "42000"
+    }
+  }
+
+  test("should fail to connect when the init script fails") {
+    val e = intercept[SQLException] {
+      DriverManager.getConnection(s"jdbc:wvlet:${project}?init=no_such_file.wv")
+    }
+    e.getSQLState shouldBe "08001"
+    intercept[SQLException](DriverManager.getConnection("jdbc:wvlet:/no/such/folder"))
+      .getSQLState shouldBe "08001"
+  }
+
+  test("should apply maxRows and close results") {
+    withConnection("init" -> "setup.wv") { c =>
+      val s = c.createStatement()
+      s.setMaxRows(2)
+      rows(s.executeQuery("select n_name from nation")).size shouldBe 2
+      s.close()
+      s.isClosed shouldBe true
+      intercept[SQLException](s.executeQuery("select 1"))
+    }
+  }
+
+  test("should find ? parameters outside strings, identifiers, and comments") {
+    SqlParameters.count("select '?', \"?\", ? -- ?\n /* ? */ from t where a = ?") shouldBe 2
+    SqlParameters.bind("select ?, ?", Map(1 -> "it's", 2 -> null)) shouldBe "select 'it''s', NULL"
+    SqlParameters.bind("select ?", Map(1 -> java.sql.Date.valueOf("2024-01-02"))) shouldBe
+      "select DATE '2024-01-02'"
+  }
+
+  test("should match JDBC name patterns") {
+    WvletDatabaseMetaData.matches(null, "x") shouldBe true
+    WvletDatabaseMetaData.matches("%", "nation") shouldBe true
+    WvletDatabaseMetaData.matches("nat_on", "nation") shouldBe true
+    WvletDatabaseMetaData.matches("n\\_a", "n_a") shouldBe true
+    WvletDatabaseMetaData.matches("n\\_a", "nxa") shouldBe false
+    WvletDatabaseMetaData.matches("NATION", "nation") shouldBe true
+  }
+
+  test("should parse URLs") {
+    WvletDriverImpl.parseUrl("jdbc:wvlet:") shouldBe ("", Map.empty)
+    WvletDriverImpl.parseUrl("jdbc:wvlet:data?init=a%20b.wv&language=sql") shouldBe
+      ("data", Map("init" -> "a b.wv", "language" -> "sql"))
+    WvletDriver().acceptsURL("jdbc:duckdb:") shouldBe false
+  }
+
+end WvletJdbcTest

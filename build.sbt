@@ -113,6 +113,7 @@ lazy val jvmProjects: Seq[ProjectReference] = Seq(
   engine.jvm,
   connector,
   runner.jvm,
+  jdbc,
   client.jvm,
   spec,
   bench,
@@ -177,6 +178,7 @@ lazy val publishedProjects: Seq[ProjectReference] = Seq(
   engine.jvm,
   client.jvm,
   runner.jvm,
+  jdbc,
   connector
 )
 
@@ -995,6 +997,27 @@ lazy val server = project
     uniRestart / baseDirectory := (ThisBuild / baseDirectory).value
   )
   .dependsOn(api.jvm, client.jvm, runner.jvm, httpServer, testUtil % Test)
+
+// JDBC driver of the embedded engine: jdbc:wvlet:<folder>. `jdbc/allInOneJar` builds the single jar
+// that DBeaver, DataGrip, and other tools load as a driver
+lazy val jdbc = project
+  .in(file("wvlet-jdbc"))
+  .settings(
+    buildSettings,
+    name        := "wvlet-jdbc",
+    description := "JDBC driver that runs the Wvlet engine in the application's process",
+    allInOneJar :=
+      Def.uncached {
+        val conv = fileConverter.value
+        val cp   = (Runtime / fullClasspath).value.map(a => conv.toPath(a.data).toFile)
+        AllInOneJar.write(
+          cp,
+          target.value / s"wvlet-jdbc-${version.value}-all.jar",
+          streams.value.log
+        )
+      }
+  )
+  .dependsOn(runner.jvm)
 
 // Hand-written uni-RPC clients live in wvlet-client/src/main/scala. The FrontendRPC shim
 // aggregates the per-service clients so consumers see a single surface. Cross-builds for all

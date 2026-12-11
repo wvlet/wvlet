@@ -1,0 +1,143 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.jdbc
+
+import wvlet.lang.BuildInfo
+import wvlet.lang.api.WvletLangException
+import wvlet.lang.embedded.QueryLanguage
+import wvlet.lang.embedded.WvletEmbed
+
+import java.net.URLDecoder
+import java.nio.charset.StandardCharsets
+import java.nio.file.Files
+import java.nio.file.Paths
+import java.sql.Connection
+import java.sql.Driver
+import java.sql.DriverPropertyInfo
+import java.sql.SQLException
+import java.util.Properties
+import java.util.logging.Logger
+import scala.util.control.NonFatal
+
+/**
+  * The JDBC driver of the embedded Wvlet engine, registered as [[WvletDriver]]:
+  * `jdbc:wvlet:<folder>` opens an engine in the application's process, the way `jdbc:duckdb:` does.
+  * Relative file paths in queries resolve against the folder (the current folder when it is empty).
+  *
+  * Properties, given in the URL (`jdbc:wvlet:data?init=setup.wv`) or as connection properties:
+  *   - `init`: a Wvlet file, relative to the folder, run when the connection opens, e.g. to define
+  *     the models tools list
+  *   - `language`: `auto` (default; SQL or Wvlet, detected per text), `sql`, or `wvlet`
+  */
+class WvletDriverImpl extends Driver:
+  override def acceptsURL(url: String): Boolean =
+    url != null && url.startsWith(WvletDriverImpl.Prefix)
+
+  override def connect(url: String, info: Properties): Connection =
+    if !acceptsURL(url) then
+      // DriverManager asks every driver; null means the URL is another driver's
+      null
+    else
+      val (folder, params)                      = WvletDriverImpl.parseUrl(url)
+      def property(key: String): Option[String] = params
+        .get(key)
+        .orElse(Option(info).flatMap(i => Option(i.getProperty(key))))
+        .filter(_.nonEmpty)
+      val language = property("language")
+        .map(l =>
+          QueryLanguage
+            .of(l)
+            .getOrElse(throw SQLException(s"Unknown language: ${l}. Use auto, sql, or wvlet"))
+        )
+        .getOrElse(QueryLanguage.Auto)
+      val baseDir =
+        if folder.isEmpty then
+          "."
+        else
+          folder
+      if !Files.isDirectory(Paths.get(baseDir)) then
+        throw SQLException(s"Not a folder: ${baseDir}", "08001")
+      val engine = WvletEmbed.open(baseDir)
+      try
+        property("init").foreach { init =>
+          val path = Paths.get(baseDir).resolve(init)
+          if !Files.isRegularFile(path) then
+            throw SQLException(s"The init file is not found: ${path}", "08001")
+          try
+            engine.query(Files.readString(path), QueryLanguage.Wvlet)
+          catch
+            case e: WvletLangException =>
+              throw SQLException(
+                s"The init file ${init} failed: ${e.getMessage}",
+                "08001",
+                WvletConnection.toSQLException(e)
+              )
+        }
+        WvletConnection(engine, url, language)
+      catch
+        case NonFatal(e) =>
+          engine.close()
+          throw e
+
+  override def getPropertyInfo(url: String, info: Properties): Array[DriverPropertyInfo] =
+    val init = DriverPropertyInfo("init", null)
+    init.description = "A Wvlet file run when the connection opens, relative to the folder"
+    val language = DriverPropertyInfo("language", "auto")
+    language.description = "The language of query text: auto, sql, or wvlet"
+    language.choices = Array("auto", "sql", "wvlet")
+    Array(init, language)
+
+  override def getMajorVersion: Int     = WvletDriverImpl.versionPart(0)
+  override def getMinorVersion: Int     = WvletDriverImpl.versionPart(1)
+  override def jdbcCompliant(): Boolean = false
+  override def getParentLogger: Logger  = Logger.getLogger("wvlet.lang.jdbc")
+
+end WvletDriverImpl
+
+object WvletDriverImpl:
+  val Prefix = "jdbc:wvlet:"
+
+  /** The Wvlet version, e.g. `2026.12.1` */
+  def version: String = BuildInfo.version
+
+  private[jdbc] def versionPart(i: Int): Int = version
+    .split("[.+-]")
+    .lift(i)
+    .flatMap(_.toIntOption)
+    .getOrElse(0)
+
+  /** The folder and the URL parameters of `jdbc:wvlet:<folder>?k=v&...` */
+  private[jdbc] def parseUrl(url: String): (String, Map[String, String]) =
+    val rest = url.stripPrefix(Prefix)
+    rest.split("\\?", 2) match
+      case Array(folder, query) =>
+        val params =
+          query
+            .split("&")
+            .filter(_.nonEmpty)
+            .map { kv =>
+              kv.split("=", 2) match
+                case Array(k, v) =>
+                  decode(k) -> decode(v)
+                case Array(k) =>
+                  decode(k) -> ""
+            }
+            .toMap
+        (folder, params)
+      case _ =>
+        (rest, Map.empty)
+
+  private def decode(s: String): String = URLDecoder.decode(s, StandardCharsets.UTF_8)
+
+end WvletDriverImpl
