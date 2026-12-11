@@ -309,6 +309,36 @@ class ObjectStoreProbeTest extends UniTest:
         s"  requests: expire${expireReq} orphans${gcReq}\n"
     }
 
+    // Expiry and garbage collection of a database with branches, each with roots of its own: `b1`
+    // from main, `b2` from `b1`
+    locally {
+      val s = storage("branches")
+      val c = LogCatalog.create(s)
+      c.commit(Seq(CreateTable("t", (0 until 5).map(j => ColumnDef(s"c${j}", "long")))))
+      val t                                        = c.latest.tableId("t").get
+      def append(b: LogCatalog, tag: String): Unit =
+        for i <- 1 to 5 do
+          b.commit(
+            Seq(AddFiles(t, 1, Seq(DataFile(s"data/t/${tag}${i}.parquet", 10, 1000, stats(i)))))
+          )
+        b.compact()
+      append(c, "m")
+      c.createBranch("b1")
+      val b1 = c.onBranch("b1")
+      append(b1, "a")
+      b1.createBranch("b2")
+      val b2 = c.onBranch("b2")
+      append(b2, "b")
+      append(c, "n")
+      val later                      = System.currentTimeMillis() + 4L * 24 * 3600 * 1000
+      val ((_, expireReq), expireMs) = timed(counted(c.expire(Some(RetentionPolicy(0, 1)), later)))
+      val ((_, gcReq), gcMs)         = timed(counted(c.removeOrphans(later)))
+      val ((_, openReq), openMs)     = timed(counted(LogCatalog.open(s, branch = "b2")))
+      out ++= f"branches 2: expire ${expireMs}%8.1f ms, remove orphans ${gcMs}%8.1f ms, " +
+        f"open b2 ${openMs}%8.1f ms\n" +
+        s"  requests: expire${expireReq} orphans${gcReq} open${openReq}\n"
+    }
+
     // A real bucket keeps nothing of the run
     if conf.getOrElse("store", "memory") != "memory" then
       val all = ObjectLogStorage(store, base, LogCatalog.parallelCalls)

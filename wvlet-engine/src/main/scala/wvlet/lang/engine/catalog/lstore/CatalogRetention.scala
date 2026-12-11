@@ -641,7 +641,7 @@ object CatalogExpiry:
   /** The catalogs of `main` and of the branches in `listed`, a listing of the database's */
   private[lstore] def branchesOf(c: LogCatalog, listed: Seq[LogBranch]): Seq[LogCatalog] =
     val main = c.onBranch(LogBranches.Main)
-    main +: listed.map(b => main.onBranch(b.name))
+    main +: listed.map(b => main.onBranch(b.name, listed))
 
   /** Runs `a` and `b`, independent storage reads, at the same time */
   private[lstore] def both[A, B](a: => A, b: => B): (A, B) =
@@ -676,7 +676,10 @@ object CatalogExpiry:
       now: Long
   ): (Expiry, RetentionRecord) =
     val storage          = c.database
-    val (listed, latest) = both(LogBranches.list(storage), RetentionRecord.latest(storage))
+    val (listed, latest) = both(
+      LogBranches.list(storage, LogCatalog.parallelCalls),
+      RetentionRecord.latest(storage)
+    )
     // Each branch's version this pass covers; later commits keep all their files
     val branches = branchesOf(c, listed).map(b => b -> b.head)
     val before   = latest._2

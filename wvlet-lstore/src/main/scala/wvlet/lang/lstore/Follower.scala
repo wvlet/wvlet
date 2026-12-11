@@ -119,15 +119,21 @@ class Follower(
 
   /**
     * Applies the whole tail after `appliedSeq` and returns the new `appliedSeq`, for opening, when
-    * the tail may be long: reads the next batches by name in windows read together, from 4 up to
-    * `maxWindow` while each window is full, instead of one read per seq or a listing. A batch found
-    * after a missing one in a window means batches are missing; the first missing batch is the head
-    * by [[catchUp]]'s rule
+    * the tail may be long: reads the next batches by name in windows read together, from
+    * [[Follower.FirstWindow]] up to `maxWindow` while each window is full, instead of one read per
+    * seq or a listing. A batch found after a missing one in a window means batches are missing; the
+    * first missing batch is the head by [[catchUp]]'s rule. `first`, a seq and the batches after it
+    * the opener already read, is the first window when the applied seq is that seq
     */
-  def catchUpProbing(maxWindow: Int = 256): Long =
+  def catchUpProbing(
+      maxWindow: Int = 256,
+      first: Option[(Long, IndexedSeq[Option[Array[Byte]]])] = None
+  ): Long =
     val read   = readAll.getOrElse((ps: Seq[String]) => ps.map(storage.read))
-    var window = 4.min(maxWindow).max(1)
-    var done   = false
+    var window = Follower.FirstWindow.min(maxWindow).max(1)
+    var opened = first.filter((seq, found) => seq == state.appliedSeq && found.nonEmpty)
+    opened.foreach((_, found) => window = found.size)
+    var done = false
     // The start may be a root the opener couldn't check against truncation (an older one, when the
     // latest can't be read), so only a recent batch or a check of its own tells the head
     checkedAt = None
@@ -135,8 +141,9 @@ class Follower(
     var fromStart = state.appliedSeq == 0
     while !done do
       val from  = state.appliedSeq
-      val found = read((1 to window).map(i => LogStorage.logPath(from + i)))
-      val n     = found.takeWhile(_.isDefined).size
+      val found = opened.fold(read((1 to window).map(i => LogStorage.logPath(from + i))))(_._2)
+      opened = None
+      val n = found.takeWhile(_.isDefined).size
       if fromStart && n == 0 then
         val now = clock()
         marks = LogTruncationMarks.readAfter(storage, marks, readAll)
@@ -187,3 +194,6 @@ object Follower:
     * after it, with a margin for clock skew between writers, readers, and the store
     */
   val DefaultGapCheckMillis: Long = LogStorage.GraceMillis / 2
+
+  /** The batches [[Follower.catchUpProbing]] reads together first */
+  val FirstWindow: Int = 4

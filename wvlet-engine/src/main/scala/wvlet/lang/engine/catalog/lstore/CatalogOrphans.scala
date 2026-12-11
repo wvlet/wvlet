@@ -104,7 +104,7 @@ object CatalogOrphans extends LogSupport:
 
     // Branches from the same listing as their files: `branch.json` is put before a branch's files
     val (branches, records) = CatalogExpiry.both(
-      LogBranches.listed(storage, branchFiles),
+      LogBranches.listed(storage, branchFiles, LogCatalog.parallelCalls),
       storage.listInfo(RetentionRecord.folder).toIndexedSeq
     )
     val live  = CatalogExpiry.branchesOf(c, branches)
@@ -119,9 +119,7 @@ object CatalogOrphans extends LogSupport:
 
     val record   = RetentionRecord.latestOf(storage, records.map(_._1))._2
     val allRoots = mainRoots ++ ownRoots(branchFiles, branches)
-    val roots    =
-      allRoots.toSet --
-        keptRoots(storage, live, branches, record, cutoff, LogRootCodec.seqsOf(rootFiles))
+    val roots    = allRoots.toSet -- keptRoots(live, branches, record, rootFiles, branchFiles, old)
     // Root partition sets of every root that stays; None when one can't be read
     val rootSets =
       allRoots
@@ -198,12 +196,12 @@ object CatalogOrphans extends LogSupport:
     * opened, and the horizon is at most every floor, so the newest such root always stays
     */
   private def keptRoots(
-      storage: LogStorage,
       live: Seq[LogCatalog],
       branches: Seq[LogBranch],
       record: RetentionRecord,
-      cutoff: Long,
-      mainSeqs: Seq[Long]
+      rootFiles: Seq[String],
+      branchFiles: Seq[String],
+      old: String => Option[Long]
   ): Set[String] =
     val byName = branches.map(b => b.name -> b).toMap
     // Where root `seq` of branch `name` is stored: a branch's roots up to its fork are its parent's
@@ -219,21 +217,33 @@ object CatalogOrphans extends LogSupport:
             else
               Some(LogBranches.folder(b.name, b.id) + LogStorage.rootPath(seq))
           }
+    // The seqs of the roots of branch `name` from the latest, from the listings of `root/` and
+    // `branches/`, as a listing of the branch's `root/` gives them
+    def seqs(name: String, depth: Int): Seq[Long] =
+      if name == LogBranches.Main then
+        LogRootCodec.seqsOf(rootFiles)
+      else
+        byName
+          .get(name)
+          .filter(_ => depth <= branches.size)
+          .fold(Seq.empty[Long]) { b =>
+            val folder = LogBranches.folder(b.name, b.id)
+            val own    = LogRootCodec.seqsOf(
+              branchFiles.filter(_.startsWith(folder + "root/")).map(_.stripPrefix(folder))
+            )
+            (own.filter(_ > b.forkSeq) ++ seqs(b.parent, depth + 1).filter(_ <= b.forkSeq))
+              .sorted
+              .reverse
+          }
     live
       .flatMap { b =>
-        val seqs =
-          if b.branch == LogBranches.Main then
-            mainSeqs
-          else
-            LogRootCodec.seqs(b.storage)
+        val seqs_   = seqs(b.branch, 0)
         val key     = b.retentionKey
         val f       = record.floorOf(key).floor
         val h       = b.latest.horizon
-        val settled = seqs.find(s =>
-          location(b.branch, s).flatMap(storage.info).exists(_.modifiedMillis < cutoff)
-        )
-        seqs
-          .filter(s => s == seqs.head || s >= f || (h > 0 && s >= h) || settled.forall(s >= _))
+        val settled = seqs_.find(s => location(b.branch, s).flatMap(old).isDefined)
+        seqs_
+          .filter(s => s == seqs_.head || s >= f || (h > 0 && s >= h) || settled.forall(s >= _))
           .flatMap(s => location(b.branch, s))
       }
       .toSet
