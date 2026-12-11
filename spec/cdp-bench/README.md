@@ -63,37 +63,46 @@ An independent oracle (Wvlet queries compiled to DuckDB SQL, written from the po
 
 All commands run from the repository root. Each step writes under `target/`.
 
-1. Run the quick checks (seconds to a few minutes; this is what CI runs):
+1. Build the `cdp-bench` command:
 
    ```sh
-   ./sbt "runnerJVM/testOnly *CdpBenchTest *CdpGenTest"
+   ./sbt bench/pack
+   wvlet-bench/target/pack/bin/cdp-bench --help
    ```
 
-2. Run the tiny fixture through every strategy and compare each with the reference, the oracle, and the expected files. The tiny run itself takes about 10 minutes and the whole class with its policy tests over half an hour on a laptop; CI skips these, and a PR changing cdp-bench runs them on a bench host:
+   It runs from the repository root, where it reads the Flows of `spec/cdp-bench`. `cdp-bench <command> --help` lists each command's options. Without packing, `./sbt "bench/runMain wvlet.lang.cdpbench.CdpBenchMain <command> <options>"` runs the same commands.
+
+2. Run the quick checks (seconds to a few minutes; this is what CI runs):
 
    ```sh
-   WVLET_CDP_BENCH_FULL=1 ./sbt "runnerJVM/testOnly *CdpBenchTest"
+   ./sbt "bench/testOnly *CdpBenchTest *CdpGenTest"
+   ```
+
+3. Run the tiny fixture through every strategy and compare each with the reference, the oracle, and the expected files. The tiny run itself takes about 10 minutes and the whole class with its policy tests over half an hour on a laptop; CI skips these, and a PR changing cdp-bench runs them on a bench host:
+
+   ```sh
+   WVLET_CDP_BENCH_FULL=1 ./sbt "bench/testOnly *CdpBenchTest"
    ```
 
    Each run writes `target/cdp-bench/<run>/` with one L-Store database per strategy (`L0/`, `L1/`, `B/`, …) and the metrics TSV files (see [Metrics](#metrics)).
 
-3. Generate a dataset. Scale factor 1 is 1M people and about 10M historical events; start smaller:
+4. Generate a dataset. Scale factor 1 is 1M people and about 10M historical events; start smaller:
 
    ```sh
-   WVLET_CDP_BENCH_SF=0.01 ./sbt "runnerJVM/testOnly *CdpBenchGenerate"
+   cdp-bench generate --sf 0.01
    ```
 
-   This writes `target/cdp-bench-sf0.01/`: a folder of Parquet files per table and `manifest.json`. Knobs (seed, arrival rate, horizon, lateness, erasures) are in [Generated datasets](#generated-datasets).
+   This writes `target/cdp-bench-sf0.01/`: a folder of Parquet files per table and `manifest.json`. Without `--sf`, it is the 100-person CI dataset. Options (seed, arrival rate, horizon, lateness, erasures) are in [Generated datasets](#generated-datasets).
 
-4. Run the benchmark: replay the dataset at several epoch intervals through every strategy, checking each against `L0` after every epoch:
+5. Run the benchmark: replay the dataset at several epoch intervals through every strategy, checking each against `L0` after every epoch:
 
    ```sh
-   WVLET_CDP_BENCH_SWEEP=24h,1h WVLET_CDP_BENCH_SF=0.01 ./sbt "runnerJVM/testOnly *CdpBenchSweep"
+   cdp-bench sweep --sf 0.01 --intervals 24h,1h
    ```
 
    The dataset is generated when missing. Results go to `target/cdp-bench/<sweep>/`: `summary.md` (cost per strategy and application, ratios to `L0`, crossover interval, sustainable rate) and each interval's TSV files. Options are in [Interval sweep](#interval-sweep).
 
-5. Explore a database the run kept, such as `target/cdp-bench/tiny-<id>/L0` from step 2. Build the CLI with `./sbt cli/packInstall` (or `cli/pack` for `wvlet-cli/target/pack/bin/`), start the REPL with `wv`, and import the database as `cdp`, the name the Flows write to:
+6. Explore a database the run kept, such as `target/cdp-bench/tiny-<id>/L0` from step 3. Build the CLI with `./sbt cli/packInstall` (or `cli/pack` for `wvlet-cli/target/pack/bin/`), start the REPL with `wv`, and import the database as `cdp`, the name the Flows write to:
 
    ```sql
    import database 'target/cdp-bench/<run>/L0' as cdp
@@ -106,7 +115,7 @@ All commands run from the repository root. Each step writes under `target/`.
 
    Every epoch commits its offer, prep, and journey block at one version each, so `show versions` lists one version per step that changed a table, and `at version` reads the state after it. Times are epoch seconds (`entered_sec`, `cutoff_sec`, …).
 
-6. Re-run one Flow by hand on a copy of a database, with the Flow's job folder as the working folder (`-w`) so its definition is in scope:
+7. Re-run one Flow by hand on a copy of a database, with the Flow's job folder as the working folder (`-w`) so its definition is in scope:
 
    ```sh
    cp -R target/cdp-bench/<run>/L0 target/cdp-l0-copy
@@ -120,7 +129,7 @@ All commands run from the repository root. Each step writes under `target/`.
 
 ## How a run works
 
-The driver is `CdpBenchArm` in [`CdpBenchHarness.scala`](../../wvlet-runner/.jvm/src/test/scala/wvlet/lang/runner/cdpbench/CdpBenchHarness.scala): one arm runs one strategy over one database. It sends only Wvlet statements, so every step can be reproduced by hand. Each statement compiles with every `.wv` file of the six job folders in scope (see [Layout](#layout)).
+The driver is `CdpBenchArm` in [`CdpBenchHarness.scala`](../../wvlet-bench/src/main/scala/wvlet/lang/cdpbench/CdpBenchHarness.scala): one arm runs one strategy over one database. It sends only Wvlet statements, so every step can be reproduced by hand. Each statement compiles with every `.wv` file of the six job folders in scope (see [Layout](#layout)).
 
 1. **Init** (epoch 0), one transaction:
 
@@ -171,22 +180,24 @@ The full protocol is in [Epoch protocol](#epoch-protocol).
 
 ### Where the code is
 
-All under [`wvlet-runner/.jvm/src/test/scala/wvlet/lang/runner/cdpbench/`](../../wvlet-runner/.jvm/src/test/scala/wvlet/lang/runner/cdpbench):
+The `wvlet-bench` module (sbt project `bench`), under [`wvlet-bench/src/main/scala/wvlet/lang/cdpbench/`](../../wvlet-bench/src/main/scala/wvlet/lang/cdpbench) and its tests under [`wvlet-bench/src/test/scala/wvlet/lang/cdpbench/`](../../wvlet-bench/src/test/scala/wvlet/lang/cdpbench):
 
 | File | What it holds |
 | --- | --- |
+| `CdpBenchMain.scala` | The `cdp-bench` command and its options |
 | `CdpBenchHarness.scala` | `CdpRun` (run parameters and clock), `CdpStrategy` (the flows of each strategy), `CdpBenchArm` (the driver), metrics output |
-| `CdpBenchTest.scala` | The tiny-fixture tests and policy tests |
+| `CdpBenchTest.scala`, `CdpChecks.scala` | The tiny-fixture tests and policy tests; the agreement checks they and the sweep share |
 | `CdpGen.scala`, `CdpDataset.scala`, `CdpBenchGenerate.scala` | The data generator, the Parquet dataset and manifest, and its entry point |
 | `CdpGenTest.scala`, `CdpGenStats.scala` | Generator determinism, calibration targets, and a generated run through every strategy |
-| `CdpBenchSweep.scala` | The interval sweep and its reports |
+| `CdpBenchSweep.scala`, `CdpCapacity.scala` | The interval sweep and its reports |
+| `CdpGraphBench.scala`, `CdpUnifyReport.scala` | The unification benchmarks (`cdp-bench graph`, `cdp-bench unify-report`) |
 | `CdpOracle.scala` | The DuckDB oracle over [`oracle/`](oracle) |
 | `CdpAudienceRules.scala`, `CdpComputedAttributes.scala`, `CdpJourneyDefs.scala` | Audience rules, computed attributes, and journey definitions as data |
 | `CdpSegmentQueries.scala`, `CdpInsertStatistics.scala`, `CdpJourneyTick.scala`, `CdpJourneySim.scala` | Strategy `B`'s production-shaped jobs |
 
 # Reference
 
-The sections below define the outputs, policies, and metrics exactly. Tests run with `./sbt "runnerJVM/testOnly *CdpBenchTest *CdpGenTest"`; by default only the quick checks run, and the tests that take minutes each (every strategy over the tiny fixture, its Parquet copy, or the generated dataset, and the multi-strategy policy and journey tests) run only with `WVLET_CDP_BENCH_FULL=1`.
+The sections below define the outputs, policies, and metrics exactly. Tests run with `./sbt "bench/testOnly *CdpBenchTest *CdpGenTest"`; by default only the quick checks run, and the tests that take minutes each (every strategy over the tiny fixture, its Parquet copy, or the generated dataset, and the multi-strategy policy and journey tests) run only with `WVLET_CDP_BENCH_FULL=1`.
 
 ## Terms
 
@@ -246,9 +257,9 @@ The clock isn't part of a dataset: the driver generates it from the run's origin
 
 ## Generated datasets
 
-The generator (`CdpGen`, test scope next to the harness) writes datasets of any scale in the same schema. Data folders are generated, never committed.
+The generator (`CdpGen`, in `wvlet-bench` next to the harness) writes datasets of any scale in the same schema. Data folders are generated, never committed.
 
-- Generate: `WVLET_CDP_BENCH_SF=1 ./sbt "runnerJVM/testOnly *CdpBenchGenerate"` writes `target/cdp-bench-sf1/`, or `<root>/cdp-bench-sf1/` with `WVLET_CDP_BENCH_ROOT=<root>` (bench hosts). Without `WVLET_CDP_BENCH_SF` the class does nothing. Optional: `WVLET_CDP_BENCH_SEED` (default 1), `WVLET_CDP_BENCH_RATE` (behavioural events per day), `WVLET_CDP_BENCH_HORIZON_DAYS` (default 7), the lateness knobs `WVLET_CDP_BENCH_OOO_GROUP` (default 1), `WVLET_CDP_BENCH_DELAYED_SHARE` and `WVLET_CDP_BENCH_DELAY_SEC` (default 0.005 and 21600), and `WVLET_CDP_BENCH_TAIL_SHARE` (default 0.001), and `WVLET_CDP_BENCH_DELETION_RATE` (deletion requests per known customer and week, default 0.001).
+- Generate: `cdp-bench generate --sf 1` writes `target/cdp-bench-sf1/`, or `<root>/cdp-bench-sf1/` with `--root <root>` (bench hosts); an existing folder of the same fixture is reused. Without `--sf` it writes the CI dataset. Options, which `sweep` takes too: `--seed` (default 1), `--rate` (behavioural events per day), `--horizon-days` (default 7), the lateness knobs `--ooo-group` (default 1), `--delayed-share` and `--delay-sec` (default 0.005 and 21600), and `--tail-share` (default 0.001), and `--deletion-rate` (deletion requests per known customer and week, default 0.001).
 - Layout: `customers/`, `attribute_updates/`, `deletion_requests/`, `snapshot_events/`, `stream_events/`, and `truth/identities/`, each a folder of Parquet files (one per block of 10K people), plus `manifest.json`.
 - Fixture ID: `cdp-bench-sf<n>-s<seed>`, with `-r<events per day>`, `-h<days>`, `-g<out-of-order group>`, `-d<delayed share>x<delay sec>`, `-t<tail share>`, and `-x<deletion rate>` when those aren't the defaults. Until a first release the ID carries no generator version: `CdpGenTest` pins the row counts and checksum of the CI dataset, so a change to generated values updates them in the same PR. The harness refuses a folder whose manifest names another fixture, and a Parquet folder without a manifest.
 - Manifest: the fixture ID and parameters, row counts, a SHA-256 checksum of all rows, the outage windows, observed statistics, and the target statistics with their sources.
@@ -311,7 +322,7 @@ A run records its dataset (`fixture_id`, folder), clock (`origin`, `interval_sec
 - `computed`: the profile's computed `attribute` (see [Computed attributes](#computed-attributes)) has the text value `value`, or, when `value` is empty, a number of at least `min_count`.
 - `audience`: a member of `ref`, which must be an audience without references, so evaluation takes two levels.
 - Every group has a positive condition, so no audience needs the whole population; the driver refuses rules that break these limits.
-- The number of audiences is a run parameter, `audiences` (default 7: the base audiences; the sweep reads `WVLET_CDP_BENCH_AUDIENCES`). Beyond the base seven, the driver curates audiences `g001`, `g002`, … from the dataset: after init, `cdp_audience_candidates` counts the identity keys (a stand-in for profiles) that meet each candidate condition at the origin (each attribute value; event counts per event source and type in the last day, week, 30 days, or ever, at thresholds 1 to 50). Audience `i` targets a share log-spaced from 0.1% to 30% and takes the closest unused definition of its family, cycling through one event count, an attribute and an event count, an Or of two event counts, one attribute, and an earlier generated audience without an event count. Shares of compound audiences assume independent conditions (so a compound never pairs two thresholds of one event source, type, and window), and sizes are approximate. A dataset too small to give every audience its own definition is refused. Counts come from the snapshot, so a stream denser than the history (the CI dataset's 300 events per day) makes windowed audiences larger than their targets. The same dataset always gets the same rules.
+- The number of audiences is a run parameter, `audiences` (default 7: the base audiences; the sweep's `--audiences`). Beyond the base seven, the driver curates audiences `g001`, `g002`, … from the dataset: after init, `cdp_audience_candidates` counts the identity keys (a stand-in for profiles) that meet each candidate condition at the origin (each attribute value; event counts per event source and type in the last day, week, 30 days, or ever, at thresholds 1 to 50). Audience `i` targets a share log-spaced from 0.1% to 30% and takes the closest unused definition of its family, cycling through one event count, an attribute and an event count, an Or of two event counts, one attribute, and an earlier generated audience without an event count. Shares of compound audiences assume independent conditions (so a compound never pairs two thresholds of one event source, type, and window), and sizes are approximate. A dataset too small to give every audience its own definition is refused. Counts come from the snapshot, so a stream denser than the history (the CI dataset's 300 events per day) makes windowed audiences larger than their targets. The same dataset always gets the same rules.
 
 ## Computed attributes
 
@@ -347,17 +358,22 @@ Definitions:
 
 ## Interval sweep
 
-`WVLET_CDP_BENCH_SWEEP=all ./sbt "runnerJVM/testOnly *CdpBenchSweep"` runs every strategy over one dataset at 7d, 2d, 24h, 1h, 30m, 5m, and 1m (or a comma list such as `24h,1h`); without the variable the class does nothing. The dataset is the CI one unless `WVLET_CDP_BENCH_SF` (and the generator's other variables) name another, generated when missing.
+`cdp-bench sweep` runs every strategy over one dataset at 7d, 2d, 24h, 1h, 30m, 5m, and 1m, or at `--intervals 24h,1h`. The dataset is the CI one unless `--sf` (and the generator's other options) name another, generated when missing.
 
 - Policy at every interval: cart window 24h, frequency cap 24h, journey wait `max(1h, interval)`.
-- Horizon: the dataset's 7 days at 7d, 24h, 1h, and 30m; 6 days at 2d; 1 day at 5m; 6 hours at 1m. Override with `WVLET_CDP_BENCH_SWEEP_HORIZON=1m=6h,5m=1d`. The 7d and 2d intervals batch most of the horizon at once, for large change-set fractions.
+- Horizon: the dataset's 7 days at 7d, 24h, 1h, and 30m; 6 days at 2d; 1 day at 5m; 6 hours at 1m. Override with `--horizon 1m=6h,5m=1d`. The 7d and 2d intervals batch most of the horizon at once, for large change-set fractions.
 - Every strategy is checked against `L0` after every epoch by a fingerprint of each output table (row count and a sum of row hashes over the values as text) and the statistics; a disagreement fails the run.
-- `WVLET_CDP_BENCH_STRATEGIES=L1` limits the strategies (`L0` always runs); naming `B` adds the baseline, timed but not checked against `L0`; `WVLET_CDP_BENCH_SWEEP_KEEP=1` keeps the databases, which are deleted after each interval by default.
-- `WVLET_CDP_BENCH_RETENTION_VERSIONS=<n>` sets each database's retention to n versions and no days (`call set_retention(days: 0, versions: n)`), so automatic expiry deletes retired files during the sweep; `state.tsv` then shows the file count and bytes it keeps.
+- `--strategies L1` limits the strategies (`L0` always runs); naming `B` adds the baseline, timed but not checked against `L0`; `--keep` keeps the databases, which are deleted after each interval by default.
+- `--retention-versions <n>` sets each database's retention to n versions and no days (`call set_retention(days: 0, versions: n)`), so automatic expiry deletes retired files during the sweep; `state.tsv` then shows the file count and bytes it keeps.
 - Output: each interval's TSV files (freshness and maintenance included) under `target/cdp-bench/<sweep>/<interval>/`, and `summary.md` and `sweep.tsv` after every interval: per strategy and application, init, epoch 1, steady median, and per-stream-hour cost; ratios to `L0` with their geometric mean; the crossover interval; the sustainable rate; and the crossover change-set fraction.
-- Sustainable rate: `k*` is the largest speed-up of the recorded stream at which the steady epochs (from epoch 2) take at most the interval at p95 and the backlog stays under one interval, computed on the replay clock from the measured epoch costs. Arrivals come `k*` times faster while each batch stays the same, so one run gives the answer without re-running at other rates. The report gives the maximum epochs per hour and arrivals per second at `k*`, says whether the run's own interval is sustained (`k* >= 1`), and names the bottleneck application (the lowest `k*` of its own flows). A denser stream changes the batches: sweep another dataset with `WVLET_CDP_BENCH_RATE`.
+- Sustainable rate: `k*` is the largest speed-up of the recorded stream at which the steady epochs (from epoch 2) take at most the interval at p95 and the backlog stays under one interval, computed on the replay clock from the measured epoch costs. Arrivals come `k*` times faster while each batch stays the same, so one run gives the answer without re-running at other rates. The report gives the maximum epochs per hour and arrivals per second at `k*`, says whether the run's own interval is sustained (`k* >= 1`), and names the bottleneck application (the lowest `k*` of its own flows). A denser stream changes the batches: sweep another dataset with `--rate`.
 - Crossover change-set fraction: a cell's change-set fraction is the median over steady epochs of the epoch's accepted events over the events in state. Per application and incremental strategy, the crossover is the fraction where the steady cost ratio to `L0` reaches 1, interpolated on log fraction between the cells around it; `> f` means the strategy wins at every fraction run.
-- Report: `WVLET_CDP_BENCH_SWEEP_REPORT=<sweep dir>,<sweep dir> ./sbt "runnerJVM/testOnly *CdpBenchSweep"` runs nothing and merges the `sweep.tsv` of finished sweeps (other scales or arrival rates) into `target/cdp-bench/report-<time>/report.md` and `report.tsv`: application × strategy × interval × scale. The geometric mean of the steady ratios is shown only next to the per-application ratios.
+- Report: `cdp-bench report <sweep dir> <sweep dir>` merges the `sweep.tsv` of finished sweeps (other scales or arrival rates) into `target/cdp-bench/report-<time>/report.md` and `report.tsv`: application × strategy × interval × scale. The geometric mean of the steady ratios is shown only next to the per-application ratios.
+
+## Unification benchmarks
+
+- `cdp-bench graph --people 10000,100000` times ID unification over the identity graphs of generated people with and without `connected_components` (`--variants`: `A` min-label passes on the engine, `A_lstore` the same saved to L-Store, `B`/`C` the operator with union-find on/off, `D_passes`/`D_recursive` on DuckDB; `--dirty clean|dirty|both`, `--runs`, `--root`, `--duckdb-memory`). Every variant is checked against an in-memory union-find first; the report goes to `<root>/cdp-graph-bench/report-<time>.md`.
+- `cdp-bench unify-report --sf 0.01,0.1 --hubs 0,1000` prints what each unification pass cap up to `--max-cap` (default 12) loses: passes run, edges the last pass added, unconverged identity edges, and split persons.
 
 ## Oracle
 

@@ -11,7 +11,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package wvlet.lang.runner.cdpbench
+package wvlet.lang.cdpbench
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.catalog.ConnectorConfig
@@ -41,7 +41,6 @@ import wvlet.lang.runner.connector.ConnectorCatalogs
 import wvlet.lang.runner.connector.ConnectorProvider
 import wvlet.lang.runner.engine.WvletEngineSession
 import wvlet.uni.log.LogLevel
-import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
 import java.nio.file.Path
@@ -66,34 +65,11 @@ import scala.collection.mutable.ArrayBuffer
   *     RECURSIVE … USING KEY`)
   *
   * {{{
-  * WVLET_CDP_GRAPH_BENCH=10000,100000 ./sbt "runnerJVM/testOnly *CdpGraphBench"
+  * cdp-bench graph --people 10000,100000
   * }}}
-  *
-  *   - `WVLET_CDP_GRAPH_BENCH`: comma-separated people counts; without it the class does nothing
-  *   - `WVLET_CDP_GRAPH_BENCH_DIRTY`: `clean`, `dirty` (hubs injected), or `both` (default)
-  *   - `WVLET_CDP_GRAPH_BENCH_VARIANTS`: comma-separated variants (default all)
-  *   - `WVLET_CDP_GRAPH_BENCH_RUNS`: timed runs after one checked warm-up run (default 3)
-  *   - `WVLET_CDP_GRAPH_BENCH_ROOT`: where graphs and databases go (default `target`)
-  *   - `WVLET_CDP_GRAPH_BENCH_DUCKDB_MEMORY`: DuckDB's `memory_limit` (e.g. `2GB`; default
-  *     DuckDB's)
   *
   * Writes `<root>/cdp-graph-bench/report-<time>.md`.
   */
-class CdpGraphBench extends UniTest:
-
-  test("time ID unification with and without connected_components") {
-    sys.env.get("WVLET_CDP_GRAPH_BENCH") match
-      case None =>
-        ignore("Set WVLET_CDP_GRAPH_BENCH=<people,...> (e.g. 10000) to run the graph benchmark")
-      case Some(spec) =>
-        CdpGraphBench.run(
-          spec.split(",").map(_.trim).filter(_.nonEmpty).map(_.toLong).toSeq,
-          info(_)
-        )
-  }
-
-end CdpGraphBench
-
 object CdpGraphBench:
   val Variants = Seq("A", "A_lstore", "B", "C", "D_passes", "D_recursive")
 
@@ -127,13 +103,21 @@ object CdpGraphBench:
   /** A compiled query and the context to execute it in */
   private case class Compiled(rel: Relation, ctx: Context)
 
-  private def flag(name: String, default: String): String = sys.env.getOrElse(name, default)
-
-  def run(people: Seq[Long], log: String => Unit): Unit =
-    val root     = Paths.get(flag("WVLET_CDP_GRAPH_BENCH_ROOT", "target")).toAbsolutePath
-    val runs     = flag("WVLET_CDP_GRAPH_BENCH_RUNS", "3").toInt
-    val variants =
-      flag("WVLET_CDP_GRAPH_BENCH_VARIANTS", Variants.mkString(",")).split(",").map(_.trim).toSeq
+  /**
+    * Time every variant over the identity graphs of `people` people, `clean`, `dirty` (hubs
+    * injected), or `both`, with `runs` timed runs after one checked warm-up run; graphs, databases,
+    * and the report go under `root`, and `duckdbMemory` sets DuckDB's `memory_limit`
+    */
+  def run(
+      people: Seq[Long],
+      log: String => Unit,
+      dirty: String = "both",
+      variants: Seq[String] = Variants,
+      runs: Int = 3,
+      root: Path = Paths.get("target"),
+      duckdbMemory: Option[String] = None
+  ): Unit =
+    val absRoot = root.toAbsolutePath
     variants
       .filterNot(Variants.contains)
       .foreach(v =>
@@ -142,21 +126,25 @@ object CdpGraphBench:
           .newException(s"Unknown variant ${v}: use ${Variants.mkString(", ")}")
       )
     val shapes =
-      flag("WVLET_CDP_GRAPH_BENCH_DIRTY", "both") match
+      dirty match
         case "clean" =>
           Seq(false)
         case "dirty" =>
           Seq(true)
-        case _ =>
+        case "both" =>
           Seq(false, true)
+        case other =>
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(s"Unknown graph shape ${other}: use clean, dirty, or both")
     val reports = ArrayBuffer.empty[(CdpIdentityGraph, Seq[Timing])]
     for
       n     <- people
       dirty <- shapes
     do
-      val g = CdpIdentityGraph.generate(n, dirty, root, log)
-      reports += g -> bench(g, variants, runs, root, log)
-      writeReport(root, runs, reports.toSeq, log)
+      val g = CdpIdentityGraph.generate(n, dirty, absRoot, log)
+      reports += g -> bench(g, variants, runs, absRoot, duckdbMemory, log)
+      writeReport(absRoot, runs, reports.toSeq, log)
 
   end run
 
@@ -165,6 +153,7 @@ object CdpGraphBench:
       variants: Seq[String],
       runs: Int,
       root: Path,
+      duckdbMemory: Option[String],
       log: String => Unit
   ): Seq[Timing] =
     val engine = WvletEngine(baseDir = g.dir.toString)
@@ -174,8 +163,8 @@ object CdpGraphBench:
     val ufOff = engine.withOptimizer(
       engine.optimizer.withDisabled(Optimization.UnionFindComponents)
     )
-    lazy val lstore                                        = LStorePasses(g, root)
-    lazy val duck                                          = DuckPasses(g, q.duckdbComponentsSQL)
+    lazy val lstore = LStorePasses(g, root)
+    lazy val duck   = DuckPasses(g, q.duckdbComponentsSQL, duckdbMemory)
     def once(v: String): (Run, Iterator[(String, String)]) =
       v match
         case "A" =>
@@ -493,13 +482,11 @@ object CdpGraphBench:
   end LStorePasses
 
   /** The DuckDB variants, in-process over the same Parquet folders */
-  private class DuckPasses(g: CdpIdentityGraph, componentsSQL: String) extends AutoCloseable:
+  private class DuckPasses(g: CdpIdentityGraph, componentsSQL: String, memory: Option[String])
+      extends AutoCloseable:
     Class.forName("org.duckdb.DuckDBDriver")
     private val conn: Connection = DriverManager.getConnection("jdbc:duckdb:")
-    sys
-      .env
-      .get("WVLET_CDP_GRAPH_BENCH_DUCKDB_MEMORY")
-      .foreach(m => exec(s"set memory_limit = '${m}'"))
+    memory.foreach(m => exec(s"set memory_limit = '${m}'"))
 
     exec(s"create view edges as select * from read_parquet('${g.dir.resolve("edges")}/*.parquet')")
     exec(s"create view nodes as select * from read_parquet('${g.dir.resolve("nodes")}/*.parquet')")

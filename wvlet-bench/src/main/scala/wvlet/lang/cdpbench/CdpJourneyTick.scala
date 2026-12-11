@@ -11,7 +11,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package wvlet.lang.runner.cdpbench
+package wvlet.lang.cdpbench
 
 import java.nio.file.Files
 import java.nio.file.Path
@@ -173,7 +173,7 @@ object CdpJourneyTick:
   /**
     * Write the incremental tick's cost beside `B`'s as `journey_tick_cost.tsv` in the run's folder:
     * per epoch, each arm's journey step time in milliseconds (compile and execute), and the scoped
-    * tick's reach as [[CdpBenchTest.tickScope]] gives it
+    * tick's reach as [[CdpChecks.tickScope]] gives it
     */
   def writeCost(
       runId: String,
