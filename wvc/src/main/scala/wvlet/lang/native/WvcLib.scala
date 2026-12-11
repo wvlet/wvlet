@@ -14,6 +14,8 @@ import wvlet.lang.api.v1.compile.ErrorLocation
 import java.nio.charset.StandardCharsets
 import scala.scalanative.unsafe.*
 import scala.scalanative.libc.stdlib
+import scala.scalanative.libc.string
+import scala.scalanative.unsigned.*
 
 /**
   * Compile entry points of libwvlet. The public C symbols (`wvlet_compile_main`,
@@ -30,10 +32,8 @@ object WvcLib extends LogSupport:
   private[native] def toCString(str: String): CString =
     val bytes  = str.getBytes(StandardCharsets.UTF_8)
     val buffer = stdlib.malloc(bytes.length + 1).asInstanceOf[CString]
-    var i      = 0
-    while i < bytes.length do
-      buffer(i) = bytes(i)
-      i += 1
+    if bytes.nonEmpty then
+      string.memcpy(buffer, bytes.at(0), bytes.length.toCSize)
     buffer(bytes.length) = 0.toByte
     buffer
 

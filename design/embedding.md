@@ -18,9 +18,9 @@ This page owns the public API for running Wvlet queries in an application's proc
 
 ## C API
 
-- `libwvlet` (`wvc-lib`) exports `wvlet_engine_open`, `wvlet_engine_register_table`, `wvlet_engine_query_json`, `wvlet_engine_close`, and `wvlet_free_string`, declared in `wvc-lib/src/main/resources/scala-native/wvlet.h`. The public symbols are defined in `wvlet_lib.c`, which starts the runtime and forwards to `WvcEngineLib`'s `@exported` functions. User docs: [`website/docs/bindings/c.md`](../website/docs/bindings/c.md).
+- `libwvlet` (`wvc-lib`) exports the run API declared in `wvc-lib/src/main/resources/scala-native/wvlet.h`. `wvlet_lib.c` defines the public symbols, starts the runtime, and forwards to `WvcEngineLib`'s `@exported` functions. User docs: [`website/docs/bindings/c.md`](../website/docs/bindings/c.md).
 - Engines are positive `int64` handles into a registry in `WvcEngineLib`, so the GC keeps an engine reachable until the host closes it. An unknown or closed handle is an error response, never a crash.
-- Every string response is a JSON object with `success`: `{"success":true,"result":<toJson>}`, `{"success":true}`, or `{"success":false,"error":<CompileError>}`, the error shape `wvlet_compile_query_json` returns. Add new results as fields beside `success`, not as C structs.
+- Every string response of the run API (`wvlet_engine_*`) is a JSON object with `success`: `{"success":true,"result":<toJson>}`, `{"success":true}`, or `{"success":false,"error":<CompileError>}`, the error shape `wvlet_compile_query_json` returns. Add new results as fields beside `success`, not as C structs.
 - Returned strings are `malloc`-ed UTF-8 (`WvcLib.toCString`) and released with `wvlet_free_string`.
 - Any host thread may call the API: Scala Native attaches foreign threads to `@exported` calls. Calls on one engine are serialized by `WvletEmbed`.
 

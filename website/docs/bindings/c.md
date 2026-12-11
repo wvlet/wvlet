@@ -77,10 +77,13 @@ std::string take(char *s) {
   return std::string(owned.get());
 }
 
-int64_t engine = wvlet_engine_open(R"({"baseDir":"data"})");
-take(wvlet_engine_register_table(engine, "nation", "nation.parquet"));
-std::string json = take(wvlet_engine_query_json(engine, "from nation | agg _.count as n"));
-wvlet_engine_close(engine);
+int main() {
+  int64_t engine = wvlet_engine_open(R"({"baseDir":"data"})");
+  take(wvlet_engine_register_table(engine, "nation", "nation.parquet"));
+  std::string json = take(wvlet_engine_query_json(engine, "from nation | agg _.count as n"));
+  wvlet_engine_close(engine);
+  return 0;
+}
 ```
 
 ## Rust
