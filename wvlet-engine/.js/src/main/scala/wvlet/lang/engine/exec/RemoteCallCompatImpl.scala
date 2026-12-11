@@ -30,6 +30,12 @@ trait RemoteCallCompatImpl extends RemoteCallCompat:
     QueryToken.check()
     body
 
+  def inParallel[A, B](items: IndexedSeq[A], parallelism: Int)(f: A => B): IndexedSeq[B] = items
+    .map { a =>
+      QueryToken.check()
+      f(a)
+    }
+
   def pause(millis: Long): Unit = ()
 
   // uni's synchronous Node.js client returns up to 16 MiB, headers included

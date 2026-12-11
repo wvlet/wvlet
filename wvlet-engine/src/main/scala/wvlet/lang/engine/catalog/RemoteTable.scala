@@ -17,7 +17,9 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.compiler.remote.RemoteLocation
+import wvlet.lang.engine.exec.QueryToken
 import wvlet.lang.engine.exec.RemoteCall
+import wvlet.uni.cloud.parquet.DatasetFile
 import wvlet.uni.cloud.parquet.Parquet
 import wvlet.uni.cloud.parquet.ParquetDataset
 import wvlet.uni.cloud.parquet.ParquetDatasetOptions
@@ -34,9 +36,25 @@ import scala.collection.mutable
   * Iceberg table on https or S3. The table's folder is resolved to one metadata file once, and what
   * its metadata names is read once, so that the schema and every scan of the query read one
   * snapshot. Data files are read lazily, by ranges.
+  *
+  * With `fileScans` (`remote_file_scans`), each data file of S3 is pinned once per query too
+  * ([[file]]), as those of https always are: every reader of the query, uni's dataset and the
+  * engine's row-group parts, reads that version, which must be the one the listing or the manifests
+  * name. Requests that uni sends from its own threads run as part of the query that last called
+  * into the table, so that a cancel stops them
   */
-private[catalog] final class RemoteTable(path: String, s3: S3Settings):
+private[catalog] final class RemoteTable(path: String, s3: S3Settings, fileScans: Boolean = false):
   private val loc = RemoteFiles.validate(path)
+
+  /** Whether the dataset is an Iceberg table, rather than a glob or folder of files */
+  val isTable: Boolean =
+    loc.isHttp || IcebergUrls.isS3Folder(path) || loc.path.toLowerCase.endsWith(".metadata.json")
+
+  /** Whether the query may read the data files by row groups, each pinned by [[file]] */
+  val readsFiles: Boolean = fileScans && (loc.isHttp || loc.scheme == "s3")
+
+  private val scope = RemoteTable.QueryScope()
+  private val pins  = RemoteTable.Pins()
 
   // An S3 folder opens as an Iceberg table only, never as a Delta table or plain files
   private val options =
@@ -46,9 +64,9 @@ private[catalog] final class RemoteTable(path: String, s3: S3Settings):
       ParquetDatasetOptions.default
 
   // The store, and the root that uni opens: an https folder's metadata file
-  private lazy val opened: (ReadOnlyStore, String) =
+  private lazy val opened: (RemoteTable.PinningStore, String) = scope {
     if loc.isHttp then
-      val web = RemoteTable.WebStore(loc)
+      val web = RemoteTable.WebStore(loc, pins)
       (web, web.resolve(path))
     else
       val store =
@@ -59,10 +77,59 @@ private[catalog] final class RemoteTable(path: String, s3: S3Settings):
             ObjectStore.gcs()
           case _ =>
             ObjectStore.azure()
-      (RemoteTable.Snapshot(RemoteFiles.GuardedStore(store)), path)
+      (
+        RemoteTable.Snapshot(
+          RemoteFiles.GuardedStore(store),
+          Option.when(readsFiles)(RemoteTable.S3Pins(pins, s3))
+        ),
+        path
+      )
+  }
 
-  /** The dataset, read from this query's snapshot */
-  def open(): ParquetDataset = Parquet.dataset(opened._1, opened._2, options)
+  /**
+    * The dataset, read from this query's snapshot. Each data file must have the size that the
+    * listing or the manifests give it
+    */
+  def open(): ParquetDataset =
+    val ds = scope(Parquet.dataset(RemoteTable.Scoped(opened._1, scope), opened._2, options))
+    expect(ds.files.map(f => (f.path, f.size)))
+    ds
+
+  /**
+    * The version of each file of `ds` that its listing gave, when every one has a strong ETag (a
+    * glob on S3): the files of the same versions have the same schema
+    */
+  def listedVersions(ds: ParquetDataset): Option[Seq[(String, ObjectVersion)]] =
+    val vs = ds.files.map(f => (f.path, pins.expected(f.path)))
+    Option.when(readsFiles && vs.nonEmpty && vs.forall(_._2.exists(_.strongETag.isDefined)))(
+      vs.map((p, v) => (p, v.get))
+    )
+
+  /**
+    * Data file `name` (a path of the dataset's files), pinned to one version for the query. The
+    * policy is checked each time
+    */
+  def file(name: String): RemoteFile = scope(opened._1.pin(name))
+
+  /**
+    * Record each file's size as the listing or the manifests give it: a file pinned later must have
+    * it, so that a file replaced after the listing fails the query
+    */
+  def expect(files: Seq[(String, Long)]): Unit = files.foreach((n, size) =>
+    pins.expect(n, ObjectVersion(size, None, None))
+  )
+
+  // Whether uni reads each file as a plain file, asked once per query
+  private val plain = mutable.Map.empty[String, Boolean]
+
+  /** [[ParquetDataset.readsAsPlainFile]] of `f`, asked once per query */
+  def readsAsPlainFile(ds: ParquetDataset, f: DatasetFile): Boolean =
+    plain.synchronized(plain.get(f.path)) match
+      case Some(b) =>
+        b
+      case None =>
+        val b = scope(ds.readsAsPlainFile(f))
+        plain.synchronized(plain.getOrElseUpdate(f.path, b))
 
 end RemoteTable
 
@@ -76,7 +143,124 @@ private[catalog] object RemoteTable:
   /** The most files of a table on https, its metadata and data files included */
   val MaxFiles: Int = 1000
 
+  /** Up to how many footers of a query's tables are read at once */
+  val FooterParallelism: Int = 16
+
+  /** The most bytes of file ends that a table keeps for the readers of its files' footers */
+  val MaxFooterMemoBytes: Long = 64L * 1024 * 1024
+
   private def sync[A](a: => A): Rx[A] = Rx.single(()).map(_ => a)
+
+  /**
+    * The query of the threads calling into a table, for uni's own threads: a request that uni sends
+    * from a prefetch thread runs as part of the query that called into the table last, so that a
+    * cancel of the query stops it ([[QueryToken.lending]])
+    */
+  private[catalog] final class QueryScope:
+    @volatile
+    private var token: QueryToken = null
+
+    def apply[A](body: => A): A =
+      val current = QueryToken.current
+      if current != null then
+        token = current
+        body
+      else
+        QueryToken.lending(token)(body)
+
+  /** The data files of a query's table, each pinned to one version */
+  private[catalog] final class Pins:
+    private val files            = mutable.Map.empty[String, RemoteFile]
+    private val expectedVersions = mutable.Map.empty[String, ObjectVersion]
+    private val budget           = java.util.concurrent.atomic.AtomicLong(MaxFooterMemoBytes)
+
+    private def key(name: String): String = ObjectUri.parse(name).toString
+
+    /** Record the version of file `name` that a listing or manifest gives */
+    def expect(name: String, v: ObjectVersion): Unit = synchronized {
+      val k = key(name)
+      expectedVersions.get(k) match
+        case Some(known) if known.etag.isDefined || v.etag.isEmpty =>
+          ()
+        case _ =>
+          expectedVersions(k) = v
+    }
+
+    /** The version of file `name` that a listing or manifest gave */
+    def expected(name: String): Option[ObjectVersion] = synchronized(
+      expectedVersions.get(key(name))
+    )
+
+    /**
+      * The pinned file `name`, opened once by `open` with the version expected of it. The version
+      * opened must have the size, and the strong ETag, that is expected
+      */
+    def pin(name: String, at: RemoteLocation)(
+        open: Option[ObjectVersion] => RemoteFile
+    ): RemoteFile =
+      val k = key(name)
+      synchronized(files.get(k)) match
+        case Some(f) =>
+          f
+        case None =>
+          val want = expected(name)
+          val f    = open(want)
+          want.foreach { v =>
+            val otherTag = v.strongETag.exists(e => !f.version.strongETag.contains(e))
+            if v.size != f.version.size || otherTag then
+              RemoteFiles.forget(f.cacheKey)
+              throw RemoteHttp.changed(at)
+          }
+          val pinned = f.withFooterMemo(budget)
+          synchronized(files.getOrElseUpdate(k, pinned))
+
+  end Pins
+
+  /** A store whose data files can be pinned */
+  private[catalog] trait PinningStore extends ReadOnlyStore:
+    /** Data file `name`, pinned to one version for the query */
+    def pin(name: String): RemoteFile
+
+  /** How a query's S3 snapshot pins data files: by the listing's version when it is given */
+  private[catalog] final class S3Pins(pins: Pins, s3: S3Settings):
+    def expect(info: ObjectInfo): Unit =
+      if !info.isDirectory then
+        pins.expect(info.uri.toString, ObjectVersion(info.size, info.etag, info.lastModified))
+
+    def pin(name: String): RemoteFile =
+      val at = RemoteAccess.check(name)
+      pins.pin(name, at) { want =>
+        want
+          .flatMap(v => RemoteFiles.openListed(at, s3, v))
+          .getOrElse(RemoteFiles.openDataFile(at, s3))
+      }
+
+  /** `store`, its requests run as part of `scope`'s query whatever thread sends them */
+  private[catalog] class Scoped(store: ReadOnlyStore, scope: QueryScope) extends ReadOnlyStore:
+    override def head(uri: ObjectUri): Option[ObjectInfo] = scope(store.head(uri))
+    override def get(uri: ObjectUri): Array[Byte]         = scope(store.get(uri))
+    override def getRange(uri: ObjectUri, offset: Long, length: Long): Array[Byte] = scope(
+      store.getRange(uri, offset, length)
+    )
+
+    override def list(uri: ObjectUri, recursive: Boolean): Seq[ObjectInfo] = scope(
+      store.list(uri, recursive)
+    )
+
+    override def headAsync(uri: ObjectUri): Rx[Option[ObjectInfo]] = sync(head(uri))
+    override def getAsync(uri: ObjectUri): Rx[Array[Byte]]         = sync(get(uri))
+    override def getRangeAsync(uri: ObjectUri, offset: Long, length: Long): Rx[Array[Byte]] = sync(
+      getRange(uri, offset, length)
+    )
+
+    override def listAsync(uri: ObjectUri, recursive: Boolean): Rx[Seq[ObjectInfo]] = sync(
+      list(uri, recursive)
+    )
+
+    // Each dataset of the query reads through the table's store, which the query closes
+    override def close(): Unit = ()
+
+  end Scoped
 
   /**
     * The files of an Iceberg table on https, as an object store. A web server lists nothing: a
@@ -85,7 +269,7 @@ private[catalog] object RemoteTable:
     * [[MaxFileBytes]] each and [[MaxBytes]] in all; data files are read by ranges, each pinned to
     * the version first seen.
     */
-  private[catalog] class WebStore(table: RemoteLocation) extends ReadOnlyStore:
+  private[catalog] class WebStore(table: RemoteLocation, pins: Pins) extends PinningStore:
     @volatile
     private var metadataUrl = ""
 
@@ -97,7 +281,6 @@ private[catalog] object RemoteTable:
     private var encoded = false
 
     private val whole    = mutable.Map.empty[String, Array[Byte]]
-    private val files    = mutable.Map.empty[String, RemoteFile]
     private val names    = mutable.Set.empty[String]
     private val loading  = mutable.Map.empty[String, AnyRef]
     private var received = 0L
@@ -195,13 +378,12 @@ private[catalog] object RemoteTable:
     // A data file, pinned to the version first seen
     private def file(name: String): RemoteFile =
       val at = urlOf(name)
-      synchronized(files.get(name)) match
-        case Some(f) =>
-          f
-        case None =>
-          count(name)
-          val f = RemoteFiles.openTableFile(at)
-          synchronized(files.getOrElseUpdate(name, f))
+      pins.pin(name, at) { _ =>
+        count(name)
+        RemoteFiles.openTableFile(at)
+      }
+
+    override def pin(name: String): RemoteFile = file(name)
 
     override def head(uri: ObjectUri): Option[ObjectInfo] =
       val name = uri.toString
@@ -236,15 +418,25 @@ private[catalog] object RemoteTable:
 
   /**
     * A store of one query: what is listed, and the files of `metadata/` (version hint, metadata,
-    * manifests), are read once, so that every open of the table finds the same snapshot
+    * manifests), are read once, so that every open of the table finds the same snapshot. With
+    * `pins`, each data file is read at one version too
     */
-  private[catalog] class Snapshot(store: ReadOnlyStore) extends ReadOnlyStore:
+  private[catalog] class Snapshot(store: ReadOnlyStore, pins: Option[S3Pins]) extends PinningStore:
     private val listed = mutable.Map.empty[(String, Boolean), Seq[ObjectInfo]]
     private val whole  = mutable.Map.empty[String, Array[Byte]]
 
+    private def isData(uri: ObjectUri): Boolean = pins.isDefined && !uri.key.contains("metadata/")
+
+    override def pin(name: String): RemoteFile = pins
+      .getOrElse(throw IllegalStateException(s"Data files of ${name}'s table aren't pinned"))
+      .pin(name)
+
     override def get(uri: ObjectUri): Array[Byte] =
       RemoteAccess.check(uri.toString)
-      if !uri.key.contains("metadata/") then
+      if isData(uri) then
+        val f = pin(uri.toString)
+        f.read(0, f.version.size.toInt)
+      else if !uri.key.contains("metadata/") then
         store.get(uri)
       else
         synchronized(whole.get(uri.toString)).getOrElse {
@@ -257,20 +449,35 @@ private[catalog] object RemoteTable:
       val key = (uri.toString, recursive)
       synchronized(listed.get(key)).getOrElse {
         val l = store.list(uri, recursive)
+        pins.foreach(p => l.foreach(p.expect))
         synchronized(listed.getOrElseUpdate(key, l))
       }
 
-    override def head(uri: ObjectUri): Option[ObjectInfo]                          = store.head(uri)
-    override def getRange(uri: ObjectUri, offset: Long, length: Long): Array[Byte] = store.getRange(
-      uri,
-      offset,
-      length
-    )
+    override def head(uri: ObjectUri): Option[ObjectInfo] =
+      if isData(uri) then
+        val v = pin(uri.toString).version
+        Some(ObjectInfo(uri, v.size, v.etag, v.lastModified))
+      else
+        store.head(uri)
 
-    override def headAsync(uri: ObjectUri): Rx[Option[ObjectInfo]] = store.headAsync(uri)
-    override def getAsync(uri: ObjectUri): Rx[Array[Byte]]         = sync(get(uri))
-    override def getRangeAsync(uri: ObjectUri, offset: Long, length: Long): Rx[Array[Byte]] = store
-      .getRangeAsync(uri, offset, length)
+    override def getRange(uri: ObjectUri, offset: Long, length: Long): Array[Byte] =
+      if isData(uri) then
+        pin(uri.toString).read(offset, length.toInt)
+      else
+        store.getRange(uri, offset, length)
+
+    override def headAsync(uri: ObjectUri): Rx[Option[ObjectInfo]] =
+      if isData(uri) then
+        sync(head(uri))
+      else
+        store.headAsync(uri)
+
+    override def getAsync(uri: ObjectUri): Rx[Array[Byte]] = sync(get(uri))
+    override def getRangeAsync(uri: ObjectUri, offset: Long, length: Long): Rx[Array[Byte]] =
+      if isData(uri) then
+        sync(getRange(uri, offset, length))
+      else
+        store.getRangeAsync(uri, offset, length)
 
     override def listAsync(uri: ObjectUri, recursive: Boolean): Rx[Seq[ObjectInfo]] = sync(
       list(uri, recursive)

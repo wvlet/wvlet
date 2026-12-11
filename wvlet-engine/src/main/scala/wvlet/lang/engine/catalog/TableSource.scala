@@ -15,6 +15,7 @@ package wvlet.lang.engine.catalog
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.compiler.remote.RemoteAccess
+import wvlet.lang.engine.exec.RemoteCall
 import wvlet.lang.engine.exec.ScanDecodeBudget
 import wvlet.lang.engine.exec.TaskRunner
 import wvlet.lang.engine.vector.*
@@ -350,7 +351,8 @@ class ParquetSource(
     val icebergRowGroups: Boolean = true,
     val s3: S3Settings = S3Settings.default,
     perQuery: Boolean = false,
-    val files: Option[IndexedSeq[String]] = None
+    val files: Option[IndexedSeq[String]] = None,
+    val remoteFileScans: Boolean = true
 ) extends TableSource:
   /**
     * Whether `path` is on https or an object store, read as [[RemoteFiles]] allows. A fixed list of
@@ -363,10 +365,17 @@ class ParquetSource(
 
   // The version of a single remote file that this source reads, for its whole life
   private lazy val remoteFile: RemoteFile =
-    if pinnedBy == null then
+    if pinnedFile != null then
+      // Its location, as the table's rule for its files resolved its name
+      RemoteAccess.check(pinnedFile.location)
+      pinnedFile
+    else if pinnedBy == null then
       RemoteFiles.open(path, s3)
     else
       pinnedBy.remoteFile
+
+  // The version of a data file of a remote dataset, which the dataset's table pinned for the query
+  private var pinnedFile: RemoteFile = null
 
   // The source whose version this one reads, when a query reads one file under several names
   private var pinnedBy: ParquetSource = null
@@ -374,7 +383,7 @@ class ParquetSource(
   // The snapshot of a remote dataset that this source reads, for its whole life
   private lazy val queryTable: RemoteTable =
     if pinnedBy == null then
-      RemoteTable(path, s3)
+      RemoteTable(path, s3, remoteFileScans)
     else
       pinnedBy.queryTable
 
@@ -389,7 +398,15 @@ class ParquetSource(
 
   /** This source, reading the version that `other` (of the same path) does */
   private[engine] def sharing(other: ParquetSource): ParquetSource =
-    val s = ParquetSource(name, path, other.footerCache, declaredKeys, s3 = s3, perQuery = true)
+    val s = ParquetSource(
+      name,
+      path,
+      other.footerCache,
+      declaredKeys,
+      s3 = s3,
+      perQuery = true,
+      remoteFileScans = other.remoteFileScans
+    )
     s.pinnedBy = other
     s
 
@@ -430,9 +447,17 @@ class ParquetSource(
     * A source in a catalog outlives a query, and one of a remote file or table reads one version: a
     * query reads it through a source of its own
     */
-  def forQuery(cacheFooters: Boolean): ParquetSource =
+  def forQuery(cacheFooters: Boolean, fileScans: Boolean = true): ParquetSource =
     if isRemote then
-      ParquetSource(name, path, cacheFooters, declaredKeys, s3 = s3, perQuery = true)
+      ParquetSource(
+        name,
+        path,
+        cacheFooters,
+        declaredKeys,
+        s3 = s3,
+        perQuery = true,
+        remoteFileScans = fileScans
+      )
     else
       this
 
@@ -474,7 +499,9 @@ class ParquetSource(
     * when the listing changed
     */
   private[catalog] def folder: Option[FolderFiles] =
-    if files.isDefined then
+    if isRemote then
+      remoteFolder
+    else if files.isDefined then
       checkFiles()
       listedFiles
     else if !mayReadAsFiles then
@@ -530,6 +557,63 @@ class ParquetSource(
         )
         current
       end if
+
+  /**
+    * The files of a remote glob or Iceberg table of the query's own source (`remote_file_scans`),
+    * listed once for the query and never again. A glob's files are read as a folder's single files,
+    * their footers read in parallel. A table's files are a [[DatasetFiles]] split by the files' row
+    * groups, whose footers are read only for the files that the manifests don't skip. None for a
+    * single file, a held table, or a dataset that uni's reader reads as one stream
+    */
+  private lazy val remoteFolder: Option[FolderFiles] =
+    if pinnedBy != null then
+      pinnedBy.remoteFolder
+    else if isSingleFile || !perQuery || !queryTable.readsFiles || HeldFiles.table(path).isDefined
+    then
+      None
+    else
+      val ds = openRemoteDataset()
+      try
+        val (l, _) = ParquetFolder.listing(ds)
+        queryTable.expect(l.files)
+        val f =
+          if queryTable.isTable then
+            DatasetFiles.open(
+              l,
+              ds,
+              schema,
+              Some(RemoteRowGroups(queryTable, ds, name, columnTypes, footerCache))
+            )
+          else if ds.tableProperties.isEmpty && l.files.nonEmpty &&
+            l.files.forall((p, _) => RemoteFiles.isSingleFile(p))
+          then
+            val sources =
+              RemoteCall.inParallel(l.files.map(_._1), RemoteTable.FooterParallelism) { p =>
+                val s = ParquetSource.ofRemoteFile(name, p, queryTable.file(p), footerCache)
+                // Its footer, read here in parallel rather than one by one when the folder opens
+                s.columnTypes
+                s
+              }
+            ParquetFolder.open(
+              name,
+              l,
+              ds,
+              footerCache,
+              schema,
+              columnTypes,
+              evolved = datasetFiles,
+              reuse = sources
+            )
+          else
+            None
+        if f.isEmpty then
+          ds.close()
+        f
+      catch
+        case e: Exception =>
+          ds.close()
+          throw RemoteFiles.datasetError(path, e)
+      end try
 
   /**
     * Called before a fixed file list is opened; a catalog that records its files' sizes overrides
@@ -757,7 +841,13 @@ class ParquetSource(
         else
           openLocalDataset()
       try
-        ds.schema
+        if isRemote && perQuery && pinnedBy == null then
+          // uni reads every file's footer for a dataset's schema
+          RemoteFiles.datasetSchema(path, s3, queryTable.listedVersions(ds))(ds.schema)
+        else if isRemote && pinnedBy != null then
+          pinnedBy.parquetSchema
+        else
+          ds.schema
       catch
         case e: Exception if isRemote =>
           throw RemoteFiles.datasetError(path, e)
@@ -1700,6 +1790,20 @@ object ParquetSource:
       if strings.nonEmpty then
         options = options.withDictionaryCodesOnly(strings*)
     (cols, types, options)
+
+  /**
+    * Data file `path` of a remote dataset, reading `file`, the version that the dataset's query
+    * pinned
+    */
+  private[catalog] def ofRemoteFile(
+      name: String,
+      path: String,
+      file: RemoteFile,
+      footerCache: Boolean
+  ): ParquetSource =
+    val s = ParquetSource(name, path, footerCache, perQuery = true)
+    s.pinnedFile = file
+    s
 
   /**
     * A table of the local Parquet files `files`, read as a folder of them is: split into every

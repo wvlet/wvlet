@@ -732,7 +732,10 @@ class Planner(
         remoteSources.synchronized {
           val first = remoteSources.getOrElseUpdate(
             (p.path, p.s3),
-            p.forQuery(enabled(Optimization.ParquetFooterCache))
+            p.forQuery(
+              enabled(Optimization.ParquetFooterCache),
+              enabled(Optimization.RemoteFileScans)
+            )
           )
           if first.name == p.name then
             first

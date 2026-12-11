@@ -936,6 +936,14 @@ enum Optimization(val name: String):
   case RemoteStringKeyFilters extends Optimization("remote_string_key_filters")
 
   /**
+    * A glob of Parquet files on S3, or an Iceberg table on https or S3, is read by the row groups
+    * of its files in parallel, as a local folder or table is, instead of as one stream through
+    * uni's dataset reader. Each data file is pinned to one version for the query; a table's files
+    * that its manifests skip are never requested. Off, such a dataset is one stream again
+    */
+  case RemoteFileScans extends Optimization("remote_file_scans")
+
+  /**
     * Per-row runtime join filters expected to keep few rows of a single-file Parquet probe scan go
     * into its row filter as `In` conjuncts, so that uni decodes the other columns only for the rows
     * they accept, instead of decoding every row and dropping them after. Needs `row_join_filters`

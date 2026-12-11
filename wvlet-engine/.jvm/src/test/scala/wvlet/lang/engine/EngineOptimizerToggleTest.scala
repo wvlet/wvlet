@@ -585,6 +585,9 @@ class EngineOptimizerToggleTest extends UniTest:
     // RemoteKeyFilterTest (runner) checks the rows read with and without it
     Optimization.RemoteStringKeyFilters ->
       "Only remote parts of federated statements take string build keys; no golden plan has one",
+    // EngineRemoteFilesTest and EngineRemoteIcebergTest check the rows with and without it
+    Optimization.RemoteFileScans ->
+      "Only remote globs and Iceberg tables read by row groups; no golden plan has one",
     // ConnectedComponentsOpTest and ConnectedComponentsQueryTest check both algorithms' rows
     Optimization.UnionFindComponents ->
       "Changes how connected_components computes, not the plan; no TPC-H or TPC-DS query has one",

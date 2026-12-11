@@ -392,7 +392,7 @@ private[catalog] final class ParquetFolder(
       )
       val parts   = IndexedSeq.newBuilder[() => Iterator[Batch]]
       val bytes   = IndexedSeq.newBuilder[Long]
-      val held    = IndexedSeq.newBuilder[FileHolder]
+      val held    = IndexedSeq.newBuilder[ParquetFolder.FileHolder]
       val buckets = IndexedSeq.newBuilder[Int]
       selected.foreach { (i, fs, groups) =>
         bucketOf.foreach(b => buckets ++= groups.map(_ => b(i)))
@@ -404,7 +404,7 @@ private[catalog] final class ParquetFolder(
             bytes += 0L
           }
         else
-          val h = FileHolder(files(i), fs, groups)
+          val h = ParquetFolder.FileHolder(files(i), fs, groups)
           held += h
           bytes ++= h.groups.map(_._3)
           h.groups
@@ -467,7 +467,7 @@ private[catalog] final class ParquetFolder(
       None
     else
       val kept    = selected.filter(_._2.nonEmpty)
-      val holders = kept.map((i, groups) => FileHolder(files(i), spec, groups))
+      val holders = kept.map((i, groups) => ParquetFolder.FileHolder(files(i), spec, groups))
       Some(
         ScanSplits(
           holders.flatMap(h => h.groups.map(g => () => Iterator.single(h.read(g._1)))),
@@ -484,8 +484,12 @@ private[catalog] final class ParquetFolder(
         )
       )
 
+end ParquetFolder
+
+private[catalog] object ParquetFolder:
+
   /** A file read by the parts of its row groups, open while some part hasn't finished */
-  private final class FileHolder(
+  private[catalog] final class FileHolder(
       val source: ParquetSource,
       spec: ScanSpec,
       val groups: IndexedSeq[(Int, Long, Long)]
@@ -525,10 +529,6 @@ private[catalog] final class ParquetFolder(
     }
 
   end FileHolder
-
-end ParquetFolder
-
-private[catalog] object ParquetFolder:
 
   /**
     * Each file's value of partition key `column` as a Long (an integer, or a date in epoch days;
