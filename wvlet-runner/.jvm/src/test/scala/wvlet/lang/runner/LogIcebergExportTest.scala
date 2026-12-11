@@ -21,6 +21,7 @@ import wvlet.uni.test.UniTest
 import java.nio.file.Files
 import java.nio.file.Paths
 import java.sql.DriverManager
+import scala.jdk.CollectionConverters.*
 import scala.util.Using
 import scala.util.control.NonFatal
 
@@ -189,8 +190,11 @@ class LogIcebergExportTest extends UniTest:
       e.query(s"from '${path}'").rows shouldBe Seq(Seq(4L))
       call(e, "call prod.drop_iceberg_export('daily')") shouldContain "\"dropped\":true"
       Files.exists(Paths.get(path, "export.json")) shouldBe false
-      // Every metadata file of the replaced and dropped exports is gone, found by name
-      Files.list(Paths.get(path, "metadata")).count() shouldBe 0L
+      // The metadata of the replaced and dropped exports is gone, found by name; only the
+      // replaced exports' claims are left, for garbage collection
+      Using.resource(Files.list(Paths.get(path, "metadata")))(
+        _.iterator().asScala.forall(_.getFileName.toString.endsWith("-m0.avro"))
+      ) shouldBe true
     }
   }
 

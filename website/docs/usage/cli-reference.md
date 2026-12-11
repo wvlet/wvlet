@@ -152,7 +152,7 @@ wvlet catalog expire data/prod
 
 ### `wvlet catalog remove-orphans`
 
-Remove the garbage of an L-Store database that is older than 3 days: data files and partition sets no version names (left by failed or discarded writes), stale staged changes of transaction blocks, the logs and roots of dropped branches, superseded roots, and old retention records. It prints the files and bytes deleted, the staged changes discarded, and the dropped branches removed. `wvlet catalog expire` does this too; this command skips expiring versions. It is the same as `call remove_orphans()` in a query, and works on every CLI (JVM, npm, and native). See [L-Store](../engines/wvlet-engine-lstore.md#garbage-collection).
+Remove the garbage of an L-Store database that is older than 3 days: data files and partition sets no version names (left by failed or discarded writes), stale staged changes of transaction blocks, the logs and roots of dropped branches, superseded roots, old retention records, and Iceberg export metadata that no current export names. It prints the files and bytes deleted, the staged changes discarded, and the dropped branches removed. `wvlet catalog expire` does this too; this command skips expiring versions. It is the same as `call remove_orphans()` in a query, and works on every CLI (JVM, npm, and native). See [L-Store](../engines/wvlet-engine-lstore.md#garbage-collection).
 
 ```bash
 wvlet catalog remove-orphans data/prod

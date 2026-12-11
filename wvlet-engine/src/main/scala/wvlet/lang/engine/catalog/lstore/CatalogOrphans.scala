@@ -41,14 +41,16 @@ case class Orphans(files: Int = 0, bytes: Long = 0L, staging: Int = 0, branches:
 
 /**
   * Garbage collection of a database: deletes the files under `data/`, `partition_sets/`,
-  * `segments/`, `staging/`, `root/`, and `retention/` that nothing names, and the logs and roots of
-  * dropped branches, once they are older than the grace period by their storage modification time.
+  * `segments/`, `staging/`, `root/`, `retention/`, and Iceberg export folders that nothing names,
+  * and the logs and roots of dropped branches, once they are older than the grace period by their
+  * storage modification time.
   *
   * Named: every file and partition set the log of a live branch references at any version (expiry
   * deletes those), the data files an Iceberg export names, the files of a staged changeset still
-  * open, each retained root and its partition sets, and the latest retention record. The grace
-  * period protects writes in progress: a write puts its files before the commit or the staged
-  * changeset that names them.
+  * open, each retained root and its partition sets, the latest retention record, and in an export
+  * folder its `export.json`, hint, and the metadata of the versions they name
+  * ([[IcebergExport.unnamed]]). The grace period protects writes in progress: a write puts its
+  * files before the commit or the staged changeset that names them.
   */
 object CatalogOrphans extends LogSupport:
   /** Longer than any write or transaction block */
@@ -108,8 +110,10 @@ object CatalogOrphans extends LogSupport:
     val live  = CatalogExpiry.branchesOf(c, branches)
     val named = collection.mutable.Set.empty[String]
     live.foreach(b => named ++= CatalogExpiry.referenced(b, Long.MaxValue).keys)
-    // Files of Iceberg exports, which a truncated log may no longer reference
-    named ++= IcebergExport.exportedPaths(storage, live.map(IcebergExport.scopeOf))
+    // Files of Iceberg exports, which a truncated log may no longer reference, and the files of
+    // export folders that no export names
+    val (exported, exportFiles) = IcebergExport.unnamed(storage, live.map(IcebergExport.scopeOf))
+    named ++= exported
     // The roots this process adopted, which its reads use
     live.flatMap(_.root).foreach(r => named ++= setsOf(r))
 
@@ -146,7 +150,8 @@ object CatalogOrphans extends LogSupport:
       .sortBy((p, _) => (isRootFile(p), p))
     val (sets, files) = orphans.partition((p, _) => isRootFile(p))
     storage.deleteAll(files.map(_._1))
-    val rootFiles_ = roots.toSeq.sorted.flatMap(p => old(p).map(p -> _))
+    val exportOrphans = IcebergExport.sweep(storage, exportFiles, cutoff)
+    val rootFiles_    = roots.toSeq.sorted.flatMap(p => old(p).map(p -> _))
     storage.deleteAll(rootFiles_.map(_._1))
     storage.deleteAll(sets.map(_._1))
 
@@ -156,7 +161,7 @@ object CatalogOrphans extends LogSupport:
     staleRecords_.map(_._1).sorted.foreach(p => storage.deleteAll(Seq(p)))
     val (dropped, droppedBytes) = removeDropped(storage, branchFiles, branches, listed, cutoff)
 
-    val deleted = files ++ rootFiles_ ++ sets ++ staleRecords_
+    val deleted = files ++ exportOrphans ++ rootFiles_ ++ sets ++ staleRecords_
     Orphans(deleted.size + dropped._2, deleted.map(_._2).sum + droppedBytes, stale.size, dropped._1)
 
   end remove

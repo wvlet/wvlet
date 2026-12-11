@@ -110,7 +110,11 @@ class LogObjectStoreDatabaseTest extends UniTest:
       s3.resetRequests()
       e.query("call prod.drop_iceberg_export('events')")
       s3.requests.getOrElse("list", 0L) shouldBe 0L
-      s3.keys.exists(_.startsWith(s"${db}/iceberg/events/metadata/")) shouldBe false
+      // Only claims of replaced exports are left, for garbage collection
+      s3.keys
+        .filter(_.startsWith(s"${db}/iceberg/events/metadata/"))
+        .forall(_.endsWith("-m0.avro")) shouldBe true
+      s3.keys.exists(_.startsWith(s"${db}/iceberg/events/export.json")) shouldBe false
     }
   }
 
