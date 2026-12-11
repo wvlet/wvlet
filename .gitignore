@@ -63,3 +63,5 @@ dist
 website/static/playground
 
 .worktree
+# Python SDK: native libraries copied in by .github/scripts/build-python-wheels.sh
+sdks/python/wvlet/libs/

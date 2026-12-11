@@ -4,6 +4,7 @@ Python SDK for [Wvlet](https://wvlet.org) - A flow-style query language for func
 
 ## Features
 
+- ⚡ **In-process queries** - Runs Wvlet queries on the Wvlet engine with `wvlet.connect()`
 - 🚀 **Fast native compilation** - Uses bundled native library for high-performance query compilation
 - 🎯 **Multiple SQL targets** - Supports DuckDB, Trino, and other SQL engines
 - 📦 **Zero dependencies** - Pure Python with native acceleration
@@ -29,7 +30,21 @@ cd wvlet/sdks/python
 pip install -e .
 ```
 
+A source install has no native library. Copy `lib/` of your platform's `libwvlet` package from a [GitHub release](https://github.com/wvlet/wvlet/releases) into `wvlet/libs/<platform>/` (for example `wvlet/libs/darwin_arm64/libwvlet.dylib`).
+
 ## Quick Start
+
+Run queries in-process on the Wvlet engine (preview):
+
+```python
+import wvlet
+
+with wvlet.connect(base_dir="data") as conn:
+    r = conn.query("from 'nation.parquet' | agg _.count as n")
+    print(r.rows)  # [(25,)]
+```
+
+Or compile Wvlet to SQL for another engine:
 
 ```python
 from wvlet import compile

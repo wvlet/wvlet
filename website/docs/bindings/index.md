@@ -7,7 +7,7 @@ Wvlet provides SDKs for various programming languages. Some run queries in your 
 | --- | --- | --- |
 | [Java / Scala](jvm.md) | ✅ | ✅ |
 | [C / C++ / Rust](c.md) (and other languages with a C FFI) | ✅ preview | ✅ |
-| [Python](python.md) | planned | ✅ |
+| [Python](python.md) | ✅ preview | ✅ |
 | [TypeScript / JavaScript](typescript.md) | planned | ✅ |
 
 ## Available SDKs
@@ -89,7 +89,7 @@ wvlet_engine_close(engine);
 
 ## Planned SDKs
 
-- **Python and TypeScript:** run queries in-process, on the same engine API.
+- **TypeScript:** run queries in-process, on the same engine API.
 - **Rust:** a Cargo crate with a safe wrapper over the C API.
 - **Go:** a Go module over the C API with cgo.
 - **Ruby:** a gem with native extensions.

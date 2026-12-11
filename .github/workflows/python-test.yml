@@ -26,11 +26,20 @@ jobs:
         with:
           python-version: '3.11'
       
-      - name: Create dummy native libraries
+      # The newest smoke-tested library from a full native.yml run on main (nightly or dispatch)
+      - uses: dawidd6/action-download-artifact@v28
+        with:
+          workflow: native.yml
+          branch: main
+          search_artifacts: true
+          name: verified-linux-x64
+          path: package
+      - name: Add the native library
         run: |
-          mkdir -p sdks/python/wvlet/libs/linux_x86_64
-          touch sdks/python/wvlet/libs/linux_x86_64/libwvlet.so
-      
+          mkdir -p unpacked sdks/python/wvlet/libs/linux_x86_64
+          tar xzf package/libwvlet-*-linux-x64.tar.gz -C unpacked
+          cp unpacked/libwvlet-*/lib/libwvlet.so sdks/python/wvlet/libs/linux_x86_64/
+
       - name: Install dependencies
         run: |
           cd sdks/python
@@ -38,6 +47,8 @@ jobs:
           pip install -e ".[dev]"
       
       - name: Run tests
+        env:
+          WVLET_REQUIRE_NATIVE: '1'
         run: |
           cd sdks/python
           pytest tests/ -v
