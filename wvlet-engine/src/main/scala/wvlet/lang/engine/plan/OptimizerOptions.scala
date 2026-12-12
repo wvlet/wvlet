@@ -1829,6 +1829,14 @@ enum Optimization(val name: String):
   case DistributedVerifiedBroadcastLeft extends Optimization("distributed_verified_broadcast_left")
 
   /**
+    * A distributed worker opens the Parquet source of each descriptor once and shares it with every
+    * task that reads it ([[wvlet.lang.engine.distributed.SharedSources]]), as a catalog shares a
+    * source across queries: a folder's files are listed and their footers read once per worker, not
+    * once per task. Without it, each task opens its sources anew
+    */
+  case DistributedSharedTaskSources extends Optimization("distributed_shared_task_sources")
+
+  /**
     * A distributed producer task's [[wvlet.lang.engine.distributed.ExchangeSink]] copies rows into
     * their buckets' pages a column at a time across buckets, reading each column once in row order,
     * instead of a bucket at a time, which reads every column once per bucket

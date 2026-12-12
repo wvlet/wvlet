@@ -79,21 +79,36 @@ object SourceDescriptor:
     else
       IOPath.currentDir.resolve(path).path
 
-  /** A source that reads the data `d` describes */
-  def open(d: SourceDescriptor): TableSource =
+  /** A new source that reads the Parquet data `p` describes */
+  def openParquet(p: Parquet): TableSource = ParquetSource(
+    p.name,
+    p.path,
+    p.footerCache,
+    p.declaredKeys,
+    p.folderFiles,
+    p.datasetFiles,
+    p.partitionRowFilters,
+    p.icebergRowGroups,
+    files = p.files
+  )
+
+  /**
+    * A new source that reads the Parquet data `p` describes, with its folder listed (and its files
+    * opened) before it is returned, so that the tasks sharing it don't each list it
+    */
+  def openListed(p: Parquet): TableSource =
+    val s = openParquet(p)
+    s match
+      case ps: ParquetSource =>
+        ps.folder
+      case _ =>
+    s
+
+  /** A source that reads the data `d` describes, with its Parquet sources from `parquet` */
+  def open(d: SourceDescriptor, parquet: Parquet => TableSource = openParquet): TableSource =
     d match
       case p: Parquet =>
-        ParquetSource(
-          p.name,
-          p.path,
-          p.footerCache,
-          p.declaredKeys,
-          p.folderFiles,
-          p.datasetFiles,
-          p.partitionRowFilters,
-          p.icebergRowGroups,
-          files = p.files
-        )
+        parquet(p)
       case Json(name, path) =>
         JsonSource(name, path)
       case Csv(name, path) =>
@@ -109,6 +124,6 @@ object SourceDescriptor:
       case e: Exchange =>
         ExchangeInput.of(e)
       case Bucketed(source, column, buckets) =>
-        BucketedSource(open(source), column, buckets)
+        BucketedSource(open(source, parquet), column, buckets)
 
 end SourceDescriptor

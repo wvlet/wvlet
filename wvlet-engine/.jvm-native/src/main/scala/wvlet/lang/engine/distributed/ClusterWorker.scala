@@ -14,6 +14,8 @@
 package wvlet.lang.engine.distributed
 
 import wvlet.lang.engine.WvletEngine
+import wvlet.lang.engine.catalog.SourceDescriptor
+import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.exec.MemoryContext
 import wvlet.lang.engine.exec.QueryToken
 import wvlet.lang.engine.exec.TaskRunner
@@ -121,6 +123,19 @@ class ClusterWorker(
     .isEnabled(Optimization.DistributedParallelExchangeReads)
 
   private val scatter = engine.optimizer.isEnabled(Optimization.DistributedExchangeScatter)
+
+  private val sharedSources =
+    Option.when(engine.optimizer.isEnabled(Optimization.DistributedSharedTaskSources))(
+      SharedSources()
+    )
+
+  // The Parquet sources of a task of `query`
+  private def sources(query: String): SourceDescriptor.Parquet => TableSource =
+    sharedSources match
+      case Some(s) =>
+        s.open(query, _)
+      case None =>
+        SourceDescriptor.openParquet
 
   // This worker's share of the engine's spill threshold
   private val shareBytes: Long =
@@ -329,6 +344,7 @@ class ClusterWorker(
 
   private def dropQuery(query: String): Unit =
     if dropped.synchronized(dropped.add(query)) then
+      sharedSources.foreach(_.drop(query))
       (running.keys.asScala ++ outputs.keys.asScala).filter(_.query == query).foreach(dropAttempt)
 
   private def dropAttempt(a: AttemptId): Unit =
@@ -400,7 +416,10 @@ class ClusterWorker(
       rt.check()
       onTaskStart(a)
       val start = System.nanoTime()
-      val plan  = TaskBinder.bind(FragmentCodec.decode(lease.fragment, lease.locals), slice(rt))
+      val plan  = TaskBinder.bind(
+        FragmentCodec.decode(lease.fragment, lease.locals, sources(a.query)),
+        slice(rt)
+      )
       stats.fragmentDecodeNanos.addAndGet(System.nanoTime() - start)
       val keys = lease.keyColumn.map(KeyStatsCollector(_))
       runPlan(rt, out, plan, keys)

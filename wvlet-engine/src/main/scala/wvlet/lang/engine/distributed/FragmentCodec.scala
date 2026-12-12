@@ -13,6 +13,8 @@
  */
 package wvlet.lang.engine.distributed
 
+import wvlet.lang.engine.catalog.SourceDescriptor
+import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.runtime.RuntimePlan
 
 /**
@@ -36,9 +38,16 @@ object FragmentCodec:
     w.plan(plan)
     w.result
 
-  /** The plan of bytes written by [[encode]], with references into `locals` */
-  def decode(bytes: Array[Byte], locals: LocalObjects = LocalObjects.none): RuntimePlan =
-    val r = FragmentReader(bytes, locals)
+  /**
+    * The plan of bytes written by [[encode]], with references into `locals`, and its Parquet
+    * sources from `parquet`
+    */
+  def decode(
+      bytes: Array[Byte],
+      locals: LocalObjects = LocalObjects.none,
+      parquet: SourceDescriptor.Parquet => TableSource = SourceDescriptor.openParquet
+  ): RuntimePlan =
+    val r = FragmentReader(bytes, locals, parquet)
     r.header()
     r.plan()
 
