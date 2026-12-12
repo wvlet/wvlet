@@ -439,7 +439,8 @@ class WvletEngine(
         debug(s"[physical plan]\n${planText}")
         ctx.queryProgressMonitor.engineQueryStarted(planText, memory)
         val s = SpooledResult.drain(
-          op,
+          op.schema,
+          () => op.next(),
           memory,
           memoryBudgetBytes,
           directory.orElse(spillDirectory).getOrElse(SpillCompat.defaultDirectory),
@@ -454,6 +455,47 @@ class WvletEngine(
         if spooled != null then
           spooled.nn.close()
         throw e
+
+  /**
+    * Plan and start a query relation for a reader that pulls its batches one at a time (the
+    * embedded engine's streaming cursors), returning once the first batch is ready. The query stays
+    * open until its last batch, a failure, or [[EngineQueryStream.close]]
+    */
+  def openStream(r: Relation)(using ctx: Context): EngineQueryStream = asQuery {
+    val group  = TaskGroup.current
+    val token  = QueryToken.open()
+    val memory = newQueryMemory()
+    val op     =
+      try
+        QueryToken.resume(token) {
+          MemoryContext.withCurrent(memory)(physicalPlan(GenSQL.expand(r, ctx)))
+        }
+      catch
+        case e: Throwable =>
+          token.abandon()
+          memory.abandon()
+          memory.close()
+          e match
+            case e: OutOfMemoryError =>
+              throw MemoryContext.outOfHeap(memory, e)
+            case e: ArithmeticException =>
+              throw NumberOutOfRange(e)
+            case _ =>
+              throw e
+    lazy val planText = op.explain()
+    debug(s"[physical plan]\n${planText}")
+    ctx.queryProgressMonitor.engineQueryStarted(planText, memory)
+    val stream = EngineQueryStream(
+      op,
+      memory,
+      token,
+      group,
+      spillDirectory.getOrElse(SpillCompat.defaultDirectory),
+      latin1Strings = optimizer.isEnabled(Optimization.Latin1SpillStrings)
+    )
+    stream.start()
+    stream
+  }
 
   /**
     * Plan `r` and pass its operators and memory context to `run`, as one query: what every caller

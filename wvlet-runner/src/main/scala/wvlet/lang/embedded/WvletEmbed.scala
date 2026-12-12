@@ -44,6 +44,7 @@ import wvlet.lang.runner.QueryResultList
 import wvlet.lang.runner.TableRows
 import wvlet.lang.runner.connector.SqlConnectorProvider
 import wvlet.lang.runner.SpooledRows
+import wvlet.lang.runner.StreamedRows
 import wvlet.lang.runner.engine.WvletEngineSession
 import wvlet.uni.log.LogLevel
 
@@ -112,6 +113,9 @@ class WvletEmbed private (val baseDir: String) extends AutoCloseable:
     resultMemoryBytes = memoryBytes
     resultSpillDirectory = directory
 
+  // Streamed results not closed yet; another call spools them first. Guarded by the engine's lock
+  private val openStreams = mutable.LinkedHashSet.empty[StreamedRows]
+
   // Cursors not closed yet, closed with the engine. Guarded by itself, not the engine's lock, so
   // that closing a cursor never waits for a running query
   private val openCursors = mutable.Set.empty[WvletEmbedCursor]
@@ -171,25 +175,34 @@ class WvletEmbed private (val baseDir: String) extends AutoCloseable:
     *
     * @param maxRows
     *   the most rows to return, when positive: the query keeps only these, so nothing goes to disk
+    * @param stream
+    *   return once the last query's first rows are ready, and pull the rest from the running query
+    *   as the cursor is read. An error can then come from a read. The next call of this engine for
+    *   another query first moves the remaining rows to memory and disk. Queries with `test` or
+    *   `debug` and a positive `maxRows` don't stream
     * @throws WvletLangException
     *   as [[query]] does
     */
   def openQuery(
       text: String,
       language: QueryLanguage = QueryLanguage.Wvlet,
-      maxRows: Int = 0
-  ): WvletEmbedCursor = openQuery(text, language, maxRows, () => false)
+      maxRows: Int = 0,
+      stream: Boolean = false
+  ): WvletEmbedCursor = openQuery(text, language, maxRows, stream, () => false)
 
   /** [[openQuery]] that fails before running when `cancelled` holds, as [[query]] does */
   private[lang] def openQuery(
       text: String,
       language: QueryLanguage,
       maxRows: Int,
+      stream: Boolean,
       cancelled: () => Boolean
   ): WvletEmbedCursor =
     val output =
       if maxRows > 0 then
         PlanExecutor.FinalQueryOutput.Head(maxRows)
+      else if stream then
+        PlanExecutor.FinalQueryOutput.Streamed
       else
         PlanExecutor.FinalQueryOutput.Spooled(resultMemoryBytes, resultSpillDirectory)
     execute(text, language, output, cancelled)
@@ -199,24 +212,46 @@ class WvletEmbed private (val baseDir: String) extends AutoCloseable:
       language: QueryLanguage,
       output: PlanExecutor.FinalQueryOutput,
       cancelled: () => Boolean
-  ): WvletEmbedCursor = synchronized {
-    checkOpen()
-    cancelLock.synchronized {
-      if closing then
-        checkOpen()
-        throw StatusCode.INVALID_ARGUMENT.newException("The embedded engine is closing")
-      if cancelled() then
-        throw StatusCode.QUERY_CANCELLED.newException("The query was cancelled")
-      runningThread = Thread.currentThread()
-    }
-    try run(text, language, output)
-    finally cancelLock.synchronized {
-        runningThread = null
-        // A cancel landing after the call finished leaves no interrupt behind for the caller
-        if interruptedByCancel then
-          interruptedByCancel = false
-          Thread.interrupted()
+  ): WvletEmbedCursor = call(cancelled, spoolStreams = true)(run(text, language, output))
+
+  /**
+    * Run `body` as a call of the engine, which [[cancel]] interrupts. With `spoolStreams`, open
+    * streamed results first move their remaining rows to memory and disk, outside the call's cancel
+    */
+  private def call[A](cancelled: () => Boolean, spoolStreams: Boolean)(body: => A): A =
+    synchronized {
+      checkOpen()
+      if spoolStreams then
+        openStreams
+          .toList
+          .foreach { s =>
+            if s.isCancelled then
+              closeStream(s)
+            else
+              s.spool(resultMemoryBytes, resultSpillDirectory)
+          }
+        openStreams.clear()
+      cancelLock.synchronized {
+        if closing then
+          checkOpen()
+          throw StatusCode.INVALID_ARGUMENT.newException("The embedded engine is closing")
+        if cancelled() then
+          throw StatusCode.QUERY_CANCELLED.newException("The query was cancelled")
+        runningThread = Thread.currentThread()
       }
+      try body
+      finally cancelLock.synchronized {
+          runningThread = null
+          // A cancel landing after the call finished leaves no interrupt behind for the caller
+          if interruptedByCancel then
+            interruptedByCancel = false
+            Thread.interrupted()
+        }
+    }
+
+  private def closeStream(s: StreamedRows): Unit = synchronized {
+    openStreams -= s
+    s.close()
   }
 
   /**
@@ -290,6 +325,42 @@ class WvletEmbed private (val baseDir: String) extends AutoCloseable:
 
   private def cursorOf(rows: Option[QueryResult]): WvletEmbedCursor =
     rows match
+      case Some(s: StreamedRows) =>
+        val columns                            = WvletEmbed.columnsOf(s.schema)
+        var cursorRef: WvletEmbedCursor | Null = null
+        val batches                            = Iterator
+          .continually(
+            cursorRef
+              .nn
+              .guardPull(cancelled => call(cancelled, spoolStreams = false)(s.nextBatch()))
+          )
+          .takeWhile(_ != null)
+          .flatMap(_.nn)
+        // A cancel between reads also stops the rows of the batch being read
+        def checkCancelled(): Unit =
+          if s.isCancelled then
+            closeStream(s)
+            throw StatusCode.QUERY_CANCELLED.newException("The query was cancelled")
+        lazy val cursor: WvletEmbedCursor = WvletEmbedCursor(
+          columns,
+          new Iterator[IndexedSeq[Any]]:
+            def hasNext: Boolean =
+              checkCancelled()
+              batches.hasNext
+            def next(): IndexedSeq[Any] =
+              checkCancelled()
+              batches.next()
+          ,
+          () =>
+            openCursors.synchronized(openCursors -= cursor)
+            closeStream(s)
+          ,
+          () => s.cancel()
+        )
+        cursorRef = cursor
+        openStreams += s
+        openCursors.synchronized(openCursors += cursor)
+        cursor
       case Some(s: SpooledRows) =>
         val columns                       = WvletEmbed.columnsOf(s.schema)
         lazy val cursor: WvletEmbedCursor = WvletEmbedCursor(
@@ -536,6 +607,8 @@ object WvletEmbed:
         case t: TableRows =>
           t
         case s: SpooledRows =>
+          s
+        case s: StreamedRows =>
           s
       }
       .lastOption

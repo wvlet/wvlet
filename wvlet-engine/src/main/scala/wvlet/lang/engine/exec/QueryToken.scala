@@ -184,8 +184,15 @@ object QueryToken:
     */
   def asQuery[A](body: QueryToken => A): A =
     val t = QueryToken(current)
+    resume(t)(body(t))
+
+  /** A token for a query run in several steps, each through [[resume]] */
+  private[engine] def open(): QueryToken = QueryToken(current)
+
+  /** Run `body` as a step of query `t`, failing as [[asQuery]] does */
+  private[engine] def resume[A](t: QueryToken)(body: => A): A =
     try
-      val r = withCurrent(t)(body(t))
+      val r = withCurrent(t)(body)
       if t.interrupted then
         throw t.error()
       r

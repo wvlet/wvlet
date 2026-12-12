@@ -87,6 +87,7 @@ import wvlet.lang.model.DataType
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
 import wvlet.lang.runner.SpooledRows
+import wvlet.lang.runner.StreamedRows
 import wvlet.lang.runner.TableRows
 import wvlet.uni.json.JSON
 import wvlet.uni.log.LogSupport
@@ -1839,6 +1840,14 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
   ): SpooledRows =
     val result = guarded(queryEngine.executeSpooled(pinReads(r), memoryBudgetBytes, directory))
     SpooledRows(EngineTableRows.schemaOf(result.schema), result)
+
+  /**
+    * Start a query relation for one reader that pulls its rows as the engine produces them,
+    * returning once the first batch is ready. The caller closes the result
+    */
+  def openStream(r: Relation)(using ctx: Context): StreamedRows =
+    val stream = guarded(queryEngine.openStream(pinReads(r)))
+    StreamedRows(EngineTableRows.schemaOf(stream.schema), stream)
 
   /**
     * The first `keep` rows of a query as engine values; its `rowCount` counts rows up to `keep`, so

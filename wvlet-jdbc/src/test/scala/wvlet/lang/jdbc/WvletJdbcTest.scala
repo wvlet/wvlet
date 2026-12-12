@@ -372,4 +372,68 @@ class WvletJdbcTest extends UniTest:
     }
   }
 
+  private def withStreamingConnection[A](body: (Connection, Path) => A): A =
+    val dir = Files.createTempDirectory("wvlet-jdbc-stream")
+    withConnection("language" -> "sql", "stream_results" -> "true") { c =>
+      c.unwrap(classOf[WvletConnection]).engine.setResultSpill(1L, Some(dir.toString))
+      body(c, dir)
+    }
+
+  test("should stream a result without writing to disk") {
+    withStreamingConnection { (c, dir) =>
+      val st = c.createStatement()
+      val rs = st.executeQuery(lineitemQuery)
+      var n  = 0
+      while rs.next() do
+        n += 1
+      n shouldBe 60175
+      spillFolders(dir) shouldBe Nil
+      st.close()
+    }
+  }
+
+  test("should return a streamed result before its query ends") {
+    withStreamingConnection { (c, _) =>
+      val st = c.createStatement()
+      val rs = st.executeQuery(
+        s"select a.l_orderkey from '${data}/lineitem.parquet' a join '${data}/lineitem.parquet' b on a.l_orderkey < b.l_orderkey"
+      )
+      rs.next() shouldBe true
+      st.close()
+    }
+  }
+
+  test("should keep a streamed result readable while other statements run") {
+    withStreamingConnection { (c, dir) =>
+      val rs = c.createStatement().executeQuery(lineitemQuery)
+      rs.next() shouldBe true
+      rows(c.createStatement().executeQuery(s"select n_name from '${data}/nation.parquet'"))
+        .size shouldBe 25
+      Using.resource(c.getMetaData.getTables(null, null, "%", null))(_.next())
+      spillFolders(dir).size shouldBe 1
+      var n = 1
+      while rs.next() do
+        n += 1
+      n shouldBe 60175
+      rs.close()
+      spillFolders(dir) shouldBe Nil
+    }
+  }
+
+  test("should fail a streamed result's next read after its statement is cancelled") {
+    withStreamingConnection { (c, _) =>
+      val st = c.createStatement()
+      val rs = st.executeQuery(lineitemQuery)
+      rs.next() shouldBe true
+      st.cancel()
+      val e = intercept[SQLException](rs.next())
+      e.getSQLState shouldBe "57014"
+      rows(st.executeQuery("select 1 as x")).map(_.map(_.toString)) shouldBe Seq(Seq("1"))
+    }
+  }
+
+  test("should reject an invalid stream_results value") {
+    intercept[SQLException](withConnection("stream_results" -> "yes")(_ => ()))
+  }
+
 end WvletJdbcTest

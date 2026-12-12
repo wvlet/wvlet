@@ -111,7 +111,12 @@ class WvletStatement(protected val connection: WvletConnection) extends Statemen
     finally batch.clear()
 
   /** Stop this statement's running query, which then fails with SQLSTATE 57014 */
-  override def cancel(): Unit = connection.cancel(this)
+  override def cancel(): Unit =
+    connection.cancel(this)
+    currentResult match
+      case r: WvletResultSet =>
+        r.cancelQuery()
+      case _ =>
 
   override def close(): Unit =
     if !closed then
