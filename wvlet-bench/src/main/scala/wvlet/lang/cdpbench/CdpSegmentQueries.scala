@@ -153,7 +153,7 @@ object CdpSegmentQueries:
             s"${alias}.profile_id in (from ${table(
                 "profile_attributes_computed"
               )} where attribute = '${r.attribute}' and ${test} select profile_id)"
-          case "product" =>
+          case "product" | "campaign" =>
             s"${alias}.profile_id in (${indent(events(r)).trim})"
           case "order_lines" =>
             s"${alias}.profile_id in (${indent(orderLines(r)).trim})"
@@ -168,16 +168,18 @@ object CdpSegmentQueries:
 
     end condition
 
-    // The current catalog version of the product `col`, when the condition tests a product
-    // attribute: a join and a filter
+    // The current version of the product or campaign `col`, when the condition tests one of its
+    // attributes: a join and a filter
     private def catalog(r: CdpAudienceRule, col: String): (String, Option[String]) =
+      val (t, key) =
+        if r.kind == "campaign" then
+          ("campaign_catalog", "campaign_id")
+        else
+          ("product_catalog", "product_id")
       if r.attribute.isEmpty then
         ("", None)
       else
-        (
-          s"\njoin ${table("product_catalog")} as c on c.product_id = ${col}",
-          Some(s"c.${r.attribute} = '${r.value}'")
-        )
+        (s"\njoin ${table(t)} as c on c.${key} = ${col}", Some(s"c.${r.attribute} = '${r.value}'"))
 
     // The profiles with at least min_count matching events; a product condition counts only events
     // whose product's current attribute is the value
@@ -187,7 +189,7 @@ object CdpSegmentQueries:
           s"${table(s"behavior_${r.eventSource}")} as e"
         else
           // Any source counts each event once, though an event may be in several behaviors
-          val cols  = "profile_id, node, event_id, event_type, product_id, event_sec"
+          val cols  = "profile_id, node, event_id, event_type, product_id, campaign_id, event_sec"
           val first = s"from ${table(s"behavior_${behaviors.head}")} select ${cols}"
           val rest  = behaviors
             .tail
@@ -196,6 +198,8 @@ object CdpSegmentQueries:
       val (joinCatalog, product) =
         if r.kind == "product" then
           catalog(r, "e.product_id")
+        else if r.kind == "campaign" then
+          catalog(r, "e.campaign_id")
         else
           ("", None)
       val joinProfile =

@@ -97,21 +97,24 @@ class CdpBenchTest extends UniTest:
   )
 
   // The reference changes of each epoch of the tiny fixture as (kind, key): the orders with a line
-  // or status update sealed in the epoch and the products with a catalog row sealed in it
+  // or status update sealed in the epoch and the products and campaigns with a row sealed in it
   private val expectedReferenceChanges: Map[Int, Seq[Seq[String]]] = Map(
     2 -> Seq(Seq("order", "e104")),
     3 -> Seq(Seq("order", "e107")),
     4 -> Seq(Seq("order", "e002")),
     5 -> Seq(Seq("order", "e104"), Seq("product", "sku-3307")),
-    6 -> Seq(Seq("order", "e109"), Seq("product", "sku-3307"))
+    6 ->
+      Seq(Seq("campaign", "email-2026-02-24-2"), Seq("order", "e109"), Seq("product", "sku-3307"))
   )
 
   // Profiles in L1's scope only through a reference change, with no event, window edge, or
   // identity change of their own: c002's return (epoch 4), c001's cancellation (epoch 5), and the
-  // recategorization of a product of c002's order lines that none of its events has (epoch 5)
+  // recategorization of a product of c002's order lines that none of its events has (epoch 5), and
+  // the late metadata of the promo campaign c006 clicked (epoch 6)
   private val expectedReferenceScope: Map[Int, Seq[String]] = Map(
     4 -> Seq("c:c002"),
-    5 -> Seq("c:c001", "c:c002")
+    5 -> Seq("c:c001", "c:c002"),
+    6 -> Seq("c:c006")
   )
 
   // Expected components as (component, sorted nodes)
@@ -151,6 +154,7 @@ class CdpBenchTest extends UniTest:
     "cart_recent",
     "category_buyers",
     "email_reachable",
+    "promo_clickers",
     "purchased",
     "reachable",
     "unsubscribed"
@@ -980,6 +984,43 @@ class CdpBenchTest extends UniTest:
           )
       )
     }
+    // A campaign condition with no value, or with a key type
+    intercept[WvletLangException] {
+      CdpAudienceRules.validate(
+        base :+
+          CdpAudienceRule("promo", 1, 1, "campaign", attribute = "objective", minCount = 1)
+      )
+    }
+    intercept[WvletLangException] {
+      CdpAudienceRules.validate(
+        base :+
+          CdpAudienceRule(
+            "known_promo",
+            1,
+            1,
+            "campaign",
+            attribute = "objective",
+            value = "promo",
+            minCount = 1,
+            keyType = "customer_id"
+          )
+      )
+    }
+    CdpAudienceRules.validate(
+      base :+
+        CdpAudienceRule(
+          "apparel_openers",
+          1,
+          1,
+          "campaign",
+          eventSource = "email",
+          eventType = "email_open",
+          attribute = "category",
+          value = "apparel",
+          windowSec = 3600,
+          minCount = 1
+        )
+    )
     CdpAudienceRules.validate(
       base :+
         CdpAudienceRule(
@@ -1050,10 +1091,10 @@ class CdpBenchTest extends UniTest:
     // Deterministic for the same candidates, and the rules of the default complexity are pinned
     CdpAudienceRules.curated(24, 3600L, candidates) shouldBe rules
     CdpGenTest.digest(CdpAudienceRules.saveStatement(rules)) shouldBe
-      "3248ae0bc89021b6f98300bba61ca5449625986401a10478aa597548b0dac51d"
+      "9987d7622d2b73800657a36ab921d29cea6f62584a49a940e27f36fe58096fce"
     // Every rule kind and shape appears
     rules.map(_.kind).distinct.sorted shouldBe
-      Seq("attribute", "audience", "events", "order_lines", "product")
+      Seq("attribute", "audience", "campaign", "events", "order_lines", "product")
     rules.exists(r => r.audience.startsWith("g") && r.grp == 2) shouldBe true
     rules.exists(r => r.audience.startsWith("g") && r.negate) shouldBe true
     // An Or never repeats one event family at two thresholds: the weaker one alone is the same

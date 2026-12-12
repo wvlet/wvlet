@@ -7,19 +7,23 @@ flow cdp_profiles_full = {
       on (s.source = '' or e.source = s.source) and (s.event_type = '' or e.event_type = s.event_type)
     | join cdp.main.identity_map as m on e.node = m.node
     | select s.event_source, m.component_id as profile_id, e.node, e.event_id, e.event_type,
-        e.product_id, e.amount, e.currency, e.event_sec
+        e.product_id, e.amount, e.currency, e.campaign_id, e.event_sec
   stage behavior_web = from profile_events
     | where event_source = 'web'
-    | select profile_id, node, event_id, event_type, product_id, amount, currency, event_sec
+    | select profile_id, node, event_id, event_type, product_id, amount, currency,
+        campaign_id, event_sec
   stage behavior_app = from profile_events
     | where event_source = 'app'
-    | select profile_id, node, event_id, event_type, product_id, amount, currency, event_sec
+    | select profile_id, node, event_id, event_type, product_id, amount, currency,
+        campaign_id, event_sec
   stage behavior_email = from profile_events
     | where event_source = 'email'
-    | select profile_id, node, event_id, event_type, product_id, amount, currency, event_sec
+    | select profile_id, node, event_id, event_type, product_id, amount, currency,
+        campaign_id, event_sec
   stage behavior_orders = from profile_events
     | where event_source = 'orders'
-    | select profile_id, node, event_id, event_type, product_id, amount, currency, event_sec
+    | select profile_id, node, event_id, event_type, product_id, amount, currency,
+        campaign_id, event_sec
   stage publish_profiles = from profiles save to cdp.main.profiles
   stage publish_web = from behavior_web save to cdp.main.behavior_web
   stage publish_app = from behavior_app save to cdp.main.behavior_app

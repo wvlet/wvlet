@@ -1,0 +1,35 @@
+-- The current version of each campaign among the rows received by the cutoff: the latest by its
+-- update time; of rows with the same time, the greatest by channel, objective, category (null as
+-- empty), then arrival
+with received as {
+  from campaigns
+  where arrival_sec <= run_cutoff
+  select *, coalesce(category, '') as category_key
+}
+with latest as {
+  from received
+  group by campaign_id
+  select campaign_id, max(updated_sec) as updated_sec
+}
+with tied as {
+  from received as r
+  join latest as t on t.campaign_id = r.campaign_id and t.updated_sec = r.updated_sec
+  select r.*
+}
+from tied as r
+where not exists {
+  from tied as o
+  where
+    o.campaign_id = r.campaign_id
+    and (
+      o.channel > r.channel
+      or (o.channel = r.channel and o.objective > r.objective)
+      or (o.channel = r.channel and o.objective = r.objective and o.category_key > r.category_key)
+      or (
+        o.channel = r.channel and o.objective = r.objective and o.category_key = r.category_key
+        and o.arrival_sec > r.arrival_sec
+      )
+    )
+}
+select r.campaign_id, r.channel, r.objective, r.category, r.updated_sec, r.arrival_sec
+save to campaign_catalog

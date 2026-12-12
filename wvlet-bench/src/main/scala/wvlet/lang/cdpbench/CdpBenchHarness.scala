@@ -398,10 +398,14 @@ object CdpStrategy:
   private val finalize = call("cdp_attributes_finalize")
 
   /**
-    * The reference data recomputed from all sealed rows: the product catalog's current versions and
-    * every order line's status
+    * The reference data recomputed from all sealed rows: the product catalog's and campaigns'
+    * current versions and every order line's status
     */
-  private val referenceFull = Seq(call("cdp_product_catalog_full"), call("cdp_order_lines_full"))
+  private val referenceFull = Seq(
+    call("cdp_product_catalog_full"),
+    call("cdp_campaign_catalog_full"),
+    call("cdp_order_lines_full")
+  )
 
   /** Computed attributes recomputed for every profile */
   private val attributesFull = Seq(
@@ -461,6 +465,7 @@ object CdpStrategy:
     window = Seq(call("cdp_window_scan", "cutoff", "window_sec")),
     audiences = Seq(
       call("cdp_product_catalog_incremental", eventParams*),
+      call("cdp_campaign_catalog_incremental", eventParams*),
       call("cdp_order_lines_incremental", eventParams*),
       call("cdp_audience_scope_incremental", eventParams*),
       evaluate,
@@ -1666,6 +1671,7 @@ object CdpBenchArm:
     "audiences"  ->
       Seq(
         "product_catalog",
+        "campaign_catalog",
         "order_line_state",
         "cart_customers",
         "audience_members",

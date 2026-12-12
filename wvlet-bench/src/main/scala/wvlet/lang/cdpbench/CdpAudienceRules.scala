@@ -26,8 +26,10 @@ import wvlet.lang.api.StatusCode
   * `minCount` when `value` is `""`), `product` (as `events`, counting only events whose product's
   * current `attribute`, `category`, `brand`, or `price_tier`, is `value`), `order_lines` (at least
   * `minCount` kept lines of the profile's orders whose purchase is in the window, of any product
-  * when `attribute` is `""`, else of a product whose current `attribute` is `value`), or `audience`
-  * (a member of `ref`); `negate` flips the condition. See spec/cdp-bench/README.md
+  * when `attribute` is `""`, else of a product whose current `attribute` is `value`), `campaign`
+  * (as `events`, counting only events whose campaign's current `attribute`, `campaign_id`,
+  * `objective`, or `category`, is `value`), or `audience` (a member of `ref`); `negate` flips the
+  * condition. See spec/cdp-bench/README.md
   */
 case class CdpAudienceRule(
     audience: String,
@@ -182,6 +184,9 @@ object CdpAudienceRules:
   /** The product attributes an order-lines condition may test; `""` counts lines of any product */
   val lineAttributes: Set[String] = Set("", "category", "brand", "price_tier")
 
+  /** The campaign attributes of the current metadata version a campaign condition may test */
+  val campaignAttributes: Set[String] = Set("campaign_id", "objective", "category")
+
   /** The product attributes of the current catalog version a product condition may test */
   val productAttributes: Set[String] = Set("category", "brand", "price_tier")
 
@@ -235,7 +240,9 @@ object CdpAudienceRules:
     minCount = minCount
   )
 
-  private def product(
+  // A product or campaign condition: events whose product's or campaign's attribute is the value
+  private def reference(
+      kind: String,
       a: String,
       grp: Int,
       cond: Int,
@@ -249,7 +256,7 @@ object CdpAudienceRules:
     a,
     grp,
     cond,
-    "product",
+    kind,
     attribute = attribute,
     value = value,
     eventSource = source,
@@ -301,7 +308,21 @@ object CdpAudienceRules:
     // cancellation, or a recategorization moves a member with no new event
     orderLines("category_buyers", 1, 1, "category", "apparel", 0, 1),
     // A view of a product of the brand, at any time
-    product("brand_viewers", 1, 1, "", "product_view", "brand", "b065", 0, 1)
+    reference("product", "brand_viewers", 1, 1, "", "product_view", "brand", "b065", 0, 1),
+    // A click of a promo campaign in the window; a campaign whose metadata arrives after the click
+    // moves the clicker with no new event
+    reference(
+      "campaign",
+      "promo_clickers",
+      1,
+      1,
+      "email",
+      "email_click",
+      "objective",
+      "promo",
+      windowSec,
+      1
+    )
   )
 
   /** The number of base audiences */
@@ -366,14 +387,20 @@ object CdpAudienceRules:
           fail(s"audience ${r.audience} counts product events with a bad count, window, or source")
         case "product" if !productAttributes.contains(r.attribute) || r.value.isEmpty =>
           fail(s"audience ${r.audience} tests product attribute ${r.attribute}=${r.value}")
-        case "product" if Seq(r.keyType, r.afterAttribute, r.ref).exists(_.nonEmpty) =>
-          fail(s"audience ${r.audience} counts product events with an events-only field")
+        case "campaign"
+            if r.minCount < 1 || r.windowSec < 0 || !eventSources.contains(r.eventSource) =>
+          fail(s"audience ${r.audience} counts campaign events with a bad count, window, or source")
+        case "campaign" if !campaignAttributes.contains(r.attribute) || r.value.isEmpty =>
+          fail(s"audience ${r.audience} tests campaign attribute ${r.attribute}=${r.value}")
+        case "product" | "campaign" if Seq(r.keyType, r.afterAttribute, r.ref).exists(_.nonEmpty) =>
+          fail(s"audience ${r.audience} counts ${r.kind} events with an events-only field")
         case "computed" if !computedAttributes.contains(r.attribute) =>
           fail(s"audience ${r.audience} tests unknown computed attribute ${r.attribute}")
         case "audience" if !known.contains(r.ref) =>
           fail(s"audience ${r.audience} references unknown audience ${r.ref}")
-        case "attribute" | "events" | "computed" | "product" | "order_lines" | "audience" =>
-        case other                                                                        =>
+        case "attribute" | "events" | "computed" | "product" | "campaign" | "order_lines" |
+            "audience" =>
+        case other =>
           fail(s"audience ${r.audience} has unknown condition kind ${other}")
       end match
     }

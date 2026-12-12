@@ -3,20 +3,20 @@
 model cdp_profile_events = {
   from cdp.main.behavior_web
   | select 'web' as event_source, profile_id, node, event_id, event_type, product_id, amount,
-      currency, event_sec
+      currency, campaign_id, event_sec
   concat {
     from cdp.main.behavior_app
     | select 'app' as event_source, profile_id, node, event_id, event_type, product_id, amount,
-        currency, event_sec
+        currency, campaign_id, event_sec
   }
   concat {
     from cdp.main.behavior_email
     | select 'email' as event_source, profile_id, node, event_id, event_type, product_id, amount,
-        currency, event_sec
+        currency, campaign_id, event_sec
   }
   concat {
     from cdp.main.behavior_orders
     | select 'orders' as event_source, profile_id, node, event_id, event_type, product_id, amount,
-        currency, event_sec
+        currency, campaign_id, event_sec
   }
 }

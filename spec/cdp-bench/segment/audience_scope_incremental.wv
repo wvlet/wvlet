@@ -2,10 +2,10 @@
 -- accepted an event or an attribute update of one of its keys, identity moved one of its keys,
 -- merged it away, or rebuilt its component after an erasure, its computed attributes were
 -- recomputed (attribute_scope), one of its orders had a line or status update sealed in the epoch,
--- a product of one of its profile events or order lines had a catalog row sealed in the epoch
--- (both through reference_changes), or one of its profile events crossed the edge of a rule
--- window of any kind: entered it (event time in (prev_cutoff, cutoff]) or left it (in
--- (prev_cutoff - w, cutoff - w]).
+-- a product of one of its profile events or order lines had a catalog row sealed in the epoch, the
+-- campaign of one of its profile events had a metadata row sealed in the epoch (all through
+-- reference_changes), or one of its profile events crossed the edge of a rule window of any kind:
+-- entered it (event time in (prev_cutoff, cutoff]) or left it (in (prev_cutoff - w, cutoff - w]).
 -- The first epoch has no previous membership, so every profile is affected
 flow cdp_audience_scope_incremental(epoch: int, prev_cutoff: long, cutoff: long) = {
   stage event_nodes = from cdp.main.batch_accepted
@@ -67,8 +67,16 @@ flow cdp_audience_scope_incremental(epoch: int, prev_cutoff: long, cutoff: long)
     | join changed_products as p on l.product_id = p.product_id
     | join cdp.main.behavior_orders as o on o.event_id = l.order_id
     | select distinct o.profile_id
+  -- The profiles with a message event, at any time, of a campaign with a metadata row sealed in the
+  -- epoch: a campaign whose metadata arrives after its sends moves their recipients
+  stage changed_campaigns = from cdp.main.reference_changes as c
+    | where c.epoch = epoch and c.kind = 'campaign'
+    | select c.key as campaign_id
+  stage campaign_profiles = from cdp_profile_events as e
+    | join changed_campaigns as c on e.campaign_id = c.campaign_id
+    | select distinct e.profile_id
   stage scope = merge touched_profiles, merged_away, crossed_edge, first_epoch, attribute_profiles,
-      rebuilt, order_profiles, product_event_profiles, product_line_profiles
+      rebuilt, order_profiles, product_event_profiles, product_line_profiles, campaign_profiles
     | select distinct profile_id
   stage publish_scope = from scope save to cdp.main.audience_scope
 }

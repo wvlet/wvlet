@@ -5,15 +5,15 @@ flow cdp_init = {
   stage truth_src = from cdp.main.raw_truth_identities
   stage snapshot_norm = from cdp.main.raw_snapshot_events
     | select event_id, anonymous_id, customer_id, session_id, source, event_type, product_id,
-        amount, currency, event_time.to_timestamp.to_unixtime as event_sec,
+        amount, currency, campaign_id, event_time.to_timestamp.to_unixtime as event_sec,
         received_at.to_timestamp.to_unixtime as arrival_sec
   stage stream_norm = from cdp.main.raw_stream_events
     | select event_id, anonymous_id, customer_id, session_id, source, event_type, product_id,
-        amount, currency, event_time.to_timestamp.to_unixtime as event_sec,
+        amount, currency, campaign_id, event_time.to_timestamp.to_unixtime as event_sec,
         received_at.to_timestamp.to_unixtime as arrival_sec
   stage init_events = from snapshot_norm
     | select event_id, anonymous_id, customer_id, session_id, source, event_type, product_id,
-        amount, currency, event_sec, arrival_sec, 0 as sealed_epoch, false as is_late
+        amount, currency, campaign_id, event_sec, arrival_sec, 0 as sealed_epoch, false as is_late
   stage empty_landing = from stream_norm
     | where false
   stage attribute_norm = from cdp.main.raw_attribute_updates
