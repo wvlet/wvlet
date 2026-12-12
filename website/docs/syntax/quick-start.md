@@ -15,47 +15,24 @@ Every Wvlet engine session can read a generated [TPC-H benchmark](https://www.tp
 The prompt is `wv>`, after the `wv` alias of `wvlet repl` on the JVM CLI. To run one query without the shell, use `wvlet run`, for example `wvlet run "from tpch.tiny.customer limit 3"`.
 :::
 
-To list its tables, use `show tables in`:
+Start the shell:
 
-```wvlet
+```bash
 $ wvlet
-wv> show tables in tpch.tiny;
-┌──────────┐
-│   name   │
-│  string  │
-├──────────┤
-│ customer │
-│ lineitem │
-│ nation   │
-│ orders   │
-│ part     │
-│ partsupp │
-│ region   │
-│ supplier │
-├──────────┤
-│ 8 rows   │
-└──────────┘
 ```
 
-Each example below shows its result, computed on the same engine. Click **Run** to run it again in your browser, or **Open in Playground** to edit it. In the shell, end a query with `;`. While you type a multi-line query, the shell starts each new line with `│`, which isn't part of the query.
+Type each query below at the `wv>` prompt and end it with `;`. While you type a multi-line query, the shell starts each new line with `│`, which isn't part of the query. Each example shows its result, computed on the same engine; click **Run** to run it again in your browser, or **Open in Playground** to edit it.
+
+To list the tables, use `show tables in`:
+
+```wvlet run
+show tables in tpch.tiny
+```
 
 The simplest form of queries is `from (table name)`:
 
-```wvlet
-wv> from tpch.tiny.customer;
-┌───────────┬────────────────────┬──────────────────────────────────────────┬────────────>
-│ c_custkey │       c_name       │                c_address                 │ c_nationkey>
-│   long    │       string       │                  string                  │    long    >
-├───────────┼────────────────────┼──────────────────────────────────────────┼────────────>
-│         1 │ Customer#000000001 │ 6WssTynb387PEmdkrsq3ZfVYAgL2YbZ0         │           6>
-│         2 │ Customer#000000002 │ 0YJH3zUJjjA7Wpe0hb7Z2D                   │          21>
-│         3 │ Customer#000000003 │ JNGJkuS483CGh7QelzEevplGMT0I77u          │           0>
-│         4 │ Customer#000000004 │ U5e440uOu8                               │           4>
-│         5 │ Customer#000000005 │ mUNNyEWYOfBICOv6u9E3xAZxl2CBHc2Vi        │          11>
-│         6 │ Customer#000000006 │ nWt8Mrij5u                               │           7>
-│         7 │ Customer#000000007 │ okyeONh,52YQM1W60wSpFRHbT                │          19>
-│         8 │ Customer#000000008 │ lH11rDSC6kcUVNJdbrTgJmsndkrLvb1Mt        │          12>
-│         9 │ Customer#000000009 │ P0dmfCY5IrWFQwBP9,CPFCLYNApbksZ          │          18>
+```wvlet run
+from tpch.tiny.customer
 ```
 
 This query returns all the columns in the `customer` table. If the query result doesn't fit to the screen, the Wvlet shell enters [UNIX `less` command](https://en.wikipedia.org/wiki/Less_(Unix)) mode, which allows you to navigate table data using arrow keys, page up/down keys, and the `q` key to exit the mode. See [Interactive Shell](../usage/repl.md) for the list of the available shortcut keys.
