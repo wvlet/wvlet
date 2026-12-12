@@ -78,36 +78,49 @@ case class CdpAudienceCandidate(
 /**
   * How complex generated audiences get: at most `conditions` conditions in one And group, at most
   * `groups` Or groups in one audience, and `anySource`, the share of events conditions with no
-  * event source (each unions every behavior). `name` is the preset the values came from. The
-  * `simple` values keep the five-shape cycle of [[CdpAudienceRules.curated]]
+  * event source (each unions every behavior), and `refDepth`, the longest chain of references.
+  * `name` is the preset the values came from. The `simple` values keep the five-shape cycle of
+  * [[CdpAudienceRules.curated]]
   */
-case class CdpSegmentComplexity(name: String, conditions: Int, groups: Int, anySource: Double):
+case class CdpSegmentComplexity(
+    name: String,
+    conditions: Int,
+    groups: Int,
+    anySource: Double,
+    refDepth: Int
+):
   def withName(n: String): CdpSegmentComplexity      = copy(name = n)
   def withConditions(n: Int): CdpSegmentComplexity   = copy(conditions = n)
   def withGroups(n: Int): CdpSegmentComplexity       = copy(groups = n)
   def withAnySource(s: Double): CdpSegmentComplexity = copy(anySource = s)
+  def withRefDepth(n: Int): CdpSegmentComplexity     = copy(refDepth = n)
 
   /** Whether the values are the `simple` preset's, which curate the five-shape cycle */
   def isSimple: Boolean =
     val s = CdpSegmentComplexity.simple
-    conditions == s.conditions && groups == s.groups && anySource == s.anySource
+    conditions == s.conditions && groups == s.groups && anySource == s.anySource &&
+    refDepth == s.refDepth
 
-  /** Refuse limits below one condition and one group, or a share outside [0, 1] */
+  /** Refuse limits below one condition, group, or reference level, or a share outside [0, 1] */
   def validate(): Unit =
-    if conditions < 1 || groups < 1 || anySource < 0 || anySource > 1 then
+    if conditions < 1 || groups < 1 || refDepth < 1 || anySource < 0 || anySource > 1 then
       throw StatusCode
         .INVALID_ARGUMENT
         .newException(
-          s"segment complexity ${this} needs at least 1 condition and 1 group and a share in [0, 1]"
+          s"segment complexity ${this} needs at least 1 condition, group, and reference level " +
+            "and a share in [0, 1]"
         )
 
 end CdpSegmentComplexity
 
 object CdpSegmentComplexity:
-  /** Today's generated audiences: at most 2 conditions and 2 groups, every event with a source */
-  val simple: CdpSegmentComplexity  = CdpSegmentComplexity("simple", 2, 2, 0)
-  val medium: CdpSegmentComplexity  = CdpSegmentComplexity("medium", 4, 3, 0.25)
-  val complex: CdpSegmentComplexity = CdpSegmentComplexity("complex", 8, 4, 0.5)
+  /**
+    * Today's generated audiences: at most 2 conditions and 2 groups, every event with a source, and
+    * one level of references
+    */
+  val simple: CdpSegmentComplexity  = CdpSegmentComplexity("simple", 2, 2, 0, 1)
+  val medium: CdpSegmentComplexity  = CdpSegmentComplexity("medium", 4, 3, 0.25, 2)
+  val complex: CdpSegmentComplexity = CdpSegmentComplexity("complex", 8, 4, 0.5, 3)
 
   val presets: Seq[CdpSegmentComplexity] = Seq(simple, medium, complex)
 
@@ -116,7 +129,8 @@ object CdpSegmentComplexity:
       name: String,
       conditions: Option[Int] = None,
       groups: Option[Int] = None,
-      anySource: Option[Double] = None
+      anySource: Option[Double] = None,
+      refDepth: Option[Int] = None
   ): CdpSegmentComplexity =
     val p = presets
       .find(_.name == name)
@@ -131,7 +145,8 @@ object CdpSegmentComplexity:
       name,
       conditions.getOrElse(p.conditions),
       groups.getOrElse(p.groups),
-      anySource.getOrElse(p.anySource)
+      anySource.getOrElse(p.anySource),
+      refDepth.getOrElse(p.refDepth)
     )
     c.validate()
     c
@@ -242,18 +257,19 @@ object CdpAudienceRules:
   /**
     * Refuse rules the evaluation flow can't evaluate: an unknown kind or attribute (`computed`
     * names one of `computedAttributes`), a condition mixing kinds, a group without a positive
-    * condition, or a reference to an unknown audience or to one that has references itself
+    * condition, a reference to an unknown audience, a cycle of references, or a chain of references
+    * longer than `maxRefDepth`
     */
   def validate(
       rules: Seq[CdpAudienceRule],
       computedAttributes: Set[String] =
-        CdpComputedAttributes.names(CdpComputedAttributes.base(0)).toSet
+        CdpComputedAttributes.names(CdpComputedAttributes.base(0)).toSet,
+      maxRefDepth: Int = 1
   ): Unit =
     def fail(msg: String): Nothing = throw StatusCode.INVALID_ARGUMENT.newException(msg)
     if rules.isEmpty then
       fail("no audience rules")
-    val referencing = rules.filter(_.kind == "audience").map(_.audience).toSet
-    val known       = names(rules).toSet
+    val known = names(rules).toSet
     rules.foreach { r =>
       val text = Seq(
         r.audience,
@@ -281,8 +297,8 @@ object CdpAudienceRules:
           fail(s"audience ${r.audience} bounds events by untimed attribute ${r.afterAttribute}")
         case "computed" if !computedAttributes.contains(r.attribute) =>
           fail(s"audience ${r.audience} tests unknown computed attribute ${r.attribute}")
-        case "audience" if !known.contains(r.ref) || referencing.contains(r.ref) =>
-          fail(s"audience ${r.audience} references ${r.ref}, unknown or itself referencing")
+        case "audience" if !known.contains(r.ref) =>
+          fail(s"audience ${r.audience} references unknown audience ${r.ref}")
         case "attribute" | "events" | "computed" | "audience" =>
         case other                                            =>
           fail(s"audience ${r.audience} has unknown condition kind ${other}")
@@ -301,8 +317,42 @@ object CdpAudienceRules:
         if rs.forall(_.negate) then
           fail(s"group ${k} has no positive condition")
       }
+    val depths = refDepths(rules)
+    depths
+      .find(_._2 > maxRefDepth)
+      .foreach((a, d) =>
+        fail(s"audience ${a} has a chain of ${d} references, more than the run's ${maxRefDepth}")
+      )
 
   end validate
+
+  /**
+    * The longest chain of references of each audience: 0 without references, else 1 + the largest
+    * of its references'. Refuses a cycle of references
+    */
+  def refDepths(rules: Seq[CdpAudienceRule]): Map[String, Int] =
+    val refs =
+      rules
+        .filter(_.kind == "audience")
+        .groupMap(_.audience)(_.ref)
+        .view
+        .mapValues(_.distinct)
+        .toMap
+    val depth                                     = collection.mutable.Map.empty[String, Int]
+    def visit(a: String, path: List[String]): Int = depth.getOrElse(
+      a, {
+        if path.contains(a) then
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(
+              s"audience references form a cycle: ${(a :: path).reverse.mkString(" -> ")}"
+            )
+        val d = refs.getOrElse(a, Nil).map(r => 1 + visit(r, a :: path)).maxOption.getOrElse(0)
+        depth(a) = d
+        d
+      }
+    )
+    names(rules).map(a => a -> visit(a, Nil)).toMap
 
   /** A Wvlet statement that saves the rules to `cdp.main.audience_rules` */
   def saveStatement(rules: Seq[CdpAudienceRule]): String =
@@ -411,7 +461,7 @@ object CdpAudienceRules:
       throw StatusCode.INVALID_ARGUMENT.newException("no event counts to curate audiences from")
     if !complexity.isSimple then
       val rules = baseRules ++ wide(m, attrConds, sourced, eventsOf(anySource = true), complexity)
-      validate(rules)
+      validate(rules, maxRefDepth = complexity.refDepth)
       return rules
     val eventConds = sourced
     val used       = collection.mutable.Set.empty[String]
@@ -513,7 +563,8 @@ object CdpAudienceRules:
     * group's estimated share closest to a target stepping geometrically down to the group's, never
     * two of one family. An events condition has no source with probability `anySource`; conditions
     * after a group's first may be negated event counts, and every fifth audience starts with a
-    * reference to an earlier generated audience without references
+    * reference to an earlier generated audience: one of the deepest whose chain the reference keeps
+    * within `refDepth`, so chains reach the limit, then the closest in share
     */
   private def wide(
       m: Int,
@@ -528,15 +579,17 @@ object CdpAudienceRules:
       s"!${c.key}",
       c.family
     )
-    val out       = collection.mutable.ArrayBuffer.empty[CdpAudienceRule]
-    val referable = collection.mutable.ArrayBuffer.empty[(String, Double)]
+    val out = collection.mutable.ArrayBuffer.empty[CdpAudienceRule]
+    // Earlier generated audiences as (name, estimated share, longest chain of references)
+    val referable = collection.mutable.ArrayBuffer.empty[(String, Double, Int)]
     for i <- 0 until m do
       val name = f"g${i + 1}%03d"
       // Hashed, since java.util.Random's first draws of adjacent seeds are correlated
       val rnd    = scala.util.Random(scala.util.hashing.MurmurHash3.stringHash(s"segment:${name}"))
       val groups = 1 + rnd.nextInt(complexity.groups)
       val target = 1 - math.pow(1 - targetShare(i, m), 1.0 / groups)
-      val refFirst = i % 5 == 4 && referable.nonEmpty
+      val refFirst = i % 5 == 4 && referable.exists(_._3 < complexity.refDepth)
+      var depth    = 0
       var miss     = 1.0
       // Groups start from the same state, so a group never starts with an earlier group's first
       // condition, or two groups could be the same
@@ -550,9 +603,11 @@ object CdpAudienceRules:
           val goal = math.pow(target, (k + 1).toDouble / conds)
           val any  = rnd.nextDouble() < complexity.anySource
           if g == 1 && k == 0 && refFirst then
-            val (r, s) = referable.minBy((_, s) => distance(s, goal))
+            val deepest    = referable.map(_._3).filter(_ < complexity.refDepth).max
+            val (r, s, rd) = referable.filter(_._3 == deepest).minBy((_, s, _) => distance(s, goal))
             out += ref(name, g, 1, r)
             share = s
+            depth = rd + 1
             k += 1
           else
             val events =
@@ -577,11 +632,11 @@ object CdpAudienceRules:
                 k += 1
               case None =>
                 k = conds
+          end if
         end while
         miss *= 1 - share
       end for
-      if !refFirst then
-        referable += name -> (1 - miss)
+      referable += ((name, 1 - miss, depth))
     end for
     out.toSeq
 

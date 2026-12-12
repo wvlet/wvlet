@@ -293,9 +293,15 @@ class CdpGenTest extends UniTest:
     checkComplexity(CdpSegmentComplexity.medium)
   }
 
+  test("evaluate complex audiences with chains of references level by level, as B does") {
+    requireFullTests(ignore)
+    checkComplexity(CdpSegmentComplexity.complex)
+  }
+
   // Every strategy and B over the CI dataset with 24 audiences curated at `complexity`: each
   // strategy equals L0 after every epoch, L0 equals the oracle, and B's query of every audience
-  // gives the same members on L-Store and DuckDB
+  // gives the same members on L-Store and DuckDB; the L* strategies evaluate one level per step
+  // of reference depth
   private def checkComplexity(complexity: CdpSegmentComplexity): Unit =
     val dir = tmpDir(complexity.name)
     CdpDataset.write(ciParams, dir)
@@ -315,6 +321,7 @@ class CdpGenTest extends UniTest:
         .filter(_.audience.startsWith("g"))
       (shapes.map(_.conditions).max > 2) shouldBe true
       (shapes.map(_.anySource).sum > 0) shouldBe true
+      CdpAudienceRules.refDepths(ref.audienceRules).values.max shouldBe complexity.refDepth
       val segments = Seq.newBuilder[CdpSegmentWindowRow]
       run
         .clock
@@ -329,6 +336,15 @@ class CdpGenTest extends UniTest:
           oracle.epoch(e)
           CdpOracle.assertAgree(ref.arm, refOutputs, oracle, e)
           segments ++= CdpSegmentCheck.agree(baseline, oracle, e)
+          // Levels 0 to the depth each added audiences, and the last left none pending
+          arms.foreach { a =>
+            CdpChecks
+              .text(a.rows("from cdp.main.audience_levels\nselect level, pending\norder by level"))
+              .map(_.head) shouldBe (0 to complexity.refDepth).map(_.toString)
+            CdpChecks
+              .text(a.rows("from cdp.main.audience_levels\nwhere added = 0 or pending = 0"))
+              .size shouldBe 1
+          }
         }
       val checked = segments.result()
       checked.map(_.audience).distinct.size shouldBe 24

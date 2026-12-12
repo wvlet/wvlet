@@ -173,7 +173,8 @@ case class CdpRun(
     "activity_cap"                 -> activityCap,
     "merge_iterations"             -> mergeIterations,
     "merge_iterations_incremental" -> mergeIterationsIncremental,
-    "fixpoint_passes"              -> fixpointPasses
+    "fixpoint_passes"              -> fixpointPasses,
+    "segment_ref_depth"            -> segmentComplexity.refDepth
   )
 
 end CdpRun
@@ -202,17 +203,23 @@ object CdpRun:
 
 /**
   * One flow a strategy runs, and the run values it takes as arguments, by parameter name: `epoch`,
-  * `prev_cutoff`, `cutoff`, and the policy parameters of [[CdpRun.values]]. A flow with `repeat` is
-  * a unification pass, run up to the run value it names (passes `1, 2, …`) and stopped after a pass
-  * that added no edge, or, with `incrementalRepeat`, after as many passes as that run value names
-  * when the epoch's extraction was incremental (`unify_marks`)
+  * `prev_cutoff`, `cutoff`, and the policy parameters of [[CdpRun.values]]. A flow with `repeat`
+  * runs in a loop up to the run value it names, binding the loop's count to `loopParam`. By default
+  * it is a unification pass (passes `1, 2, …`), stopped after a pass that added no edge, or, with
+  * `incrementalRepeat`, after as many passes as that run value names when the epoch's extraction
+  * was incremental (`unify_marks`). `until` replaces that stop condition with a query over the
+  * loop's count `p`, `start` is the first count, and `audit` is a statement after the loop
   */
 case class CdpFlowCall(
     name: String,
     params: Seq[String] = Nil,
     repeat: Option[String] = None,
     args: Map[String, Any] = Map.empty,
-    incrementalRepeat: Option[String] = None
+    incrementalRepeat: Option[String] = None,
+    loopParam: String = "pass",
+    until: Option[String] = None,
+    start: Int = 1,
+    audit: Option[String] = None
 ):
   /** The call with its arguments bound from `args`, then `values` */
   def bind(values: Map[String, Any]): String =
@@ -233,6 +240,8 @@ case class CdpFlowCall(
         .mkString(s"${name}(", ", ", ")")
 
   override def toString: String = repeat.fold(name)(cap => s"${name}*${cap}")
+
+end CdpFlowCall
 
 /**
   * A named way to compute the cdp-bench applications: the Flows that fill each step, in order.
@@ -304,6 +313,25 @@ object CdpStrategy:
   /** Records the epoch's erasures; every strategy runs it first */
   val erasure: CdpFlowCall = call("cdp_erasure", "prev_cutoff", "cutoff")
   private val evaluate     = call("cdp_audiences_evaluate", "cutoff")
+
+  /**
+    * Audience levels 0 to `segment_ref_depth`, each evaluating the audiences whose references the
+    * levels before it evaluated, until a level leaves none pending or adds none; the audit fails
+    * the step when the last level left audiences pending
+    */
+  private val levels = CdpFlowCall(
+    "cdp_audiences_level",
+    Seq("level"),
+    Some("segment_ref_depth"),
+    loopParam = "level",
+    until = Some(
+      "from cdp.main.audience_levels as u\n    where u.level = p and (u.pending = 0 or u.added = 0)"
+    ),
+    start = 0,
+    audit = Some(
+      "from cdp.main.audience_levels\n  order by level desc\n  limit 1\n  where pending > 0\n  test _.size should be 0"
+    )
+  )
 
   /**
     * Unification passes up to the run value `cap`, or `incrementalCap` after an incremental
@@ -384,7 +412,12 @@ object CdpStrategy:
     profiles = profilesFull,
     attributes = attributesFull,
     window = Seq(call("cdp_window_scan", "cutoff", "window_sec")),
-    audiences = Seq(call("cdp_audience_scope_full"), evaluate, call("cdp_audiences_full", "epoch")),
+    audiences = Seq(
+      call("cdp_audience_scope_full"),
+      evaluate,
+      levels,
+      call("cdp_audiences_full", "epoch")
+    ),
     lazyStats = false
   )
 
@@ -423,6 +456,7 @@ object CdpStrategy:
     audiences = Seq(
       call("cdp_audience_scope_incremental", eventParams*),
       evaluate,
+      levels,
       call("cdp_audiences_incremental", "epoch")
     ),
     lazyStats = false
@@ -924,7 +958,8 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
     CdpJourneyDefs.validate(run.journeys)
     CdpAudienceRules.validate(
       audienceRules,
-      CdpComputedAttributes.names(run.computedAttributes).toSet
+      CdpComputedAttributes.names(run.computedAttributes).toSet,
+      run.segmentComplexity.refDepth
     )
     step(0, "init")(s"""transaction {
         |  ${load("customers", "raw_customers")}
@@ -1074,22 +1109,29 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
           case None =>
             flowSucceeds(f.bind(values))
           case Some(cap) =>
-            val pass = flowSucceeds(f.bind(values + ("pass" -> "p"))).replace("\n", "\n    ")
-            val stop =
-              f.incrementalRepeat
-                .fold("u.updated_count = 0")(c =>
-                  s"""(u.updated_count = 0 or p >= ${values(c)} and u.epoch in (
-                     |      from cdp.main.unify_marks where since_sec >= 0 select epoch
-                     |    ))""".stripMargin
-                )
-            s"""for p in range(1, ${values(cap)} + 1) until (
-               |    from cdp.main.unify_passes as u
-               |    where u.epoch = ${e.epoch} and u.pass = p and ${stop}
+            val pass = flowSucceeds(f.bind(values + (f.loopParam -> "p"))).replace("\n", "\n    ")
+            val stop = f
+              .until
+              .getOrElse {
+                val cond =
+                  f.incrementalRepeat
+                    .fold("u.updated_count = 0")(c =>
+                      s"""(u.updated_count = 0 or p >= ${values(c)} and u.epoch in (
+                       |      from cdp.main.unify_marks where since_sec >= 0 select epoch
+                       |    ))""".stripMargin
+                    )
+                s"""from cdp.main.unify_passes as u
+                   |    where u.epoch = ${e.epoch} and u.pass = p and ${cond}""".stripMargin
+              }
+            s"""for p in range(${f.start}, ${values(cap)} + 1) until (
+               |    ${stop}
                |  ) {
                |    ${pass}
-               |  }""".stripMargin
+               |  }${f.audit.fold("")(a => s"\n  ${a}")}""".stripMargin
       }
       .mkString("\n  ")
+
+  end calls
 
   /**
     * Run the journeys of one prepared epoch, and its statistics unless the strategy computes them
@@ -1168,7 +1210,11 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
   def changeRules(rules: Seq[CdpAudienceRule], at: Long): Unit =
     if lastJourneyEpoch == 0 then
       throw StatusCode.UNEXPECTED_STATE.newException("a rule change needs a build before it")
-    CdpAudienceRules.validate(rules, CdpComputedAttributes.names(run.computedAttributes).toSet)
+    CdpAudienceRules.validate(
+      rules,
+      CdpComputedAttributes.names(run.computedAttributes).toSet,
+      run.segmentComplexity.refDepth
+    )
     val changed = CdpAudienceRules
       .names(rules)
       .filter(a => rules.filter(_.audience == a) != audienceRules.filter(_.audience == a))
@@ -1192,6 +1238,8 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
     step(lastJourneyEpoch, "rule_change")(
       s"transaction {\n${(CdpAudienceRules.saveStatement(rules) +: jobs).mkString("\n")}\n}"
     )
+
+  end changeRules
 
   /**
     * The statistics audit after the builds so far: each run's segments whose number of statistics
@@ -1757,6 +1805,7 @@ object CdpBenchArm:
         "segment_conditions" -> run.segmentComplexity.conditions,
         "segment_groups"     -> run.segmentComplexity.groups,
         "segment_any_source" -> run.segmentComplexity.anySource,
+        "segment_ref_depth"  -> run.segmentComplexity.refDepth,
         "retention_versions" -> run.retentionVersions.fold("default")(_.toString),
         "reference"          -> CdpStrategy.reference.name,
         "strategies"         -> strategies.map(_.name).mkString(","),
