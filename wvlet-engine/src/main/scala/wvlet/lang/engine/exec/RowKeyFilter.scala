@@ -351,7 +351,7 @@ object RowKeyFilter:
   val MinPause: Long = 4L
   val MaxPause: Long = 256L
 
-  private[exec] inline def mix(x: Long): Long =
+  private[engine] inline def mix(x: Long): Long =
     var h = x
     h ^= h >>> 33
     h *= 0xff51afd7ed558ccdL
@@ -359,7 +359,7 @@ object RowKeyFilter:
     h *= 0xc4ceb9fe1a85ec53L
     h ^ (h >>> 33)
 
-  private[exec] inline def maskOf(h: Long): Long =
+  private[engine] inline def maskOf(h: Long): Long =
     (1L << h) | (1L << (h >>> 6)) | (1L << (h >>> 12)) | (1L << (h >>> 18))
 
   /**

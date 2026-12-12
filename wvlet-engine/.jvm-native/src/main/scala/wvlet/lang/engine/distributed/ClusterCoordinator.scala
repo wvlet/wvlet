@@ -424,6 +424,10 @@ class ClusterCoordinator(
     options.joinFilters &&
       engine.optimizer.isEnabled(wvlet.lang.engine.plan.Optimization.DistributedJoinFilters)
 
+  private val bloomJoinFilters =
+    engine.optimizer.isEnabled(wvlet.lang.engine.plan.Optimization.DistributedJoinFilters) &&
+      engine.optimizer.isEnabled(wvlet.lang.engine.plan.Optimization.DistributedBloomJoinFilters)
+
   // The copies of a broadcast build a worker holds: each of its slots builds its own
   private val workerCopies: Long = options.taskSlots.toLong
 
@@ -637,12 +641,12 @@ class ClusterCoordinator(
       worker: String,
       attempt: AttemptId,
       bucketStats: IndexedSeq[BucketStats],
-      keys: Option[KeyStats]
+      keys: Map[Int, KeyStats]
   ): Unit =
     // Under `durable` the worker committed in the store, and its marker names the winner, maybe
     // another attempt. Read outside the lock, as the store is remote
     val durable = lock.synchronized(runs.find(_.id == attempt.query).exists(_.durable))
-    val winner: Option[(Int, IndexedSeq[BucketStats], Option[KeyStats])] =
+    val winner: Option[(Int, IndexedSeq[BucketStats], Map[Int, KeyStats])] =
       if !durable then
         None
       else
@@ -651,7 +655,7 @@ class ClusterCoordinator(
             Some((w, bucketStats, keys))
           case Some(CommitRecord.Committed(w)) =>
             val index = ObjectStoreSpool.readIndex(store.io, store.root, attempt.producer, w)
-            Some((w, index.stats, None))
+            Some((w, index.stats, Map.empty))
           case _ =>
             None
     lock.synchronized {
@@ -760,7 +764,7 @@ class ClusterCoordinator(
     var committed                      = -1
     var stats: IndexedSeq[BucketStats] = IndexedSeq.empty
     // The committed attempt's join keys, when it was asked for them (a join filter's build)
-    var keys: Option[KeyStats] = None
+    var keys: Map[Int, KeyStats] = Map.empty
     // The worker holding the committed attempt's pages in memory (null: none, read the store)
     var committedOn: WorkerState = null
     // When the current attempt was leased and the task committed, and the streams it reads
@@ -801,8 +805,10 @@ class ClusterCoordinator(
     private val assignments      = mutable.Map.empty[Int, BucketAssignment]
     private val queued           = mutable.Set.empty[Int]
     // Probe stages waiting for their build's keys, and the builds' key columns
-    private val pendingFilters = mutable.LinkedHashMap.empty[Int, StageJoinFilter]
-    private val keyColumns     = mutable.Map.empty[Int, Int]
+    private val pendingFilters = mutable.LinkedHashMap.empty[Int, IndexedSeq[StageJoinFilter]]
+    private val keyColumns     = mutable.Map.empty[Int, IndexedSeq[Int]]
+    // The words of the Bloom filter each build stage's tasks report its keys in
+    private val bloomWords = mutable.Map.empty[Int, Int]
 
     @volatile
     private var failure: Throwable = null
@@ -849,14 +855,33 @@ class ClusterCoordinator(
           .foreach(b => pendingBroadcast += b.id)
       if adaptiveBuckets then
         stages.stages.filter(waitsForStatistics).foreach(s => unmapped += s.id)
-      if joinFilters then
+      if joinFilters || bloomJoinFilters then
+        val maxBuildRows =
+          if bloomJoinFilters then
+            Double.MaxValue
+          else
+            options.joinFilterBuildRows
+        // Each candidate filters by one key of a probe's join; the build reports them all
         JoinFilters
-          .find(stages, options.joinFilterBuildRows)
-          .filter(f => !inBroadcast(f.probe) && !inBroadcast(f.build))
-          // A build reports the keys of one column
-          .filter(f => keyColumns.getOrElseUpdate(f.build, f.buildColumn) == f.buildColumn)
-          .foreach(f => pendingFilters(f.probe) = f)
+          .candidates(stages, maxBuildRows)
+          .filter { fs =>
+            val f = fs.head
+            (
+              joinFilters && JoinFilters.buildRows(stages, f) <= options.joinFilterBuildRows ||
+                bloomJoinFilters && JoinFilters.worthWaiting(stages, f)
+            ) && !inBroadcast(f.probe) && !inBroadcast(f.build)
+          }
+          .foreach { fs =>
+            val f = fs.head
+            pendingFilters(f.probe) = fs
+            keyColumns(f.build) =
+              (keyColumns.getOrElse(f.build, IndexedSeq.empty) ++ fs.map(_.buildColumn)).distinct
+            if bloomJoinFilters then
+              bloomWords(f.build) = KeyBloom.wordsFor(JoinFilters.boundRows(stages, f.build))
+          }
       advance()
+
+    end init
 
     // A stage that maps its buckets once its hashed producers commit: when it can't read a row
     // before then anyway, or when a hot probe bucket may split and the cluster waits for joins
@@ -870,6 +895,14 @@ class ClusterCoordinator(
     // A stage whose plan may still change: its tasks wait
     private def held(stage: Int): Boolean =
       unmapped.contains(stage) || inBroadcast(stage) || pendingFilters.contains(stage)
+
+    // A stage after a probe held for a build of table scans only, which commits soon: queued once
+    // the probe is, so that the probe doesn't wait for slots it would have had without its filter
+    private def deferred(stage: Int): Boolean =
+      bloomJoinFilters &&
+        pendingFilters.exists { (probe, fs) =>
+          probe < stage && fs.head.build != stage && stages.stages(fs.head.build).inputs.isEmpty
+        }
 
     // The probe and join stages of the pending broadcast candidates. Computed from the current
     // plan, as an earlier switch may have merged a candidate's join stage into another
@@ -889,7 +922,7 @@ class ClusterCoordinator(
         attempt: Int,
         on: WorkerState,
         bucketStats: IndexedSeq[BucketStats],
-        keys: Option[KeyStats]
+        keys: Map[Int, KeyStats]
     ): Unit =
       ts.committed = attempt
       ts.committedOn = on
@@ -954,12 +987,16 @@ class ClusterCoordinator(
           }
         pendingFilters
           .toSeq
-          .foreach { (probe, f) =>
-            if committed(f.build) then
+          .foreach { (probe, fs) =>
+            if committed(fs.head.build) then
               pendingFilters -= probe
               changed = true
-              filterProbe(f)
+              filterProbe(fs)
               decided(probe)
+              // The build's keys (Bloom filters up to 16 MB per task) are done with
+              val build = fs.head.build
+              if !pendingFilters.values.exists(_.head.build == build) then
+                tasks(build).foreach(_.keys = Map.empty)
           }
         unmapped
           .toSeq
@@ -974,7 +1011,8 @@ class ClusterCoordinator(
         stages
           .stages
           .foreach { s =>
-            if !queued(s.id) && !held(s.id) && s.inputs.forall(i => queued(i.stage)) &&
+            if !queued(s.id) && !held(s.id) && !deferred(s.id) &&
+              s.inputs.forall(i => queued(i.stage)) &&
               (!(options.stageByStage && durable) || s.inputs.forall(i => committed(i.stage)))
             then
               queued += s.id
@@ -1021,24 +1059,36 @@ class ClusterCoordinator(
         stats.broadcastSwitches.incrementAndGet()
       }
 
-    // Probe stage `f.probe` reads only the build's keys, when every build task reported them
-    private def filterProbe(f: StageJoinFilter): Unit =
-      val made =
-        decide(s"filter-${f.probe}") {
-          val keys = tasks(f.build).toSeq.map(_.keys)
+    // The probe stage reads only the build's keys of the candidate `fs` that passes the fewest
+    // probe rows, of those whose column every build task reported
+    private def filterProbe(fs: IndexedSeq[StageJoinFilter]): Unit =
+      val probe = stages.stages(fs.head.probe)
+      val made  =
+        decide(s"filter-${probe.id}") {
+          val keys = tasks(fs.head.build).toSeq.map(_.keys)
           // A build merged into another stage by a broadcast switch has no tasks, and no keys
-          lazy val merged = keys.flatten.foldLeft(KeyStats.empty)(_.merge(_))
-          val chosen      =
-            Option.when(
-              keys.nonEmpty && keys.forall(_.nonEmpty) &&
-                JoinFilters.selective(stages.stages(f.probe), f, merged)
-            )(merged)
-          ClusterWire.write(ClusterWire.writeKeys(_, chosen))
+          val chosen = fs
+            .indices
+            .flatMap { i =>
+              val per = keys.map(_.get(fs(i).buildColumn))
+              Option
+                .when(per.nonEmpty && per.forall(_.nonEmpty))(KeyStats.mergeAll(per.flatten))
+                .filter(JoinFilters.selective(probe, fs(i), _))
+                .map(i -> _)
+            }
+            .minByOption((i, k) => JoinFilters.passShare(probe, fs(i), k))
+          ClusterWire.write { out =>
+            out.writeInt(chosen.fold(-1)(_._1))
+            ClusterWire.writeKeys(out, chosen.map(_._2))
+          }
         }
       ClusterWire
-        .read(made)(ClusterWire.readKeys)
-        .foreach { merged =>
-          val next  = JoinFilters(stages.stages(f.probe), f, merged)
+        .read(made) { in =>
+          val i = in.readInt()
+          ClusterWire.readKeys(in).map(fs(i) -> _)
+        }
+        .foreach { (f, merged) =>
+          val next  = JoinFilters(probe, f, merged)
           val bound = mutable.Map.from(plan.processBound) -= f.probe
           plan = ClusterPlan(
             StagePlan(stages.stages.updated(f.probe, next)),
@@ -1048,6 +1098,8 @@ class ClusterCoordinator(
           )
           stats.joinFilters.incrementAndGet()
         }
+
+    end filterProbe
 
     // Map stage `s`'s hashed buckets to tasks from its producers' statistics
     private def mapBuckets(s: QueryStage): Unit =
@@ -1132,7 +1184,7 @@ class ClusterCoordinator(
               .get(task)
               .orElse(committedIn(task))
               .foreach { (a, st) =>
-                commit(tasks(stage)(t), a, null, st, None)
+                commit(tasks(stage)(t), a, null, st, Map.empty)
                 stats.restoredTasks.incrementAndGet()
               }
           }
@@ -1241,7 +1293,8 @@ class ClusterCoordinator(
         durability,
         options.pageRows,
         options.chunkRows,
-        keyColumns.get(stage),
+        keyColumns.getOrElse(stage, IndexedSeq.empty),
+        bloomWords.getOrElse(stage, 0),
         inputsCommitted = ins.keys.forall(committed)
       )
 

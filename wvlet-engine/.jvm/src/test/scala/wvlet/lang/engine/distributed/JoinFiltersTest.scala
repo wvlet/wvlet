@@ -36,14 +36,32 @@ class JoinFiltersTest extends UniTest:
     e
 
   // q3 with every join partitioned
-  private def q3: StagePlan =
-    val unit      = compiler.localCompilationUnits.find(_.sourceFile.fileName == "q3.wv").get
+  private def q3: StagePlan = cut("q3.wv")
+
+  private def cut(file: String): StagePlan =
+    val unit      = compiler.localCompilationUnits.find(_.sourceFile.fileName == file).get
     val ctx       = compiler.compileSingleUnit(unit).context
     given Context = ctx
     val plan      = engine.runtimePlan(GenSQL.expand(EngineTPCHBench.queryOf(unit).get, ctx))
     StageCutter(CutOptions().withTasks(4).withBroadcastRows(0).withBroadcastBytes(0)).cut(plan)
 
   private def all(n: RuntimePlan): Seq[RuntimePlan] = n +: n.children.flatMap(all)
+
+  // The topmost filter over each scan and its own filters: where a join filter goes
+  private def keyFilters(n: RuntimePlan): Seq[VExpr] =
+    def scanned(x: RuntimePlan): Boolean =
+      x match
+        case _: RuntimePlan.Scan =>
+          true
+        case RuntimePlan.Filter(c, _, _) =>
+          scanned(c)
+        case _ =>
+          false
+    n match
+      case RuntimePlan.Filter(c, e, _) if scanned(c) =>
+        Seq(e.expr)
+      case other =>
+        other.children.flatMap(keyFilters)
 
   test("should find probe scan stages of partitioned joins with small builds") {
     val plan    = q3
@@ -67,9 +85,7 @@ class JoinFiltersTest extends UniTest:
     val probe = plan.stages(f.probe)
     // Few keys with gaps: an IN list over the scan, and a row-group range on the scan
     val few = JoinFilters(probe, f, KeyStats(3, 40, Some(IndexedSeq(3L, 7L, 40L))))
-    val in  = all(few.plan).collect { case RuntimePlan.Filter(_: RuntimePlan.Scan, c, _) =>
-      c.expr
-    }
+    val in  = keyFilters(few.plan)
     in.size shouldBe 1
     in.head.isInstanceOf[InList] shouldBe true
     all(few.plan)
@@ -80,12 +96,7 @@ class JoinFiltersTest extends UniTest:
       .nonEmpty shouldBe true
     // Many keys: their range
     val many = JoinFilters(probe, f, KeyStats(3, 40, None))
-    all(many.plan).exists {
-      case RuntimePlan.Filter(_: RuntimePlan.Scan, c, _) =>
-        c.expr.isInstanceOf[AndExpr]
-      case _ =>
-        false
-    } shouldBe true
+    keyFilters(many.plan).exists(_.isInstanceOf[AndExpr]) shouldBe true
     // A range as wide as the probe column's drops nothing; a list or a narrow range does
     JoinFilters.selective(probe, f, KeyStats(Long.MinValue / 4, Long.MaxValue / 4, None)) shouldBe
       false
@@ -108,6 +119,89 @@ class JoinFiltersTest extends UniTest:
     val s = KeyStatsCollector(0)
     s.add(Batch(Array[Vec](DoubleVec(Array(1.5), Array(false))), 1))
     s.result shouldBe None
+  }
+
+  test("should filter by a Bloom filter of builds with many keys") {
+    val plan  = q3
+    val f     = JoinFilters.find(plan, maxBuildRows = 1e9).head
+    val probe = plan.stages(f.probe)
+    // Keys every 7 over a range as wide as the probe's: too many for a list, too wide a range
+    def task(from: Int): KeyStats =
+      val c    = KeyStatsCollector(0, bloomWords = 1024)
+      val keys = Array.tabulate(1500)(i => (from + i * 2) * 7)
+      c.add(Batch(Array[Vec](IntVec(PType.Int32, keys, null)), keys.length))
+      c.result.get
+    val a      = task(0)
+    val merged = a.merge(task(1))
+    merged.keys shouldBe None
+    val bloom = merged.bloom.get
+    (0 until 3000).forall(i => bloom.mayContain(i * 7L)) shouldBe true
+    // About 3000 keys, and few other values
+    (bloom.keys > 2700 && bloom.keys < 3300) shouldBe true
+    (0 until 3000).count(i => bloom.mayContain(i * 7L + 3)) < 100 shouldBe true
+    // Few keys (here 10) over a wide range filter by their Bloom filter, not by the range
+    val few = KeyBloom.empty(1024)
+    (1 to 10).foreach(i => few.add(i * 1000L))
+    val wide = KeyStats(Long.MinValue / 4, Long.MaxValue / 4, None, Some(few))
+    JoinFilters.selective(probe, f, wide) shouldBe true
+    JoinFilters.selective(probe, f, wide.copy(bloom = None)) shouldBe false
+    // A filter too full to drop rows is not used
+    val full = wide.copy(bloom = Some(KeyBloom(Array.fill(1024)(-1L))))
+    JoinFilters.selective(probe, f, full) shouldBe false
+    // The probe reads the keys in its range and in the filter
+    val next  = JoinFilters(probe, f, merged)
+    val conds = keyFilters(next.plan)
+    conds.size shouldBe 1
+    val in = conds
+      .head
+      .asInstanceOf[AndExpr]
+      .children
+      .collect { case b: InKeyBloom =>
+        b
+      }
+    in.size shouldBe 1
+    val probeKeys = Array(0, 7, 3, 20993, 20994)
+    val out       = in
+      .head
+      .copy(child = ColRef(0, PType.Int32, "k"))
+      .eval(
+        Batch(
+          Array[Vec](IntVec(PType.Int32, probeKeys, Array(false, false, false, false, true))),
+          5
+        )
+      )
+    (0 until 5).map(out.asInstanceOf[BoolVec].values(_)) shouldBe
+      IndexedSeq(true, true, false, true, false)
+    FragmentCodec.decode(FragmentCodec.encode(next.plan)).explain shouldBe next.plan.explain
+    // Builds with keys of other sizes don't merge filters
+    a.merge(a.copy(bloom = Some(KeyBloom.empty(2048)))).bloom shouldBe None
+    KeyBloom.wordsFor(1) shouldBe KeyBloom.MinWords
+    KeyBloom.wordsFor(1e6) shouldBe (1 << 18)
+    KeyBloom.wordsFor(1e12) shouldBe KeyBloom.MaxWords
+  }
+
+  test("should offer a filter per join key and choose the one passing the fewest rows") {
+    // q9 joins lineitem to green partsupp on (suppkey, partkey): the part keys filter
+    val plan = cut("q9.wv")
+    val fs   = JoinFilters.candidates(plan, maxBuildRows = 1e9).filter(_.size > 1)
+    debug(plan.explain)
+    fs.nonEmpty shouldBe true
+    fs.foreach { c =>
+      c.map(_.build).distinct.size shouldBe 1
+      c.map(_.probe).distinct.size shouldBe 1
+      c.map(_.buildColumn).distinct.size shouldBe c.size
+    }
+    val c     = fs.head
+    val probe = plan.stages(c.head.probe)
+    // The build joins part and partsupp: bounded by partsupp's rows, a quarter of lineitem's
+    JoinFilters.boundRows(plan, c.head.build) shouldBe
+      wvlet.lang.engine.runtime.Stats.rows(plan.stages(1).plan)
+    JoinFilters.worthWaiting(plan, c.head) shouldBe true
+    val few = KeyStats(1, 100, Some(IndexedSeq(1L, 50L, 100L)))
+    val all = KeyStats(Long.MinValue / 4, Long.MaxValue / 4, None)
+    JoinFilters.passShare(probe, c(0), KeyStats.empty) shouldBe 0.0
+    (JoinFilters.passShare(probe, c(0), few) < JoinFilters.passShare(probe, c(1), all)) shouldBe
+      true
   }
 
 end JoinFiltersTest

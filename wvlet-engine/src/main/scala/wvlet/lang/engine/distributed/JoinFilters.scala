@@ -15,6 +15,7 @@ package wvlet.lang.engine.distributed
 
 import wvlet.lang.engine.expr.*
 import wvlet.lang.engine.exec.JoinKind
+import wvlet.lang.engine.exec.RowKeyFilter
 import wvlet.lang.engine.plan.ScanFilters
 import wvlet.lang.engine.runtime.*
 import wvlet.lang.engine.runtime.RuntimePlan.*
@@ -22,9 +23,16 @@ import wvlet.lang.engine.vector.*
 
 /**
   * The integer join keys a build task wrote to its output column: their range, and their distinct
-  * values when at most [[JoinFilters.MaxKeys]] (None: more). `min > max` when it wrote no key
+  * values when at most [[JoinFilters.MaxKeys]] (None: more). `min > max` when it wrote no key. With
+  * `distributed_bloom_join_filters`, `bloom` also holds every key, for builds with more keys than a
+  * list takes
   */
-final case class KeyStats(min: Long, max: Long, keys: Option[IndexedSeq[Long]]):
+final case class KeyStats(
+    min: Long,
+    max: Long,
+    keys: Option[IndexedSeq[Long]],
+    bloom: Option[KeyBloom] = None
+):
   def isEmpty: Boolean = min > max
 
   /** The keys of both tasks */
@@ -36,17 +44,150 @@ final case class KeyStats(min: Long, max: Long, keys: Option[IndexedSeq[Long]]):
       b <- o.keys
       u = (a ++ b).distinct
       if u.size <= JoinFilters.MaxKeys
-    yield u
+    yield u,
+    for
+      a <- bloom
+      b <- o.bloom
+      if a.words.length == b.words.length
+    yield a | b
   )
 
+/**
+  * A blocked Bloom filter of integer keys: one 64-bit word per key, 4 bits set in it, the hashing
+  * of [[RowKeyFilter]]. `words` is a power of two; filters of the same size merge by OR
+  */
+final class KeyBloom(val words: Array[Long]):
+  private val shift = 64 - Integer.numberOfTrailingZeros(words.length)
+
+  def add(x: Long): Unit =
+    val h = RowKeyFilter.mix(x)
+    val i = (h >>> shift).toInt
+    words(i) |= RowKeyFilter.maskOf(h)
+
+  /** Whether `x` may be a key: true for every key added */
+  def mayContain(x: Long): Boolean =
+    val h = RowKeyFilter.mix(x)
+    val m = RowKeyFilter.maskOf(h)
+    (words((h >>> shift).toInt) & m) == m
+
+  def |(o: KeyBloom): KeyBloom = KeyBloom(Array.tabulate(words.length)(i => words(i) | o.words(i)))
+
+  /** Adds the keys of `o`, a filter of as many words */
+  def addAll(o: KeyBloom): Unit =
+    var i = 0
+    while i < words.length do
+      words(i) |= o.words(i)
+      i += 1
+
+  /** Its words, by index when under half are set (a build task's filter sets few) */
+  def write(out: java.io.DataOutput): Unit =
+    val set    = words.count(_ != 0)
+    val sparse = set < words.length / 2
+    out.writeInt(words.length)
+    out.writeInt(
+      if sparse then
+        set
+      else
+        -1
+    )
+    if sparse then
+      var i = 0
+      while i < words.length do
+        if words(i) != 0 then
+          out.writeInt(i)
+          out.writeLong(words(i))
+        i += 1
+    else
+      words.foreach(out.writeLong)
+
+  /** About how many distinct keys were added, from the share of bits still clear */
+  def keys: Double =
+    val bits  = words.length * 64.0
+    var clear = 0L
+    var i     = 0
+    while i < words.length do
+      clear += 64 - java.lang.Long.bitCount(words(i))
+      i += 1
+    if clear == 0 then
+      Double.PositiveInfinity
+    else
+      -bits / 4 * math.log(clear / bits)
+
+  override def equals(o: Any): Boolean =
+    o match
+      case b: KeyBloom =>
+        java.util.Arrays.equals(words, b.words)
+      case _ =>
+        false
+
+  override def hashCode: Int = java.util.Arrays.hashCode(words)
+
+  override def toString: String = s"KeyBloom(${words.length} words, ~${keys.round} keys)"
+
+end KeyBloom
+
+object KeyBloom:
+  /** Bits per expected key */
+  val BitsPerKey: Int = 16
+
+  /** The fewest and the most words of a filter (8 KB and 16 MB) */
+  val MinWords: Int = 1 << 10
+  val MaxWords: Int = 1 << 21
+
+  /** The words of a filter for about `rows` keys */
+  def wordsFor(rows: Double): Int =
+    val want = math.max(rows, 1.0) * BitsPerKey / 64
+    if want >= MaxWords then
+      MaxWords
+    else
+      math.max(MinWords, Integer.highestOneBit(math.ceil(want).toInt - 1) << 1)
+
+  def empty(words: Int): KeyBloom = KeyBloom(new Array[Long](words))
+
+  /** A filter as [[KeyBloom.write]] wrote it */
+  def read(in: java.io.DataInput): KeyBloom =
+    val words = new Array[Long](in.readInt())
+    val set   = in.readInt()
+    if set >= 0 then
+      for _ <- 0 until set do
+        val i = in.readInt()
+        words(i) = in.readLong()
+    else
+      words.indices.foreach(i => words(i) = in.readLong())
+    KeyBloom(words)
+
 object KeyStats:
+  /**
+    * The keys of all tasks: as [[KeyStats.merge]], with their Bloom filters ORed into one new
+    * filter instead of a new one per task
+    */
+  def mergeAll(xs: Seq[KeyStats]): KeyStats =
+    val merged = xs.map(_.copy(bloom = None)).reduce(_.merge(_))
+    val blooms = xs.flatMap(_.bloom)
+    val bloom  =
+      Option.when(
+        blooms.size == xs.size && blooms.forall(_.words.length == blooms.head.words.length)
+      ) {
+        val b = KeyBloom.empty(blooms.head.words.length)
+        blooms.foreach(b.addAll)
+        b
+      }
+    merged.copy(bloom = bloom)
+
   val empty: KeyStats = KeyStats(Long.MaxValue, Long.MinValue, Some(IndexedSeq.empty))
 
 /**
   * Collects the [[KeyStats]] of column `position` of a task's output batches; None when a value is
-  * not an integer (a key type the filters don't cover)
+  * not an integer (a key type the filters don't cover). With `bloomWords > 0`, also a [[KeyBloom]]
+  * of that many words
   */
-final class KeyStatsCollector(position: Int):
+final class KeyStatsCollector(position: Int, bloomWords: Int = 0):
+  private val bloom =
+    if bloomWords > 0 then
+      KeyBloom.empty(bloomWords)
+    else
+      null
+
   private var min    = Long.MaxValue
   private var max    = Long.MinValue
   private var keys   = scala.collection.mutable.LongMap.empty[Unit]
@@ -87,13 +228,17 @@ final class KeyStatsCollector(position: Int):
       min = x
     if x > max then
       max = x
+    if bloom != null then
+      bloom.add(x)
     if keys != null then
       keys.update(x, ())
       if keys.size > JoinFilters.MaxKeys then
         keys = null
 
   def result: Option[KeyStats] =
-    Option.when(!failed)(KeyStats(min, max, Option(keys).map(_.keysIterator.toIndexedSeq.sorted)))
+    Option.when(!failed)(
+      KeyStats(min, max, Option(keys).map(_.keysIterator.toIndexedSeq.sorted), Option(bloom))
+    )
 
 end KeyStatsCollector
 
@@ -125,15 +270,24 @@ object JoinFilters:
     * The filters of `plan`: joins of a probe stage reading scans and broadcasts, which only that
     * join reads, and a build estimated at most `maxBuildRows` rows, on an integer or date key
     */
-  def find(plan: StagePlan, maxBuildRows: Double): IndexedSeq[StageJoinFilter] =
+  def find(plan: StagePlan, maxBuildRows: Double): IndexedSeq[StageJoinFilter] = candidates(
+    plan,
+    maxBuildRows
+  ).map(_.head)
+
+  /**
+    * Per probe stage, the filters of the first join that gives one: one per join key that is traced
+    * to the probe's scan and the build's output, in key order
+    */
+  def candidates(plan: StagePlan, maxBuildRows: Double): IndexedSeq[IndexedSeq[StageJoinFilter]] =
     val found =
       for
-        c      <- plan.stages
-        j      <- joins(c.plan)
-        filter <- filterOf(plan, c, j, maxBuildRows)
-      yield filter
-    // One filter per probe stage, from the first join that gives one
-    found.groupBy(_.probe).values.map(_.head).toIndexedSeq.sortBy(_.probe)
+        c <- plan.stages
+        j <- joins(c.plan)
+        fs = filtersOf(plan, c, j, maxBuildRows)
+        if fs.nonEmpty
+      yield fs
+    found.groupBy(_.head.probe).values.map(_.head).toIndexedSeq.sortBy(_.head.probe)
 
   private def joins(p: RuntimePlan): Seq[Join] =
     p match
@@ -142,22 +296,22 @@ object JoinFilters:
       case other =>
         other.children.flatMap(joins)
 
-  private def filterOf(
+  private def filtersOf(
       plan: StagePlan,
       c: QueryStage,
       j: Join,
       maxBuildRows: Double
-  ): Option[StageJoinFilter] =
-    for
-      probeLeft <- Lowering.filteredProbe(j.kind, j.buildLeft)
-      (probeSide, buildSide, probeKeys, buildKeys) =
+  ): IndexedSeq[StageJoinFilter] = Lowering
+    .filteredProbe(j.kind, j.buildLeft)
+    .toIndexedSeq
+    .flatMap { probeLeft =>
+      val (probeSide, buildSide, probeKeys, buildKeys) =
         if probeLeft then
           (j.left, j.right, j.leftKeys, j.rightKeys)
         else
           (j.right, j.left, j.rightKeys, j.leftKeys)
-      filter <- probeKeys
+      val fs = probeKeys
         .indices
-        .iterator
         .flatMap { i =>
           for
             (probe, pc) <- exchangeColumn(probeSide, probeKeys(i).expr)
@@ -173,8 +327,9 @@ object JoinFilters:
             scan <- scanColumn(p.plan, p.plan.output(pc).id.value)
           yield StageJoinFilter(build, bc, probe, scan, probeKeys(i).ptype)
         }
-        .nextOption()
-    yield filter
+      // The filters of one join read one probe stage and one build
+      fs.filter(f => f.build == fs.head.build && f.probe == fs.head.probe)
+    }
 
   // Whether every row of a build key value is in one bucket, so the join reads the column as is
   private def hashedBy(o: ExchangePartitioning, column: Int): Boolean =
@@ -259,12 +414,72 @@ object JoinFilters:
     * covers the probe's keys drops nothing, and only costs the filter)
     */
   def selective(p: QueryStage, f: StageJoinFilter, keys: KeyStats): Boolean =
-    keys.isEmpty || listed(keys) ||
-      scanOf(p.plan, f.scanColumn)
-        .flatMap(Stats.range(_, ColumnId(f.scanColumn)))
-        .forall { (lo, hi) =>
-          (keys.max.toDouble - keys.min + 1) <= MaxRangeShare * (hi.toDouble - lo + 1)
-        }
+    lazy val probeRange = scanOf(p.plan, f.scanColumn).flatMap(
+      Stats.range(_, ColumnId(f.scanColumn))
+    )
+    def few(n: Double) = probeRange.forall((lo, hi) => n <= MaxRangeShare * (hi.toDouble - lo + 1))
+    keys.isEmpty || listed(keys) || few(keys.max.toDouble - keys.min + 1) ||
+    bloomOf(keys).exists(b => few(b.keys))
+
+  /**
+    * The Bloom filter of `keys` when it has room enough for them: at least [[MinBloomBits]] bits
+    * per key, so it accepts few other values
+    */
+  private def bloomOf(keys: KeyStats): Option[KeyBloom] = keys
+    .bloom
+    .filter(b => b.keys * MinBloomBits <= b.words.length * 64.0)
+
+  /**
+    * About the share of the probe column's range that `keys` passes (1 when the range is unknown),
+    * to choose between the keys of a join
+    */
+  def passShare(p: QueryStage, f: StageJoinFilter, keys: KeyStats): Double =
+    val width = keys.max.toDouble - keys.min + 1
+    val n     =
+      if keys.isEmpty then
+        0.0
+      else if listed(keys) then
+        keys.keys.get.size.toDouble
+      else
+        bloomOf(keys).fold(width)(b => math.min(width, b.keys))
+    scanOf(p.plan, f.scanColumn)
+      .flatMap(Stats.range(_, ColumnId(f.scanColumn)))
+      .fold(1.0)((lo, hi) => math.min(1.0, n / (hi.toDouble - lo + 1)))
+
+  /** The fewest bits per key of a Bloom filter that filters (about 2% false positives at 8) */
+  val MinBloomBits: Int = 8
+
+  /**
+    * Whether `distributed_bloom_join_filters` holds probe stage `f.probe` for its build: the probe
+    * is estimated at least [[BloomProbeRatio]] times the build's rows, so reading fewer of its rows
+    * is worth the wait
+    */
+  def worthWaiting(plan: StagePlan, f: StageJoinFilter): Boolean =
+    Stats.rows(plan.stages(f.probe).plan) >= BloomProbeRatio * boundRows(plan, f.build)
+
+  /** The build stage's estimated rows, as its plan reads them (exchange inputs unknown) */
+  def buildRows(plan: StagePlan, f: StageJoinFilter): Double = Stats.rows(plan.stages(f.build).plan)
+
+  /**
+    * At most about how many rows the build stage writes: the most of its own scans' estimate and
+    * its producer stages' bounds, as a join's rows are estimated by its probe source
+    */
+  def boundRows(plan: StagePlan, stage: Int): Double =
+    val s = plan.stages(stage)
+    s.inputs.map(i => boundRows(plan, i.stage)).foldLeft(scanRows(s.plan))(math.max)
+
+  // The most rows of a scan of a table (not of an exchange) in `p`
+  private def scanRows(p: RuntimePlan): Double =
+    p match
+      case Scan(_: ExchangeInput, _, _, _) =>
+        0.0
+      case s: Scan =>
+        Stats.rows(s)
+      case other =>
+        other.children.map(scanRows).foldLeft(0.0)(math.max)
+
+  /** How many times its build's estimated rows a probe stage reads to wait for a Bloom filter */
+  val BloomProbeRatio: Double = 4.0
 
   private def scanOf(p: RuntimePlan, column: Int): Option[Scan] =
     p match
@@ -286,22 +501,42 @@ object JoinFilters:
     * column
     */
   def apply(p: QueryStage, f: StageJoinFilter, keys: KeyStats): QueryStage =
-    def rewrite(x: RuntimePlan): RuntimePlan =
+    // The probe's scan, under its own filters
+    def scanOf(x: RuntimePlan): Option[Scan] =
       x match
-        case s @ Scan(source, cols, _, filter) if cols.exists(_.id.value == f.scanColumn) =>
-          val i         = cols.indexWhere(_.id.value == f.scanColumn)
-          val col       = ColRef(f.scanColumn, f.ptype, cols(i).name)
-          val name      = s.sourceColumnName(i)
+        case s: Scan if s.columns.exists(_.id.value == f.scanColumn) =>
+          Some(s)
+        case Filter(child, _, _) =>
+          scanOf(child)
+        case _ =>
+          None
+    // The key filter goes above the scan's own filters, which stay fused into its reads
+    def rewrite(x: RuntimePlan): RuntimePlan =
+      scanOf(x) match
+        case Some(s) =>
+          val col = ColRef(
+            f.scanColumn,
+            f.ptype,
+            s.columns.find(_.id.value == f.scanColumn).get.name
+          )
+          Filter(narrow(x), BExpr(condition(col, keys)))
+        case None =>
+          x.withChildren(x.children.map(rewrite))
+    def narrow(x: RuntimePlan): RuntimePlan =
+      x match
+        case s @ Scan(source, cols, _, filter) =>
+          val name      = s.sourceColumnName(cols.indexWhere(_.id.value == f.scanColumn))
           val rowGroups =
             if keys.isEmpty || !source.supportsFilter || !source.canFilterOn(name) then
               None
             else
               ScanFilters.range(name, f.ptype, value(keys.min, f.ptype), value(keys.max, f.ptype))
-          val scan = s.copy(filter = rowGroups.map(r => filter.fold(r)(_ && r)).orElse(filter))
-          Filter(scan, BExpr(condition(col, keys)))
+          s.copy(filter = rowGroups.map(r => filter.fold(r)(_ && r)).orElse(filter))
         case other =>
-          other.withChildren(other.children.map(rewrite))
+          other.withChildren(other.children.map(narrow))
     p.copy(plan = rewrite(p.plan))
+
+  end apply
 
   // A key value as the engine holds it for the key's type: an Int for int32 and date
   private def value(v: Long, t: PType): Any =
@@ -311,15 +546,65 @@ object JoinFilters:
       case _ =>
         v.toInt
 
-  // The keys as a list when they have gaps, or as their range
+  // The keys as a list when they have gaps, or as their range, and in their Bloom filter
   private def condition(col: ColRef, keys: KeyStats): VExpr =
     keys.keys match
       case Some(ks) if listed(keys) =>
         InList(col, ks.map(value(_, col.ptype)).toSet, hasNullValue = false, negate = false)
       case _ =>
-        AndExpr(
+        val range = AndExpr(
           Compare(CmpOp.Ge, col, Const(value(keys.min, col.ptype), col.ptype)),
           Compare(CmpOp.Le, col, Const(value(keys.max, col.ptype), col.ptype))
         )
+        bloomOf(keys)
+          .filter(_ => !keys.isEmpty)
+          .fold(range)(b => AndExpr(range, InKeyBloom(col, b)))
 
 end JoinFilters
+
+/**
+  * Whether integer `child` may be a key of `bloom`: false for NULL, which no key of a join that
+  * drops unmatched probe rows matches. Evaluates to true for every key the filter holds
+  */
+final case class InKeyBloom(child: VExpr, bloom: KeyBloom) extends VExpr:
+  override def children: Seq[VExpr] = Seq(child)
+  def ptype: PType                  = PType.Bool
+
+  private def digest: Long =
+    var h = bloom.words.length.toLong
+    bloom.words.foreach(w => h = RowKeyFilter.mix(h ^ w))
+    h
+
+  private lazy val hash = digest
+
+  def sig: String = s"in_bloom(${child.sig},${bloom.words.length},${hash})"
+  def id: ExprId  = ExprId.of("in_bloom", ptype, (bloom.words.length, hash), Seq(child))
+
+  def eval(b: Batch): Vec =
+    val o = new Array[Boolean](b.size)
+    child.eval(b) match
+      case v: IntVec =>
+        var i = 0
+        while i < b.size do
+          o(i) = (v.nulls == null || !v.nulls(i)) && bloom.mayContain(v.values(i).toLong)
+          i += 1
+      case v: LongVec =>
+        var i = 0
+        while i < b.size do
+          o(i) = (v.nulls == null || !v.nulls(i)) && bloom.mayContain(v.values(i))
+          i += 1
+      case v =>
+        var i = 0
+        while i < b.size do
+          o(i) =
+            v.get(i) match
+              case x: Int =>
+                bloom.mayContain(x.toLong)
+              case x: Long =>
+                bloom.mayContain(x)
+              case _ =>
+                false
+          i += 1
+    BoolVec(o, null)
+
+end InKeyBloom

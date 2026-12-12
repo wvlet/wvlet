@@ -54,7 +54,9 @@ import scala.util.control.NonFatal
   *   - `WVLET_DIST_BENCH_HEARTBEAT_MILLIS`: the cluster's heartbeat (default 100 ms)
   *   - `WVLET_DIST_BENCH_STAGES`: `true` to also write `target/distributed-bench/stages.tsv`, each
   *     stage's slowest and median task time, largest and median bytes read per task, and slots idle
-  *     while its last task ran, from each query's last run ([[QueryTimings]])
+  *     while its last task ran, from each query's last run ([[QueryTimings]]), and `tasks.tsv`,
+  *     each committed task's lease time (from the query's first lease), lease-to-commit time, and
+  *     bytes read and written
   *   - `WVLET_DIST_BENCH_EXPLAIN`: `true` to also write each query's stages to
   *     `target/distributed-bench/<query>.plan`
   *   - `WVLET_DIST_BENCH_SLOTS`, `_TASKS`, `_BUCKETS`, `_RUNS`, `_QUERIES`: task slots per worker
@@ -199,6 +201,8 @@ class DistributedTPCHBench extends UniTest:
         Files.deleteIfExists(progress)
         lines += "query\tlocal_ms\tdistributed_ms\tratio\trows\tmatched\tbucket_joins\tdigest"
         val stageLines = Seq.newBuilder[String]
+        val taskLines  = Seq.newBuilder[String]
+        taskLines += "query\tstage\ttask\tleased_ms\tms\tin_mb\tout_mb"
         stageLines +=
           "query\tstage\ttasks\tmax_ms\tmedian_ms\tratio\tmax_in_mb\tmedian_in_mb\tidle_slots\tlabel"
         for (name, unit) <- units do
@@ -287,12 +291,24 @@ class DistributedTPCHBench extends UniTest:
                       f"${s.ratio}%.1f\t${s.maxInputBytes / 1e6}%.1f\t${s.medianInputBytes /
                           1e6}%.1f\t" + f"${s.idleSlots}%.1f\t${s.label}"
                 }
+              val start = t.tasks.map(_.leasedNanos).minOption.getOrElse(0L)
+              t.tasks
+                .sortBy(x => (x.stage, x.task))
+                .foreach { x =>
+                  taskLines +=
+                    f"${name}\t${x.stage}\t${x.task}\t${(x.leasedNanos - start) / 1e6}%.0f\t" +
+                      f"${x.nanos / 1e6}%.0f\t${x.inputBytes / 1e6}%.1f\t${x.outputBytes / 1e6}%.1f"
+                }
             }
         end for
         if env("STAGES").contains("true") then
           Files.writeString(
             File(outDir, "stages.tsv").toPath,
             stageLines.result().mkString("", "\n", "\n")
+          )
+          Files.writeString(
+            File(outDir, "tasks.tsv").toPath,
+            taskLines.result().mkString("", "\n", "\n")
           )
         val out = File(outDir, "tpch.tsv")
         Files.writeString(out.toPath, lines.result().mkString("", "\n", "\n"))

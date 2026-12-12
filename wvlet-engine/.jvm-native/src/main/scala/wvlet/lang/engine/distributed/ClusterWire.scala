@@ -196,7 +196,9 @@ object ClusterWire:
     out.writeByte(l.durability.ordinal)
     out.writeInt(l.pageRows)
     out.writeInt(l.chunkRows.getOrElse(-1))
-    out.writeInt(l.keyColumn.getOrElse(-1))
+    out.writeInt(l.keyColumns.size)
+    l.keyColumns.foreach(out.writeInt)
+    out.writeInt(l.keyBloomWords)
     out.writeBoolean(l.inputsCommitted)
 
   def readLease(in: DataInputStream): TaskLease =
@@ -224,7 +226,8 @@ object ClusterWire:
       ExchangeDurability.fromOrdinal(in.readByte()),
       in.readInt(),
       Some(in.readInt()).filter(_ >= 0),
-      Some(in.readInt()).filter(_ >= 0),
+      IndexedSeq.fill(in.readInt())(in.readInt()),
+      in.readInt(),
       in.readBoolean()
     )
 
@@ -249,14 +252,36 @@ object ClusterWire:
       out.writeLong(k.max)
       out.writeInt(k.keys.fold(-1)(_.size))
       k.keys.foreach(_.foreach(out.writeLong))
+      out.writeBoolean(k.bloom.nonEmpty)
+      k.bloom.foreach(_.write(out))
     }
+
+  /** The keys of a build task's columns, by column */
+  def writeKeyColumns(out: DataOutputStream, keys: Map[Int, KeyStats]): Unit =
+    out.writeInt(keys.size)
+    keys
+      .toSeq
+      .sortBy(_._1)
+      .foreach { (c, k) =>
+        out.writeInt(c)
+        writeKeys(out, Some(k))
+      }
+
+  def readKeyColumns(in: DataInputStream): Map[Int, KeyStats] =
+    Seq
+      .fill(in.readInt()) {
+        val c = in.readInt()
+        c -> readKeys(in).get
+      }
+      .toMap
 
   def readKeys(in: DataInputStream): Option[KeyStats] =
     Option.when(in.readBoolean()) {
-      val min = in.readLong()
-      val max = in.readLong()
-      val n   = in.readInt()
-      KeyStats(min, max, Option.when(n >= 0)(IndexedSeq.fill(n)(in.readLong())))
+      val min  = in.readLong()
+      val max  = in.readLong()
+      val n    = in.readInt()
+      val keys = Option.when(n >= 0)(IndexedSeq.fill(n)(in.readLong()))
+      KeyStats(min, max, keys, Option.when(in.readBoolean())(KeyBloom.read(in)))
     }
 
   def writeLocation(out: DataOutputStream, l: ProducerLocation): Unit =
