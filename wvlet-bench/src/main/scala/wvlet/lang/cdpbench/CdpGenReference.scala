@@ -237,7 +237,7 @@ class CdpGenReference(params: CdpGenParams, firstSend: (Int, Int) => Long):
           var objective = r.pick(ObjectiveWeights)
           val category  =
             if Objectives(objective) == "newsletter" then
-              ""
+              null
             else
               Categories(r.pick(CategoryWeights))
           val created  = c - 2 * 86400L - r.nextLong(3 * 86400L)
@@ -265,7 +265,7 @@ class CdpGenReference(params: CdpGenParams, firstSend: (Int, Int) => Long):
 
   // A campaign is named by its channel, the date of its weekly send, and its number that week
   def campaignId(channel: String, weekStart: Long, k: Int): String =
-    s"${channel}-${CdpDataset.timeText(weekStart).take(10)}-${k + 1}"
+    s"${channel}-${java.time.LocalDate.ofEpochDay(Math.floorDiv(weekStart, 86400L))}-${k + 1}"
 
 end CdpGenReference
 

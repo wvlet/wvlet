@@ -247,7 +247,7 @@ Every dataset, tiny or generated, has the same tables with the same columns. The
 - `order_lines.csv`: the lines of each order from the order system, arriving on their own: `order_id` (the `event_id` of the order's `purchase` event, which is its header and whose `amount` is the paid total), `line_no`, `product_id`, `quantity`, `unit_price` (the list price at the order time, in the order's currency), `received_at`. A line can arrive before or after its purchase event.
 - `order_updates.csv`: later status changes of orders: `order_id`, `line_no` (0 for the whole order), `status` (`cancelled` for a whole order, `returned` for a line), `updated_at`, `received_at`.
 - `products.csv`: the product catalog as versions: `product_id`, `category`, `brand`, `price_tier` (`low`, `mid`, `high`), `list_price` (USD cents), `currency`, `updated_at`, `received_at`. Each row holds every column as of its `updated_at`; later rows recategorize or reprice a product.
-- `campaigns.csv`: campaign metadata as versions: `campaign_id`, `channel` (`email`, `push`), `objective` (`promo`, `newsletter`, `winback`, `launch`), `category` (the featured product category, or empty), `updated_at`, `received_at`.
+- `campaigns.csv`: campaign metadata as versions: `campaign_id`, `channel` (`email`, `push`), `objective` (`promo`, `newsletter`, `winback`, `launch`), `category` (the featured product category, null for none), `updated_at`, `received_at`.
 
 The clock isn't part of a dataset: the driver generates it from the run's origin, interval, and number of epochs, so one stream replays at any interval.
 

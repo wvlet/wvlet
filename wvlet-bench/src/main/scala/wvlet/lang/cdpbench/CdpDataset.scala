@@ -304,18 +304,20 @@ object CdpDataset:
     rows.size
   )
 
+  // A field as checksum text: null and None are empty
+  private def f(v: Any): String =
+    v match
+      case null =>
+        ""
+      case Some(x) =>
+        x.toString
+      case None =>
+        ""
+      case other =>
+        other.toString
+
   /** Each table's rows as text lines, in the order the checksum reads them */
   def lines(rows: CdpRows): Iterator[String] =
-    def f(v: Any): String =
-      v match
-        case null =>
-          ""
-        case Some(x) =>
-          x.toString
-        case None =>
-          ""
-        case other =>
-          other.toString
     def event(t: String)(e: CdpEvent): String = e.productIterator.map(f).mkString(s"${t}|", "|", "")
     def row(t: String)(p: Product): String    = p.productIterator.map(f).mkString(s"${t}|", "|", "")
     rows.customers.iterator.map(_.productIterator.map(f).mkString("customers|", "|", "")) ++
@@ -334,10 +336,7 @@ object CdpDataset:
   def referenceDigest(gen: CdpGen): Array[Byte] =
     val md                               = MessageDigest.getInstance("SHA-256")
     def add(t: String)(p: Product): Unit = md.update(
-      p.productIterator
-        .map(v => Option(v).map(_.toString).getOrElse(""))
-        .mkString(s"${t}|", "|", "\n")
-        .getBytes(StandardCharsets.UTF_8)
+      p.productIterator.map(f).mkString(s"${t}|", "|", "\n").getBytes(StandardCharsets.UTF_8)
     )
     gen.reference.catalog.foreach(add("products"))
     gen.reference.campaigns.foreach(add("campaigns"))
