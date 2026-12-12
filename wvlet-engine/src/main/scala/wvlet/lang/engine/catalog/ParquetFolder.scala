@@ -14,6 +14,7 @@
 package wvlet.lang.engine.catalog
 
 import wvlet.lang.api.StatusCode
+import wvlet.lang.engine.exec.TaskRunner
 import wvlet.lang.engine.expr.Kernels
 import wvlet.lang.engine.vector.*
 import wvlet.uni.cloud.parquet.ParquetDataset
@@ -124,9 +125,43 @@ private[catalog] final class ParquetFolder(
   private def fromHolding[A](
       column: String
   )(stat: (ParquetSource, String) => A): Option[IndexedSeq[A]] =
-    Option.when(files.indices.forall(i => castFrom(i, column).isEmpty))(
-      holdingAt(column).map(i => stat(files(i), physical(i, column)))
-    )
+    Option.when(files.indices.forall(i => castFrom(i, column).isEmpty)) {
+      val at = holdingAt(column)
+      eachFile(at.size)(k => stat(files(at(k)), physical(at(k), column)))
+    }
+
+  /**
+    * Whether the tasks of a distributed query share this listing
+    * (`distributed_shared_scan_splits`): a scan's row groups are then selected once per
+    * [[ScanSpec]], and per-file statistics and selections read the files' footers in parallel
+    */
+  @volatile
+  private[catalog] var sharedPlanning: Boolean = false
+
+  // f(0), ..., f(n - 1) over files: in parallel when the folder's planning is shared
+  private def eachFile[A](n: Int)(f: Int => A): IndexedSeq[A] =
+    if sharedPlanning then
+      TaskRunner.inParallel(TaskRunner.default, n)(f)
+    else
+      IndexedSeq.tabulate(n)(f)
+
+  // The row groups each file reads for a scan, by ScanSpec without its per-task decode runner
+  private val selections = java
+    .util
+    .concurrent
+    .ConcurrentHashMap[ScanSpec, IndexedSeq[IndexedSeq[(Int, Long, Long)]]]()
+
+  private def selectedRowGroups(spec: ScanSpec): IndexedSeq[IndexedSeq[(Int, Long, Long)]] =
+    def select(): IndexedSeq[IndexedSeq[(Int, Long, Long)]] =
+      eachFile(files.size)(i => files(i).selectedRowGroups(spec))
+    // A probe scan's spec holds its task's runtime key sets, equal only to themselves: at most
+    // MaxSelections specs are kept, so that those don't pile up for the rest of the query
+    if sharedPlanning && selections.size < ParquetFolder.MaxSelections then
+      selections.computeIfAbsent(spec.copy(decodeRunner = None), _ => select())
+    else if sharedPlanning then
+      Option(selections.get(spec.copy(decodeRunner = None))).getOrElse(select())
+    else
+      select()
 
   private def all[A](xs: IndexedSeq[Option[A]]): Option[IndexedSeq[A]] = DatasetFiles.all(xs)
 
@@ -461,7 +496,8 @@ private[catalog] final class ParquetFolder(
 
   /** One part per row group of every file of a plain folder that `spec` doesn't skip */
   private def fileSplits(spec: ScanSpec, bucketOf: Option[Int => Int] = None): Option[ScanSplits] =
-    val selected = files.indices.map(i => i -> files(i).selectedRowGroups(spec))
+    val groups   = selectedRowGroups(spec)
+    val selected = files.indices.map(i => i -> groups(i))
     val total    = selected.map(_._2.size).sum
     if total <= 1 && bucketOf.isEmpty then
       None
@@ -487,6 +523,9 @@ private[catalog] final class ParquetFolder(
 end ParquetFolder
 
 private[catalog] object ParquetFolder:
+
+  /** The most scans whose row-group selection a shared folder keeps */
+  val MaxSelections: Int = 8
 
   /** A file read by the parts of its row groups, open while some part hasn't finished */
   private[catalog] final class FileHolder(

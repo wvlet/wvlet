@@ -1856,6 +1856,14 @@ enum Optimization(val name: String):
     */
   case DistributedConcurrentSpoolReads extends Optimization("distributed_concurrent_spool_reads")
 
+  /**
+    * With `distributed_shared_task_sources`, a folder of plain Parquet files that a worker's tasks
+    * of one query share selects each scan's row groups once (by its filters), reading the files'
+    * footers in parallel, as do its planning statistics, instead of every task reading every footer
+    * in turn before taking its share of the row groups (TPC-H q1's 500 lineitem files)
+    */
+  case DistributedSharedScanSplits extends Optimization("distributed_shared_scan_splits")
+
 end Optimization
 
 object Optimization:

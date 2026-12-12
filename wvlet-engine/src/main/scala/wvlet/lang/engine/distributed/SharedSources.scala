@@ -22,11 +22,16 @@ import wvlet.lang.engine.catalog.TableSource
   * its folder, and reads the footers it needs, while the query's other tasks wait for it. A source
   * is shared only within a query, so a later query lists its files again, as each task did before;
   * [[drop]] forgets a query's sources when it ends. At most `maxEntries` sources are kept, evicting
-  * the least recently used; an evicted source isn't closed, since a running task may still read it
+  * the least recently used; an evicted source isn't closed, since a running task may still read it.
+  * With `sharedPlanning` (`distributed_shared_scan_splits`), a shared folder also selects each
+  * scan's row groups once for the query's tasks, reading the files' footers in parallel
   */
-private[distributed] final class SharedSources(maxEntries: Int = SharedSources.MaxEntries):
+private[distributed] final class SharedSources(
+    maxEntries: Int = SharedSources.MaxEntries,
+    sharedPlanning: Boolean = false
+):
   private final class Entry(d: SourceDescriptor.Parquet):
-    lazy val source: TableSource = SourceDescriptor.openListed(d)
+    lazy val source: TableSource = SourceDescriptor.openListed(d, sharedPlanning)
 
   // Access-ordered, so that the eldest entry is the least recently used
   private val entries =
