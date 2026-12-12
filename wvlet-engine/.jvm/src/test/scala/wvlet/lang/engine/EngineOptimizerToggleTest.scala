@@ -428,6 +428,9 @@ class EngineOptimizerToggleTest extends UniTest:
     // ParquetFooterCacheTest checks the limits with and without the flag
     Optimization.ParquetFooterCacheChunks ->
       "Changes how many parsed Parquet footers are kept, not the plan",
+    // ParquetFooterCacheTest checks that a folder's schema is kept until a file changes
+    Optimization.ParquetDatasetSchemaCache ->
+      "Changes how often a folder's footers are parsed for its schema, not the plan",
     // LogCatalogPruningTest checks the pruned files, plans, and conflicts of L-Store tables
     Optimization.LogCatalogPruning -> "No TPC-H or TPC-DS table is an L-Store table",
     // LogCatalogRootsTest checks that writes compact only with the flag, and the same reads

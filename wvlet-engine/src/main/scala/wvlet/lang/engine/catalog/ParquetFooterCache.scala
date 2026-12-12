@@ -13,12 +13,15 @@
  */
 package wvlet.lang.engine.catalog
 
+import wvlet.lang.compiler.SourceIO
 import wvlet.uni.cloud.parquet.ColumnStatistics
 import wvlet.uni.cloud.parquet.format.FileMetaData
 import wvlet.uni.cloud.parquet.Parquet
 import wvlet.uni.cloud.parquet.ParquetFile
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
+import wvlet.uni.cloud.parquet.ParquetDataset
+import wvlet.uni.cloud.parquet.ParquetSchema
 import wvlet.uni.io.FileSystem
 
 /**
@@ -168,13 +171,71 @@ object ParquetFooterCache:
 
   end open
 
+  /** Up to how many local folders keep their schema */
+  val MaxDatasetSchemas: Int = 64
+
+  private type DatasetKey = (IndexedSeq[(String, Long, Long)], IndexedSeq[Any])
+
+  private val datasetSchemas =
+    new java.util.LinkedHashMap[DatasetKey, ParquetSchema](16, 0.75f, true):
+      override def removeEldestEntry(e: java.util.Map.Entry[DatasetKey, ParquetSchema]): Boolean =
+        size() > MaxDatasetSchemas
+
+  private lazy val processDatasetSchemas: Boolean = OptimizerOptions
+    .fromSystem()
+    .isEnabled(Optimization.ParquetDatasetSchemaCache)
+
+  /**
+    * The schema of the local dataset `ds`, computed by `read` (which parses every file's footer)
+    * once across queries while its files and partition columns stay the same: each file's path,
+    * size, and last-modified time, read before `read`. A file whose version can't be trusted
+    * ([[fileVersion]]), was written within [[RecentWriteMillis]], or whose size differs from the
+    * listing's is read each time, as is every dataset without `parquet_dataset_schema_cache`, one
+    * without files (whose schema comes from `_common_metadata`), and a table (Iceberg or Delta),
+    * whose metadata can change the schema while its files stay the same
+    */
+  def datasetSchema(ds: ParquetDataset)(read: => ParquetSchema): ParquetSchema =
+    datasetSchema(ds, processDatasetSchemas)(read)
+
+  private[engine] def datasetSchema(ds: ParquetDataset, enabled: Boolean)(
+      read: => ParquetSchema
+  ): ParquetSchema =
+    val versions =
+      if enabled && ds.files.nonEmpty && !isTable(ds) then
+        ds.files
+          .map(f =>
+            fileVersion(f.path).collect {
+              case (size, mtime) if size == f.size && !isRecentWrite(mtime) =>
+                (f.path, size, mtime)
+            }
+          )
+      else
+        IndexedSeq(None)
+    if versions.exists(_.isEmpty) then
+      read
+    else
+      val key: DatasetKey = (versions.flatten, ds.partitionColumns)
+      datasetSchemas.synchronized(Option(datasetSchemas.get(key))) match
+        case Some(s) =>
+          s
+        case None =>
+          val s = read
+          datasetSchemas.synchronized(datasetSchemas.put(key, s))
+          s
+
+  private def isTable(ds: ParquetDataset): Boolean =
+    ds.tableProperties.nonEmpty || ParquetSource.isIcebergPath(ds.root) ||
+      SourceIO.isDirectory(s"${ds.root.stripSuffix("/")}/_delta_log")
+
   /** Whether `path` has a cached footer (for tests) */
   def contains(path: String): Boolean = entries.synchronized(entries.containsKey(path))
 
   /** Drop every cached footer */
-  def clear(): Unit = entries.synchronized {
-    entries.clear()
-    chunks = 0
-  }
+  def clear(): Unit =
+    entries.synchronized {
+      entries.clear()
+      chunks = 0
+    }
+    datasetSchemas.synchronized(datasetSchemas.clear())
 
 end ParquetFooterCache
