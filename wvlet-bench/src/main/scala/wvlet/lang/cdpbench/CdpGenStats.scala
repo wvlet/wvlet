@@ -83,6 +83,10 @@ class CdpGenStats(params: CdpGenParams):
   var appPrimaryOptIns: Long  = 0
   var webPrimaryMobile: Long  = 0
   var webPrimaryOptIns: Long  = 0
+  var orders: Long            = 0
+  var cancelledOrders: Long   = 0
+  var orderLines: Long        = 0
+  var returnedLines: Long     = 0
 
   /** Sealed deliveries per tick of each interval in [[TickIntervals]], over the horizon */
   val ticks: Map[Long, Array[Long]] =
@@ -309,6 +313,10 @@ class CdpGenStats(params: CdpGenParams):
     appPrimaryOptIns += o.appPrimaryOptIns
     webPrimaryMobile += o.webPrimaryMobile
     webPrimaryOptIns += o.webPrimaryOptIns
+    orders += o.orders
+    cancelledOrders += o.cancelledOrders
+    orderLines += o.orderLines
+    returnedLines += o.returnedLines
     TickIntervals.foreach { i =>
       val a = ticks(i)
       val b = o.ticks(i)
@@ -391,8 +399,19 @@ class CdpGenStats(params: CdpGenParams):
     "bot_share"                           -> ratio(bots, people),
     "bot_event_share"                     -> ratio(botEvents, behavioural),
     "push_opt_in_rate_app_primary"        -> ratio(appPrimaryOptIns, appPrimaryMobile),
-    "push_opt_in_rate_web_primary"        -> ratio(webPrimaryOptIns, webPrimaryMobile)
+    "push_opt_in_rate_web_primary"        -> ratio(webPrimaryOptIns, webPrimaryMobile),
+    "lines_per_order"                     -> ratio(orderLines, orders),
+    "order_cancel_share"                  -> ratio(cancelledOrders, orders),
+    "line_return_share"                   -> ratio(returnedLines, orderLines)
   )
+
+  /** An order of `lines` lines, cancelled or with `returned` of its lines returned */
+  def addOrder(lines: Int, cancelled: Boolean, returned: Int): Unit =
+    orders += 1
+    orderLines += lines
+    if cancelled then
+      cancelledOrders += 1
+    returnedLines += returned
 
 end CdpGenStats
 
@@ -463,7 +482,9 @@ object CdpGenTargets:
     CdpGenTarget("skewed_event_share", 0.025, 0.015, s"${assumption}; device clock skew"),
     CdpGenTarget("bot_event_share", 0.05, 0.035, s"${assumption}; crawler traffic"),
     CdpGenTarget("push_opt_in_rate_app_primary", 0.55, 0.05, s"${assumption}; ${airship}"),
-    CdpGenTarget("push_opt_in_rate_web_primary", 0.30, 0.06, assumption)
+    CdpGenTarget("push_opt_in_rate_web_primary", 0.30, 0.06, assumption),
+    CdpGenTarget("order_cancel_share", 0.02, 0.01, assumption),
+    CdpGenTarget("line_return_share", 0.10, 0.03, assumption)
   )
 
   /** The scale the targets are checked at: 10K people, generated in memory */

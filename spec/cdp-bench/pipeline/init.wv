@@ -26,6 +26,40 @@ flow cdp_init = {
     | select customer_id, received_at.to_timestamp.to_unixtime as arrival_sec
   stage empty_deletion_landing = from deletion_norm
     | where false
+  -- Reference data and order lines: rows that arrived by the origin are landed already
+  stage origin = from cdp.main.clock
+    | agg prev_cutoff_sec.min as origin_sec
+  stage product_norm = from cdp.main.raw_products
+    | select product_id, category, brand, price_tier, list_price, currency,
+        updated_at.to_timestamp.to_unixtime as updated_sec,
+        received_at.to_timestamp.to_unixtime as arrival_sec
+  stage campaign_norm = from cdp.main.raw_campaigns
+    | select campaign_id, channel, objective, category,
+        updated_at.to_timestamp.to_unixtime as updated_sec,
+        received_at.to_timestamp.to_unixtime as arrival_sec
+  stage order_line_norm = from cdp.main.raw_order_lines
+    | select order_id, line_no, product_id, quantity, unit_price,
+        received_at.to_timestamp.to_unixtime as arrival_sec
+  stage order_update_norm = from cdp.main.raw_order_updates
+    | select order_id, line_no, status, updated_at.to_timestamp.to_unixtime as updated_sec,
+        received_at.to_timestamp.to_unixtime as arrival_sec
+  stage product_init = from product_norm as r
+    | cross join origin as o
+    | where r.arrival_sec <= o.origin_sec
+    | select r.product_id, r.category, r.brand, r.price_tier, r.list_price, r.currency,
+        r.updated_sec, r.arrival_sec
+  stage campaign_init = from campaign_norm as r
+    | cross join origin as o
+    | where r.arrival_sec <= o.origin_sec
+    | select r.campaign_id, r.channel, r.objective, r.category, r.updated_sec, r.arrival_sec
+  stage order_line_init = from order_line_norm as r
+    | cross join origin as o
+    | where r.arrival_sec <= o.origin_sec
+    | select r.order_id, r.line_no, r.product_id, r.quantity, r.unit_price, r.arrival_sec
+  stage order_update_init = from order_update_norm as r
+    | cross join origin as o
+    | where r.arrival_sec <= o.origin_sec
+    | select r.order_id, r.line_no, r.status, r.updated_sec, r.arrival_sec
   stage empty_erasures = from [['', 0]] as t(customer_id, erased_sec)
     | where false
   stage empty_state = from [['', '', 0, 0, 0, 0]]
@@ -76,6 +110,14 @@ flow cdp_init = {
   stage save_attribute_landing = from empty_attribute_landing save to cdp.main.attribute_landing
   stage save_deletion_source = from deletion_norm save to cdp.main.deletion_source
   stage save_deletion_landing = from empty_deletion_landing save to cdp.main.deletion_landing
+  stage save_product_source = from product_norm save to cdp.main.product_source
+  stage save_product_landing = from product_init save to cdp.main.product_landing
+  stage save_campaign_source = from campaign_norm save to cdp.main.campaign_source
+  stage save_campaign_landing = from campaign_init save to cdp.main.campaign_landing
+  stage save_order_line_source = from order_line_norm save to cdp.main.order_line_source
+  stage save_order_line_landing = from order_line_init save to cdp.main.order_line_landing
+  stage save_order_update_source = from order_update_norm save to cdp.main.order_update_source
+  stage save_order_update_landing = from order_update_init save to cdp.main.order_update_landing
   stage save_erasures = from empty_erasures save to cdp.main.erasures
   stage save_batch_erasures = from empty_erasures save to cdp.main.batch_erasures
   stage save_state = from empty_state save to cdp.main.journey_state

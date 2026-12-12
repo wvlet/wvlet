@@ -33,7 +33,7 @@ New dataset tables, in every dataset (tiny CSV and generated Parquet), plus one 
 
 - The catalog and campaigns come from streams seeded by (seed, product) and (seed, campaign), so they don't depend on the people generated. They are written once per dataset, not per block, so the manifest gives them their own row counts and digest, folded into the checksum. Products keep the 20K ids and Zipf popularity. Categories (about 20) and brands (about 500) are drawn per product, and the list price is lognormal by category.
 - Catalog changes over history and horizon (assumptions, in the manifest's targets): about 1% of products recategorized and 5% repriced per week, each with an arrival delay like attribute updates (most within minutes, 10% hours late, so some arrive after a newer row). `CdpGenTest` requires the CI dataset to have at least one recategorization of a product that its people bought or viewed. Otherwise the incremental case never runs in CI.
-- Each week's send of a channel goes to one of that week's campaigns (3 email, 2 push), picked from a stream seeded by (seed, person, week).
+- Each week's send of a channel goes to one of that week's campaigns (3 email, 2 push), picked from a per-person stream of its own.
 - Order lines and updates draw from a stream seeded by (seed, person) in a new family. The existing per-person stream draws exactly what it draws today, so every existing table except the events' new `campaign_id` keeps its values. A purchase's first line is the product its event carries (`products.head`, the session's first view, which isn't always the carted one; the event's `product_id` stays as is), plus 0 to 3 more of the session's viewed products, priced at their list price at the order time in the market's currency. The paid `amount` stays as generated (discounts, shipping, and tax make it differ from the lines).
 - Order rates are assumptions in the manifest, with sources where a published aggregate exists: about 2% of orders cancelled and 10% of lines returned.
 - The fixture ID doesn't change (no generator version before a first release). The pinned row counts and checksum change in PR 1.
@@ -98,4 +98,4 @@ Open questions, recorded instead of blocking:
 
 ## Status
 
-- Not started.
+- PR 1 (dataset) in review.
