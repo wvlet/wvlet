@@ -1,7 +1,8 @@
 -- Run setup, not workload: candidate conditions for generated audiences and how many identity
 -- keys meet each at `at_cutoff`, with each event's key (its customer, or its device when it has
--- none) and each CRM customer standing in for a profile. `members` of the population row is the
--- number of keys. The driver curates audiences of chosen sizes from these counts
+-- none) and each CRM customer standing in for a profile; event source '' is any source. `members`
+-- of the population row is the number of keys. The driver curates audiences of chosen sizes from
+-- these counts
 model cdp_audience_candidates(at_cutoff: long) = {
   from cdp_event_nodes
   | select node
@@ -54,6 +55,28 @@ model cdp_audience_candidates(at_cutoff: long) = {
       | where e.event_sec <= at_cutoff
           and (w.window_sec = 0 or e.event_sec > at_cutoff - w.window_sec)
       | select s.event_source, '' as event_type, w.window_sec, e.node
+    }
+    -- Source '' counts each event once, though an event may be in several behaviors
+    concat {
+      from cdp_event_nodes as e
+      | join cdp_event_sources as s
+        on (s.source = '' or e.source = s.source)
+          and (s.event_type = '' or e.event_type = s.event_type)
+      | select distinct e.event_id, e.event_type, e.event_sec, e.node
+      | cross join [[0], [86400], [604800], [2592000]] as w(window_sec)
+      | where event_sec <= at_cutoff and (w.window_sec = 0 or event_sec > at_cutoff - w.window_sec)
+      | select '' as event_source, event_type, w.window_sec, node
+      concat {
+        from cdp_event_nodes as e
+        | join cdp_event_sources as s
+          on (s.source = '' or e.source = s.source)
+            and (s.event_type = '' or e.event_type = s.event_type)
+        | select distinct e.event_id, e.event_sec, e.node
+        | cross join [[0], [86400], [604800], [2592000]] as w(window_sec)
+        | where event_sec <= at_cutoff
+            and (w.window_sec = 0 or event_sec > at_cutoff - w.window_sec)
+        | select '' as event_source, '' as event_type, w.window_sec, node
+      }
     }
     | group by event_source, event_type, window_sec, node
     | agg _.count as n

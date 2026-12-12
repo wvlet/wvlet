@@ -923,8 +923,10 @@ class CdpBenchTest extends UniTest:
     CdpAudienceRules.names(rules).size shouldBe 24
     CdpAudienceRules.names(rules).take(CdpAudienceRules.baseCount) shouldBe
       CdpAudienceRules.names(CdpAudienceRules.base(3600L))
-    // Deterministic for the same candidates
+    // Deterministic for the same candidates, and the rules of the default complexity are pinned
     CdpAudienceRules.curated(24, 3600L, candidates) shouldBe rules
+    CdpGenTest.digest(CdpAudienceRules.saveStatement(rules)) shouldBe
+      "959c7245de034c8641140120aeeafb54827a744733cdd92d728ebd5e544c2e9e"
     // Every rule kind and shape appears
     rules.map(_.kind).distinct.sorted shouldBe Seq("attribute", "audience", "events")
     rules.exists(r => r.audience.startsWith("g") && r.grp == 2) shouldBe true
@@ -940,6 +942,67 @@ class CdpBenchTest extends UniTest:
     // A dataset too small for the requested count is refused, not silently short
     intercept[WvletLangException] {
       CdpAudienceRules.curated(500, 3600L, candidates)
+    }
+  }
+
+  test("curate wider audiences under the medium and complex segment complexities") {
+    val events = (1 to 60).map(i =>
+      CdpAudienceCandidate("events", "", "", "web", "page_view", 0, i, (60 - i + 1) * 1000L)
+    ) ++
+      (1 to 20).map(i =>
+        CdpAudienceCandidate("events", "", "", "orders", "", 604800, i, 2000L / i)
+      ) ++
+      (1 to 30).map(i => CdpAudienceCandidate("events", "", "", "", "", 0, i, 90000L / i))
+    val attrs = Seq(
+      CdpAudienceCandidate("attribute", "country", "US", "", "", 0, 0, 40000),
+      CdpAudienceCandidate("attribute", "country", "JP", "", "", 0, 0, 5000),
+      CdpAudienceCandidate("attribute", "email_opt_in", "true", "", "", 0, 0, 85000)
+    )
+    val candidates =
+      CdpAudienceCandidate("population", "", "", "", "", 0, 0, 100000) +: (events ++ attrs)
+    // The simple preset's values, named or given, curate the default rules; any-source
+    // candidates don't change them
+    val simple = CdpAudienceRules.curated(
+      24,
+      3600L,
+      candidates.filter(c => c.kind != "events" || c.eventSource != "")
+    )
+    CdpAudienceRules.curated(24, 3600L, candidates) shouldBe simple
+    CdpAudienceRules.curated(
+      24,
+      3600L,
+      candidates,
+      CdpSegmentComplexity.of("medium", Some(2), Some(2), Some(0))
+    ) shouldBe simple
+    intercept[WvletLangException] {
+      CdpSegmentComplexity.of("huge")
+    }
+    intercept[WvletLangException] {
+      CdpSegmentComplexity.of("medium", conditions = Some(0))
+    }
+    Seq(CdpSegmentComplexity.medium, CdpSegmentComplexity.complex).foreach { c =>
+      val rules = CdpAudienceRules.curated(60, 3600L, candidates, c)
+      CdpAudienceRules.curated(60, 3600L, candidates, c) shouldBe rules
+      CdpAudienceRules.names(rules).size shouldBe 60
+      rules.take(CdpAudienceRules.base(3600L).size) shouldBe CdpAudienceRules.base(3600L)
+      val shapes = CdpSegmentQueries.shapes(rules, 0L, "cutoff").filter(_.audience.startsWith("g"))
+      shapes.forall(_.groups <= c.groups) shouldBe true
+      // A group never repeats a family, so these few candidates cap the widest group below 8
+      val widest =
+        rules
+          .filter(_.audience.startsWith("g"))
+          .groupBy(r => (r.audience, r.grp))
+          .values
+          .map(_.map(_.cond).distinct.size)
+          .max
+      (widest > 2 && widest <= c.conditions) shouldBe true
+      shapes.map(_.groups).max shouldBe c.groups
+      (shapes.map(_.references).sum > 0) shouldBe true
+      // About the preset's share of events conditions has no source
+      val generated = rules.filter(r => r.audience.startsWith("g") && r.kind == "events")
+      val anyShare  = generated.count(_.eventSource.isEmpty).toDouble / generated.size
+      (math.abs(anyShare - c.anySource) < 0.15) shouldBe true
+      rules.exists(r => r.audience.startsWith("g") && r.negate) shouldBe true
     }
   }
 

@@ -274,6 +274,79 @@ class CdpGenTest extends UniTest:
     checkFixture(run)
   }
 
+  test("keep the curated rules of the CI dataset under the default segment complexity") {
+    val dir = tmpDir("rules")
+    CdpDataset.write(ciParams, dir)
+    val run   = generatedRun(dir, 12 * 3600L, 12 * 3600L, 12 * 3600L).withAudiences(24)
+    val runId = s"rules-${System.nanoTime()}"
+    val arm   = CdpBenchArm(CdpStrategy.L0, newDbPath(runId, CdpStrategy.L0.name), run)
+    try
+      arm.init()
+      CdpGenTest.digest(CdpAudienceRules.saveStatement(arm.audienceRules)) shouldBe
+        CdpGenTest.ciRulesDigest
+    finally
+      arm.close()
+  }
+
+  test("evaluate medium-complexity audiences the same in every strategy, B, and DuckDB") {
+    requireFullTests(ignore)
+    checkComplexity(CdpSegmentComplexity.medium)
+  }
+
+  // Every strategy and B over the CI dataset with 24 audiences curated at `complexity`: each
+  // strategy equals L0 after every epoch, L0 equals the oracle, and B's query of every audience
+  // gives the same members on L-Store and DuckDB
+  private def checkComplexity(complexity: CdpSegmentComplexity): Unit =
+    val dir = tmpDir(complexity.name)
+    CdpDataset.write(ciParams, dir)
+    val run = generatedRun(dir, 86400L, 12 * 3600L, 12 * 3600L)
+      .withAudiences(24)
+      .withSegmentComplexity(complexity)
+    val runId    = s"${complexity.name}-${System.nanoTime()}"
+    val arms     = CdpStrategy.all.map(s => CdpBenchArm(s, newDbPath(runId, s.name), run))
+    val ref      = arms.head
+    val baseline = CdpBenchArm(CdpStrategy.B, newDbPath(runId, CdpStrategy.B.name), run)
+    val oracle   = CdpOracle(run)
+    try
+      (arms :+ baseline).foreach(_.init())
+      (arms :+ baseline).foreach(_.audienceRules shouldBe ref.audienceRules)
+      val shapes = CdpSegmentQueries
+        .shapes(ref.audienceRules, 0L, run.segmentWindow)
+        .filter(_.audience.startsWith("g"))
+      (shapes.map(_.conditions).max > 2) shouldBe true
+      (shapes.map(_.anySource).sum > 0) shouldBe true
+      val segments = Seq.newBuilder[CdpSegmentWindowRow]
+      run
+        .clock
+        .foreach { e =>
+          (arms :+ baseline).foreach { a =>
+            a.offer(e)
+            a.prep(e)
+            a.journey(e)
+          }
+          val refOutputs = CdpChecks.assertAgree(ref, arms.tail, e)
+          CdpChecks.assertPrepAgree(ref, baseline, e)
+          oracle.epoch(e)
+          CdpOracle.assertAgree(ref.arm, refOutputs, oracle, e)
+          segments ++= CdpSegmentCheck.agree(baseline, oracle, e)
+        }
+      val checked = segments.result()
+      checked.map(_.audience).distinct.size shouldBe 24
+      // Most generated audiences have members at the last epoch
+      val last = checked.filter(r => r.epoch == run.epochs && r.windowMode == "cutoff")
+      (last.count(r => r.audience.startsWith("g") && r.members > 0) > 8) shouldBe true
+      val path = writeMetrics(runId, run, arms :+ baseline, Nil)
+      Files.readAllLines(path.resolveSibling("segment_shapes.tsv")).size shouldBe 25
+      info(
+        s"cdp-bench ${complexity.name} segment shapes: ${path.resolveSibling("segment_shapes.tsv")}"
+      )
+    finally
+      (arms :+ baseline).foreach(_.close())
+      oracle.close()
+    end try
+
+  end checkComplexity
+
   test("run a generated dataset through every strategy, agreeing after every epoch") {
     requireFullTests(ignore)
     val dir      = tmpDir("arms")
@@ -468,5 +541,17 @@ object CdpGenTest:
   )
 
   val ciChecksum: String = "a5369cd74a16da10a822feb5eddfbadefaaae1b1c7294ceceb3c1a3e8a61a06c"
+
+  /** The SHA-256 of the CI dataset's 24 curated audiences under the `simple` complexity */
+  val ciRulesDigest: String = "e084e33e67242daa60d634cd53fa9361ef34ea9771c838feb11cf699f9f2fa62"
+
+  def digest(s: String): String =
+    java
+      .security
+      .MessageDigest
+      .getInstance("SHA-256")
+      .digest(s.getBytes(java.nio.charset.StandardCharsets.UTF_8))
+      .map(b => f"${b & 0xff}%02x")
+      .mkString
 
 end CdpGenTest

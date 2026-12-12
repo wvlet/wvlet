@@ -75,6 +75,82 @@ case class CdpAudienceCandidate(
     members: Long
 )
 
+/**
+  * How complex generated audiences get: at most `conditions` conditions in one And group, at most
+  * `groups` Or groups in one audience, and `anySource`, the share of events conditions with no
+  * event source (each unions every behavior). `name` is the preset the values came from. The
+  * `simple` values keep the five-shape cycle of [[CdpAudienceRules.curated]]
+  */
+case class CdpSegmentComplexity(name: String, conditions: Int, groups: Int, anySource: Double):
+  def withName(n: String): CdpSegmentComplexity      = copy(name = n)
+  def withConditions(n: Int): CdpSegmentComplexity   = copy(conditions = n)
+  def withGroups(n: Int): CdpSegmentComplexity       = copy(groups = n)
+  def withAnySource(s: Double): CdpSegmentComplexity = copy(anySource = s)
+
+  /** Whether the values are the `simple` preset's, which curate the five-shape cycle */
+  def isSimple: Boolean =
+    val s = CdpSegmentComplexity.simple
+    conditions == s.conditions && groups == s.groups && anySource == s.anySource
+
+  /** Refuse limits below one condition and one group, or a share outside [0, 1] */
+  def validate(): Unit =
+    if conditions < 1 || groups < 1 || anySource < 0 || anySource > 1 then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          s"segment complexity ${this} needs at least 1 condition and 1 group and a share in [0, 1]"
+        )
+
+end CdpSegmentComplexity
+
+object CdpSegmentComplexity:
+  /** Today's generated audiences: at most 2 conditions and 2 groups, every event with a source */
+  val simple: CdpSegmentComplexity  = CdpSegmentComplexity("simple", 2, 2, 0)
+  val medium: CdpSegmentComplexity  = CdpSegmentComplexity("medium", 4, 3, 0.25)
+  val complex: CdpSegmentComplexity = CdpSegmentComplexity("complex", 8, 4, 0.5)
+
+  val presets: Seq[CdpSegmentComplexity] = Seq(simple, medium, complex)
+
+  /** The preset `name`, with any of its values overridden */
+  def of(
+      name: String,
+      conditions: Option[Int] = None,
+      groups: Option[Int] = None,
+      anySource: Option[Double] = None
+  ): CdpSegmentComplexity =
+    val p = presets
+      .find(_.name == name)
+      .getOrElse(
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(
+            s"segment complexity ${name} isn't one of ${presets.map(_.name).mkString(", ")}"
+          )
+      )
+    val c = CdpSegmentComplexity(
+      name,
+      conditions.getOrElse(p.conditions),
+      groups.getOrElse(p.groups),
+      anySource.getOrElse(p.anySource)
+    )
+    c.validate()
+    c
+
+end CdpSegmentComplexity
+
+/**
+  * The shape of one audience: its Or groups, conditions, reference conditions, events conditions
+  * with no event source, and the length of strategy `B`'s query text for it
+  */
+case class CdpSegmentShape(
+    audience: String,
+    groups: Int,
+    conditions: Int,
+    references: Int,
+    anySource: Int,
+    queryChars: Int
+)
+
 object CdpAudienceRules:
   /** The event sources of the `cdp_event_sources` model; an events condition names one or `""` */
   val eventSources: Set[String] = Set("", "web", "app", "email", "orders")
@@ -283,13 +359,15 @@ object CdpAudienceRules:
     * share is closest in log scale. Families cycle: one event count; an attribute and an event
     * count; an Or of two event counts; one attribute; a reference to an earlier generated audience
     * without an event count. Shares of compound audiences assume independent conditions, so sizes
-    * are approximate. The result depends only on the candidates, so every strategy and interval of
-    * a dataset gets the same rules
+    * are approximate. Under any other `complexity` than the `simple` values, audiences are wider
+    * (see [[wide]]). The result depends only on the candidates and the complexity, so every
+    * strategy and interval of a dataset gets the same rules
     */
   def curated(
       n: Int,
       windowSec: Long,
-      candidates: Seq[CdpAudienceCandidate]
+      candidates: Seq[CdpAudienceCandidate],
+      complexity: CdpSegmentComplexity = CdpSegmentComplexity.simple
   ): Seq[CdpAudienceRule] =
     val baseRules = base(windowSec)
     if n < baseCount then
@@ -317,8 +395,8 @@ object CdpAudienceRules:
           s"a:${c.attribute}"
         )
       )
-    val eventConds = candidates
-      .filter(c => c.kind == "events" && usable(c))
+    def eventsOf(anySource: Boolean): Seq[Cond] = candidates
+      .filter(c => c.kind == "events" && c.eventSource.isEmpty == anySource && usable(c))
       .sortBy(c => (c.eventSource, c.eventType, c.windowSec, c.minCount))
       .map(c =>
         Cond(
@@ -328,11 +406,16 @@ object CdpAudienceRules:
           s"e:${c.eventSource}/${c.eventType}/${c.windowSec}"
         )
       )
-    if eventConds.isEmpty then
+    val sourced = eventsOf(anySource = false)
+    if sourced.isEmpty then
       throw StatusCode.INVALID_ARGUMENT.newException("no event counts to curate audiences from")
-    val used      = collection.mutable.Set.empty[String]
-    val generated = collection.mutable.ArrayBuffer.empty[(String, Pick)]
-    def distance(s: Double, t: Double): Double = math.abs(math.log(math.max(s, 1e-9) / t))
+    if !complexity.isSimple then
+      val rules = baseRules ++ wide(m, attrConds, sourced, eventsOf(anySource = true), complexity)
+      validate(rules)
+      return rules
+    val eventConds = sourced
+    val used       = collection.mutable.Set.empty[String]
+    val generated  = collection.mutable.ArrayBuffer.empty[(String, Pick)]
     def best(picks: Iterator[Pick], t: Double): Option[Pick] =
       picks
         .filterNot(p => used.contains(p.key))
@@ -379,11 +462,7 @@ object CdpAudienceRules:
       )
     val out = collection.mutable.ArrayBuffer.from(baseRules)
     for i <- 0 until m do
-      val t =
-        if m == 1 then
-          0.03
-        else
-          minShare * math.pow(maxShare / minShare, i.toDouble / (m - 1))
+      val t      = targetShare(i, m)
       val family =
         i % 5 match
           case 0 =>
@@ -416,5 +495,91 @@ object CdpAudienceRules:
     rules
 
   end curated
+
+  // The target share of generated audience `i` of `m`, log-spaced in minShare..maxShare
+  private def targetShare(i: Int, m: Int): Double =
+    if m == 1 then
+      0.03
+    else
+      minShare * math.pow(maxShare / minShare, i.toDouble / (m - 1))
+
+  private def distance(s: Double, t: Double): Double = math.abs(math.log(math.max(s, 1e-9) / t))
+
+  /**
+    * Generated audiences under a non-`simple` complexity. Audience `i` draws its number of groups
+    * and of conditions per group from its own seeded stream, up to the complexity's limits, so its
+    * shape doesn't depend on other audiences' draws. Its groups target shares that combine by Or to
+    * its target, assuming independence; a group adds conditions greedily, each the one bringing the
+    * group's estimated share closest to a target stepping geometrically down to the group's, never
+    * two of one family. An events condition has no source with probability `anySource`; conditions
+    * after a group's first may be negated event counts, and every fifth audience starts with a
+    * reference to an earlier generated audience without references
+    */
+  private def wide(
+      m: Int,
+      attrConds: Seq[Cond],
+      sourced: Seq[Cond],
+      anySource: Seq[Cond],
+      complexity: CdpSegmentComplexity
+  ): Seq[CdpAudienceRule] =
+    def negated(c: Cond): Cond = Cond(
+      (a, g, k) => c.rows(a, g, k).withNegate(true),
+      1 - c.share,
+      s"!${c.key}",
+      c.family
+    )
+    val out       = collection.mutable.ArrayBuffer.empty[CdpAudienceRule]
+    val referable = collection.mutable.ArrayBuffer.empty[(String, Double)]
+    for i <- 0 until m do
+      val name = f"g${i + 1}%03d"
+      // Hashed, since java.util.Random's first draws of adjacent seeds are correlated
+      val rnd    = scala.util.Random(scala.util.hashing.MurmurHash3.stringHash(s"segment:${name}"))
+      val groups = 1 + rnd.nextInt(complexity.groups)
+      val target = 1 - math.pow(1 - targetShare(i, m), 1.0 / groups)
+      val refFirst = i % 5 == 4 && referable.nonEmpty
+      var miss     = 1.0
+      for g <- 1 to groups do
+        val conds    = 1 + rnd.nextInt(complexity.conditions)
+        val families = collection.mutable.Set.empty[String]
+        var share    = 1.0
+        var k        = 0
+        while k < conds do
+          val goal = math.pow(target, (k + 1).toDouble / conds)
+          val any  = rnd.nextDouble() < complexity.anySource
+          if g == 1 && k == 0 && refFirst then
+            val (r, s) = referable.minBy((_, s) => distance(s, goal))
+            out += ref(name, g, 1, r)
+            share = s
+            k += 1
+          else
+            val events =
+              if any && anySource.nonEmpty then
+                anySource
+              else
+                sourced
+            val pool =
+              if k == 0 then
+                attrConds ++ events
+              else
+                attrConds ++ events ++ events.map(negated)
+            pool
+              .filterNot(c => families.contains(c.family))
+              .minByOption(c => distance(share * c.share, goal)) match
+              case Some(c) =>
+                out += c.rows(name, g, k + 1)
+                families += c.family
+                share *= c.share
+                k += 1
+              case None =>
+                k = conds
+        end while
+        miss *= 1 - share
+      end for
+      if !refFirst then
+        referable += name -> (1 - miss)
+    end for
+    out.toSeq
+
+  end wide
 
 end CdpAudienceRules

@@ -159,6 +159,20 @@ class CdpBenchMain:
       @option(prefix = "--audiences", description = "Number of audiences (default 7, the base)")
       audiences: Int = CdpAudienceRules.baseCount,
       @option(
+        prefix = "--segment-complexity",
+        description = "Curated audience shape preset: simple (default), medium, or complex"
+      )
+      segmentComplexity: String = CdpSegmentComplexity.simple.name,
+      @option(prefix = "--segment-conditions", description = "Most conditions in one And group")
+      segmentConditions: Option[Int] = None,
+      @option(prefix = "--segment-groups", description = "Most Or groups in one audience")
+      segmentGroups: Option[Int] = None,
+      @option(
+        prefix = "--segment-any-source",
+        description = "Share of events conditions with no event source, 0 to 1"
+      )
+      segmentAnySource: Option[Double] = None,
+      @option(
         prefix = "--retention-versions",
         description = "Keep this many versions and no days, so expiry runs during the sweep"
       )
@@ -179,6 +193,12 @@ class CdpBenchMain:
         .map(s => CdpBenchSweep.strategiesNamed(CdpBenchMain.list(s)))
         .getOrElse(CdpStrategy.all),
       audiences = audiences,
+      segmentComplexity = CdpSegmentComplexity.of(
+        segmentComplexity,
+        segmentConditions,
+        segmentGroups,
+        segmentAnySource
+      ),
       retentionVersions = retentionVersions,
       keep = keep
     )
