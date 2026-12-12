@@ -538,6 +538,9 @@ object CdpAudienceRules:
       val target = 1 - math.pow(1 - targetShare(i, m), 1.0 / groups)
       val refFirst = i % 5 == 4 && referable.nonEmpty
       var miss     = 1.0
+      // Groups start from the same state, so a group never starts with an earlier group's first
+      // condition, or two groups could be the same
+      val firsts = collection.mutable.Set.empty[String]
       for g <- 1 to groups do
         val conds    = 1 + rnd.nextInt(complexity.conditions)
         val families = collection.mutable.Set.empty[String]
@@ -563,9 +566,11 @@ object CdpAudienceRules:
               else
                 attrConds ++ events ++ events.map(negated)
             pool
-              .filterNot(c => families.contains(c.family))
+              .filterNot(c => families.contains(c.family) || k == 0 && firsts.contains(c.key))
               .minByOption(c => distance(share * c.share, goal)) match
               case Some(c) =>
+                if k == 0 then
+                  firsts += c.key
                 out += c.rows(name, g, k + 1)
                 families += c.family
                 share *= c.share
