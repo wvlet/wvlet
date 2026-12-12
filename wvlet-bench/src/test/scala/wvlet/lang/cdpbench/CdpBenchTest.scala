@@ -19,6 +19,7 @@ import wvlet.uni.test.UniTest
 import java.nio.file.Files
 import java.nio.file.Paths
 import java.time.ZoneOffset
+import scala.jdk.CollectionConverters.*
 
 /**
   * The cdp-bench tiny fixture (spec/cdp-bench/tiny) through its Flows: each epoch's prep and
@@ -197,9 +198,9 @@ class CdpBenchTest extends UniTest:
         val vBaseline = baseline.prep(e)
         baseline.journey(e) shouldBe vBaseline + 1
         liveTicks ++= CdpJourneySim.report(baseline, e)
-        // A simulated tick never publishes to main
+        // A simulated tick never publishes to main; the statistics step committed after the journey
         sim.tick(e)
-        baseline.head shouldBe vBaseline + 1
+        baseline.head shouldBe vBaseline + 2
         l1Tick.offer(e)
         l1Tick.prep(e)
         l1Tick.journey(e)
@@ -1037,6 +1038,24 @@ class CdpBenchTest extends UniTest:
     }
   }
 
+  test("fit the growth exponent of segment cost against the number of audiences") {
+    // Linear and quadratic growth, and a single count that gives no slope
+    def near(x: Option[Double], want: Double): Boolean = x.exists(v => math.abs(v - want) < 1e-9)
+    near(CdpSegmentScaling.exponent(Seq(7 -> 70.0, 70 -> 700.0, 700 -> 7000.0)), 1.0) shouldBe true
+    near(CdpSegmentScaling.exponent(Seq(10 -> 1.0, 100 -> 100.0)), 2.0) shouldBe true
+    CdpSegmentScaling.exponent(Seq(10 -> 1.0, 10 -> 2.0)) shouldBe None
+    CdpSegmentScaling.exponent(Seq(10 -> 0.0, 100 -> 5.0)) shouldBe None
+    val rows = Seq(7, 24, 100).map(n =>
+      CdpSegmentScalingRow("f", 86400, "B", n, "simple", 2, n * 3.0, n * n * 1.0, 1.5, n * 100L, n)
+    )
+    val dir  = Paths.get("target", "cdp-bench", newRunId("scaling"))
+    val path = CdpSegmentScaling.write(dir, rows)
+    CdpSegmentScaling.read(dir.resolve("segment_cells.tsv")) shouldBe rows
+    val lines = Files.readAllLines(path).asScala.toSeq
+    lines.size shouldBe 4
+    lines(1).split("\t").takeRight(2).toSeq shouldBe Seq("1.00", "2.00")
+  }
+
   test("an empty tick expires waits and emits intents") {
     withArm(newRunId("empty-tick")) { inc =>
       inc.init()
@@ -1266,11 +1285,12 @@ class CdpBenchTest extends UniTest:
         val keys = rows.map(r => (r(1), r(2)))
         keys.distinct.size shouldBe keys.size
       }
-      // A second retry is refused and publishes nothing
+      // A second retry is refused and publishes nothing; the statistics step committed after the
+      // retried block
       intercept[WvletLangException] {
         inc.journey(e4)
       }
-      inc.head shouldBe vPrep + 1
+      inc.head shouldBe vPrep + 2
     }
   }
 

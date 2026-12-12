@@ -1,0 +1,205 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.cdpbench
+
+import java.nio.file.Files
+import java.nio.file.Path
+import scala.jdk.CollectionConverters.*
+
+/**
+  * Segmentation and insert-statistics cost of one strategy in one sweep cell (a number of audiences
+  * at one segment complexity): the median per epoch of the segmentation time and of the
+  * `statistics` step, and for `B` the compile time per epoch and the total text length and plan
+  * nodes of its segment queries at the last epoch. Segmentation is the audience flows' time; for
+  * `B` it adds the prep step's execute time outside its flows, which is its segment queries
+  */
+case class CdpSegmentScalingRow(
+    fixtureId: String,
+    intervalSec: Long,
+    strategy: String,
+    audiences: Int,
+    complexity: String,
+    epochs: Int,
+    segmentationMs: Double,
+    statisticsMs: Double,
+    compileMs: Double,
+    queryChars: Long,
+    planNodes: Long
+)
+
+/**
+  * The scaling report over sweep cells: `segment_cells.tsv` has one [[CdpSegmentScalingRow]] per
+  * cell and strategy, and `segment_scaling.tsv` adds, per strategy and complexity, the growth
+  * exponent of segmentation and statistics time against the number of audiences: the least-squares
+  * slope of log time over log count (1 is linear growth)
+  */
+object CdpSegmentScaling:
+  private val columns = Seq(
+    "fixture_id",
+    "interval_sec",
+    "strategy",
+    "audiences",
+    "complexity",
+    "epochs",
+    "segmentation_ms",
+    "statistics_ms",
+    "compile_ms",
+    "query_chars",
+    "plan_nodes"
+  )
+
+  /** The rows of one sweep cell, one per strategy */
+  def rows(fixtureId: String, cell: CdpSweepCell): Seq[CdpSegmentScalingRow] =
+    val run                             = cell.run
+    val epochs                          = run.clock.map(_.epoch)
+    def median(xs: Seq[Double]): Double = CdpBenchSweep.median(xs).getOrElse(0.0)
+    cell
+      .steps
+      .map(_.strategy)
+      .distinct
+      .map { s =>
+        val steps                                = cell.steps.filter(_.strategy == s)
+        val flows                                = cell.flows.filter(_.strategy == s)
+        def stepMs(name: String, e: Int): Double =
+          steps.filter(m => m.step == name && m.epoch == e).map(m => m.compileMs + m.executeMs).sum
+        def segmentation(e: Int): Double =
+          val prep       = flows.filter(f => f.step == "prep" && f.epoch == e)
+          val audiences  = prep.filter(f => CdpBenchSweep.application(f.flow) == "audiences")
+          val flowMs     = audiences.map(_.runMs.toDouble).sum
+          val statements =
+            if s == CdpStrategy.B.name then
+              val exec = steps.filter(m => m.step == "prep" && m.epoch == e).map(_.executeMs).sum
+              math.max(0.0, exec - prep.map(_.runMs.toDouble).sum)
+            else
+              0.0
+          flowMs + statements
+        val costs = cell.segmentCosts.filter(_.strategy == s)
+        val last  = costs.filter(_.epoch == epochs.lastOption.getOrElse(0))
+        CdpSegmentScalingRow(
+          fixtureId,
+          run.intervalSec,
+          s,
+          run.audiences,
+          run.segmentComplexity.name,
+          epochs.size,
+          median(epochs.map(segmentation)),
+          median(epochs.map(stepMs("statistics", _))),
+          if costs.isEmpty then
+            0.0
+          else
+            costs.map(c => c.compileMs + c.countCompileMs).sum / epochs.size
+          ,
+          last.map(_.queryChars.toLong).sum,
+          last.map(_.planNodes.toLong).sum
+        )
+      }
+
+  end rows
+
+  /** The least-squares slope of log y over log x, when two or more counts have positive times */
+  def exponent(points: Seq[(Int, Double)]): Option[Double] =
+    val ps = points.filter((x, y) => x > 0 && y > 0).map((x, y) => (math.log(x), math.log(y)))
+    if ps.map(_._1).distinct.size < 2 then
+      None
+    else
+      val mx = ps.map(_._1).sum / ps.size
+      val my = ps.map(_._2).sum / ps.size
+      Some(ps.map((x, y) => (x - mx) * (y - my)).sum / ps.map((x, _) => (x - mx) * (x - mx)).sum)
+
+  private def line(r: CdpSegmentScalingRow): String = Seq(
+    r.fixtureId,
+    r.intervalSec,
+    r.strategy,
+    r.audiences,
+    r.complexity,
+    r.epochs,
+    f"${r.segmentationMs}%.1f",
+    f"${r.statisticsMs}%.1f",
+    f"${r.compileMs}%.1f",
+    r.queryChars,
+    r.planNodes
+  ).mkString("\t")
+
+  /**
+    * Write `segment_cells.tsv` and `segment_scaling.tsv` to `dir`; returns the scaling report's
+    * path
+    */
+  def write(dir: Path, rows: Seq[CdpSegmentScalingRow]): Path =
+    Files.createDirectories(dir)
+    Files.writeString(
+      dir.resolve("segment_cells.tsv"),
+      (columns.mkString("\t") +: rows.map(line)).mkString("", "\n", "\n")
+    )
+    val sorted = rows.sortBy(r =>
+      (r.fixtureId, r.intervalSec, r.strategy, r.complexity, r.audiences)
+    )
+    val slopes =
+      rows
+        .groupBy(r => (r.fixtureId, r.intervalSec, r.strategy, r.complexity))
+        .view
+        .mapValues { rs =>
+          (
+            exponent(rs.map(r => (r.audiences, r.segmentationMs))),
+            exponent(rs.map(r => (r.audiences, r.statisticsMs)))
+          )
+        }
+        .toMap
+    def fmt(v: Option[Double]): String = v.map(x => f"${x}%.2f").getOrElse("")
+    val path                           = dir.resolve("segment_scaling.tsv")
+    Files.writeString(
+      path,
+      (
+        (columns ++ Seq("segmentation_exponent", "statistics_exponent")).mkString("\t") +:
+          sorted.map { r =>
+            val (seg, stats) = slopes((r.fixtureId, r.intervalSec, r.strategy, r.complexity))
+            s"${line(r)}\t${fmt(seg)}\t${fmt(stats)}"
+          }
+      ).mkString("", "\n", "\n")
+    )
+    path
+
+  end write
+
+  /** The rows of a `segment_cells.tsv`, or none when the file is missing */
+  def read(path: Path): Seq[CdpSegmentScalingRow] =
+    if !Files.exists(path) then
+      Nil
+    else
+      val lines = Files.readAllLines(path).asScala.toSeq.filter(_.nonEmpty)
+      require(
+        lines.headOption.contains(columns.mkString("\t")),
+        s"${path} isn't a segment_cells.tsv of this version (header ${lines
+            .headOption
+            .getOrElse("")})"
+      )
+      lines
+        .tail
+        .map { l =>
+          val f = l.split("\t", -1)
+          CdpSegmentScalingRow(
+            f(0),
+            f(1).toLong,
+            f(2),
+            f(3).toInt,
+            f(4),
+            f(5).toInt,
+            f(6).toDouble,
+            f(7).toDouble,
+            f(8).toDouble,
+            f(9).toLong,
+            f(10).toLong
+          )
+        }
+
+end CdpSegmentScaling

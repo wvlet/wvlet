@@ -156,11 +156,14 @@ class CdpBenchMain:
         description = "Comma list of strategies besides L0 (default: all but B; B runs if named)"
       )
       strategies: Option[String] = None,
-      @option(prefix = "--audiences", description = "Number of audiences (default 7, the base)")
-      audiences: Int = CdpAudienceRules.baseCount,
+      @option(
+        prefix = "--audiences",
+        description = "Comma list of audience counts (default 7, the base)"
+      )
+      audiences: String = CdpAudienceRules.baseCount.toString,
       @option(
         prefix = "--segment-complexity",
-        description = "Curated audience shape preset: simple (default), medium, or complex"
+        description = "Comma list of curated audience presets: simple (default), medium, complex"
       )
       segmentComplexity: String = CdpSegmentComplexity.simple.name,
       @option(prefix = "--segment-conditions", description = "Most conditions in one And group")
@@ -174,6 +177,11 @@ class CdpBenchMain:
       segmentAnySource: Option[Double] = None,
       @option(prefix = "--segment-ref-depth", description = "Longest chain of references")
       segmentRefDepth: Option[Int] = None,
+      @option(
+        prefix = "--segment-probe",
+        description = "Run each of B's segment count queries alone after every epoch"
+      )
+      segmentProbe: Boolean = false,
       @option(
         prefix = "--retention-versions",
         description = "Keep this many versions and no days, so expiry runs during the sweep"
@@ -194,14 +202,19 @@ class CdpBenchMain:
       strategies = strategies
         .map(s => CdpBenchSweep.strategiesNamed(CdpBenchMain.list(s)))
         .getOrElse(CdpStrategy.all),
-      audiences = audiences,
-      segmentComplexity = CdpSegmentComplexity.of(
-        segmentComplexity,
-        segmentConditions,
-        segmentGroups,
-        segmentAnySource,
-        segmentRefDepth
-      ),
+      audiences = CdpBenchMain.list(audiences).map(_.toInt),
+      segmentComplexities = CdpBenchMain
+        .list(segmentComplexity)
+        .map(
+          CdpSegmentComplexity.of(
+            _,
+            segmentConditions,
+            segmentGroups,
+            segmentAnySource,
+            segmentRefDepth
+          )
+        ),
+      segmentProbe = segmentProbe,
       retentionVersions = retentionVersions,
       keep = keep
     )
