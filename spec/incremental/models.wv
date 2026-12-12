@@ -1,0 +1,116 @@
+-- Incremental models that IncrementalRandomCheckTest builds after random changes to their sources,
+-- comparing each with a full rebuild after every step. Each model covers one delta rule.
+
+type rc_order_key = {
+  id: long primary key
+}
+
+model rc_orders with { materialized: 'table' } = {
+  from [
+    [1, 10, 'a', 30, '2026-01-01'],
+    [2, 20, 'b', 70, '2026-01-02'],
+    [3, 10, 'a', 5, '2026-01-03'],
+    [4, 30, 'c', 120, '2026-01-04'],
+    [5, null, 'b', 40, '2026-01-05']
+  ] as t(id, customer, kind, amount, s)
+  select id::long as id, customer, kind, amount, s::date as day
+}
+
+model rc_customers with { materialized: 'table' } = {
+  from [[10, 'east'], [20, 'west'], [30, 'east']] as t(customer, region)
+}
+
+-- Linear: a filter and a projection
+model rc_big with { materialized: 'incremental' } = {
+  from rc_orders
+  where amount > 25
+  select id, customer, amount * 2 as doubled
+}
+
+-- Linear: union all of two filters
+model rc_ab with { materialized: 'incremental' } = {
+  from rc_orders
+  where kind = 'a'
+  select id, amount
+  concat {
+    from rc_orders
+    where kind = 'b'
+    select id, amount
+  }
+}
+
+-- Inner join, both sides changing
+model rc_regions with { materialized: 'incremental' } = {
+  from rc_orders join rc_customers on rc_orders.customer = rc_customers.customer
+  select rc_orders.id, rc_customers.region, rc_orders.amount
+}
+
+-- Self-join
+model rc_pairs with { materialized: 'incremental' } = {
+  from rc_orders as a join rc_orders as b on a.customer = b.customer
+  where a.id < b.id
+  select a.id as left_id, b.id as right_id
+}
+
+-- Mergeable aggregates (count, sum, min, max over integers)
+model rc_by_kind with { materialized: 'incremental' } = {
+  from rc_orders
+  group by kind
+  agg _.count as n, amount.sum as total, amount.min as low, amount.max as high
+}
+
+-- Recomputed aggregates over a join
+model rc_by_region with { materialized: 'incremental' } = {
+  from rc_orders join rc_customers on rc_orders.customer = rc_customers.customer
+  group by rc_customers.region
+  agg amount.avg as mean, count(distinct rc_orders.customer) as customers
+}
+
+-- An aggregation with a filter over it (having)
+model rc_top_customers with { materialized: 'incremental' } = {
+  from rc_orders
+  group by customer
+  agg amount.sum as total
+  where total > 50
+}
+
+-- Aggregates without group by
+model rc_totals with { materialized: 'incremental' } = {
+  from rc_orders
+  select count(*) as n, sum(amount) as total
+}
+
+-- distinct
+model rc_kinds with { materialized: 'incremental' } = {
+  from rc_orders
+  select distinct kind, customer
+}
+
+-- A model reading another incremental model of the same build
+model rc_big_kinds with { materialized: 'incremental' } = {
+  from rc_by_kind
+  where total >= 50
+  select kind, total
+}
+
+-- Applied by its primary key
+model rc_keyed extends rc_order_key with { materialized: 'incremental' } = {
+  from rc_orders
+  where kind != 'c'
+  select id, kind, amount
+}
+
+-- A time window on the build's date
+model rc_recent with { materialized: 'incremental' } = {
+  from rc_orders
+  where day > current_date - '3 days':duration
+  select id, day
+}
+
+-- A time window under an aggregation
+model rc_recent_kinds with { materialized: 'incremental' } = {
+  from rc_orders
+  where day > current_date - '3 days':duration
+  group by kind
+  agg _.count as n
+}
