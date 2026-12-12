@@ -31,7 +31,7 @@ This page owns the public API for running Wvlet queries in an application's proc
 ## JDBC driver
 
 - `wvlet-jdbc` (`wvlet.lang.jdbc`, JVM only) is a hand-written driver over `WvletEmbed` for `jdbc:wvlet:<folder>[?init=<file>&language=auto|sql|wvlet]` ([plan](../plans/2026-12-11-embedded-jdbc-driver.md)). It implements only what tools and Spark call; other methods throw `SQLFeatureNotSupportedException`. It holds no query logic: SQL and Wvlet go to `WvletEmbed.query`, and metadata is SQL over `information_schema`.
-- One connection is one engine. Calls are serialized by `WvletEmbed`; `Statement.cancel` is a no-op until an engine can cancel its running query.
+- One connection is one engine, and its statements take turns on it. `WvletEmbed.cancel` interrupts only the thread running its current call (the engine turns the interrupt into `QUERY_CANCELLED`) and clears the interrupt flag after the call, so a late cancel never reaches the caller's next work. `WvletConnection` records which statement holds the engine, so `Statement.cancel` stops only its own query; `setQueryTimeout` is a timed cancel that fails with `SQLTimeoutException`. Cancelled queries map to SQLSTATE `57014`.
 - It reports no catalogs and no schemas, so tools name relations by bare names, which resolve models as well as tables (`memory.main.<model>` does not).
 - `?` parameters become literals before the text compiles (`SqlParameters`), skipping quotes and comments.
 - `WvletDriver` is a Java class so that it registers itself with `DriverManager` from a static initializer, as JDBC requires; a Scala object's initializer doesn't run when the class loads.
@@ -51,7 +51,7 @@ This page owns the public API for running Wvlet queries in an application's proc
 
 - `./sbt "runnerJVM/testOnly *EditorSessionTest"` and `runnerJS/testOnly *EditorSessionTest`, and `node vscode-wvlet/scripts/runner-smoke.mjs vscode-wvlet/out/runner.js` after building the extension.
 
-- `./sbt "jdbc/test"`: the driver through `java.sql` calls (`WvletJdbcTest`), including Spark's schema probe and filtered reads.
+- `./sbt "jdbc/test"`: the driver through `java.sql` calls (`WvletJdbcTest`), including Spark's schema probe and filtered reads, cancel, and query timeouts. `WvletEmbedCancelTest` covers the engine's cancel and close during a query.
 - `./sbt "runnerJVM/testOnly wvlet.lang.embedded.*"`: the API cases, the Java usage (`.jvm/src/test/java`, mirrored in the bindings page), and DuckDB conformance over spec/tpch queries on `spec/tpch/data`.
 - A change to shared runner code compiles on `runnerJS/compile` and `runnerNative/compile`.
 - C API: `make test` in `wvc-lib` (its `c-engine`, `c++-engine`, and `rust-engine` targets run queries on `spec/tpch/data`, non-ASCII text, and a call from a second thread), and `gh workflow run native.yml` on all platforms.

@@ -61,19 +61,48 @@ class WvletConnection(
     if closed then
       throw SQLException("The connection is closed", "08003")
 
-  /** Run `text` in the connection's language */
-  private[jdbc] def run(text: String): WvletEmbedResult = runIn(text, language)
+  // Statements take turns on the engine; `runner` is the one whose text runs, so that a cancel
+  // from another statement of the connection stops nothing
+  private val runLock               = Object()
+  private val cancelLock            = Object()
+  private var runner: AnyRef | Null = null
+
+  /** Run `text` of statement `owner` in the connection's language */
+  private[jdbc] def run(text: String, owner: AnyRef): WvletEmbedResult = runIn(
+    text,
+    language,
+    owner
+  )
 
   /** Run `text` in `lang`, with errors as SQLExceptions */
-  private[jdbc] def runIn(text: String, lang: QueryLanguage): WvletEmbedResult =
+  private[jdbc] def runIn(
+      text: String,
+      lang: QueryLanguage,
+      owner: AnyRef | Null = null
+  ): WvletEmbedResult =
     checkOpen()
-    try
-      engine.query(text, lang)
-    catch
-      case e: WvletLangException =>
-        throw WvletConnection.toSQLException(e)
-      case NonFatal(e) =>
-        throw SQLException(Option(e.getMessage).getOrElse(e.toString), "HY000", e)
+    runLock.synchronized {
+      cancelLock.synchronized {
+        runner = owner
+      }
+      try
+        engine.query(text, lang)
+      catch
+        case e: WvletLangException =>
+          throw WvletConnection.toSQLException(e)
+        case NonFatal(e) =>
+          throw SQLException(Option(e.getMessage).getOrElse(e.toString), "HY000", e)
+      finally
+        cancelLock.synchronized {
+          runner = null
+        }
+    }
+
+  /** Cancel the text of statement `owner` if it is running */
+  private[jdbc] def cancel(owner: AnyRef): Unit = cancelLock.synchronized {
+    if runner eq owner then
+      engine.cancel()
+  }
 
   override def createStatement(): Statement =
     checkOpen()
@@ -211,6 +240,8 @@ object WvletConnection:
           "42S22"
         case StatusCode.NOT_IMPLEMENTED =>
           "0A000"
+        case StatusCode.QUERY_CANCELLED =>
+          "57014"
         case _ =>
           "HY000"
     SQLException(s"[${e.statusCode.name}] ${e.getMessage}", state, e)

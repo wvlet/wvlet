@@ -18,8 +18,12 @@ import wvlet.lang.embedded.WvletEmbedResult
 import java.sql.Connection
 import java.sql.ResultSet
 import java.sql.SQLException
+import java.sql.SQLTimeoutException
 import java.sql.SQLWarning
 import java.sql.Statement
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.TimeUnit
 import scala.collection.mutable
 
 /**
@@ -36,6 +40,9 @@ class WvletStatement(protected val connection: WvletConnection) extends Statemen
   private var closeWhenDone                   = false
   private val batch                           = mutable.ArrayBuffer.empty[String]
 
+  @volatile
+  private var timedOut = false
+
   protected def checkOpen(): Unit =
     if closed then
       throw SQLException("The statement is closed", "HY010")
@@ -45,7 +52,23 @@ class WvletStatement(protected val connection: WvletConnection) extends Statemen
   protected def run(text: String): Boolean =
     checkOpen()
     closeResult()
-    val result = connection.run(text)
+    timedOut = false
+    val onTimeout: Runnable =
+      () =>
+        timedOut = true
+        cancel()
+    val timer =
+      Option.when(queryTimeout > 0)(
+        WvletStatement.timer.schedule(onTimeout, queryTimeout.toLong, TimeUnit.SECONDS)
+      )
+    val result =
+      try
+        connection.run(text, this)
+      catch
+        case e: SQLException if timedOut =>
+          throw SQLTimeoutException(s"The query timed out after ${queryTimeout}s", "57014", e)
+      finally
+        timer.foreach(_.cancel(false))
     if result.columns.nonEmpty then
       currentResult = WvletResultSet(result, this, maxRows)
       updateCount = -1
@@ -53,6 +76,8 @@ class WvletStatement(protected val connection: WvletConnection) extends Statemen
     else
       updateCount = 0
       false
+
+  end run
 
   private def closeResult(): Unit =
     if currentResult != null then
@@ -107,13 +132,12 @@ class WvletStatement(protected val connection: WvletConnection) extends Statemen
     try batch.map(sql => executeUpdate(sql)).toArray
     finally batch.clear()
 
-  override def cancel(): Unit =
-    // A running query can't be interrupted yet; the call is a no-op rather than an error, since
-    // tools call it when a user closes a result tab
-    ()
+  /** Stop this statement's running query, which then fails with SQLSTATE 57014 */
+  override def cancel(): Unit = connection.cancel(this)
 
   override def close(): Unit =
     if !closed then
+      cancel()
       closeResult()
       closed = true
 
@@ -143,3 +167,12 @@ class WvletStatement(protected val connection: WvletConnection) extends Statemen
   override def isCloseOnCompletion: Boolean         = closeWhenDone
 
 end WvletStatement
+
+object WvletStatement:
+  // Fires query timeouts; a daemon thread, so it never keeps a tool's JVM running
+  private lazy val timer: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor {
+    r =>
+      val t = Thread(r, "wvlet-jdbc-query-timeout")
+      t.setDaemon(true)
+      t
+  }

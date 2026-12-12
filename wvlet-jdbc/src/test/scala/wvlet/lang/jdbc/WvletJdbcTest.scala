@@ -210,6 +210,53 @@ class WvletJdbcTest extends UniTest:
     }
   }
 
+  // Runs for minutes unless cancelled
+  private val slow =
+    "from tpch.sf1.lineitem as a join tpch.sf1.lineitem as b on a.l_orderkey < b.l_partkey and a.l_comment < b.l_comment agg _.count as c"
+
+  test("should cancel a running statement from another thread") {
+    withConnection() { c =>
+      val s    = c.createStatement()
+      val call = java.util.concurrent.CompletableFuture.runAsync(() => s.executeQuery(slow))
+      Thread.sleep(500)
+      s.cancel()
+      val e = intercept[java.util.concurrent.ExecutionException](
+        call.get(60, java.util.concurrent.TimeUnit.SECONDS)
+      )
+      e.getCause match
+        case se: SQLException =>
+          se.getSQLState shouldBe "57014"
+        case other =>
+          fail(s"Expected a SQLException, but got ${other}")
+      rows(s.executeQuery("select 1 as x")).map(_.map(_.toString)) shouldBe Seq(Seq("1"))
+    }
+  }
+
+  test("should stop a query that runs past its timeout") {
+    withConnection() { c =>
+      val s = c.createStatement()
+      s.setQueryTimeout(1)
+      val e = intercept[java.sql.SQLTimeoutException](s.executeQuery(slow))
+      e.getSQLState shouldBe "57014"
+      rows(s.executeQuery("select 1 as x")).map(_.map(_.toString)) shouldBe Seq(Seq("1"))
+    }
+  }
+
+  test("should not cancel another statement's query") {
+    withConnection() { c =>
+      val idle = c.createStatement()
+      val s    = c.createStatement()
+      val call = java
+        .util
+        .concurrent
+        .CompletableFuture
+        .supplyAsync(() => rows(s.executeQuery("from 'nation.parquet' agg _.count as n")))
+      idle.cancel()
+      call.get(60, java.util.concurrent.TimeUnit.SECONDS).map(_.map(_.toString)) shouldBe
+        Seq(Seq("25"))
+    }
+  }
+
   test("should find ? parameters outside strings, identifiers, and comments") {
     SqlParameters.count("select '?', \"?\", ? -- ?\n /* ? */ from t where a = ?") shouldBe 2
     SqlParameters.bind("select ?, ?", Map(1 -> "it's", 2 -> null)) shouldBe "select 'it''s', NULL"

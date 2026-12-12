@@ -94,6 +94,11 @@ class WvletEmbed private (val baseDir: String) extends AutoCloseable:
 
   private var closed = false
 
+  // The thread running the current call, so cancel() interrupts it and no other
+  private val cancelLock                   = Object()
+  private var runningThread: Thread | Null = null
+  private var interruptedByCancel          = false
+
   // One unit per definition kept from earlier calls, keyed by kind and name
   private val definitions = mutable.LinkedHashMap.empty[String, CompilationUnit]
 
@@ -126,6 +131,31 @@ class WvletEmbed private (val baseDir: String) extends AutoCloseable:
     */
   def query(text: String, language: QueryLanguage): WvletEmbedResult = synchronized {
     checkOpen()
+    cancelLock.synchronized {
+      runningThread = Thread.currentThread()
+    }
+    try run(text, language)
+    finally cancelLock.synchronized {
+        runningThread = null
+        // A cancel landing after the call finished leaves no interrupt behind for the caller
+        if interruptedByCancel then
+          interruptedByCancel = false
+          Thread.interrupted()
+      }
+  }
+
+  /**
+    * Stop the call running on another thread, which then fails with `QUERY_CANCELLED`. Does nothing
+    * when no call runs. Statements that already ran keep their effects
+    */
+  def cancel(): Unit = cancelLock.synchronized {
+    val t = runningThread
+    if t != null && !(t eq Thread.currentThread()) then
+      interruptedByCancel = true
+      t.interrupt()
+  }
+
+  private def run(text: String, language: QueryLanguage): WvletEmbedResult =
     val (unit, plan) = WvletEmbed.parse(text, language)
     val newDefs      =
       if unit.sourceFile.isSQL then
@@ -161,7 +191,8 @@ class WvletEmbed private (val baseDir: String) extends AutoCloseable:
         throw e
     finally
       compiler.releaseUnit(unit)
-  }
+
+  end run
 
   // Column names and Wvlet type names of the kept models, listed as views in information_schema
   private val modelColumns = mutable.LinkedHashMap.empty[String, Seq[(String, String)]]
@@ -194,8 +225,12 @@ class WvletEmbed private (val baseDir: String) extends AutoCloseable:
     modelColumns.filterInPlace((name, _) => kept.contains(name))
     session.engine.catalog.setViews(modelColumns.toSeq)
 
-  /** Release the engine. Later calls fail */
-  override def close(): Unit = synchronized {
+  /** Release the engine, cancelling a call running on another thread. Later calls fail */
+  override def close(): Unit =
+    cancel()
+    closeEngine()
+
+  private def closeEngine(): Unit = synchronized {
     if !closed then
       closed = true
       executor.close()
