@@ -18,12 +18,8 @@ import wvlet.lang.embedded.WvletEmbedResult
 import java.sql.Connection
 import java.sql.ResultSet
 import java.sql.SQLException
-import java.sql.SQLTimeoutException
 import java.sql.SQLWarning
 import java.sql.Statement
-import java.util.concurrent.Executors
-import java.util.concurrent.ScheduledExecutorService
-import java.util.concurrent.TimeUnit
 import scala.collection.mutable
 
 /**
@@ -40,9 +36,6 @@ class WvletStatement(protected val connection: WvletConnection) extends Statemen
   private var closeWhenDone                   = false
   private val batch                           = mutable.ArrayBuffer.empty[String]
 
-  @volatile
-  private var timedOut = false
-
   protected def checkOpen(): Unit =
     if closed then
       throw SQLException("The statement is closed", "HY010")
@@ -52,23 +45,7 @@ class WvletStatement(protected val connection: WvletConnection) extends Statemen
   protected def run(text: String): Boolean =
     checkOpen()
     closeResult()
-    timedOut = false
-    val onTimeout: Runnable =
-      () =>
-        timedOut = true
-        cancel()
-    val timer =
-      Option.when(queryTimeout > 0)(
-        WvletStatement.timer.schedule(onTimeout, queryTimeout.toLong, TimeUnit.SECONDS)
-      )
-    val result =
-      try
-        connection.run(text, this)
-      catch
-        case e: SQLException if timedOut =>
-          throw SQLTimeoutException(s"The query timed out after ${queryTimeout}s", "57014", e)
-      finally
-        timer.foreach(_.cancel(false))
+    val result = connection.run(text, this, queryTimeout)
     if result.columns.nonEmpty then
       currentResult = WvletResultSet(result, this, maxRows)
       updateCount = -1
@@ -167,12 +144,3 @@ class WvletStatement(protected val connection: WvletConnection) extends Statemen
   override def isCloseOnCompletion: Boolean         = closeWhenDone
 
 end WvletStatement
-
-object WvletStatement:
-  // Fires query timeouts; a daemon thread, so it never keeps a tool's JVM running
-  private lazy val timer: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor {
-    r =>
-      val t = Thread(r, "wvlet-jdbc-query-timeout")
-      t.setDaemon(true)
-      t
-  }

@@ -98,6 +98,7 @@ class WvletEmbed private (val baseDir: String) extends AutoCloseable:
   private val cancelLock                   = Object()
   private var runningThread: Thread | Null = null
   private var interruptedByCancel          = false
+  private var closing                      = false
 
   // One unit per definition kept from earlier calls, keyed by kind and name
   private val definitions = mutable.LinkedHashMap.empty[String, CompilationUnit]
@@ -129,9 +130,28 @@ class WvletEmbed private (val baseDir: String) extends AutoCloseable:
     * @throws WvletLangException
     *   as [[query]] does
     */
-  def query(text: String, language: QueryLanguage): WvletEmbedResult = synchronized {
+  def query(text: String, language: QueryLanguage): WvletEmbedResult = query(
+    text,
+    language,
+    () => false
+  )
+
+  /**
+    * [[query]] that fails with `QUERY_CANCELLED` before running when `cancelled` holds once the
+    * call can be cancelled, for a caller that asked to cancel it before [[cancel]] could reach it
+    */
+  private[lang] def query(
+      text: String,
+      language: QueryLanguage,
+      cancelled: () => Boolean
+  ): WvletEmbedResult = synchronized {
     checkOpen()
     cancelLock.synchronized {
+      if closing then
+        checkOpen()
+        throw StatusCode.INVALID_ARGUMENT.newException("The embedded engine is closing")
+      if cancelled() then
+        throw StatusCode.QUERY_CANCELLED.newException("The query was cancelled")
       runningThread = Thread.currentThread()
     }
     try run(text, language)
@@ -227,6 +247,10 @@ class WvletEmbed private (val baseDir: String) extends AutoCloseable:
 
   /** Release the engine, cancelling a call running on another thread. Later calls fail */
   override def close(): Unit =
+    // Calls waiting for the engine fail rather than run before it closes
+    cancelLock.synchronized {
+      closing = true
+    }
     cancel()
     closeEngine()
 
