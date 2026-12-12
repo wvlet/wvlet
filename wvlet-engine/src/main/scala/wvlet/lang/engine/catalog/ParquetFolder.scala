@@ -16,6 +16,8 @@ package wvlet.lang.engine.catalog
 import wvlet.lang.api.StatusCode
 import wvlet.lang.engine.exec.TaskRunner
 import wvlet.lang.engine.expr.Kernels
+import wvlet.lang.engine.plan.Optimization
+import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.vector.*
 import wvlet.uni.cloud.parquet.ParquetDataset
 import wvlet.uni.cloud.parquet.ParquetFile
@@ -127,7 +129,7 @@ private[catalog] final class ParquetFolder(
   )(stat: (ParquetSource, String) => A): Option[IndexedSeq[A]] =
     Option.when(files.indices.forall(i => castFrom(i, column).isEmpty)) {
       val at = holdingAt(column)
-      eachFile(at.size)(k => stat(files(at(k)), physical(at(k), column)))
+      eachFooter(at.size)(k => stat(files(at(k)), physical(at(k), column)))
     }
 
   /**
@@ -141,6 +143,13 @@ private[catalog] final class ParquetFolder(
   // f(0), ..., f(n - 1) over files: in parallel when the folder's planning is shared
   private def eachFile[A](n: Int)(f: Int => A): IndexedSeq[A] =
     if sharedPlanning then
+      TaskRunner.inParallel(TaskRunner.default, n)(f)
+    else
+      IndexedSeq.tabulate(n)(f)
+
+  // f(0), ..., f(n - 1) over files' footers: also in parallel with `parallel_folder_footers`
+  private def eachFooter[A](n: Int)(f: Int => A): IndexedSeq[A] =
+    if sharedPlanning || ParquetFolder.parallelFooters then
       TaskRunner.inParallel(TaskRunner.default, n)(f)
     else
       IndexedSeq.tabulate(n)(f)
@@ -209,7 +218,9 @@ private[catalog] final class ParquetFolder(
       files.indices.forall(i => files(i).noNulls(physical(i, column)))
 
   /** The sum of the files' row counts */
-  lazy val estimatedRows: Option[Long] = all(files.map(_.estimatedRows)).map(_.sum)
+  lazy val estimatedRows: Option[Long] = all(eachFooter(files.size)(files(_).estimatedRows)).map(
+    _.sum
+  )
 
   /**
     * The union of the files' ranges; None when a file has no range for the column. Computed once
@@ -527,6 +538,15 @@ private[catalog] object ParquetFolder:
   /** The most scans whose row-group selection a shared folder keeps */
   val MaxSelections: Int = 8
 
+  /**
+    * Whether a folder reads its files' footers in parallel when it opens and sums their row counts
+    * (`parallel_folder_footers`), read from the process's options: a source doesn't carry the
+    * query's
+    */
+  private[catalog] lazy val parallelFooters: Boolean = OptimizerOptions
+    .fromSystem()
+    .isEnabled(Optimization.ParallelFolderFooters)
+
   /** A file read by the parts of its row groups, open while some part hasn't finished */
   private[catalog] final class FileHolder(
       val source: ParquetSource,
@@ -640,6 +660,15 @@ private[catalog] object ParquetFolder:
           reuse
         else
           listing.files.map((p, _) => ParquetSource(name, p, footerCache))
+      if parallelFooters && reuse.isEmpty then
+        TaskRunner.inParallel(TaskRunner.default, files.size) { i =>
+          try
+            if files(i).isSingleFile then
+              files(i).columnTypes
+          catch
+            case _: Exception =>
+              ()
+        }
       if files.forall(f => f.isSingleFile && f.columnTypes == fileColumns) then
         Some(
           ParquetFolder(files, listing, dataset, schema, files.map(_ => Set.empty), false, table)

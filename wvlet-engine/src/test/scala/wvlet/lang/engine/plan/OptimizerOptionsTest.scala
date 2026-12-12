@@ -48,6 +48,7 @@ class OptimizerOptionsTest extends UniTest:
         "partition_row_filters",
         "iceberg_row_groups",
         "parquet_footer_cache",
+        "parallel_folder_footers",
         "planning_memo",
         "match_copied_subquery_scans",
         "decorrelate",
