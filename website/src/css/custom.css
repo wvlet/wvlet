@@ -172,6 +172,14 @@ html.plugin-blog.blog-post-page h1 {
   font-size: 2.2rem;
 }
 
+html.plugin-docs .markdown h1:first-child {
+  --ifm-h1-font-size: 2.25rem;
+}
+
+html.plugin-docs .markdown > h2 {
+  --ifm-h2-font-size: 1.65rem;
+}
+
 /* Slide embeds; kept in CSS so the doc source stays plain HTML in the generated llms files. */
 .speakerdeck-iframe {
   width: 98%;
