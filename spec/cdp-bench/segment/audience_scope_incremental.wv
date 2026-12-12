@@ -4,7 +4,8 @@
 -- recomputed (attribute_scope), one of its orders had a line or status update sealed in the epoch,
 -- a product of one of its profile events or order lines had a catalog row sealed in the epoch
 -- (both through reference_changes), or one of its profile events crossed the edge of a rule
--- window of any kind: entered it (event time in (prev_cutoff, cutoff]) or left it (in (prev_cutoff - w, cutoff - w]).
+-- window of any kind: entered it (event time in (prev_cutoff, cutoff]) or left it (in
+-- (prev_cutoff - w, cutoff - w]).
 -- The first epoch has no previous membership, so every profile is affected
 flow cdp_audience_scope_incremental(epoch: int, prev_cutoff: long, cutoff: long) = {
   stage event_nodes = from cdp.main.batch_accepted
