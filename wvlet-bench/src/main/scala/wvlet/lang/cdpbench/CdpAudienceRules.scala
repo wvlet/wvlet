@@ -366,6 +366,8 @@ object CdpAudienceRules:
           fail(s"audience ${r.audience} counts product events with a bad count, window, or source")
         case "product" if !productAttributes.contains(r.attribute) || r.value.isEmpty =>
           fail(s"audience ${r.audience} tests product attribute ${r.attribute}=${r.value}")
+        case "product" if Seq(r.keyType, r.afterAttribute, r.ref).exists(_.nonEmpty) =>
+          fail(s"audience ${r.audience} counts product events with an events-only field")
         case "computed" if !computedAttributes.contains(r.attribute) =>
           fail(s"audience ${r.audience} tests unknown computed attribute ${r.attribute}")
         case "audience" if !known.contains(r.ref) =>

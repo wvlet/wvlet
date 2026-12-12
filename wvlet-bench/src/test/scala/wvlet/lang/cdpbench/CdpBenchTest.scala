@@ -957,11 +957,27 @@ class CdpBenchTest extends UniTest:
         base :+ CdpAudienceRule("x", 1, 1, "order_lines", attribute = "category", minCount = 1)
       )
     }
-    // A product condition with no attribute
+    // A product condition with no attribute, or with a key type
     intercept[WvletLangException] {
       CdpAudienceRules.validate(
         base :+
           CdpAudienceRule("viewers", 1, 1, "product", eventType = "product_view", minCount = 1)
+      )
+    }
+    intercept[WvletLangException] {
+      CdpAudienceRules.validate(
+        base :+
+          CdpAudienceRule(
+            "known_viewers",
+            1,
+            1,
+            "product",
+            eventType = "product_view",
+            attribute = "brand",
+            value = "b065",
+            minCount = 1,
+            keyType = "customer_id"
+          )
       )
     }
     CdpAudienceRules.validate(
