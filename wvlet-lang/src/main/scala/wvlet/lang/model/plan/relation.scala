@@ -1283,49 +1283,6 @@ case class ModelScan(
 
   override lazy val resolved = schema.isResolved
 
-case class Subscribe(
-    child: Relation,
-    name: Identifier,
-    watermarkColumn: Option[String],
-    windowSize: Option[String],
-    params: Seq[SubscribeParam],
-    span: Span
-) extends UnaryRelation:
-  override val relationType: RelationType = AliasedType(
-    Name.typeName(name.leafName),
-    child.relationType
-  )
-
-//  def watermarkColumn: Option[String] =
-//    params.find(_.name == "watermark_column").map(_.value)
-//
-//  def windowSize: Option[String] =
-//    params.find(_.name == "window_size").map(_.value)
-
-case class SubscribeParam(name: String, value: String, span: Span) extends Expression:
-  override def children: List[Expression] = Nil
-
-case class IncrementalTableScan(
-    name: TableName,
-    schema: RelationType,
-    columns: List[NamedType],
-    span: Span
-) extends Relation
-    with LeafPlan
-    with HasTableName:
-
-  override val relationType: RelationType = ProjectedType(schema.typeName, columns, schema)
-
-  override def toString: String =
-    s"IncrementalScan(name:${name}, columns:[${columns.mkString(", ")}])"
-
-case class IncrementalAppend(
-    // Differential query
-    child: Relation,
-    span: Span
-) extends UnaryRelation:
-  override def relationType: RelationType = child.relationType
-
 /**
   * CallTool invokes an MCP-shaped tool of a profile connector, or a procedure of a database's
   * catalog, ad hoc:

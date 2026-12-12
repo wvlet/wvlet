@@ -116,9 +116,6 @@ case class CompilationUnit(sourceFile: SourceFile, isPreset: Boolean = false)
   // Type errors collected by the Typer phase (reported as diagnostics, not compile failures)
   var typerErrors: List[wvlet.lang.compiler.typer.TyperError] = Nil
 
-  // Plans generated for subscriptions
-  var subscriptionPlans: List[LogicalPlan] = List.empty[LogicalPlan]
-
   private var finishedPhases: Set[String]  = Set.empty
   private var lastCompiledAt: Option[Long] = None
 
@@ -150,7 +147,6 @@ case class CompilationUnit(sourceFile: SourceFile, isPreset: Boolean = false)
     executionPlan = ExecutionPlan.empty
     knownSymbols = List.empty
     typerErrors = Nil
-    subscriptionPlans = List.empty
     // The unit will be re-parsed, so the package declaration may change
     cachedPackageName = null
     cachedDefinitions = None

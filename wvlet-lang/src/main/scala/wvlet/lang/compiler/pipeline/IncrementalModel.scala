@@ -330,8 +330,6 @@ object IncrementalSources:
         reasons += "runs raw SQL"
       case m: ModelScan =>
         reasons += s"reads model ${m.name.fullName} with arguments"
-      case s: Subscribe =>
-        reasons += "uses subscribe()"
     }
     body.traverseExpressions {
       // The build's time, bound to one value per build (ContextWindow)

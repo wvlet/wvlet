@@ -310,39 +310,22 @@ Modules resolve from the local project folder. To share models across projects, 
 
 ### Incremental Processing
 
-:::info
-Incremental models are available: mark a model with `materialized: 'incremental'`, and `wvlet build` applies only what changed in its sources since the last build. See [Incremental models](./syntax/model-pipelines#incremental-models). The `subscribe()` example below is an earlier design that will be replaced.
-:::
+Mark a model with `materialized: 'incremental'`, and `wvlet build` keeps its table up to date by applying only what changed in its sources since the last build. You write only the model's query, with no watermark columns or `is_incremental()` filters:
 
-Build reproducible data processing pipelines with incremental processing.
-
-Example:
 ```wvlet
-@config(watermark_column='time', window_size='1h')
-model weblog_records = {
-  from upstream_web_records
-  select time, user_id, path,
+model daily_sales with { materialized: 'incremental' } = {
+  from orders
+  where status = 'paid'
+  group by order_date
+  agg amount.sum as total
 }
-
--- Subscribe newly inserted records in weblog_records
--- and save filtered records to downstream_web_records
-from weblog_records.subscribe()
-where user_id is not null
-append to downstream_web_records
 ```
 
-This query compiles into SQL to update the downstream_web_records table:
-```sql
-create table if not exists as downstream_web_records;
+When rows are appended to `orders`, the build aggregates only the new paid orders and updates the totals of the days they fall on. When `orders` is unchanged, the build skips the model:
 
-insert into downstream_web_records
-select time, user_id, path from upstrem_weblog_records
-where
-  -- incremental processing
-  time > ${last_watermark}
-  and time <= ${last_watermark} + interval '1 hour'
-  -- the original filter to the subscribed data
-  and user_id is not null;
+```
+flow build (run: ...):
+  stage daily_sales: success (attempts: 1), incremental (4 changes)
 ```
 
-If supported, modern table formats like Iceberg and DuckLake are used for optimized processing.
+Scans, filters, projections, `concat`, inner joins, aggregations, and `distinct` are refreshed incrementally; other queries are rebuilt, and the build says why. See [Incremental models](./syntax/model-pipelines#incremental-models).
