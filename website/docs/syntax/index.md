@@ -1215,7 +1215,7 @@ The row count can also be a constant expression: a `val`, a model argument, a `d
 def top(n: int) = order by n_nationkey desc | limit n
 
 from nation
-| top(3)
+apply top(3)
 ```
 
 A value that is not a constant non-negative integer, such as a column, is a compile error.

@@ -27,6 +27,19 @@ class WvletGeneratorTest extends UniTest:
       print(printed).replace("`", "") shouldBe printed.replace("`", "")
   }
 
+  test("should print partial query applications with apply") {
+    val printed = print("from t | in_segment('a') | is_adult")
+    printed shouldContain "apply in_segment('a')"
+    printed shouldContain "apply is_adult"
+    print(printed) shouldBe printed
+  }
+
+  test("should keep a step after describe parseable") {
+    val printed = print("from t\ndescribe\n| is_adult")
+    printed shouldContain "| is_adult"
+    print(printed) shouldBe printed
+  }
+
   test("should keep columns named exactly") {
     print("from t select exactly, x as exactly2 where exactly = 1") shouldContain "exactly"
   }

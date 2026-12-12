@@ -9,6 +9,7 @@ on:
       - '.github/workflows/website.yml'
       - 'wvlet-ui-playground/**'
       - 'wvlet-ui-docs-runner/**'
+      - 'prismjs-wvlet/**'
   # Allows you to run this workflow manually from the Actions tab
   workflow_dispatch:
 

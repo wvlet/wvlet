@@ -88,7 +88,7 @@ def is_adult = where age >= 18
 val people(name, age) = [['ann', 30], ['bob', 12]]
 
 from people
-is_adult
+apply is_adult
 add double(age) as twice
 select name, twice
 test _.rows should be [['ann', 60]]

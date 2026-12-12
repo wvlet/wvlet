@@ -23,6 +23,7 @@ jobs:
             src:
               - '.github/workflows/test-doc.yml'
               - 'website/**'
+              - 'prismjs-wvlet/**'
               - 'package.json'
               - 'pnpm-lock.yaml'
               # docusaurus.config.ts imports the release version from this file

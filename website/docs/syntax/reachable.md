@@ -15,7 +15,7 @@ val reports_to(manager, employee) = [
 ]
 
 from reports_to
-| reachable(manager, employee)
+apply reachable(manager, employee)
 order by origin, depth, node
 ```
 
@@ -25,8 +25,8 @@ Add a `where` on `origin` right after `reachable` to walk only from those nodes:
 
 ```wvlet
 from reports_to
-| reachable(manager, employee)
-| where origin = 'ann'
+apply reachable(manager, employee)
+where origin = 'ann'
 ```
 
 The condition picks where the walk begins, so the query never computes the walks from the other nodes. Conditions on other columns, such as `depth > 1`, filter the rows afterwards.
@@ -41,7 +41,7 @@ Without a condition on `origin`, `reachable` returns every pair of linked nodes.
 
 ```wvlet
 from reports_to
-| reachable(manager, employee, max_depth = 2)
+apply reachable(manager, employee, max_depth = 2)
 ```
 
 ## What it returns

@@ -86,8 +86,7 @@ object CompletionProvider:
         .keywords
         .map(k => CompletionItem(k.str, CompletionItemKind.Keyword, "keyword"))
         .toList
-    val softKeywords = WvletParser
-      .statementHeadSoftKeywords
+    val softKeywords = (WvletParser.statementHeadSoftKeywords + WvletParser.applyKeyword)
       .toList
       .sorted
       .map(k => CompletionItem(k, CompletionItemKind.Keyword, "keyword"))

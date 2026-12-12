@@ -210,8 +210,8 @@ importers:
         specifier: ^3.1.1
         version: 3.1.1(@types/react@19.2.17)(react@19.3.1)
       '@wvlet/prismjs-wvlet':
-        specifier: ^2026.1.1
-        version: 2026.1.1(prismjs@1.30.0)
+        specifier: workspace:*
+        version: link:../prismjs-wvlet
       clsx:
         specifier: ^2.0.0
         version: 2.1.1
@@ -3474,11 +3474,6 @@ packages:
 
   '@webassemblyjs/wast-printer@1.14.1':
     resolution: {integrity: sha512-kPSSXE6De1XOR820C90RIo2ogvZG+c3KiHzqUoO/F34Y2shGzesfqv7o57xrxovZJH/MetF5UjroJ/R/3isoiw==}
-
-  '@wvlet/prismjs-wvlet@2026.1.1':
-    resolution: {integrity: sha512-gVq2ivExD3PCc8GtAFYls/AiaJfNRk9XFKODdcmbo5oeRY/kCYQlnG1qOjCdn4eHyXisNcrm+V4nxLFS78f0yA==}
-    peerDependencies:
-      prismjs: ^1.29.0
 
   '@xtuc/ieee754@1.2.0':
     resolution: {integrity: sha512-DX8nKgqcGwsc0eJSqYt5lwP4DH5FlHnmuWWBRy7X0NcaGR0ZtuyeESgMwTYVEtxmsNGY+qit4QYT/MIYTOTPeA==}
@@ -12452,10 +12447,6 @@ snapshots:
     dependencies:
       '@webassemblyjs/ast': 1.14.1
       '@xtuc/long': 4.2.2
-
-  '@wvlet/prismjs-wvlet@2026.1.1(prismjs@1.30.0)':
-    dependencies:
-      prismjs: 1.30.0
 
   '@xtuc/ieee754@1.2.0': {}
 

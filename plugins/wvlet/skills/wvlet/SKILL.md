@@ -67,7 +67,7 @@ The usual order is `from` → `where` → `add` → `group by` → `agg` → `wh
 | `cast(x as int)` | `x::int` (SQL `cast` also works) |
 | `a || b` | `a + b` or `s"${a}${b}"`; NULL counts as `''` |
 | `select *, x * 2 as y` | `add x * 2 as y` |
-| `select x y` (implicit alias) | `select x as y` or `select y = x`; a bare name after a column list is a partial query call |
+| `select x y` (implicit alias) | `select x as y` or `select y = x`; a bare name after a column list applies a query fragment |
 
 ## Operators
 
@@ -82,10 +82,11 @@ The usual order is `from` → `where` → `add` → `group by` → `agg` → `wh
 | `count` | `from orders count` |
 | `order by`, `limit` | `order by total desc, id limit 10` |
 | `dedup`, `sample` | `dedup`, `sample 1000`, `sample 10%`, `sample rendezvous (10%) by user_id` |
-| `connected_components` (ID unification) | `from links \| connected_components(email, device)` gives `(node, component)` |
-| `reachable` (hierarchies, lineage) | `from org \| reachable(manager, employee) \| where origin = 'ann'` gives `(origin, node, depth)`; `max_depth = n` limits the steps |
-| `interval_depth`, `interval_merge` | `from jobs \| interval_depth(started_at, ended_at)` gives `(at, depth)`; `interval_merge` gives `(start_at, end_at, intervals)` |
-| `extend X as interval[A]` / `edge[A]`, `cast as X` | Name the columns once: `extend job_run as interval[timestamp] = { def interval_start = created_at; def interval_end = finished_at }`, then `from runs cast as job_run interval_depth` |
+| `apply` a fragment or operator | `apply is_adult`, `apply in_segment('HOUSEHOLD')`, `apply reachable(manager, employee)` |
+| `connected_components` (ID unification) | `from links apply connected_components(email, device)` gives `(node, component)` |
+| `reachable` (hierarchies, lineage) | `from org apply reachable(manager, employee) where origin = 'ann'` gives `(origin, node, depth)`; `max_depth = n` limits the steps |
+| `interval_depth`, `interval_merge` | `from jobs apply interval_depth(started_at, ended_at)` gives `(at, depth)`; `interval_merge` gives `(start_at, end_at, intervals)` |
+| `extend X as interval[A]` / `edge[A]`, `cast as X` | Name the columns once: `extend job_run as interval[timestamp] = { def interval_start = created_at; def interval_end = finished_at }`, then `from runs cast as job_run apply interval_depth` |
 | `join` (`left`, `right`, `full`, `cross`, `asof`) | `join customers on orders.customer_id = customers.id` |
 | `concat`, `intersect`, `except` | `concat { from archived_orders }` |
 | `pivot`, `unpivot` | `pivot on month group by k agg v.sum` |

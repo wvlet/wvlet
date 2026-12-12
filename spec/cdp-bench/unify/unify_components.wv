@@ -7,26 +7,26 @@
 flow cdp_unify_components(epoch: int) = {
   stage prev = from cdp.main.unify_graph
   stage components = from prev
-    | connected_components(follower, leader)
+    apply connected_components(follower, leader)
   stage component_leaders = from prev as g
-    | join components as c on g.leader = c.node
-    | select c.component as component, g.leader as leader
-    | group by component
-    | agg leader.min as leader
+    join components as c on g.leader = c.node
+    select c.component as component, g.leader as leader
+    group by component
+    agg leader.min as leader
   stage next = from components as c
-    | join component_leaders as l on c.component = l.component
-    | select c.node as follower, l.leader as leader
+    join component_leaders as l on c.component = l.component
+    select c.node as follower, l.leader as leader
   stage added = from next
     except {
       from prev
     }
   stage added_count = from added
-    | agg _.count as updated_count
+    agg _.count as updated_count
   stage read_count = from prev
-    | agg _.count as edges
+    agg _.count as edges
   stage pass_row = from added_count
-    | cross join read_count
-    | select epoch as epoch, 1 as pass, updated_count, edges
+    cross join read_count
+    select epoch as epoch, 1 as pass, updated_count, edges
   stage publish_graph = from next save to cdp.main.unify_graph
   stage record = from pass_row append to cdp.main.unify_passes
 }

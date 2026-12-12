@@ -68,6 +68,7 @@ export const language = <languages.IMonarchLanguage> {
         "order",
         "limit",
         "transform",
+        "apply",
         "pivot",
         "distinct",
         "asc",

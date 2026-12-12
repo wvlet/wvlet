@@ -183,7 +183,7 @@ defParam   : identifier ':' identifier '*'? ('=' expression)?   # '*' for variab
 
 // A top-level def whose body starts with a query operator
 // (where, select, group, order, limit, agg, add, exclude, shift, rename, pivot, unpivot, test)
-// defines a partial query, applied with `| name` or `| name(args)`
+// defines a partial query, applied with `apply name` or `apply name(args)` (`apply` may be `|` or omitted)
 defStatement: funDef
             | 'def' funName defParams? '=' queryBlock+
 
@@ -301,7 +301,7 @@ queryBlock: '|' queryBlock  // pipe operator for explicit split
           | 'describe'
           | 'debug' '{' (queryBlock | update)* '}'
           | flowOp
-          | identifier ('(' (functionArg (',' functionArg)*)? ')')?   # partial query application
+          | 'apply'? identifier ('(' (functionArg (',' functionArg)*)? ')')?   # partial query application
 
 selectExpr: 'select' 'distinct'? selectItems
           | 'select' 'as' identifier

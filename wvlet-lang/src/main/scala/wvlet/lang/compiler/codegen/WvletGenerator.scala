@@ -7,6 +7,7 @@ import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.codegen.SyntaxContext.*
 import wvlet.lang.compiler.codegen.CodeFormatter
 import wvlet.lang.compiler.codegen.CodeFormatterConfig
+import wvlet.lang.compiler.parser.WvletParser
 import wvlet.lang.compiler.transform.ExpressionEvaluator
 import wvlet.lang.model.DataType
 import wvlet.lang.model.SyntaxTreeNode
@@ -96,6 +97,14 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
     toDoc(l)
 
   end render
+
+  // `describe apply f` would read as `describe <table>`, so a step after describe keeps `|`
+  private def applyHead(child: Relation): Doc =
+    child match
+      case _: Describe =>
+        text("|")
+      case _ =>
+        text(WvletParser.applyKeyword)
 
   private def unary(r: UnaryRelation, op: String, item: Expression)(using sc: SyntaxContext): Doc =
     unary(r, op, List(item))
@@ -712,7 +721,7 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
             expr(p.partialQueryRef) + paren(cl(p.args.map(a => expr(a))))
         relation(p.child) /
           code(p) {
-            text("|") + ws + partialQueryCall
+            applyHead(p.child) + ws + partialQueryCall
           }
       case r: Reachable =>
         val args =
@@ -721,7 +730,7 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
         val call =
           relation(r.child) /
             code(r) {
-              text("|") + ws + text(Reachable.name) + paren(cl(args))
+              applyHead(r.child) + ws + text(Reachable.name) + paren(cl(args))
             }
         r.seed match
           case Some(c) =>
@@ -731,7 +740,8 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
       case c: ConnectedComponents =>
         relation(c.child) /
           code(c) {
-            text("|") + ws + text(ConnectedComponents.name) + paren(cl(expr(c.src), expr(c.dst)))
+            applyHead(c.child) + ws + text(ConnectedComponents.name) +
+              paren(cl(expr(c.src), expr(c.dst)))
           }
       case s: Show =>
         if s.showType == ShowType.grants && !s.inExpr.isEmpty then

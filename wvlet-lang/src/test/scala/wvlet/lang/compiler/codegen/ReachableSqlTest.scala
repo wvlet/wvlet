@@ -51,6 +51,11 @@ class ReachableSqlTest extends UniTest:
     q.contains("w.depth <") shouldBe false
   }
 
+  test("should compile `apply reachable(...)` to the same SQL as `| reachable(...)`") {
+    val applied = sql(s"${edges}\napply reachable(src, dst)\nwhere origin = 'a'", DBType.DuckDB)
+    applied shouldBe sql(s"${edges} | reachable(src, dst) | where origin = 'a'", DBType.DuckDB)
+  }
+
   test("should stop the rounds at max_depth") {
     val q = sql(s"${edges} | reachable(src, dst, max_depth = 3)", DBType.DuckDB)
     q shouldContain "and w.depth < 3"

@@ -149,8 +149,8 @@ test _.rows should be [[2], [3]]
 val links(id, other) = [['a@x', 'dev1'], ['b@x', 'dev1'], ['c@y', 'c@y'], ['d@z', null]]
 
 from links
-| connected_components(id, other)
-| order by node
+apply connected_components(id, other)
+order by node
 test _.rows should be [['a@x', 'a@x'], ['b@x', 'a@x'], ['c@y', 'c@y'], ['dev1', 'a@x']]
 ```
 
@@ -167,9 +167,9 @@ test _.rows should be [['a@x', 'a@x'], ['b@x', 'a@x'], ['c@y', 'c@y'], ['dev1', 
 val org(manager, employee) = [['ann', 'bob'], ['bob', 'cat'], ['cat', 'ann'], ['dan', null]]
 
 from org
-| reachable(manager, employee, max_depth = 5)
-| where origin = 'ann'
-| order by depth
+apply reachable(manager, employee, max_depth = 5)
+where origin = 'ann'
+order by depth
 test _.rows should be [['ann', 'bob', 1], ['ann', 'cat', 2], ['ann', 'ann', 3]]
 ```
 
@@ -186,8 +186,8 @@ test _.rows should be [['ann', 'bob', 1], ['ann', 'cat', 2], ['ann', 'ann', 3]]
 val jobs(started_at, ended_at) = [[1, 5], [3, 7], [7, 9], [null, 2]]
 
 from jobs
-| interval_depth(started_at, ended_at)
-| order by at
+apply interval_depth(started_at, ended_at)
+order by at
 test _.rows should be [[1, 1], [3, 2], [5, 1], [7, 1], [9, 0]]
 ```
 
@@ -195,8 +195,8 @@ test _.rows should be [[1, 1], [3, 2], [5, 1], [7, 1], [9, 0]]
 val jobs(started_at, ended_at) = [[1, 5], [3, 7], [7, 9], [11, 12]]
 
 from jobs
-| interval_merge(started_at, ended_at)
-| order by start_at
+apply interval_merge(started_at, ended_at)
+order by start_at
 test _.rows should be [[1, 9, 3], [11, 12, 1]]
 ```
 
@@ -218,8 +218,8 @@ val runs(created_at, elapsed) = [[1, 4], [3, 4], [9, 1]]
 
 from runs
 cast as job_run
-interval_merge
-| order by start_at
+apply interval_merge
+order by start_at
 test _.rows should be [[1, 7, 2], [9, 10, 1]]
 ```
 
