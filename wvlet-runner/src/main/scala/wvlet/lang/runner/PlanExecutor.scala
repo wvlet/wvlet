@@ -63,6 +63,42 @@ class PlanExecutor(
 
   override protected def displayRowLimit: Int = currentRowLimit
 
+  private var finalQueryOutput: PlanExecutor.FinalQueryOutput =
+    PlanExecutor.FinalQueryOutput.Display
+
+  /** Set how the last query of a statement returns its rows */
+  def setFinalQueryOutput(output: PlanExecutor.FinalQueryOutput): PlanExecutor =
+    finalQueryOutput = output
+    this
+
+  private val spooled = mutable.ListBuffer.empty[SpooledRows]
+
+  /** The results spooled since the last call, also those of a statement that failed */
+  def takeSpooled(): List[SpooledRows] =
+    val l = spooled.toList
+    spooled.clear()
+    l
+
+  override protected def finalQueryAllRows: Boolean =
+    finalQueryOutput != PlanExecutor.FinalQueryOutput.Display
+
+  override protected def executeFinalQuery(plan: LogicalPlan)(using context: Context): QueryResult =
+    import PlanExecutor.FinalQueryOutput
+    (finalQueryOutput, plan, engineSessionOf(activeConfig)) match
+      // A statement with tests reads its rows in memory
+      case (FinalQueryOutput.Spooled(budget, dir), q: Relation, Some(session))
+          if !needsExactTotal =>
+        workEnv.info(s"Executing on the wvlet engine:\n${UrlRedaction.redact(q.pp)}")
+        sending(TestedError.Sent.Engine) {
+          val rows = session.executeSpooled(session.runProcedures(q), budget, dir)
+          spooled += rows
+          rows
+        }
+      case (FinalQueryOutput.Head(n), _, _) if !needsExactTotal =>
+        executeQuery(plan, n)
+      case _ =>
+        executeQueryAllRows(plan)
+
   /** Set the maximum number of rows a query returns */
   def setRowLimit(limit: Int): PlanExecutor =
     currentRowLimit = limit
@@ -214,3 +250,18 @@ class PlanExecutor(
   end switchConnector
 
 end PlanExecutor
+
+object PlanExecutor:
+  /** How the last query of a statement returns its rows */
+  enum FinalQueryOutput:
+    /** The displayed rows, at most the row limit, as the other queries */
+    case Display
+
+    /**
+      * All rows, up to `memoryBudgetBytes` in memory and the rest on disk ([[SpooledRows]]), under
+      * `directory` or the engine's spill folder
+      */
+    case Spooled(memoryBudgetBytes: Long, directory: Option[String] = None)
+
+    /** At most `rows` rows */
+    case Head(rows: Int)

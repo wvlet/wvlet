@@ -29,6 +29,7 @@ The models show up as views, with their columns and types. Tools query them by n
 - A connection is one session, like a REPL. A `model` defined in one statement can be used by later statements on the same connection. Tables saved with `save to` or `create table` stay in memory until the connection closes. To share data between connections or with later runs, write files or use a [database](../usage/databases.md).
 - `PreparedStatement` parameters (`?`) work with strings, numbers, booleans, dates, and timestamps.
 - Results are read-only, and you can only move forward through them.
+- A result of any size can be read. Up to 64 MB of a result is kept in memory, and the rest is written to a temporary file that only your user can read, in the system temp folder (`java.io.tmpdir`). The file is deleted when you close the `ResultSet`, its `Statement`, or the `Connection`, and at JVM exit. With `Statement.setMaxRows(n)`, the query keeps only `n` rows and writes nothing to disk.
 - Every statement commits on its own, and there are no transactions.
 - Stop a running query with your tool's cancel button or `Statement.cancel()`, or set a limit with `Statement.setQueryTimeout(seconds)`. The query fails with SQLSTATE `57014`, and the connection stays usable. Statements that already finished keep their effects, such as saved tables.
 
@@ -47,9 +48,7 @@ val df = spark.read
 
 Add the jar to the Spark classpath, for example with `--jars wvlet-jdbc-<version>-all.jar`.
 
-:::warning
-Each query's result is held in memory before Spark reads it. Filter or aggregate in the query (`option("query", ...)`) instead of reading a large table whole.
-:::
+A whole table can be read: rows past 64 MB of a result wait in a temporary file until Spark reads them. Each read still runs the query to the end before the first row arrives, so filter or aggregate in the query (`option("query", ...)`) when you need only part of a large table.
 
 ## Java
 

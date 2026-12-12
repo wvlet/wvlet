@@ -109,7 +109,7 @@ Lane: Standard. This adds a new user-facing artifact, its packaging, and a SQL e
      - Docs go in `website/docs/bindings/jdbc.md`.
   - Spark in the first step covers queries and filtered reads whose result fits in the heap, since results are held in memory.
 - **Follow-ups, not in the first step:**
-  - Streaming batches from `WvletEmbed`, for full-table Spark reads.
+  - Results larger than the heap, for full-table Spark reads: done by spilling them to disk ([plan](2026-12-11-embedded-result-spill.md)). Opt-in streaming, DuckDB's `jdbc_stream_results` style, can follow on the same cursor.
   - A Metabase driver plugin.
   - A SQLAlchemy dialect over `wvlet.connect()` for Superset.
   - A server URL once a server direction is chosen, H2 style (`jdbc:wvlet://host`), over the same driver classes.

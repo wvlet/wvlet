@@ -22,6 +22,8 @@ import wvlet.lang.compiler.Name
 import wvlet.lang.model.DataType
 import wvlet.lang.model.RelationType
 import wvlet.lang.model.plan.LogicalPlan
+import wvlet.lang.engine.SpooledResult
+import wvlet.lang.engine.vector.ValueOps
 import wvlet.uni.log.LogSupport
 
 import scala.collection.immutable.ListMap
@@ -219,3 +221,37 @@ case class FlowExecutionResult(flowName: String, runId: String, stageResults: Li
   override def getAllErrors: Seq[Throwable] = stageResults
     .filter(_.state == StageState.Failed)
     .flatMap(_.error)
+
+/**
+  * All rows of an engine query, held for a reader that reads them once after the query ended: in
+  * memory up to a budget, and on disk past it ([[SpooledResult]]). Values are the runner's external
+  * values, as in [[wvlet.lang.runner.TableRows]]. The reader closes it, which deletes its files
+  */
+class SpooledRows(val schema: RelationType, result: SpooledResult)
+    extends QueryResult
+    with AutoCloseable:
+  /** The rows of the query */
+  def rowCount: Long = result.rowCount
+
+  /** The rows by column position, converted as they are read. Reading after [[close]] fails */
+  def rows: Iterator[IndexedSeq[Any]] =
+    val types = result.schema.types
+    result
+      .batches
+      .flatMap { b =>
+        val columns = b.columns
+        Iterator
+          .range(0, b.size)
+          .map(i =>
+            IndexedSeq.tabulate(columns.length)(c =>
+              ValueOps.toExternal(columns(c).get(i), types(c))
+            )
+          )
+      }
+
+  override def close(): Unit = result.close()
+
+  // Printing must not read the rows, which only the reader reads
+  override def toString: String = s"${rowCount} rows (spooled)"
+
+end SpooledRows

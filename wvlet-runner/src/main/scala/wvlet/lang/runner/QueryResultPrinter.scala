@@ -176,6 +176,8 @@ object QueryResultPrinter extends LogSupport:
         print(result, format)
       case t: TableRows =>
         s"${format.printTableRows(t)}\n"
+      case s: SpooledRows =>
+        s.toString
       case w: WarningResult =>
         val msg = s"[warn]: ${w.msg}"
         msg
